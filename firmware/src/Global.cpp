@@ -30,7 +30,7 @@ bool system_enabled = false;
 using Packet::Config::Log;
 Log::Level log_level = Log::INFO;
 
-uint16_t lpf_frequency = 0;
+uint16_t lpf_frequency = 120; // Hz, FCLK = 60x: a usable filter clock before any Config::LPF arrives
 
 uint16_t bias_voltage = 0;
 
