@@ -1066,7 +1066,7 @@ const statusR = computed(() => ringStatus("R"));
                        sweep, one sawtooth sweep + snap back. -->
                   <RangeSlider
                     v-model="state.scan_hz"
-                    title="Base scan frequency: one ellipse revolution, one triangle sweep, or one sawtooth sweep and its snap back per period — the triangle's full period is twice this. Right-click resets to neutral."
+                    title="Base scan frequency: one ellipse revolution, one triangle sweep, or one sawtooth sweep (with its instant snap back) per period — the triangle's full period is twice this. Right-click resets to neutral."
                     :min="SCAN_HZ_RANGE.min"
                     :max="SCAN_HZ_RANGE.max"
                     :neutral="10"

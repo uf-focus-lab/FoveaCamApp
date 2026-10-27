@@ -135,13 +135,13 @@ BASE period — one ellipse revolution, one triangle sweep, one sawtooth sweep +
   −a → +a → −a triangle (−a at `t = 0`, +a at `t = T`). The ratio is ignored.
 - **Sawtooth** (`scan_mode = "sawtooth"`): period `T` — so `scan_hz` IS the frame rate, one
   forward sweep per period. `o = R(θ) · (s(φ), 0)` with `s` −a → +a linearly over the
-  forward sweep `Tf = T − SAWTOOTH_RETRACE_US` (`sawtoothSweepUs`, never below `T/2`), then
-  linearly back to −a over the retrace. `SAWTOOTH_RETRACE_US = 1000`: the controller's
-  120 Hz hardware low-pass dominates anything shorter — a ramp under ~1 ms is
-  indistinguishable from a step at the mirror, and a step through that filter is the
-  Mirrorcle-designed point-to-point move — so 1 ms IS "as fast as possible" and keeps the
-  MCU table a plain two-sample lerp. At `SCAN_HZ_RANGE.max` (T = 10 ms) `Tf` = 9 ms. The
-  ratio is ignored; nothing is flipped (one sweep direction).
+  forward sweep `Tf = T − SAWTOOTH_RETRACE_US` (`sawtoothSweepUs`), then back to −a. The
+  return is ZERO in the driver: the driver commands an instant return, and the physical
+  retrace is the controller's hardware low-pass step response (Mirrorcle's designed
+  point-to-point move) — which is why the default Sweep Window keeps its 5 % lead.
+  `SAWTOOTH_RETRACE_US = 1` is only the trajectory grid's floor: no sample may sit at
+  `t = period`, so the last sample lands at `T − 1 µs` and the wrap lerp is a one-tick
+  step. The ratio is ignored; nothing is flipped (one sweep direction).
 
 `patternOffset(mode, φ, θ, amp, ratio, hz)` is the one geometry function (`hz` sets the
 sawtooth's forward/retrace split); `patternPeriodUs`
@@ -1051,9 +1051,9 @@ Hardware-gated checks (`docs/hardware/rig.md` "MirrorLink scan pass"):
   without a visible stutter (a marker is never doubled; one moved before the swap phase
   first fires next cycle); `perf.trajectory.last_swap` reads
   `atomic` on firmware 2.2.1 (`stop-start` on 2.2.0).
-- **Sawtooth.** One frame per period, all swept the same way; the retrace settles within
-  the default 5 % lead (the frame's start shows no smear back toward −a). At 100 Hz the
-  1 ms retrace still lands — or widen the lead.
+- **Sawtooth.** One frame per period, all swept the same way; the LPF's step response
+  (the physical retrace) settles within the default 5 % lead (the frame's start shows no
+  smear back toward −a). At 100 Hz (a 0.5 ms lead) widen the lead if it does not.
 - **Phase.** At 50–100 Hz raise `scan_phase` until the exposed stretch on the fovea frames
   matches `scan_window_px`; record the lag per frequency. Triangle: confirm the flipped
   frame is the physically falling one when a window midpoint crosses the turnaround (the

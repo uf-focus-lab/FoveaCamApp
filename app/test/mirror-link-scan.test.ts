@@ -216,36 +216,33 @@ describe("periods + samples", () => {
 });
 
 describe("sawtooth", () => {
-  it("runs one period T: a forward sweep Tf = T − the retrace, never ≤ half of T", () => {
-    expect(SAWTOOTH_RETRACE_US).toBe(1000);
+  it("runs one period T: the forward sweep is all of it but one clock tick (the return is zero in the driver)", () => {
+    expect(SAWTOOTH_RETRACE_US).toBe(1);
     expect(patternPeriodUs("sawtooth", 10)).toBe(100_000);
-    expect(sawtoothSweepUs(10)).toBe(99_000);
-    expect(sawtoothSweepUs(SCAN_HZ_RANGE.max)).toBe(9_000);
-    expect(slopeUs("sawtooth", 10)).toBe(99_000);
+    expect(sawtoothSweepUs(10)).toBe(99_999);
+    expect(sawtoothSweepUs(SCAN_HZ_RANGE.max)).toBe(9_999);
+    expect(slopeUs("sawtooth", 10)).toBe(99_999);
     expect(slopeUs("ellipse", 10)).toBe(100_000);
     expect(slopeUs("triangle", 10)).toBe(100_000);
-    for (let hz = SCAN_HZ_RANGE.min; hz <= SCAN_HZ_RANGE.max; hz += 0.5) {
-      const T = sweepUs(hz);
-      expect(sawtoothSweepUs(hz)).toBeGreaterThanOrEqual(T / 2);
-      expect(sawtoothSweepUs(hz)).toBeLessThan(T);
-    }
+    for (let hz = SCAN_HZ_RANGE.min; hz <= SCAN_HZ_RANGE.max; hz += 0.5)
+      expect(sawtoothSweepUs(hz)).toBe(sweepUs(hz) - 1);
   });
 
-  it("samples EXACTLY two points: t=0 → −a, t=Tf → +a (the wrap is the retrace)", () => {
+  it("samples EXACTLY two points: t=0 → −a, t=T−1µs → +a (the wrap is a one-tick step)", () => {
     const s = patternSamples("sawtooth", 10, 90, 0.5, 1);
-    expect(s.map((x) => x.tOffsetUs)).toEqual([0, 99_000]);
+    expect(s.map((x) => x.tOffsetUs)).toEqual([0, 99_999]);
     close(s[0]!.offset, { x: 0, y: -0.5 * DEG });
     close(s[1]!.offset, { x: 0, y: 0.5 * DEG });
   });
 
-  it("ramps −a → +a over Tf, then back to −a over the retrace", () => {
-    const f = 99_000 / 100_000;
+  it("ramps −a → +a over Tf, then back to −a within the last tick", () => {
+    const f = 99_999 / 100_000;
     const at = (p: number) => patternOffset("sawtooth", p, 0, 1, 1, 10).x;
     expect(at(0)).toBeCloseTo(-DEG, 12);
     expect(at(f / 2)).toBeCloseTo(0, 12);
     expect(at(f / 4)).toBeCloseTo(-DEG / 2, 12);
     expect(at(f)).toBeCloseTo(DEG, 12);
-    expect(at((1 + f) / 2)).toBeCloseTo(0, 12); // mid-retrace
+    expect(at((1 + f) / 2)).toBeCloseTo(0, 9); // mid-return
     expect(at(1)).toBeCloseTo(-DEG, 12); // wraps
     expect(patternOffset("sawtooth", 0.3, 0, 0, 1, 10)).toEqual({ x: 0, y: 0 });
   });
@@ -262,12 +259,12 @@ describe("sawtooth", () => {
     expect(activeWindows("triangle", w)[0]).toEqual([0.1, 0.3]);
     const [m, extra] = windowMarkers("sawtooth", 10, activeWindows("sawtooth", w));
     expect(extra).toBeUndefined();
-    expect(m).toEqual({ tOffsetUs: 4_950, pulseUs: 89_100 });
+    expect(m).toEqual({ tOffsetUs: 5_000, pulseUs: 89_999 });
     expect(m!.tOffsetUs + m!.pulseUs).toBeLessThan(sawtoothSweepUs(10));
     // Timed: a longer pulse moves the start earlier, to end at Tf's cap.
     const [late] = windowMarkers("sawtooth", 10, [[0.5, 0.6]]);
     expect(timedWindowMarkers("sawtooth", 10, [late!], 60_000)).toEqual({
-      markers: [{ tOffsetUs: Math.round(WINDOW_MAX * 99_000) - 60_000, pulseUs: 60_000 }],
+      markers: [{ tOffsetUs: Math.round(WINDOW_MAX * 99_999) - 60_000, pulseUs: 60_000 }],
       overrun: false,
     });
   });

@@ -3028,9 +3028,9 @@ describe("sawtooth + exposure phase", () => {
     const spec = h.traj().spec;
     expect(spec.periodUs).toBe(100_000);
     expect(spec.step).toBe(false);
-    expect(spec.samples.map((s) => s.tOffsetUs)).toEqual([0, 99_000]);
+    expect(spec.samples.map((s) => s.tOffsetUs)).toEqual([0, 99_999]);
     expect(spec.markers).toEqual([
-      { tOffsetUs: 4_950, pulseUs: 89_100, cameras: LR },
+      { tOffsetUs: 5_000, pulseUs: 89_999, cameras: LR },
     ]);
     expect(h.flipSeam.attached).toHaveLength(0);
     expect(h.session.state.flipPipes).toEqual({ L: null, R: null });
@@ -3049,13 +3049,13 @@ describe("sawtooth + exposure phase", () => {
     await settle();
     expect(h.traj().replaced).toHaveLength(1);
     expect(h.traj().replaced[0]!.markers).toEqual([
-      { tOffsetUs: 49_500, pulseUs: 44_550, cameras: LR },
+      { tOffsetUs: 50_000, pulseUs: 44_999, cameras: LR },
     ]);
     // A triangle window edit does not move the sawtooth's.
     await h.setState("tri_window_rise", [0.2, 0.3]);
     await vi.advanceTimersByTimeAsync(200);
     await settle();
-    expect(h.traj().replaced.at(-1)!.markers![0]!.tOffsetUs).toBe(49_500);
+    expect(h.traj().replaced.at(-1)!.markers![0]!.tOffsetUs).toBe(50_000);
   });
 
   it("triangle → sawtooth while scanning restarts the run and retires the flips", async () => {

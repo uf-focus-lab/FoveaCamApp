@@ -177,11 +177,11 @@ cameras actually expose.
      `(timed: rising length)`: both frames then expose for as long as the
      rising window, whatever the falling slider's end says.
    - **Sawtooth** — the mirrors sweep from one end of the axis toward the
-     handle once per **Scan Frequency** period, then snap back to the start as
-     fast as the controller allows (the last millisecond of the period), so the
-     cameras take one frame per period, always swept the same way — nothing is
-     flipped. **Sweep Window** sets what part of the forward sweep is exposed,
-     in milliseconds within that sweep (the period minus the 1 ms snap back);
+     handle once per **Scan Frequency** period, then snap back to the start
+     instantly at the end of each sweep (the hardware filter smooths the
+     return), so the cameras take one frame per period, always swept the same
+     way — nothing is flipped. **Sweep Window** sets what part of the forward
+     sweep is exposed, in milliseconds within that sweep (the whole period);
      the default leaves a little settling time after the snap back. It is the
      sawtooth's own setting: the triangle's windows are not affected.
 5. Press **Start Scan** (it stays disabled until the three cameras are leased —

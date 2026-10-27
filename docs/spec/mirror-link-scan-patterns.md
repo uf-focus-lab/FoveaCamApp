@@ -722,14 +722,16 @@ the controller's allocator); the forced restart runs inline on the op chain;
 
 - **Sawtooth = two samples and the MCU's wrap.** Period `T = sweepUs(hz)`
   exactly, so `scan_hz` is the frame rate. Samples `t = 0: −a`, `t = Tf: +a`
-  with `Tf = T − SAWTOOTH_RETRACE_US` (never below `T/2`); the MCU's linear
-  wrap from the last sample back to the first over `T − Tf` IS the retrace
-  (`step: false` — the step flag would HOLD, not jump).
-  `SAWTOOTH_RETRACE_US = 1000`: the controller's 120 Hz hardware low-pass
-  dominates anything shorter — a ramp under ~1 ms is indistinguishable from a
-  step at the mirror, and a step through the LPF is Mirrorcle's designed
-  point-to-point use — so 1 ms is "as fast as possible" without a third
-  sample. At 100 Hz (`T` = 10 ms) `Tf` = 9 ms.
+  with `Tf = T − SAWTOOTH_RETRACE_US`; the MCU's linear wrap from the last
+  sample back to the first over `T − Tf` IS the return (`step: false` — the
+  step flag would HOLD, not jump).
+  Owner ruling: "Snap back time should be treated as zero on the driver, it
+  should be physically controlled by the LPF." The driver commands an instant
+  return; the physical retrace is the controller's hardware low-pass step
+  response, which is why the default Sweep Window keeps its 5 % lead.
+  `SAWTOOTH_RETRACE_US = 1` is the trajectory grid's floor (no sample may sit
+  at `t = period`, so the last sample lands at `T − 1 µs` and the wrap is a
+  one-tick step). This replaces an earlier 1 ms commanded retrace.
 - **One window, of the forward sweep.** The sawtooth has its OWN window,
   `saw_window` (UI/UX review: sharing `tri_window_rise` made the Sweep Window
   silently move the triangle's windows), as fractions of `Tf`

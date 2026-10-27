@@ -35,9 +35,11 @@ export const isScanMode = (m: unknown): m is ScanMode =>
  *  markers are delayed. 2π ≡ 0. */
 export const SCAN_PHASE_RANGE = { min: 0, max: 2 * Math.PI } as const;
 
-/** The sawtooth's retrace (µs): the +a → −a return after each forward sweep
- *  (spec §scan-patterns). */
-export const SAWTOOTH_RETRACE_US = 1000;
+/** The sawtooth's commanded return (µs): zero in the driver — one tick of the
+ *  trajectory clock, the smallest step a sample grid can hold (no sample may
+ *  sit at `t = period`). The controller's hardware low-pass shapes the
+ *  physical return (spec §scan-patterns). */
+export const SAWTOOTH_RETRACE_US = 1;
 
 /** Scan amplitude slider range, in degrees: the ellipse's semi-major radius,
  *  the triangle's half sweep. */
@@ -109,10 +111,9 @@ export function patternPeriodUs(mode: ScanMode, hz: number): number {
 }
 
 /** The sawtooth's FORWARD sweep Tf in µs: the period T minus
- *  {@link SAWTOOTH_RETRACE_US}, never below half the period. */
+ *  {@link SAWTOOTH_RETRACE_US} — the whole period but one tick. */
 export function sawtoothSweepUs(hz: number): number {
-  const T = sweepUs(hz);
-  return Math.max(T - SAWTOOTH_RETRACE_US, Math.ceil(T / 2));
+  return Math.max(sweepUs(hz) - SAWTOOTH_RETRACE_US, 1);
 }
 
 /** The SLOPE an exposure window's fractions are of (µs): the period T for the
@@ -130,7 +131,8 @@ function triangleWave(phase01: number): number {
 }
 
 /** The sawtooth over one period: −1 → +1 linearly over the forward share
- *  `forward` of it, then linearly back to −1 over the rest (the retrace). */
+ *  `forward` of it, then linearly back to −1 over the rest (the one-tick
+ *  commanded return). */
 function sawtoothWave(phase01: number, forward: number): number {
   const p = phase01 - Math.floor(phase01); // [0, 1)
   if (p < forward) return -1 + (2 * p) / forward;
@@ -149,8 +151,8 @@ const sawtoothForward = (hz: number | undefined): number =>
  *   0 a sinusoidal line along the axis;
  * - triangle: `R(θ) · (s(φ), 0)` with `s` the −a → +a → −a triangle over 2T;
  * - sawtooth: `R(θ) · (s(φ), 0)` with `s` −a → +a over the forward sweep Tf,
- *   then back to −a over the retrace — `hz` sets that split (the retrace is a
- *   fixed time).
+ *   then back to −a in one clock tick — `hz` sets that split (the return is
+ *   a fixed time).
  *
  * Zero amplitude ⇒ `{0, 0}` (the idle pose).
  */
@@ -194,7 +196,7 @@ export type PatternSample = { tOffsetUs: number; offset: Point2d };
  *   interpolation, wrapping last → first across the period boundary, IS the
  *   triangle (`step` stays false);
  * - sawtooth: exactly TWO — `t = 0: −a`, `t = Tf: +a`; the same wrap from the
- *   last sample back to the first, over `T − Tf`, IS the retrace.
+ *   last sample back to the first, over `T − Tf` (one tick), IS the return.
  */
 export function patternSamples(
   mode: ScanMode,

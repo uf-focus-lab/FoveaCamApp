@@ -59,7 +59,7 @@ const MODE_OPTIONS: readonly SingleSelectOption<ScanMode>[] = [
   {
     value: "sawtooth",
     label: "Sawtooth",
-    title: "Out along the axis once per period, then a snap back; one frame per period.",
+    title: "Out along the axis once per period, then an instant snap back; one frame per period.",
   },
 ];
 
@@ -128,7 +128,7 @@ const WINDOW_TITLE =
 const RISE_TITLE =
   "The part of the sweep toward the handle the foveas expose, as start–end within the sweep. Right-click resets to neutral.";
 const SWEEP_TITLE =
-  "The part of the forward sweep toward the handle the foveas expose, as start–end within that sweep; the snap back takes the last millisecond of each period. Right-click resets to neutral.";
+  "The part of the forward sweep toward the handle the foveas expose, as start–end within that sweep; the mirror snaps back instantly at the end of each sweep (the hardware filter smooths the return). Right-click resets to neutral.";
 // Sync means identical TIMING (spec review round 1, decided): the falling
 // window takes the rising window's fractions, each counted from the start of
 // its own sweep — so an asymmetric window exposes opposite ends of the line on

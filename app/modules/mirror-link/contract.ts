@@ -161,7 +161,7 @@ export const mirrorLink = defineContract({
     scan_hz: 10,
     /** Pattern family: elliptical (ratio 1 = the circle, 0 = a line),
      *  triangular (a linear sweep out and back), or sawtooth (the forward
-     *  sweep only, then a fast retrace). */
+     *  sweep only, then an instant return the LPF smooths). */
     scan_mode: "ellipse" as ScanMode,
     /** Exposure phase (rad, 0..2π): every trigger marker is delayed by this
      *  fraction of the period, so the mirror leads the exposure (spec
