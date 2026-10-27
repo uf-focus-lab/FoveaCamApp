@@ -7,8 +7,8 @@ You may find the full license in project root directory.
   MirrorLink — a thin client over the `mirror-link` session: drag the wide view
   to place the scan center (or its handle to turn the scan axis), converge with
   verge/shift (or Auto Vergence), and run the scan pattern set in the Scan
-  Pattern pane — an ellipse or a triangle sweep whose exposure windows trigger
-  the foveas. Renders frames, overlays telemetry, drives state; no core /
+  Pattern pane — an ellipse, a triangle or a sawtooth sweep whose exposure
+  windows trigger the foveas. Renders frames, overlays telemetry, drives state; no core /
   camera / calibration access.
   Behavior spec: docs/spec/mirror-link.md.
 -->
@@ -54,7 +54,12 @@ import {
   strokeFor,
 } from "./overlay";
 import { mirrorLink, type ScanTelemetry } from "./contract";
-import { SCAN_HZ_RANGE, SHIFT_RANGE_DEG } from "./scan";
+import {
+  patternPeriodUs,
+  SCAN_HZ_RANGE,
+  SCAN_PHASE_RANGE,
+  SHIFT_RANGE_DEG,
+} from "./scan";
 
 const session = useSession(mirrorLink, "mirror-link");
 const { state, telemetry } = session;
@@ -65,14 +70,14 @@ const controller = computed(getController);
 new Capture(session, "mirror-link");
 new Recording(session, "mirror-link");
 
-// The L/R views bind the RAW convert pipes — a frame integrating a scan window
-// has no single mirror pose to warp against (spec §views) — or, while the
-// triangle runs, the session's FLIP pipes over them, which turn the
-// falling-sweep frame upright (spec §triangle-flip). The center view binds the
-// intrinsic undistort pipe, raw fallback uncalibrated.
+// The L/R views bind the session's FLIP pipes while the triangle runs (the
+// falling-sweep frame upright, spec §triangle-flip), else the RECTIFY pipes
+// (warped with the mirrors' nominal pose, spec §views), else the raw convert
+// pipes. The center view binds the intrinsic undistort pipe, raw fallback
+// uncalibrated.
 function foveaPipe(side: "L" | "R"): string | null {
-  const flip = state.flipPipes?.[side];
-  if (flip) return flip;
+  const bound = state.flipPipes?.[side] ?? state.rectifyPipes?.[side];
+  if (bound) return bound;
   const serial = state.serials?.[side];
   return serial ? nodeId.convert(serial) : null;
 }
@@ -282,7 +287,12 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     const reason = telemetry.scan_blocked;
     const stopped = telemetry.scan_blocked_kind === "stopped";
     const triangle = state.scan_mode === "triangle";
-    const period = (periodMs.value * (triangle ? 2 : 1)).toFixed(1);
+    const period = (
+      patternPeriodUs(
+        state.scan_mode,
+        Math.max(state.scan_hz, SCAN_HZ_RANGE.min),
+      ) / 1000
+    ).toFixed(1);
     if (reason)
       return {
         text: stopped ? "idle — stopped" : "idle — refused",
@@ -551,7 +561,7 @@ const ringStage = computed(() =>
 // An OPTIONAL node, default off — the session builds/disposes it on this state.
 // SingleSelect over a string proxy is the house idiom for a boolean drawer
 // control (manual-control's Capture Mode).
-const RING_OPTIONS: readonly SingleSelectOption<"off" | "on">[] = [
+const OFF_ON_OPTIONS: readonly SingleSelectOption<"off" | "on">[] = [
   { value: "off", label: "Off" },
   { value: "on", label: "On" },
 ];
@@ -562,6 +572,28 @@ const ringReader = computed<"off" | "on">({
 const RING_TITLE =
   "Decode the blinking emitter's message from the ring in each fovea frame. " +
   "Runs only while the scan is active, and costs a worker thread reading every fovea frame.";
+
+// --- rectification (spec §views) --------------------------------------------
+const rectify = computed<"off" | "on">({
+  get: () => (state.rectify ? "on" : "off"),
+  set: (v) => (state.rectify = v === "on"),
+});
+const RECTIFY_TITLE =
+  "Straighten each fovea view into the wide view's frame, using where the mirror is aimed (the scan center), " +
+  "not where it is mid-scan. The ring reader reads the same image; captures and recordings stay raw. " +
+  "Off shows the raw sensor image.";
+/** On, leased, yet no rectify pipes (uncalibrated, or the build failed): the
+ *  views are raw, so the hover says so. */
+const rectifyTitle = computed(() =>
+  telemetry.ready && state.rectify && !state.rectifyPipes?.L
+    ? RECTIFY_TITLE + " Unavailable: no calibration; views show the raw image."
+    : RECTIFY_TITLE,
+);
+
+// --- exposure phase (spec §scan-patterns) ------------------------------------
+const PHASE_TITLE =
+  "Delays every exposure by this angle of the full scan cycle (2π = one whole cycle, both sweeps for the triangle). " +
+  "Raise it when, at high frequency, the frames expose a later stretch of the path than drawn. Right-click resets to 0.";
 
 // Annotations are drawn in FOVEA FRAME px. The stroke scalar is hoisted per eye
 // so a new frame with unchanged dims does NOT invalidate the geometry: the
@@ -1029,12 +1061,12 @@ const statusR = computed(() => ringStatus("R"));
                       gainDisabled ? "—" : gain.toFixed(1) + " dB"
                     }}</span>
                   </RangeSlider>
-                  <!-- The BASE period both patterns share (spec
+                  <!-- The BASE period every pattern shares (spec
                        §scan-patterns): one ellipse revolution, one triangle
-                       sweep. -->
+                       sweep, one sawtooth sweep + snap back. -->
                   <RangeSlider
                     v-model="state.scan_hz"
-                    title="Base scan frequency: one ellipse revolution or one triangle sweep per period — the triangle's full period is twice this. Right-click resets to neutral."
+                    title="Base scan frequency: one ellipse revolution, one triangle sweep, or one sawtooth sweep and its snap back per period — the triangle's full period is twice this. Right-click resets to neutral."
                     :min="SCAN_HZ_RANGE.min"
                     :max="SCAN_HZ_RANGE.max"
                     :neutral="10"
@@ -1046,14 +1078,35 @@ const statusR = computed(() => ringStatus("R"));
                       {{ periodMs.toFixed(1) }} ms</span
                     >
                   </RangeSlider>
+                  <RangeSlider
+                    v-model="state.scan_phase"
+                    :title="PHASE_TITLE"
+                    :min="SCAN_PHASE_RANGE.min"
+                    :max="SCAN_PHASE_RANGE.max"
+                    :neutral="0"
+                    :step="0.01"
+                  >
+                    <span>Scan Phase</span>
+                    <span>{{ state.scan_phase.toFixed(2) }} rad</span>
+                  </RangeSlider>
                   <div class="toggle-row" :title="RING_TITLE">
                     <span>Ring Reader</span>
                     <SingleSelect
                       v-model="ringReader"
-                      :options="RING_OPTIONS"
+                      :options="OFF_ON_OPTIONS"
                       :disabled="!telemetry.ready"
-                      class="ring-toggle"
+                      class="compact-toggle"
                       aria-label="Ring reader"
+                    />
+                  </div>
+                  <div class="toggle-row" :title="rectifyTitle">
+                    <span>Rectify</span>
+                    <SingleSelect
+                      v-model="rectify"
+                      :options="OFF_ON_OPTIONS"
+                      :disabled="!telemetry.ready"
+                      class="compact-toggle"
+                      aria-label="Rectify"
                     />
                   </div>
                   <div class="status-row">
@@ -1377,9 +1430,9 @@ const statusR = computed(() => ringStatus("R"));
   }
 }
 
-// Ring Reader (spec §reader): a label + a compact two-option SingleSelect on
-// ONE drawer row — the component stacks vertically by default, which would
-// tower over the slider rows it sits among.
+// Ring Reader / Rectify: a label + a compact two-option SingleSelect on ONE
+// drawer row — the component stacks vertically by default, which would tower
+// over the slider rows it sits among.
 .toggle-row {
   display: flex;
   align-items: center;
@@ -1387,7 +1440,7 @@ const statusR = computed(() => ringStatus("R"));
   gap: 1ch;
   font-size: 0.9em;
 
-  .ring-toggle {
+  .compact-toggle {
     flex-direction: row;
     gap: 0.25em;
 

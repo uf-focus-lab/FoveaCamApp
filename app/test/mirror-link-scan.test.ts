@@ -5,8 +5,9 @@
 // -------------------------------------------------------
 //
 // Scan-pattern geometry (spec docs/spec/mirror-link.md §scan-patterns): the
-// ellipse/line/triangle offset, the MCU samples + trigger markers, window
-// clamping + sync mirroring, the drawn paths, the axis handle, and the per-eye
+// ellipse/line/triangle/sawtooth offset, the MCU samples + trigger markers, the
+// exposure phase shift, window clamping + sync mirroring, the triangle flip
+// flags, the drawn paths, the axis handle, and the per-eye
 // composition — the vertical shift is the fixation model's own toe parameter
 // and a zero offset reduces to plain `inverseTriangulate`.
 
@@ -31,6 +32,8 @@ import {
   flipEdges,
   flipRebuildNeeded,
   flipToleranceUs,
+  isScanMode,
+  markerFlipped,
   minExposureEndSpacingUs,
   minFlipEdgeGapUs,
   timedWindowMarkers,
@@ -39,13 +42,20 @@ import {
   patternPath,
   patternPeriodUs,
   patternSamples,
+  phaseShiftUs,
   sameWindowValue,
+  SAWTOOTH_RETRACE_US,
+  sawtoothSweepUs,
   scanAngles,
   SCAN_AMP_RANGE,
   SCAN_AXIS_RANGE,
   SCAN_HZ_RANGE,
+  SCAN_MODES,
+  SCAN_PHASE_RANGE,
   SCAN_RATIO_RANGE,
+  shiftMarkers,
   SHIFT_RANGE_DEG,
+  slopeUs,
   sweepUs,
   WINDOW_MAX,
   WINDOW_MIN,
@@ -180,26 +190,170 @@ describe("periods + samples", () => {
     close(s[1]!.offset, { x: 0.5 * DEG, y: 0 });
   });
 
-  it("builds samples + markers the firmware validator accepts (both modes)", () => {
-    for (const mode of ["ellipse", "triangle"] as const)
-      for (const hz of [1, 7, 100]) {
-        const samples = patternSamples(mode, hz, 10, 1, 0.7).map((x) => ({
-          tOffsetUs: x.tOffsetUs,
-          left: x.offset,
-          right: x.offset,
-        }));
-        const markers = windowMarkers(mode, hz, [
-          [0.1, 0.9],
-          [0.2, 0.95],
-        ]);
-        expect(() =>
-          validateTrajectorySpec({
-            samples,
-            periodUs: patternPeriodUs(mode, hz),
-            markers,
-          }),
-        ).not.toThrow();
-      }
+  it("builds samples + markers the firmware validator accepts (every mode, any phase)", () => {
+    for (const mode of SCAN_MODES)
+      for (const hz of [1, 7, 100])
+        for (const phase of [0, 1, Math.PI, 2 * Math.PI]) {
+          const samples = patternSamples(mode, hz, 10, 1, 0.7).map((x) => ({
+            tOffsetUs: x.tOffsetUs,
+            left: x.offset,
+            right: x.offset,
+          }));
+          const periodUs = patternPeriodUs(mode, hz);
+          const markers = shiftMarkers(
+            windowMarkers(mode, hz, [
+              [0.1, 0.9],
+              [0.2, 0.95],
+            ]),
+            periodUs,
+            phase,
+          );
+          expect(() =>
+            validateTrajectorySpec({ samples, periodUs, markers }),
+          ).not.toThrow();
+        }
+  });
+});
+
+describe("sawtooth", () => {
+  it("runs one period T: a forward sweep Tf = T − the retrace, never ≤ half of T", () => {
+    expect(SAWTOOTH_RETRACE_US).toBe(1000);
+    expect(patternPeriodUs("sawtooth", 10)).toBe(100_000);
+    expect(sawtoothSweepUs(10)).toBe(99_000);
+    expect(sawtoothSweepUs(SCAN_HZ_RANGE.max)).toBe(9_000);
+    expect(slopeUs("sawtooth", 10)).toBe(99_000);
+    expect(slopeUs("ellipse", 10)).toBe(100_000);
+    expect(slopeUs("triangle", 10)).toBe(100_000);
+    for (let hz = SCAN_HZ_RANGE.min; hz <= SCAN_HZ_RANGE.max; hz += 0.5) {
+      const T = sweepUs(hz);
+      expect(sawtoothSweepUs(hz)).toBeGreaterThanOrEqual(T / 2);
+      expect(sawtoothSweepUs(hz)).toBeLessThan(T);
+    }
+  });
+
+  it("samples EXACTLY two points: t=0 → −a, t=Tf → +a (the wrap is the retrace)", () => {
+    const s = patternSamples("sawtooth", 10, 90, 0.5, 1);
+    expect(s.map((x) => x.tOffsetUs)).toEqual([0, 99_000]);
+    close(s[0]!.offset, { x: 0, y: -0.5 * DEG });
+    close(s[1]!.offset, { x: 0, y: 0.5 * DEG });
+  });
+
+  it("ramps −a → +a over Tf, then back to −a over the retrace", () => {
+    const f = 99_000 / 100_000;
+    const at = (p: number) => patternOffset("sawtooth", p, 0, 1, 1, 10).x;
+    expect(at(0)).toBeCloseTo(-DEG, 12);
+    expect(at(f / 2)).toBeCloseTo(0, 12);
+    expect(at(f / 4)).toBeCloseTo(-DEG / 2, 12);
+    expect(at(f)).toBeCloseTo(DEG, 12);
+    expect(at((1 + f) / 2)).toBeCloseTo(0, 12); // mid-retrace
+    expect(at(1)).toBeCloseTo(-DEG, 12); // wraps
+    expect(patternOffset("sawtooth", 0.3, 0, 0, 1, 10)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("one window: saw_window (its own, not the triangle's), as fractions of Tf, inside the forward sweep", () => {
+    const w: WindowState = {
+      scan_window: [0, 0.5],
+      tri_window_rise: [0.1, 0.3],
+      tri_window_fall: [0.2, 0.4],
+      tri_window_sync: false,
+      saw_window: [0.05, 0.95],
+    };
+    expect(activeWindows("sawtooth", w)).toEqual([[0.05, 0.95]]);
+    expect(activeWindows("triangle", w)[0]).toEqual([0.1, 0.3]);
+    const [m, extra] = windowMarkers("sawtooth", 10, activeWindows("sawtooth", w));
+    expect(extra).toBeUndefined();
+    expect(m).toEqual({ tOffsetUs: 4_950, pulseUs: 89_100 });
+    expect(m!.tOffsetUs + m!.pulseUs).toBeLessThan(sawtoothSweepUs(10));
+    // Timed: a longer pulse moves the start earlier, to end at Tf's cap.
+    const [late] = windowMarkers("sawtooth", 10, [[0.5, 0.6]]);
+    expect(timedWindowMarkers("sawtooth", 10, [late!], 60_000)).toEqual({
+      markers: [{ tOffsetUs: Math.round(WINDOW_MAX * 99_000) - 60_000, pulseUs: 60_000 }],
+      overrun: false,
+    });
+  });
+
+  it("draws an OPEN line, never flips, and is a known mode", () => {
+    expect(patternPath("sawtooth", 0, 1, 1, 48).closed).toBe(false);
+    const P = patternPeriodUs("sawtooth", 10);
+    expect(
+      flipEdges("sawtooth", P, windowMarkers("sawtooth", 10, [[0.5, 0.95]])),
+    ).toEqual([expect.objectContaining({ flip: false })]);
+    expect(SCAN_MODES).toEqual(["ellipse", "triangle", "sawtooth"]);
+    expect(isScanMode("sawtooth")).toBe(true);
+    expect(isScanMode("square")).toBe(false);
+  });
+});
+
+describe("exposure phase", () => {
+  const P = patternPeriodUs("triangle", 10); // 200 ms
+  const tri = windowMarkers("triangle", 10, [
+    [0.05, 0.95],
+    [0.05, 0.95],
+  ]);
+
+  it("delays by φ/2π of the period, wrapped: 2π ≡ 0, non-finite → 0", () => {
+    expect(phaseShiftUs(P, Math.PI)).toBe(P / 2);
+    expect(phaseShiftUs(P, Math.PI / 2)).toBe(P / 4);
+    expect(phaseShiftUs(P, 2 * Math.PI)).toBe(0);
+    expect(phaseShiftUs(P, NaN)).toBe(0);
+    expect(shiftMarkers(tri, P, 2 * Math.PI)).toEqual(tri);
+    expect(shiftMarkers(tri, P, 0)).toEqual(tri);
+    expect(SCAN_PHASE_RANGE).toEqual({ min: 0, max: 2 * Math.PI });
+  });
+
+  it("is a uniform CIRCULAR shift: every marker moves, the wrap included, spacings kept", () => {
+    expect(shiftMarkers(tri, P, Math.PI / 2)).toEqual([
+      { tOffsetUs: 55_000, pulseUs: 90_000 },
+      { tOffsetUs: 155_000, pulseUs: 90_000 },
+    ]);
+    const late = shiftMarkers(tri, P, (3 * Math.PI) / 2);
+    expect(late).toEqual([
+      { tOffsetUs: 155_000, pulseUs: 90_000 },
+      { tOffsetUs: 55_000, pulseUs: 90_000 }, // 255 ms wrapped
+    ]);
+    expect(minExposureEndSpacingUs(P, late)).toBe(
+      minExposureEndSpacingUs(P, tri),
+    );
+    expect(minFlipEdgeGapUs(flipEdges("triangle", P, late), P)).toBe(
+      minFlipEdgeGapUs(flipEdges("triangle", P, tri), P),
+    );
+  });
+
+  it("the drawn window follows the shifted marker along the path (across the wrap)", () => {
+    const T = sweepUs(10);
+    const [m] = shiftMarkers(
+      windowMarkers("ellipse", 10, [[0.25, 0.75]]),
+      T,
+      Math.PI,
+    );
+    const [seg] = windowPaths("ellipse", 10, 0, 1, 1, [m!], 48);
+    close(seg![0]!, { x: 0, y: -DEG }); // phase 0.75
+    close(seg![(seg!.length - 1) / 2]!, { x: DEG, y: 0 }); // phase 1 ≡ 0
+    close(seg!.at(-1)!, { x: 0, y: DEG }); // phase 1.25
+  });
+
+  it("triangle flip flags come from the slope at each window's midpoint: φ = π swaps them", () => {
+    expect(flipEdges("triangle", P, tri).map((e) => e.flip)).toEqual([
+      false,
+      true,
+    ]);
+    const swapped = shiftMarkers(tri, P, Math.PI);
+    expect(flipEdges("triangle", P, swapped).map((e) => e.flip)).toEqual([
+      true,
+      false,
+    ]);
+    expect(markerFlipped("triangle", P, swapped[0]!)).toBe(true);
+    expect(markerFlipped("ellipse", P, swapped[0]!)).toBe(false);
+    // A shift short of the turnaround keeps them.
+    expect(
+      flipEdges("triangle", P, shiftMarkers(tri, P, Math.PI / 4)).map(
+        (e) => e.flip,
+      ),
+    ).toEqual([false, true]);
+    // The tolerance rule sees the same edge gap either way.
+    expect(flipToleranceUs(P, P / 2, flipEdges("triangle", P, swapped))).toEqual(
+      flipToleranceUs(P, P / 2, flipEdges("triangle", P, tri)),
+    );
   });
 });
 
@@ -252,7 +406,11 @@ describe("windowMarkers", () => {
 describe("flip tolerance + exposure spacing", () => {
   /** The triangle's markers at `hz` for the two windows, as flip edges. */
   const edges = (hz: number, rise: [number, number], fall: [number, number]) =>
-    flipEdges(windowMarkers("triangle", hz, [rise, fall]));
+    flipEdges(
+      "triangle",
+      patternPeriodUs("triangle", hz),
+      windowMarkers("triangle", hz, [rise, fall]),
+    );
 
   it("the gap is between EDGES of markers of different flip, circularly", () => {
     const T = sweepUs(10);
@@ -278,7 +436,10 @@ describe("flip tolerance + exposure spacing", () => {
       ),
     ).toBe(100);
     expect(
-      minFlipEdgeGapUs(flipEdges(windowMarkers("ellipse", 10, [[0, 0.95]])), T),
+      minFlipEdgeGapUs(
+        flipEdges("ellipse", T, windowMarkers("ellipse", 10, [[0, 0.95]])),
+        T,
+      ),
     ).toBe(T);
     // Overlapping exposures → 0.
     expect(
@@ -529,6 +690,7 @@ describe("activeWindows (sync mirroring)", () => {
     tri_window_rise: [0.2, 0.6],
     tri_window_fall: [0.3, 0.5],
     tri_window_sync: true,
+    saw_window: [0.05, 0.95],
   };
   it("ellipse: the one window", () => {
     expect(activeWindows("ellipse", w)).toEqual([[0.1, 0.9]]);

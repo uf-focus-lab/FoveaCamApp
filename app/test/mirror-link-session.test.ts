@@ -69,6 +69,8 @@ const ctl = vi.hoisted(() => ({
   hostNs: 1_000_000_000n,
   /** The triple `acquireTriple` hands out — built per test (fake cameras). */
   triple: null as unknown,
+  /** `pushHomography` calls (the rectify pipes' nominal H). */
+  hPushes: [] as Array<{ id: string; hostNs: bigint; h: number[] }>,
 }));
 
 // A class can't be hoisted with vi.hoisted, so the trajectory is a plain
@@ -259,6 +261,13 @@ vi.mock("@orchestrator/time-align", () => ({
   hostNowNs: () => ctl.hostNs,
 }));
 
+vi.mock("core/Aravis", () => ({
+  pushHomography: (id: string, hostNs: bigint, h: Float64Array) => {
+    ctl.hPushes.push({ id, hostNs, h: Array.from(h) });
+    return true;
+  },
+}));
+
 vi.mock("@orchestrator/camera-trigger", () => ({
   enableHardwareTrigger: async (lease: { camera: FakeCam }) => {
     ctl.triggerOn.push(lease.camera.serial);
@@ -428,7 +437,11 @@ const conv = {
   },
   A2P: { C: (a: Point2d) => ({ x: a.x * 1000, y: a.y * 1000 }) },
   P2A: { C: (p: Point2d) => ({ x: p.x / 1000, y: p.y / 1000 }) },
-  A2H: { L: () => new Float64Array(9), R: () => new Float64Array(9) },
+  // H encodes the angle it was built for, so a test can tell WHICH pose fed it.
+  A2H: {
+    L: (a: Point2d) => Float64Array.from([1, 0, a.x, 0, 1, a.y, 0, 0, 1]),
+    R: (a: Point2d) => Float64Array.from([1, 0, a.x, 0, 1, a.y, 0, 0, -1]),
+  },
 };
 
 function makeTriple(
@@ -562,6 +575,7 @@ async function harness(
   ctl.workers.length = 0;
   ctl.sendParamsError = null;
   ctl.positionUpdates = 0;
+  ctl.hPushes.length = 0;
   const triple = makeTriple(opts);
   ctl.triple = triple;
   const flipSeam = makeFlipSeam();
@@ -583,10 +597,22 @@ async function harness(
     drop: () => {},
   };
   const undistortSeam = {
-    advertise: () => 1,
-    unadvertise: () => {},
-    attach: () => {},
-    detach: () => {},
+    advertised: [] as string[],
+    attached: [] as Array<{ src: string; id: string; homography: boolean }>,
+    detached: [] as string[],
+    unadvertised: [] as string[],
+    advertise: (spec: { id: string }) => {
+      undistortSeam.advertised.push(spec.id);
+      return 1;
+    },
+    unadvertise: (id: string) => void undistortSeam.unadvertised.push(id),
+    attach: (src: string, id: string, o: { homography?: boolean }) =>
+      void undistortSeam.attached.push({
+        src,
+        id,
+        homography: o.homography === true,
+      }),
+    detach: (id: string) => void undistortSeam.detached.push(id),
   };
   const rawPipes = { acquire: () => ({ release: () => {} }) };
   const session = mirrorLinkSession(
@@ -644,6 +670,7 @@ async function harness(
     triple,
     flipSeam,
     broker,
+    undistortSeam,
   };
 }
 
@@ -1959,7 +1986,7 @@ describe("triangle window sync", () => {
 describe("triangle flip", () => {
   it("builds one flip pipe per eye, pushes OK anchors, retires on stop", async () => {
     const h = await harness({
-      state: { scan_mode: "triangle", ring_reader: true },
+      state: { scan_mode: "triangle", ring_reader: true, rectify: false },
     });
     expect(h.broker.connect).toHaveBeenCalledWith("camera/SL/convert");
     await h.call("startScan");
@@ -2986,5 +3013,224 @@ describe("nits", () => {
     });
     await h.tick();
     expect(h.tele.perf.trajectory.lateness_us).toBe(4);
+  });
+});
+
+describe("sawtooth + exposure phase", () => {
+  const LR = ["L", "R"];
+
+  it("sawtooth: period T, two samples at 0 / Tf, one marker inside Tf, no flip bricks", async () => {
+    const h = await harness({
+      state: { scan_mode: "sawtooth", ring_reader: true },
+    });
+    expect(await h.call("startScan")).toBe(true);
+    await settle();
+    const spec = h.traj().spec;
+    expect(spec.periodUs).toBe(100_000);
+    expect(spec.step).toBe(false);
+    expect(spec.samples.map((s) => s.tOffsetUs)).toEqual([0, 99_000]);
+    expect(spec.markers).toEqual([
+      { tOffsetUs: 4_950, pulseUs: 89_100, cameras: LR },
+    ]);
+    expect(h.flipSeam.attached).toHaveLength(0);
+    expect(h.session.state.flipPipes).toEqual({ L: null, R: null });
+    expect(h.tele.scan.mode).toBe("sawtooth");
+    expect(h.tele.scan_path_closed).toBe(false);
+  });
+
+  it("the Sweep Window is the sawtooth's own (saw_window): live, clamped, the triangle's untouched", async () => {
+    const h = await harness({ state: { scan_mode: "sawtooth" } });
+    await h.call("startScan");
+    await settle();
+    await h.setState("saw_window", [0.5, 2]);
+    expect(h.session.state.saw_window).toEqual([0.5, 0.95]);
+    expect(h.session.state.tri_window_rise).toEqual([0.05, 0.95]);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(h.traj().replaced).toHaveLength(1);
+    expect(h.traj().replaced[0]!.markers).toEqual([
+      { tOffsetUs: 49_500, pulseUs: 44_550, cameras: LR },
+    ]);
+    // A triangle window edit does not move the sawtooth's.
+    await h.setState("tri_window_rise", [0.2, 0.3]);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle();
+    expect(h.traj().replaced.at(-1)!.markers![0]!.tOffsetUs).toBe(49_500);
+  });
+
+  it("triangle → sawtooth while scanning restarts the run and retires the flips", async () => {
+    const h = await harness({ state: { scan_mode: "triangle" } });
+    await h.call("startScan");
+    await settle();
+    expect(h.flipSeam.attached).toHaveLength(2);
+    await h.setState("scan_mode", "sawtooth");
+    await settle(30);
+    expect(ctl.trajectories).toHaveLength(2);
+    expect(h.traj().spec.periodUs).toBe(100_000);
+    expect(h.flipSeam.detached).toHaveLength(2);
+    expect(h.session.state.flipPipes).toEqual({ L: null, R: null });
+  });
+
+  it("φ delays every marker by φ/2π of the period; φ = π swaps the triangle's anchor flags", async () => {
+    const h = await harness({
+      state: { scan_mode: "triangle", scan_phase: Math.PI, rectify: false },
+    });
+    await h.call("startScan");
+    await settle();
+    expect(h.traj().spec.markers).toEqual([
+      { tOffsetUs: 105_000, pulseUs: 90_000, cameras: LR },
+      { tOffsetUs: 5_000, pulseUs: 90_000, cameras: LR },
+    ]);
+    h.traj().push({ marker: 0, status: "OK", tExposure: 5n });
+    h.traj().push({ marker: 1, status: "OK", tExposure: 9n });
+    expect(
+      h.flipSeam.pools["camera/SL/convert/flip"]!.map((a) => a.flip),
+    ).toEqual([true, false]);
+  });
+
+  it("a live phase change re-uploads (no restart) and moves the drawn window", async () => {
+    const h = await harness();
+    await h.call("startScan");
+    await settle();
+    const before = { ...h.tele.scan_window_px[0][0] };
+    await h.setState("scan_phase", Math.PI / 2);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(h.traj().replaced).toHaveLength(1);
+    expect(h.traj().replaced[0]!.markers![0]!.tOffsetUs).toBe(25_000);
+    expect(ctl.trajectories).toHaveLength(1);
+    // The exposed arc starts a quarter revolution later: (a, 0) → (0, a).
+    expect(before.x).toBeCloseTo(0.5 * (Math.PI / 180) * 1000, 9);
+    expect(h.tele.scan_window_px[0][0].x).toBeCloseTo(0, 9);
+    expect(h.tele.scan_window_px[0][0].y).toBeCloseTo(
+      0.5 * (Math.PI / 180) * 1000,
+      9,
+    );
+  });
+
+  it("clamps the phase into [0, 2π]", async () => {
+    const h = await harness();
+    await h.setState("scan_phase", 9);
+    expect(h.session.state.scan_phase).toBe(2 * Math.PI);
+    await h.setState("scan_phase", -1);
+    expect(h.session.state.scan_phase).toBe(0);
+  });
+});
+
+describe("rectification", () => {
+  const nominalH = (side: "L" | "R", center: Point2d) => {
+    const a = scanAngles(center, { x: 0, y: 0 }, BASELINE, Infinity, 0);
+    return Array.from(side === "L" ? conv.A2H.L(a.l) : conv.A2H.R(a.r));
+  };
+  const readerShm = () =>
+    (ctl.workers.at(-1)!.init.pipes as Array<{ shmName: string }>).map(
+      (p) => p.shmName,
+    );
+  const RECT = { L: "camera/SL/undistort", R: "camera/SR/undistort" };
+
+  it("default on: one homography pipe per eye, ONE nominal H per side, re-pushed when the center pose moves", async () => {
+    const h = await harness({ state: { ring_reader: true } });
+    expect(h.session.state.rectify).toBe(true);
+    expect(h.undistortSeam.attached.filter((a) => a.homography)).toEqual([
+      { src: "camera/SL/convert", id: RECT.L, homography: true },
+      { src: "camera/SR/convert", id: RECT.R, homography: true },
+    ]);
+    expect(h.state.rectifyPipes).toEqual(RECT);
+    expect(ctl.hPushes.map((p) => p.id)).toEqual([RECT.L, RECT.R]);
+    expect(ctl.hPushes[0]!.hostNs).toBe(ctl.hostNs);
+    expect(ctl.hPushes[0]!.h).toEqual(nominalH("L", { x: 0, y: 0 }));
+    expect(ctl.hPushes[1]!.h).toEqual(nominalH("R", { x: 0, y: 0 }));
+    // The reader reads what the views show.
+    expect(readerShm()).toEqual([`/fv.${RECT.L}`, `/fv.${RECT.R}`]);
+    // A pattern-shape edit leaves the nominal pose where it was.
+    await h.setState("scan_amp", 0.9);
+    expect(ctl.hPushes).toHaveLength(2);
+    // A steer moves it: re-pushed from the new center.
+    await h.call("steer", { x: 20, y: -10 });
+    await settle();
+    expect(ctl.hPushes).toHaveLength(4);
+    expect(ctl.hPushes[2]!.h).toEqual(nominalH("L", { x: 0.02, y: -0.01 }));
+    expect(ctl.hPushes[3]!.h).toEqual(nominalH("R", { x: 0.02, y: -0.01 }));
+    // So does a verge.
+    await h.setState("verge", 0.01);
+    expect(ctl.hPushes).toHaveLength(6);
+  });
+
+  it("uncalibrated: no rectify pipes, nothing pushed", async () => {
+    const h = await harness({ calibrated: false });
+    expect(h.undistortSeam.attached).toHaveLength(0);
+    expect(ctl.hPushes).toHaveLength(0);
+    expect(h.session.state.rectifyPipes).toEqual({ L: null, R: null });
+  });
+
+  it("toggle off retires consumers first (views, then the reader); on again rebuilds", async () => {
+    const h = await harness({ state: { ring_reader: true } });
+    const seen: Array<{ id: string; views: unknown; reader: boolean }> = [];
+    h.undistortSeam.detach = (id: string) =>
+      void seen.push({
+        id,
+        views: { ...h.session.state.rectifyPipes },
+        reader: ctl.workers.some((w) =>
+          (w.init.pipes as Array<{ shmName: string }>).some(
+            (p) => p.shmName === `/fv.${id}`,
+          ),
+        ),
+      });
+    await h.setState("rectify", false);
+    await settle();
+    expect(seen).toEqual([
+      { id: RECT.L, views: { L: null, R: null }, reader: false },
+      { id: RECT.R, views: { L: null, R: null }, reader: false },
+    ]);
+    expect(h.undistortSeam.unadvertised).toEqual([RECT.L, RECT.R]);
+    expect(h.state.rectifyPipes).toEqual({ L: null, R: null });
+    expect(readerShm()).toEqual(["/fv.camera/SL/convert", "/fv.camera/SR/convert"]);
+    await h.setState("rectify", true);
+    await settle();
+    expect(h.state.rectifyPipes).toEqual(RECT);
+    expect(ctl.hPushes).toHaveLength(4); // a fresh pipe gets its H again
+    expect(readerShm()).toEqual([`/fv.${RECT.L}`, `/fv.${RECT.R}`]);
+  });
+
+  it("triangle flips chain on the rectify pipe; toggling rectify mid-scan re-chains them on the raw pipe", async () => {
+    const h = await harness({ state: { scan_mode: "triangle" } });
+    await h.call("startScan");
+    await settle();
+    expect(h.flipSeam.attached.map((a) => a.src)).toEqual([RECT.L, RECT.R]);
+    expect(h.broker.connect).toHaveBeenCalledWith(RECT.L); // its spec, read
+    expect(h.state.flipPipes).toEqual({
+      L: "camera/SL/convert/flip",
+      R: "camera/SR/convert/flip",
+    });
+    const flipsGoneAtRetire: string[][] = [];
+    h.undistortSeam.detach = (_id: string) =>
+      void flipsGoneAtRetire.push([...h.flipSeam.detached]);
+    await h.setState("rectify", false);
+    await settle();
+    expect(flipsGoneAtRetire[0]).toEqual([
+      "camera/SL/convert/flip",
+      "camera/SR/convert/flip",
+    ]);
+    expect(h.flipSeam.attached.slice(2).map((a) => a.src)).toEqual([
+      "camera/SL/convert",
+      "camera/SR/convert",
+    ]);
+    expect(h.state.flipPipes).toEqual({
+      L: "camera/SL/convert/flip",
+      R: "camera/SR/convert/flip",
+    });
+    expect(h.tele.scan).not.toBeNull(); // the scan keeps running
+  });
+
+  it("teardown retires the rectify pipes after the reader, before the center undistort", async () => {
+    const h = await harness({ state: { ring_reader: true } });
+    h.session.unsubscribe(h.server);
+    await settle(30);
+    expect(h.undistortSeam.detached).toEqual([
+      RECT.L,
+      RECT.R,
+      "camera/SC/undistort",
+    ]);
+    expect(h.session.state.rectifyPipes).toEqual({ L: null, R: null });
   });
 });

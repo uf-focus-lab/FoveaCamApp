@@ -8,8 +8,9 @@ own rate paints a **dashed ring** in every fovea frame: the gaps in the ring are
 the source's off-periods, so the ring itself is the decoded signal. Use it to
 read a free-running optical transmitter, or simply to see a blink pattern you
 cannot resolve frame by frame. The **Scan Pattern** pane also offers an ellipse,
-a straight line, and a triangle sweep that runs out and back along a line, which
-takes two frames per cycle, one each way (see *To scan*).
+a straight line, a triangle sweep that runs out and back along a line, which
+takes two frames per cycle, one each way, and a sawtooth sweep that only runs
+out and snaps back, one frame per cycle (see *To scan*).
 
 **Prerequisites:** a full calibration present (see [Calibration](./calibration.md))
 and all three cameras connected (see [Manage Cameras](./manage-cameras.md)). On
@@ -21,11 +22,13 @@ and the center view falls back to the raw, distorted image.
 Three live columns sit across the top:
 
 - **Left Fovea** (cyan) — the left fovea view, a one-line ring readout, and a
-  voltage bar. The view is the raw camera image, deliberately *not* straightened:
-  a frame that integrates a stretch of the scan has no single mirror position to
-  straighten it against, and the un-straightened path is what you are here to
-  read. (In triangle mode every second frame arrives flipped upright — see
-  *To scan*.) The readout row appears only with **Ring Reader** on (see
+  voltage bar. With **Rectify** on (the default, drawer's right column) the view
+  is straightened into the wide view's frame using where the mirror is *aimed* —
+  the scan's center — not where it happens to be during the frame: a frame that
+  integrates a stretch of the scan has no single mirror position, so one fixed
+  warp, the scan center's, applies to the whole frame. Turn **Rectify** off to
+  see the raw sensor image. (In triangle mode every
+  second frame arrives flipped upright — see *To scan*.) The readout row appears only with **Ring Reader** on (see
   *Reading the emitter*). The voltage bar draws the scan path the mirror is
   commanded to follow, with the crosshair on the path's center.
 - **Center Wide** (orange) — the wide view you steer on. It carries a crosshair
@@ -42,7 +45,9 @@ A pull-up **drawer** along the bottom holds four columns, left to right: the
 mirror controls (**Verge Distance**, **Vertical Shift**); the **Auto Vergence**
 loop with its PID sliders; the **Scan Pattern** pane (the shape of the scan and
 where along it the cameras expose); and the **Gain** slider, **Scan Frequency**,
-the **Ring Reader** switch and a **Status** row repeating the scan readout.
+**Scan Phase**, the **Ring Reader** and **Rectify** switches and a **Status** row
+repeating the scan readout. If **Rectify** reads On but the views stay raw (no
+calibration), its hover says *Unavailable*.
 Click the tab at the bottom edge to open it — `` Ctrl-` `` toggles it from the
 keyboard — then drag the grips between the columns to resize them.
 
@@ -131,7 +136,8 @@ start, solid while it runs — and the stretches drawn thicker are the parts the
 cameras actually expose.
 
 1. Pick a **Mode**: **Ellipse** (a closed loop — the circle, an ellipse or a
-   straight line) or **Triangle** (a straight sweep out and back).
+   straight line), **Triangle** (a straight sweep out and back) or
+   **Sawtooth** (a straight sweep out only, then a snap back).
 2. Point the scan's main axis. Either drag the **Axis** slider (degrees, `0` is
    the wide view's horizontal), or press on the **axis handle** — the dot at the
    end of the spoke from the scan center — and drag it around on the
@@ -146,7 +152,7 @@ cameras actually expose.
    the path really is. A handle pushed off the edge of the frame cannot be
    grabbed; use the **Axis** slider then.
 3. Set **Amplitude** (0–2°): the radius along the axis for the ellipse, half the
-   sweep for the triangle.
+   sweep for the triangle and the sawtooth.
 4. Shape it per mode:
    - **Ellipse** — **Ratio** is the width across the axis relative to the
      length along it: `1.00` is a circle, smaller values flatten it into an
@@ -170,6 +176,14 @@ cameras actually expose.
      the exposure override does*) the **Falling Window** readout ends in
      `(timed: rising length)`: both frames then expose for as long as the
      rising window, whatever the falling slider's end says.
+   - **Sawtooth** — the mirrors sweep from one end of the axis toward the
+     handle once per **Scan Frequency** period, then snap back to the start as
+     fast as the controller allows (the last millisecond of the period), so the
+     cameras take one frame per period, always swept the same way — nothing is
+     flipped. **Sweep Window** sets what part of the forward sweep is exposed,
+     in milliseconds within that sweep (the period minus the 1 ms snap back);
+     the default leaves a little settling time after the snap back. It is the
+     sawtooth's own setting: the triangle's windows are not affected.
 5. Press **Start Scan** (it stays disabled until the three cameras are leased —
    hover the row to see what it is waiting for). The path goes solid and the
    status line next to the button — repeated in the drawer's **Status** row —
@@ -177,8 +191,17 @@ cameras actually expose.
    ms` (mode, frequency, period, exposure window) or `triangle · 10.0 Hz · 200.0
    ms · 5.0–95.0 + 105.0–195.0 ms` (the two windows, timed within the doubled
    period). Hover it for the trigger bookkeeping.
-6. Adjust anything while it runs. Axis, amplitude, ratio, the windows, aiming
-   and the vergence controls take effect without interrupting the scan;
+
+   **Scan Phase** (drawer's right column, under **Scan Frequency**, 0–2π rad)
+   delays every exposure by that angle of the period (2π = one full period) — the status line's
+   windows move with it, and so do the thick stretches on the path. At high
+   frequency the mirrors trail behind the command; raise **Scan Phase** until
+   the frames show the stretch you meant. Right-click resets it to `0.00 rad`.
+   In triangle mode a delay that moves a window past the turnaround also moves
+   which of the two frames is flipped.
+6. Adjust anything while it runs. Axis, amplitude, ratio, the windows,
+   **Scan Phase**, aiming and the vergence controls take effect without
+   interrupting the scan;
    changing **Mode** or **Scan Frequency** restarts it on the new period — unless
    the controller's clock link has lapsed meanwhile: the scan then stops (*idle —
    stopped*) until the clock recovers, and you press **Start Scan** again. The
@@ -260,13 +283,14 @@ when to press Start).
 
 ### Reading the emitter
 
-The **Ring Reader** switch in the drawer's right column (under **Scan Frequency**, above
-**Status**) turns the decoder on. It is **off by default** — it reads every fovea frame on
+The **Ring Reader** switch in the drawer's right column (under **Scan Phase**, above
+**Rectify**) turns the decoder on. It is **off by default** — it reads every fovea frame on
 its own worker thread, so it is only worth paying for when you are actually reading an
 emitter. It becomes available once the cameras are leased.
 
-The reader needs a closed path: on the line (**Ratio** `0`) and the **Triangle** pattern
-there is no ring to find, and it reports `no ring`.
+The reader needs a closed path: on the line (**Ratio** `0`) and the **Triangle** and
+**Sawtooth** patterns there is no ring to find, and it reports `no ring`. It reads the
+same image the view shows — straightened while **Rectify** is on.
 
 With it on, and while the scan runs, MirrorLink decodes the ring in every fovea frame —
 separately for each eye — and annotates the view:
@@ -287,7 +311,7 @@ on screen:
 
 | Reason | What to do |
 |---|---|
-| `no ring` | No circular track was found — the emitter is out of frame, too dim (raise **Gain**), or the pattern is not a closed loop (a line or the triangle). |
+| `no ring` | No circular track was found — the emitter is out of frame, too dim (raise **Gain**), or the pattern is not a closed loop (a line, the triangle or the sawtooth). |
 | `no leader` | A ring, but no start marker: usually too dim or the emitter is not sending this format. |
 | `below resolution` | The message is too long for the ring you are drawing. Raise **Amplitude** (Scan Pattern pane), or shorten the emitter's message. |
 | `low contrast @ bit N` | The chips have blurred together at that point in the message — the dot is too big for the chip arc. Raise **Amplitude** (Scan Pattern pane), shorten the message, or improve focus. The hover shows the measured contrast. |
@@ -345,15 +369,14 @@ right fovea frames and the wide view — and opens the capture preview window, w
 **Save** writes them to your save directory. Each image lands as `<name>.png` or
 `<name>.tiff` (16-bit for the foveae) beside a `<name>.json` of its metadata.
 
-The fovea images are saved exactly as the camera saw them: **not** straightened against a
-mirror position, because a frame that integrated a stretch of the scan has no single one. That
-raw ring is what an offline decoder needs. For the same reason a **Triangle** frame from the
+The fovea images are saved exactly as the camera saw them: **not** straightened, whatever
+**Rectify** shows. That raw ring is what an offline decoder needs. For the same reason a **Triangle** frame from the
 return sweep is saved — and recorded — **unflipped**, even though the views show it flipped
 upside down.
 
 The JSON carries the app's state at that moment under `mirror_link`: the scan timing (or
 null if you were not scanning), the scan pattern the path is built from (`pattern`: `mode`,
-`axis_deg`, `amp_deg`, `ratio` and the exposure `windows`), what the **Ring Reader** last
+`axis_deg`, `amp_deg`, `ratio`, the exposure `windows` and `phase_rad`), what the **Ring Reader** last
 made of each eye — the circle
 it fitted, the chip width, the failure reason — the vertical shift, the verge distance,
 the baseline, and where you were aiming. So a frame that failed to decode on the rig can

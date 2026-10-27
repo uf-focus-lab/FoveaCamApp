@@ -4,10 +4,10 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Scan-pattern geometry — the ellipse / line / triangle offset around the
-// hand-aimed center, its MCU trajectory samples + trigger markers, the exposure
-// windows, and the per-eye angles an offset resolves to. Pure + Vue-free
-// (unit-tested).
+// Scan-pattern geometry — the ellipse / line / triangle / sawtooth offset
+// around the hand-aimed center, its MCU trajectory samples + trigger markers
+// (phase-shifted), the exposure windows, and the per-eye angles an offset
+// resolves to. Pure + Vue-free (unit-tested).
 // spec: docs/spec/mirror-link.md#scan-patterns
 
 import type { Point2d } from "core/Geometry";
@@ -17,8 +17,27 @@ import type { ScanMode, ScanWindow } from "./contract";
 
 /** Scan frequency slider range (Hz) — the UI, the contract default, and the
  *  session all read this one pair. The BASE frequency: one ellipse revolution,
- *  or one triangle sweep. */
+ *  one triangle sweep, or one sawtooth forward sweep plus its retrace. */
 export const SCAN_HZ_RANGE = { min: 1, max: 100 } as const;
+
+/** Every scan pattern family, in the pane's order. */
+export const SCAN_MODES: readonly ScanMode[] = [
+  "ellipse",
+  "triangle",
+  "sawtooth",
+];
+
+/** Whether `m` names a scan pattern family. */
+export const isScanMode = (m: unknown): m is ScanMode =>
+  (SCAN_MODES as readonly unknown[]).includes(m);
+
+/** Scan phase slider range (radians): how far along the period the exposure
+ *  markers are delayed. 2π ≡ 0. */
+export const SCAN_PHASE_RANGE = { min: 0, max: 2 * Math.PI } as const;
+
+/** The sawtooth's retrace (µs): the +a → −a return after each forward sweep
+ *  (spec §scan-patterns). */
+export const SAWTOOTH_RETRACE_US = 1000;
 
 /** Scan amplitude slider range, in degrees: the ellipse's semi-major radius,
  *  the triangle's half sweep. */
@@ -83,10 +102,24 @@ export function sweepUs(hz: number): number {
   return Math.round(1e6 / hz);
 }
 
-/** The trajectory PERIOD in µs: T for the ellipse, 2T for the triangle (one
- *  rising + one falling sweep). */
+/** The trajectory PERIOD in µs: T for the ellipse and the sawtooth, 2T for
+ *  the triangle (one rising + one falling sweep). */
 export function patternPeriodUs(mode: ScanMode, hz: number): number {
   return mode === "triangle" ? 2 * sweepUs(hz) : sweepUs(hz);
+}
+
+/** The sawtooth's FORWARD sweep Tf in µs: the period T minus
+ *  {@link SAWTOOTH_RETRACE_US}, never below half the period. */
+export function sawtoothSweepUs(hz: number): number {
+  const T = sweepUs(hz);
+  return Math.max(T - SAWTOOTH_RETRACE_US, Math.ceil(T / 2));
+}
+
+/** The SLOPE an exposure window's fractions are of (µs): the period T for the
+ *  ellipse, each sweep T for the triangle, the forward sweep Tf for the
+ *  sawtooth. */
+export function slopeUs(mode: ScanMode, hz: number): number {
+  return mode === "sawtooth" ? sawtoothSweepUs(hz) : sweepUs(hz);
 }
 
 /** The triangle wave over one 2T period: −1 at phase 0, +1 at 0.5, back to −1
@@ -96,13 +129,28 @@ function triangleWave(phase01: number): number {
   return p < 0.5 ? -1 + 4 * p : 3 - 4 * p;
 }
 
+/** The sawtooth over one period: −1 → +1 linearly over the forward share
+ *  `forward` of it, then linearly back to −1 over the rest (the retrace). */
+function sawtoothWave(phase01: number, forward: number): number {
+  const p = phase01 - Math.floor(phase01); // [0, 1)
+  if (p < forward) return -1 + (2 * p) / forward;
+  return 1 - (2 * (p - forward)) / (1 - forward);
+}
+
+/** The sawtooth's forward share of its period, Tf / T (1 without `hz`). */
+const sawtoothForward = (hz: number | undefined): number =>
+  hz === undefined ? 1 : sawtoothSweepUs(hz) / sweepUs(hz);
+
 /**
  * The scan OFFSET at `phase01` ∈ [0,1) of the pattern's own period, in RADIANS
  * in the wide angular frame (`θ = axisDeg`, `a = radians(ampDeg)`):
  *
  * - ellipse: `R(θ) · (a cos 2πφ, ratio · a sin 2πφ)` — ratio 1 the circle,
  *   0 a sinusoidal line along the axis;
- * - triangle: `R(θ) · (s(φ), 0)` with `s` the −a → +a → −a triangle over 2T.
+ * - triangle: `R(θ) · (s(φ), 0)` with `s` the −a → +a → −a triangle over 2T;
+ * - sawtooth: `R(θ) · (s(φ), 0)` with `s` −a → +a over the forward sweep Tf,
+ *   then back to −a over the retrace — `hz` sets that split (the retrace is a
+ *   fixed time).
  *
  * Zero amplitude ⇒ `{0, 0}` (the idle pose).
  */
@@ -112,11 +160,17 @@ export function patternOffset(
   axisDeg: number,
   ampDeg: number,
   ratio: number,
+  hz?: number,
 ): Point2d {
   const a = ampDeg * DEG;
   if (a === 0) return { x: 0, y: 0 };
   if (mode === "triangle")
     return rotate({ x: a * triangleWave(phase01), y: 0 }, axisDeg);
+  if (mode === "sawtooth")
+    return rotate(
+      { x: a * sawtoothWave(phase01, sawtoothForward(hz)), y: 0 },
+      axisDeg,
+    );
   const phi = 2 * Math.PI * phase01;
   const r = Math.min(
     Math.max(ratio, SCAN_RATIO_RANGE.min),
@@ -138,7 +192,9 @@ export type PatternSample = { tOffsetUs: number; offset: Point2d };
  *   geometry agree exactly);
  * - triangle: exactly TWO — `t = 0: −a`, `t = T: +a`. The MCU's linear
  *   interpolation, wrapping last → first across the period boundary, IS the
- *   triangle (`step` stays false).
+ *   triangle (`step` stays false);
+ * - sawtooth: exactly TWO — `t = 0: −a`, `t = Tf: +a`; the same wrap from the
+ *   last sample back to the first, over `T − Tf`, IS the retrace.
  */
 export function patternSamples(
   mode: ScanMode,
@@ -155,6 +211,19 @@ export function patternSamples(
       {
         tOffsetUs: T,
         offset: patternOffset(mode, 0.5, axisDeg, ampDeg, ratio),
+      },
+    ];
+  }
+  if (mode === "sawtooth") {
+    const Tf = sawtoothSweepUs(hz);
+    return [
+      {
+        tOffsetUs: 0,
+        offset: patternOffset(mode, 0, axisDeg, ampDeg, ratio, hz),
+      },
+      {
+        tOffsetUs: Tf,
+        offset: patternOffset(mode, Tf / P, axisDeg, ampDeg, ratio, hz),
       },
     ];
   }
@@ -232,14 +301,16 @@ export type WindowState = {
   tri_window_rise: ScanWindow;
   tri_window_fall: ScanWindow;
   tri_window_sync: boolean;
+  saw_window: ScanWindow;
 };
 
 /** The windows the markers are built from, in marker order and clamped: the
- *  ellipse's one, or the triangle's rising + falling pair (the falling one
- *  MIRRORS the rising one while `tri_window_sync` is on, whatever the state
- *  holds). */
+ *  ellipse's one, the sawtooth's one (`saw_window`), or the triangle's
+ *  rising + falling pair (the falling one MIRRORS the rising one while
+ *  `tri_window_sync` is on, whatever the state holds). */
 export function activeWindows(mode: ScanMode, w: WindowState): ScanWindow[] {
   if (mode === "ellipse") return [clampWindow(w.scan_window)];
+  if (mode === "sawtooth") return [clampWindow(w.saw_window)];
   const rise = clampWindow(w.tri_window_rise);
   return [rise, w.tri_window_sync ? rise : clampWindow(w.tri_window_fall)];
 }
@@ -250,9 +321,10 @@ export type WindowMarker = { tOffsetUs: number; pulseUs: number };
 
 /**
  * The trajectory markers for `windows` (in marker order, from
- * {@link activeWindows}): marker k starts at `slopeStart_k + w0 · T` and pulses
- * `(w1 − w0) · T`, with `T` the sweep. Ellipse: ONE marker, slope start 0.
- * Triangle: marker 0 (rising) at `w0_rise · T`, marker 1 (falling) at
+ * {@link activeWindows}), before the phase shift ({@link shiftMarkers}):
+ * marker k starts at `slopeStart_k + w0 · S` and pulses `(w1 − w0) · S`, with
+ * `S` the slope ({@link slopeUs}). Ellipse and sawtooth: ONE marker, slope
+ * start 0. Triangle: marker 0 (rising) at `w0_rise · T`, marker 1 (falling) at
  * `T + w0_fall · T`; a missing falling window reuses the rising one.
  */
 export function windowMarkers(
@@ -260,27 +332,52 @@ export function windowMarkers(
   hz: number,
   windows: readonly ScanWindow[],
 ): WindowMarker[] {
-  const T = sweepUs(hz);
+  const S = slopeUs(mode, hz);
   const one = (start: number, w: ScanWindow): WindowMarker => {
     const [w0, w1] = clampWindow(w);
-    const t0 = start + Math.round(w0 * T);
-    const t1 = start + Math.round(w1 * T);
+    const t0 = start + Math.round(w0 * S);
+    const t1 = start + Math.round(w1 * S);
     return { tOffsetUs: t0, pulseUs: Math.max(1, t1 - t0) };
   };
   const first = windows[0] ?? [0, WINDOW_MAX];
-  if (mode === "ellipse") return [one(0, first)];
-  return [one(0, first), one(T, windows[1] ?? first)];
+  if (mode !== "triangle") return [one(0, first)];
+  return [one(0, first), one(sweepUs(hz), windows[1] ?? first)];
+}
+
+/** The markers' delay (µs) for a phase `phaseRad`: `φ/2π` of the period `P`,
+ *  rounded to whole µs and wrapped into `[0, P)` (2π ≡ 0). Non-finite → 0. */
+export function phaseShiftUs(periodUs: number, phaseRad: number): number {
+  if (!Number.isFinite(phaseRad) || periodUs <= 0) return 0;
+  const d = Math.round((phaseRad / (2 * Math.PI)) * periodUs);
+  return ((d % periodUs) + periodUs) % periodUs;
+}
+
+/** Every marker delayed by {@link phaseShiftUs} and wrapped into the period —
+ *  a uniform CIRCULAR shift, so every spacing between markers (and every
+ *  pulse) is kept; a pulse may run across the period boundary. The samples
+ *  are untouched: the mirror leads the exposure by `φ/2π` of a period. */
+export function shiftMarkers<M extends WindowMarker>(
+  markers: readonly M[],
+  periodUs: number,
+  phaseRad: number,
+): M[] {
+  const d = phaseShiftUs(periodUs, phaseRad);
+  return markers.map((m) => ({
+    ...m,
+    tOffsetUs: (m.tOffsetUs + d) % periodUs,
+  }));
 }
 
 /**
- * The Timed fallback's markers (spec §exposure-windows): the camera takes ONE
- * exposure for every trigger, so every marker pulses `pulseUs` (marker 0's
- * APPLIED exposure), and each is kept inside its own slope — `tOffset =
- * max(slopeStart, min(raw tOffset, slopeStart + WINDOW_MAX·T − pulse))` — so a
- * longer pulse moves the start earlier instead of running past the slope's
- * cap. Should the pulse STILL overrun the next marker's start (circularly —
- * a pulse beyond `WINDOW_MAX·T`), it is clamped to end there and `overrun` is
- * set (the session names it in `mismatch_reason`).
+ * The Timed fallback's markers (spec §exposure-windows), from the UNSHIFTED
+ * raw markers: the camera takes ONE exposure for every trigger, so every
+ * marker pulses `pulseUs` (marker 0's APPLIED exposure), and each is kept
+ * inside its own slope `S` ({@link slopeUs}) — `tOffset = max(slopeStart,
+ * min(raw tOffset, slopeStart + WINDOW_MAX·S − pulse))` — so a longer pulse
+ * moves the start earlier instead of running past the slope's cap. Should the
+ * pulse STILL overrun the next marker's start (circularly — a pulse beyond
+ * `WINDOW_MAX·S`), it is clamped to end there and `overrun` is set (the
+ * session names it in `mismatch_reason`).
  */
 export function timedWindowMarkers(
   mode: ScanMode,
@@ -290,7 +387,7 @@ export function timedWindowMarkers(
 ): { markers: WindowMarker[]; overrun: boolean } {
   const T = sweepUs(hz);
   const P = patternPeriodUs(mode, hz);
-  const cap = Math.round(WINDOW_MAX * T);
+  const cap = Math.round(WINDOW_MAX * slopeUs(mode, hz));
   const pulse = Math.max(1, Math.round(pulseUs));
   const placed = raw.map((m, k) => {
     const slopeStart = mode === "triangle" ? k * T : 0;
@@ -329,16 +426,32 @@ function minCircularGapUs(ts: readonly number[], P: number): number {
  *  frame to whichever is nearer) and whether its frames are flipped. */
 export type FlipMarkerEdges = { startUs: number; endUs: number; flip: boolean };
 
-/** The flip markers of a trajectory's markers: marker k's start and end
- *  edges, flipped iff it is the triangle's falling marker (index 1) — the
- *  anchor rule of the session (spec §triangle-flip). */
+/** Whether a marker's frames are flipped (spec §triangle-flip): in the
+ *  triangle, iff the sweep at its window MIDPOINT is the falling one — phase
+ *  ≥ ½ of the 2T period, wherever the phase shift moved it. Never in the
+ *  other modes. */
+export function markerFlipped(
+  mode: ScanMode,
+  periodUs: number,
+  m: { tOffsetUs: number; pulseUs: number },
+): boolean {
+  if (mode !== "triangle" || periodUs <= 0) return false;
+  const mid = (m.tOffsetUs + m.pulseUs / 2) % periodUs;
+  return mid >= periodUs / 2;
+}
+
+/** The flip markers of a trajectory's markers: each marker's start and end
+ *  edges and its {@link markerFlipped} flag — the anchor rule of the session
+ *  (spec §triangle-flip). */
 export function flipEdges(
+  mode: ScanMode,
+  periodUs: number,
   markers: ReadonlyArray<{ tOffsetUs: number; pulseUs: number }>,
 ): FlipMarkerEdges[] {
-  return markers.map((m, k) => ({
+  return markers.map((m) => ({
     startUs: m.tOffsetUs,
     endUs: m.tOffsetUs + m.pulseUs,
-    flip: k === 1,
+    flip: markerFlipped(mode, periodUs, m),
   }));
 }
 
@@ -459,9 +572,9 @@ export type PathOffsets = { offsets: Point2d[]; closed: boolean };
 
 /**
  * `n` points of the pattern for DRAWING (`scan_path` / `scan_path_px`): the
- * ellipse as a closed loop over one period; a ratio-0 ellipse and the triangle
- * as the OPEN segment −a → +a along the axis (both trace that line, the
- * triangle out and back).
+ * ellipse as a closed loop over one period; a ratio-0 ellipse, the triangle
+ * and the sawtooth as the OPEN segment −a → +a along the axis (all trace that
+ * line — the triangle out and back, the sawtooth out and retraced).
  */
 export function patternPath(
   mode: ScanMode,
@@ -470,7 +583,7 @@ export function patternPath(
   ratio: number,
   n: number,
 ): PathOffsets {
-  const line = mode === "triangle" || ratio <= 0;
+  const line = mode !== "ellipse" || ratio <= 0;
   const offsets: Point2d[] = [];
   if (line) {
     const a = ampDeg * DEG;
@@ -487,8 +600,10 @@ export function patternPath(
 
 /**
  * The EXPOSED portion of the path per marker (`scan_window_px`): the offsets
- * the pattern passes through between each marker's start and end, sampled at
- * the drawn path's density (`n` points per period, at least 2 per window).
+ * the pattern passes through between each marker's start and end — at the
+ * markers' own (phase-shifted) times, wrapping across the period boundary —
+ * sampled at the drawn path's density (`n` points per period, at least 2 per
+ * window).
  */
 export function windowPaths(
   mode: ScanMode,
@@ -507,7 +622,14 @@ export function windowPaths(
     const out: Point2d[] = [];
     for (let i = 0; i < k; i++)
       out.push(
-        patternOffset(mode, p0 + (span * i) / (k - 1), axisDeg, ampDeg, ratio),
+        patternOffset(
+          mode,
+          p0 + (span * i) / (k - 1),
+          axisDeg,
+          ampDeg,
+          ratio,
+          hz,
+        ),
       );
     return out;
   });

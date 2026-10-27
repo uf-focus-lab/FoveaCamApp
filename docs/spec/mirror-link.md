@@ -2,7 +2,8 @@
 
 Developer-facing behavior spec for the `mirror-link` app: a calibrated L/C/R triple
 whose two fovea mirrors trace a fast periodic SCAN PATTERN — an ellipse (a circle at
-ratio 1, a sinusoidal line at ratio 0) or a triangular out-and-back sweep — around a
+ratio 1, a sinusoidal line at ratio 0), a triangular out-and-back sweep or a sawtooth
+(forward sweep + fast retrace) — around a
 hand-aimed center. The pattern runs on the MCU as an uploaded trajectory whose markers
 trigger both fovea exposures at exact phases, the trigger pulse being the exposure
 window. A free-running blinking source (known blink frequency) then renders as a dashed
@@ -62,9 +63,8 @@ ring-reader's on-demand shape, not disparity-scope's always-on one):
 | `win/mirror-link/pid` | the join + the three DOF controllers |
 
 The needle source is the RAW convert pipe, never a homography-undistorted one
-([§needle-geometry](./disparity-scope.md#needle-geometry)) — which is why this app needs no
-homography pipes at all (disparity-scope's exist for its stereo/composite views, not for
-the match).
+([§needle-geometry](./disparity-scope.md#needle-geometry)) — the §views rectify pipes
+exist for the operator's views and the ring reader, not for the match.
 
 **Magnification.** No zoom knob here, so the resolution order starts one tier down: the
 triple's stored `zoom_override`, then the calibration-measured fovea↔wide ratio, then 1
@@ -126,30 +126,54 @@ Every offset is radians in the WIDE angular frame, added to the center ray `A0 +
 BEFORE `inverseTriangulate` (§targeting), so both eyes trace the same pattern around the
 same scene point. `θ = scan_axis_deg` (normalized into (−180, 180]), `a =
 radians(scan_amp)`, `R(θ)` the counter-clockwise rotation (+x → +y), `T = 1/scan_hz` the
-BASE period — one ellipse revolution, one triangle sweep.
+BASE period — one ellipse revolution, one triangle sweep, one sawtooth sweep + retrace.
 
 - **Ellipse** (`scan_mode = "ellipse"`): period `T`; at phase `φ ∈ [0,1)`
   `o = R(θ) · (a cos 2πφ, r · a sin 2πφ)`, `r = scan_ratio` ∈ [0, 1]. Ratio 1 is the old
   circle (pinned by test), ratio 0 a sinusoidal line along the axis.
 - **Triangle** (`scan_mode = "triangle"`): period `2T`; `o = R(θ) · (s(φ), 0)` with `s` the
   −a → +a → −a triangle (−a at `t = 0`, +a at `t = T`). The ratio is ignored.
+- **Sawtooth** (`scan_mode = "sawtooth"`): period `T` — so `scan_hz` IS the frame rate, one
+  forward sweep per period. `o = R(θ) · (s(φ), 0)` with `s` −a → +a linearly over the
+  forward sweep `Tf = T − SAWTOOTH_RETRACE_US` (`sawtoothSweepUs`, never below `T/2`), then
+  linearly back to −a over the retrace. `SAWTOOTH_RETRACE_US = 1000`: the controller's
+  120 Hz hardware low-pass dominates anything shorter — a ramp under ~1 ms is
+  indistinguishable from a step at the mirror, and a step through that filter is the
+  Mirrorcle-designed point-to-point move — so 1 ms IS "as fast as possible" and keeps the
+  MCU table a plain two-sample lerp. At `SCAN_HZ_RANGE.max` (T = 10 ms) `Tf` = 9 ms. The
+  ratio is ignored; nothing is flipped (one sweep direction).
 
-`patternOffset(mode, φ, θ, amp, ratio)` is the one geometry function; `patternPeriodUs`
+`patternOffset(mode, φ, θ, amp, ratio, hz)` is the one geometry function (`hz` sets the
+sawtooth's forward/retrace split); `patternPeriodUs`
 gives the MCU period in WHOLE µs (`sweepUs(hz) = round(1e6/hz)`, the triangle exactly twice
-it, so its second marker sits on the same grid). `patternSamples` turns a pattern into
+it, so its second marker sits on the same grid). `slopeUs(mode, hz)` is what a window's
+fractions are OF: `T` for the ellipse and each triangle sweep, `Tf` for the sawtooth — every
+"fraction of the sweep" computation goes through it. `patternSamples` turns a pattern into
 trajectory samples: the ellipse as 128 samples at `tOffsetUs = round(k·P/128)`, each offset
 at the phase of its OWN rounded time (the MCU clock and the geometry agree exactly); the
 triangle as exactly TWO — `t = 0: −a`, `t = T: +a` — because the MCU's linear interpolation,
-wrapping last → first across the period boundary, IS the triangle (`step` stays false).
+wrapping last → first across the period boundary, IS the triangle (`step` stays false); the
+sawtooth as exactly TWO — `t = 0: −a`, `t = Tf: +a` — the same wrap, over `T − Tf`, IS the
+retrace.
 `scanAngles(A0, offset, baseline, distance, shiftRad)` composes the per-eye angles (zero
-offset = the idle pose). Zero amplitude degenerates to the idle pose in both modes.
+offset = the idle pose). Zero amplitude degenerates to the idle pose in every mode.
+
+**Phase.** `scan_phase` (rad, `SCAN_PHASE_RANGE` = [0, 2π], default 0) delays EVERY marker
+by `phaseShiftUs = round(φ/2π · P)`: `tOffset' = (tOffset + shift) mod P` (`shiftMarkers`),
+applied after the raw / Timed marker computation. A uniform circular shift keeps every
+spacing invariant (end-to-end spacings, flip edge gaps, pulses); a pulse may run across the
+period boundary and the marker order may wrap — the firmware fires markers by index and
+their crossings independently, so neither matters. The samples and the drawn path are
+untouched: the mirror LEADS the exposure by `φ/2π` of a period, the knob that cancels the
+mirror's lag behind the command at high scan rates. 2π ≡ 0.
 
 **Drawn geometry.** `patternPath` gives `SCAN_PATH_SAMPLES` (48) points for drawing: the
-ellipse as a closed loop, a ratio-0 ellipse and the triangle as the OPEN segment −a → +a
-along the axis. Through the exact chain they become `scan_path` (volts per eye, clamped to
+ellipse as a closed loop, a ratio-0 ellipse, the triangle and the sawtooth as the OPEN
+segment −a → +a along the axis. Through the exact chain they become `scan_path` (volts per eye, clamped to
 the controller envelope like every commanded pose) and, projected with `A2P.C` of the
 center ray, `scan_path_px`. `windowPaths` gives the EXPOSED stretch per marker
-(`scan_window_px`, one polyline each, sampled at the path's density — the APPLIED windows:
+(`scan_window_px`, one polyline each, sampled at the path's density at the markers' own
+PHASE-SHIFTED times, so the drawn arc moves along the path with `scan_phase` — the APPLIED windows:
 in the Timed fallback the equal, slope-clamped pulses of §exposure-windows, republished
 on their own whenever the applied exposure moves: arm, retime, disarm),
 `scan_center_px = A2P.C(A0 + pan)` is the path's center, and `axis_handle_px =
@@ -162,7 +186,7 @@ rule. Uncalibrated (no wide undistort) the px fields are empty / `{0,0}` (the ov
 the handle on it); `scan_path` and `scan_path_closed` are still published (no triple at
 all: empty, `false`). All of them are republished on EVERY input that moves or reshapes
 the pattern — `steer`, `setAxis`, `verge`, `shift`, `baseline`, a vergence write-back,
-`scan_amp`, `scan_ratio`, `scan_axis_deg`, every window key, `tri_window_sync`,
+`scan_amp`, `scan_ratio`, `scan_axis_deg`, `scan_phase`, every window key, `tri_window_sync`,
 `scan_mode`, `scan_hz`, activation — and never per tick.
 
 **Axis drag.** `setAxis(px)` maps the pixel through `undistort.angular` and sets
@@ -172,7 +196,8 @@ previous axis. The pane slider writes the state directly.
 
 **Sanitizing.** Every pattern key is clamped by its watch and the clamped value written
 back (`scan_amp` to `SCAN_AMP_RANGE` [0, 2] — non-finite → 0, `scan_ratio` to [0, 1],
-`scan_axis_deg` normalized, every window through `clampWindow`, an unknown `scan_mode` →
+`scan_axis_deg` normalized, `scan_phase` to [0, 2π] — non-finite → 0, every window through
+`clampWindow`, a `scan_mode` outside `SCAN_MODES` (ellipse | triangle | sawtooth) →
 `ellipse`), so the drawer never shows a value the scan does not run. Windows compare with
 a float tolerance (`sameWindowValue`, 1e-9 per end), so a clamp's ULP nudge
 (§exposure-windows) is never written back as a "change".
@@ -276,7 +301,8 @@ calibration lapsed — press Start once it recovers` (a period change or the cap
 restart on a lapsed clock, below). Both kinds are LATCHED — never re-evaluated — until the next Start or Stop (a
 successful Start publishes null; Stop clears it unconditionally).
 
-**Period change** — `scan_hz` or `scan_mode` while active changes the trajectory period,
+**Period change** — `scan_hz` or `scan_mode` while active changes the trajectory period (a
+mode change is always treated as one, even ellipse ↔ sawtooth at the same `T`),
 which `replace` cannot swap: the op chain FIRST re-checks the run — a table that is no
 longer `running` (a detach whose notice is still queued behind the restart) aborts with
 the run-end reason, and an uncalibrated controller clock aborts with `controller clock
@@ -299,7 +325,8 @@ returns to the center — and BEFORE `triple` clears + `releaseLeases` — the r
 Source: `scan.ts` (windows → markers) + `exposure.ts` (camera timing; pure over a
 `Camera`-shaped seam, unit-tested with a fake — `mirror-link-exposure.test.ts`).
 
-**Windows.** Each window `[w0, w1]` is a fraction of its SLOPE (`T`), clamped by
+**Windows.** Each window `[w0, w1]` is a fraction of its SLOPE (`slopeUs`: `T`, or the
+forward sweep `Tf` for the sawtooth), clamped by
 `clampWindow` to `0 ≤ w0 < w1 ≤ WINDOW_MAX = 0.95` with `w1 − w0 ≥ WINDOW_MIN = 0.005`
 (the pane's step; an inverted pair is swapped, a too-short one grows its end — or its start
 at the cap). The growth is float-safe: `(a + 0.005) − a` lands a hair below 0.005 for most
@@ -308,15 +335,21 @@ WINDOW_MIN` holds exactly (the pane's `gapEdge` rule), and the result passes its
 (pinned over every 0.005-grid position). The cap keeps the trigger line released and the capture engine idle before
 the next marker (the firmware fires a marker only on an idle engine, else pushes BUSY) and
 leaves the camera its readout gap. `activeWindows(mode, state)` picks them in marker order:
-the ellipse's `scan_window`; the triangle's `tri_window_rise` and — while
+the ellipse's `scan_window`; the sawtooth's ONE window, its own `saw_window` (on the
+forward sweep toward the handle; the default `[0.05, 0.95]` gives the retrace's settle a
+5 % lead — never shared with the triangle, so editing one mode's window leaves the other's
+alone); the triangle's `tri_window_rise` and — while
 `tri_window_sync` is on, whatever the state holds — the rising window again for the fall.
 
 **Markers.** `windowMarkers` turns window `k` into one trajectory marker,
-`t_offset_us = slopeStart_k + round(w0·T)`, `pulse_us = round(w1·T) − round(w0·T)`, cameras
-L|R: the ellipse's ONE marker at slope start 0; the triangle's marker 0 (rising) at
+`t_offset_us = slopeStart_k + round(w0·S)`, `pulse_us = round(w1·S) − round(w0·S)` (`S` the
+slope), cameras L|R: the ellipse's ONE marker at slope start 0; the sawtooth's ONE marker
+at `w0·Tf`, ending inside `Tf` (before the retrace); the triangle's marker 0 (rising) at
 `w0_rise·T` and marker 1 (falling) at `T + w0_fall·T`. Every window ends before the next
 marker by construction (in TriggerWidth; the Timed fallback's equal pulses are placed by
-`timedWindowMarkers`, below).
+`timedWindowMarkers`, below). Then every marker is delayed by the phase (`shiftMarkers`,
+§scan-patterns) — the MCU, `scan.windows` and the drawn windows all carry the SHIFTED
+markers.
 
 **Sync.** The session ENFORCES it (the pane only disables the falling slider): while
 `tri_window_sync` is on every `tri_window_rise` write is copied into `tri_window_fall`
@@ -354,10 +387,11 @@ differ) — and the firmware's per-marker strobe timeout matches what the camera
 shorter falling pulse would time out on a longer exposure). With unequal, unsynced
 triangle windows the falling marker would then expose the RISING window's length from its
 own start, which can run past its slope into the next rising trigger, so
-`timedWindowMarkers` keeps each marker inside its slope: `tOffset = max(slopeStart,
-min(slopeStart + w0·T, slopeStart + WINDOW_MAX·T − pulse))` (the start moves earlier,
+`timedWindowMarkers` keeps each marker inside its slope (`S`, on the UNSHIFTED markers —
+the phase shift follows): `tOffset = max(slopeStart,
+min(slopeStart + w0·S, slopeStart + WINDOW_MAX·S − pulse))` (the start moves earlier,
 never before the slope start). A pulse that STILL overruns the next marker's start
-(circularly — only a pulse longer than `WINDOW_MAX·T`, e.g. a camera minimum exposure
+(circularly — only a pulse longer than `WINDOW_MAX·S`, e.g. a camera minimum exposure
 above it) is clamped to end there and `mismatch_reason` names `Timed exposure would run
 into the next trigger`. The drawn `scan_window_px` and `scan.windows` show those applied,
 clamped pulses. In TriggerWidth nothing is written and each marker keeps its own pulse.
@@ -384,15 +418,15 @@ as lines the session reports once.
 `frame_rate_range.max`; re-read on every Timed retime. The scan still runs, `mismatch`
 says why it cannot run as asked):
 
-- **Trigger rate.** Each camera triggers once per sweep T in both patterns, so `1/T`
+- **Trigger rate.** Each camera triggers once per base period T in every pattern, so `1/T`
   above EITHER fovea's maximum frame rate is a mismatch.
 - **Readout.** In the triangle the two exposures' END-TO-END spacings — `T·(1 + w1f − w1r)`
   (rising end → falling end) and `T·(1 + w1r − w1f)` (falling end → next rising end),
   `minExposureEndSpacingUs` — must both reach the readout time of the slower fovea:
   GenICam `SensorReadoutTime` (µs) when readable (best-effort: it is an IFloat on the
   Blackfly S, which the string API may refuse; the integer read is tried next), else
-  `1 / frame_rate_range.max` (`readoutSpacingUs`). (For the ellipse the spacing is T,
-  which the rate check covers.) `WINDOW_MAX` stays 0.95: the readout limit is the
+  `1 / frame_rate_range.max` (`readoutSpacingUs`). (For the ellipse and the sawtooth the
+  spacing is T, which the rate check covers.) `WINDOW_MAX` stays 0.95: the readout limit is the
   camera's, so it is checked, not baked into the cap.
 
 **Telemetry.** `ScanTelemetry` = `mode`, `hz`, `amp_deg` (the RUNNING amplitude, held
@@ -458,9 +492,10 @@ the teardown drain starts.
 
 The point of the scan: each fovea frame carries the emitter's blinking pattern as a ring,
 and the `ring` vision kernel (`ring-code.md` §reader) decodes it per frame, per eye. ONE
-worker over the two fovea pipes (roles `L`/`R` — the same un-warped views the operator
-reads): the RAW convert pipes, or the §triangle-flip FLIP pipes while they exist (the reader
-is rebuilt on every flip transition, both directions, so it decodes the upright frame),
+worker over the two fovea pipes (roles `L`/`R` — the same pipes the operator's views read):
+the §triangle-flip FLIP pipes while they exist, else the §views RECTIFY pipes, else the
+RAW convert pipes (the reader is rebuilt on every flip and rectify transition, both
+directions, so it decodes what the view shows),
 `meterName`/node id `win/mirror-link/ring`.
 
 The reader is an OPTIONAL NODE, DEFAULT OFF (`state.ring_reader`) — it costs a worker
@@ -485,12 +520,34 @@ frames are not.
 
 ## Views {#views}
 
-The L/R main views bind the RAW convert pipes (`nodeId.convert(serial)`) directly, at pipe
-rate — deliberately NOT the homography-undistort bricks: a frame that integrates a scan
-window has no single mirror pose to warp against, and the un-warped path is the
-readout. While `state.flipPipes.L/R` is set (triangle mode, §triangle-flip) each view
-binds that FLIP pipe instead, so the falling-sweep frame arrives upright; `null` restores
-the raw binding (the renderer reads the state, never builds the pipe). While `ring_reader` is on AND the scan is running (and ONLY then — an off
+The L/R main views bind, at pipe rate, `flipPipes[side] ?? rectifyPipes[side] ??
+nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
+
+- **Rectify** (`state.rectify`, default ON). While the triple is leased AND calibrated
+  (`t.undistort`) AND `rectify` is on, the session advertises one homography undistort
+  pipe per eye (`advertiseHomographyUndistortPipe(undistortSeam, lease.camera)`,
+  `camera/<serial>/undistort`, chained on that eye's convert) and publishes
+  `state.rectifyPipes = { L, R }` (null otherwise). The warp is the mirror's NOMINAL
+  pointing direction — the scan CENTER pose, no scan offset: `H_side =
+  conv.A2H[side](centerAngles()[side])`, exactly `center_pose.H_L/H_R` of §capture. A frame
+  that integrates a scan window has no single instantaneous pose, so the instantaneous one
+  is never used. ONE sample per side is pushed (`pushHomography(pipeId, hostNowNs(), H)`):
+  no feeder, no mirror history — the brick's ParamRing holds the newest sample for every
+  later frame. `pushNominalH()` rides `publishScanGeometry()`, so every input that moves
+  the center pose (steer, `setAxis`… verge, shift, baseline, a vergence write-back,
+  disengage) re-pushes; an H equal to the last one pushed is skipped (a pattern-shape edit
+  pushes nothing). The `rectify` watch builds / retires live on the scan op chain
+  (idempotent, a no-op without a triple; activation builds from the state). A toggle takes
+  the fovea consumers off first (ring reader, flip bricks), swaps the pipes, then re-attaches
+  them to the new source; OFF is consumers-first: `rectifyPipes` → null, the reader and the
+  flips let go, then the pipes retire. A failed flip rebuild there stops a running scan
+  (`flip pipe rebuild failed: …`).
+- **Flip.** While `state.flipPipes.L/R` is set (triangle mode, §triangle-flip) each view
+  binds that FLIP pipe — chained on the rectify pipe while it exists — so the falling-sweep
+  frame arrives upright.
+- **Raw** convert otherwise (rectify off, uncalibrated).
+
+While `ring_reader` is on AND the scan is running (and ONLY then — an off
 feature leaves no phantom row, and an annotation asserts a decode of the CURRENT frame)
 each carries the §reader annotations in FRAME px: the fitted circle (solid on a decode,
 dim + dashed when only the fit succeeded), the LEADER arc in `--warn` (distinct from both
@@ -583,8 +640,8 @@ rate` per eye (the camera's readback limit); then, while stalled, the stall
 sentence; then the `perf.trajectory` bookkeeping (pushes ok / timeout / busy / other, last lateness, live re-uploads, and in
 triangle mode flipped / unmatched / `skew_us` per eye — "—" for an eye whose `flipped`
 count is 0, so a never-matched eye does not read as a perfect 0 µs — and
-`flip_tolerance_us`) — or, idle, what Start would run (its period computed
-from `1000 / scan_hz`, doubled for the triangle, then rounded — never from the rounded
+`flip_tolerance_us`) — or, idle, what Start would run (its period from
+`patternPeriodUs(scan_mode, scan_hz)`, then rounded — never from the rounded
 readout), or the blocked reason followed by "Press Start to re-check." (the block is
 latched, §lifecycle) — the suffix is skipped when the reason already says how to recover
 (contains "press Start": the lapsed-clock stop). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
@@ -599,15 +656,23 @@ that tune them), then the SHARED tuning block (Pan / Depth / Vertical PID groups
 with a one-line hover on its heading and a `faArrowRotateLeft` reset, plus Min Match
 Score) — the SAME groups, keys, defaults, ranges, per-term hovers and reset glyph as
 Disparity Scope's, out of `@lib/vergence/tuning`; the **Scan Pattern** pane
-(`ScanPatternPane.vue`, below); and Gain, Scan Frequency (the BASE period both modes
-share — its hover says the triangle's period is twice it), the Ring Reader toggle and a
+(`ScanPatternPane.vue`, below); and Gain, Scan Frequency (the BASE period every mode
+shares — its hover says the triangle's period is twice it), **Scan Phase** (RangeSlider on
+`scan_phase`, 0..2π, step 0.01, neutral 0, readout `1.57 rad`, directly below Scan
+Frequency), the Ring Reader toggle, the **Rectify** toggle (the Ring Reader row's Off | On
+`SingleSelect` on `rectify`, disabled until `ready`; its hover appends "Unavailable: no
+calibration; views show the raw image." while it is on, `ready`, and `rectifyPipes` is
+null) and a
 Status row, Gain leading because it is session-wide, not scan-scoped. The §ring-views
 strips are NOT in the drawer — they live under the center tile.
 
 The Scan Pattern pane writes the session's `state` proxy directly, like every drawer
 control (the session rebuilds the trajectory and, while active, swaps it in, §actuation).
-Rows, top to bottom: a `SCAN PATTERN` group heading; **Mode** — a two-option horizontal
-`SingleSelect` (Ellipse | Triangle) on `scan_mode`; **Axis** — RangeSlider on
+Rows, top to bottom: a `SCAN PATTERN` group heading; **Mode** — a three-option horizontal
+`SingleSelect` (Ellipse | Triangle | Sawtooth, a one-sentence `title` per option) on
+`scan_mode`, on its OWN full-width row under its label, the options sharing the width
+equally (`flex: 1 1 0`, padding `0.1em 0.25em`) — beside the label, "Sawtooth" would clip at
+the pane's minimum width (0.35 of the inner split, ≈ 255 px in a 1280 px window); **Axis** — RangeSlider on
 `scan_axis_deg`, −179.5..180°, step 0.5, neutral 0, readout `+12.5°`, its hover naming
 the center-view handle as the other way to set it (the left end is −179.5, not −180: the
 session normalizes −180 to 180, which would make the thumb jump to the right edge; `setAxis`
@@ -617,7 +682,8 @@ read, as a guard for a direct state write); **Amplitude** — `scan_amp`, 0..2°
 0.01, neutral 0.5 (moved here from the right column). Then per mode — Ellipse:
 **Ratio** (`scan_ratio`, 0..1, step 0.01, neutral 1, readout `1.00`, `line` at 0, a
 `detents: [0]` so a drag can land on the line exactly) and **Exposure Window**
-(`scan_window`); Triangle: **Rising Window** (`tri_window_rise`), **Falling Window**
+(`scan_window`); Sawtooth: **Sweep Window** (`saw_window`, read out within `Tf`; no
+Ratio, Fall or Sync); Triangle: **Rising Window** (`tri_window_rise`), **Falling Window**
 (`tri_window_fall`) and **Sync Windows** (`tri_window_sync`, a real `<input
 type="checkbox">`, checked by default — the owner asked for a checkbox, so it is the one
 boolean in the drawer that is not an Off | On `SingleSelect`; checked it fills with
@@ -628,8 +694,8 @@ start of its own sweep, so an asymmetric window exposes opposite ends of the lin
 two frames; the Sync hover and the synced Falling Window hover both say so. The window controls are
 `app/src/inputs/dual-range-slider.vue` (model `[start, end]`, 0..`WINDOW_MAX` = 0.95,
 step and `minGap` 0.005, neutral = the contract default), read out as `start–end ms` of
-the base period `T = 1/scan_hz` — of the period for the ellipse, of each sweep for the
-triangle. While synced the falling slider is DISABLED and paints the rising values (its
+the slope (`slopeUs`) — of the period for the ellipse, of each sweep for the
+triangle, of the forward sweep `Tf` for the sawtooth. While synced the falling slider is DISABLED and paints the rising values (its
 proxy reads `tri_window_rise` and refuses writes; the session mirrors the state). On the
 `Timed` exposure fallback (`index.vue` passes the pane `timed` =
 `telemetry.scan?.exposure_mode === "Timed"`) every marker exposes for the RISING window's
@@ -687,8 +753,9 @@ creates it — no orbit seam, no native position input, no sink governor, no
 `periodUs = patternPeriodUs(mode, hz)`; every `patternSamples` offset through the EXACT
 chain — `voltsFor(anglesAt(offset))`, clamped to the controller's envelope like every
 commanded pose, never a linearization — as `{ tOffsetUs, left, right }`; one marker per
-window from `windowMarkers`, `cameras: ["L", "R"]`; `step: false`. In the Timed fallback
-every marker carries marker 0's applied exposure as its pulse (§exposure-windows).
+window from `windowMarkers`, phase-shifted (`shiftMarkers`), `cameras: ["L", "R"]`;
+`step: false`. In the Timed fallback every marker carries marker 0's applied exposure as
+its pulse (§exposure-windows).
 
 **Idle.** The JS `openPosition("mirror-link")` input and its 1 ms pacer remain for the IDLE
 center pose: each tick slews the commanded pose toward `centerVolts()` with the shared
@@ -699,7 +766,9 @@ position push and hands the DAC back on stop; the pacer does not even push then 
 
 **Live geometry → `replace`.** Every input that reshapes the pattern without changing its
 period — `steer`, `verge`/`shift`/`baseline`, a vergence write-back, `scan_amp`,
-`scan_ratio`, `scan_axis_deg`, the windows, `setAxis` — rides `publishScanGeometry()`, which
+`scan_ratio`, `scan_axis_deg`, `scan_phase` (it moves the markers), the windows, `setAxis` —
+rides `publishScanGeometry()` (which also re-pushes the §views nominal H; `rectify` is not a
+trajectory input and never re-uploads), which
 while scanning arms a throttle timer: at most ONE `NodeTrajectory.replace(spec)` per
 100 ms (counted from when the op is QUEUED), the spec built when the op RUNS on the chain,
 so the latest geometry wins, and at most ONE replace op queued at a time — while one waits,
@@ -800,9 +869,13 @@ scanning; `perf.actuateMs` / `perf.tickGapMs` keep their meaning for the idle pa
 
 ## Triangle flip {#triangle-flip}
 
-The triangle exposes one frame on the rising sweep (marker 0) and one on the falling sweep
-(marker 1); the falling frame is VERTICALLY flipped (rows reversed) before any consumer —
-the L/R views and the ring reader — sees it. The vertical flip is what was asked for, and
+The triangle exposes one frame on the rising sweep and one on the falling sweep (markers 0
+and 1 at `scan_phase = 0`); the falling frame is VERTICALLY flipped (rows reversed) before
+any consumer — the L/R views and the ring reader — sees it. Which marker is the falling one
+is NOT its index once the phase has shifted the markers: `markerFlipped(mode, P, marker)` —
+the slope direction of the pattern at the marker's window MIDPOINT, `((tOffset + pulse/2)
+mod P) ≥ P/2` — so `φ = π` swaps the two flags. Both the anchors and `flipEdges` (hence the
+tolerance) use it. The sawtooth sweeps one way only and builds no flip bricks at all. The vertical flip is what was asked for, and
 it stays. For the record: the geometrically exact reversal of a falling sweep is a
 reflection across the line PERPENDICULAR to the scan axis through the center (it maps the
 +a end onto the −a end and leaves the cross-axis alone); the vertical flip equals it only
@@ -812,23 +885,27 @@ change.
 
 **Bricks.** While the triangle scan runs on a leased triple the session builds ONE native
 `FlipStream` per eye ([core-streams §flip-stream](./core-streams.md#flip-stream)) through
-`createFlipPipe(flipSeam, nodeId.convert(serial), sourceSpec, nodeId.flip(serial),
-{ toleranceNs, anchorFrom: trajectoryNodeId() })`: the pipe
+`createFlipPipe(flipSeam, source, sourceSpec, nodeId.flip(serial),
+{ toleranceNs, anchorFrom: trajectoryNodeId() })` — `source` the §views RECTIFY pipe while
+it exists (FlipStream resolves an undistort source like a convert one), else
+`nodeId.convert(serial)`: the pipe
 `camera/<serial>/convert/flip` is advertised with the SOURCE pipe's own spec BEFORE the
 brick attaches (a failed attach un-advertises it again). `sourceSpec` is the broker's own
-record of the advertised convert pipe (`broker.connect(id).spec`, connected just long
-enough to read it); `cameraPipeSpec(camera)` — the shape the convert pipe is advertised
-with — is the fallback when that connect fails. The session registers NO graph rows for the
+record of the advertised source pipe (`broker.connect(source).spec`, connected just long
+enough to read it); `cameraPipeSpec(camera)` — the shape the convert pipe (and the rectify
+pipe) is advertised with — is the fallback when that connect fails. A `rectify` toggle while
+the bricks exist retires and rebuilds them on the new source (§views). The session registers NO graph rows for the
 bricks: `Topology.report()` reports each as a native kind-`flip` row with its `frame` input
-from the convert pipe and — through `anchorFrom` — its `anchor` input from the trajectory
+from the source pipe and — through `anchorFrom` — its `anchor` input from the trajectory
 node `controller/trajectory`; their meters come from core's `flipProbeAll()` probe, already
 registered by the orchestrator. Then `state.flipPipes = { L, R }` (a `s.setState`, like
-`undistortPipe`) and an existing ring reader is rebuilt on the flip pipes. In ellipse mode
-nothing is built and nothing is copied. Without an injected flip seam the triangle scans
+`undistortPipe`) and an existing ring reader is rebuilt on the flip pipes. In ellipse and
+sawtooth mode nothing is built and nothing is copied. Without an injected flip seam the triangle scans
 unflipped, with one warning.
 
 **Anchors.** Every OK marker push becomes `{ tStart: f.tExposure, tEnd: f.tExposure +
-pulse_us·1000, flip: marker === 1 }` — BOTH exposure edges, `pulse_us` that marker's in the
+pulse_us·1000, flip: markerFlipped(mode, P, marker) }` — BOTH exposure edges, `pulse_us`
+and the flag that marker's in the
 spec of the table that pushed it (§actuation: scored by `f.trajectoryId`) — pushed to both
 bricks FIRST and synchronously in the push callback — no await, no other work before it.
 Failed pushes (timeout, busy) exposed no frame and push nothing. Both edges because which
@@ -875,10 +952,11 @@ unmatched share of `flipped + unmatched` over the last two periods (at least 500
 at least 8 frames) exceeds 5 % the session warns ONCE per run: "falling-sweep frames
 arriving before their marker push — they are shown unflipped".
 
-**Retire** (stop, a switch to the ellipse, idle) runs consumers first: `flipPipes` → null
-(the views fall back to the raw convert pipes), the ring reader lets go of the flip pipes,
-each brick is probed one last time and detaches + un-advertises, and — outside the teardown
-drain — the reader re-binds the raw pipes. Every step is best-effort (failures reported
+**Retire** (stop, a switch to another mode, idle, a rectify toggle) runs consumers first:
+`flipPipes` → null (the views fall back to the rectify or raw convert pipes), the ring
+reader lets go of the flip pipes, each brick is probed one last time and detaches +
+un-advertises, and — outside the teardown drain — the reader re-binds the fovea source.
+Every step is best-effort (failures reported
 once as "flip pipe retire incomplete: …"), so a stop always reaches the camera restore. The
 RAW capture / recording pipes are never flipped (§capture).
 
@@ -899,9 +977,11 @@ them as `<resource>.<png|tiff>` (BGR, 16-bit for the foveae) + `<resource>.json`
 `stackCount` is `state.cap_stack` (default 1 — one window IS the frame; no slider).
 The homographies are IDENTITY and the rect is the whole center frame: a frame exposed along
 the scan path has no single mirror pose to warp against, and the UNWARPED frame is exactly
-what the analyzer reads. Every resource's metadata carries a `mirror_link` block — `scan`
+what the analyzer reads — whatever `rectify` shows (the views' warp is for the operator;
+the capture never reads the rectify pipes). Every resource's metadata carries a
+`mirror_link` block — `scan`
 (the applied timing, null when idle), `pattern` (`mode`, `axis_deg`, `amp_deg`, `ratio`,
-`windows` — what the trajectory is built from), `ring` (the last per-eye readout: fitted
+`windows`, `phase_rad` — what the trajectory is built from), `ring` (the last per-eye readout: fitted
 circle, chip arc, reason), `shift`, `verge`, `baseline`, `target_angle`, and the
 center-pose volts/angles/`A2H` matrices for reference — so a saved frame explains itself.
 The capture reads the RAW pipes, which the §triangle-flip bricks do NOT touch: a
@@ -935,7 +1015,9 @@ per eye, §lifecycle) + the gain restore → stop the pacer and close the JS pos
 `triple = null` / `ready: false` → await
 the recording drain → dispose the vergence loop if engaged (both match workers → the pid
 node → wiring → its pipe connections → the needle/strip scale and slice producers) →
-dispose the ring node if one exists (worker → wiring → its L/R pipes) → retire the C
+dispose the ring node if one exists (worker → wiring → its L/R pipes) → retire the
+§views rectify pipes (`rectifyPipes` → null, then detach + un-advertise; no feeder to stop,
+and no consumer is left) → retire the C
 undistort producer + drop the serial taps → release the leases LAST. During the drain the
 flip retire does NOT rebuild the ring reader on the raw pipes (the reader is disposed a few
 steps later anyway); a `stopScan` command does. The ring node's and the vergence loop's
@@ -969,4 +1051,15 @@ Hardware-gated checks (`docs/hardware/rig.md` "MirrorLink scan pass"):
   without a visible stutter (a marker is never doubled; one moved before the swap phase
   first fires next cycle); `perf.trajectory.last_swap` reads
   `atomic` on firmware 2.2.1 (`stop-start` on 2.2.0).
+- **Sawtooth.** One frame per period, all swept the same way; the retrace settles within
+  the default 5 % lead (the frame's start shows no smear back toward −a). At 100 Hz the
+  1 ms retrace still lands — or widen the lead.
+- **Phase.** At 50–100 Hz raise `scan_phase` until the exposed stretch on the fovea frames
+  matches `scan_window_px`; record the lag per frequency. Triangle: confirm the flipped
+  frame is the physically falling one when a window midpoint crosses the turnaround (the
+  flag follows the COMMANDED slope at the shifted midpoint).
+- **Rectify.** With `rectify` on, a fovea view aimed at a wide-view feature overlays it in
+  orientation and scale (the `A2H` direction is an open question from
+  `homography-feeder.ts` — verify it is not the inverse); a steer re-warps; toggling is
+  glitch-free while scanning (triangle flips re-chain).
 - **Teardown.** Leaving the app mid-scan returns the mirrors to the center pose.

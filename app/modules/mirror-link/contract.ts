@@ -6,7 +6,7 @@
 //
 // Typed boundary for the mirror-link session — a calibrated L/C/R triple whose
 // two fovea mirrors trace a fast periodic SCAN PATTERN (ellipse / line /
-// triangle) around a hand-aimed center, run on the MCU as an uploaded
+// triangle / sawtooth) around a hand-aimed center, run on the MCU as an uploaded
 // trajectory whose markers trigger the fovea exposures at exact phases.
 // Behavior spec: docs/spec/mirror-link.md (patterns: §scan-patterns).
 
@@ -32,8 +32,8 @@ export type ScanTelemetry = {
   /** The pattern the trajectory was built from (spec §scan-patterns). */
   mode: ScanMode;
   /** Base scan frequency (`state.scan_hz`). The trajectory period is `1/hz`
-   *  for the ellipse and `2/hz` for the triangle (one rising + one falling
-   *  sweep per cycle). */
+   *  for the ellipse and the sawtooth, `2/hz` for the triangle (one rising +
+   *  one falling sweep per cycle). */
   hz: number;
   /** The amplitude (°) the RUNNING table was built for — held with the run's
    *  spec, so a failed re-upload leaves it at the value the MCU plays (unless
@@ -43,8 +43,9 @@ export type ScanTelemetry = {
   amp_deg: number;
   /** The TRAJECTORY period on the MCU (µs): T, or 2T for the triangle. */
   period_us: number;
-  /** Trigger markers per period: 1 (ellipse) or 2 (triangle), in marker
-   *  order, as the RUNNING table carries them (unless the failed swap's table
+  /** Trigger markers per period: 1 (ellipse, sawtooth) or 2 (triangle), in
+   *  marker order (phase-shifted by `scan_phase`, so an offset may sit before
+   *  marker 0's), as the RUNNING table carries them (unless the failed swap's table
    *  may be live — `mismatch` names it). Each window is `{ t_offset_us,
    *  pulse_us }` — the exposure starts at the offset and lasts the pulse
    *  (TriggerWidth exposure). */
@@ -74,7 +75,7 @@ export type ScanTelemetry = {
 };
 
 /** Scan pattern family (spec §scan-patterns). */
-export type ScanMode = "ellipse" | "triangle";
+export type ScanMode = "ellipse" | "triangle" | "sawtooth";
 
 /** A fraction-of-slope exposure window `[start, end]`: `0 <= start < end <=
  *  WINDOW_MAX` (0.95, scan.ts) with `end - start >= WINDOW_MIN`. */
@@ -119,9 +120,9 @@ export type MatchInfo = { rect: Rect; score: number };
 
 export const mirrorLink = defineContract({
   state: {
-    /** Leased camera serials per role — the L/R views bind the RAW
-     *  `camera/<serial>/convert` pipes, or the flip pipes in front of them
-     *  while a triangle scan runs (`flipPipes`, spec §views). Set on acquire. */
+    /** Leased camera serials per role — the L/R views bind
+     *  `flipPipes ?? rectifyPipes ?? camera/<serial>/convert` (spec §views).
+     *  Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** The advertised center `undistort:<serial>` pipe id while active — null
      *  when unadvertised (no calibration); the renderer falls back to the raw
@@ -154,13 +155,18 @@ export const mirrorLink = defineContract({
     tuning: DEFAULT_VERGENCE_TUNING,
     // Scan parameters (spec §scan, §scan-patterns) — LIVE while active (a
     // change re-uploads the trajectory phase-continuously).
-    /** Base frequency (Hz): one ellipse revolution, or one triangle SWEEP
-     *  (the triangle period is 2/hz). Also the camera trigger rate per
-     *  marker. */
+    /** Base frequency (Hz): one ellipse revolution, one triangle SWEEP (the
+     *  triangle period is 2/hz), or one sawtooth forward sweep + retrace.
+     *  Also the camera trigger rate per marker. */
     scan_hz: 10,
-    /** Pattern family: elliptical (ratio 1 = the circle, 0 = a line) or
-     *  triangular (a linear sweep out and back). */
+    /** Pattern family: elliptical (ratio 1 = the circle, 0 = a line),
+     *  triangular (a linear sweep out and back), or sawtooth (the forward
+     *  sweep only, then a fast retrace). */
     scan_mode: "ellipse" as ScanMode,
+    /** Exposure phase (rad, 0..2π): every trigger marker is delayed by this
+     *  fraction of the period, so the mirror leads the exposure (spec
+     *  §scan-patterns). The samples are untouched. */
+    scan_phase: 0,
     /** Main-axis direction, degrees counter-clockwise from +x of the wide
      *  angular frame, (-180, 180]. Set by dragging the axis handle on the
      *  center view (`setAxis`) or the pane slider. */
@@ -182,11 +188,25 @@ export const mirrorLink = defineContract({
     tri_window_fall: [0.05, 0.95] as ScanWindow,
     /** Keep the falling window identical to the rising one. */
     tri_window_sync: true as boolean,
+    /** Sawtooth: the ONE exposure window on the forward sweep (−amp → +amp),
+     *  as fractions of that sweep (Tf). The 0.05 start gives the snap back
+     *  time to settle. */
+    saw_window: [0.05, 0.95] as ScanWindow,
     /** Triangle mode: the per-eye FLIP pipe ids the views and the ring reader
      *  must bind instead of the raw convert pipes while the scan runs — the
      *  falling-sweep frame arrives vertically flipped from them (spec
      *  §triangle-flip). Null = bind the raw convert pipe. */
     flipPipes: { L: null, R: null } as { L: string | null; R: string | null },
+    /** Rectify the fovea views into the wide view's frame with the mirrors'
+     *  NOMINAL (scan center) pose (spec §views). Default ON. */
+    rectify: true as boolean,
+    /** The per-eye rectified (homography undistort) pipe ids while `rectify`
+     *  is on, the triple leased and calibrated; null otherwise — the views
+     *  and the ring reader then bind the raw convert pipes (spec §views). */
+    rectifyPipes: { L: null, R: null } as {
+      L: string | null;
+      R: string | null;
+    },
   },
   telemetry: {
     ready: false as boolean, // calibrated triple leased + conversions loaded

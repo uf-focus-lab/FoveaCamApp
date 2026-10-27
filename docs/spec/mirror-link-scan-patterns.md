@@ -707,3 +707,53 @@ the controller's allocator); the forced restart runs inline on the op chain;
   the run's on the next pass); `Packet.h`'s field comments say stream and
   frame_id are set on STROBE_TIMEOUT and CANCELLED, BUSY's `t_trigger` is the
   due time, and CANCELLED is also run-level.
+
+## What the owner asked for (2026-10-27)
+
+1. **Sawtooth scan.** A third mode like the triangle, but only the forward
+   pass: when a pass finishes, move the mirror back to the start of the next
+   forward pass as fast as possible.
+2. **Phase slider** (0–2π) in the rightmost drawer column, below the
+   frequency slider.
+3. **Rectification switch** (default on), based on the nominal pointing
+   direction of the mirror.
+
+### Decisions
+
+- **Sawtooth = two samples and the MCU's wrap.** Period `T = sweepUs(hz)`
+  exactly, so `scan_hz` is the frame rate. Samples `t = 0: −a`, `t = Tf: +a`
+  with `Tf = T − SAWTOOTH_RETRACE_US` (never below `T/2`); the MCU's linear
+  wrap from the last sample back to the first over `T − Tf` IS the retrace
+  (`step: false` — the step flag would HOLD, not jump).
+  `SAWTOOTH_RETRACE_US = 1000`: the controller's 120 Hz hardware low-pass
+  dominates anything shorter — a ramp under ~1 ms is indistinguishable from a
+  step at the mirror, and a step through the LPF is Mirrorcle's designed
+  point-to-point use — so 1 ms is "as fast as possible" without a third
+  sample. At 100 Hz (`T` = 10 ms) `Tf` = 9 ms.
+- **One window, of the forward sweep.** The sawtooth has its OWN window,
+  `saw_window` (UI/UX review: sharing `tri_window_rise` made the Sweep Window
+  silently move the triangle's windows), as fractions of `Tf`
+  (`slopeUs(mode, hz)`, which every "fraction of the sweep" computation now
+  routes through). The default `[0.05, 0.95]` gives the retrace's settle a 5 %
+  lead. No flip bricks (one sweep direction), no flip tolerance or mismatch
+  logic. A mode change is always a restart, even ellipse ↔ sawtooth at the
+  same `T`.
+- **Phase delays the markers, not the path.** `scan_phase` ∈ [0, 2π]:
+  `tOffset' = (tOffset + round(φ/2π · P)) mod P` on EVERY marker, after the
+  raw / Timed computation — a uniform circular shift, so every spacing
+  invariant holds. The mirror leads the exposure by `φ/2π` of a period: the
+  knob that cancels the mirror's lag behind the command at high scan rates.
+  The drawn exposed arcs sample the path at the shifted phases. A live phase
+  edit is geometry (the throttled `replace`), never a restart.
+- **Triangle flip flag from the slope.** "Marker 0 rising, marker 1 falling"
+  no longer holds under a shift: each marker's flag is the pattern's slope
+  direction at its window MIDPOINT (falling ⇒ flip), for both the anchors and
+  `flipEdges` / the tolerance; `φ = π` swaps them.
+- **Rectification with the nominal H.** "Nominal pointing direction" = the
+  scan CENTER pose: `H_side = A2H[side](centerAngles()[side])`, the matrices
+  `center_pose` already records. One homography undistort pipe per eye while
+  leased + calibrated + `rectify` on; ONE H pushed per side
+  (`pushHomography`), re-pushed whenever the center pose moves — no feeder,
+  no mirror history (the ParamRing holds the newest sample). Views bind
+  `flip ?? rectify ?? raw`; the ring reader follows the views; the triangle's
+  flip bricks chain on the rectify pipe. Capture stays RAW.

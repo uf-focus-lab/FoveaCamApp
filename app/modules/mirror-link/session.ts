@@ -5,12 +5,14 @@
 // -------------------------------------------------------
 //
 // MirrorLink session — a calibrated L/C/R triple whose two fovea mirrors trace a
-// fast periodic SCAN PATTERN (ellipse / line / triangle) around a hand-aimed
-// center. The pattern runs on the MCU as the controller node's uploaded
-// trajectory, whose markers trigger both fovea exposures at exact phases (the
-// trigger pulse IS the exposure window); the triangle's falling-sweep frames are
-// flipped by a per-eye flip brick. A stripped manual-control: no set-points, no
-// split, no display worker. Behavior spec: docs/spec/mirror-link.md.
+// fast periodic SCAN PATTERN (ellipse / line / triangle / sawtooth) around a
+// hand-aimed center. The pattern runs on the MCU as the controller node's
+// uploaded trajectory, whose markers trigger both fovea exposures at exact
+// phases (the trigger pulse IS the exposure window); the triangle's
+// falling-sweep frames are flipped by a per-eye flip brick, and the fovea views
+// are rectified with the mirrors' nominal pose. A stripped manual-control: no
+// set-points, no split, no display worker. Behavior spec:
+// docs/spec/mirror-link.md.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import {
@@ -55,10 +57,12 @@ import {
 } from "@orchestrator/camera-trigger";
 import { report } from "@orchestrator/diagnostics";
 import {
+  advertiseHomographyUndistortPipe,
   advertiseUndistortPipe,
   retireUndistortPipe,
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
+import { pushHomography } from "core/Aravis";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import {
   CAPTURE_RING_DEPTH,
@@ -158,15 +162,19 @@ import {
   flipEdges,
   flipRebuildNeeded,
   flipToleranceUs,
+  isScanMode,
+  markerFlipped,
   minExposureEndSpacingUs,
   normalizeAxisDeg,
   patternPath,
   patternPeriodUs,
   patternSamples,
   sameWindowValue,
+  shiftMarkers,
   AXIS_SLIDER_RANGE,
   SCAN_AMP_RANGE,
   SCAN_HZ_RANGE,
+  SCAN_PHASE_RANGE,
   SCAN_RATIO_RANGE,
   scanAngles,
   sweepUs,
@@ -381,7 +389,17 @@ export default function mirrorLinkSession(
     /** The pattern family the state asks for (anything else reads as the
      *  ellipse; the `scan_mode` watch writes it back). */
     const scanMode = (): ScanMode =>
-      s.state.scan_mode === "triangle" ? "triangle" : "ellipse";
+      isScanMode(s.state.scan_mode) ? s.state.scan_mode : "ellipse";
+
+    /** The exposure phase (rad), sanitized like its watch: clamped to
+     *  `SCAN_PHASE_RANGE`, non-finite → 0. */
+    const scanPhase = (): number =>
+      Number.isFinite(s.state.scan_phase)
+        ? Math.min(
+            Math.max(s.state.scan_phase, SCAN_PHASE_RANGE.min),
+            SCAN_PHASE_RANGE.max,
+          )
+        : 0;
 
     /** The pattern's shape parameters, sanitized (spec §scan-patterns). */
     function patternParams(): { axis: number; amp: number; ratio: number } {
@@ -435,6 +453,7 @@ export default function mirrorLinkSession(
         });
         return;
       }
+      pushNominalH();
       const mode = scanMode();
       const g = patternParams();
       const path = patternPath(mode, g.axis, g.amp, g.ratio, SCAN_PATH_SAMPLES);
@@ -744,18 +763,26 @@ export default function mirrorLinkSession(
 
     /** The trigger markers for the current windows: `raw` as the windows ask,
      *  `markers` as the MCU runs them (Timed: equal pulses, each kept inside
-     *  its slope — scan.ts `timedWindowMarkers`). `timedPulse` overrides the
-     *  applied Timed exposure (a growing retime swaps the table FIRST, with
-     *  the exposure the camera is about to take). */
+     *  its slope — scan.ts `timedWindowMarkers`), both shifted by the
+     *  exposure phase (`shiftMarkers`). `timedPulse` overrides the applied
+     *  Timed exposure (a growing retime swaps the table FIRST, with the
+     *  exposure the camera is about to take). */
     function scanMarkers(
       mode: ScanMode,
       hz: number,
       timedPulse: number | null = timedPulseUs(),
     ): { raw: WindowMarker[]; markers: WindowMarker[]; overrun: boolean } {
-      const raw = windowMarkers(mode, hz, activeWindows(mode, s.state));
+      const P = patternPeriodUs(mode, hz);
+      const phase = scanPhase();
+      const unshifted = windowMarkers(mode, hz, activeWindows(mode, s.state));
+      const raw = shiftMarkers(unshifted, P, phase);
       if (timedPulse === null) return { raw, markers: raw, overrun: false };
-      const t = timedWindowMarkers(mode, hz, raw, timedPulse);
-      return { raw, markers: t.markers, overrun: t.overrun };
+      const t = timedWindowMarkers(mode, hz, unshifted, timedPulse);
+      return {
+        raw,
+        markers: shiftMarkers(t.markers, P, phase),
+        overrun: t.overrun,
+      };
     }
 
     /**
@@ -891,7 +918,7 @@ export default function mirrorLinkSession(
           const anchor: FlipAnchor = {
             tStart: f.tExposure,
             tEnd: f.tExposure + BigInt(m?.pulseUs ?? 0) * 1000n,
-            flip: f.marker === 1,
+            flip: !!m && !!spec && markerFlipped(runMode, spec.periodUs, m),
           };
           flips.L?.pushAnchor(anchor);
           flips.R?.pushAnchor(anchor);
@@ -1116,7 +1143,7 @@ export default function mirrorLinkSession(
       const r = flipToleranceUs(
         built.spec.periodUs,
         sweepUs(built.hz),
-        flipEdges(built.spec.markers ?? []),
+        flipEdges(built.mode, built.spec.periodUs, built.spec.markers ?? []),
       );
 
       return {
@@ -1127,10 +1154,10 @@ export default function mirrorLinkSession(
     }
 
     /** The flip source's pipe spec: the broker's own record of the advertised
-     *  convert pipe (connected just long enough to read it), else the spec the
-     *  convert pipe is advertised with (`cameraPipeSpec`). */
-    function sourcePipeSpec(cam: CameraLease["camera"]): PipeSpec {
-      const id = nodeId.convert(cam.serial);
+     *  source pipe `id` (connected just long enough to read it), else the
+     *  spec the convert pipe is advertised with (`cameraPipeSpec` — the
+     *  rectify pipe has the same shape). */
+    function sourcePipeSpec(id: string, cam: CameraLease["camera"]): PipeSpec {
       try {
         const handle = broker.connect(id);
         try {
@@ -1144,13 +1171,14 @@ export default function mirrorLinkSession(
       return cameraPipeSpec(cam);
     }
 
-    /** Advertise + attach one flip brick per eye on its convert pipe (the
-     *  source pipe's own spec — a flip changes no byte), publish
-     *  `state.flipPipes`, and re-bind the ring reader. The bricks' graph rows
-     *  are NATIVE (`Topology.report()`: kind "flip", the `frame` input from the
-     *  convert pipe and — via `anchorFrom` — the `anchor` input from the
-     *  trajectory node), so the session registers none. All or nothing: a
-     *  failed eye retires the other and rethrows. */
+    /** Advertise + attach one flip brick per eye on its fovea source — the
+     *  rectify pipe while it exists, else the convert pipe ({@link
+     *  foveaSource}; the source pipe's own spec — a flip changes no byte),
+     *  publish `state.flipPipes`, and re-bind the ring reader. The bricks'
+     *  graph rows are NATIVE (`Topology.report()`: kind "flip", the `frame`
+     *  input from the source pipe and — via `anchorFrom` — the `anchor` input
+     *  from the trajectory node), so the session registers none. All or
+     *  nothing: a failed eye retires the other and rethrows. */
     function buildFlips(t: CalibratedTriple, toleranceNs: bigint): void {
       if (!flipSeam) {
         if (!warnedNoFlipSeam) {
@@ -1167,10 +1195,11 @@ export default function mirrorLinkSession(
       try {
         for (const side of SIDES) {
           const cam = t.leases[side].camera;
+          const source = foveaSource(t, side);
           built[side] = createFlipPipe(
             flipSeam,
-            nodeId.convert(cam.serial),
-            sourcePipeSpec(cam),
+            source,
+            sourcePipeSpec(source, cam),
             nodeId.flip(cam.serial),
             { toleranceNs, anchorFrom: trajectoryNodeId() },
           );
@@ -1187,11 +1216,11 @@ export default function mirrorLinkSession(
       rebindRingNode();
     }
 
-    /** The reverse, consumers first: the views fall back to the raw pipes
-     *  (`flipPipes` → null), the reader lets go of the flip pipes, then the
-     *  bricks retire (their final counters folded into the run's) and the
-     *  reader re-binds the raw pipes. Best-effort per step — a stop path must
-     *  always reach the camera restore after it. */
+    /** The reverse, consumers first: the views fall back to the rectify / raw
+     *  pipes (`flipPipes` → null), the reader lets go of the flip pipes, then
+     *  the bricks retire (their final counters folded into the run's) and the
+     *  reader re-binds the fovea source. Best-effort per step — a stop path
+     *  must always reach the camera restore after it. */
     function retireFlips(): void {
       if (!flips.L && !flips.R) return;
       const failures: string[] = [];
@@ -1412,7 +1441,7 @@ export default function mirrorLinkSession(
           reasons.push(MISMATCH.timedUnequal);
         if (runOverrun) reasons.push(MISMATCH.timedOverrun);
       }
-      // One trigger per sweep T per camera, in both patterns.
+      // One trigger per base period T per camera, in every pattern.
       const maxFps = Math.min(limits.L.frame_rate_max, limits.R.frame_rate_max);
       if (Number.isFinite(maxFps) && 1e6 / sweepUs(runHz) > maxFps)
         reasons.push(MISMATCH.rate);
@@ -2075,9 +2104,10 @@ export default function mirrorLinkSession(
 
     // --- ring reader (spec §reader) -----------------------------------------
     // An OPTIONAL node (`state.ring_reader`, default OFF): one vision worker
-    // over the two fovea pipes — the RAW convert pipes, or the triangle scan's
-    // FLIP pipes while they exist (spec §triangle-flip) — with the pixel work
-    // further gated on the scan (an un-scanned frame holds no ring).
+    // over the two fovea pipes the views show — the triangle scan's FLIP pipes
+    // while they exist (spec §triangle-flip), else the rectify pipes, else the
+    // RAW convert pipes — with the pixel work further gated on the scan (an
+    // un-scanned frame holds no ring).
 
     let ringWorker: VisionWorkerHandle | null = null;
     let ringNode: { dispose(): void } | null = null;
@@ -2135,18 +2165,17 @@ export default function mirrorLinkSession(
       s.telemetry({ ring: { L: null, R: null } });
     }
 
-    /** Connect the two fovea pipes (the flip pipes while they exist, else the
-     *  raw convert pipes), publish the node + its edges, and spawn the worker.
-     *  Idempotent; a no-op without a leased triple. The flip transitions
-     *  rebuild it in both directions ({@link rebindRingNode}). */
+    /** Connect the two fovea pipes the views show (flip ?? rectify ?? raw
+     *  convert), publish the node + its edges, and spawn the worker.
+     *  Idempotent; a no-op without a leased triple. The flip and rectify
+     *  transitions rebuild it in both directions ({@link rebindRingNode}). */
     function buildRingNode(): void {
       const t = triple;
       if (ringNode || !t) return;
       const node = nodeId.win("mirror-link", "ring");
       const pipeIds: string[] = [];
       const pipes: PipeInput[] = SIDES.map((side) => {
-        const pipeId =
-          flips[side]?.pipeId ?? nodeId.convert(t.leases[side].camera.serial);
+        const pipeId = flips[side]?.pipeId ?? foveaSource(t, side);
         const handle = broker.connect(pipeId);
         pipeIds.push(pipeId);
         const { width, height, channels, bytesPerFrame, maxBytes } =
@@ -2217,6 +2246,134 @@ export default function mirrorLinkSession(
       buildRingNode();
     }
 
+    // --- rectification (spec §views) ----------------------------------------
+    // One homography undistort pipe per eye, warped with the mirrors' NOMINAL
+    // pose — the scan center, no scan offset — and re-pushed whenever that pose
+    // moves. The brick's ParamRing holds the newest sample for every later
+    // frame, so there is no feeder.
+
+    const rectifyIds: Partial<Record<Side, string>> = {};
+    /** The H last pushed per eye — an input that leaves the center pose
+     *  where it was (a pattern-shape edit) pushes nothing. */
+    const pushedH: Partial<Record<Side, Float64Array>> = {};
+    /** Rectify pipes may be built: from the lease until teardown begins. */
+    let rectifyAllowed = false;
+
+    /** The fovea pipe the flip bricks and the ring reader chain on: the
+     *  rectify pipe while it exists, else the raw convert pipe. */
+    function foveaSource(t: CalibratedTriple, side: Side): string {
+      return rectifyIds[side] ?? nodeId.convert(t.leases[side].camera.serial);
+    }
+
+    /** Push the nominal H — `A2H[side]` of the center pose, the matrices
+     *  `center_pose` records — to each rectify pipe whose H moved; a no-op
+     *  without them. */
+    function pushNominalH(): void {
+      const t = triple;
+      if (!t || (!rectifyIds.L && !rectifyIds.R)) return;
+      const a = centerAngles();
+      const at = hostNowNs();
+      for (const side of SIDES) {
+        const id = rectifyIds[side];
+        if (!id) continue;
+        const H = (
+          side === "L" ? t.conv.A2H.L(a.l) : t.conv.A2H.R(a.r)
+        ) as unknown as Float64Array;
+        const prev = pushedH[side];
+        if (prev && prev.length === H.length && prev.every((v, i) => v === H[i]))
+          continue;
+        pushHomography(id, at, H);
+        pushedH[side] = Float64Array.from(H);
+      }
+    }
+
+    /** Take the fovea consumers (ring reader, flip bricks) off the fovea
+     *  pipes, run `swap`, then — outside the teardown drain — re-attach them
+     *  to whatever the fovea pipes now are. Returns the flip rebuild's
+     *  failure (null when none). */
+    function rebindFoveaConsumers(swap: () => void): unknown {
+      const hadRing = ringNode !== null;
+      const hadFlips = !!(flips.L || flips.R);
+      const toleranceNs = flipToleranceNs;
+      if (hadRing) disposeRingNode();
+      if (hadFlips) retireFlips();
+      swap();
+      let failure: unknown = null;
+      if (hadFlips && triple && scanAllowed)
+        try {
+          buildFlips(triple, toleranceNs);
+        } catch (e) {
+          failure = e;
+        }
+      if (hadRing && scanAllowed) buildRingNode();
+      return failure;
+    }
+
+    /** Advertise one rectify pipe per eye, push the nominal H, publish
+     *  `rectifyPipes`, and move the consumers onto them. Idempotent; a no-op
+     *  without a leased, calibrated triple or with `rectify` off. Returns the
+     *  flip rebuild's failure (null when none). */
+    function buildRectify(): unknown {
+      const t = triple;
+      if (!t?.undistort || !rectifyAllowed || !s.state.rectify) return null;
+      if (rectifyIds.L || rectifyIds.R) return null;
+      const built: Partial<Record<Side, string>> = {};
+      try {
+        for (const side of SIDES)
+          built[side] = advertiseHomographyUndistortPipe(
+            undistortSeam,
+            t.leases[side].camera,
+          );
+      } catch (e) {
+        for (const side of SIDES) {
+          const id = built[side];
+          if (id) retireUndistortPipe(undistortSeam, id);
+        }
+        report(
+          "mirror-link",
+          `rectification unavailable: ${errorLine(e)}`,
+          "warning",
+        );
+        return null;
+      }
+      return rebindFoveaConsumers(() => {
+        rectifyIds.L = built.L;
+        rectifyIds.R = built.R;
+        delete pushedH.L;
+        delete pushedH.R;
+        pushNominalH();
+        s.setState("rectifyPipes", { L: built.L!, R: built.R! });
+      });
+    }
+
+    /** The reverse, consumers first: `rectifyPipes` → null (the views fall
+     *  back), the ring reader and the flip bricks let go, the pipes retire,
+     *  and — outside the teardown drain — the consumers re-attach to the raw
+     *  pipes. Best-effort per pipe. Returns the flip rebuild's failure. */
+    function retireRectify(): unknown {
+      const ids = SIDES.flatMap((side) => rectifyIds[side] ?? []);
+      if (ids.length === 0) return null;
+      delete rectifyIds.L;
+      delete rectifyIds.R;
+      s.setState("rectifyPipes", { L: null, R: null });
+      const failures: string[] = [];
+      const failure = rebindFoveaConsumers(() => {
+        for (const id of ids)
+          try {
+            retireUndistortPipe(undistortSeam, id);
+          } catch (e) {
+            failures.push(`${id}: ${errorLine(e)}`);
+          }
+      });
+      if (failures.length)
+        report(
+          "mirror-link",
+          `rectify pipe retire incomplete: ${failures.join("; ")}`,
+          "warning",
+        );
+      return failure;
+    }
+
     // --- capture (spec §capture) --------------------------------------------
     // The offline ring analyzer's input: full-depth L/R fovea frames + the
     // undistorted center, with the scan/reader state alongside them.
@@ -2245,6 +2402,7 @@ export default function mirrorLinkSession(
           amp_deg: g.amp,
           ratio: g.ratio,
           windows: activeWindows(scanMode(), s.state),
+          phase_rad: scanPhase(),
         },
         ring: { L: ring.L, R: ring.R },
         shift: s.state.shift,
@@ -2880,6 +3038,7 @@ export default function mirrorLinkSession(
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       triple = t;
       gainAllowed = true;
+      rectifyAllowed = true;
       monitor.done("lease");
 
       // Gain override (spec §gain): snapshot both eyes, publish the shared
@@ -2932,9 +3091,9 @@ export default function mirrorLinkSession(
       publishSerials(t.leases, taps, s);
       scope.defer(() => taps.dispose());
       // The center intrinsic undistort pipe — the steering surface (spec
-      // §views). The L/R views bind the RAW convert pipes (or the triangle's
-      // flip pipes) directly: a frame exposed along a stretch of the scan path
-      // has no single mirror pose to warp against.
+      // §views). The L/R views bind flip ?? rectify ?? raw convert: a frame
+      // exposed along a stretch of the scan path has no single mirror pose, so
+      // the rectification warps with the NOMINAL (scan center) pose.
       let undistortC: string | null = null;
       if (t.undistort) {
         undistortC = advertiseUndistortPipe(
@@ -2949,6 +3108,10 @@ export default function mirrorLinkSession(
           s.setState("undistortPipe", null);
         });
       }
+      // Rectify pipes (spec §views): built before any consumer exists, retired
+      // after the ring reader let go (LIFO) and before the center undistort.
+      buildRectify();
+      scope.defer(() => void retireRectify());
       // Ring reader (spec §reader): OPTIONAL, default OFF. Built here only when
       // the toggle is already on; the `ring_reader` watch builds/disposes it
       // live. ONE defer, in the same drain position: it stops reading + releases
@@ -3133,6 +3296,7 @@ export default function mirrorLinkSession(
         // restore (each failure is reported).
         scanAllowed = false;
         gainAllowed = false;
+        rectifyAllowed = false;
         await queueScanOp(async () => {
           try {
             stopVergenceNow(); // the loop's workers + pid node go first
@@ -3287,23 +3451,36 @@ export default function mirrorLinkSession(
           }
           publishScanGeometry();
         },
+        saw_window(v) {
+          const w = windowFrom(v);
+          if (!sameWindow(w, v)) s.setState("saw_window", w);
+          publishScanGeometry();
+        },
         tri_window_sync(on) {
           const rise = s.state.tri_window_rise;
           if (on && !sameWindow(rise, s.state.tri_window_fall))
             s.setState("tri_window_fall", [rise[0], rise[1]]);
           publishScanGeometry();
         },
+        // The exposure phase moves the markers, not the period: a live
+        // geometry input like the shape keys.
+        scan_phase(v) {
+          const p = Number.isFinite(v)
+            ? Math.min(Math.max(v, SCAN_PHASE_RANGE.min), SCAN_PHASE_RANGE.max)
+            : SCAN_PHASE_RANGE.min;
+          if (p !== v) s.setState("scan_phase", p);
+          publishScanGeometry();
+        },
         // A PERIOD change (frequency, or the pattern family — the triangle runs
-        // 2T): replace cannot swap it, so the op chain restarts the run. A
-        // change made while a start is awaiting is reconciled at its commit
-        // point (`reconcileRun`).
+        // 2T, the sawtooth's retrace splits T): replace cannot swap it, so the
+        // op chain restarts the run. A change made while a start is awaiting is
+        // reconciled at its commit point (`reconcileRun`).
         scan_hz() {
           if (scanActive) void queueScanOp(restartScanNow);
           publishScanGeometry();
         },
         scan_mode(m) {
-          if (m !== "ellipse" && m !== "triangle")
-            s.setState("scan_mode", "ellipse");
+          if (!isScanMode(m)) s.setState("scan_mode", "ellipse");
           if (scanActive) void queueScanOp(restartScanNow);
           publishScanGeometry();
         },
@@ -3320,6 +3497,18 @@ export default function mirrorLinkSession(
         ring_reader(on) {
           if (on) buildRingNode();
           else disposeRingNode();
+        },
+        // Rectification (spec §views): on the scan ops' chain, since it moves
+        // the flip bricks. Both directions idempotent, no-ops without a triple
+        // (activation builds it from the state).
+        rectify() {
+          void queueScanOp(async () => {
+            const failure = s.state.rectify ? buildRectify() : retireRectify();
+            if (failure !== null)
+              await abortScanNow(
+                `flip pipe rebuild failed: ${errorLine(failure)}`,
+              );
+          });
         },
       },
       commands: {

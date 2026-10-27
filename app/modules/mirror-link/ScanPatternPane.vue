@@ -22,6 +22,7 @@ import {
   AXIS_SLIDER_RANGE,
   SCAN_AMP_RANGE,
   SCAN_HZ_RANGE,
+  slopeUs,
   WINDOW_MAX,
   WINDOW_MIN,
 } from "./scan";
@@ -45,11 +46,25 @@ const DEFAULT_WINDOW: ScanWindow = [0, WINDOW_MAX];
 const DEFAULT_TRI_WINDOW: ScanWindow = [0.05, WINDOW_MAX];
 
 const MODE_OPTIONS: readonly SingleSelectOption<ScanMode>[] = [
-  { value: "ellipse", label: "Ellipse" },
-  { value: "triangle", label: "Triangle" },
+  {
+    value: "ellipse",
+    label: "Ellipse",
+    title: "One closed loop per period: a circle, an ellipse or a line.",
+  },
+  {
+    value: "triangle",
+    label: "Triangle",
+    title: "Out and back along the axis over two periods, one frame each way.",
+  },
+  {
+    value: "sawtooth",
+    label: "Sawtooth",
+    title: "Out along the axis once per period, then a snap back; one frame per period.",
+  },
 ];
 
 const ellipse = computed(() => state.scan_mode === "ellipse");
+const sawtooth = computed(() => state.scan_mode === "sawtooth");
 /** The axis slider's range: the 0.5° grid over (-180, 180]. A handle drag
  *  (`setAxis`) folds (-180, -179.5) onto the left end, so the state stays in
  *  the slider's domain; the proxy still clamps on READ as a guard (a direct
@@ -63,19 +78,25 @@ const axisDeg = computed<number>({
 });
 const plusSign = (v: string) => (v.startsWith("-") ? v : "+" + v);
 
-/** The base period T (ms): one ellipse revolution, one triangle sweep. Window
- *  fractions are of T in both modes (the triangle's are per sweep). */
-const periodMs = computed(
-  () => 1000 / Math.max(state.scan_hz, SCAN_HZ_RANGE.min),
+/** The slope a window's fractions are of (ms): the period T for the ellipse,
+ *  each sweep T for the triangle, the forward sweep Tf for the sawtooth. */
+const slopeMs = computed(
+  () =>
+    slopeUs(state.scan_mode, Math.max(state.scan_hz, SCAN_HZ_RANGE.min)) /
+    1000,
 );
 const windowMs = (w: readonly number[]) =>
-  `${(w[0] * periodMs.value).toFixed(1)}–${(w[1] * periodMs.value).toFixed(1)} ms`;
+  `${(w[0] * slopeMs.value).toFixed(1)}–${(w[1] * slopeMs.value).toFixed(1)} ms`;
 /** One thumb's ms readout — the dual slider's per-thumb `aria-valuetext`. */
-const thumbMs = (v: number) => `${(v * periodMs.value).toFixed(1)} ms`;
+const thumbMs = (v: number) => `${(v * slopeMs.value).toFixed(1)} ms`;
 
 const scanWindow = computed<ScanWindow>({
   get: () => state.scan_window,
   set: (v) => (state.scan_window = v),
+});
+const sawWindow = computed<ScanWindow>({
+  get: () => state.saw_window,
+  set: (v) => (state.saw_window = v),
 });
 const riseWindow = computed<ScanWindow>({
   get: () => state.tri_window_rise,
@@ -92,8 +113,7 @@ const fallWindow = computed<ScanWindow>({
   },
 });
 
-const MODE_TITLE =
-  "Ellipse traces one closed loop per period; Triangle sweeps out and back along the axis over twice the period.";
+const MODE_TITLE = "Shape of the scan path.";
 const AXIS_TITLE =
   "Direction of the main axis in degrees from the wide view's +x — or drag the handle on the center view. Right-click resets to neutral.";
 const ampTitle = computed(() =>
@@ -107,6 +127,8 @@ const WINDOW_TITLE =
   "The part of each revolution the foveas expose, as start–end within the period. Right-click resets to neutral.";
 const RISE_TITLE =
   "The part of the sweep toward the handle the foveas expose, as start–end within the sweep. Right-click resets to neutral.";
+const SWEEP_TITLE =
+  "The part of the forward sweep toward the handle the foveas expose, as start–end within that sweep; the snap back takes the last millisecond of each period. Right-click resets to neutral.";
 // Sync means identical TIMING (spec review round 1, decided): the falling
 // window takes the rising window's fractions, each counted from the start of
 // its own sweep — so an asymmetric window exposes opposite ends of the line on
@@ -136,12 +158,12 @@ const SYNC_TITLE = `Give the falling sweep the rising sweep's window: ${SYNC_MEA
     >
       <span>Scan Pattern</span>
     </h4>
-    <div class="toggle-row" :title="MODE_TITLE">
+    <div class="mode-row" :title="MODE_TITLE">
       <span>Mode</span>
       <SingleSelect
         v-model="state.scan_mode"
         :options="MODE_OPTIONS"
-        class="segmented"
+        class="compact-toggle"
         aria-label="Mode"
       />
     </div>
@@ -195,6 +217,22 @@ const SYNC_TITLE = `Give the falling sweep the rising sweep's window: ${SYNC_MEA
       >
         <span>Exposure Window</span>
         <span>{{ windowMs(scanWindow) }}</span>
+      </DualRangeSlider>
+    </template>
+    <template v-else-if="sawtooth">
+      <DualRangeSlider
+        v-model="sawWindow"
+        :title="SWEEP_TITLE"
+        :min="0"
+        :max="WINDOW_MAX"
+        :step="WINDOW_STEP"
+        :min-gap="WINDOW_STEP"
+        :neutral="DEFAULT_TRI_WINDOW"
+        :value-text="thumbMs"
+        label="Sweep window"
+      >
+        <span>Sweep Window</span>
+        <span>{{ windowMs(sawWindow) }}</span>
       </DualRangeSlider>
     </template>
     <template v-else>
@@ -296,24 +334,30 @@ const SYNC_TITLE = `Give the falling sweep the rising sweep's window: ${SYNC_MEA
   }
 }
 
-// A label + a compact segmented SingleSelect on ONE row (the Ring Reader
-// recipe) — the component stacks vertically by default.
-.toggle-row {
+// Mode: the label on one line, the three-option selector across the FULL pane
+// width below it, the options sharing it equally — beside the label the row
+// would clip "Sawtooth" at the pane's minimum width.
+.options > .mode-row {
+  height: auto;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1ch;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25em;
+  margin-bottom: 0.25em;
   font-size: 0.9em;
 
-  .segmented {
+  .compact-toggle {
     flex-direction: row;
     gap: 0.25em;
 
     :deep(.option) {
+      flex: 1 1 0;
+      min-width: 0;
       width: auto;
       align-items: center;
       text-align: center;
-      padding: 0.1em 0.9em;
+      white-space: nowrap;
+      padding: 0.1em 0.25em;
     }
   }
 }
