@@ -8,7 +8,7 @@
 // match knobs, and the physical saturation limits. Both apps that run the
 // fovea-into-wide template-match loop expose these identically (same keys,
 // same defaults, same drawer block), so a rig operator reads one control panel.
-// Pure data. spec: docs/spec/disparity-scope.md#control-law
+// Pure data. spec: docs/spec/application/disparity-scope.md#control-law
 
 /** kp / ki / kd, in order — one triple per PID group. */
 export type Gains = [number, number, number];

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — slate optical instrument</title>
+  <desc>Three identical layered blue glass lenses, radius 114, sit at (272,512), (512,512), and (752,512). Short cool-metal focus brackets follow a deep slate tile.</desc>
+  <defs>
+    <linearGradient id="tile" x1="240" y1="96" x2="768" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2C3F4D"/><stop offset=".48" stop-color="#1A2B39"/><stop offset="1" stop-color="#111B28"/>
+    </linearGradient>
+    <linearGradient id="tile-rim" x1="220" y1="96" x2="804" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#78929F" stop-opacity=".75"/><stop offset=".42" stop-color="#3F596A" stop-opacity=".6"/><stop offset="1" stop-color="#536B7C" stop-opacity=".72"/>
+    </linearGradient>
+    <linearGradient id="gate-metal" x1="-50" y1="160" x2="800" y2="864" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#91A3A7"/><stop offset=".48" stop-color="#6F858E"/><stop offset="1" stop-color="#526A78"/>
+    </linearGradient>
+    <!-- Short 184-unit arms; 48-unit width; outer radius 120 follows the tile at a 64-unit inset. -->
+    <path id="gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H208V280A72 72 0 0 1 280 208H344Z"/>
+    <linearGradient id="bezel-edge" x1="-76" y1="-91" x2="68" y2="110" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F0F7F9"/><stop offset=".22" stop-color="#B4CED8"/><stop offset=".52" stop-color="#638494"/><stop offset=".78" stop-color="#D0E1E7"/><stop offset="1" stop-color="#819EAC"/>
+    </linearGradient>
+    <linearGradient id="barrel" x1="-52" y1="-98" x2="63" y2="98" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3B566D"/><stop offset=".42" stop-color="#1A3046"/><stop offset="1" stop-color="#0A1728"/>
+    </linearGradient>
+    <linearGradient id="inner-rim" x1="-74" y1="-74" x2="74" y2="74" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A7CDD9"/><stop offset=".45" stop-color="#3C6B92"/><stop offset="1" stop-color="#78ADBF"/>
+    </linearGradient>
+    <radialGradient id="glass" cx=".34" cy=".23" r=".84">
+      <stop stop-color="#71B0D4"/><stop offset=".28" stop-color="#4088C1"/><stop offset=".58" stop-color="#24578E"/><stop offset=".82" stop-color="#122C53"/><stop offset="1" stop-color="#317489"/>
+    </radialGradient>
+    <linearGradient id="coating" x1="-50" y1="-67" x2="47" y2="69" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A2D2E3" stop-opacity=".28"/><stop offset=".45" stop-color="#355997" stop-opacity=".02"/><stop offset="1" stop-color="#76C4CC" stop-opacity=".2"/>
+    </linearGradient>
+    <linearGradient id="reflection" x1="0" y1="-78" x2="0" y2="-22" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E1F1F8" stop-opacity=".8"/><stop offset="1" stop-color="#A7D9EC" stop-opacity=".06"/>
+    </linearGradient>
+    <radialGradient id="optical-depth">
+      <stop stop-color="#020710"/><stop offset=".7" stop-color="#030A14"/><stop offset=".9" stop-color="#071424" stop-opacity=".95"/><stop offset="1" stop-color="#10304C" stop-opacity="0"/>
+    </radialGradient>
+    <!-- The same full optical assembly is instanced three times without scaling. -->
+    <g id="lens">
+      <circle r="114" fill="#07111C"/>
+      <circle r="112" fill="url(#bezel-edge)"/>
+      <circle r="104" fill="#081423"/>
+      <circle r="100" fill="url(#barrel)" stroke="#819DAC" stroke-opacity=".75" stroke-width="2"/>
+      <circle r="94" fill="#060F1C"/>
+      <circle r="90" fill="url(#inner-rim)"/>
+      <circle r="86" fill="url(#glass)"/>
+      <circle r="73" fill="url(#coating)" stroke="#9ECFDD" stroke-opacity=".32" stroke-width="1.5"/>
+      <circle r="55" stroke="#ACCFE6" stroke-opacity=".28" stroke-width="1.5"/>
+      <circle r="40" fill="url(#optical-depth)"/>
+      <path d="M-70-46C-52-74-15-86 17-77C34-73 48-65 57-53C19-67-25-60-58-33C-66-27-75-33-70-46Z" fill="url(#reflection)"/>
+      <path d="M-36 71A80 80 0 0 0 56 57" stroke="#8CCEDD" stroke-opacity=".65" stroke-width="3" stroke-linecap="round"/>
+      <path d="M-75-79A109 109 0 0 1 50-97" stroke="#F5FBFC" stroke-opacity=".85" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#tile)"/>
+  <rect x="98" y="98" width="828" height="828" rx="182" stroke="url(#tile-rim)" stroke-width="4"/>
+  <rect x="104" y="104" width="816" height="816" rx="176" stroke="#D5E3EA" stroke-opacity=".035" stroke-width="2"/>
+  <g fill="#050D17" opacity=".32" transform="translate(0 5)">
+    <use xlink:href="#gate-corner"/><use xlink:href="#gate-corner" transform="rotate(90 512 512)"/><use xlink:href="#gate-corner" transform="rotate(180 512 512)"/><use xlink:href="#gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#gate-metal)">
+    <use xlink:href="#gate-corner"/><use xlink:href="#gate-corner" transform="rotate(90 512 512)"/><use xlink:href="#gate-corner" transform="rotate(180 512 512)"/><use xlink:href="#gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#050C15" opacity=".4" transform="translate(0 7)">
+    <circle cx="272" cy="512" r="114"/><circle cx="512" cy="512" r="114"/><circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#lens" transform="translate(272 512)"/><use xlink:href="#lens" transform="translate(512 512)"/><use xlink:href="#lens" transform="translate(752 512)"/>
+</svg>

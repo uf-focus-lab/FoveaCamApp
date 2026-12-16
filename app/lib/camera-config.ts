@@ -193,9 +193,7 @@ export function pairDivergence(left: PairSideView, right: PairSideView): string[
 // the trigger pulse DERIVES from it — `pulseUs` covers the slower eye's
 // exposure. FLIP POINT: to make the trigger width authoritative instead,
 // invert exactly this function (take `pulseUs` as the input and return the
-// exposure to program into both cameras); every consumer (multi-fovea's
-// budget derivation, manage-cameras' pair readout) reaches the budget only
-// through here, so the flip stays a one-function change.
+// exposure to program into both cameras).
 
 /** Fixed per-frame overhead margin (µs). A stated MARGIN, not a measured
  *  number: it stands in for trigger dispatch latency plus whatever readout/

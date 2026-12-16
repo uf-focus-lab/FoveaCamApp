@@ -6,10 +6,10 @@
 //
 // Shared DISPLAY vision kernel (calibration-free): runs INSIDE the vision
 // worker, producing the processed views (magnified slice, perspective-wrapped foveae,
-// combined diff/depth) + multi-fovea's center relay off the JS event loop. Each session
+// combined diff/depth) off the JS event loop. Each session
 // ships its calibration-derived matrices as params. The C input is the
 // undistort:<serial> pipe (already-undistorted), so no in-worker Undistort; process is sync.
-// spec: docs/spec/vision.md#display-kernel
+// spec: docs/spec/orchestration/vision.md#display-kernel
 
 import { RECT } from "@lib/util/geometry";
 import { makeMat } from "@lib/mat";

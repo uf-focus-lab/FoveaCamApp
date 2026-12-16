@@ -54,8 +54,8 @@ function harness(quiesceMs = 4000): Harness {
   const timers = fakeTimers();
   let pid = 100;
   const deps: InstanceRegistryDeps = {
-    fork: (id, kind) => {
-      events.push(`fork:${id}:${kind}`);
+    fork: (id) => {
+      events.push(`fork:${id}`);
       const proc: FakeProc = { pid: ++pid, postMessage: () => {}, kill: () => {} };
       procs.set(id, proc);
       return proc;
@@ -80,33 +80,25 @@ function harness(quiesceMs = 4000): Harness {
 describe("OrchestratorInstances — fork + hardware-clear", () => {
   it("forks and clears the first hardware instance immediately (no prior holder)", () => {
     const h = harness();
-    const inst = h.reg.open("hardware");
-    expect(inst.kind).toBe("hardware");
-    expect(h.events).toEqual(["fork:hw-1:hardware", "clear:hw-1", "alive:true"]);
-  });
-
-  it("clears a non-hardware instance immediately (never gates on hardware)", () => {
-    const h = harness();
-    h.reg.open("non-hardware");
-    // Non-hardware forks + clears; it does NOT flip hardware-alive.
-    expect(h.events).toEqual(["fork:nh-1:non-hardware", "clear:nh-1"]);
-    expect(h.reg.hardwareAlive()).toBe(false);
+    const inst = h.reg.open();
+    expect(inst.hardwareCleared).toBe(true);
+    expect(h.events).toEqual(["fork:hw-1", "clear:hw-1", "alive:true"]);
   });
 });
 
 describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering", () => {
   it("withholds hardware-clear from the new instance until the old one is DEAD + swept", () => {
     const h = harness();
-    const a = h.reg.open("hardware"); // hw-1 cleared immediately
+    const a = h.reg.open(); // hw-1 cleared immediately
     h.reg.claimWindow(a.id, "app-1");
     h.events.length = 0;
 
     // Switch: outgoing drains, new instance forks (deferred).
-    h.reg.teardown(a.id, "switch");
-    const b = h.reg.open("hardware");
+    h.reg.teardown(a.id);
+    const b = h.reg.open();
     h.reg.claimWindow(b.id, "app-2");
     // b forked but NOT cleared — hw-1 still draining (holds hardware).
-    expect(h.events).toEqual(["shutdown:hw-1", "fork:hw-2:hardware"]);
+    expect(h.events).toEqual(["shutdown:hw-1", "fork:hw-2"]);
     expect(b.hardwareCleared).toBe(false);
 
     // hw-1 acks the clean quiesce → main kills it.
@@ -124,10 +116,10 @@ describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering
 
   it("defers hardware-clear across a janitor sweep on an unclean death", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     h.reg.claimWindow(a.id, "app-1");
-    h.reg.teardown(a.id, "switch");
-    const b = h.reg.open("hardware");
+    h.reg.teardown(a.id);
+    const b = h.reg.open();
     h.events.length = 0;
 
     // hw-1 dies WITHOUT an ack (timeout kill) → janitor runs → b still deferred.
@@ -150,8 +142,8 @@ describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering
 describe("OrchestratorInstances — teardown transitions", () => {
   it("acks before the deadline: cancels the timer, kills, classifies clean", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
-    h.reg.teardown(a.id, "close");
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
     expect(h.timers.pendingCount()).toBe(1);
     h.reg.onAck(a.id);
     expect(h.timers.pendingCount()).toBe(0); // grace cancelled
@@ -161,8 +153,8 @@ describe("OrchestratorInstances — teardown transitions", () => {
 
   it("times out with no ack: kills + janitors + classifies killed", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
-    h.reg.teardown(a.id, "close");
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
     h.timers.fire(1);
     expect(h.events).toContain("kill:hw-1");
     h.reg.onExit(a.id, null);
@@ -172,7 +164,7 @@ describe("OrchestratorInstances — teardown transitions", () => {
 
   it("an unexpected exit (no teardown) classifies crash + janitors", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     h.events.length = 0;
     h.reg.onExit(a.id, 6); // native fault, never asked to stop
     expect(h.events).toContain("down:hw-1:crash");
@@ -182,11 +174,11 @@ describe("OrchestratorInstances — teardown transitions", () => {
 
   it("teardown is idempotent and inert on a dead instance", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
-    h.reg.teardown(a.id, "close");
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
     h.reg.onExit(a.id, 0);
     h.events.length = 0;
-    h.reg.teardown(a.id, "again");
+    h.reg.teardown(a.id);
     expect(h.events).toEqual([]);
   });
 });
@@ -194,7 +186,7 @@ describe("OrchestratorInstances — teardown transitions", () => {
 describe("OrchestratorInstances — window ownership", () => {
   it("disposes an instance when its last owned window closes", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     h.reg.claimWindow(a.id, "app-1");
     h.events.length = 0;
     h.reg.onWindowClosed("app-1");
@@ -203,7 +195,7 @@ describe("OrchestratorInstances — window ownership", () => {
 
   it("does NOT tear down a just-forked instance that has no window yet", () => {
     const h = harness();
-    h.reg.open("hardware"); // no claimWindow
+    h.reg.open(); // no claimWindow
     h.events.length = 0;
     h.reg.onWindowClosed("app-1"); // unrelated / stale
     expect(h.events).toEqual([]);
@@ -211,7 +203,7 @@ describe("OrchestratorInstances — window ownership", () => {
 
   it("maps windows to instances for brokering + crash scoping", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     h.reg.claimWindow(a.id, "app-1");
     expect(h.reg.instanceForWindow("app-1")?.id).toBe("hw-1");
     expect(h.reg.instanceForWindow("nope")).toBeNull();
@@ -221,15 +213,14 @@ describe("OrchestratorInstances — window ownership", () => {
 describe("OrchestratorInstances — profiler per-instance binding", () => {
   it("carries a human session name (the app id) on the instance view", () => {
     const h = harness();
-    const a = h.reg.open("hardware", "manual-control");
+    const a = h.reg.open("manual-control");
     expect(a.sessionName).toBe("manual-control");
-    // Defaults to the id when no name is supplied (unbound / non-hardware).
-    expect(h.reg.open("non-hardware").sessionName).toBe("nh-2");
+    expect(h.reg.open().sessionName).toBe("hw-2");
   });
 
   it("attaches an observer window and resolves it via boundInstance (even dead)", () => {
     const h = harness();
-    const a = h.reg.open("hardware", "manual-control");
+    const a = h.reg.open("manual-control");
     h.reg.attachWindow(a.id, "profiler-1");
     expect(h.reg.boundInstance("profiler-1")?.id).toBe("hw-1");
     expect(h.reg.attachmentsOf(a.id)).toEqual(["profiler-1"]);
@@ -246,7 +237,7 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
 
   it("resolves an OWNED app window via boundInstance too; unknown → null", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     h.reg.claimWindow(a.id, "app-1");
     expect(h.reg.boundInstance("app-1")?.id).toBe("hw-1");
     expect(h.reg.boundInstance("nope")).toBeNull();
@@ -254,7 +245,7 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
 
   it("an attached profiler NEVER gates teardown (it may outlive the instance)", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     h.reg.claimWindow(a.id, "app-1");
     h.reg.attachWindow(a.id, "profiler-1");
     h.events.length = 0;
@@ -271,10 +262,10 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
 describe("OrchestratorInstances — liveness signals", () => {
   it("reports live pids and hardware-alive for the watchdog + probe", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
+    const a = h.reg.open();
     expect(h.reg.hardwareAlive()).toBe(true);
     expect(h.reg.livePids().length).toBe(1);
-    h.reg.teardown(a.id, "quit");
+    h.reg.teardown(a.id);
     h.reg.onExit(a.id, 0);
     expect(h.reg.hardwareAlive()).toBe(false);
     expect(h.reg.anyAlive()).toBe(false);
@@ -283,9 +274,9 @@ describe("OrchestratorInstances — liveness signals", () => {
 
   it("connectTarget / currentHardware follow the newest live instance", () => {
     const h = harness();
-    const a = h.reg.open("hardware");
-    h.reg.teardown(a.id, "switch");
-    const b = h.reg.open("hardware");
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    const b = h.reg.open();
     expect(h.reg.currentHardware()?.id).toBe(b.id);
     expect(h.reg.connectTarget()).toBe(b.proc);
   });

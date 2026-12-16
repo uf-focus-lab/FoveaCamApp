@@ -6,7 +6,7 @@
 #pragma once
 
 #include <cstdint>
-#include <sys/types.h>
+
 #include <vector>
 
 #include <Buffer/Buffer.h>
@@ -86,9 +86,17 @@ template <typename Int> inline constexpr uint8_t u8(Int v, unsigned shift) {
   return (v >> shift) & 0xFF;
 }
 
+#ifdef _MSC_VER
+#define PACKED(NAME)                                                           \
+  __pragma(pack(push, 1)) typedef struct NAME NAME;                            \
+  struct NAME
+#define END_PACKED __pragma(pack(pop))
+#else
 #define PACKED(NAME)                                                           \
   typedef struct NAME NAME;                                                    \
   struct __attribute__((__packed__)) NAME
+#define END_PACKED
+#endif
 
 // Sequence == 0 marks a fire-and-forget request: the firmware performs the
 // action but sends no ACK/FIN/REJ (used for high-rate stream UPDATEs). SYN
@@ -100,6 +108,7 @@ PACKED(Header) {
   uint8_t header;
   Sequence sequence;
 };
+END_PACKED
 static_assert(sizeof(Header) == 4, "Protocol::Header size incorrect");
 
 void reject(const Sequence &seq, Property p, const std::string &reason);

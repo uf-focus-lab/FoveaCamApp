@@ -1,0 +1,16 @@
+{
+  "name": "fovea-cam-app",
+  "version": "0.1.0",
+  "description": "FoveaCam Duo camera acquisition and recording",
+  "author": "Yuxuan Zhang",
+  "license": "MIT",
+  "type": "module",
+  "main": ".dist/electron/main.js",
+  "dependencies": {
+    "@mcap/core": "2.2.1",
+    "serialport": "13.0.0",
+    "telecanvas": "0.1.0",
+    "usb": "2.16.0",
+    "ws": "8.22.2"
+  }
+}

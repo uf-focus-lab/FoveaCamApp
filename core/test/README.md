@@ -69,7 +69,7 @@ fail with no hardware attached, so the runner excludes them from `all`.
 
 ### Hardware-free — run anywhere with a built addon
 
-Everything else (00, 06–54). Three families, all self-contained:
+Everything else. Four families, all self-contained:
 
 - **Fake-camera pipe/brick tests** — inject synthetic frames through the native
   `enableFakeCamera`/test-source hooks, then exercise the convert / undistort /
@@ -82,7 +82,53 @@ Everything else (00, 06–54). Three families, all self-contained:
   `48`).
 - **PTY-serial controller tests** — open a pseudo-terminal `Device` (a scripted
   serial peer, **not** real hardware) to test the compose/sink chain, the serial
-  rate governor, and request pipelining (`45`, `46`, `52`); `47`, `49`, `50`
-  and `51` drive the firmware simulator (`test/build/fovea-fw-sim`, built with
+  rate governor, and response handling on release (`45`, `46`, `57`). Tests
+  `47`, `49`, `50`, `51` and `52` drive the firmware simulator
+  (`test/build/fovea-fw-sim`, built with
   `cd test && make build`) for the enable sequence, DAC recovery, strobe
-  polarity, and the v2.2 schedule/trajectory surfaces.
+  polarity, schedule/trajectory commands and request pipelining.
+- **Worker environment lifetime tests** — reader/writer constructors survive
+  other workers exiting (`14`, `16`), and pending native async Vision work
+  survives forced worker termination (`56`). Test `56` uses a child process
+  with a 60-second watchdog because a native regression aborts the process.
+  It checks 16 worker terminations with 128 pending success/error tasks,
+  byte-correct async results in the surviving environment during/after
+  teardown, ordinary Promise rejection, and natural process exit. It prints
+  RSS samples as lifetime diagnostics; they are not a portable leak bound.
+  Two further terminations synchronize inside a result `shape` setter and a
+  Promise-resolution `then` getter. Throwing versions of both hooks must reject
+  with the original error object in a live environment.
+
+### Serial request lifetime under Electron
+
+The numbered suite runs `57` against a scripted PTY. For the longer opt-in
+regression, build the native addon and firmware simulator first, then run
+from the repository root on macOS.
+
+```bash
+ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --expose-gc core/test/fixtures/visit-electron.cjs
+```
+
+The simulator answers a million Visit status requests with 16 in flight.
+The test checks the replies and their `AsyncLocalStorage` context while forcing
+GC every 512 requests. It requires a drained pending map and natural exit.
+Set `FOVEA_SERIAL_TEST_ADDON` to an absolute path to test a preserved Electron
+addon from the same runtime.
+
+### Async worker teardown regression under Electron
+
+The numbered runner automatically includes `56` in its hardware-free sweep.
+Run the same child/watchdog fixture with the app's exact Electron runtime:
+
+```bash
+ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron core/test/56-async-worker-context-safety.ts
+```
+
+For a before/after check without overwriting the current build, set
+`FOVEA_ASYNC_TEST_ADDON` to an absolute path to a preserved native `.node`
+addon built for that runtime. The worker queues the actual
+`Vision.gaussianAsync` API and blocks JS callbacks with `Atomics.wait`, then
+the parent calls `Worker.terminate()` as soon as it receives the queue
+acknowledgement. No camera/controller, timing sleep, or test-only native hook
+is needed; both successful Mat conversion and native-error completion remain
+pending during environment teardown.

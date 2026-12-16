@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#lens-bezel)"/>
+      <circle r="87" fill="url(#lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#gate-corner"/>
+    <use xlink:href="#gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#gate-metal)">
+    <use xlink:href="#gate-corner"/>
+    <use xlink:href="#gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#lens" transform="translate(272 512)"/>
+  <use xlink:href="#lens" transform="translate(512 512)"/>
+  <use xlink:href="#lens" transform="translate(752 512)"/>
+</svg>

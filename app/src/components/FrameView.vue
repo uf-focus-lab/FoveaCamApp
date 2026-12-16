@@ -19,6 +19,8 @@ import { faExpand, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons
 import ElementSize from "@lib/element-size";
 import { NoCheck } from "@lib/util/vue";
 import { pointerObscured } from "@lib/pointer-obscured";
+import { snapshotPreviewFrame, type PreviewCaptureFrame } from "@lib/capture-preview";
+import type { StreamPayload } from "@lib/orchestrator/client";
 import FrameOverlay from "./FrameOverlay.vue";
 import { clamp } from "@lib/util";
 import { windowId } from "@lib/url-state";
@@ -46,15 +48,31 @@ const props = defineProps({
     required: false,
     default: null,
   },
+  frameImage: {
+    type: NoCheck<ImageData | null>(),
+    default: null,
+  },
+  fullscreen: {
+    type: Boolean,
+    default: true,
+  },
   transform: {
     type: NoCheck<TransformFunction | undefined>(),
     required: false,
     default: undefined,
   },
+  snapshotSource: {
+    type: NoCheck<StreamPayload | null>(),
+    default: null,
+  },
   overlay: {
     type: NoCheck<Boolean | Record<string, string>>(),
     required: false,
     default: {},
+  },
+  invert: {
+    type: Boolean,
+    default: false,
   },
   theme: {
     type: String,
@@ -96,9 +114,7 @@ const emit = defineEmits<{
 const container = useTemplateRef<HTMLDivElement>("container");
 const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
 
-// Element-fullscreen button: ALWAYS DOM-fullscreens the container — separate
-// from projection (that has its own icon so the two actions are never
-// confused).
+// Element fullscreen and projection use separate controls.
 function expand(): void {
   container.value?.requestFullscreen();
 }
@@ -139,6 +155,15 @@ const overlayToggle = ref(false);
 
 const image = shallowRef<ImageData | null>(null);
 
+const paintedGainDb = ref(0);
+const canvasFilter = computed(() => {
+  const db = paintedGainDb.value;
+  const filters = [];
+  if (db) filters.push(`brightness(${10 ** (db / 20)})`);
+  if (props.invert) filters.push("invert(1)");
+  return filters.join(" ") || undefined;
+});
+
 const canvasStyle = computed(() => {
   if (!image.value) return {};
   const { width: w0, height: h0 } = size;
@@ -148,6 +173,8 @@ const canvasStyle = computed(() => {
   return {
     width: `${w1 * ratio}px`,
     height: `${h1 * ratio}px`,
+    // CSS composites the gain into the display without changing the canvas backing store.
+    filter: canvasFilter.value,
   };
 });
 
@@ -160,7 +187,9 @@ const canvasStyle = computed(() => {
 // semantics are unchanged — only the raster cost moves off the loop.
 // putImageData remains the fallback where bitmap creation fails.
 let paintSeq = 0; // stale-frame guard across the async decode
-async function paint(img: ImageData): Promise<void> {
+let imageSource: StreamPayload | null = null;
+let painted: { canvas: HTMLCanvasElement; width: number; height: number; source: StreamPayload } | null = null;
+async function paint(img: ImageData, source: StreamPayload | null): Promise<void> {
   const seq = ++paintSeq;
   try {
     const bitmap = await createImageBitmap(img);
@@ -174,20 +203,38 @@ async function paint(img: ImageData): Promise<void> {
       // canvas (matters for alpha-carrying views).
       ctx.globalCompositeOperation = "copy";
       ctx.drawImage(bitmap, 0, 0);
+      paintedGainDb.value = source?.meta?.gainApplied ? 0 : source?.meta?.gain?.digitalGainDb ?? 0;
+      painted = source ? { canvas: ctx.canvas, width: img.width, height: img.height, source } : null;
     }
     bitmap.close(); // release the GPU/decoder copy eagerly
   } catch {
     // Bitmap creation unavailable/failed — synchronous fallback.
     if (seq !== paintSeq || image.value !== img) return;
     const ctx = canvas.value?.getContext("2d");
-    if (ctx) ctx.putImageData(img, 0, 0);
+    if (ctx) {
+      ctx.putImageData(img, 0, 0);
+      paintedGainDb.value = source?.meta?.gainApplied ? 0 : source?.meta?.gain?.digitalGainDb ?? 0;
+      painted = source ? { canvas: ctx.canvas, width: img.width, height: img.height, source } : null;
+    }
   }
 }
 
 watch(canvas, (canvas) => {
   // (Re)mount: repaint the last frame onto the fresh canvas.
-  if (canvas && image.value) void paint(image.value);
+  if (canvas && image.value) void paint(image.value, imageSource);
 });
+
+function snapshotDisplayedFrame(): PreviewCaptureFrame | null {
+  if (!painted || painted.canvas !== canvas.value) return null;
+  const { canvas: el, width, height, source } = painted;
+  if (el.width !== width || el.height !== height) return null;
+  const context = el.getContext("2d");
+  if (!context) return null;
+  const { data } = context.getImageData(0, 0, width, height);
+  return snapshotPreviewFrame({ ...source, data: data.buffer, shape: [height, width], channels: 4 });
+}
+
+defineExpose({ snapshotDisplayedFrame });
 
 const mat = computed(() => {
   let { mat, transform } = props;
@@ -201,13 +248,6 @@ const mat = computed(() => {
   return mat;
 });
 
-// Expand a 1- or 3-channel Mat to 4-channel (RGBA, alpha=255) in plain JS —
-// every renderer-reachable Mat arrives via `payloadToMat` (always
-// `Uint8Array`, always 4-channel BGRA/RGBA already, see the wire's
-// `toFramePayload`), so this is dead code on any current call path, but
-// kept as a real (not native-backed) implementation so the component stays
-// correct for a 1/3-channel Mat rather than silently regressing if one ever
-// shows up again.
 function expandToRGBA(src: Uint8Array, channels: 1 | 3): Uint8Array {
   const pixels = src.length / channels;
   const out = new Uint8Array(pixels * 4);
@@ -228,8 +268,14 @@ function expandToRGBA(src: Uint8Array, channels: 1 | 3): Uint8Array {
 }
 
 watch(
-  mat,
-  async (mat) => {
+  [() => props.frameImage, mat],
+  ([frame, mat]) => {
+    if (frame) {
+      imageSource = null;
+      image.value = frame;
+      void paint(frame, null);
+      return;
+    }
     if (!mat) return (image.value = null);
     if (!(mat instanceof Uint8Array)) {
       console.error("FrameView: expected a Uint8Array Mat, got", mat);
@@ -250,12 +296,13 @@ watch(
         return (image.value = null);
     }
     const clamped = new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength);
+    imageSource = props.snapshotSource;
     image.value = new ImageData(
       clamped as Uint8ClampedArray<ArrayBuffer>,
       width,
       height,
     );
-    void paint(image.value);
+    void paint(image.value, imageSource);
   },
   { immediate: true },
 );
@@ -382,9 +429,7 @@ function mix<T, P>(t: T, p: P): T & P {
       <div class="title-slot">
         <slot name="title"></slot>
       </div>
-      <!-- TWO distinct title-bar icons. The project-to-window
-           icon shows only for an addressable feed and doubles as the drag
-           handle; element-fullscreen is always present. -->
+      <!-- The project-to-window icon also serves as the projection drag handle. -->
       <button
         v-if="projection"
         class="titlebar-icon project"
@@ -396,6 +441,7 @@ function mix<T, P>(t: T, p: P): T & P {
         <Icon :icon="faUpRightFromSquare" />
       </button>
       <button
+        v-if="fullscreen"
         class="titlebar-icon fullscreen"
         title="Toggle fullscreen"
         @click="expand"
@@ -444,14 +490,11 @@ function mix<T, P>(t: T, p: P): T & P {
         <slot></slot>
       </svg>
     </template>
-    <template v-else>
-      <FrameOverlay
-        class="no-stream-text centered"
-        display="flex"
-        :font-size="10"
-        >No Frame</FrameOverlay
-      >
-    </template>
+    <slot v-else name="empty">
+      <FrameOverlay class="no-frame-text centered" display="flex" :font-size="10">
+        No Frame
+      </FrameOverlay>
+    </slot>
   </div>
 </template>
 
@@ -546,10 +589,10 @@ function mix<T, P>(t: T, p: P): T & P {
   }
 
   .no-frame-text {
-    color: var(--border-strong);
+    color: var(--text-disabled);
     justify-content: center;
     align-items: center;
-    font-size: 2em;
+    padding: 0;
   }
 
   & > .centered {

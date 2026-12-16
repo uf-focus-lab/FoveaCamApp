@@ -39,7 +39,7 @@ Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 // call) BEFORE the AsyncTask<Stats> instantiation below.
 template <>
 Napi::Value convert(Napi::Env env,
-                    const Record::McapWriter::Stats &stats) noexcept {
+                    const Record::McapWriter::Stats &stats) {
   auto out = Napi::Object::New(env);
   out.Set("messageCount",
           Napi::BigInt::New(env, static_cast<uint64_t>(stats.messageCount)));
@@ -50,7 +50,7 @@ Napi::Value convert(Napi::Env env,
 }
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value & /*container*/,
-                    const Record::McapWriter::Stats &stats) noexcept {
+                    const Record::McapWriter::Stats &stats) {
   return convert(env, stats);
 }
 
@@ -286,6 +286,12 @@ Napi::Value recorderCreate(const Napi::CallbackInfo &info) {
     cfg.descriptorEncoding = strField(o, "descriptorEncoding");
     cfg.telemetryEncoding = strField(o, "telemetryEncoding");
     cfg.telemetryTopic = strField(o, "telemetryTopic");
+    if (o.Has("externalTelemetry") && o.Get("externalTelemetry").IsObject()) {
+      auto external = o.Get("externalTelemetry").As<Napi::Object>();
+      cfg.externalTelemetryTopic = strField(external, "topic");
+      cfg.externalTelemetrySchemaName = strField(external, "schemaName");
+      cfg.externalTelemetrySchemaData = strField(external, "schemaData");
+    }
     auto rec = std::make_unique<Record::RecorderStream>(std::move(cfg));
     std::scoped_lock lock(g_recMutex);
     const int handle = g_nextRecorder++;
@@ -361,6 +367,19 @@ Napi::Value recorderPostData(const Napi::CallbackInfo &info) {
     rec->postData(info[1].As<Napi::String>().Utf8Value(),
                   info[2].As<Napi::String>().Utf8Value());
     return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+Napi::Value recorderAppendExternalTelemetry(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value());
+    JS_ASSERT(rec != nullptr, Error, "Recorder.appendExternalTelemetry: bad handle",
+              env.Undefined());
+    return Napi::Boolean::New(env, rec->appendExternalTelemetry(
+        info[1].As<Napi::String>().Utf8Value()));
   }
   JS_EXCEPT(env.Undefined())
 }
@@ -521,6 +540,8 @@ void exportRecorderNamespace(Napi::Env env, Napi::Object &exports) {
   ns.Set("postData", Function::New<recorderPostData>(env, "postData"));
   ns.Set("appendTelemetry",
          Function::New<recorderAppendTelemetry>(env, "appendTelemetry"));
+  ns.Set("appendExternalTelemetry",
+         Function::New<recorderAppendExternalTelemetry>(env, "appendExternalTelemetry"));
   ns.Set("takeNotices", Function::New<recorderTakeNotices>(env, "takeNotices"));
   ns.Set("stats", Function::New<recorderStats>(env, "stats"));
   ns.Set("probe", Function::New<recorderProbe>(env, "probe"));

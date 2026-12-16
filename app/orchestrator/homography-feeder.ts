@@ -9,7 +9,7 @@
 // via the injected computeH seam, and pushes `{hostNs=sample time, H}` into each L/R
 // undistort brick's native ParamRing so its thread warps every frame with
 // H(mirrorAt(frameHostNs)). computeH → null = no push (brick meters passthrough).
-// spec: docs/spec/controller.md#homography-feeder
+// spec: docs/spec/orchestration/controller.md#homography-feeder
 
 import { mirrorHistory, type MirrorAt } from "./mirror-history.js";
 import { hostNowNs } from "./time-align.js";

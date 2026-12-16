@@ -1,0 +1,138 @@
+# Desktop packages
+
+The release entry points are `npm run package:dir` (unpacked app) and
+`npm run package` (installers/archives). Run them on the target OS and CPU;
+cross compiling or combining incompatible native dependency trees is rejected.
+The workflow `.github/workflows/package.yml` is manually dispatched and uploads
+review artifacts only. It never publishes or opens camera/controller hardware.
+
+| Target | Runner / toolchain | Output | Validation status |
+| --- | --- | --- | --- |
+| macOS ARM64 | native Apple Silicon, Xcode | `.app`, DMG, ZIP | Local ARM64 build + import-only package smoke passed |
+| Linux x64 | Ubuntu 24.04, GCC | tar.gz | Configured CI; must run before distribution |
+| Linux ARM64 | Ubuntu 24.04 ARM, GCC | tar.gz | Configured CI; must run before distribution |
+| Windows x64 | Windows 2022, MSVC, dynamic `x64-windows` vcpkg | NSIS, ZIP | Configured CI; native port must pass Windows tests |
+
+Universal macOS and Windows ARM64 are deferred. They require another complete
+native dependency closure and validation, rather than changing an archive label.
+Linux packages require Ubuntu 24.04 or a compatible newer glibc/system graphics
+baseline. The Electron runtime still needs the normal desktop OS libraries.
+
+## Build inputs
+
+Use Node 24 or newer and `npm ci --ignore-scripts` after installing native build
+prerequisites. The checked-in root lockfile pins JS tools and runtime packages;
+Electron is exactly 41.2.0 and electron-builder is exactly 26.18.1. The separate
+`scripts/packaging/runtime` lockfile supplies an isolated production install.
+There must be no external workspace links in that install: in particular,
+TeleCanvas comes from the published, locked package. Changing app production
+dependencies requires updating that runtime manifest/lockfile as well.
+
+On macOS install Xcode tools, CMake, Ninja, pkgconf, GLib, libusb, gettext and
+FFmpeg with Homebrew. On Linux install the corresponding compiler/development
+packages plus patchelf and FFmpeg. The workflow lists exact package names.
+`scripts/packaging/build-deps.py PREFIX` builds checksummed Aravis 0.8.35 and
+OpenCV/contrib 4.13.0 into a writable prefix. It disables Aravis viewer,
+GStreamer, introspection and tests, and limits OpenCV to the required modules
+with optional GUI/video plugins disabled. It preserves source archives and
+notices under the prefix. Set:
+
+```sh
+export FOVEA_NATIVE_PREFIX="$PWD/.dist/native-prefix"
+export PKG_CONFIG_PATH="$FOVEA_NATIVE_PREFIX/lib/pkgconfig"
+export OpenCV_DIR="$FOVEA_NATIVE_PREFIX/lib/cmake/opencv4"
+export FOVEA_NATIVE_NOTICE_DIRS="$FOVEA_NATIVE_PREFIX/share/licenses"
+python3 scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+npm ci --ignore-scripts
+node node_modules/electron/install.js
+npm run icons:generate --workspace app
+npm run package:dir
+```
+
+System GLib/libusb/FFmpeg and compiler versions still come from the provider;
+these builds are reproducible recipes with checksummed primary sources, not a
+claim of byte-identical output across mutable runner images. CI records installed
+provider package versions. Release provenance also records the actual linked
+binary hashes and FFmpeg configuration.
+
+Windows uses `scripts/packaging/windows/vcpkg.json` at the pinned baseline,
+MSVC-compatible Aravis/GLib/OpenCV, and the dynamic release CRT. The workflow
+initializes the VS developer environment so `dumpbin` and the compiler are
+available, then sets `CMAKE_TOOLCHAIN_FILE`, `VCPKG_INSTALLED_DIR`,
+`VCPKG_TARGET_TRIPLET`, `CMAKE_PREFIX_PATH`, `PKG_CONFIG`, and `PKG_CONFIG_PATH`.
+Do not mix MinGW-built OpenCV with the MSVC addon.
+
+## Package contents and verification
+
+Packaging first builds the Node and exact Electron native outputs, then the
+renderer/main/preload/worker bundles. A native build error stops packaging.
+`core` is copied into the isolated app as a real production package with all
+exports and the exact Electron addon and sibling shared-memory reader.
+It does not package the development workspace link or unrelated Node binaries.
+
+`native-deps.py` inspects every selected `.node` binary, plus FFmpeg, recursively
+collects its actual Mach-O/ELF/DLL dependencies and fails on unresolved/conflicting
+library names. It verifies target architecture, rewrites macOS loader paths or
+Linux ELF dependencies/RPATH, and signs changed Mach-O binaries ad hoc. Windows
+DLLs are copied beside addon loaders. OS ABI libraries remain supplied by the OS.
+Native libraries and core loaders are explicitly unpacked from ASAR. Icons and
+native notices/data are under the app's Resources directory. Aravis uses compiled
+GLib resources for its built-in GenICam/fake-camera XML; provider-installed
+`share/aravis-0.8` and `share/genicam` runtime trees are copied when present.
+Camera-specific XML continues to come from the camera through Aravis.
+
+`native-manifest.json` records the complete collected closure, original hashes,
+source paths, and packaged locations. Homebrew notices/receipts, Debian copyright
+files, vcpkg notices and the explicit native notice directory are preserved under
+`Resources/native/licenses`. App and npm dependency licenses are retained.
+The MIT project license is included separately from third-party terms.
+
+`npm run package:verify` checks required worker/preload/renderer files, physical
+native unpacking, icon presence and library resolution. It runs the packaged
+Electron executable as Node from a temporary directory with a minimal PATH and
+cleared development library paths. This imports core and each subpath, its reader,
+USB, serialport, MCAP and the required TeleCanvas APIs. It does not enumerate or
+open cameras, connect serial devices, enable MEMS or launch the application UI.
+It also runs bundled FFmpeg `-version` and checks for forbidden nonfree builds.
+
+FFmpeg is always resolved from `Resources/native/ffmpeg` first. macOS/Linux use
+the installed provider binary (or `FOVEA_FFMPEG_PATH`); Windows uses the exact
+checksummed assets in `ffmpeg-assets.json`. Packaging rejects `--enable-nonfree`
+and verifies all five encoder names offered by the export UI. The upstream
+ffmpeg-static macOS ARM64 asset was deliberately excluded: its build enables
+nonfree components. The provider binary, license output, build configuration and
+encoder list are preserved. No runtime download or host FFmpeg installation is
+needed by the resulting package.
+
+## Distribution gates
+
+These artifacts are unsigned local/CI review builds. Before a public release:
+
+- Run each native target's CI build and hardware-free regression suite. A target
+  entry in the matrix does not mean it has been built or tested.
+- Test the installed package on a clean machine without Homebrew/vcpkg/development
+  dependencies, and exercise actual acquisition/export separately with safe rig
+  procedures. Import-only smoke cannot validate drivers, permissions or hardware.
+- Preserve exact corresponding source archives, downstream patches and build
+  recipes for LGPL/GPL libraries and FFmpeg, including provider dependencies.
+  Included notices and source URLs alone do not complete source obligations.
+  The CI upload includes pinned Aravis/OpenCV source archives; provider FFmpeg,
+  GLib and transitive sources still need release-specific source collection.
+- Configure signing/notarization credentials and confirm `appId` before a signed
+  release. No credentials or publication actions are embedded in these scripts.
+
+The local macOS build may use an existing broad Homebrew OpenCV installation;
+its closure can be much larger than the pinned lean CI build. Optional GUI/video
+plugin trees are not inferred from dynamic linker edges. The configured lean
+build avoids those plugins; any alternative provider build needs an asset/plugin
+review before distribution.
+
+## Local validation (2026-11-09)
+
+Native Node 26.4.0 and Electron 41.2.0 ARM64 builds completed on macOS. The
+packaged `.app` passed the import-only smoke from its final ASAR/unpacked layout,
+including every core subpath and the shared-memory reader. The actual local
+closure contains 159 binaries; bundled FFmpeg 8.1.2 executed successfully with
+no host library search overrides. This used existing Homebrew OpenCV 4.13.0 and
+Aravis 0.8.35; it does not validate the pinned lean-source CI recipe or other OSes.
+Published TeleCanvas integration tests passed 6/6 and export tests passed 44/44.

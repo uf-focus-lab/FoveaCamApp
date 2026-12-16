@@ -7,7 +7,7 @@
 // PURE fovea-footprint model (Vue/Node/core-free, unit-tested): a fovea stream's
 // frame rectangle projected onto the wide tile via its per-frame `affine`, plus
 // pair color-grouping and vergence-plane depth.
-// spec: docs/spec/viewer.md#footprints
+// spec: docs/spec/application/viewer.md#footprints
 
 import { vergenceToDistance } from "@lib/stereo";
 

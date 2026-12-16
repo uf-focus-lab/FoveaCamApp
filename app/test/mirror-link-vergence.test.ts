@@ -7,10 +7,10 @@
 // The MirrorLink seam between the SHARED vergence loop (@lib/vergence) and the
 // scan pattern: the session's pose chain (`anglesAt` → A2V) must BE
 // `followTarget`'s forward map at zero offset, and the trajectory samples
-// (`patternSamples` through that chain) are centred on it — the facts the app's
+// (the compiled voltage waveform through that chain) are centred on it — the facts the app's
 // geometry rests on. Pure: the chain is rebuilt here from the same exported
 // pieces the session composes, over a fake conversion set.
-// spec: docs/spec/mirror-link.md#targeting , #actuation
+// spec: docs/spec/application/mirror-link.md#targeting , #actuation
 
 import { describe, expect, it } from "vitest";
 import type { Point2d } from "core/Geometry";
@@ -20,7 +20,10 @@ import {
   type VergenceSeed,
 } from "@lib/vergence/vergence";
 import { vergeToDistance } from "@lib/stereo";
-import { patternSamples, scanAngles } from "@modules/mirror-link/scan";
+import { scanAngles } from "@modules/mirror-link/scan";
+
+import { mirrorLink } from "@modules/mirror-link/contract";
+import { compileEyeScanWaveform } from "@modules/mirror-link/independent-scan";
 
 const BASELINE = 200;
 const SEED_PARALLEL_EPS = 1e-9;
@@ -88,32 +91,37 @@ describe("mirror-link pose chain = followTarget", () => {
 });
 
 describe("trajectory samples ride the same chain", () => {
-  it("a zero-amplitude pattern commands followTarget at every sample (both modes)", () => {
+  it("a zero-amplitude pattern commands followTarget at every compiled sample (both eyes, all modes)", () => {
     const follow = followTarget(target, held, conv, BASELINE);
-    for (const mode of ["ellipse", "triangle"] as const)
-      for (const { offset } of patternSamples(mode, 10, 30, 0, 0.5)) {
-        const v = voltsAt(offset);
-        close(v.l.x, follow.left.x);
-        close(v.l.y, follow.left.y);
-        close(v.r.x, follow.right.x);
-        close(v.r.y, follow.right.y);
+    for (const mode of ["ellipse", "triangle", "sawtooth"] as const) {
+      const p = { ...mirrorLink.state.scan_profiles.L, scan_mode: mode, scan_hz: 10, scan_axis_deg: 30, scan_amp: 0 };
+      for (const side of ["L", "R"] as const) {
+        const waveform = compileEyeScanWaveform(side, p, offset => {
+          const v = voltsAt(offset); return { left: v.l, right: v.r };
+        });
+        for (const sample of waveform.samples) {
+          const v = sample[side === "L" ? "left" : "right"], expected = follow[side === "L" ? "left" : "right"];
+          close(v.x, expected.x); close(v.y, expected.y);
+        }
       }
+    }
   });
 
   it("centres the ellipse on the vergence ray (the offsets average to zero)", () => {
-    const s = patternSamples("ellipse", 10, 25, 1.5, 0.6);
+    const s = compileEyeScanWaveform("L", { ...mirrorLink.state.scan_profiles.L, scan_mode: "ellipse", scan_hz: 10, scan_axis_deg: 25, scan_amp: 1.5, scan_ratio: 0.6 }, o => ({ left: o, right: o })).samples;
     const mean = s.reduce(
-      (m, { offset }) => ({ x: m.x + offset.x / s.length, y: m.y + offset.y / s.length }),
+      (m, { left }) => ({ x: m.x + left.x / s.length, y: m.y + left.y / s.length }),
       { x: 0, y: 0 },
     );
     close(mean.x, 0, 1e-6);
     close(mean.y, 0, 1e-6);
   });
 
-  it("puts the triangle's two samples symmetric about the vergence ray", () => {
-    const [a, b] = patternSamples("triangle", 10, -40, 1, 1);
-    close(a!.offset.x, -b!.offset.x);
-    close(a!.offset.y, -b!.offset.y);
+  it("puts the triangle extrema symmetric about the vergence ray", () => {
+    const samples = compileEyeScanWaveform("L", { ...mirrorLink.state.scan_profiles.L, scan_mode: "triangle", scan_hz: 10, scan_axis_deg: -40, scan_amp: 1 }, o => ({ left: o, right: o })).samples;
+    const a = samples[0], b = samples[samples.length / 2];
+    close(a!.left.x, -b!.left.x);
+    close(a!.left.y, -b!.left.y);
   });
 });
 

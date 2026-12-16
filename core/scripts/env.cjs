@@ -47,12 +47,9 @@ function findOpenCVOptions() {
 }
 
 function getElectronVersion() {
-    const npx = process.platform === "win32" ? "npx.cmd" : "npx";
-    return execFileSync(npx, ["electron", "-p", "process.versions.electron"], {
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    })
-        .toString()
-        .trim();
+    // Read the pinned package version without executing npx.cmd (which is a
+    // Windows batch file) or depending on a downloaded development executable.
+    return require("electron/package.json").version;
 }
 
 module.exports = {

@@ -8,7 +8,7 @@
 // "mutex lock failed: Invalid argument" (exit 6) during a SIGTERM'd
 // orchestrator teardown.
 //
-//   Subscriber::close(unsubscribe=true) captures a raw Stream* under its state
+//   Subscriber::close() captures a raw Stream* under its state
 //   guard, RELEASES the guard, then locks stream->mutex in unsubscribe(). If a
 //   clean shutdown leaves subscribers' back-pointers intact and the owning
 //   brick's ~Stream frees that mutex in the gap, close() locks a DESTROYED
@@ -24,8 +24,9 @@
 // This is HARDWARE-FREE by design: it drives the native `__streamTeardownRace-
 // SelfTest`, which churns Stream destruction against concurrent Subscriber
 // closes with NO camera / ClockCalibrator in the picture — so the only thing
-// under test is the Stream teardown ordering. A crash aborts the child; a hang
-// (should the drain ever wedge) is caught by the out-of-process SIGKILL watchdog
+// under test is the Stream teardown ordering. The native test also covers an
+// exception at producer startup and a late subscription after termination.
+// A crash aborts the child; a hang is caught by the out-of-process SIGKILL watchdog
 // (a wedged native call would freeze the JS thread, so an in-process timer could
 // never fire — same rationale as test 36).
 //

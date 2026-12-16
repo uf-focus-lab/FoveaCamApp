@@ -14,10 +14,15 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
+
 #include <stdexcept>
+#ifdef _WIN32
+#include "ShmWindows.h"
+#else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 namespace ShmRing {
 namespace {
@@ -47,6 +52,32 @@ Segment::Segment(std::string name, uint32_t generation, int height, int width,
   mappingSize_ =
       alignUp(sizeof(SegmentHeader), PAGE_ALIGN) + slotStride * slotCount_;
 
+#ifdef _WIN32
+  const auto osName = windowsMappingName(this->name);
+  const uint64_t bytes = mappingSize_;
+  handle_ = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+                               static_cast<DWORD>(bytes >> 32),
+                               static_cast<DWORD>(bytes), osName.c_str());
+  if (!handle_)
+    throw std::runtime_error(
+        windowsMappingError("CreateFileMapping", this->name));
+  // Windows objects cannot be unlinked while readers hold them. Never mutate
+  // a live generation: callers must choose a fresh generation on collision.
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(handle_);
+    handle_ = nullptr;
+    throw std::runtime_error("Fovea SHM generation already exists: " +
+                             this->name);
+  }
+  mapping_ = MapViewOfFile(handle_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0,
+                           mappingSize_);
+  if (!mapping_) {
+    const auto message = windowsMappingError("MapViewOfFile", this->name);
+    CloseHandle(handle_);
+    handle_ = nullptr;
+    throw std::runtime_error(message);
+  }
+#else
   shm_unlink(this->name.c_str());
   fd_ = shm_open(this->name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
   if (fd_ < 0)
@@ -71,6 +102,8 @@ Segment::Segment(std::string name, uint32_t generation, int height, int width,
     throw std::runtime_error(message);
   }
 
+#endif
+
   auto *h = header();
   std::memset(h, 0, sizeof(*h)); // state defaults to OPEN (0)
   std::memcpy(h->magic, MAGIC, sizeof(MAGIC));
@@ -92,11 +125,17 @@ Segment::Segment(std::string name, uint32_t generation, int height, int width,
 }
 
 Segment::~Segment() {
+#ifdef _WIN32
+  if (mapping_) UnmapViewOfFile(mapping_);
+  if (handle_) CloseHandle(handle_);
+  // Last-handle/view close removes the named mapping; no unlink operation.
+#else
   if (mapping_)
     munmap(mapping_, mappingSize_);
   if (fd_ >= 0)
     ::close(fd_);
   shm_unlink(name.c_str());
+#endif
 }
 
 SegmentHeader *Segment::header() const {

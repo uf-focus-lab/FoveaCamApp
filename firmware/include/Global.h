@@ -6,6 +6,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "TrajectoryTiming.h"
 
 #include <COBS/RX.h>
 #include <COBS/TX.h>
@@ -34,7 +35,7 @@ extern Time<micros, uint64_t> time;
 
 extern bool system_enabled;
 extern Packet::Config::Log::Level log_level;
-extern uint16_t lpf_frequency;
+constexpr uint16_t lpf_frequency = 120; // Hz, FCLK = 60x
 extern uint16_t bias_voltage;
 
 } // namespace Global
@@ -47,7 +48,7 @@ extern char log_buffer[COBS::MaxPacketSize];
     if (ret > 0) {                                                             \
       auto packet = ::Packet::Log::create(std::string(log_buffer, ret));       \
       if (COBS::tx.encode(packet.finalize())) {                                \
-        Serial.write(::COBS::tx.data(), ::COBS::tx.size());                    \
+        ::TrajectoryTiming::write(::COBS::tx.data(), ::COBS::tx.size());                    \
       }                                                                        \
     }                                                                          \
   }

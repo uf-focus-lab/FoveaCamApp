@@ -1,0 +1,138 @@
+.ui-controls {
+  --ui-on-primary: white;
+  --ui-radius: 5px;
+  --ui-control-height: 24px;
+  --ui-control-line-height: 16px;
+  --ui-row-gap: 14px;
+  --ui-row-height: calc(var(--ui-control-height) + var(--ui-row-gap));
+  --ui-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.ui-controls .ui-control {
+  display: inline-flex;
+  box-sizing: border-box;
+  appearance: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ui-control-height);
+  min-width: var(--ui-control-height);
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  white-space: nowrap;
+  font-weight: 520;
+  line-height: var(--ui-control-line-height);
+}
+.ui-controls .ui-control svg { flex: none; }
+.ui-controls .ui-button {
+  background: var(--ui-surface);
+  border-color: var(--ui-border);
+}
+.ui-controls .ui-button--primary {
+  background: var(--ui-primary);
+  color: var(--ui-on-primary);
+  border-color: transparent;
+}
+.ui-controls .ui-button--quiet {
+  border-color: transparent;
+  background: transparent;
+}
+.ui-controls .ui-button--danger { color: var(--ui-danger); }
+.ui-controls .ui-button:not(:disabled, [aria-disabled="true"]):hover { background: var(--ui-hover); }
+.ui-controls .ui-button--primary:not(:disabled, [aria-disabled="true"]):hover {
+  background: color-mix(in srgb, var(--ui-primary), white 10%);
+}
+.ui-controls .ui-button[aria-pressed="true"],
+.ui-controls .ui-button[aria-pressed="true"]:not(:disabled):hover {
+  background: var(--ui-selected);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+.ui-controls .ui-control:not(:disabled, [aria-disabled="true"]):active {
+  box-shadow: inset 0 0 0 30px #0002;
+}
+.ui-controls .ui-button[aria-busy="true"] { cursor: progress; }
+.ui-controls .ui-spinner {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ui-spin .7s linear infinite;
+}
+@keyframes ui-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-controls .ui-spinner { animation: none; }
+}
+.ui-controls .ui-toggle { padding: 0 1px; }
+.ui-controls .ui-toggle-track {
+  width: 31px;
+  height: 17px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+  padding: 2px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+}
+.ui-controls .ui-toggle:not(:disabled):hover .ui-toggle-track { background: var(--ui-hover); }
+.ui-controls .ui-toggle[aria-checked="true"] .ui-toggle-track {
+  justify-content: flex-end;
+  border-color: transparent;
+  background: var(--ui-primary);
+}
+.ui-controls .ui-toggle[aria-checked="true"]:not(:disabled):hover .ui-toggle-track {
+  background: color-mix(in srgb, var(--ui-primary), white 10%);
+}
+.ui-controls .ui-toggle-track span {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--ui-muted);
+}
+.ui-controls .ui-toggle[aria-checked="true"] .ui-toggle-track span { background: var(--ui-on-primary); }
+.ui-controls .ui-segmented {
+  display: inline-flex;
+  box-sizing: border-box;
+  width: fit-content;
+  height: var(--ui-control-height);
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: calc(var(--ui-radius) + 2px);
+  background: var(--ui-bg);
+}
+.ui-controls .ui-segmented button {
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  color: var(--ui-muted);
+  padding-inline: 7px;
+}
+.ui-controls .ui-segmented button:not(:disabled, .is-selected):hover {
+  background: var(--ui-hover);
+}
+.ui-controls .ui-segmented button.is-selected {
+  background-color: var(--ui-choice-fill);
+  color: var(--ui-bg);
+}
+.ui-controls .ui-segmented button.is-selected:active {
+  box-shadow: none;
+}
+.ui-controls .ui-segmented button:focus-visible { outline-offset: -3px; }
+.ui-controls .ui-segmented button.is-selected:focus-visible {
+  outline-color: var(--ui-bg);
+}
+@media (forced-colors: active) {
+  .ui-controls .ui-segmented button.is-selected {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+  .ui-controls .ui-segmented button.is-selected:focus-visible { outline-color: HighlightText; }
+}

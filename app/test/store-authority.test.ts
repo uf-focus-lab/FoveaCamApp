@@ -24,11 +24,40 @@ function memFs(): StoreFsBackend & { disk: Map<string, unknown> } {
       (disk.has(key(s)) ? structuredClone(disk.get(key(s))) : fb) as T,
     write: async (s, v) => void disk.set(key(s), structuredClone(v)),
     clear: async (s) => void disk.delete(key(s)),
+    clearNamespace: async (s) => {
+      const root = key(s);
+      for (const entry of disk.keys()) {
+        if (entry === root || entry.startsWith(root + "/")) disk.delete(entry);
+      }
+    },
     list: async () => [],
   };
 }
 
 describe("store authority", () => {
+  it("drains a pending write and fences new writes before clearing the namespace", async () => {
+    const fs = memFs();
+    const started = new Deferred<void>();
+    const release = new Deferred<void>();
+    const write = fs.write;
+    fs.write = async (segments, value) => {
+      started.resolve();
+      await release.promise;
+      await write(segments, value);
+    };
+    const authority = createStoreAuthority(fs);
+    const path = ["mirror-link", "legacy"];
+    const queued = authority.write(path, { stale: true });
+    await started.promise;
+    const clearing = authority.clearNamespace(["mirror-link"]);
+    await expect(authority.update(path, { stale: true })).rejects.toThrow("being reset");
+    release.resolve();
+    await queued;
+    await clearing;
+    expect(fs.disk.has("mirror-link/legacy")).toBe(false);
+    expect(await authority.read(path, { default: true })).toEqual({ default: true });
+  });
+
   it("read() returns the fs fallback on first access, cached after", async () => {
     const a = createStoreAuthority(memFs());
     expect(await a.read(["cfg"], { x: 1 })).toEqual({ x: 1 });

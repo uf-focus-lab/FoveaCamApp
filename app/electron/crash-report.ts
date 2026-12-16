@@ -7,7 +7,7 @@
 // PURE crash-diagnostics enrichment (no fs/Electron — write + minidump scan are
 // INJECTED, unit-tested): threads the per-instance output ring + any native
 // minidump into the typed `orchestrator:down` report.
-// spec: docs/spec/windows.md#crash-diagnostics
+// spec: docs/spec/application/windows.md#crash-diagnostics
 
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { LogRing } from "./log-ring";

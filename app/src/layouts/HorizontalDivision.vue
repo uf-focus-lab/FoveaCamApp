@@ -28,6 +28,7 @@ const props = defineProps({
     type: Number,
     optional: true,
   },
+  fitContent: Boolean,
 });
 const emit = defineEmits(["update:modelValue"]);
 const local_value = ref<number>(props.modelValue ?? props.division);
@@ -81,25 +82,30 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
 </script>
 
 <template>
-  <div class="horizontal-division" ref="container">
+  <div
+    class="horizontal-division"
+    :class="{ 'fit-content': fitContent }"
+    :style="fitContent ? { '--left-share': division * 100 + '%' } : undefined"
+    ref="container"
+  >
     <div
       class="container"
       style="left: 0"
-      :style="{ width: left + 'px' }"
-      v-show="left > 0"
+      :style="fitContent ? undefined : { width: left + 'px' }"
+      v-show="fitContent ? division > 0 : left > 0"
     >
       <slot name="left"></slot>
     </div>
     <div
       class="divider"
-      :style="{ left: left + 'px' }"
+      :style="{ left: fitContent ? 'var(--left-share)' : left + 'px' }"
       @mousedown.left="dragging = true"
     ></div>
     <div
       class="container"
       style="right: 0"
-      :style="{ width: right + 'px' }"
-      v-show="right > 0"
+      :style="fitContent ? undefined : { width: right + 'px' }"
+      v-show="fitContent ? division < 1 : right > 0"
     >
       <slot name="right"></slot>
     </div>
@@ -156,5 +162,24 @@ onUnmounted(() => window.removeEventListener("mousemove", onMouseMove));
   width: 100%;
   height: 100%;
   box-sizing: border-box;
+}
+
+.fit-content {
+  display: grid;
+  grid-template-columns: var(--left-share) minmax(0, 1fr);
+  height: auto;
+
+  > .container {
+    position: relative;
+    min-width: 0;
+  }
+
+  > .container:last-child {
+    grid-column: 2;
+  }
+
+  > .container > * {
+    height: auto;
+  }
 }
 </style>

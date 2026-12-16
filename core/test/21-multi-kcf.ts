@@ -35,7 +35,7 @@ void __origin__;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Rect = { x: number; y: number; width: number; height: number };
-type BatchTarget = { id: string; ok: boolean; bbox: Rect | null; updateMs: number };
+type BatchTarget = { kernel: "kcf" | "strip"; id: string; ok: boolean; bbox: Rect | null; updateMs: number };
 type Batch = { seq: number; deviceTimestamp: bigint; targets: BatchTarget[] };
 type SingleResult = { found: boolean; bbox: Rect | null; seq: number; deviceTimestamp: bigint };
 type Snapshot = {
@@ -54,6 +54,7 @@ const mat = (nums: number[], shape: number[]) =>
 
 A.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
+assert.equal(camera?.physical_id, "Fake_1");
 const probe0 = await camera.grab(2_000_000);
 const [H, W] = probe0.raw.shape as [number, number];
 probe0.release?.();
@@ -221,6 +222,20 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
 
   rawMulti.release();
   single.release();
+}
+
+{
+  multi.arm("t0", R.t0, "auto");
+  multi.arm("bar", R.t1, "strip");
+  const mixed = (await batches(5)).filter(b => b.targets.some(t => t.id === "bar"));
+  assert(mixed.length >= 2);
+  for (const { targets } of mixed) {
+    assert.equal(targets.find(t => t.id === "t0")?.kernel, "kcf");
+    const strip = targets.find(t => t.id === "bar")!;
+    assert.equal(strip.kernel, "strip");
+    assert.equal(strip.bbox, null, "a ramp is not a bar");
+  }
+  multi.disarm("bar");
 }
 
 // ---- 6: ORDERLY teardown → natural exit --------------------------------------

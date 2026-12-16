@@ -1,0 +1,461 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="960" viewBox="0 0 1440 960">
+  <rect width="1440" height="960" fill="#E8E7E3"/>
+  <text x="48" y="54" font-family="Arial, sans-serif" font-size="26" font-weight="700" fill="#203036">FOCUS TRIAD</text>
+  <text x="48" y="82" font-family="Arial, sans-serif" font-size="16" fill="#66716F">Edge focus gate · three equal blue optical lenses</text>
+  <rect x="40" y="112" width="660" height="800" rx="24" fill="#F8F8F5"/>
+  <rect x="740" y="112" width="660" height="800" rx="24" fill="#182128"/>
+  <g font-family="Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="2">
+    <text x="76" y="154" fill="#69736F">LIGHT</text>
+    <text x="776" y="154" fill="#AFBABD">DARK</text>
+  </g>
+  <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="110" y="174" width="520" height="520" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="light-large-tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="light-large-gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="light-large-gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="light-large-lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="light-large-lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="light-large-lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="light-large-lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="light-large-lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#light-large-lens-bezel)"/>
+      <circle r="87" fill="url(#light-large-lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#light-large-lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#light-large-lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#light-large-tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#light-large-gate-corner"/>
+    <use xlink:href="#light-large-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#light-large-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#light-large-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#light-large-gate-metal)">
+    <use xlink:href="#light-large-gate-corner"/>
+    <use xlink:href="#light-large-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#light-large-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#light-large-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#light-large-lens" transform="translate(272 512)"/>
+  <use xlink:href="#light-large-lens" transform="translate(512 512)"/>
+  <use xlink:href="#light-large-lens" transform="translate(752 512)"/>
+</svg>
+
+  <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="810" y="174" width="520" height="520" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="dark-large-tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="dark-large-gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="dark-large-gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="dark-large-lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="dark-large-lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="dark-large-lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="dark-large-lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="dark-large-lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#dark-large-lens-bezel)"/>
+      <circle r="87" fill="url(#dark-large-lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#dark-large-lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#dark-large-lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#dark-large-tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#dark-large-gate-corner"/>
+    <use xlink:href="#dark-large-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#dark-large-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#dark-large-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#dark-large-gate-metal)">
+    <use xlink:href="#dark-large-gate-corner"/>
+    <use xlink:href="#dark-large-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#dark-large-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#dark-large-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#dark-large-lens" transform="translate(272 512)"/>
+  <use xlink:href="#dark-large-lens" transform="translate(512 512)"/>
+  <use xlink:href="#dark-large-lens" transform="translate(752 512)"/>
+</svg>
+
+  <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="266" y="754" width="64" height="64" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="light-64-tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="light-64-gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="light-64-gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="light-64-lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="light-64-lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="light-64-lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="light-64-lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="light-64-lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#light-64-lens-bezel)"/>
+      <circle r="87" fill="url(#light-64-lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#light-64-lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#light-64-lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#light-64-tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#light-64-gate-corner"/>
+    <use xlink:href="#light-64-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#light-64-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#light-64-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#light-64-gate-metal)">
+    <use xlink:href="#light-64-gate-corner"/>
+    <use xlink:href="#light-64-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#light-64-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#light-64-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#light-64-lens" transform="translate(272 512)"/>
+  <use xlink:href="#light-64-lens" transform="translate(512 512)"/>
+  <use xlink:href="#light-64-lens" transform="translate(752 512)"/>
+</svg>
+
+  <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="426" y="770" width="32" height="32" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="light-32-tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="light-32-gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="light-32-gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="light-32-lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="light-32-lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="light-32-lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="light-32-lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="light-32-lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#light-32-lens-bezel)"/>
+      <circle r="87" fill="url(#light-32-lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#light-32-lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#light-32-lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#light-32-tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#light-32-gate-corner"/>
+    <use xlink:href="#light-32-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#light-32-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#light-32-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#light-32-gate-metal)">
+    <use xlink:href="#light-32-gate-corner"/>
+    <use xlink:href="#light-32-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#light-32-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#light-32-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#light-32-lens" transform="translate(272 512)"/>
+  <use xlink:href="#light-32-lens" transform="translate(512 512)"/>
+  <use xlink:href="#light-32-lens" transform="translate(752 512)"/>
+</svg>
+
+  <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="966" y="754" width="64" height="64" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="dark-64-tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="dark-64-gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="dark-64-gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="dark-64-lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="dark-64-lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="dark-64-lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="dark-64-lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="dark-64-lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#dark-64-lens-bezel)"/>
+      <circle r="87" fill="url(#dark-64-lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#dark-64-lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#dark-64-lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#dark-64-tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#dark-64-gate-corner"/>
+    <use xlink:href="#dark-64-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#dark-64-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#dark-64-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#dark-64-gate-metal)">
+    <use xlink:href="#dark-64-gate-corner"/>
+    <use xlink:href="#dark-64-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#dark-64-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#dark-64-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#dark-64-lens" transform="translate(272 512)"/>
+  <use xlink:href="#dark-64-lens" transform="translate(512 512)"/>
+  <use xlink:href="#dark-64-lens" transform="translate(752 512)"/>
+</svg>
+
+  <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="1126" y="770" width="32" height="32" viewBox="0 0 1024 1024" fill="none">
+  <title>Focus Triad — edge focus gate with three equal optical lenses</title>
+  <desc>Four compact, tile-aligned focus brackets frame three identical blue glass camera lenses. The lenses share radius 114 and centers at (272,512), (512,512), and (752,512). A warm ivory rounded tile grounds the composition.</desc>
+  <defs>
+    <linearGradient id="dark-32-tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF9EF"/>
+      <stop offset="1" stop-color="#E9DFCB"/>
+    </linearGradient>
+    <linearGradient id="dark-32-gate-metal" x1="192" y1="176" x2="832" y2="856" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393E"/>
+      <stop offset="1" stop-color="#10242A"/>
+    </linearGradient>
+    <!-- Outer and inner radii, 120 and 66, keep every bracket 54 units thick.
+         The outer edge follows a 64-unit inset from the ivory tile.
+         Each arm spans 184 units, reduced from the previous 248-unit span. -->
+    <path id="dark-32-gate-corner" d="M344 160H280A120 120 0 0 0 160 280V344H214V280A66 66 0 0 1 280 214H344Z"/>
+    <linearGradient id="dark-32-lens-bezel" x1="-62" y1="-90" x2="66" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FEFDF6"/>
+      <stop offset=".42" stop-color="#D3D5CD"/>
+      <stop offset="1" stop-color="#858E8C"/>
+    </linearGradient>
+    <linearGradient id="dark-32-lens-black" x1="-74" y1="-82" x2="69" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#444B54"/>
+      <stop offset=".4" stop-color="#161D2A"/>
+      <stop offset="1" stop-color="#070D19"/>
+    </linearGradient>
+    <radialGradient id="dark-32-lens-glass" cx=".32" cy=".25" r=".9">
+      <stop stop-color="#5386FF"/>
+      <stop offset=".34" stop-color="#1D43A9"/>
+      <stop offset=".72" stop-color="#0C1A45"/>
+      <stop offset="1" stop-color="#050C1C"/>
+    </radialGradient>
+    <linearGradient id="dark-32-lens-flare" x1="-36" y1="-51" x2="21" y2="47" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B7D7FF" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#72A6FF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- One shared scale enlarges the unchanged optical treatment from radius 98 to 114. -->
+    <g id="dark-32-lens" transform="scale(1.163265306122449)">
+      <circle r="98" fill="#8D9691"/>
+      <circle r="96" fill="url(#dark-32-lens-bezel)"/>
+      <circle r="87" fill="url(#dark-32-lens-black)"/>
+      <circle r="76" stroke="#59616B" stroke-width="2"/>
+      <circle r="68" fill="#030916" stroke="#090F20" stroke-width="4"/>
+      <circle r="58" fill="url(#dark-32-lens-glass)"/>
+      <path d="M-47-8C-44-32-27-49-2-49C14-50 26-45 34-36C4-43-22-30-34-7C-39 3-44 5-47-8Z" fill="url(#dark-32-lens-flare)"/>
+      <circle cx="5" cy="5" r="23" fill="#040A1E"/>
+      <circle cx="20" cy="21" r="13" fill="#407BDB" fill-opacity=".26"/>
+      <path d="M-64-66A92 92 0 0 1 43-81" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#dark-32-tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" stroke="#C4BCA9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998C72" opacity=".13" transform="translate(0 8)">
+    <use xlink:href="#dark-32-gate-corner"/>
+    <use xlink:href="#dark-32-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#dark-32-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#dark-32-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#dark-32-gate-metal)">
+    <use xlink:href="#dark-32-gate-corner"/>
+    <use xlink:href="#dark-32-gate-corner" transform="rotate(90 512 512)"/>
+    <use xlink:href="#dark-32-gate-corner" transform="rotate(180 512 512)"/>
+    <use xlink:href="#dark-32-gate-corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="#8A806A" opacity=".15" transform="translate(0 6)">
+    <circle cx="272" cy="512" r="114"/>
+    <circle cx="512" cy="512" r="114"/>
+    <circle cx="752" cy="512" r="114"/>
+  </g>
+  <use xlink:href="#dark-32-lens" transform="translate(272 512)"/>
+  <use xlink:href="#dark-32-lens" transform="translate(512 512)"/>
+  <use xlink:href="#dark-32-lens" transform="translate(752 512)"/>
+</svg>
+
+  <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle">
+    <text x="298" y="854" fill="#69736F">64 px</text>
+    <text x="442" y="854" fill="#69736F">32 px</text>
+    <text x="998" y="854" fill="#AFBABD">64 px</text>
+    <text x="1142" y="854" fill="#AFBABD">32 px</text>
+  </g>
+</svg>

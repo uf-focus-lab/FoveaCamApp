@@ -9,7 +9,7 @@
 // tests. Must stay Vue-free and Node-free (pure data + string helpers). Window classes:
 // welcome, app (exclusive), profiler, projection, viewer — taxonomy + exclusivity /
 // welcome-count / lifecycle rules in the spec.
-// spec: docs/spec/orchestrator-runtime.md#windows
+// spec: docs/spec/orchestration/orchestrator-runtime.md#windows
 
 export type WindowClass =
   | "welcome"
@@ -19,7 +19,8 @@ export type WindowClass =
   | "viewer"
   | "debug"
   | "config"
-  | "telecanvas";
+  | "telecanvas"
+  | "telemetry";
 
 /** URL state params addressing a projection window's stream: the orchestrator
  *  session name and the frame-channel name within it (e.g. session=tracking,
@@ -33,6 +34,51 @@ export type ProjectionParams = { session: string; frame: string };
  *  manifest persists the full landing URL). The composition protocol keys
  *  `win/<windowId>/...` node namespaces + close-teardown on it. */
 export const WINDOW_ID_PARAM = "win";
+
+export function isDecoderInspectorWindow(session: string | null, kind: string | null): boolean {
+  return session === "mirror-link" && (kind === "decoder-left" || kind === "decoder-right");
+}
+
+/** Renderer viewport dimensions in CSS pixels, including the toolbar in both heights. */
+export type DecoderInspectorLayout = {
+  snapshotId: number;
+  preferredWidth: number;
+  viewportWidth: number;
+  height: number;
+  minimumHeight: number;
+};
+
+export function isDecoderInspectorLayout(layout: DecoderInspectorLayout | null | undefined): layout is DecoderInspectorLayout {
+  return !!layout && Number.isSafeInteger(layout.snapshotId) && layout.snapshotId > 0 &&
+    [layout.preferredWidth, layout.viewportWidth, layout.height, layout.minimumHeight].every(n => Number.isFinite(n) && n > 0) &&
+    layout.minimumHeight <= layout.height;
+}
+
+type WindowSize = { width: number; height: number };
+export type DecoderInspectorFit = {
+  snapshotId: number;
+  minimumHeight: number;
+  maximumHeight: number;
+};
+
+/** Fit the instrument row using the measurement for the resulting width. */
+export function resolveDecoderInspectorSize(
+  layout: DecoderInspectorLayout, current: WindowSize, available: WindowSize, frame: WindowSize,
+  previous?: DecoderInspectorFit, seedWidth = false,
+) {
+  const minimumWidth = Math.min(available.width, Math.ceil(layout.preferredWidth) + frame.width);
+  const width = seedWidth ? minimumWidth : Math.max(minimumWidth, Math.min(available.width, current.width));
+  // A width adjustment produces another ResizeObserver measurement. Until it
+  // arrives, the old row height does not describe the new viewport.
+  if (Math.abs(width - frame.width - layout.viewportWidth) > 1)
+    return { width, height: Math.min(current.height, available.height), minimumWidth, fit: undefined };
+
+  const maximumHeight = Math.min(available.height, Math.ceil(layout.height) + frame.height);
+  const minimumHeight = Math.min(maximumHeight, Math.ceil(layout.minimumHeight) + frame.height);
+  const shortened = previous?.snapshotId === layout.snapshotId && current.height < Math.min(previous.maximumHeight, available.height);
+  const height = shortened ? Math.max(minimumHeight, Math.min(maximumHeight, current.height)) : maximumHeight;
+  return { width, height, minimumWidth, fit: { snapshotId: layout.snapshotId, minimumHeight, maximumHeight } };
+}
 
 /** URL query keys pinning a profiler window to ONE orchestrator instance:
  *  the instance id it profiles into (`instance`) and that instance's human
@@ -50,6 +96,8 @@ export interface AppMeta {
   title: string;
   /** Orchestrator session name this app activates (drain target). */
   session: string | null;
+  /** An offline tool with no camera, controller, or TeleCanvas connection. */
+  offline?: true;
   /** Launcher grouping: Applications / Calibration / Utilities. */
   group: "application" | "calibration" | "utility";
   /** Dev-only app (excluded from production launcher + registry). */
@@ -57,6 +105,11 @@ export interface AppMeta {
   /** This app owns a `debug`-class sub-window (Debugger.vue) — AppWindow shows
    *  a title-bar toggle for it. Value = the tooltip label for the toggle. */
   debugWindow?: string;
+  /** Entire app-owned preference namespaces, including any legacy roots or prefixes. */
+  preferences?: {
+    storeNamespaces?: readonly (readonly string[])[];
+    localStoragePrefixes?: readonly string[];
+  };
 }
 
 type AppSpec = Omit<AppMeta, "id">;
@@ -83,11 +136,13 @@ export const APP_REGISTRY = {
     title: "Manual Control",
     session: "manual-control",
     group: "application",
+    preferences: { localStoragePrefixes: ["manual-control."] },
   },
   "mirror-link": {
     title: "MirrorLink",
     session: "mirror-link",
     group: "application",
+    preferences: { storeNamespaces: [["mirror-link"]] },
   },
   "single-capture": {
     title: "Single Capture",
@@ -123,7 +178,18 @@ export const APP_REGISTRY = {
     session: "calibrate-drift",
     group: "calibration",
   },
+  "calibrate-dynamics": {
+    title: "Mirror Dynamics",
+    session: "calibrate-dynamics",
+    group: "calibration",
+  },
   // --- utilities ------------------------------------------------------
+  "multi-planner": {
+    title: "Multi Tracking Planner",
+    session: null,
+    offline: true,
+    group: "utility",
+  },
   "manage-cameras": {
     title: "Manage Cameras",
     session: "manage-cameras",
@@ -286,12 +352,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
   config: {
     // App-wide Settings window (Cmd+, / "Settings…" menu). SINGLETON like
     // welcome — a second open focuses the existing one. Not exclusive and not
-    // counted for welcome (it's a utility overlay, never a hardware holder). It
-    // reads/writes config through the store client, so it uses the standard
-    // renderer preload (bridge + orchestrator connect); its unbound connect
-    // routes to the live app instance when one exists — sharing that instance's
-    // store-hub so edits apply LIVE across windows — else to a lightweight
-    // non-hardware "settings" instance main forks to serve the store.
+    // counted for welcome (it's a utility overlay, never a hardware holder).
     singleton: true,
     exclusive: false,
     countsForWelcome: false,
@@ -306,11 +367,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     // TeleCanvas window (standalone dual-mode module) — the live projection
     // preview + mode switch + client URL / host status. SINGLETON like config:
     // a second open focuses the existing one. Not exclusive, not counted for
-    // welcome (a utility overlay, never a hardware holder). It reads/writes
-    // config through the store client, so it uses the standard renderer preload;
-    // its unbound connect routes to the live app instance (shared store-hub →
-    // live cross-window apply) or the non-hardware "settings" instance main forks
-    // (same store-backing path as the config window).
+    // welcome (a utility overlay, never a hardware holder).
     singleton: true,
     exclusive: false,
     countsForWelcome: false,
@@ -320,6 +377,17 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     sandbox: false,
     title: "FoveaCam Duo — TeleCanvas",
     bounds: { width: 720, height: 640, minWidth: 480, minHeight: 360 },
+  },
+  telemetry: {
+    singleton: true,
+    exclusive: false,
+    countsForWelcome: false,
+    onOwnerClose: "survive",
+    entry: "windows/telemetry.html",
+    preload: "profiler",
+    sandbox: true,
+    title: "FoveaCam Duo — Telemetry",
+    bounds: { width: 1060, height: 650, minWidth: 620, minHeight: 400 },
   },
 };
 

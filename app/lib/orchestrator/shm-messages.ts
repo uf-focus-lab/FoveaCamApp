@@ -9,6 +9,7 @@
 // ownership fields cannot drift between the two ends.
 
 import type { FramePayload } from "./protocol.js";
+import type { ShmReadResult } from "./frame-payload.js";
 
 export const SHM_READ = "fovea:shm:read";
 export const SHM_READ_DONE = "fovea:shm:read-done";
@@ -35,6 +36,9 @@ export type ShmReadDone = {
 // preload MessagePort + buffer pool.
 export const PIPE_READ = "fovea:pipe:read";
 export const PIPE_READ_DONE = "fovea:pipe:read-done";
+export const PIPE_RELEASE = "fovea:pipe:release";
+
+export type PipeRelease = { kind: typeof PIPE_RELEASE; shmName: string };
 
 export type PipeReadRequest = {
   kind: typeof PIPE_READ;
@@ -53,6 +57,8 @@ export type PipeReadDone = {
   /** Present on a fresh frame (stable seq). Absent = no new frame this poll. */
   seq?: bigint;
   tCapture?: number;
+  deviceTimestamp?: bigint;
+  systemTimestamp?: bigint;
   /** Producer-side convert cost (ms) for this frame, from the reader's
    *  `FrameMeta` — lets the StreamView inspector show `convertMs`
    *  on pipe streams, not just the tracking-multi wide view. */
@@ -104,6 +110,8 @@ export type PipeReadSeqDone = {
   /** Present when `wantSeq` was delivered (== `wantSeq`). */
   seq?: bigint;
   tCapture?: number;
+  deviceTimestamp?: bigint;
+  systemTimestamp?: bigint;
   convertMs?: number;
   gen?: number;
   retries?: number;
@@ -126,3 +134,22 @@ export type PipeReadSeqDone = {
   closed?: boolean;
   error?: string;
 };
+
+/** The native reply fields shared by the latest-frame and ordered pipe reads. */
+export function pipeReadFrameFields(frame: ShmReadResult | null) {
+  if (!frame) return {};
+  return {
+    seq: frame.seq,
+    tCapture: frame.meta?.tCapture,
+    deviceTimestamp: frame.meta?.deviceTimestamp,
+    systemTimestamp: frame.meta?.systemTimestamp,
+    convertMs: frame.meta?.convertMs,
+    gen: frame.gen,
+    retries: frame.retries,
+    width: frame.width,
+    height: frame.height,
+    originX: frame.originX,
+    originY: frame.originY,
+    bytes: frame.bytes,
+  };
+}

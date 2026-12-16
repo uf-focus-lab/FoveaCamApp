@@ -9,7 +9,7 @@
 // pair, publishing an RGBA8 pipe. Ticks on each LEFT arrival paired with the latest
 // RIGHT (latest-wins); output in left-frame coords, mode reactive; on-demand
 // (selecting the center view IS the demand). Seam-injected (never imports core).
-// spec: docs/spec/pipes.md#composite-pipe
+// spec: docs/spec/orchestration/pipes.md#composite-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import type { AnaglyphStyle } from "../../docs/schema/anaglyph.js";

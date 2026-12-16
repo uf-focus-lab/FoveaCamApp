@@ -9,7 +9,7 @@
 // `pipeListToReports` / `wiringToReports`, that synthesize reports until every
 // brick self-reports). Feeds `system.perfSnapshot`. A malformed row degrades to a
 // partial node, never throws.
-// spec: docs/spec/graph.md#graph-topology
+// spec: docs/spec/orchestration/graph.md#graph-topology
 
 import type {
   GraphEdge,

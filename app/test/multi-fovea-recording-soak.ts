@@ -3,34 +3,13 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-//
-// Multi-fovea recording END-TO-END soak. Drives the REAL recording
-// controller — the refcounted raw-pipe registry over NATIVE raw12p taps
-// (fake camera), the REAL zlib CompressStream brick on one stream, the real
-// recorder node worker — through a free-run recording with DESCRIPTOR CHURN
-// (targets armed/disarmed mid-run), then finalizes and decode-verifies:
-//   (a) the raw12p channels recorded verbatim (packed advert geometry);
-//   (b) the /zlib stream round-trips through the VIEWER decode path
-//       (splitCodecs → decompressChain → base format) to full-size frames;
-//   (c) descriptor channels churn mid-file, docs carry the documented
-//       FREE-RUN shape (left:null, right:null, center: a valid recorded seq);
-//   (d) advert-verbatim channel metadata (pixelFormat codec suffix,
-//       significantBits injected by the advertiser);
-//   (e) seek before a mid-file channel's first message = no message, no crash;
-//   (f) full teardown: registry refcounts at zero, pipes retired.
-// Live pair→descriptor binding is not exercised here (fake cameras don't
-// stamp device time and there is no FIN source here); the dts→seq re-keying
-// is unit-tested in multi-fovea-recording.test.ts.
-//
-// NOT part of the unit gate — see vitest.soak.config.ts. Run with:
-//   ../node_modules/.bin/vitest run -c vitest.soak.config.ts
 
 import { describe, it, expect } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { inflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Aravis, Pipe, cleanup } from "core";
+import { Aravis, Pipe } from "core";
 import { asBroker } from "@orchestrator/pipe-session";
 import {
   createRawPipeRegistry,
@@ -38,7 +17,7 @@ import {
 } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { createMultiFoveaRecording } from "../modules/multi-fovea/recording";
-import type { MultiFoveaDescriptor } from "../modules/multi-fovea/recording";
+import { VisitJournal } from "../modules/multi-fovea/planner/journal";
 import { openFovea } from "@src/viewer/source";
 import { createFrameDecoder, splitCodecs } from "@src/viewer/decode";
 
@@ -67,9 +46,9 @@ const A = Aravis as unknown as {
   };
 };
 
-describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor churn)", () => {
+describe("multi-fovea recording e2e soak (raw12p registry + zlib + visit journal)", () => {
   it(
-    `records ~${SOAK_MS}ms free-run with churn, then decode-verifies`,
+    `records ~${SOAK_MS}ms with a compressed left stream, then decode-verifies`,
     { timeout: SOAK_MS + 60_000 },
     async () => {
       A.enableFakeCamera();
@@ -108,6 +87,7 @@ describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor ch
       });
       const finished: string[] = [];
       const rec = createMultiFoveaRecording({
+        journal: new VisitJournal({ source: "simulation" }),
         cameras: () => ({
           L: { source: source("fake-l"), camera },
           C: { source: source("fake-c"), camera },
@@ -126,11 +106,6 @@ describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor ch
         compress: compressSeam,
         // The LEFT stream routes through the REAL CompressStream brick.
         compressStreams: () => ({ left: true, center: false, right: false }),
-        // Force the app-level method (the per-stream switches are inert under
-        // "none"): the default reads the STORE-HUB config, which is
-        // machine-dependent — a box without record_compression=zlib silently
-        // recorded raw and failed the /zlib asserts below. The soak's claim is
-        // "the /zlib route works", so pin the method deterministically.
         readMethod: async () => "zlib",
         finished: (p) => void finished.push(p),
         telemetry: (patch) => {
@@ -140,47 +115,10 @@ describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor ch
       });
       let lastStats: unknown = null;
 
-      // --- record with descriptor churn --------------------------------------
       const dir = await mkdtemp(join(tmpdir(), "mf-recording-soak-"));
-      rec.onTargets([{ index: 0, enabled: true, streamId: null }]);
-      // `start` takes the container path now (`<path>.fcap`) — keep it inside
-      // the cleanup dir, mirroring the app's `<save dir>/<seq>` default.
       expect(await rec.start(join(dir, "0001"))).toBe(true);
 
-      // Synthetic free-run tracker batches at ~25 Hz; target 1 arms mid-run
-      // (mid-file descriptor channel) and target 0 disarms later.
-      const t0 = Date.now();
-      let batchSeq = 0;
-      let target1On = false;
-      let target0On = true;
-      while (Date.now() - t0 < SOAK_MS) {
-        const elapsed = Date.now() - t0;
-        if (!target1On && elapsed > SOAK_MS * 0.3) {
-          target1On = true;
-          rec.onTargets([
-            { index: 0, enabled: true, streamId: null },
-            { index: 1, enabled: true, streamId: null },
-          ]);
-        }
-        if (target0On && elapsed > SOAK_MS * 0.7) {
-          target0On = false;
-          rec.onTargets([{ index: 1, enabled: true, streamId: null }]);
-        }
-        const slots = [
-          ...(target0On ? [0] : []),
-          ...(target1On ? [1] : []),
-        ];
-        rec.onTrackBatch({
-          seq: batchSeq++,
-          targets: slots.map((i) => ({
-            id: String(i),
-            ok: true,
-            bbox: { x: 32 + i * 100 + (batchSeq % 20), y: 48, width: 64, height: 64 },
-            updateMs: 0.1,
-          })),
-        });
-        await sleep(40);
-      }
+      await sleep(SOAK_MS);
       console.log("[soak] final stream stats:", JSON.stringify(lastStats));
       expect(await rec.stop()).toBe(true);
       expect(finished.length).toBe(1);
@@ -195,11 +133,11 @@ describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor ch
       try {
         const topics = src.channels.map((c) => c.topic);
         console.log("[soak] recorded channels:", JSON.stringify(topics));
-        for (const expected of ["left", "center", "right", "fovea/0", "fovea/1"])
+        for (const expected of ["left", "center", "right"])
           expect(topics, `channel ${expected}`).toContain(expected);
 
         const byTopic = new Map(src.channels.map((c) => [c.topic, c]));
-        // (d) advert-verbatim metadata: the compressed stream carries the codec
+        // advert-verbatim metadata: the compressed stream carries the codec
         // suffix; every raw12p channel carries the injected significantBits.
         const left = byTopic.get("left")!;
         expect(left.metadata.pixelFormat).toBe("Mono8/zlib");
@@ -210,29 +148,18 @@ describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor ch
         for (const t of ["left", "center", "right"])
           expect(byTopic.get(t)!.metadata.significantBits).toBe("8");
 
-        // Count messages per channel + capture the /zlib payloads and the
-        // descriptor docs.
         const counts = new Map<string, number>();
         const leftPayloads: Uint8Array[] = [];
-        const docs: Record<string, MultiFoveaDescriptor[]> = { "fovea/0": [], "fovea/1": [] };
-        const firstLog = new Map<string, bigint>();
-        const dec = new TextDecoder();
         const idToTopic = new Map(src.channels.map((c) => [c.id, c.topic]));
         for await (const msg of src.messages()) {
           const topic = idToTopic.get(msg.channelId)!;
           counts.set(topic, (counts.get(topic) ?? 0) + 1);
-          if (!firstLog.has(topic)) firstLog.set(topic, msg.logTime);
           if (topic === "left" && leftPayloads.length < 5)
             leftPayloads.push(msg.data.slice());
-          if (topic in docs)
-            docs[topic]!.push(JSON.parse(dec.decode(msg.data)) as MultiFoveaDescriptor);
         }
         for (const t of ["left", "center", "right"])
           expect(counts.get(t) ?? 0, `frames on ${t}`).toBeGreaterThan(0);
-        expect(docs["fovea/0"]!.length).toBeGreaterThan(0);
-        expect(docs["fovea/1"]!.length).toBeGreaterThan(0);
-
-        // (b) the /zlib stream round-trips through the viewer decode path:
+        // the /zlib stream round-trips through the viewer decode path:
         // per-frame independent blobs inflate to the full packed frame, and the
         // channel-metadata-driven decoder reshapes them (pure JS for Mono8).
         expect(leftPayloads.length).toBeGreaterThan(0);
@@ -245,29 +172,10 @@ describe("multi-fovea recording e2e soak (raw12p registry + zlib + descriptor ch
         expect(mat.byteLength).toBe(Ww * Hh);
         expect((mat as unknown as { shape: number[] }).shape).toEqual([Hh, Ww]);
 
-        // (c) descriptor docs: the documented FREE-RUN shape.
-        const centerCount = counts.get("center") ?? 0;
-        for (const doc of [...docs["fovea/0"]!, ...docs["fovea/1"]!]) {
-          expect(doc.frames.left).toBeNull();
-          expect(doc.frames.right).toBeNull();
-          expect(doc.bbox.width).toBe(64);
-          if (doc.frames.center !== null) {
-            expect(doc.frames.center).toBeGreaterThanOrEqual(0);
-            expect(doc.frames.center).toBeLessThan(centerCount);
-          }
-        }
-
-        // Mid-file channel: fovea/1 starts strictly after fovea/0.
-        expect(firstLog.get("fovea/1")! > firstLog.get("fovea/0")!).toBe(true);
-
-        // (e) seek before a mid-file channel's first message → absent, no crash.
-        const before = await src.latestBefore(src.startNs, ["fovea/1"]);
-        expect(before.has("fovea/1")).toBe(false);
       } finally {
         await src.close();
         camera.release?.();
         await rm(dir, { recursive: true, force: true });
-        cleanup();
       }
     },
   );

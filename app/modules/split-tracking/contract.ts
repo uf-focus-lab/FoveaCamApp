@@ -10,7 +10,7 @@
 // configurable tile, and each mirror INDEPENDENTLY steers to keep its target at
 // the fovea frame CENTER. No stereo/vergence coupling — the two sides never
 // touch each other's state. Views are capturable and recordable.
-// Behavior spec: docs/spec/split-tracking.md. Tracker + servo behavior is
+// Behavior spec: docs/spec/application/split-tracking.md. Tracker + servo behavior is
 // unverified on hardware until a rig pass.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";

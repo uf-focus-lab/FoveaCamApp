@@ -4,10 +4,11 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// native-recorder: a HAND-ROLLED C++ MCAP writer emitting EXACTLY the subset the
-// JS recorder path (`@mcap/core` driven from app/orchestrator/recorder/*) emits.
-// The on-disk layout is byte-for-byte compatible with @mcap/core's default
-// options (useChunks/useStatistics/useSummaryOffsets/repeatSchemas/repeat-
+// native-recorder: a HAND-ROLLED C++ MCAP writer emitting EXACTLY the subset
+// the JS recorder path (`@mcap/core` driven from app/orchestrator/recorder/*)
+// emits. The on-disk layout is byte-for-byte compatible with @mcap/core's
+// default options
+// (useChunks/useStatistics/useSummaryOffsets/repeatSchemas/repeat-
 // Channels/useMessageIndex/useChunkIndex/useMetadataIndex all true, chunk
 // compression ""), so the existing readers (viewer decode path, pyfcap,
 // app/test/recorder.test.ts container-contract suite) accept a native-written
@@ -16,9 +17,9 @@
 //
 // WHY hand-rolled: the JS recorder made two full copies per
 // frame (reused SHM read buffer -> fresh ArrayBuffer -> @mcap chunk builder),
-// ran CRC32 in JS, framed a chunk per frame, and served every stream from ONE JS
-// worker. This writer writes straight from a tapped frame buffer (one copy into
-// the writer thread's chunk buffer), uses zlib crc32(), and is owned by a
+// ran CRC32 in JS, framed a chunk per frame, and served every stream from ONE
+// JS worker. This writer writes straight from a tapped frame buffer (one copy
+// into the writer thread's chunk buffer), uses zlib crc32(), and is owned by a
 // free-running native thread (RecorderStream) instead of a JS worker.
 //
 // The record grammar / CRC coverage is mirrored from @mcap/core's
@@ -26,10 +27,11 @@
 //
 // THREADING: this class is NOT internally synchronized. Exactly one thread (the
 // RecorderStream writer thread, or the test driver) may call it. It owns a
-// plain POSIX fd, writes sequentially (no seek-back — the summary/footer are
-// appended at the end from in-memory index bookkeeping), and tracks its own
-// byte position. A crash before end() leaves a footer-less container the
-// streaming/re-index reader recovers (same crash-shape as the JS path).
+// plain binary file descriptor, writes sequentially (no seek-back — the
+// summary/footer are appended at the end from in-memory index bookkeeping), and
+// tracks its own byte position. A crash before end() leaves a footer-less
+// container the streaming/re-index reader recovers (same crash-shape as the JS
+// path).
 
 #pragma once
 

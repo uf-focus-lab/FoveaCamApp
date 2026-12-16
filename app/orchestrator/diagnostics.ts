@@ -9,7 +9,7 @@
 // every connected renderer (visible without watching the console). span() is the timing
 // sibling: structured measurements recorded to a bounded local ring, forwarded via
 // onSpan() so a profiler window can render a live timeline without polling.
-// spec: docs/spec/orchestrator-runtime.md#diagnostics
+// spec: docs/spec/orchestration/orchestrator-runtime.md#diagnostics
 
 /** Tray severity: "error" = failure (danger identity), "warning" = degraded
  *  state the operator should notice but nothing broke. */

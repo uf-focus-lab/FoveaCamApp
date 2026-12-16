@@ -10,7 +10,7 @@
 // H) pushed to EVERY registered pairing brick, which echoes the opaque Float64Array back
 // in the pair record for the recorder to unpack. Native-free (injected PairAnchorSink
 // seam + the triple's CoordinateConversions).
-// spec: docs/spec/controller.md#anchor-node
+// spec: docs/spec/orchestration/controller.md#anchor-node
 
 import type { CoordinateConversions } from "@lib/coordinate-conversions";
 import type { Pos } from "@lib/controller-codec";

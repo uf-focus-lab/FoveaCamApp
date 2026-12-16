@@ -18,7 +18,7 @@
 // `{ data, shape }` and the message carries a copied ArrayBuffer. Every
 // `BroadcastChannel` access is lazy + guarded (undefined in SSR/test → no-op,
 // never throws). Renderer-safe (no `core` import).
-// spec: docs/spec/projection.md#viewer-source
+// spec: docs/spec/application/projection.md#viewer-source
 
 /** The single same-origin channel every viewer publisher + projection
  *  subscriber shares (frames one way, subscribe/unsubscribe the other). */

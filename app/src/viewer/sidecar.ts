@@ -8,7 +8,7 @@
 // unit-tested): all viewer UI state persists to `<recording>.fcap.ui.json`, the
 // only file the viewer writes (the `.fcap` is read-only). `classifySidecar`
 // distinguishes absent/ok/corrupt; every field is type-checked + clamped.
-// spec: docs/spec/viewer.md#sidecar
+// spec: docs/spec/application/viewer.md#sidecar
 
 import type { ThreeDMode } from "./timeline.js";
 import { THREE_D_MODES } from "./timeline.js";

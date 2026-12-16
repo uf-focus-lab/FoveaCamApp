@@ -9,7 +9,7 @@
 // posts the list to main for the status-only Welcome window. It NEVER opens a camera, so
 // it holds no hardware and gates nothing. Main PAUSES it while a hardware app instance is
 // alive (Aravis is per-process exclusive) and RESUMES it at Welcome.
-// spec: docs/spec/orchestrator-runtime.md#probe
+// spec: docs/spec/orchestration/orchestrator-runtime.md#probe
 
 import { getCameraKey } from "@lib/camera-config";
 import { read } from "./store-hub.js";

@@ -19,12 +19,12 @@
 #define CORE_OBJECT_CONVERSIONS(OBJECT)                                        \
   /* Conversion from CoreObject pointer to JS object */                        \
   template <>                                                                  \
-  Napi::Value convert(Napi::Env env, const OBJECT::Core &core) noexcept {      \
+  Napi::Value convert(Napi::Env env, const OBJECT::Core &core) {      \
     return OBJECT::Create(env, core);                                          \
   }                                                                            \
   template <>                                                                  \
   Napi::Value convert(Napi::Env env, const Napi::Value &container,             \
-                      const OBJECT::Core &core) noexcept {                     \
+                      const OBJECT::Core &core) {                     \
     return OBJECT::Create(container, core);                                    \
   }                                                                            \
   /* Conversion from JS object to CoreObject pointer */                        \
@@ -135,7 +135,7 @@ private:
   }
 
 public:
-  static Napi::Value inline Create(Napi::Env env, Core &core) noexcept {
+  static Napi::Value inline Create(Napi::Env env, Core &core) {
     try {
       auto local = getLocal(env);
       return CoreObjectCreate(env, local,
@@ -145,7 +145,7 @@ public:
   }
 
   template <typename... Args>
-  static Napi::Value inline Create(Napi::Env env, Args &&...args) noexcept {
+  static Napi::Value inline Create(Napi::Env env, Args &&...args) {
     try {
       Core core(std::forward<Args>(args)...);
       auto local = getLocal(env);
@@ -155,7 +155,7 @@ public:
     JS_EXCEPT(env.Undefined())
   }
 
-  static Napi::Value inline Create(Napi::Value value, Core &core) noexcept {
+  static Napi::Value inline Create(Napi::Value value, Core &core) {
     auto env = value.Env();
     auto obj = Unwrap(value);
     if (!obj)
@@ -169,7 +169,7 @@ public:
   }
 
   template <typename... Args>
-  static Napi::Value inline Create(Napi::Value value, Args &&...args) noexcept {
+  static Napi::Value inline Create(Napi::Value value, Args &&...args) {
     auto env = value.Env();
     auto obj = Unwrap(value);
     if (!obj)

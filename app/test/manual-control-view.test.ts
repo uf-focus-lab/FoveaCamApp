@@ -8,7 +8,7 @@
 // The legacy display-kernel modes (diff/depth) are retired in favor of native
 // pipes; `coerceView` maps any persisted/untyped value onto the current union
 // so a stale value never selects a dead kernel path. Behavior spec:
-// docs/spec/manual-control.md §views.
+// docs/spec/application/manual-control.md §views.
 
 import { describe, expect, it } from "vitest";
 import { coerceView } from "@modules/manual-control/contract";

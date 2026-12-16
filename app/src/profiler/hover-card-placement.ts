@@ -12,7 +12,7 @@
 //                 corner whose rect covers the hovered element least (ties →
 //                 farthest from cursor), so it never sits on top of what you hover.
 // All coordinates are CONTAINER-RELATIVE px (top-left origin).
-// spec: docs/spec/profiler-graph.md#hover
+// spec: docs/spec/orchestration/profiler-graph.md#hover
 
 export type HoverCardMode = "follow" | "corner";
 

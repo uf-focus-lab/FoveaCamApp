@@ -50,6 +50,8 @@ void init();
 // with "Strobe timeout"; it names a line stuck at the active level (polarity
 // or Line2 configuration) when that is what it saw.
 void tick();
+// Main-loop-only drain check for deferred, non-periodic diagnostics.
+bool idle();
 
 // REJects every queued/in-flight request with `reason` and empties the
 // queue (e.g. on System::Enable(false)). Does not touch the stream table —
@@ -63,7 +65,7 @@ void cancelAll(const char *reason);
 // never re-point the DAC (the running trajectory owns it), never settle, and
 // complete through Trajectory::push() — a `SYN CMD_TRAJECTORY` TrajectoryFrame
 // (status OK / STROBE_TIMEOUT / CANCELLED) — instead of FIN/REJ on a seq.
-// spec: docs/spec/serial-protocol.md#trajectory
+// spec: docs/spec/controller/serial-protocol.md#trajectory
 struct MarkerOrigin {
   uint8_t id;     // trajectory table id (reported as FrameResult::stream)
   uint8_t marker; // marker index within the table
@@ -71,7 +73,8 @@ struct MarkerOrigin {
 };
 
 // Starts a marker capture NOW (trigger edge in this call) iff the engine is
-// idle — nothing in flight or queued. Returns false otherwise (or for an
+// free of any overlapping camera mask and no legacy request is queued/in flight.
+// Disjoint marker captures use independent strobe latches. Returns false for an
 // unsupported mask); the caller reports TrajectoryFrame::BUSY.
 bool enqueueMarker(const MarkerOrigin &origin, uint8_t cameras,
                    Microseconds pulse);

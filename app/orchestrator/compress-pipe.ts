@@ -9,7 +9,7 @@
 // frame as an INDEPENDENT per-frame zlib blob (keeps the container seekable) into a
 // sibling output pipe whose advert bakes the `/zlib` suffix into pixelFormat;
 // the recorder consumes it verbatim. Consumer-gated; never imports core.
-// spec: docs/spec/pipes.md#compress-pipe
+// spec: docs/spec/orchestration/pipes.md#compress-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import type { RawPipeAdvertSpec } from "./raw-pipe.js";

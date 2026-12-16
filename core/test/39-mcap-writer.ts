@@ -221,7 +221,7 @@ async function main(): Promise<void> {
   }
 
   const dir = mkdtempSync(join(tmpdir(), "mcap-conformance-"));
-  const nativePath = join(dir, "native.fcap");
+  const nativePath = join(dir, "native-相机.fcap");
   try {
     const reference = await writeReference();
     const stats = await writeNative(core, nativePath);

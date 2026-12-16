@@ -5,9 +5,9 @@
 // -------------------------------------------------------
 #pragma once
 
+#include "Platform.h"
 #include <sstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 #include "string.h"

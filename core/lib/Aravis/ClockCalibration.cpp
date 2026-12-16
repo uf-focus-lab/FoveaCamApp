@@ -32,6 +32,9 @@ namespace Arv {
 static constexpr const char *LATCH_EXEC = "TimestampLatch";
 static constexpr const char *LATCH_VALUE = "TimestampLatchValue";
 
+static constexpr int64_t STABLE_JITTER_NS = 1'000'000;
+static constexpr auto RETRY_PERIOD = std::chrono::seconds(3);
+static constexpr int64_t MAX_HOLDOVER_NS = 90'000'000'000;
 static constexpr size_t RING_DEPTH = 8; // stability history per camera
 
 // TWO-TIER LOCKING (ClockCalibration.h): the global mutex serializes ONLY
@@ -89,8 +92,16 @@ static void fireClockMetrics(const std::string &serial,
   });
 }
 
+static bool preserveStableClock(const ClockCal &candidate, const ClockCal &previous,
+                                int64_t appliedOffsetNs) {
+  return candidate.jitterNs >= STABLE_JITTER_NS && previous.jitterNs < STABLE_JITTER_NS &&
+         candidate.atNs - previous.atNs < MAX_HOLDOVER_NS &&
+         appliedOffsetNs == previous.offsetNs;
+}
+
 // ---- THE calibration routine (blocking; two-tier locking) -------------------
-ClockCal calibrateCameraClock(const Camera &camera, int n, bool initial) {
+ClockCal calibrateCameraClock(const Camera &camera, int n, bool initial,
+                              bool keepStable) {
   // Tier 1a: initial boot passes serialize BUS-WIDE (precision-sensitive
   // bursts must not overlap while devices come up). Drift/manual runs skip
   // this lock and may overlap across devices.
@@ -116,15 +127,18 @@ ClockCal calibrateCameraClock(const Camera &camera, int n, bool initial) {
     samples.push_back(s);
   }
   auto cal = estimateLatchOffset(samples, steadyNowNs());
-  // OWNER-APPLIED dt: atomic swap — frames stamped after this instant carry
-  // the new offset; in-flight frames keep the old one (accepted step).
-  camera.set_clock_offset_ns(cal.offsetNs);
   const std::string serial = camera.get_serial();
   ClockStability stability;
   {
     // Tier 2: the registry's own short data lock (never spans device I/O).
     std::scoped_lock reg(g_regMutex);
     auto &ring = g_rings[serial];
+    if (keepStable && !ring.empty() &&
+        preserveStableClock(cal, ring.back(), camera.get_clock_offset_ns()))
+      return cal;
+    // Frames stamped after this swap carry the new offset. In-flight frames
+    // keep the old one.
+    camera.set_clock_offset_ns(cal.offsetNs);
     ring.push_back(cal);
     if (ring.size() > RING_DEPTH)
       ring.pop_front();
@@ -153,8 +167,10 @@ void ClockCalibrator::run() {
   // INITIAL pass (global-mutex-serialized bus-wide). Latch-unsupported (or
   // init-transient) → mark uncalibrated (no row, dt stays 0) and EXIT — no
   // retry spin; the manual `calibrateClock` NAPI can retry on demand.
+  auto period = DRIFT_PERIOD;
   try {
-    calibrateCameraClock(camera_, 10, /*initial=*/true);
+    if (calibrateCameraClock(camera_, 20, /*initial=*/true).jitterNs >= STABLE_JITTER_NS)
+      period = RETRY_PERIOD;
   } catch (const std::exception &e) {
     WARN("ClockCalibrator: initial calibration unavailable (%s) — "
          "uncalibrated (dt=0), drift loop disabled",
@@ -165,15 +181,16 @@ void ClockCalibrator::run() {
   // other devices' runs is allowed (per-device guard only).
   std::unique_lock<std::mutex> lock(m_);
   while (!stop_) {
-    if (cv_.wait_for(lock, DRIFT_PERIOD, [this] { return stop_; }))
+    if (cv_.wait_for(lock, period, [this] { return stop_; }))
       return; // stop signalled
     lock.unlock();
     try {
-      calibrateCameraClock(camera_, 10, /*initial=*/false);
+      const auto cal = calibrateCameraClock(camera_, 20, /*initial=*/false, /*keepStable=*/true);
+      period = cal.jitterNs < STABLE_JITTER_NS ? DRIFT_PERIOD : RETRY_PERIOD;
     } catch (const std::exception &e) {
-      // Transient (device busy/unplugged mid-run): skip this period.
       WARN("ClockCalibrator: drift re-calibration failed (%s) — skipped",
            e.what());
+      period = RETRY_PERIOD;
     }
     lock.lock();
   }
@@ -335,6 +352,17 @@ FN(__clockCalSelfTest) {
       const auto c = estimateLatchOffset(s, 0);
       expect(c.jitterNs == 190 - 100, "n=10 p90 hits the last candidate");
       expect(c.offsetNs == 100, "tightest bracket (i=0) offset");
+    }
+    {
+      ClockCal previous{100, 50'000, 20, 1};
+      ClockCal candidate{200, STABLE_JITTER_NS, 20, 30'000'000'001};
+      expect(preserveStableClock(candidate, previous, 100), "noisy refresh preserves applied offset");
+      expect(!preserveStableClock(candidate, previous, 0), "holdover requires applied calibration");
+      candidate.atNs = MAX_HOLDOVER_NS + previous.atNs;
+      expect(!preserveStableClock(candidate, previous, 100), "holdover expires");
+      candidate.atNs = 30'000'000'001;
+      candidate.jitterNs = 50'000;
+      expect(!preserveStableClock(candidate, previous, 100), "stable refresh supersedes previous offset");
     }
     return Boolean::New(env, true);
   }

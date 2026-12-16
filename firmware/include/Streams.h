@@ -64,7 +64,7 @@ void tick();
 void clear();
 
 // ---- v2.2.0 CMD_SCHEDULE: timestamped keyframes ----------------------------
-// spec: docs/spec/serial-protocol.md#schedule
+// spec: docs/spec/controller/serial-protocol.md#schedule
 //
 // Each stream owns a time-ordered keyframe ring (SCHEDULE_DEPTH deep). tick()
 // pops every keyframe whose t_apply <= now into the stream's target (latest
@@ -94,7 +94,7 @@ uint32_t droppedStale();
 uint32_t droppedFull();
 
 // ---- v2.2.0 DAC ownership (CMD_TRAJECTORY) ---------------------------------
-// spec: docs/spec/serial-protocol.md#trajectory
+// spec: docs/spec/controller/serial-protocol.md#trajectory
 //
 // STREAMS:    normal — tick() commits the active stream's target.
 // TRAJECTORY: the trajectory engine drives the DAC via drive(); tick() and
@@ -115,9 +115,11 @@ Owner owner();
 // re-driven before phase 0). The drive position starts as the DAC's last
 // written value, so a release() before the first drive() holds where the
 // mirror actually is.
+void committed(MirrorPosition &left, MirrorPosition &right);
 void claim();
 // Writes `left`/`right` to the DAC if they changed (or a touch() is pending).
-// No-op unless owner() == TRAJECTORY.
+// Publishes inside the final APPLY-edge critical section before a strobe can
+// observe the new physical pair. No-op unless owner() == TRAJECTORY.
 void drive(const MirrorPosition &left, const MirrorPosition &right);
 // Trajectory STOP: TRAJECTORY -> HOLD (no-op otherwise).
 void release();

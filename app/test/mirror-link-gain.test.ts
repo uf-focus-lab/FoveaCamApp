@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Fovea gain override (spec docs/spec/mirror-link.md §gain): clamping to the
+// Fovea gain override (spec docs/spec/application/mirror-link.md §gain): clamping to the
 // camera's live range, auto-gain Off BEFORE the value and restored LAST, a
 // byte-identical restore, and the L/R range intersection (a disjoint pair
 // degrades to {0,0} — no slider rather than a bound one camera would reject).

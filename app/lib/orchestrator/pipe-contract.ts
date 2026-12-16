@@ -9,7 +9,7 @@
 // straight from the shared segment via the reader addon (nothing rides the Channel
 // per-frame). PipeSpec IS the explicit frame typing (bytesPerFrame/dtype/pixelFormat
 // declared up front, from the single schema, imported read-only). Vue-free.
-// spec: docs/spec/orchestrator-protocol.md#pipe-contract
+// spec: docs/spec/orchestration/orchestrator-protocol.md#pipe-contract
 
 import { cmd, defineContract } from "./protocol.js";
 import type { Serializable } from "./protocol.js";

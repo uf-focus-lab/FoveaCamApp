@@ -21,7 +21,7 @@
 // Shape mirrors the compose brick: a `Stream<VoltPair::Ptr>` producer whose
 // `volt_out` (tag "volts") pipes into the controller's native `pos_in`; the
 // asyncIterator stays as the JS fallback consumer.
-// spec: docs/spec/core-streams.md#orbit-stream
+// spec: docs/spec/orchestration/core-streams.md#orbit-stream
 
 #include <algorithm>
 #include <array>
@@ -58,10 +58,10 @@ Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 // VoltPair → JS is defined ONCE, by the compose brick (ComposeStream.cpp);
 // declared here so the fallback iterator links against it.
 template <>
-Napi::Value convert(Napi::Env env, const VoltPair::Ptr &v) noexcept;
+Napi::Value convert(Napi::Env env, const VoltPair::Ptr &v);
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const VoltPair::Ptr &v) noexcept;
+                    const VoltPair::Ptr &v);
 
 static int64_t orbitNowMs() {
   using namespace std::chrono;

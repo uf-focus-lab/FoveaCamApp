@@ -385,6 +385,15 @@ describe("banner state machine", () => {
 // ---- ffmpeg discovery -----------------------------------------------------
 
 describe("resolveFfmpegPath", () => {
+  it("prefers the bundled executable even when host PATH has ffmpeg", () => {
+    expect(resolveFfmpegPath("/usr/bin", () => true, [], ":", "ffmpeg", "/App/Resources/native/ffmpeg/ffmpeg"))
+      .toBe("/App/Resources/native/ffmpeg/ffmpeg");
+  });
+  it("finds the Windows executable across semicolon-separated PATH entries", () => {
+    expect(resolveFfmpegPath("C:/missing;C:/tools", p => p === "C:/tools/ffmpeg.exe", [], ";", "ffmpeg.exe"))
+      .toBe("C:/tools/ffmpeg.exe");
+  });
+
   it("finds ffmpeg on PATH first", () => {
     const found = resolveFfmpegPath("/usr/bin:/opt/homebrew/bin", (p) => p === "/opt/homebrew/bin/ffmpeg");
     expect(found).toBe("/opt/homebrew/bin/ffmpeg");

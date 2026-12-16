@@ -6,7 +6,7 @@ You may find the full license in project root directory.
 <!--
   Auto-vergence — a thin client over the `disparity-scope` session (renders
   frames, overlays telemetry, drives tuning/target via state/commands; no core /
-  camera / calibration access). Behavior spec: docs/spec/disparity-scope.md.
+  camera / calibration access). Behavior spec: docs/spec/application/disparity-scope.md.
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
@@ -42,7 +42,7 @@ import StreamView from "@src/components/StreamView.vue";
 import PosView from "@src/components/PosView.vue";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import SingleSelect, {
   type SingleSelectOption,
 } from "@src/inputs/single-select.vue";
@@ -58,7 +58,7 @@ import type { TrackerType } from "./tracker-swap";
 const session = useSession(disparity, "disparity-scope");
 const { state, telemetry } = session;
 // Title-bar RecordButton + camera-icon Capture toggle — the shared facades
-// (per-window singletons, disposed on unmount). See docs/spec/disparity-scope.md §capture.
+// (per-window singletons, disposed on unmount). See docs/spec/application/disparity-scope.md §capture.
 new Recording(session, "disparity-scope");
 new Capture(session, "disparity-scope");
 
@@ -911,7 +911,6 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   display: flex;
   flex-direction: row;
   width: 100%;
-  height: 100%;
 
   & > .options {
     flex: 1;
@@ -923,11 +922,8 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 }
 
 .options {
-  width: 100%;
-  height: 100%;
+  min-width: 0;
   padding: 1em;
-  overflow-x: hidden;
-  overflow-y: auto;
 
   h4 {
     display: flex;

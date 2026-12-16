@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Marker-keyed vertical FLIP brick (FlipStream, docs/spec/core-streams.md
+// Marker-keyed vertical FLIP brick (FlipStream, docs/spec/orchestration/core-streams.md
 // #flip-stream) — NO hardware. A SYNTHETIC ConvertedFrame producer
 // (`createPairTestSource` / `pushPairTestFrame` with an explicit pixel buffer
 // and deviceTimestamp) feeds the brick one frame at a time; each frame's

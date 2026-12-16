@@ -7,7 +7,7 @@
 <!-- The profiler window — read-only over existing telemetry. `system` is the
      always-on session; controller/manual-control are passive observers so
      opening the profiler never starts actuation loops or camera taps.
-     spec: docs/spec/profiler-graph.md (per-instance binding: #binding) -->
+     spec: docs/spec/orchestration/profiler-graph.md (per-instance binding: #binding) -->
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";

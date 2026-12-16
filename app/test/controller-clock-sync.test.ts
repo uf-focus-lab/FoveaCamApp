@@ -1,4 +1,4 @@
-// MCU↔host clock re-calibration (docs/spec/controller.md#clock-sync):
+// MCU↔host clock re-calibration (docs/spec/orchestration/controller.md#clock-sync):
 //   (1) `startControllerClockSync` — one ping round at once, then every 30 s;
 //       a landed round installs the offset (and the calibration row), a
 //       timed-out round (3 s race — pre-v1.1 firmware never answers) counts a

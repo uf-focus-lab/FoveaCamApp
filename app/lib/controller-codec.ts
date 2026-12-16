@@ -8,6 +8,7 @@
 // `Controller.vue` and the orchestrator controller. Dependency-free (own tiny
 // `clamp`) so it loads in any process — no Vue/Electron.
 
+export const BASELINE_LPF_HZ = 120;
 export type Pos = { x: number; y: number };
 
 export const origin: { left: Pos; right: Pos } = {

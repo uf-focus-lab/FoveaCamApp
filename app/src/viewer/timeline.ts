@@ -6,7 +6,7 @@
 //
 // PURE multi-track timeline geometry (Vue/Node/core-free, unit-tested):
 // blocks, master detection, layout packing, 3D pairing, tile order, decode set.
-// spec: docs/spec/viewer.md#timeline
+// spec: docs/spec/application/viewer.md#timeline
 
 /** One frame channel's block on the timeline. Times are file-relative ns
  *  (0..durationNs), matching the scrub domain. `startNs`/`lastNs` are the

@@ -17,6 +17,14 @@ import { SavePath } from "@lib/save-path";
 import type { FramePayload } from "@lib/orchestrator/protocol";
 import type { Session } from "@lib/orchestrator/client";
 import type { CapturableContract } from "./contract";
+import { snapshotPreviewCapture, type PreviewCapture, type PreviewCaptureFrames, type CaptureArtifact } from "@lib/capture-preview";
+
+export type PreviewCaptureSource = {
+  source(): PreviewCaptureFrames;
+  png16?(): boolean;
+  artifacts?(snapshot: PreviewCapture): CaptureArtifact[];
+  stage(snapshot: PreviewCapture): Promise<void>;
+};
 
 export const current_capture = shallowRef<Capture<CapturableContract> | null>(null);
 
@@ -24,8 +32,9 @@ export default class Capture<C extends CapturableContract = CapturableContract> 
   constructor(
     public readonly session: Session<C>,
     namespace: string,
+    private readonly previewCapture?: PreviewCaptureSource,
   ) {
-    super(namespace);
+    super(namespace, "capture");
     if (current_capture.value !== null)
       throw new Error(
         `A capture is already in progress for namespace "${current_capture.value.namespace}".`,
@@ -38,17 +47,54 @@ export default class Capture<C extends CapturableContract = CapturableContract> 
     if ((current_capture.value as unknown) === this) current_capture.value = null;
   }
 
+  get usesPreviewSource(): boolean {
+    return this.previewCapture !== undefined;
+  }
+
+  private snapshotPreview(): PreviewCapture {
+    const source = this.previewCapture!;
+    const snapshot = snapshotPreviewCapture(source.source());
+    if (source.png16) snapshot.png16 = source.png16();
+    snapshot.artifacts = source.artifacts?.(snapshot);
+    return snapshot;
+  }
+
   /** Run ONE capture shot. `tag` accumulates an indexed resource (a raster
    *  shot); absent/0 starts a fresh accumulation. Awaitable — resolves once the
    *  node has stacked + held that shot. */
-  capture(tag?: number): Promise<void> {
+  async capture(tag?: number): Promise<void> {
+    if (this.previewCapture) {
+      // Snapshot BEFORE calling any asynchronous command: SHM readers reuse
+      // the displayed byte buffers on their next tick.
+      const snapshot = this.snapshotPreview();
+      return this.previewCapture.stage(snapshot);
+    }
     return this.session.call("captureShot", { tag });
+  }
+
+  /** Capture and save independently of the preview window's pending resources. */
+  async quickSave(): Promise<string> {
+    // Copy displayed pixels in the shortcut's synchronous turn, before path IO.
+    const preview = this.previewCapture
+      ? this.snapshotPreview() : undefined;
+    const { path, commit } = await this.destination();
+    const saved = await this.session.call("quickCapture", { path, preview });
+    await commit();
+    return saved;
   }
 
   /** Pull one held resource's ACTUAL data, downconverted to 8-bit BGRA by the
    *  node. `index` selects an entry of a raster resource. */
   getPreview(resource: string, index?: number): Promise<FramePayload | null> {
     return this.session.call("getCapturePreview", { resource, index });
+  }
+
+  async saveAs(directory: string, sequence: string, format: string): Promise<void> {
+    const { path, commit } = await this.destination(directory, sequence);
+    if (await window.foveaBridge.pathExists(path))
+      throw new Error(`Capture destination already exists: ${path}`);
+    await this.save(path, format);
+    await commit();
   }
 
   save(path: string, format: string): Promise<void> {

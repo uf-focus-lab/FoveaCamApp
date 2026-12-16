@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>A — Iris</title>
+  <desc>Six sculpted ivory shutter blades form a precise central aperture on a cobalt instrument tile.</desc>
+  <defs>
+    <linearGradient id="tile" x1="156" y1="96" x2="830" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#244ed0"/>
+      <stop offset="1" stop-color="#102a80"/>
+    </linearGradient>
+    <linearGradient id="blade" x1="282" y1="238" x2="694" y2="716" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff8df"/>
+      <stop offset="1" stop-color="#e8ddbb"/>
+    </linearGradient>
+    <path id="petal" d="M512 218 766.6 365 639 512 575.5 402Z"/>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" fill="none" stroke="#90acff" stroke-opacity=".28" stroke-width="6"/>
+  <g fill="#071d59" opacity=".44" transform="translate(0 18)">
+    <use href="#petal"/>
+    <use href="#petal" transform="rotate(60 512 512)"/>
+    <use href="#petal" transform="rotate(120 512 512)"/>
+    <use href="#petal" transform="rotate(180 512 512)"/>
+    <use href="#petal" transform="rotate(240 512 512)"/>
+    <use href="#petal" transform="rotate(300 512 512)"/>
+  </g>
+  <g fill="url(#blade)" stroke="#1c3b99" stroke-width="14" stroke-linejoin="round">
+    <use href="#petal"/>
+    <use href="#petal" transform="rotate(60 512 512)"/>
+    <use href="#petal" transform="rotate(120 512 512)"/>
+    <use href="#petal" transform="rotate(180 512 512)"/>
+    <use href="#petal" transform="rotate(240 512 512)"/>
+    <use href="#petal" transform="rotate(300 512 512)"/>
+  </g>
+  <path d="M632 512 572 616 452 616 392 512 452 408 572 408Z" fill="#071d59"/>
+  <path d="M512 463 554 487.5 554 536.5 512 561 470 536.5 470 487.5Z" fill="#ffbc65"/>
+</svg>

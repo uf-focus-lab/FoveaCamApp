@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string_view>
 
 #include <Topology.h>
 #include <napi-helper.h>
@@ -28,7 +29,7 @@ namespace Arv {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct PipeBinding {
   ConverterStream::Ptr converter;               // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t width = 0;
   uint32_t height = 0;
@@ -137,7 +138,7 @@ FN(attachCameraPipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.converter.get(), b.sink, b.width, b.height);
       else if (!active && b.subscriber)
         b.subscriber.reset();
@@ -218,11 +219,15 @@ FN(feedTestFrame) {
   JS_EXCEPT(env.Undefined())
 }
 
-// Test-only: enable Aravis's built-in fake camera (see 11-capture-pipe.ts).
+// Test-only: restrict discovery and acquisition to Aravis's built-in fake.
 FN(enableFakeCamera) {
-  auto env = info.Env();
+  for (unsigned int i = 0; i < arv_get_n_interfaces(); ++i) {
+    const char *id = arv_get_interface_id(i);
+    if (std::string_view(id) != "Fake")
+      arv_disable_interface(id);
+  }
   arv_enable_interface("Fake");
-  return env.Undefined();
+  return info.Env().Undefined();
 }
 
 // ---- Topology.report() rows -------------------------------------------------

@@ -4,71 +4,75 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-import { ref } from "vue";
-import { getDateTimeString } from "./util/string";
+import { computed, onScopeDispose, ref, shallowRef } from "vue";
+import type { SaveKind, SaveRunState } from "./save-run";
 import { useAppConfig } from "./config.js";
 
+/** Mirror the main process's per-app run in each renderer. */
 export class SavePath {
-  readonly prefix = getDateTimeString();
-  private seq = 1;
+  readonly ready: Promise<void>;
+  private readonly run = shallowRef<SaveRunState>();
 
   get sequence() {
-    return this.seq.toString().padStart(4, "0");
-  }
-
-  updateSequence(s: string) {
-    if (!/\d+/.test(s)) return;
-    this.seq = parseInt(s) + 1;
-  }
-
-  get directory() {
-    return `${this.prefix}.${this.namespace}`;
-  }
-
-  private __last_save_path = ref<string | null>(null);
-  // `existsSync`/`homedir` aren't reachable from the renderer once
-  // contextIsolation is on, so the default resolves asynchronously via
-  // `foveaBridge` — starts empty,
-  // filled in shortly after construction (usually well under the time it
-  // takes a user to open the save dialog).
-  private __default_path = ref<string>("");
-
-  get default_path() {
-    return this.__default_path.value;
+    return (this.run.value?.[this.kind] ?? 1).toString().padStart(4, "0");
   }
 
   get current_path() {
-    return this.__last_save_path.value ?? this.default_path;
+    return this.run.value?.directory ?? "";
   }
 
-  set current_path(path: string) {
-    path = path.trim();
-    if (path === "" || path === this.default_path)
-      this.__last_save_path.value = null;
-    else this.__last_save_path.value = path;
+  private apply(state: SaveRunState) {
+    // A slower initial read or commit reply can race a push from another window.
+    if (!this.run.value || state.revision > this.run.value.revision) this.run.value = state;
   }
 
-  resetPath() {
-    this.__last_save_path.value = null;
-  }
-
-  constructor(public readonly namespace: string) {
-    // The default resolves through main (external volume / ~/Downloads), now
-    // honoring the user's configured base dir (`AppConfig.default_save_dir`)
-    // when set. Read once at construction — a later change applies to the next
-    // capture/record control that mounts (a fresh `SavePath`), not this live
-    // one. `useAppConfig` needs the store; degrade to no base if unavailable.
-    void (async () => {
+  constructor(public readonly namespace: string, private readonly kind: SaveKind) {
+    const unsubscribe = globalThis.window?.foveaBridge?.onSaveRunChanged(state => this.apply(state));
+    if (unsubscribe) onScopeDispose(unsubscribe);
+    this.ready = (async () => {
       let base: string | undefined;
       try {
         base = (await useAppConfig()).default_save_dir || undefined;
       } catch {
         base = undefined;
       }
-      this.__default_path.value = await window.foveaBridge.resolveDefaultSavePath(
-        this.directory,
-        base,
-      );
+      this.apply(await window.foveaBridge.readSaveRun(base));
     })();
+    // UI callers may await ready; retain a handler for controls that only observe the ref.
+    void this.ready.catch(() => {});
   }
+
+  /** Freeze the exact destination before asynchronous IO. Call commit only
+   *  once the capture has saved or the recorder has accepted the request. */
+  protected async destination(directory?: string, sequence?: string) {
+    await this.ready;
+    const base = directory?.trim() || this.current_path;
+    if (!base) throw new Error("Save directory is not ready");
+    const name = sequence ?? this.sequence;
+    const edited = base !== this.current_path ? base : undefined;
+    const path = await window.foveaBridge.resolvePath(base, name);
+    return {
+      path,
+      commit: async () => this.apply(await window.foveaBridge.commitSaveRun({
+        kind: this.kind, sequence: name, directory: edited,
+      })),
+    };
+  }
+}
+
+/** Follow changes from the other window until the user edits a field.
+ * Drafts stay local so cancelling a dialog cannot change the run. */
+export function useSaveFields(save: SavePath) {
+  const directoryDraft = ref<string>();
+  const sequenceDraft = ref<string>();
+  return {
+    save_path: computed({
+      get: () => directoryDraft.value ?? save.current_path,
+      set: (value: string) => { directoryDraft.value = value; },
+    }),
+    sequence: computed({
+      get: () => sequenceDraft.value ?? save.sequence,
+      set: (value: string) => { sequenceDraft.value = value; },
+    }),
+  };
 }

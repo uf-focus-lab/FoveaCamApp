@@ -18,6 +18,9 @@ import {
   type ShmApi,
 } from "./frame-transport.js";
 import { Hub, setFrameTransportFactory, type ServerSession } from "./runtime.js";
+import { AgentRuntime } from "./agent-runtime.js";
+import { respondAgentRequest } from "./agent-transport.js";
+import type { AgentOperation } from "../lib/agent/types.js";
 import {
   armHardwareGate,
   signalHardwareClear,
@@ -26,6 +29,7 @@ import {
 import { releaseAll, setRegistryPipeSeam } from "./registry.js";
 import { pipeSession, asBroker, createFoveaMaterializer } from "./pipe-session.js";
 import { createRawPipeRegistry } from "./raw-pipe.js";
+import type { UndistortPipeSeam } from "./undistort-pipe.js";
 import { buildTopology } from "./graph-topology.js";
 import { registerNativeProbe, registerNodeReports, nodeReports } from "./native-probes.js";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
@@ -42,6 +46,7 @@ import multiFoveaSession from "@modules/multi-fovea/session";
 import disparityScopeSession from "@modules/disparity-scope/session";
 import splitTrackingSession from "@modules/split-tracking/session";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
+import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
 import calibrateDriftSession from "@modules/calibrate-drift/session";
 import calibrateDistortionSession from "@modules/calibrate-distortion/session";
 import calibrateExtrinsicSession from "@modules/calibrate-extrinsic/session";
@@ -94,8 +99,7 @@ onSpan((s) => hub.reportSpan(s));
 // --- pipe broker: advertises `camera:<serial>` SHM pipes ------------------
 // The pipe session + broker; the registry (un)advertises a pipe per shared
 // camera and attaches the native `CaptureSink` (the SHM preview write is
-// native, off the JS loop). Both native seams are cast here (Aravis pipe NAPIs
-// aren't in the d.ts yet) so registry.ts stays type-clean + testable.
+// native, off the JS loop).
 // The fovea crop brick (fused map-ROI FoveaStream). The materializer advertises
 // the max-footprint pipe, loads the PLAIN persisted calibration
 // (undistorted-coordinate crops when calibrated), and attaches the native
@@ -103,10 +107,6 @@ onSpan((s) => hub.reportSpan(s));
 // (a fovea is composable only while its camera lives — unleased compose fails
 // loudly, never acquires). `pipeBroker` is referenced lazily (materialize runs
 // long after module init — no TDZ).
-// The fovea crop brick's native surface. These NAPIs are declared in
-// `core/Aravis`'s d.ts, so we take the REAL types via a `typeof Aravis` Pick
-// instead of a hand-mirrored `as unknown as {…}` shadow interface — a d.ts
-// drift now fails vue-tsc here rather than passing silently.
 const aravisFovea: Pick<
   typeof Aravis,
   "attachFoveaPipe" | "setFoveaRect" | "detachFoveaPipe"
@@ -139,22 +139,13 @@ setRegistryPipeSeam({
   attach: (camera, pipeId) => void Aravis.attachCameraPipe(camera, pipeId),
   detach: (pipeId) => void Aravis.detachCameraPipe(pipeId),
 });
-// The SESSION-advertised `undistort:<serial>` pipes — the native remap producer
-// (camera → convert → precomputed-map remap → FrameSink), attached with the
-// plain persisted calibration record; the maps are rebuilt natively. The seam
-// types camera/cal as `unknown` (so it unit-tests without the native core) —
-// this local cast bridges to the typed NAPI surface.
-const aravisUndistort = Aravis as unknown as {
-  attachUndistortPipe(camera: unknown, pipeId: string, cal: unknown): void;
-  detachUndistortPipe(pipeId: string): void;
-};
-const undistortSeam = {
+const undistortSeam: UndistortPipeSeam = {
   advertise: pipeBroker.advertise,
   unadvertise: pipeBroker.unadvertise,
-  attach: (camera: unknown, pipeId: string, cal: unknown) =>
-    aravisUndistort.attachUndistortPipe(camera, pipeId, cal),
-  detach: (pipeId: string) => aravisUndistort.detachUndistortPipe(pipeId),
-} as import("./undistort-pipe.js").UndistortPipeSeam;
+  attach: (sourcePipeId, pipeId, options) =>
+    void Aravis.attachUndistortPipe(sourcePipeId, pipeId, options),
+  detach: (pipeId) => void Aravis.detachUndistortPipe(pipeId),
+};
 // Fold every live SHM pipe producer's native meter into
 // `perfSnapshot.workloads` (probed out-of-loop; `ProbeSnapshot` === the JS
 // `WorkloadSnapshot` shape). The KCF tracker registers its own probe from
@@ -229,16 +220,7 @@ const rawPipes = createRawPipeRegistry(rawSeam);
 // its center-tile native views (disparity/anaglyph/sgbm; spec §views) — see its
 // `hub.add` after the stereo seams are defined.
 
-// --- multi-fovea: protocol-v2 multi-target logic skeleton ------------------
-// Seams: the PAIRING brick factory (pairing-nodes — always-running per-stage
-// L/R joins) + the zlib COMPRESSION brick (optional per-stream, the recorder
-// consumes the /zlib sibling).
-const aravisPair = Aravis as unknown as {
-  createPairStream(
-    leftId: string,
-    rightId: string,
-    options?: unknown,
-  ): import("./pair-pipe.js").PairHandle;
+const aravisCompress = Aravis as unknown as {
   attachCompressPipe(
     sourcePipeId: string,
     pipeId: string,
@@ -247,22 +229,16 @@ const aravisPair = Aravis as unknown as {
   detachCompressPipe(pipeId: string): boolean;
   compressProbeAll(): Record<string, unknown>;
 };
-const pairSeam: import("./pair-pipe.js").PairPipeSeam = (leftId, rightId, options) =>
-  aravisPair.createPairStream(leftId, rightId, options);
 const compressSeam: import("./compress-pipe.js").CompressPipeSeam = {
   advertise: pipeBroker.advertise,
   unadvertise: pipeBroker.unadvertise,
-  attach: (src, id, opts) => void aravisPair.attachCompressPipe(src, id, opts),
-  detach: (id) => void aravisPair.detachCompressPipe(id),
+  attach: (src, id, opts) => void aravisCompress.attachCompressPipe(src, id, opts),
+  detach: (id) => void aravisCompress.detachCompressPipe(id),
 };
 // Compression brick meters — same sibling-probe shape as the other bricks.
 registerNativeProbe(
-  () => aravisPair.compressProbeAll() as unknown as Record<string, WorkloadSnapshot>,
+  () => aravisCompress.compressProbeAll() as unknown as Record<string, WorkloadSnapshot>,
 );
-// The multi-fovea session is constructed AFTER `stereoSeam` (below) so it can
-// receive the paired-SGBM seam (stereo-paired-inputs) — see its `hub.add` after
-// the stereo seams are defined.
-
 // --- disparity-scope: auto-vergence control loop (split-node topology) -----
 // The session composes GENERAL-PURPOSE bricks: slice (the fovea crop brick
 // under session-owned ids) + scale (the ScaleStream brick) + template-match
@@ -369,9 +345,9 @@ const manualControl = hub.add(
 // records the raw L/C/R streams — the same broker / undistort seam / raw-pipe
 // registry / compress seam its template receives. The scan itself runs on the
 // controller (an uploaded CMD_TRAJECTORY whose markers trigger the foveas), so
-// no host-side pose generator is injected (docs/spec/mirror-link.md#actuation).
+// no host-side pose generator is injected (docs/spec/application/mirror-link.md#actuation).
 // The triangle scan's per-frame VERTICAL FLIP brick (FlipStream,
-// docs/spec/core-streams.md#flip-stream): chained on a fovea convert pipe, it
+// docs/spec/orchestration/core-streams.md#flip-stream): chained on a fovea convert pipe, it
 // flips the frames matched to a falling-sweep marker anchor. Same seam shape as
 // slice/scale — advertise/unadvertise from the pipe session handle, the rest
 // from `Aravis.*` (real d.ts types via a `typeof Aravis` Pick).
@@ -391,32 +367,24 @@ const flipSeam: import("./flip-pipe.js").FlipPipeSeam = {
 registerNativeProbe(
   () => aravisFlip.flipProbeAll() as unknown as Record<string, WorkloadSnapshot>,
 );
-const mirrorLink = hub.add(
-  mirrorLinkSession(
-    asBroker(Pipe),
-    undistortSeam,
-    rawPipes,
-    sliceSeam,
-    scaleSeam,
-    compressSeam,
-    flipSeam,
-  ),
+const mirrorLink = mirrorLinkSession(
+  asBroker(Pipe),
+  undistortSeam,
+  rawPipes,
+  sliceSeam,
+  scaleSeam,
+  compressSeam,
+  flipSeam,
 );
+hub.add(mirrorLink);
 
-// --- multi-fovea: protocol-v2 multi-target logic skeleton ------------------
-// Constructed here (not with its sibling seams above) so the paired-SGBM seam
-// (stereo-paired-inputs — the `pair/undistort` disparity node) is available.
 const multiFovea = hub.add(
   multiFoveaSession(
     asBroker(Pipe),
     undistortSeam,
-    (pipeId, rect) => aravisFovea.setFoveaRect(pipeId, rect),
     {
       rawPipes,
-      pair: pairSeam,
       compress: compressSeam,
-      stereo: stereoSeam,
-      // Notify main so the viewer window auto-opens the finished `.fovea`.
       finished: (foveaPath) =>
         process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
     },
@@ -453,6 +421,9 @@ const calibrateIntrinsic = hub.add(
   calibrateIntrinsicSession(asBroker(Pipe), rawPipes, compressSeam),
 );
 
+// --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
+const calibrateDynamics = hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
+
 // --- calibrate-drift: per-fovea drift measurement -------------------------
 const calibrateDrift = hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam));
 
@@ -482,6 +453,7 @@ const cameraOwning: ServerSession<any>[] = [
   splitTracking,
   calibrateIntrinsic,
   calibrateDrift,
+  calibrateDynamics,
   calibrateDistortion,
   calibrateExtrinsic,
 ];
@@ -577,7 +549,7 @@ async function drainAndQuiesce(): Promise<void> {
   try {
     for (const s of cameraOwning) s.dispose();
     await Promise.race([
-      Promise.all(cameraOwning.map((s) => s.drained())),
+      Promise.all(cameraOwning.map((s) => s.drained())).then(mirrorLink.closeCheckerCollections),
       new Promise((r) => setTimeout(r, 2000)),
     ]);
   } catch {
@@ -642,7 +614,17 @@ process.on("unhandledRejection", (reason) => {
 
 // --- accept renderer connections brokered by the main process ------------
 let firstPort = true;
+const agentRuntime = new AgentRuntime(hub);
 process.parentPort.on("message", (e) => {
+  if (e.data?.type === "agent:request") {
+    const { id, operation } = e.data as { id: number; operation: AgentOperation };
+    void respondAgentRequest(
+      operation => agentRuntime.request(operation),
+      message => process.parentPort.postMessage(message),
+      id, operation,
+    );
+    return;
+  }
   const data = e.data as
     | { type?: string; id?: number; windowId?: string | null }
     | null;
@@ -688,6 +670,7 @@ let shuttingDown = false;
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  agentRuntime.dispose();
   hub.shutdown();
   cleanup?.();
 }

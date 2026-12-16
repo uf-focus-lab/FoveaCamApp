@@ -9,12 +9,13 @@
 // controller session connects/disconnects. Absorbs the actuation loop as a push
 // model (openPosition inputs → MCU CMD_STREAM v2 / paced loop v1), owns the
 // enable-iff-we-enabled lifecycle, and schedules round-robin trigger capture
-// forwarding FINs to sink nodes. Also the single owner of the protocol v2.2.0
-// surfaces: timestamped input pushes (`updateAt` → CMD_SCHEDULE) and the ONE
-// uploaded trajectory (`openTrajectory` → CMD_TRAJECTORY, MirrorLink), whose OK
-// pushes feed the same FIN sinks + mirror history. Native-free by construction
+// forwarding FINs to sink nodes. Also the single owner of timestamped input
+// pushes (`updateAt` → CMD_SCHEDULE, v2.2+) and uploaded trajectories
+// (`openTrajectory` → CMD_TRAJECTORY, v2.2+; disjoint eye lanes may coexist on
+// v2.3+), whose OK pushes feed the same FIN sinks + mirror history.
+// Native-free by construction
 // (injected seams; type-only controller imports).
-// spec: docs/spec/controller.md#controller-node
+// spec: docs/spec/orchestration/controller.md#controller-node
 
 import type { Pos } from "@lib/controller-codec";
 import type {
@@ -122,8 +123,8 @@ export interface OpenTrajectoryOptions {
   name: string;
 }
 
-/** The controller node's handle on THE uploaded trajectory (at most one open).
- *  @remarks spec: docs/spec/controller.md#trajectory-ownership */
+/** The controller node's handle on one uploaded trajectory (disjoint eye lanes may coexist).
+ *  @remarks spec: docs/spec/orchestration/controller.md#trajectory-ownership */
 export interface NodeTrajectory {
   readonly name: string;
   /** MCU table id (null while detached / uploading). */
@@ -134,7 +135,7 @@ export interface NodeTrajectory {
    *  the run ends. Throws when detached/closed or already running. */
   start(atHostNs?: bigint, cycles?: number): Promise<void>;
   /** STOP (no-op unless running); position inputs then re-take the DAC. */
-  stop(): Promise<void>;
+  stop(holdInputsUntilClose?: boolean): Promise<void>;
   /** STOP if running, DELETE the table (best-effort), retire the graph input,
    *  and disable iff the node enabled the controller and nothing else is
    *  open. Idempotent. */
@@ -177,7 +178,7 @@ export interface NodeTrajectory {
  *  `volt_out`) into the sink's `pos_in`; needs a bound v2 controller (stream +
  *  sink created lazily, detached on unbind/close). Shares the JS-input
  *  enable/disable lifecycle.
- *  @remarks spec: docs/spec/controller.md#native-position-input */
+ *  @remarks spec: docs/spec/orchestration/controller.md#native-position-input */
 export interface OpenNativePositionOptions {
   initial: PositionPair;
   /** Graph node id for the sink's incoming link edge (default "controller"). */
@@ -222,7 +223,7 @@ export interface TriggerCaptureOptions {
 const V1_INTERVAL_MS = 1;
 /** Non-OK trajectory pushes log at most once per status per this window. */
 const TRAJECTORY_LOG_INTERVAL_MS = 1000;
-/** Graph node id of the (single) uploaded-trajectory input. */
+/** Shared graph node id for uploaded-trajectory inputs (edges use their names). */
 export const trajectoryNodeId = (): string =>
   `${nodeId.controller()}/trajectory`;
 const TRAJECTORY_STREAM: StreamType = {
@@ -289,9 +290,11 @@ export class ControllerNode {
   // Trigger mode: FIN outcomes fan out to registered sinks (anchor enrichment).
   private readonly finListeners = new Set<FinSink>();
 
-  // THE uploaded trajectory (v2.2.0) — at most one open: the firmware runs one
-  // at a time, and a second owner would fight over the DAC + pushes.
-  private trajectory: NodeTrajectoryImpl | null = null;
+  // Shared trajectories are exclusive. v2.3 independently clocked eye lanes
+  // may coexist only when their eye masks are disjoint.
+  private readonly trajectories = new Set<NodeTrajectoryImpl>();
+  /** Legacy single-row view: Left/shared first, with all lanes available in stats. */
+  private get trajectory(): NodeTrajectoryImpl | null { return this.trajectories.values().next().value ?? null; }
 
   // Topology: ONE stable wiring registered at construction (stays first in the
   // registration Set, so its declared `controller` node wins over any
@@ -324,12 +327,11 @@ export class ControllerNode {
    *  update; the v1 loop (re)starts if inputs are open. */
   bindController(c: Controller): void {
     // A swap without an unbind still strands the trajectory on the old device.
-    const t = this.trajectory;
-    if (t?.owner && t.owner !== c) t.detach();
+    for (const t of this.trajectories) if (t.owner && t.owner !== c) t.detach();
     this.controller = c;
     this.wiringNode.statsKey = `controller:${c.port}`;
     // Report (never auto-reupload) that a detached trajectory could come back.
-    if (t?.state === "detached") t.notifyRebind(!!c.v22Capable);
+    for (const t of this.trajectories) if (t.state === "detached") t.notifyRebind(!!c.v22Capable);
     if (this.inputs.size > 0 && !c.v2Capable) this.ensureV1Loop();
     // Native inputs attach lazily against the fresh controller (v2 only).
     for (const input of this.nativeInputs) input.sync();
@@ -346,7 +348,7 @@ export class ControllerNode {
     this.v1Running = false;
     // The trajectory's MCU table went with the device: detach (pushes stop,
     // no wire traffic — the device may already be gone).
-    this.trajectory?.detach();
+    for (const t of this.trajectories) t.detach();
     if (gone) {
       for (const input of this.inputs) await input.dropStream();
       // Native inputs detach (link released via onDetach, sink dropped;
@@ -428,29 +430,32 @@ export class ControllerNode {
 
   // --- uploaded trajectory (v2.2.0 CMD_TRAJECTORY, MirrorLink) ---------------
 
-  /** Upload `spec` to the bound controller and own it as THE node trajectory.
-   *  Requires a bound v2.2 controller; refuses a second open (one trajectory
-   *  at a time — close the first). Enables the controller if it is disabled
+  /** Upload `spec` to the bound controller and own its selected eyes.
+   *  v2.2 shared tables are exclusive; v2.3 accepts disjoint eye lanes.
+   *  Enables the controller if it is disabled
    *  (disabled again on the last close iff the node enabled it). Resolves
    *  once the table is committed (`ready`).
-   *  @remarks spec: docs/spec/controller.md#trajectory-ownership */
+   *  @remarks spec: docs/spec/orchestration/controller.md#trajectory-ownership */
   async openTrajectory(
     spec: TrajectorySpec,
     opts: OpenTrajectoryOptions,
   ): Promise<NodeTrajectory> {
-    if (this.trajectory)
-      throw new Error(
-        `A trajectory ("${this.trajectory.name}") is already open on the controller node — close it first (the firmware runs one at a time)`,
-      );
+    const mask = spec.leftOnly ? 1 : spec.rightOnly ? 2 : 3;
+    if (spec.leftOnly && spec.rightOnly) throw new Error("A trajectory must select at most one eye lane");
+    for (const existing of this.trajectories) {
+      if ((existing.eyeMask & mask) !== 0)
+        throw new Error(`A trajectory ("${existing.name}") is already open on the controller node for this eye — close it first`);
+    }
     const c = this.controller;
     if (!c) throw new Error("openTrajectory requires a bound controller");
     if (!c.v22Capable)
       throw new Error(
         "openTrajectory requires firmware >= 2.2.0 (CMD_TRAJECTORY unavailable)",
       );
+    if (mask !== 3 && !c.v23Capable) throw new Error("Independent trajectories require firmware >= 2.3.0");
     // Reserve the slot SYNCHRONOUSLY so a concurrent open is refused too.
     const t = new NodeTrajectoryImpl(this, opts.name, spec);
-    this.trajectory = t;
+    this.trajectories.add(t);
     this.wiring.nodes.push(t.wiringNode);
     this.wiring.edges.push({
       from: trajectoryNodeId(),
@@ -478,28 +483,30 @@ export class ControllerNode {
   statsSnapshot(): {
     inputs: Array<ReturnType<PositionInputImpl["stats"]>>;
     trajectory: TrajectoryStat | null;
+    trajectories: TrajectoryStat[];
   } {
     return {
       inputs: [...this.inputs].map((i) => i.stats()),
       trajectory: this.trajectorySnapshot(),
+      trajectories: [...this.trajectories].map(t=>t.snapshot()),
     };
   }
 
   /** @internal — an input held a push during the run (trajectory stats). */
   noteHeldPush(): void {
-    this.trajectory?.noteHeldPush();
+    for (const t of this.trajectories) t.noteHeldPush();
   }
 
   /** @internal — true while THE trajectory runs on `c`: position inputs hold
    *  their pushes (the firmware REJects stream writes meanwhile). */
   trajectoryOwnsDac(c: Controller): boolean {
-    const t = this.trajectory;
-    return !!t && t.state === "running" && t.owner === c;
+    return [...this.trajectories].some(t => t.ownsDac && t.owner === c);
   }
 
   /** @internal — the run ended (STOP / ENDED / run-level CANCELLED / close):
    *  every position input re-takes the DAC with its latest pose. */
   resumeInputs(): void {
+    if (this.controller && this.trajectoryOwnsDac(this.controller)) return;
     for (const input of this.inputs) input.resume();
   }
 
@@ -534,15 +541,14 @@ export class ControllerNode {
   /** @internal — release the trajectory slot + graph input; disable iff the
    *  node enabled the controller and nothing else is open. */
   async retireTrajectory(t: NodeTrajectoryImpl): Promise<void> {
-    if (this.trajectory !== t) return;
-    this.trajectory = null;
+    if (!this.trajectories.delete(t)) return;
     const n = this.wiring.nodes.indexOf(t.wiringNode);
     if (n >= 0) this.wiring.nodes.splice(n, 1);
     const e = this.wiring.edges.findIndex(
-      (x) => x.from === trajectoryNodeId() && x.to === nodeId.controller(),
+      (x) => x.from === trajectoryNodeId() && x.to === nodeId.controller() && x.port === t.name,
     );
     if (e >= 0) this.wiring.edges.splice(e, 1);
-    if (this.inputs.size === 0 && this.nativeInputs.size === 0)
+    if (this.inputs.size === 0 && this.nativeInputs.size === 0 && this.trajectories.size === 0)
       await this.disableIfLast();
   }
 
@@ -702,8 +708,8 @@ export class ControllerNode {
   /** Retire the node entirely (test/teardown). */
   dispose(): void {
     this.v1Running = false;
-    this.trajectory?.detach();
-    this.trajectory = null;
+    for (const t of this.trajectories) t.detach();
+    this.trajectories.clear();
     this.finListeners.clear();
     this.unregisterWiring();
   }
@@ -1051,6 +1057,9 @@ class NativePositionInputImpl implements NativePositionInput {
 /** THE node trajectory — see {@link NodeTrajectory}. All async transitions
  *  reconcile against unbind/swap/close mid-await (the ensureStream idiom). */
 class NodeTrajectoryImpl implements NodeTrajectory {
+  private holdUntilClose = false;
+  get ownsDac():boolean { return this._state === "running" || (this.holdUntilClose && this._state !== "closed" && this._state !== "detached"); }
+  get eyeMask(): number { return this.spec.leftOnly ? 1 : this.spec.rightOnly ? 2 : 3; }
   private _state: NodeTrajectoryState = "uploading";
   private handle: TrajectoryHandle | null = null;
   /** The controller the uploaded table lives on (null while detached). */
@@ -1238,7 +1247,8 @@ class NodeTrajectoryImpl implements NodeTrajectory {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(holdInputsUntilClose = false): Promise<void> {
+    if(holdInputsUntilClose)this.holdUntilClose=true;
     // The replace in flight and the batch pending ON ENTRY land first; a
     // replace issued from here until this settles is refused, so a steady
     // stream of them cannot starve the STOP.
@@ -1287,6 +1297,7 @@ class NodeTrajectoryImpl implements NodeTrajectory {
       if (this.isState("closed")) return; // a concurrent close won
     }
     const wasRunning = this._state === "running";
+    const hadOwnership = this.ownsDac;
     const h = this.handle;
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -1307,7 +1318,7 @@ class NodeTrajectoryImpl implements NodeTrajectory {
         // best-effort — the device may already be gone
       }
     }
-    if (wasRunning) this.node.resumeInputs();
+    if (hadOwnership) this.node.resumeInputs();
     this.stateListeners.clear();
     await this.node.retireTrajectory(this);
   }
@@ -1373,6 +1384,9 @@ class NodeTrajectoryImpl implements NodeTrajectory {
       throw new Error(`Trajectory "${this.name}" is closed`);
     if (this._state === "uploading")
       throw new Error(`Trajectory "${this.name}" is still uploading`);
+    const nextMask=spec.leftOnly ? 1 : spec.rightOnly ? 2 : 3;
+    if ((spec.leftOnly && spec.rightOnly) || nextMask !== this.eyeMask)
+      throw new Error(`Trajectory "${this.name}": replace must preserve the eye lane — close() first`);
     const current = this.replacingSpec ?? this.spec;
     if (this._state === "running" && spec.periodUs !== current.periodUs)
       throw new Error(

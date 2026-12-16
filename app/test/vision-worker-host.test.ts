@@ -70,12 +70,71 @@ describe("createVisionWorker (C-22b host)", () => {
     expect(onResult).toHaveBeenCalledWith(result);
   });
 
+  it("acknowledges ring results even when consumption throws and ignores disposed results", () => {
+    const fake = new FakeWorker();
+    const onResult = vi.fn(() => { throw new Error("consumer failed"); });
+    const handle = createVisionWorker(
+      { ...init, params: { kind: "ring" } }, onResult,
+      { spawn: () => fake, readerPath: "/x" },
+    );
+    const result: VisionResult = { kind: "result", values: {}, frames: [] };
+    expect(() => fake.emit("message", result)).toThrow("consumer failed");
+    expect(fake.posted.at(-1)!.msg).toEqual({ kind: "result-ack" });
+    handle.terminate();
+    fake.emit("message", result);
+    expect(onResult).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests a fresh full layout when a Pixels measurement cannot be assembled", () => {
+    const fake = new FakeWorker();
+    const onResult = vi.fn();
+    createVisionWorker({ ...init, params: { kind: "ring" } }, onResult,
+      { spawn: () => fake, readerPath: "/x" });
+    fake.emit("message", { kind: "result", frames: [],
+      values: { L: { $decoderMeasurement: 1, layoutId: 42, measurements: new Float64Array(0) } } });
+    expect(onResult).not.toHaveBeenCalled();
+    expect(fake.posted.at(-1)?.msg).toEqual({ kind: "result-ack", requestFullLayout: true });
+    fake.emit("message", { kind: "result", values: { L: { ok: false, circle: null } }, frames: [] });
+    expect(onResult).toHaveBeenCalledTimes(1);
+  });
+
   it("does not route error messages to onResult", () => {
     const fake = new FakeWorker();
     const onResult = vi.fn();
     createVisionWorker(init, onResult, { spawn: () => fake, readerPath: "/x" });
     fake.emit("message", { kind: "error", message: "boom" });
     expect(onResult).not.toHaveBeenCalled();
+  });
+
+  it("credits mirror checker results and correlates one bounded exact capture request", async () => {
+    const fake = new FakeWorker();
+    const onResult = vi.fn();
+    const handle = createVisionWorker(
+      { ...init, params: { kind: "mirror-checker" } }, onResult,
+      { spawn: () => fake, readerPath: "/x" },
+    );
+    fake.emit("message", { kind: "result", values: {}, frames: [] });
+    expect(fake.posted.at(-1)?.msg).toEqual({ kind: "result-ack" });
+    const pending = handle.captureCheckerFrame("L", "context", "839");
+    expect(fake.posted.at(-1)?.msg).toEqual({
+      kind: "checker-capture", requestId: 1, role: "L", contextId: "context", seqExact: "839",
+    });
+    await expect(handle.captureCheckerFrame("L", "context")).resolves.toBeNull();
+    const sample = {
+      role: "L", channels: 1, pixels: new Uint8Array([81]),
+      readout: {
+        ok: true, cells: [],
+        source: { contextId: "context", layoutId: 4, seq: 839, seqExact: "839",
+          width: 1, height: 1, originX: 7, originY: 0 },
+      },
+    };
+    fake.emit("message", { kind: "checker-capture", requestId: 2, sample: null });
+    fake.emit("message", { kind: "checker-capture", requestId: 1, sample });
+    await expect(pending).resolves.toEqual(sample);
+    expect(onResult).toHaveBeenCalledTimes(1);
+    const interrupted = handle.captureCheckerFrame("L", "context");
+    handle.terminate();
+    await expect(interrupted).resolves.toBeNull();
   });
 
   it("sendParams posts a params message", () => {

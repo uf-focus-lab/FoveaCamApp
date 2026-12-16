@@ -321,6 +321,10 @@ export default function calibrateDistortionSession(
           retarget(trackers, role, id);
         },
         // Capture — forward to the shared helper.
+        async quickCapture({ path, preview }) {
+          if (!captureHelper) throw new Error("Capture not ready");
+          return captureHelper.quickCapture(path, preview);
+        },
         async captureShot({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);

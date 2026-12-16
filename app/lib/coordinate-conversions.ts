@@ -9,7 +9,7 @@
 // math over the loaded calibration objects, shared by the renderer and orchestrator control
 // loops. Inputs are structural (ConversionInputs) so both loaders satisfy it — neither side
 // is coupled to the other's types.
-// spec: docs/spec/calibration.md#coordinate-conversions
+// spec: docs/spec/application/calibration.md#coordinate-conversions
 
 import type { Point2d } from "core/Geometry";
 import type { Undistort, Mat } from "core/Vision";
@@ -139,8 +139,6 @@ export interface ConversionInputs {
     drift_r?: Point2d;
     zoom_override?: number;
     baseline_mm?: number;
-    /** Per-triple trigger settle hold (µs, v2.0) — carried through for the
-     *  multi-fovea session; does NOT alter the conversion math here. */
     settle_time_us?: number;
     /** Per-triple tracking-chain delay compensation (ms, signed) — carried
      *  through for the disparity-scope IMM predictor; does NOT alter the

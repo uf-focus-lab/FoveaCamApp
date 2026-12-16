@@ -9,7 +9,7 @@
 // URL; every op is PURE and returns a NEW tree (fully unit-testable). Splits addressed
 // by numeric PATH (divider resize), panes by stable id. Vue-free.
 // Tree invariants (≥2 children, normalized ratios, no nested same-dir splits): see spec.
-// spec: docs/spec/projection.md#split-tree
+// spec: docs/spec/application/projection.md#split-tree
 
 import { freshPaneId, type Pane } from "./descriptor.js";
 

@@ -6,7 +6,7 @@
 //
 // Typed boundary for the manual-control session — a calibrated L/C/R triple
 // steering the controller node with NO tracker; also owns capture + recording
-// (the raw camera access lives here). Behavior spec: docs/spec/manual-control.md.
+// (the raw camera access lives here). Behavior spec: docs/spec/application/manual-control.md.
 
 import { cmd, defineContract, type FramePayload } from "@lib/orchestrator/protocol";
 import type { Point2d, Size } from "core/Geometry";

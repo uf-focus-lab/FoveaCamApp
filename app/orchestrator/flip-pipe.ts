@@ -5,12 +5,12 @@
 // -------------------------------------------------------
 //
 // Session-owned FLIP node: a named reuse of the native per-frame flip brick
-// (`FlipStream`, docs/spec/core-streams.md#flip-stream) — a pass-through copy
+// (`FlipStream`, docs/spec/orchestration/core-streams.md#flip-stream) — a pass-through copy
 // of a source pipe whose frames are VERTICALLY flipped or not, frame by frame,
 // according to the trajectory marker that triggered them. MirrorLink's
 // triangular scan exposes one frame on the rising sweep and one on the falling
 // sweep; the second is flipped before any consumer (view, ring reader) sees it
-// (docs/spec/mirror-link.md#triangle-flip). Seam-injected (never imports core
+// (docs/spec/application/mirror-link.md#triangle-flip). Seam-injected (never imports core
 // at runtime) so a session unit-tests without the native addon.
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";

@@ -9,7 +9,7 @@
 // its own native thread, tapping that eye's undistort-or-convert pipe; each
 // mirror steers INDEPENDENTLY to keep its tracked target at the fovea frame
 // CENTER. No stereo/vergence coupling — the two sides never touch each other's
-// state. Behavior spec: docs/spec/split-tracking.md.
+// state. Behavior spec: docs/spec/application/split-tracking.md.
 //
 // Scaffold ported from calibrate-extrinsic (leasing/publishSerials/undistort
 // advertise/capture+recording) + manual-control (openPosition push model,
@@ -615,6 +615,10 @@ export default function splitTrackingSession(
           for (const eye of EYES) servo[eye].setGains(gains);
         },
         // Capture — forward to the shared helper (guards live inside it).
+        async quickCapture({ path, preview }) {
+          if (!captureHelper) throw new Error("Capture not ready");
+          return captureHelper.quickCapture(path, preview);
+        },
         async captureShot({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);

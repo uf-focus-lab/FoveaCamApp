@@ -390,3 +390,23 @@ describe("shm-client readPipeSeq (FIFO)", () => {
     await expect(p).rejects.toThrow(/disposed/);
   });
 });
+
+it("releases each cached pipe mapping after its last local subscriber while reads are pending", async () => {
+  const port = fakePort();
+  const client = createShmClient(() => port as unknown as MessagePort);
+  const releaseA = client.retainPipe("first");
+  const releaseB = client.retainPipe("first");
+  const releaseNew = client.retainPipe("replacement");
+  const first = client.readPipe("first", 0n, 16);
+  const second = client.readPipe("replacement", 0n, 16);
+  releaseA();
+  releaseA();
+  expect(port.posted).toHaveLength(2);
+  releaseB();
+  expect(port.posted[2]).toEqual({ kind: "fovea:pipe:release", shmName: "first" });
+  releaseNew();
+  expect(port.posted[3]).toEqual({ kind: "fovea:pipe:release", shmName: "replacement" });
+  for (const { id, buffer } of port.posted.slice(0, 2))
+    port.onmessage?.({ data: { kind: "fovea:pipe:read-done", id, buffer } });
+  await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+});

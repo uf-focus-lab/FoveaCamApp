@@ -22,7 +22,9 @@ import type {
 } from "core/Controller";
 import type { TrajectoryFrame, TrajectoryStatus } from "core/Controller"; // v2.2.0
 import { SerialPort } from "serialport";
+import { isVisitEvent, type VisitTransport } from "./visit-controller.js";
 import {
+  BASELINE_LPF_HZ,
   channels,
   dac2volt,
   origin,
@@ -42,7 +44,7 @@ export const STREAM_CAPACITY = 64;
  *  MirrorSink's `minIntervalUs`. Tunable per controller
  *  (`Controller.streamMinIntervalMs`); this is only the default.
  *
- *  Derivation (docs/spec/serial-protocol.md#rate-limits): the old 1 ms was
+ *  Derivation (docs/spec/controller/serial-protocol.md#rate-limits): the old 1 ms was
  *  sized for the 2 MHz shared DAC bus (~150 µs per committed position). The
  *  V0.1 board's two concurrent 10–20 MHz buses commit one in ~10 µs; with
  *  ~3–5 µs of firmware COBS decode + handler per 24-byte UPDATE the MCU
@@ -87,6 +89,8 @@ export const ATOMIC_SWAP_MIN_VERSION = {
 export const TRAJECTORY_CHUNK_SAMPLES = 12;
 export const TRAJECTORY_MAX_TABLES = 4;
 export const TRAJECTORY_MAX_SAMPLES = 4096;
+export const TRAJECTORY_MAX_UNIFORM_SAMPLES = 2048;
+export const TRAJECTORY_UNIFORM_CHUNK_SAMPLES = 30;
 export const TRAJECTORY_MAX_MARKERS = 8;
 export const SCHEDULE_DEPTH = 32;
 // DATA chunks kept in flight during an upload (ACK-backed, pipelined).
@@ -274,13 +278,20 @@ export interface TrajectoryMarker {
 }
 
 export interface TrajectorySpec {
-  /** Strictly increasing `tOffsetUs`, each in [0, periodUs). */
+  /** Strictly increasing offsets. Timestamped tables may end with a one-sided
+   * terminal sample at periodUs (firmware >=2.5), starting from phase zero;
+   * all other offsets lie in [0, periodUs). Uniform tables exclude periodUs. */
   samples: TrajectorySample[];
   periodUs: number;
   /** Up to TRAJECTORY_MAX_MARKERS. */
   markers?: TrajectoryMarker[];
   /** Hold each sample until the next instead of linear interpolation. */
   step?: boolean;
+  /** Compact per-eye rounded uniform grid; requires firmware >= 2.4.0. */
+  uniform?: boolean;
+  /** Independent eye lane; requires firmware >= 2.3.0. Omit both for synced. */
+  leftOnly?: boolean;
+  rightOnly?: boolean;
 }
 
 /** A decoded SYN CMD_TRAJECTORY push — `FrameOutcome` conventions (volts,
@@ -356,7 +367,7 @@ export interface TrajectoryHandle {
    *  failure of the atomic START WITHOUT a REJ (timeout, lost ACK, device
    *  error) is ambiguous — the firmware may have swapped — and is resolved by
    *  re-STARTing the old table at the same `t_start` (decision table:
-   *  docs/spec/controller.md#trajectory-ownership).
+   *  docs/spec/orchestration/controller.md#trajectory-ownership).
    *  `t_start`/`cycles` are the run's original: the exact MCU value sent by
    *  `start(atHostNs)`, or — after a "now" start — the host clock at send
    *  time converted to MCU µs, so the carried phase is then approximate to
@@ -385,7 +396,7 @@ export interface TrajectoryHandle {
 }
 
 /** A `TrajectoryHandle.replace` whose START of the new table failed (see the
- *  decision table in docs/spec/controller.md#trajectory-ownership). The
+ *  decision table in docs/spec/orchestration/controller.md#trajectory-ownership). The
  *  handle's `id` and spec stay the OLD table's. `running` is false when the
  *  run is over (the mirror holds its last position); true when the old table
  *  (phase-continuously) still runs. `replacement` is set when the new table
@@ -468,6 +479,7 @@ function errorMessage(error: unknown): string {
  *  throws a descriptive Error, so a bad spec never reaches the wire. */
 export function validateTrajectorySpec(spec: TrajectorySpec): void {
   const { samples, periodUs, markers = [] } = spec;
+  if (spec.leftOnly && spec.rightOnly) throw new Error("Choose exactly one trajectory eye");
   if (!Number.isInteger(periodUs) || periodUs <= 0 || periodUs > 0xffffffff)
     throw new Error("periodUs must be a positive integer (µs)");
   if (samples.length === 0)
@@ -476,15 +488,25 @@ export function validateTrajectorySpec(spec: TrajectorySpec): void {
     throw new Error(
       `a trajectory holds at most ${TRAJECTORY_MAX_SAMPLES} samples`,
     );
+  if (spec.uniform) {
+    if (!spec.leftOnly && !spec.rightOnly) throw new Error("Uniform trajectory requires exactly one eye lane");
+    if (samples.length > TRAJECTORY_MAX_UNIFORM_SAMPLES) throw new Error("Uniform trajectory holds at most 2048 samples per eye");
+    if (periodUs < samples.length) throw new Error("Uniform grid timestamps must be unique (period >= count)");
+  }
   samples.forEach((s, i) => {
+    if (spec.uniform && s.tOffsetUs !== Math.round(i * periodUs / samples.length))
+      throw new Error(`sample ${i}: uniform tOffsetUs must equal round(index * periodUs / count)`);
     if (
       !Number.isInteger(s.tOffsetUs) ||
       s.tOffsetUs < 0 ||
-      s.tOffsetUs >= periodUs
+      s.tOffsetUs > periodUs ||
+      (s.tOffsetUs === periodUs && (spec.uniform || i !== samples.length - 1))
     )
       throw new Error(
-        `sample ${i}: tOffsetUs must be an integer in [0, periodUs)`,
+        `sample ${i}: tOffsetUs must be an integer in [0, periodUs), except the final timestamped terminal endpoint`,
       );
+    if (s.tOffsetUs === periodUs && (samples.length < 2 || samples[0].tOffsetUs !== 0))
+      throw new Error("Terminal endpoint requires a phase-zero sample and at least two samples");
     if (i > 0 && s.tOffsetUs <= samples[i - 1].tOffsetUs)
       throw new Error(`sample ${i}: tOffsetUs must be strictly increasing`);
   });
@@ -562,6 +584,7 @@ export class Controller {
    *  `controller:<port>` serial meter. The controller NODE folds that meter
    *  into its stats by this key on bind. */
   readonly port: string;
+  readonly serialNumber?: string;
   private bias = 0;
   // Owner-applied dt (unified-time): host-steady-ns offset mapping
   // the MCU µs clock into the trusted domain. 0 until calibration (the ping
@@ -603,6 +626,7 @@ export class Controller {
     return this._clockCalibrated;
   }
   private _enabled = false;
+  private pendingEnables = 0;
   /** Host-side floor between two UPDATEs on one stream (ms): the JS
    *  `StreamUpdateGate` reads it live on every update; native sinks take it
    *  as `minIntervalUs` at creation. Default STREAM_MIN_UPDATE_INTERVAL_MS. */
@@ -636,10 +660,11 @@ export class Controller {
     info: PortInfo,
     readonly dv: number = 170.0,
     bias: number = 90.0,
-    lpf: number = 120,
+    lpf: number = BASELINE_LPF_HZ,
     log_level: LogLevel = "INFO",
   ) {
     this.port = info.path;
+    this.serialNumber = info.serialNumber;
     this.serialMeter = registerWorkload(`controller:${info.path}`, {
       inputs: [],
       outputs: ["packets"],
@@ -677,6 +702,13 @@ export class Controller {
   get pos() {
     return this._pos;
   }
+  /** Differential-axis envelope that also keeps both DAC electrodes on 0..200 V rails. */
+  get trajectoryVoltageLimit(): number {
+    if (!Number.isFinite(this.bias) || this.bias < 0 || this.bias > 200 || !Number.isFinite(this.dv) || this.dv < 0)
+      throw new Error('Invalid controller bias or differential voltage envelope');
+    return Math.max(0, Math.min(this.dv, 2 * this.bias, 2 * (200 - this.bias)));
+  }
+  get trajectoryBiasVolts(): number { return this.bias; }
   /** See `ready` — set once `verifyVersion()` resolves. CMD_STREAM/CMD_FRAME
    *  (createStream/frame below) don't exist at all on v1 firmware, unlike
    *  actuate/trigger's v1-compat fallback — so they hard-require this. */
@@ -701,9 +733,27 @@ export class Controller {
       versionAtLeast(this.firmwareVersion, SCHEDULE_MIN_VERSION)
     );
   }
-  /** True once `ready` has confirmed firmware >= 2.2.1 — the ATOMIC
-   *  trajectory swap (`TrajectoryHandle.replace` tries a single in-place
-   *  START before the STOP/START pair). */
+  /** One-sided timestamped terminal endpoints (protocol 2.5.0). */
+  get terminalTrajectoryCapable() {
+    return this.firmwareVersion != null && versionAtLeast(this.firmwareVersion, {major: 2, minor: 5, patch: 0});
+  }
+  get rollingVisitCapable() {
+    return this.v2Capable && this.firmwareVersion != null &&
+      versionAtLeast(this.firmwareVersion, { major: 2, minor: 6, patch: 0 });
+  }
+  async visitSettings() {
+    const lpf = Number(await this.get<number>(Protocol.Config.LPF));
+    return { firmware: this.firmwareVersion, bias: this.bias, dv: this.dv, lpf };
+  }
+  /** Compact uniform per-eye table upload support (protocol 2.4.0). */
+  get uniformTrajectoryCapable() {
+    return this.firmwareVersion != null && versionAtLeast(this.firmwareVersion, {major: 2, minor: 4, patch: 0});
+  }
+  /** Independent per-eye playback support (protocol 2.3.0). */
+  get v23Capable() {
+    return this.firmwareVersion != null && versionAtLeast(this.firmwareVersion, {major: 2, minor: 3, patch: 0});
+  }
+  /** Same-epoch atomic trajectory replacement support (protocol 2.2.1). */
   get v221Capable() {
     return (
       this.firmwareVersion != null &&
@@ -762,8 +812,13 @@ export class Controller {
   }
 
   async enable() {
-    await this.set(Protocol.System.Enable, true);
-    this._enabled = true;
+    this.pendingEnables++;
+    try {
+      await this.set(Protocol.System.Enable, true);
+      this._enabled = true;
+    } finally {
+      this.pendingEnables--;
+    }
   }
   async disable() {
     this._pos = origin;
@@ -812,8 +867,12 @@ export class Controller {
   setLogLevel(level: LogLevel) {
     return this.set(Protocol.Config.Log, level);
   }
-  setLPF(value: number) {
-    return this.set(Protocol.Config.LPF, value);
+  async setLPF(value: number) {
+    if (value !== BASELINE_LPF_HZ) throw new Error("Only the 120 Hz mirror LPF is supported");
+    if (this.enabled || this.pendingEnables) throw new Error("Disable mirror output before setting the LPF");
+    const applied = await this.set(Protocol.Config.LPF, value);
+    if (applied?.valueOf() !== value) throw new Error("Controller did not confirm the 120 Hz mirror LPF");
+    return value;
   }
   async setBias(value: number) {
     const bias = await this.set(Protocol.Config.Bias, volt2dac(value));
@@ -1058,7 +1117,7 @@ export class Controller {
   }
 
   // --- Protocol v2.2.0: uploaded trajectories (MirrorLink) -----------------
-  // spec: docs/spec/serial-protocol.md#trajectory
+  // spec: docs/spec/controller/serial-protocol.md#trajectory
 
   private readonly trajectoryIds = new Set<number>();
   private readonly trajectoryListeners = new Map<
@@ -1077,6 +1136,28 @@ export class Controller {
    *  finishes later with the OLD id) and the id is not allocated again. */
   private readonly trajectoryGrace = new Map<number, bigint>();
   private trajectoryPushBound = false;
+  private readonly visitListeners = new Set<(packet: ArrayBuffer) => void>();
+
+  visitTransport(): VisitTransport {
+    const command = Protocol.Command.Visit;
+    if (!command || !this.terminalTrajectoryCapable)
+      throw new Error("Rolling visits require the visit transport and a compatible controller");
+    this.bindTrajectoryPush();
+    return {
+      bias: this.trajectoryBiasVolts,
+      dv: this.trajectoryVoltageLimit,
+      estimatedNowUs: () => this.clockCalibrated ? Number(hostNsToMcuUs(hostNowNs(), this.clockOffsetNs)) : undefined,
+      send: async packet => {
+        if (!this.device.connected) throw new Error("Controller not connected");
+        this.serialMeter.emit("packets");
+        return this.device.set(command, packet);
+      },
+      subscribe: listener => {
+        this.visitListeners.add(listener);
+        return () => this.visitListeners.delete(listener);
+      },
+    };
+  }
 
   /** Decode one SYN CMD_TRAJECTORY push like `frame()`'s FIN: volts, and MCU
    *  µs → trusted host-steady ns through the current clock offset. */
@@ -1097,7 +1178,7 @@ export class Controller {
   private bindTrajectoryPush(): void {
     if (this.trajectoryPushBound) return;
     this.trajectoryPushBound = true;
-    this.device.onPush(Protocol.Command.TrajectoryFrame, (f) => {
+    const receiveFrame = (f: TrajectoryFrame) => {
       // A push for an id in grace: expire it first if the deadline passed
       // (the routing goes with it — a straggler that late is nobody's).
       if (this.trajectoryGrace.has(f.id)) this.sweepTrajectoryGrace();
@@ -1112,6 +1193,12 @@ export class Controller {
           console.error("trajectory onFrame listener threw:", error);
         }
       }
+    };
+    const { Visit, TrajectoryFrame } = Protocol.Command;
+    if (!Visit) return this.device.onPush(TrajectoryFrame, receiveFrame);
+    this.device.onPush(Visit, packet => {
+      if (!isVisitEvent(packet)) return receiveFrame(TrajectoryFrame(packet));
+      for (const listener of this.visitListeners) listener(packet);
     });
   }
 
@@ -1189,29 +1276,41 @@ export class Controller {
     }
   }
 
+  private requireTerminalCapability(spec: TrajectorySpec): void {
+    if (spec.samples.at(-1)?.tOffsetUs === spec.periodUs && !this.terminalTrajectoryCapable)
+      throw new Error("Terminal trajectory endpoint requires firmware >= 2.5.0");
+  }
+
   /** BEGIN → DATA chunks (pipelined) → MARK → COMMIT of `spec` into the
    *  reserved table `id` — the one upload path (`uploadTrajectory` and
    *  `TrajectoryHandle.replace`). A failure DELETEs the partial table
    *  (best-effort) and rethrows; releasing the id is the caller's. */
   private async uploadTable(id: number, spec: TrajectorySpec): Promise<void> {
     const Trajectory = Protocol.Command.Trajectory;
+    if ((spec.leftOnly || spec.rightOnly) && !this.v23Capable)
+      throw new Error("Independent eye scanning requires firmware >= 2.3.0. Update the controller firmware to use separate scans.");
+    if (spec.uniform && !this.uniformTrajectoryCapable)
+      throw new Error("Uniform trajectory requires firmware >= 2.4.0");
+    this.requireTerminalCapability(spec);
     try {
       await this.set(Trajectory, {
-        op: "BEGIN",
+        op: spec.uniform ? "BEGIN_UNIFORM" : "BEGIN",
         id,
         sample_count: spec.samples.length,
         period: spec.periodUs,
         step: spec.step ?? false,
+        ...(spec.leftOnly ? {left_only: true} : {}),
+        ...(spec.rightOnly ? {right_only: true} : {}),
       });
-      const chunks = chunkTrajectorySamples(spec.samples);
+      const chunks = chunkTrajectorySamples(spec.samples, spec.uniform ? TRAJECTORY_UNIFORM_CHUNK_SAMPLES : TRAJECTORY_CHUNK_SAMPLES);
       await pipelined(
         chunks.map(
           (chunk) => () =>
             this.set(Trajectory, {
-              op: "DATA",
+              op: spec.uniform ? "DATA_UNIFORM" : "DATA",
               id,
               first_index: chunk.firstIndex,
-              samples: chunk.samples.map((s) => ({
+              samples: chunk.samples.map((s) => spec.uniform ? {channels: channels(spec.leftOnly ? s.left : s.right, this.bias, this.dv)} : ({
                 t_offset: s.tOffsetUs,
                 left: channels(s.left, this.bias, this.dv),
                 right: channels(s.right, this.bias, this.dv),
@@ -1256,6 +1355,7 @@ export class Controller {
         "uploadTrajectory requires firmware >= 2.2.0 (CMD_TRAJECTORY unavailable)",
       );
     validateTrajectorySpec(spec);
+    this.requireTerminalCapability(spec);
     const firstId = await this.allocTrajectoryId();
     this.bindTrajectoryPush();
     try {
@@ -1412,6 +1512,9 @@ export class Controller {
     ): Promise<void> => {
       live("replace");
       validateTrajectorySpec(next);
+      this.requireTerminalCapability(next);
+      if (next.leftOnly !== current.leftOnly || next.rightOnly !== current.rightOnly)
+        throw new Error("Trajectory replacement must preserve its eye lane");
       if (run && next.periodUs !== current.periodUs)
         throw new Error(
           `Trajectory ${id}: replace while running needs the same period (${current.periodUs} µs, got ${next.periodUs} µs) — stop, replace, then start`,
@@ -1458,7 +1561,7 @@ export class Controller {
       if (this.v221Capable && carried.exact) {
         // ATOMIC (2.2.1): one START while the old table runs — the firmware
         // swaps tables in place (same period, same exact t_start). Decision
-        // table: docs/spec/controller.md#trajectory-ownership.
+        // table: docs/spec/orchestration/controller.md#trajectory-ownership.
         //  ACK                   → swapped ("atomic").
         //  REJ "already running" → not taken: the STOP/START pair below.
         //  any other REJ         → not taken, nothing stopped: still running.

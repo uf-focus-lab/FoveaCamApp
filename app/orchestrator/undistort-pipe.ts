@@ -9,7 +9,7 @@
 // calibration). The native brick chains on the shared converter and is consumer-gated.
 // Two variants: CENTER intrinsic undistort ({ cal }) and L/R per-frame homography
 // warp ({ homography: true }, H from a time-indexed ParamRing fed by homography-feeder).
-// spec: docs/spec/pipes.md#undistort-pipe
+// spec: docs/spec/orchestration/pipes.md#undistort-pipe
 
 import type { Camera } from "core/Aravis";
 import type { CameraCalibration } from "core/Vision";

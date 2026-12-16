@@ -21,6 +21,18 @@ import { defineComponent, h, type Component } from "vue";
 
 type Loader = () => Promise<{ default: Component }>;
 
+function decoderInspectorFor(eye: "L" | "R"): Loader {
+  return async () => {
+    const { default: CheckerView } = await import("@modules/mirror-link/CheckerView.vue");
+    return {
+      default: defineComponent({
+        name: `DecoderInspector-${eye}`,
+        setup: () => () => h(CheckerView, { eye }),
+      }),
+    };
+  };
+}
+
 // Session-baked capture-preview loader:
 // the shared `@src/capture/CapturePreview.vue` is parameterized by a `session`
 // prop, but the DebugWindow shell mounts the resolved component WITHOUT passing
@@ -53,7 +65,7 @@ const CAPTURE_SESSIONS = [
 
 /** The module-component kinds a `debug`-class window can host. Add a new kind
  *  here + a `<kind>Title` entry below + a per-session loader in `registries`. */
-export type DebugKind = "debugger" | "capture";
+export type DebugKind = "debugger" | "capture" | "decoder-left" | "decoder-right" | "gallery";
 
 const registries: Record<DebugKind, Record<string, Loader>> = {
   debugger: {
@@ -63,6 +75,9 @@ const registries: Record<DebugKind, Record<string, Loader>> = {
   capture: Object.fromEntries(
     CAPTURE_SESSIONS.map((session) => [session, capturePreviewFor(session)]),
   ) as Record<string, Loader>,
+  "decoder-left": { "mirror-link": decoderInspectorFor("L") },
+  "decoder-right": { "mirror-link": decoderInspectorFor("R") },
+  gallery: { "multi-fovea": () => import("@modules/multi-fovea/TargetGallery.vue") },
 };
 
 /** The `debug`-window TitleBar caption for each kind (the session name rides as
@@ -70,12 +85,23 @@ const registries: Record<DebugKind, Record<string, Loader>> = {
 const titles: Record<DebugKind, string> = {
   debugger: "Debugger",
   capture: "Capture",
+  "decoder-left": "Left Decoder Inspector",
+  "decoder-right": "Right Decoder Inspector",
+  gallery: "Target Gallery",
 };
 
 /** Normalize a raw URL/bridge `kind` string to a known kind (defaults to the
  *  original debugger kind so pre-kind callers keep working). */
 export function asDebugKind(kind: string | undefined | null): DebugKind {
-  return kind === "capture" ? "capture" : "debugger";
+  switch (kind) {
+    case "capture":
+    case "decoder-left":
+    case "decoder-right":
+    case "gallery":
+      return kind;
+    default:
+      return "debugger";
+  }
 }
 
 export function debugLoaderFor(kind: DebugKind, session: string): Loader | null {

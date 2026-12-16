@@ -75,8 +75,8 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   const [height, width] = probe.raw.shape as [number, number];
 
   const tracker = T.createTracker(camera);
-  // Arm on a textured patch of the moving ramp (well inside the frame).
-  tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
+  const seed = { x: Math.floor(width / 3), y: Math.floor(height / 3), width: 60, height: 60 };
+  tracker.arm(seed);
 
   const results: Result[] = [];
   const deadline = Date.now() + 8000;
@@ -98,12 +98,11 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
       assert(b.x >= 0 && b.y >= 0 && b.x < width && b.y < height, "bbox in-bounds");
     }
   }
-  // SUSTAINED tracking (regression guard): cv::TrackerKCF's default
-  // CN features need a 3-CHANNEL image. When the tracker was fed grayscale it
-  // returned a hit on the FIRST update() then lost EVERY subsequent frame
-  // (OpenCV 4.13.0), so the rig saw the box "flash then disappear". The raw
-  // (Mono8) variant now replicates gray → BGR in KcfCore; assert the tracker
-  // KEEPS finding the target across the window, not just on the arm frame.
+  // The fake ramp shifts one pixel along x+y. Learning on the next frame
+  // instead of the seed leaves every subsequent result one pixel behind.
+  const first = results[0]!.bbox;
+  assert(first);
+  assert.equal(first.x + first.y, seed.x + seed.y - 1, "first update follows the moving ramp");
   const rawFound = results.filter((r) => r.found).length;
   assert(
     rawFound >= results.length - 3,

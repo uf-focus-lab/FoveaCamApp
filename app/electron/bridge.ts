@@ -11,15 +11,29 @@
 // `orchestrator:port` listener + client.ts `connect()`). Kept narrow on purpose.
 // TYPE-ONLY imports below stay erased at build so this module contributes no
 // runtime value to the self-contained CJS preload bundle.
+import type { SaveRunCommit, SaveRunState } from "@lib/save-run";
+import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import type { PatchOp } from "@lib/store-patch";
 import type { TeleCanvasMode, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
+import type { TelemetryEntry, TelemetryJson, TelemetryPage, TelemetrySnapshot, TelemetryStatus } from "@lib/telemetry/types";
+import type { TelemetrySettingsPatch } from "@lib/telemetry/settings";
+import type { DecoderInspectorLayout } from "@lib/windows";
 export type { OrchestratorDownReport };
 export type { ProbeCamera };
 export type { TeleCanvasMode, TeleCanvasStatus };
 
+export type TelemetryHistorySummary = Omit<TelemetryPage, "entries"> & {
+  entries: Omit<TelemetryEntry, "payload" | "metadata">[];
+};
+
 export interface FoveaBridge {
+  getAgentStatus(): Promise<AgentStatus>;
+  enableAgent(options: AgentEnableOptions): Promise<AgentStatus>;
+  disableAgent(): Promise<AgentStatus>;
+  copyAgentConnection(): Promise<void>;
+  onAgentStatus(cb: (status: AgentStatus) => void): () => void;
   connectOrchestrator(): void;
   /** Live camera list from the enumerate-only PROBE — the status-only Welcome
    *  window's sole data source. Fires on every real change (device
@@ -37,6 +51,16 @@ export interface FoveaBridge {
   /** Open (or focus) the TeleCanvas window (the title-bar TV icon). Singleton —
    *  a second call focuses the existing window. */
   openTeleCanvasWindow(): void;
+  openTelemetryWindow(): void;
+  getTelemetrySnapshot(): Promise<TelemetrySnapshot>;
+  getTelemetryHistory(topic: string, cursor: number | null): Promise<TelemetryHistorySummary>;
+  getTelemetryEntry(topic: string, seq?: number): Promise<TelemetryEntry | null>;
+  getTelemetryEventData(seq: number): Promise<TelemetryJson | null>;
+  applyTelemetrySettings(patch: TelemetrySettingsPatch): Promise<TelemetryStatus>;
+  copyTelemetryConnection(): Promise<void>;
+  approveTelemetryPairing(id: string): Promise<void>;
+  denyTelemetryPairing(id: string): Promise<void>;
+  revokeTelemetryClient(id: string): Promise<void>;
   /** Nudge main with the desired push-target config {mode, port, url}: main
    *  reconciles the HOST server (mode/port) AND re-broadcasts the full target to
    *  EVERY window (`onTeleCanvasTarget`). The config-editing windows send this on
@@ -61,6 +85,10 @@ export interface FoveaBridge {
   /** Open (or switch to) an app window by catalog id (`@lib/windows`) — the
    *  main-process window manager enforces exclusivity + drain. */
   openAppWindow(appId: string): void;
+  /** Reset the requesting app window's preferences and reopen it. */
+  resetSubApp(): Promise<void>;
+  /** One-shot startup instruction issued to a replacement app renderer. */
+  consumeLocalPreferenceReset(): Promise<boolean>;
   /** Open a projection window (split-pane viewer) seeded with ONE pane. `pane`
    *  is a serialized pane descriptor
    *  (`@lib/projection/descriptor` `serializePane`) — a `{kind:"frame",…}` or
@@ -79,6 +107,7 @@ export interface FoveaBridge {
    *  window is up (the capture / raster buttons open the preview window after a
    *  shot). */
   openDebugWindow(session: string, kind?: string): void;
+  fitDecoderInspector(layout: DecoderInspectorLayout): void;
   /** Fullscreen transitions for THIS window, forwarded by main from the
    *  BrowserWindow enter/leave-full-screen events — the shared window chrome
    *  adjusts traffic-light inset + drag regions on both edges. */
@@ -92,10 +121,10 @@ export interface FoveaBridge {
    *  reachable from an isolated renderer — the polyfill plugin needs a real
    *  `require`, which only exists under `nodeIntegration: true`). */
   resolvePath(...segments: string[]): Promise<string>;
-  /** Preferred default save directory for a capture/recording namespace. When
-   *  `base` (the user's configured `default_save_dir`) is given and exists it
-   *  wins; otherwise external volume if mounted, else `~/Downloads/<directory>`. */
-  resolveDefaultSavePath(directory: string, base?: string): Promise<string>;
+  /** Run directory and counters shared by this app and its capture previews. */
+  readSaveRun(base?: string): Promise<SaveRunState>;
+  commitSaveRun(change: SaveRunCommit): Promise<SaveRunState>;
+  onSaveRunChanged(cb: (state: SaveRunState) => void): () => void;
   pathExists(path: string): Promise<boolean>;
   validateWritablePath(path: string): Promise<boolean>;
   /** Writes a perf snapshot JSON blob under `<app data dir>/perf-snapshots/`
@@ -133,8 +162,8 @@ export interface FoveaBridge {
    *  the window surface an error state instead of waiting forever for frames.
    *  Returns a disposer. */
   onViewerEngineDown(cb: (message: string) => void): () => void;
-  /** System save dialog for a video export. `defaultName`
-   *  is the suggested basename (`<recording>-<stream>`), `ext` the container
+  /** System save dialog for an image or video export. `defaultName`
+   *  is the suggested basename and `ext` is the file
    *  extension (no dot). Resolves to the chosen absolute path, or null when the
    *  user cancels. */
   showExportSaveDialog(defaultName: string, ext: string): Promise<string | null>;
@@ -217,8 +246,24 @@ export interface FoveaBridge {
 
 /** Request→response channels (`ipcRenderer.invoke` ↔ `ipcMain.handle`). */
 export interface InvokeChannels {
+  "window:reset-sub-app": { args: []; ret: void };
+  "window:consume-local-preference-reset": { args: []; ret: boolean };
+  "agent:status": { args: []; ret: AgentStatus };
+  "agent:enable": { args: [AgentEnableOptions]; ret: AgentStatus };
+  "agent:disable": { args: []; ret: AgentStatus };
+  "agent:copy-connection": { args: []; ret: void };
+  "telemetry:snapshot": { args: []; ret: TelemetrySnapshot };
+  "telemetry:history": { args: [topic: string, cursor: number | null]; ret: TelemetryHistorySummary };
+  "telemetry:entry": { args: [topic: string, seq?: number]; ret: TelemetryEntry | null };
+  "telemetry:event-data": { args: [seq: number]; ret: TelemetryJson | null };
+  "telemetry:apply-settings": { args: [patch: TelemetrySettingsPatch]; ret: TelemetryStatus };
+  "telemetry:copy-connection": { args: []; ret: void };
+  "telemetry:approve-pairing": { args: [id: string]; ret: void };
+  "telemetry:deny-pairing": { args: [id: string]; ret: void };
+  "telemetry:revoke-client": { args: [id: string]; ret: void };
   "save-path:resolve": { args: [segments: string[]]; ret: string };
-  "save-path:resolve-default": { args: [directory: string, base?: string]; ret: string };
+  "save-run:read": { args: [base?: string]; ret: SaveRunState };
+  "save-run:commit": { args: [change: SaveRunCommit]; ret: SaveRunState };
   "fs:exists": { args: [path: string]; ret: boolean };
   "fs:validate-writable": { args: [path: string]; ret: boolean };
   "perf-snapshot:write": { args: [content: string]; ret: string };
@@ -265,12 +310,15 @@ export interface SendChannels {
   "open-profiler-window": [];
   "window:open-config": [];
   "window:open-telecanvas": [];
+  "window:open-telemetry": [];
   /** Nudge main with the desired push-target {mode, port, url}: reconcile the
    *  host + re-broadcast the target to every window. */
   "telecanvas:apply": [mode: TeleCanvasMode, port: number, url: string];
   "window:open-app": [appId: string];
   "window:open-projection": [pane: string];
   "window:toggle-debug": [session: string, kind?: string];
+  "window:open-debug": [session: string, kind?: string];
+  "window:fit-decoder-inspector": [layout: DecoderInspectorLayout];
   /** Sender-scoped: main resolves the window from `event.sender`. */
   "window:set-pinned": [pinned: boolean];
   /** Sender-scoped: main forks (or re-forks) this viewer window's playback
@@ -289,9 +337,11 @@ export interface SendChannels {
  *  they transfer a MessagePort via `postMessage`'s transfer list, outside this
  *  typed table. */
 export interface PushChannels {
+  "agent:status": [AgentStatus];
   "orchestrator:down": [report: OrchestratorDownReport];
   "window:fullscreen": [fullscreen: boolean];
   "recorder:trigger": [];
+  "save-run:changed": [state: SaveRunState];
   /** The viewer engine (utilityProcess) crashed — carries a human message. */
   "viewer:engine-down": [message: string];
   /** Live camera list from the enumerate-only probe. */

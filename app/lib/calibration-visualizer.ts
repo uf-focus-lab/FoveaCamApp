@@ -9,7 +9,7 @@
 // the gap is the reprojection residual the visualizer draws. Reuses findPinholeProjection's
 // math via the core-free projection-geom module (runs in a renderer, no native code) — the
 // same construction, stopped one step before the homography regression smooths across poses.
-// spec: docs/spec/calibration.md#calibration-visualizer
+// spec: docs/spec/application/calibration.md#calibration-visualizer
 
 import type { Point2d } from "core/Geometry";
 import type { ExtrinsicDataset } from "./camera-config.js";

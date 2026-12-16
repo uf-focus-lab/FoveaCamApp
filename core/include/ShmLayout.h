@@ -19,6 +19,11 @@
 
 namespace ShmRing {
 
+// These atomics are shared between processes, so a runtime lock fallback is
+// invalid. All supported desktop targets (including Windows x64) are lock-free.
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+
 static constexpr char MAGIC[8] = {'F', 'V', 'S', 'H', 'M', 'R', 'G', '\0'};
 // v2: SegmentHeader gains the `state` word (OPEN|CLOSED) for symmetric
 // pipe close. v3: SlotHeader gains per-frame active `width/height` so a

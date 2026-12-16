@@ -8,7 +8,7 @@
 // topology source selection + Stage-1 derivation, GraphElement reduction (the
 // renderer-agnostic shape NodeGraph.vue draws), idle/busy semantics, edge/hover
 // math, membership-key relayout gating.
-// spec: docs/spec/profiler-graph.md
+// spec: docs/spec/orchestration/profiler-graph.md
 
 import type {
   EdgeFlow,

@@ -1,4 +1,4 @@
-// Controller request PIPELINING at the JS layer (docs/spec/serial-protocol.md
+// Controller request PIPELINING at the JS layer (docs/spec/controller/serial-protocol.md
 // #pipelining): nothing in `Controller` waits for one request's ACK before
 // writing the next. A fake `Device` whose awaited requests stay UNANSWERED
 // until the test releases them proves (1) the connect-time config sequence
@@ -16,7 +16,7 @@ const h = vi.hoisted(() => {
   const parked: Array<() => void> = [];
   const sinkGovernor: unknown[] = [];
   const ff = { failNext: false };
-  return { calls, parked, sinkGovernor, ff };
+  return { calls, parked, sinkGovernor, ff, lpfAck: 120 };
 });
 
 vi.mock("core/Controller", () => {
@@ -45,7 +45,7 @@ vi.mock("core/Controller", () => {
       // Awaited requests stay unanswered until the test releases them —
       // anything that serialised on an ACK would stall right here.
       return new Promise((resolve) =>
-        h.parked.push(() => resolve(prop === "Bias" ? 200 : prop === "MirrorStream" ? arg : true)),
+        h.parked.push(() => resolve(prop === "LPF" ? Object(h.lpfAck) : arg)),
       );
     });
   }
@@ -83,10 +83,38 @@ describe("Controller request pipelining", () => {
     const cfg = h.calls.filter((c) => c.method === "set").map((c) => c.prop);
     // All four are on the wire while NONE has been answered.
     expect(cfg).toEqual(["Enable", "Bias", "LPF", "Log"]);
+    expect(h.calls[2].arg).toBe(120);
     expect(h.parked.length).toBe(4);
     await releaseAll();
     await ctrl.ready;
     expect(ctrl.enabled).toBe(false);
+    ctrl.release();
+  });
+
+  it("fails startup on an LPF acknowledgement mismatch", async () => {
+    const ctrl = new Controller({ path: "/dev/fake-wrong-lpf" } as never);
+    await flush();
+    const rejected = expect(ctrl.ready).rejects.toThrow("did not confirm");
+    h.lpfAck = 250;
+    await releaseAll();
+    h.lpfAck = 120;
+    await rejected;
+    ctrl.release();
+  });
+
+  it("blocks off-baseline and energized LPF writes before reaching the wire", async () => {
+    const ctrl = new Controller({ path: "/dev/fake-lpf" } as never);
+    await flush();
+    await releaseAll();
+    await ctrl.ready;
+    h.calls.length = 0;
+    await expect(ctrl.setLPF(250)).rejects.toThrow("120 Hz");
+    const pending = ctrl.enable();
+    await expect(ctrl.setLPF(120)).rejects.toThrow("Disable");
+    await releaseAll();
+    await pending;
+    await expect(ctrl.setLPF(120)).rejects.toThrow("Disable");
+    expect(h.calls.map(c => c.prop)).toEqual(["Enable"]);
     ctrl.release();
   });
 
@@ -102,7 +130,7 @@ describe("Controller request pipelining", () => {
     h.calls.length = 0;
     // Two awaited requests left PENDING (no ACK yet)...
     const pendingA = ctrl.readTimestamp();
-    const pendingB = ctrl.setLPF(100);
+    const pendingB = ctrl.setLogLevel("INFO");
     // ...and the stream update still goes straight out.
     stream.update(pose(1));
     expect(h.calls.map((c) => c.method)).toEqual(["get", "set", "fireAndForget"]);

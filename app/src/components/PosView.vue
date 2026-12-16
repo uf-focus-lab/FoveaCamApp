@@ -148,11 +148,13 @@ function track(e: MouseEvent) {
     ref="canvas"
     :viewBox="viewBox.join(' ')"
     :style="variables"
+    :class="{ interactive, dragging: drag }"
     @mouseenter="hover = true"
     @mouseleave="hover = false"
   >
     <!-- Canvas Area -->
     <rect
+      class="pad"
       :x="-lim"
       :y="-lim"
       :width="lim * 2"
@@ -160,7 +162,6 @@ function track(e: MouseEvent) {
       stroke="gray"
       :stroke-width="T"
       @mousedown="track"
-      :style="{ pointerEvents: 'all', cursor: interactive ? 'crosshair' : 'default' }"
     />
     <!-- Decorations -->
     <circle
@@ -229,6 +230,15 @@ function track(e: MouseEvent) {
     </g>
     <!-- Marker -->
     <circle
+      v-if="interactive"
+      class="position-handle"
+      :cx="pos.x"
+      :cy="pos.y"
+      :r="R * 1.8"
+      :stroke-width="T"
+      aria-hidden="true"
+    />
+    <circle
       :cx="pos.x"
       :cy="pos.y"
       :r="R"
@@ -254,6 +264,16 @@ svg {
   pointer-events: none;
   & > text {
     pointer-events: all;
+  }
+}
+.pad { cursor: default; pointer-events: all; }
+.interactive {
+  .pad { cursor: grab; }
+  .pad:hover { fill: color-mix(in srgb, var(--color) 5%, black); }
+  .position-handle { fill: none; stroke: var(--color); }
+  &.dragging .pad {
+    cursor: grabbing;
+    fill: color-mix(in srgb, var(--color) 9%, black);
   }
 }
 </style>

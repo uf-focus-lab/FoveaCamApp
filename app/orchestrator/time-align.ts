@@ -9,7 +9,7 @@
 // estimated with the MIN-FILTER (one-sided latency noise → the min over N converges on the
 // true offset, PTP's trick). Consumers call toHostNs(clock, ts), never raw device time.
 // Caveat: hrtime PAUSES during system sleep — sleepDetected() invalidates calibration on a jump.
-// spec: docs/spec/orchestrator-runtime.md#time-align
+// spec: docs/spec/orchestration/orchestrator-runtime.md#time-align
 
 import type { Camera } from "core/Aravis";
 

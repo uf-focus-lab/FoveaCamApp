@@ -16,7 +16,7 @@
        - drag     → live edge re-lay on every pointermove (positions reactive)
        - hover    → distance-graded opacity (graph-view) + marching-dash flow +
                     a placement-driven detail card (hover-card-placement)
-     spec: docs/spec/profiler-graph.md -->
+     spec: docs/spec/orchestration/profiler-graph.md -->
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";

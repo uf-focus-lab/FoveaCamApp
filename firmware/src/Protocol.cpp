@@ -15,15 +15,16 @@
 #include "MEMS.h"
 #include "Streams.h"
 #include "Trajectory.h"
+#include "Visit.h"
 #include "convert.h"
 
 void Protocol::send(Protocol::RawPacket &packet) {
   // seq == 0 fire-and-forget: perform the action, stay silent.
-  // spec: docs/spec/serial-protocol.md#fire-and-forget
+  // spec: docs/spec/controller/serial-protocol.md#fire-and-forget
   if (packet.header().sequence == 0)
     return;
   if (COBS::tx.encode(packet.finalize()))
-    Serial.write(COBS::tx.data(), COBS::tx.size());
+    TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
 }
 
 // Unqualified `send(packet)` below resolves to Protocol::send via
@@ -65,7 +66,7 @@ void Protocol::reject(const Sequence &seq, Property p,
 
 // Non-blocking Actuate/Trigger completion: two-phase (ACK now, FIN after a timed
 // delay via tick()); one of each in-flight, overlap REJected.
-// spec: docs/spec/serial-protocol.md#two-phase
+// spec: docs/spec/controller/serial-protocol.md#two-phase
 namespace {
 
 template <typename Payload> struct PendingAction {
@@ -163,6 +164,7 @@ HANDLE_SET(System::Reset) {
     crash("Reboot failed");
   }
   if (payload.type == Payload::MEMS) {
+    if (Visit::reserved()) return reject(seq, "Visit run owns the DAC");
     // Targeted DAC recovery: a full MEMS re-init (intentionally INCLUDING the
     // AD5664R RESET) to unwedge a
     // latched-off DAC — WITHOUT cycling the Board::enable rail or clearing the
@@ -203,12 +205,14 @@ HANDLE_SET(System::Enable) {
     Board::enable.write(Board::ENABLE);
     Global::system_enabled = true;
     // v1.1: enable does NOT reset Global::time (only System::Timestamp SET does).
-    // spec: docs/spec/serial-protocol.md#clock
+    // spec: docs/spec/controller/serial-protocol.md#clock
   } else if (!payload.enable && Global::system_enabled) {
     VERB("Disabling system");
     // Streams do NOT survive disable; cancel everything and power down MEMS.
-    // spec: docs/spec/serial-protocol.md#disable
+    // spec: docs/spec/controller/serial-protocol.md#disable
+    TrajectoryTiming::freeze(); // exclude disable/park/restore work from the run
     Capture::cancelAll("System disabled");
+    Visit::reset();
     Streams::clear();
     cancelPendingActuate("System disabled");
     cancelPendingTrigger("System disabled");
@@ -228,7 +232,7 @@ HANDLE_SET(System::Enable) {
 HANDLE_GET(System::Timestamp) {
   // Calibration ping: stamp the clock FIRST, at packet parse/handle time (not at
   // reply-serialization), so jitter stays at the serial-latency floor.
-  // spec: docs/spec/serial-protocol.md#clock
+  // spec: docs/spec/controller/serial-protocol.md#clock
   const auto now = Global::time.now();
   auto packet = Create::ACK(seq);
   deflate({.microseconds = now}, packet);
@@ -237,7 +241,9 @@ HANDLE_GET(System::Timestamp) {
 
 HANDLE_SET(System::Timestamp) {
   // The ONLY MCU clock reset (payload normally 0); invalidates host offset cal.
-  // spec: docs/spec/serial-protocol.md#clock
+  // spec: docs/spec/controller/serial-protocol.md#clock
+  Capture::cancelAll("Clock reset");
+  ::Trajectory::cancelAll();
   Global::time.reset(payload.microseconds);
   VERB("Clock counter reset");
   GET(seq);
@@ -263,8 +269,12 @@ HANDLE_GET(Config::LPF) {
 }
 
 HANDLE_SET(Config::LPF) {
+  if (Visit::reserved()) return reject(seq, "Visit run owns the DAC");
+  if (Global::system_enabled)
+    return reject(seq, "Cannot set LPF while system is enabled");
+  if (payload.frequency != Global::lpf_frequency)
+    return reject(seq, "Only the 120 Hz mirror LPF is supported");
   VERB("Setting LPF frequency to %u Hz", payload.frequency);
-  Global::lpf_frequency = payload.frequency;
   Board::fclk.freq(Global::lpf_frequency);
   GET(seq);
 }
@@ -293,7 +303,7 @@ HANDLE_SET(Command::Actuate) {
   }
   // v2.2.1: a running trajectory owns the DAC — a direct write would fight
   // its drive() (HOLD after STOP is not running: Actuate works there).
-  // spec: docs/spec/serial-protocol.md#trajectory
+  // spec: docs/spec/controller/serial-protocol.md#trajectory
   if (Trajectory::running()) {
     reject(seq, "A trajectory owns the DAC (STOP it first)");
     return;
@@ -306,7 +316,7 @@ HANDLE_SET(Command::Actuate) {
   MEMS::set(MEMS::Device::RIGHT, payload.right);
   MEMS::apply();
   // v2.2.1: in HOLD this is the new hold position (a MEMS recovery's
-  // re-commit never snaps back). spec: docs/spec/serial-protocol.md#trajectory
+  // re-commit never snaps back). spec: docs/spec/controller/serial-protocol.md#trajectory
   Streams::noteActuate(payload.left, payload.right);
   actuate.start(seq, payload, Global::time.now() + payload.settle_time);
   auto packet = Create::ACK(seq);
@@ -316,7 +326,7 @@ HANDLE_SET(Command::Actuate) {
 
 HANDLE_SET(Command::Trigger) {
   // v2.2.1: a running trajectory's markers drive the trigger lines.
-  // spec: docs/spec/serial-protocol.md#trajectory
+  // spec: docs/spec/controller/serial-protocol.md#trajectory
   if (Trajectory::running()) {
     reject(seq, "A trajectory owns the trigger lines (STOP it first)");
     return;
@@ -338,12 +348,13 @@ HANDLE_SET(Command::Trigger) {
 }
 
 HANDLE_SET(Command::MirrorStream) {
+  if (Visit::reserved()) return reject(seq, "Visit run owns the DAC");
   if (!Global::system_enabled) {
     reject(seq, "Cannot perform action: system is not enabled");
     return;
   }
   // v2.2.0: a running trajectory owns the DAC — stream targets are refused.
-  // spec: docs/spec/serial-protocol.md#trajectory
+  // spec: docs/spec/controller/serial-protocol.md#trajectory
   if (payload.op == Payload::UPDATE && Trajectory::running()) {
     reject(seq, "A trajectory owns the DAC (STOP it first)");
     return;
@@ -378,6 +389,7 @@ HANDLE_SET(Command::MirrorStream) {
 }
 
 HANDLE_GET_PAYLOAD(Command::Frame) {
+  if (Visit::reserved()) return reject(seq, "Visit run owns the cameras");
   if (!Global::system_enabled) {
     reject(seq, "Cannot perform action: system is not enabled");
     return;
@@ -399,7 +411,7 @@ HANDLE_GET_PAYLOAD(Command::Frame) {
 }
 
 // ---- v2.2.0 CMD_SCHEDULE: timestamped keyframes --------------------------------
-// spec: docs/spec/serial-protocol.md#schedule
+// spec: docs/spec/controller/serial-protocol.md#schedule
 HANDLE_SET(Command::Schedule) {
   if (!Global::system_enabled) {
     reject(seq, "Cannot perform action: system is not enabled");
@@ -429,13 +441,26 @@ HANDLE_SET(Command::Schedule) {
 }
 
 // ---- v2.2.0 CMD_TRAJECTORY: uploaded periodic trajectories --------------------
-// spec: docs/spec/serial-protocol.md#trajectory
+// spec: docs/spec/controller/serial-protocol.md#trajectory
 // Not a FixedSizePacket (op-tagged, variable size), so no HANDLE_SET macro.
 // Inside this member `Trajectory` names the packet class; the firmware engine
 // is `::Trajectory`, the packet namespace `::Packet`.
 void Packet::Command::Trajectory::SET(const Protocol::Sequence &seq,
                                       Inflated payload) {
   const uint8_t op = payload.op();
+  if (op >= Visit::STATUS && op <= Visit::REUSE) {
+    if (op != Visit::STATUS && op != Visit::STOP &&
+        (!Global::system_enabled || trigger.pending || actuate.pending))
+      return reject(seq, "Visit requires enabled system and idle legacy commands");
+    Visit::Status status{};
+    if (const char *reason = Visit::handle(payload, status)) return reject(seq, reason);
+    auto packet = Create::ACK(seq);
+    if (op == Visit::DATA || op == Visit::REUSE || op == Visit::MARK || op == Visit::BEGIN)
+      packet.setData(payload.data, sizeof(Visit::Key));
+    else
+      packet.setData(&status, sizeof(status));
+    return send(packet);
+  }
   const size_t header = headerSize(op);
   if (header == 0) {
     reject(seq, "Unknown trajectory operation");
@@ -448,23 +473,25 @@ void Packet::Command::Trajectory::SET(const Protocol::Sequence &seq,
   using namespace ::Packet::Command;
   const char *reason = nullptr;
   switch (op) {
-  case BEGIN: {
+  case BEGIN:
+  case BEGIN_UNIFORM: {
     if (payload.size != header) {
       reject(seq, "Bad BEGIN length");
       return;
     }
     const auto p = payload.as<TrajectoryBegin>();
-    reason = ::Trajectory::begin(p.id, p.sample_count, p.period, p.flags);
+    reason = ::Trajectory::begin(p.id, p.sample_count, p.period, p.flags, op == BEGIN_UNIFORM);
     break;
   }
-  case DATA: {
+  case DATA:
+  case DATA_UNIFORM: {
     const auto p = payload.as<TrajectoryData>();
-    if (payload.size != header + size_t(p.count) * sizeof(TrajectorySample)) {
-      reject(seq, "Bad DATA length (header + count x 20-byte samples)");
+    if (payload.size != header + size_t(p.count) * (op == DATA_UNIFORM ? sizeof(MirrorPosition) : sizeof(TrajectorySample))) {
+      reject(seq, op == DATA_UNIFORM ? "Bad DATA_UNIFORM length (header + count x 8-byte samples)" : "Bad DATA length (header + count x 20-byte samples)");
       return;
     }
     reason = ::Trajectory::data(p.id, p.first_index, p.count,
-                                payload.data + header);
+                                payload.data + header, op == DATA_UNIFORM);
     break;
   }
   case MARK: {

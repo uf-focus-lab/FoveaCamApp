@@ -8,7 +8,7 @@ You may find the full license in project root directory.
   correlation UI: an upper preview panel of playhead-spanning tiles over a lower
   read-only timeline of tracks/blocks. Pure model + algorithms live in
   src/viewer/timeline.ts + sidecar.ts; playback runs in the engine.
-  spec: docs/spec/viewer.md#timeline (engine topology: #topology)
+  spec: docs/spec/application/viewer.md#timeline (engine topology: #topology)
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";

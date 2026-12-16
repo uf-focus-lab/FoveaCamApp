@@ -1,0 +1,76 @@
+<script setup lang="ts">
+import { codiconPaths } from './codicon-paths';
+
+withDefaults(defineProps<{
+  name: string;
+  size?: number;
+}>(), { size: 14 });
+
+const scanPatterns: Readonly<Record<string, string | undefined>> = {
+  'pattern-ellipse': 'M17 10a7 4.5 0 1 1-14 0 7 4.5 0 1 1 14 0Z',
+  'pattern-triangle': 'M10 4.5 17 15H3Z',
+  'pattern-saw': 'M3 14 10 6v8l7-8',
+};
+const lucideNames = new Set(['sun', 'moon', 'unlink', 'monitor', 'sliders']);
+// Lucide outlines normalized to the optical stroke of the Codicon family.
+// Source and license: https://github.com/lucide-icons/lucide/blob/main/LICENSE
+const outlineStyle = {
+  fill: 'none',
+  stroke: 'currentColor',
+  'stroke-width': 1.65,
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
+} as const;
+</script>
+
+<template>
+  <svg :width="size" :height="size"
+    :viewBox="codiconPaths[name] ? '0 0 300 300' : lucideNames.has(name) ? '0 0 24 24' : '0 0 20 20'"
+    fill="currentColor" aria-hidden="true" focusable="false">
+    <path v-if="codiconPaths[name]" :d="codiconPaths[name]" transform="translate(0 300) scale(1 -1)" />
+    <path v-else-if="scanPatterns[name]" :d="scanPatterns[name]" v-bind="outlineStyle" />
+    <g v-else-if="name === 'gallery'" v-bind="outlineStyle">
+      <rect x="5" y="2.5" width="13" height="12" rx="1.5" />
+      <path d="M2 6v10a1.5 1.5 0 0 0 1.5 1.5H15M5 12l4-4 3 3 2-2 4 4" />
+      <circle cx="14" cy="6" r="1.1" fill="currentColor" stroke="none" />
+    </g>
+    <g v-else-if="name === 'sun'" v-bind="outlineStyle">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2" />
+      <path d="M12 20v2" />
+      <path d="m4.93 4.93 1.41 1.41" />
+      <path d="m17.66 17.66 1.41 1.41" />
+      <path d="M2 12h2" />
+      <path d="M20 12h2" />
+      <path d="m6.34 17.66-1.41 1.41" />
+      <path d="m19.07 4.93-1.41 1.41" />
+    </g>
+    <g v-else-if="name === 'moon'" v-bind="outlineStyle">
+      <path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />
+    </g>
+    <g v-else-if="name === 'unlink'" v-bind="outlineStyle">
+      <path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71" />
+      <path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71" />
+      <line x1="8" x2="8" y1="2" y2="5" />
+      <line x1="2" x2="5" y1="8" y2="8" />
+      <line x1="16" x2="16" y1="19" y2="22" />
+      <line x1="19" x2="22" y1="16" y2="16" />
+    </g>
+    <g v-else-if="name === 'monitor'" v-bind="outlineStyle">
+      <rect width="20" height="14" x="2" y="3" rx="2" />
+      <line x1="8" x2="16" y1="21" y2="21" />
+      <line x1="12" x2="12" y1="17" y2="21" />
+    </g>
+    <g v-else-if="name === 'sliders'" v-bind="outlineStyle">
+      <path d="M10 5H3" />
+      <path d="M12 19H3" />
+      <path d="M14 3v4" />
+      <path d="M16 17v4" />
+      <path d="M21 12h-9" />
+      <path d="M21 19h-5" />
+      <path d="M21 5h-7" />
+      <path d="M8 10v4" />
+      <path d="M8 12H3" />
+    </g>
+  </svg>
+</template>

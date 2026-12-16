@@ -7,7 +7,7 @@
 // PURE viewer export QUEUE state machine (Electron/ffmpeg-free, unit-tested):
 // owns job records + the serial/parallel dispatch policy, RETURNS the ids to
 // start; the runner performs the ffmpeg spawn/abort.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 import type { ExportRequest, ExportJobStatus, ExportState } from "./types.js";
 

@@ -6,7 +6,7 @@ You may find the full license in project root directory.
 <!--
   Per-camera intrinsic calibration — a thin client over the `calibrate-intrinsic`
   session (checker + marker unified, `state.method` switches the detector).
-  Behavior spec: docs/spec/calibrate-intrinsic.md.
+  Behavior spec: docs/spec/application/calibrate-intrinsic.md.
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -21,7 +21,7 @@ import NavBack from "@src/components/NavBack.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import CameraRole from "@src/components/CameraRole.vue";
 import Badge from "@src/components/Badge.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import { makeMat } from "@lib/mat";
 import { DictionaryTypeSelector } from "./dictionary-selector";

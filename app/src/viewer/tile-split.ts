@@ -11,7 +11,7 @@
 // divider drag — with a single invariant: the returned list has length `n` and
 // sums to 1 (within float epsilon), every entry ≥ MIN_TILE_FRACTION. No Vue, no
 // DOM, no I/O — unit-tested in isolation.
-// spec: docs/spec/viewer.md#tiles
+// spec: docs/spec/application/viewer.md#tiles
 
 /** Per-tile floor as a fraction of the row — a tile can never be dragged (or
  *  renormalized) below this, so a slot always stays grabbable. */

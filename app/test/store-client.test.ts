@@ -34,8 +34,8 @@ function memFs(): StoreFsBackend & { disk: Map<string, unknown> } {
 const fs = memFs();
 let changedCb: ((path: string[], value: unknown) => void) | null = null;
 // The client window's fake webContents; a DIFFERENT id models "another window".
-const clientWc = { id: 1, once: () => {} } as any;
-const otherWc = { id: 2, once: () => {} } as any;
+const clientWc = { id: 1, once: () => {}, isDestroyed: () => false } as any;
+const otherWc = { id: 2, once: () => {}, isDestroyed: () => false } as any;
 const main = new StoreMain((wc, path, value) => {
   if (wc === clientWc) changedCb?.(path, value);
 }, fs);

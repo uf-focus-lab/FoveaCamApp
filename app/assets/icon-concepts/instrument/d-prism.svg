@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="tile" x1="208" y1="89" x2="829" y2="980" gradientUnits="userSpaceOnUse"><stop stop-color="#DBFFD0"/><stop offset=".5" stop-color="#B4F2C0"/><stop offset="1" stop-color="#7DD5B4"/></linearGradient>
+    <linearGradient id="top" x1="326" y1="227" x2="745" y2="456" gradientUnits="userSpaceOnUse"><stop stop-color="#66746F"/><stop offset=".5" stop-color="#314842"/><stop offset="1" stop-color="#203A35"/></linearGradient>
+    <linearGradient id="side" x1="645" y1="352" x2="760" y2="729" gradientUnits="userSpaceOnUse"><stop stop-color="#1F3A35"/><stop offset="1" stop-color="#071E1B"/></linearGradient>
+    <linearGradient id="front" x1="268" y1="394" x2="586" y2="769" gradientUnits="userSpaceOnUse"><stop stop-color="#183B34"/><stop offset=".48" stop-color="#0D2924"/><stop offset="1" stop-color="#031916"/></linearGradient>
+    <linearGradient id="rim" x1="307" y1="391" x2="597" y2="694" gradientUnits="userSpaceOnUse"><stop stop-color="#A5BFAC"/><stop offset=".4" stop-color="#638A76"/><stop offset="1" stop-color="#1E4F40"/></linearGradient>
+    <linearGradient id="glass" x1="357" y1="409" x2="576" y2="639" gradientUnits="userSpaceOnUse"><stop stop-color="#65E5D3"/><stop offset=".35" stop-color="#188D84"/><stop offset=".68" stop-color="#0B4A49"/><stop offset="1" stop-color="#062B30"/></linearGradient>
+    <linearGradient id="shine" x1="353" y1="433" x2="522" y2="566" gradientUnits="userSpaceOnUse"><stop stop-color="#E3FFE4"/><stop offset="1" stop-color="#8CF9CE" stop-opacity=".12"/></linearGradient>
+    <filter id="tileShadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feDropShadow dx="0" dy="20" stdDeviation="20" flood-color="#1D604D" flood-opacity=".22"/></filter>
+    <filter id="objectShadow" x="120" y="154" width="805" height="775" filterUnits="userSpaceOnUse"><feDropShadow dx="0" dy="30" stdDeviation="20" flood-color="#266149" flood-opacity=".32"/></filter>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#tile)" filter="url(#tileShadow)"/>
+  <rect x="65" y="65" width="894" height="894" rx="199" stroke="#F0FFE5" stroke-opacity=".65" stroke-width="2"/>
+  <g filter="url(#objectShadow)">
+    <!-- A solid optical block, its square opening pushed deep into a beveled face. -->
+    <path d="M276 328L455 226C475 215 494 213 516 223L756 331C776 340 788 357 788 381V632C788 654 779 673 758 686L579 796L276 328Z" fill="url(#top)"/>
+    <path d="M594 429L778 346C785 355 788 367 788 381V632C788 654 779 673 758 686L579 796L594 429Z" fill="url(#side)"/>
+    <path d="M275 329C261 323 246 334 246 350V621C246 646 258 665 279 677L542 816C567 829 596 812 596 785V456C596 433 584 414 563 404L291 332C285 330 280 328 275 329Z" fill="url(#front)"/>
+    <path d="M274 330L560 406C579 411 594 433 594 454" stroke="#D0EDDA" stroke-opacity=".37" stroke-width="4"/>
+    <path d="M597 443L773 356" stroke="#6D9682" stroke-opacity=".35" stroke-width="3"/>
+    <path d="M315 403L514 459C523 462 529 470 529 481V706C529 717 517 724 508 719L309 615C302 611 298 604 298 596V416C298 407 306 401 315 403Z" fill="#020F0F"/>
+    <path d="M322 411L508 463C517 466 522 473 522 483V694C522 702 514 706 507 703L320 606C313 602 309 596 309 588V422C309 414 314 409 322 411Z" fill="url(#rim)"/>
+    <path d="M354 449L486 487C491 488 494 492 494 499V639C494 646 488 650 481 646L350 579C345 576 342 572 342 566V459C342 451 347 447 354 449Z" fill="#021A1C"/>
+    <path d="M359 455L481 490C486 491 489 496 489 501V629C489 634 485 636 480 634L356 571C351 568 348 564 348 559V464C348 457 352 453 359 455Z" fill="url(#glass)"/>
+    <!-- Broad rectangular reflections emphasize a mirror, not a conventional round lens. -->
+    <path d="M360 461L474 494L404 594L356 570C352 568 350 565 350 559V467C350 462 354 459 360 461Z" fill="url(#shine)"/>
+    <path d="M455 489L476 495L410 596L392 587L455 489Z" fill="#E7FFDA" fill-opacity=".56"/>
+    <path d="M358 469L475 503" stroke="#F3FFDF" stroke-opacity=".65" stroke-width="3" stroke-linecap="round"/>
+    <!-- Paired machined vents on the upper plane give the block its Duo signature. -->
+    <path d="M450 286L586 345" stroke="#102E28" stroke-width="19" stroke-linecap="round"/>
+    <path d="M496 262L632 321" stroke="#102E28" stroke-width="19" stroke-linecap="round"/>
+    <path d="M452 282L587 341M498 258L633 317" stroke="#90AD99" stroke-opacity=".65" stroke-width="3" stroke-linecap="round"/>
+    <path d="M640 687L731 633" stroke="#0A231F" stroke-width="12" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -30,7 +30,11 @@ namespace ShmRing {
  *  `ringDepth` slots. Throws `std::runtime_error` on any failure (message
  *  preserves the errno action). */
 class Segment {
+#ifdef _WIN32
+  void *handle_ = nullptr;
+#else
   int fd_ = -1;
+#endif
   void *mapping_ = nullptr;
   size_t mappingSize_ = 0;
   uint32_t slotCount_ = 0;

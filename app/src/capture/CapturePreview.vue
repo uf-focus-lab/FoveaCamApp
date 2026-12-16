@@ -68,8 +68,10 @@ const meta_entries = computed(() =>
 // change by querying the node — the byte-source of what will be saved.
 type Preview = FramePayload | null;
 const previews = shallowRef<Record<string, Preview | Preview[]>>({});
+let previewRefresh = 0;
 
 async function refreshPreviews(): Promise<void> {
+  const refresh = ++previewRefresh;
   const meta = session.telemetry.capture_meta;
   const next: Record<string, Preview | Preview[]> = {};
   await Promise.all(
@@ -84,7 +86,7 @@ async function refreshPreviews(): Promise<void> {
       }
     }),
   );
-  previews.value = next;
+  if (refresh === previewRefresh) previews.value = next;
 }
 watch(() => session.telemetry.capture_meta, () => void refreshPreviews(), {
   deep: true,
@@ -119,6 +121,9 @@ const image_entries = computed(() =>
 // ── END DATA-SOURCE SEAM ───────────────────────────────────────────────────
 
 const data_ready = computed(() => Object.keys(session.telemetry.capture_meta).length > 0);
+const png16 = computed(() => Object.values(session.telemetry.capture_meta).flat().some(meta =>
+  meta !== null && typeof meta === "object" && "png_bit_depth" in meta && meta.png_bit_depth === 16,
+));
 
 // In-window capture trigger: apps without bespoke capture-driving UI
 // (every app but manual-control) get a basic single-shot trigger here, so the
@@ -127,6 +132,7 @@ const data_ready = computed(() => Object.keys(session.telemetry.capture_meta).le
 const captureBusy = computed(() => session.telemetry.captureBusy === true);
 const capture_error = ref<string | null>(null);
 async function triggerCapture() {
+  if (props.session === "mirror-link") return;
   if (captureBusy.value) return;
   capture_error.value = null;
   try {
@@ -137,25 +143,44 @@ async function triggerCapture() {
 }
 
 const save_state = ref<Promise<void> | null>(null);
+const discarding = ref(false);
 
-// Closing the window is the "exit": the server holds the resources until the
-// next save/discard/run.
 function close() {
   window.close();
 }
 
-function save(path: string, img_format: string) {
-  if (save_state.value !== null) return;
-  const p = cap.save(path, img_format);
+async function discard() {
+  if (save_state.value !== null || discarding.value) return;
+  discarding.value = true;
+  try {
+    await cap.discard();
+    close();
+  } catch (error) {
+    capture_error.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    discarding.value = false;
+  }
+}
+
+function save(directory: string, sequence: string, img_format: string) {
+  if (save_state.value !== null || discarding.value) return;
+  capture_error.value = null;
+  const p = cap.saveAs(directory, sequence, img_format);
   save_state.value = p;
-  p.then(() => close());
+  void p.then(close, (error: unknown) => {
+    capture_error.value = error instanceof Error ? error.message : String(error);
+    save_state.value = null;
+  });
 }
 </script>
 
 <template>
   <div class="container">
     <div class="trigger-bar" v-if="save_state === null">
-      <button :disabled="captureBusy" @click="triggerCapture">
+      <span v-if="props.session === 'mirror-link'">
+        Press Ctrl/Cmd-S in MirrorLink to capture the displayed preview.
+      </span>
+      <button v-else :disabled="captureBusy" @click="triggerCapture">
         {{ captureBusy ? "Capturing…" : "Capture shot" }}
       </button>
       <span class="cap-error" v-if="capture_error">{{ capture_error }}</span>
@@ -164,9 +189,10 @@ function save(path: string, img_format: string) {
       style="height: 4rem"
       :capture="cap"
       @save="save"
-      @exit="close"
+      @exit="discard"
       :data_ready="data_ready"
-      :save_state="save_state !== null"
+      :png16="png16"
+      :save_state="save_state !== null || discarding"
     />
     <HorizontalDivision
       :division="0.2"

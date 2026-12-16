@@ -9,10 +9,11 @@
 // Kernels run INSIDE the worker thread — they may use core/Vision + core/Tracker
 // synchronously (single-threaded loop, no busy-drop dance); the worker converts their
 // output Mats into transferred buffers.
-// spec: docs/spec/vision.md#vision-worker
+// spec: docs/spec/orchestration/vision.md#vision-worker
 
 import type { Mat } from "core/Vision";
 import type { Role } from "./vision-worker-protocol.js";
+import type { RasterRange } from "./pixel-raster.js";
 
 /** One freshly-read frame handed to a kernel. `mat` is a worker-owned buffer,
  *  valid for the duration of the `process` call only (the worker reuses the
@@ -21,11 +22,16 @@ import type { Role } from "./vision-worker-protocol.js";
 export type KernelFrame = {
   mat: Mat<Uint8Array>;
   seq: number;
+  seqExact?: string;
+  deviceTimestampExact?: string;
+  systemTimestampExact?: string;
   /** Frame-bound crop origin in the parent stream (v4, fovea pipes — where
    *  this crop sits in the full frame); 0/0 for uncropped inputs. */
   originX?: number;
   originY?: number;
   deviceTimestamp?: number;
+  /** Exact extrema when optical ingress already reduced the image to one channel. */
+  pixelRange?: RasterRange;
 };
 
 /** The frames new since the kernel's last `process` (a role is absent when its

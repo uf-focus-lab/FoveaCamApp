@@ -4,7 +4,7 @@
     python3 scripts/ring-debug.py <left-fovea.png|tiff> [--plot out.png]
     python3 scripts/ring-debug.py --selftest      # synthetic ellipse / gradient / blur cases
 
-Self-contained REFERENCE of the reader pipeline in docs/spec/ring-code.md §reader
+Self-contained REFERENCE of the reader pipeline in docs/spec/application/ring-code.md §reader
 (two-pass ridge, arc-length resampling, envelope normalization, run-length leader
 candidates, joint template+phase bit decisions, regression period tracking,
 length-driven termination). Prints every stage so a failing frame explains itself.

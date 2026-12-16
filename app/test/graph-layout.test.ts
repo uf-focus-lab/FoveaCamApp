@@ -88,37 +88,26 @@ describe("determinism", () => {
 });
 
 describe("ordering — barycenter reduces crossings on a known fixture", () => {
-  // Two ranks with a deliberate crossing under the id-sorted initial order:
-  //   a1 → b2, a2 → b1. Id order puts b1 above b2, which crosses both edges;
-  //   the barycenter sweep must flip b2 above b1 to remove the crossing.
-  const edges = [E("a1", "b2"), E("a2", "b1")];
-  const { positions } = layoutDag(
-    [N("a1"), N("a2"), N("b1"), N("b2")],
-    edges,
-  );
-
-  const crossings = (yOf: (id: string) => number): number => {
-    let c = 0;
-    for (let i = 0; i < edges.length; i++)
-      for (let j = i + 1; j < edges.length; j++) {
-        const s = Math.sign(yOf(edges[i]!.from) - yOf(edges[j]!.from));
-        const t = Math.sign(yOf(edges[i]!.to) - yOf(edges[j]!.to));
-        if (s * t < 0) c++;
-      }
-    return c;
-  };
-
-  it("the laid-out ordering has zero crossings", () => {
-    expect(crossings((id) => positions.get(id)!.y)).toBe(0);
-  });
-
-  it("the naive id-sorted ordering would have one crossing", () => {
+  it("removes an initial crossing within one connected component", () => {
+    // a1 → b1 connects the two crossing branches a1 → b2 and a2 → b1.
+    const edges = [E("a1", "b2"), E("a2", "b1"), E("a1", "b1")];
+    const { positions } = layoutDag(
+      [N("a1"), N("a2"), N("b1"), N("b2")],
+      edges,
+    );
+    const crossings = (yOf: (id: string) => number): number => {
+      let count = 0;
+      for (let i = 0; i < edges.length; i++)
+        for (let j = i + 1; j < edges.length; j++) {
+          const s = Math.sign(yOf(edges[i]!.from) - yOf(edges[j]!.from));
+          const t = Math.sign(yOf(edges[i]!.to) - yOf(edges[j]!.to));
+          if (s * t < 0) count++;
+        }
+      return count;
+    };
     const idOrderY: Record<string, number> = { a1: 0, a2: 1, b1: 0, b2: 1 };
     expect(crossings((id) => idOrderY[id]!)).toBe(1);
-  });
-
-  it("put b2 above b1 (the reorder that removed the crossing)", () => {
-    expect(positions.get("b2")!.y).toBeLessThan(positions.get("b1")!.y);
+    expect(crossings((id) => positions.get(id)!.y)).toBe(0);
   });
 });
 

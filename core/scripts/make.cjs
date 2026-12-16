@@ -20,6 +20,11 @@ async function make(runtime, version, arch, options = {}) {
         cMakeOptions: {
             CMAKE_COLOR_DIAGNOSTICS: process.stdout.isTTY ? "ON" : "OFF",
             ...findOpenCVOptions(),
+            ...(process.env.PKG_CONFIG ? { PKG_CONFIG_EXECUTABLE: process.env.PKG_CONFIG } : {}),
+            ...(process.env.CMAKE_TOOLCHAIN_FILE ? { CMAKE_TOOLCHAIN_FILE: process.env.CMAKE_TOOLCHAIN_FILE } : {}),
+            ...(process.env.VCPKG_TARGET_TRIPLET ? { VCPKG_TARGET_TRIPLET: process.env.VCPKG_TARGET_TRIPLET } : {}),
+            ...(process.env.VCPKG_INSTALLED_DIR ? { VCPKG_INSTALLED_DIR: process.env.VCPKG_INSTALLED_DIR } : {}),
+            ...(process.env.CMAKE_PREFIX_PATH ? { CMAKE_PREFIX_PATH: process.env.CMAKE_PREFIX_PATH } : {}),
             ...options,
         },
     });
@@ -46,16 +51,15 @@ async function main() {
         const version = process.versions.node;
         await make(runtime, version, arch);
     }
-    // Detect if electron is available
-    try {
-        const runtime = "electron";
-        const version = getElectronVersion();
-        const options = { CXX_FLAGS: "-DV8_MEMORY_CAGE" };
-        await make(runtime, version, arch, options);
-    } catch (e) {
-        console.log(e.message);
-        console.log("Electron not found, skipping electron build");
+    // An installed Electron runtime is required for app releases. Build failures
+    // must fail the command, rather than silently preserving an old addon.
+    const electronPackage = resolve(__dirname, "../../node_modules/electron/package.json");
+    if (existsSync(electronPackage)) {
+        await make("electron", getElectronVersion(), arch, { CXX_FLAGS: "-DV8_MEMORY_CAGE" });
     }
 }
 
-main();
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

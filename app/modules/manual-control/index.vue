@@ -7,7 +7,7 @@ You may find the full license in project root directory.
   Manual-control — a thin client over the `manual-control` session (renders
   frames, overlays telemetry, drives state, steers via commands; no core /
   camera / calibration access). Set-points + the remote-canvas checker overlay
-  stay 100% renderer-local. Behavior spec: docs/spec/manual-control.md.
+  stay 100% renderer-local. Behavior spec: docs/spec/application/manual-control.md.
 -->
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
@@ -35,7 +35,7 @@ import PosView from "@src/components/PosView.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
 import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
 import SetPoints from "@src/set-points";
@@ -446,14 +446,14 @@ window.addEventListener("keydown", (e) => {
   <Drawer v-model="drawer_height">
     <HorizontalDivision
       :division="0.6"
-      class="fill"
+      fit-content
       :min-width-left="0.2"
       :min-width-right="0.2"
     >
       <template #left>
         <HorizontalDivision
           :division="0.5"
-          class="fill"
+          fit-content
           :min-width-left="0.3"
           :min-width-right="0.3"
         >
@@ -471,7 +471,7 @@ window.addEventListener("keydown", (e) => {
         </HorizontalDivision>
       </template>
       <template #right>
-        <div class="options fill">
+        <div class="options">
           <RangeSlider
             v-model="state.verge"
             :min="1"
@@ -619,11 +619,6 @@ window.addEventListener("keydown", (e) => {
   }
 }
 
-.fill {
-  width: 100%;
-  height: 100%;
-}
-
 // Per-eye "independent" badge under the L/R PosViews. Always occupies its row
 // (layout-stable: no shift when it appears) — visible only while that eye is
 // split, in the eye's THEME color.
@@ -648,8 +643,6 @@ window.addEventListener("keydown", (e) => {
 
 .options {
   padding: 1em;
-  overflow-x: hidden;
-  overflow-y: scroll;
   & > * {
     height: 2em;
   }

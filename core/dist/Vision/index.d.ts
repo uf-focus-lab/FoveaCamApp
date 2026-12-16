@@ -159,6 +159,27 @@ declare module "core/Vision" {
     norm?: boolean, // default: false
   ): Mat<Uint8Array>;
 
+  /** Write max(R,G,B) into caller-owned, nonoverlapping scratch without reading alpha. */
+  export function maxChannelRaster(
+    input: Uint8Array, channels: 3 | 4, output: Uint8Array,
+  ): { low: number; high: number };
+
+  /** Collect bright points and gradient sums from a packed raster up to 2048 × 2048.
+   * Point scratch views are disjoint and each holds at least min(width * height, 262144).
+   * Returns null with fewer than 24 bright pixels. */
+  export function linearRasterEvidence(
+    pixels: Uint8Array, width: number, height: number, threshold: number,
+    pointX: Uint16Array, pointY: Uint16Array, pointWeight: Float64Array,
+  ): { points: number; cx: number; cy: number; gx2: number; gy2: number; gxy: number } | null;
+
+  /** Sample a fitted ridge into caller-owned scratch and write interleaved path coordinates.
+   * transform contains [start, cx, cy, ux, uy, vx, vy, scale, low, high]. */
+  export function sampleLinearRidge(
+    pixels: Uint8Array, width: number, height: number,
+    ridge: Float64Array, transform: Float64Array,
+    profile: Float64Array, valid: Uint8Array, xy: Float64Array,
+  ): void;
+
   export function minMaxLoc(
     mat: Mat,
   ): [Pixel, Pixel] & { min: Pixel; max: Pixel };

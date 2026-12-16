@@ -1,3 +1,6 @@
+#ifdef _WIN32
+#include "ShmWindows.h"
+#endif
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -49,10 +52,14 @@ std::string base36(uint32_t v) {
 std::string pipeSegmentName(const std::string &id, uint32_t generation) {
   std::ostringstream ss;
   ss << "/fv.p" << base36(fnv1a32(id)) << ".g" << generation;
+#ifdef _WIN32
+  return ShmRing::uniqueWindowsSegmentName(ss.str());
+#else
   const auto name = ss.str();
   if (name.size() > 31)
     throw std::runtime_error("pipe segment name exceeds 31 characters: " + name);
   return name;
+#endif
 }
 
 int64_t nowMs() {

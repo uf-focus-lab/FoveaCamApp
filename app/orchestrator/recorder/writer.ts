@@ -10,7 +10,7 @@
 // contract: writeFrame is synchronous and REFUSES (returns false, accounts a drop, no
 // wasted copy) when a channel's in-flight window is full — the orchestrator loop must
 // never block on the recorder.
-// spec: docs/spec/capture-recording.md#recorder-writer
+// spec: docs/spec/orchestration/capture-recording.md#recorder-writer
 
 import { Worker, type TransferListItem } from "node:worker_threads";
 import { createRequire } from "node:module";

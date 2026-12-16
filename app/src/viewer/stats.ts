@@ -7,7 +7,7 @@
 // PURE static-stats assembly + formatting for the right-click stats popover
 // (Vue/Node/core-free, unit-tested). LIVE stats are the engine's; this only
 // formats them.
-// spec: docs/spec/viewer.md#stats
+// spec: docs/spec/application/viewer.md#stats
 
 import type { StreamLiveStats, ViewerChannelInfo } from "./protocol.js";
 

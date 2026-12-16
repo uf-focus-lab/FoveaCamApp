@@ -6,7 +6,7 @@
 //
 // PURE presentation helpers for the profiler's per-instance binding (Vue-free,
 // side-effect-free, unit-tested): title/subtitle + session-end formatting.
-// spec: docs/spec/profiler-graph.md#binding (lifecycle: windows.md#profiler-binding)
+// spec: docs/spec/orchestration/profiler-graph.md#binding (lifecycle: windows.md#profiler-binding)
 
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 

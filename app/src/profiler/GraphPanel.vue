@@ -10,7 +10,7 @@
        - reduces the live `GraphTopology` to `GraphElement[]` (toElements, pure),
        - reads the app-wide hover-card mode LIVE over the shared config doc,
        - hosts <NodeGraph>.
-     spec: docs/spec/profiler-graph.md -->
+     spec: docs/spec/orchestration/profiler-graph.md -->
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";

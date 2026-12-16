@@ -533,7 +533,7 @@ declare module "core/Aravis" {
 
   /**
    * Attach the per-frame VERTICAL FLIP brick (MirrorLink triangle scan,
-   * docs/spec/core-streams.md#flip-stream): a pass-through copy of the source
+   * docs/spec/orchestration/core-streams.md#flip-stream): a pass-through copy of the source
    * brick's frames (convert / undistort / fovea / scale pipe; Leaky/latest-wins
    * OwnedFrame tap, demand propagation keeps the upstream chain awake) where a
    * frame matched to an anchor marked `flip` is `cv::flip(…, 0)`'d (rows

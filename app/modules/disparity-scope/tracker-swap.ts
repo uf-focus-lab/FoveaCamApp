@@ -8,7 +8,7 @@
 // factories with an IDENTICAL handle surface, hot-swappable on the same source
 // pipe + node id. PURE: the tracker-type enum + the release→create→resume→re-arm
 // sequencing as an injected-op reducer (unit-testable without the native addon).
-// Hot-swap semantics + degrade path: docs/spec/disparity-scope.md §tracker.
+// Hot-swap semantics + degrade path: docs/spec/application/disparity-scope.md §tracker.
 
 /** Which object-tracker engine the session runs. Both factories are drop-in
  *  (identical `KcfTracker` surface). Session-local, not persisted. */

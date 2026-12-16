@@ -9,7 +9,7 @@
 // disparity map ("Disparity32F"/F32). Ticks on each LEFT arrival paired with the
 // latest RIGHT (latest-wins); output in left-frame coords, params reactive; on-demand
 // (zero SGBM cost while parked). Seam-injected (never imports core).
-// spec: docs/spec/pipes.md#stereo-pipe
+// spec: docs/spec/orchestration/pipes.md#stereo-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 
@@ -38,14 +38,7 @@ export type StereoParams = {
   wlsSigma?: number;
 };
 
-/** The fixed symmetric disparity window (sgbm-signed-range.md): foveated
- *  (independently steered) gaze makes the true L↔R disparity SIGNED and
- *  gaze-dependent, −W…+W — the brick's one-sided 0…+128 default matches
- *  garbage. BOTH attach sites (disparity-scope's free-run node and
- *  multi-fovea's paired node) pass this same window; it is deliberately
- *  STATIC (gaze-centered dynamic retuning is out of scope). Covers gaze
- *  divergence up to ±256 px; beyond that the view degrades again (known
- *  limitation, revisit on the rig). */
+/** Independent gaze angles allow either sign of disparity. */
 export const SIGNED_DISPARITY_WINDOW: Required<
   Pick<StereoParams, "numDisparities" | "minDisparity">
 > = {

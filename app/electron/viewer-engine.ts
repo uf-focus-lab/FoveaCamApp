@@ -9,7 +9,7 @@
 // single-writer sidecar (one engine per `.fcap`, keyed per window),
 // terminate-before-respawn (flush+kill the old engine before forking the new),
 // flush-before-close (bounded grace on the `flushed` ack so quit never hangs).
-// spec: docs/spec/viewer.md#topology
+// spec: docs/spec/application/viewer.md#topology
 
 /** A live viewer engine, as the manager sees it — the Electron process wiring
  *  (fork, MessageChannelMain, port delivery, crash push) is hidden behind this

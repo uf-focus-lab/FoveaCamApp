@@ -11,7 +11,7 @@
 // timing seam, so it unit-tests with a fake. The trigger mode itself
 // (TriggerMode/Source, the strobe line) is programmed by
 // `enableHardwareTrigger` in the session, not here. Vue-free, core-free.
-// spec: docs/spec/mirror-link.md#exposure-windows
+// spec: docs/spec/application/mirror-link.md#exposure-windows
 
 /** The subset of a leased `Camera` the override touches. */
 export interface TimingCamera {
@@ -181,20 +181,23 @@ function allowReadoutOverlap(cam: TimingCamera): void {
  *    `TriggerActivation = RisingEdge`, `exposure = clamp(pulseUs,
  *    exposure_range)` (min AND max, read at the write).
  *
- * Either way `TriggerOverlap = ReadOut` where the model has the node.
+ * Either way `TriggerOverlap = ReadOut` where the model has the node, unless
+ * the caller manages overlap separately.
  * Throws when neither mode can be set — the session restores and refuses.
  * @returns the values the camera actually took.
  */
 export function applyTriggeredTiming(
   cam: TimingCamera,
-  { pulseUs, preferTriggerWidth }: { pulseUs: number; preferTriggerWidth: boolean },
+  { pulseUs, preferTriggerWidth, readoutOverlap = true }: {
+    pulseUs: number; preferTriggerWidth: boolean; readoutOverlap?: boolean;
+  },
 ): TriggeredTiming {
   cam.exposure_auto = "Off";
   cam.frame_rate_enable = false;
   if (preferTriggerWidth && trySetExposureMode(cam, "TriggerWidth")) {
     try {
       cam.setFeature("TriggerActivation", "LevelHigh");
-      allowReadoutOverlap(cam);
+      if (readoutOverlap) allowReadoutOverlap(cam);
       return { exposure_mode: "TriggerWidth", exposure_us: 0, frame_rate: cam.frame_rate };
     } catch {
       // TriggerWidth without a level activation would expose for nothing —
@@ -204,7 +207,7 @@ export function applyTriggeredTiming(
   if (!trySetExposureMode(cam, "Timed"))
     throw new Error("camera refused both ExposureMode=TriggerWidth and ExposureMode=Timed");
   cam.setFeature("TriggerActivation", "RisingEdge");
-  allowReadoutOverlap(cam);
+  if (readoutOverlap) allowReadoutOverlap(cam);
   cam.exposure = clamp(pulseUs, cam.exposure_range);
   return { exposure_mode: "Timed", exposure_us: cam.exposure, frame_rate: cam.frame_rate };
 }
@@ -214,7 +217,7 @@ export function applyTriggeredTiming(
  * a Timed exposure is writable again), then TriggerActivation and
  * TriggerOverlap, then the two-sided exposure write around the frame rate (the
  * ceiling moves with the rate), and `exposure_auto` LAST so a `Continuous` mode
- * never re-drives the intermediate writes. Run AFTER `disableHardwareTrigger`.
+ * never re-drives the intermediate writes. Run BEFORE `disableHardwareTrigger`.
  *
  * Best-effort PER FEATURE: every write runs in its own `try`, so one refused
  * node (a lease mid-release, a model quirk) never skips the rest.

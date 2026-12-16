@@ -9,8 +9,10 @@
 // recording-vs-capture exclusivity guard) so any triple-holding session opts in
 // with config. Includes the reverse-order acquire unwind and the burst-timeout
 // forwarding.
-// spec: docs/spec/capture-recording.md#capture-helper
+// spec: docs/spec/orchestration/capture-recording.md#capture-helper
 
+import { mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   createCaptureNode,
   type CaptureNodeHandle,
@@ -29,6 +31,13 @@ import {
 import { significantBits } from "@lib/util/dtype";
 import type { PixelFormat } from "core/Aravis";
 import type { FramePayload, Serializable } from "@lib/orchestrator/protocol";
+import type { PreviewCapture } from "@lib/capture-preview";
+import {
+  captureTelemetryResource,
+  defaultCaptureTelemetry,
+  type CaptureTelemetryResource,
+  type ExternalTelemetrySelection,
+} from "./external-telemetry.js";
 
 /** A held center pipe the capture worker one-shot reads (the session's already-
  *  connected undistort/convert pipe — 8-bit BGRA, latest-wins). null until the
@@ -51,6 +60,28 @@ export interface CaptureLeases {
  *  acquire then finds the entry and only bumps its refcount, keeping the ring
  *  allocation (and its native attach) off the shot path. */
 export const CAPTURE_RING_DEPTH = 8;
+
+/** A server-owned snapshot of additional disk-backed resources. */
+export interface CaptureAttachment {
+  manifest?: Record<string, Serializable>;
+  png16?: true;
+  save(path: string): Promise<void>;
+  release(): void;
+}
+
+/** Claim a fresh sibling directory, including concurrent saves. */
+export async function reserveCaptureDirectory(path: string): Promise<string> {
+  await mkdir(dirname(path), { recursive: true });
+  for (let suffix = 0; ; suffix++) {
+    const candidate = suffix ? `${path}-${suffix + 1}` : path;
+    try {
+      await mkdir(candidate);
+      return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+}
 
 export interface CaptureHelperDeps {
   /** Graph node id — `capture/<session>` (compose via `nodeId.win`). */
@@ -82,6 +113,10 @@ export interface CaptureHelperDeps {
   /** Exclusivity: true while a recording is active. Capture is
    *  refused while true — capture and recording share the raw pipe ids. */
   recordingActive(): boolean;
+  /** Whether this shot uses the full-bundle 16-bit PNG encoding. */
+  png16?(): boolean;
+  attachments?(signal: AbortSignal): CaptureAttachment | null | Promise<CaptureAttachment | null>;
+  externalTelemetry?: ExternalTelemetrySelection;
   /** Publish the capture telemetry patch (session `s.telemetry`). */
   telemetry(patch: { captureBusy?: boolean; capture_meta?: Record<string, Serializable> }): void;
   /** Test seam: capture node factory (default: the real one). */
@@ -92,6 +127,7 @@ export interface CaptureHelper {
   /** True while a shot is in flight — the recording side reads this for the
    *  reciprocal exclusivity guard (`startRecording` refuses while capturing). */
   readonly capturing: boolean;
+  readonly saving: boolean;
   /** The in-flight shot's promise (idle → resolved). Session teardown awaits
    *  this before tearing down the vision worker + pipes. */
   readonly activeCapture: Promise<void>;
@@ -101,6 +137,9 @@ export interface CaptureHelper {
    *  an indexed (raster) resource; absent/0 ⇒ fresh accumulation. Rejects when
    *  not ready or while a recording is active. */
   captureShot(tag?: number): Promise<void>;
+  quickCapture(path: string, preview?: PreviewCapture): Promise<string>;
+  /** Stage displayed pixels; never acquire a raw stream or trigger a shot. */
+  stagePreviewCapture(capture: PreviewCapture): Promise<void>;
   /** Pull one held resource downconverted to 8-bit BGRA (mixin
    *  `getCapturePreview`). */
   getPreview(resource: string, index?: number): Promise<FramePayload | null>;
@@ -201,9 +240,86 @@ export function rawSingleShot(opts: {
 }
 
 export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
+  const telemetrySelection = deps.externalTelemetry ?? defaultCaptureTelemetry;
   let node: CaptureNodeHandle | null = null;
   let activeCapture: Promise<void> = Promise.resolve();
   let capturing = false;
+  let publication = Promise.resolve();
+  let heldAttachment: CaptureAttachment | null = null;
+  let heldPng16 = false;
+  const pendingSaves = new Set<Promise<void>>();
+  function replaceAttachment(next: CaptureAttachment | null): void {
+    heldAttachment?.release();
+    heldAttachment = next;
+  }
+  function withPublishedCapture<T>(run: () => Promise<T>): Promise<T> {
+    const operation = publication.then(run);
+    publication = operation.then(() => {}, () => {});
+    return operation;
+  }
+
+  async function captureWithAttachments(
+    run: () => Promise<unknown>,
+    collect: boolean = true,
+  ): Promise<CaptureAttachment | null> {
+    if (!collect || !deps.attachments) {
+      await run();
+      return null;
+    }
+    const controller = new AbortController();
+    const base = Promise.resolve().then(run).catch(error => {
+      controller.abort(error);
+      throw error;
+    });
+    const sidecars = Promise.resolve().then(() => deps.attachments?.(controller.signal) ?? null);
+    const [resource, collected] = await Promise.allSettled([base, sidecars]);
+    if (resource.status === "rejected") {
+      if (collected.status === "fulfilled") collected.value?.release();
+      throw resource.reason;
+    }
+    if (collected.status === "rejected") throw collected.reason;
+    return collected.value;
+  }
+
+  function stage(
+    current: CaptureNodeHandle,
+    run: () => Promise<unknown>,
+    reset: boolean,
+    previewPng16?: boolean,
+    externalTelemetry?: Promise<CaptureTelemetryResource>,
+  ): Promise<void> {
+    const png16 = (previewPng16 ?? deps.png16?.()) === true;
+    capturing = true;
+    deps.telemetry({ captureBusy: true });
+    const operation = (async () => {
+      let attachment: CaptureAttachment | null = null;
+      try {
+        attachment = await captureWithAttachments(run, reset);
+        const telemetry = await externalTelemetry;
+        await withPublishedCapture(async () => {
+          const nextPng16 = png16 || attachment?.png16 === true || (!reset && heldPng16);
+          const manifest = telemetry
+            ? await current.publishPending(nextPng16 || undefined, telemetry)
+            : await current.publishPending(nextPng16 || undefined);
+          heldPng16 = nextPng16;
+          if (reset) {
+            replaceAttachment(attachment);
+            attachment = null;
+          }
+          deps.telemetry({ capture_meta: { ...manifest, ...heldAttachment?.manifest } });
+        });
+      } catch (error) {
+        await current.discard(true).catch(() => {});
+        attachment?.release();
+        throw error;
+      }
+    })().finally(() => {
+      capturing = false;
+      deps.telemetry({ captureBusy: false });
+    });
+    activeCapture = operation.then(() => {}, () => {});
+    return operation;
+  }
   const createNode = deps.createNode ?? createCaptureNode;
 
   /** ON-DEMAND per-shot connect (capture-node `AcquireStreams`): advertise+attach
@@ -305,6 +421,9 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
     get capturing() {
       return capturing;
     },
+    get saving() {
+      return pendingSaves.size > 0;
+    },
     get activeCapture() {
       return activeCapture;
     },
@@ -320,6 +439,7 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
 
     async captureShot(tag?: number): Promise<void> {
       if (!node) throw new Error("Capture not ready");
+      if (capturing) throw new Error("Capture already in progress");
       // EXCLUSIVITY: capture and recording advertise the SAME
       // `camera/<serial>/raw` ids; capture's per-shot advertise/retire would
       // clobber an active recording's pipes. Refuse cleanly (typed error →
@@ -332,18 +452,70 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
       const indexed = tag !== undefined;
       const shot = deps.snapshot(reset, indexed);
       if (!shot) throw new Error("Capture not ready");
+      const external = captureTelemetryResource(telemetrySelection, "shot", tag);
+      const currentNode = node;
+      await stage(currentNode, () => currentNode.capture(shot, true), reset, undefined, external);
+    },
+
+    async quickCapture(path: string, preview?: PreviewCapture): Promise<string> {
+      if (!node) throw new Error("Capture not ready");
+      if (capturing) throw new Error("Capture already in progress");
+      if (!preview && deps.recordingActive())
+        throw new Error("Cannot capture while a recording is active");
+      const shot = preview ? null : deps.snapshot(true, false);
+      if (!preview && !shot) throw new Error("Capture not ready");
+      const external = captureTelemetryResource(telemetrySelection, preview ? "preview" : "shot");
+      const png16 = (preview?.png16 ?? deps.png16?.()) === true;
       capturing = true;
       deps.telemetry({ captureBusy: true });
-      activeCapture = node
-        .capture(shot)
-        .then((manifest) => {
-          deps.telemetry({ capture_meta: manifest });
-        })
-        .finally(() => {
-          capturing = false;
-          deps.telemetry({ captureBusy: false });
+      let attachment: CaptureAttachment | null | undefined;
+      let saved = "";
+      const operation = (async () => {
+        // A private worker owns this shot. Never replace, save, or discard the
+        // capture preview's independently held resources.
+        const quick = createNode({
+          id: `${deps.id}/quick`,
+          graphInputs: deps.graphInputs,
+          acquireStreams: deps.camera ? acquireSingleStream : acquireCaptureStreams,
         });
-      await activeCapture;
+        try {
+          attachment = await captureWithAttachments(() =>
+            external
+              ? (preview ? quick.stagePreview(preview, true) : quick.capture(shot!, true))
+              : (preview ? quick.stagePreview(preview) : quick.capture(shot!)));
+          const telemetry = await external;
+          if (telemetry) await quick.publishPending(png16 || attachment?.png16 || undefined, telemetry);
+          saved = await reserveCaptureDirectory(path);
+          await attachment?.save(saved);
+          if (png16 || attachment?.png16) await quick.save(saved, "png", true);
+          else await quick.save(saved, "png");
+        } catch (error) {
+          if (saved) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new Error(`${message} (partial capture: ${saved})`, { cause: error });
+          }
+          throw error;
+        } finally {
+          await quick.stop();
+        }
+      })().finally(() => {
+        attachment?.release();
+        capturing = false;
+        deps.telemetry({ captureBusy: false });
+      });
+      // Teardown waits for settlement, including cleanup, without inheriting
+      // a save error that would skip stopping the session or releasing leases.
+      activeCapture = operation.then(() => {}, () => {});
+      await operation;
+      return saved;
+    },
+
+    async stagePreviewCapture(capture: PreviewCapture): Promise<void> {
+      if (!node) throw new Error("Capture not ready");
+      if (capturing) throw new Error("Capture already in progress");
+      const currentNode = node;
+      const external = captureTelemetryResource(telemetrySelection, "preview");
+      await stage(currentNode, () => currentNode.stagePreview(capture, true), true, capture.png16, external);
     },
 
     async getPreview(resource: string, index?: number): Promise<FramePayload | null> {
@@ -351,18 +523,44 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
     },
 
     async save(path: string, format: string): Promise<void> {
-      await node?.save(path, format);
-      deps.telemetry({ capture_meta: {} });
+      const current = node;
+      // A stage may prepare new bytes while saving. Its promotion is queued
+      // behind this save, so the node and attachments refer to the same shot.
+      const operation = withPublishedCapture(async () => {
+        if (heldPng16 && format.toLowerCase() !== "png")
+          throw new Error("Checker captures require 16-bit PNG");
+        await heldAttachment?.save(path);
+        if (heldPng16) await current?.save(path, "png", true);
+        else await current?.save(path, format);
+        replaceAttachment(null);
+        heldPng16 = false;
+        deps.telemetry({ capture_meta: {} });
+      });
+      pendingSaves.add(operation);
+      try {
+        await operation;
+      } finally {
+        pendingSaves.delete(operation);
+      }
     },
 
     async discard(): Promise<void> {
-      await node?.discard();
-      deps.telemetry({ capture_meta: {} });
+      const current = node;
+      await withPublishedCapture(async () => {
+        await current?.discard();
+        replaceAttachment(null);
+        heldPng16 = false;
+        deps.telemetry({ capture_meta: {} });
+      });
     },
 
     async stop(): Promise<void> {
-      await node?.stop();
+      const current = node;
       node = null;
+      await activeCapture;
+      await publication;
+      replaceAttachment(null);
+      await current?.stop();
     },
   };
 }

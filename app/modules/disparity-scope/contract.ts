@@ -7,7 +7,7 @@
 // Typed boundary for the disparity-scope session — the source of truth shared by
 // the renderer and the orchestrator. Only serializable data crosses: display
 // Mats ride the `frames` transport, their `{rect, score}` rides telemetry.
-// Behavior spec: docs/spec/disparity-scope.md.
+// Behavior spec: docs/spec/application/disparity-scope.md.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d, Rect } from "core/Geometry";
@@ -143,7 +143,7 @@ export const disparity = defineContract({
      *  pause/play toggle (spec §freeze-window). */
     vergence_paused: false as boolean,
     /** Auto-tune progress/result stream (null = no run yet this activation).
-     *  Spec: docs/spec/disparity-scope.md#autotune. */
+     *  Spec: docs/spec/application/disparity-scope.md#autotune. */
     autotune: null as AutotuneProgress | null,
     /** Trigger-sync readout — non-null exactly while ENGAGED (spec
      *  §trigger-sync); published at the volt-telemetry throttle. */

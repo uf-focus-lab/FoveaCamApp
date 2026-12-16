@@ -13,6 +13,8 @@
 #include "Global.h"
 #include "Streams.h"
 #include "Trajectory.h"
+#include "Visit.h"
+#include "SerialService.h"
 
 void setup() {
   Serial.begin(115200);
@@ -34,11 +36,15 @@ void loop() {
   Trajectory::tick(); // v2.2.0: DAC playback + marker triggers
   Capture::tick();
   Protocol::tick();
-  for (int available = Serial.available(); available > 0; available--) {
-    auto byte = Serial.read();
-    if (byte >= 0 && COBS::rx.recv(byte))
-      handle(COBS::rx.get());
-  }
+  SerialService::receive(Serial, COBS::rx, [](auto packet) {
+    const uint32_t began = TrajectoryTiming::cycles();
+    Protocol::RawPacket raw(std::move(packet));
+    const bool passive = SerialService::passiveQuery(raw);
+    handle(std::move(raw));
+    TrajectoryTiming::packetHandled(began);
+    return passive || Visit::reserved();
+  }, SerialService::BOUNDED && (Trajectory::running() || !Capture::idle()));
+  TrajectoryTiming::serviceReport();
 }
 
 #define HEADER(M, P)                                                           \
@@ -95,13 +101,13 @@ void handle(const Protocol::RawPacket &&packet) {
   case Protocol::INVALID: {
     auto packet = Packet::reject("Bad packet");
     if (COBS::tx.encode(packet))
-      Serial.write(COBS::tx.data(), COBS::tx.size());
+      TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
     break;
   }
   default: {
     auto packet = Packet::reject("Unknown packet type");
     if (COBS::tx.encode(packet))
-      Serial.write(COBS::tx.data(), COBS::tx.size());
+      TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
     break;
   }
   }

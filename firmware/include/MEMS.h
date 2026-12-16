@@ -37,7 +37,12 @@ void set(Device device, const MirrorPosition &pos);
 // B, D) + 1x APPLY_IREG (channel C, write + update all), both buses in
 // lockstep, so all channels of both mirrors change on the same final SCLK
 // edge. No-op when nothing is staged.
-void apply();
+// Synchronous hook at the final APPLY falling edge, after both lane stores
+// and before that edge restores interrupts. It must only publish bounded RAM
+// state: no waiting, allocation or re-entrant bus calls. Context lives until
+// apply() returns; the hook is never retained or called asynchronously.
+using AppliedHook = void (*)(void *context);
+void apply(AppliedHook applied = nullptr, void *context = nullptr);
 
 } // namespace MEMS
 

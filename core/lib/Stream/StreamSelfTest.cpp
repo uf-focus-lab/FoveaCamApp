@@ -30,32 +30,53 @@ namespace {
 
 using Payload = std::shared_ptr<int>;
 
-// Minimal concrete Stream. iterate() PARKS (returns nullptr) rather than
-// producing: the base loop then just spins lock(mutex)/unlock while subscribed,
-// which is exactly the window a cross-thread unsubscribe()/close() must race
-// against ~Stream — WITHOUT fanning out to (and dereferencing) subscriber
-// pointers. That keeps this test squarely on the INCIDENT (Subscriber::close vs
-// stream destruction / the destroyed mutex), not on producer-fan-out lifetime
-// (a subscriber deleted with no prior close while being actively pushed to is
-// not a path any real subscriber takes — they all close() before they die).
 struct RaceStream : ::Stream<Payload> {
   ~RaceStream() { shutdown(); }
   void start() override {}
   void stop() override {}
-  Payload iterate() override {
-    std::this_thread::yield();
-    return nullptr;
-  }
+  Payload iterate() override { return payload; }
+  void finish() { shutdown(); }
+  const Payload payload = std::make_shared<int>(42);
+};
+
+struct StartFailureStream : RaceStream {
+  ~StartFailureStream() { shutdown(); }
+  void start() override { throw std::runtime_error("test startup failure"); }
 };
 
 struct RaceSub : Subscriber<Payload> {
-  using Subscriber<Payload>::Subscriber;
-  // Close in the DERIVED destructor body (vtable still valid), exactly as the
-  // real subscribers do (TapPublisher / PipeOfferSubscriber). The close() here
-  // is the cross-thread unsubscribe that races ~Stream — the thing under test.
-  ~RaceSub() { close(); }
-  void push(const Payload &) override {}
+  ~RaceSub() override {
+    if (!closed)
+      std::terminate();
+  }
+  void push(const Payload &value) override {
+    if (*value != *expected || closed)
+      std::terminate();
+  }
+  void onClose(const TracedError::Ptr &) noexcept override {
+    if (closed)
+      std::terminate();
+    closed = true;
+  }
+
+  const Payload expected = std::make_shared<int>(42);
+  bool closed = false;
 };
+
+void checkStartupFailure() {
+  StartFailureStream stream;
+  auto sub = subscribeTo<RaceSub>(&stream);
+  while (sub->state.snapshot().isActive())
+    std::this_thread::yield();
+  const auto error = sub->state.snapshot().error;
+  if (!error || error->message.find("test startup failure") == std::string::npos)
+    throw std::runtime_error(
+        "Stream startup failure must close the subscriber with its error");
+  stream.finish();
+  auto late = subscribeTo<RaceSub>(&stream);
+  if (late->state.snapshot().isActive())
+    throw std::runtime_error("Terminated stream accepted a subscriber");
+}
 
 } // namespace
 
@@ -74,12 +95,13 @@ Napi::Value streamTeardownRaceSelfTest(const Napi::CallbackInfo &info) {
   const uint32_t closers = info.Length() > 1 && info[1].IsNumber()
                                ? info[1].As<Napi::Number>().Uint32Value()
                                : 6;
+  checkStartupFailure();
   for (uint32_t i = 0; i < iterations; i++) {
     auto *s = new RaceStream();
-    std::vector<RaceSub *> subs;
+    std::vector<Subscription<RaceSub>> subs;
     subs.reserve(closers);
     for (uint32_t c = 0; c < closers; c++)
-      subs.push_back(new RaceSub(s)); // subscribe -> starts the producer thread
+      subs.push_back(subscribeTo<RaceSub>(s));
     // Let the producer fan out for a beat so the stream mutex is hot.
     for (int w = 0; w < 64; w++)
       std::this_thread::yield();
@@ -96,7 +118,7 @@ Napi::Value streamTeardownRaceSelfTest(const Napi::CallbackInfo &info) {
       racers.emplace_back([&, c] {
         while (!go.load(std::memory_order_acquire))
           std::this_thread::yield();
-        delete subs[c]; // ~Subscriber -> close(unsubscribe=true) -> unsubscribe
+        subs[c].reset(); // close + unsubscribe before ~RaceSub
       });
     go.store(true, std::memory_order_release);
     for (auto &t : racers)

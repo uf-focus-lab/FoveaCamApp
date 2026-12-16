@@ -1,0 +1,39 @@
+# Shared UI components and window behavior
+
+The [design language](./design-language.md) defines interaction and styling rules. Shared Vue components live in `app/src/ui/` and `app/src/components/`. Their hosts own window lifecycle and application commands.
+
+For numeric plots and spatial readouts, the [chart design specification](./chart-design.md) defines shared axes, measured samples, direct manipulation and live inspection. The [migration table](./chart-design.md#migration-by-instrument) covers production instruments and the component studies.
+
+| Component | Contract |
+| --- | --- |
+| `WindowChrome.vue` | Arranges the title, optional subtitle and home button, leading controls, toolbar, and overlay. The home button emits `back-to-home`. The Electron title-bar adapter supplies native drag regions and spacing for the operating system's controls. The browser host uses the same chrome for its viewport-managed windows. |
+| `WindowControls.vue` | Presents named close, minimize, and maximize or restore buttons. The buttons emit intent. The host owns focus, placement, state transitions, and disposal. |
+| `RangeSlider.vue` | Emits numeric value updates through `v-model`. Supports bounds, steps, readout precision, disabled state, optional drag detents, and step-aligned tick marks. A supplied `neutral` anchors the fill and enables reset. |
+| `dual-range-slider.vue` | Edits a bounded interval with independently focusable start and end thumbs. A supplied `neutral` resets the whole interval from either thumb. |
+| `UiDial.vue` | Edits a full-turn angle with an optional numeric readout. Pass `neutral` in the dial's native units to enable reset. |
+| `FrameView.vue` and `StreamView.vue` | Use the original frame canvas, hanging captions, overlay slots, and native fullscreen action. Addressable streams wire the project action to their projection descriptor. StreamView consumes stream payloads and delegates frame rendering to FrameView. |
+| `InlineSelect.vue` | Presents an editable selection in the established inline text style. Use it where the original interface presents a text-style selector. |
+
+## Drop-in replacements
+
+Start from the original window and preserve its layout, specialized content, and interaction semantics. Use a shared replacement only when it supports the original behavior and fits the space the control occupies. Retain the original control where it already communicates a specialized choice, including graphical anaglyph cards, fixed Settings and Profiler tabs, and inline text selectors. The component catalog can demonstrate proposals independently. Original components retain their established visual treatment and icons when reused.
+
+## Input reset
+
+When focus is on an enabled slider, slider thumb, or dial with a declared `neutral` value, Backspace or Delete restores that value through the normal update path. Right-click also restores the same value. Resetting a two-thumb slider restores both ends. Text inputs, including numeric fields and dial readouts, use Backspace and Delete for text editing. Provide reset targets from the control's declared default.
+
+## Slider interaction
+
+Set `tickMarks` to `major` for major marks or `both` for major and minor marks. The default is `none`. On dense grids, marks use a spacing that is an integer multiple of the configured step. Major and minor ticks share a length and differ in intensity. The fill inverts both inside the rounded track. Detents remain independently configurable snap targets.
+
+Clicking the area immediately above or below the track focuses the slider without changing the value. Keyboard focus adds an outline against the existing track edge. Small cursor markers fit in the shared space between stacked tracks. [WAI-ARIA slider pattern](https://www.w3.org/WAI/ARIA/apg/patterns/slider/) · [WCAG focus-visible technique](https://www.w3.org/WAI/WCAG22/Techniques/css/C45.html)
+
+## Browser demo windows
+
+A demo starts in its document slot. Pointer or keyboard activation gives the root window ownership of its controls. Before activation, a transparent interaction layer catches the first click. When one root is active, other roots visibly prompt for activation. Activating a different root resets the previous root and closes its children.
+
+The title-bar drag area moves a window over the viewport. Green toggles a padded maximized view and restores the previous placement. Yellow minimizes the window to a Restore button that returns it to its previous placement. These operations keep the renderer mounted. Closing a root returns it to its initial inline placement with a fresh renderer session. Closing a child dismisses that child and returns focus to its parent.
+
+The browser host manages the root and child window layers and embeds the production renderer with replay transport. A supported child, such as Checker inspection, receives the selected frame and inspection state from its current parent. Route changes dispose the demo windows and their sessions.
+
+See [Window lifecycle](./windows.md) for the desktop process and window contracts.

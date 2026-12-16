@@ -20,8 +20,8 @@ file(GLOB SRCS ${SRC_DIR}/*.cpp ${SRC_DIR}/**/*.cpp)
 # fw-sim/ is a MULTI-file target (fovea-fw-sim, declared below), not part of
 # the one-executable-per-file convention.
 list(FILTER SRCS EXCLUDE REGEX "/fw-sim/")
-# conversions.cpp links aravis (declared below).
-list(FILTER SRCS EXCLUDE REGEX "/conversions\\.cpp$")
+# Tests with external dependencies have their own link targets.
+list(FILTER SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
 
 # set(CMAKE_CXX_FLAGS "-Wall -Wno-ignored-qualifiers")
 set(CMAKE_CXX_FLAGS_DEBUG "-g -DDEBUG")
@@ -41,6 +41,68 @@ foreach(SRC ${SRCS})
   add_executable(${TEST_NAME} ${SRC} ${SHARED_LIB_SRCS})
 endforeach()
 
+# Deterministic applied-state test uses the actual Streams implementation and
+# a blocking DAC seam, with the same Arduino declarations as firmware simulation.
+target_include_directories(paired-commit-state BEFORE PRIVATE
+  ${PROJECT_HOME}/fw-sim/shim
+  ${PROJECT_HOME}/../firmware/include
+)
+target_compile_definitions(paired-commit-state PRIVATE FOVEA_HOST_SIM)
+
+target_include_directories(paired-commit-boundary BEFORE PRIVATE
+  ${PROJECT_HOME}/fw-sim/shim
+  ${PROJECT_HOME}/../firmware/include
+)
+target_compile_definitions(paired-commit-boundary PRIVATE FOVEA_HOST_SIM)
+target_sources(paired-commit-boundary PRIVATE
+  ${PROJECT_HOME}/fw-sim/hal.cpp
+  ${PROJECT_HOME}/../firmware/src/MEMS.cpp
+  ${PROJECT_HOME}/../firmware/src/Streams.cpp
+  ${PROJECT_HOME}/../firmware/src/Global.cpp
+)
+
+foreach(target IN ITEMS terminal-trajectory rolling-trajectory)
+  target_include_directories(${target} BEFORE PRIVATE
+    ${PROJECT_HOME}/fw-sim/shim
+    ${PROJECT_HOME}/../firmware/include
+  )
+  target_compile_definitions(${target} PRIVATE FOVEA_HOST_SIM)
+  target_sources(${target} PRIVATE
+    ${PROJECT_HOME}/fw-sim/hal.cpp
+    ${PROJECT_HOME}/../firmware/src/Protocol.cpp
+    ${PROJECT_HOME}/../firmware/src/MEMS.cpp
+    ${PROJECT_HOME}/../firmware/src/Streams.cpp
+    ${PROJECT_HOME}/../firmware/src/Visit.cpp
+    ${PROJECT_HOME}/../firmware/src/Trajectory.cpp
+    ${PROJECT_HOME}/../firmware/src/Capture.cpp
+    ${PROJECT_HOME}/../firmware/src/Global.cpp
+  )
+endforeach()
+
+target_include_directories(foreground-trajectory BEFORE PRIVATE
+  ${PROJECT_HOME}/fw-sim/shim
+  ${PROJECT_HOME}/../firmware/include
+)
+target_compile_definitions(foreground-trajectory PRIVATE FOVEA_HOST_SIM FOVEA_TRAJECTORY_TIMING)
+target_sources(foreground-trajectory PRIVATE
+  ${PROJECT_HOME}/fw-sim/hal.cpp
+  ${PROJECT_HOME}/../firmware/src/Firmware.cpp
+  ${PROJECT_HOME}/../firmware/src/Protocol.cpp
+  ${PROJECT_HOME}/../firmware/src/MEMS.cpp
+  ${PROJECT_HOME}/../firmware/src/Streams.cpp
+  ${PROJECT_HOME}/../firmware/src/Trajectory.cpp
+  ${PROJECT_HOME}/../firmware/src/Visit.cpp
+  ${PROJECT_HOME}/../firmware/src/TrajectoryTiming.cpp
+  ${PROJECT_HOME}/../firmware/src/Capture.cpp
+  ${PROJECT_HOME}/../firmware/src/Global.cpp
+)
+
+target_include_directories(trajectory-timing BEFORE PRIVATE
+  ${PROJECT_HOME}/fw-sim/shim
+  ${PROJECT_HOME}/../firmware/include
+)
+target_compile_definitions(trajectory-timing PRIVATE FOVEA_HOST_SIM)
+
 # ------------------------------------------------------------------------------
 # fovea-fw-sim — firmware-in-the-loop simulator: the REAL firmware translation
 # units compiled for the host behind the thin HAL shim in fw-sim/shim
@@ -59,7 +121,9 @@ add_executable(fovea-fw-sim
   ${FW_DIR}/src/Protocol.cpp
   ${FW_DIR}/src/Streams.cpp
   ${FW_DIR}/src/Capture.cpp
+  ${FW_DIR}/src/Visit.cpp
   ${FW_DIR}/src/Trajectory.cpp
+  ${FW_DIR}/src/TrajectoryTiming.cpp
   ${FW_DIR}/src/Global.cpp
   ${FW_DIR}/src/MEMS.cpp
   ${SHARED_LIB_SRCS}
@@ -69,6 +133,8 @@ target_include_directories(fovea-fw-sim BEFORE PRIVATE
   ${FW_DIR}/include
 )
 target_compile_definitions(fovea-fw-sim PRIVATE FOVEA_HOST_SIM)
+# The simulated SPI transfers must finish within a 40 µs tick in paced tests.
+target_compile_options(fovea-fw-sim PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
 if(NOT APPLE)
   # openpty lives in libutil on Linux; it is in libc on macOS (<util.h>).
   target_link_libraries(fovea-fw-sim util)
@@ -90,3 +156,10 @@ add_executable(conversions
 )
 target_include_directories(conversions PRIVATE ${CORE_DIR}/lib)
 target_link_libraries(conversions PRIVATE PkgConfig::ARAVIS)
+
+find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking)
+if(OpenCV_FOUND)
+  add_executable(led-strip-tracker led-strip-tracker.cpp)
+  target_link_libraries(led-strip-tracker PRIVATE ${OpenCV_LIBS})
+  target_compile_options(led-strip-tracker PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3>)
+endif()

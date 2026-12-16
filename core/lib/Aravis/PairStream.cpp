@@ -127,7 +127,7 @@ static Napi::Object frameIdentity(Napi::Env env, const OwnedFrame::Ptr &f) {
 
 // ---- PairBatch -> JS records (never the pinned buffers) --------------------
 template <>
-Napi::Value convert(Napi::Env env, const Arv::PairBatch::Ptr &b) noexcept {
+Napi::Value convert(Napi::Env env, const Arv::PairBatch::Ptr &b) {
   if (!b)
     return env.Null();
   auto arr = Napi::Array::New(env, b->records.size());
@@ -153,7 +153,7 @@ Napi::Value convert(Napi::Env env, const Arv::PairBatch::Ptr &b) noexcept {
 }
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &,
-                    const Arv::PairBatch::Ptr &b) noexcept {
+                    const Arv::PairBatch::Ptr &b) {
   return convert(env, b);
 }
 

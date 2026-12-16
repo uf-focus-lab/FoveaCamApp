@@ -7,7 +7,7 @@
 // Manual-control session — a calibrated L/C/R triple + timer-paced actuation
 // with NO KCF tracker; the target is always whatever `steer` last set. A thin
 // coordinator over the shared display worker + controller node. Behavior spec:
-// docs/spec/manual-control.md.
+// docs/spec/application/manual-control.md.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
@@ -920,6 +920,10 @@ export default function manualControlSession(
         async capture({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);
+        },
+        async quickCapture({ path, preview }) {
+          if (!captureHelper) throw new Error("Capture not ready");
+          return captureHelper.quickCapture(path, preview);
         },
         async captureShot({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");

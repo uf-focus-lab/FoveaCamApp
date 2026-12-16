@@ -10,7 +10,7 @@
 // Strictly Vue-free (imports only @lib/orchestrator/protocol) since module contracts are
 // imported by the orchestrator bundle too. Consumer usePidOverride lives in the client
 // lib; the orchestrator mapping applyPidOverride lives in @orchestrator/pid-node.
-// spec: docs/spec/orchestrator-protocol.md#pid-override-contract
+// spec: docs/spec/orchestration/orchestrator-protocol.md#pid-override-contract
 
 import { cmd, type Command } from "./protocol.js";
 

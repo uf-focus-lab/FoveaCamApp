@@ -36,17 +36,13 @@ export interface AppConfig {
   // server (`tele_canvas_url`; empty/invalid = disabled, the app catches the
   // failed PUT). `host` — the app spins up its OWN TeleCanvas server on
   // `tele_canvas_port` and the push targets `http://127.0.0.1:<port>/`. The
-  // mode default preserves the historical "empty URL = off" behavior. All three
-  // are surfaced in the Settings window AND the TeleCanvas window; they edit the
-  // same `["config"]` document, so writes apply live across windows.
+  // mode default preserves the historical "empty URL = off" behavior.
   tele_canvas_mode?: TeleCanvasMode;
   tele_canvas_url?: string;
   tele_canvas_port: number;
   // ---- Capture / recording destinations --------------------------------
-  // Preferred BASE directory captures/recordings default into (a per-namespace
-  // subfolder is appended by `SavePath`). Absent/empty = auto (external volume
-  // if mounted, else ~/Downloads). Consumed by `@lib/save-path`'s default
-  // resolution via `foveaBridge.resolveDefaultSavePath(dir, base)`.
+  // Preferred base for a new sub-app run directory. Absent/empty = auto
+  // (external volume if mounted, else ~/Downloads).
   default_save_dir?: string;
   // Recording compression method (default "none"). Read at RECORDING START by
   // the orchestrator recording facilities (store-hub, same pattern as the
@@ -86,12 +82,6 @@ export interface AppConfig {
   // brick). Applies LIVE: the disparity session watches this doc and retunes the
   // composite brick without reconnect; the viewer recomposes on the next frame.
   anaglyph_style?: AnaglyphStyle;
-  // Capture stack depth. NOTE: this AppConfig key is currently
-  // UNUSED — manual-control keeps its own session-local `cap_stack` state, so a
-  // value here drives nothing. Deliberately NOT surfaced in the config window
-  // ("every setting shown must drive behavior"). Kept for back-compat / callers
-  // that may adopt it later.
-  cap_stack: number;
   // Prediction rate (Hz) — GLOBAL setting driving the native IMM motion-
   // predictor brick's free-running emit rate. Default 600, clamped 60..1000.
   // Edited from BOTH Settings
@@ -144,7 +134,6 @@ export const APP_CONFIG_DEFAULTS: Readonly<AppConfig> = {
   cal_marker_size_mm: 60.0,
   cal_marker_ratio: 1.0,
   anaglyph_style: DEFAULT_ANAGLYPH_STYLE,
-  cap_stack: 5,
   prediction_rate_hz: DEFAULT_PREDICTION_RATE_HZ,
   serial_latency_comp: DEFAULT_SERIAL_LATENCY_COMP,
   export_parallel: false,

@@ -25,7 +25,7 @@ import Drift from "./Drift.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import Marker from "@src/graphics/Marker.vue";
 import CrossHair from "@src/graphics/CrossHair.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
 import { driftUpdatable } from "./drift-gate";
 import type { Point2d } from "core/Geometry";
@@ -167,7 +167,7 @@ const overrideR = usePidOverride<typeof calibrateDrift, Pos>(session, {
     </div>
   </div>
   <Drawer v-model="drawer_height">
-    <div class="options fill">
+    <div class="options">
       <RangeSlider v-model="app_config.cal_marker_size_mm" :min="10" :max="120" :neutral="60" :step="1">
         <span>Marker Size</span>
         <span>{{ app_config.cal_marker_size_mm.toFixed(1) }} mm</span>

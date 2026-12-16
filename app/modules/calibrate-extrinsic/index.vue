@@ -6,7 +6,7 @@ You may find the full license in project root directory.
 <!--
   Extrinsic calibration wizard — a thin client over the `calibrate-extrinsic`
   session (three marker trackers, step-dependent actuation, a persisted records
-  list; FIN review is SVG-only). Behavior spec: docs/spec/calibrate-extrinsic.md.
+  list; FIN review is SVG-only). Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 -->
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
@@ -41,7 +41,7 @@ import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import Marker from "@src/graphics/Marker.vue";
 import CrossHair from "@src/graphics/CrossHair.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faTrashCan } from "@fortawesome/free-regular-svg-icons";
@@ -266,7 +266,7 @@ function bbox(points: Point2d[]): string {
       </div>
     </div>
     <Drawer v-model="drawer_height">
-      <div class="options fill">
+      <div class="options">
         <RangeSlider v-model="app_config.cal_marker_size_mm" :min="10" :max="120" :neutral="60" :step="1">
           <span>Marker Size</span>
           <span>{{ app_config.cal_marker_size_mm.toFixed(1) }} mm</span>

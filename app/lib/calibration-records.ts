@@ -9,7 +9,7 @@
 // the record id + filename — so identical payloads collide across rigs — and MUTABLE
 // outer metadata (associations/timestamp/label) that never changes the id. Records
 // live in per-kind store dirs. Pure (no IO/Vue/core); IO is injected by callers.
-// spec: docs/spec/calibration.md#calibration-records
+// spec: docs/spec/application/calibration.md#calibration-records
 
 import { sha256 } from "./util/hash.js";
 import type { ExtrinsicDataset } from "./camera-config.js";

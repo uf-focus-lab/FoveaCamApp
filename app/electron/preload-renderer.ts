@@ -19,11 +19,14 @@ import {
   PIPE_READ_DONE,
   PIPE_READ_SEQ,
   PIPE_READ_SEQ_DONE,
+  PIPE_RELEASE,
+  pipeReadFrameFields,
   SHM_INIT,
   SHM_READ,
   SHM_READ_DONE,
   type PipeReadRequest,
   type PipeReadSeqRequest,
+  type PipeRelease,
   type ShmReadRequest,
 } from "@lib/orchestrator/shm-messages";
 
@@ -114,14 +117,20 @@ function pipeHandleFor(shmName: string): ReaderHandle {
   return handle;
 }
 
+function releasePipeHandle(shmName: string): void {
+  const handle = pipeHandles.get(shmName);
+  if (!handle) return;
+  pipeHandles.delete(shmName);
+  reader.close(handle);
+}
+
 function handlePipeRead(port: MessagePort, msg: PipeReadRequest): void {
   try {
     const handle = pipeHandleFor(msg.shmName);
     const result = reader.readInto(handle, msg.buffer, msg.lastSeq);
     if (isClosed(result)) {
       // Drop the cached handle so a re-advertised pipe re-opens fresh.
-      reader.close(handle);
-      pipeHandles.delete(msg.shmName);
+      releasePipeHandle(msg.shmName);
       port.postMessage({ kind: PIPE_READ_DONE, id: msg.id, buffer: msg.buffer, closed: true }, [
         msg.buffer,
       ]);
@@ -132,20 +141,7 @@ function handlePipeRead(port: MessagePort, msg: PipeReadRequest): void {
         kind: PIPE_READ_DONE,
         id: msg.id,
         buffer: msg.buffer,
-        seq: result ? result.seq : undefined,
-        tCapture: result ? result.meta?.tCapture : undefined,
-        // Forward the convert cost + seqlock health the reader
-        // already computed so the StreamView inspector lights up on pipes.
-        convertMs: result ? result.meta?.convertMs : undefined,
-        gen: result ? result.gen : undefined,
-        retries: result ? result.retries : undefined,
-        width: result ? result.width : undefined,
-        height: result ? result.height : undefined,
-        // v4: frame-bound crop origin (fovea pipes; 0/0 elsewhere).
-        originX: result ? result.originX : undefined,
-        originY: result ? result.originY : undefined,
-        // v5: actual blob length for a compressed pipe (absent on dim-derived).
-        bytes: result ? result.bytes : undefined,
+        ...pipeReadFrameFields(result),
       },
       [msg.buffer],
     );
@@ -174,8 +170,7 @@ function handlePipeReadSeq(port: MessagePort, msg: PipeReadSeqRequest): void {
     const result = reader.readSeqInto(handle, msg.buffer, msg.wantSeq);
     if (isClosed(result)) {
       // Drop the cached handle so a re-advertised pipe re-opens fresh.
-      reader.close(handle);
-      pipeHandles.delete(msg.shmName);
+      releasePipeHandle(msg.shmName);
       port.postMessage(
         { kind: PIPE_READ_SEQ_DONE, id: msg.id, buffer: msg.buffer, closed: true },
         [msg.buffer],
@@ -208,17 +203,7 @@ function handlePipeReadSeq(port: MessagePort, msg: PipeReadSeqRequest): void {
         kind: PIPE_READ_SEQ_DONE,
         id: msg.id,
         buffer: msg.buffer,
-        seq: result ? result.seq : undefined,
-        tCapture: result ? result.meta?.tCapture : undefined,
-        convertMs: result ? result.meta?.convertMs : undefined,
-        gen: result ? result.gen : undefined,
-        retries: result ? result.retries : undefined,
-        width: result ? result.width : undefined,
-        height: result ? result.height : undefined,
-        originX: result ? result.originX : undefined,
-        originY: result ? result.originY : undefined,
-        // v5: actual blob length for a compressed pipe (absent on dim-derived).
-        bytes: result ? result.bytes : undefined,
+        ...pipeReadFrameFields(result),
       },
       [msg.buffer],
     );
@@ -240,7 +225,9 @@ function handleReadMessage(port: MessagePort, data: unknown): void {
     | ShmReadRequest
     | PipeReadRequest
     | PipeReadSeqRequest
+    | PipeRelease
     | undefined;
+  if (msg?.kind === PIPE_RELEASE) return releasePipeHandle(msg.shmName);
   if (msg?.kind === PIPE_READ_SEQ) return handlePipeReadSeq(port, msg);
   if (msg?.kind === PIPE_READ) return handlePipeRead(port, msg);
   if (msg?.kind !== SHM_READ) return;

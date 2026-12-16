@@ -8,7 +8,7 @@
 // decision layer the Vue drag handlers call (the effectAllowed/dropEffect move/copy
 // matrix + the VSCode-style drop-zone geometry). Tree mutation lives in split-tree.ts;
 // window-identity branching lives in the component — this file stays pure, table-tested.
-// spec: docs/spec/projection.md#dnd
+// spec: docs/spec/application/projection.md#dnd
 
 import type { DropZone } from "./split-tree.js";
 

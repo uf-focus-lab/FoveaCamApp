@@ -10,7 +10,7 @@
 // stream(s), advert-verbatim. Each app opts in with a cameras() accessor + finished
 // notifier; reuses manual-control's raw-pipe acquire + significantBits inject.
 // No onFrame (no per-frame extras): the container is the raw sensor stream only.
-// spec: docs/spec/capture-recording.md#raw-recording
+// spec: docs/spec/orchestration/capture-recording.md#raw-recording
 
 import {
   createRecordingService,
@@ -18,6 +18,7 @@ import {
 } from "@orchestrator/recording-service";
 import type { RecorderConnect, RecorderStreamStats } from "@orchestrator/recorder-node";
 import type { PipeBroker } from "@orchestrator/pipe-session";
+import type { ExternalTelemetrySelection } from "./external-telemetry.js";
 import {
   rawPipeSpec,
   DEFAULT_RAW_RING_DEPTH,
@@ -67,6 +68,7 @@ export interface RawRecordingDeps {
   /** Test seam: read the configured compression method at RECORDING START
    *  (default: `readRecordCompression()` over the store-hub `["config"]` doc). */
   readMethod?: () => Promise<RecordCompression>;
+  externalTelemetry?: ExternalTelemetrySelection;
   /** Test seam: recorder node factory (default: the real one). */
   createNode?: RecordingServiceConfigCreateNode;
 }
@@ -90,6 +92,7 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
     ready: () => deps.streams() !== null,
     telemetry: deps.telemetry,
     finished: deps.finished,
+    externalTelemetry: deps.externalTelemetry,
     async prepare() {
       method = await readMethod();
     },

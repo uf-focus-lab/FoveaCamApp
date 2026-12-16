@@ -10,7 +10,7 @@
 // system.perfSnapshot.workloads WITHOUT system.ts touching core (index injects
 // Pipe.probeAll, the tracking session injects its tracker's probe, system.ts merges) —
 // keeping the snapshot builder native-free and rendering native streams like JS ones.
-// spec: docs/spec/orchestrator-runtime.md#native-probes
+// spec: docs/spec/orchestration/orchestrator-runtime.md#native-probes
 
 import type { NodeReport } from "@lib/orchestrator/graph-contract.js";
 import type { QueueStat, WorkloadSnapshot } from "@lib/orchestrator/stats.js";

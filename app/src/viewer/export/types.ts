@@ -6,7 +6,7 @@
 //
 // Shared Node-free value types for the viewer export, crossing the dialog,
 // protocol, and runner surfaces.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 import type { CodecId } from "./codecs.js";
 

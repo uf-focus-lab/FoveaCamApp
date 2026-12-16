@@ -9,7 +9,7 @@
 // nodes own geometry); output is haystack-local rect/score/origin that lifts to
 // absolute source coords; the emitted heatmap is padded back to haystack dims for
 // the debugger's column cross-reference. Used by disparity-scope (match/L, match/R).
-// spec: docs/spec/vision.md#template-match
+// spec: docs/spec/orchestration/vision.md#template-match
 
 import type { Rect } from "core/Geometry";
 import { cvtColor, gaussian, heatmap, matchTemplate, minMaxLoc, slice, type Mat } from "core/Vision";

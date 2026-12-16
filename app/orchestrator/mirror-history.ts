@@ -12,7 +12,7 @@
 // uploaded trajectory's OK pushes at their exposure time. Honesty note:
 // these are COMMANDS (physical mirror lags by LPF group delay + settle) — triggered
 // captures should prefer the FIN exposure-averaged voltage when present.
-// spec: docs/spec/controller.md#mirror-history
+// spec: docs/spec/orchestration/controller.md#mirror-history
 
 import type { Pos } from "@lib/controller-codec";
 

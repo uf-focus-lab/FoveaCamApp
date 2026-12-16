@@ -21,6 +21,7 @@ const CLASSES: WindowClass[] = [
   "debug",
   "config",
   "telecanvas",
+  "telemetry",
 ];
 
 describe("WINDOWS taxonomy table", () => {
@@ -36,10 +37,10 @@ describe("WINDOWS taxonomy table", () => {
     }
   });
 
-  it("marks welcome + config + telecanvas as singletons (profiler is now 0..N, one per instance)", () => {
+  it("marks welcome, config, TeleCanvas, and Telemetry as singletons", () => {
     for (const cls of CLASSES)
       expect(WINDOWS[cls].singleton).toBe(
-        cls === "welcome" || cls === "config" || cls === "telecanvas",
+        cls === "welcome" || cls === "config" || cls === "telecanvas" || cls === "telemetry",
       );
   });
 
@@ -57,12 +58,12 @@ describe("WINDOWS taxonomy table", () => {
     }
   });
 
-  it("pairs each class with its preload kind (sandbox ⇔ profiler; viewer standalone)", () => {
+  it("pairs each class with its preload kind and sandboxes Profiler and Telemetry", () => {
     for (const cls of CLASSES) {
       const spec = WINDOWS[cls];
       expect(["renderer", "profiler", "viewer"]).toContain(spec.preload);
-      // profiler is the only sandboxed class; sandbox ⇔ bridge-only preload.
-      expect(spec.sandbox).toBe(cls === "profiler");
+      // The sandboxed windows use the bridge-only preload.
+      expect(spec.sandbox).toBe(cls === "profiler" || cls === "telemetry");
       expect(spec.preload === "profiler").toBe(spec.sandbox);
       // The viewer is the only standalone class (its preload spawns the
       // in-window playback worker);
@@ -103,8 +104,7 @@ describe("WINDOWS taxonomy table", () => {
       if (spec.entry) expect(entries[cls]).toBe(spec.entry);
     }
     for (const app of APPS) expect(entries[app.id]).toBe(`windows/${app.id}.html`);
-    // 7 static class entries (all but app: welcome/profiler/projection/viewer/
-    // debug/config/telecanvas) + one per app, no extras.
-    expect(Object.keys(entries).length).toBe(7 + APPS.length);
+    // Every class except app has a static entry.
+    expect(Object.keys(entries).length).toBe(CLASSES.length - 1 + APPS.length);
   });
 });

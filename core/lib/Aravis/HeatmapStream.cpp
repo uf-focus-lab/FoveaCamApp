@@ -23,11 +23,9 @@
 #include <Topology.h>
 #include <napi-helper.h>
 
-#include "FoveaStream.h"     // findFovea
+#include "ConvertedFrameSource.h"
 #include "HeatmapStream.h"
-#include "ScaleStream.h"     // findScale
 #include "StereoStream.h"    // findStereo
-#include "UndistortStream.h" // findUndistort
 
 using namespace Napi;
 
@@ -58,7 +56,7 @@ static HeatmapParams parseHeatmapParams(const Napi::Object &o) {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct HeatmapBinding {
   HeatmapStream::Ptr stream;                       // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t maxW = 0;
   uint32_t maxH = 0;
@@ -94,19 +92,10 @@ FN(attachHeatmapPipe) {
     const uint32_t maxW = spec.maxWidth ? spec.maxWidth : spec.width;
     const uint32_t maxH = spec.maxHeight ? spec.maxHeight : spec.height;
 
-    // Source resolution: findStereo FIRST, then the frame families.
-    ChainedStream::Source source;
-    if (auto st = findStereo(srcId))
-      source = st;
-    else if (auto und = findUndistort(srcId))
-      source = und;
-    else if (auto conv = findConverter(srcId))
-      source = conv;
-    else if (auto fov = findFovea(srcId))
-      source = fov;
-    else if (auto sc = findScale(srcId))
-      source = sc;
-    else
+    ChainedStream::Source source = findStereo(srcId);
+    if (!source)
+      source = findConvertedFrameSource(srcId);
+    if (!source)
       JS_THROW(Error,
                "attachHeatmapPipe: no stereo/convert/undistort/fovea/scale "
                "brick on pipe " + srcId,
@@ -130,7 +119,7 @@ FN(attachHeatmapPipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.maxW, b.maxH, /*maxBound=*/true);
       else if (!active && b.subscriber)
         b.subscriber.reset();

@@ -9,12 +9,13 @@
 // (reactive mutable, set = command, tracks the server echo), telemetry (reactive
 // readonly), frame(name) (readonly Ref, latest-wins, coalesced to one rAF), call(name,
 // arg) (Promise). The renderer holds only echoes, so windows stay consistent for free.
-// spec: docs/spec/orchestrator-protocol.md#client
+// spec: docs/spec/orchestration/orchestrator-protocol.md#client
 
 import {
   computed,
   customRef,
   onScopeDispose,
+  nextTick,
   reactive,
   readonly,
   shallowRef,
@@ -50,6 +51,7 @@ import {
 } from "./pipe-consumer.js";
 import { formatCounterRate, formatSampleStats } from "./stats.js";
 import { controller } from "./contracts.js";
+import { createDecoderEyeMerger, mergeDecoderEyes, type DecoderEyePatch, type DecoderEyes } from "../decoder-transport.js";
 import type { Span } from "./contracts.js";
 import {
   PID_OVERRIDE_KEYS,
@@ -190,6 +192,9 @@ export function connect(): Promise<Channel> {
       const port = e.ports[0];
       port.start();
       const ch = new Channel(domEndpoint(port));
+      // The app shell may subscribe to MirrorLink status before its module
+      // loads. Install the decoder stream before any scope can receive a seed.
+      decoderStream(ch);
       // Process-wide diagnostics (e.g. a camera-registry sink throw with no
       // single owning session, a recorder finalize truncation, capture-worker
       // death) — surface to the console AND the dismissible error tray so the
@@ -319,7 +324,7 @@ function shmReadSummary(stats = shmReadStats()): Record<string, string> {
   };
 }
 
-// Perf snapshot dump — Ctrl+Shift+S while inspector mode is on (see
+// Perf snapshot dump — Ctrl+Alt+Shift+S while inspector mode is on (see
 // `inspectorMode` in `@lib/util/perf.ts`) fetches `system.perfSnapshot`,
 // merges in this renderer's own loop lag, and writes it under the app data
 // dir. Gated on inspector mode so it's not a stray global shortcut most of
@@ -327,7 +332,7 @@ function shmReadSummary(stats = shmReadStats()): Record<string, string> {
 if (typeof window !== "undefined") {
   window.addEventListener("keydown", (e) => {
     if (!inspectorMode.value) return;
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "s") {
+    if (e.ctrlKey && e.altKey && e.shiftKey && !e.metaKey && e.key.toLowerCase() === "s") {
       void dumpPerfSnapshot();
     }
   });
@@ -415,6 +420,7 @@ export function useDynamicFrame<C extends Contract>(
 // The renderer's pipe reader IO, backed by the shared shm client's pool
 // (`readPipe`/`releaseBuffer`) — the transport `createPipeConsumer` polls.
 const pipeReaderIO: PipeReaderIO = {
+  retainPipe: (shmName) => shm.retainPipe(shmName),
   readPipe: (shmName, lastSeq, bytes) => shm.readPipe(shmName, lastSeq, bytes),
   releaseBuffer: (buffer) => shm.releaseBuffer(buffer),
 };
@@ -440,8 +446,10 @@ export function usePipeFrame(
   let consumer: PipeConsumer | null = null;
   let boundId: string | null = null;
   let boundEpoch: number | null = null;
+  let generation = 0;
 
   function teardown(): void {
+    generation++;
     consumer?.stop();
     consumer = null;
     // The balancing disconnect surfaces its rejection instead of hiding it:
@@ -455,6 +463,7 @@ export function usePipeFrame(
   }
 
   async function bind(id: string, epoch: number): Promise<void> {
+    const gen = generation;
     boundId = id;
     boundEpoch = epoch;
     let handle: PipeHandle;
@@ -464,7 +473,7 @@ export function usePipeFrame(
       return; // pipe vanished between discovery and connect — the watch retries
     }
     // A newer bind replaced us while connecting — abort this one.
-    if (boundId !== id || boundEpoch !== epoch) return;
+    if (generation !== gen) return;
     // Client-side stamp: one address object per bind, applied to every
     // displayed payload so `StreamView` derives projectability implicitly.
     const address: PaneSource = { kind: "pipe", id };
@@ -568,6 +577,78 @@ export type UseSessionOptions = {
   passive?: boolean;
 };
 
+type DecoderListener = (eyes: DecoderEyes) => void;
+const decoderStreams = new WeakMap<Channel, { latest: DecoderEyes; listeners: Set<DecoderListener> }>();
+
+function decoderStream(channel: Channel) {
+  const existing = decoderStreams.get(channel);
+  if (existing) return existing;
+  const current = { latest: { L: null, R: null } as DecoderEyes, listeners: new Set<DecoderListener>() };
+  let merge = createDecoderEyeMerger();
+  const notifyListeners = () => {
+    for (const notify of current.listeners) {
+      try { notify(current.latest); }
+      catch (error) { reportToTray("mirror-link", `Pixels listener failed: ${errMessage(error)}`); }
+    }
+  };
+  channel.on(topic.decoderReset("mirror-link"), () => {
+    current.latest = { L: null, R: null };
+    merge = createDecoderEyeMerger();
+    notifyListeners();
+  });
+  channel.on(topic.decoder("mirror-link"), ({ id, eyes }: { id: number; eyes: DecoderEyePatch }) => {
+    let requestFullLayout = false;
+    try {
+      try { current.latest = merge(current.latest, eyes); }
+      catch (error) {
+        requestFullLayout = true;
+        reportToTray("mirror-link", `Pixels result decode failed: ${errMessage(error)}`);
+        return;
+      }
+      notifyListeners();
+    } finally {
+      // Ack after Vue flushes all effects for this update.
+      void nextTick(() => channel.emit(topic.decoderAck("mirror-link"), {
+        id, ...(requestFullLayout && { requestFullLayout: true }),
+      }));
+    }
+  });
+  decoderStreams.set(channel, current);
+  return current;
+}
+
+function observeDecoder(channel: Channel, listener: DecoderListener): () => void {
+  const current = decoderStream(channel);
+  listener(current.latest);
+  current.listeners.add(listener);
+  return () => { current.listeners.delete(listener); };
+}
+
+let nextSessionScope = 0;
+function useSessionConnection(name: string, passive?: boolean) {
+  const ready = connect();
+  const subscription = { name, passive, scope: ++nextSessionScope };
+  const disposers: (() => void)[] = [];
+  let disposed = false;
+  const track = (attach: (ch: Channel) => () => void) => {
+    void ready.then(ch => {
+      if (disposed) return;
+      const detach = attach(ch);
+      if (disposed) detach();
+      else disposers.push(detach);
+    });
+  };
+  track(ch => {
+    ch.emit(topic.subscribe, subscription);
+    return () => ch.emit(topic.unsubscribe, subscription);
+  });
+  onScopeDispose(() => {
+    disposed = true;
+    for (const dispose of disposers.splice(0)) dispose();
+  });
+  return { ready, track, disposers };
+}
+
 /**
  * Bind a typed session — `state`/`telemetry` mirror the same shape the server
  * `ServerSession` exposes, so a module reads `session.state.verge`
@@ -582,21 +663,7 @@ export function useSession<C extends Contract>(
   options: UseSessionOptions = {},
 ): Session<C> {
   const frameRefs = new Map<string, FrameRef>();
-  const ready = connect();
-  const disposers: Array<() => void> = [];
-  const subscription = {
-    name,
-    passive: options.passive || undefined,
-  };
-  // Tell the orchestrator we're observing this session. Passive observers get
-  // state/telemetry but don't start session resources.
-  ready.then((ch) => ch.emit(topic.subscribe, subscription));
-  onScopeDispose(() => {
-    disposers.forEach((d) => d());
-    ready.then((ch) => ch.emit(topic.unsubscribe, subscription));
-  });
-  const track = (unsub: Promise<() => void>) =>
-    unsub.then((d) => disposers.push(d));
+  const { ready, track, disposers } = useSessionConnection(name, options.passive);
 
   // State: one customRef per contract key, merged into a single reactive
   // object via Vue's ref-unwrapping-in-reactive-objects behavior (a ref held
@@ -619,16 +686,12 @@ export function useSession<C extends Contract>(
       };
     });
     stateRefs[k] = r;
-    track(
-      ready.then((ch) =>
-        ch.on(topic.state(name), (patch: { key: string; value: any }) => {
-          if (patch.key === k && patch.value !== value) {
-            value = patch.value;
-            trigger();
-          }
-        }),
-      ),
-    );
+    track(ch => ch.on(topic.state(name), (patch: { key: string; value: any }) => {
+      if (patch.key === k && patch.value !== value) {
+        value = patch.value;
+        trigger();
+      }
+    }));
   }
   const state = reactive(stateRefs) as unknown as StateOf<C>;
 
@@ -637,28 +700,23 @@ export function useSession<C extends Contract>(
   for (const k of Object.keys(contract.telemetry)) {
     const r = shallowRef((contract.telemetry as any)[k]);
     telemetryRefs[k] = r;
-    track(
-      ready.then((ch) =>
-        ch.on(topic.telemetry(name), (patch: Record<string, any>) => {
-          if (k in patch) r.value = patch[k];
-        }),
-      ),
-    );
+    track(ch => ch.on(topic.telemetry(name), (patch: Record<string, any>) => {
+      if (k in patch) r.value = name === "mirror-link" && k === "ring"
+        ? mergeDecoderEyes(r.value as DecoderEyes, patch[k]) : patch[k];
+    }));
   }
   const telemetry = readonly(reactive(telemetryRefs)) as Readonly<TelemetryOf<C>>;
+  if (name === "mirror-link" && telemetryRefs.ring)
+    track(ch => observeDecoder(ch, eyes => { telemetryRefs.ring.value = eyes; }));
 
   // Status: one reactive object carrying the current failure AND the in-flight
   // activation progress list, seeded on subscribe and updated live via the
   // status topic.
   const statusState = reactive<SessionStatus>({ error: null, progress: null });
-  track(
-    ready.then((ch) =>
-      ch.on(topic.status(name), (s: SessionStatus) => {
-        statusState.error = s.error;
-        statusState.progress = s.progress;
-      }),
-    ),
-  );
+  track(ch => ch.on(topic.status(name), (s: SessionStatus) => {
+    statusState.error = s.error;
+    statusState.progress = s.progress;
+  }));
   const status = readonly(statusState) as Readonly<SessionStatus>;
 
   function frame(fname: string): FrameRef {
@@ -712,8 +770,7 @@ export function useSession<C extends Contract>(
           }
         });
       };
-      track(
-        ready.then((ch) => {
+      track(ch => {
           // Tell the orchestrator this topic is actually read, once, the
           // first time this ref is created — see `ServerSession.frame()`.
           ch.declareFrameInterest(frameTopic);
@@ -733,8 +790,7 @@ export function useSession<C extends Contract>(
               rafId = requestAnimationFrame(flush);
             }
           });
-        }),
-      );
+      });
       // On scope dispose, RELEASE the last displayed shm buffer back to the
       // pool and CANCEL any pending flush — otherwise the final materialized
       // payload is stranded (pool `outstanding` ratchets, buckets become
@@ -793,22 +849,11 @@ export function useController(options: UseSessionOptions = {}): Session<typeof c
  */
 export function useSessionStatus(name: string): Readonly<SessionStatus> {
   const statusState = reactive<SessionStatus>({ error: null, progress: null });
-  const ready = connect();
-  const subscription = { name, passive: true };
-  ready.then((ch) => ch.emit(topic.subscribe, subscription));
-  const disposers: Array<() => void> = [];
-  ready.then((ch) =>
-    disposers.push(
-      ch.on(topic.status(name), (s: SessionStatus) => {
-        statusState.error = s.error;
-        statusState.progress = s.progress;
-      }),
-    ),
-  );
-  onScopeDispose(() => {
-    disposers.forEach((d) => d());
-    ready.then((ch) => ch.emit(topic.unsubscribe, subscription));
-  });
+  const { track } = useSessionConnection(name, true);
+  track(ch => ch.on(topic.status(name), (s: SessionStatus) => {
+    statusState.error = s.error;
+    statusState.progress = s.progress;
+  }));
   return readonly(statusState) as Readonly<SessionStatus>;
 }
 

@@ -10,10 +10,9 @@
 #include <atomic>
 #include <condition_variable>
 #include <exception>
-#include <functional>
-#include <iostream>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <pointer.h>
 #include <type_name.h>
@@ -31,7 +30,22 @@ public:
 
 class StopIteration : public std::exception {};
 
+template <SmartPtrLike T> class Stream;
 template <SmartPtrLike T> class Subscriber;
+
+struct SubscriptionDeleter {
+  template <typename S> void operator()(S *subscriber) const {
+    subscriber->close();
+    delete subscriber;
+  }
+};
+
+template <typename S>
+using Subscription = std::unique_ptr<S, SubscriptionDeleter>;
+
+// Construct before publishing the subscriber and disconnect before destruction.
+template <typename S, SmartPtrLike T, typename... Args>
+Subscription<S> subscribeTo(Stream<T> *stream, Args &&...args);
 
 // Shared<Stream> is intentionally not supported:
 // Add it to inherited classes if needed.
@@ -51,7 +65,7 @@ private:
   std::thread thread;
   // Teardown gate: close()s holding a provably-live stream pointer, in flight
   // toward unsubscribe(). shutdown() drains this to 0 before ~Stream frees
-  // `mutex`. spec: docs/spec/core-streams.md#lifetime-order
+  // `mutex`. spec: docs/spec/orchestration/core-streams.md#lifetime-order
   std::atomic<int> closes_in_flight_{0};
 
 protected:
@@ -60,7 +74,7 @@ protected:
 
   // Derived destructors MUST call shutdown() before their members die — the
   // producer thread may still call into derived virtuals.
-  // spec: docs/spec/core-streams.md#assert-shutdown
+  // spec: docs/spec/orchestration/core-streams.md#assert-shutdown
   void assert_shutdown_called() {
     if (thread.joinable()) {
       ERROR("%s [%p] destroyed without calling shutdown(). Aborting...",
@@ -74,7 +88,7 @@ protected:
     VERBOSE("Shutting down Stream<%s> [%p]", type_name<T>().c_str(), this);
     // Flip flag_terminate UNDER `mutex` (never lock-free) so notify_all cannot
     // race the parking thread's predicate check.
-    // spec: docs/spec/core-streams.md#lost-wakeup
+    // spec: docs/spec/orchestration/core-streams.md#lost-wakeup
     {
       std::scoped_lock lock(mutex);
       flag_terminate = true;
@@ -87,33 +101,36 @@ protected:
 
   // Sever every remaining subscriber, then wait out any in-flight close().
   // Idempotent, teardown-only. Lock order matches the publisher fan-out (stream
-  // `mutex`, then each subscriber's state guard via detach()).
-  // spec: docs/spec/core-streams.md#eject-and-drain
+  // `mutex`, then each subscriber's state guard).
+  // spec: docs/spec/orchestration/core-streams.md#eject-and-drain
   void eject_all_and_drain() {
     {
       std::scoped_lock lock(mutex);
-      for (Subscriber<T> *sub : subscribers)
-        sub->detach();
-      subscribers.clear();
+      clear_subscribers();
     }
     while (closes_in_flight_.load(std::memory_order_acquire) != 0)
       std::this_thread::yield();
   }
 
-  Stream *subscribe(Subscriber<T> *subscriber) {
-    if (!subscriber)
-      return nullptr;
+  bool subscribe(Subscriber<T> *subscriber) {
+    std::scoped_lock lock(mutex);
     if (flag_terminate) {
       WARN("[%s] Subscribing an already terminated stream.", NAME.c_str());
-      subscriber->close(false);
-      return nullptr;
+      return false;
     }
-    std::scoped_lock lock(mutex);
+    auto state = subscriber->state.ref();
     subscribers.insert(subscriber);
-    if (!thread.joinable())
-      thread = std::thread(&Stream::thread_main, this);
+    try {
+      if (!thread.joinable())
+        thread = std::thread(&Stream::thread_main, this);
+    } catch (...) {
+      subscribers.erase(subscriber);
+      throw;
+    }
+    subscriber->accepted_ = true;
+    state->stream = this;
     unfreeze.notify_all();
-    return this;
+    return true;
   };
 
   void unsubscribe(Subscriber<T> *subscriber) {
@@ -130,13 +147,9 @@ protected:
     try {
       start();
     } catch (const std::exception &e) {
-      flag_terminate = true;
-      std::scoped_lock lock(mutex);
       crash(NAME + "::start crashed: " + e.what());
       return;
     } catch (...) {
-      flag_terminate = true;
-      std::scoped_lock lock(mutex);
       crash("Unknown exception at " + NAME + "::start");
       return;
     }
@@ -160,14 +173,14 @@ protected:
             if (ref->isActive())
               sub->push(item);
           } catch (Subscriber<T>::Unsubscribe) {
-            sub->close(false);
+            sub->close_from_stream();
             to_remove.push_back(sub);
           } catch (const std::exception &e) {
-            sub->close(false, TracedError::create(e));
+            sub->close_from_stream(TracedError::create(e));
             to_remove.push_back(sub);
           } catch (...) {
-            sub->close(false, TracedError::create(
-                                  "Unknown exception when pushing item"));
+            sub->close_from_stream(TracedError::create(
+                "Unknown exception when pushing item"));
             to_remove.push_back(sub);
           }
         }
@@ -194,10 +207,10 @@ protected:
   }
 
   void crash(std::string error_message) {
-    flag_terminate = true;
     auto error = TracedError::create(error_message);
     std::scoped_lock lock(mutex);
-    __clear_subscribers__(error);
+    flag_terminate = true;
+    clear_subscribers(error);
   }
 
   inline bool __activate__() { return !subscribers.empty() || flag_terminate; }
@@ -226,12 +239,9 @@ protected:
     VERBOSE("Stream<%s> [%p] terminated", type_name<T>().c_str(), this);
   }
 
-  typedef void (*OnClose)(void *hint);
-  std::function<void()> on_close;
-
-  void __clear_subscribers__(TracedError::Ptr error = nullptr) {
+  void clear_subscribers(const TracedError::Ptr &error = nullptr) {
     for (Subscriber<T> *sub : subscribers)
-      sub->close(false, error);
+      sub->close_from_stream(error);
     subscribers.clear();
   }
 };
@@ -242,55 +252,59 @@ protected:
 //    stream to pop only this subscriber.
 template <SmartPtrLike T> class Subscriber {
   friend class Stream<T>;
+  template <typename S, SmartPtrLike P, typename... Args>
+  friend Subscription<S> subscribeTo(Stream<P> *stream, Args &&...args);
 
 public:
   class State {
   public:
-    State() = delete;
-    inline State(Stream<T> *stream) : stream(stream) {}
     // Back-pointer to our stream; nulled on close/detach to notify removal.
-    Stream<T> *stream;
-    // Set by Stream::crash(); immutable once set, so it reads without the guard.
+    Stream<T> *stream = nullptr;
     TracedError::Ptr error = nullptr;
     inline bool isActive() const { return stream != nullptr && !error; }
   };
   Threading::Guard<State> state;
 
 private:
-  // Stream-side sever, called ONLY by Stream::eject_all_and_drain() (holding the
-  // stream `mutex` + this state guard). Nulls the back-pointer WITHOUT any
-  // derived close() hook — teardown-safe (no JS/N-API from env-cleanup). A later
-  // own close() then sees stream==nullptr and returns early.
-  // spec: docs/spec/core-streams.md#eject-and-drain
-  void detach() {
+  bool accepted_ = false;
+
+  void attach(Stream<T> *stream) {
+    if (!stream || !stream->subscribe(this))
+      onClose(nullptr);
+  }
+
+  // The stream holds its mutex and erases the entry itself. Keep the state
+  // lock through the hook, so the deleter cannot observe null and destroy the
+  // subscriber while this call is still accessing it.
+  void close_from_stream(const TracedError::Ptr &error = nullptr) {
     auto ref = state.ref();
+    if (!ref->stream)
+      return;
     ref->stream = nullptr;
+    ref->error = error;
+    onClose(error);
   }
 
 protected:
-  /*
-   * API exposed to stream object, called from stream thread.
-   * When push() is called, the subscriber is **guaranteed to be active**.
-   * i.e. close() will always remove the subscriber from the stream before
-   * setting the state to inactive.
-   */
+  Subscriber() = default;
+  virtual ~Subscriber() = default;
+
+  // The stream calls push only while the subscriber is active.
   virtual void push(const T &item) = 0;
 
+  // Called during native teardown as well as explicit close. It must not call
+  // into this subscriber's state, the stream or JS, or throw.
+  virtual void onClose(const TracedError::Ptr &) noexcept {}
+
 public:
-  /** Freeze the subscriber (null the stream, set the error), then unsubscribe.
-   *  Overrides MUST call this base FIRST — it guarantees the state is frozen
-   *  before any additional close code. `unsubscribe=false` is Stream-internal
-   *  (caller already holds the stream mutex / is erasing us).
-   *
-   *  Two rules are load-bearing and MUST NOT be undone:
-   *  - LOCK ORDER: freeze under the state guard, RELEASE it, THEN unsubscribe —
-   *    never hold the state guard across Stream::unsubscribe (opposite of the
-   *    fan-out order → deadlock).
-   *  - LIFETIME ORDER: bump closes_in_flight_ WHILE holding the state guard,
-   *    where `stream` is provably alive, so the drain keeps the mutex alive
-   *    across unsubscribe (destroyed-mutex EINVAL abort otherwise).
-   *  spec: docs/spec/core-streams.md#lock-order , #lifetime-order */
-  virtual void close(bool unsubscribe = true, TracedError::Ptr err = nullptr) {
+  // Result of the original subscription request. A consumer can check it
+  // before it starts draining a FIFO whose push may hold the state guard.
+  bool wasAccepted() const { return accepted_; }
+
+  // Pin the stream while holding the state guard. Release the guard before
+  // taking the stream mutex to match the lock order of push and shutdown.
+  // spec: docs/spec/orchestration/core-streams.md#lifetime-order
+  void close() {
     Stream<T> *stream;
     {
       auto ref = state.ref();
@@ -298,20 +312,20 @@ public:
         return;
       stream = ref->stream;
       ref->stream = nullptr;
-      ref->error = err;
-      if (unsubscribe)
-        stream->closes_in_flight_.fetch_add(1, std::memory_order_acq_rel);
-    } // release the state guard BEFORE reaching for the stream mutex (lock-order)
-    if (unsubscribe) {
-      stream->unsubscribe(this);
-      stream->closes_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+      stream->closes_in_flight_.fetch_add(1, std::memory_order_acq_rel);
     }
+    stream->unsubscribe(this);
+    stream->closes_in_flight_.fetch_sub(1, std::memory_order_acq_rel);
+    onClose(nullptr);
   }
 
-public:
   // Throw Unsubscribe from push() to unsubscribe self from stream.
   class Unsubscribe {};
-  Subscriber(Stream<T> *stream)
-      : state(stream ? stream->subscribe(this) : nullptr) {}
-  ~Subscriber() { close(); }
 };
+
+template <typename S, SmartPtrLike T, typename... Args>
+Subscription<S> subscribeTo(Stream<T> *stream, Args &&...args) {
+  Subscription<S> subscriber(new S(std::forward<Args>(args)...));
+  static_cast<Subscriber<T> *>(subscriber.get())->attach(stream);
+  return subscriber;
+}

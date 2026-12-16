@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 
 #include <type_name.h>
 #include <utils/debug.h>
@@ -124,21 +125,105 @@ template <typename R> class AsyncTask : public Napi::AsyncWorker {
   const std::string action;
   // const Napi::Value container;
   const Napi::Reference<Napi::Value> container;
-  const Napi::Promise::Deferred deferred;
+  napi_deferred deferred;
+  napi_value promise;
+  bool deferredConsumed = false;
   R result;
   std::string stacktrace;
+  std::string workError;
   AsyncTask(Napi::Env env, Task task, std::string action = "")
-      : Napi::AsyncWorker(env), env(env), task(task), container(),
-        deferred(Napi::Promise::Deferred::New(env)), action(action) {
+      : Napi::AsyncWorker(env), env(env), task(task), container(), action(action) {
+    const auto status = napi_create_promise(env, &deferred, &promise);
+    NAPI_THROW_IF_FAILED_VOID(env, status);
     if (!action.empty())
-      VERBOSE("%s  Requested : %s", NAME.c_str(), action.c_str())
-  };
+      VERBOSE("%s Requested: %s", NAME.c_str(), action.c_str());
+  }
   AsyncTask(const Napi::Value &container, Task task, std::string action = "")
       : Napi::AsyncWorker(container.Env()), env(container.Env()), task(task),
-        container(Napi::Persistent(container)),
-        deferred(Napi::Promise::Deferred::New(env)), action(action) {
+        container(Napi::Persistent(container)), action(action) {
+    const auto status = napi_create_promise(env, &deferred, &promise);
+    NAPI_THROW_IF_FAILED_VOID(env, status);
     if (!action.empty())
-      VERBOSE("%s  Requested: %s", NAME.c_str(), action.c_str())
+      VERBOSE("%s Requested: %s", NAME.c_str(), action.c_str());
+  }
+
+  // The parent can set Node's atomic stopping flag during any API call.
+  // Interpret raw statuses before constructing/reporting another JS error.
+  bool checked(napi_status status) {
+    if (status == napi_ok)
+      return true;
+    if (status == napi_cannot_run_js)
+      return false;
+    // Resolving a thenable can be interrupted after V8 consumes the deferred;
+    // Node reports generic_failure for that interrupted Maybe, not necessarily
+    // the usual shutdown sentinel. Check the lifecycle before treating it as
+    // an unexpected native API error.
+    if (status == napi_generic_failure && !canComplete())
+      return false;
+    if (status == napi_pending_exception) {
+      bool pending = false;
+      auto check = napi_is_exception_pending(env, &pending);
+      NAPI_FATAL_IF_FAILED(check, "AsyncTask", "napi_is_exception_pending");
+      // Node-API <10 uses this sentinel for a terminating environment.
+      if (!pending)
+        return false;
+      // Settlement consumes napi_deferred even when its return status fails.
+      // Leave a real pending exception for Node's callback boundary to report;
+      // retrying rejection here would dereference a freed deferred.
+      if (deferredConsumed)
+        return false;
+      napi_value error;
+      check = napi_get_and_clear_last_exception(env, &error);
+      NAPI_FATAL_IF_FAILED(check, "AsyncTask", "napi_get_and_clear_last_exception");
+      settle(error, false);
+      return false;
+    }
+    NAPI_FATAL_IF_FAILED(status, "AsyncTask", "completion API call");
+    return false;
+  }
+
+  void settle(napi_value value, bool resolve) {
+    deferredConsumed = true;
+    checked(resolve ? napi_resolve_deferred(env, deferred, value)
+                    : napi_reject_deferred(env, deferred, value));
+  }
+
+  bool canComplete() {
+    napi_value undefined;
+    if (!checked(napi_get_undefined(env, &undefined)))
+      return false;
+    bool equal;
+    // Uses the JS-entry preamble without running JS or private Node/V8 APIs.
+    // Cleanup hooks are too late: CleanupHandles first drains outstanding work.
+    return checked(napi_strict_equals(env, undefined, undefined, &equal));
+  }
+
+  void rejectNative(const char *message, const std::string &stack = "") {
+    if (!canComplete())
+      return;
+    napi_value text, error;
+    if (!checked(napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &text)) ||
+        !checked(napi_create_error(env, nullptr, text, &error)))
+      return;
+    if (!stack.empty()) {
+      napi_value original;
+      if (!checked(napi_get_named_property(env, error, "stack", &original)))
+        return;
+      size_t length = 0;
+      if (!checked(napi_get_value_string_utf8(env, original, nullptr, 0, &length)))
+        return;
+      std::string trace(length + 1, '\0');
+      if (!checked(napi_get_value_string_utf8(env, original, trace.data(),
+                                             trace.size(), &length)))
+        return;
+      trace.resize(length);
+      trace += "\n\n==== Native Stack ====\n" + stack;
+      napi_value fullStack;
+      if (!checked(napi_create_string_utf8(env, trace.data(), trace.size(), &fullStack)) ||
+          !checked(napi_set_named_property(env, error, "stack", fullStack)))
+        return;
+    }
+    settle(error, false);
   }
   void Execute() override {
     try {
@@ -147,55 +232,56 @@ template <typename R> class AsyncTask : public Napi::AsyncWorker {
       result = task();
       if (!action.empty())
         VERBOSE("%s  Completed: %s", NAME.c_str(), action.c_str());
+    } catch (const JS::ErrorBase &e) {
+      // ErrorBase::what() formats JS values; never call it on the pool thread.
+      stacktrace = e.stack;
+      workError = e.message;
     } catch (const std::exception &e) {
       stacktrace = Stacktrace::capture();
-      SetError(e.what());
+      workError = e.what();
     } catch (...) {
       stacktrace = Stacktrace::capture();
-      SetError("Unknown error");
+      workError = "Unknown error";
     }
-  }
-
-  void OnOK() override {
-    try {
-      Napi::HandleScope scope(env);
-      auto container =
-          this->container.IsEmpty() ? env.Undefined() : this->container.Value();
-      deferred.Resolve(convert(env, container, result));
-      if (!action.empty())
-        VERBOSE("%s Resolved  : %s", NAME.c_str(), action.c_str());
-      return;
-    } catch (JS::ErrorBase &e) {
-      deferred.Reject(e.error().Value());
-    } catch (const std::exception &e) {
-      deferred.Reject(JS::Error(env, e.what()).error().Value());
-    } catch (...) {
-      deferred.Reject(
-          JS::Error(env, "Unknown error occurred in OnOK()").error().Value());
-    }
-    WARN("%s Resolve %s Failed", NAME.c_str(), action.c_str());
-  }
-
-  void OnError(const Napi::Error &e) override {
-    try {
-      Napi::HandleScope scope(env);
-      deferred.Reject(injectNativeStack(e, stacktrace).Value());
-      if (!action.empty())
-        VERBOSE("%s   Rejected: %s", NAME.c_str(), action.c_str());
-      return;
-    } catch (const std::exception &e) {
-      ERROR("%s Exception occurred in OnError(): %s", NAME.c_str(), e.what());
-    } catch (...) {
-      ERROR("%s Unknown exception occurred in OnError()", NAME.c_str());
-    }
-    WARN("%s Reject %s Failed", NAME.c_str(), action.c_str());
   }
 
 public:
+  void OnWorkComplete(Napi::Env env, napi_status status) override {
+    // AsyncWorker's default completion invokes OnOK/OnError during teardown.
+    // Own destruction so every path releases result/captures after execution,
+    // including cancellation and a stop arriving during conversion.
+    std::unique_ptr<AsyncTask> owner(this);
+    if (status == napi_cancelled)
+      return;
+    Napi::HandleScope scope(env);
+    try {
+      if (!canComplete())
+        return;
+      if (!workError.empty()) {
+        rejectNative(workError.c_str(), stacktrace);
+        return;
+      }
+      auto target = container.IsEmpty() ? env.Undefined() : container.Value();
+      auto value = convert(env, target, result);
+      if (!canComplete())
+        return;
+      settle(value, true);
+    } catch (const Napi::Error &e) {
+      if (canComplete())
+        settle(e.Value(), false);
+    } catch (const JS::ErrorBase &e) {
+      rejectNative(e.message.c_str(), e.stack);
+    } catch (const std::exception &e) {
+      rejectNative(e.what());
+    } catch (...) {
+      rejectNative("Unknown error occurred in async completion");
+    }
+  }
+
   static inline Napi::Promise run(Napi::Env env, Task task,
                                   std::string action = "") {
     auto worker = new AsyncTask(env, task, action);
-    auto promise = worker->deferred.Promise();
+    auto promise = Napi::Promise(env, worker->promise);
     worker->Queue();
     return promise;
   }
@@ -204,7 +290,7 @@ public:
     if (container.IsUndefined() || container.IsNull())
       return run(container.Env(), task, action);
     auto worker = new AsyncTask(container, task, action);
-    auto promise = worker->deferred.Promise();
+    auto promise = Napi::Promise(container.Env(), worker->promise);
     worker->Queue();
     return promise;
   }

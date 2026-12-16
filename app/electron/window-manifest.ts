@@ -9,7 +9,7 @@
 // MAIN directly (not the store-hub — the orchestrator is dead at persist time
 // and unborn at consume time). `planFromManifest` (pure, unit-tested) enforces
 // the same invariants as the live window manager.
-// spec: docs/spec/windows.md#manifest
+// spec: docs/spec/application/windows.md#manifest
 
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";

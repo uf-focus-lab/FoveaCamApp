@@ -1,0 +1,64 @@
+@import "../../../../app/src/ui/controls.css";
+
+.ui-next {
+  --ui-bg: #191a1e;
+  --ui-panel: #222329;
+  --ui-surface: #2e3037;
+  --ui-hover: #3a3d46;
+  --ui-border: #474a54;
+  --ui-divider: #353840;
+  --ui-text: #f2f3f5;
+  --ui-muted: #a9aeb9;
+  --ui-accent: #8bb7ff;
+  --ui-primary: #2561ce;
+  --ui-selected: #283e62;
+  --ui-choice-fill: #909296;
+  --ui-focus: #99bdff;
+  --ui-danger: #ff9c9d;
+  --ui-success: #8ad7af;
+  --ui-warning: #efc07c;
+  color-scheme: dark;
+  color: var(--ui-text);
+  margin-block: 24px;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+}
+.ui-next[data-appearance="light"] {
+  --ui-bg: #f2f3f5;
+  --ui-panel: #fbfbfc;
+  --ui-surface: #e7e9ee;
+  --ui-hover: #dce0e7;
+  --ui-border: #aeb4bf;
+  --ui-divider: #d3d6de;
+  --ui-text: #1e2531;
+  --ui-muted: #545d6c;
+  --ui-accent: #2154a6;
+  --ui-primary: #2155b2;
+  --ui-selected: #dce8ff;
+  --ui-choice-fill: #646a73;
+  --ui-focus: #2359b9;
+  --ui-danger: #a62430;
+  --ui-success: #1b6946;
+  --ui-warning: #825016;
+  color-scheme: light;
+}
+.ui-next[data-density="standard"] {
+  --ui-control-height: 28px;
+  --ui-row-gap: 16px;
+}
+.ui-next button,
+.ui-next input,
+.ui-next select {
+  font: inherit;
+  color: inherit;
+}
+.ui-next :where(button, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+.ui-next button:disabled,
+.ui-next input:disabled {
+  opacity: .48;
+  cursor: default;
+}

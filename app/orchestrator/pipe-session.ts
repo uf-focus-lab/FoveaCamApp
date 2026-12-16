@@ -10,7 +10,7 @@
 // demand. Nothing per-frame passes through here. Compose is two-mode: camera/-rooted
 // (refcount, shared across windows) vs win/<windowId>/-rooted (window-owned,
 // exclusive). Broker + materializers + window hooks are injected.
-// spec: docs/spec/pipes.md#pipe-session
+// spec: docs/spec/orchestration/pipes.md#pipe-session
 
 import { defineSession, type ServerSession } from "./runtime.js";
 import type { Channel } from "@lib/orchestrator/protocol.js";

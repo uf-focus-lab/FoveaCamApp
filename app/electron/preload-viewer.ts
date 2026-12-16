@@ -11,7 +11,7 @@
 // to the main world via `window.postMessage` (ViewerWindow.vue listens on the DOM
 // `message` event). The engine itself is a MAIN-owned utilityProcess (Electron
 // renderers can't construct Node workers).
-// spec: docs/spec/viewer.md#topology
+// spec: docs/spec/application/viewer.md#topology
 import { ipcRenderer } from "electron";
 import { installBridge } from "./preload-bridge";
 

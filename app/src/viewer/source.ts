@@ -6,7 +6,7 @@
 //
 // `.fcap`/`.fovea` read layer (engine thread, core/Vue-free — moves bytes,
 // decode lives in decode.ts): indexed reader + streaming crash-recovery fallback.
-// spec: docs/spec/viewer.md#source
+// spec: docs/spec/application/viewer.md#source
 
 import { open, type FileHandle } from "node:fs/promises";
 import {

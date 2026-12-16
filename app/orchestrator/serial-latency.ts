@@ -9,7 +9,7 @@
 // lookahead; the disparity-scope session polls it and pushes imm.setParams({ delayMs }).
 // Gated by the GLOBAL serial_latency_comp key (default OFF); off / no controller / no
 // RTT samples = byte-identical fixed behavior. Vue-free; EMA is a pure unit-tested class.
-// spec: docs/spec/controller.md#serial-latency
+// spec: docs/spec/orchestration/controller.md#serial-latency
 
 import { read, subscribe } from "./store-hub.js";
 import { APP_CONFIG_PATH, DEFAULT_SERIAL_LATENCY_COMP } from "@lib/config-schema";

@@ -1,22 +1,80 @@
-# electron-builder configuration (first landed with A-11 — there was no
-# packaging config before; `npm run build` ran electron-builder on pure
-# defaults). Kept minimal: the load-bearing part this round is
-# `fileAssociations` for `.fovea` (docs/history/refactor/recorder-container.md §4);
-# a packaged-build verification pass is deferred (runtime handling — macOS
-# `open-file`, second-instance argv, File→Open Recording… — landed with it).
-#
-# NOTE: appId is a placeholder derived from the author domain (z-yx.cc) —
-# confirm before any signed/distributed build.
+# Schema pinned by electron-builder 26.18.1 in the workspace lockfile.
 appId: cc.z-yx.foveacam-duo
 productName: FoveaCam Duo
+copyright: Copyright © Yuxuan Zhang
 directories:
+  app: .dist/package
   output: .dist/pack
+  buildResources: assets
 files:
-  - ".dist/electron/**"
-  - ".dist/renderer/**"
-  - "package.json"
-fileAssociations:
-  - ext: fovea
-    name: FoveaCam Recording
-    description: FoveaCam Duo recording container (MCAP content)
-    role: Viewer
+  - .dist/electron/**
+  - .dist/renderer/**
+  - package.json
+  - LICENSE
+  - native-manifest.json
+asar: true
+asarUnpack:
+  - node_modules/core/**
+  - '**/*.node'
+  - '**/*.dylib'
+  - '**/*.so*'
+  - '**/*.dll'
+  - native-manifest.json
+npmRebuild: false
+extraResources:
+  - from: assets
+    to: icons
+    filter: [icon.png, icon.ico]
+  - from: .dist/package/native-resources
+    to: native
+artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
+mac:
+  target: [dmg, zip]
+  icon: assets/icon.icns
+  category: public.app-category.photography
+  identity: null
+  # Typed declarations live here because builder 26 fileAssociations emits only
+  # extension-based entries. Keep persisted UTI names from the former Dev shim.
+  extendInfo:
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: FoveaCam Recording
+        CFBundleTypeRole: Viewer
+        CFBundleTypeIconFile: icon.icns
+        CFBundleTypeExtensions: [fcap]
+        LSItemContentTypes: [app.foveacam.fcap]
+        LSHandlerRank: Owner
+      - CFBundleTypeName: FoveaCam Legacy Recording
+        CFBundleTypeRole: Viewer
+        CFBundleTypeIconFile: icon.icns
+        CFBundleTypeExtensions: [fovea]
+        LSItemContentTypes: [app.foveacam.fovea]
+        LSHandlerRank: Alternate
+    UTExportedTypeDeclarations:
+      - UTTypeIdentifier: app.foveacam.fcap
+        UTTypeDescription: FoveaCam Recording
+        UTTypeConformsTo: [public.data]
+        UTTypeIconFile: icon.icns
+        UTTypeTagSpecification:
+          public.filename-extension: [fcap]
+      - UTTypeIdentifier: app.foveacam.fovea
+        UTTypeDescription: FoveaCam Legacy Recording
+        UTTypeConformsTo: [public.data]
+        UTTypeIconFile: icon.icns
+        UTTypeTagSpecification:
+          public.filename-extension: [fovea]
+linux:
+  target: [tar.gz]
+  icon: assets/icons
+  category: AudioVideo
+  fileAssociations: &recording-associations
+    - ext: [fcap, fovea]
+      name: FoveaCam Recording
+      description: FoveaCam recording container
+      role: Viewer
+win:
+  target: [nsis, zip]
+  icon: assets/icon.ico
+  fileAssociations: *recording-associations
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

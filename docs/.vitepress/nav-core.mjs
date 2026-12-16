@@ -21,6 +21,20 @@ import path from 'node:path';
 
 const IGNORED_DIRS = new Set(['.vitepress', 'node_modules', '.git']);
 const INDEX_BASENAMES = new Set(['readme', 'index']); // case-insensitive
+const PUBLIC_GROUPS = {
+  manual: [
+    ['getting-started', 'Getting Started'],
+    ['workflows', 'Standard Workflows'],
+  ],
+  spec: [
+    ['arch', 'Architecture'],
+    ['orchestration', 'Orchestration Interface'],
+    ['controller', 'MCU Controller'],
+    ['application', 'User-Facing Application Logic'],
+  ],
+};
+const PUBLIC_SECTIONS = Object.keys(PUBLIC_GROUPS);
+const ROUND_NAME = /^\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** Title-case a directory / file basename: "serial-protocol" -> "Serial Protocol". */
 export function titleCase(name) {
@@ -55,6 +69,20 @@ export function firstHeading(absFile) {
 
 function isIndexFile(basename) {
   return INDEX_BASENAMES.has(basename.replace(/\.md$/i, '').toLowerCase());
+}
+
+function roundNavigationOrder(absFile) {
+  let text;
+  try {
+    text = fs.readFileSync(absFile, 'utf8');
+  } catch {
+    return Infinity;
+  }
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!frontmatter) return Infinity;
+  if (/^roundNav:[ \t]*false[ \t]*\r?$/m.test(frontmatter[1])) return null;
+  const order = /^roundNavOrder:[ \t]*(\d+)[ \t]*\r?$/m.exec(frontmatter[1]);
+  return order ? Number(order[1]) : Infinity;
 }
 
 /** Clean VitePress link for a markdown file, relative to srcDir. */
@@ -105,7 +133,7 @@ function readChildren(absDir) {
 }
 
 /** Recursively build sidebar items for a directory. */
-function buildDirItems(srcDir, absDir) {
+function buildDirItems(srcDir, absDir, configuredGroups) {
   const { files, dirs } = readChildren(absDir);
   const items = [];
   // Pages first (README/index leads).
@@ -116,18 +144,22 @@ function buildDirItems(srcDir, absDir) {
     });
   }
   // Then nested directories as collapsible groups (mirrors the tree).
-  for (const d of dirs) {
-    const group = {
-      text: titleCase(d.name),
-      collapsed: false, // rendered as an expanded-but-collapsible group
-      items: buildDirItems(srcDir, d.abs),
-    };
-    // If the subdir has its own README/index, link the group header to it.
-    const idx = fs
-      .readdirSync(d.abs)
-      .find((n) => isIndexFile(n) && n.toLowerCase().endsWith('.md'));
-    if (idx) group.link = toLink(srcDir, path.join(d.abs, idx));
-    items.push(group);
+  const groups = configuredGroups
+    ? configuredGroups.flatMap(([name, text]) => {
+        const dir = dirs.find((entry) => entry.name === name);
+        return dir ? [{ ...dir, text }] : [];
+      })
+    : dirs.map((dir) => ({ ...dir, text: titleCase(dir.name) }));
+  for (const { abs, text } of groups) {
+    const children = buildDirItems(srcDir, abs);
+    const indexLink = '/' + path.relative(srcDir, abs).split(path.sep).join('/') + '/';
+    const index = children.find((item) => item.link === indexLink);
+    items.push({
+      text,
+      collapsed: false,
+      ...(index && { link: index.link }),
+      items: children.filter((item) => item !== index),
+    });
   }
   return items;
 }
@@ -153,16 +185,47 @@ function sectionLandingLink(srcDir, absDir) {
   return null;
 }
 
+/** An explicitly ordered directory index opts a group into round navigation. */
+function buildRoundItems(srcDir, absDir) {
+  const { files, dirs } = readChildren(absDir);
+  const items = files
+    .filter((file) => !isIndexFile(file.name))
+    .map((file) => ({
+      order: roundNavigationOrder(file.abs),
+      text: firstHeading(file.abs) || titleCase(file.name.replace(/\.md$/i, '')),
+      link: toLink(srcDir, file.abs),
+    }))
+    .filter(({ order }) => order !== null);
+
+  for (const dir of dirs) {
+    const index = path.join(dir.abs, 'index.md');
+    const order = roundNavigationOrder(index);
+    if (!Number.isFinite(order)) continue;
+    items.push({
+      order,
+      text: firstHeading(index) || titleCase(dir.name),
+      link: toLink(srcDir, index),
+      collapsed: false,
+      items: buildRoundItems(srcDir, dir.abs),
+    });
+  }
+
+  return items.sort((a, b) => a.order === b.order ? 0 : a.order < b.order ? -1 : 1)
+    .map(({ order: _order, ...item }) => item);
+}
+
 /**
  * Public: scan the whole docs tree and derive nav + sidebar.
  * @param {string} srcDir absolute path to the docs root
+ * @param {{includeRounds?: boolean}} options
  * @returns {{ sections: {name:string,link:string}[], nav: any[], sidebar: Record<string, any[]> }}
  */
-export function buildAutoNav(srcDir) {
+export function buildAutoNav(srcDir, { includeRounds = false } = {}) {
   const top = fs
     .readdirSync(srcDir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && !IGNORED_DIRS.has(e.name) && !e.name.startsWith('.'))
     .map((e) => e.name)
+    .filter((name) => name !== 'internal' && name !== 'analysis' && name !== 'public')
     .filter((name) => hasMarkdown(path.join(srcDir, name))) // skip code-only dirs (e.g. schema/)
     .sort((a, b) => a.localeCompare(b));
 
@@ -170,13 +233,55 @@ export function buildAutoNav(srcDir) {
   const sidebar = {};
   const sections = [];
 
-  for (const name of top) {
+  const orderedSections = [
+    ...PUBLIC_SECTIONS.filter((name) => top.includes(name)),
+    ...top.filter((name) => !PUBLIC_SECTIONS.includes(name)),
+  ];
+  for (const name of orderedSections) {
     const abs = path.join(srcDir, name);
     const link = sectionLandingLink(srcDir, abs);
     if (!link) continue;
-    nav.push({ text: titleCase(name), link });
-    sidebar['/' + name + '/'] = buildDirItems(srcDir, abs);
+    if (Object.hasOwn(PUBLIC_GROUPS, name)) nav.push({ text: titleCase(name), link });
+    sidebar['/' + name + '/'] = buildDirItems(srcDir, abs, PUBLIC_GROUPS[name]);
     sections.push({ name, link });
+  }
+
+  if (fs.existsSync(path.join(srcDir, 'downloads.md'))) {
+    nav.push({ text: 'Downloads', link: '/downloads' });
+  }
+
+  if (includeRounds) {
+    const internal = path.join(srcDir, 'internal');
+    const rounds = fs.existsSync(internal)
+      ? fs.readdirSync(internal, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && ROUND_NAME.test(entry.name))
+        .map((entry) => entry.name)
+        .sort((a, b) => b.localeCompare(a))
+        .flatMap((name) => {
+          const dir = path.join(internal, name);
+          const index = path.join(dir, 'index.md');
+          if (!fs.existsSync(index)) return [];
+          const title = firstHeading(index) || titleCase(name.slice(11));
+          const items = buildRoundItems(srcDir, dir);
+          return [{ text: `${name.slice(0, 10)} · ${title}`, link: toLink(srcDir, index), items }];
+        })
+      : [];
+
+    if (fs.existsSync(path.join(internal, 'index.md'))) {
+      nav.push({
+        text: 'Rounds',
+        activeMatch: '^/internal/',
+        items: [
+          { text: 'All rounds', link: '/internal/' },
+          ...rounds.map(({ text, link }) => ({ text, link })),
+        ],
+      });
+      const groupsFor = (link) => rounds.map((round) => ({ ...round, collapsed: round.link !== link }));
+      sidebar['/internal/'] = groupsFor();
+      // VitePress reinitializes its sidebar when the config differs between routes.
+      // Matching the round prefix also covers reports linked from feature pages.
+      for (const round of rounds) sidebar[round.link] = groupsFor(round.link);
+    }
   }
 
   return { sections, nav, sidebar };

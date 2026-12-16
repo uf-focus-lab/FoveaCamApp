@@ -13,16 +13,17 @@
 // port: left = GPIO9 bits 4/5/6, right = GPIO7 bits 11/1/2 — checked at
 // begin()), the left and right stores of an edge are issued back to back, so
 // both mirrors' frames go out in the same window and the final (APPLY_IREG)
-// falling edge of both buses lands within a few CPU cycles. Why not FlexIO:
-// the FlexIO_t4 library is a third-party (KurtE) library, not part of the
-// Teensyduino core PlatformIO ships, it has no 24-bit-frame SPI mode, and two
-// instances would still need a lockstep start for the shared update instant;
-// a bit-bang needs no extra dependency, is fully host-simulated (the sim
-// decodes the real pin waveform), and at 10 MHz costs ~10 us of loop time
-// per two-mirror update. Pins are FlexIO-capable, so FlexIO stays an option.
+// falling edge of both buses lands within a few CPU cycles. The installed
+// Teensyduino FlexIO_t4 library supports 24-bit words and DMA; selecting a
+// hardware transport still requires independent dual-bus resource ownership,
+// four per-word SYNC windows, completion/abort guarantees, pad preservation,
+// and measured phase alignment. The separate FlexIO preparation sketch checks
+// resources and descriptors without muxing pins or arming DMA. Production
+// remains this synchronous 10 MHz driver pending hardware qualification.
 
 #pragma once
 #include "Global.h"
+#include "MEMS.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -143,7 +144,8 @@ constexpr size_t MAX_FRAMES = 8;
 // the lanes' GPIO registers (Board::init() must have run); every call
 // re-asserts the idle levels before its first edge and re-derives the edge
 // schedule from the live CPU clock.
-void transmit(const uint32_t *left, const uint32_t *right, size_t n);
+void transmit(const uint32_t *left, const uint32_t *right, size_t n,
+              AppliedHook applied = nullptr, void *context = nullptr);
 
 } // namespace Bus
 

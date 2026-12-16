@@ -10,7 +10,7 @@
 // graph row + meter, and polls stats + frame notices on a low-rate timer.
 // Pure parts (stats fold, extras dispatch) are exported + unit-tested; the native
 // seam is injected so vitest never loads core.
-// spec: docs/spec/capture-recording.md#recorder-node
+// spec: docs/spec/orchestration/capture-recording.md#recorder-node
 
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -20,6 +20,8 @@ import { report } from "./diagnostics.js";
 import { FreqMeter } from "@lib/util/rolling";
 import type { StreamType, ContainerDtype } from "@lib/orchestrator/graph-contract.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
+import { startRecordingTelemetry } from "./external-telemetry.js";
+import type { InstanceTelemetryClient } from "../lib/telemetry/instance.js";
 import {
   FOVEA_EXTENSION,
   FOVEA_PROFILE,
@@ -37,6 +39,9 @@ import {
   TELEMETRY_SCHEMA_NAME,
   TELEMETRY_SCHEMA_DATA,
   TELEMETRY_MESSAGE_ENCODING,
+  EXTERNAL_TELEMETRY_RECORDING_TOPIC,
+  EXTERNAL_TELEMETRY_RECORDING_SCHEMA,
+  EXTERNAL_TELEMETRY_RECORDING_SCHEMA_DATA,
   JSON_SCHEMA_ENCODING,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_QUEUED_FRAMES,
@@ -250,6 +255,7 @@ export interface RecorderNative {
     descriptorEncoding: string;
     telemetryEncoding: string;
     telemetryTopic: string;
+    externalTelemetry?: { topic: string; schemaName: string; schemaData: string };
   }): number;
   addStream(
     handle: number,
@@ -263,6 +269,7 @@ export interface RecorderNative {
   removeDataStream(handle: number, name: string): void;
   postData(handle: number, name: string, payloadJson: string): void;
   appendTelemetry(handle: number, seq: number, logTimeNs: bigint, payloadJson: string): void;
+  appendExternalTelemetry?(handle: number, payloadJson: string): boolean;
   takeNotices(handle: number): FrameNotice[];
   stats(handle: number): Record<string, StreamCounters>;
   finalize(handle: number, durationSec: number): Promise<NativeFinalizeStats>;
@@ -362,10 +369,19 @@ export interface RecorderNodeOptions {
   cameraMatrix?: Record<string, unknown>;
   /** Per-frame extras callback (optional). */
   onFrame?: OnRecordedFrame;
+  /** Post-write identity notices, including the final native drain. Consumers
+   *  reconcile these best-effort notices with the final per-stream counts. */
+  onWritten?: (notice: FrameNotice) => void;
+  /** A trigger already logged at cutoff may still be reading out on a camera. */
+  awaitingReadout?: () => boolean;
+  /** Identity of the embedded journal, stored in the session metadata. */
+  visitJournal?: { schema: string; recordingId: string; runId: string };
   /** The streams `onFrame` can actually return extras for. The brick
    *  produces a per-frame notice (and the host invokes `onFrame`) ONLY for
    *  these. Omit ⇒ every stream posts notices (backward-compatible). */
   extrasStreams?: string[];
+  /** A recording-start selection. The native node owns the watch lifetime. */
+  externalTelemetry?: { client: InstanceTelemetryClient; topics: readonly string[] };
   /** Test seam: the native recorder surface (default: `core.Recorder`). */
   native?: RecorderNative;
   /** mcap chunk threshold (default DEFAULT_CHUNK_BYTES). */
@@ -440,6 +456,10 @@ export function channelMetadata(spec: RecorderPipeConnection["spec"]): Record<st
   };
 }
 
+export function recordingFilePath(path: string): string {
+  return resolve(path.endsWith(FOVEA_EXTENSION) ? path : path + FOVEA_EXTENSION);
+}
+
 /**
  * Create the recorder node. Connects every named pipe, creates the native
  * recorder brick + taps, registers the `recorder/<session>` graph row (+
@@ -455,19 +475,21 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     timestamp,
     onFrame,
     extrasStreams,
+    externalTelemetry,
     chunkBytes = DEFAULT_CHUNK_BYTES,
     maxQueuedFrames = DEFAULT_MAX_QUEUED_FRAMES,
     pollMs = 250,
     finalizeDeadlineMs = 30_000,
   } = options;
   const native = options.native ?? defaultNative();
+  const external = externalTelemetry?.topics.length ? externalTelemetry : undefined;
+  if (external && !native.appendExternalTelemetry)
+    throw new Error("Native recorder does not support external telemetry");
   // Default (no list): every stream posts notices — backward compatible.
   const wantsExtras = (name: string): boolean =>
     extrasStreams === undefined || extrasStreams.includes(name);
 
-  const filePath = path.endsWith(FOVEA_EXTENSION)
-    ? resolve(path)
-    : resolve(`${path}${FOVEA_EXTENSION}`);
+  const filePath = recordingFilePath(path);
 
   // --- connect every INITIAL named pipe (refcount++ → gate → producer runs) --
   // `connections` is keyed by stream name so churn (add/remove) can release
@@ -523,7 +545,11 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       sessionMetaName: SESSION_METADATA_NAME,
       wideCameraMetaName: WIDE_CAMERA_METADATA_NAME,
       finalizeMetaName: FINALIZE_METADATA_NAME,
-      session: { timestamp, app: FOVEA_LIBRARY },
+      session: {
+        timestamp, app: FOVEA_LIBRARY,
+        ...(options.visitJournal ? { visitJournal: JSON.stringify(options.visitJournal) } : {}),
+        ...(external ? { externalTelemetryTopics: JSON.stringify(external.topics) } : {}),
+      },
       ...(cameraMatrix ? { cameraMatrix } : {}),
       rawFrameSchemaName: RAW_FRAME_SCHEMA_NAME,
       rawFrameSchemaData: RAW_FRAME_SCHEMA_DATA,
@@ -536,6 +562,11 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       descriptorEncoding: DESCRIPTOR_MESSAGE_ENCODING,
       telemetryEncoding: TELEMETRY_MESSAGE_ENCODING,
       telemetryTopic: TELEMETRY_TOPIC,
+      ...(external ? { externalTelemetry: {
+        topic: EXTERNAL_TELEMETRY_RECORDING_TOPIC,
+        schemaName: EXTERNAL_TELEMETRY_RECORDING_SCHEMA,
+        schemaData: EXTERNAL_TELEMETRY_RECORDING_SCHEMA_DATA,
+      } } : {}),
     });
   } catch (err) {
     // Build failure unwind: never leave a connected pipe behind a throw —
@@ -584,6 +615,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     // stream+seq, co-clocked via the owning frame's logTimeNs). The frame is
     // ALREADY written natively; this never blocks it.
     for (const notice of native.takeNotices(handle)) {
+      options.onWritten?.(notice);
       dispatchFrame(
         onFrame,
         (m) => native.appendTelemetry(handle, m.seq, m.logTimeNs, m.payload),
@@ -612,6 +644,14 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   }
 
   const startedAt = performance.now();
+  let externalDropped = 0;
+  const stopExternalTelemetry = external && startRecordingTelemetry(external.client, external.topics, document => {
+    try {
+      if (!native.appendExternalTelemetry!(handle, JSON.stringify(document))) externalDropped++;
+    } catch (error) {
+      report(id, "External telemetry write failed: " + String(error), "warning");
+    }
+  });
   let stopped = false;
   return {
     id,
@@ -658,6 +698,10 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       stopped = true;
       finalizing = true;
       clearInterval(pollTimer);
+      if (stopExternalTelemetry) {
+        await stopExternalTelemetry();
+        if (externalDropped) report(id, "Dropped " + externalDropped + " external telemetry documents", "warning");
+      }
       const durationSec = (performance.now() - startedAt) / 1000;
       // The deadline/failure sentinel carries `truncated: true` so the recording
       // service can surface it instead of publishing a clean stop.
@@ -667,10 +711,15 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
         bytes: 0,
         truncated: true,
       };
-      // One final drain BEFORE finalize so extras for the last written frames
-      // still ride along (the brick refuses admissions after beginFinalize).
+      // Native finalize detaches the camera taps. Poll in-flight readouts
+      // here while the writer can still admit their frames and extras.
       try {
         pollOnce();
+        const deadline = performance.now() + 100;
+        while (options.awaitingReadout?.() && performance.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 1));
+          pollOnce();
+        }
       } catch {
         /* stats/notices are best-effort on the way down */
       }
@@ -720,8 +769,15 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       // frame the finalize drain wrote.
       try {
         uiStats = foldStreamStats(meter, folds, native.stats(handle));
-      } catch {
-        /* best-effort on the way down */
+        // Extras are sealed at finalize. These last identities may still be
+        // used by a separate sidecar until the native handle is destroyed.
+        if (options.onWritten && !stats.truncated)
+          for (const notice of native.takeNotices(handle)) options.onWritten(notice);
+      } catch (error) {
+        if (options.onWritten) {
+          report(id, `Failed to drain frame identities: ${String(error)}`);
+          uiStats = {};
+        }
       }
       try {
         native.destroy(handle);

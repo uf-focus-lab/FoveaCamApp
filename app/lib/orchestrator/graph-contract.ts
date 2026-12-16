@@ -9,7 +9,7 @@
 // (= their output stream id), connections are EDGES carrying stream type + flow.
 // Two id roots (camera/<serial> refcounted bricks, win/<windowId> composed nodes),
 // optional @<PixelFormat> modifier for a simultaneous second format.
-// spec: docs/spec/orchestrator-protocol.md#graph-contract
+// spec: docs/spec/orchestration/orchestrator-protocol.md#graph-contract
 
 import type { Dtype } from "../../../docs/schema/pixel-formats.js";
 import type { WorkloadSnapshot } from "./stats.js";
@@ -199,7 +199,7 @@ export const nodeId = {
   /** RGBA8 converted preview pipe. */
   convert: (serial: string): string => `camera/${serial}/convert`,
   /** Per-frame VERTICAL FLIP pipe chained on the convert pipe (MirrorLink's
-   *  triangle scan, docs/spec/mirror-link.md#triangle-flip) — nests under
+   *  triangle scan, docs/spec/application/mirror-link.md#triangle-flip) — nests under
    *  /convert/ because that IS its input. */
   flip: (serial: string): string => `camera/${serial}/convert/flip`,
   /** Undistorted stream pipe. */

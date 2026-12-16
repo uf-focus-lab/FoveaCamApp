@@ -8,9 +8,10 @@
 // `exists` + PATH, unit-tested); `resolveFfmpeg` binds the real fs.
 // GOTCHA: a Finder-launched Electron app inherits launchd's minimal PATH (no
 // /opt/homebrew/bin), so we search PATH *plus* the well-known install locations.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 /** Well-known non-PATH install prefixes (spec 1). Ordered by prevalence on
  *  macOS: Apple-silicon Homebrew, Intel Homebrew / older, MacPorts. */
@@ -29,9 +30,10 @@ export function resolveFfmpegPath(
   common: readonly string[] = COMMON_FFMPEG_PATHS,
   sep = ":",
   binary = "ffmpeg",
+  bundled?: string,
 ): string | null {
   const seen = new Set<string>();
-  const candidates: string[] = [];
+  const candidates: string[] = bundled ? [bundled] : [];
   for (const dir of (pathEnv ?? "").split(sep)) {
     if (!dir) continue;
     const p = dir.endsWith("/") ? dir + binary : `${dir}/${binary}`;
@@ -51,5 +53,10 @@ export function resolveFfmpegPath(
 /** Resolve ffmpeg against the real process env + fs. Returns the absolute path
  *  or null (the export entry point then shows the "ffmpeg missing" hint). */
 export function resolveFfmpeg(): string | null {
-  return resolveFfmpegPath(process.env.PATH, existsSync);
+  const binary = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  // Packaged utility processes inherit resourcesPath from Electron. Prefer the
+  // checked, shipped binary so Finder/minimal-PATH launches have video export.
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const bundled = resources ? join(resources, "native", "ffmpeg", binary) : undefined;
+  return resolveFfmpegPath(process.env.PATH, existsSync, COMMON_FFMPEG_PATHS, delimiter, binary, bundled);
 }

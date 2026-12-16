@@ -118,9 +118,10 @@ ClockCal estimateLatchOffset(const std::vector<LatchSample> &samples,
  *  global mutex so initial bursts never overlap bus-wide. Drift passes and
  *  the manual `calibrateClock` trigger run per-device-guarded only. Throws
  *  Arv::Error when the camera lacks the latch features (first roundtrip);
- *  nothing is stored on failure. */
+ *  nothing is stored on failure. The owner can preserve an already stable
+ *  calibration when a refresh reports excessive jitter. */
 ClockCal calibrateCameraClock(const Camera &camera, int n = 10,
-                              bool initial = false);
+                              bool initial = false, bool keepStable = false);
 
 /** Drift re-calibration period of the owner thread (a burst is ~n control
  *  roundtrips ≈ tens of ms — far too long for the capture thread at frame

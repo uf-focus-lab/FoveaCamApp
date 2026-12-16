@@ -1,3 +1,6 @@
+#ifdef _WIN32
+#include "ShmWindows.h"
+#endif
 // ------------------------------------------------------
 // Copyright (c) 2025 Yuxuan Zhang, zhangyuxuan@ufl.edu
 // This source code is licensed under the MIT license.
@@ -11,7 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
+
 #include <fstream>
 #include <fcntl.h>
 #include <iomanip>
@@ -20,9 +23,13 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <sys/mman.h>
+
 #include <unordered_map>
+#ifndef _WIN32
+#include <dirent.h>
+#include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #include "napi-helper.h"
 
@@ -41,11 +48,15 @@ uint32_t fnv1a32(const std::string &s) {
 std::string segmentName(const std::string &key, uint32_t generation) {
   std::ostringstream ss;
   ss << "/fv." << key << ".g" << generation;
+#ifdef _WIN32
+  return uniqueWindowsSegmentName(ss.str());
+#else
   const auto name = ss.str();
   if (name.size() > 31)
     throw std::runtime_error("SHM segment name exceeds 31 characters: " +
                              name);
   return name;
+#endif
 }
 
 std::string base36(uint32_t value) {
@@ -78,6 +89,13 @@ std::string errnoMessage(const std::string &action, const std::string &name) {
   return action + " " + name + ": " + std::strerror(errno);
 }
 
+#ifdef _WIN32
+// Named file mappings disappear after their final view/handle closes. There is
+// no namespace unlink/sweep, and no persistent manifest to grow on Windows.
+void recordSegmentName(const std::string &) {}
+int sweepManifest() { return 0; }
+int sweepDirectory(const char *) { return 0; }
+#else
 std::string manifestPath() {
   const char *tmp = std::getenv("TMPDIR");
   std::ostringstream ss;
@@ -130,6 +148,8 @@ int sweepDirectory(const char *path) {
   closedir(dir);
   return count;
 }
+
+#endif
 
 std::vector<int> shapeFromValue(const Napi::Value &value) {
   const auto shape = convert<std::vector<int>>(value);

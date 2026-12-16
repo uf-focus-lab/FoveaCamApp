@@ -14,10 +14,15 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
+
 #include <stdexcept>
+#ifdef _WIN32
+#include "ShmWindows.h"
+#else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 namespace ShmRing {
 namespace {
@@ -29,6 +34,37 @@ std::string errnoMessage(const char *action, const std::string &name) {
 } // namespace
 
 ReadMapping::ReadMapping(const std::string &name) {
+#ifdef _WIN32
+  const auto osName = windowsMappingName(name);
+  handle_ = OpenFileMappingA(FILE_MAP_READ, FALSE, osName.c_str());
+  if (!handle_)
+    throw std::runtime_error(windowsMappingError("OpenFileMapping", name));
+  // Map the entire object. The kernel validates its actual size; header fields
+  // are checked before any slot pointer is formed.
+  mapping_ = MapViewOfFile(handle_, FILE_MAP_READ, 0, 0, 0);
+  if (!mapping_) {
+    const auto message = windowsMappingError("MapViewOfFile", name);
+    close();
+    throw std::runtime_error(message);
+  }
+  MEMORY_BASIC_INFORMATION region{};
+  const auto *h = static_cast<const SegmentHeader *>(mapping_);
+  if (!VirtualQuery(mapping_, &region, sizeof(region)) ||
+      region.RegionSize < alignUp(sizeof(SegmentHeader), PAGE_ALIGN) ||
+      std::memcmp(h->magic, MAGIC, sizeof(MAGIC)) != 0 ||
+      h->layoutVersion != LAYOUT_VERSION || h->slotCount < 1 ||
+      h->slotCount > MAX_SLOT_COUNT || h->slotStride == 0 ||
+      h->slotStride >
+          (region.RegionSize - alignUp(sizeof(SegmentHeader), PAGE_ALIGN)) /
+              h->slotCount ||
+      h->dataOffset < sizeof(SlotHeader) || h->dataOffset > h->slotStride ||
+      h->slotBytes > h->slotStride - h->dataOffset) {
+    close();
+    throw std::runtime_error("Invalid Fovea SHM segment header");
+  }
+  mappingSize_ =
+      alignUp(sizeof(SegmentHeader), PAGE_ALIGN) + h->slotStride * h->slotCount;
+#else
   fd_ = shm_open(name.c_str(), O_RDONLY, 0);
   if (fd_ < 0)
     throw std::runtime_error(errnoMessage("shm_open", name));
@@ -61,11 +97,22 @@ ReadMapping::ReadMapping(const std::string &name) {
     fd_ = -1;
     throw std::runtime_error(errnoMessage("mmap", name));
   }
+#endif
 }
 
 ReadMapping::~ReadMapping() { close(); }
 
 void ReadMapping::close() {
+#ifdef _WIN32
+  if (mapping_) {
+    UnmapViewOfFile(mapping_);
+    mapping_ = nullptr;
+  }
+  if (handle_) {
+    CloseHandle(handle_);
+    handle_ = nullptr;
+  }
+#else
   if (mapping_) {
     munmap(mapping_, mappingSize_);
     mapping_ = nullptr;
@@ -74,6 +121,7 @@ void ReadMapping::close() {
     ::close(fd_);
     fd_ = -1;
   }
+#endif
 }
 
 const SegmentHeader *ReadMapping::header() const {

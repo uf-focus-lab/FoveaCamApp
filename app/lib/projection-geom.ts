@@ -10,7 +10,7 @@
 // Point2d/Point3d (type-only imports, no core/ at runtime): the single source of truth for
 // the pinhole marker model (obj-space corners, bilinear interpolation, relative→absolute
 // placement, rotate-and-perspective-project). Do NOT duplicate these — import from here.
-// spec: docs/spec/calibration.md#projection-geom
+// spec: docs/spec/application/calibration.md#projection-geom
 
 import type { Point2d, Point3d, Size } from "core/Geometry";
 

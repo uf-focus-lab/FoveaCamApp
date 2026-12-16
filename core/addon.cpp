@@ -3,10 +3,10 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+#include "Platform.h"
 #include <cstdlib>
 #include <napi.h>
 #include <thread>
-#include <unistd.h>
 
 #include "CoreObject.h"
 #include "Dispatcher.h"
@@ -241,7 +241,7 @@ static Object init(Env env, Object exports) {
     // frames are cv::flip(…, 0)'d (rows reversed) iff matched (nearest anchor
     // EDGE — tStart or tEnd — within toleranceNs, PairStream root rule) to a
     // marker anchor marked `flip`. Probe rows are all Numbers (JSON-safe).
-    // docs/spec/core-streams.md#flip-stream
+    // docs/spec/orchestration/core-streams.md#flip-stream
     Aravis.Set("attachFlipPipe",
                Function::New<Arv::attachFlipPipe>(env, "attachFlipPipe"));
     Aravis.Set("pushFlipAnchor",

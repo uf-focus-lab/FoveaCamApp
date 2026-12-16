@@ -52,6 +52,24 @@ export const TELEMETRY_SCHEMA_DATA = JSON.stringify({
     "Correlate with the frame by stream+seq (or logTime).",
 });
 
+export const EXTERNAL_TELEMETRY_RECORDING_TOPIC = "external_telemetry";
+export const EXTERNAL_TELEMETRY_RECORDING_SCHEMA = "fovea.external_telemetry.v1";
+export const EXTERNAL_TELEMETRY_RECORDING_SCHEMA_DATA = JSON.stringify({
+  type: "object",
+  required: ["version", "kind", "topic", "instanceId", "observedAtSteadyNs"],
+  properties: {
+    version: { const: 1 },
+    kind: { enum: ["seed", "entry", "clear", "gap", "unavailable"] },
+    topic: { type: "string" },
+    instanceId: { type: "string" },
+    observedAtSteadyNs: { type: "string", pattern: "^[0-9]+$" },
+    epoch: { type: "string" },
+    through: { type: "number" },
+    entry: { type: ["object", "null"] },
+    error: { type: "string" },
+  },
+});
+
 export const DESCRIPTOR_SCHEMA_DATA = JSON.stringify({
   description:
     "Multi-fovea target descriptor: {tNs, bbox:{x,y,width,height}, " +

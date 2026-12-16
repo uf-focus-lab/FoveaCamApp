@@ -121,6 +121,7 @@ declare module "core" {
             descriptorEncoding: string;
             telemetryEncoding: string;
             telemetryTopic: string;
+            externalTelemetry?: { topic: string; schemaName: string; schemaData: string };
         }
         /** Open the container (session/wide-camera metadata + telemetry channel
          *  written up front), spawn the writer thread. Returns the handle. */
@@ -140,6 +141,8 @@ declare module "core" {
         function addDataStream(handle: number, name: string): void;
         function removeDataStream(handle: number, name: string): void;
         function postData(handle: number, name: string, payloadJson: string): void;
+        /** Opt-in external channel, timestamped at native monotonic admission. */
+        function appendExternalTelemetry(handle: number, payloadJson: string): boolean;
         /** Telemetry extras: one doc on the telemetry channel with the
          *  OWNING frame's seq + container-axis logTime. */
         function appendTelemetry(

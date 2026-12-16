@@ -1,0 +1,12 @@
+{
+  "name": "foveacam-native",
+  "version-string": "0.1.0",
+  "builtin-baseline": "ec48c11eae9448c8c6e7739d93e06fa2433aa95f",
+  "dependencies": [
+    { "name": "aravis", "features": ["usb"] },
+    "libusb",
+    "zlib",
+    { "name": "pkgconf", "host": true },
+    { "name": "opencv4", "default-features": false, "features": ["contrib", "calib3d", "dnn", "jpeg", "png"] }
+  ]
+}

@@ -1,3 +1,5 @@
+import type { ChipGridReadout, LinearDecoderAlgorithm } from "./chip-grid";
+import type { DecoderPsf } from "./decoder-psf";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -8,7 +10,7 @@
 // scan revolution, and the decoder that reads it back off a binary ring sample
 // array. Pure: Vue-free, core-free, no DOM. Rotation-, direction- and
 // seam-agnostic; the chip arc is MEASURED per frame, never assumed.
-// spec: docs/spec/ring-code.md#frame
+// spec: docs/spec/application/ring-code.md#frame
 
 /** Frame boundary — Manchester data never holds 3 OFF chips. */
 export const GAP: readonly number[] = [0, 0, 0];
@@ -126,8 +128,12 @@ export type RingDecode =
  *  A type alias, NOT an interface — it rides a contract telemetry slot whose
  *  values are constrained to `Serializable`. */
 export type RingReadout = {
+  source?: { role: string; seq: number; seqExact?: string; deviceTimestamp?: number; deviceTimestampExact?: string; width: number; height: number; scanMode: string; algorithm?: LinearDecoderAlgorithm; profileRevision?: number; profile?: Record<string, string | number | boolean> };
+  grid?: ChipGridReadout;
+  psf?: DecoderPsf;
+  /** Packet success only. Optical evidence is reported independently in grid. */
   ok: boolean;
-  reason?: RingFailure;
+  reason?: RingFailure | "packet decoder error";
   /** Printable latin-1 of the decoded bytes, non-printables as `·`. */
   text?: string;
   hex?: string;

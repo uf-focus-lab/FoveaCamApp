@@ -10,6 +10,7 @@ const isAvailable = computed(() => current_recording.value !== null);
 const isRecording = computed(
   () => current_recording.value?.active.value ?? false,
 );
+const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recording settings");
 const streams = computed(() => current_recording.value?.streams);
 const hover = ref(false);
 
@@ -27,13 +28,9 @@ async function handleRecorderTrigger(): Promise<void> {
     if (rec.active.value) {
       await rec.stop();
     } else {
-      // Same resolution RecordControls.start() does, but against the current
-      // save-path defaults (no dialog): resolve <dir>/<sequence>, start, bump.
-      const path = rec.current_path;
-      const full = await window.foveaBridge.resolvePath(path, rec.sequence);
-      await rec.start(full);
-      rec.updateSequence(rec.sequence);
-      rec.current_path = path;
+      const started = await rec.startInRun();
+      if (!started && current_recording.value === rec && !rec.active.value)
+        overlay.value = { overlay: RecordControls };
     }
   } finally {
     triggerBusy = false;
@@ -69,16 +66,19 @@ function handleClick() {
 <template>
   <div class="record-btn-wrap">
     <button
+      type="button"
       class="record-toggle"
       :class="{ active: isRecording }"
+      :title="actionLabel"
+      :aria-label="actionLabel"
       :disabled="!isAvailable"
       @click="handleClick"
       @mouseenter="hover = true"
       @mouseleave="hover = false"
     >
-      <div class="circle-outline">
+      <span class="circle-outline">
         <Icon :icon="faCircle" />
-      </div>
+      </span>
     </button>
     <table v-if="isRecording && hover && streams" class="record-tooltip">
       <thead>
@@ -118,9 +118,13 @@ function handleClick() {
 }
 
 .record-toggle {
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
   background: none;
   border: none;
-  padding: 0.4em;
+  padding: 0;
   margin: 0;
   cursor: pointer;
   color: inherit;
@@ -129,13 +133,19 @@ function handleClick() {
   // (realtime feedback / snap over smooth).
   outline: 1px solid transparent;
 
-  &:hover {
+  &:enabled:hover {
     background: var(--tint-1);
   }
 
-  &:not(.active):not(:disabled):hover {
+  &:enabled:not(.active):hover:not(:focus-visible) {
     outline: 1px solid var(--border-muted);
   }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent-bright);
+    outline-offset: 1px;
+  }
+
   .circle-outline {
     border-radius: 50%;
     outline: 1.5px solid currentColor;

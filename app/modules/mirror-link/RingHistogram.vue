@@ -8,7 +8,7 @@ You may find the full license in project root directory.
   mono8 image (polar rows, then the normalized profile, the binary ring and the
   segmentation marks); this draws the stage the operator picked. Canvas 2D, not
   SVG: the traces are ≥1500 points at pipe rate.
-  spec: docs/spec/mirror-link.md#ring-views
+  spec: docs/spec/application/mirror-link.md#ring-views
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, useTemplateRef, watch } from "vue";
@@ -38,7 +38,7 @@ const status = computed(() => {
   if (!props.scanning) return "idle";
   const r = props.readout;
   if (!props.payload || !r) return "reading…";
-  return r.ok ? (r.text ?? "") : (r.reason ?? "");
+  return r.ok ? (r.text ?? "") : (r.reason ?? r.grid?.status ?? "");
 });
 
 /** Bumped per draw so a late `createImageBitmap` from a superseded frame

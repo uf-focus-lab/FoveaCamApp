@@ -6,7 +6,7 @@
 //
 // Typed boundary for the calibrate-extrinsic session — a 3-step wizard building
 // the per-fovea extrinsic dataset. `records` are plain serializable data, so
-// they ride telemetry directly. Behavior spec: docs/spec/calibrate-extrinsic.md.
+// they ride telemetry directly. Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import {

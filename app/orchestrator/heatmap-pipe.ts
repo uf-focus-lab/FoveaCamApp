@@ -9,7 +9,7 @@
 // is the flagship input) to an RGBA8 pipe (COLORMAP_TURBO). Normalization reactive
 // (explicit {min,max} or per-frame auto). On-demand: its tap keeps the upstream SGBM
 // chain awake, so connecting/disconnecting this pipe starts/stops it. Never imports core.
-// spec: docs/spec/pipes.md#heatmap-pipe
+// spec: docs/spec/orchestration/pipes.md#heatmap-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 

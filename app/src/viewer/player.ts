@@ -6,7 +6,7 @@
 //
 // Per-file playback engine: timestamp-paced replay of one open `FoveaSource`,
 // generation-guarded, transport-agnostic (hooks + injectable clock/meter).
-// spec: docs/spec/viewer.md#player
+// spec: docs/spec/application/viewer.md#player
 
 import type { Mat } from "core/Vision";
 import type { PlaybackDoc, StreamLiveStats } from "./protocol.js";

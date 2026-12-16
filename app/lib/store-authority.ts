@@ -10,7 +10,7 @@
 // backend is INJECTED so it's unit-testable and the one real instance lives in MAIN. Every
 // mutating op returns the RESULTING document value so a proxy caches/notifies exactly what
 // was persisted; `patch` is the key-level merge the renderer client drives.
-// spec: docs/spec/store.md#store-authority
+// spec: docs/spec/orchestration/store.md#store-authority
 
 import { applyOps, type PatchOp } from "./store-patch.js";
 
@@ -23,10 +23,12 @@ export interface StoreFsBackend {
   read<T>(segments: string[], fallback: T): Promise<T>;
   write(segments: string[], value: unknown): Promise<void>;
   clear(segments: string[]): Promise<void>;
+  clearNamespace?(segments: string[]): Promise<void>;
   list(...segments: string[]): Promise<string[]>;
 }
 
 interface Doc {
+  readonly key: string;
   value: unknown;
   loaded: boolean;
   op: Promise<void>;
@@ -43,8 +45,10 @@ export interface StoreAuthority {
   ): Promise<unknown>;
   patch(segments: Path, ops: readonly PatchOp[], except?: StoreListener): Promise<unknown>;
   clear(segments: Path, except?: StoreListener): Promise<unknown>;
+  clearNamespace(segments: readonly string[]): Promise<void>;
   list(...segments: string[]): Promise<string[]>;
   subscribe(segments: Path, listener: StoreListener): () => void;
+  subscribeDirectory(segments: Path, invalidate: () => void): () => void;
   /** Cumulative write/update/clear counts (perf substrate) since creation. */
   counts(): Readonly<{ writes: number; updates: number; clears: number }>;
 }
@@ -55,7 +59,10 @@ export const keyOf = (segments: Path): string => asArray(segments).join("/");
 
 export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
   const docs = new Map<string, Doc>();
+  const directories = new Map<string, Set<() => void>>();
+  const clearing = new Set<string>();
   const counts = { writes: 0, updates: 0, clears: 0 };
+  const under = (key: string, root: string) => key === root || key.startsWith(root + "/");
 
   function docFor(segments: Path): Doc {
     const key = keyOf(segments);
@@ -64,6 +71,7 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
       docs.set(
         key,
         (doc = {
+          key,
           value: undefined,
           loaded: false,
           op: Promise.resolve(),
@@ -73,11 +81,22 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
     return doc;
   }
 
-  function notify(doc: Doc, value: unknown, except?: StoreListener): void {
+  function notifyDocument(doc: Doc, value: unknown, except?: StoreListener): void {
     for (const fn of doc.listeners) if (fn !== except) fn(value);
   }
 
+  function notify(doc: Doc, value: unknown, except?: StoreListener): void {
+    notifyDocument(doc, value, except);
+    if (directories.size) {
+      const parent = doc.key.substring(0, doc.key.lastIndexOf("/"));
+      directories.get(parent)?.forEach(invalidate => invalidate());
+    }
+  }
+
   function enqueue<T>(doc: Doc, op: () => Promise<T>): Promise<T> {
+    if ([...clearing].some((root) => under(doc.key, root))) {
+      return Promise.reject(new Error("Store preferences are being reset."));
+    }
     const run = doc.op.then(op, op);
     doc.op = run.then(
       () => undefined,
@@ -165,6 +184,36 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
     });
   }
 
+  async function clearNamespace(segments: readonly string[]): Promise<void> {
+    if (!segments.length || segments.some((s) => !s || s === "." || s === ".." || /[/\\]/.test(s))) {
+      throw new Error("Invalid preference namespace.");
+    }
+    if (!fs.clearNamespace) throw new Error("Store namespace clearing is unavailable.");
+    const root = segments.join("/");
+    if ([...clearing].some((other) => under(other, root) || under(root, other))) {
+      throw new Error("Store preferences are already being reset.");
+    }
+    clearing.add(root);
+    try {
+      const pending = [...docs.values()].filter((doc) => under(doc.key, root));
+      await Promise.all(pending.map((doc) => doc.op));
+      await fs.clearNamespace([...segments]);
+    } finally {
+      // The filesystem may have removed part of a namespace before erroring.
+      // Invalidate the whole range so the next instance reads the actual disk.
+      clearing.delete(root);
+      for (const [key, listeners] of directories) {
+        if (under(key, root)) listeners.forEach(invalidate => invalidate());
+      }
+      for (const doc of [...docs.values()].filter((entry) => under(entry.key, root))) {
+        doc.value = undefined;
+        doc.loaded = false;
+        if (doc.listeners.size) notifyDocument(doc, undefined);
+        else docs.delete(doc.key);
+      }
+    }
+  }
+
   function list(...segments: string[]): Promise<string[]> {
     return fs.list(...segments);
   }
@@ -177,14 +226,26 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
     };
   }
 
+  function subscribeDirectory(segments: Path, invalidate: () => void): () => void {
+    const key = keyOf(segments);
+    let listeners = directories.get(key);
+    if (!listeners) directories.set(key, listeners = new Set());
+    listeners.add(invalidate);
+    return () => {
+      if (listeners.delete(invalidate) && !listeners.size) directories.delete(key);
+    };
+  }
+
   return {
     read,
     write,
     update,
     patch,
     clear,
+    clearNamespace,
     list,
     subscribe,
+    subscribeDirectory,
     counts: () => counts,
   };
 }

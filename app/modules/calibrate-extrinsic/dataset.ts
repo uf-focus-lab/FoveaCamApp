@@ -7,7 +7,7 @@
 // Pure reshape of captured `ExtrinsicRecord`s into the per-fovea
 // `ExtrinsicDataset` that `loadExtrinsic`/`fitExtrinsicRegression` consume —
 // types-only so it is unit-testable without the runtime graph. Behavior spec:
-// docs/spec/calibrate-extrinsic.md §capture-measurements.
+// docs/spec/application/calibrate-extrinsic.md §capture-measurements.
 
 import type { ExtrinsicDataset } from "@lib/camera-config";
 import type { Point2d } from "core/Geometry";

@@ -10,7 +10,7 @@
 // after. To evolve: APPEND a `{from,to}` step + bump STORE_SCHEMA_VERSION; NEVER mutate
 // a shipped migration, and keep every step idempotent (converge / derive ids from
 // content) — tests assert run-twice is a no-op.
-// spec: docs/spec/store.md#store-migrations
+// spec: docs/spec/orchestration/store.md#store-migrations
 
 import {
   INTRINSIC_STORE,

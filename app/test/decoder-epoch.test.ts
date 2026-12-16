@@ -1,0 +1,21 @@
+import { expect,it } from 'vitest';
+import { DecoderEpoch } from '@lib/decoder-epoch';
+import type { RingReadout } from '@lib/ring-code';
+it('rejects old profiles and modes, while a one-eye transition preserves the other eye generation',()=>{
+ const gate=new DecoderEpoch();gate.update('L','triangle/4/enabled');gate.update('R','ring/2/enabled');
+ const read=(role:string,scanMode:string):RingReadout=>({ok:false,circle:null,source:{role,seq:1,width:10,height:10,scanMode,profileRevision:gate.revision(role)}});
+ const oldL=read('L','triangle'),right=read('R','ring');
+ expect(gate.accepts('L',oldL,'triangle')).toBe(true);
+ expect(gate.update('L','sawtooth/8/enabled')).toBe(true);
+ expect(gate.accepts('L',oldL,'sawtooth')).toBe(false);
+ expect(gate.accepts('R',right,'ring')).toBe(true);
+ expect(gate.accepts('L',read('L','triangle'),'sawtooth')).toBe(false);
+ expect(gate.accepts('L',read('L','sawtooth'),'sawtooth')).toBe(true);
+ const current=read('L','sawtooth');
+ gate.invalidate('L');
+ expect(gate.accepts('L',current,'sawtooth')).toBe(false);
+ expect(gate.accepts('R',right,'ring')).toBe(true);
+ gate.update('L','sawtooth/8/enabled');
+ expect(gate.accepts('L',oldL,'sawtooth')).toBe(false);
+ expect(gate.accepts('L',undefined,'sawtooth')).toBe(false);
+});

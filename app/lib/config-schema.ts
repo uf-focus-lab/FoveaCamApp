@@ -9,7 +9,7 @@
 // Vue-bound) and the Vue-free orchestrator readers must agree on. Exists because
 // @lib/config imports Vue, so a session-reachable reader can't pull it in. Vue-free AND
 // Node-free (types + plain data, zero imports) so any process can load it.
-// spec: docs/spec/store.md#config-schema
+// spec: docs/spec/orchestration/store.md#config-schema
 
 /** The shared app-config document path. Every reader (renderer `useAppConfig`,
  *  each orchestrator store-hub reader) targets this ONE document, so a Settings

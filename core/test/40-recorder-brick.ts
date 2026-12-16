@@ -139,14 +139,18 @@ async function run(): Promise<void> {
     stride: String(p.w),
   });
 
-  async function readContainer(path: string) {
+  async function openContainer(path: string) {
     const buf = new Uint8Array(readFileSync(path));
     const readable = {
       size: async () => BigInt(buf.byteLength),
       read: async (offset: bigint, length: bigint) =>
         buf.subarray(Number(offset), Number(offset) + Number(length)),
     };
-    const reader = await McapIndexedReader.Initialize({ readable });
+    return McapIndexedReader.Initialize({ readable });
+  }
+
+  async function readContainer(path: string) {
+    const reader = await openContainer(path);
     const byTopic = new Map<string, { count: number; seqs: number[]; logTimes: bigint[]; metadata: Map<string, string> }>();
     for (const ch of reader.channelsById.values()) {
       byTopic.set(ch.topic, { count: 0, seqs: [], logTimes: [], metadata: ch.metadata });
@@ -164,12 +168,23 @@ async function run(): Promise<void> {
   // ==== Phase 1: full-feature recording + container verification ============
   {
     const filePath = join(dir, "full.fcap");
-    const h = R.create(createOpts("recorder/test40", filePath));
+    const externalTelemetry = {
+      topic: "external_telemetry", schemaName: "fovea.external_telemetry.v1",
+      schemaData: JSON.stringify({ type: "object", required: ["kind", "entry"] }),
+    };
+    const h = R.create({ ...createOpts("recorder/test40", filePath), externalTelemetry });
     R.addStream(h, "camA", "rec40:a", metaFor(pipes[0]!), true);
     R.addStream(h, "camB", "rec40:b", metaFor(pipes[1]!), false);
     P.connect("rec40:a");
     P.connect("rec40:b");
     R.addDataStream(h, "fovea/t1");
+    const seed = { kind: "seed", entry: { seq: 99, publishedAt: 123, receivedAt: 456 } };
+    const nativeBeforeExternal = core.steadyNowNs();
+    assert.equal(R.appendExternalTelemetry(h, JSON.stringify(seed)), true);
+    assert.equal(R.appendExternalTelemetry(h, JSON.stringify({ huge: "x".repeat(1024 * 1024) })), false);
+    const live = { kind: "entry", entry: { seq: 101, publishedAt: 789, receivedAt: 910 } };
+    assert.equal(R.appendExternalTelemetry(h, JSON.stringify(live)), true);
+    const nativeAfterExternal = core.steadyNowNs();
 
     // Let frames flow; drive the telemetry round-trip on a low-rate poll (the
     // host's exact pattern): notices → appendTelemetry with the OWNING frame's
@@ -230,7 +245,7 @@ async function run(): Promise<void> {
     const byTopic = await readContainer(filePath);
     assert.deepEqual(
       [...byTopic.keys()].sort(),
-      ["camA", "camB", "fovea/empty", "fovea/t1", "telemetry"].sort(),
+      ["camA", "camB", "fovea/empty", "fovea/t1", "telemetry", externalTelemetry.topic].sort(),
       "all channels present (incl. the zero-message data channel)",
     );
     assert.equal(byTopic.get("camA")!.count, finalStats.camA.written, "camA count matches counter");
@@ -238,6 +253,18 @@ async function run(): Promise<void> {
     assert.equal(byTopic.get("telemetry")!.count, telemetrySent, "telemetry docs all landed");
     assert.equal(byTopic.get("fovea/t1")!.count, 2, "descriptor docs landed");
     assert.equal(byTopic.get("fovea/empty")!.count, 0, "empty data channel has no messages");
+    const reader = await openContainer(filePath);
+    const externalChannel = [...reader.channelsById.values()].find(ch => ch.topic === externalTelemetry.topic)!;
+    assert.equal(reader.schemasById.get(externalChannel.schemaId)?.name, externalTelemetry.schemaName);
+    const externalRows = [];
+    for await (const row of reader.readMessages({ topics: [externalTelemetry.topic] })) {
+      assert.ok(row.logTime >= nativeBeforeExternal && row.logTime <= nativeAfterExternal);
+      assert.equal(row.publishTime, row.logTime);
+      externalRows.push([row.sequence, JSON.parse(new TextDecoder().decode(row.data))]);
+    }
+    assert.deepEqual(externalRows, [[0, seed], [2, live]], "external clocks and rejected sequence survive readback");
+    for await (const record of reader.readMetadata({ name: "fovea:finalize" }))
+      assert.equal(record.metadata.get("externalTelemetryDropped"), "1");
     // Channel metadata copied VERBATIM.
     const camAMeta = byTopic.get("camA")!.metadata;
     assert.equal(camAMeta.get("pixelFormat"), "Mono8");

@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstring>
 #include <opencv2/imgproc.hpp>
-#include <sys/types.h>
 
 #include <arv.h>
 #include <Codec/Packed12.h>

@@ -11,15 +11,21 @@ export function resolveAsset(...segments: string[]) {
   const base = app.isPackaged
     ? // .../FoveaCam.app/Contents/Resources
       process.resourcesPath
-    : // Project root (.../app/)
-      path.join(process.cwd(), "build");
+    : // Electron app root (.../app/), including when launched from another cwd.
+      path.join(app.getAppPath(), "assets");
   return path.join(base, ...segments);
 }
 
 export function getIcon(name: string) {
-  const path = resolveAsset("icons", name);
-  if (!existsSync(path)) {
-    console.warn("Icon not found:", path);
+  // BrowserWindow uses PNG on Linux/macOS and a native multi-size ICO on Windows.
+  const fileName = name === "icon.ico" && process.platform !== "win32"
+    ? "icon.png"
+    : name;
+  const iconPath = app.isPackaged
+    ? resolveAsset("icons", fileName)
+    : resolveAsset(fileName);
+  if (!existsSync(iconPath)) {
+    console.warn("Icon not found:", iconPath);
   }
-  return path;
+  return iconPath;
 }

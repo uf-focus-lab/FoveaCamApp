@@ -25,6 +25,7 @@
 #include "CoreObject.h"
 #include "Iterator.h"    // TransformStream, Sub::Queue/Iterator (async-generator seam)
 #include "ThreadMeter.h" // C's standalone native meter (reused, not forked)
+#include "LedStripTracker.h"
 #include "Vision.h"      // CameraCalibration (B-25 plain-JSON calibration)
 #include "napi-helper.h"
 
@@ -47,7 +48,7 @@ struct TrackerUpdateResult {
 // KCF feature-set: GRAY on BOTH desc slots with compressed_size=1 — the ONLY
 // config that survives OpenCV 4.13.0 (default CN goes degenerate on our mono
 // low-texture scenes; single-slot GRAY throws on the 2nd update()). Do not
-// "simplify". spec: docs/spec/core-trackers.md#kcf-gray
+// "simplify". spec: docs/spec/orchestration/core-trackers.md#kcf-gray
 static cv::Ptr<cv::TrackerKCF> makeKcf() {
   cv::TrackerKCF::Params p;
   p.desc_pca = cv::TrackerKCF::GRAY;
@@ -56,9 +57,18 @@ static cv::Ptr<cv::TrackerKCF> makeKcf() {
   return cv::TrackerKCF::create(p);
 }
 
+// OpenCV learns its KCF template on the first update. Deferring it offsets
+// all later boxes by the target's first frame of motion.
+static cv::Ptr<cv::TrackerKCF> seedKcf(const cv::Mat &frame, cv::Rect roi) {
+  auto tracker = makeKcf();
+  tracker->init(frame, roi);
+  tracker->update(frame, roi);
+  return tracker;
+}
+
 // Normalize any tracker source frame to the 1-or-3-channel 8-bit layout KCF
 // accepts, reusing `buf` (the 4ch chained tap MUST be reduced).
-// spec: docs/spec/core-trackers.md#ascolor8
+// spec: docs/spec/orchestration/core-trackers.md#ascolor8
 static const cv::Mat &asColor8(const cv::Mat &src, cv::Mat &buf) {
   switch (src.channels()) {
   case 1:
@@ -74,7 +84,7 @@ static const cv::Mat &asColor8(const cv::Mat &src, cv::Mat &buf) {
 
 template <>
 Napi::Value convert(Napi::Env env,
-                    const TrackerUpdateResult &result) noexcept {
+                    const TrackerUpdateResult &result) {
   if (!result.ok)
     return env.Null();
   return convert(env, result.bbox);
@@ -82,7 +92,7 @@ Napi::Value convert(Napi::Env env,
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &,
-                    const TrackerUpdateResult &result) noexcept {
+                    const TrackerUpdateResult &result) {
   return convert(env, result);
 }
 
@@ -177,7 +187,7 @@ static int64_t nowMs() {
 // TrackResult now lives in core/include/TrackResult.h (native-port-pipe.md):
 // the payload crosses TUs on the kcf → imm native link. Shape unchanged.
 
-template <> Napi::Value convert(Napi::Env env, const TrackResult::Ptr &r) noexcept {
+template <> Napi::Value convert(Napi::Env env, const TrackResult::Ptr &r) {
   if (!r)
     return env.Null();
   auto o = Napi::Object::New(env);
@@ -190,7 +200,7 @@ template <> Napi::Value convert(Napi::Env env, const TrackResult::Ptr &r) noexce
   return o;
 }
 template <>
-Napi::Value convert(Napi::Env env, const Napi::Value &, const TrackResult::Ptr &r) noexcept {
+Napi::Value convert(Napi::Env env, const Napi::Value &, const TrackResult::Ptr &r) {
   return convert(env, r);
 }
 
@@ -328,15 +338,12 @@ private:
   uint64_t produced_ = 0;        // transform-thread only
 };
 
-// KCF engine: preserves the EXACT prior behavior (GRAY-features cv::TrackerKCF
-// on a 3-channel BGR view; a throw on a degenerate patch is treated as lost /
-// failed-init). Bbox center is the reported center.
 class KcfCore : public TrackerCore {
 protected:
   bool engineInit(const cv::Mat &src, const cv::Rect &roi) override {
     const cv::Mat &frame = asColor8(src, colorBuf_);
     try {
-      tracker_->init(frame, roi);
+      tracker_ = seedKcf(frame, roi);
       return true;
     } catch (const std::exception &) {
       return false; // degenerate init — stay idle until re-armed
@@ -359,7 +366,7 @@ protected:
   }
 
 private:
-  cv::Ptr<cv::TrackerKCF> tracker_ = makeKcf(); // GRAY-feature KCF; xform thread
+  cv::Ptr<cv::TrackerKCF> tracker_;
   cv::Mat colorBuf_; // reused 3-channel BGR view for KCF (this thread)
 };
 
@@ -1042,27 +1049,24 @@ static FN(createChainedHybridTracker) {
 }
 
 // =====================================================================
-// real-2 B-25 — multi-target KCF on ONE C++ thread (the last on-loop vision:
-// multi-fovea's JS `runtime.onCenterFrame` KCF). Shape (c): one node, one
-// batched output stream — up to MAX_TARGETS independent cv::TrackerKCF
-// instances updated sequentially per frame, results per-frame-coherent
-// ({seq, deviceTimestamp, targets:[{id, bbox|null, ok, updateMs}]}).
-// Coordinate space (ii): with a calibration (plain persisted JSON) the thread
-// FUSES the undistort — convert→full-frame remap with attach-time maps — so
-// bboxes are in UNDISTORTED coordinates (what multi-fovea's pose math
-// expects, no JS re-mapping). cal omitted = RAW mode (parity with
-// KcfTrackerStream; its future migration path). NOTE: the per-target map-ROI
-// window remap does NOT compose with cv::TrackerKCF (opaque learned state is
-// pinned to its init coordinate frame; re-init per frame degrades to
-// frame-pair template matching) — the union-of-patches remap into a
-// persistent buffer is a GUARDED optimization behind the meter, not v1.
-// Lost policy stays JS (we emit ok:false; lostTolerance is app policy).
-// =====================================================================
+// Multi-target tracking shares the same source frame and timestamp.
+enum class TrackingKernel { Auto, Kcf, Strip };
+
+static Napi::Value trackBox(Napi::Env env, const cv::Rect2d &box) {
+  auto o = Napi::Object::New(env);
+  o.Set("x", box.x);
+  o.Set("y", box.y);
+  o.Set("width", box.width);
+  o.Set("height", box.height);
+  return o;
+}
 
 struct MultiTrackTarget {
   std::string id;
   bool ok = false;
-  cv::Rect bbox;
+  cv::Rect2d bbox;
+  bool strip = false;
+  std::optional<LedStripTracker::Observation> bar;
   double updateMs = 0;
 };
 
@@ -1073,7 +1077,7 @@ struct MultiTrackResult : Shared<MultiTrackResult> {
 };
 
 template <>
-Napi::Value convert(Napi::Env env, const MultiTrackResult::Ptr &r) noexcept {
+Napi::Value convert(Napi::Env env, const MultiTrackResult::Ptr &r) {
   if (!r)
     return env.Null();
   auto o = Napi::Object::New(env);
@@ -1085,7 +1089,12 @@ Napi::Value convert(Napi::Env env, const MultiTrackResult::Ptr &r) noexcept {
     auto to = Napi::Object::New(env);
     to.Set("id", Napi::String::New(env, t.id));
     to.Set("ok", Napi::Boolean::New(env, t.ok));
-    to.Set("bbox", t.ok ? convert(env, t.bbox) : env.Null());
+    to.Set("bbox", t.ok ? trackBox(env, t.bbox) : env.Null());
+    to.Set("kernel", t.strip ? "strip" : "kcf");
+    if (t.bar) {
+      to.Set("stripAxisRad", t.bar->axisRad);
+      to.Set("stripLengthPx", t.bar->lengthPx);
+    }
     to.Set("updateMs", Napi::Number::New(env, t.updateMs));
     arr.Set(static_cast<uint32_t>(i), to);
   }
@@ -1094,7 +1103,7 @@ Napi::Value convert(Napi::Env env, const MultiTrackResult::Ptr &r) noexcept {
 }
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &,
-                    const MultiTrackResult::Ptr &r) noexcept {
+                    const MultiTrackResult::Ptr &r) {
   return convert(env, r);
 }
 
@@ -1108,7 +1117,8 @@ public:
   struct TargetStatus {
     std::string id;
     bool ok = false;
-    cv::Rect bbox;
+    cv::Rect2d bbox;
+    bool strip;
     double updateMs = 0;
     int64_t armedAtMs = 0;
   };
@@ -1135,8 +1145,8 @@ public:
   // Runtime churn (multi-fovea per-interaction): applied at the next frame.
   // Re-arm of a live id re-inits its tracker (the recenter case). An arm for
   // a NEW id beyond MAX_TARGETS is dropped (JS enforces its own cap).
-  void arm(const std::string &id, const cv::Rect &roi) {
-    pending_.ref()->push_back({true, id, roi});
+  void arm(const std::string &id, const cv::Rect &roi, TrackingKernel kernel, bool fitStripAxis) {
+    pending_.ref()->push_back({true, id, roi, kernel, fitStripAxis});
     hasPending_.store(true, std::memory_order_release);
   }
   void disarm(const std::string &id) {
@@ -1177,8 +1187,11 @@ protected:
             slots_.push_back(Slot{op.id});
             it = std::prev(slots_.end());
           }
-          it->tracker = makeKcf(); // (re-)init on this frame
           it->initRoi = op.roi;
+          it->kernel = op.kernel;
+          it->fitStripAxis = op.fitStripAxis;
+          it->strip.reset();
+          it->tracker.release();
           it->needsInit = true;
           it->armedAtMs = t;
         } else if (it != slots_.end()) {
@@ -1192,52 +1205,76 @@ protected:
     }
 
     meter_.begin(t);
-    // Source prep — (ii) fused undistort: convert to Mono8 then full-frame
-    // remap through the attach-time maps ⇒ ALL bboxes are undistorted-frame
-    // coordinates. Raw mode tracks frame->raw directly (KcfTrackerStream
-    // parity). One remap shared by all N targets.
-    const cv::Mat *mat = &frame->raw;
-    if (undistorted()) {
-      Arv::convertFrame(frame->raw, frame->format, Arv::Mono8, tmp_);
-      if (tmp_.size() != map1_.size()) { // geometry guard (ROI/binning change)
-        meter_.end(nowMs());
-        return nullptr;
-      }
-      cv::remap(tmp_, und_, map1_, map2_, cv::INTER_LINEAR);
-      mat = &und_;
+    StripFrame source{frame->raw, map1_, map2_, {}};
+    if (undistorted() && source.raw.size() != map1_.size()) {
+      meter_.end(nowMs());
+      return nullptr;
     }
-    // Channel-normalize once for all targets (see makeKcf/asColor8 for the
-    // OpenCV 4.13 constraints on what cv::TrackerKCF accepts).
-    const cv::Mat &colorFrame = asColor8(*mat, color_);
+    if (frame->format != Arv::Mono8) {
+      source.toMono = [format = frame->format](const cv::Mat &raw, cv::Mat &mono) {
+        Arv::convertFrame(raw, format, Arv::Mono8, mono);
+      };
+    }
+
+    const cv::Mat *colorFrame = nullptr;
+    auto kcfFrame = [&]() -> const cv::Mat & {
+      if (!colorFrame) {
+        if (undistorted()) {
+          if (source.toMono) {
+            source.toMono(source.raw, tmp_);
+            source.raw = tmp_;
+            source.toMono = {};
+          }
+          cv::remap(source.raw, und_, map1_, map2_, cv::INTER_LINEAR);
+        }
+        colorFrame = &asColor8(undistorted() ? und_ : frame->raw, color_);
+      }
+      return *colorFrame;
+    };
 
     auto result = MultiTrackResult::create();
     result->targets.reserve(slots_.size());
-    const cv::Rect frameRect(0, 0, colorFrame.cols, colorFrame.rows);
+    const cv::Rect frameRect(0, 0, source.raw.cols, source.raw.rows);
     for (auto &s : slots_) {
       const auto u0 = std::chrono::steady_clock::now();
       MultiTrackTarget out;
       out.id = s.id;
-      // cv::TrackerKCF THROWS on degenerate patches (a bbox that drifted to
-      // the frame edge yields an empty internal matrix). Treat any throw as
-      // ok=false — the correct "lost" signal (JS lostTolerance owns policy);
-      // an uncaught throw would crash the stream loop.
       try {
+        auto &roi = s.initRoi;
         if (s.needsInit) {
-          const cv::Rect roi = s.initRoi & frameRect; // frame-bound clamp
+          roi &= frameRect;
           if (roi.width < 4 || roi.height < 4)
             throw std::invalid_argument("roi outside frame");
-          s.tracker->init(colorFrame, roi);
-          s.needsInit = false;
-          out.ok = true; // the init frame reports the armed roi itself
-          out.bbox = roi;
-        } else {
-          cv::Rect bbox;
-          out.ok = s.tracker->update(colorFrame, bbox);
-          out.bbox = bbox;
         }
+        if (s.kernel != TrackingKernel::Kcf) {
+          auto bar = s.strip.update(source, roi, s.kernel == TrackingKernel::Auto);
+          if (s.kernel == TrackingKernel::Auto)
+            s.kernel = bar ? TrackingKernel::Strip : TrackingKernel::Kcf;
+          if (bar) {
+            out.ok = true;
+            out.bbox = {bar->center.x - roi.width * .5, bar->center.y - roi.height * .5,
+                        double(roi.width), double(roi.height)};
+            out.bar = bar;
+          }
+        }
+        if (s.kernel == TrackingKernel::Kcf) {
+          if (s.needsInit) {
+            s.tracker = seedKcf(kcfFrame(), roi);
+            out.ok = true;
+            out.bbox = roi;
+          } else {
+            cv::Rect bbox;
+            out.ok = s.tracker->update(kcfFrame(), bbox);
+            out.bbox = bbox;
+          }
+          if (out.ok && s.fitStripAxis)
+            out.bar = s.strip.axisAt(source, cv::Rect(out.bbox));
+        }
+        s.needsInit = false;
       } catch (const std::exception &) {
-        out.ok = false; // lost (degenerate patch / roi out of frame)
+        out.ok = false;
       }
+      out.strip = s.kernel == TrackingKernel::Strip;
       out.updateMs = std::chrono::duration<double, std::milli>(
                          std::chrono::steady_clock::now() - u0)
                          .count();
@@ -1256,7 +1293,7 @@ protected:
       st->clear();
       for (const auto &s : slots_)
         st->push_back(
-            {s.id, s.lastOk, s.lastBbox, s.lastUpdateMs, s.armedAtMs});
+            {s.id, s.lastOk, s.lastBbox, s.kernel == TrackingKernel::Strip, s.lastUpdateMs, s.armedAtMs});
     }
     result->seq = ++produced_;
     result->deviceTimestamp = frame->device_timestamp;
@@ -1268,17 +1305,22 @@ private:
   struct Slot { // transform-thread only
     std::string id;
     cv::Ptr<cv::TrackerKCF> tracker;
+    LedStripTracker strip;
+    TrackingKernel kernel = TrackingKernel::Kcf;
+    bool fitStripAxis = false;
     cv::Rect initRoi;
     bool needsInit = true;
     int64_t armedAtMs = 0;
     bool lastOk = false;
-    cv::Rect lastBbox;
+    cv::Rect2d lastBbox;
     double lastUpdateMs = 0;
   };
   struct PendingOp {
     bool armOp;
     std::string id;
     cv::Rect roi;
+    TrackingKernel kernel = TrackingKernel::Kcf;
+    bool fitStripAxis = false;
   };
 
   Arv::Stream::Ptr upstream_;
@@ -1328,8 +1370,13 @@ public:
   FN(arm) {
     auto env = info.Env();
     try {
-      core()->arm(info[0].As<Napi::String>().Utf8Value(),
-                  convert<cv::Rect>(info[1]));
+      const auto mode = info[2].IsUndefined() ? "kcf" : info[2].As<Napi::String>().Utf8Value();
+      if (mode != "auto" && mode != "strip" && mode != "kcf")
+        throw std::invalid_argument("Expected auto, strip or kcf");
+      core()->arm(info[0].As<Napi::String>().Utf8Value(), convert<cv::Rect>(info[1]),
+                  mode == "auto" ? TrackingKernel::Auto :
+                  mode == "strip" ? TrackingKernel::Strip : TrackingKernel::Kcf,
+                  info[3].IsBoolean() && info[3].As<Napi::Boolean>().Value());
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())
@@ -1353,7 +1400,8 @@ public:
         auto to = Napi::Object::New(env);
         to.Set("id", Napi::String::New(env, st[i].id));
         to.Set("ok", Napi::Boolean::New(env, st[i].ok));
-        to.Set("bbox", st[i].ok ? convert(env, st[i].bbox) : env.Null());
+        to.Set("bbox", st[i].ok ? trackBox(env, st[i].bbox) : env.Null());
+        to.Set("kernel", st[i].strip ? "strip" : "kcf");
         to.Set("updateMs", Napi::Number::New(env, st[i].updateMs));
         to.Set("ageMs", Napi::Number::New(
                             env, static_cast<double>(now - st[i].armedAtMs)));

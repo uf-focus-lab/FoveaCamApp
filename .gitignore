@@ -42,7 +42,9 @@ app/windows/*.html
 *.log
 .worker-logs/
 
-# VitePress build output + dev cache (generated; never committed)
+# Internal docs, generated downloads, and VitePress build output
+/docs/internal/
+/docs/public/downloads/
 docs/.vitepress/dist/
 docs/.vitepress/cache/
 # Docs is a standalone npm package (decoupled from the app workspace) — its
@@ -51,3 +53,9 @@ docs/.vitepress/cache/
 !docs/package-lock.json
 
 __pycache__/
+
+# Release builds use a checked-in workspace lockfile.
+!/package-lock.json
+
+# Pinned isolated production install used by packaging.
+!scripts/packaging/runtime/package-lock.json

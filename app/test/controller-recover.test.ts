@@ -32,6 +32,7 @@ vi.mock("core/Controller", () => {
       mockSetCalls.push({ prop, arg });
       if (prop === "Reset" && mockResetReject) throw mockResetReject;
       if (prop === "Bias") return 200;
+      if (prop === "LPF") return arg;
       return true;
     });
   }

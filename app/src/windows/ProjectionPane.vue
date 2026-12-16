@@ -253,6 +253,7 @@ function onDrop(e: DragEvent): void {
         :payload="shown"
         :projectable="false"
         :theme="pane.theme ?? 'gray'"
+        :invert="pane.invert"
         width="100%"
         height="100%"
       />
@@ -265,6 +266,7 @@ function onDrop(e: DragEvent): void {
         :mat="viewerMat"
         :title="noFrameTitle"
         :theme="pane.theme ?? 'gray'"
+        :invert="pane.invert"
         width="100%"
         height="100%"
       />

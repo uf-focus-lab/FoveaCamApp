@@ -8,7 +8,7 @@
 // to the single MAIN authority, preserving the exact prior public API and reactive
 // semantics (subscribe now fires cross-instance; local-apply avoids double-echo).
 // Falls back to a local fs authority only when no parentPort exists (unit tests).
-// spec: docs/spec/store.md#store-hub
+// spec: docs/spec/orchestration/store.md#store-hub
 
 import {
   createStoreProxy,
@@ -50,6 +50,7 @@ function localBackend(): StoreProxy {
     clear: (s) => auth.clear(s).then(() => undefined),
     list: auth.list,
     subscribe: auth.subscribe,
+    subscribeDirectory: auth.subscribeDirectory,
     counts: auth.counts,
   };
 }
@@ -75,6 +76,8 @@ export const list = backend.list;
  *  this process's own origin skip. Does NOT populate the cache — pair with
  *  `read` for the initial value. */
 export const subscribe = backend.subscribe;
+/** Invalidate on direct child changes, including new documents with previously unknown IDs. */
+export const subscribeDirectory = backend.subscribeDirectory;
 
 /** Cumulative write/update/clear counts for this process (perf substrate). */
 export function writeCounts(): Readonly<{ writes: number; updates: number; clears: number }> {

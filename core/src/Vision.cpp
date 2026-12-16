@@ -3,13 +3,16 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 #include <napi.h>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/core/hal/intrin.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <Aravis/Frame.h>
@@ -376,6 +379,261 @@ static FN(diff) {
   }
   JS_EXCEPT(env.Undefined());
 };
+
+// Reduce the first three color channels to optical intensity, ignoring alpha.
+template <size_t Channels>
+static std::pair<uint8_t, uint8_t> reduceMaxChannel(
+    const uint8_t *source, uint8_t *output, size_t count) {
+  size_t i = 0;
+  uint8_t low = 255, high = 0;
+#if CV_SIMD128
+  auto lows = cv::v_setall_u8(low), highs = cv::v_setall_u8(high);
+  constexpr size_t lanes = 16;
+  for (; count - i >= lanes; i += lanes) {
+    cv::v_uint8x16 a, b, c;
+    if constexpr (Channels == 4) {
+      cv::v_uint8x16 alpha;
+      cv::v_load_deinterleave(source + i * Channels, a, b, c, alpha);
+    } else {
+      cv::v_load_deinterleave(source + i * Channels, a, b, c);
+    }
+    const auto value = cv::v_max(cv::v_max(a, b), c);
+    cv::v_store(output + i, value);
+    lows = cv::v_min(lows, value);
+    highs = cv::v_max(highs, value);
+  }
+  low = cv::v_reduce_min(lows);
+  high = cv::v_reduce_max(highs);
+#endif
+  for (; i < count; i++) {
+    const auto *p = source + i * Channels;
+    const uint8_t value = std::max({p[0], p[1], p[2]});
+    output[i] = value;
+    low = std::min(low, value);
+    high = std::max(high, value);
+  }
+  return {low, high};
+}
+
+static FN(maxChannelRaster) {
+  auto env = info.Env();
+  try {
+    if (!info[0].IsTypedArray() || !info[2].IsTypedArray())
+      throw JS::TypeError(env, "maxChannelRaster expects Uint8Array inputs");
+    const auto input = info[0].As<Napi::TypedArray>();
+    const auto output = info[2].As<Napi::TypedArray>();
+    if (input.TypedArrayType() != napi_uint8_array ||
+        output.TypedArrayType() != napi_uint8_array)
+      throw JS::TypeError(env, "maxChannelRaster expects Uint8Array inputs");
+    const auto channels = convert<int>(info[1]);
+    const auto count = output.ElementLength();
+    if ((channels != 3 && channels != 4) || !count ||
+        count > input.ElementLength() / channels)
+      throw Napi::RangeError::New(env, "Invalid RGB/RGBA raster dimensions");
+    const auto *src = input.As<Napi::Uint8Array>().Data();
+    auto *dst = output.As<Napi::Uint8Array>().Data();
+    const auto srcAddress = reinterpret_cast<uintptr_t>(src);
+    const auto dstAddress = reinterpret_cast<uintptr_t>(dst);
+    if (srcAddress < dstAddress + count &&
+        dstAddress < srcAddress + count * channels)
+      throw Napi::RangeError::New(env, "maxChannelRaster output overlaps input");
+
+    const auto [low, high] = channels == 4
+        ? reduceMaxChannel<4>(src, dst, count)
+        : reduceMaxChannel<3>(src, dst, count);
+    auto result = Napi::Object::New(env);
+    result.Set("low", Napi::Number::New(env, low));
+    result.Set("high", Napi::Number::New(env, high));
+    return result;
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+template <typename Array, napi_typedarray_type Type>
+static Array linearRasterArray(const Napi::Value &value) {
+  if (!value.IsTypedArray() || value.As<Napi::TypedArray>().TypedArrayType() != Type)
+    throw JS::TypeError(value.Env(), "Invalid linear raster typed array");
+  return value.As<Array>();
+}
+
+static int linearRasterDimension(const Napi::Value &value) {
+  const double dimension = convert<double>(value);
+  if (!(dimension >= 1 && dimension <= 2048 &&
+        std::floor(dimension) == dimension))
+    throw Napi::RangeError::New(value.Env(), "Invalid linear raster dimension");
+  return static_cast<int>(dimension);
+}
+
+template <typename T, typename U>
+static bool rasterViewsOverlap(const Napi::TypedArrayOf<T> &a,
+                               const Napi::TypedArrayOf<U> &b) {
+  if (!a.ByteLength() || !b.ByteLength()) return false;
+  const auto startA = reinterpret_cast<uintptr_t>(a.Data());
+  const auto startB = reinterpret_cast<uintptr_t>(b.Data());
+  return startA <= startB ? startB - startA < a.ByteLength()
+                          : startA - startB < b.ByteLength();
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("fp-contract=off")
+#endif
+
+static FN(linearRasterEvidence) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+  auto env = info.Env();
+  try {
+    const auto pixels = linearRasterArray<Uint8Array, napi_uint8_array>(info[0]);
+    const int w = linearRasterDimension(info[1]);
+    const int h = linearRasterDimension(info[2]);
+    const double threshold = convert<double>(info[3]);
+    auto pointX = linearRasterArray<Uint16Array, napi_uint16_array>(info[4]);
+    auto pointY = linearRasterArray<Uint16Array, napi_uint16_array>(info[5]);
+    auto pointWeight =
+        linearRasterArray<Float64Array, napi_float64_array>(info[6]);
+    const size_t length = w * h;
+    constexpr size_t limit = 262144;
+    const size_t scratch = std::min(length, limit);
+    if (!std::isfinite(threshold) || pixels.ElementLength() < length ||
+        pointX.ElementLength() < scratch || pointY.ElementLength() < scratch ||
+        pointWeight.ElementLength() < scratch)
+      throw Napi::RangeError::New(env, "Invalid linear raster evidence buffers");
+    if (rasterViewsOverlap(pixels, pointX) || rasterViewsOverlap(pixels, pointY) ||
+        rasterViewsOverlap(pixels, pointWeight) || rasterViewsOverlap(pointX, pointY) ||
+        rasterViewsOverlap(pointX, pointWeight) || rasterViewsOverlap(pointY, pointWeight))
+      throw Napi::RangeError::New(env, "Linear raster evidence views overlap");
+
+    const auto *src = pixels.Data();
+    const auto *end = src + length;
+    // Count before sampling so dense foreground retains its spatial coverage.
+    size_t brightCount = 0;
+    for (const auto *pixel = src; pixel != end; ++pixel)
+      brightCount += *pixel > threshold;
+    if (brightCount < 24) return env.Null();
+
+    const size_t capacity = std::min(brightCount, limit);
+    const double stride = std::max(1.0, static_cast<double>(brightCount) / limit);
+    auto *xs = pointX.Data();
+    auto *ys = pointY.Data();
+    auto *weights = pointWeight.Data();
+    size_t ordinal = 0, points = 0;
+    double next = 0, sx = 0, sy = 0, total = 0;
+    for (int y = 0; y < h; ++y) {
+      const auto *row = src + y * w;
+      for (int x = 0; x < w; ++x) {
+        const double weight = row[x] - threshold;
+        if (weight <= 0) continue;
+        sx += weight * x;
+        sy += weight * y;
+        total += weight;
+        if (ordinal++ < next || points == capacity) continue;
+        xs[points] = x;
+        ys[points] = y;
+        weights[points++] = weight;
+        next += stride;
+      }
+    }
+
+    // Central differences in raw intensity. All possible sums for a 2048²
+    // raster fit exactly in a JS Number, including signed cross products.
+    int64_t gx2 = 0, gy2 = 0, gxy = 0;
+    for (int y = 1; y < h - 1; ++y) {
+      const auto *row = src + y * w;
+      const auto *above = row - w;
+      const auto *below = row + w;
+      for (int x = 1; x < w - 1; ++x) {
+        const int dx = row[x + 1] - row[x - 1];
+        const int dy = below[x] - above[x];
+        gx2 += dx * dx;
+        gy2 += dy * dy;
+        gxy += dx * dy;
+      }
+    }
+    auto result = Napi::Object::New(env);
+    result.Set("points", Napi::Number::New(env, points));
+    result.Set("cx", Napi::Number::New(env, sx / total));
+    result.Set("cy", Napi::Number::New(env, sy / total));
+    result.Set("gx2", Napi::Number::New(env, gx2));
+    result.Set("gy2", Napi::Number::New(env, gy2));
+    result.Set("gxy", Napi::Number::New(env, gxy));
+    return result;
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+static double roundRasterSample(double value) {
+  // JS Math.round resolves ties toward positive infinity. Rounded zero's
+  // sign has no effect on the lookup. Adding 0.5 before floor can move a
+  // representable double immediately below a tie onto the tie.
+  const double base = std::floor(value);
+  return base + (value - base >= 0.5);
+}
+
+static FN(sampleLinearRidge) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+  auto env = info.Env();
+  try {
+    const auto pixels = linearRasterArray<Uint8Array, napi_uint8_array>(info[0]);
+    const int w = linearRasterDimension(info[1]);
+    const int h = linearRasterDimension(info[2]);
+    const auto ridge = linearRasterArray<Float64Array, napi_float64_array>(info[3]);
+    const auto transform = linearRasterArray<Float64Array, napi_float64_array>(info[4]);
+    auto profile = linearRasterArray<Float64Array, napi_float64_array>(info[5]);
+    auto valid = linearRasterArray<Uint8Array, napi_uint8_array>(info[6]);
+    auto xy = linearRasterArray<Float64Array, napi_float64_array>(info[7]);
+    const auto count = ridge.ElementLength();
+    if (pixels.ElementLength() < static_cast<size_t>(w * h) ||
+        transform.ElementLength() != 10 || count > profile.ElementLength() ||
+        count > valid.ElementLength() || count > xy.ElementLength() / 2)
+      throw Napi::RangeError::New(env, "Invalid linear ridge sample buffers");
+    if (rasterViewsOverlap(pixels, profile) || rasterViewsOverlap(pixels, valid) ||
+        rasterViewsOverlap(pixels, xy) || rasterViewsOverlap(ridge, profile) ||
+        rasterViewsOverlap(ridge, valid) || rasterViewsOverlap(ridge, xy) ||
+        rasterViewsOverlap(profile, valid) || rasterViewsOverlap(profile, xy) ||
+        rasterViewsOverlap(valid, xy))
+      throw Napi::RangeError::New(env, "Linear ridge sample views overlap");
+
+    const auto *t = transform.Data();
+    if (!std::all_of(t, t + 10, [](double value) { return std::isfinite(value); }) ||
+        t[9] <= t[8])
+      throw Napi::RangeError::New(env, "Invalid linear ridge transform");
+    const double start = t[0], cx = t[1], cy = t[2], ux = t[3], uy = t[4];
+    const double vx = t[5], vy = t[6], scale = t[7];
+    const double low = t[8], high = t[9];
+    const auto *src = pixels.Data();
+    const auto *offsets = ridge.Data();
+    auto *samples = profile.Data();
+    auto *inside = valid.Data();
+    auto *path = xy.Data();
+    for (size_t i = 0; i < count; ++i) {
+      const double u = start + i;
+      const double x = cx + u * ux + offsets[i] * vx;
+      const double y = cy + u * uy + offsets[i] * vy;
+      inside[i] = x >= 0 && y >= 0 && x <= w - 1 && y <= h - 1;
+      const double ix = roundRasterSample(x), iy = roundRasterSample(y);
+      samples[i] = ix >= 0 && iy >= 0 && ix < w && iy < h
+                       ? (src[static_cast<int>(iy) * w + static_cast<int>(ix)] - low) /
+                             (high - low)
+                       : 0;
+      path[2 * i] = x * scale;
+      path[2 * i + 1] = y * scale;
+    }
+    return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 static FN(minMaxLoc) {
   auto env = info.Env();
@@ -869,10 +1127,10 @@ typedef struct Projection : public Shared<Projection> {
 } Projection;
 
 template <>
-Napi ::Value convert(Napi ::Env env, const Projection::Ptr &core) noexcept;
+Napi ::Value convert(Napi ::Env env, const Projection::Ptr &core);
 template <>
 Napi ::Value convert(Napi ::Env env, const Napi ::Value &container,
-                     const Projection::Ptr &core) noexcept;
+                     const Projection::Ptr &core);
 template <> Projection::Ptr convert(const Napi ::Value &value);
 
 class Projector : public CoreObject<Projector, Projection::Ptr> {
@@ -1029,6 +1287,9 @@ void exportVisionNamespace(Napi::Env env, Napi::Object &exports) {
   EXPORT(exports, gaussianAsync);
   EXPORT(exports, diff);
   EXPORT(exports, minMaxLoc);
+  EXPORT(exports, maxChannelRaster);
+  EXPORT(exports, linearRasterEvidence);
+  EXPORT(exports, sampleLinearRidge);
   EXPORT(exports, matchTemplate);
   EXPORT(exports, findChessboardCorners);
   EXPORT(exports, cornerSubPix);

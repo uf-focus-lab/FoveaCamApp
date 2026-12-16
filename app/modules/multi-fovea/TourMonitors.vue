@@ -1,0 +1,241 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch } from "vue";
+import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
+import FrameView from "@src/components/FrameView.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import UiToggle from "@src/ui/UiToggle.vue";
+import VisitSlider from "./VisitSlider.vue";
+import { programTiming } from "./planner/schedule";
+import { ROLLING_LIMITS } from "./planner/rig";
+import type { TargetDefinition } from "./planner/targets";
+import type { MirrorLoop, MultiFoveaContract } from "./contract";
+import type { GalleryTarget } from "./gallery";
+import type { TargetBadge } from "./rolling-view";
+import { voltageLimit } from "./loop-view";
+import { mirrors } from "./mirror-paths";
+import LoopPlots from "./LoopPlots.vue";
+
+const props = defineProps<{
+  session: Session<MultiFoveaContract>;
+  target?: GalleryTarget;
+  definition?: TargetDefinition;
+  foveas: readonly { eye: "L" | "R"; payload: StreamPayload | null }[];
+  pathFocus?: TargetBadge;
+}>();
+type Eye = "L" | "R";
+type Camera = NonNullable<TargetDefinition["camera"]>;
+const otherEye = (eye: Eye): Eye => eye === "L" ? "R" : "L";
+const lastEye = new WeakMap<TargetDefinition, Eye>();
+const showTime = ref(false);
+const showPrediction = ref(false);
+const loop = shallowRef<MirrorLoop | null>(null);
+const program = computed(() => props.definition?.program);
+const linked = computed(() => {
+  const p = program.value;
+  if (p?.kind === "object" && p.rightExposureUs !== undefined && p.rightExposureUs !== p.exposureUs) return false;
+  return props.definition?.camera?.linked ?? true;
+});
+const scanPulse = computed(() => {
+  const scan = program.value;
+  if (!scan || scan.kind === "object") return 0;
+  try { return programTiming(scan).marker.pulseUs; }
+  catch { return 0; }
+});
+const gains = computed(() => props.session.telemetry.foveaGains);
+const feeds = computed(() => mirrors.map(({ eye, color }) => {
+  const target = props.definition ?? props.target;
+  const enabled = !!target?.enabled && (target.eyes === "stereo" || target.eyes === eye);
+  const unused = !!target && !enabled;
+  const payload = unused ? null : props.foveas.find(f => f.eye === eye)?.payload ?? null;
+  return { eye, color, enabled, unused, payload, image: payloadToMat(payload) };
+}));
+
+function toggleEye(eye: Eye) {
+  const target = props.definition;
+  if (!target) return;
+  if (!target.enabled) {
+    target.enabled = true;
+    target.eyes = eye;
+  } else if (target.eyes === "stereo") target.eyes = otherEye(eye);
+  else if (target.eyes === eye) target.enabled = false;
+  else target.eyes = "stereo";
+  delete target.autoEye;
+  if (!target.enabled || target.eyes !== "stereo" ||
+      (target.program.kind === "object" && exposure("L") !== exposure("R"))) target.autoVergence = false;
+}
+
+function cameraSetting(eye: Eye): Camera[Eye] {
+  const setting = props.definition?.camera?.[eye];
+  const range = gains.value?.[eye];
+  return setting ?? { gainDb: range?.value ?? 0 };
+}
+
+function gainBounds(eye: Eye) {
+  const range = gains.value?.[eye];
+  if (!range) return { min: cameraSetting(eye).gainDb, max: cameraSetting(eye).gainDb };
+  const peer = gains.value?.[otherEye(eye)];
+  if (!linked.value || !peer) return range;
+  return { min: Math.max(range.min, peer.min), max: Math.min(range.max, peer.max) };
+}
+
+function copyCamera(camera: Camera, source: Eye) {
+  const peer = otherEye(source);
+  const sourceRange = gains.value?.[source];
+  const peerRange = gains.value?.[peer];
+  const min = Math.max(sourceRange?.min ?? -Infinity, peerRange?.min ?? -Infinity);
+  const max = Math.min(sourceRange?.max ?? Infinity, peerRange?.max ?? Infinity);
+  if (min <= max) camera[source].gainDb = Math.min(max, Math.max(min, camera[source].gainDb));
+  camera[peer] = { ...camera[source] };
+}
+
+function setGain(eye: Eye, edit: Partial<Camera[Eye]>) {
+  const target = props.definition;
+  if (!target) return;
+  const camera = target.camera ?? { linked: linked.value, L: cameraSetting("L"), R: cameraSetting("R") };
+  Object.assign(camera[eye], edit);
+  if (camera.linked) copyCamera(camera, eye);
+  target.camera = camera;
+  lastEye.set(target, eye);
+}
+
+function exposure(eye: Eye) {
+  const object = program.value;
+  if (object?.kind !== "object") return scanPulse.value;
+  return eye === "R" ? object.rightExposureUs ?? object.exposureUs : object.exposureUs;
+}
+
+function setExposure(eye: Eye, value: number) {
+  const target = props.definition;
+  if (!target || target.program.kind !== "object") return;
+  lastEye.set(target, eye);
+  if (linked.value) {
+    target.program.exposureUs = value;
+    delete target.program.rightExposureUs;
+  } else if (eye === "R") target.program.rightExposureUs = value;
+  else {
+    target.program.rightExposureUs ??= target.program.exposureUs;
+    target.program.exposureUs = value;
+  }
+  if (target.eyes === "stereo" && exposure("L") !== exposure("R")) target.autoVergence = false;
+}
+
+function toggleLink() {
+  const target = props.definition;
+  if (!target) return;
+  const source = lastEye.get(target) ?? (target.eyes === "R" ? "R" : "L");
+  const camera = target.camera ?? { linked: linked.value, L: cameraSetting("L"), R: cameraSetting("R") };
+  const sourceExposure = exposure(source);
+  camera.linked = !linked.value;
+  if (camera.linked) copyCamera(camera, source);
+  target.camera = camera;
+  if (camera.linked && target.program.kind === "object") {
+    target.program.exposureUs = sourceExposure;
+    delete target.program.rightExposureUs;
+  }
+}
+
+watch(() => {
+  const s = props.session.telemetry.rolling;
+  if (s.phase === "running" && s.targetId !== null) return JSON.stringify([s.passes, s.revisions]);
+}, async (key, _, invalidate) => {
+  if (!key) {
+    loop.value = null;
+    return;
+  }
+  let current = true;
+  invalidate(() => { current = false; });
+  const snapshot = await props.session.call("mirrorLoop", undefined).catch(() => null);
+  if (current) loop.value = snapshot;
+}, { immediate: true });
+</script>
+
+<template>
+  <section class="monitor" aria-label="Fovea camera views">
+    <div class="feeds">
+      <div v-for="{ eye, color, enabled, unused, image, payload } in feeds" :key="eye" :data-eye="eye">
+        <div class="feed" :data-eye="eye">
+          <FrameView :mat="image" :snapshot-source="payload" :fullscreen="false" :overlay="false">
+            <template #empty>
+              <div v-if="unused" class="unused">Fovea unused</div>
+            </template>
+          </FrameView>
+          <div class="feed-label" :style="{ color }">
+            <span>{{ eye }}</span>
+            <UiToggle v-if="definition" :model-value="enabled"
+              :label="eye === 'L' ? 'Left fovea enabled' : 'Right fovea enabled'"
+              class="eye-switch" @update:model-value="toggleEye(eye)" />
+          </div>
+          <b v-if="image && target" :style="{ color: target.color }">#{{ target.number }}</b>
+        </div>
+        <div v-if="definition" class="settings">
+          <VisitSlider caption="Exposure" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"
+            :title="program?.kind === 'object' ? 'Unequal left and right exposures run sequentially and disable auto vergence.' : 'Exposure is set by the scan timing.'"
+            :model-value="exposure(eye)" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
+            :max="Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse)"
+            :digits="0" :step="100" unit="µs" @update:model-value="setExposure(eye, $event)" />
+          <VisitSlider caption="Gain" :label="eye + ' gain'"
+            title="Every target uses the lowest active physical gain for this eye. The remaining gain is applied to the preview."
+            :disabled="!enabled || !gains || cameraSetting(eye).autoGain || gainBounds(eye).min >= gainBounds(eye).max"
+            :model-value="cameraSetting(eye).gainDb" :min="gainBounds(eye).min"
+            :max="Math.max(gainBounds(eye).min + 0.1, gainBounds(eye).max)"
+            :digits="1" :step="0.5" unit="dB" @update:model-value="setGain(eye, { gainDb: $event })" />
+          <UiButton :pressed="!!cameraSetting(eye).autoGain" :disabled="!enabled || !gains || gainBounds(eye).min >= gainBounds(eye).max"
+            :aria-label="eye + ' auto gain'" title="Adjusts digital gain from this eye’s recent preview. Physical gain uses the camera minimum."
+            @click="setGain(eye, { autoGain: !cameraSetting(eye).autoGain })">
+            Auto gain
+          </UiButton>
+        </div>
+      </div>
+    </div>
+    <div v-if="definition" class="link">
+      <UiButton :pressed="linked" :icon="linked ? 'link' : 'unlink'" :disabled="!definition.enabled"
+        :title="linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'"
+        aria-label="Link fovea camera settings" @click="toggleLink" />
+    </div>
+  </section>
+  <section class="paths" aria-label="Mirror paths">
+    <LoopPlots :loop="loop" :focus="pathFocus" :time="false" :prediction="showPrediction" />
+    <div class="path-tools">
+      <button class="disclosure" type="button" :aria-expanded="showTime" @click="showTime = !showTime">
+        <UiIcon :name="showTime ? 'chevron-down' : 'chevron-right'" /> V / t
+      </button>
+      <button v-if="loop?.predictedXY" class="disclosure" type="button" :aria-pressed="showPrediction"
+        title="Simulated optical path mapped to equivalent static voltage. Commands remain unchanged."
+        @click="showPrediction = !showPrediction">Predicted XY</button>
+      <small v-if="loop">±{{ voltageLimit(loop) }} V · {{ (loop.periodUs / 1000).toFixed(1) }} ms</small>
+    </div>
+    <LoopPlots v-if="showTime" :loop="loop" :focus="pathFocus" :time="true" />
+  </section>
+</template>
+
+<style scoped>
+.monitor { --ui-control-height: 24px; padding-bottom: 8px; }
+.feeds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.feed { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); overflow: hidden; border-radius: 4px; }
+.feed :deep(.container) { position: absolute; inset: 0; margin: 0 !important; }
+.unused { position: absolute; inset: 0; display: grid; place-items: center;
+  color: var(--text-muted); font: 500 12px var(--font-mono); }
+.feed-label, .feed b { position: absolute; top: 4px; background: #090b0ec9; padding: 2px 4px;
+  font: 600 11px var(--font-mono); border-radius: 3px; }
+.feed-label { left: 4px; display: flex; align-items: center; gap: 6px; }
+.feed b { right: 4px; }
+.eye-switch { --ui-control-height: 17px; }
+.eye-switch :deep(.ui-toggle-track) { width: 24px; height: 13px; padding: 1px; }
+.eye-switch :deep(.ui-toggle-track span) { width: 8px; height: 8px; }
+.settings { display: grid; gap: 4px; margin-top: 6px; }
+.settings :deep(.metric) { grid-template-columns: minmax(0, 1fr) minmax(0, 74px); }
+.settings > button { justify-self: start; font-size: 11px; }
+[data-eye="R"] .settings > button { justify-self: end; }
+.link { display: grid; place-items: center; margin-top: -24px; pointer-events: none; }
+.link > button { pointer-events: auto; }
+.paths { border-bottom: 1px solid var(--border-strong); }
+.path-tools, .disclosure { display: flex; align-items: center; gap: 6px; }
+.path-tools { justify-content: space-between; min-height: 28px; padding-bottom: 4px; }
+.disclosure { cursor: pointer; border: 0; background: none; padding: 0 2px;
+  font: inherit; font-size: 11px; font-weight: 600; color: var(--text-strong); }
+.disclosure[aria-pressed="true"] { color: var(--accent); }
+.disclosure svg { width: 12px; height: 12px; color: var(--text-muted); }
+small { color: var(--text-muted); font: 11px var(--font-mono); }
+</style>

@@ -8,7 +8,7 @@
 // Welcome renderer all share these types + the pure list-diff / status derivation so
 // there is one source of truth, unit-testable without Electron or a camera. Renderer-safe
 // and Vue-free. (The probe process itself is orchestrator/probe.ts.)
-// spec: docs/spec/orchestrator-protocol.md#probe-contract
+// spec: docs/spec/orchestration/orchestrator-protocol.md#probe-contract
 
 /** One enumerated device, plain data. `role` is filled from saved config when
  *  the probe can read it cheaply (store-hub read); omitted otherwise. */

@@ -9,7 +9,7 @@
 // {kind:"pipe",id} advertised SHM pipe). Every decode is defensive (malformed /
 // future-version → null, never throws) so a stale URL or foreign drag can't crash a
 // window. Renderer- and main-safe (pure data + JSON); no Vue, no DOM.
-// spec: docs/spec/projection.md#descriptor
+// spec: docs/spec/application/projection.md#descriptor
 
 /** Codec schema version. Bump on an incompatible shape change. The bump to 2
  *  ADDED the `viewer` source kind — a purely additive change: a v1 document's
@@ -46,18 +46,21 @@ export type Pane = {
   title?: string;
   /** Accent color forwarded to the frame view outline (`--theme`). */
   theme?: string;
+  /** Raster brightness inversion, captured when opening or dragging a pane. */
+  invert?: boolean;
 };
 
 /** An id-less pane spec — what a StreamView/FrameView advertises for its
  *  projectable feed. The concrete `Pane` id is minted at open/drag time
  *  (`paneFromDescriptor`), so the source component never has to track one. */
-export type PaneDescriptor = { source: PaneSource; title?: string; theme?: string };
+export type PaneDescriptor = { source: PaneSource; title?: string; theme?: string; invert?: boolean };
 
 /** Promote a descriptor to a full `Pane`, minting a fresh id. */
 export function paneFromDescriptor(desc: PaneDescriptor): Pane {
   const pane: Pane = { id: freshPaneId(), source: desc.source };
   if (desc.title) pane.title = desc.title;
   if (desc.theme) pane.theme = desc.theme;
+  if (desc.invert !== undefined) pane.invert = desc.invert;
   return pane;
 }
 
@@ -113,6 +116,7 @@ export function parsePaneObject(v: unknown): Pane | null {
   };
   if (typeof v.title === "string") pane.title = v.title;
   if (typeof v.theme === "string") pane.theme = v.theme;
+  if (typeof v.invert === "boolean") pane.invert = v.invert;
   return pane;
 }
 
@@ -167,6 +171,7 @@ function toWire(pane: Pane): Record<string, unknown> {
   const w: Record<string, unknown> = { id: pane.id, source: pane.source };
   if (pane.title !== undefined) w.title = pane.title;
   if (pane.theme !== undefined) w.theme = pane.theme;
+  if (pane.invert !== undefined) w.invert = pane.invert;
   return w;
 }
 

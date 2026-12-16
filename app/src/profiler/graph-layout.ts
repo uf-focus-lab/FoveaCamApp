@@ -17,7 +17,7 @@
 //               with nodeSep, then a median-alignment pass pulls single-parent
 //               chains straight. Disconnected components stack vertically.
 // Positions are node CENTERS (model px); bbox covers node extents + padding.
-// spec: docs/spec/profiler-graph.md#layout
+// spec: docs/spec/orchestration/profiler-graph.md#layout
 
 import type { Box } from "./graph-viewport";
 
@@ -135,18 +135,13 @@ function layoutComponent(
     children.get(e.from)!.push(e.to);
   }
 
-  // --- RANK: longest path over the forward DAG (memoized; DAG ⇒ no recursion
-  // hazard, but we guard with an on-stack set anyway to be defensive). ---------
+  // --- RANK: memoized longest path over the forward DAG ----------------------
   const rank = new Map<string, number>();
-  const inProgress = new Set<string>();
   const rankOf = (id: string): number => {
     const cached = rank.get(id);
     if (cached !== undefined) return cached;
-    if (inProgress.has(id)) return 0; // defensive: should not happen on the DAG
-    inProgress.add(id);
     const ps = parents.get(id)!;
     const r = ps.length === 0 ? 0 : Math.max(...ps.map((p) => rankOf(p) + 1));
-    inProgress.delete(id);
     rank.set(id, r);
     return r;
   };

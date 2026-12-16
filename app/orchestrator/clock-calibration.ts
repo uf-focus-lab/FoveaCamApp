@@ -10,7 +10,7 @@
 // push (owner-applied dt makes every timestamp trusted at the source). This module only
 // BRIDGES the owner's pushed metrics into time-align.ts via the Aravis.onClockMetrics
 // CallbackSlot (a lock-free armed flag skips the uv dispatch until registration).
-// spec: docs/spec/controller.md#clock-calibration
+// spec: docs/spec/orchestration/controller.md#clock-calibration
 
 import type { ClockMetricsRow } from "core/Aravis";
 import { setCalibration } from "./time-align.js";

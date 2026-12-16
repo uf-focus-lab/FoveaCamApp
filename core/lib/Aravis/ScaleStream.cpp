@@ -25,9 +25,8 @@
 #include <Topology.h>
 #include <napi-helper.h>
 
-#include "FoveaStream.h"      // findFovea (chain on a fovea/slice pipe)
+#include "ConvertedFrameSource.h"
 #include "ScaleStream.h"
-#include "UndistortStream.h"  // findUndistort
 
 using namespace Napi;
 
@@ -83,7 +82,7 @@ static ScaleParams parseScaleParams(const Napi::Object &o) {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct ScaleBinding {
   ScaleStream::Ptr stream;                         // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t maxW = 0;
   uint32_t maxH = 0;
@@ -119,19 +118,8 @@ FN(attachScalePipe) {
     const uint32_t maxW = spec.maxWidth ? spec.maxWidth : spec.width;
     const uint32_t maxH = spec.maxHeight ? spec.maxHeight : spec.height;
 
-    // Resolve the tap SOURCE by pipeId: any live ConvertedFrame producer —
-    // undistort, convert, fovea/slice, or another scale (findUndistort first;
-    // ids never collide across families, so order is cosmetic).
-    ChainedStream::Source source;
-    if (auto und = findUndistort(srcId))
-      source = und;
-    else if (auto conv = findConverter(srcId))
-      source = conv;
-    else if (auto fov = findFovea(srcId))
-      source = fov;
-    else if (auto sc = findScale(srcId))
-      source = sc;
-    else
+    auto source = findConvertedFrameSource(srcId);
+    if (!source)
       JS_THROW(Error,
                "attachScalePipe: no convert/undistort/fovea/scale brick on "
                "pipe " + srcId,
@@ -157,7 +145,7 @@ FN(attachScalePipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.maxW, b.maxH, /*maxBound=*/true);
       else if (!active && b.subscriber)
         b.subscriber.reset();

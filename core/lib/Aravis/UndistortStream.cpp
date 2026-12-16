@@ -34,7 +34,7 @@ namespace Arv {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct UndistortBinding {
   UndistortStream::Ptr stream;                     // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t width = 0;
   uint32_t height = 0;
@@ -143,7 +143,7 @@ FN(attachUndistortPipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.width, b.height);
       else if (!active && b.subscriber)
         b.subscriber.reset();

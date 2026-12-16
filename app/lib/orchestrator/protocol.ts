@@ -9,7 +9,7 @@
 // postMessage/onmessage pair), so the same Channel runs on a DOM MessagePort (renderer)
 // and an Electron MessagePortMain (orchestrator). Three message shapes ride one channel:
 // request/response (by id), event (state + telemetry, by topic), frame (payloads, by topic).
-// spec: docs/spec/orchestrator-protocol.md#protocol
+// spec: docs/spec/orchestration/orchestrator-protocol.md#protocol
 
 import { RollingStats } from "../util/rolling.js";
 import { ratePerSec, snapshotWindow, type SampleStats } from "./stats.js";
@@ -41,6 +41,12 @@ export type Serializable =
  * the producer has them.
  */
 export type FrameMeta = {
+  /** Verified delivered gain of an associated rolling visit. */
+  gain?: { requestedGainDb: number; physicalGainDb: number | null; digitalGainDb: number; auto?: true };
+  /** If present, the preview pixels already incorporate the visit digital gain. */
+  gainApplied?: boolean;
+  blackLevelPct?: number;
+  targetExposure?: { id: string; revision: number; run: number; visit: number; marker: number };
   /** Per-topic send counter, assigned per `sendFrame` call (including calls
    *  that get coalesced away by the backpressure gate). A gap between two
    *  *received* `seq` values is exactly the number of frames the backpressure
@@ -168,6 +174,7 @@ type Wire = Req | Res | Evt | Frame | Fack | FrameInterest;
 export type SessionSubscription = {
   name: string;
   passive?: boolean;
+  scope?: number;
 };
 
 export type SessionSubscriptionPayload = string | SessionSubscription;
@@ -466,6 +473,9 @@ export type SessionStatus = {
 export const topic = {
   state: (session: string) => `st:${session}`,
   telemetry: (session: string) => `tel:${session}`,
+  decoder: (session: string) => `dec:${session}`,
+  decoderAck: (session: string) => `dack:${session}`,
+  decoderReset: (session: string) => `dreset:${session}`,
   // Per-session status: the current user-visible failure, if any.
   // Seeded to every new subscriber like state/telemetry, so an activation
   // failure that happened before a window opened is still shown. Payload is a
@@ -475,7 +485,7 @@ export const topic = {
   command: (session: string, name: string) => `cmd:${session}:${name}`,
   setState: (session: string) => `set:${session}`,
   // Per-session interest. Payload is either the legacy session name or
-  // `{ name, passive?: boolean }`; passive observers receive state/telemetry
+  // `{ name, passive?: boolean, scope?: number }`; passive observers receive state/telemetry
   // without counting toward session activation.
   subscribe: "__sub__",
   unsubscribe: "__unsub__",

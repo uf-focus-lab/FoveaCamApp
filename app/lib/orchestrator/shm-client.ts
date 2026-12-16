@@ -10,7 +10,7 @@
 // the ping-pong buffer pool, the per-read timeout, and the preload message protocol.
 // Buffer ownership (success/null/error/timeout/stale reclaim rules) is the whole
 // ballgame — see the spec; invariants mirrored by shm-client.test.ts.
-// spec: docs/spec/orchestrator-protocol.md#shm-client
+// spec: docs/spec/orchestration/orchestrator-protocol.md#shm-client
 
 import { frameByteLength } from "./frame-payload.js";
 import type { FramePayload } from "./protocol.js";
@@ -19,6 +19,7 @@ import {
   PIPE_READ_DONE,
   PIPE_READ_SEQ,
   PIPE_READ_SEQ_DONE,
+  PIPE_RELEASE,
   SHM_INIT,
   SHM_READ,
   SHM_READ_DONE,
@@ -26,6 +27,7 @@ import {
   type PipeReadRequest,
   type PipeReadSeqDone,
   type PipeReadSeqRequest,
+  type PipeRelease,
   type ShmReadDone,
   type ShmReadRequest,
 } from "./shm-messages.js";
@@ -82,6 +84,8 @@ export type PipeReadFrame = {
   data: ArrayBuffer;
   seq: bigint;
   tCapture?: number;
+  deviceTimestamp?: bigint;
+  systemTimestamp?: bigint;
   /** Producer convert cost (ms) + seqlock health for this read — carried
    *  through so the consumer can populate `FramePayload.meta`/`.shm` and the
    *  StreamView inspector shows the same metrics on pipe streams. */
@@ -128,6 +132,8 @@ export interface ShmClient {
   /** Return a materialized shm frame's buffer to the pool. No-op for non-shm
    *  payloads (their buffers aren't pooled) and for null. */
   release(payload: FramePayload | null): void;
+  /** Retain the preload mapping until the last consumer releases its own lease. */
+  retainPipe(shmName: string): () => void;
   /** Read the latest frame of a connected pipe by segment name, tracking
    *  `lastSeq` consumer-side. Resolves the frame (`data` = a pool buffer),
    *  `"closed"` when the publisher has closed, or `null` when no newer frame
@@ -297,6 +303,7 @@ export function createShmClient(
   }
   let seq = 0;
   let port: MessagePort | null = null;
+  const pipeRefs = new Map<string, number>();
   let disposed = false;
 
   function recycle(buffer: ArrayBuffer): void {
@@ -354,6 +361,8 @@ export function createShmClient(
       data: msg.buffer,
       seq: msg.seq,
       tCapture: msg.tCapture,
+      deviceTimestamp: msg.deviceTimestamp,
+      systemTimestamp: msg.systemTimestamp,
       convertMs: msg.convertMs,
       gen: msg.gen,
       retries: msg.retries,
@@ -400,6 +409,8 @@ export function createShmClient(
       data: msg.buffer,
       seq: msg.seq,
       tCapture: msg.tCapture,
+      deviceTimestamp: msg.deviceTimestamp,
+      systemTimestamp: msg.systemTimestamp,
       convertMs: msg.convertMs,
       gen: msg.gen,
       retries: msg.retries,
@@ -450,6 +461,13 @@ export function createShmClient(
     entry.resolve(msg.payload);
   }
 
+  function releasePipe(shmName: string) {
+    const req: PipeRelease = { kind: PIPE_RELEASE, shmName };
+    // Reads and release share a FIFO port, so a pending synchronous native
+    // read finishes before unmap, and a later subscriber can reopen safely.
+    port?.postMessage(req);
+  }
+
   function ensurePort(): MessagePort | null {
     if (port || disposed) return port;
     port = openPort();
@@ -495,6 +513,20 @@ export function createShmClient(
     },
     release(payload) {
       if (payload?.shm && payload.data) recycle(payload.data);
+    },
+    retainPipe(shmName) {
+      pipeRefs.set(shmName, (pipeRefs.get(shmName) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released || disposed) return;
+        released = true;
+        const remaining = pipeRefs.get(shmName)! - 1;
+        if (remaining) pipeRefs.set(shmName, remaining);
+        else {
+          pipeRefs.delete(shmName);
+          releasePipe(shmName);
+        }
+      };
     },
     readPipe(shmName, lastSeq, bytes) {
       const p = ensurePort();
@@ -569,6 +601,8 @@ export function createShmClient(
       pipeSeqPending.clear();
       counts.inFlight = 0;
       pools.clear();
+      for (const name of pipeRefs.keys()) releasePipe(name);
+      pipeRefs.clear();
       port?.close();
       port = null;
     },

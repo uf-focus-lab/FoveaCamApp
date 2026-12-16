@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="tile" x1="171" y1="97" x2="872" y2="931" gradientUnits="userSpaceOnUse"><stop stop-color="#FF7063"/><stop offset=".46" stop-color="#EB473F"/><stop offset="1" stop-color="#BF272B"/></linearGradient>
+    <linearGradient id="case" x1="343" y1="268" x2="668" y2="793" gradientUnits="userSpaceOnUse"><stop stop-color="#FFFDF0"/><stop offset=".52" stop-color="#EDE9DB"/><stop offset="1" stop-color="#C8C5BB"/></linearGradient>
+    <linearGradient id="edge" x1="512" y1="302" x2="512" y2="801" gradientUnits="userSpaceOnUse"><stop stop-color="#BBB8AF"/><stop offset="1" stop-color="#737572"/></linearGradient>
+    <linearGradient id="black" x1="390" y1="430" x2="619" y2="682" gradientUnits="userSpaceOnUse"><stop stop-color="#444B54"/><stop offset=".4" stop-color="#161D2A"/><stop offset="1" stop-color="#070D19"/></linearGradient>
+    <radialGradient id="glass" cx=".32" cy=".25" r=".9"><stop stop-color="#5386FF"/><stop offset=".34" stop-color="#1D43A9"/><stop offset=".72" stop-color="#0C1A45"/><stop offset="1" stop-color="#050C1C"/></radialGradient>
+    <linearGradient id="flare" x1="456" y1="464" x2="545" y2="615" gradientUnits="userSpaceOnUse"><stop stop-color="#B7D7FF" stop-opacity=".9"/><stop offset="1" stop-color="#72A6FF" stop-opacity="0"/></linearGradient>
+    <filter id="tileShadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse"><feDropShadow dx="0" dy="20" stdDeviation="20" flood-color="#551924" flood-opacity=".22"/></filter>
+    <filter id="bodyShadow" x="100" y="190" width="844" height="731" filterUnits="userSpaceOnUse"><feDropShadow dx="0" dy="26" stdDeviation="18" flood-color="#691C23" flood-opacity=".4"/></filter>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#tile)" filter="url(#tileShadow)"/>
+  <rect x="65" y="65" width="894" height="894" rx="199" stroke="#FFB9A5" stroke-opacity=".4" stroke-width="2"/>
+  <g filter="url(#bodyShadow)">
+    <path d="M272 278H752C791 278 822 309 822 348V512C822 539 812 563 793 582L628 748C597 779 556 796 512 796C468 796 427 779 396 748L231 582C212 563 202 539 202 512V348C202 309 233 278 272 278Z" fill="url(#edge)"/>
+    <path d="M272 254H752C791 254 822 285 822 324V488C822 515 812 539 793 558L628 724C597 755 556 772 512 772C468 772 427 755 396 724L231 558C212 539 202 515 202 488V324C202 285 233 254 272 254Z" fill="url(#case)"/>
+    <path d="M272 256H752C789 256 820 287 820 324V488C820 514 810 538 792 556L627 722C596 752 556 770 512 770C468 770 428 752 397 722L232 556C214 538 204 514 204 488V324C204 287 235 256 272 256Z" stroke="#FFFFFF" stroke-opacity=".72" stroke-width="4"/>
+    <path d="M281 294H743" stroke="#FFFFFF" stroke-opacity=".8" stroke-width="5" stroke-linecap="round"/>
+    <path d="M283 307H332M692 307H741" stroke="#999D98" stroke-width="5" stroke-linecap="round"/>
+    <!-- Two independently steered foveal optical modules. -->
+    <circle cx="311" cy="402" r="84" fill="#8D928E"/>
+    <circle cx="311" cy="399" r="81" fill="#F8F7EF"/>
+    <circle cx="311" cy="399" r="70" fill="url(#black)"/>
+    <circle cx="311" cy="399" r="55" fill="#050D20" stroke="#5A6575" stroke-width="3"/>
+    <circle cx="311" cy="399" r="44" fill="url(#glass)"/>
+    <path d="M282 393C286 373 300 363 319 365" stroke="#B8D6FF" stroke-opacity=".8" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="321" cy="413" r="13" fill="#1F3267"/>
+    <circle cx="713" cy="402" r="84" fill="#8D928E"/>
+    <circle cx="713" cy="399" r="81" fill="#F8F7EF"/>
+    <circle cx="713" cy="399" r="70" fill="url(#black)"/>
+    <circle cx="713" cy="399" r="55" fill="#050D20" stroke="#5A6575" stroke-width="3"/>
+    <circle cx="713" cy="399" r="44" fill="url(#glass)"/>
+    <path d="M684 393C688 373 702 363 721 365" stroke="#B8D6FF" stroke-opacity=".8" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="723" cy="413" r="13" fill="#1F3267"/>
+    <!-- Wide-field module, distinctly larger and spatially separate. -->
+    <circle cx="512" cy="566" r="154" fill="#A2A69F"/>
+    <circle cx="512" cy="560" r="153" fill="#FBFBF3"/>
+    <circle cx="512" cy="560" r="138" fill="url(#black)"/>
+    <circle cx="512" cy="560" r="119" stroke="#59616B" stroke-width="3"/>
+    <circle cx="512" cy="560" r="107" fill="#030916" stroke="#090F20" stroke-width="7"/>
+    <circle cx="512" cy="560" r="89" fill="url(#glass)"/>
+    <path d="M439 548C444 510 471 485 510 484C534 483 552 491 564 504C518 494 478 513 459 549C451 564 443 568 439 548Z" fill="url(#flare)"/>
+    <circle cx="520" cy="567" r="35" fill="#040A1E"/>
+    <circle cx="542" cy="592" r="20" fill="#407BDB" fill-opacity=".26"/>
+    <path d="M456 720H568" stroke="#969B95" stroke-width="6" stroke-linecap="round"/>
+    <path d="M480 733H544" stroke="#F8F9EF" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="512" cy="326" r="9" fill="#2F4450"/>
+    <circle cx="512" cy="324" r="5" fill="#86D4C0"/>
+  </g>
+</svg>

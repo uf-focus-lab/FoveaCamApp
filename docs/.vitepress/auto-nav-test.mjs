@@ -51,18 +51,57 @@ test('buildAutoNav on a synthetic tree', () => {
   fs.mkdirSync(path.join(root, 'codeonly'), { recursive: true });
   fs.writeFileSync(path.join(root, 'codeonly', 'pixel-formats.ts'), 'export const x = 1;');
 
+  w('downloads.md', '# Downloads\n');
+  w('internal/index.md', '# Internal\n');
+  w('internal/2026-11-20-first/index.md', '# First feature set\n');
+  w('internal/2026-11-20-first/feature.md', '# First feature\n');
+  w('internal/2026-11-20-first/reference.md', '---\nroundNav: false\nroundNavOrder: 0\n---\n\n# Reference\n');
+  w('internal/2026-11-20-first/a-gallery.md', '---\nroundNavOrder: 2\n---\n\n# Gallery\n');
+  w('internal/2026-11-20-first/z-layout.md', '---\nroundNavOrder: 1\n---\n\n# Layout\n');
+  w('internal/2026-11-20-first/z-notes.md', '---\nroundNavOrder: invalid\n---\n\n# Notes\n');
+  w('internal/2026-11-20-first/evidence/index.md', '# Additional evidence\n');
+  w('internal/2026-11-20-first/evidence/trace.md', '# Raw trace\n');
+  w('internal/2026-11-20-first/results/index.md', '---\nroundNavOrder: 3\n---\n\n# Results\n');
+  w('internal/2026-11-20-first/results/summary.md', '# Summary\n');
+  w('internal/2026-11-20-first/results/raw.md', '---\nroundNav: false\n---\n\n# Raw\n');
+  w('internal/2026-11-21-next/index.md', '# Second feature set\n');
+  w('internal/2026-11-21-next/feature.md', '# Second feature\n');
+
   const { nav, sidebar, sections } = buildAutoNav(root);
 
-  // NAV: one per top-level dir that has markdown; code-only excluded; title-cased.
-  const navTexts = nav.map((n) => n.text);
-  assert.deepEqual(navTexts, ['Guide', 'Notes', 'Reference'], 'nav order + titles');
-  assert.ok(!navTexts.includes('Codeonly'), 'code-only dir excluded from nav');
+  assert.deepEqual(nav, [{ text: 'Downloads', link: '/downloads' }]);
+  assert.ok(!Object.keys(sidebar).some((route) => route.startsWith('/internal/')));
+  const landings = Object.fromEntries(sections.map(({ name, link }) => [name, link]));
+  assert.deepEqual(landings, {
+    guide: '/guide/',
+    notes: '/notes/gates',
+    reference: '/reference/core/',
+  });
 
-  // NAV links: README-backed section -> "/section/", README-less -> first page.
-  const byText = Object.fromEntries(nav.map((n) => [n.text, n.link]));
-  assert.equal(byText.Guide, '/guide/', 'README section links to dir');
-  assert.equal(byText.Notes, '/notes/gates', 'README-less section links to first page');
-  assert.equal(byText.Reference, '/reference/core/', 'nests to first README deep');
+  const dev = buildAutoNav(root, { includeRounds: true });
+  const first = '/internal/2026-11-20-first/';
+  const second = '/internal/2026-11-21-next/';
+  assert.deepEqual(dev.nav.at(-1), {
+    text: 'Rounds', activeMatch: '^/internal/', items: [
+      { text: 'All rounds', link: '/internal/' },
+      { text: '2026-11-21 · Second feature set', link: second },
+      { text: '2026-11-20 · First feature set', link: first },
+    ],
+  });
+  const statuses = (route) => dev.sidebar[route].map(({ link, collapsed }) => [link, collapsed]);
+  assert.deepEqual(statuses('/internal/'), [[second, true], [first, true]]);
+  assert.deepEqual(statuses(first), [[second, true], [first, false]]);
+  assert.deepEqual(statuses(second), [[second, false], [first, true]]);
+  assert.deepEqual(dev.sidebar[first][1].items, [
+    { text: 'Layout', link: first + 'z-layout' },
+    { text: 'Gallery', link: first + 'a-gallery' },
+    { text: 'Results', link: first + 'results/', collapsed: false, items: [
+      { text: 'Summary', link: first + 'results/summary' },
+    ] },
+    { text: 'First feature', link: first + 'feature' },
+    { text: 'Notes', link: first + 'z-notes' },
+  ]);
+  assert.equal(dev.sidebar[first][1].text, '2026-11-20 · First feature set');
 
   // SIDEBAR guide: README/index first, then alphabetical, H1 as text.
   const guide = sidebar['/guide/'];
@@ -99,11 +138,13 @@ test('firstHeading returns null when no H1', () => {
 test('scans the REAL docs tree without throwing', () => {
   const realDocs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { nav, sidebar } = buildAutoNav(realDocs);
-  assert.ok(nav.length >= 5, 'expected >=5 real sections, got ' + nav.length);
-  assert.ok(sidebar['/manual/'], 'manual sidebar present');
-  // README-less section must fall back to first page, not a dangling "/section/".
-  const hw = nav.find((n) => n.text === 'Hardware');
-  assert.ok(hw && hw.link !== '/hardware/', 'hardware has no README -> deep link, got ' + (hw && hw.link));
+  assert.deepEqual(nav.map(({ text }) => text), ['Manual', 'Spec', 'Downloads']);
+  assert.deepEqual(sidebar['/manual/'].filter((item) => item.items).map(({ text }) => text), [
+    'Getting Started', 'Standard Workflows',
+  ]);
+  assert.deepEqual(sidebar['/spec/'].filter((item) => item.items).map(({ text }) => text), [
+    'Architecture', 'Orchestration Interface', 'MCU Controller', 'User-Facing Application Logic',
+  ]);
 });
 
 console.log(`\n${passed} test group(s) passed.`);

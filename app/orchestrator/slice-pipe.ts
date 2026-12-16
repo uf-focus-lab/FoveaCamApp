@@ -9,7 +9,7 @@
 // variable-size pipe (each frame carries active dims + frame-bound crop origin).
 // The session-owned sibling of createFoveaMaterializer, with named ids outside the
 // renderer-composed slot space. Seam-injected (never imports core).
-// spec: docs/spec/pipes.md#slice-pipe
+// spec: docs/spec/orchestration/pipes.md#slice-pipe
 
 import type { Rect } from "core/Geometry";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";

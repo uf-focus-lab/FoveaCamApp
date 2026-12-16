@@ -9,7 +9,7 @@
 // Vue into this Vue-free process). Applies to NEW recordings; a running one keeps its
 // method. The union/default/validation live in the shared Vue-free @lib/config-schema so
 // the two halves can't drift.
-// spec: docs/spec/capture-recording.md#record-compression
+// spec: docs/spec/orchestration/capture-recording.md#record-compression
 
 import { read } from "./store-hub.js";
 import {

@@ -250,7 +250,8 @@ static std::string selfDir() {
 }
 
 static Sim spawnSim() {
-  const std::string bin = selfDir() + "/fovea-fw-sim";
+  const char *simExecutable = std::getenv("FOVEA_FW_SIM_EXECUTABLE");
+  const std::string bin = simExecutable ? simExecutable : selfDir() + "/fovea-fw-sim";
   int inPipe[2], outPipe[2];
   CHECK(::pipe(inPipe) == 0 && ::pipe(outPipe) == 0, "pipe");
   const pid_t pid = ::fork();
@@ -1266,13 +1267,25 @@ int main() {
                   v.patch);
     }
 
-    // 2 — bias staging, enable, bias REJ while enabled
+    // 2 — bias + LPF staging, enable, configuration locks
     {
       Config::Bias bias{};
       bias.voltage = 30000;
       uint16_t s = wire.next();
       wire.send(setPacket(Protocol::Property::CFG_BIAS, s, &bias, sizeof(bias)));
       expectAck(wire, Protocol::Property::CFG_BIAS, s, "bias ACK (disabled)");
+
+      Config::LPF lpf{};
+      lpf.frequency = 250;
+      s = wire.next();
+      wire.send(setPacket(Protocol::Property::CFG_LPF, s, &lpf, sizeof(lpf)));
+      expectRej(wire, Protocol::Property::CFG_LPF, s, "unsupported LPF");
+      lpf.frequency = 120;
+      s = wire.next();
+      wire.send(setPacket(Protocol::Property::CFG_LPF, s, &lpf, sizeof(lpf)));
+      const auto lpfAck = wire.recv();
+      expectHeader(lpfAck, Protocol::Method::ACK, Protocol::Property::CFG_LPF, s, "LPF ACK");
+      CHECK(payloadAs<Config::LPF>(lpfAck).frequency == 120, "120 Hz LPF readback");
 
       System::Enable en{};
       en.enable = 1;
@@ -1299,7 +1312,10 @@ int main() {
       const auto reason =
           expectRej(wire, Protocol::Property::CFG_BIAS, s, "bias REJ enabled");
       CHECK(reason.find("enabled") != std::string::npos, "bias REJ reason");
-      std::printf("fw-sim-check: 2 enable sequence + bias REJ OK\n");
+      s = wire.next();
+      wire.send(setPacket(Protocol::Property::CFG_LPF, s, &lpf, sizeof(lpf)));
+      expectRej(wire, Protocol::Property::CFG_LPF, s, "LPF REJ enabled");
+      std::printf("fw-sim-check: 2 enable sequence + bias and LPF locks OK\n");
     }
 
     // 3 — stream table: CREATE, seq=0 UPDATE silence, unknown-id REJ
@@ -3442,12 +3458,171 @@ int main() {
         });
       }
     }
+    // Wire volume for two independently changing eye lanes, measured by
+    // decoded 24-bit words per complete firmware loop rather than host rate.
+    {
+      recoverTrajectories(wire,{0,1,2,3});
+      for(uint8_t id=0;id<2;++id) {
+        Cmd::TrajectoryBegin b{Cmd::Trajectory::BEGIN_UNIFORM,id,2,100003,
+          uint8_t(id ? Cmd::Trajectory::RIGHT_ONLY : Cmd::Trajectory::LEFT_ONLY)};
+        expectOk(trajectoryOp(wire,&b,sizeof(b)),"paired bus BEGIN");
+        const Cmd::MirrorPosition samples[]={pos(1000,60000,1000,60000),pos(60000,1000,60000,1000)};
+        Cmd::TrajectoryData d{Cmd::Trajectory::DATA_UNIFORM,id,0,2};
+        expectOk(trajectoryOp(wire,&d,sizeof(d),samples,sizeof(samples)),"paired bus DATA");
+        const auto c=trajectoryRef(Cmd::Trajectory::COMMIT,id);
+        expectOk(trajectoryOp(wire,&c,sizeof(c)),"paired bus COMMIT");
+      }
+      const uint64_t epoch=mcuNow(wire)+150000;
+      for(uint8_t id=0;id<2;++id) {
+        Cmd::TrajectoryStart st{Cmd::Trajectory::START,id,epoch,0};
+        expectOk(trajectoryOp(wire,&st,sizeof(st)),"paired bus START");
+      }
+      while(mcuNow(wire)<epoch+20000) {}
+      sim.ctl("busstats reset");
+      const auto end=mcuNow(wire)+150000;
+      while(mcuNow(wire)<end) {}
+      const size_t from=sim.lines.size();
+      sim.ctl("busstats report");
+      const auto line=sim.waitLine("busstats ",5000,from);
+      unsigned long long loops=0,left=0,right=0;
+      unsigned maxLeft=0,maxRight=0;
+      CHECK(std::sscanf(line.c_str(),"busstats loops=%llu left=%llu right=%llu maxLeft=%u maxRight=%u",
+        &loops,&left,&right,&maxLeft,&maxRight)==5 && loops>50,"paired bus diagnostic collected loops");
+      CHECK(maxLeft==4 && maxRight==4 && left==loops*4 && right==loops*4,"one paired four-word commit per writing loop");
+      std::printf("fw-sim-check: dual changing lanes: %llu loops, words left=%llu right=%llu, max per loop=%u/%u\n",loops,left,right,maxLeft,maxRight);
+      recoverTrajectories(wire,{0,1});
+    }
+    // Compact slots are fixed per eye and coexist with the legacy pool.
+    {
+      recoverTrajectories(wire, {0,1,2,3});
+      for (uint8_t id=0; id<4; ++id) {
+        Cmd::TrajectoryBegin b{Cmd::Trajectory::BEGIN_UNIFORM,id,2048,100003,
+          uint8_t(id<2 ? Cmd::Trajectory::LEFT_ONLY : Cmd::Trajectory::RIGHT_ONLY)};
+        expectOk(trajectoryOp(wire,&b,sizeof(b)),"compact four full-size slots");
+      }
+      Cmd::TrajectoryBegin b{Cmd::Trajectory::BEGIN_UNIFORM,2,2048,100003,Cmd::Trajectory::LEFT_ONLY};
+      CHECK(expectRejected(trajectoryOp(wire,&b,sizeof(b)),"third left slot").find("slots full")!=std::string::npos,"two slots per eye");
+      recoverTrajectories(wire,{0,1,2,3});
+      b={Cmd::Trajectory::BEGIN_UNIFORM,0,2,1,Cmd::Trajectory::LEFT_ONLY};
+      expectRejected(trajectoryOp(wire,&b,sizeof(b)),"duplicate rounded timestamps");
+      b={Cmd::Trajectory::BEGIN_UNIFORM,0,1,100,0};
+      expectRejected(trajectoryOp(wire,&b,sizeof(b)),"compact needs eye");
+      b={Cmd::Trajectory::BEGIN_UNIFORM,0,2049,100003,Cmd::Trajectory::LEFT_ONLY};
+      expectRejected(trajectoryOp(wire,&b,sizeof(b)),"compact capacity 2048");
+      // A full legacy table can load alongside a full compact table.
+      b={Cmd::Trajectory::BEGIN,0,4096,100003,0};
+      expectOk(trajectoryOp(wire,&b,sizeof(b)),"full legacy pool");
+      b={Cmd::Trajectory::BEGIN_UNIFORM,1,2048,100003,Cmd::Trajectory::LEFT_ONLY};
+      expectOk(trajectoryOp(wire,&b,sizeof(b)),"full compact alongside legacy");
+      auto c=trajectoryRef(Cmd::Trajectory::COMMIT,1);
+      expectRejected(trajectoryOp(wire,&c,sizeof(c)),"compact incomplete");
+      Cmd::TrajectorySample sample{};
+      Cmd::TrajectoryData d{Cmd::Trajectory::DATA,1,0,1};
+      expectRejected(trajectoryOp(wire,&d,sizeof(d),&sample,sizeof(sample)),"wrong DATA format");
+      recoverTrajectories(wire,{0,1,2,3});
+      std::printf("fw-sim-check: compact capacity, unique grid, legacy coexistence and format validation OK\n");
+    }
+    // Independent lanes: different periods, coincident disjoint captures,
+    // overlapping-camera BUSY, and stopping one lane leaves the other alive.
+    for (bool compact : {false, true}) {
+      recoverTrajectories(wire, {0, 1, 2, 3});
+      sim.ctl("strobe L 500 2500");
+      sim.ctl("strobe R 700 2500");
+      auto upload = [&](uint8_t id, uint8_t flags, uint32_t period, uint8_t cameras, uint16_t leftValue = 1234) {
+        Cmd::TrajectoryBegin b{uint8_t(compact ? Cmd::Trajectory::BEGIN_UNIFORM : Cmd::Trajectory::BEGIN), id, 1, period, flags};
+        expectOk(trajectoryOp(wire, &b, sizeof(b)), "lane BEGIN");
+        Cmd::TrajectorySample sample{0, pos(leftValue,leftValue,leftValue,leftValue), pos(5678,5678,5678,5678)};
+        Cmd::TrajectoryData d{uint8_t(compact ? Cmd::Trajectory::DATA_UNIFORM : Cmd::Trajectory::DATA), id, 0, 1};
+        const auto eye = flags & Cmd::Trajectory::LEFT_ONLY ? sample.left : sample.right;
+        expectOk(trajectoryOp(wire, &d, sizeof(d), compact ? static_cast<const void*>(&eye) : static_cast<const void*>(&sample), compact ? sizeof(eye) : sizeof(sample)), "lane DATA");
+        Cmd::TrajectoryMark m{Cmd::Trajectory::MARK, id, 0, 0, cameras, 20000};
+        expectOk(trajectoryOp(wire, &m, sizeof(m)), "lane MARK");
+        const auto c = trajectoryRef(Cmd::Trajectory::COMMIT, id);
+        expectOk(trajectoryOp(wire, &c, sizeof(c)), "lane COMMIT");
+      };
+      const uint32_t lp = 100003, rp = 150007;
+      upload(0, Cmd::Trajectory::LEFT_ONLY, lp, Cmd::CAM_L);
+      upload(1, Cmd::Trajectory::RIGHT_ONLY, rp, Cmd::CAM_R);
+      auto start = [&](uint8_t id, uint64_t t) {
+        Cmd::TrajectoryStart st{Cmd::Trajectory::START, id, t, 0};
+        expectOk(trajectoryOp(wire, &st, sizeof(st)), "lane START");
+      };
+      const auto t = mcuNow(wire) + 150000;
+      start(0, t); start(1, t);
+      uint32_t lastFrame = 0;
+      bool seen[2][3] = {};
+      for (int i = 0; i < 6; i++) {
+        const auto f = recvTrajectoryFrame(wire, 2000);
+        CHECK(f.id < 2 && f.status == Cmd::TrajectoryFrame::OK, "disjoint lanes both complete without BUSY");
+        CHECK(f.result.frame_id > lastFrame, "global capture ids remain monotonic");
+        lastFrame = f.result.frame_id;
+        CHECK(f.result.left.ch[0] == 1234 && f.result.right.ch[0] == 5678, "each lane preserves the opposite eye");
+        if (f.cycle < 3) seen[f.id][f.cycle] = true;
+        const uint64_t due = t + uint64_t(f.cycle) * (f.id == 0 ? lp : rp);
+        CHECK(f.result.t_trigger >= due && f.result.t_trigger < due + 50000, "each lane follows its own period");
+      }
+      CHECK(seen[0][0] && seen[1][0] && seen[0][1] && seen[1][1], "independent cycles observed");
+      if (compact) {
+        upload(2, Cmd::Trajectory::LEFT_ONLY, lp, Cmd::CAM_L, 4321);
+        start(2, t); // hot replacement keeps the original independent epoch
+        bool replaced = false;
+        for (int i = 0; i < 5 && !replaced; ++i) {
+          const auto f = recvTrajectoryFrame(wire, 2000);
+          if (f.id == 2) {
+            CHECK(f.status == Cmd::TrajectoryFrame::OK && f.result.left.ch[0] == 4321 && f.result.right.ch[0] == 5678,
+                  "uniform retune changes only left DAC commands");
+            CHECK(f.result.t_trigger >= t + uint64_t(f.cycle) * lp, "uniform retune preserves epoch");
+            replaced = true;
+          }
+        }
+        CHECK(replaced, "uniform replacement publishes marker frame");
+      }
+      auto stop = trajectoryRef(Cmd::Trajectory::STOP, compact ? 2 : 0);
+      expectOk(trajectoryOp(wire, &stop, sizeof(stop)), "stop left lane");
+      flushWire(wire, 30);
+      const auto right = recvTrajectoryFrame(wire, 2000);
+      CHECK(right.id == 1 && right.status == Cmd::TrajectoryFrame::OK, "right lane survives left STOP");
+      recoverTrajectories(wire, {0, 1, 2});
+      upload(0, Cmd::Trajectory::LEFT_ONLY, 500000, Cmd::CAM_L);
+      upload(1, Cmd::Trajectory::RIGHT_ONLY, 700000, Cmd::CAM_L);
+      const auto overlapAt = mcuNow(wire) + 150000;
+      start(0, overlapAt); start(1, overlapAt);
+      const auto busy = recvTrajectoryFrame(wire, 2000);
+      const auto ok = recvTrajectoryFrame(wire, 2000);
+      CHECK(busy.id == 1 && busy.status == Cmd::TrajectoryFrame::BUSY &&
+            ok.id == 0 && ok.status == Cmd::TrajectoryFrame::OK,
+            "overlapping camera masks refuse the second marker");
+      recoverTrajectories(wire, {0, 1, 2});
+      // Reset while both lanes are armed, with no capture in flight: each
+      // host handle still needs a terminal event in the old clock domain.
+      upload(0, Cmd::Trajectory::LEFT_ONLY, 500000, Cmd::CAM_L);
+      upload(1, Cmd::Trajectory::RIGHT_ONLY, 700000, Cmd::CAM_R);
+      const auto resetBefore = mcuNow(wire);
+      start(0, resetBefore + 1000000); start(1, resetBefore + 1000000);
+      const uint16_t resetSeq = wire.next();
+      System::Timestamp reset{};
+      reset.microseconds = 0;
+      wire.send(setPacket(Protocol::Property::SYS_TIMESTAMP, resetSeq, &reset, sizeof(reset)));
+      const auto resetAck = wire.recv();
+      expectHeader(resetAck, Protocol::Method::ACK, Protocol::Property::SYS_TIMESTAMP, resetSeq, "clock reset ACK");
+      bool cancelled[2] = {};
+      for (int i = 0; i < 2; i++) {
+        const auto f = recvTrajectoryFrame(wire, 2000);
+        CHECK(f.id < 2 && f.marker == Cmd::TrajectoryFrame::NO_MARKER &&
+              f.status == Cmd::TrajectoryFrame::CANCELLED && f.result.t_trigger >= resetBefore,
+              "timestamp reset terminates each armed lane in old clock domain");
+        cancelled[f.id] = true;
+      }
+      CHECK(cancelled[0] && cancelled[1], "both reset lane cancellations delivered");
+      recoverTrajectories(wire, {0, 1, 2});
+      std::printf("fw-sim-check: %s independent per-eye clocks, disjoint capture, overlap BUSY, lane STOP OK\n", compact ? "compact" : "legacy");
+    }
     // ==== STAGE D — serial pipelining =========================================
     // The firmware side of "no ACK serialisation": loop() drains every
     // available byte per iteration and every handler answers synchronously, so
     // requests need no one-in-flight discipline on the host. Self-contained
     // (helpers are local lambdas) so the other workstreams' stages merge
-    // around it. Spec: docs/spec/serial-protocol.md#pipelining.
+    // around it. Spec: docs/spec/controller/serial-protocol.md#pipelining.
     //   D1 — N GETs written back-to-back WITHOUT reading: all N ACK, in send
     //        (seq) order, and the batch costs far less than N awaited round
     //        trips.

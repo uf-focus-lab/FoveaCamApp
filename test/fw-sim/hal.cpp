@@ -32,9 +32,14 @@
 
 namespace {
 const auto processEpoch = std::chrono::steady_clock::now();
+bool manualClock = false;
+uint64_t manualNow = 0;
 }
 
+void Sim::setManualClock(uint64_t now) { manualClock = true; manualNow = now; }
+
 uint64_t Sim::nowUs() {
+  if (manualClock) return manualNow;
   return static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now() - processEpoch)
@@ -74,6 +79,7 @@ PinState pins[PIN_COUNT];
 // that same thread holds the lock must not deadlock (single-threaded today;
 // the mutex keeps the seam correct if injection ever moves to a thread).
 std::recursive_mutex irqMutex;
+Sim::IrqRestoreObserver irqRestoreObserver = nullptr;
 
 } // namespace
 
@@ -120,7 +126,11 @@ void attachInterrupt(unsigned pin, void (*isr)(), int mode) {
 }
 
 void noInterrupts() { irqMutex.lock(); }
-void interrupts() { irqMutex.unlock(); }
+void interrupts() {
+  irqMutex.unlock();
+  if (irqRestoreObserver) irqRestoreObserver();
+}
+void Sim::observeIrqRestore(IrqRestoreObserver observer) { irqRestoreObserver = observer; }
 
 void Sim::setInputPin(unsigned pin, uint8_t level) {
   if (pin < PIN_COUNT)

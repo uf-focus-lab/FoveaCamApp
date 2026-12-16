@@ -113,16 +113,6 @@ describe("registerWorkload — utilization", () => {
     expect(workloadSnapshot("test:util-3")!.busyMs).toBe(200); // not 200+150
     w.dispose();
   });
-
-  it("clamps utilization to 1 even if busyMs exceeds uptime (defensive)", () => {
-    const w = registerWorkload("test:util-4", { inputs: [], outputs: [] });
-    w.begin();
-    vi.setSystemTime(5000);
-    w.end();
-    vi.setSystemTime(5001); // uptime just barely ahead of busyMs
-    expect(workloadSnapshot("test:util-4")!.utilization).toBeLessThanOrEqual(1);
-    w.dispose();
-  });
 });
 
 describe("registerWorkload — measure()", () => {

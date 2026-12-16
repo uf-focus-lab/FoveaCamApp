@@ -27,7 +27,7 @@
 //      REJECTS ("TX queue full") — every request returns a promise and
 //      settles exactly once (pre-fix, the failed ones returned `undefined`).
 //
-// Spec: docs/spec/serial-protocol.md#pipelining.
+// Spec: docs/spec/controller/serial-protocol.md#pipelining.
 // Run UNSANDBOXED: node core/test/52-serial-pipelining.ts
 
 import assert from "node:assert/strict";

@@ -1,4 +1,6 @@
 {
+  "name": "core",
+  "version": "0.1.0",
   "private": true,
   "devDependencies": {
     "cmake-js": "^8.0.0",

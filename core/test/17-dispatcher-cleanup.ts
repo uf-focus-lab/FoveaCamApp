@@ -37,6 +37,7 @@ const P = Pipe as any, A = Aravis as any, T = Tracker as any;
 
 A.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
+assert.equal(camera?.physical_id, "Fake_1");
 const [height, width] = (await camera.grab(2_000_000)).raw.shape as [number, number];
 const bytes = width * height * 4;
 

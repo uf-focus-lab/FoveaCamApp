@@ -9,7 +9,7 @@
 // calibrate-extrinsic/<id>, triples/<hash>), skipping `.raw` artifacts. The triple
 // hash mirrors orchestrator/calibration.ts's tripleConfigPath (kept in lockstep since
 // that module is core-importing and must stay out of the renderer). Store injected.
-// spec: docs/spec/calibration.md#calibration-data
+// spec: docs/spec/application/calibration.md#calibration-data
 
 import type { Point2d } from "core/Geometry";
 import { getCameraKey, ROLE, type Role } from "./camera-config.js";
@@ -47,10 +47,7 @@ export interface TripleConfig {
   drift_r?: Point2d | null;
   zoom_override?: number;
   baseline_mm?: number;
-  /** Per-triple trigger SETTLE hold (µs, v2.0) — the multi-fovea session reads
-   *  this at activation and pushes it into every CMD_FRAME; the firmware holds
-   *  the trigger this long after a stream SWITCH (0/absent = no hold). Stored
-   *  in µs (protocol units); the settings UI edits it in ms. */
+  /** Hold after switching CMD_FRAME streams, in µs. */
   settle_time_us?: number;
   /** Per-triple tracking-chain DELAY COMPENSATION (ms, SIGNED; 0/absent = off).
    *  Disparity-scope reads this at activation and chains an IMM motion predictor

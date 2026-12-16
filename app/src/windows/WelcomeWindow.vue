@@ -9,7 +9,7 @@ You may find the full license in project root directory.
   panel (logo, connection status, live camera list). It holds NO hardware — its
   data comes from the persistent enumerate-only PROBE process, forwarded by main
   over the `probe:cameras` bridge event — so entering an app never drains it.
-  spec: docs/spec/windows.md#window-manager
+  spec: docs/spec/application/windows.md#window-manager
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
@@ -23,6 +23,8 @@ import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import {
   faCameraAlt,
   faCameraRotate,
+  faChartLine,
+  faWaveSquare,
   faCircleHalfStroke,
   faCompass,
   faCrosshairs,
@@ -32,6 +34,7 @@ import {
   faObjectUngroup,
   faRulerCombined,
   faSatelliteDish,
+  faTowerBroadcast,
 } from "./icons";
 
 const titleBarHeight = ref(0);
@@ -86,6 +89,7 @@ const utilities = launchableApps.filter((a) => a.group === "utility");
 const iconOf: Record<string, object> = {
   "disparity-scope": faCircleHalfStroke,
   "multi-fovea": faObjectGroup,
+  "multi-planner": faChartLine,
   "split-tracking": faCrosshairs,
   "manual-control": faCompass,
   "mirror-link": faSatelliteDish,
@@ -96,6 +100,7 @@ const iconOf: Record<string, object> = {
   "calibrate-extrinsic": faCameraRotate,
   "calibrate-distortion": faFlagCheckered,
   "calibrate-drift": faRulerCombined,
+  "calibrate-dynamics": faWaveSquare,
 };
 
 function open(appId: string) {
@@ -103,6 +108,9 @@ function open(appId: string) {
 }
 function openConfig() {
   window.foveaBridge.openConfigWindow();
+}
+function openTelemetry() {
+  window.foveaBridge.openTelemetryWindow();
 }
 </script>
 
@@ -160,6 +168,9 @@ function openConfig() {
           @click="open(a.id)"
         >
           <Icon :icon="iconOf[a.id]" /> {{ a.title }}
+        </button>
+        <button style="--color: var(--warn)" @click="openTelemetry">
+          <Icon :icon="faTowerBroadcast" /> Telemetry
         </button>
         <button style="--color: var(--text-muted)" @click="openConfig">
           <Icon :icon="faGears" /> Settings

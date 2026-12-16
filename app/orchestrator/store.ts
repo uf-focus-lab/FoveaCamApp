@@ -9,7 +9,7 @@
 // authoritative. Same on-disk JSON as the renderer Store (path layout + codec), without
 // Vue/ipcRenderer; userData path from FOVEA_DATA_PATH. Writes are atomic (temp + rename)
 // and per-file serialized, so rapid edits can't tear a read or lose a read-modify-write.
-// spec: docs/spec/store.md#store-fs
+// spec: docs/spec/orchestration/store.md#store-fs
 
 import { existsSync } from "node:fs";
 import {
@@ -109,6 +109,13 @@ export function update(
 export function clear(segments: string | string[]): Promise<void> {
   const path = pathOf(segments);
   return serialize(path, () => rm(path, { force: true }));
+}
+
+/** Remove an owned preference document and every entry beneath its namespace.
+ *  The store authority fences and drains its document queues before calling. */
+export async function clearNamespace(segments: string[]): Promise<void> {
+  await clear(segments);
+  await rm(resolve(storeRoot(), ...segments), { recursive: true, force: true });
 }
 
 /** List entry names (without `.json`) under a store directory. */

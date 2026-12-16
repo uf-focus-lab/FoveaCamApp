@@ -9,13 +9,14 @@
 // tracks lastSeq itself, and emits FramePayloads to a display sink; on CLOSED it stops and
 // releases its buffers. Nothing per-frame crosses the Channel. Vue-free; io is injected so
 // tests drive a scripted reader.
-// spec: docs/spec/orchestrator-protocol.md#pipe-consumer
+// spec: docs/spec/orchestration/orchestrator-protocol.md#pipe-consumer
 
 import type { FrameMeta, FramePayload } from "./protocol.js";
 import type { PipeHandle } from "./pipe-contract.js";
 import type { PipeReadFrame } from "./shm-client.js";
 
 export interface PipeReaderIO {
+  retainPipe?(shmName: string): () => void;
   readPipe(
     shmName: string,
     lastSeq: bigint,
@@ -74,6 +75,7 @@ export function createPipeConsumer(
   const { shmName, spec } = handle;
   let lastSeq = 0n;
   let displayed: ArrayBuffer | null = null;
+  let releaseMapping: (() => void) | undefined;
   let closed = false;
   let running = false;
   let handle_ = 0;
@@ -88,6 +90,7 @@ export function createPipeConsumer(
   async function poll(): Promise<void> {
     if (closed) return;
     const gen = generation;
+    releaseMapping ??= io.retainPipe?.(shmName);
     let r: PipeReadFrame | "closed" | null;
     try {
       // Buffer = the ring's SLOT size: dynamic pipes size slots to `maxBytes`
@@ -117,6 +120,7 @@ export function createPipeConsumer(
     }
     if (r === "closed") {
       closed = true;
+      stop();
       sink(null); // clear the display; caller disconnects
       return;
     }
@@ -130,6 +134,8 @@ export function createPipeConsumer(
     // the StreamView inspector shows the same metrics on pipe streams.
     const meta: FrameMeta = { tCapture: r.tCapture, seq: Number(r.seq) };
     if (r.convertMs !== undefined) meta.convertMs = r.convertMs;
+    if (r.deviceTimestamp !== undefined) meta.deviceTimestamp = r.deviceTimestamp;
+    if (r.systemTimestamp !== undefined) meta.systemTimestamp = r.systemTimestamp;
     const payload: FramePayload = {
       data: r.data,
       shape: [height, width],
@@ -151,9 +157,23 @@ export function createPipeConsumer(
 
   function loop(): void {
     if (!running) return;
+    const gen = generation;
     void poll().finally(() => {
-      if (running && !closed) handle_ = raf(loop);
+      if (running && !closed && generation === gen) handle_ = raf(loop);
     });
+  }
+
+  function stop() {
+    running = false;
+    generation++; // invalidate any in-flight poll's pending result
+    if (handle_) cancelRaf(handle_);
+    handle_ = 0;
+    releaseMapping?.();
+    releaseMapping = undefined;
+    if (displayed) {
+      io.releaseBuffer(displayed);
+      displayed = null;
+    }
   }
 
   return {
@@ -172,15 +192,6 @@ export function createPipeConsumer(
       running = true;
       loop();
     },
-    stop() {
-      running = false;
-      generation++; // invalidate any in-flight poll's pending result
-      if (handle_) cancelRaf(handle_);
-      handle_ = 0;
-      if (displayed) {
-        io.releaseBuffer(displayed);
-        displayed = null;
-      }
-    },
+    stop,
   };
 }

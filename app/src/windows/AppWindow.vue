@@ -8,10 +8,10 @@ You may find the full license in project root directory.
   and passed in as a prop; hosts the title-bar chrome (RecordButton / capture
   overlay / RemoteCanvas / profiler / Controller). "Back to Home" closes this
   window, letting the main-process welcome rule respawn the launcher.
-  spec: docs/spec/windows.md#window-manager
+  spec: docs/spec/application/windows.md#window-manager
 -->
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onUnmounted, ref, watch } from "vue";
 import TitleBar from "../components/TitleBar.vue";
 import Controller from "../components/Controller.vue";
 import Loading from "../components/Loading.vue";
@@ -20,11 +20,12 @@ import SessionStatus from "../components/SessionStatus.vue";
 import ProgressMonitor from "../components/ProgressMonitor.vue";
 import CrashReport from "../components/CrashReport.vue";
 import ErrorTray from "../components/ErrorTray.vue";
-import { useSessionStatus } from "@lib/orchestrator/client";
+import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faBug, faCamera, faTelevision, faChartLine } from "./icons";
+import { faArrowRotateLeft, faBug, faCamera, faTelevision, faChartLine, faTowerBroadcast } from "./icons";
 import { current_capture } from "../capture";
+import { quickCaptureShortcut } from "@lib/quick-capture-shortcut";
 import RecordButton from "../record/RecordButton.vue";
 import { appRegistry } from "./app-registry";
 
@@ -33,6 +34,18 @@ const props = defineProps<{ appId: string }>();
 const meta = appRegistry[props.appId];
 const moduleComponent = meta ? defineAsyncComponent(meta.loader) : null;
 const session = meta?.session ?? null;
+const resetting = ref(false);
+
+async function resetSubApp() {
+  resetting.value = true;
+  try {
+    await window.foveaBridge.resetSubApp();
+  } catch (error) {
+    reportToTray(session ?? props.appId, error instanceof Error ? error.message : String(error));
+  } finally {
+    resetting.value = false;
+  }
+}
 
 const titleBarHeight = ref(0);
 const isCapAvailable = computed(() => current_capture.value !== null);
@@ -84,12 +97,28 @@ function openTeleCanvas() {
   window.foveaBridge.openTeleCanvasWindow();
 }
 
+function openTelemetry() {
+  window.foveaBridge.openTelemetryWindow();
+}
+
 // Capture preview lives in its own `debug`-class window: the camera icon
 // TOGGLES that window (open-or-close). Gated on a
 // live capture context (only manual-control constructs one) and the app's
 // session name (the window resolves its module component from it).
-function toggleCapture() {
+async function toggleCapture() {
   if (!isCapAvailable.value || !session) return;
+  const capture = current_capture.value;
+  if (capture?.usesPreviewSource) {
+    try {
+      // capture() copies the displayed pixels synchronously before its first
+      // asynchronous command. Repeated shortcuts refresh and focus the window.
+      await capture.capture();
+      window.foveaBridge.openDebugWindow(session, "capture");
+    } catch (error) {
+      reportToTray(session, error instanceof Error ? error.message : String(error));
+    }
+    return;
+  }
   window.foveaBridge.toggleDebugWindow(session, "capture");
 }
 
@@ -99,16 +128,58 @@ function backToHome() {
   window.close();
 }
 
-window.addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-    e.preventDefault();
-    toggleCapture();
+const quickSaving = ref(false);
+const captureNotice = ref("");
+const captureFailed = ref(false);
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+function showCaptureNotice(message: string, failed = false) {
+  clearTimeout(noticeTimer);
+  captureNotice.value = message;
+  captureFailed.value = failed;
+  if (!failed) noticeTimer = setTimeout(() => (captureNotice.value = ""), 10000);
+}
+async function quickSaveCapture() {
+  if (quickSaving.value) return;
+  const capture = current_capture.value;
+  if (!capture) {
+    showCaptureNotice("Capture is not available in this view", true);
+    return;
   }
+  quickSaving.value = true;
+  showCaptureNotice("Saving capture…");
+  try {
+    const path = await capture.quickSave();
+    showCaptureNotice(`Capture saved: ${path}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    showCaptureNotice(`Capture could not be saved: ${message}`, true);
+    reportToTray(session ?? "capture", message);
+  } finally {
+    quickSaving.value = false;
+  }
+}
+function onCaptureKeydown(e: KeyboardEvent) {
+  if (quickCaptureShortcut(e, () => void quickSaveCapture())) return;
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey &&
+      e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (!e.repeat) void toggleCapture();
+  }
+}
+window.addEventListener("keydown", onCaptureKeydown, true);
+onUnmounted(() => {
+  window.removeEventListener("keydown", onCaptureKeydown, true);
+  clearTimeout(noticeTimer);
 });
+
 </script>
 
 <template>
   <div class="main" :style="{ top: titleBarHeight + 'px' }">
+    <div v-if="captureNotice" class="capture-notice" :class="{ failed: captureFailed }"
+      role="status" aria-live="polite" @click="captureNotice = ''">
+      {{ captureNotice }}
+    </div>
     <SessionStatus :name="meta?.session" />
     <ErrorBoundary v-if="moduleComponent">
       <suspense>
@@ -127,7 +198,7 @@ window.addEventListener("keydown", (e) => {
     <!-- Orchestrator crash banner — self-hiding on clean. -->
     <CrashReport />
     <!-- Always-on TeleCanvas push (renders nothing; async config → Suspense). -->
-    <Suspense><TeleCanvasPusher /></Suspense>
+    <Suspense v-if="!meta?.offline"><TeleCanvasPusher /></Suspense>
   </div>
   <TitleBar
     title="FoveaCam Duo"
@@ -136,10 +207,13 @@ window.addEventListener("keydown", (e) => {
     @height="(h) => (titleBarHeight = h)"
     @back-to-home="backToHome"
   >
-    <RecordButton />
+    <RecordButton v-if="!meta?.offline" />
     <button
+      v-if="!meta?.offline"
+      type="button"
       class="icon-button"
-      title="Capture preview"
+      title="Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)"
+      aria-label="Capture preview"
       :disabled="!isCapAvailable"
       @click="toggleCapture"
     >
@@ -149,26 +223,57 @@ window.addEventListener("keydown", (e) => {
          open-or-close via toggleDebugWindow. -->
     <button
       v-if="meta?.debugWindow && meta.session"
+      type="button"
       class="icon-button"
       :title="meta.debugWindow"
       @click="toggleDebug"
     >
       <Icon :icon="faBug" />
     </button>
-    <button class="icon-button" title="Open TeleCanvas window" @click="openTeleCanvas">
+    <button v-if="!meta?.offline" type="button" class="icon-button" title="Open TeleCanvas window" @click="openTeleCanvas">
       <Icon :icon="faTelevision" />
     </button>
-    <button class="icon-button" title="Open profiler window" @click="openProfiler">
+    <button type="button" class="icon-button" title="Open Telemetry window" aria-label="Open Telemetry window" @click="openTelemetry">
+      <Icon :icon="faTowerBroadcast" />
+    </button>
+    <button v-if="!meta?.offline" type="button" class="icon-button" title="Open profiler window" @click="openProfiler">
       <Icon :icon="faChartLine" />
+    </button>
+    <button
+      v-if="meta?.preferences"
+      type="button"
+      class="icon-button"
+      title="Reset Sub-app"
+      aria-label="Reset Sub-app"
+      :disabled="resetting || quickSaving"
+      @click="resetSubApp"
+    >
+      <Icon :icon="faArrowRotateLeft" />
     </button>
     <!-- Dismissible error tray: process-wide reports,
          command rejections, and recorder truncations, not console-only. -->
     <ErrorTray />
-    <Controller />
+    <Controller v-if="!meta?.offline" />
   </TitleBar>
 </template>
 
 <style scoped lang="scss">
+.capture-notice {
+  position: fixed;
+  z-index: 1000;
+  bottom: 1rem;
+  left: 1rem;
+  right: 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--bg, #202428);
+  color: var(--text);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  &.failed { border-color: var(--danger); }
+}
+
 .main {
   position: fixed;
   left: 0;
@@ -192,9 +297,14 @@ window.addEventListener("keydown", (e) => {
 // Mirrors `Overlay.vue`'s `.overlay-toggle` so plain (non-overlay) title-bar
 // icon buttons look consistent with the ones next to it (ported from App.vue).
 .icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
   background: none;
   border: none;
-  padding: 0.4em;
+  padding: 0;
   margin: 0;
   cursor: pointer;
   color: inherit;
@@ -202,9 +312,23 @@ window.addEventListener("keydown", (e) => {
   transition: all 0.1s;
   outline: 1px solid transparent;
 
-  &:not(:disabled):hover {
+  &:enabled:hover {
     background: var(--tint-1);
+  }
+
+  &:enabled:hover:not(:focus-visible) {
     outline: 1px solid var(--border-muted);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent-bright);
+    outline-offset: 1px;
+  }
+
+  > :deep(svg) {
+    display: block;
+    inline-size: auto;
+    block-size: 14px;
   }
 
   &:disabled {

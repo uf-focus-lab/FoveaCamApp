@@ -9,7 +9,7 @@
 // module pins the DECODER-FACING shape of those extras (pyfovea/viewer read them) + the
 // frame↔voltage binding builder. RecordingSink.write(extra) stays generic (unknown keys
 // pass through) — this schema documents the BLESSED keys, it does not gate them.
-// spec: docs/spec/capture-recording.md#recorder-metadata
+// spec: docs/spec/orchestration/capture-recording.md#recorder-metadata
 
 /** MEMS mirror voltage {x, y} in volts. Structural (Pos-shaped) so the
  *  recorder does not couple to `@lib/controller-codec`. */

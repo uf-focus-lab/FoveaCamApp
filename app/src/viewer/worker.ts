@@ -8,7 +8,7 @@
 // per viewer window) hosting the data layer (source/decode/player/export) out of
 // the window process, driving the viewer protocol over a transferred port.
 // Own vite entry `viewer-worker.js`; `core`/`@mcap/core` stay external.
-// spec: docs/spec/viewer.md#topology
+// spec: docs/spec/application/viewer.md#topology
 
 import { readFile, writeFile } from "node:fs/promises";
 import type { MessagePortMain } from "electron";

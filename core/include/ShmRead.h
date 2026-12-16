@@ -68,7 +68,11 @@ enum class ReadStatus {
  *  and maps the full segment. Throws `std::runtime_error` on open / mmap /
  *  validation failure (message preserves the errno action, e.g. "shm_open …"). */
 class ReadMapping {
+#ifdef _WIN32
+  void *handle_ = nullptr;
+#else
   int fd_ = -1;
+#endif
   void *mapping_ = nullptr;
   size_t mappingSize_ = 0;
 

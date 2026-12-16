@@ -10,7 +10,7 @@
 // dynamics models (CP/CV/CA) over a shared per-axis [pos,vel,acc] state; axes
 // filtered independently but the teleport/re-arm gate fires jointly. Pure scalar
 // math (types-only core imports); unit-tested.
-// spec: docs/spec/vision.md#imm-predictor
+// spec: docs/spec/orchestration/vision.md#imm-predictor
 
 import type { TrackResult } from "core/Tracker";
 import type { Point2d, Rect } from "core/Geometry";

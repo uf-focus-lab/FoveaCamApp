@@ -162,8 +162,9 @@ async function waitFor(pred: () => boolean, ms = 8000): Promise<void> {
   const src = P.createTestTrackSource("test/44/fifo-src");
   const sink = P.createTestTrackSink("test/44/fifo-sink");
   sink.stall(5); // consumer slower than the burst
-  const link = src.track_out.pipe(sink.track_in, { type: "fifo", depth: 4 });
+  // Pending input can fill the link's FIFO before the delivery thread starts.
   const pushed = pushN(src, 30);
+  const link = src.track_out.pipe(sink.track_in, { type: "fifo", depth: 4 });
   await waitFor(() => sink.count() >= 30);
   const p = link.probe();
   assert.equal(p.type, "fifo");

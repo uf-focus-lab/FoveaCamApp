@@ -218,6 +218,7 @@ export function controllerSession(): ServerSession<typeof controller> {
         // silently stopped steering.
         s.telemetry({
           connected: !!c.connected,
+          enabled: !!c.enabled,
           serialRate,
           serialPressure,
           streams: c.streamSnapshot(dtSec),
@@ -241,6 +242,11 @@ export function controllerSession(): ServerSession<typeof controller> {
 
     return {
       commands: {
+        async getInfo() {
+          const c = ctrl();
+          if (!c) throw new Error("Controller not connected");
+          return String(await c.info);
+        },
         async connect() {
           if (ctrl()) return true;
           // Disposable-orchestrator gate: defer opening the exclusive
@@ -255,7 +261,12 @@ export function controllerSession(): ServerSession<typeof controller> {
               });
               if (!info) return false;
               const c = new Controller(info);
-              await c.ready;
+              try {
+                await c.ready;
+              } catch (error) {
+                c.release();
+                throw error;
+              }
               setActiveController(c);
               // Bind the device into the long-lived controller NODE (position
               // streams + trigger mode). Folds its `controller:<port>` serial
@@ -288,10 +299,8 @@ export function controllerSession(): ServerSession<typeof controller> {
           // node never bypasses it (hardware-quiescence invariant).
           await controllerNode().unbindController();
           try {
-            // Never hand back an energized mirror driver: releasing the port
-            // leaves the firmware's Enable state untouched (hardware-safety
-            // invariant).
-            if (c?.connected && c.enabled) await c.disable();
+            // An enable can already be on the wire while its acknowledgement is pending.
+            if (c?.connected) await c.disable();
           } catch (e) {
             // A failed disable-on-disconnect is a safety-relevant event —
             // surface it in the renderer error tray, not just an unwatched
@@ -333,8 +342,9 @@ export function controllerSession(): ServerSession<typeof controller> {
           return (await ctrl()?.setBias(v)) ?? 0;
         },
         async setLPF(v) {
-          await ctrl()?.setLPF(v);
-          return v;
+          const c = ctrl();
+          if (!c) throw new Error("Controller not connected");
+          return c.setLPF(v);
         },
       },
     };

@@ -332,7 +332,8 @@ private:
         for (int b = 0; b < 3; b++) newP[a][b] = P[a][b] - K[a] * P[0][b];
       symmetrize(newP);
       Ps_[j] = newP;
-      like[j] = std::exp(-0.5 * (y * y) / S) / std::sqrt(2 * M_PI * S);
+      like[j] =
+          std::exp(-0.5 * (y * y) / S) / std::sqrt(2 * std::acos(-1.0) * S);
     }
     double sum = 0;
     Vec3 mu{0, 0, 0};
@@ -721,7 +722,7 @@ private:
 
 // --- convert helpers --------------------------------------------------------
 
-template <> Napi::Value convert(Napi::Env env, const ImmResult::Ptr &r) noexcept {
+template <> Napi::Value convert(Napi::Env env, const ImmResult::Ptr &r) {
   if (!r) return env.Null();
   auto o = Napi::Object::New(env);
   o.Set("found", Napi::Boolean::New(env, r->found));
@@ -753,7 +754,7 @@ template <> Napi::Value convert(Napi::Env env, const ImmResult::Ptr &r) noexcept
 }
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &,
-                    const ImmResult::Ptr &r) noexcept {
+                    const ImmResult::Ptr &r) {
   return convert(env, r);
 }
 

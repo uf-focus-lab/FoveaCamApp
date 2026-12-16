@@ -2,7 +2,7 @@
   "name": "fovea-cam",
   "private": true,
   "dependencies": {
-    "core": "file:core/dist/"
+    "core": "0.1.0"
   },
   "workspaces": [
     "app",
@@ -15,12 +15,17 @@
     "docs:dev": "npm --prefix docs run dev",
     "docs:build": "npm --prefix docs run build",
     "docs:preview": "npm --prefix docs run preview",
-    "postinstall": "cd core && make"
+    "postinstall": "node scripts/packaging/build-native.mjs",
+    "build:native": "node scripts/packaging/build-native.mjs",
+    "package": "npm run package --workspace app",
+    "package:dir": "npm run package:dir --workspace app",
+    "package:verify": "node scripts/packaging/verify.mjs"
   },
   "devDependencies": {
     "@zhangyx1998/svg-loader": "^0.0.2",
     "glob": "^11.0.3",
-    "lint-staged": "^16.2.7"
+    "lint-staged": "^16.2.7",
+    "electron-builder": "26.18.1"
   },
   "lint-staged": {
     "*.{ts,js,vue,json}": "prettier --write",

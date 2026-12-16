@@ -10,7 +10,7 @@
 // the supplied `command` callback, detects the induced limit cycle from the
 // (t, error) sample stream, and derives ultimate gain/period → Tyreus–Luyben
 // velocity-form gains. Every failure mode is a VERDICT, never an exception.
-// Behavior spec: docs/spec/disparity-scope.md#autotune.
+// Behavior spec: docs/spec/application/disparity-scope.md#autotune.
 
 import { clamp } from "@lib/util/math";
 

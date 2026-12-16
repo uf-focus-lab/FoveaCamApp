@@ -9,7 +9,7 @@
 // the orchestrator main loop, holding resources in-worker until save/discard.
 // Pipes connect on demand per shot. Pure helpers are exported + unit-tested and
 // embedded verbatim in the worker via `.toString()`.
-// spec: docs/spec/capture-recording.md#capture-node
+// spec: docs/spec/orchestration/capture-recording.md#capture-node
 
 import { Worker, type TransferListItem } from "node:worker_threads";
 import { createRequire } from "node:module";
@@ -19,8 +19,10 @@ import { readerAddonPath } from "./vision-worker-host.js";
 import { report } from "./diagnostics.js";
 import type { SeqRead } from "./recorder-node.js";
 import type { Serializable } from "@lib/orchestrator/protocol.js";
+import type { CaptureTelemetryResource } from "./external-telemetry.js";
 import type { FramePayload } from "@lib/orchestrator/protocol.js";
 import { PIXEL_FORMATS, cvBayerPrefix } from "../../docs/schema/pixel-formats.js";
+import { pngSampleEncoding, stagePreviewResources, type PreviewCapture } from "@lib/capture-preview";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -87,7 +89,7 @@ export interface BurstCfg {
  *  actually delivered (`< count` iff the pipe closed early or the deadline
  *  passed). Pure over `cfg`, shared by production and unit tests.
  *  @remarks Loss contract (torn/Closed/NotYet/Gone/Ok): spec
- *  docs/spec/capture-recording.md#grabburst */
+ *  docs/spec/orchestration/capture-recording.md#grabburst */
 export async function grabBurst(cfg: BurstCfg): Promise<number> {
   let want = cfg.startSeq;
   let got = 0;
@@ -308,14 +310,18 @@ export interface CaptureNodeHandle {
   /** Run one capture shot: connect the raw pipes on demand, drain the burst,
    *  stack/wrap/diff/slice in-worker, hold the resources, release the pipes.
    *  Resolves with the resource → metadata manifest (`capture_meta`). */
-  capture(shot: CaptureShotAny): Promise<Record<string, Serializable>>;
+  capture(shot: CaptureShotAny, unpublished?: true): Promise<Record<string, Serializable>>;
+  /** Hold already-displayed pixels without connecting or reading any pipe. */
+  stagePreview(capture: PreviewCapture, unpublished?: true): Promise<Record<string, Serializable>>;
+  /** Promote the prepared resources after their attachments are ready. */
+  publishPending(png16?: true, externalTelemetry?: CaptureTelemetryResource): Promise<Record<string, Serializable>>;
   /** Pull one held resource's ACTUAL data downconverted to 8-bit BGRA. Returns
    *  null for a meta-only resource / a bad index. */
   getPreview(resource: string, index?: number): Promise<FramePayload | null>;
   /** Persist the held resources to `path` (in-worker fs/encode). Clears them. */
-  save(path: string, format: string): Promise<void>;
+  save(path: string, format: string, png16?: true): Promise<void>;
   /** Discard the held resources without saving. */
-  discard(): Promise<void>;
+  discard(unpublished?: true): Promise<void>;
   /** Terminate the worker + retire the graph node. */
   stop(): Promise<void>;
 }
@@ -340,10 +346,13 @@ export type CaptureNodeIn =
       runId: number;
       streams: WorkerCaptureStreams;
       shot: CaptureShotAny;
+      unpublished?: true;
     }
   | { type: "getPreview"; reqId: number; resource: string; index?: number }
-  | { type: "save"; reqId: number; path: string; format: string }
-  | { type: "discard"; reqId: number };
+  | { type: "stagePreview"; reqId: number; capture: PreviewCapture; unpublished?: true }
+  | { type: "publishPending"; reqId: number; png16?: true; externalTelemetry?: CaptureTelemetryResource }
+  | { type: "save"; reqId: number; path: string; format: string; png16?: true }
+  | { type: "discard"; reqId: number; unpublished?: true };
 
 /** worker → main protocol. */
 export type CaptureNodeOut =
@@ -354,6 +363,8 @@ export type CaptureNodeOut =
    *  surfaced so a rig watcher sees WHICH port stalls before the timeout fires. */
   | { type: "progress"; runId: number; delivered: Record<string, number>; expected: number }
   | { type: "preview"; reqId: number; payload: FramePayload | null }
+  | { type: "staged"; reqId: number; manifest: Record<string, Serializable> }
+  | { type: "published"; reqId: number; manifest: Record<string, Serializable> }
   | { type: "saved"; reqId: number }
   | { type: "discarded"; reqId: number }
   /** An error carries the partial per-port `bursts` counts on a run failure
@@ -441,6 +452,9 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
         .map(([port, n]) => `${port} ${n ?? 0}/${port === "center" ? 1 : msg.expected}`)
         .join(", ");
       report("capture-node", `capture ${msg.runId} progress — ${parts}`);
+    } else if (msg.type === "staged" || msg.type === "published") {
+      pendingReqs.get(msg.reqId)?.resolve(msg.manifest);
+      pendingReqs.delete(msg.reqId);
     } else if (msg.type === "preview") {
       pendingReqs.get(msg.reqId)?.resolve(msg.payload);
       pendingReqs.delete(msg.reqId);
@@ -466,12 +480,9 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
       }
     }
   });
-  worker.on("error", (err) => {
-    report("capture-node", err.message);
-    // The worker is dead. Mark the node stopped so a subsequent capture()
-    // rejects FAST without acquiring pipes (posting to a dead worker would
-    // leave the run unsettled → its raw pipes never release). In-flight runs
-    // still release + reject here. No respawn (session teardown owns that).
+  let stopped = false;
+  let disposed = false;
+  function stopRequests(err: Error): void {
     stopped = true;
     for (const run of pendingRuns.values()) {
       releaseRun(run);
@@ -480,25 +491,35 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
     pendingRuns.clear();
     for (const req of pendingReqs.values()) req.reject(err);
     pendingReqs.clear();
+  }
+  worker.on("error", (err) => {
+    report("capture-node", err.message);
+    stopRequests(err);
   });
   worker.on("exit", (code) => {
-    // A non-zero code from the intentional `terminate()` in `stop()` is
-    // expected; only an UNEXPECTED exit (worker died mid-session) is a fault.
-    if (code !== 0 && !stopped) report("capture-node", `capture worker exited with code ${code}`);
+    if (stopped) return;
+    const error = new Error(`capture worker exited with code ${code}`);
+    report("capture-node", error.message);
+    stopRequests(error);
   });
 
   function request<T>(build: (reqId: number) => CaptureNodeIn): Promise<T> {
+    if (stopped) return Promise.reject(new Error("capture node stopped"));
     const rid = ++reqId;
     return new Promise<T>((resolve, reject) => {
       pendingReqs.set(rid, { resolve: resolve as (v: unknown) => void, reject });
-      post(build(rid));
+      try {
+        post(build(rid));
+      } catch (error) {
+        pendingReqs.delete(rid);
+        reject(error);
+      }
     });
   }
 
-  let stopped = false;
   return {
     id,
-    capture(shot: CaptureShotAny): Promise<Record<string, Serializable>> {
+    capture(shot: CaptureShotAny, unpublished?: true): Promise<Record<string, Serializable>> {
       // Node dead (stop() or a worker "error"): reject before acquiring any
       // pipes — never post a run to a dead worker (it would never settle/
       // release).
@@ -507,28 +528,42 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
       // Connect the raw pipes ON DEMAND (gate fires → producers run).
       const acquired = acquireStreams();
       return new Promise<Record<string, Serializable>>((resolve, reject) => {
-        pendingRuns.set(rid, { resolve, reject, release: acquired.release, released: false });
-        post({ type: "capture", runId: rid, streams: acquired.streams, shot });
+        const run = { resolve, reject, release: acquired.release, released: false };
+        pendingRuns.set(rid, run);
+        try {
+          post({ type: "capture", runId: rid, streams: acquired.streams, shot, unpublished });
+        } catch (error) {
+          pendingRuns.delete(rid);
+          releaseRun(run);
+          reject(error);
+        }
       });
     },
     getPreview(resource, index) {
       return request<FramePayload | null>((reqId) => ({ type: "getPreview", reqId, resource, index }));
     },
-    save(path, format) {
-      return request<void>((reqId) => ({ type: "save", reqId, path, format }));
+    stagePreview(capture, unpublished) {
+      return request<Record<string, Serializable>>((reqId) => ({ type: "stagePreview", reqId, capture, unpublished }));
     },
-    discard() {
-      return request<void>((reqId) => ({ type: "discard", reqId }));
+    publishPending(png16, externalTelemetry) {
+      return request<Record<string, Serializable>>((reqId) => ({ type: "publishPending", reqId, png16, externalTelemetry }));
+    },
+    save(path, format, png16) {
+      return request<void>((reqId) => ({ type: "save", reqId, path, format, png16 }));
+    },
+    discard(unpublished) {
+      return request<void>((reqId) => ({ type: "discard", reqId, unpublished }));
     },
     async stop() {
-      if (stopped) return;
-      stopped = true;
-      // Release any straggler run (session teardown mid-capture).
-      for (const run of pendingRuns.values()) releaseRun(run);
-      pendingRuns.clear();
-      await worker.terminate();
-      meter.dispose();
-      unregisterWiring();
+      if (disposed) return;
+      disposed = true;
+      stopRequests(new Error("capture node stopped"));
+      try {
+        await worker.terminate();
+      } finally {
+        meter.dispose();
+        unregisterWiring();
+      }
     },
   };
 }
@@ -545,7 +580,7 @@ function defaultSpawn(): WorkerLike {
 
 // Worker source (eval'd CJS; entry paths resolved by the parent via workerData).
 // Pure helpers are embedded verbatim so tested logic and the worker can't drift.
-// spec: docs/spec/capture-recording.md#capture-node
+// spec: docs/spec/orchestration/capture-recording.md#capture-node
 
 const WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require("node:worker_threads");
@@ -561,6 +596,8 @@ const accumulate = (${accumulate.toString()});
 const manifestOf = (${manifestOf.toString()});
 const clampRect = (${clampRect.toString()});
 const needsDownconvert = (${needsDownconvert.toString()});
+const stagePreviewResources = (${stagePreviewResources.toString()});
+const pngSampleEncoding = (${pngSampleEncoding.toString()});
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -601,9 +638,9 @@ function makeRGBA(mat, format) {
 
 // Held resources are honest RGBA; cv::imwrite wants BGR channel order. ONE
 // honest swap at save.
-function toSaveBGR(image) {
+function toSaveBGR(image, keepAlpha) {
   switch (image.channels) {
-    case 4: return V.cvtColor(image, "RGBA2BGR");
+    case 4: return V.cvtColor(image, keepAlpha ? "RGBA2BGRA" : "RGBA2BGR");
     case 3: return V.cvtColor(image, "RGB2BGR");
     default: return image; // mono → save as-is
   }
@@ -617,7 +654,18 @@ function normalizeFovea(image, H) {
 }
 
 // The held resources (name -> Entry | Entry[]); Entry = { meta?, image? }.
-const store = new Map();
+let store = new Map();
+let pendingStore = null;
+
+function prepareStore(reset) {
+  if (reset) return new Map();
+  return new Map([...store].map(([name, entry]) => [name, Array.isArray(entry) ? [...entry] : entry]));
+}
+
+function holdStore(next, unpublished, append = false) {
+  if (unpublished) pendingStore = { resources: next, append };
+  else store = next;
+}
 
 // --- stack a burst of raw frames into a Float32 average (imgproc.stack) ------
 // expired() bounds the burst (F1): a raw producer whose gate never fired
@@ -762,27 +810,28 @@ async function runCapture(m) {
 
   try {
     const { reset, indexed } = shot;
+    const next = prepareStore(reset || m.unpublished);
     if (reset) {
-      store.clear();
       // wide: the FULL undistorted center frame + the wide intrinsics meta.
       if (shot.meta.wide !== undefined)
-        accumulate(store, "wide", { image: centerRaw, meta: shot.meta.wide }, false);
+        accumulate(next, "wide", { image: centerRaw, meta: shot.meta.wide }, false);
     }
     // fovea: meta only (Q / baseline computed on main).
-    accumulate(store, "fovea", { meta: shot.meta.fovea }, indexed);
+    accumulate(next, "fovea", { meta: shot.meta.fovea }, indexed);
     // center: slice the undistorted view around the target (8-bit BGRA).
     const rect = clampRect(shot.rect, centerRaw.shape[1], centerRaw.shape[0]);
-    accumulate(store, "center", { image: V.slice(centerRaw, rect) }, indexed);
+    accumulate(next, "center", { image: V.slice(centerRaw, rect) }, indexed);
     // left / right: stacked → normalized 16-bit BGRA, perspective-wrapped.
     const HL = { mat: makeMat(new Float64Array(shot.H_L), [3, 3], 1), format: streams.left.pixelFormat };
     const HR = { mat: makeMat(new Float64Array(shot.H_R), [3, 3], 1), format: streams.right.pixelFormat };
     const l = normalizeFovea(lStack.image, HL);
     const r = normalizeFovea(rStack.image, HR);
-    accumulate(store, "left", { image: l, meta: shot.meta.left }, indexed);
-    accumulate(store, "right", { image: r, meta: shot.meta.right }, indexed);
-    accumulate(store, "diff", { image: V.diff(l, r, true) }, indexed);
+    accumulate(next, "left", { image: l, meta: shot.meta.left, sensorBitDepth: streams.left.significantBits }, indexed);
+    accumulate(next, "right", { image: r, meta: shot.meta.right, sensorBitDepth: streams.right.significantBits }, indexed);
+    accumulate(next, "diff", { image: V.diff(l, r, true) }, indexed);
 
-    const manifest = manifestOf(store, (e) => (e && e.meta !== undefined ? e.meta : null));
+    const manifest = manifestOf(next, (e) => (e && e.meta !== undefined ? e.meta : null));
+    holdStore(next, m.unpublished, !reset);
     post({ type: "captured", runId, manifest, bursts, stackMs: now() - t0 });
   } catch (e) {
     reportErr({ runId }, e);
@@ -841,15 +890,16 @@ async function runSingleCapture(m) {
 
   try {
     const { reset, indexed } = shot;
+    const next = prepareStore(reset || m.unpublished);
     if (reset) {
-      store.clear();
-      if (shot.meta.wide !== undefined) accumulate(store, "wide", { meta: shot.meta.wide }, false);
+      if (shot.meta.wide !== undefined) accumulate(next, "wide", { meta: shot.meta.wide }, false);
     }
     // The one stacked burst → full-depth (16-bit) RGBA, held UNWRAPPED (same
     // makeRGBA call as normalizeFovea, minus the wrapPerspective).
     const image = makeRGBA(V.convertType(sStack.image, "16U"), streams.single.pixelFormat);
-    accumulate(store, shot.resource, { image, meta: shot.meta.single }, indexed);
-    const manifest = manifestOf(store, (e) => (e && e.meta !== undefined ? e.meta : null));
+    accumulate(next, shot.resource, { image, meta: shot.meta.single }, indexed);
+    const manifest = manifestOf(next, (e) => (e && e.meta !== undefined ? e.meta : null));
+    holdStore(next, m.unpublished, !reset);
     post({ type: "captured", runId, manifest, bursts, stackMs: now() - t0 });
   } catch (e) {
     reportErr({ runId }, e);
@@ -880,34 +930,72 @@ function getPreview(m) {
 }
 
 // --- save: port capture.ts's fs/encode (meta JSON + BGR-ordered image) -------
+async function saveImage(image, path, png16) {
+  const encoding = png16 ? pngSampleEncoding(image, 16) : null;
+  const samples = encoding && encoding.sample_scale !== 1
+    ? V.convertType(image, "16U", encoding.sample_scale, 0) : image;
+  if (!(await V.save(toSaveBGR(samples, png16), path)))
+    throw new Error("Could not write capture image: " + path);
+}
+
+function imageMetadata(entry, png16) {
+  const { image, meta, sensorBitDepth } = entry;
+  if (!png16 || !image) return meta;
+  const fields = meta && typeof meta === "object" && !Array.isArray(meta) &&
+    !ArrayBuffer.isView(meta) && !(meta instanceof ArrayBuffer) ? meta :
+    meta == null ? {} : { metadata: meta };
+  return {
+    ...fields, channels: image.channels, ...pngSampleEncoding(image, 16),
+    ...(sensorBitDepth === undefined ? {} : { sensor_bit_depth: sensorBitDepth }),
+  };
+}
+
 async function save(m) {
   try {
-    const { path, format } = m;
+    const { path, format, png16 } = m;
+    if (png16 && format !== "png") throw new Error("Checker captures require 16-bit PNG");
     mkdirSync(path, { recursive: true });
     const tasks = [];
-    for (const [name, items] of store) {
+    // Encoding/writes yield. A newly staged preview can replace these entries
+    // while they are saving; completion must only retire the resources saved.
+    const saving = [...store].map(([name, items]) => ({
+      name, items, count: Array.isArray(items) ? items.length : undefined,
+    }));
+    for (const { name, items } of saving) {
       if (Array.isArray(items)) {
         const directory = resolvePath(path, name);
         mkdirSync(directory, { recursive: true });
         const pad = Math.max(2, items.length.toString().length);
         for (let i = 0; i < items.length; i++) {
-          const { meta, image } = items[i];
+          const entry = items[i];
+          const meta = imageMetadata(entry, png16);
+          const { image } = entry;
           const sequence = i.toString().padStart(pad, "0");
           if (meta !== undefined)
-            tasks.push(fs.writeFile(resolvePath(directory, sequence + ".json"), JSON.stringify(meta, null, 2)));
+            tasks.push(Promise.resolve().then(() => fs.writeFile(resolvePath(directory, sequence + ".json"), JSON.stringify(meta, null, 2))));
           if (image)
-            tasks.push(V.save(toSaveBGR(image), resolvePath(directory, sequence + "." + format)));
+            tasks.push(saveImage(image, resolvePath(directory, sequence + "." + format), png16));
         }
       } else {
-        const { meta, image } = items;
+        const meta = imageMetadata(items, png16);
+        const { image, artifact } = items;
+        if (artifact !== undefined)
+          tasks.push(Promise.resolve().then(() => fs.writeFile(resolvePath(path, name), artifact)));
         if (meta !== undefined)
-          tasks.push(fs.writeFile(resolvePath(path, name + ".json"), JSON.stringify(meta, null, 2)));
+          tasks.push(Promise.resolve().then(() => fs.writeFile(resolvePath(path, name + ".json"), JSON.stringify(meta, null, 2))));
         if (image)
-          tasks.push(V.save(toSaveBGR(image), resolvePath(path, name + "." + format)));
+          tasks.push(saveImage(image, resolvePath(path, name + "." + format), png16));
       }
     }
-    await Promise.all(tasks);
-    store.clear();
+    // Wait for every encoder/write to settle before replying: callers may
+    // terminate a private quick-capture worker immediately after a failure.
+    const results = await Promise.allSettled(tasks);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+    for (const { name, items, count } of saving) {
+      if (store.get(name) === items &&
+          (!Array.isArray(items) || items.length === count)) store.delete(name);
+    }
     post({ type: "saved", reqId: m.reqId });
   } catch (e) {
     reportErr({ reqId: m.reqId }, e);
@@ -922,7 +1010,47 @@ parentPort.on("message", (m) => {
     else void runCapture(m);
   }
   else if (m.type === "getPreview") getPreview(m);
+  else if (m.type === "stagePreview") {
+    try {
+      const next = new Map();
+      const manifest = stagePreviewResources(next, m.capture,
+        (frame) => makeMat(new Uint8Array(frame.data), frame.shape, frame.channels));
+      holdStore(next, m.unpublished);
+      post({ type: "staged", reqId: m.reqId, manifest });
+    } catch (e) { reportErr({ reqId: m.reqId }, e); }
+  }
+  else if (m.type === "publishPending") {
+    if (!pendingStore) {
+      reportErr({ reqId: m.reqId }, new Error("Capture has no prepared resources"));
+      return;
+    }
+    const { resources, append } = pendingStore;
+    pendingStore = null;
+    if (m.externalTelemetry) {
+      const { snapshot, indexed } = m.externalTelemetry;
+      accumulate(resources, "external-telemetry", { meta: snapshot }, indexed);
+    }
+    if (append) {
+      // A save may have consumed the previous raster while this shot was
+      // exposing. Append only the newly acquired resources to today's store.
+      for (const [name, entry] of resources) {
+        if (Array.isArray(entry)) {
+          for (const item of entry) accumulate(store, name, item, true);
+        } else {
+          accumulate(store, name, entry, false);
+        }
+      }
+    } else {
+      store = resources;
+    }
+    const manifest = manifestOf(store, (e) => imageMetadata(e, m.png16) ?? null);
+    post({ type: "published", reqId: m.reqId, manifest });
+  }
   else if (m.type === "save") void save(m);
-  else if (m.type === "discard") { store.clear(); post({ type: "discarded", reqId: m.reqId }); }
+  else if (m.type === "discard") {
+    if (m.unpublished) pendingStore = null;
+    else store.clear();
+    post({ type: "discarded", reqId: m.reqId });
+  }
 });
 `;

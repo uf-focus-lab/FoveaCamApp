@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { ref, watch } from "vue";
+import { useSaveFields } from "@lib/save-path";
 import { useAsyncComputed } from "@lib/util/vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faSave, faTrash } from "@fortawesome/free-solid-svg-icons";
@@ -22,35 +23,20 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  png16: {
+    type: Boolean,
+    default: false,
+  },
 });
 const emit = defineEmits<{
-  save: [path: string, img_format: string];
+  save: [directory: string, sequence: string, img_format: string];
   exit: [];
 }>();
 const sequence_element = ref<HTMLInputElement | null>(null);
 watch(sequence_element, (el) => el?.focus());
 
-const sequence_override = ref<string | null>(null);
-const sequence = computed({
-  get() {
-    return sequence_override.value ?? props.capture.sequence;
-  },
-  set(val) {
-    sequence_override.value = val;
-  },
-});
+const { save_path, sequence } = useSaveFields(props.capture);
 const img_format = ref("png");
-
-const save_path = ref(props.capture.current_path);
-// Backfill once the default resolves, but only if the user hasn't already
-// typed something over the placeholder (`SavePath.default_path` starts
-// empty and fills in asynchronously — see `lib/save-path.ts`).
-watch(
-  () => props.capture.current_path,
-  (p) => {
-    if (save_path.value === "") save_path.value = p;
-  },
-);
 
 const path_valid = useAsyncComputed(
   () => window.foveaBridge.validateWritablePath(save_path.value),
@@ -68,12 +54,9 @@ const seq_valid = useAsyncComputed(
   true,
 );
 
-async function save() {
-  const path = save_path.value || props.capture.current_path;
-  const full = await window.foveaBridge.resolvePath(path, sequence.value);
-  emit("save", full, img_format.value);
-  props.capture.updateSequence(sequence.value);
-  props.capture.current_path = path;
+function save() {
+  if (!props.data_ready || !path_valid.value || !seq_valid.value || props.save_state) return;
+  emit("save", save_path.value, sequence.value, props.png16 ? "png" : img_format.value);
 }
 </script>
 
@@ -116,7 +99,8 @@ async function save() {
     <div class="format-select">
       <label>
         Image Format:
-        <select v-model="img_format" :disabled="!save_state">
+        <span v-if="png16">16-bit PNG</span>
+        <select v-else v-model="img_format" :disabled="!save_state">
           <option value="png">PNG</option>
           <option value="jpg">JPG</option>
           <option value="bmp">BMP</option>

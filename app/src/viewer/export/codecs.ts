@@ -7,7 +7,7 @@
 // The viewer export option matrix (codec → container/pixfmt/alpha/profile) as
 // ONE pure data table read by both the args builder and the dialog, so the UI
 // never offers what the args builder can't produce. Renderer-safe + Node-free.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 /** One selectable pixel format for a codec. `alpha` = the format carries an
  *  alpha plane (transparency is only offerable when the chosen pixfmt supports

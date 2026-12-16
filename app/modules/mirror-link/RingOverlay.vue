@@ -10,7 +10,7 @@ You may find the full license in project root directory.
   field (long) and byte (short) boundary; a circle that fit but did not decode
   draws dim and dashed. The arc + ticks stay MOUNTED and fade — a marginal
   emitter flips ok↔fail at frame rate, and remounting that structure strobes.
-  spec: docs/spec/mirror-link.md#reader
+  spec: docs/spec/application/mirror-link.md#reader
 -->
 <script setup lang="ts">
 import type { RingViewGeometry } from "./overlay";

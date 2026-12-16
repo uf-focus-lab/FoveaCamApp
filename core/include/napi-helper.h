@@ -58,6 +58,9 @@ inline const Napi::Error &injectNativeStack(const Napi::Error &error,
     JS_THROW(ERR, MSG, __VA_ARGS__);
 
 #define JS_EXCEPT(...)                                                         \
+  catch (const Napi::Error &) {                                                \
+    throw;                                                                     \
+  }                                                                            \
   catch (JS::ErrorBase & e) {                                                  \
     e.Throw();                                                                 \
     return __VA_ARGS__;                                                        \
@@ -189,9 +192,10 @@ inline Napi::Value optionalArgument(const Napi::Value &arg) {
 }
 
 // Conversion from native C++ type to Napi::Value
-// C++ Exceptions should be translated to JS Exceptions.
+// Conversion can allocate or enter JS and must be allowed to throw. The
+// callback/AsyncTask boundary translates failures and owns env shutdown.
 template <typename... Args>
-Napi::Value convert(Napi::Env, const Args &...) noexcept;
+Napi::Value convert(Napi::Env, const Args &...);
 
 inline Napi::Object IterNext(Napi::Env env, Napi::Value &&value) {
   auto obj = Napi::Object::New(env);
@@ -334,7 +338,7 @@ public:
   }                                                                            \
   template <>                                                                  \
   Napi::Value __VA_ARGS__ convert(Napi::Env env,                               \
-                                  const std::vector<EL> &value) noexcept {     \
+                                  const std::vector<EL> &value) {     \
     auto arr = Napi::Array::New(env, value.size());                            \
     for (size_t i = 0; i < value.size(); ++i) {                                \
       arr.Set(i, convert(env, value[i]));                                      \
@@ -343,7 +347,7 @@ public:
   };                                                                           \
   template <>                                                                  \
   Napi::Value __VA_ARGS__ convert(Napi::Env env, const Napi::Value &container, \
-                                  const std::vector<EL> &value) noexcept {     \
+                                  const std::vector<EL> &value) {     \
     if (container.IsArray()) {                                                 \
       const auto &arr = container.As<Napi::Array>();                           \
       for (const auto &el : value)                                             \
@@ -359,13 +363,13 @@ template <> inline std::string convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const std::string &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const std::string &value) {
   return Napi::String::New(env, value);
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const std::string &value) noexcept {
+                           const std::string &value) {
   return convert(env, value);
 }
 
@@ -376,13 +380,13 @@ template <> inline bool convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const bool &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const bool &value) {
   return Napi::Boolean::New(env, value);
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const bool &value) noexcept {
+                           const bool &value) {
   return convert(env, value);
 }
 
@@ -399,13 +403,13 @@ template <> inline uint8_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const uint8_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const uint8_t &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const uint8_t &value) noexcept {
+                           const uint8_t &value) {
   return convert(env, value);
 }
 
@@ -422,13 +426,13 @@ template <> inline int8_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const int8_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const int8_t &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const int8_t &value) noexcept {
+                           const int8_t &value) {
   return convert(env, value);
 }
 
@@ -445,13 +449,13 @@ template <> inline uint16_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const uint16_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const uint16_t &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const uint16_t &value) noexcept {
+                           const uint16_t &value) {
   return convert(env, value);
 }
 
@@ -468,13 +472,13 @@ template <> inline int16_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const int16_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const int16_t &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const int16_t &value) noexcept {
+                           const int16_t &value) {
   return convert(env, value);
 }
 
@@ -488,13 +492,13 @@ template <> inline uint32_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const uint32_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const uint32_t &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const uint32_t &value) noexcept {
+                           const uint32_t &value) {
   return convert(env, value);
 }
 
@@ -508,13 +512,13 @@ template <> inline int32_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const int32_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const int32_t &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const int32_t &value) noexcept {
+                           const int32_t &value) {
   return convert(env, value);
 }
 
@@ -536,13 +540,13 @@ template <> inline uint64_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const uint64_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const uint64_t &value) {
   return Napi::BigInt::New(env, value);
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const uint64_t &value) noexcept {
+                           const uint64_t &value) {
   return convert(env, value);
 }
 
@@ -564,13 +568,13 @@ template <> inline int64_t convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const int64_t &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const int64_t &value) {
   return Napi::BigInt::New(env, value);
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const int64_t &value) noexcept {
+                           const int64_t &value) {
   return convert(env, value);
 }
 
@@ -584,13 +588,13 @@ template <> inline float convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const float &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const float &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const float &value) noexcept {
+                           const float &value) {
   return convert(env, value);
 }
 
@@ -604,13 +608,13 @@ template <> inline double convert(const Napi::Value &value) {
 }
 
 template <>
-inline Napi::Value convert(Napi::Env env, const double &value) noexcept {
+inline Napi::Value convert(Napi::Env env, const double &value) {
   return Napi::Number::New(env, static_cast<double>(value));
 }
 
 template <>
 inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                           const double &value) noexcept {
+                           const double &value) {
   return convert(env, value);
 }
 

@@ -14,6 +14,7 @@
 #include "Capture.h"
 #include "Global.h"
 #include "Streams.h"
+#include "Visit.h"
 #include "Trajectory.h" // v2.2.0 marker seam: completion sink
 
 namespace Capture {
@@ -65,8 +66,7 @@ template <typename P> struct PinMode;
 template <unsigned M, unsigned V> struct PinMode<Board::Pin<M, V>> {
   static constexpr unsigned value = M;
 };
-template <typename P>
-constexpr bool isOutputPin() {
+template <typename P> constexpr bool isOutputPin() {
   using Mode = PinMode<typename std::remove_cv<P>::type>;
   return Mode::value == OUTPUT || Mode::value == OUTPUT_OPENDRAIN;
 }
@@ -99,7 +99,7 @@ struct Request {
   uint8_t cameras;
   Microseconds pulse;
   Microseconds settle_time; // v2.0 trigger hold, applied only on a switch
-  uint32_t frame_id; // stable capture identity (see frameCounter)
+  uint32_t frame_id;        // stable capture identity (see frameCounter)
   // v2.2.0 marker seam: origin. Host requests keep the defaults; a marker
   // request (enqueueMarker) carries stream = Streams::INVALID_ID, seq = 0.
   bool fromMarker = false;
@@ -151,64 +151,72 @@ template <typename T, uint8_t N> struct Ring {
 
 static Ring<Request, QUEUE_CAPACITY> queue;
 
-static bool busy = false;
-static Request active;
-static Timestamp triggerStart = 0;
-static bool triggerDropped = false;
-// v2.0 settle hold: set in startNext() when the popped request SWITCHES the
-// active stream and carries settle_time > 0. While true the mirror has already
-// moved but the trigger has NOT been asserted yet — tick() holds off every
-// strobe/exposure step and fires the trigger once `now >= triggerDueAt`. 0 =
-// current behavior (trigger fires immediately, awaitingSettle stays false).
-static bool awaitingSettle = false;
-static Timestamp triggerDueAt = 0;
+struct CaptureState {
+  volatile bool busy = false;
+  Request active;
+  Timestamp triggerStart = 0;
+  bool triggerDropped = false;
+  Timestamp release = 0;
+  volatile uint32_t rise[2]{}, fall[2]{};
+  volatile uint8_t fallenMask = 0;
+  // v2.0 settle hold: set in startNext() when the popped request SWITCHES the
+  // active stream and carries settle_time > 0. While true the mirror has
+  // already moved but the trigger has NOT been asserted yet — tick() holds off
+  // every strobe/exposure step and fires the trigger once `now >=
+  // triggerDueAt`. 0 = current behavior (trigger fires immediately,
+  // awaitingSettle stays false).
+  volatile bool awaitingSettle = false;
+  Timestamp triggerDueAt = 0;
 
-// exposureLatched: set once by the ISR (see onStrobeEdge) when the first
-// requested camera strobe-rises (line becomes asserted); only ever cleared
-// by startNext() (main loop). Acts as the ISR→main-loop ordering guard for
-// everything below it.
-static volatile bool exposureLatched = false;
-// Raw hardware microsecond sample taken *in the ISR* — not Global::time,
-// whose (counter, anchor) update is a non-atomic read-modify-write also
-// performed by loop(); an ISR calling Global::time.now() could preempt that
-// update mid-flight and corrupt the counter. tick() (main-loop
-// only) translates this into the wide Global::time domain once, below.
-static volatile uint32_t exposureLatchRawMicros = 0;
-static bool exposureLatchTranslated = false; // main-loop-only
-static Timestamp exposureLatchTime = 0;      // main-loop-only, once translated
-// Not volatile: only ever written by an ISR, then read by tick() after it
-// observes exposureLatched==true — that (volatile) flag is the ordering
-// guard, avoiding the deprecated volatile-struct-copy pattern.
-static MirrorPosition exposureLeft;
-static MirrorPosition exposureRight;
-// Finish endpoint of the 2-point exposure average: the DAC target latched at
-// each requested camera's strobe FALL (symmetric with the rise latch above),
-// last fall wins. Same ISR-write / main-loop-read discipline as
-// exposureLeft/Right — the volatile strobeAssertedMask store is the release
-// barrier. exposureFinishValid guards the average against a path with no fall.
-// (Rise/fall = asserted/released, see strobeAsserted() above.)
-static MirrorPosition exposureFinishLeft;
-static MirrorPosition exposureFinishRight;
-static bool exposureFinishValid = false;
-// Bit set while the corresponding camera's strobe input is currently asserted
-// (at Board::STROBE_ACTIVE_LEVEL).
-static volatile uint8_t strobeAssertedMask = 0;
-// Bit set once the corresponding camera has strobe-risen at least once this
-// request — distinct from strobeAssertedMask (current level): without this, a
-// camera that never rises at all (e.g. unplugged/dead) never blocks
-// completion, and once the *other* camera falls the request FINs as success
-// with only one camera actually exposed.
-static volatile uint8_t risenMask = 0;
-// Requested camera bits this request is still waiting to see fall.
-static volatile uint8_t awaitingFallMask = 0;
-
+  // exposureLatched: set once by the ISR (see onStrobeEdge) when the first
+  // requested camera strobe-rises (line becomes asserted); only ever cleared
+  // by startNext() (main loop). Acts as the ISR→main-loop ordering guard for
+  // everything below it.
+  volatile bool exposureLatched = false;
+  // Raw hardware microsecond sample taken *in the ISR* — not Global::time,
+  // whose (counter, anchor) update is a non-atomic read-modify-write also
+  // performed by loop(); an ISR calling Global::time.now() could preempt that
+  // update mid-flight and corrupt the counter. tick() (main-loop
+  // only) translates this into the wide Global::time domain once, below.
+  volatile uint32_t exposureLatchRawMicros = 0;
+  bool exposureLatchTranslated = false; // main-loop-only
+  Timestamp exposureLatchTime = 0;      // main-loop-only, once translated
+  // Not volatile: only ever written by an ISR, then read by tick() after it
+  // observes exposureLatched==true — that (volatile) flag is the ordering
+  // guard, avoiding the deprecated volatile-struct-copy pattern.
+  MirrorPosition exposureLeft;
+  MirrorPosition exposureRight;
+  // Finish endpoint of the 2-point exposure average: the DAC target latched at
+  // each requested camera's strobe FALL (symmetric with the rise latch above),
+  // last fall wins. Same ISR-write / main-loop-read discipline as
+  // exposureLeft/Right — the volatile strobeAssertedMask store is the release
+  // barrier. exposureFinishValid guards the average against a path with no
+  // fall. (Rise/fall = asserted/released, see strobeAsserted() above.)
+  MirrorPosition exposureFinishLeft;
+  MirrorPosition exposureFinishRight;
+  bool exposureFinishValid = false;
+  // Bit set while the corresponding camera's strobe input is currently asserted
+  // (at Board::STROBE_ACTIVE_LEVEL).
+  volatile uint8_t strobeAssertedMask = 0;
+  // Bit set once the corresponding camera has strobe-risen at least once this
+  // request — distinct from strobeAssertedMask (current level): without this, a
+  // camera that never rises at all (e.g. unplugged/dead) never blocks
+  // completion, and once the *other* camera falls the request FINs as success
+  // with only one camera actually exposed.
+  volatile uint8_t risenMask = 0;
+  // Requested camera bits this request is still waiting to see fall.
+  volatile uint8_t awaitingFallMask = 0;
+};
+static CaptureState
+    states[4]; // legacy FIFO + up to three disjoint camera masks
 static inline bool queueFull() { return queue.full(); }
 
 static inline bool duplicateStream(uint8_t stream) {
+  const auto &state = states[0];
   for (uint8_t i = 0; i < queue.size(); i++)
     if (queue.at(i).stream == stream)
       return true;
-  return busy && active.stream == stream;
+  return state.busy && state.active.stream == stream;
 }
 
 // Drives the trigger (camera Line3) of every camera in `cameras`. HIGH =
@@ -225,59 +233,74 @@ static void writeTrigger(uint8_t cameras, uint8_t level) {
 // identifies the camera in CameraMask terms, `pin` is that camera's
 // Board::camera strobe pin. Asserted -> exposure-start latch, released ->
 // exposure-finish latch, per Board::STROBE_ACTIVE_LEVEL.
-static inline void onStrobeEdge(uint8_t bit, unsigned pin) {
+static inline void onStrobeEdgeFor(CaptureState &state, uint8_t bit,
+                                   unsigned pin) {
+  if (!state.busy || state.awaitingSettle || !(state.awaitingFallMask & bit))
+    return;
   if (strobeAsserted(pin)) {
-    strobeAssertedMask |= bit;
-    risenMask |= bit;
-    if (!exposureLatched && (awaitingFallMask & bit)) {
+    if (state.active.fromMarker && state.active.marker.id == Visit::ORIGIN && !(state.risenMask & bit))
+      state.rise[bit == CAM_L ? 0 : 1] = micros();
+    state.strobeAssertedMask |= bit;
+    state.risenMask |= bit;
+    if (!state.exposureLatched && (state.awaitingFallMask & bit)) {
       // First requested camera to strobe-rise for this request: latch a raw
       // micros() sample (see exposureLatchRawMicros above — NOT
       // Global::time.now(), that's the whole point) + the mirror target
       // actually driving the DAC right now (Stream UPDATEs keep applying
       // independently of this ISR).
-      exposureLatchRawMicros = micros();
+      state.exposureLatchRawMicros = micros();
       MirrorPosition left, right;
       Streams::snapshot(left, right);
-      exposureLeft = left;
-      exposureRight = right;
-      exposureLatched = true;
+      state.exposureLeft = left;
+      state.exposureRight = right;
+      state.exposureLatched = true;
     }
   } else {
     // Symmetric finish latch: snapshot the DAC target at each requested
     // camera's strobe FALL (line released). Written BEFORE clearing the level
     // bit so the volatile strobeAssertedMask store below is the release
     // barrier — once the main loop observes exposure-over, this finish
-    // position is already written. Each requested fall overwrites, so the last one (exposure fully
-    // over) wins; this is the 2-point average's finish endpoint.
-    if (exposureLatched && (awaitingFallMask & bit)) {
-      Streams::snapshot(exposureFinishLeft, exposureFinishRight);
-      exposureFinishValid = true;
+    // position is already written. Each requested fall overwrites, so the last
+    // one (exposure fully over) wins; this is the 2-point average's finish
+    // endpoint.
+    if (state.exposureLatched && (state.awaitingFallMask & bit)) {
+      Streams::snapshot(state.exposureFinishLeft, state.exposureFinishRight);
+      state.exposureFinishValid = true;
     }
-    strobeAssertedMask &= ~bit;
+    if (state.active.fromMarker && state.active.marker.id == Visit::ORIGIN && (state.risenMask & bit)) {
+      state.fall[bit == CAM_L ? 0 : 1] = micros();
+      state.fallenMask = state.fallenMask | bit;
+    }
+    state.strobeAssertedMask &= ~bit;
   }
 }
 
 // One ISR per camera (attachInterrupt takes a plain function pointer).
 template <unsigned I> static void onStrobe() {
-  onStrobeEdge(static_cast<uint8_t>(1u << I), Board::camera[I].strobe.number);
+  for (auto &state : states)
+    onStrobeEdgeFor(state, static_cast<uint8_t>(1u << I),
+                    Board::camera[I].strobe.number);
 }
 
-static FrameResult buildResult(const Request &req) {
+static FrameResult buildResult(CaptureState &state, const Request &req) {
   // 2-point exposure average (start latch + finish latch). If no finish was
   // latched (should not happen on the success path — exposure-over requires
   // every requested camera to have fallen), fall back to the start value.
   MirrorPosition left =
-      exposureFinishValid ? averagePosition(exposureLeft, exposureFinishLeft)
-                          : exposureLeft;
+      state.exposureFinishValid
+          ? averagePosition(state.exposureLeft, state.exposureFinishLeft)
+          : state.exposureLeft;
   MirrorPosition right =
-      exposureFinishValid ? averagePosition(exposureRight, exposureFinishRight)
-                          : exposureRight;
-  return FrameResult{req.stream,       req.frame_id, triggerStart,
-                     exposureLatchTime, left,         right};
+      state.exposureFinishValid
+          ? averagePosition(state.exposureRight, state.exposureFinishRight)
+          : state.exposureRight;
+  return FrameResult{
+      req.stream, req.frame_id, state.triggerStart, state.exposureLatchTime,
+      left,       right};
 }
 
-static void sendResult(const Request &req) {
-  FrameResult result = buildResult(req);
+static void sendResult(CaptureState &state, const Request &req) {
+  FrameResult result = buildResult(state, req);
   auto packet = Frame::Create::FIN(req.seq);
   packet.setData(&result, sizeof(result));
   Protocol::send(packet);
@@ -287,46 +310,68 @@ static void sendResult(const Request &req) {
 // reports CANCELLED rather than STROBE_TIMEOUT.
 static bool cancelling = false;
 
-static void finishActive(const char *rejectReason) {
+static void finishActive(CaptureState &state, const char *rejectReason) {
+  // Freeze ISR-owned latches before reading results or writing serial output.
+  noInterrupts();
+  state.busy = false;
+  state.awaitingSettle = false;
+  interrupts();
   // The pulse may outlive the exposure: in the Timed fallback the camera's
   // exposure (and so the strobe) can end before `pulse` elapses. Release the
   // trigger line here, or it stays asserted and the next capture's
   // `writeTrigger(HIGH)` produces no rising edge — that capture then times
   // out, every other frame.
-  if (!triggerDropped) {
-    writeTrigger(active.cameras, LOW);
-    triggerDropped = true;
+  if (!state.triggerDropped) {
+    writeTrigger(state.active.cameras, LOW);
+    state.triggerDropped = true;
+    if (state.active.fromMarker && state.active.marker.id == Visit::ORIGIN)
+      state.release = Global::time.now();
   }
   // ---- v2.2.0 marker seam: marker captures complete as a SYN push ----------
-  if (active.fromMarker) {
+  if (state.active.fromMarker) {
     using Packet::Command::TrajectoryFrame;
     FrameResult result{};
     uint8_t status = TrajectoryFrame::OK;
     if (rejectReason) {
       // Keep what was latched (trigger edge; exposure start if any).
-      result.t_trigger = triggerStart;
-      result.t_exposure = exposureLatchTranslated ? exposureLatchTime : 0;
+      result.t_trigger = state.triggerStart;
+      result.t_exposure =
+          state.exposureLatchTranslated ? state.exposureLatchTime : 0;
       status = cancelling ? TrajectoryFrame::CANCELLED
                           : TrajectoryFrame::STROBE_TIMEOUT;
     } else {
-      result = buildResult(active);
+      result = buildResult(state, state.active);
     }
-    result.stream = active.marker.id;
-    result.frame_id = active.frame_id;
-    Trajectory::push(active.marker.id, active.marker.marker,
-                     active.marker.cycle, status, result);
-    busy = false;
-    awaitingSettle = false;
+    result.stream = state.active.marker.id;
+    result.frame_id = state.active.frame_id;
+    if (state.active.marker.id == Visit::ORIGIN) {
+      Visit::Edges edges[2]{};
+      const auto raw = static_cast<uint32_t>(micros());
+      const auto now = Global::time.now();
+      for (unsigned eye = 0; eye < 2; ++eye) {
+        const unsigned bit = eye == 0 ? CAM_L : CAM_R;
+        if (!(state.active.cameras & bit)) continue;
+        if (state.risenMask & bit) edges[eye].rise = now - (raw - state.rise[eye]);
+        if (state.fallenMask & bit) edges[eye].fall = now - (raw - state.fall[eye]);
+      }
+      Visit::completed(state.active.marker.cycle, state.active.marker.marker, status, result,
+                       state.release, edges);
+    } else {
+      Trajectory::push(state.active.marker.id, state.active.marker.marker,
+                       state.active.marker.cycle, status, result);
+    }
+    state.busy = false;
+    state.awaitingSettle = false;
     return;
   }
   // ---- end marker seam ----------------------------------------------------
-  Streams::setPendingFrame(active.stream, false);
+  Streams::setPendingFrame(state.active.stream, false);
   if (rejectReason)
-    Frame::reject(active.seq, rejectReason);
+    Frame::reject(state.active.seq, rejectReason);
   else
-    sendResult(active);
-  busy = false;
-  awaitingSettle = false; // never leave a stale hold across requests
+    sendResult(state, state.active);
+  state.busy = false;
+  state.awaitingSettle = false; // never leave a stale hold across requests
 }
 
 // REJ reason for a strobe timeout. A requested strobe still reading ASSERTED
@@ -339,27 +384,28 @@ static const char *strobeTimeoutReason(uint8_t cameras) {
   for (unsigned i = 0; i < Board::CAMERA_COUNT; i++)
     if ((cameras & (1u << i)) && strobeAsserted(Board::camera[i].strobe.number))
       return "Strobe timeout: line stuck at active level "
-             "(check Line2 ExposureActive / LineInverter / STROBE_ACTIVE_LEVEL)";
+             "(check Line2 ExposureActive / LineInverter / "
+             "STROBE_ACTIVE_LEVEL)";
   return "Strobe timeout";
 }
 
-static void startNext() {
-  if (busy || queue.empty())
-    return;
-  active = queue.pop();
-  busy = true;
-  triggerDropped = false;
-  exposureLatched = false;
-  exposureLatchTranslated = false;
-  exposureFinishValid = false;
+static void startRequest(CaptureState &state, const Request &req) {
+  state.active = req;
+  state.triggerDropped = false;
+  state.fallenMask = 0;
+  state.release = 0;
+  state.exposureLatched = false;
+  state.exposureLatchTranslated = false;
+  state.exposureFinishValid = false;
   // Compound read-modify-write on ISR-shared volatiles: without disabling
   // interrupts, an onStrobeEdge() firing between the load and the store
   // could have its own update overwritten by this one.
   noInterrupts();
-  strobeAssertedMask &= static_cast<uint8_t>(~active.cameras); // stale level
-  risenMask &= static_cast<uint8_t>(~active.cameras);          // stale rise
+  state.strobeAssertedMask &=
+      static_cast<uint8_t>(~state.active.cameras);                // stale level
+  state.risenMask &= static_cast<uint8_t>(~state.active.cameras); // stale rise
   interrupts();
-  awaitingFallMask = active.cameras;
+  state.awaitingFallMask = state.active.cameras;
 
   // Stream SWITCH detection (v2.0 settle): the currently-active DAC stream,
   // read BEFORE we re-point it, vs this request's stream. A change — including
@@ -368,29 +414,45 @@ static void startNext() {
   // v2.2.0 marker seam: a marker capture never re-points the DAC (the running
   // trajectory owns it) and is never a switch (no settle hold).
   const bool isSwitch =
-      !active.fromMarker && Streams::active() != active.stream;
+      !state.active.fromMarker && Streams::active() != state.active.stream;
 
-  if (!active.fromMarker) {
-    Streams::activate(active.stream);
+  if (!state.active.fromMarker) {
+    Streams::activate(state.active.stream);
     Streams::tick(); // commit the target before the trigger fires
   }
 
-  if (isSwitch && active.settle_time > 0) {
+  const Timestamp now = Global::time.now();
+  noInterrupts();
+  if (isSwitch && state.active.settle_time > 0) {
     // Mirror committed above; DEFER the trigger. tick() asserts it once the
     // settle window elapses — pulse/exposure/timeout timing all start from the
     // real trigger edge, so settle is never subtracted from the exposure.
-    awaitingSettle = true;
-    triggerDueAt = Global::time.now() + active.settle_time;
+    state.awaitingSettle = true;
+    state.triggerDueAt = now + state.active.settle_time;
+    state.busy = true; // publish fully initialized state last
+    interrupts();
   } else {
-    awaitingSettle = false;
-    triggerStart = Global::time.now();
-    writeTrigger(active.cameras, HIGH);
+    state.awaitingSettle = false;
+    state.triggerStart = now;
+    state.busy = true; // publish before the trigger can produce a strobe edge
+    writeTrigger(state.active.cameras, HIGH);
+    interrupts();
   }
 }
 
+static void startNext() {
+  auto &state = states[0];
+  if (state.busy || queue.empty())
+    return;
+  for (unsigned i = 1; i < 4; i++)
+    if (states[i].busy)
+      return;
+  startRequest(state, queue.pop());
+}
+
 bool enqueue(Protocol::Sequence seq, uint8_t stream, uint8_t cameras,
-            Microseconds pulse, Microseconds settle_time,
-            Packet::Command::FrameAccepted &accepted, const char *&reason) {
+             Microseconds pulse, Microseconds settle_time,
+             Packet::Command::FrameAccepted &accepted, const char *&reason) {
   if (cameras == 0)
     cameras = DEFAULT_CAMERAS;
   if (cameras & ~SUPPORTED_CAMERAS) {
@@ -423,26 +485,31 @@ void init() {
   attachInterrupt(Board::camera[2].strobe.number, onStrobe<2>, CHANGE); // R
 }
 
-void tick() {
-  if (busy) {
-    if (awaitingSettle) {
+static void tickState(CaptureState &state) {
+  if (state.busy) {
+    if (state.awaitingSettle) {
       // v2.0 settle hold: mirror already committed, trigger not yet asserted.
       // Hold off ALL strobe/exposure/timeout logic until the window elapses,
       // then fire the trigger — from here on the request behaves identically
       // to the no-settle path (triggerStart is the real edge).
-      if (Global::time.now() >= triggerDueAt) {
-        awaitingSettle = false;
-        triggerStart = Global::time.now();
-        writeTrigger(active.cameras, HIGH);
+      if (Global::time.now() >= state.triggerDueAt) {
+        const Timestamp now = Global::time.now();
+        noInterrupts();
+        state.triggerStart = now;
+        state.awaitingSettle = false;
+        writeTrigger(state.active.cameras, HIGH);
+        interrupts();
       }
-      return; // startNext() is a no-op while busy; nothing else to do
+      return; // startNext() is a no-op while state.busy; nothing else to do
     }
-    if (!triggerDropped &&
-        Global::time.now() - triggerStart >= active.pulse) {
-      writeTrigger(active.cameras, LOW);
-      triggerDropped = true;
+    if (!state.triggerDropped &&
+        Global::time.now() - state.triggerStart >= state.active.pulse) {
+      writeTrigger(state.active.cameras, LOW);
+      state.triggerDropped = true;
+      if (state.active.fromMarker && state.active.marker.id == Visit::ORIGIN)
+        state.release = Global::time.now();
     }
-    if (exposureLatched && !exposureLatchTranslated) {
+    if (state.exposureLatched && !state.exposureLatchTranslated) {
       // Translate the ISR's raw micros() sample into the wide Global::time
       // domain here, in the main loop, where touching Global::time's
       // internal state can't race an ISR. Unsigned subtraction on
@@ -450,9 +517,9 @@ void tick() {
       // within one micros() wrap of the latch (trivially true — at most one
       // loop() iteration later).
       uint32_t elapsedSinceLatch =
-          static_cast<uint32_t>(micros()) - exposureLatchRawMicros;
-      exposureLatchTime = Global::time.now() - elapsedSinceLatch;
-      exposureLatchTranslated = true;
+          static_cast<uint32_t>(micros()) - state.exposureLatchRawMicros;
+      state.exposureLatchTime = Global::time.now() - elapsedSinceLatch;
+      state.exposureLatchTranslated = true;
     }
     // Every requested camera must have both risen (risenMask) and been
     // released again (cleared from strobeAssertedMask) — requiring risenMask
@@ -461,25 +528,40 @@ void tick() {
     // compared under the request's mask: the ISRs record every camera's edges
     // (C free-running, or a camera left over from a previous request), and a
     // stray bit outside active.cameras must not block completion.
-    bool exposureOver = exposureLatched &&
-                        (risenMask & active.cameras) == active.cameras &&
-                        (strobeAssertedMask & awaitingFallMask) == 0;
-    bool timedOut =
-        Global::time.now() - triggerStart > active.pulse + STROBE_MARGIN_US;
-    if (exposureOver)
-      finishActive(nullptr);
+    bool exposureOver =
+        state.exposureLatched &&
+        (state.risenMask & state.active.cameras) == state.active.cameras &&
+        (state.strobeAssertedMask & state.awaitingFallMask) == 0;
+    bool timedOut = Global::time.now() - state.triggerStart >
+                    state.active.pulse + STROBE_MARGIN_US;
+    const bool visitPulse = state.active.fromMarker && state.active.marker.id == Visit::ORIGIN;
+    if (exposureOver && (!visitPulse || state.triggerDropped))
+      finishActive(state, nullptr);
     else if (timedOut)
-      finishActive(strobeTimeoutReason(active.cameras));
+      finishActive(state, strobeTimeoutReason(state.active.cameras));
   }
+}
+
+void tick() {
+  for (auto &state : states)
+    tickState(state);
   startNext();
 }
 
+bool idle() {
+  if (!queue.empty()) return false;
+  for (const auto &state : states) if (state.busy) return false;
+  return true;
+}
+
 void cancelAll(const char *reason) {
-  if (busy) {
-    writeTrigger(active.cameras, LOW);
-    cancelling = true; // v2.2.0 marker seam (CANCELLED status)
-    finishActive(reason);
-    cancelling = false;
+  for (auto &state : states) {
+    if (state.busy) {
+      writeTrigger(state.active.cameras, LOW);
+      cancelling = true; // v2.2.0 marker seam (CANCELLED status)
+      finishActive(state, reason);
+      cancelling = false;
+    }
   }
   while (!queue.empty()) {
     auto req = queue.pop();
@@ -496,13 +578,28 @@ bool camerasSupported(uint8_t cameras) {
 
 bool enqueueMarker(const MarkerOrigin &origin, uint8_t cameras,
                    Microseconds pulse) {
-  if (busy || !queue.empty() || !camerasSupported(cameras))
+  if (!queue.empty() || !camerasSupported(cameras))
+    return false;
+  CaptureState *available = nullptr;
+  for (auto &state : states) {
+    if (state.busy && (state.active.cameras & cameras))
+      return false;
+  }
+  // Legacy captures may activate the whole DAC; never overlap a marker with
+  // one.
+  if (states[0].busy)
+    return false;
+  for (unsigned i = 1; i < 4; i++)
+    if (!states[i].busy) {
+      available = &states[i];
+      break;
+    }
+  if (!available)
     return false;
   Request req{0, Streams::INVALID_ID, cameras, pulse, 0, ++frameCounter};
   req.fromMarker = true;
   req.marker = origin;
-  queue.push(req);
-  startNext(); // trigger edge NOW — the marker's phase is this tick
+  startRequest(*available, req);
   return true;
 }
 

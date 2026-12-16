@@ -7,7 +7,7 @@
 // PURE "live capture session active" banner state machine (unit-tested): warns
 // that decode/export competes with a live hardware session. Dismiss is
 // per-window, per-episode — re-arms when the session clears.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 export interface BannerState {
   /** Is a live capture (hardware) app session currently active? */

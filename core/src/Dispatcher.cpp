@@ -3,7 +3,9 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+#include <cassert>
 #include <deque>
+#include <thread>
 
 #include <uv.h>
 
@@ -35,6 +37,7 @@ struct AsyncHandle {
 };
 
 struct Context {
+  const std::thread::id owner = std::this_thread::get_id();
   napi_env env;
   AsyncHandle *h; // freed by close_cb after uv_close (outlives this Context)
   Napi::AsyncContext async_context;
@@ -62,8 +65,12 @@ struct Context {
   std::deque<Task> queue;
 
   void dispatch(Task &&task) {
-    queue.push_back(std::move(task));
-    updateRef();
+    // Swap leaves the producer with no captures when the loop wakes up.
+    queue.emplace_back().swap(task);
+    // Only uv_async_send is thread-safe. Outstanding Futures already keep
+    // the loop alive for responses. Unsolicited events need no keepalive.
+    if (std::this_thread::get_id() == owner)
+      updateRef();
     uv_async_send(&h->async);
   }
 
@@ -80,6 +87,7 @@ struct Context {
   bool referenced = true; // uv handle is referenced by default
 
   void updateRef() {
+    assert(std::this_thread::get_id() == owner);
     if (uv_is_closing(handle())) {
       WARN("Dispatcher UV handle is closing, cannot updateRef()");
       return;
@@ -120,6 +128,7 @@ struct Context {
   }
 
   ~Context() {
+    assert(std::this_thread::get_id() == owner);
     if (referenced) {
       WARN("Dispatcher destroyed with active references");
       uv_unref(handle());
@@ -146,7 +155,9 @@ public:
 };
 
 typedef Guard<Map<napi_env, Dispatcher::Ptr>> Registry;
-static Registry registry;
+// Like Cleanup's registry, only dispose per-env state from its cleanup hook.
+// Static destruction on process.exit() may run after the owning loop is gone.
+static Registry &registry = *new Registry;
 
 Dispatcher::Ptr get(Napi::Env env) {
   auto ref = registry.ref();
@@ -165,17 +176,17 @@ static void async_cb(uv_async_t *handle) {
     return;
   }
   Napi::HandleScope hs(env);
-  auto ref = dispatcher->ref();
-  Napi::CallbackScope cs(env, ref->async_context);
-  ref.release();
+  // CallbackScope can enter JS via async hooks. The local dispatcher keeps
+  // ctx alive, so there is no need to hold the queue lock over that call.
+  Napi::CallbackScope cs(env, ctx->async_context);
   size_t processed = 0;
   while (true) {
     auto task = dispatcher->ref()->getNextTask();
     if (!task)
       break;
+    processed++;
     try {
       task(env);
-      processed++;
     } catch (const std::exception &e) {
       ERROR("Unhandled exception in Dispatcher task: %s", e.what());
     } catch (...) {
@@ -197,15 +208,14 @@ void init(Napi::Env env) {
     throw JS::Error(env, "Dispatcher already initialized for this env");
   auto dispatcher = Dispatcher::create(env);
   ref->set(env, dispatcher);
+  ref.release();
   Cleanup::add(
       env,
       [env] {
-        // Extract + erase under the registry lock, then DROP the Dispatcher's
-        // last reference OUTSIDE the lock. Destroying it runs ~Context, which
-        // (now that it no longer hangs on the uv close — B-21) proceeds to
-        // destroy its pending-task queue → ~Future → decFuture → get(env),
-        // which re-acquires this same registry lock. Dropping under the lock
-        // would deadlock (a pending future at cleanup() reproduces it).
+        // Remove under the registry lock, then destroy captures outside both
+        // locks: ~Future looks up the dispatcher again. Explicitly detach
+        // queued work in case cleanup() was called by a task in async_cb and
+        // the callback still holds the dispatcher alive.
         Dispatcher::Ptr dying;
         {
           auto ref = registry.ref();
@@ -214,15 +224,26 @@ void init(Napi::Env env) {
             ref->erase(env);
           }
         }
+        std::deque<Task> discarded;
+        if (dying)
+          dying->ref()->queue.swap(discarded);
       },
       "Dispatcher");
 }
 
 void dispatch(Napi::Env env, Task &&task) {
-  auto dispatcher = get(env);
-  if (!dispatcher)
-    throw JS::Error(env, "Dispatcher not initialized for this env");
-  dispatcher->ref()->dispatch(std::move(task));
+  if (!tryDispatch(env, std::move(task)))
+    throw std::runtime_error("Dispatcher not initialized for this env");
+}
+
+bool tryDispatch(Napi::Env env, Task &&task) {
+  // Borrow under the registry lock through enqueue. A producer must never
+  // hold the last Dispatcher reference after the loop removes its entry.
+  auto ref = registry.ref();
+  if (!ref->has(env))
+    return false;
+  ref->get(env)->ref()->dispatch(std::move(task));
+  return true;
 }
 
 Future::Future(Napi::Env env) : Deferred(env) {

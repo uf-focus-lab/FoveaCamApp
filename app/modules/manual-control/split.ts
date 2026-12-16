@@ -6,7 +6,7 @@
 //
 // Manual-control "split fovea" state — pure, session-local, NOT persisted: the
 // tiny per-eye override precedence rule (override > unified), unit-testable
-// without a live session. Behavior spec: docs/spec/manual-control.md §split.
+// without a live session. Behavior spec: docs/spec/application/manual-control.md §split.
 
 import type { Pos } from "@lib/controller-codec";
 

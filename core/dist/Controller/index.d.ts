@@ -114,13 +114,15 @@ declare module "core/Controller" {
 
   export type TrajectoryOp =
     | "BEGIN"
+    | "BEGIN_UNIFORM"
+    | "DATA_UNIFORM"
     | "DATA"
     | "MARK"
     | "COMMIT"
     | "START"
     | "STOP"
     | "DELETE";
-  /** One table sample: the target `t_offset` µs into the period. */
+  /** Timestamped target; v2.5 permits a final one-sided sample at period. */
   export type TrajectorySampleArg = {
     t_offset: number;
     left: AnalogChannels;
@@ -130,12 +132,14 @@ declare module "core/Controller" {
    *  (ACK/REJ); the ACK echoes the op's fixed header (DATA: no samples). */
   export type TrajectoryArg =
     | {
-        op: "BEGIN";
+        op: "BEGIN" | "BEGIN_UNIFORM";
         id: number; // 0..3
         sample_count: number; // >= 1, <= 4096 across all tables
         period: number; // µs, > 0
         /** Step/hold between samples instead of linear interpolation. */
         step?: boolean;
+        left_only?: boolean;
+        right_only?: boolean;
         flags?: number;
       }
     | {
@@ -145,6 +149,7 @@ declare module "core/Controller" {
         /** 1..12 samples (one COBS frame) — chunk larger tables. */
         samples: TrajectorySampleArg[];
       }
+    | { op: "DATA_UNIFORM"; id: number; first_index: number; samples: {channels: AnalogChannels}[] }
     | {
         op: "MARK";
         id: number;
@@ -170,9 +175,11 @@ declare module "core/Controller" {
     period?: number;
     flags?: number;
     step?: boolean;
+    left_only?: boolean;
+    right_only?: boolean;
     first_index?: number;
     count?: number;
-    samples?: TrajectorySampleArg[];
+    samples?: (TrajectorySampleArg | {channels: AnalogChannels})[];
     marker?: number;
     t_offset?: number;
     cameras?: CameraName[];
@@ -254,6 +261,7 @@ declare module "core/Controller" {
       readonly Schedule: PacketFactory<ScheduleArg, ScheduleDecoded>;
       /** v2.2.0 uploaded trajectory ops (CMD_TRAJECTORY SET). */
       readonly Trajectory: PacketFactory<TrajectoryArg, TrajectoryDecoded>;
+      readonly Visit: ((packet: ArrayBuffer) => ArrayBuffer) & { readonly [propNameAccessor]: string };
       /** v2.2.0 SYN CMD_TRAJECTORY push decoder (buffer only) — pass to
        *  `Device.onPush`. */
       readonly TrajectoryFrame: PacketFactory<never, TrajectoryFrame>;
@@ -326,6 +334,7 @@ declare module "core/Controller" {
       fn: typeof Protocol.Command.Trajectory,
       arg: TrajectoryArg | BufferLike,
     ): Promise<PacketInstance<TrajectoryDecoded>>;
+    set(fn: typeof Protocol.Command.Visit, arg: ArrayBuffer): Promise<ArrayBuffer>;
 
     // Single-phase (default): resolves on ACK alone, no `.accepted` —
     // exactly today's (pre-v2) behavior.
@@ -361,6 +370,7 @@ declare module "core/Controller" {
       fn: typeof Protocol.Command.TrajectoryFrame,
       cb: ((frame: PacketInstance<never, TrajectoryFrame>) => void) | null,
     ): void;
+    onPush(fn: typeof Protocol.Command.Visit, cb: ((packet: ArrayBuffer) => void) | null): void;
 
     /** TEST-ONLY (core/test/46): deterministic pressure scripting — force
      *  the outq gauge (`outq`, <0 restores the real ioctl), inject synthetic
@@ -456,7 +466,7 @@ declare module "core/Controller" {
     /** Live-retune the AIMD governor (partial update; named errors on bad
      *  ranges). `enabled: false` pins the fixed `minIntervalUs` gate exactly.
      *  The session sets `ceilingHz` = the global prediction_rate_hz.
-     *  Defaults (docs/spec/serial-protocol.md#rate-limits): ceilingHz 5000,
+     *  Defaults (docs/spec/controller/serial-protocol.md#rate-limits): ceilingHz 5000,
      *  floorHz 60, stepHz 125, evalMs 100, outqLow 256, outqHigh 1024,
      *  rttInflation 2, fairnessMs 0 (reserve OFF), maxDeferMs 100,
      *  minIntervalUs 200. */

@@ -9,7 +9,7 @@
 // `camera/<serial>/raw` pipes) + the fovea-binding `onFrame`. Recording
 // flows through the RECORDER NODE (its own worker thread); main only advertises,
 // creates/retires, and answers per-frame metadata. Behavior spec:
-// docs/spec/manual-control.md §capture.
+// docs/spec/application/manual-control.md §capture.
 
 import type { Point2d } from "core/Geometry";
 import type { Mat } from "core/Vision";

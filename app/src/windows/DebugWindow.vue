@@ -13,7 +13,11 @@ You may find the full license in project root directory.
   lets one session host both its debugger and its capture-preview window.
 -->
 <script setup lang="ts">
-import { computed, ref, shallowRef, watchEffect, type Component } from "vue";
+import { computed, provide, ref, shallowRef, watchEffect, type Component } from "vue";
+import { faArrowLeft, faSave } from "@fortawesome/free-solid-svg-icons";
+import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
+import { isDecoderInspectorWindow } from "@lib/windows";
+import { debugWindowChrome, type DebugSaveAction } from "../ui/window-chrome";
 import TitleBar from "../components/TitleBar.vue";
 import CrashReport from "../components/CrashReport.vue";
 import { asDebugKind, debugKindTitle, debugLoaderFor } from "./debug-registry";
@@ -21,6 +25,27 @@ import { asDebugKind, debugKindTitle, debugLoaderFor } from "./debug-registry";
 const props = defineProps<{ session: string; kind?: string }>();
 const titleBarHeight = ref(0);
 const kind = computed(() => asDebugKind(props.kind));
+const inspector = isDecoderInspectorWindow(props.session, kind.value);
+const gallery = kind.value === "gallery" && props.session === "multi-fovea";
+function backToApp() {
+  window.foveaBridge.openAppWindow(props.session);
+}
+const save = shallowRef<DebugSaveAction>();
+const title = computed(() => save.value?.title?.value || debugKindTitle(kind.value));
+if (inspector) {
+  provide(debugWindowChrome, {
+    registerSave(action) {
+      save.value = action;
+      return () => { if (save.value === action) save.value = undefined; };
+    },
+    fitInspector(layout) {
+      const chrome = titleBarHeight.value;
+      window.foveaBridge?.fitDecoderInspector?.({
+        ...layout, height: layout.height + chrome, minimumHeight: layout.minimumHeight + chrome,
+      });
+    },
+  });
+}
 
 // Resolve the module component by (kind, session) and lazy-load it (static per
 // window — neither the session nor the kind changes once the window is open).
@@ -32,7 +57,7 @@ watchEffect(async () => {
 </script>
 
 <template>
-  <div class="main" :style="{ top: titleBarHeight + 'px' }">
+  <div class="main" :class="{ inspector }" :style="{ top: titleBarHeight + 'px' }">
     <component :is="component" v-if="component" />
     <div v-else class="notice">
       No {{ kind }} registered for "{{ session }}"
@@ -41,10 +66,20 @@ watchEffect(async () => {
     <CrashReport />
   </div>
   <TitleBar
-    :title="debugKindTitle(kind)"
-    :subtitle="session"
+    :title="title"
+    :subtitle="inspector || gallery ? undefined : session"
+    :hide-agent="inspector || gallery"
     @height="(h) => (titleBarHeight = h)"
-  />
+  >
+    <button v-if="gallery" type="button" class="back" @click="backToApp">
+      <Icon :icon="faArrowLeft" /> Back to app
+    </button>
+    <button v-if="inspector" type="button" class="inspector-save" title="Save frame"
+      aria-label="Save frame" aria-keyshortcuts="Control+S Meta+S"
+      :disabled="save?.disabled.value ?? true" @click="save?.run()">
+      <Icon :icon="faSave" />
+    </button>
+  </TitleBar>
 </template>
 
 <style scoped lang="scss">
@@ -57,6 +92,45 @@ watchEffect(async () => {
   * {
     user-select: none;
   }
+}
+
+.main.inspector {
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  height: 24px;
+  padding-inline: 8px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--tint-1);
+  cursor: pointer;
+  &:hover { border-color: var(--text-muted); }
+}
+
+.inspector-save {
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  &:enabled:hover { background: var(--tint-1); }
+  &:focus-visible { outline: 2px solid var(--accent-bright); }
+  &:disabled { opacity: .5; cursor: not-allowed; }
+  :deep(svg) { block-size: 14px; inline-size: auto; }
 }
 
 .notice {

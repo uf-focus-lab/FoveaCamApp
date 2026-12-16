@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Triggered exposure override (spec docs/spec/mirror-link.md §exposure-windows)
+// Triggered exposure override (spec docs/spec/application/mirror-link.md §exposure-windows)
 // against a fake camera whose exposure CEILING tracks its frame rate and whose
 // exposure is only writable in Timed mode — the constraints the write order
 // exists for. TriggerWidth is the primary mode (the pulse IS the exposure), the

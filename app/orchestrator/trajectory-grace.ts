@@ -9,7 +9,7 @@
 // unallocatable for that long) and the controller node (`controller-node.ts`,
 // which scores the retired table's straggler pushes against its own spec).
 // Pure and dependency-free so the node never loads the serial device module.
-// spec: docs/spec/controller.md#trajectory-ownership
+// spec: docs/spec/orchestration/controller.md#trajectory-ownership
 
 /** The firmware's strobe-timeout margin over a marker's pulse
  *  (firmware/src/Capture.cpp `STROBE_MARGIN_US`): a marker capture finishes —

@@ -21,6 +21,9 @@ extern int serialFd;
 // Host-side 64-bit steady-clock microseconds since process start (never
 // wraps in practice; the 32-bit Arduino micros() truncates this).
 uint64_t nowUs();
+// Deterministic native firmware tests may advance time explicitly. Normal
+// simulator processes keep the steady clock unless this seam is called.
+void setManualClock(uint64_t now);
 
 // Control-plane line to stdout (printf-style), '\n'-terminated + flushed —
 // the driving test consumes these (pty path, dac words, pin edges, acks).
@@ -34,6 +37,9 @@ void onPinWrite(unsigned pin, uint8_t level);
 // `csMask` bit0 = left bus (Board::dac[0]), bit1 = right; 3 = the same word
 // went out on both buses in the same lockstep frame.
 void onDacWord(uint8_t csMask, const uint8_t *bytes, size_t len);
+
+using IrqRestoreObserver = void (*)();
+void observeIrqRestore(IrqRestoreObserver observer);
 
 // --- main → hal (defined in hal.cpp) ----------------------------------------
 // Strobe-edge injection: set an INPUT pin's level (no ISR side effects)...

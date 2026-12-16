@@ -221,7 +221,7 @@ private:
 };
 
 // --- convert: VoltPair → JS {left:{x,y}, right:{x,y}} -------------------------
-template <> Napi::Value convert(Napi::Env env, const VoltPair::Ptr &v) noexcept {
+template <> Napi::Value convert(Napi::Env env, const VoltPair::Ptr &v) {
   if (!v)
     return env.Null();
   auto o = Napi::Object::New(env);
@@ -237,7 +237,7 @@ template <> Napi::Value convert(Napi::Env env, const VoltPair::Ptr &v) noexcept 
 }
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &,
-                    const VoltPair::Ptr &v) noexcept {
+                    const VoltPair::Ptr &v) {
   return convert(env, v);
 }
 

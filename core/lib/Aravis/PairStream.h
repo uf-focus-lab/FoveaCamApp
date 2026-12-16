@@ -139,7 +139,7 @@ public:
   // create() (never in the ctor — the base thread would race the vtable).
   void begin() {
     if (!keepAlive_)
-      keepAlive_ = std::make_unique<KeepAlive>(this);
+      keepAlive_ = subscribeTo<KeepAlive>(this);
   }
 
   // NAPI thread: push a FIN-derived anchor into the bounded pool (drop-oldest).
@@ -224,10 +224,10 @@ protected:
     { *merge_.ref() = merge; }
     auto lch = std::make_shared<SideMergeChannel>(Side::Left, merge);
     auto rch = std::make_shared<SideMergeChannel>(Side::Right, merge);
-    leftPub_ = std::make_unique<TapPublisher>(left_.get(), lch);
-    rightPub_ = std::make_unique<TapPublisher>(right_.get(), rch);
-    if (!leftPub_->state.snapshot().isActive() ||
-        !rightPub_->state.snapshot().isActive())
+    leftPub_ = subscribeTo<TapPublisher>(left_.get(), lch);
+    rightPub_ = subscribeTo<TapPublisher>(right_.get(), rch);
+    if (!leftPub_->wasAccepted() ||
+        !rightPub_->wasAccepted())
       throw std::runtime_error("pair chain source stream already terminated");
   }
 
@@ -305,7 +305,6 @@ private:
   // whole life (always-running), and DISCARDS batches so a zero-real-subscriber
   // brick drops completed pairs immediately.
   struct KeepAlive : public Subscriber<PairBatch::Ptr> {
-    explicit KeepAlive(PairStream *s) : Subscriber<PairBatch::Ptr>(s) {}
     void push(const PairBatch::Ptr &) override {} // drop
   };
 
@@ -423,8 +422,8 @@ private:
   const PairCaps caps_;
 
   Threading::Guard<std::shared_ptr<Threading::FIFO<Tagged>>> merge_{nullptr};
-  std::unique_ptr<TapPublisher> leftPub_, rightPub_; // exist only while active
-  std::unique_ptr<KeepAlive> keepAlive_;             // always-running pin
+  Subscription<TapPublisher> leftPub_, rightPub_; // exist only while active
+  Subscription<KeepAlive> keepAlive_;             // always-running pin
 
   // Brick-thread-only pools.
   std::deque<OwnedFrame::Ptr> leftPending_, rightPending_;

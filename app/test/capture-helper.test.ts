@@ -55,15 +55,19 @@ function fakeNode(opts: {
 }) {
   const shots: CaptureShot[] = [];
   let acquireStreams: AcquireStreams | null = null;
+  let manifest: Record<string, Serializable> = {};
   const handle: CaptureNodeHandle = {
     id: "capture/test",
     capture: vi.fn(async (shot: CaptureShot) => {
       shots.push(shot);
-      return opts.capture
-        ? opts.capture(shot)
+      manifest = opts.capture
+        ? await opts.capture(shot)
         : ({ fovea: {}, left: {}, right: {} } as Record<string, Serializable>);
+      return manifest;
     }),
     getPreview: vi.fn(async () => null),
+    stagePreview: vi.fn(async () => ({})),
+    publishPending: vi.fn(async () => manifest),
     save: vi.fn(async () => {}),
     discard: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
@@ -169,6 +173,32 @@ describe("captureShot", () => {
     // absent tag → a fresh UN-indexed (single-shot) capture.
     await helper.captureShot();
     expect(node.shots[2]).toMatchObject({ reset: true, indexed: false });
+  });
+
+  it.each([undefined, 0, 2])("acquires raw shot tag %s during a previous save", async tag => {
+    const { helper, node } = makeHelper();
+    helper.build();
+    await helper.captureShot(0);
+    let finishSave!: () => void;
+    vi.mocked(node.handle.save).mockImplementationOnce(() =>
+      new Promise<void>(resolve => { finishSave = resolve; }));
+    const saving = helper.save("/old", "png");
+    try {
+      await vi.waitFor(() => expect(finishSave).toBeTypeOf("function"));
+      const shot = helper.captureShot(tag);
+      await vi.waitFor(() => expect(node.shots).toHaveLength(2));
+      expect(node.handle.capture).toHaveBeenLastCalledWith(expect.objectContaining({
+        reset: tag === undefined || tag === 0, indexed: tag !== undefined,
+      }), true);
+      expect(node.handle.publishPending).toHaveBeenCalledOnce();
+      finishSave();
+      await saving;
+      await shot;
+      expect(node.handle.publishPending).toHaveBeenCalledTimes(2);
+    } finally {
+      finishSave?.();
+      await helper.stop();
+    }
   });
 
   it("refuses while a recording is active (exclusivity) — never touches the node", async () => {

@@ -6,7 +6,7 @@
 //
 // Renderer↔engine wire protocol for the standalone viewer — window-local,
 // renderer-safe, Node-free (types + string constants only).
-// spec: docs/spec/viewer.md#protocol (topology: #topology)
+// spec: docs/spec/application/viewer.md#protocol (topology: #topology)
 
 import type { SidecarLoad, SidecarState } from "./sidecar.js";
 import type { ExportRequest, ExportOverview } from "./export/types.js";

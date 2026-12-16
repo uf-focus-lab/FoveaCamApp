@@ -49,39 +49,7 @@ const isGone = (r: SeqResult): r is Gone =>
 const isClosed = (r: SeqResult): r is Closed =>
   typeof r === "object" && r !== null && (r as Closed).closed === true;
 
-const P = Pipe as unknown as {
-  advertise(spec: Record<string, unknown>): number;
-  connect(id: string): { shmName: string; epoch: number };
-  disconnect(id: string): number;
-  consumers(id: string): number;
-  offerFrame(id: string, w: number, h: number, byte: number): void;
-  installTestGate(id: string): void;
-  testGateLog(id: string): boolean[];
-  close(id: string): void;
-  drop(id: string): void;
-};
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachRawPipe(camera: unknown, pipeId: string): boolean;
-  detachRawPipe(pipeId: string): boolean;
-  rawProbeAll(): Record<string, { inputs: { frame: { count: number } } }>;
-  Camera: {
-    list(): Promise<
-      Array<{
-        serial?: string;
-        grab(t: number): Promise<{
-          raw: { shape: number[]; channels?: number; BYTES_PER_ELEMENT: number };
-          release?(): void;
-        }>;
-        release?(): void;
-      }>
-    >;
-  };
-};
-
-// ===========================================================================
-// (A) PLAIN Pipe surface: recording gate log across a drop → re-advertise reuse
-// ===========================================================================
+// (A) Plain Pipe gate across drop → re-advertise reuse.
 // Mirrors the rig's own-thread producer as `offerFrame`, and the raw producer's
 // consumer gate as the recording test gate. The producer only publishes while
 // the gate is TRUE — so if the gate never re-fires true on the reused epoch,
@@ -105,65 +73,63 @@ const A = Aravis as unknown as {
   };
 
   // ---- RECORDING session: advertise → gate → connect → publish → read -------
-  const e1 = P.advertise(spec);
-  P.installTestGate(id);                 // gate arm on epoch 1 (refcount 0)
-  assert.deepEqual(P.testGateLog(id), [false], "plain rec: arm fires false");
-  const h1 = P.connect(id);              // 0→1 edge → gate true → producer live
+  const e1 = Pipe.advertise(spec);
+  Pipe.installTestGate(id);
+  assert.deepEqual(Pipe.testGateLog(id), [false], "plain rec: arm fires false");
+  const h1 = Pipe.connect(id);
   assert.equal(h1.epoch, e1);
-  assert.deepEqual(P.testGateLog(id), [false, true], "plain rec: 0→1 fires true");
+  assert.deepEqual(Pipe.testGateLog(id), [false, true], "plain rec: 0→1 fires true");
   const rh1 = reader.open(h1.shmName);
-  P.offerFrame(id, 4, 4, 0x11);
+  Pipe.offerFrame(id, 4, 4, 0x11);
   assert.equal(Number(readOne(rh1, 1n).seq), 1, "plain rec: frame delivered");
 
   // ---- RETIRE: disconnect → detach(gate null) → close → drop ----------------
   reader.close(rh1);
-  P.disconnect(id);                      // 1→0 edge → gate false
-  assert.deepEqual(P.testGateLog(id), [false, true, false], "plain rec: →0 fires false");
-  P.installTestGate(id);                 // detach-analog: re-arm clears prior log
+  Pipe.disconnect(id);
+  assert.deepEqual(Pipe.testGateLog(id), [false, true, false], "plain rec: →0 fires false");
+  Pipe.installTestGate(id);
   // (installTestGate reconciles to CURRENT refcount; after disconnect it is 0.)
-  assert.deepEqual(P.testGateLog(id), [false], "plain retire: refcount 0 at retire");
-  P.close(id);
-  P.drop(id);
+  assert.deepEqual(Pipe.testGateLog(id), [false], "plain retire: refcount 0 at retire");
+  Pipe.close(id);
+  Pipe.drop(id);
 
   // ---- CAPTURE session: REUSE the same id (epoch bumps) ---------------------
-  const e2 = P.advertise(spec);
+  const e2 = Pipe.advertise(spec);
   assert(e2 > e1, `plain cap: epoch bumped ${e1}→${e2}`);
-  assert.equal(P.consumers(id), 0, "plain cap: fresh epoch starts with 0 consumers");
-  P.installTestGate(id);                 // gate arm on epoch 2 (must fire false)
-  assert.deepEqual(P.testGateLog(id), [false], "plain cap: arm fires false on fresh epoch");
-  const h2 = P.connect(id);              // 0→1 edge MUST fire true again
+  assert.equal(Pipe.consumers(id), 0, "plain cap: fresh epoch starts with 0 consumers");
+  Pipe.installTestGate(id);
+  assert.deepEqual(Pipe.testGateLog(id), [false], "plain cap: arm fires false on fresh epoch");
+  const h2 = Pipe.connect(id);
   assert.notEqual(h2.shmName, h1.shmName, "plain cap: reused id → new segment");
   assert.deepEqual(
-    P.testGateLog(id), [false, true],
+    Pipe.testGateLog(id), [false, true],
     "plain cap: RE-ACQUIRE 0→1 MUST re-fire the gate true (F1 gate)",
   );
   const rh2 = reader.open(h2.shmName);
-  P.offerFrame(id, 4, 4, 0x22);
-  const got = readOne(rh2, 1n);          // hangs here if the producer is dead
+  Pipe.offerFrame(id, 4, 4, 0x22);
+  const got = readOne(rh2, 1n);
   assert.equal(Number(got.seq), 1, "plain cap: producer publishes on reused epoch");
   reader.close(rh2);
-  P.disconnect(id);
-  P.close(id);
-  P.drop(id);
+  Pipe.disconnect(id);
+  Pipe.close(id);
+  Pipe.drop(id);
   console.log("35-pipe-regate (A) plain surface: reuse re-fires gate + delivers OK.");
 }
 
 
-// ===========================================================================
-// (B) REAL raw pipe: RECORDING then CAPTURE reuse of camera/<serial>/raw
-// ===========================================================================
-A.enableFakeCamera();
-const cams = await A.Camera.list();
+// (B) Raw pipe: RECORDING then CAPTURE reuse of camera/<serial>/raw.
+(Aravis as typeof Aravis & { enableFakeCamera(): void }).enableFakeCamera();
+const cams = await Aravis.Camera.list();
 assert(cams.length > 0, "fake camera enumerated");
 const camera = cams[0]!;
 const probe = await camera.grab(2_000_000);
 const [H, W] = probe.raw.shape as [number, number];
 const CH = probe.raw.channels ?? (probe.raw.shape.length === 3 ? probe.raw.shape[2]! : 1);
 const BPE = probe.raw.BYTES_PER_ELEMENT;
-probe.release?.();
+probe.release();
 const bytesPerFrame = W * H * CH * BPE;
 
-const ID = `camera/${camera.serial ?? "fake"}/raw`;
+const ID = `camera/${camera.serial}/raw`;
 const RING = 8;
 const rawSpec = {
   id: ID, pixelFormat: "Mono8", dtype: BPE > 1 ? "U16" : "U8",
@@ -174,14 +140,14 @@ const rawSpec = {
 // One full attach→connect→FIFO-read→retire session over the raw pipe — the
 // recorder's exact `readSeqInto` consumption loop. Returns the epoch used.
 const session = async (label: string): Promise<number> => {
-  const epoch = P.advertise(rawSpec);              // advertise (bumps on reuse)
-  assert.equal(A.attachRawPipe(camera, ID), true, `${label}: attach`);
+  const epoch = Pipe.advertise(rawSpec);
+  assert.equal(Aravis.attachRawPipe(camera, ID), true, `${label}: attach`);
   await sleep(120);
   assert.equal(
-    A.rawProbeAll()[ID]?.inputs.frame.count, 0,
+    Aravis.rawProbeAll()[ID]?.inputs.frame.count, 0,
     `${label}: parked before connect (consumer gate holds producer off)`,
   );
-  const { shmName } = P.connect(ID);               // 0→1 edge → gate must fire
+  const { shmName } = Pipe.connect(ID);
   const rh = reader.open(shmName);
   const dst = new ArrayBuffer(bytesPerFrame);
   const WANT = 5;
@@ -206,9 +172,9 @@ const session = async (label: string): Promise<number> => {
   // cleared) → drop (== the app's `unadvertise`; pipe-session maps it to
   // Pipe.drop). No explicit close — the app never calls it.
   reader.close(rh);
-  P.disconnect(ID);
-  assert.equal(A.detachRawPipe(ID), true, `${label}: detach`);
-  P.drop(ID);
+  Pipe.disconnect(ID);
+  assert.equal(Aravis.detachRawPipe(ID), true, `${label}: detach`);
+  Pipe.drop(ID);
   console.log(`35-pipe-regate (B) ${label}: delivered ${WANT} @ epoch ${epoch}.`);
   return epoch;
 };
@@ -217,12 +183,8 @@ const eRec = await session("RECORDING");
 const eCap = await session("CAPTURE-reuse");
 assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
 
-// ---- ROOT-CAUSE PIN (real gated producer): the gate re-registration on the
-// fresh epoch is the LOAD-BEARING restart coupling. `attachRawPipe` →
-// `hub.setConsumerGate` is what makes connect()'s 0→1 edge (re)spawn the
-// RawPipeSubscriber. Skipping the re-attach after reuse leaves the fresh segment
-// valid-but-empty and the producer parked → readSeqInto NotYet forever (F1).
-// Proven with a BOUNDED read budget (no hang) on both branches.
+// A fresh epoch needs attachRawPipe to re-arm the consumer gate. Without it,
+// connect leaves the producer parked. Bound both reads to catch the hang.
 {
   const drains = async (rh: ReaderHandle, budgetMs: number): Promise<boolean> => {
     const dst = new ArrayBuffer(bytesPerFrame);
@@ -239,8 +201,8 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
   // Failure branch: re-advertise + connect, but DO NOT re-attach → no gate →
   // producer never wakes. (This is exactly the app-side skip the raw-pipe
   // registry structurally prevents by re-attaching on every 0→1 acquire.)
-  P.advertise(rawSpec);
-  const noGate = P.connect(ID);
+  Pipe.advertise(rawSpec);
+  const noGate = Pipe.connect(ID);
   const rhNo = reader.open(noGate.shmName);
   const woke = await drains(rhNo, 400);
   assert.equal(
@@ -249,26 +211,26 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
       "the consumer 0→1 edge has no gate to fire on the fresh epoch",
   );
   reader.close(rhNo);
-  P.disconnect(ID);
-  P.drop(ID); // discard this un-attached epoch
+  Pipe.disconnect(ID);
+  Pipe.drop(ID); // discard this un-attached epoch
 
   // Correct branch: re-advertise AND re-attach → gate re-armed → connect wakes
   // the producer → reads drain. This is what the shipped app does.
-  const eFix = P.advertise(rawSpec);
-  assert.equal(A.attachRawPipe(camera, ID), true, "root: re-attach re-arms the gate");
-  const fixed = P.connect(ID);
+  const eFix = Pipe.advertise(rawSpec);
+  assert.equal(Aravis.attachRawPipe(camera, ID), true, "root: re-attach re-arms the gate");
+  const fixed = Pipe.connect(ID);
   const rhFix = reader.open(fixed.shmName);
   assert(
     await drains(rhFix, 3000),
     `root: re-attach on the fresh epoch (${eFix}) restarts the producer — reads drain`,
   );
   reader.close(rhFix);
-  P.disconnect(ID);
-  A.detachRawPipe(ID);
-  P.drop(ID);
+  Pipe.disconnect(ID);
+  Aravis.detachRawPipe(ID);
+  Pipe.drop(ID);
   console.log("35-pipe-regate (B') root-cause pin: gate re-arm (attach) restarts the producer.");
 }
 
-camera.release?.();
+camera.release();
 cleanup();
 console.log("35-pipe-regate: raw-pipe RECORDING→CAPTURE id-reuse re-gates OK.");

@@ -9,7 +9,7 @@
 // Store.open, so a Settings edit to baseline_mm (or app baseline_distance_mm) reflects in
 // the open window's marker spacing live. The resolution order lives in the shared Vue-free
 // resolveBaseline (triple > legacy app > 200). Vue-importing → do NOT import from a session.
-// spec: docs/spec/calibration.md#triple-baseline
+// spec: docs/spec/application/calibration.md#triple-baseline
 
 import { computed, ref, watch, type ComputedRef } from "vue";
 import Store from "./store.js";

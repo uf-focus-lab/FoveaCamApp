@@ -9,7 +9,7 @@
 // lives here as orchestrator infra rather than in one consumer module. Runs its own
 // detector.stream(camera.stream, scale) consumer (MarkerDetector needs a raw
 // Frame/Stream, not a Mat) and signals via a callback-list (onDetection).
-// spec: docs/spec/calibration.md#marker-tracker
+// spec: docs/spec/application/calibration.md#marker-tracker
 
 import {
   MarkerDetector,

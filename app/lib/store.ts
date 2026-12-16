@@ -10,7 +10,7 @@
 // instance and sends key-level PATCHes (concurrent edits to different keys don't
 // clobber). open() returns a Vue-reactive object; cross-window edits arrive as
 // store:changed and apply onto the same reference under the `applying` guard.
-// spec: docs/spec/store.md#store-client
+// spec: docs/spec/orchestration/store.md#store-client
 
 import { reactive, toRaw, watch } from "vue";
 import { diffKeys, replaceInPlace, type PatchOp } from "./store-patch.js";

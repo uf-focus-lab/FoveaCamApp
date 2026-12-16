@@ -10,20 +10,16 @@ const error = computed(() =>
 </script>
 
 <template>
-  <textarea v-model="points.raw" :class="{ error }"></textarea>
+  <textarea v-model="points.raw" :class="{ error }" rows="8"></textarea>
 </template>
 
 <style scoped lang="scss">
 textarea {
   display: block;
-  position: absolute;
-  left: 2px;
-  top: 2px;
-  bottom: 2px;
-  right: 2px;
+  margin-block: 2px;
   padding: 1ch;
   line-height: 1.6em;
-  overflow: scroll;
+  overflow: auto;
   color: inherit;
   font-family: inherit;
   background: none;

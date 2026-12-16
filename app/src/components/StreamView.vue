@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Mat } from "core/Vision";
 import type { Size, Point } from "core/Geometry";
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 
 import { FreqMeter, inspectorMode, RollingAverage } from "@lib/util/perf";
 import FrameView, { TransformFunction } from "./FrameView.vue";
@@ -51,6 +51,10 @@ const props = defineProps({
     required: false,
     default: {},
   },
+  invert: {
+    type: Boolean,
+    default: false,
+  },
   theme: {
     type: String,
     required: false,
@@ -86,6 +90,9 @@ const props = defineProps({
 });
 
 const mat = ref<Mat | null>(null);
+const frameView = useTemplateRef<InstanceType<typeof FrameView>>("frameView");
+const matPayload = shallowRef<StreamPayload | null>(null);
+defineExpose({ snapshotDisplayedFrame: () => frameView.value?.snapshotDisplayedFrame() ?? null });
 const fps = new FreqMeter();
 const inspectorOn = computed(() => props.inspector || inspectorMode.value);
 
@@ -125,6 +132,7 @@ watch(
   () => props.payload,
   (p) => {
     if (!p) return;
+    matPayload.value = p;
     mat.value = payloadToMat(p);
     fps.tick();
     lastFrameAt = Date.now();
@@ -217,18 +225,22 @@ const projection = computed<PaneDescriptor | null>(() => {
     source,
     title: props.title ?? undefined,
     theme: props.theme !== "gray" ? props.theme : undefined,
+    invert: props.invert || undefined,
   };
 });
 </script>
 
 <template>
   <FrameView
+    ref="frameView"
     :mat="mat"
+    :snapshot-source="matPayload"
     :transform="transform"
     :overlay="overlay"
     :title="title"
     :footnote="footnote"
     :theme="theme"
+    :invert="invert"
     :width="width"
     :height="height"
     :projection="projection"

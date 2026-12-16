@@ -9,7 +9,7 @@
 // session-driven, drawer-gated, never automatic. PURE over injected hooks: the
 // session owns pose/gain application; every terminal path is a callback, never
 // a throw. Real experiments run on hardware; simulation only smoke-tests the
-// optimizer. Behavior spec: docs/spec/disparity-scope.md#autotune.
+// optimizer. Behavior spec: docs/spec/application/disparity-scope.md#autotune.
 
 import { RelayExperiment, tyreusLuyben, type RelayVerdict } from "./relay-tune";
 import { CmaEs, fromLogSpace, toLogSpace } from "./cma-es";

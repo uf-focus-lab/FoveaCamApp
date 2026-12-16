@@ -9,7 +9,7 @@
 // (de)serialization: the kernel's C input is the already-undistorted
 // undistort:<serial> pipe; main ships the fovea homographies / depth Q-matrix / slice
 // center as flat matrices/points.
-// spec: docs/spec/vision.md#display-kernel
+// spec: docs/spec/orchestration/vision.md#display-kernel
 
 import type { Point2d, Size } from "core/Geometry";
 

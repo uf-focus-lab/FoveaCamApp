@@ -9,7 +9,7 @@
 // worker, all channels into one file. Load-bearing: McapWriter is non-reentrant, so
 // EVERY op is serialized through a single promise chain (chain = chain.then(...)); port
 // message order is preserved so a channel registration runs before its first frame.
-// spec: docs/spec/capture-recording.md#recorder-worker-source
+// spec: docs/spec/orchestration/capture-recording.md#recorder-worker-source
 
 import {
   FINALIZE_METADATA_NAME,

@@ -43,6 +43,7 @@ FIXED_SIZE_PACKET(Version, SYS_VERSION) {
   uint8_t minor;
   uint8_t patch;
 };
+END_PACKED
 
 FIXED_SIZE_PACKET(Reset, SYS_RESET) {
   // SOFT/HARD reboot the MCU (single-phase ACK, then reset). MEMS is a targeted
@@ -53,8 +54,10 @@ FIXED_SIZE_PACKET(Reset, SYS_RESET) {
   typedef enum Type : uint8_t { SOFT = 0, HARD = 1, MEMS = 2 } Type;
   Type type;
 };
+END_PACKED
 
 FIXED_SIZE_PACKET(Enable, SYS_ENABLE) { uint8_t enable; };
+END_PACKED
 
 // Clock-calibration surface. GET replies the MCU's wraparound-corrected uint64
 // microsecond clock (Global::time), stamped AT PACKET PARSE/HANDLE TIME — not
@@ -64,6 +67,7 @@ FIXED_SIZE_PACKET(Enable, SYS_ENABLE) { uint8_t enable; };
 // Single-phase (ACK/REJ, no FIN). Same clock domain and units as
 // Command::Timestamp (FrameResult t_trigger/t_exposure).
 FIXED_SIZE_PACKET(Timestamp, SYS_TIMESTAMP) { uint64_t microseconds; };
+END_PACKED
 
 static_assert(sizeof(Timestamp) == 8, "Timestamp payload is uint64 µs");
 
@@ -81,22 +85,26 @@ FIXED_SIZE_PACKET(Log, CFG_LOG) {
   } Level;
   Level level;
 };
+END_PACKED
 
 FIXED_SIZE_PACKET(LPF, CFG_LPF) {
   // Low Pass Filter cutoff frequency in Hz
   uint16_t frequency;
 };
+END_PACKED
 
 FIXED_SIZE_PACKET(Bias, CFG_BIAS) {
   // Bias voltage in 16-bit unsigned integer
   uint16_t voltage;
 };
+END_PACKED
 
 } // namespace Config
 
 namespace Command {
 
 PACKED(MirrorPosition) { uint16_t ch[4]; };
+END_PACKED
 
 typedef uint32_t Microseconds;
 // Wide MCU-clock timestamp (µs); wraps only at the firmware's uint64 counter
@@ -111,6 +119,7 @@ FIXED_SIZE_PACKET(Actuate, CMD_ACTUATE) {
     Microseconds complete_time; // Timestamp when action is complete
   };
 };
+END_PACKED
 
 FIXED_SIZE_PACKET(Trigger, CMD_TRIGGER) {
   union {
@@ -118,6 +127,7 @@ FIXED_SIZE_PACKET(Trigger, CMD_TRIGGER) {
     Microseconds timestamp; // Timestamp when trigger starts
   };
 };
+END_PACKED
 
 static_assert(sizeof(Trigger) == sizeof(Microseconds));
 
@@ -144,6 +154,7 @@ FIXED_SIZE_PACKET(MirrorStream, CMD_STREAM) {
   MirrorPosition left;          // target; ignored by TERMINATE
   MirrorPosition right;
 };
+END_PACKED
 
 // GET request: triggered-capture. Two-phase — ACK (queue position, this
 // revision's FrameAccepted payload) then FIN (FrameResult) or REJ at either
@@ -160,6 +171,7 @@ FIXED_SIZE_PACKET(Frame, CMD_FRAME) {
   // The 2-point mirror averaging + strobe machinery runs afterward.
   Microseconds settle_time;
 };
+END_PACKED
 
 // Compile-time lock on the CMD_FRAME request layout (mirrors the
 // FrameAccepted/FrameResult asserts below): stream(1)+cameras(1)+pulse(4)+
@@ -170,6 +182,7 @@ static_assert(sizeof(Frame) == 10,
 
 // ACK payload for Frame: position in the per-stream FIFO queue (0 = next).
 PACKED(FrameAccepted) { uint8_t queue_position; };
+END_PACKED
 
 // FIN payload for Frame. Timestamps are latched at their physical edges;
 // left/right are the mirror position AVERAGED over the exposure (see below).
@@ -188,6 +201,7 @@ PACKED(FrameResult) {
   MirrorPosition left;
   MirrorPosition right;
 };
+END_PACKED
 
 // Compile-time locks on the CMD_FRAME two-phase wire layout, enforced on BOTH
 // host and MCU since they share this header — so a field
@@ -207,8 +221,8 @@ static_assert(offsetof(FrameResult, right) == 29);
 // ============================================================================
 // v2.2.0 — timestamped keyframes (CMD_SCHEDULE) and uploaded trajectories
 // (CMD_TRAJECTORY). Both run in the MCU Global::time µs domain (same clock as
-// SYS_TIMESTAMP and FrameResult). spec: docs/spec/serial-protocol.md#schedule,
-// docs/spec/serial-protocol.md#trajectory.
+// SYS_TIMESTAMP and FrameResult). spec: docs/spec/controller/serial-protocol.md#schedule,
+// docs/spec/controller/serial-protocol.md#trajectory.
 // ============================================================================
 
 // SET request: append one keyframe to an EXISTING stream's time-ordered
@@ -230,6 +244,7 @@ FIXED_SIZE_PACKET(Schedule, CMD_SCHEDULE) {
   MirrorPosition left;
   MirrorPosition right;
 };
+END_PACKED
 
 static_assert(sizeof(Schedule) == 26,
               "Schedule = stream(1)+flags(1)+t_apply(8)+left(8)+right(8)");
@@ -239,6 +254,8 @@ static_assert(offsetof(Schedule, t_apply) == 2);
 static_assert(offsetof(Schedule, left) == 10);
 static_assert(offsetof(Schedule, right) == 18);
 
+// Timestamped sample: v2.5 additionally permits a final t_offset == period
+// one-sided terminal endpoint (first sample must be phase zero).
 // One trajectory table sample: the mirror target at `t_offset` µs into the
 // period. Offsets are strictly increasing and < period (checked at COMMIT).
 PACKED(TrajectorySample) {
@@ -246,6 +263,7 @@ PACKED(TrajectorySample) {
   MirrorPosition left;
   MirrorPosition right;
 };
+END_PACKED
 static_assert(sizeof(TrajectorySample) == 20,
               "TrajectorySample = t_offset(4)+left(8)+right(8)");
 
@@ -262,12 +280,14 @@ PACKED(TrajectoryBegin) { // allocate (or re-allocate) table `id`
   Microseconds period;   // cycle length, µs (> 0)
   uint8_t flags;         // Trajectory::Flag bitmask
 };
+END_PACKED
 PACKED(TrajectoryData) { // fill samples [first_index, first_index + count)
   uint8_t op;            // Trajectory::DATA
   uint8_t id;
   uint16_t first_index;
   uint8_t count; // 1..Trajectory::CHUNK_SAMPLES samples follow
 };
+END_PACKED
 PACKED(TrajectoryMark) { // place (cameras != 0) or clear (cameras == 0) marker
   uint8_t op;            // Trajectory::MARK
   uint8_t id;
@@ -276,16 +296,19 @@ PACKED(TrajectoryMark) { // place (cameras != 0) or clear (cameras == 0) marker
   uint8_t cameras;       // CameraMask
   Microseconds pulse;    // trigger pulse width, µs (> 0)
 };
+END_PACKED
 PACKED(TrajectoryStart) {
   uint8_t op; // Trajectory::START
   uint8_t id;
   Timestamp t_start; // MCU µs of phase 0, cycle 0 (0 = now)
   uint32_t cycles;   // cycles to run (0 = forever)
 };
+END_PACKED
 PACKED(TrajectoryRef) { // COMMIT / STOP / DELETE
   uint8_t op;
   uint8_t id;
 };
+END_PACKED
 
 static_assert(sizeof(TrajectoryBegin) == 9);
 static_assert(sizeof(TrajectoryData) == 5);
@@ -314,7 +337,7 @@ static_assert(offsetof(TrajectoryStart, cycles) == 10);
 // marker's CANCELLED keep stream, frame_id and the timestamps latched
 // (t_trigger; t_exposure if a strobe rose, else 0), the positions zero; BUSY,
 // ENDED and the run's CANCELLED carry stream and t_trigger only (see Status).
-// Spec: docs/spec/serial-protocol.md §trajectory.
+// Spec: docs/spec/controller/serial-protocol.md §trajectory.
 PACKED(TrajectoryFrame) {
   typedef enum Status : uint8_t {
     OK = 0,
@@ -338,6 +361,7 @@ PACKED(TrajectoryFrame) {
   uint8_t status; // Status
   FrameResult result;
 };
+END_PACKED
 static_assert(sizeof(TrajectoryFrame) == 44,
               "TrajectoryFrame = id(1)+marker(1)+cycle(4)+status(1)+"
               "FrameResult(37)");
@@ -360,9 +384,13 @@ public:
     START = 4,
     STOP = 5,
     DELETE = 6,
+    BEGIN_UNIFORM = 7, // v2.4: same BEGIN header, one eye, rounded uniform grid
+    DATA_UNIFORM = 8, // same DATA header, packed MirrorPosition samples (8B)
   } Op;
   typedef enum Flag : uint8_t {
     NONE = 0,
+    LEFT_ONLY = 2, // v2.3: independent left-eye clock
+    RIGHT_ONLY = 4, // v2.3: independent right-eye clock
     STEP = 1, // hold each sample until the next (default: linear interpolation)
   } Flag;
   // Samples per DATA chunk: the largest count whose packet (header + DATA
@@ -371,6 +399,10 @@ public:
       (COBS::MaxPacketSize - sizeof(Protocol::Header) -
        sizeof(TrajectoryData)) /
       sizeof(TrajectorySample));
+
+  static constexpr uint8_t UNIFORM_CHUNK_SAMPLES = static_cast<uint8_t>(
+      (COBS::MaxPacketSize - sizeof(Protocol::Header) - sizeof(TrajectoryData)) /
+      sizeof(MirrorPosition));
 
   struct View {
     const uint8_t *data;
@@ -388,8 +420,8 @@ public:
 
   // Fixed header size for `op` (0 = unknown op).
   static constexpr size_t headerSize(uint8_t op) {
-    return op == BEGIN    ? sizeof(TrajectoryBegin)
-           : op == DATA   ? sizeof(TrajectoryData)
+    return op == BEGIN || op == BEGIN_UNIFORM ? sizeof(TrajectoryBegin)
+           : op == DATA || op == DATA_UNIFORM ? sizeof(TrajectoryData)
            : op == MARK   ? sizeof(TrajectoryMark)
            : op == START  ? sizeof(TrajectoryStart)
            : op == COMMIT || op == STOP || op == DELETE ? sizeof(TrajectoryRef)
@@ -405,6 +437,8 @@ public:
   static void SET(const Protocol::Sequence &seq, Inflated payload);
 };
 
+static_assert(Trajectory::UNIFORM_CHUNK_SAMPLES == 30, "uniform DATA = (254 - 4 - 5) / 8");
+static_assert(sizeof(MirrorPosition) == 8, "compact uniform eye sample = 4 uint16 channels");
 static_assert(Trajectory::CHUNK_SAMPLES == 12,
               "DATA chunk = (254 - 4 - 5) / 20 samples");
 static_assert(sizeof(Protocol::Header) + sizeof(TrajectoryData) +

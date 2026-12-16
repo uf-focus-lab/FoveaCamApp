@@ -38,10 +38,11 @@ namespace MEMS {
 // a whole burst are precomputed, so the timed loop is load + store + poll.
 //
 // Interrupts: only the last few cycles before an edge's slot and the edge's
-// two stores run with interrupts masked — ~20 CPU cycles worst case, so the
-// strobe ISRs in Capture.cpp (which latch micros()) see at most ~35 ns of
-// added latency at 600 MHz. An ISR that fires BETWEEN edges just stretches
-// that SCLK phase on both lanes equally; the AD5664R has no minimum SCLK
+// two stores run with interrupts masked in a short per-edge window. The
+// strobe ISRs in Capture.cpp latch micros() after that window. The final
+// APPLY edge also publishes its bounded applied-pair state before restoring
+// interrupts; its longer critical window needs capture-loaded DWT/scope
+// measurement. An ISR between edges stretches that phase on both lanes equally; the AD5664R has no minimum SCLK
 // rate, so a stretched phase is harmless, and the schedule re-anchors so the
 // following phase is shortened by at most a quarter period (and never below
 // the AD5664R minimum).
@@ -137,7 +138,9 @@ uint32_t *encode(uint32_t *e, const Lane &l, const uint32_t *words, size_t n) {
   return e;
 }
 
-void burst(const uint32_t *left, const uint32_t *right, size_t n) {
+void burst(const uint32_t *left, const uint32_t *right, size_t n,
+           AppliedHook applied, void *context) {
+  const uint32_t prepareBegan = TrajectoryTiming::cycles();
   const uint32_t *src[LANES] = {left, right};
   const size_t count = n * EDGES_PER_FRAME;
   for (unsigned i = 0; i < LANES; i++) {
@@ -147,6 +150,8 @@ void burst(const uint32_t *left, const uint32_t *right, size_t n) {
       for (size_t k = 0; k < count; k++)
         edges[i][k] = 0; // idle lane: toggling nothing is a no-op store
   }
+
+  const uint32_t prepareDone = TrajectoryTiming::cycles();
 
   // Edge spacing from the LIVE CPU clock (F_CPU_ACTUAL follows
   // set_arm_clock()): ceil, so the clock is never faster than SCLK_HZ, and
@@ -198,20 +203,32 @@ void burst(const uint32_t *left, const uint32_t *right, size_t n) {
     }
     *tl = el[k];
     *tr = er[k];
+    // The final frame's 24th falling edge is count-2 (count-1 raises SYNC).
+    // Publish the pair while the same critical section still excludes strobe
+    // ISRs: no interrupt can see the old pair after this physical APPLY edge.
+    if (applied && k + 2 == count) {
+#ifndef FOVEA_HOST_SIM
+      asm volatile("dsb" ::: "memory"); // complete both GPIO stores first
+#endif
+      applied(context);
+    }
     irqRestore(irq);
     if (now - t > slack)
       t = now - slack; // late: re-anchor, never compress past the slack
   }
+  TrajectoryTiming::busBurst(prepareDone - prepareBegan,
+                             TrajectoryTiming::cycles() - prepareDone);
 }
 
 } // namespace
 
-void transmit(const uint32_t *left, const uint32_t *right, size_t n) {
+void transmit(const uint32_t *left, const uint32_t *right, size_t n,
+              AppliedHook applied, void *context) {
   if (!ready)
     setup();
   while (n > 0) {
     const size_t chunk = n < MAX_FRAMES ? n : MAX_FRAMES;
-    burst(left, right, chunk);
+    burst(left, right, chunk, n == chunk ? applied : nullptr, context);
     if (left)
       left += chunk;
     if (right)
@@ -283,7 +300,7 @@ void set(Device device, const MirrorPosition &pos) {
   stagedMask |= device;
 }
 
-void apply() {
+void apply(AppliedHook applied, void *context) {
   if (stagedMask == Device::NONE)
     return;
   // Per mirror: channels A, B, D into the input registers, then channel C with
@@ -300,7 +317,7 @@ void apply() {
                           staged[i].ch[c]);
   }
   Bus::transmit((stagedMask & Device::LEFT) ? words[0] : nullptr,
-                (stagedMask & Device::RIGHT) ? words[1] : nullptr, 4);
+                (stagedMask & Device::RIGHT) ? words[1] : nullptr, 4, applied, context);
   stagedMask = Device::NONE;
 }
 

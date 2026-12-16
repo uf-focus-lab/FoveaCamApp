@@ -7,7 +7,7 @@
 // Session-wide fovea GAIN override. Pure over a `Camera`-shaped seam (Vue-free,
 // core-free) so it unit-tests with a fake; the same live-handle / snapshot /
 // restore model as the exposure override, but active for the WHOLE session span.
-// spec: docs/spec/mirror-link.md#gain
+// spec: docs/spec/application/mirror-link.md#gain
 
 /** The subset of a leased `Camera` the gain override touches. */
 export interface GainCamera {

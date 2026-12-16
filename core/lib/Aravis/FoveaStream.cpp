@@ -35,7 +35,7 @@ namespace Arv {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct FoveaBinding {
   FoveaStream::Ptr stream;                         // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t maxW = 0;
   uint32_t maxH = 0;
@@ -147,7 +147,7 @@ FN(attachFoveaPipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.maxW, b.maxH, /*maxBound=*/true);
       else if (!active && b.subscriber)
         b.subscriber.reset();

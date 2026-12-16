@@ -8,9 +8,9 @@
 // (Vue-free, unit-tested): interval utilization/rates by diffing the current +
 // previous `perfSnapshot.workloads`, falling back to cumulative when there is
 // nothing to diff. Time comes from each snapshot's `snapshotAt`, never Date.now.
-// spec: docs/spec/profiler-graph.md#workloads
+// spec: docs/spec/orchestration/profiler-graph.md#workloads
 
-import type { WorkloadSnapshot } from "@lib/orchestrator/contracts";
+import type { WorkloadCounterSnapshot, WorkloadSnapshot } from "@lib/orchestrator/contracts";
 
 export type WorkloadCounterRow = {
   name: string;
@@ -82,14 +82,9 @@ function diffable(cur: WorkloadSnapshot, prev: WorkloadSnapshot | undefined): pr
   );
 }
 
-// `maxIntervalMs` rides the snapshot at runtime (metering emits it) but the
-// A-owned counter TYPE doesn't carry it yet (handoff logged) — read it
-// defensively as optional until that lands.
-type CounterIn = { count: number; ratePerSec: number; maxIntervalMs?: number };
-
 function counterRows(
-  cur: Record<string, CounterIn>,
-  prev: Record<string, CounterIn> | null,
+  cur: Record<string, WorkloadCounterSnapshot>,
+  prev: Record<string, WorkloadCounterSnapshot> | null,
   dtSec: number | null,
 ): WorkloadCounterRow[] {
   return Object.keys(cur)

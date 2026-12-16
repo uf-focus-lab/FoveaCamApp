@@ -9,7 +9,7 @@
 // downstream command at the upstream RESULT rate (never per-frame). Registers its
 // own graph wiring and owns the renderer-driven override slot (pin output, reset
 // controllers while engaged, velocity-form reseed for jump-free release).
-// spec: docs/spec/controller.md#pid-node
+// spec: docs/spec/orchestration/controller.md#pid-node
 
 import type { PID, PID2D } from "@lib/pid.js";
 import {

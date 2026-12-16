@@ -32,7 +32,7 @@ function getUnit(i: number) {
 
 <template>
   <div
-    class="fill point-list"
+    class="point-list"
     v-if="Array.isArray(points.output) && points.output.length > 0"
   >
     <div
@@ -52,22 +52,18 @@ function getUnit(i: number) {
   </div>
   <div
     v-else-if="error"
-    class="fill v-center error-message"
+    class="v-center error-message"
     style="user-select: none"
   >
     <h4 style="color: red">{{ error.name }}</h4>
     <span style="color: yellow">{{ error.message }}</span>
   </div>
-  <div v-else class="fill v-center">
+  <div v-else class="v-center">
     <h4 style="color: gray; user-select: none">No Points Set</h4>
   </div>
 </template>
 
 <style scoped lang="scss">
-.fill {
-  width: 100%;
-  height: 100%;
-}
 .v-center {
   display: flex;
   flex-direction: column;
@@ -76,7 +72,6 @@ function getUnit(i: number) {
 }
 .point-list {
   overflow-x: hidden;
-  overflow-y: scroll;
   padding: 0.5em;
   font-size: 0.8em;
 }

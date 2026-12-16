@@ -8,7 +8,7 @@
 // Producer/publisher SHM pipe architecture. A *pipe* is one typed producer
 // output: a `Publisher` owns a `ShmRing` segment that N consumers read via the
 // reader addon; producers seqlock-write off the JS loop. The orchestrator
-// brokers a ONE-TIME connect handshake. spec: docs/spec/core-pipe.md
+// brokers a ONE-TIME connect handshake. spec: docs/spec/orchestration/core-pipe.md
 
 #include <atomic>
 #include <cstdint>
@@ -39,7 +39,7 @@ struct PipeSpec {
   uint64_t bytesPerFrame = 0;
   uint32_t ringDepth = ShmRing::SLOT_COUNT;
   // Ring is sized to a per-FOVEA max, not the camera resolution; each frame
-  // carries its own active w/h ≤ max. spec: docs/spec/core-pipe.md#sizing
+  // carries its own active w/h ≤ max. spec: docs/spec/orchestration/core-pipe.md#sizing
   uint32_t maxWidth = 0;  // ring capacity (defaults to width if 0)
   uint32_t maxHeight = 0; // ring capacity (defaults to height if 0)
   uint64_t maxBytes = 0;  // slot size (defaults to bytesPerFrame if 0)
@@ -47,7 +47,7 @@ struct PipeSpec {
 
 /** Geometry of one already-converted frame (in the pipe's advertised format).
  *  Field semantics (stride, origin, bytesPerElement, payloadBytes):
- *  spec: docs/spec/core-pipe.md#sizing */
+ *  spec: docs/spec/orchestration/core-pipe.md#sizing */
 struct FrameInfo {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -85,7 +85,7 @@ using ConsumerGate = std::function<void(bool active)>;
 /** native-recorder: an in-process tap at the publisher seam, fired on the
  *  producer thread for every accepted frame with the producer's ORIGINAL
  *  buffer. The callee must copy synchronously and NEVER block (drop-oldest
- *  enqueue only). spec: docs/spec/core-pipe.md#record-tap */
+ *  enqueue only). spec: docs/spec/orchestration/core-pipe.md#record-tap */
 using RecordTap =
     std::function<void(const void *data, const FrameInfo &info,
                        const ShmRing::FrameMeta &meta)>;
@@ -101,7 +101,7 @@ public:
 
 /** One publisher per pipe, multi-consumer. Owns the pipe's `ShmRing::Segment`.
  *  No separate publisher thread — `offer()` seqlock-writes on the producer's
- *  thread (single writer, 1:1). spec: docs/spec/core-pipe.md#seam */
+ *  thread (single writer, 1:1). spec: docs/spec/orchestration/core-pipe.md#seam */
 class Publisher : public FrameSink {
 public:
   /** `epoch` = the segment generation (bumped on re-advertise of an id). */
@@ -119,14 +119,14 @@ public:
 
   /** Consumer refcount (broker). At zero the ring write pauses (segment stays
    *  reconnectable). The 0↔1 edges fire the consumer gate.
-   *  spec: docs/spec/core-pipe.md#refcount-gate */
+   *  spec: docs/spec/orchestration/core-pipe.md#refcount-gate */
   uint32_t connect();
   uint32_t disconnect();
   uint32_t consumers() const { return refcount_.load(std::memory_order_acquire); }
 
   /** Register the consumer-presence gate. Fires `gate(refcount>0)` IMMEDIATELY
    *  on registration, then on each edge. `nullptr` unregisters. NAPI-thread
-   *  only. spec: docs/spec/core-pipe.md#refcount-gate */
+   *  only. spec: docs/spec/orchestration/core-pipe.md#refcount-gate */
   void setConsumerGate(ConsumerGate gate);
 
   /** Producer-side close: set `state=CLOSED` (release) so consumers observe the
@@ -137,12 +137,12 @@ public:
    *  segment unmap, synchronously firing the consumer gate OFF so cached-sink
    *  producers (RawPipe/Converter/Compress) tear down instead of offering into
    *  freed memory. NAPI-thread only; idempotent.
-   *  spec: docs/spec/core-pipe.md#quiesce */
+   *  spec: docs/spec/orchestration/core-pipe.md#quiesce */
   void quiesceConsumers();
 
   /** native-recorder: add/remove a record tap keyed by `token`. `removeRecordTap`
    *  returns only after no in-flight tap can still run (owner may then free
-   *  capture state). spec: docs/spec/core-pipe.md#record-tap */
+   *  capture state). spec: docs/spec/orchestration/core-pipe.md#record-tap */
   void addRecordTap(uintptr_t token, RecordTap tap);
   void removeRecordTap(uintptr_t token);
 
@@ -156,7 +156,7 @@ public:
 
   /** Total ACTIVE bytes ring-written since advertise — one add per offer, so
    *  per-edge MB/s is exact even for variable-size fovea frames. Monotonic,
-   *  relaxed atomic. spec: docs/spec/core-pipe.md#epoch */
+   *  relaxed atomic. spec: docs/spec/orchestration/core-pipe.md#epoch */
   uint64_t bytesTotal() const { return bytesTotal_.load(std::memory_order_relaxed); }
 
   bool isClosed() const { return closed_.load(std::memory_order_acquire); }
@@ -217,7 +217,7 @@ public:
   static PipeHub &instance();
   /** Advertise (idempotent for a LIVE id). A first advertise, or one after
    *  `drop`, bumps a per-id epoch → a NEW segment name, so stale consumers on
-   *  the old segment see CLOSED. spec: docs/spec/core-pipe.md#epoch */
+   *  the old segment see CLOSED. spec: docs/spec/orchestration/core-pipe.md#epoch */
   uint32_t advertise(const PipeSpec &spec);
   Publisher &publisher(const std::string &id);   // throws if unknown
   FrameSink *sink(const std::string &id);        // nullptr if unknown

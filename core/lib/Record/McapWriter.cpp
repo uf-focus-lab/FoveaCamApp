@@ -11,17 +11,33 @@
 
 #include "Record/McapWriter.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <fcntl.h>
 #include <stdexcept>
+#ifdef _WIN32
+#include <filesystem>
+#include <io.h>
+#include <sys/stat.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <zlib.h>
 
 namespace Record {
 
 namespace {
+
+void closeFile(int fd) {
+#ifdef _WIN32
+  ::_close(fd);
+#else
+  ::close(fd);
+#endif
+}
 
 // MCAP magic: \x89 M C A P 0 \r \n
 constexpr uint8_t kMagic[8] = {0x89, 0x4D, 0x43, 0x41, 0x50, 0x30, 0x0D, 0x0A};
@@ -118,8 +134,7 @@ void writeSchemaRecord(Bytes &v, uint16_t id, const std::string &name,
 McapWriter::McapWriter(uint64_t chunkSize) : chunkSize_(chunkSize) {}
 
 McapWriter::~McapWriter() {
-  if (fd_ >= 0)
-    ::close(fd_);
+  if (fd_ >= 0) closeFile(fd_);
 }
 
 void McapWriter::emit(const uint8_t *d, size_t n, uint32_t *crc) {
@@ -129,13 +144,21 @@ void McapWriter::emit(const uint8_t *d, size_t n, uint32_t *crc) {
     *crc = crcUpdate(*crc, d, n);
   size_t off = 0;
   while (off < n) {
-    ssize_t w = ::write(fd_, d + off, n - off);
+#ifdef _WIN32
+    // _write takes unsigned int but rejects counts above INT_MAX.
+    const auto amount =
+        static_cast<unsigned int>(std::min<size_t>(n - off, INT_MAX));
+    const std::ptrdiff_t w = ::_write(fd_, d + off, amount);
+#else
+    const std::ptrdiff_t w = ::write(fd_, d + off, n - off);
+#endif
     if (w < 0) {
       if (errno == EINTR)
         continue;
       throw std::runtime_error(std::string("McapWriter: write failed: ") +
                                std::strerror(errno));
     }
+    if (w == 0) throw std::runtime_error("McapWriter: write made no progress");
     off += static_cast<size_t>(w);
   }
   position_ += n;
@@ -150,7 +173,15 @@ void McapWriter::flush(uint32_t *crc) {
 
 void McapWriter::open(const std::string &path, const std::string &profile,
                       const std::string &library) {
+#ifdef _WIN32
+  // Input paths are UTF-8 from JS. A wide CRT path preserves non-ASCII names;
+  // binary mode preserves MCAP magic, payload LF/CR and embedded Ctrl-Z bytes.
+  fd_ = ::_wopen(std::filesystem::u8path(path).c_str(),
+                 _O_WRONLY | _O_CREAT | _O_TRUNC | _O_BINARY | _O_NOINHERIT,
+                 _S_IREAD | _S_IWRITE);
+#else
   fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#endif
   if (fd_ < 0)
     throw std::runtime_error(std::string("McapWriter: open failed: ") +
                              std::strerror(errno));
@@ -498,7 +529,7 @@ McapWriter::Stats McapWriter::end() {
   buf_.clear();
 
   if (fd_ >= 0) {
-    ::close(fd_);
+    closeFile(fd_);
     fd_ = -1;
   }
   closed_ = true;
@@ -507,7 +538,7 @@ McapWriter::Stats McapWriter::end() {
 
 void McapWriter::abort() {
   if (fd_ >= 0) {
-    ::close(fd_);
+    closeFile(fd_);
     fd_ = -1;
   }
   closed_ = true;

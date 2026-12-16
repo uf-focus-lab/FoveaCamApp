@@ -200,6 +200,29 @@ describe("pipe consumer", () => {
     expect(surfaced).toHaveLength(2);
   });
 
+  it("releases the mapping when stopped during a read and on publisher close", async () => {
+    const reply = Promise.withResolvers<PipeReadFrame | "closed" | null>();
+    const releaseMapping = vi.fn();
+    const io: PipeReaderIO = {
+      readPipe: vi.fn().mockReturnValueOnce(reply.promise).mockResolvedValue("closed"),
+      retainPipe: vi.fn(() => releaseMapping),
+      releaseBuffer: vi.fn(),
+    };
+    const buf = new ArrayBuffer(12);
+    const consumer = createPipeConsumer(handle(), io, vi.fn());
+    const reading = consumer.poll();
+    expect(io.retainPipe).toHaveBeenCalledExactlyOnceWith(handle().shmName);
+    consumer.stop();
+    consumer.stop();
+    expect(releaseMapping).toHaveBeenCalledTimes(1);
+    reply.resolve({ data: buf, seq: 1n });
+    await reading;
+    expect(io.releaseBuffer).toHaveBeenCalledExactlyOnceWith(buf);
+    await consumer.poll();
+    expect(io.retainPipe).toHaveBeenCalledTimes(2);
+    expect(releaseMapping).toHaveBeenCalledTimes(2);
+  });
+
   it("stop() releases the displayed buffer", async () => {
     const buf = new ArrayBuffer(12);
     const released: ArrayBuffer[] = [];

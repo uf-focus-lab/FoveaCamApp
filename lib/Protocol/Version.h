@@ -53,8 +53,18 @@ namespace Version {
 // trigger is pending (legacy Trigger) — wait for its FIN". An Actuate in HOLD
 // (after STOP/ENDED) becomes the hold position.
 constexpr uint8_t Major = 2;
-constexpr uint8_t Minor = 2;
-constexpr uint8_t Patch = 1;
+// v2.3.0: per-eye trajectory lanes and disjoint concurrent marker captures.
+// v2.4.0: compact per-eye uniform trajectories (BEGIN_UNIFORM/DATA_UNIFORM).
+// v2.5.0: timestamped tables may end at t_offset == period as a one-sided
+// terminal value; playback wraps directly to sample zero at the next period.
+// v2.6.0: CMD_VISIT supports bounded, rolling stereo trajectory reservations.
+constexpr uint8_t Minor = 6;
+// v2.6.1: CMD_VISIT can splice a queued successor into the predecessor's
+// post-exposure tail (visit STATUS flags bit 2).
+// v2.6.2: STATUS bit 3 permits a bounded mirror lead during the final pulse.
+// v2.6.3: STATUS bit 4 advertises same-run reuse of sealed visit samples.
+// v2.6.4: CFG_LPF accepts only 120 Hz with both drivers disabled.
+constexpr uint8_t Patch = 4;
 
 } // namespace Version
 

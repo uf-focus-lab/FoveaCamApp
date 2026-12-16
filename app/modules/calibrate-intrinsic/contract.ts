@@ -6,7 +6,7 @@
 //
 // Typed boundary for the calibrate-intrinsic session — per-camera intrinsic
 // calibration (checkerboard or marker), one camera selected at a time. Behavior
-// spec: docs/spec/calibrate-intrinsic.md.
+// spec: docs/spec/application/calibrate-intrinsic.md.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import {

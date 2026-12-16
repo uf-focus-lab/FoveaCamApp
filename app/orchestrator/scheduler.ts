@@ -4,11 +4,6 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Round-robin CMD_FRAME scheduler for protocol-v2 streams. This is deliberately
-// pure host-side logic over Controller.frame(): it knows nothing about cameras,
-// calibration, or renderer state, so the synced-capture and multi-fovea layers
-// can share it once hardware capture is enabled.
-
 import type { CameraName } from "core/Controller";
 import type { FrameOutcome } from "./controller.js";
 
@@ -18,9 +13,7 @@ export type FrameRequest = {
   stream: number;
   cameras?: CameraName[] | number;
   pulse?: number;
-  /** v2.0 trigger settle HOLD (µs) — held by the firmware only on a stream
-   *  SWITCH. Threaded through untouched; the session's requester fills the
-   *  active value (see multi-fovea session). */
+  /** Hold after a stream switch, in µs. */
   settle_time?: number;
 };
 

@@ -6,7 +6,7 @@
 //
 // calibrate-extrinsic session — a 3-step wizard (CAL capture → FIN
 // review/regression-fit → PRV interactive test) building the per-fovea extrinsic
-// dataset. Behavior spec: docs/spec/calibrate-extrinsic.md.
+// dataset. Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
@@ -606,6 +606,10 @@ export default function calibrateExtrinsicSession(
           s.telemetry({ saved: true });
         },
         // Capture — forward to the shared helper.
+        async quickCapture({ path, preview }) {
+          if (!captureHelper) throw new Error("Capture not ready");
+          return captureHelper.quickCapture(path, preview);
+        },
         async captureShot({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);

@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Ring READER (spec docs/spec/ring-code.md §reader): the extraction half —
+// Ring READER (spec docs/spec/application/ring-code.md §reader): the extraction half —
 // circle seed → two-pass ridge → arc-length resampling → envelope
 // normalization → decode. Driven by a port of the offline analyzer's `synth`
 // (ringdebug.py): an ELLIPTICAL path (axis gain + axis phase), a brightness
@@ -12,96 +12,82 @@
 // failure modes. Its `--selftest` cases are the oracle. No native core.
 
 import { describe, expect, it } from "vitest";
-import { encodeFrame } from "@lib/ring-code";
-import { createRingReader, type RingImage } from "@orchestrator/ring-kernel";
+import { chipGridCellFootprint } from "@lib/chip-grid-geometry";
+import { decodeRing, type RingReadout } from "@lib/ring-code";
+import { makeMat } from "@lib/mat";
+import { createRingKernel, createRingReader, type RingImage } from "@orchestrator/ring-kernel";
+import { reducePixelRaster } from "@orchestrator/pixel-raster";
+import { createPolarContrast } from "@orchestrator/polar-contrast";
+import { synth, type Synth } from "./fixtures/chip-grid/annular";
 
 const W = 720;
 /** The reference analyzer's floor: 6 px per chip (its synth's default). */
 const MIN_CHIP_PX = 6;
 
-type Synth = {
-  r?: number;
-  /** y-axis gain deficit (0 = circle). */
-  ecc?: number;
-  /** Phase offset of the y axis, degrees — with `ecc` this rotates AND
-   *  squashes the path (20° ≈ 1.5:1 axes). */
-  phaseDeg?: number;
-  /** Brightness at the dim end of the ring (1 = uniform). */
-  grad?: number;
-  /** Gaussian dot sigma, px. */
-  sigma?: number;
-  /** Path samples per chip. */
-  spcTarget?: number;
-  seed?: number;
-};
-
-/** Deterministic LCG + Box–Muller (the reference's seeded normal noise). */
-function noise(seed: number): () => number {
-  let s = (seed >>> 0) + 0x9e3779b9;
-  const unit = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return (s + 1) / 4294967297;
-  };
-  return () =>
-    Math.sqrt(-2 * Math.log(unit())) * Math.cos(2 * Math.PI * unit());
-}
-
-/**
- * Port of `ringdebug.synth`: chips painted as blurred dots along an elliptical
- * path, shaded around the turn, with a 12-bit sensor's noise floor. Returned as
- * BGRA8 (the reader's input format), so the 12-bit range is scaled down.
- */
-function synth(text: string, o: Synth = {}): RingImage {
-  const {
-    r = 240,
-    ecc = 0.06,
-    phaseDeg = 20,
-    grad = 0.4,
-    sigma = 3.2,
-    spcTarget = 6,
-    seed = 0,
-  } = o;
-  const chips = encodeFrame(new Uint8Array([...Buffer.from(text, "latin1")]));
-  const n = chips.length * spcTarget;
-  const img = new Float64Array(W * W);
-  const reach = Math.ceil(4 * sigma);
-  const phase = (phaseDeg * Math.PI) / 180;
-  for (let i = 0; i < n; i++) {
-    if (!chips[Math.floor((i / n) * chips.length)]) continue;
-    const t = (2 * Math.PI * i) / n;
-    const px = W / 2 + r * Math.cos(t);
-    const py = W / 2 + r * (1 - ecc) * Math.sin(t + phase);
-    const weight = grad + (1 - grad) * (0.5 + 0.5 * Math.cos(t));
-    const x0 = Math.max(0, Math.floor(px) - reach);
-    const x1 = Math.min(W - 1, Math.floor(px) + reach);
-    const y0 = Math.max(0, Math.floor(py) - reach);
-    const y1 = Math.min(W - 1, Math.floor(py) + reach);
-    for (let y = y0; y <= y1; y++)
-      for (let x = x0; x <= x1; x++)
-        img[y * W + x] +=
-          weight *
-          Math.exp(-((x - px) ** 2 + (y - py) ** 2) / (2 * sigma ** 2));
-  }
-  let peak = 0;
-  for (const v of img) if (v > peak) peak = v;
-  const gauss = noise(seed);
-  const data = new Uint8Array(W * W * 4);
-  for (let i = 0; i < img.length; i++) {
-    const v =
-      Math.min(1, (img[i] / (peak || 1)) * 1.4) * 4095 + 60 + gauss() * 25;
-    const byte = Math.max(0, Math.min(255, Math.round((v / 4095) * 255)));
-    data[i * 4] = byte;
-    data[i * 4 + 1] = byte;
-    data[i * 4 + 2] = byte;
-    data[i * 4 + 3] = 255;
-  }
-  return { data, width: W, height: W, channels: 4 };
-}
-
 const read = (img: RingImage) =>
-  createRingReader().read(img, { minChipPx: MIN_CHIP_PX }).readout;
+  createRingReader().read(img, { packetDecoder: decodeRing, minChipPx: MIN_CHIP_PX }).readout;
 
 describe("ring reader", () => {
+  it("keeps raw geometry and confidences independent of packet recognition", () => {
+    const img = synth("Hello", { ecc: 0, phaseDeg: 0, grad: 1 });
+    const mat = makeMat(img.data, [img.height, img.width], img.channels);
+    const kernel = createRingKernel({ enabled: true });
+    const frame = { L: { mat, seq: 1 } };
+    try {
+      const raw = kernel.process(frame)!.values.L as RingReadout;
+      expect(raw.text).toBeUndefined();
+      expect(raw.reason).toBeUndefined();
+      expect(raw.grid?.rows.length).toBeGreaterThan(0);
+      expect(raw.grid?.status).toBe("ambiguous");
+      kernel.setParams({ roles: { L: { enabled: true, packetPlugin: "mirror-link" } } });
+      const packet = kernel.process(frame)!.values.L as RingReadout;
+      expect(packet.text).toBe("Hello");
+      expect(packet.grid).toEqual(raw.grid);
+      kernel.setParams({ roles: { L: { enabled: true, debug: true } } });
+      const again = kernel.process(frame)!.values.L as RingReadout;
+      expect(again.text).toBeUndefined();
+      expect(again.grid).toEqual(raw.grid);
+      const rejected = createRingReader().read(img, {
+        packetDecoder: () => ({ ok: false, reason: "no leader" }),
+      }).readout;
+      expect(rejected.reason).toBe("no leader");
+      expect(rejected.grid).toEqual(raw.grid);
+      const failed = createRingReader().read(img, {
+        packetDecoder: profile => {
+          (profile as Float32Array).fill(0);
+          throw new Error("plugin failed");
+        },
+        debug: true,
+      });
+      expect(failed.readout.reason).toBe("packet decoder error");
+      expect(failed.readout.grid).toEqual(raw.grid);
+      expect(failed.strip?.data).toEqual(createRingReader().read(img, { debug: true }).strip?.data);
+    } finally {
+      kernel.dispose();
+    }
+  });
+
+  it("selects the exact debug-strip contrast ranks with duplicate and fractional Float32 values", () => {
+    const select = createPolarContrast();
+    const input = Float32Array.from({ length: 1703 }, (_, i) =>
+      i % 8 === 0 ? 0 : i % 13 === 0 ? 255 : (i * 28319 % 3907) / 32.1);
+    for (const raster of [input.subarray(3), input, Float32Array.of(2.25, 2.25, 2.25, 2.25)]) {
+      const sorted = raster.slice().sort();
+      expect([...select(raster, raster.length)]).toEqual([sorted[Math.floor(.01 * (sorted.length - 1))],
+        sorted[Math.floor(.99 * (sorted.length - 1))]]);
+    }
+  });
+
+  it("decodes identical annular geometry and debug pixels from ingress monochrome", () => {
+    const image = synth("Hello");
+    const pixels = new Uint8Array(image.width * image.height);
+    const range = reducePixelRaster(image.data, image.channels, pixels);
+    const reader = createRingReader();
+    const expected = reader.read(image, { packetDecoder: decodeRing, debug: true, minChipPx: MIN_CHIP_PX });
+    expect(reader.read({ ...image, data: pixels, channels: 1, range }, { packetDecoder: decodeRing, debug: true, minChipPx: MIN_CHIP_PX }))
+      .toEqual(expected);
+  });
+
   it("decodes a synthesized fovea frame and fits its circle to within a pixel", () => {
     const got = read(synth("Hello", { ecc: 0, phaseDeg: 0, grad: 1 }));
     expect(got.ok, got.reason).toBe(true);
@@ -226,7 +212,7 @@ describe("ring reader", () => {
         r: rnd(200, 260),
         seed: i,
       });
-      const got = reader.read(img, { minChipPx: MIN_CHIP_PX }).readout;
+      const got = reader.read(img, { packetDecoder: decodeRing, minChipPx: MIN_CHIP_PX }).readout;
       if (got.ok) {
         // A decode must be the RIGHT decode.
         expect(got.text, `case ${i}`).toBe("Hello");
@@ -245,11 +231,11 @@ describe("ring reader", () => {
   it("builds the debug strip only when asked, with the documented layout", () => {
     const img = synth("Hello", { ecc: 0, phaseDeg: 0, grad: 1 });
     const reader = createRingReader();
-    const plain = reader.read(img, { minChipPx: MIN_CHIP_PX });
+    const plain = reader.read(img, { packetDecoder: decodeRing, minChipPx: MIN_CHIP_PX });
     expect(plain.strip).toBeUndefined();
     expect(plain.readout.strip).toBeUndefined();
 
-    const dbg = reader.read(img, { minChipPx: MIN_CHIP_PX, debug: true });
+    const dbg = reader.read(img, { packetDecoder: decodeRing, minChipPx: MIN_CHIP_PX, debug: true });
     expect(dbg.readout.ok, dbg.readout.reason).toBe(true);
     const strip = dbg.strip!;
     const meta = dbg.readout.strip!;
@@ -290,9 +276,43 @@ describe("ring reader", () => {
     const reader = createRingReader();
     const a = synth("Hi", { ecc: 0, phaseDeg: 0, grad: 1 });
     const b = synth("ok", { ecc: 0, phaseDeg: 0, grad: 1, r: 200 });
-    const opts = { minChipPx: MIN_CHIP_PX };
+    const opts = { packetDecoder: decodeRing, minChipPx: MIN_CHIP_PX };
     expect(reader.read(a, opts).readout.text).toBe("Hi");
     expect(reader.read(b, opts).readout.text).toBe("ok");
     expect(reader.read(a, opts).readout.text).toBe("Hi");
   });
+  it("keeps partially off-camera rings as visible interiors without a fabricated closing gap", () => {
+    const img=synth("Hi", {ecc:0,phaseDeg:0,grad:.6,r:250});
+    // Additive background must not turn camera padding into a measured floor.
+    const baseline=img.data.slice();
+    for(let i=0;i<img.data.length;i++)img.data[i]=Math.round(35+.8*img.data[i]);
+    for(const crop of [150,190]) {
+      const width=img.width-crop, data=new Uint8Array(width*img.height*img.channels);
+      for(let y=0;y<img.height;y++)data.set(img.data.subarray((y*img.width+crop)*img.channels,(y+1)*img.width*img.channels),y*width*img.channels);
+      const result=createRingReader().read({...img,width,data}).readout;
+      expect(result.ok).toBe(false);
+      expect(result.grid?.status).not.toBe('resolved');
+      expect(result.grid?.rows.length).toBeGreaterThan(0);
+      expect(result.grid?.rows.every(row=>row.clipped)).toBe(true);
+      expect(result.grid?.rows.every(row=>row.sourceRange)).toBe(true);
+      const grid=result.grid!;
+      // The connected visible arc crosses angle zero and must use one phase.
+      expect(grid.rows).toHaveLength(1);
+      expect(grid.rows[0].sourceRange![1]).toBeGreaterThan(grid.geometry!.sampling!.positions.length);
+      expect(grid.rows.some(row=>row.visibleFractions!.some((v,c)=>v>.5&&v<1-1e-6&&row.valid![c]))).toBe(true);
+      expect(grid.rows.some(row=>row.visibleFractions!.some(v=>v>0&&v<=.5))).toBe(true);
+      for(let r=0;r<grid.rows.length;r++)for(let c=0;c<grid.rows[r].confidences.length;c++){
+        const fraction=grid.rows[r].visibleFractions![c];
+        if(fraction>0)expect(chipGridCellFootprint(grid,r,c)!.length).toBeGreaterThan(2);
+        if(fraction<=.5)expect(grid.rows[r].valid![c]).toBe(false);
+      }
+      const baseData=new Uint8Array(data.length);
+      for(let y=0;y<img.height;y++)baseData.set(baseline.subarray((y*img.width+crop)*img.channels,(y+1)*img.width*img.channels),y*width*img.channels);
+      const reference=createRingReader().read({...img,width,data:baseData}).readout.grid!;
+      expect(result.grid!.rows.map(r=>r.confidences.length)).toEqual(reference.rows.map(r=>r.confidences.length));
+      const changes=result.grid!.rows.flatMap((r,j)=>r.confidences.map((v,i)=>Math.abs(v-reference.rows[j].confidences[i]))).sort((a,b)=>a-b);
+      expect(changes[Math.floor(changes.length*.9)]).toBeLessThan(.08);
+    }
+  });
+
 });

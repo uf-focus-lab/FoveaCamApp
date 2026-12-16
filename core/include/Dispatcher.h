@@ -15,6 +15,7 @@ namespace Dispatcher {
 using Task = std::function<void(Napi::Env)>;
 void init(Napi::Env env);
 void dispatch(Napi::Env env, Task &&task);
+bool tryDispatch(Napi::Env env, Task &&task);
 
 using Deferred = Napi::Promise::Deferred;
 

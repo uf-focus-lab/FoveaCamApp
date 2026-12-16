@@ -45,3 +45,14 @@ export default function local<T>(key: string, default_value: T): Local<T> {
   };
   return v;
 }
+
+/** Clear an app's local preference namespaces, including unknown legacy keys. */
+export function clearLocalPreferences(
+  storage: Pick<Storage, "length" | "key" | "removeItem">,
+  prefixes: readonly string[],
+): void {
+  for (let i = storage.length - 1; i >= 0; i--) {
+    const key = storage.key(i);
+    if (key !== null && prefixes.some((prefix) => key.startsWith(prefix))) storage.removeItem(key);
+  }
+}

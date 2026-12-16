@@ -24,59 +24,38 @@ const variantFor = (serial: string) =>
     ? "linked"
     : "single";
 
+const cameras = computed(() => {
+  const list = [...session.telemetry.list];
+  if (!pair.value) return list;
+  const rank = (serial: string) => serial === pair.value?.left ? 0 : serial === pair.value?.right ? 1 : 2;
+  return list.sort((a, b) => rank(a.serial) - rank(b.serial));
+});
 onMounted(() => session.call("refresh", undefined));
 </script>
 
 <template>
-    <!-- Duplicate fovea-role claims break the link silently otherwise —
-         surface the reason where the pair panel would have been. -->
-    <p v-if="session.telemetry.pair_blocked" class="pair-blocked">
-        {{ session.telemetry.pair_blocked }}
+  <main class="camera-workspace">
+    <p v-if="session.telemetry.pair_blocked" class="pair-blocked" role="status">
+      {{ session.telemetry.pair_blocked }}
     </p>
-    <div class="cameras">
-        <CameraConfig
-            v-if="pair"
-            variant="pair"
-            :session="session"
-        />
-        <CameraConfig
-            v-for="cam in session.telemetry.list"
-            :key="cam.serial"
-            :serial="cam.serial"
-            :variant="variantFor(cam.serial)"
-            :session="session"
-        />
+    <CameraConfig v-if="pair" variant="pair" :session="session" />
+    <div v-if="cameras.length" class="cameras">
+      <CameraConfig v-for="cam in cameras" :key="cam.serial" :serial="cam.serial"
+        :variant="variantFor(cam.serial)" :session="session" />
     </div>
+    <section v-else class="empty-state" role="status">
+      <h2>No cameras connected</h2>
+      <p>Connect a camera, then refresh to discover it.</p>
+      <button @click="session.call('refresh', undefined)">Refresh cameras</button>
+    </section>
+  </main>
 </template>
 
 <style scoped lang="scss">
-.cameras {
-    display: flex;
-    // `safe center` + fixed-basis columns + overflow-x: the pair panel is a
-    // 4th column on a 3-camera rig — existing columns must NOT shrink when the
-    // link forms (layout stability); the row scrolls instead.
-    justify-content: safe center;
-    flex-wrap: nowrap;
-    flex-direction: row;
-    width: 100%;
-    padding: 0.5em 0;
-    margin: 0;
-    overflow-y: scroll;
-    overflow-x: auto;
-    gap: 2.5vw;
-
-    > * {
-        flex: 0 0 30vw;
-    }
-}
-
-.pair-blocked {
-    margin: 0.5em auto 0;
-    width: fit-content;
-    padding: 0.3em 1ch;
-    border: 1px solid var(--warn);
-    border-radius: 4px;
-    color: var(--warn);
-    font-size: 0.85em;
-}
+.camera-workspace { box-sizing: border-box; width: 100%; max-width: 1600px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
+.cameras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.pair-blocked { margin: 0; padding: 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); }
+.empty-state { padding: 48px 20px; text-align: center; border: 1px solid var(--tint-3); border-radius: 8px; h2 { font-size: 1.1em; } button { font: inherit; padding: 8px 14px; cursor: pointer; } }
+@media (max-width: 1050px) { .cameras { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 650px) { .camera-workspace { padding: 12px; gap: 14px; } .cameras { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
 </style>

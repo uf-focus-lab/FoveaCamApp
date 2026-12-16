@@ -7,7 +7,7 @@
 // Disparity-scope's JS-side consumer of the chained tracker thread — a pure
 // per-result REDUCER (types-only, unit-testable with synthetic `TrackResult`s).
 // Routing semantics (overridden always processed, armed-gated normals, lost
-// after N consecutive misses): docs/spec/disparity-scope.md §tracker.
+// after N consecutive misses): docs/spec/application/disparity-scope.md §tracker.
 
 import type { TrackResult } from "core/Tracker";
 import type { Point2d, Rect } from "core/Geometry";

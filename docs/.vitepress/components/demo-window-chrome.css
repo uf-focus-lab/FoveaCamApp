@@ -1,0 +1,163 @@
+/* The docs host draws the window frame around the unchanged application renderer. */
+.demo-frame {
+  border: 1px solid rgb(255 255 255 / 19%);
+  border-radius: 13px;
+  corner-shape: squircle;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 26%),
+    0 8px 22px rgb(0 0 0 / 24%),
+    0 20px 44px rgb(0 0 0 / 18%);
+}
+
+.demo-frame.inline {
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 22%),
+    0 3px 10px rgb(0 0 0 / 19%);
+}
+
+.demo-frame.is-key-window:not(.inline) {
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 36%),
+    0 12px 36px rgb(0 0 0 / 32%),
+    0 26px 60px rgb(0 0 0 / 22%);
+}
+
+.demo-frame .demo-title {
+  --bg-chrome: #28282a;
+  --text: #f0f0f0;
+  --text-dim: #c0c0c2;
+  --text-faint: #9a9a9d;
+  background: var(--bg-chrome);
+  border-bottom-color: rgb(0 0 0 / 34%);
+  box-shadow: inset 0 1px rgb(255 255 255 / 6%);
+  font: 600 13px/1.25 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+.demo-frame:not(.is-key-window) .demo-title {
+  --bg-chrome: #252527;
+  --text: #aeaeaf;
+  --text-dim: #9a9a9c;
+  --text-faint: #848487;
+}
+
+/* A floating iframe supplies the toolbar segment to the right of the title. */
+@container (min-width: 411px) {
+  .demo-frame.overlay-toolbar .demo-title {
+    --bg-chrome: #111;
+    border-bottom-color: #222;
+    box-shadow: none;
+  }
+}
+
+.demo-frame .demo-title .subtitle {
+  display: block;
+  height: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.demo-title .traffic-lights {
+  flex: none;
+  gap: 8px;
+  padding: 0 9px 0 12px;
+}
+
+.demo-title .traffic-lights button {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgb(0 0 0 / 14%);
+  box-shadow: inset 0 1px rgb(255 255 255 / 14%);
+  font-size: 0;
+}
+
+.demo-title .traffic-lights .close { background: #ff5f57; }
+.demo-title .traffic-lights .minimize { background: #febc2e; }
+.demo-title .traffic-lights .maximize { background: #28c840; }
+
+.demo-frame:not(.is-key-window) .traffic-lights:not(:hover):not(:focus-within) button {
+  background: #575759;
+  box-shadow: none;
+}
+
+.demo-title .traffic-lights button:active { filter: brightness(0.8); }
+
+.demo-title .traffic-lights button:focus-visible {
+  outline: 2px solid #79a9fc;
+  outline-offset: 2px;
+}
+
+.demo-title .traffic-lights button::before,
+.demo-title .traffic-lights button::after {
+  position: absolute;
+  content: '';
+  background: rgb(0 0 0 / 60%);
+  opacity: 0;
+}
+
+.demo-title .traffic-lights:hover button::before,
+.demo-title .traffic-lights:hover button::after,
+.demo-title .traffic-lights button:focus-visible::before,
+.demo-title .traffic-lights button:focus-visible::after {
+  opacity: 1;
+}
+
+.demo-title .traffic-lights :is(.close, .minimize)::before,
+.demo-title .traffic-lights .close::after {
+  inset: 0;
+  margin: auto;
+  width: 7px;
+  height: 1px;
+  border-radius: 1px;
+}
+
+.demo-title .traffic-lights .close::before { transform: rotate(45deg); }
+.demo-title .traffic-lights .close::after { transform: rotate(-45deg); }
+.demo-title .traffic-lights .minimize::after { content: none; }
+
+.demo-title .traffic-lights .maximize::before,
+.demo-title .traffic-lights .maximize::after {
+  width: 4px;
+  height: 4px;
+}
+
+.demo-title .traffic-lights .maximize::before {
+  top: 2px;
+  right: 2px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.demo-title .traffic-lights .maximize::after {
+  bottom: 2px;
+  left: 2px;
+  clip-path: polygon(0 0, 100% 100%, 0 100%);
+}
+
+.demo-title .traffic-lights .maximize[title='Restore']::before {
+  clip-path: polygon(0 0, 100% 100%, 0 100%);
+}
+
+.demo-title .traffic-lights .maximize[title='Restore']::after {
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.demo-frame .activate span,
+.dock-tab {
+  padding: 6px 12px;
+  border: 1px solid rgb(255 255 255 / 21%);
+  border-radius: 7px;
+  background: #303032;
+  color: #f0f0f0;
+}
+
+.demo-frame .activate {
+  background: transparent;
+  color: #f0f0f0;
+  font: 600 14px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+.demo-frame .activate.obscured { background: rgb(16 16 18 / 25%); }
+
+.dock-tab { font: 600 13px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }

@@ -10,7 +10,7 @@
 // subscribed path so this process's subscribe() listeners fire on ANY window's edit, cross-
 // instance. A mutating op caches + notifies the VALUE main returns (main skips echoing to
 // the originator, so an own write persists + updates local subscribers with no double-fire).
-// spec: docs/spec/store.md#store-proxy
+// spec: docs/spec/orchestration/store.md#store-proxy
 
 import { wireDecode, wireEncode } from "./store-codec.js";
 
@@ -36,6 +36,7 @@ export interface StoreReqMessage {
 export interface StoreSubscribeMessage {
   type: "store:subscribe";
   path: string[];
+  directory?: boolean;
 }
 export type StoreClientMessage = StoreReqMessage | StoreSubscribeMessage;
 
@@ -48,12 +49,9 @@ export interface StoreResMessage {
   value?: string;
   error?: string;
 }
-export interface StoreChangedMessage {
-  type: "store:changed";
-  path: string[];
-  /** wire-encoded */
-  value: string;
-}
+export type StoreChangedMessage =
+  | { type: "store:changed"; path: string[]; directory?: false; value: string }
+  | { type: "store:changed"; path: string[]; directory: true };
 export type StoreServerMessage = StoreResMessage | StoreChangedMessage;
 
 export interface StoreProxyTransport {
@@ -71,6 +69,7 @@ export interface StoreProxy {
   clear(segments: Path): Promise<void>;
   list(...segments: string[]): Promise<string[]>;
   subscribe(segments: Path, listener: StoreProxyListener): () => void;
+  subscribeDirectory(segments: Path, invalidate: () => void): () => void;
   counts(): Readonly<{ writes: number; updates: number; clears: number }>;
 }
 
@@ -87,6 +86,7 @@ interface ProxyDoc {
 
 export function createStoreProxy(transport: StoreProxyTransport): StoreProxy {
   const docs = new Map<string, ProxyDoc>();
+  const directories = new Map<string, Set<() => void>>();
   const counts = { writes: 0, updates: 0, clears: 0 };
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   let seq = 0;
@@ -99,6 +99,10 @@ export function createStoreProxy(transport: StoreProxyTransport): StoreProxy {
       if (msg.ok) w.resolve(wireDecode(msg.value));
       else w.reject(new Error(msg.error ?? "store authority error"));
     } else if (msg.type === "store:changed") {
+      if (msg.directory === true) {
+        directories.get(keyOf(msg.path))?.forEach(invalidate => invalidate());
+        return;
+      }
       const doc = docs.get(keyOf(msg.path));
       if (!doc) return;
       const value = wireDecode(msg.value);
@@ -183,6 +187,16 @@ export function createStoreProxy(transport: StoreProxyTransport): StoreProxy {
     },
     list(...segments: string[]): Promise<string[]> {
       return request("list", { path: segments }) as Promise<string[]>;
+    },
+    subscribeDirectory(segments: Path, invalidate: () => void): () => void {
+      const key = keyOf(segments);
+      let listeners = directories.get(key);
+      if (!listeners) {
+        directories.set(key, listeners = new Set());
+        transport.post({ type: "store:subscribe", path: asArray(segments), directory: true });
+      }
+      listeners.add(invalidate);
+      return () => { listeners.delete(invalidate); };
     },
     subscribe(segments: Path, listener: StoreProxyListener): () => void {
       const doc = ensureSubscribed(segments);

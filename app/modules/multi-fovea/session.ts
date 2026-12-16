@@ -3,244 +3,75 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-//
-// Multi-fovea session — N interleaved foveas over one shared center stream, a
-// thin coordinator over the native multi-KCF thread + the `MultiFoveaRuntime`
-// policy half. Behavior spec: docs/spec/multi-fovea.md.
 
+import { report } from "@orchestrator/diagnostics";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { activeController, type StreamHandle } from "@orchestrator/controller";
-import { RoundRobinFrameScheduler } from "@orchestrator/scheduler";
+import { acquireTriple, loadIntrinsic, watchMirrorDynamics, type CalibratedTriple } from "@orchestrator/calibration";
+import { hostNowNs } from "@orchestrator/time-align";
+import { activeController, hostNsToMcuUs } from "@orchestrator/controller";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
-  advertiseHomographyUndistortPipe,
   advertiseUndistortPipe,
   retireUndistortPipe,
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
-import {
-  conversionComputeH,
-  startHomographyFeeder,
-} from "@orchestrator/homography-feeder";
-import { mirrorHistory } from "@orchestrator/mirror-history";
-import { pushHomography } from "core/Aravis";
 import { registerNativeProbe } from "@orchestrator/native-probes";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
+import { raw12pPipeSpec, type RawPipeAcquisition, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
-import type { PairPipeSeam, PairHandle } from "@orchestrator/pair-pipe";
-import {
-  createPairedStereoPipe,
-  SIGNED_DISPARITY_WINDOW,
-  type StereoHandle,
-  type StereoPipeSeam,
-} from "@orchestrator/stereo-pipe";
-import {
-  anchorNode,
-  anchorNodeId,
-  resolvedAnchorFromRecord,
-} from "@orchestrator/anchor-node";
-import { controllerNode } from "@orchestrator/controller-node";
 import { matToArray } from "@lib/mat";
-import { pairTriggerBudget, type PairTriggerBudget } from "@lib/camera-config";
+import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "@orchestrator/camera";
-import { subscribe } from "@orchestrator/store-hub";
-import { multiFovea, demoPresetTarget, defaultMultiFoveaTarget, clampPresetAngle, MAX_MULTI_FOVEA_TARGETS } from "./contract";
-import { MultiFoveaRuntime, type MultiTrackBatch } from "./runtime";
+import { read, subscribe, update } from "@orchestrator/store-hub";
+import { MAX_EXPOSURE_OFFSET_US, multiFovea, type RawFoveaPreview } from "./contract";
 import { createMultiFoveaRecording, type RecordingCamera } from "./recording";
-import {
-  createCaptureHelper,
-  rawTripleShot,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
+import { VisitJournal } from "./planner/journal";
+import { RollingSession } from "./planner/live";
+import { mirrorPaths } from "./planner/paths";
+import { steeringField } from "./planner/field";
+import { calibratedMotion } from "./planner/rig";
+import { rollingScanDefaults } from "./planner/scan-limit";
+import { foveaGains } from "./planner/gains";
+import { verticalScanFov } from "@modules/mirror-link/amplitude";
+import { foveaFootprintOnWide } from "@lib/vergence/display-geometry";
+import { serializedCalibration } from "./planner/metadata";
+import { WideCameraControls } from "./wide-controls";
+import { stereoProjection } from "./planner/vergence";
 import * as Tracker from "core/Tracker";
-import type { Point2d, Rect } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
-import { inverseTriangulate } from "@lib/stereo";
 import { RollingStats } from "@lib/util/rolling";
 
-const ORIGIN: Pos = { x: 0, y: 0 };
-
-/** Convergence distance for the center-steer toe-in (mm). A fixed, deliberate
- *  mid-range default — the steer targets a wide-view pixel, not a measured
- *  depth. */
-const CENTER_STEER_CONVERGE_MM = 1000;
-
-function radians(deg: number): number {
-  return (deg * Math.PI) / 180;
-}
-
-/** Native multi-KCF surface (d.ts pending; cast like the Aravis NAPIs). `arm`
- *  on a live id RE-INITS that target (steer-while-armed). */
-interface MultiKcfTracker extends AsyncIterable<MultiTrackBatch> {
-  arm(id: string, roi: Rect): void;
-  disarm(id: string): void;
-  probe(): Tracker.TrackerMeter;
-  release(): void;
-}
-const createMultiTracker = (
-  Tracker as unknown as {
-    createMultiTracker(
-      camera: unknown,
-      opts: { cal?: unknown; name?: string },
-    ): MultiKcfTracker;
-  }
-).createMultiTracker;
-
-/** The live-rect half of the fovea brick (index.ts wires `Aravis.setFoveaRect`;
- *  injected so this session stays core-free in vitest). Returns false when the
- *  pipe isn't composed/attached — callers steer blindly, that's fine. */
-export type FoveaRectSeam = (pipeId: string, rect: Rect) => boolean;
-
-/** Injected seams (keep the session core-free in vitest): the raw-pipe registry
- *  (recording), the pairing brick factory, the compression brick, and the
- *  `recording:finished` notifier. See spec §pairing, §recording. */
 export interface MultiFoveaSessionSeams {
   rawPipes: RawPipeRegistry;
-  pair?: PairPipeSeam;
   compress?: CompressPipeSeam;
-  /** The paired-SGBM disparity brick over the `pair/undistort` stage (spec
-   *  §pairing); absent → no paired disparity node. */
-  stereo?: StereoPipeSeam;
   finished?: (foveaPath: string) => void;
 }
+
+const preferencesPath = ["multi-fovea"];
+type TrackIterator = ReturnType<Tracker.MultiKcfTracker[typeof Symbol.asyncIterator]>;
 
 export default function multiFoveaSession(
   broker: PipeBroker,
   undistortSeam: UndistortPipeSeam,
-  setFoveaRect: FoveaRectSeam,
   seams: MultiFoveaSessionSeams,
 ): ServerSession<typeof multiFovea> {
   return defineResourceSession("multi-fovea", multiFovea, (s) => {
     let triple: CalibratedTriple | null = null;
-    // Capture: degraded raw-stack capture over the leased triple (spec §capture).
-    let captureHelper: CaptureHelper | null = null;
-    let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
-    let tk: MultiKcfTracker | null = null;
-    let serialC: string | null = null;
-    // Exposure-derived trigger budget — the scheduler's per-target pacing
-    // floor; null until a triple is leased. See `deriveBudget`.
-    let budget: PairTriggerBudget | null = null;
+    let rolling: RollingSession | null = null;
+    let loadedExposureOffset = false;
+    const projectPaths = mirrorPaths((_, angles) => triple!.undistort!.position(angles, false));
+    let wideControls: WideCameraControls | null = null;
+    let ready = false;
+    const unavailable = { ok: false, reason: "A calibrated triple and rolling controller are required" } as const;
+    let trackingFailure: string | null = null;
     const trackMs = new RollingStats(0.9, 2, "ms");
     let lastTrackEmit = 0;
-    let schedulerFrames = 0;
-    let schedulerRejects = 0;
-    let schedulerTimeouts = 0;
+    let recording: ReturnType<typeof createMultiFoveaRecording> | undefined;
+    let journal: VisitJournal | undefined;
 
-    const scheduler = new RoundRobinFrameScheduler({
-      // FIN budget follows the live pulse-derived interval (getter — this
-      // scheduler outlives any single budget): a long exposure must not
-      // FIN-time-out under a fixed 1 s and wedge (spec §trigger-sync).
-      completionTimeoutMs: () => Math.max(1000, (budget?.minIntervalMs ?? 0) * 3),
-      requester: {
-        frame(request) {
-          const controller = activeController();
-          if (!controller) throw new Error("No controller connected");
-          return controller.frame({
-            ...request,
-            // Explicit L|R mask — an absent mask is NAPI-encoded 0, not the
-            // documented CAM_L|CAM_R default.
-            cameras: ["L", "R"],
-            // `pulse_ns` is the persist/display unit; the wire (`FrameArg.pulse`)
-            // is µs (spec §trigger-sync).
-            pulse: request.pulse ?? Math.round(s.state.pulse_ns / 1000),
-            settle_time: request.settle_time ?? s.state.settle_time_us, // spec §settle
-          });
-        },
-      },
-      onFrame(frame) {
-        schedulerFrames++;
-        runtime.onFrameFinished(frame.stream);
-        s.telemetry({
-          scheduler: {
-            inFlight: scheduler.activeRequestCount,
-            frames: schedulerFrames,
-            rejects: schedulerRejects,
-            timeouts: schedulerTimeouts,
-          },
-        });
-      },
-      onReject() {
-        schedulerRejects++;
-        publishScheduler();
-      },
-      onTimeout() {
-        schedulerTimeouts++;
-        publishScheduler();
-      },
-    });
-
-    const runtime = new MultiFoveaRuntime(scheduler, {
-      // Route to the CURRENT activation's tracker (the runtime is a session-
-      // level singleton; `tk` swaps per activation).
-      arm: (id, roi) => tk?.arm(id, roi),
-      disarm: (id) => tk?.disarm(id),
-      async createStream(index: number, center: Point2d): Promise<StreamHandle | null> {
-        const controller = activeController();
-        s.telemetry({ v2Capable: controller?.v2Capable ?? false });
-        if (!controller?.v2Capable) return null;
-        const pose = targetPose(index, center);
-        return controller.createStream({ left: pose.volt.L, right: pose.volt.R });
-      },
-      targetPose: (index, center) => targetPose(index, center),
-      projectAngle: (angle) => projectAngle(angle),
-      updateScheduler(targets) {
-        scheduler.setTargets(
-          targets.map((target) => ({
-            ...target,
-            // Wire unit is µs; `pulse_ns` is the persist/display ns (spec §trigger-sync).
-            pulse: Math.round(s.state.pulse_ns / 1000),
-            cameras: ["L", "R"],
-            // Exposure-derived pacing: never trigger a pair faster than
-            // it can expose + read out. Undefined pre-lease → scheduler default.
-            minIntervalMs: budget?.minIntervalMs,
-          })),
-        );
-        publishScheduler();
-      },
-      publish(targets) {
-        const streams = activeController()?.streamSnapshot(1) ?? [];
-        const hz = new Map(streams.map((stream) => [stream.id, stream.hz]));
-        s.telemetry({
-          targets: targets.map((target) => ({
-            ...target,
-            streamHz: target.streamId === null ? 0 : hz.get(target.streamId) ?? 0,
-          })),
-        });
-        // Descriptor channels + the slot→stream map churn with arm/disarm (spec §recording).
-        recording.onTargets(
-          targets.map((t) => ({
-            index: t.index,
-            enabled: t.enabled,
-            streamId: t.streamId,
-          })),
-        );
-      },
-      // Steer the slot's composed crop node — blind (false while the renderer
-      // hasn't composed that fovea; it follows once the node exists).
-      updateFoveaRect(index, rect) {
-        if (serialC) setFoveaRect(nodeId.fovea(serialC, index), rect);
-      },
-    });
-
-    function publishScheduler(): void {
-      s.telemetry({
-        scheduler: {
-          inFlight: scheduler.activeRequestCount,
-          frames: schedulerFrames,
-          rejects: schedulerRejects,
-          timeouts: schedulerTimeouts,
-        },
-      });
-    }
-
-    /** Wide camera singleton metadata (spec §recording) — the triple's center
-     *  intrinsics + distortion (+ per-triple baseline_mm); null uncalibrated. */
     function wideCameraMeta(): Record<string, unknown> | null {
       const und = triple?.undistort;
       if (!und) return null;
@@ -259,200 +90,135 @@ export default function multiFoveaSession(
       return meta;
     }
 
-    // Multi-fovea RECORDING controller (spec §recording) — session-level singleton.
-    const recording = createMultiFoveaRecording({
-      cameras: () => {
-        if (!triple) return null;
-        const cam = (role: "L" | "C" | "R"): RecordingCamera => ({
-          source: triple!.leases[role].camera,
-          camera: triple!.leases[role].camera,
-        });
-        return { L: cam("L"), C: cam("C"), R: cam("R") };
-      },
-      wideCamera: wideCameraMeta,
-      rawPipes: seams.rawPipes,
-      connect: (pipeId) => {
-        const handle = broker.connect(pipeId);
-        return {
-          shmName: handle.shmName,
-          spec: handle.spec,
-          release: () => void broker.disconnect(pipeId),
-        };
-      },
-      compress: seams.compress,
-      compressStreams: () => ({ ...s.state.record_compress }),
-      // Free-run extras (spec §recording): the actuation history at each frame's
-      // exposure host-ns + the active triple's conversions (null uncalibrated).
-      mirrorAt: (hostNs) => mirrorHistory.mirrorAt(hostNs),
-      conversions: () => triple?.conv ?? null,
-      finished: seams.finished ?? (() => {}),
-      telemetry: (patch) => s.telemetry(patch),
-    });
-
-    function targetPose(
-      index: number,
-      center: Point2d,
-    ): { angle: Point2d; volt: { L: Pos; R: Pos } } {
-      // Angle-space PRESET path (spec §targets): park at the fixed (pan, tilt);
-      // both eyes at the same angle through the per-eye A2V. Uncalibrated →
-      // origin volts, angle still surfaces in telemetry.
-      const preset = s.state.targets[index]?.preset;
-      if (preset) {
-        const angle: Point2d = { x: radians(preset.pan), y: radians(preset.tilt) };
-        if (!triple?.undistort) return { angle, volt: { L: ORIGIN, R: ORIGIN } };
-        return {
-          angle,
-          volt: { L: triple.conv.A2V.L(angle), R: triple.conv.A2V.R(angle) },
-        };
-      }
-      if (!triple?.undistort) {
-        return { angle: { x: 0, y: 0 }, volt: { L: ORIGIN, R: ORIGIN } };
-      }
-      const angle = triple.undistort.angular([center], false)[0];
-      // Per-triple PHYSICAL baseline; 200 stays as the no-stored-baseline
-      // fallback (the app-wide default).
-      const A = inverseTriangulate(
-        angle,
-        triple.baselineMm ?? 200,
-        CENTER_STEER_CONVERGE_MM,
-        radians(0),
-      );
-      return {
-        angle,
-        volt: { L: triple.conv.A2V.L(A.l), R: triple.conv.A2V.R(A.r) },
-      };
-    }
-
-    /** Project a mirror ANGLE (rad) to a wide-camera pixel for a preset's fovea
-     *  crop placement — the inverse of the image-space `undistort.angular`.
-     *  null when uncalibrated (the runtime falls back to the slot center). */
-    function projectAngle(angle: Point2d): Point2d | null {
-      return triple?.undistort ? triple.conv.A2P.C(angle, true) : null;
-    }
-
-    /** Consume the native batch stream (its own C++ thread) into the runtime's
-     *  policy half. Ends when `tk.release()` closes the iterator on drain. */
-    async function consumeTracker(t: MultiKcfTracker): Promise<void> {
-      try {
-        for await (const batch of t) {
-          const elapsed = runtime.onTrackResults(batch);
-          // Descriptor emission (recording): every armed target's
-          // observation in this batch → one `fovea/<slot>` doc. No-op idle.
-          recording.onTrackBatch(batch);
-          if (elapsed <= 0) continue;
-          trackMs.push(elapsed);
-          const now = performance.now();
-          if (now - lastTrackEmit >= 1000) {
-            lastTrackEmit = now;
-            s.telemetry({ perf: { trackMs: { mean: trackMs.mean, max: trackMs.max } } });
-            trackMs.resetMax();
-          }
-        }
-      } catch {
-        /* iterator closed by release() on drain — expected */
-      }
-    }
-
-    /** Consume the ROOT pair brick's batched records (FIN rate): forward each as
-     *  a RESOLVED anchor to the downstream exact brick + into the recording
-     *  controller (spec §pairing, §recording). Ends on drain release. */
-    async function consumePairs(
-      root: PairHandle,
-      downstream: PairHandle | null,
-    ): Promise<void> {
-      try {
-        for await (const batch of root)
-          for (const rec of batch.records) {
-            downstream?.pushResolvedAnchor(resolvedAnchorFromRecord(rec));
-            recording.onPairRecord(rec);
-          }
-      } catch {
-        /* iterator closed by release() on drain — expected */
-      }
-    }
-
-    function applyTargets(): void {
-      runtime.setTargets(s.state.targets.slice(0, MAX_MULTI_FOVEA_TARGETS));
-    }
-
-    /** Derive the trigger budget from the leased pair's CONFIGURED exposure
-     *  (exposure config is authoritative; the pulse and the scheduler pacing
-     *  follow it). The AUTHORITY FLIP POINT lives inside
-     *  `pairTriggerBudget` (@lib/camera-config) — this is its only multi-fovea
-     *  call site. Re-run on activate, on a settle edit, and whenever either
-     *  fovea's config doc changes (manage-cameras edits are observable through
-     *  the store; the shared registry lease means the live handle already
-     *  carries the new value). */
-    function deriveBudget(): void {
-      if (!triple) return;
-      const safe = <T,>(fn: () => T, fallback: T): T => {
-        try {
-          return fn();
-        } catch {
-          return fallback;
-        }
-      };
-      const camL = triple.leases.L.camera;
-      const camR = triple.leases.R.camera;
-      const exposureUsL = safe(() => camL.exposure, 0);
-      const exposureUsR = safe(() => camR.exposure, 0);
-      budget = pairTriggerBudget({
-        exposureUsL,
-        exposureUsR,
-        settleUs: s.state.settle_time_us,
-        maxRateHzL: safe(() => camL.frame_rate_range.max, 0),
-        maxRateHzR: safe(() => camR.frame_rate_range.max, 0),
+    function recorder(source: VisitJournal) {
+      return createMultiFoveaRecording({
+        journal: source,
+        journalContext: () => ({ wideControls: wideControls?.snapshot() }),
+        cameras: () => {
+          if (!triple) return null;
+          const cam = (role: "L" | "C" | "R"): RecordingCamera => ({
+            source: triple!.leases[role].camera,
+            camera: triple!.leases[role].camera,
+          });
+          return { L: cam("L"), C: cam("C"), R: cam("R") };
+        },
+        wideCamera: wideCameraMeta,
+        rawPipes: seams.rawPipes,
+        connect: (pipeId) => {
+          const handle = broker.connect(pipeId);
+          return {
+            shmName: handle.shmName,
+            spec: handle.spec,
+            release: () => void broker.disconnect(pipeId),
+          };
+        },
+        compress: seams.compress,
+        compressStreams: () => ({ ...s.state.record_compress }),
+        finished: seams.finished ?? (() => {}),
+        telemetry: (patch) => s.telemetry(patch),
       });
-      s.telemetry({
-        budget: { ...budget, exposureUsL, exposureUsR, settleUs: s.state.settle_time_us },
+    }
+
+    function busy() {
+      if (rolling?.phase === "stopping") return "Stopping rolling visits";
+      return recording?.active ? "recording in progress" : null;
+    }
+
+    async function consumeTracker(iterator: TrackIterator, scope: ResourceScope): Promise<void> {
+      while (!scope.cancelled) {
+        const next = await iterator.next();
+        if (scope.cancelled) return;
+        if (next.done) throw new Error("Result stream ended unexpectedly");
+        const batch = next.value;
+        const controller = activeController();
+        const wide = triple?.leases.C.camera.clockCalibration;
+        // Calibrated cameras provide wide timestamps in the host clock domain.
+        // Keep a bounded holdover across two missed 30 s refresh periods.
+        const clockIssue = !controller?.clockCalibrated ? "Controller clock unavailable"
+          : !wide || wide.jitterNs >= 1_000_000n ? "Wide camera clock uncalibrated"
+          : wide.ageNs > 90_000_000_000n ? "Wide camera clock calibration expired"
+          : !batch.deviceTimestamp ? "Wide frame timestamp missing" : null;
+        const stamp = !clockIssue && controller && batch.deviceTimestamp
+          ? { atUs: Number(hostNsToMcuUs(batch.deviceTimestamp, controller.clockOffsetNs)),
+              generatedAtUs: Number(hostNsToMcuUs(hostNowNs(), controller.clockOffsetNs)),
+              offsetNs: controller.clockOffsetNs } : null;
+        rolling?.onTrackBatch(batch, stamp, clockIssue);
+        const elapsed = batch.targets.reduce((sum, row) => sum + row.updateMs, 0);
+        if (elapsed <= 0) continue;
+        trackMs.push(elapsed);
+        const now = performance.now();
+        if (now - lastTrackEmit >= 1000) {
+          lastTrackEmit = now;
+          s.telemetry({ perf: { trackMs: { mean: trackMs.mean, max: trackMs.max } } });
+          trackMs.resetMax();
+        }
+      }
+    }
+
+    function subscribeTracker(tracker: Tracker.MultiKcfTracker, scope: ResourceScope) {
+      const iterator = tracker[Symbol.asyncIterator]();
+      let closed: Promise<void> | undefined;
+      function close() {
+        return closed ??= Promise.resolve().then(async () => { await iterator.return(); });
+      }
+      const consumer = consumeTracker(iterator, scope).catch(async error => {
+        if (scope.cancelled) return;
+        const reason = `Wide camera tracking failed (${error instanceof Error ? error.message : String(error)})`;
+        trackingFailure = reason;
+        ready = false;
+        const halted = Promise.allSettled([close(), rolling?.stop()]);
+        s.telemetry({ ready });
+        s.fail(reason);
+        const [queue, run] = await halted;
+        if (scope.cancelled) return;
+        rolling?.markUnavailable(reason);
+        if (queue.status === "rejected") report("multi-fovea", `Could not close tracking results (${String(queue.reason)})`);
+        if (run.status === "rejected") report("multi-fovea", `Could not stop rolling visits (${String(run.reason)})`);
+      }).catch(error => {
+        if (!scope.cancelled) report("multi-fovea", `Could not handle tracking failure (${String(error)})`);
       });
-      // Server-side setState does NOT fire the state watchers, so this never
-      // trips the pulse_ns watch's manual-override latch. The state key persists
-      // ns (display); the budget is µs — scale up at this boundary.
-      if (s.state.pulse_auto) s.setState("pulse_ns", budget.pulseUs * 1000);
-      applyTargets(); // re-push pulse + minIntervalMs into the scheduler
+      scope.defer(async () => {
+        // The queue settles pending reads when closed.
+        await close();
+        await consumer;
+      });
     }
 
-    function updateTarget(
-      index: number,
-      update: (
-        target: (typeof s.state.targets)[number],
-      ) => (typeof s.state.targets)[number],
-    ): void {
-      if (
-        !Number.isInteger(index) ||
-        index < 0 ||
-        index >= MAX_MULTI_FOVEA_TARGETS
-      )
-        return;
-      const next = s.state.targets.slice(0, MAX_MULTI_FOVEA_TARGETS);
-      const current = next[index] ?? defaultMultiFoveaTarget(index);
-      next[index] = update(current);
-      s.setState("targets", next);
-      applyTargets();
-    }
-
-    // Resource-scoped activation (spec §topology): lease + spin the multi-KCF
-    // thread; the drain releases tracker → scheduler → runtime, lease LAST.
     async function activateSession(scope: ResourceScope): Promise<void> {
       // Progress monitor: an early-return leaves the list FROZEN at its step;
       // the scope's idle teardown clears it.
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
         { id: "calibration", label: "Loading calibration" },
-        { id: "pipes", label: "Building fovea pipes" },
         { id: "trackers", label: "Starting trackers" },
         { id: "controller", label: "Wiring controller" },
       ]);
       monitor.start("lease");
+      if (!loadedExposureOffset) {
+        try {
+          const saved = await read<{ exposure_offset_us?: number | null }>(preferencesPath, {});
+          const offset = saved.exposure_offset_us;
+          if (typeof offset === "number" && Number.isSafeInteger(offset) && Math.abs(offset) <= MAX_EXPOSURE_OFFSET_US)
+            s.setState("exposure_offset_us", offset);
+          loadedExposureOffset = true;
+        } catch (error) {
+          report("multi-fovea", `Could not load exposure offset (${String(error)})`, "warning");
+        }
+      }
       const t = await scope.use(() => acquireTriple(s), releaseLeases);
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
       monitor.done("lease");
       triple = t;
-      serialC = t.leases.C.camera.serial;
-      // Seed the live settle hold from the active triple; the drawer overrides it
-      // live, a Settings edit applies next activation only (spec §settle).
-      s.setState("settle_time_us", t.settleTimeUs);
+      const serialC = t.leases.C.camera.serial;
+      const controls = new WideCameraControls(t.leases.C.camera);
+      wideControls = controls;
+      const publishControls = () => s.telemetry({ wideControls: controls.snapshot() });
+      publishControls();
+      scope.defer(() => {
+        controls.restore();
+        wideControls = null;
+      });
+      scope.defer(subscribe(cameraConfigPath(t.leases.C.camera), publishControls));
       // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
       scope.defer(
         registerGraphWiring({
@@ -467,221 +233,174 @@ export default function multiFoveaSession(
       );
       scope.defer(() => {
         triple = null;
-        serialC = null;
-        budget = null;
-      });
-      // Re-derive the trigger budget on either fovea's config-doc change
-      // (manage-cameras edits are observable via the store broadcast; the
-      // shared registry lease means the live camera already holds the value).
-      for (const side of ["L", "R"] as const)
-        scope.defer(
-          subscribe(cameraConfigPath(t.leases[side].camera), () => deriveBudget()),
-        );
-      scope.defer(() => runtime.dispose());
-      scope.defer(() => scheduler.stop());
-      // Best-effort: a FORCED drain mid-recording (busy() normally refuses the
-      // switch) still finalizes the container before the leases release.
-      scope.defer(() => {
-        if (recording.active) void recording.stop();
       });
       // Advertise the center `undistort:<serial>` pipe (renderer binds the wide view).
       monitor.start("calibration");
-      let undistortC: string | null = null;
       if (t.undistort) {
-        undistortC = advertiseUndistortPipe(
+        const undistortC = advertiseUndistortPipe(
           undistortSeam,
           t.leases.C.camera,
           t.undistort.calibration,
         );
         s.setState("undistortPipe", undistortC);
         scope.defer(() => {
-          retireUndistortPipe(undistortSeam, undistortC!);
+          retireUndistortPipe(undistortSeam, undistortC);
           s.setState("undistortPipe", null);
         });
       }
 
       monitor.done("calibration");
 
-      // L/R mirror-steered HOMOGRAPHY undistort bricks, fed H(mirrorAt(t)) at
-      // ~200 Hz (spec §topology). The renderer-composed fovea slots chain on the
-      // center's intrinsic undistort (or its converter, uncalibrated).
-      monitor.start("pipes");
-      const computeH = conversionComputeH(t.conv);
-      const undistortIds: Partial<Record<"L" | "R", string>> = {};
-      for (const side of ["L", "R"] as const) {
-        const pipeId = advertiseHomographyUndistortPipe(
-          undistortSeam,
-          t.leases[side].camera,
-        );
-        undistortIds[side] = pipeId;
-        const stopFeeder = startHomographyFeeder({
-          pipeId,
-          side,
-          computeH,
-          push: pushHomography,
-        });
-        scope.defer(() => {
-          stopFeeder(); // stop pushing BEFORE the brick detaches
-          retireUndistortPipe(undistortSeam, pipeId);
-        });
-      }
+      const size = {
+        width: t.leases.C.camera.getFeatureInt("Width"),
+        height: t.leases.C.camera.getFeatureInt("Height"),
+      };
+      s.telemetry({ size });
+      publishSerials(t.leases, scope, s);
 
-      // --- pairing wiring (spec §pairing) -----------------------------------
-      // Root brick joins the L/R convert taps against FIN anchors; the downstream
-      // exact brick joins the undistort outputs on the resolved anchors. Active
-      // in trigger mode only (free-run idles; recording still works).
-      if (seams.pair) {
-        try {
-          const root = seams.pair(
-            nodeId.convert(t.leases.L.camera.serial),
-            nodeId.convert(t.leases.R.camera.serial),
-            { mode: "root", stage: "pair/convert", anchorFrom: anchorNodeId() },
-          );
-          scope.defer(() => root.release());
-          // Downstream exact-stage pair — wired only while the undistort
-          // bricks are live (they are advertised just above; guard anyway).
-          let downstream: PairHandle | null = null;
-          if (undistortIds.L && undistortIds.R) {
-            downstream = seams.pair(undistortIds.L, undistortIds.R, {
-              mode: "exact",
-              stage: "pair/undistort",
-              anchorFrom: "pair/convert",
-            });
-            scope.defer(() => downstream!.release());
-            // The paired-SGBM disparity node over the `pair/undistort` stage,
-            // ON-DEMAND (parked with no consumer; spec §pairing). Degrades
-            // silently if the seam is absent.
-            if (seams.stereo) {
-              const camL = t.leases.L.camera;
-              let stereo: StereoHandle | null = createPairedStereoPipe(
-                seams.stereo,
-                "pair/undistort",
-                nodeId.stereo("paired"),
-                {
-                  maxWidth: camL.getFeatureInt("Width"),
-                  maxHeight: camL.getFeatureInt("Height"),
-                  // Fixed symmetric −256…+255 window (foveated gaze makes
-                  // disparity SIGNED).
-                  params: SIGNED_DISPARITY_WINDOW,
-                },
-              );
-              scope.defer(() => {
-                stereo?.retire();
-                stereo = null;
-              });
-            }
-          }
-          // ONE enrichment source (spec §pairing): conversions per activation;
-          // the controller's FIN outcomes fan in.
-          const an = anchorNode();
-          an.setConversions(t.conv);
-          scope.defer(() => an.setConversions(undefined));
-          scope.defer(an.register(root));
-          scope.defer(controllerNode().onFin((outcome) => an.ingest(outcome)));
-          scope.defer(
-            registerNativeProbe((): Record<string, WorkloadSnapshot> => {
-              const probes: Record<string, WorkloadSnapshot> = {
-                [root.id]: root.probe(),
-              };
-              if (downstream) probes[downstream.id] = downstream.probe();
-              return probes;
-            }),
-          );
-          void consumePairs(root, downstream);
-        } catch (e) {
-          // A missing source brick degrades to unpaired recording (spec §pairing).
-          console.warn("[multi-fovea] pairing wiring unavailable:", e);
-        }
-      }
-      monitor.done("pipes");
-
-      // The multi-target KCF thread on the shared center stream, batched OFF the
-      // JS loop; fused undistort when calibrated. Probe key = node id.
       monitor.start("trackers");
-      tk = createMultiTracker(t.leases.C.camera, {
-        cal: t.undistort?.calibration,
-        name: nodeId.kcfMulti(serialC),
-      });
-      scope.defer(() => {
-        tk?.release(); // closes the iterator; consumeTracker returns
-        tk = null;
-      });
-      scope.defer(
-        registerNativeProbe(
-          (): Record<string, WorkloadSnapshot> =>
-            tk && serialC
-              ? { [nodeId.kcfMulti(serialC)]: multiWorkload(tk.probe()) }
-              : {},
-        ),
-      );
-      void consumeTracker(tk);
+      const name = nodeId.kcfMulti(serialC);
+      const tracker = t.undistort
+        ? Tracker.createMultiTracker(t.leases.C.camera, { cal: t.undistort.calibration, name })
+        : null;
+      if (tracker) {
+        scope.defer(() => { tracker.release(); });
+        scope.defer(registerNativeProbe((): Record<string, WorkloadSnapshot> => ({
+          [name]: multiWorkload(tracker.probe()),
+        })));
+      }
       monitor.done("trackers");
 
       monitor.start("controller");
-      // Arm-rect clamp source: camera dims from the lease at activate.
-      runtime.setFrameSize({
-        width: t.leases.C.camera.getFeatureInt("Width"),
-        height: t.leases.C.camera.getFeatureInt("Height"),
-      });
-      publishSerials(t.leases, scope, s);
-      // Exposure-derived pulse + pacing — before the scheduler starts so
-      // the first CMD_FRAMEs already carry the derived values.
-      deriveBudget();
-      // Start the round-robin scheduler (spec §topology): must run or `pump()`
-      // early-returns; inert on the current rig (empty targets while !v2Capable).
-      scheduler.start();
-      applyTargets();
+      if (t.undistort && tracker) {
+        const zoom = (eye: "L" | "R") => t.zoomOverride ?? t.magnification?.[eye];
+        const footprint = (eye: "L" | "R") => {
+          const camera = t.leases[eye].camera;
+          return foveaFootprintOnWide({
+            width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height"),
+          }, zoom(eye) ?? 1);
+        };
+        const motion = calibratedMotion(t.conv.A2V, resolveBaseline(t.baselineMm), activeController()?.trajectoryVoltageLimit);
+        const field = steeringField(size, t.undistort.center, t.undistort.focal,
+          { L: footprint("L"), R: footprint("R") }, motion.A2V, motion.voltageLimit);
+        const foveaFov = async (eye: "L" | "R") => {
+          const intrinsic = await loadIntrinsic(t.leases[eye].camera).catch(() => null);
+          const fov = intrinsic?.undistort?.fov;
+          const valid = (value?: number) => value && value > 0 && value <= Math.PI ? value : null;
+          const footprint = field.footprint[eye];
+          return {
+            x: valid(fov?.x) ?? (zoom(eye) ? verticalScanFov(field.focal.x, footprint.width) : null),
+            y: valid(fov?.y) ?? (zoom(eye) ? verticalScanFov(field.focal.y, footprint.height) : null),
+          };
+        };
+        const [leftFov, rightFov] = await Promise.all([foveaFov("L"), foveaFov("R")]);
+        field.foveaFov = {};
+        if (leftFov.x && leftFov.y) field.foveaFov.L = { x: leftFov.x, y: leftFov.y };
+        if (rightFov.x && rightFov.y) field.foveaFov.R = { x: rightFov.x, y: rightFov.y };
+        const L = leftFov.y, R = rightFov.y;
+        if (scope.cancelled) return;
+        const gains = foveaGains(t.leases);
+        const publishScanDefaults = (next: typeof motion) =>
+          s.telemetry({ rollingScanDefaults: rollingScanDefaults(field, next, { L, R }) });
+        s.telemetry({ rollingRegion: field, foveaGains: gains });
+        publishScanDefaults(motion);
+        const previewRefs: string[] = [];
+        const rawRefs: RawPipeAcquisition[] = [];
+        let rawFoveaPreview: Partial<Record<"L" | "R", RawFoveaPreview>> | null = null;
+        const releasePreviews = () => {
+          for (const pipeId of previewRefs.splice(0)) broker.disconnect(pipeId);
+          for (const raw of rawRefs.splice(0)) raw.release();
+          rawFoveaPreview = null;
+          s.telemetry({ rawFoveaPreview });
+        };
+        scope.defer(releasePreviews);
+        rolling = new RollingSession({
+          controller: activeController,
+          dynamics: { inputs: t.inputs, watch: (controller, settings, invalidate) => watchMirrorDynamics(t, controller, settings, invalidate) },
+          gains,
+          stereoProjection: stereoProjection(t),
+          leases: t.leases,
+          wide: {
+            size, field,
+            arm: (key, roi, kernel, fitStripAxis) => tracker.arm(key, roi, kernel, fitStripAxis),
+            disarm: key => tracker.disarm(key),
+            toAngle: point => t.undistort!.angular([point], false)[0],
+          },
+          A2V: t.conv.A2V, V2A: t.conv.V2A,
+          autoReorder: () => s.state.auto_reorder !== false,
+          exposureOffsetUs: () => s.state.exposure_offset_us,
+          baselineMm: motion.baselineMm,
+          publishScanDefaults,
+          busy,
+          async acquirePreviews() {
+            rawFoveaPreview = {};
+            // Keep acquisition running even if the renderer drops its previews.
+            for (const eye of ["L", "R"] as const) {
+              const { camera } = t.leases[eye];
+              let pipeId = nodeId.convert(camera.serial);
+              if (camera.pixel_format === "BayerRG12p") {
+                const spec = raw12pPipeSpec(camera);
+                if (spec.width >= 4 && spec.width % 2 === 0 && spec.height >= 4) {
+                  const raw = seams.rawPipes.acquire({ kind: "raw12p", camera, pipeId: spec.id, spec });
+                  rawRefs.push(raw);
+                  pipeId = raw.pipeId;
+                  let blackLevelPct = 0;
+                  try {
+                    if (camera.model === "Blackfly S BFS-U3-16S2C" && camera.black_level_available &&
+                        camera.getFeature("BlackLevelSelector") === "All" &&
+                        (!camera.black_level_auto_available || camera.black_level_auto === "Off")) {
+                      const black = camera.black_level;
+                      if (Number.isFinite(black) && black >= 0 && black < 100) blackLevelPct = black;
+                    }
+                  } catch { /* The optional common pedestal could not be read. */ }
+                  rawFoveaPreview = { ...rawFoveaPreview, [eye]: {
+                    pipeId, width: spec.width, height: spec.height, blackLevelPct,
+                  } };
+                }
+              }
+              broker.connect(pipeId);
+              previewRefs.push(pipeId);
+            }
+            s.telemetry({ rawFoveaPreview });
+          },
+          releasePreviews,
+          recording(metadata) {
+            journal = new VisitJournal({ source: "rolling", metadata: {
+              ...metadata, rawFoveaPreview, calibration: serializedCalibration(t.inputs), center: t.leases.C.camera.serial,
+              wideClock: t.leases.C.camera.clockCalibration,
+            } });
+            recording = recorder(journal);
+            return journal;
+          },
+          async finishRecording() {
+            try { await recording?.stop(); }
+            finally {
+              recording = undefined;
+              journal = undefined;
+            }
+          },
+          publish: status => {
+            const strips = (status.phase === "starting" || status.phase === "running") &&
+              status.targets.some(t => t.enabled && t.program.kind === "strip" && t.location.kind === "track");
+            if (controls.trackStrips(strips)) {
+              const snapshot = controls.snapshot();
+              s.telemetry({ wideControls: snapshot });
+              journal?.event({ kind: "wide-controls", trackingStrips: strips, snapshot });
+            }
+            s.telemetry({ rolling: status });
+          },
+        });
+        scope.defer(async () => {
+          await rolling?.dispose();
+          rolling = null;
+        });
+      }
 
-      // --- capture (spec §capture) -------------------------------------------
-      // Degraded raw-stack capture over the leased triple; center rides the
-      // undistort pipe (or convert fallback) connected here.
-      const capCenterId = undistortC ?? nodeId.convert(serialC);
-      const capCenter = broker.connect(capCenterId);
-      scope.defer(() => void broker.disconnect(capCenterId));
-      captureCenter = {
-        shmName: capCenter.shmName,
-        maxBytes: capCenter.spec.maxBytes ?? capCenter.spec.bytesPerFrame,
-        channels: capCenter.spec.channels,
-      };
-      scope.defer(() => {
-        captureCenter = null;
-      });
-      captureHelper = createCaptureHelper({
-        id: nodeId.win("multi-fovea", "capture"),
-        broker,
-        rawPipes: seams.rawPipes,
-        graphInputs: {
-          left: `camera/${t.leases.L.camera.serial}/raw`,
-          right: `camera/${t.leases.R.camera.serial}/raw`,
-          center: capCenterId,
-        },
-        cameras: () =>
-          triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        centerPipe: () => captureCenter,
-        snapshot: (reset, indexed) =>
-          triple
-            ? rawTripleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                note: "multi-fovea: raw stacks, no per-shot mirror pose (no wrap)",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-      scope.defer(async () => {
-        await captureHelper?.activeCapture;
-        await captureHelper?.stop();
-        captureHelper = null;
-      });
-
-      s.telemetry({
-        ready: true,
-        v2Capable: activeController()?.v2Capable ?? false,
-        captureRejected: "stage-f-hardware-gated",
-      });
+      if (tracker) subscribeTracker(tracker, scope);
+      if (!rolling) report("multi-fovea", unavailable.reason, "warning");
+      ready = true;
+      scope.defer(() => { ready = false; });
+      s.telemetry({ ready });
       monitor.done("controller");
       monitor.complete(); // spin-up finished — clear the overlay
     }
@@ -689,83 +408,52 @@ export default function multiFoveaSession(
     return {
       activate: (scope) => activateSession(scope),
       idle() {
-        s.resetTelemetry(["ready", "v2Capable", "budget"]);
+        trackingFailure = null;
+        s.resetTelemetry(["ready", "perf", "rolling", "rollingRegion", "rollingScanDefaults", "wideControls", "foveaGains", "rawFoveaPreview", "size"]);
       },
       commands: {
-        async setTargetEnabled({ index, enabled }) {
-          updateTarget(index, (target) => ({ ...target, enabled }));
+        mirrorLoop: () => rolling?.mirrorLoop() ?? null,
+        mirrorPaths: () => projectPaths(rolling?.startedVisits ?? []),
+        setWideControl({ key, value }) {
+          const result = wideControls?.set(key, value) ?? { ok: false, reason: "Wide camera is unavailable" } as const;
+          if (!result.ok) report("multi-fovea/wide", result.reason);
+          const snapshot = wideControls?.snapshot();
+          if (snapshot) s.telemetry({ wideControls: snapshot });
+          if (journal?.active) journal.event({ kind: "wide-controls", key, value, result, snapshot });
+          return result;
         },
-        async steerTarget({ index, center }) {
-          runtime.steerTarget(index, center);
+        startRolling: ({ targets }) => {
+          if (trackingFailure) return { ok: false, reason: trackingFailure };
+          return ready && rolling ? rolling.start(targets) : unavailable;
         },
-        async placeTarget({ index, center }) {
-          // Placing an image-space point CLEARS any preset (KCF resumes).
-          updateTarget(index, (target) => ({ ...target, center, preset: null }));
+        observeGain: observation => rolling?.observeGain(observation) ?? unavailable,
+        observeStereo: observation => rolling?.observeStereo(observation) ?? unavailable,
+        observeFixedStripAxis: observation => rolling?.observeFixedStripAxis(observation) ?? unavailable,
+        scanAmplitudeLimit: input => rolling?.scanAmplitudeLimit(input) ?? null,
+        updateRolling: ({ targets }) => rolling?.update(targets) ?? unavailable,
+        setExposureOffset: ({ offsetUs }) => {
+          const result = rolling?.setExposureOffset(offsetUs) ?? unavailable;
+          if (result.ok) {
+            s.setState("exposure_offset_us", offsetUs);
+            journal?.event({ kind: "exposure-offset", offsetUs });
+            void update(preferencesPath, { exposure_offset_us: offsetUs }).catch(error =>
+              report("multi-fovea", `Could not save exposure offset (${String(error)})`, "warning"));
+          }
+          return result;
         },
-        async placePreset({ index, pan, tilt }) {
-          // Mark the target a fixed mirror-angle preset (spec §targets); enable
-          // it so an edit is live. Clamped HERE, not just the UI (rig-safety).
-          updateTarget(index, (target) => ({
-            ...target,
-            enabled: true,
-            preset: { pan: clampPresetAngle(pan), tilt: clampPresetAngle(tilt) },
-          }));
-        },
-        async resetTargets() {
-          // Reset to the demo preset pair (±5°) — the app's default shape.
-          s.setState("targets", [0, 1, 2, 3].map(demoPresetTarget));
-          applyTargets();
-        },
-        async captureOnce() {
-          const controller = activeController();
-          if (!controller)
-            return { ok: false, reason: "controller-not-connected" };
-          if (!controller.v2Capable)
-            return { ok: false, reason: "controller-not-v2-capable" };
-          return { ok: false, reason: "stage-f-hardware-gated" };
-        },
-        // Capture — forward to the shared helper.
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
+        setOrderMetrics: ({ metrics }) => rolling?.setOrderMetrics(metrics) ?? unavailable,
+        steerRolling: input => rolling?.steer(input) ?? unavailable,
+        reseedRolling: ({ id }) => rolling?.reseed(id) ?? unavailable,
+        stopRolling: () => rolling?.stop() ?? unavailable,
         async startRecording({ path }) {
-          if (captureHelper?.capturing) return false; // exclusivity
+          if (!ready || rolling?.phase !== "running" || !recording) return false;
           return recording.start(path);
         },
         async stopRecording() {
-          await recording.stop();
+          await recording?.stop();
         },
       },
-      watch: {
-        targets: () => applyTargets(),
-        pulse_ns: () => {
-          // A client write (the Pulse slider) takes MANUAL override: stop
-          // deriving until pulse_auto is turned back on. The session's own
-          // derived setState bypasses watchers, so it never lands here.
-          if (s.state.pulse_auto) s.setState("pulse_auto", false);
-          applyTargets();
-        },
-        pulse_auto: (on) => {
-          if (on) deriveBudget();
-        },
-        settle_time_us: () => deriveBudget(),
-      },
-      busy() {
-        // Drain refusal: never force-drain mid-recording or mid-capture.
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
-      },
+      busy,
     };
   });
 }

@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #include <cstddef>
 #include <cstring>
+#include <memory>
 
 #include <napi.h>
 #include <opencv2/calib3d.hpp>
@@ -33,7 +34,7 @@
   }                                                                            \
   template <>                                                                  \
   Napi::Value convert(Napi::Env env, const Napi::Value &container,             \
-                      const TPL<EL> &src) noexcept {                           \
+                      const TPL<EL> &src) {                           \
     if (!container.IsObject())                                                 \
       JS_THROW(TypeError, "Container of " #TPL "<" #EL "> must be an object",  \
                container);                                                     \
@@ -41,7 +42,7 @@
     CVT_CONSTRUCT_JS_OBJ_##N(__VA_ARGS__) return container;                    \
   }                                                                            \
   template <>                                                                  \
-  Napi::Value convert(Napi::Env env, const TPL<EL> &src) noexcept {            \
+  Napi::Value convert(Napi::Env env, const TPL<EL> &src) {            \
     return convert(env, Napi::Object::New(env).As<Napi::Value>(), src);        \
   }                                                                            \
   /* 1D Vector */                                                              \
@@ -121,7 +122,7 @@ template <> cv::MatSize convert(const Napi::Value &value) {
 }
 
 template <>
-Napi::Value convert(Napi::Env env, const cv::MatSize &size) noexcept {
+Napi::Value convert(Napi::Env env, const cv::MatSize &size) {
   std::vector<int> shape(size.dims());
   for (int i = 0; i < size.dims(); ++i)
     shape[i] = size[i];
@@ -190,11 +191,11 @@ typedef struct MatDescriptor {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const cv::MatSize &size) noexcept {
+                    const cv::MatSize &size) {
   return convert(env, size);
 }
 
-template <> Napi::Value convert(Napi::Env env, const cv::Mat &mat) noexcept {
+template <> Napi::Value convert(Napi::Env env, const cv::Mat &mat) {
   try {
     const auto m = (mat.empty() || mat.isContinuous()) ? mat : mat.clone();
     const auto size = m.size().area() * m.elemSize();
@@ -203,10 +204,11 @@ template <> Napi::Value convert(Napi::Env env, const cv::Mat &mat) noexcept {
     std::memcpy(array_buffer.Data(), m.data, size);
 #else
     // Increment reference count on ImagePtr holding the buffer pointer
-    auto ref = new cv::Mat(m);
+    auto ref = std::make_unique<cv::Mat>(m);
     // Return a borrowed ArrayBuffer pointing to external Mat data
     auto array_buffer =
-        Napi::ArrayBuffer::New(env, ref->data, size, deleter<cv::Mat>, ref);
+        Napi::ArrayBuffer::New(env, ref->data, size, deleter<cv::Mat>, ref.get());
+    ref.release(); // The ArrayBuffer finalizer now owns the Mat reference.
 #endif
     Napi::Object ret;
     MATCH_MAT_TYPE(m, ret, size, array_buffer, 0);
@@ -219,7 +221,7 @@ template <> Napi::Value convert(Napi::Env env, const cv::Mat &mat) noexcept {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const cv::Mat &mat) noexcept {
+                    const cv::Mat &mat) {
   const auto m = mat.isContinuous() ? mat : mat.clone();
   if (isBufferLike(container)) {
     const auto size = mat.size().area() * mat.elemSize();
@@ -272,7 +274,7 @@ template <> cv::Mat convert(const Napi::Value &value) {
 CONVERT_ARRAY_OF(cv::Mat);
 
 template <>
-Napi::Value convert(Napi::Env env, const cv::MatView &view) noexcept {
+Napi::Value convert(Napi::Env env, const cv::MatView &view) {
   try {
     if (!view.ref.IsEmpty())
       return view.ref.Value();
@@ -284,7 +286,7 @@ Napi::Value convert(Napi::Env env, const cv::MatView &view) noexcept {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const cv::MatView &view) noexcept {
+                    const cv::MatView &view) {
   if (isBufferLike(container))
     return convert(env, container, static_cast<const cv::Mat &>(view));
   return convert(env, view);
@@ -351,7 +353,7 @@ template <> CameraCalibration::Ptr convert(const Napi::Value &value) {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const CameraCalibration::Ptr &cal) noexcept {
+                    const CameraCalibration::Ptr &cal) {
   auto obj = Napi::Object::New(env);
   obj.Set("sensor_size", convert(env, cal->sensor_size));
   obj.Set("camera_matrix", convert(env, cal->camera_matrix));
@@ -475,7 +477,7 @@ template <> cv::SolvePnPMethod convert(const Napi::Value &value) {
 }
 
 template <>
-Napi::Value convert(Napi::Env env, const cv::SolvePnPMethod &value) noexcept {
+Napi::Value convert(Napi::Env env, const cv::SolvePnPMethod &value) {
   try {
     return convert(env, convert<std::string>(value));
   }
@@ -484,7 +486,7 @@ Napi::Value convert(Napi::Env env, const cv::SolvePnPMethod &value) noexcept {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const cv::SolvePnPMethod &value) noexcept {
+                    const cv::SolvePnPMethod &value) {
   return convert(env, value);
 }
 
@@ -518,7 +520,7 @@ template <> cv::TemplateMatchModes convert(const Napi::Value &value) {
 
 template <>
 Napi::Value convert(Napi::Env env,
-                    const cv::TemplateMatchModes &value) noexcept {
+                    const cv::TemplateMatchModes &value) {
   try {
     return convert(env, convert<std::string>(value));
   }
@@ -527,7 +529,7 @@ Napi::Value convert(Napi::Env env,
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const cv::TemplateMatchModes &value) noexcept {
+                    const cv::TemplateMatchModes &value) {
   return convert(env, value);
 }
 
@@ -564,7 +566,7 @@ template <> cv::InterpolationFlags convert(const Napi::Value &value) {
 
 template <>
 Napi::Value convert(Napi::Env env,
-                    const cv::InterpolationFlags &value) noexcept {
+                    const cv::InterpolationFlags &value) {
   try {
     return convert(env, convert<std::string>(value));
   }
@@ -573,7 +575,7 @@ Napi::Value convert(Napi::Env env,
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const cv::InterpolationFlags &value) noexcept {
+                    const cv::InterpolationFlags &value) {
   return convert(env, value);
 }
 
@@ -613,7 +615,7 @@ template <> EstimationMethod convert(const Napi::Value &value) {
 }
 
 template <>
-Napi::Value convert(Napi::Env env, const EstimationMethod &value) noexcept {
+Napi::Value convert(Napi::Env env, const EstimationMethod &value) {
   try {
     return convert(env, convert<std::string>(value));
   }
@@ -622,6 +624,6 @@ Napi::Value convert(Napi::Env env, const EstimationMethod &value) noexcept {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const EstimationMethod &value) noexcept {
+                    const EstimationMethod &value) {
   return convert(env, value);
 }

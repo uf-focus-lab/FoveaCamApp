@@ -7,7 +7,7 @@
 // Camera hardware-trigger config (spec disparity-scope §trigger-sync): both
 // directions ride `lease.reconfigure()`, enable programs the trigger source
 // + the strobe line, disable clears — driven with a fake lease (no native core).
-// Defaults follow the V0.1 board (docs/hardware/rig.md §Cameras): trigger on
+// Defaults follow the V0.1 board (docs/spec/controller/rig.md §Cameras): trigger on
 // camera Line3 (the BFS's input-only non-isolated line), ExposureActive strobe
 // on camera Line2 (open-drain, active LOW at the Teensy), not inverted.
 

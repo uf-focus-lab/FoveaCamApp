@@ -37,7 +37,7 @@ public:
   /** @brief Access element at index (const). Index is not checked */
   const V &operator[](size_t index) const { return data[index]; }
 
-  V &at(ssize_t index) {
+  V &at(std::ptrdiff_t index) {
     if (index < 0)
       index += size;
     if (index < 0 || index >= size)

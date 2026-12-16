@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import type { DynamicsFrame, DynamicsRaster } from "./types";
+
+export type Axis = "x" | "y";
+export type Spot = {
+  x: number;
+  y: number;
+  peak: number;
+  rejection?: "saturated" | "edge";
+};
+
+export interface Measurement {
+  hz: number;
+  dutyPct: number;
+  axis: Axis;
+  reverse: boolean;
+  voltageAxis: Axis;
+  reference: { firstUs: number; zeroPx: number; pxPerVolt: number } | null;
+}
+
+// Connect adjacent Bayer blocks so a monochromatic LED forms one region.
+// Centroids and clipping still use the original sensor samples.
+export function detectSpots({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number): Spot[] {
+  const cols = Math.ceil(width / 2), rows = Math.ceil(height / 2);
+  const mask = new Uint8Array(cols * rows);
+  const threshold = Math.max(1, max * thresholdPct / 100);
+  for (let y = 0; y < height; y++) {
+    const row = (y >> 1) * cols;
+    for (let x = 0; x < width; x++) {
+      if (pixels[y * width + x] >= threshold) mask[row + (x >> 1)] = 1;
+    }
+  }
+  const queue = new Int32Array(mask.length);
+  const spots: Spot[] = [];
+  for (let seed = 0; seed < mask.length; seed++) {
+    if (!mask[seed]) continue;
+    let end = 1, sum = 0, sx = 0, sy = 0, peak = 0, count = 0;
+    let edge = false;
+    queue[0] = seed;
+    mask[seed] = 0;
+    for (let i = 0; i < end; i++) {
+      const k = queue[i], u = k % cols, v = Math.floor(k / cols);
+      for (let y = Math.max(0, v - 1); y <= Math.min(rows - 1, v + 1); y++) {
+        for (let x = Math.max(0, u - 1); x <= Math.min(cols - 1, u + 1); x++) {
+          const n = y * cols + x;
+          if (!mask[n]) continue;
+          mask[n] = 0;
+          queue[end++] = n;
+        }
+      }
+      for (let y = v * 2; y < Math.min(v * 2 + 2, height); y++) {
+        for (let x = u * 2; x < Math.min(u * 2 + 2, width); x++) {
+          const value = pixels[y * width + x];
+          if (value < threshold) continue;
+          if (!x || !y || x === width - 1 || y === height - 1) edge = true;
+          peak = Math.max(peak, value);
+          const weight = value - threshold + 1;
+          sx += x * weight;
+          sy += y * weight;
+          sum += weight;
+          count++;
+        }
+      }
+    }
+    if (count < 3) continue;
+    spots.push({ x: sx / sum, y: sy / sum, peak,
+      rejection: edge ? "edge" : peak === max ? "saturated" : undefined });
+    if (spots.length > 512) break;
+  }
+  return spots;
+}
+
+type Knot = DynamicsFrame["command"][number];
+
+export function voltage(knots: Knot[], time: number, axis: Axis): number | null {
+  if (!knots.length || time < knots[0].us || time > knots.at(-1)!.us) return null;
+  let lo = 0, hi = knots.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (knots[mid].us < time) lo = mid;
+    else hi = mid;
+  }
+  const a = knots[lo], b = knots[hi];
+  return a.us === b.us ? a[axis] : a[axis] + (b[axis] - a[axis]) * (time - a.us) / (b.us - a.us);
+}
+
+function span(values: number[]) {
+  return values.length ? Math.max(...values) - Math.min(...values) : 0;
+}
+
+export function dominantAxis(points: {x: number; y: number}[]): Axis {
+  return span(points.map(k => k.y)) > span(points.map(k => k.x)) ? "y" : "x";
+}
+
+export function exposureKnots(frame: DynamicsFrame) {
+  const middle = frame.command.filter(k => k.us > 0 && k.us < frame.durationUs);
+  const at = (us: number) => {
+    const x = voltage(frame.command, us, "x"), y = voltage(frame.command, us, "y");
+    return x === null || y === null ? [] : [{ us, x, y }];
+  };
+  return [...at(0), ...middle, ...at(frame.durationUs)];
+}
+
+function singleSweep(frame: DynamicsFrame, axis: Axis) {
+  const knots = exposureKnots(frame);
+  const along = knots.map(k => k[axis]), cross = knots.map(k => k[axis === "x" ? "y" : "x"]);
+  const travel = span(along);
+  const length = along.slice(1).reduce((sum, x, i) => sum + Math.abs(x - along[i]), 0);
+  return travel > 0.001 && length < 1.02 * travel && span(cross) < 0.2 * travel;
+}
+
+type Sample = Spot & {
+  positionPx: number;
+  us: number | null;
+  spacingPx: number | null;
+  speedMidpointUs: number | null;
+  speedPxMs: number | null;
+};
+type Fit = { delayUs: number; rmsPx: number; modelPx: number[]; residualPx: number[] };
+
+function fitDelay(samples: Sample[], frame: DynamicsFrame, settings: Measurement, pitch: number): Fit | null {
+  const { zeroPx, pxPerVolt } = settings.reference!;
+  const maxUs = Math.min(frame.durationUs / 2, samples[0].us! - frame.command[0].us);
+  const model = (sample: Sample, delayUs: number) => {
+    const v = voltage(frame.command, sample.us! - delayUs, settings.voltageAxis);
+    return v === null ? NaN : zeroPx + pxPerVolt * v;
+  };
+  const cost = (delayUs: number) => samples.reduce((sum, s) =>
+    sum + (model(s, delayUs) - s.positionPx) ** 2, 0) / samples.length;
+  const steps = 250;
+  const step = maxUs / steps;
+  if (!(step > 0)) return null;
+  const mse = Array.from({ length: steps + 1 }, (_, i) => cost(i * step));
+  const best = mse.indexOf(Math.min(...mse));
+  if (best < 0 || best === steps) return null;
+  const alternative = mse.some((value, i) =>
+    Math.abs(i - best) * step > 0.5e6 / settings.hz && value <= mse[best] + 0.25);
+  if (alternative || mse[best] > Math.min(2, pitch * 0.2) ** 2) return null;
+  let delayUs = Math.round(best * step);
+  for (let t = Math.max(0, Math.floor((best - 1) * step)); t <= (best + 1) * step; t++) {
+    if (cost(t) < cost(delayUs)) delayUs = t;
+  }
+  const modelPx = samples.map(s => model(s, delayUs));
+  return { delayUs, rmsPx: Math.sqrt(cost(delayUs)), modelPx,
+    residualPx: samples.map((s, i) => s.positionPx - modelPx[i]) };
+}
+
+export function measure(spots: Spot[], frame: DynamicsFrame, settings: Measurement) {
+  const { hz, axis, reverse, voltageAxis, reference, dutyPct } = settings;
+  const stepUs = 1e6 / hz;
+  const sign = reverse ? -1 : 1;
+  const ordered = spots.filter(p => !p.rejection).sort((a, b) => sign * (a[axis] - b[axis]));
+  const samples: Sample[] = ordered.map((p, i) => ({
+    ...p, positionPx: p[axis], us: null,
+    spacingPx: i ? p[axis] - ordered[i - 1][axis] : null, speedMidpointUs: null, speedPxMs: null,
+  }));
+  const result = (reason: string, fit: Fit | null = null) => ({ samples, reason, fit });
+  if (spots.length > 512) return result("Too many regions. Raise the threshold.");
+  if (spots.length !== ordered.length) return result("Clipped or saturated spots");
+  if (samples.length < 4) return result("Need four isolated spots");
+  if (!singleSweep(frame, voltageAxis)) return result("Select a single-axis sweep");
+  const cross = axis === "x" ? "y" : "x";
+  const gaps = samples.slice(1).map(s => Math.abs(s.spacingPx!)).sort((a, b) => a - b);
+  const pitch = gaps[Math.floor(gaps.length / 2)];
+  const travel = span(samples.map(p => p[axis]));
+  if (!pitch || span(samples.map(p => p[cross])) > travel * 0.25) return result("Check the trace axis");
+  const first = samples[0], last = samples.at(-1)!;
+  const slope = (last[cross] - first[cross]) / (last[axis] - first[axis]);
+  if (samples.some(p => Math.abs(p[cross] - first[cross] - slope * (p[axis] - first[axis])) > Math.max(2, pitch * 0.2)))
+    return result("Spots do not form a single trace");
+  if (gaps[0] < pitch * 0.5 || gaps.at(-1)! > pitch * 1.65)
+    return result("Ambiguous spacing or a missing pulse");
+  const periods = frame.durationUs / stepUs;
+  if (samples.length < Math.floor(periods) || samples.length > Math.ceil(periods))
+    return result("Pulse count differs from PWM timing");
+
+  if (reference) {
+    const half = stepUs * dutyPct / 200;
+    if (reference.firstUs < half || reference.firstUs > stepUs - half ||
+        reference.firstUs + (samples.length - 1) * stepUs + half > frame.durationUs ||
+        reference.firstUs + samples.length * stepUs - half < frame.durationUs)
+      return result("Pulse timing cuts an exposure edge");
+  }
+  samples.forEach((s, i) => {
+    s.us = (reference?.firstUs ?? 0) + i * stepUs;
+    if (s.spacingPx !== null) {
+      s.speedMidpointUs = (samples[i - 1].us! + s.us) / 2;
+      s.speedPxMs = 1000 * s.spacingPx / stepUs;
+    }
+  });
+  if (!reference) return result("Free PWM · relative timing only");
+  if (!reference.pxPerVolt) return result("Enter a signed pixel scale");
+  const fit = fitDelay(samples, frame, settings, pitch);
+  return fit ? result("", fit) : result("Delay unresolved. Check timing and scale.");
+}

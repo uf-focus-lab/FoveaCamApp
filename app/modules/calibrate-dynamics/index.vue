@@ -1,0 +1,275 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from "vue";
+import "@src/ui/native-controls.css";
+import { usePipeFrame, useSession } from "@lib/orchestrator/client";
+import { nodeId } from "@lib/orchestrator/graph-contract";
+import StreamView from "@src/components/StreamView.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import UiToggle from "@src/ui/UiToggle.vue";
+import OfflineAnalysis from "./OfflineAnalysis.vue";
+import LiveSweeps from "./LiveSweeps.vue";
+import SweepImages from "./SweepImages.vue";
+import StudyPlan from "./StudyPlan.vue";
+import ResponseFigures from "./ResponseFigures.vue";
+import { calibrateDynamics } from "./contract";
+import { LIVE_EYES, MAX_AMPLITUDE_V, measurementEyes, SWEEP_US, VISITS_PER_AXIS, type LiveEye, type LiveSettings } from "./live-plan";
+import { VISITS_PER_BLOCK } from "./frequency-plan";
+
+const session = useSession(calibrateDynamics, "calibrate-dynamics");
+const { telemetry } = session;
+const mode = ref<"live" | "offline">("live");
+const settings = reactive<LiveSettings>({ study: "response", autoAlign: true, hz: 1000, dutyPct: 1, thresholdPct: 12, amplitudeV: 2, gainDb: 0, eye: "both" });
+const eyes = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
+const settingsFields = [
+  { key: "hz", caption: "PWM frequency", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz" },
+  { key: "dutyPct", caption: "Duty cycle", min: 0.1, max: 10, step: 0.1, digits: 2, unit: "%" },
+  { key: "thresholdPct", caption: "Threshold", min: 0.1, max: 99, step: 1, digits: 1, unit: "%" },
+  { key: "gainDb", caption: "Camera gain", min: 0, max: 30, step: 1, digits: 1, unit: "dB" },
+  { key: "amplitudeV", caption: "Scan amplitude", min: 0.25, max: MAX_AMPLITUDE_V, step: 0.25, digits: 2, unit: "V" },
+] as const;
+const pending = ref("");
+const commandError = ref("");
+const phase = computed(() => telemetry.phase);
+const active = computed(() => phase.value !== "idle" && phase.value !== "fault");
+const setup = ref(false);
+const displayedSettings = computed(() => active.value ? telemetry.settings ?? settings :
+  !setup.value && result.value ? result.value.settings : settings);
+const measurementEye = computed(() => displayedSettings.value.eye ?? "both");
+const measuredEyes = computed(() => measurementEyes(measurementEye.value));
+const timingResult = computed(() => telemetry.draft ?? telemetry.rejected);
+const result = computed(() => telemetry.response ?? timingResult.value);
+const observations = computed(() => timingResult.value?.observations ?? telemetry.observations);
+const hasData = computed(() => !!telemetry.progress || !!result.value || !!observations.value.length);
+const showPlots = computed(() => phase.value === "scanning" || (!setup.value && hasData.value));
+const study = computed(() => displayedSettings.value.study ?? "timing");
+const responseStudy = computed(() => !!telemetry.response || (!timingResult.value &&
+  (telemetry.blocks.length > 2 || !!telemetry.traces.length || (active.value && study.value === "response"))));
+const block = ref(0);
+watch(() => telemetry.preparedAt, () => { block.value = 0; setup.value = false; });
+const latest = computed(() => telemetry.progress?.block ?? 0);
+const plotEyes = computed(() => {
+  if (!active.value && !result.value && telemetry.traces.length)
+    return LIVE_EYES.filter(eye => telemetry.traces.some(row => row.eye === eye));
+  if (result.value) return measurementEyes(result.value.settings.eye);
+  if (!active.value && observations.value.length)
+    return LIVE_EYES.filter(eye => observations.value.some(row => row.eye === eye));
+  return measuredEyes.value;
+});
+const showViews = computed(() => phase.value === "preparing" || phase.value === "aligning" || phase.value === "preview");
+const canStart = computed(() => phase.value === "preview" && measuredEyes.value.every(eye => telemetry.sights[eye]?.ready));
+const autoAlign = computed(() => displayedSettings.value.autoAlign !== false);
+const guideInset = computed(() => autoAlign.value ? 0.45 : 0.15);
+function sightMessage(eye: LiveEye) {
+  const sight = telemetry.sights[eye];
+  if (!sight) return "Waiting for a frame";
+  if (phase.value === "aligning" && sight.spot && !sight.spot.rejection)
+    return `LED offset · ${(sight.spot.x - sight.width / 2).toFixed(1)}, ${(sight.spot.y - sight.height / 2).toFixed(1)} px`;
+  return sight.message;
+}
+const views = { L: "Left fovea", R: "Right fovea", C: "Wide camera" };
+const preview = (eye: LiveEye | "C") => usePipeFrame(() => {
+  const serial = telemetry.rig?.cameraSerials[eye];
+  return showViews.value && serial ? nodeId.convert(serial) : null;
+});
+const payloads = reactive({ C: preview("C"), L: preview("L"), R: preview("R") });
+const progress = computed(() => telemetry.progress);
+const planned = computed(() => progress.value?.planned ?? (responseStudy.value ? VISITS_PER_BLOCK : VISITS_PER_AXIS) * 8);
+const count = computed(() => progress.value?.blocks ?? telemetry.blocks.length);
+const completed = computed(() => latest.value * planned.value + (progress.value?.complete ?? 0));
+const stage = computed(() => showPlots.value ? active.value ? "Scan" : "Review" :
+  phase.value === "preview" ? "Check" : "Align");
+
+async function control(command: "prepare" | "start" | "stop") {
+  pending.value = command;
+  commandError.value = "";
+  try {
+    if (command === "prepare") await session.call("prepare", { ...settings });
+    else await session.call(command, undefined);
+  } catch (error) {
+    commandError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pending.value = "";
+  }
+}
+
+function exportDraft() {
+  const draft = result.value;
+  if (!draft) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" }));
+  const side = draft.settings.eye && draft.settings.eye !== "both" ? "-" + draft.settings.eye : "";
+  link.download = "mirror-dynamics-" + draft.status + "-" + draft.rig.controllerSerial + side + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+</script>
+
+<template>
+  <section class="mirror-workbench native-controls ui-controls">
+    <nav class="modes" aria-label="Measurement source">
+      <UiButton :pressed="mode === 'live'" @click="mode = 'live'">Live calibration</UiButton>
+      <UiButton :pressed="mode === 'offline'" :disabled="active || !!pending"
+        @click="mode = 'offline'">Recording and demo</UiButton>
+      <div v-if="mode === 'live'" class="studies" role="group" aria-label="Calibration study">
+        <UiButton :pressed="study === 'response'" :disabled="active || showPlots || !!pending"
+          @click="settings.study = 'response'">Frequency response</UiButton>
+        <UiButton :pressed="study === 'timing'" :disabled="active || showPlots || !!pending"
+          @click="settings.study = 'timing'">Quick timing</UiButton>
+      </div>
+      <ol v-if="mode === 'live'" class="steps" aria-label="Calibration steps">
+        <li v-for="name in ['Align', 'Check', 'Scan', 'Review']" :key="name"
+          :aria-current="name === stage ? 'step' : undefined">{{ name }}</li>
+      </ol>
+    </nav>
+    <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
+    <main v-if="mode === 'live'" class="live">
+      <section v-if="!showPlots" class="settings" aria-label="Live calibration settings">
+        <div class="field">
+          <span>Measure</span>
+          <div class="eyes" role="group" aria-label="Foveas to measure">
+            <UiButton v-for="eye in eyes" :key="eye.id" :pressed="measurementEye === eye.id" :disabled="active || !!pending"
+              @click="settings.eye = eye.id">{{ eye.label }}</UiButton>
+          </div>
+        </div>
+        <label v-for="field in settingsFields" :key="field.key" class="field">
+          {{ field.caption }}
+          <UiNumberField :model-value="displayedSettings[field.key]" :label="field.caption" :min="field.min"
+            :max="field.max" :step="field.step" :digits="field.digits" :unit="field.unit" :disabled="active || !!pending"
+            @update:model-value="settings[field.key] = $event" />
+        </label>
+        <label class="field">Auto-align
+          <UiToggle :model-value="autoAlign" label="Auto-align using the wide camera" :disabled="active || !!pending"
+            @update:model-value="settings.autoAlign = $event" />
+        </label>
+      </section>
+      <div class="actions">
+        <UiButton v-if="hasData && !active" @click="setup = !setup">
+          {{ showPlots ? 'New setup' : 'Review last run' }}
+        </UiButton>
+        <UiButton v-if="!active && !showPlots" variant="primary" :pending="pending === 'prepare'" :disabled="phase === 'fault'"
+          @click="control('prepare')">{{ autoAlign ? (telemetry.message && !result ? 'Retry alignment' : 'Align') : 'Open manual preview' }}</UiButton>
+        <UiButton v-if="phase === 'preview'" variant="primary" :disabled="!canStart || !!pending" :pending="pending === 'start'"
+          @click="control('start')">Start calibration</UiButton>
+        <UiButton v-if="active" variant="danger" :disabled="phase === 'restoring'" :pending="pending === 'stop'"
+          @click="control('stop')">Stop and restore rig</UiButton>
+        <p v-if="commandError || phase === 'fault'" class="error" role="alert">{{ commandError || telemetry.message }}</p>
+        <p v-else-if="setup">Starting alignment replaces the previous run. Export it first to keep its measurements.</p>
+        <p v-else-if="telemetry.response?.status === 'rejected'" class="error" role="alert">{{ telemetry.message }}</p>
+        <p v-else-if="telemetry.rejected" class="error" role="alert">Rejected · {{ telemetry.rejected.reason }}</p>
+        <p v-else-if="telemetry.message" role="status">{{ telemetry.message }}</p>
+        <p v-else>{{ autoAlign ? 'The wide camera finds the LED and the mirrors center it in the selected foveas.'
+          : 'Manual preview holds the mirrors at neutral. Center the LED in each selected fovea.' }}</p>
+        <UiButton v-if="result" icon="file-export" @click="exportDraft">
+          {{ result.status === 'draft' ? 'Export draft and observations' : 'Export rejected observations' }}
+        </UiButton>
+      </div>
+      <section v-if="showViews" class="previews" aria-label="LED alignment">
+        <article class="preview wide">
+          <header><strong>{{ views.C }}</strong><span>{{ telemetry.rig?.cameraSerials.C }}</span></header>
+          <StreamView class="preview-image" :payload="payloads.C" :projectable="false" theme="var(--role-c)">
+            <g v-if="telemetry.wideSpot" class="guide-overlay">
+              <circle :cx="telemetry.wideSpot.x" :cy="telemetry.wideSpot.y" :r="telemetry.wideSpot.width / 42" />
+            </g>
+          </StreamView>
+          <p v-if="telemetry.wideSpot" class="ready">LED located · {{ telemetry.wideSpot.x.toFixed(1) }}, {{ telemetry.wideSpot.y.toFixed(1) }} px</p>
+          <p v-else>{{ autoAlign ? 'Looking for the LED' : 'Manual alignment' }}</p>
+        </article>
+        <article v-for="eye in LIVE_EYES" :key="eye" class="preview" :aria-label="views[eye] + ' preview'">
+          <header>
+            <strong>{{ views[eye] }}</strong>
+            <span>{{ measuredEyes.includes(eye) ? telemetry.rig?.cameraSerials[eye] : 'Preview only' }}</span>
+          </header>
+          <StreamView class="preview-image" :payload="payloads[eye]" :projectable="false" :theme="eye === 'L' ? 'var(--role-l)' : 'var(--role-r)'">
+            <g v-if="telemetry.sights[eye]" class="guide-overlay">
+              <rect :x="telemetry.sights[eye]!.width * guideInset" :y="telemetry.sights[eye]!.height * guideInset"
+                :width="telemetry.sights[eye]!.width * (1 - 2 * guideInset)" :height="telemetry.sights[eye]!.height * (1 - 2 * guideInset)" />
+              <circle v-if="telemetry.sights[eye]!.spot" :cx="telemetry.sights[eye]!.spot!.x"
+                :cy="telemetry.sights[eye]!.spot!.y" :r="telemetry.sights[eye]!.width / 48" />
+            </g>
+          </StreamView>
+          <p :class="{ ready: phase === 'preview' && telemetry.sights[eye]?.ready }">{{ sightMessage(eye) }}</p>
+          <p v-if="telemetry.center" class="detail">
+            X {{ telemetry.center[eye === 'L' ? 'left' : 'right'].x.toFixed(2) }} V ·
+            Y {{ telemetry.center[eye === 'L' ? 'left' : 'right'].y.toFixed(2) }} V
+          </p>
+        </article>
+      </section>
+      <template v-else-if="showPlots">
+        <section v-if="!result" class="progress" aria-label="Acquisition progress">
+          <div class="counts">
+            <strong>Sweep {{ latest + 1 }} / {{ count }} · {{ completed }} / {{ planned * count }} exposures</strong>
+            <span v-for="eye in plotEyes" :key="eye">{{ views[eye] }} · {{ progress?.lit[eye] ?? 0 }}
+              flashes in {{ progress?.matched[eye] ?? 0 }} timed frames</span>
+          </div>
+          <progress :value="completed" :max="planned * count" aria-label="Study progress" />
+          <p class="warning">{{ progress?.lastRejection ? 'Latest rejected frame · ' + progress.lastRejection : '' }}</p>
+        </section>
+        <div class="review">
+          <SweepImages :key="telemetry.preparedAt" v-model="block" :session="session" :eyes="plotEyes"
+            :scanning="phase === 'scanning'" :latest="latest" />
+          <div class="figures">
+            <ResponseFigures v-if="responseStudy" :eyes="plotEyes" :block="block" :plan="telemetry.blocks[block]"
+              :traces="telemetry.traces" :response="telemetry.response" />
+            <LiveSweeps v-else :eyes="plotEyes" :observations="observations" :draft="telemetry.draft"
+              :sweep-us="timingResult?.sweepUs ?? SWEEP_US" :scanning="phase === 'scanning'" :block="block" />
+          </div>
+        </div>
+      </template>
+      <StudyPlan v-else :settings="settings" />
+    </main>
+  </section>
+</template>
+
+<style scoped>
+.mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; --ui-control-height: 28px; }
+.offline { flex: 1; min-height: 0; overflow: auto; }
+.modes, .studies, .actions, .steps, .eyes, .counts { display: flex; align-items: center; gap: 6px; }
+.studies { margin-left: 10px; border-left: 1px solid var(--border-strong); padding-left: 14px; }
+.modes { font-size: 12px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--border-strong); }
+.steps { margin: 0 0 0 auto; padding: 0; list-style: none; font-size: 12px; color: var(--text-muted); }
+.steps li + li::before { content: "›"; color: var(--text-faint); margin-right: 6px; }
+.steps [aria-current] { color: var(--text); font-weight: 600; }
+.live { min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 9px; flex: 1;
+  color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
+.live p { margin: 0; }
+.settings { display: grid; grid-template-columns: auto repeat(5, minmax(95px, 1fr)) auto; gap: 12px; }
+.field { display: grid; gap: 5px; align-content: start; color: var(--text-muted); }
+.field > * { color: var(--text-strong); }
+.eyes { gap: 3px; }
+.actions { gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-strong); }
+.actions p { flex: 1; line-height: 1.45; }
+.error { color: var(--danger-text); }
+.review { min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 16px; }
+.review > * { overflow: auto; min-width: 0; }
+.figures { padding-left: 14px; border-left: 1px solid var(--border-strong); }
+.previews { display: grid; grid-template-columns: minmax(0, .7fr) repeat(2, minmax(0, 1fr)); gap: 14px; }
+.preview { min-width: 0; display: grid; align-content: start; gap: 8px; }
+.preview header, .counts { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.preview header span, .detail { color: var(--text-muted); }
+.preview-image { height: clamp(150px, 40vh, 500px); margin: 0 !important; }
+.ready { color: var(--role-r); }
+.guide-overlay { pointer-events: none; fill: none; stroke: var(--warn); }
+.guide-overlay rect { stroke-width: 1px; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; }
+.guide-overlay circle { stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.progress progress { width: 100%; height: 8px; accent-color: var(--accent-bright); }
+.counts { flex-wrap: wrap; }
+.warning { color: var(--warn); min-height: 1.25em; }
+@media (max-width: 900px), (max-height: 620px) {
+  .review { grid-template-columns: 1fr; flex: none; }
+  .figures { padding-left: 0; border: none; }
+}
+@media (max-width: 900px) {
+  .settings { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .settings .field:first-child { grid-column: span 2; }
+  .steps { display: none; }
+  .actions { flex-wrap: wrap; }
+}
+@media (max-width: 690px) {
+  .previews { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wide { order: 1; grid-column: span 2; }
+  .studies { margin: 0; padding: 0; border: none; }
+  .settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+</style>

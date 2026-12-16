@@ -10,7 +10,7 @@
 // invariants: EXTRACT-BEFORE-RELEASE (the sync fan-out copies frame->raw before
 // the Frame is released) and the 12p CONTAINER rule (frame->raw is the unpacked
 // 16-bit container; truly-packed bytes come from the raw12p BufferTap half of
-// this file). spec: docs/spec/core-frame-bricks.md#raw-pipe
+// this file). spec: docs/spec/orchestration/core-frame-bricks.md#raw-pipe
 
 #include <algorithm>
 #include <atomic>
@@ -37,11 +37,10 @@ namespace Arv {
 // releases the Frame.
 class RawPipeSubscriber : public Subscriber<Frame::Ptr> {
 public:
-  RawPipeSubscriber(::Stream<Frame::Ptr> *producer, Pipe::FrameSink *sink,
-                    uint32_t maxW, uint32_t maxH, Meter::ThreadMeter *meter)
-      : Subscriber<Frame::Ptr>(producer), sink_(sink), maxW_(maxW), maxH_(maxH),
+  RawPipeSubscriber(Pipe::FrameSink *sink, uint32_t maxW, uint32_t maxH,
+                    Meter::ThreadMeter *meter)
+      : sink_(sink), maxW_(maxW), maxH_(maxH),
         meter_(meter) {}
-  ~RawPipeSubscriber() { close(); } // unsubscribe before the source releases
 
 protected:
   void push(const Frame::Ptr &frame) override {
@@ -111,7 +110,7 @@ struct RawBinding {
   // toggles → the probe survives park/unpark (single writer = the current sub).
   Meter::ThreadMeter meter;
   // Declared LAST → destructed FIRST (unsubscribe before meter/source release).
-  std::unique_ptr<RawPipeSubscriber> subscriber; // gated lifetime
+  Subscription<RawPipeSubscriber> subscriber; // gated lifetime
 
   // `name` = the pipeId (meter names ARE node ids — the topology folds stats
   // onto nodes by id, like the other bricks).
@@ -167,7 +166,7 @@ FN(attachRawPipe) {
         return;
       auto &b = *it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<RawPipeSubscriber>(
+        b.subscriber = subscribeTo<RawPipeSubscriber>(
             b.source.get(), b.sink, b.maxW, b.maxH, &b.meter);
       else if (!active && b.subscriber)
         b.subscriber.reset();
@@ -258,10 +257,6 @@ void appendRawReports(Napi::Env env, Napi::Array &rows,
 // ignores the already-unpacked Frame — the tap grabbed the packed bytes
 // upstream inside iterate().
 class StreamKeepAlive : public Subscriber<Frame::Ptr> {
-public:
-  explicit StreamKeepAlive(::Stream<Frame::Ptr> *producer)
-      : Subscriber<Frame::Ptr>(producer) {}
-
 protected:
   void push(const Frame::Ptr &) override {}
 };
@@ -324,7 +319,7 @@ public:
         maxRows_(maxRows), maxBytes_(maxBytes), meter_(meter), fanout_(fanout) {
     if (stream_) {
       stream_->addBufferTap(this);          // iterate() → onBuffer
-      keepAlive_ = std::make_unique<StreamKeepAlive>(stream_); // run the loop
+      keepAlive_ = subscribeTo<StreamKeepAlive>(stream_); // run the loop
     }
   }
   ~Raw12pTap() {
@@ -420,7 +415,7 @@ private:
   Meter::ThreadMeter *const meter_; // owned by the binding; single writer here
   Raw12pFanout *const fanout_;      // owned by the binding; capture-thread fanout
   uint64_t tapSeq_ = 0;             // capture-thread-only OwnedFrame sequence
-  std::unique_ptr<StreamKeepAlive> keepAlive_; // holds the capture loop open
+  Subscription<StreamKeepAlive> keepAlive_; // holds the capture loop open
 };
 
 struct Raw12pBinding {

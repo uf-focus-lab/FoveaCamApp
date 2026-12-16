@@ -11,7 +11,7 @@
 // dead + swept, since Aravis acquisition must serialize even as a fresh instance
 // forks while the previous one is still tearing down); death classification +
 // janitor on every non-clean path.
-// spec: docs/spec/windows.md#instances
+// spec: docs/spec/application/windows.md#instances
 
 import {
   classifyOrchestratorExit,
@@ -19,7 +19,6 @@ import {
   type OrchestratorDownReport,
 } from "./orchestrator-exit.js";
 
-export type InstanceKind = "hardware" | "non-hardware";
 /** Lifecycle phase. `live` = running (a hardware instance may still be waiting
  *  on hardware-clear); `draining` = shutdown requested, bounded wait for the
  *  quiesce ack; `dead` = process exited. */
@@ -38,23 +37,21 @@ export interface InstanceProc {
 /** Read-only projection of an instance the injected deps receive. */
 export interface InstanceView {
   readonly id: string;
-  readonly kind: InstanceKind;
   readonly proc: InstanceProc;
   readonly phase: InstancePhase;
   /** Human session name (the activating app id, e.g. `manual-control`) — carried
    *  so a bound observer window (the profiler) can title itself with the session
    *  it pins to. Defaults to the instance id when no app id is supplied. */
   readonly sessionName: string;
-  /** Hardware instances: has main sent "hardware-clear" (acquisition allowed)?
-   *  Non-hardware instances are cleared at fork (they never touch hardware). */
+  /** Has main sent "hardware-clear" (acquisition allowed)? */
   readonly hardwareCleared: boolean;
 }
 
 type TimerToken = ReturnType<typeof setTimeout>;
 
 export interface InstanceRegistryDeps {
-  /** Fork a fresh orchestrator process for this instance id + kind. */
-  fork(id: string, kind: InstanceKind): InstanceProc;
+  /** Fork a fresh orchestrator process for this instance id. */
+  fork(id: string): InstanceProc;
   /** Grant hardware acquisition to a live instance (main → orchestrator
    *  "hardware-clear"): the orchestrator's acquisition gate opens. Emitted
    *  EXACTLY ONCE per instance, only when the ≤1-holder gate is satisfied. */
@@ -87,7 +84,6 @@ export interface InstanceRegistryDeps {
 
 interface InstanceRec {
   id: string;
-  kind: InstanceKind;
   proc: InstanceProc;
   phase: InstancePhase;
   sessionName: string;
@@ -107,16 +103,12 @@ interface InstanceRec {
    *  outlive its instance), but they DO receive the down report and
    *  route their connect to this instance (never any other). */
   attachments: Set<string>;
-  /** Set once the instance has ever owned a window — so a just-forked instance
-   *  awaiting its window isn't torn down as "no windows". */
-  hadWindow: boolean;
   drainTimer: TimerToken | null;
 }
 
 function view(rec: InstanceRec): InstanceView {
   return {
     id: rec.id,
-    kind: rec.kind,
     proc: rec.proc,
     phase: rec.phase,
     sessionName: rec.sessionName,
@@ -149,34 +141,30 @@ export class OrchestratorInstances {
     return this.instances.filter((r) => r.phase !== "dead").map(view);
   }
 
+  /** Exact immutable identity lookup; callers must check phase. */
+  get(id: string): InstanceView | null {
+    const rec = this.byId(id);
+    return rec ? view(rec) : null;
+  }
+
   /** The current live hardware instance (the newest one that isn't dead) — the
    *  connect/`window:closed` broker target + the switch's outgoing instance. */
   currentHardware(): InstanceView | null {
     for (let i = this.instances.length - 1; i >= 0; i--)
-      if (this.instances[i].kind === "hardware" && this.instances[i].phase !== "dead")
+      if (this.instances[i].phase !== "dead")
         return view(this.instances[i]);
     return null;
   }
 
-  /** Broker target for a fresh UNBOUND renderer connection (projection / debug).
-   *  Prefers the current live app (hardware) instance so the window shares its
-   *  stream graph. With no app instance, falls back to the newest live
-   *  NON-hardware instance (a future viewer compute instance). Null when nothing
-   *  is up. NOTE: the config store no longer routes here — it goes straight to
-   *  MAIN, so config/TeleCanvas windows need no
-   *  instance and main no longer forks a "settings" one. */
+  /** Broker target for an unbound renderer connection (projection / debug). */
   connectTarget(): InstanceProc | null {
-    const hw = this.currentHardware();
-    if (hw) return hw.proc;
-    for (let i = this.instances.length - 1; i >= 0; i--)
-      if (this.instances[i].phase !== "dead") return this.instances[i].proc;
-    return null;
+    return this.currentHardware()?.proc ?? null;
   }
 
   /** True while a hardware orchestrator process is alive (main pauses the probe
    *  on this). */
   hardwareAlive(): boolean {
-    return this.instances.some((r) => r.kind === "hardware" && r.phase !== "dead");
+    return this.anyAlive();
   }
 
   /** Pids of every live orchestrator process (watchdog state file). */
@@ -200,15 +188,13 @@ export class OrchestratorInstances {
    * (if any) must ALREADY be draining/dead — callers arrange the switch drain
    * first (main's `drainSessions`), then open the new one. A hardware instance
    * forks with acquisition DEFERRED; `tryGrantHardware` grants it once every
-   * other hardware instance has fully released. Non-hardware instances are
-   * cleared immediately (they never touch hardware).
+   * other hardware instance has fully released.
    */
-  open(kind: InstanceKind, sessionName?: string): InstanceView {
-    const id = `${kind === "hardware" ? "hw" : "nh"}-${++this.idCounter}`;
-    const proc = this.deps.fork(id, kind);
+  open(sessionName?: string): InstanceView {
+    const id = `hw-${++this.idCounter}`;
+    const proc = this.deps.fork(id);
     const rec: InstanceRec = {
       id,
-      kind,
       proc,
       phase: "live",
       sessionName: sessionName ?? id,
@@ -218,16 +204,10 @@ export class OrchestratorInstances {
       janitorDone: false,
       windows: new Set(),
       attachments: new Set(),
-      hadWindow: false,
       drainTimer: null,
     };
     this.instances.push(rec);
-    if (kind === "non-hardware") {
-      rec.hardwareCleared = true;
-      this.deps.sendHardwareClear(view(rec));
-    } else {
-      this.tryGrantHardware();
-    }
+    this.tryGrantHardware();
     this.emitAlive();
     this.emitPids();
     return view(rec);
@@ -238,7 +218,6 @@ export class OrchestratorInstances {
     const rec = this.byId(id);
     if (!rec) return;
     rec.windows.add(windowId);
-    rec.hadWindow = true;
   }
 
   /** The instance owning a window (for the `window:closed` broker + crash
@@ -250,7 +229,7 @@ export class OrchestratorInstances {
 
   /** Attach an OBSERVER window (the profiler) to an instance at open — the
    *  immutable per-instance binding. Unlike `claimWindow` this
-   *  never marks `hadWindow` and never gates teardown: the profiler may outlive
+   *  never gates teardown: the profiler may outlive
    *  the instance. No-op if the instance is unknown. */
   attachWindow(id: string, windowId: string): void {
     this.byId(id)?.attachments.add(windowId);
@@ -290,8 +269,7 @@ export class OrchestratorInstances {
     const rec = this.instances.find((r) => r.windows.has(windowId));
     if (!rec) return;
     rec.windows.delete(windowId);
-    if (rec.hadWindow && rec.windows.size === 0 && rec.phase === "live")
-      this.teardown(rec.id, "app window closed");
+    if (rec.windows.size === 0 && rec.phase === "live") this.teardown(rec.id);
   }
 
   /**
@@ -300,7 +278,7 @@ export class OrchestratorInstances {
    * we kill + janitor. Idempotent (a second call while already draining/dead is
    * a no-op).
    */
-  teardown(id: string, reason: string): void {
+  teardown(id: string): void {
     const rec = this.byId(id);
     if (!rec || rec.phase !== "live") return;
     rec.phase = "draining";
@@ -312,13 +290,12 @@ export class OrchestratorInstances {
       // no clean-exit ack arrived). Teardown errors die with the process.
       if (rec.phase === "draining") this.deps.kill(view(rec));
     }, this.quiesceMs);
-    void reason;
   }
 
   /** Begin teardown of EVERY live instance (full quit) — bounded per instance. */
-  teardownAll(reason: string): void {
+  teardownAll(): void {
     for (const rec of this.instances)
-      if (rec.phase === "live") this.teardown(rec.id, reason);
+      if (rec.phase === "live") this.teardown(rec.id);
   }
 
   /** The instance posted its clean-exit ack (`quiesced`). If it was draining,
@@ -371,10 +348,9 @@ export class OrchestratorInstances {
    *  The ≤1-holder gate: at most one hardware instance is ever cleared. */
   private tryGrantHardware(): void {
     for (const rec of this.instances) {
-      if (rec.kind !== "hardware" || rec.hardwareCleared || rec.phase !== "live")
-        continue;
+      if (rec.hardwareCleared || rec.phase !== "live") continue;
       const blocked = this.instances.some(
-        (o) => o !== rec && o.kind === "hardware" && !hardwareReleased(o),
+        (o) => o !== rec && !hardwareReleased(o),
       );
       if (blocked) continue;
       rec.hardwareCleared = true;

@@ -116,21 +116,28 @@ declare module "core/Tracker" {
     name?: string,
   ): KcfTracker;
 
+  export type ResolvedTrackingKernel = "kcf" | "strip";
+  export type TrackingKernel = "auto" | ResolvedTrackingKernel;
+
   /** One target's verdict inside a `MultiTrackResult` batch. */
-  export interface MultiTrackTarget {
+  export type MultiTrackTarget = {
     /** Opaque target id, as passed to `arm()` (multi-fovea slot ids). */
     id: string;
-    /** False = lost this frame (incl. a degenerate/edge-drifted patch). Lost
-     *  POLICY (lostTolerance/auto-disarm) is the app's — native never
-     *  auto-disarms. */
-    ok: boolean;
-    /** Tracked box, or null when `ok` is false. UNDISTORTED-frame pixels when
-     *  the tracker was created with `cal`; raw-frame pixels otherwise. On the
-     *  (re-)arm frame this echoes the armed roi (frame-bound clamped). */
-    bbox: Rect | null;
-    /** This target's KCF init/update cost on the shared thread (ms). */
+    /** Kernel selected for this target. */
+    kernel: ResolvedTrackingKernel;
+    /** Fitted strip axis in radians in the same pixel coordinates as the box. */
+    stripAxisRad?: number;
+    /** Fitted bright strip length in the same pixel coordinates as the box. */
+    stripLengthPx?: number;
+    /** This target's init/update cost on the shared thread (ms). */
     updateMs: number;
-  }
+  } & (
+    /** The tracked box is in calibrated undistorted pixels when created with
+     *  `cal`, or raw pixels otherwise. Strip boxes have fractional centers. */
+    | { ok: true; bbox: Rect }
+    /** Lost this frame. The target stays armed until the app disarms it. */
+    | { ok: false; bbox: null }
+  );
 
   /** One per-frame batch off the multi-KCF thread: ALL armed targets tracked
    *  on the SAME frame (per-frame coherent). Emitted EVERY frame while ≥1
@@ -138,20 +145,18 @@ declare module "core/Tracker" {
   export interface MultiTrackResult {
     /** Monotonic batch counter (produced by the tracker thread). */
     seq: number;
-    /** Source frame's camera-clock timestamp — correlate with recorder/pipe. */
+    /** Source frame timestamp in ns, matching recorder and pipe metadata.
+     *  The camera's device-to-host offset is already applied when calibrated.
+     *  An uncalibrated camera supplies its raw device timestamp. */
     deviceTimestamp: bigint;
     targets: MultiTrackTarget[];
   }
 
   /** Per-target block inside the multi-KCF `probe()` snapshot. */
-  export interface MultiTrackerTargetProbe {
-    id: string;
-    ok: boolean;
-    bbox: Rect | null;
-    updateMs: number;
+  export type MultiTrackerTargetProbe = MultiTrackTarget & {
     /** Milliseconds since this target was (re-)armed. */
     ageMs: number;
-  }
+  };
 
   /** Multi-KCF probe: the aggregate thread meter (name = the node id; busy =
    *  remap + Σ updates) + the per-target block. */
@@ -161,19 +166,17 @@ declare module "core/Tracker" {
     undistorted: boolean;
   }
 
-  /**
-   * Multi-target KCF on ONE free-running C++ thread: up to 8
-   * independent KCF instances updated sequentially per frame off the camera's
-   * shared stream (latest-wins), results batched per frame via async
-   * iteration. `arm(id, roi)` (re-)inits that target on the next frame (re-arm
-   * = recenter); an arm for a NEW id beyond the cap is dropped (the app owns
-   * its own cap). With `cal` the thread fuses the undistort (one full-frame
-   * remap shared by all targets) so bboxes are undistorted-frame coordinates.
-   */
+  /** Up to eight targets share one native thread and timestamp. Calibrated
+   *  strip tracking remaps only the search patches. KCF needs the full frame. */
   export interface MultiKcfTracker
     extends CoreObject<MultiKcfTracker>,
       AsyncIterable<MultiTrackResult> {
-    arm(id: string, roi: Rect): void;
+    [Symbol.asyncIterator](): AsyncIterator<MultiTrackResult, undefined> & {
+      /** Close this subscription and settle its pending reads. */
+      return(): Promise<IteratorReturnResult<undefined>>;
+    };
+    /** Defaults to KCF. Auto selects a kernel on the first frame after arm. */
+    arm(id: string, roi: Rect, kernel?: TrackingKernel, fitStripAxis?: boolean): void;
     disarm(id: string): void;
     /** Snapshot the native meter + per-target status (out-of-loop safe). */
     probe(): MultiTrackerMeter;

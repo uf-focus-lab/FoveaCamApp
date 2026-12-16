@@ -9,7 +9,7 @@
 // (config tele_canvas_mode): `client` (default — PUT the merged projection SVG to a remote
 // TeleCanvas server URL) and `host` (spin up the published `telecanvas` package server in a
 // utilityProcess; the push path just targets 127.0.0.1:<port>).
-// spec: docs/spec/orchestrator-runtime.md#telecanvas
+// spec: docs/spec/orchestration/orchestrator-runtime.md#telecanvas
 
 export type TeleCanvasMode = "client" | "host";
 

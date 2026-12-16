@@ -7,7 +7,7 @@
 // PURE crash-diagnostics ring buffer (no Electron/fs/process — the tee is an
 // injected callback, unit-tested): keeps a bounded line-oriented tail of the
 // orchestrator's piped stdio while tee'ing each raw chunk to the parent stream.
-// spec: docs/spec/windows.md#crash-diagnostics
+// spec: docs/spec/application/windows.md#crash-diagnostics
 
 /** A faithful passthrough sink — receives the RAW chunk (never a reassembled
  *  copy) so the parent terminal sees exactly the child's bytes, unbuffered. */

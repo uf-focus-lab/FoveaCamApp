@@ -24,10 +24,8 @@
 #include <Topology.h>
 #include <napi-helper.h>
 
-#include "FoveaStream.h"     // findFovea
-#include "ScaleStream.h"     // findScale
+#include "ConvertedFrameSource.h"
 #include "StereoStream.h"
-#include "UndistortStream.h" // findUndistort
 
 using namespace Napi;
 
@@ -118,7 +116,7 @@ static StereoParams parseStereoParams(const Napi::Object &o) {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct StereoBinding {
   StereoStream::Ptr stream;                        // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t maxW = 0;
   uint32_t maxH = 0;
@@ -133,23 +131,10 @@ StereoStream::Ptr findStereo(const std::string &pipeId) {
   return it != g_pipes.end() ? it->second.stream : nullptr;
 }
 
-// Resolve one input pipeId to a live ConvertedFrame producer (undistort /
-// convert / fovea / scale). Returns nullptr if none — caller reports the miss.
-// Also resolves a pairing test source (test-only; the registry is empty in
-// production, same precedent as PairStream's resolvePairSource) so the paired
-// core test can drive a latest-wins parity reference off the same frames.
 static ChainedStream::Source resolveSource(const std::string &srcId) {
-  if (auto und = findUndistort(srcId))
-    return und;
-  if (auto conv = findConverter(srcId))
-    return conv;
-  if (auto fov = findFovea(srcId))
-    return fov;
-  if (auto sc = findScale(srcId))
-    return sc;
-  if (auto t = findPairTestSource(srcId))
-    return t;
-  return nullptr;
+  if (auto source = findConvertedFrameSource(srcId))
+    return source;
+  return findPairTestSource(srcId);
 }
 
 // ---- attach: resolve BOTH sources, register consumer gate ------------------
@@ -206,7 +191,7 @@ FN(attachStereoPipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.maxW, b.maxH, /*maxBound=*/true);
       else if (!active && b.subscriber)
         b.subscriber.reset();
@@ -265,7 +250,7 @@ FN(attachStereoPaired) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.maxW, b.maxH, /*maxBound=*/true);
       else if (!active && b.subscriber)
         b.subscriber.reset();

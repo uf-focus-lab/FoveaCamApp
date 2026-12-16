@@ -10,18 +10,14 @@ import root_package from "../package.json";
 import workspace_package from "./package.json";
 import { allEntries, entryTitle } from "./lib/windows";
 
-// The `dependencies` blocks are LOAD-BEARING: every key here becomes a Node
-// runtime EXTERNAL — excluded from prebundling, and the renderer build marks
-// it `type: "cjs"` (imports rewritten to bare `require(...)`). Only
-// Node-runtime packages belong in `dependencies` (core, serialport,
-// telecanvas, ...); a browser library placed there crashes every renderer at
-// launch with "require is not defined" from inside its ESM entry (e.g.
-// @fortawesome/fontawesome-svg-core). Browser/renderer libs go in
-// `devDependencies` — vite bundles them.
+// Node processes load packaged dependencies at runtime. Browser-only
+// libraries belong in devDependencies so Vite bundles them.
 const external = Object.keys({
     ...(root_package.dependencies ?? {}),
     ...(workspace_package.dependencies ?? {}),
 }) as string[];
+// The Mirror Dynamics web worker needs the browser ESM build of MCAP.
+const rendererExternals = external.filter(id => id !== "@mcap/core");
 
 // Externalize the native/runtime deps AND their subpaths (e.g. `core/Aravis`,
 // `core/Vision`). Exact-string `external` misses subpaths, so the bundler would
@@ -190,6 +186,7 @@ export default defineConfig(({ command }) => {
                         main: "electron/main.ts",
                         orchestrator: "orchestrator/index.ts",
                         "vision-worker": "orchestrator/vision-worker.ts",
+                        "mirror-dynamics-worker": "modules/multi-fovea/planner/dynamics/worker.ts",
                         // Standalone viewer playback ENGINE:
                         // forked by MAIN as a utilityProcess (one per viewer
                         // window) — `utilityProcess.fork(DIR/viewer-worker.js)`
@@ -234,7 +231,7 @@ export default defineConfig(({ command }) => {
                 renderer: {
                     resolve: {
                         ...Object.fromEntries(
-                            external.map((m) => [m, { type: "cjs" }])
+                            rendererExternals.map((m) => [m, { type: "cjs" }])
                         ),
                     },
                 },
@@ -283,7 +280,7 @@ export default defineConfig(({ command }) => {
             })(),
         clearScreen: false,
         optimizeDeps: {
-            exclude: external,
+            exclude: rendererExternals,
         },
         resolve: { alias },
         build: {

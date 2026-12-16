@@ -9,13 +9,17 @@
 // window class wants live here, once, instead of per-entry copies.
 
 import { createApp, type Component } from "vue";
+import { demoChromeMode } from "../ui/window-chrome";
 import "../index.css";
 
 export function bootWindow(
   root: Component,
   rootProps?: Record<string, unknown>,
+  options?: { demoChrome?: "toolbar" | "content" },
 ): void {
-  createApp(root, rootProps).mount("#app");
+  const app = createApp(root, rootProps);
+  if (options?.demoChrome) app.provide(demoChromeMode, options.demoChrome);
+  app.mount("#app");
 
   // Prevent global zooming on macOS (ported from the legacy src/index.ts).
   document.addEventListener(

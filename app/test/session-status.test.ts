@@ -102,15 +102,4 @@ describe("session status channel (A-P13)", () => {
     expect(seen).toContain(null);
     expect(seen[seen.length - 1]).toBe(null);
   });
-
-  it("the deprecated error() alias now surfaces like fail()", async () => {
-    const s = makeSession();
-    const p = pair();
-    const seen = watch(p.client);
-    s.subscribe(p.server);
-    await flush();
-    s.error("legacy path");
-    await flush();
-    expect(seen).toContain("legacy path");
-  });
 });

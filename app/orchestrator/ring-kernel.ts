@@ -1,3 +1,6 @@
+import { chipCellHasConfidence, decodeChipProfile, type LinearDecoderAlgorithm } from "@lib/chip-grid";
+import { chipGridSourceCellFootprint, clipChipGridFootprint, polygonArea } from "@lib/chip-grid-geometry";
+import { createLinearGridReader, type LinearGridAxis } from "./chip-grid-reader";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -9,7 +12,7 @@
 // back-annotates the result in frame px/radians. Runs INSIDE the vision worker,
 // one reader per input role (L/R). Pixel work is plain typed-array math — no
 // core/Vision call — so the extraction unit-tests without the native addon.
-// spec: docs/spec/ring-code.md#reader
+// spec: docs/spec/application/ring-code.md#reader
 
 import {
   decodeRing,
@@ -27,6 +30,8 @@ import type {
   KernelOutput,
   VisionKernel,
 } from "./vision-kernel.js";
+import type { RasterRange } from "./pixel-raster.js";
+import { createPolarContrast } from "./polar-contrast.js";
 
 /** Bright-mask level between the frame's dark floor and its peak. */
 const DEFAULT_BRIGHT_FRACTION = 0.5;
@@ -69,11 +74,15 @@ export type RingImage = {
   height: number;
   /** 4 = BGRA/RGBA (luminance = max channel), 1 = mono. */
   channels: number;
+  /** Exact min/max of an already reduced, full-resolution monochrome image. */
+  range?: RasterRange;
 };
 
 export type RingReadOptions = {
   minChipPx?: number;
   minContrast?: number;
+  /** Optional packet interpretation, after the optical grid is complete. */
+  packetDecoder?: typeof decodeRing;
   brightFraction?: number;
   /** Also build the debug strip (spec mirror-link.md §ring-views). */
   debug?: boolean;
@@ -203,6 +212,7 @@ function coverage(
 }
 
 export function createRingReader(): RingReader {
+  let polarContrast: ReturnType<typeof createPolarContrast> | undefined;
   // Scratch, grown on demand and reused across frames: the hot path allocates
   // only when a bigger ring arrives.
   let xs = new Float64Array(0);
@@ -368,6 +378,7 @@ export function createRingReader(): RingReader {
    *
    * @returns the angular sample count `n`.
    */
+  let fineLower: number[] = [], fineUpper: number[] = [], fineObserved: number[] = [], resampledObserved: number[] = [];
   function ridgeProfile(img: RingImage, circle: RingCircle): number {
     const n = Math.min(
       PROFILE_MAX,
@@ -406,6 +417,7 @@ export function createRingReader(): RingReader {
       const mid = track[i] - polarR0;
       const lo = Math.max(0, Math.round(mid - RIDGE_FINE_PX));
       const hi = Math.min(rows - 1, Math.round(mid + RIDGE_FINE_PX));
+      fineLower[i]=polarR0+lo; fineUpper[i]=polarR0+hi;
       let peak = -1;
       let peakRow = lo;
       for (let k = lo; k <= hi; k++) {
@@ -414,6 +426,11 @@ export function createRingReader(): RingReader {
           peak = v;
           peakRow = k;
         }
+      }
+      fineObserved[i]=0;
+      for(let k=lo;k<=hi;k++){
+        const radius=polarR0+k,x=circle.x+radius*Math.cos(2*Math.PI*i/n),y=circle.y+radius*Math.sin(2*Math.PI*i/n);
+        if(x>=0&&y>=0&&x<img.width-1&&y<img.height-1){fineObserved[i]=1;break;}
       }
       profile[i] = peak;
       ridgeR[i] = polarR0 + peakRow;
@@ -452,7 +469,9 @@ export function createRingReader(): RingReader {
       srcIndex[k] = src;
       const i0 = Math.floor(src);
       const f = src - i0;
-      resampled[k] = profile[i0 % n] * (1 - f) + profile[(i0 + 1) % n] * f;
+      const a=fineObserved[i0%n]?(1-f):0,b=fineObserved[(i0+1)%n]?f:0,weight=a+b;
+      resampledObserved[k]=weight>0?1:0;
+      resampled[k]=weight>0?(profile[i0%n]*a+profile[(i0+1)%n]*b)/weight:0;
     }
     return m;
   }
@@ -605,17 +624,13 @@ export function createRingReader(): RingReader {
   function buildStrip(
     n: number,
     m: number,
-    decoded: RingDecode,
+    decoded?: RingDecode,
   ): { data: Uint8Array; rows: number } {
     const rows = polarRows + 3;
     const out = new Uint8Array(rows * n);
     // Polar image, globally normalized (p1/p99 of the buffer itself).
     const count = polarRows * n;
-    ensureSort(count);
-    sortBuf.set(polar.subarray(0, count), 0);
-    sortBuf.subarray(0, count).sort();
-    const lo = sortBuf[Math.floor(0.01 * (count - 1))];
-    const hi = sortBuf[Math.floor(0.99 * (count - 1))];
+    const [lo, hi] = (polarContrast ??= createPolarContrast())(polar, count);
     const span = Math.max(1e-6, hi - lo);
     for (let k = 0; k < count; k++) {
       const v = ((polar[k] - lo) / span) * 255;
@@ -636,7 +651,7 @@ export function createRingReader(): RingReader {
       }
       lastCol = col + 1;
     }
-    if (decoded.ok) {
+    if (decoded?.ok) {
       const mark = (arcIndex: number, value: number): void => {
         const k = Math.min(m - 1, Math.max(0, Math.round(arcIndex)));
         const col = Math.min(n - 1, Math.max(0, Math.round(srcIndex[k])));
@@ -679,20 +694,95 @@ export function createRingReader(): RingReader {
       const m = resampleByArc(n);
       normalizeEnvelope(m);
       const ridgePx = ridgeDeviation(n, circle.r);
-      const decoded = decodeRing(norm.subarray(0, m), {
-        minChipPx: opts.minChipPx,
-        minContrast: opts.minContrast,
-      });
+      // Cross-track PSF estimate from bright radial sections. Dark stretches
+      // cannot measure width and are excluded. Convert px to arc sample units.
+      const widths: number[] = [];
+      const brightLevel = percentile(profile, n, .8);
+      for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 64))) {
+        if (profile[i] < brightLevel) continue;
+        const aImage=2*Math.PI*i/n;
+        const xImage=circle.x+ridgeR[i]*Math.cos(aImage), yImage=circle.y+ridgeR[i]*Math.sin(aImage);
+        if(xImage<9||yImage<9||xImage>=img.width-10||yImage>=img.height-10)continue;
+        const mid = Math.round(ridgeR[i] - polarR0);
+        const a = Math.max(0, mid - 8), b = Math.min(polarRows - 1, mid + 8);
+        const floor = Math.min(polar[a*n+i], polar[b*n+i]);
+        let weight = 0, moment = 0;
+        for (let r = a; r <= b; r++) {
+          const v = Math.max(0, polar[r*n+i] - floor);
+          weight += v; moment += v * (r-mid)**2;
+        }
+        if (weight > 0) widths.push(Math.sqrt(moment / weight));
+      }
+      widths.sort((a,b)=>a-b);
+      const sigma = (widths[Math.floor(widths.length/2)] ?? 1) * m / arcCum[n];
+      // Confidence uses only actual in-camera polar samples; packet closure
+      // still requires the full fitted PSF to remain inside the camera.
+      const valid = Uint8Array.from({length:m},(_,k)=>resampledObserved[k]??0);
+      let clipped=valid.some(v=>!v);
+      const margin = Math.max(2, 3 * sigma * arcCum[n] / m);
+      for (let k = 0; k < m; k++) {
+        const a = angleAt(k, m, n), i = Math.floor(srcIndex[k]) % n;
+        const x = circle.x + track[i] * Math.cos(a), y = circle.y + track[i] * Math.sin(a);
+        if(x<margin||y<margin||x>=img.width-1-margin||y>=img.height-1-margin)clipped=true;
+      }
+      // Pool the measured brightness scale across all visible arcs; an all-dark
+      // arc must not turn camera noise into independently normalized white.
+      const measured=Array.from(resampled.subarray(0,m)).filter((_,i)=>valid[i]).sort((a,b)=>a-b);
+      const levels=clipped?{low:measured[Math.floor(measured.length*.05)]??0,high:measured[Math.floor(measured.length*.95)]??1}:undefined;
+      const grid = decodeChipProfile((clipped ? resampled : norm).subarray(0, m), { sigma, valid, clipped, levels, extendVisible: clipped, circular: true, minChipPx: opts.minChipPx });
+      const polarPoint=(radius:number,i:number)=>({x:circle.x+radius*Math.cos(2*Math.PI*i/n),y:circle.y+radius*Math.sin(2*Math.PI*i/n)});
+      grid.geometry={kind:'annular',width:img.width,height:img.height,domain:'observed-arcs',sampling:{
+        path:Array.from({length:n},(_,i)=>polarPoint(ridgeR[i],i)),
+        lower:Array.from({length:n},(_,i)=>polarPoint(fineLower[i]-Math.SQRT2,i)),
+        upper:Array.from({length:n},(_,i)=>polarPoint(fineUpper[i]+Math.SQRT2,i)),
+        positions:Array.from(srcIndex.subarray(0,m)),circular:true,
+      }};
+      const wrappedValid=Uint8Array.from({length:2*m},(_,i)=>valid[i%m]);
+      for(let r=0;r<grid.rows.length;r++){
+        const row=grid.rows[r];
+        row.visibleFractions=row.confidences.map((_,c)=>{
+          const polygon=chipGridSourceCellFootprint(grid,grid.rows,r,c,false);
+          if(!polygon)return 0;const area=polygonArea(polygon);
+          const fraction=area>0?Math.max(0,Math.min(1,polygonArea(clipChipGridFootprint(polygon,img.width,img.height))/area)):0;
+          return Math.abs(fraction-.5)<1e-10?.5:fraction;
+        });
+        row.valid=row.visibleFractions.map((fraction,c)=>{
+          const bounds=row.sampling!.boundaries;
+          // Circular basis samples wrap on a complete ring; clipped arcs retain
+          // their own observed input interval and never close a hidden clock.
+          if(!clipped&&fraction>.5)return true;
+          return chipCellHasConfidence(fraction,wrappedValid,Math.max(bounds[c],row.sampling?.inputRange?.[0]??0),Math.min(bounds[c+1],(row.sampling?.inputRange?.[1]??m)-1));
+        });
+      }
+      // Packet structure cannot set the optical clock, even on a valid CRC.
+      // Give the plugin an independent profile, never the grid or reader scratch.
+      let decoded: RingDecode | undefined;
+      if (opts.packetDecoder) {
+        try {
+          decoded = clipped ? { ok: false, reason: "truncated" }
+            : opts.packetDecoder(norm.slice(0, m), {
+                minChipPx: opts.minChipPx,
+                minContrast: opts.minContrast,
+              });
+        } catch {
+          // Still publish the optical readout and the unmarked debug strip.
+        }
+      }
       const strip = opts.debug
         ? { ...buildStrip(n, m, decoded), width: n }
         : undefined;
       const stripMeta = strip
         ? { polarRows, width: strip.width, rows: strip.rows }
         : undefined;
+      if (!decoded) {
+        const reason = opts.packetDecoder ? "packet decoder error" : undefined;
+        return { readout: { ok: false, reason, grid, circle, ridgePx, strip: stripMeta }, strip };
+      }
       if (!decoded.ok)
         return {
           readout: {
             ok: false,
+            grid,
             reason: decoded.reason,
             bitIndex: decoded.bitIndex,
             contrast: decoded.contrast,
@@ -709,6 +799,7 @@ export function createRingReader(): RingReader {
       return {
         readout: {
           ok: true,
+          grid,
           text: ringText(decoded.data),
           hex: ringHex(decoded.data),
           circle,
@@ -731,12 +822,28 @@ export function createRingReader(): RingReader {
 /** Kernel params (`kind: "ring"`). Disabled = no pixel work at all. */
 export type RingParams = {
   kind?: "ring";
+  scanMode?: "ring" | "triangle" | "sawtooth";
   enabled?: boolean;
   minChipPx?: number;
   brightFraction?: number;
   /** Emit the per-eye debug strip (`strip-<role>`) — only while a histogram
    *  view is actually on screen (spec mirror-link.md §ring-views). */
   debug?: boolean;
+  roles?: Record<string, {
+    enabled: boolean;
+    debug?: boolean;
+    packetPlugin?: "mirror-link";
+    algorithm?: LinearDecoderAlgorithm;
+    scanMode?: "ring" | "triangle" | "sawtooth";
+    profileRevision?: number;
+    profile?: Record<string, string | number | boolean>;
+    /** Logical target identity within this camera stream. */
+    targetSlot?: string;
+    /** Revision of the decoder image coordinate system within this pipe. */
+    imageRevision?: number;
+    /** Projected trajectory direction in actual decoder pixels. */
+    linearAxis?: LinearGridAxis;
+  }>;
 };
 
 /** Worker→main values: one readout per input role that produced a frame. */
@@ -746,22 +853,33 @@ export type RingValues = Partial<Record<string, RingReadout>>;
  *  while the scan is running. */
 export function createRingKernel(
   initial: Record<string, unknown>,
+  targetContexts = 2,
 ): VisionKernel {
-  const p: Required<Omit<RingParams, "kind">> = {
+  const p: Required<Omit<RingParams, "kind" | "roles">> = {
+    scanMode: "ring",
     enabled: false,
     minChipPx: 0,
     brightFraction: DEFAULT_BRIGHT_FRACTION,
     debug: false,
   };
   const readers = new Map<string, RingReader>();
+  const linearReaders = new Map<string, Map<string, { revision: string; reader: ReturnType<typeof createLinearGridReader> }>>();
+  const maxTargetContexts = Number.isSafeInteger(targetContexts) && targetContexts > 0 ? targetContexts : 2;
+  let roles: RingParams["roles"];
 
   const kernel: VisionKernel = {
     setParams(params: Record<string, unknown>): void {
       const d = params as RingParams;
+      if (d.scanMode !== undefined) p.scanMode = d.scanMode;
       if (d.enabled !== undefined) p.enabled = d.enabled;
       if (d.minChipPx !== undefined) p.minChipPx = d.minChipPx;
       if (d.brightFraction !== undefined) p.brightFraction = d.brightFraction;
       if (d.debug !== undefined) p.debug = d.debug;
+      if (d.roles !== undefined) roles = d.roles;
+      if (!p.enabled) linearReaders.clear();
+      else if (roles) {
+        for (const role of linearReaders.keys()) if (!roles[role]?.enabled) linearReaders.delete(role);
+      }
     },
 
     process(frames: FrameSet): KernelOutput {
@@ -770,24 +888,41 @@ export function createRingKernel(
       const out: KernelFrameOut[] = [];
       let any = false;
       for (const [role, frame] of Object.entries(frames)) {
-        if (!frame) continue;
-        let reader = readers.get(role);
-        if (!reader) readers.set(role, (reader = createRingReader()));
+        if (!frame || (roles && !roles[role]?.enabled)) continue;
+        const rp=roles?.[role];
+        const mode=rp?.scanMode??p.scanMode;
         const mat = frame.mat as Mat<Uint8Array>;
+        const image = {data: mat, width: mat.shape[1] ?? 0, height: mat.shape[0] ?? 0,
+          channels: mat.channels, range: frame.pixelRange};
+        const source={role,seq:frame.seq,seqExact:frame.seqExact,deviceTimestamp:frame.deviceTimestamp,deviceTimestampExact:frame.deviceTimestampExact,width:image.width,height:image.height,scanMode:mode,profileRevision:rp?.profileRevision,profile:rp?.profile};
+        if (mode !== "ring") {
+          let targets = linearReaders.get(role);
+          if (!targets) linearReaders.set(role, targets = new Map());
+          const target = rp?.targetSlot ?? "";
+          const algorithm = rp?.algorithm ?? "adaptive";
+          const revision = JSON.stringify([mode, algorithm, rp?.profileRevision, rp?.imageRevision, frame.originX ?? 0, frame.originY ?? 0]);
+          let context = targets.get(target);
+          if (!context || context.revision !== revision) context = { revision, reader: createLinearGridReader(algorithm) };
+          targets.delete(target);
+          targets.set(target, context);
+          if (targets.size > maxTargetContexts) targets.delete(targets.keys().next().value!);
+          values[role] = {ok:false, reason:"no ring", circle:null, grid:context.reader.read(image, rp?.linearAxis),source:{...source, algorithm}};
+          any = true;
+          continue;
+        }
+        linearReaders.get(role)?.delete(rp?.targetSlot ?? "");
+        let reader = readers.get(role);
+        if (!reader) readers.set(role, reader = createRingReader());
         const read = reader.read(
-          {
-            data: mat,
-            width: mat.shape[1] ?? 0,
-            height: mat.shape[0] ?? 0,
-            channels: mat.channels,
-          },
+          image,
           {
             minChipPx: p.minChipPx > 0 ? p.minChipPx : undefined,
             brightFraction: p.brightFraction,
-            debug: p.debug,
+            debug: rp?.debug??p.debug,
+            packetDecoder: rp?.packetPlugin === "mirror-link" ? decodeRing : undefined,
           },
         );
-        values[role] = read.readout;
+        values[role] = {...read.readout,source};
         if (read.strip)
           out.push({
             name: `strip-${role}`,
@@ -801,6 +936,7 @@ export function createRingKernel(
 
     dispose(): void {
       readers.clear();
+      linearReaders.clear();
     },
   };
 

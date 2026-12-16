@@ -10,7 +10,7 @@
 //   - ack present                   → "clean"  (graceful, hardware-safe)
 //   - no ack, main asked it to stop → "killed" (quit / hung-quiesce timeout)
 //   - no ack, unexpected            → "crash"  (native fault, signal, OOM)
-// spec: docs/spec/windows.md#instances
+// spec: docs/spec/application/windows.md#instances
 
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 

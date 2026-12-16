@@ -35,6 +35,7 @@ export type CapturableContract = Contract & {
     capture_meta: Record<string, Serializable>;
   };
   commands: {
+    quickCapture: ReturnType<typeof captureCommands>["quickCapture"];
     captureShot: Command<{ tag?: number }, void>;
     getCapturePreview: Command<{ resource: string; index?: number }, FramePayload | null>;
     saveCapture: Command<{ path: string; format: string }, void>;

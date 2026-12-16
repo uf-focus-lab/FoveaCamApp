@@ -7,7 +7,7 @@
 // Disparity-scope session — auto-vergence, SPLIT-NODE topology (thin
 // main-thread coordinator: wires the graph, forwards final results).
 // Behavior spec (topology, drag, freeze window, tracker, join, actuation,
-// teardown): docs/spec/disparity-scope.md.
+// teardown): docs/spec/application/disparity-scope.md.
 
 import { defineSession, type ServerSession } from "@orchestrator/runtime";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
@@ -2581,6 +2581,10 @@ export default function disparityScopeSession(
           s.setState("pidOverride", state);
         },
         // Capture — forward to the shared helper (guards live inside it).
+        async quickCapture({ path, preview }) {
+          if (!captureHelper) throw new Error("Capture not ready");
+          return captureHelper.quickCapture(path, preview);
+        },
         async captureShot({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);

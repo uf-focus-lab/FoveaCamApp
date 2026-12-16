@@ -87,6 +87,96 @@ function harness(drainResult: DrainResult | (() => Promise<DrainResult>) = { ok:
 }
 
 describe("WindowManager", () => {
+  it("keeps one telemetry utility when the active app switches and closes", async () => {
+    const { manager, spawned, drain } = harness();
+    manager.ensureWelcome();
+    const telemetry = manager.openTelemetry() as FakeWindow;
+    expect(manager.openTelemetry()).toBe(telemetry);
+    expect(telemetry.focused).toBe(1);
+    expect(drain).not.toHaveBeenCalled();
+    expect(WINDOWS.telemetry.sandbox).toBe(true);
+
+    await manager.openApp("mirror-link");
+    await manager.openApp("manual-control");
+    manager.appWindow()!.close();
+    expect(telemetry.destroyed).toBe(false);
+    expect(manager.open().map(window => window.class)).toEqual(["telemetry", "welcome"]);
+    expect(spawned.filter(window => window.class === "telemetry")).toEqual([telemetry]);
+  });
+
+  it("restores telemetry as a singleton with its stored layout", async () => {
+    const { manager, spawned } = harness();
+    const bounds = { x: 40, y: 60, width: 950, height: 660 };
+    const url = "test://windows/telemetry.html?win=monitor-4";
+    await manager.restore([{ class: "telemetry", bounds, url }]);
+    expect(manager.openTelemetry()).toBe(spawned[0]);
+    expect(spawned[0].desc).toMatchObject({ class: "telemetry", bounds, url, windowId: "monitor-4" });
+  });
+
+  it("reuses the decoder inspection window for each eye and closes both with MirrorLink", async () => {
+    const { manager } = harness();
+    await manager.openApp("mirror-link");
+    const owner = manager.appWindow()!;
+    const left = manager.openDebug("mirror-link", owner, "decoder-left") as FakeWindow;
+    const right = manager.openDebug("mirror-link", owner, "decoder-right") as FakeWindow;
+    expect(left).not.toBe(right);
+    expect(manager.openDebug("mirror-link", owner, "decoder-left")).toBe(left);
+    expect(left.focused).toBe(1);
+    owner.close();
+    expect(left.isDestroyed()).toBe(true);
+    expect(right.isDestroyed()).toBe(true);
+  });
+
+  it("focuses the live tour and its gallery without draining the rig or duplicating windows", async () => {
+    const { manager, drain } = harness();
+    await manager.openApp("multi-fovea");
+    const owner = manager.appWindow() as FakeWindow;
+    const gallery = manager.openDebug("multi-fovea", owner, "gallery") as FakeWindow;
+    expect(new URLSearchParams(gallery.desc.search).get("owner")).toBe(owner.windowId);
+    expect(manager.openDebug("multi-fovea", owner, "gallery")).toBe(gallery);
+    expect(gallery.focused).toBe(1);
+    await manager.openApp("multi-fovea");
+    expect(owner.focused).toBe(1);
+    expect(drain).not.toHaveBeenCalled();
+    owner.close();
+    expect(gallery.isDestroyed()).toBe(true);
+  });
+
+  it("drains, closes app-owned writers, then clears before starting a clean renderer", async () => {
+    const { manager, spawned, drain } = harness();
+    await manager.openApp("manual-control");
+    const old = spawned[0];
+    old.maximized = true;
+    const debug = manager.openDebug("manual-control", old, "capture");
+    const viewer = manager.openViewer("/saved.fcap");
+    await manager.resetApp(old, async (writers) => {
+      expect(drain).toHaveBeenCalledOnce();
+      expect(writers).toEqual([old, debug]);
+      expect(writers.every((writer) => writer.isDestroyed())).toBe(true);
+      expect(manager.appWindow()).toBeNull();
+      expect(manager.isSwitchingApp()).toBe(true);
+    });
+    const fresh = manager.appWindow() as FakeWindow;
+    expect(fresh).not.toBe(old);
+    expect(fresh.desc).toMatchObject({
+      appId: "manual-control",
+      resetLocalPreferences: true,
+      maximized: true,
+    });
+    expect(viewer.isDestroyed()).toBe(false);
+    expect(spawned.map((w) => w.class)).not.toContain("welcome");
+  });
+
+  it("preserves the current app and its preferences when the session is busy", async () => {
+    const { manager, spawned } = harness({ ok: false, reason: "Recording is active" });
+    await manager.openApp("mirror-link");
+    const clear = vi.fn(async () => {});
+    await expect(manager.resetApp(spawned[0], clear)).rejects.toThrow("Recording is active");
+    expect(clear).not.toHaveBeenCalled();
+    expect(manager.appWindow()).toBe(spawned[0]);
+    expect(manager.isSwitchingApp()).toBe(false);
+  });
+
   it("boots to welcome and focuses (not respawns) an existing welcome", () => {
     const { manager, spawned } = harness();
     const first = manager.ensureWelcome();

@@ -10,7 +10,7 @@
 // acquire-then-build unwind discipline). Each app passes config; the app's `acquire`
 // decides which pipes to record and returns a reverse-order `release` closure. The
 // facility owns one throw path: build-after-acquire failure releases and rethrows.
-// spec: docs/spec/capture-recording.md#recording-service
+// spec: docs/spec/orchestration/capture-recording.md#recording-service
 
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -21,6 +21,7 @@ import {
   type RecorderStreamStats,
 } from "@orchestrator/recorder-node";
 import { report } from "./diagnostics.js";
+import { selectedTelemetryTopics, type ExternalTelemetrySelection } from "./external-telemetry.js";
 
 /** The telemetry patch a recording session publishes (the exact shape both
  *  existing controllers already emit — the drop split rides
@@ -57,6 +58,7 @@ export interface RecordingServiceConfig {
    *  stashed by the config for `acquire` to read synchronously. Runs before the
    *  directory exists, so a throw aborts the start leaving no stray dir/advert. */
   prepare?(): Promise<void>;
+  externalTelemetry?: ExternalTelemetrySelection;
   /** Acquire the recordable resources + assemble the node options. Runs only
    *  after `ready()` passed and the container's parent directory exists. MAY throw for an internal
    *  acquire fault — it must unwind its OWN partial state then (the facility's
@@ -69,11 +71,7 @@ export interface RecordingServiceConfig {
   finished(foveaPath: string): void;
   /** Test seam: the recorder node factory (default: the real one). */
   createNode?: (options: RecorderNodeOptions) => RecorderNodeHandle;
-  /** After the node is live + `active` set (e.g. multi-fovea channel sync for
-   *  targets already armed at start). */
   onStarted?(node: RecorderNodeHandle): void;
-  /** After `node.stop()` + release, before the idle telemetry (e.g. multi-fovea
-   *  dts-map clear). */
   onStopped?(): void;
   /** Stats poll interval (ms, default 250). */
   pollMs?: number;
@@ -92,6 +90,8 @@ export interface RecordingService {
 
 export function createRecordingService(config: RecordingServiceConfig): RecordingService {
   let active = false;
+  let starting: Promise<boolean> | null = null;
+  let stopping: Promise<boolean> | null = null;
   let node: RecorderNodeHandle | null = null;
   let acquisition: RecordingAcquisition | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -104,86 +104,107 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
 
   return {
     get active() {
-      return active;
+      return active || starting !== null || stopping !== null;
     },
     get node() {
       return node;
     },
 
     async start(path: string): Promise<boolean> {
-      if (active) return false;
+      if (active || starting || stopping) return false;
       path = path.trim();
       if (path === "") return false;
       // Guard BEFORE mkdir/acquire (refusal leaves no stray dir/advert).
       if (!config.ready()) return false;
-      // Read-at-start seam (compression method): before mkdir, so a config-read
-      // throw aborts with no stray dir/advert.
-      await config.prepare?.();
-      // `path` is the CONTAINER path (`<dir>/<seq>` → `<dir>/<seq>.fcap`, one
-      // file per recording — no per-recording directory); ensure its parent.
-      mkdirSync(dirname(path), { recursive: true });
-
-      const acq = config.acquire(path);
-      // Error-path guard: the acquire refcounted the raw producers;
-      // the native recorder-node build can still throw (worker spawn / broker
-      // connect). A throw before `active = true` would orphan acquired handles
-      // with the controller idle — the deferred cleanup never fires, and a retry
-      // double-refcounts (never unadvertises → camera-exclusivity hazard).
-      // Release symmetrically (reverse order, last release retires) + rethrow.
-      try {
-        node = createNode({
-          id: config.id,
-          path,
-          timestamp: new Date().toISOString(),
-          ...acq.nodeOptions,
-        });
-      } catch (err) {
-        acq.release();
-        node = null;
-        throw err;
-      }
-
-      acquisition = acq;
-      active = true;
-      config.telemetry({ recording_active: true, recordingStreams: {} });
-      pollTimer = setInterval(publishStreams, pollMs);
-      config.onStarted?.(node);
-      return true;
+      const topics = selectedTelemetryTopics(config.externalTelemetry);
+      const external = topics.length && config.externalTelemetry
+        ? { client: config.externalTelemetry.client, topics } : undefined;
+      starting = startRecording(path, external);
+      try { return await starting; }
+      finally { starting = null; }
     },
 
     async stop(): Promise<boolean> {
+      if (starting) await starting.catch(() => false);
+      if (stopping) return stopping;
       if (!active) return false;
-      active = false;
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      const finished = node;
-      // Finalize the container (drains to the producers' latest, writes the mcap
-      // summary/index, terminates the worker, disconnects the pipes) BEFORE
-      // retiring producers.
-      const stats = await node?.stop();
+      stopping = stopRecording();
+      try { return await stopping; }
+      finally { stopping = null; }
+    },
+  };
+
+  async function startRecording(path: string, externalTelemetry: RecorderNodeOptions["externalTelemetry"]): Promise<boolean> {
+    // Read-at-start seam (compression method): before mkdir, so a config-read
+    // throw aborts with no stray dir/advert.
+    await config.prepare?.();
+    // `path` is the CONTAINER path (`<dir>/<seq>` → `<dir>/<seq>.fcap`, one
+    // file per recording — no per-recording directory); ensure its parent.
+    mkdirSync(dirname(path), { recursive: true });
+
+    const acq = config.acquire(path);
+    // Error-path guard: the acquire refcounted the raw producers;
+    // the native recorder-node build can still throw (worker spawn / broker
+    // connect). A throw before `active = true` would orphan acquired handles
+    // with the controller idle — the deferred cleanup never fires, and a retry
+    // double-refcounts (never unadvertises → camera-exclusivity hazard).
+    // Release symmetrically (reverse order, last release retires) + rethrow.
+    try {
+      node = createNode({
+        id: config.id,
+        path,
+        timestamp: new Date().toISOString(),
+        ...acq.nodeOptions,
+        ...(externalTelemetry ? { externalTelemetry } : {}),
+      });
+    } catch (err) {
+      acq.release();
       node = null;
-      // Release the acquisition AFTER the node released its connections (retire
-      // bricks then release raw pipes — last release retires + unadvertises).
+      throw err;
+    }
+
+    acquisition = acq;
+    active = true;
+    config.telemetry({ recording_active: true, recordingStreams: {} });
+    pollTimer = setInterval(publishStreams, pollMs);
+    config.onStarted?.(node);
+    return true;
+  }
+
+  async function stopRecording(): Promise<boolean> {
+    active = false;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    const finished = node;
+    // Finalize the container (drains to the producers' latest, writes the mcap
+    // summary/index, terminates the worker, disconnects the pipes) BEFORE
+    // retiring producers.
+    let stats;
+    try {
+      stats = await finished?.stop();
+    } finally {
+      node = null;
+      // Release after the node released its connections.
       acquisition?.release();
       acquisition = null;
       config.onStopped?.();
       config.telemetry({ recording_active: false, recordingStreams: {} });
-      // A wedged/failed finalize left a crash-shape container on disk. Surface it
-      // through the process-wide error path (→ renderer error tray) and DO NOT
-      // auto-open the viewer on a truncated file. A clean finalize auto-opens the
-      // viewer.
-      if (finished && stats?.truncated) {
-        report(
-          config.id,
-          `recording finalize did not complete — "${finished.filePath}" is truncated ` +
-            `(not auto-opened; the container may be incomplete)`,
-        );
-      } else if (finished) {
-        config.finished(finished.filePath);
-      }
-      return true;
-    },
-  };
+    }
+    // A wedged/failed finalize left a crash-shape container on disk. Surface it
+    // through the process-wide error path (→ renderer error tray) and DO NOT
+    // auto-open the viewer on a truncated file. A clean finalize auto-opens the
+    // viewer.
+    if (finished && stats?.truncated) {
+      report(
+        config.id,
+        `recording finalize did not complete — "${finished.filePath}" is truncated ` +
+          `(not auto-opened; the container may be incomplete)`,
+      );
+    } else if (finished) {
+      config.finished(finished.filePath);
+    }
+    return true;
+  }
 }

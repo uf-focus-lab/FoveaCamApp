@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Camera hardware-trigger mode config (docs/spec/disparity-scope.md
+// Camera hardware-trigger mode config (docs/spec/application/disparity-scope.md
 // §trigger-sync): flips a leased camera between free-run and
 // FrameStart-triggered capture. Pure over the `CameraLease` seam, so it
 // unit-tests with a fake lease (camera-trigger.test.ts).
@@ -13,7 +13,7 @@ import type { CameraLease } from "./registry.js";
 
 /** GenICam names for a lease's trigger input + strobe output — camera-model
  *  specific. Defaults follow the FLIR Blackfly S line map AND the V0.1
- *  controller board (docs/hardware/rig.md §Cameras, `firmware/include/Board.h`),
+ *  controller board (docs/spec/controller/rig.md §Cameras, `firmware/include/Board.h`),
  *  which cables all four lines of every camera (C, L and R) 1:1 through
  *  `J_CAMn`:
  *

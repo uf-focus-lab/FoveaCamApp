@@ -4,7 +4,10 @@
 // main forwards each window's `enter/leave-full-screen` via
 // `foveaBridge.onFullscreenChange`, and the chrome adjusts the
 // traffic-light inset + drag regions on BOTH transitions.
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
+import { demoChromeHeight, demoChromeMode } from "../ui/window-chrome";
+import WindowChrome from "../ui/WindowChrome.vue";
+import AgentSettingsPanel from "./AgentSettingsPanel.vue";
 import { overlay } from "./Overlay.vue";
 
 const props = defineProps<{
@@ -14,6 +17,7 @@ const props = defineProps<{
    *  Default OFF — the title is then part of the draggable chrome, so the
    *  bar stays usable for OS window management. */
   homeButton?: boolean;
+  hideAgent?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -37,8 +41,12 @@ function getRect(): Partial<DOMRect> {
   );
 }
 
+const demoChrome = inject(demoChromeMode, undefined);
 const rect = ref<Partial<DOMRect>>(getRect());
 const fullscreen = ref(false);
+const agentPanelOpen = ref(false);
+const agentEnabled = ref(false);
+let disposeAgentStatus: (() => void) | undefined;
 
 // Base bar height when the Window Controls Overlay reports nothing usable.
 const BASE_HEIGHT = 40;
@@ -49,11 +57,11 @@ const BASE_HEIGHT = 40;
 // `|| BASE_HEIGHT`. Full screen → fixed base height, full-width (no
 // traffic-light reserve). Windowed → overlay height (`|| BASE_HEIGHT` so a
 // transient 0 during the transition falls back) plus its top offset.
-const height = computed(() =>
-  fullscreen.value
-    ? BASE_HEIGHT
-    : (rect.value?.height || BASE_HEIGHT) + (rect.value?.top ?? 0),
-);
+const height = computed(() => {
+  if (demoChrome === "content") return 0;
+  if (demoChrome === "toolbar") return demoChromeHeight;
+  return fullscreen.value ? BASE_HEIGHT : (rect.value?.height || BASE_HEIGHT) + (rect.value?.top ?? 0);
+});
 
 watch(height, (h) => emit("height", h), { immediate: true });
 
@@ -66,6 +74,7 @@ const leftInset = computed(() =>
 );
 
 function style(): Record<string, string> {
+  if (demoChrome) return { height: height.value + "px", fontSize: demoChromeHeight * 0.4 + "px" };
   // Full screen: fixed base height, full-width, no top reserve (same guard as
   // the `height` computed). Windowed: overlay geometry, with `|| BASE`
   // so a transient 0 during the transition doesn't collapse the bar.
@@ -102,6 +111,8 @@ function refreshSoon() {
 }
 
 onMounted(() => {
+  window.foveaBridge?.getAgentStatus().then(s => { agentEnabled.value = s.enabled; });
+  disposeAgentStatus = window.foveaBridge?.onAgentStatus(s => { agentEnabled.value = s.enabled; });
   window.addEventListener("resize", onResize);
   (navigator as any).windowControlsOverlay?.addEventListener?.(
     "geometrychange",
@@ -113,6 +124,7 @@ onMounted(() => {
   });
 });
 onUnmounted(() => {
+  disposeAgentStatus?.();
   window.removeEventListener("resize", onResize);
   (navigator as any).windowControlsOverlay?.removeEventListener?.(
     "geometrychange",
@@ -122,35 +134,26 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="title-bar" :style="style()">
-    <div class="draggable" :style="{ width: leftInset + 'px' }"></div>
-    <div
-      class="title"
-      :class="props.homeButton ? 'home-button' : 'draggable'"
-      @click="props.homeButton && emit('back-to-home')"
-    >
-      {{ title }}
-    </div>
-    <!-- The subtitle joins the draggable chrome. The class must sit on the
-         real elements — a `<template>` renders nothing, so a class on it is
-         silently dropped, which would leave the subtitle area non-draggable. -->
-    <template v-if="subtitle">
-      <div class="connector draggable">-</div>
-      <div class="subtitle draggable">{{ subtitle }}</div>
+  <WindowChrome
+    v-if="demoChrome !== 'content'"
+    class="title-bar"
+    :native="!demoChrome"
+    :style="style()"
+    :title="demoChrome ? '' : title"
+    :subtitle="demoChrome ? undefined : subtitle"
+    :left-inset="demoChrome ? 0 : leftInset"
+    :home-button="!demoChrome && props.homeButton"
+    @back-to-home="emit('back-to-home')"
+  >
+    <button v-if="!hideAgent" class="agent-toggle" :class="{ enabled: agentEnabled }" title="Agent API settings" aria-label="Agent API settings" :aria-expanded="agentPanelOpen" @click="agentPanelOpen = !agentPanelOpen">Agent {{ agentEnabled ? '●' : '○' }}</button>
+    <slot />
+    <template #overlay>
+      <AgentSettingsPanel v-if="agentPanelOpen" @close="agentPanelOpen = false" />
+      <div class="overlay" v-show="overlay?.overlay">
+        <component :is="overlay?.overlay" @exit="overlay = null"></component>
+      </div>
     </template>
-    <div class="draggable" style="width: 0; flex-grow: 1"></div>
-    <!-- Actions slot: right-aligned window-level controls (record/capture in
-         app windows, snapshot controls in the profiler). Explicitly no-drag
-         so slotted buttons stay clickable while the bar remains draggable
-         via the .draggable strips; empty slot = today's look. -->
-    <div class="slot">
-      <slot></slot>
-    </div>
-    <div class="draggable" style="width: 1ch"></div>
-    <div class="overlay" v-show="overlay?.overlay">
-      <component :is="overlay?.overlay" @exit="overlay = null"></component>
-    </div>
-  </div>
+  </WindowChrome>
 </template>
 
 <style lang="scss" scoped>
@@ -159,76 +162,8 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  user-select: none;
-  background-color: var(--bg-chrome);
-  border-bottom: 1px solid var(--bg-app);
-  flex-wrap: nowrap;
-  overflow: visible;
-  box-sizing: border-box;
 
-  .draggable {
-    -webkit-app-region: drag;
-    height: 100%;
-    margin: 0;
-  }
-
-  .title {
-    color: var(--text);
-    position: relative;
-    padding: 0.2ch 0.8ch;
-    border-radius: 0.4ch;
-
-    // Non-home-button titles join the draggable chrome, but stay
-    // content-sized — .draggable's height:100% is for the strip spacers and
-    // would pin the label to the top of the bar.
-    &.draggable {
-      height: auto;
-    }
-
-    // Back-to-home affordance only when opted in (app windows). No hover
-    // tooltip in any case; non-home-button titles are draggable chrome.
-    &.home-button:hover {
-      cursor: pointer;
-      background-color: var(--border);
-    }
-
-    &.home-button:active {
-      outline: 2px solid var(--accent);
-    }
-  }
-
-  // Connector + subtitle are draggable chrome (system window drag). No
-  // `pointer-events: none` on the connector — the app-region hit-test needs
-  // events to land on the element. They keep .draggable's full bar height
-  // (maximizes the grab area) and center their text vertically themselves.
-  .connector {
-    color: var(--text-faint);
-    &.draggable {
-      display: flex;
-      align-items: center;
-    }
-  }
-
-  .subtitle {
-    color: var(--text-dim);
-    padding: 0 0.5ch;
-    &.draggable {
-      display: flex;
-      align-items: center;
-    }
-  }
-
-  .slot {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 1ch;
-    height: 100%;
-    -webkit-app-region: no-drag;
-  }
+  .agent-toggle { font: inherit; font-size: 12px; color: var(--text-dim); background: transparent; border: 1px solid var(--border); border-radius: 4px; padding: 3px 7px; cursor: pointer; &.enabled { color: var(--accent); } }
 
   .overlay {
     position: absolute;

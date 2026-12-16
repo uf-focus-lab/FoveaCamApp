@@ -311,10 +311,6 @@ function settleMsOf(key: string): number {
   const v = tripleDocs.value[key]?.settle_time_us;
   return typeof v === "number" ? v / 1000 : 0;
 }
-/** Write a triple's settle hold: 0/blank CLEARS the field (no hold), >0 stores
- *  it in µs — other fields ride along untouched on re-persist. Applies at the
- *  NEXT multi-fovea session start (config docs are per-instance; the drawer
- *  slider is the live override for a running session). */
 function setSettleMs(key: string, ms: number) {
   const doc = tripleDocs.value[key];
   if (!doc) return;
@@ -983,7 +979,7 @@ onUnmounted(() => {
             </span>
           </label>
 
-          <label class="row" title="Trigger hold after the round-robin switches streams, before exposure. Applies at the next Multi-Fovea session; the drawer slider overrides live.">
+          <label class="row" title="Trigger delay after a stream switch in Manual Control and Disparity Scope. Applies next session.">
             <span class="label">Settle time</span>
             <span class="field">
               <span v-if="settleMsOf(selectedTripleKey) === 0" class="none-hint"

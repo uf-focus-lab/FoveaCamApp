@@ -8,7 +8,7 @@
 // dragged-position preservation, edge-path geometry) + the report rate. The
 // graph fills its profiler tab (no separate resizable-height block).
 // Vue/DOM/cytoscape-free, unit-tested.
-// spec: docs/spec/profiler-graph.md#interactions
+// spec: docs/spec/orchestration/profiler-graph.md#interactions
 
 import { ZOOM_MIN, ZOOM_MAX } from "./graph-viewport";
 

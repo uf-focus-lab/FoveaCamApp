@@ -8,7 +8,7 @@
 // Generic native PORT/PIPE substrate: bricks expose named TYPED ports as JS
 // handles; `outPort.pipe(inPort, opts?)` connects two native C++ threads and
 // returns a Link with probe()/release(). Link types: latest / fifo / ring.
-// spec: docs/spec/core-port-pipe.md
+// spec: docs/spec/orchestration/core-port-pipe.md
 
 #include <atomic>
 #include <functional>
@@ -45,7 +45,7 @@ struct LinkStats {
   bool open = false;
   // Latest links only: does the channel slot currently pin a payload? True only
   // between a write and its readout.
-  // spec: docs/spec/core-port-pipe.md#leaky-retention
+  // spec: docs/spec/orchestration/core-port-pipe.md#leaky-retention
   bool held = false;
 };
 
@@ -103,11 +103,13 @@ template <typename P> class LinkImpl : public Link {
   // the Stream fan-out treats as this subscriber's exit — never a crash.
   class Sub : public Subscriber<P> {
   public:
-    Sub(::Stream<P> *stream, LinkImpl *link)
-        : Subscriber<P>(stream), link_(link) {}
-    ~Sub() { this->close(); }
+    explicit Sub(LinkImpl *link) : link_(link) {}
 
   protected:
+    void onClose(const TracedError::Ptr &) noexcept override {
+      link_->closeChannel();
+    }
+
     void push(const P &item) override {
       if (!item)
         return;
@@ -154,9 +156,14 @@ public:
     }
     // Subscribe BEFORE the delivery thread starts: a subscription on a
     // terminated stream closes immediately — deliver() then exits at once.
-    sub_ = std::make_unique<Sub>(stream, this);
-    open_.store(sub_->state.snapshot().isActive(), std::memory_order_release);
-    thread_ = std::thread([this] { deliver(); });
+    sub_ = subscribeTo<Sub>(stream, this);
+    open_.store(sub_->wasAccepted(), std::memory_order_release);
+    try {
+      thread_ = std::thread([this] { deliver(); });
+    } catch (...) {
+      closeChannel(); // unblock FIFO push before the subscription unwinds
+      throw;
+    }
   }
   ~LinkImpl() override { release(); }
 
@@ -194,7 +201,7 @@ public:
     unregisterLink(this); // topology edge retires FIRST (probe-safe)
     open_.store(false, std::memory_order_release);
     // Close the channel BEFORE unsubscribing (close-first discipline).
-    // spec: docs/spec/core-port-pipe.md#teardown
+    // spec: docs/spec/orchestration/core-port-pipe.md#teardown
     closeChannel();
     sub_.reset(); // Subscriber::close → eject/drain discipline
     if (thread_.joinable())
@@ -207,7 +214,7 @@ private:
   /** Close the channel (idempotent). Shared by release() and EVERY deliver()
    *  exit path — a channel left open on a dead delivery thread deadlocks the
    *  producer (FIFO backpressure inside the stream mutex) or black-holes it
-   *  (latest/ring). spec: docs/spec/core-port-pipe.md#teardown */
+   *  (latest/ring). spec: docs/spec/orchestration/core-port-pipe.md#teardown */
   void closeChannel() {
     switch (type) {
     case LinkOptions::Type::Latest:
@@ -228,7 +235,7 @@ private:
       switch (type) {
       case LinkOptions::Type::Latest: {
         // `take` moves the slot out; reset after delivery so nothing pins the
-        // last payload. spec: docs/spec/core-port-pipe.md#leaky-retention
+        // last payload. spec: docs/spec/orchestration/core-port-pipe.md#leaky-retention
         P dst = nullptr;
         while (true)
           if (leaky_->take(dst, /*wait=*/true) && dst) {
@@ -277,7 +284,7 @@ private:
   typename Threading::FIFO<P>::Ptr fifo_;
   typename Threading::Ring<P>::Ptr ring_;
 
-  std::unique_ptr<Sub> sub_;
+  Subscription<Sub> sub_;
   std::thread thread_;
   std::atomic<uint64_t> written_{0};
   std::atomic<uint64_t> delivered_{0};

@@ -9,7 +9,7 @@
 // async drain (idle() resolves only after every cleanup ran) and stale-async safety
 // (a superseded activation releases everything it acquires; a re-activation
 // serializes behind the prior drain). Built on the session-resources primitives.
-// spec: docs/spec/orchestrator-runtime.md#resource-session
+// spec: docs/spec/orchestration/orchestrator-runtime.md#resource-session
 
 import { defineSession, type ServerSession, type SessionDefinition } from "./runtime.js";
 import type { Contract } from "@lib/orchestrator/protocol";

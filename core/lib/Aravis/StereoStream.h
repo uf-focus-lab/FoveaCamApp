@@ -9,7 +9,7 @@
 // Two input modes chosen at CONSTRUCTION (latest-wins OwnedFrame taps, or a
 // PairStream record tap over exposure pairs); output is CV_32F disparity in
 // full-res LEFT-frame pixel units, timestamps forwarded from the LEFT frame
-// (never re-stamped). spec: docs/spec/core-frame-bricks.md#stereo
+// (never re-stamped). spec: docs/spec/orchestration/core-frame-bricks.md#stereo
 
 #include <atomic>
 #include <cmath>
@@ -151,11 +151,11 @@ protected:
     auto rch = kind_.make();
     { *leftCh_.ref() = lch; }
     { *rightCh_.ref() = rch; }
-    leftPub_ = std::make_unique<TapPublisher>(left_.get(), lch);
-    rightPub_ = std::make_unique<TapPublisher>(right_.get(), rch);
+    leftPub_ = subscribeTo<TapPublisher>(left_.get(), lch);
+    rightPub_ = subscribeTo<TapPublisher>(right_.get(), rch);
     // A terminated source refuses the subscription (state closed immediately).
-    if (!leftPub_->state.snapshot().isActive() ||
-        !rightPub_->state.snapshot().isActive())
+    if (!leftPub_->wasAccepted() ||
+        !rightPub_->wasAccepted())
       throw std::runtime_error("stereo chain source stream already terminated");
   }
 
@@ -240,17 +240,15 @@ private:
   // the pair brick's keep-alive (+ any other subscriber), never moved-from here.
   class RecordSink : public Subscriber<PairBatch::Ptr> {
   public:
-    RecordSink(::Stream<PairBatch::Ptr> *producer,
-               std::shared_ptr<RecordChannel> ch)
-        : Subscriber<PairBatch::Ptr>(producer), ch_(std::move(ch)) {}
-    ~RecordSink() { close(); }
-    void close(bool unsubscribe = true, TracedError::Ptr err = nullptr) override {
-      Subscriber<PairBatch::Ptr>::close(unsubscribe, err);
+    explicit RecordSink(std::shared_ptr<RecordChannel> ch)
+        : ch_(std::move(ch)) {}
+
+  protected:
+    void onClose(const TracedError::Ptr &) noexcept override {
       if (ch_)
         ch_->close(); // downstream read() throws EOS-equivalent (false) → stop
     }
 
-  protected:
     void push(const PairBatch::Ptr &b) override {
       if (!b || !ch_)
         return;
@@ -267,9 +265,9 @@ private:
       throw std::runtime_error("stereo paired: no pair source");
     auto ch = std::make_shared<RecordChannel>(kPairedRecordCap);
     { *recCh_.ref() = ch; }
-    recSub_ = std::make_unique<RecordSink>(pairSource_.get(), ch);
+    recSub_ = subscribeTo<RecordSink>(pairSource_.get(), ch);
     // A terminated pair brick refuses the subscription (state closed at once).
-    if (!recSub_->state.snapshot().isActive())
+    if (!recSub_->wasAccepted())
       throw std::runtime_error("stereo paired source stream already terminated");
   }
 
@@ -483,8 +481,8 @@ private:
 
   Threading::Guard<TapChannel::Ptr> leftCh_{nullptr};
   Threading::Guard<TapChannel::Ptr> rightCh_{nullptr};
-  std::unique_ptr<TapPublisher> leftPub_;  // exists only while active
-  std::unique_ptr<TapPublisher> rightPub_;
+  Subscription<TapPublisher> leftPub_;  // exists only while active
+  Subscription<TapPublisher> rightPub_;
   OwnedFrame::Ptr lastRight_; // retained newest right frame (brick thread only)
 
   // stereo-paired-inputs: the paired-mode input (unused in latest-wins mode).
@@ -492,7 +490,7 @@ private:
   const PairSource pairSource_{};  // shared: keeps the pair brick alive
   const std::string pairFrom_;     // pair node id (topology input edge)
   Threading::Guard<std::shared_ptr<RecordChannel>> recCh_{nullptr};
-  std::unique_ptr<RecordSink> recSub_; // exists only while active (paired mode)
+  Subscription<RecordSink> recSub_; // exists only while active (paired mode)
 
   Meter::ThreadMeter meter_; // single writer = this brick's thread
   cv::Mat leftGray_, rightGray_, disp16_, dispF32_; // reused buffers (this thread)

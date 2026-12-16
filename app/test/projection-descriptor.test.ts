@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   PANE_CODEC_VERSION,
   paneLabel,
+  paneFromDescriptor,
   parseDragPayload,
   parsePane,
   parsePaneObject,
@@ -162,5 +163,21 @@ describe("helpers", () => {
   });
   it("freshPaneId yields distinct ids", () => {
     expect(freshPaneId()).not.toBe(freshPaneId());
+  });
+});
+
+describe("raster presentation", () => {
+  it("retains inversion through projection open and drag without altering its source", () => {
+    const pane = paneFromDescriptor({ ...pipePane, invert: true });
+    expect(parsePane(serializePane(pane))).toEqual(pane);
+    const drag = { pane, srcWindowId: "main", origin: "app" as const };
+    expect(parseDragPayload(serializeDragPayload(drag))).toEqual(drag);
+    expect(pane.source).toEqual(pipePane.source);
+    expect(pane.invert).toBe(true);
+  });
+
+  it("ignores malformed inversion hints and preserves legacy panes", () => {
+    expect(parsePaneObject({ ...pipePane, invert: "true" })).toEqual(pipePane);
+    expect(parsePane(serializePane(pipePane))).toEqual(pipePane);
   });
 });

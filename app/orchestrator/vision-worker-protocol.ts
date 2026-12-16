@@ -9,9 +9,10 @@
 // loop, and posts RESULTS + derived DISPLAY frames back (never touching the broker/gate).
 // Fork-independent — numbers only + transferred ArrayBuffers, imports neither core nor the
 // frame transport, so it compiles into both the main bundle and the worker.
-// spec: docs/spec/vision.md#vision-worker
+// spec: docs/spec/orchestration/vision.md#vision-worker
 
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
+import type { CheckerCapture } from "@lib/checker-decoder.js";
 
 /** Pipe role, kernel-defined. The camera-triple kernels use "L"/"C"/"R";
  *  generic kernels name their inputs (template-match: "needle"/"haystack" —
@@ -55,7 +56,19 @@ export type VisionParams = { kind: "params"; params: Record<string, unknown> };
 /** Terminate the poll loop + close the readers (worker exits). */
 export type VisionStop = { kind: "stop" };
 
-export type VisionWorkerIn = VisionInit | VisionParams | VisionStop;
+/** Optical decoder credit: the orchestrator finished consuming the oldest pending result. */
+export type VisionResultAck = { kind: "result-ack"; hostServiceMs?: number; requestFullLayout?: true };
+
+export type VisionCheckerCaptureRequest = {
+  kind: "checker-capture";
+  requestId: number;
+  role: string;
+  contextId: string;
+  seqExact?: string;
+};
+
+export type VisionWorkerIn = VisionInit | VisionParams | VisionStop | VisionResultAck |
+  VisionCheckerCaptureRequest;
 
 /** One derived display frame the worker produced (e.g. disparity heatmap,
  *  sliced view). `buffer` is TRANSFERRED (neutered on the worker side) — the
@@ -81,6 +94,8 @@ export type VisionResult = {
   /** Session-specific scalar results (verge error, match rects/scores, bbox…). */
   values: Record<string, unknown>;
   frames: DerivedFrame[];
+  /** Ask the host to return its unpack and result callback time with the ACK. */
+  timeHostService?: true;
 };
 
 /** Non-fatal worker diagnostic (surfaced to `diagnostics.report` on main). */
@@ -90,4 +105,10 @@ export type VisionError = { kind: "error"; message: string };
  *  `WorkloadSnapshot` the host serves via a native-probe source. */
 export type VisionStats = { kind: "stats"; workload: WorkloadSnapshot };
 
-export type VisionWorkerOut = VisionResult | VisionError | VisionStats;
+export type VisionCheckerCapture = {
+  kind: "checker-capture";
+  requestId: number;
+  sample: CheckerCapture | null;
+};
+
+export type VisionWorkerOut = VisionResult | VisionError | VisionStats | VisionCheckerCapture;

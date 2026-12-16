@@ -5,10 +5,12 @@
 // -------------------------------------------------------
 import {
   app,
+  clipboard,
   BrowserWindow,
   crashReporter,
   dialog,
   Menu,
+  screen,
   shell,
   ipcMain,
   utilityProcess,
@@ -17,12 +19,16 @@ import {
 } from "electron";
 import {
   OrchestratorInstances,
-  type InstanceKind,
   type InstanceProc,
   type InstanceView,
 } from "./orchestrator-instances";
 import type { OrchestratorDownReport } from "./orchestrator-exit";
+import { createInstanceCaptureSpool } from "./instance-capture-spool";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
+import { UtilityHttpServer } from "./utility-http";
+import { registerTelemetryWindowIpc } from "./telemetry-window-ipc";
+import { AgentInstanceRequests, AgentMainExecution, isTrustedAgentURL, agentCliStartup, withoutAgentCliOptions } from "./agent-integration";
+import { AgentError, type AgentEnableOptions } from "../lib/agent/types";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import os from "node:os";
@@ -48,14 +54,17 @@ import {
   type TeleCanvasStatus,
   type TeleCanvasTarget,
 } from "@lib/telecanvas";
-import { reviver } from "@lib/store-codec";
+import { reviver, wireDecode, wireEncode } from "@lib/store-codec";
+import { DEFAULT_TELEMETRY_CONFIG } from "@lib/telemetry/types";
+import { attachInstanceTelemetry } from "@lib/telemetry/instance";
+import { loadTelemetrySettings, planTelemetrySettings } from "@lib/telemetry/settings";
 import { StoreMain } from "./store-main";
 import { migrateStoreOnBoot } from "./store-migrate";
 import type { StoreClientMessage } from "@lib/store-proxy";
 import type { AppConfig } from "@lib/config";
 import { getIcon } from "./util";
-import { startOpenFileServer, type OpenFileServer } from "./open-file-server";
 import { resolveDefaultSavePath, validateWritablePath } from "@lib/util/fs";
+import { createSaveRun } from "@lib/save-run";
 import {
   WindowManager,
   type ManagedWindow,
@@ -66,7 +75,7 @@ import {
   planFromManifest,
   saveManifest,
 } from "./window-manifest";
-import { APPS, appById, WINDOWS, type AppMeta } from "@lib/windows";
+import { APPS, appById, allEntries, isDecoderInspectorLayout, isDecoderInspectorWindow, resolveDecoderInspectorSize, WINDOWS, type AppMeta, type DecoderInspectorFit, type DecoderInspectorLayout } from "@lib/windows";
 import type { InvokeChannels, PushChannels, SendChannels } from "./bridge";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -113,7 +122,7 @@ app.commandLine.appendSwitch("disable-features", "SkiaGraphite");
 // orchestrator owns core/Aravis/OpenCV). Must run before app-ready + any child
 // fork; redirect Chromium's own `crashDumps` key FIRST (distinct from our
 // `crash-logs` ring dir) so the reporter picks up the stable userData path.
-// spec: docs/spec/windows.md#crash-diagnostics
+// spec: docs/spec/application/windows.md#crash-diagnostics
 const CRASH_DUMPS_DIR = path.join(DATA, "crash-dumps");
 const CRASH_LOGS_DIR = path.join(DATA, "crash-logs");
 try {
@@ -170,6 +179,7 @@ function customizeApp() {
       ...launchable.filter((a) => a.group === "calibration").map(appItem),
       { type: "separator" },
       ...launchable.filter((a) => a.group === "utility").map(appItem),
+      { label: "Telemetry", click: () => manager.openTelemetry() },
     ],
   };
   const isMac = process.platform === "darwin";
@@ -320,7 +330,7 @@ function handleSender<K extends keyof InvokeChannels>(
 // One `StoreMain` owns the cache + fs + broadcast; renderer windows reach it via
 // these IPC channels, instances + probe via their parentPort (wired in
 // `forkInstance` / `spawnProbe`).
-// spec: docs/spec/windows.md#config-store
+// spec: docs/spec/application/windows.md#config-store
 const storeMain = new StoreMain((wc, path, value) => pushTo(wc, "store:changed", path, value));
 handleSender("store:read", (wc, path, fallback) => storeMain.read(wc, path, fallback));
 handle("store:read-once", (path, fallback) => storeMain.readOnce(path, fallback));
@@ -386,9 +396,17 @@ handle("fs:read-text", async (file) => {
 // mirror that logic here and `foveaBridge` (preload-bridge.ts) forwards to it
 // over IPC.
 handle("save-path:resolve", (segments) => path.resolve(...segments));
-handle("save-path:resolve-default", (directory, base) =>
-  resolveDefaultSavePath(directory, base),
-);
+// Bind once at spawn, never by app name or whichever instance is currently
+// active. A closing preview can only update its own sub-app's run.
+const saveRuns = new Map<string, ReturnType<typeof createSaveRun>>();
+function saveRunFor(sender: Electron.WebContents) {
+  const windowId = windowIdBySender.get(sender.id);
+  const run = windowId && saveRuns.get(windowId);
+  if (!run) throw new Error("No active save run for this window");
+  return run;
+}
+handleSender("save-run:read", (sender, base) => saveRunFor(sender).readSaveRun(base));
+handleSender("save-run:commit", (sender, change) => saveRunFor(sender).commitSaveRun(change));
 handle("fs:exists", (p) => existsSync(p));
 handle("fs:validate-writable", (p) => validateWritablePath(p));
 handle("perf-snapshot:write", async (content) => {
@@ -438,7 +456,7 @@ handle("crash:reveal", (file) => {
 // The registry (`orchestrator-instances.ts`, Electron-free + unit-tested) owns
 // the typed table + ≤1-hardware gate; the fork/port/janitor wiring is injected
 // below. Main brokers a direct MessagePort renderer↔instance.
-// spec: docs/spec/windows.md#instances
+// spec: docs/spec/application/windows.md#instances
 let registry!: OrchestratorInstances;
 let drainSeq = 0;
 // Per-instance window:drain resolvers (the switch busy-check) — keyed by
@@ -448,6 +466,7 @@ const instanceDrains = new Map<string, Map<number, (r: { ok: boolean; reason?: s
 // windowId → its live webContents, so the registry's `notifyDown` can push a
 // crash report to a dying instance's OWNED windows only.
 const webContentsByWindowId = new Map<string, Electron.WebContents>();
+const pendingLocalPreferenceResets = new WeakSet<Electron.WebContents>();
 // instanceId → its last down report, so a profiler that connects AFTER its
 // bound instance already died still gets the typed frozen banner (the connect
 // broker replays it — the profiler never re-attaches to another instance).
@@ -511,7 +530,7 @@ function writeCrashLog(id: string, text: string): string | undefined {
 // MEMS controller, stop every camera (also clearing TLParamsLocked). One run
 // covers everything armed by the dead orchestrator — dedupe concurrent triggers
 // (unexpected-exit racing the quit path).
-// spec: docs/spec/windows.md#quiescence
+// spec: docs/spec/application/windows.md#quiescence
 let janitorRun: Promise<void> | null = null;
 function ensureJanitor(reason: string): Promise<void> {
   janitorRun ??= runJanitor(reason).finally(() => {
@@ -549,7 +568,7 @@ function runJanitor(reason: string): Promise<void> {
 //   │   └─ janitor       (utilityProcess.fork — one-shot, on orch death)
 //   └─ watchdog (detached, ELECTRON_RUN_AS_NODE — OUTLIVES main)
 //
-// spec: docs/spec/windows.md#quiescence
+// spec: docs/spec/application/windows.md#quiescence
 const watchdogStatePath = path.join(DATA, `watchdog-${process.pid}.json`);
 let watchdogSpawned = false;
 
@@ -643,7 +662,7 @@ async function waitUntil(pred: () => boolean, timeoutMs: number): Promise<void> 
 /** Fork + wire ONE orchestrator instance (the registry's `fork` dep). Routes
  *  the instance's ack / drain-result / recording-finished / exit back to the
  *  registry + window manager. `id` scopes the per-instance drain map. */
-function forkInstance(id: string, kind: InstanceKind): InstanceProc {
+function forkInstance(id: string): InstanceProc {
   const entry = path.join(DIR, "orchestrator.js");
   const forkTs = Date.now();
   // The orchestrator (and ONLY the orchestrator — janitor/probe/viewer/
@@ -651,18 +670,27 @@ function forkInstance(id: string, kind: InstanceKind): InstanceProc {
   // buffer can keep its last output for the crash report. Every chunk is tee'd
   // faithfully (unbuffered, in order) straight through to this parent's
   // stdout/stderr, so the dev-terminal experience is unchanged.
-  const proc = utilityProcess.fork(entry, [], {
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      // Each instance reads/writes the same config store as the renderer.
-      FOVEA_DATA_PATH: DATA,
-      // Boot-span baseline — stamped as close to `fork()` as possible
-      // so `index.ts` can measure fork -> first-useful-work timing per instance.
-      FOVEA_FORK_TS: String(forkTs),
-      FOVEA_INSTANCE_KIND: kind,
-    },
-  });
+  const spool = createInstanceCaptureSpool(error =>
+    console.error(`Orchestrator ${id} capture spool cleanup failed:`, error));
+  const proc = (() => {
+    try {
+      return utilityProcess.fork(entry, [], {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          // Each instance reads/writes the same config store as the renderer.
+          FOVEA_DATA_PATH: DATA,
+          FOVEA_CHECKER_SPOOL: spool.path,
+          // Stamp the fork baseline used by the orchestrator boot spans.
+          FOVEA_FORK_TS: String(forkTs),
+          FOVEA_INSTANCE_ID: id,
+        },
+      });
+    } catch (error) {
+      spool.dispose();
+      throw error;
+    }
+  })();
   // Per-instance ring: keep the last ~256 lines / 64 KiB of interleaved stdout+
   // stderr (crash diagnostics). Tee each raw chunk to the matching parent stream
   // FIRST so the terminal sees exactly the child's bytes.
@@ -677,7 +705,10 @@ function forkInstance(id: string, kind: InstanceKind): InstanceProc {
   // Config-store client: route this instance's `store:*` parentPort messages to
   // the MAIN authority; detach on exit.
   const store = storeMain.attachProcess((m) => proc.postMessage(m));
+  const telemetry = attachInstanceTelemetry(utilityServer.store, id, message => proc.postMessage(message));
   proc.on("message", (data: unknown) => {
+    if (agentRequests.receive(id, data)) return;
+    if (telemetry.receive(data)) return;
     const msg = data as {
       type?: string;
       id?: number;
@@ -694,8 +725,7 @@ function forkInstance(id: string, kind: InstanceKind): InstanceProc {
       registry.onAck(id);
       return;
     }
-    // Auto-open: a recorder node finalized a container — surface it in a
-    // STANDALONE viewer window (one per file; the window does its own playback).
+    // Open each finalized recording in its viewer window.
     if (msg?.type === "recording:finished") {
       if (typeof msg.path === "string" && msg.path) manager.openViewer(msg.path);
       return;
@@ -705,13 +735,15 @@ function forkInstance(id: string, kind: InstanceKind): InstanceProc {
     map?.get(msg.id)?.({ ok: !!msg.ok, reason: msg.reason });
     map?.delete(msg.id);
   });
-  proc.on("exit", (code) => {
+  spool.watchExit(proc, (code) => {
     console.warn(`Orchestrator instance ${id} exited:`, code);
+    telemetry.dispose();
     store.detach();
     // Registry classifies (ack-based), janitors non-clean paths, surfaces the
     // down report to owned windows, and re-attempts the hardware-clear gate.
     // `notifyDown` runs synchronously inside this call and reads `instanceLogs`,
     // so the ring must still be present here — drop it only AFTER onExit.
+    agentRequests.rejectInstance(id);
     registry.onExit(id, code ?? null);
     instanceLogs.delete(id);
     // A dead instance has nothing left to drain — unblock any switch waiting on
@@ -858,7 +890,7 @@ function drainSessions(): Promise<{ ok: boolean; reason?: string }> {
   const cur = registry.currentHardware();
   if (!cur) return Promise.resolve({ ok: true });
   return drainInstance(cur).then((result) => {
-    if (result.ok) registry.teardown(cur.id, "app switch");
+    if (result.ok) registry.teardown(cur.id);
     return result;
   });
 }
@@ -992,13 +1024,12 @@ ipcMain.on("viewer:close-confirmed" satisfies keyof SendChannels, (event) => {
   BrowserWindow.fromWebContents(event.sender)?.close();
 });
 
-// The video-export save dialog: default filename `<recording>-<stream>`
-// with the codec's container extension, filtered to that extension.
+// Save an exported frame or recording with the selected format's filter.
 handle("export:save-dialog", async (defaultName, ext) => {
   const focused = BrowserWindow.getFocusedWindow();
   const options = {
     defaultPath: `${defaultName}.${ext}`,
-    filters: [{ name: `${ext.toUpperCase()} video`, extensions: [ext] }],
+    filters: [{ name: ext === "png" ? "PNG image" : `${ext.toUpperCase()} video`, extensions: [ext] }],
   };
   const result = focused
     ? await dialog.showSaveDialog(focused, options)
@@ -1152,6 +1183,8 @@ function windowOptions(desc: WindowDescriptor): Electron.BrowserWindowConstructo
     ...(minHeight !== undefined ? { minHeight } : {}),
     webPreferences: {
       preload: preload[spec.preload],
+      // This window samples stereo pairs for vergence even when the gallery covers it.
+      backgroundThrottling: desc.appId !== "multi-fovea",
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: spec.sandbox,
@@ -1159,20 +1192,68 @@ function windowOptions(desc: WindowDescriptor): Electron.BrowserWindowConstructo
   };
 }
 
+const decoderInspectorFits = new WeakMap<Electron.WebContents, (layout: DecoderInspectorLayout) => void>();
+ipcMain.on("window:fit-decoder-inspector" satisfies keyof SendChannels, (event, layout: DecoderInspectorLayout) => {
+  if (isDecoderInspectorLayout(layout)) decoderInspectorFits.get(event.sender)?.(layout);
+});
+
+function fitDecoderInspector(win: BrowserWindow): (layout: DecoderInspectorLayout) => void {
+  let fitted: DecoderInspectorFit | undefined;
+  let latest: DecoderInspectorLayout | undefined;
+  let displayId: number | undefined;
+  function apply(layout: DecoderInspectorLayout) {
+    if (win.isDestroyed() || (latest && layout.snapshotId < latest.snapshotId)) return;
+    const seedWidth = !latest;
+    latest = layout;
+    const bounds = win.getBounds();
+    const content = win.getContentBounds();
+    const display = screen.getDisplayMatching(bounds);
+    displayId = display.id;
+    const work = display.workArea;
+    const frame = { width: bounds.width - content.width, height: bounds.height - content.height };
+    const { width, height, minimumWidth, fit } = resolveDecoderInspectorSize(layout, bounds, work, frame, fitted, seedWidth);
+    const minHeight = Math.min(height, fit?.minimumHeight ?? win.getMinimumSize()[1]);
+    const maxHeight = Math.min(work.height, Math.max(height, fit?.maximumHeight ?? win.getMaximumSize()[1]));
+    if (fit) fitted = fit;
+    const x = Math.max(work.x, Math.min(bounds.x, work.x + work.width - width));
+    const y = Math.max(work.y, Math.min(bounds.y, work.y + work.height - height));
+    if (bounds.width !== width || bounds.height !== height || bounds.x !== x || bounds.y !== y) {
+      win.setMinimumSize(Math.min(bounds.width, minimumWidth), Math.min(bounds.height, minHeight));
+      win.setMaximumSize(Math.max(bounds.width, work.width), Math.max(bounds.height, maxHeight));
+      win.setBounds({ x, y, width, height });
+    }
+    win.setMinimumSize(minimumWidth, minHeight);
+    win.setMaximumSize(work.width, maxHeight);
+  }
+  win.on("moved", () => {
+    if (latest && screen.getDisplayMatching(win.getBounds()).id !== displayId) apply(latest);
+  });
+  return apply;
+}
+
 function spawnWindow(desc: WindowDescriptor): ManagedWindow {
+  const query = new URLSearchParams(desc.search);
+  const inspector = desc.class === "debug" && isDecoderInspectorWindow(query.get("session"), query.get("kind"));
+  const defaultOptions = windowOptions(desc);
   const win = new BrowserWindow({
-    ...windowOptions(desc),
+    ...defaultOptions,
     ...(desc.bounds ?? {}),
+    ...(inspector ? {
+      maximizable: false,
+      fullscreenable: false,
+    } : {}),
     // Switch inheritance: land in the same display state as the window this
     // one replaces (welcome↔app switches thread these through the manager).
     ...(desc.fullscreen ? { fullscreen: true } : {}),
   });
+  if (inspector) decoderInspectorFits.set(win.webContents, fitDecoderInspector(win));
   if (desc.maximized && !desc.fullscreen) win.maximize();
   // App windows maximize by default unless restoring or inheriting a specific
   // display state.
   else if (desc.class === "app" && !desc.bounds && !desc.fullscreen) win.maximize();
 
   const target = entryURL(desc);
+  if (desc.resetLocalPreferences) pendingLocalPreferenceResets.add(win.webContents);
   if (target.url) void win.loadURL(target.url);
   else void win.loadFile(target.file!, target.search ? { search: target.search } : undefined);
 
@@ -1252,7 +1333,7 @@ function spawnWindow(desc: WindowDescriptor): ManagedWindow {
   if (desc.class === "app" && desc.windowId) {
     // Name the instance by its activating app id — a bound profiler titles
     // itself with this session (e.g. "manual-control · #hw-1").
-    const inst = registry.open("hardware", desc.appId);
+    const inst = registry.open(desc.appId);
     registry.claimWindow(inst.id, desc.windowId);
   }
   // Sender→windowId lookup for the orchestrator channel handshake (the
@@ -1263,9 +1344,21 @@ function spawnWindow(desc: WindowDescriptor): ManagedWindow {
     const senderId = win.webContents.id; // captured now — webContents is gone by "closed"
     windowIdBySender.set(senderId, windowId);
     webContentsByWindowId.set(windowId, win.webContents);
+    if (desc.class === "app" && desc.appId) {
+      saveRuns.set(windowId, createSaveRun(desc.appId, resolveDefaultSavePath));
+    } else if (desc.class === "debug" && query.get("kind") === "capture" && desc.owner?.windowId) {
+      const run = saveRuns.get(desc.owner.windowId);
+      if (run) saveRuns.set(windowId, run);
+    }
+    const stopSaveUpdates = saveRuns.get(windowId)?.onSaveRunChanged(
+      state => pushTo(win.webContents, "save-run:changed", state),
+    );
     win.on("closed", () => {
+      stopSaveUpdates?.();
+      saveRuns.delete(windowId);
       windowIdBySender.delete(senderId);
       webContentsByWindowId.delete(windowId);
+      if (desc.class === "telemetry") return;
       // Route the per-window teardown signal (`win/<id>` compose state) to
       // the instance BOUND to this window (owned app, or an attached profiler),
       // else the current instance (an unbound projection/debug). Skip a DEAD
@@ -1299,9 +1392,6 @@ function spawnWindow(desc: WindowDescriptor): ManagedWindow {
       void viewerEngines.close(engineKey); // engine also abortAll()s exports
     });
   }
-  // Settings / TeleCanvas windows need no orchestrator instance — their store
-  // goes straight to MAIN, so there is no non-hardware "settings" instance to
-  // release on close.
   win.on("closed", () => manager.onWindowClosed(managed));
   return managed;
 }
@@ -1319,13 +1409,193 @@ const manager = new WindowManager({
   },
 });
 
+// Agent HTTP is constructed disabled on every launch. No config or manifest bit.
+const agentRequests = new AgentInstanceRequests(id => registry.get(id));
+const agentMainExecution = new AgentMainExecution(() => ({
+  app, manager,
+  instances: () => registry.live().map(i => ({ id: i.id, appId: i.sessionName, phase: i.phase })),
+  request: (id: string, operation: Parameters<typeof agentRequests.request>[1]) => agentRequests.request(id, operation),
+}));
+const agentDescriptorPath = path.join(DATA, "agent-connection.json");
+function removeAgentDescriptor(): void {
+  try { unlinkSync(agentDescriptorPath); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+// Remove a descriptor left by an unclean previous exit before any UI can read it.
+removeAgentDescriptor();
+const utilityServer = new UtilityHttpServer({
+  apps: () => APPS.filter(a => !a.dev || IS_DEV),
+  instances: () => registry.live().map(i => ({ id: i.id, appId: i.sessionName, phase: i.phase })),
+  request: (id, operation) => agentRequests.request(id, operation),
+  launch: async id => {
+    const meta = appById(id);
+    if (!meta || (meta.dev && !IS_DEV)) throw new AgentError("unknown_app", "Unknown app", 404);
+    await manager.openApp(id);
+    return { appId: id, instances: registry.live().map(i => ({ id: i.id, appId: i.sessionName, phase: i.phase })) };
+  },
+  execute: code => agentMainExecution.execute(code),
+}, path.join(DATA, "telemetry-pairings.registry"));
+const agentServer = utilityServer.agent;
+agentServer.onStatus(status => {
+  if (!status.enabled) { agentRequests.disable(); removeAgentDescriptor(); }
+  for (const w of BrowserWindow.getAllWindows()) pushTo(w.webContents, "agent:status", status);
+});
+async function enableAgentNow(options: AgentEnableOptions): Promise<ReturnType<typeof agentServer.status>> {
+  const status = await agentServer.enable(options);
+  try {
+    mkdirSync(DATA, { recursive: true });
+    // Exclusive create prevents following an existing symlink; mode is private from creation.
+    writeFileSync(agentDescriptorPath, JSON.stringify(agentServer.connection()), { mode: 0o600, flag: "wx" });
+  } catch (error) { await disableAgentNow(); throw error; }
+  return status;
+}
+async function disableAgentNow(): Promise<ReturnType<typeof agentServer.status>> {
+  agentRequests.disable();
+  try {
+    return await agentServer.disable();
+  } finally {
+    await agentMainExecution.cleanup();
+  }
+}
+// Agent authorization and listener changes share the transition queue so a
+// rebind, enable request, or quit cannot race descriptor creation or cleanup.
+let utilityTransition: Promise<unknown> = Promise.resolve();
+let utilityClosing = false;
+function queueUtilityChange<T>(change: () => Promise<T>): Promise<T> {
+  const result = utilityTransition.then(change, change);
+  utilityTransition = result.catch(() => {});
+  return result;
+}
+function enableAgent(options: AgentEnableOptions) {
+  if (utilityClosing) throw new Error("FoveaCam is closing.");
+  return queueUtilityChange(() => enableAgentNow(options));
+}
+function disableAgent() { return queueUtilityChange(disableAgentNow); }
+function assertAgentSender(event: Electron.IpcMainInvokeEvent): void {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || event.senderFrame !== event.sender.mainFrame) throw new Error("Untrusted Agent API sender");
+  if (!isTrustedAgentURL(event.sender.getURL(), RENDERER_DIST, Object.values(allEntries()), VITE_DEV_SERVER_URL))
+    throw new Error("Untrusted Agent API sender");
+}
+ipcMain.handle("agent:status", event => { assertAgentSender(event); return agentServer.status(); });
+ipcMain.handle("agent:enable", (event, options) => { assertAgentSender(event); return enableAgent(options ?? {}); });
+ipcMain.handle("agent:disable", event => { assertAgentSender(event); return disableAgent(); });
+ipcMain.handle("agent:copy-connection", event => {
+  assertAgentSender(event);
+  const connection = agentServer.connection();
+  if (connection) clipboard.writeText(JSON.stringify(connection, null, 2));
+});
+app.on("will-quit", removeAgentDescriptor);
+
+const telemetryConfigPath = ["telemetry"];
+let savedTelemetryConfig = DEFAULT_TELEMETRY_CONFIG;
+const telemetryDescriptorPath = path.join(DATA, "telemetry-connection.json");
+function removeTelemetryDescriptor(): void {
+  try { unlinkSync(telemetryDescriptorPath); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("[telemetry] cannot remove connection descriptor:", error);
+    }
+  }
+}
+function refreshTelemetryDescriptor(): void {
+  removeTelemetryDescriptor();
+  const connection = utilityServer.connection();
+  if (!connection) return;
+  try {
+    mkdirSync(DATA, { recursive: true });
+    writeFileSync(telemetryDescriptorPath, JSON.stringify(connection), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    console.error("[telemetry] cannot write connection descriptor:", error);
+  }
+}
+removeTelemetryDescriptor();
+app.on("will-quit", removeTelemetryDescriptor);
+
+function startUtility(): Promise<AgentEnableOptions | null> {
+  return queueUtilityChange(async () => {
+    if (utilityClosing) return null;
+    try {
+      const saved = await storeMain.readOnce(telemetryConfigPath, wireEncode(DEFAULT_TELEMETRY_CONFIG));
+      savedTelemetryConfig = loadTelemetrySettings(wireDecode(saved));
+    } catch (error) {
+      console.error("[telemetry] using default settings:", error);
+    }
+    let config = savedTelemetryConfig;
+    let agentOptions: AgentEnableOptions | null = null;
+    try {
+      const startup = agentCliStartup(process.argv);
+      if (startup) {
+        // Explicit Agent flags override the shared bind for this launch only.
+        // The Agent permission is still loopback unless separately requested.
+        config = { ...config, ...startup.listener };
+        agentOptions = startup.agent;
+      }
+    } catch (error) {
+      console.error("[agent] invalid startup options:", error);
+    }
+    try {
+      await utilityServer.start(config);
+      refreshTelemetryDescriptor();
+      return agentOptions;
+    } catch (error) {
+      console.error("[telemetry] listener failed to start:", error);
+      return null;
+    }
+  });
+}
+
+function stopUtility(): Promise<void> {
+  utilityClosing = true;
+  return queueUtilityChange(async () => {
+    try {
+      await disableAgentNow();
+    } finally {
+      removeTelemetryDescriptor();
+      await utilityServer.stop();
+    }
+  }).catch(error => console.error("[telemetry] listener shutdown failed:", error));
+}
+
+async function applyTelemetrySettings(patch: unknown) {
+  const previous = utilityServer.status().config;
+  const next = planTelemetrySettings(savedTelemetryConfig, previous, patch);
+  const wasAgentEnabled = agentServer.status().enabled;
+  try {
+    const status = await utilityServer.configure(next.effective);
+    try {
+      await storeMain.writeMain(telemetryConfigPath, next.saved);
+      savedTelemetryConfig = next.saved;
+    } catch (error) {
+      await utilityServer.configure(previous).catch(rollbackError => {
+        console.error("[telemetry] cannot restore listener settings:", rollbackError);
+      });
+      throw error;
+    }
+    return status;
+  } finally {
+    refreshTelemetryDescriptor();
+    if (wasAgentEnabled && !agentServer.status().enabled) await agentMainExecution.cleanup();
+  }
+}
+
+registerTelemetryWindowIpc({
+  ipc: ipcMain,
+  server: utilityServer,
+  monitor: () => {
+    const monitor = manager.open().find(win => win.class === "telemetry");
+    return monitor?.windowId ? webContentsByWindowId.get(monitor.windowId) : undefined;
+  },
+  rendererRoot: RENDERER_DIST,
+  devUrl: VITE_DEV_SERVER_URL,
+  apply: patch => {
+    if (utilityClosing) throw new Error("FoveaCam is closing.");
+    return queueUtilityChange(() => applyTelemetrySettings(patch));
+  },
+  writeClipboard: text => clipboard.writeText(text),
+});
+
 // ---- App-wide Settings window (Cmd+, / "Settings…") -----------------------
-// The config + TeleCanvas windows are SINGLETON, UNBOUND windows that consume
-// ONLY the config store (MAIN-backed) plus main-brokered bridge data (probe
-// cameras, TeleCanvas host status). They never connect to an orchestrator
-// instance, so main forks NO lightweight "settings" instance to back their
-// store. A config edit applies live across every window via main's authority
-// broadcast.
 function openConfigWindow(): void {
   manager.openConfig();
 }
@@ -1334,10 +1604,54 @@ function openTeleCanvasWindow(): void {
 }
 onRenderer("window:open-config", () => openConfigWindow());
 onRenderer("window:open-telecanvas", () => openTeleCanvasWindow());
+onRenderer("window:open-telemetry", () => manager.openTelemetry());
 
 onRenderer("window:open-app", (appId) => {
   if (typeof appId === "string" && appById(appId)) void manager.openApp(appId);
 });
+handleSender("window:reset-sub-app", async (wc) => {
+  const owner = manager.appWindow();
+  const meta = owner?.appId ? appById(owner.appId) : undefined;
+  const windowId = owner?.windowId;
+  if (!owner || !meta?.preferences || !windowId || webContentsByWindowId.get(windowId) !== wc)
+    throw new Error("Reset requires the active sub-app window.");
+  const browser = BrowserWindow.fromWebContents(wc);
+  if (!browser) throw new Error("The sub-app window has closed.");
+  const { response } = await dialog.showMessageBox(browser, {
+    type: "warning",
+    title: "Reset Sub-app",
+    message: `Reset ${meta.title} to defaults?`,
+    detail: "This clears its saved preferences and restarts the sub-app.",
+    buttons: ["Cancel", "Reset Sub-app"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1) return;
+
+  const instance = registry.instanceForWindow(windowId);
+  try {
+    await manager.resetApp(owner, async (writers) => {
+      // Wait for closing renderers and the process's exit, including its store
+      // transport detach. The authority then drains any ops it already began.
+      const writersClosed = () =>
+        writers.every((writer) => writer.isDestroyed()) &&
+        (!instance || registry.get(instance.id)?.phase === "dead");
+      await waitUntil(writersClosed, 6000);
+      if (!writersClosed()) throw new Error("The previous sub-app did not close in time.");
+      await storeMain.clearPreferences(meta.preferences?.storeNamespaces ?? []);
+    });
+  } catch (error) {
+    if (!wc.isDestroyed()) throw error;
+    void dialog.showMessageBox({
+      type: "error",
+      message: `Could not reset ${meta.title}.`,
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
+});
+handleSender("window:consume-local-preference-reset", (wc) =>
+  pendingLocalPreferenceResets.delete(wc),
+);
 // Open a profiler pinned to the CURRENT live app instance (per-instance
 // binding).
 // The binding is stamped into the window URL + registered as an observer
@@ -1384,14 +1698,15 @@ async function devRestart(): Promise<void> {
   } catch (error) {
     console.error("Failed to persist window manifest:", error);
   }
-  app.relaunch();
+  await stopUtility();
+  app.relaunch({ args: withoutAgentCliOptions(process.argv.slice(1)) });
   // `app.exit()` skips `before-quit`, so dispose the current instance(s) here:
   // each drains + disarms hardware + acks (the registry kills + janitors any
   // that wedge). Bounded so a hung quiesce can't stall the relaunch over armed
   // hardware. The probe (utilityProcess child) dies with main; the relaunched
   // main spawns fresh ones (an instance killed here re-forks on next open; the
   // probe survives via respawn).
-  registry.teardownAll("dev restart");
+  registry.teardownAll();
   await waitUntil(() => !registry.anyAlive(), 3000);
   killProbe();
   telecanvas.killAll();
@@ -1404,13 +1719,10 @@ async function devRestart(): Promise<void> {
 // macOS delivers double-clicked/dragged `.fcap`/`.fovea` files via `open-file` —
 // which can fire BEFORE `whenReady` when the app is launched by the file
 // itself, so pre-ready paths queue until the window manager can spawn.
-// A running instance is also notified over a userData Unix socket by the
-// dev-mode shim — that callback and a fresh
-// launch's own argv both funnel through `openExternal` too, so no path opens a
-// second Electron. (Windows/Linux still route argv via `second-instance`.)
+// A direct launch's argv also funnels through `openExternal`.
+// Windows/Linux route subsequent launches via `second-instance`.
 const pendingOpenFiles: string[] = [];
 let windowsReady = false;
-let openFileServer: OpenFileServer | null = null;
 
 function openExternal(p: string): void {
   if (!isRecordingPath(p)) return;
@@ -1423,7 +1735,7 @@ app.on("open-file", (event, filePath) => {
   openExternal(filePath);
 });
 
-// Cold-start argv (macOS shim connect-failure path, or a direct CLI launch):
+// Cold-start argv from a direct CLI launch:
 // seed recording args now so they queue behind the initial window layout.
 for (const arg of process.argv.filter(isRecordingPath)) openExternal(arg);
 
@@ -1443,15 +1755,6 @@ async function createInitialWindows(): Promise<void> {
 
 app
   .whenReady()
-  // Open-file socket FIRST — the dev-mode shim polls for it to deliver
-  // double-clicked recordings (queued until windows exist), and the rest of
-  // this chain can take minutes on hardware (probe enumeration).
-  .then(() => {
-    openFileServer = startOpenFileServer(
-      path.join(DATA, "open-file.sock"),
-      openExternal,
-    );
-  })
   .then(sweepStaleWatchdogState)
   .then(customizeApp)
   // Store-schema migrations run FIRST — before the
@@ -1467,7 +1770,12 @@ app
   // TeleCanvas host: if the persisted config selected host mode, bring the
   // server up now so an external display can connect before any app opens.
   .then(applyPersistedTeleCanvas)
-  .then(createInitialWindows);
+  .then(startUtility)
+  .then(async (options) => {
+    await createInitialWindows();
+    if (options) await enableAgent(options);
+  })
+  .catch(error => console.error("Startup failed:", error));
 
 // Quit = graceful hardware quiescence first (safety invariant): dispose EVERY
 // live instance (each drains sessions, DISABLES the MEMS controller over serial
@@ -1482,6 +1790,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   void (async () => {
     try {
+      await stopUtility();
       // WINDOW-FIRST teardown order: close owned sub-windows (they
       // cascade) then app/top windows, and let their teardown (pipe reads,
       // `window:closed`) flush BEFORE the instance handshakes, so no renderer is
@@ -1499,11 +1808,10 @@ app.on("before-quit", (event) => {
       // the registry reaps on the ack or kills + janitors at the bounded
       // deadline. Await all deaths (bounded — the per-instance timers guarantee
       // progress even if this outer wait lapses).
-      registry.teardownAll("app quit");
+      registry.teardownAll();
       await waitUntil(() => !registry.anyAlive(), 6000);
     } finally {
       killProbe();
-      openFileServer?.close();
       // Kill the TeleCanvas host (main-owned utilityProcess, no hardware).
       telecanvas.killAll();
       // Clean shutdown reached — stand the crash watchdog down before we exit.
@@ -1517,7 +1825,7 @@ app.on("window-all-closed", () => {
   // before-quit already owns the teardown order — don't race it (and on
   // non-darwin, closing the last window here during a controlled quit would
   // otherwise fire a premature app.quit()).
-  if (quitting) return;
+  if (quitting || manager.isSwitchingApp()) return;
   // On non-macOS, no windows = quit.
   if (process.platform !== "darwin") {
     app.quit();
@@ -1542,11 +1850,11 @@ app.on("second-instance", (_e, commandLine = []) => {
   // Otherwise: focus an existing window, or bring the welcome window back.
   const open = manager.open();
   if (open.length > 0) open[0].focus();
-  else manager.ensureWelcome();
+  else if (!manager.isSwitchingApp()) manager.ensureWelcome();
 });
 
 app.on("activate", () => {
   const open = manager.open();
   if (open.length > 0) open[0].focus();
-  else manager.ensureWelcome();
+  else if (!manager.isSwitchingApp()) manager.ensureWelcome();
 });

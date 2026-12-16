@@ -244,7 +244,7 @@ const drawer_height = ref(0);
   </div>
 
   <Drawer v-model="drawer_height">
-    <div class="controls fill">
+    <div class="controls">
       <!-- controller-absent / servo-blocked warning (tray idiom) -->
       <div v-if="telemetry.blocked" class="blocked">⚠ {{ telemetry.blocked }}</div>
 
@@ -360,17 +360,11 @@ const drawer_height = ref(0);
   &.muted { color: var(--text-muted); }
 }
 
-.fill {
-  width: 100%;
-  height: 100%;
-}
-
 .controls {
   display: flex;
   flex-direction: column;
   gap: 0.9em;
   padding: 1em;
-  overflow-y: auto;
 
   .blocked {
     color: var(--warn);

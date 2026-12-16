@@ -10,7 +10,7 @@
 // both thumbs onto `min`.
 //
 // `minGap` holds EXACTLY in floating point: a thumb stopped by the gap lands on
-// the `step` grid (anchored at `min`) and is nudged outward by ULPs until
+// the `step` grid (anchored at zero) and is nudged outward by ULPs until
 // `hi − lo >= minGap` evaluates true — so a consumer re-checking the gap with
 // the same comparison (the mirror-link session's `clampWindow`) never has to
 // rewrite the pair.
@@ -55,12 +55,12 @@ export function gapEdge(
   const { min, max, step } = bounds;
   let v = from + dir * gap;
   if (step !== undefined && step > 0) {
-    const k = (v - min) / step;
+    const k = v / step;
     const near = Math.round(k);
     const kk =
       Math.abs(k - near) < GRID_EPS ? near : dir > 0 ? Math.ceil(k) : Math.floor(k);
     // `toPrecision(12)` strips the k·step float noise (0.1 + 0.2 → 0.3).
-    const g = Number((min + kk * step).toPrecision(12));
+    const g = Number((kk * step).toPrecision(12));
     if (g >= min && g <= max) v = g;
   }
   while (dir * (v - from) < gap) v += dir * ulp(v);

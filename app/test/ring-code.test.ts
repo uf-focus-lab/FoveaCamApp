@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Ring code (spec docs/spec/ring-code.md): `encodeFrame` pinned chip-for-chip
+// Ring code (spec docs/spec/application/ring-code.md): `encodeFrame` pinned chip-for-chip
 // against the independent Python reference's vectors, and `decodeRing` proven to
 // recover every vector through a port of that reference's ring simulator —
 // arbitrary rotation, both directions, non-integer samples per chip, and the

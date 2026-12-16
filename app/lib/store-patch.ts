@@ -9,7 +9,7 @@
 // top-level-key ops; main merges them (applyOps). Transport-free and unit-tested (no Vue /
 // Electron / fs). deepEqual handles the structured-clone shapes (bigint, Date, TypedArray)
 // so a no-op edit produces NO patch.
-// spec: docs/spec/store.md#store-patch
+// spec: docs/spec/orchestration/store.md#store-patch
 
 /** One top-level-key patch operation, or a whole-document replace. A nested
  *  change is expressed as a whole `{ key, value }` replace of that top-level

@@ -2,7 +2,7 @@
  * FoveaCamApp — design tokens (single source of truth for color + type)
  *
  * Proposal P1 (semantic color tokens) + P9 (font token), grounded in
- * docs/design/design-language.md. This file is the CONTRACT the rest of the
+ * docs/spec/application/design-language.md. This file is the CONTRACT the rest of the
  * renderer migrates onto; in-flight lanes (modules/**, capture/**, viewer/**)
  * migrate here in a later sweep.
  *

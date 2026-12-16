@@ -10,7 +10,7 @@
 // history.replaceState (no navigation) and reads it once on load to seed the session.
 // State rides the QUERY STRING (survives both dev-server and packaged file:// URLs).
 // Renderer-only; framework-free (Vue callers wrap writeUrlState in a watchEffect).
-// spec: docs/spec/orchestrator-runtime.md#url-state
+// spec: docs/spec/orchestration/orchestrator-runtime.md#url-state
 
 import { WINDOW_ID_PARAM } from "./windows.js";
 

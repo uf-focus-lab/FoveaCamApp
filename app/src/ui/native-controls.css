@@ -1,0 +1,26 @@
+@import "./controls.css";
+
+.native-controls {
+  --ui-bg: var(--bg-app);
+  --ui-panel: var(--bg-app);
+  --ui-surface: color-mix(in srgb, var(--text) 10%, var(--bg-app));
+  --ui-hover: color-mix(in srgb, var(--text) 17%, var(--bg-app));
+  --ui-border: color-mix(in srgb, var(--text) 25%, var(--bg-app));
+  --ui-divider: var(--border);
+  --ui-text: var(--text);
+  --ui-muted: var(--text-muted);
+  --ui-accent: var(--accent-bright);
+  --ui-primary: #2561ce;
+  --ui-selected: color-mix(in srgb, var(--accent) 18%, var(--bg-app));
+  --ui-choice-fill: #909296;
+  --ui-focus: var(--accent-bright);
+  --ui-danger: var(--danger-text);
+}
+
+.native-controls .ui-control { cursor: pointer; }
+.native-controls .ui-control:disabled { cursor: not-allowed; opacity: .48; }
+.native-controls .ui-control[aria-busy="true"] { cursor: progress; }
+.native-controls .ui-control:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.native-controls .ui-segmented .ui-control:focus-visible { outline-offset: -3px; }
+.native-controls .ui-segmented .ui-control.is-selected:focus-visible { outline-color: var(--ui-bg); }
+.native-controls .step-mark:not(.major) { opacity: .4; }

@@ -6,7 +6,7 @@
 //
 // PURE ffmpeg argv builder for the viewer export (no spawn/fs, unit-tested):
 // raw `rgba` on stdin, optional undistort `remap`, output codec from the table.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 import { codec, type CodecId } from "./codecs.js";
 import type { ExportRequest } from "./types.js";

@@ -1,0 +1,482 @@
+import { createSaveRun } from "@lib/save-run";
+import { applyOps } from '@lib/store-patch';
+import { wireDecode, wireEncode } from '@lib/store-codec';
+import { Channel, topic } from '@lib/orchestrator/protocol';
+import { controller, system } from '@lib/orchestrator/contracts';
+import { nodeId } from '@lib/orchestrator/graph-contract';
+import { parsePane } from '@lib/projection/descriptor';
+import { appById } from '@lib/windows';
+import { openSampleViewer } from './viewer-fixture';
+
+const query = new URLSearchParams(location.search);
+const generation = query.get('demoGeneration');
+const windowType = query.get('window');
+const utilityApp = { capture: 'manual-control', debug: 'disparity-scope', projection: 'manual-control' };
+const selectedPane = windowType === 'projection' ? parsePane(query.get('pane')) : null;
+const appId = query.get('app') || query.get('fixtureApp') || utilityApp[windowType];
+const metadata = appId && appById(appId);
+let connected = !query.has('missing') && windowType !== 'welcome';
+
+function send(kind, fields = {}) {
+  if (generation && parent !== window) {
+    parent.postMessage({ kind: 'fovea-demo:' + kind, generation, ...fields }, location.origin);
+  }
+}
+
+const openScene = (scene, toggle = false) => send('open-scene', { scene, toggle });
+if (generation) window.close = () => send('close-scene');
+const cameras = ['L', 'C', 'R'].map((role, i) => ({
+  role, serial: String(24061501 + i), vendor: 'FLIR', model: 'Blackfly S',
+}));
+const serials = Object.fromEntries(cameras.map(camera => [camera.role, camera.serial]));
+const watchers = new Set();
+addEventListener('message', ({ source, origin, data }) => {
+  if (source !== parent || origin !== location.origin || data?.generation !== generation
+      || data.kind !== 'fovea-demo:camera-state') return;
+  connected = data.connected === true;
+  for (const watcher of watchers) watcher(connected ? cameras : []);
+});
+
+const contracts = {
+  'disparity-scope': () => import('@modules/disparity-scope/contract').then(module => module.disparity),
+  'multi-fovea': () => import('@modules/multi-fovea/contract').then(module => module.multiFovea),
+  'split-tracking': () => import('@modules/split-tracking/contract').then(module => module.splitTracking),
+  'manual-control': () => import('@modules/manual-control/contract').then(module => module.manualControl),
+  'single-capture': () => import('@modules/single-capture/contract').then(module => module.liveview),
+  'manage-cameras': () => import('@modules/manage-cameras/contract').then(module => module.manageCameras),
+  'calibrate-intrinsic': () => import('@modules/calibrate-intrinsic/contract').then(module => module.calibrateIntrinsic),
+  'calibrate-extrinsic': () => import('@modules/calibrate-extrinsic/contract').then(module => module.calibrateExtrinsic),
+  'calibrate-distortion': () => import('@modules/calibrate-distortion/contract').then(module => module.calibrateDistortion),
+  'calibrate-drift': () => import('@modules/calibrate-drift/contract').then(module => module.calibrateDrift),
+};
+const contract = contracts[appId] ? await contracts[appId]() : undefined;
+const state = structuredClone(contract?.state ?? {});
+if (connected && Object.hasOwn(state, 'serials')) state.serials = serials;
+const telemetry = structuredClone(contract?.telemetry ?? {});
+if ('ready' in telemetry) telemetry.ready = connected;
+if ('cameras' in telemetry) telemetry.cameras = connected ? cameras : [];
+if ('list' in telemetry) telemetry.list = connected ? cameras : [];
+
+async function sample(role, name) {
+  const response = await fetch('/__internal-assets/ui-redesign/scene-' + name + '.webp');
+  if (!response.ok) throw new Error('Missing sample image: ' + name);
+  const bitmap = await createImageBitmap(await response.blob());
+  const { width, height } = bitmap;
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d');
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const source = context.getImageData(0, 0, width, height);
+  return {
+    role, rgba: source.data, width, height, channels: 4, stride: width * 4,
+    bytesPerFrame: source.data.byteLength, ringDepth: 3, dtype: 'U8', pixelFormat: 'RGBA8',
+  };
+}
+const frames = connected && (contract || windowType === 'viewer' || windowType === 'projection')
+  ? await Promise.all([sample('L', 'left'), sample('C', 'wide'), sample('R', 'right')])
+  : [];
+const frameByRole = Object.fromEntries(frames.map(frame => [frame.role, frame]));
+const pipes = new Map();
+function registerPipe(id, frame) {
+  if (id && frame) pipes.set(id, frame);
+}
+function pipeSpec(id, frame) {
+  const { width, height, channels, stride, bytesPerFrame, ringDepth, dtype, pixelFormat } = frame;
+  return { id, width, height, channels, stride, bytesPerFrame, ringDepth, dtype, pixelFormat };
+}
+for (const frame of frames) {
+  const serial = serials[frame.role];
+  registerPipe(nodeId.convert(serial), frame);
+  registerPipe(nodeId.undistort(serial), frame);
+}
+const wide = frameByRole.C;
+const centerPreviews = wide && ['disparity-scope', 'manual-control'].includes(appId)
+  ? Object.fromEntries(await Promise.all(['sliced','disparity','anaglyph','sgbm'].map(async name =>
+    [name, await sample('C', name)])))
+  : {};
+if (wide && appId === 'disparity-scope') {
+  registerPipe(nodeId.slice(serials.C, 'scope-tile'), centerPreviews.sliced);
+  registerPipe(nodeId.slice(serials.C, 'scope-strip'), centerPreviews.sliced);
+  registerPipe(nodeId.stereo('composite'), centerPreviews.disparity);
+  registerPipe(nodeId.heatmap(nodeId.stereo('scope'), 'view'), centerPreviews.sgbm);
+  telemetry.status = 'Tracking';
+}
+if (wide && appId === 'manual-control') {
+  registerPipe(nodeId.stereo('manual-composite'), centerPreviews.disparity);
+  registerPipe(nodeId.heatmap(nodeId.stereo('manual'), 'view'), centerPreviews.sgbm);
+}
+if (selectedPane?.source.kind === 'pipe' && !pipes.has(selectedPane.source.id)) {
+  const role = query.get('fixtureRole')
+    || cameras.find(camera => selectedPane.source.id.includes(camera.serial))?.role
+    || 'C';
+  registerPipe(selectedPane.source.id, frameByRole[role]);
+}
+const point = (x, y) => ({ x, y });
+const zero = () => point(0, 0);
+const samplePoints = (wide && [0, 1, 2, 3].map(i =>
+  point(wide.width * (0.43 + 0.14 * (i % 2)), wide.height * (0.43 + 0.14 * Math.floor(i / 2))))) || [];
+if (appId === 'multi-fovea') {
+  Object.assign(telemetry, { v2Capable: connected, captureRejected: '' });
+  if (wide) {
+    telemetry.targets = state.targets.map((target, index) => {
+      registerPipe(nodeId.fovea(serials.C, index), frameByRole[index % 2 ? 'R' : 'L']);
+      return {
+        index, enabled: target.enabled, active: target.enabled, bbox: null,
+        angle: point(target.preset?.pan ?? 0, target.preset?.tilt ?? 0),
+        volt: { L: point(23, -17), R: point(-27, 11) }, streamId: index,
+        streamHz: target.enabled ? 30 : 0, lastFinAgeMs: 3, lostCount: 0,
+      };
+    });
+  }
+}
+if (wide && telemetry.detection?.L !== undefined) {
+  telemetry.detection = Object.fromEntries(['L', 'C', 'R'].map(role => [role, { points: samplePoints }]));
+}
+if (wide && appId === 'calibrate-extrinsic') {
+  telemetry.detectionFresh = { L: true, C: true, R: true };
+  telemetry.mirror = { left: point(23, -17), right: point(-27, 11) };
+}
+if (wide && appId === 'calibrate-distortion') {
+  const projection = { H: [1, 0, 12, 0, 1, -8, 0, 0, 1], points: samplePoints };
+  telemetry.projection = { L: projection, R: projection };
+}
+if (wide && appId === 'calibrate-drift') {
+  telemetry.derived = { L: point(0.025, -0.01), R: point(-0.03, 0.016) };
+  telemetry.saved = { L: zero(), R: zero() };
+}
+if (wide && 'size' in telemetry) {
+  const size = { width: wide.width, height: wide.height };
+  telemetry.size = telemetry.size?.L ? { L: size, C: size, R: size } : size;
+  for (const key of ['target', 'L_PX', 'R_PX']) {
+    if (key in telemetry && telemetry[key]?.x !== undefined) telemetry[key] = { x: size.width / 2, y: size.height / 2 };
+  }
+}
+if (appId === 'calibrate-intrinsic' && connected) {
+  telemetry.views = Object.fromEntries(cameras.map(info => [info.serial, {
+    info, role: info.role, calibrated_at: null, fov: null, rms: null,
+  }]));
+}
+if (appId === 'manage-cameras' && connected) {
+  telemetry.pair = {
+    left: serials.L, right: serials.R, divergent: [],
+    budget: { pulseUs: 4400, maxRateHz: 120, minIntervalMs: 8.33, exposureUsL: 4400, exposureUsR: 4400 },
+  };
+  const range = (min, max) => ({ min, max });
+  telemetry.views = Object.fromEntries(cameras.map(info => [info.serial, {
+    description: info.vendor + ' ' + info.model, role: info.role,
+    pixel_format: 'Mono8', pixel_format_options: ['Mono8', 'Mono12'],
+    frame_rate_available: true, frame_rate_enable: true, frame_rate: 60, frame_rate_range: range(1, 120),
+    exposure_auto_available: true, exposure_auto: 'Off', exposure: 4400, exposure_range: range(50, 10000),
+    gain_auto_available: true, gain_auto: 'Off', gain: 3, gain_range: range(0, 24),
+    black_level_available: true, black_level_auto_available: true, black_level_auto: 'Off',
+    black_level: 1.2, black_level_range: range(0, 10),
+  }]));
+}
+const captureNames = { left: 'L', center: 'C', right: 'R' };
+const captured = () => Object.fromEntries(Object.entries(captureNames)
+  .filter(([, role]) => frameByRole[role]).map(([name, role]) => {
+    const frame = frameByRole[role];
+    return [name, { shape: [frame.height, frame.width], channels: frame.channels, exposure: 4400 }];
+  }));
+if (windowType === 'capture') telemetry.capture_meta = captured();
+function payload(frame) {
+  return frame ? { shape: [frame.height, frame.width], channels: frame.channels, data: frame.rgba.buffer.slice(0) } : null;
+}
+
+const store = new Map();
+async function readStore(path, fallback = null) {
+  const key = path.join('/');
+  if (!store.has(key)) store.set(key, windowType === 'welcome' && path[0] === 'triples'
+    ? wireEncode({ nickname: 'FoveaCam Duo Mini' }) : fallback);
+  return store.get(key);
+}
+const dispose = () => {};
+const listen = () => dispose;
+const controllerTelemetry = {
+  ...controller.telemetry, connected, enabled: connected, clockCalibrated: connected, dv: 200,
+  pos: { left: { x: 23, y: -17 }, right: { x: -27, y: 11 } },
+};
+
+addEventListener('message', ({ data, ports }) => {
+  if (data?.kind !== 'fovea:shm:init') return;
+  const port = ports[0];
+  port.onmessage = ({ data: request }) => {
+    if (request.kind !== 'fovea:pipe:read') return;
+    const { id, buffer, lastSeq, shmName } = request;
+    const frame = pipes.get(shmName);
+    const fresh = frame && lastSeq < 1n;
+    if (fresh) new Uint8Array(buffer).set(frame.rgba);
+    port.postMessage({ kind: 'fovea:pipe:read-done', id, buffer,
+      ...(fresh ? { seq: 1n, width: frame.width, height: frame.height, originX: 0, originY: 0 } : {}) }, [buffer]);
+  };
+});
+
+const profiler = windowType === 'profiler'
+  ? await import.meta.glob('./profiler-fixtures.js')['./profiler-fixtures.js']?.()
+  : undefined;
+function connectOrchestrator() {
+  const { port1, port2 } = new MessageChannel();
+  const ch = new Channel({ post: (data, transfer) => port1.postMessage(data, transfer ?? []),
+    onMessage: fn => { port1.onmessage = event => fn(event.data); }, close: () => port1.close() });
+  const name = metadata?.session;
+  function publish(session, state, telemetry) {
+    for (const [key, value] of Object.entries(state)) ch.emit(topic.state(session), { key, value });
+    ch.emit(topic.telemetry(session), telemetry);
+  }
+  function publishFrames(session) {
+    if (!wide || !contract) return;
+    for (const frame of contract.frames) {
+      const image = {
+        proj_L: frameByRole.L, proj_R: frameByRole.R,
+        match_left: centerPreviews.disparity, match_right: centerPreviews.sgbm,
+      }[frame] ?? centerPreviews.sliced ?? wide;
+      ch.sendFrame(topic.frame(session, frame), payload(image));
+    }
+    if (appId === 'manage-cameras') for (const [role, serial] of Object.entries(serials)) {
+      ch.sendFrame(topic.frame(session, serial), payload(frameByRole[role]));
+    }
+  }
+  ch.onFrameInterest(frameTopic => {
+    const source = selectedPane?.source;
+    if (source?.kind !== 'frame' || frameTopic !== topic.frame(source.session, source.frame) || !wide) return;
+    const role = cameras.find(camera => camera.serial === source.frame)?.role;
+    const image = (role && frameByRole[role]) ?? {
+      proj_L: frameByRole.L, proj_R: frameByRole.R,
+      match_left: centerPreviews.disparity, match_right: centerPreviews.sgbm,
+    }[source.frame] ?? centerPreviews.sliced ?? wide;
+    ch.sendFrame(frameTopic, payload(image));
+  });
+  ch.on(topic.subscribe, (request) => {
+    const session = typeof request === 'string' ? request : request.name;
+    if (session === name) {
+      publish(name, state, telemetry);
+      publishFrames(name);
+      setTimeout(() => publishFrames(name), 200);
+    }
+    if (session === 'controller') publish(session, controller.state, controllerTelemetry);
+    if (session === 'system') publish(session, system.state, { ...system.telemetry, cameraCount: connected ? cameras.length : 0 });
+    if (session === 'pipes') ch.emit(topic.state(session), { key: 'pipes',
+      value: Object.fromEntries([...pipes].map(([id, frame]) => [id, { epoch: 1, spec: pipeSpec(id, frame) }])) });
+  });
+  if (name && contract) {
+    const setState = (key, value) => {
+      state[key] = value;
+      ch.emit(topic.state(name), { key, value });
+      if (key === 'view' && centerPreviews.anaglyph) {
+        const composite = nodeId.stereo(appId === 'manual-control' ? 'manual-composite' : 'composite');
+        registerPipe(composite, value === 'anaglyph' ? centerPreviews.anaglyph : centerPreviews.disparity);
+        ch.emit(topic.state('pipes'), { key: 'pipes', value: Object.fromEntries([...pipes].map(([id, frame]) =>
+          [id, { epoch: value === 'anaglyph' && id === composite ? 2 : 1, spec: pipeSpec(id, frame) }])) });
+      }
+    };
+    ch.on(topic.setState(name), ({ key, value }) => { if (Object.hasOwn(state, key)) setState(key, value); });
+    const updateTelemetry = () => ch.emit(topic.telemetry(name), telemetry);
+    const updateCapture = next => { telemetry.capture_meta = next; updateTelemetry(); };
+    const setCamera = (serial, key, value) => {
+      if (!telemetry.views[serial]) return;
+      telemetry.views[serial][key] = value;
+      updateTelemetry();
+    };
+    const setPair = (key, value) => {
+      setCamera(serials.L, key, value);
+      setCamera(serials.R, key, value);
+    };
+    const setDrift = (role, useDerived) => {
+      for (const eye of role === 'ALL' ? ['L', 'R'] : [role]) telemetry.saved[eye] = useDerived ? telemetry.derived[eye] : null;
+      updateTelemetry();
+    };
+    const recordExtrinsic = () => {
+      const record = { img_pts: samplePoints, obj_pts: samplePoints.map((_, index) => ({ x: index % 2, y: Math.floor(index / 2), z: 0 })) };
+      const offset = telemetry.records.length * 3;
+      telemetry.records.push({
+        L: { ...record, voltage: point(23 + offset, -17) }, C: { ...record, angle: point(offset / 100, 0) },
+        R: { ...record, voltage: point(-27 - offset, 11) },
+      });
+      updateTelemetry();
+    };
+    const setMirrorOverride = (key, eye, { value, release }) => {
+      setState(key, { engaged: !release, value: release ? null : value });
+      if (release) return;
+      controllerTelemetry.pos[eye] = value;
+      ch.emit(topic.telemetry('controller'), controllerTelemetry);
+      if (telemetry.mirror) {
+        telemetry.mirror[eye] = value;
+        updateTelemetry();
+      }
+    };
+    const actions = {
+      refresh: () => connected ? cameras : [],
+      select: ({ serial }) => {
+        setState('activeSerial', serial);
+        telemetry.detection = { points: samplePoints };
+        telemetry.detectRate = 30;
+        updateTelemetry();
+      },
+      deselect: () => setState('activeSerial', null),
+      capture: () => {
+        if (appId === 'calibrate-extrinsic') return recordExtrinsic();
+        if (appId !== 'calibrate-intrinsic') return updateCapture(captured());
+        const width = 80;
+        const height = 45;
+        const data = new Uint8Array(width * height);
+        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+          data[y * width + x] = wide.rgba[(Math.floor(y * wide.height / height) * wide.width + Math.floor(x * wide.width / width)) * 4];
+        }
+        telemetry.records.push({ id: Date.now(), width, height, data });
+        telemetry.recordCount = telemetry.sampleCount = telemetry.records.length;
+        updateTelemetry();
+      },
+      removeRecord: ({ id, index }) => {
+        if (appId === 'calibrate-extrinsic') telemetry.records.splice(index, 1);
+        else {
+          telemetry.records = telemetry.records.filter(record => record.id !== id);
+          telemetry.recordCount = telemetry.sampleCount = telemetry.records.length;
+        }
+        updateTelemetry();
+      },
+      calibrateNow: () => {
+        telemetry.lastRms = 0.27;
+        if (state.activeSerial) Object.assign(telemetry.views[state.activeSerial], { rms: telemetry.lastRms, fov: { x: 1.14, y: 0.72 }, calibrated_at: new Date().toISOString() });
+        updateTelemetry();
+      },
+      clearRecords: () => { telemetry.records = []; updateTelemetry(); },
+      confirm: () => { telemetry.saved = true; updateTelemetry(); },
+      finalize: () => {
+        const samples = telemetry.records.length;
+        telemetry.finalized = samples >= 3;
+        telemetry.fin = { samples, minSamples: 3, residuals: telemetry.records.map(() => ({ L: 0.28, R: 0.31 })), rmsL: 0.28, rmsR: 0.31 };
+        setState('step', 'FIN');
+        updateTelemetry();
+      },
+      setStep: ({ step }) => setState('step', step),
+      setPreviewTarget: ({ p }) => { telemetry.preview.cursor_l = p; telemetry.preview.cursor_r = p; updateTelemetry(); },
+      pidOverrideL: command => setMirrorOverride('pidOverrideL', 'left', command),
+      pidOverrideR: command => setMirrorOverride('pidOverrideR', 'right', command),
+      updateDrift: ({ role }) => setDrift(role, true),
+      clearDrift: ({ role }) => setDrift(role, false),
+      set: ({ serial, key, value }) => setCamera(serial, key, value),
+      setPixelFormat: ({ serial, format }) => setCamera(serial, 'pixel_format', format),
+      setPair: ({ key, value }) => setPair(key, value),
+      setPairPixelFormat: ({ format }) => setPair('pixel_format', format),
+      testTrigger: () => {
+        const verdict = { sw: 'ok', hw: 'ok' };
+        telemetry.trigger_test = { at: Date.now(), L: verdict, C: verdict, R: verdict };
+        updateTelemetry();
+      },
+      setTrackerType: ({ type }) => setState('tracker_type', type),
+      setTile: tile => setState('tile', tile),
+      setGains: gains => setState('gains', gains),
+      steerEye: ({ eye, volt }) => { telemetry.volt[eye] = volt; updateTelemetry(); },
+      splitEye: ({ side, volt }) => { telemetry.volt[side.toUpperCase()] = volt; updateTelemetry(); },
+      steer: ({ mode, value }) => { telemetry[mode === 'pixel' ? 'target' : 'target_angle'] = value; updateTelemetry(); },
+      armCenter: ({ eye }) => { telemetry.tracking[eye] = true; updateTelemetry(); },
+      setTargetEnabled: ({ index, enabled }) => {
+        setState('targets', state.targets.map((target, i) => index === i ? { ...target, enabled } : target));
+        Object.assign(telemetry.targets[index], { enabled, active: enabled, streamHz: enabled ? 30 : 0 });
+        updateTelemetry();
+      },
+      captureOnce: () => { telemetry.scheduler.frames++; updateCapture(captured()); return { ok: true }; },
+      previewVolts: queries => queries.map(() => ({ L: controllerTelemetry.pos.left, R: controllerTelemetry.pos.right })),
+      captureShot: () => updateCapture(captured()),
+      getCapturePreview: ({ resource }) => payload(frameByRole[captureNames[resource]]),
+      saveCapture: () => updateCapture({}),
+      discardCapture: () => updateCapture({}),
+    };
+    for (const command of Object.keys(contract.commands)) ch.handle(topic.command(name, command), actions[command] ?? dispose);
+  }
+  ch.handle(topic.command('controller', 'connect'), () => connected);
+  ch.handle(topic.command('controller', 'getInfo'), () => 'Sample controller');
+  ch.handle(topic.command('pipes', 'connectPipe'), ({ pipeId }) => {
+    const frame = pipes.get(pipeId);
+    if (!frame) throw new Error('No sample stream for ' + pipeId);
+    return { pipeId, shmName: pipeId, spec: pipeSpec(pipeId, frame), ringDepth: 3, epoch: 1 };
+  });
+  ch.handle(topic.command('pipes', 'disconnectPipe'), dispose);
+  ch.handle(topic.command('system', 'listCameras'), () => connected ? cameras : []);
+  profiler?.installProfilerFixtures?.(ch);
+  window.postMessage('orchestrator:port', '*', [port2]);
+}
+
+let teleCanvasStatus = { listening: false, port: null, urls: [], error: null };
+const teleCanvasListeners = new Set();
+window.foveaBridge = new Proxy({
+  getAgentStatus: async () => ({ enabled: false }),
+  onProbeCameras: watcher => {
+    watchers.add(watcher);
+    queueMicrotask(() => watcher(connected ? cameras : []));
+    return () => watchers.delete(watcher);
+  },
+  connectOrchestrator,
+  readStore, readStoreOnce: readStore,
+  onStoreChanged: listen,
+  onOrchestratorDown: listen,
+  onWindowState: listen,
+  patchStore: async (path, encodedOps) => {
+    const key = path.join('/');
+    store.set(key, wireEncode(applyOps(wireDecode(store.get(key)), wireDecode(encodedOps))));
+  },
+  openAppWindow: openScene,
+  openConfigWindow: () => openScene('config'),
+  openProfilerWindow: () => openScene('profiler'),
+  openTeleCanvasWindow: () => openScene('telecanvas'),
+  openTelemetryWindow: () => openScene('telemetry'),
+  openDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug'),
+  toggleDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug', true),
+  openProjectionWindow: pane => send('open-scene', { scene: 'projection', pane, fixtureApp: appId }),
+  getTeleCanvasTarget: async () => ({ mode: 'client', url: '' }),
+  getTeleCanvasStatus: async () => teleCanvasStatus,
+  onTeleCanvasStatus: listener => { teleCanvasListeners.add(listener); return () => teleCanvasListeners.delete(listener); },
+  applyTeleCanvas: async (mode, port) => {
+    teleCanvasStatus = { listening: mode === 'host', port, urls: mode === 'host' ? [`http://127.0.0.1:${port}/`] : [], error: null };
+    teleCanvasListeners.forEach(listener => listener(teleCanvasStatus));
+  },
+  spawnViewerEngine: path => openSampleViewer(path, frames),
+  getAppSessionActive: async () => false,
+  validateWritablePath: async path => Boolean(path),
+  pathExists: async () => false,
+  ...createSaveRun(appId, () => '~/Downloads'),
+  resolvePath: async (...parts) => parts.join('/'),
+  ...profiler?.profilerBridge,
+}, { get: (target, key) => target[key] ?? (String(key).startsWith('on') ? listen : dispose) });
+
+const { bootWindow } = await import('@src/windows/boot');
+if (windowType === 'welcome') {
+  const { default: WelcomeWindow } = await import('@src/windows/WelcomeWindow.vue');
+  bootWindow(WelcomeWindow, {}, { demoChrome: 'content' });
+  send('camera-ready');
+} else if (windowType === 'profiler') {
+  const { default: ProfilerWindow } = await import('@src/profiler/ProfilerWindow.vue');
+  bootWindow(ProfilerWindow, {}, { demoChrome: 'toolbar' });
+} else if (windowType === 'telecanvas') {
+  const { default: TeleCanvasWindow } = await import('@src/windows/TeleCanvasWindow.vue');
+  bootWindow(TeleCanvasWindow, {}, { demoChrome: 'content' });
+} else if (windowType === 'telemetry') {
+  const { installTelemetryFixture } = await import('./telemetry-fixture');
+  installTelemetryFixture(window.foveaBridge);
+  const { default: TelemetryWindow } = await import('@src/windows/TelemetryWindow.vue');
+  bootWindow(TelemetryWindow, {}, generation ? { demoChrome: 'content' } : undefined);
+} else if (windowType === 'viewer') {
+  const { default: ViewerWindow } = await import('@src/windows/ViewerWindow.vue');
+  bootWindow(ViewerWindow, { path: 'Sample recording.fcap' }, { demoChrome: 'toolbar' });
+} else if (windowType === 'projection') {
+  const { default: ProjectionWindow } = await import('@src/windows/ProjectionWindow.vue');
+  bootWindow(ProjectionWindow, { session: 'manual-control', frame: 'center', layout: '', pane: query.get('pane') ?? '' }, { demoChrome: 'content' });
+} else if (windowType === 'capture' || windowType === 'debug') {
+  const { default: DebugWindow } = await import('@src/windows/DebugWindow.vue');
+  bootWindow(DebugWindow, { session: metadata.session, kind: windowType === 'capture' ? 'capture' : 'debugger' }, { demoChrome: 'content' });
+} else if (windowType === 'config') {
+  const install = import.meta.glob('./settings-fixtures.ts')['./settings-fixtures.ts'];
+  if (install) await (await install()).installSettingsFixture(window.foveaBridge);
+  const { default: ConfigWindow } = await import('@src/windows/ConfigWindow.vue');
+  bootWindow(ConfigWindow, {}, { demoChrome: 'content' });
+} else if (windowType === 'frames') {
+  const load = import.meta.glob('./FrameSamples.vue')['./FrameSamples.vue'];
+  if (!load) throw new Error('Frame specimens are unavailable');
+  const { default: FrameSamples } = await load();
+  bootWindow(FrameSamples, {}, { demoChrome: 'content' });
+} else if (metadata && (contract || appId === 'playground')) {
+  const { default: AppWindow } = await import('@src/windows/AppWindow.vue');
+  bootWindow(AppWindow, { appId }, { demoChrome: 'toolbar' });
+} else {
+  throw new Error('Unknown original UI fixture');
+}

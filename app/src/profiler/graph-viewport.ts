@@ -11,7 +11,7 @@
 //   clampPan — the model point at the container CENTER stays in the graph bbox;
 //   viewportContent / resizeViewport — refit the visible content on resize;
 //   zoomAt — zoom keeps the model point under the POINTER fixed.
-// spec: docs/spec/profiler-graph.md#interactions
+// spec: docs/spec/orchestration/profiler-graph.md#interactions
 
 /** Axis-aligned box in model space (px). */
 export interface Box {

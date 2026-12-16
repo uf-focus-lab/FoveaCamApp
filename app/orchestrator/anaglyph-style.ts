@@ -9,7 +9,7 @@
 // pulls Vue into this Vue-free process). LIVE — subscribeAnaglyphStyle rides the
 // store-hub broadcast so a Settings change retunes the composite brick without a
 // reconnect. The style union lives in docs/schema/anaglyph.ts (single source, imported).
-// spec: docs/spec/pipes.md#anaglyph-style
+// spec: docs/spec/orchestration/pipes.md#anaglyph-style
 
 import { read, subscribe } from "./store-hub.js";
 import { APP_CONFIG_PATH } from "@lib/config-schema";

@@ -21,6 +21,7 @@
 
 import type { Component } from "vue";
 import { appById } from "@lib/windows";
+import { clearLocalPreferences } from "@lib/local";
 import { readUrlParam } from "@lib/url-state";
 import { bootWindow } from "./boot";
 import AppWindow from "./AppWindow.vue";
@@ -59,6 +60,7 @@ const windowRoots: Record<string, SpecialEntry> = {
   },
   config: { load: () => import("./ConfigWindow.vue") },
   telecanvas: { load: () => import("./TeleCanvasWindow.vue") },
+  telemetry: { load: () => import("./TelemetryWindow.vue") },
 };
 
 export async function bootEntry(key: string): Promise<void> {
@@ -70,5 +72,10 @@ export async function bootEntry(key: string): Promise<void> {
   }
   // Otherwise an app window — the shared shell derives the rest from the id
   // (matching the former `app-window.ts`, which read the id off the URL).
-  bootWindow(AppWindow, { appId: appById(key)?.id ?? "unknown" });
+  const meta = appById(key);
+  const prefixes = meta?.preferences?.localStoragePrefixes;
+  if (prefixes?.length && await window.foveaBridge.consumeLocalPreferenceReset()) {
+    clearLocalPreferences(window.localStorage, prefixes);
+  }
+  bootWindow(AppWindow, { appId: meta?.id ?? "unknown" });
 }

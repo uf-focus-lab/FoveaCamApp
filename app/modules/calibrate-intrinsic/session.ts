@@ -6,7 +6,7 @@
 //
 // calibrate-intrinsic session — per-camera intrinsic calibration, leasing only
 // the currently-selected camera for live checker/marker detection. Behavior
-// spec: docs/spec/calibrate-intrinsic.md.
+// spec: docs/spec/application/calibrate-intrinsic.md.
 
 import { defineSession, type ServerSession } from "@orchestrator/runtime";
 import { cameraConfigPath, listCameraInfo } from "@orchestrator/camera";
@@ -720,6 +720,10 @@ export default function calibrateIntrinsicSession(
         },
         // Forward to the shared single-stream capture helper (distinct from the
         // `capture` calibration-record command above).
+        async quickCapture({ path, preview }) {
+          if (!captureHelper) throw new Error("Capture not ready");
+          return captureHelper.quickCapture(path, preview);
+        },
         async captureShot({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);

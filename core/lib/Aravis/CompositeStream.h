@@ -120,11 +120,11 @@ protected:
     auto rch = kind_.make();
     { *leftCh_.ref() = lch; }
     { *rightCh_.ref() = rch; }
-    leftPub_ = std::make_unique<TapPublisher>(left_.get(), lch);
-    rightPub_ = std::make_unique<TapPublisher>(right_.get(), rch);
+    leftPub_ = subscribeTo<TapPublisher>(left_.get(), lch);
+    rightPub_ = subscribeTo<TapPublisher>(right_.get(), rch);
     // A terminated source refuses the subscription (state closed immediately).
-    if (!leftPub_->state.snapshot().isActive() ||
-        !rightPub_->state.snapshot().isActive())
+    if (!leftPub_->wasAccepted() ||
+        !rightPub_->wasAccepted())
       throw std::runtime_error(
           "composite chain source stream already terminated");
   }
@@ -321,8 +321,8 @@ private:
 
   Threading::Guard<TapChannel::Ptr> leftCh_{nullptr};
   Threading::Guard<TapChannel::Ptr> rightCh_{nullptr};
-  std::unique_ptr<TapPublisher> leftPub_;  // exists only while active
-  std::unique_ptr<TapPublisher> rightPub_;
+  Subscription<TapPublisher> leftPub_;  // exists only while active
+  Subscription<TapPublisher> rightPub_;
   OwnedFrame::Ptr lastRight_; // retained newest right frame (brick thread only)
 
   Meter::ThreadMeter meter_; // single writer = this brick's thread

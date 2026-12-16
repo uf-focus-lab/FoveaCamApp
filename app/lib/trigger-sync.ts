@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 //
 // PURE decisions shared by the disparity-scope and manual-control trigger-sync
-// capture modes (spec docs/spec/disparity-scope.md §trigger-sync and
-// docs/spec/manual-control.md §trigger-sync): engage-precondition reasons, the
+// capture modes (spec docs/spec/application/disparity-scope.md §trigger-sync and
+// docs/spec/application/manual-control.md §trigger-sync): engage-precondition reasons, the
 // achieved-rate maturity window, the curated engage-failure line, and the
 // engage/disengage op chain. Vue/DOM-free so the sessions' gates unit-test
 // without a session (trigger-sync-core.test.ts) — same idiom as

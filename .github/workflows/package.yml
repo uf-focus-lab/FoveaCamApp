@@ -1,0 +1,124 @@
+name: Build desktop packages
+# Produces review artifacts only. No publishing, signing, camera access, or MEMS.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  posix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: macos-arm64
+          - runner: ubuntu-24.04
+            target: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
+      FOVEA_NATIVE_NOTICE_DIRS: ${{ github.workspace }}/.dist/native-prefix/share/licenses
+      PKG_CONFIG_PATH: ${{ github.workspace }}/.dist/native-prefix/lib/pkgconfig
+      OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev patchelf ffmpeg
+          dpkg-query -W > native-system-packages.txt
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake ninja pkgconf glib libusb gettext libxml2 ffmpeg
+          brew list --versions > native-system-packages.txt
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH:$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix gettext)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - run: python -m pip install meson==1.7.2
+      - name: Build pinned Aravis and lean OpenCV
+        run: python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+      - run: npm ci --ignore-scripts
+      - run: node node_modules/electron/install.js
+      - run: npm run icons:generate --workspace app
+      - name: Build package and run import-only validation
+        run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foveacam-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            app/.dist/pack/*.dmg
+            app/.dist/pack/*.zip
+            app/.dist/pack/*.tar.gz
+            app/.dist/package/native-manifest.json
+            app/.dist/package/native-resources/ffmpeg/provenance.json
+            .dist/native-prefix/sources/
+            native-system-packages.txt
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      VCPKG_TARGET_TRIPLET: x64-windows
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows
+      VCPKG_INSTALLED_DIR: ${{ github.workspace }}/.dist/vcpkg-installed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Prepare pinned MSVC native dependency tree
+        shell: pwsh
+        run: |
+          $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'fovea-vcpkg'
+          git clone https://github.com/microsoft/vcpkg.git $vcpkgRoot
+          git -C $vcpkgRoot checkout ec48c11eae9448c8c6e7739d93e06fa2433aa95f
+          & "$vcpkgRoot/bootstrap-vcpkg.bat" -disableMetrics
+          & "$vcpkgRoot/vcpkg.exe" install --triplet x64-windows "--x-manifest-root=$pwd/scripts/packaging/windows" "--x-install-root=$env:VCPKG_INSTALLED_DIR"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "VCPKG_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV
+          "CMAKE_TOOLCHAIN_FILE=$vcpkgRoot/scripts/buildsystems/vcpkg.cmake" >> $env:GITHUB_ENV
+          "CMAKE_PREFIX_PATH=$env:VCPKG_INSTALLED_DIR/x64-windows" >> $env:GITHUB_ENV
+          "PKG_CONFIG=$env:VCPKG_INSTALLED_DIR/x64-windows/tools/pkgconf/pkgconf.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$env:VCPKG_INSTALLED_DIR/x64-windows/lib/pkgconfig;$env:VCPKG_INSTALLED_DIR/x64-windows/share/pkgconfig" >> $env:GITHUB_ENV
+          "FOVEA_NATIVE_NOTICE_DIRS=$env:VCPKG_INSTALLED_DIR/x64-windows/share" >> $env:GITHUB_ENV
+          "$env:VCPKG_INSTALLED_DIR/x64-windows/bin" >> $env:GITHUB_PATH
+      - run: npm ci --ignore-scripts
+      - run: node node_modules/electron/install.js
+      - run: npm run icons:generate --workspace app
+      - name: Build package and run import-only validation
+        run: npm run package
+      - name: Native Windows regressions without hardware
+        shell: pwsh
+        working-directory: core
+        run: |
+          foreach ($selector in @('08', '09', '10-frame-result', '13', '14', '16', '28', '31', '39', '55')) {
+            node test/run.mjs $selector
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foveacam-windows-x64
+          if-no-files-found: error
+          path: |
+            app/.dist/pack/*.exe
+            app/.dist/pack/*.zip
+            app/.dist/package/native-manifest.json
+            app/.dist/package/native-resources/ffmpeg/provenance.json

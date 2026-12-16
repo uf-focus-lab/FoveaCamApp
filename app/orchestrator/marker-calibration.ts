@@ -10,7 +10,7 @@
 // framework (fovea-pipeline.ts discipline) — each session still owns its own data /
 // actuation / taps; these helpers only remove the boilerplate that could drift on marker
 // id, detector dictionary, or fovea scale.
-// spec: docs/spec/calibration.md#marker-calibration
+// spec: docs/spec/application/calibration.md#marker-calibration
 
 import { MarkerDetector } from "core/Vision";
 import type { Camera } from "core/Aravis";

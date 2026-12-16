@@ -10,7 +10,7 @@
 // Enforces the hardware-safety invariant: MEMS never energized and no camera
 // streaming/locked after the process that armed them is gone. Every step is
 // best-effort, always exits 0, guarded by a global deadline.
-// spec: docs/spec/orchestrator-runtime.md#janitor
+// spec: docs/spec/orchestration/orchestrator-runtime.md#janitor
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { SerialPort } from "serialport";

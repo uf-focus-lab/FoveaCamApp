@@ -170,19 +170,13 @@ describe("utilizationLevel — the meter's status tint thresholds", () => {
 });
 
 describe("workloadRows — maxIntervalMs + stall highlight", () => {
-  // maxIntervalMs rides the snapshot at runtime; the A-owned counter type does
-  // not carry it yet, so cast the mock counters here.
-  const withInterval = (
-    v: Record<string, { count: number; ratePerSec: number; maxIntervalMs: number }>,
-  ) => v as unknown as WorkloadSnapshot["inputs"];
-
   it("passes maxIntervalMs through and flags a stall (gap > 2× nominal period)", () => {
     const [row] = workloadRows(
       {
         w: snap({
           // 50/s → 20 ms period → 2× = 40 ms. 60 ms gap stalls; 25 ms is healthy.
-          inputs: withInterval({ cam: { count: 100, ratePerSec: 50, maxIntervalMs: 60 } }),
-          outputs: withInterval({ shm: { count: 100, ratePerSec: 50, maxIntervalMs: 25 } }),
+          inputs: { cam: { count: 100, ratePerSec: 50, maxIntervalMs: 60 } },
+          outputs: { shm: { count: 100, ratePerSec: 50, maxIntervalMs: 25 } },
         }),
       },
       null,
@@ -193,7 +187,7 @@ describe("workloadRows — maxIntervalMs + stall highlight", () => {
 
   it("never flags a zero-rate stream (undefined nominal period) as stalled", () => {
     const [row] = workloadRows(
-      { w: snap({ inputs: withInterval({ idle: { count: 0, ratePerSec: 0, maxIntervalMs: 5000 } }) }) },
+      { w: snap({ inputs: { idle: { count: 0, ratePerSec: 0, maxIntervalMs: 5000 } } }) },
       null,
     );
     expect(row.inputs[0].stalled).toBe(false);

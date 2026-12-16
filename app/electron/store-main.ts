@@ -10,7 +10,7 @@
 // self-clean on `destroyed`), and orchestrator instances + probe over each
 // child's `parentPort` (`@lib/store-proxy`). Fs backend is `orchestrator/store.ts`
 // reused verbatim.
-// spec: docs/spec/windows.md#config-store
+// spec: docs/spec/application/windows.md#config-store
 
 import type { WebContents } from "electron";
 import {
@@ -53,6 +53,7 @@ export class StoreMain {
    *  primitive). Values cross ipc WIRE-ENCODED (see store-codec's wire-framing
    *  note — structured clone strips a Mat's attached `shape`). */
   async read(wc: WebContents, path: string[], fallback: string): Promise<string> {
+    if (wc.isDestroyed()) throw new Error("Store reader has closed.");
     this.rendererListener(wc, path); // registers interest
     return wireEncode(await this.authority.read(path, wireDecode(fallback)));
   }
@@ -62,20 +63,30 @@ export class StoreMain {
     return wireEncode(await this.authority.read(path, wireDecode(fallback)));
   }
 
+  async writeMain(path: string[], value: unknown): Promise<void> {
+    await this.authority.write(path, value);
+  }
+
   /** Merge a key-level patch and broadcast to every OTHER subscriber. Returns
    *  the merged document (the origin window reconciles its last-acked snapshot
    *  against it). */
   async patch(wc: WebContents, path: string[], ops: string): Promise<string> {
+    if (wc.isDestroyed()) throw new Error("Store writer has closed.");
     const decoded = wireDecode<readonly PatchOp[]>(ops);
     return wireEncode(await this.authority.patch(path, decoded, this.rendererListener(wc, path)));
   }
 
   clear(wc: WebContents, path: string[]): Promise<void> {
+    if (wc.isDestroyed()) return Promise.reject(new Error("Store writer has closed."));
     return this.authority.clear(path, this.originListener(wc, path)).then(() => undefined);
   }
 
   list(path: string[]): Promise<string[]> {
     return this.authority.list(...path);
+  }
+
+  async clearPreferences(namespaces: readonly (readonly string[])[]): Promise<void> {
+    for (const root of namespaces) await this.authority.clearNamespace(root);
   }
 
   /** Drop every subscription a closed window held. */
@@ -90,11 +101,12 @@ export class StoreMain {
    *  `except` on that window's own writes (echo-skip). Auto-cleans on the
    *  window's `destroyed`. */
   private rendererListener(wc: WebContents, path: string[]): StoreListener {
-    let client = this.renderers.get(wc.id);
+    const id = wc.id;
+    let client = this.renderers.get(id);
     if (!client) {
       client = { subs: new Map() };
-      this.renderers.set(wc.id, client);
-      wc.once("destroyed", () => this.dropRenderer(wc.id));
+      this.renderers.set(id, client);
+      wc.once("destroyed", () => this.dropRenderer(id));
     }
     const key = keyOf(path);
     let entry = client.subs.get(key);
@@ -124,6 +136,8 @@ export class StoreMain {
     detach: () => void;
   } {
     const subs = new Map<string, { listener: StoreListener; unsub: () => void }>();
+    const directories = new Map<string, () => void>();
+    let detached = false;
     const ensureSub = (path: string[]): StoreListener => {
       const key = keyOf(path);
       let entry = subs.get(key);
@@ -137,8 +151,14 @@ export class StoreMain {
     };
 
     const handleMessage = (msg: StoreClientMessage): void => {
+      if (detached) return;
       if (msg.type === "store:subscribe") {
-        ensureSub(msg.path);
+        const { path } = msg;
+        if (!msg.directory) ensureSub(path);
+        else if (!directories.has(keyOf(path))) {
+          directories.set(keyOf(path), this.authority.subscribeDirectory(path, () =>
+            send({ type: "store:changed", path, directory: true })));
+        }
         return;
       }
       if (msg.type !== "store:req") return;
@@ -170,14 +190,21 @@ export class StoreMain {
         }
       };
       run().then(
-        (value) => send({ type: "store:res", reqId, ok: true, value: wireEncode(value) }),
-        (error) => send({ type: "store:res", reqId, ok: false, error: String(error) }),
+        (value) => {
+          if (!detached) send({ type: "store:res", reqId, ok: true, value: wireEncode(value) });
+        },
+        (error) => {
+          if (!detached) send({ type: "store:res", reqId, ok: false, error: String(error) });
+        },
       );
     };
 
     const detach = (): void => {
+      detached = true;
       for (const { unsub } of subs.values()) unsub();
       subs.clear();
+      for (const unsubscribe of directories.values()) unsubscribe();
+      directories.clear();
     };
 
     return { handleMessage, detach };

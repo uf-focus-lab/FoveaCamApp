@@ -13,7 +13,7 @@ import { Point2d } from "core/Geometry";
 import { radians } from "@lib/util";
 import Drawer from "@src/components/Drawer.vue";
 import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import SetPoints from "@src/set-points";
 import SetPointsEditor from "@src/set-points/Editor.vue";
 import SetPointsList from "@src/set-points/List.vue";
@@ -84,14 +84,14 @@ const points = new SetPoints();
   <Drawer v-model="drawer_height" :toggle="true">
     <HorizontalDivision
       :division="0.6"
-      class="fill"
+      fit-content
       :min-width-left="0.2"
       :min-width-right="0.2"
     >
       <template #left>
         <HorizontalDivision
           :division="0.5"
-          class="fill"
+          fit-content
           :min-width-left="0.3"
           :min-width-right="0.3"
         >
@@ -107,7 +107,7 @@ const points = new SetPoints();
         </HorizontalDivision>
       </template>
       <template #right>
-        <div class="fill pad">
+        <div class="pad">
           <ConfigEntry>
             <span>Marker ID:</span>
             <input
@@ -189,11 +189,6 @@ const points = new SetPoints();
       }
     }
   }
-}
-
-.fill {
-  width: 100%;
-  height: 100%;
 }
 
 .pad {

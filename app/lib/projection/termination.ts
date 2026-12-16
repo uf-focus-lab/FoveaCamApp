@@ -9,7 +9,7 @@
 // rather than terminating: live→frozen→(live on rebind | terminated after ~GRACE_MS).
 // The window auto-closes only when EVERY pane is terminated and projection_auto_close
 // is on. Pure + timer-injectable (fake-timer tests); Vue-free.
-// spec: docs/spec/projection.md#termination
+// spec: docs/spec/application/projection.md#termination
 
 /** Grace window (ms) a lost source has to reappear before the pane is counted
  *  TERMINATED (for auto-close). ~10 s — long enough to

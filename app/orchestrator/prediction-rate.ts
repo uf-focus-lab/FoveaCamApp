@@ -10,7 +10,7 @@
 // ["config"] doc); the session subscribes here and live-applies imm.setParams({ rateHz }).
 // Vue-free (store-hub, mirroring anaglyph-style); path/default/clamp come from the shared
 // @lib/config-schema constants so renderer and this reader can't drift.
-// spec: docs/spec/controller.md#prediction-rate
+// spec: docs/spec/orchestration/controller.md#prediction-rate
 
 import { read, subscribe } from "./store-hub.js";
 import {

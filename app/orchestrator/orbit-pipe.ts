@@ -8,7 +8,7 @@
 // (`Aravis.createOrbitStream`) on its own 1 kHz thread, whose `volt_out` pipes
 // straight into the controller's native `pos_in`. Seam-injected (never imports
 // core at runtime) so a session unit-tests without the native addon.
-// spec: docs/spec/core-streams.md#orbit-stream
+// spec: docs/spec/orchestration/core-streams.md#orbit-stream
 
 import type { MirrorVolts, OutPort } from "core/types";
 import type { ProbeSnapshot } from "core/Pipe";

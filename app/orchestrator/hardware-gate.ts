@@ -10,7 +10,7 @@
 // (registry.acquire/acquireMany, controller.connect) awaits awaitHardwareClear() — ONE
 // gate, not per-session. Disarmed by default (tests never block); arm()ed at boot,
 // opened exactly once by signalHardwareClear(). Vue-free.
-// spec: docs/spec/orchestrator-runtime.md#hardware-gate
+// spec: docs/spec/orchestration/orchestrator-runtime.md#hardware-gate
 
 let armed = false;
 let cleared = false;

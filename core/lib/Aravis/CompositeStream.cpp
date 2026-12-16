@@ -25,9 +25,7 @@
 #include <napi-helper.h>
 
 #include "CompositeStream.h"
-#include "FoveaStream.h"     // findFovea
-#include "ScaleStream.h"     // findScale
-#include "UndistortStream.h" // findUndistort
+#include "ConvertedFrameSource.h"
 
 using namespace Napi;
 
@@ -74,7 +72,7 @@ static CompositeParams parseCompositeParams(const Napi::Object &o) {
 // ---- per-pipe registry (NAPI-thread only; mutex is defensive) -------------
 struct CompositeBinding {
   CompositeStream::Ptr stream;                     // persists across gate toggles
-  std::unique_ptr<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
+  Subscription<PipeOfferSubscriber> subscriber; // gated lifetime (destructs first)
   Pipe::FrameSink *sink = nullptr;
   uint32_t maxW = 0;
   uint32_t maxH = 0;
@@ -82,20 +80,6 @@ struct CompositeBinding {
 
 static std::mutex g_mutex;
 static std::map<std::string, CompositeBinding> g_pipes;
-
-// Resolve one input pipeId to a live ConvertedFrame producer (undistort /
-// convert / fovea / scale). Returns nullptr if none — caller reports the miss.
-static ChainedStream::Source resolveSource(const std::string &srcId) {
-  if (auto und = findUndistort(srcId))
-    return und;
-  if (auto conv = findConverter(srcId))
-    return conv;
-  if (auto fov = findFovea(srcId))
-    return fov;
-  if (auto sc = findScale(srcId))
-    return sc;
-  return nullptr;
-}
 
 // ---- attach: resolve BOTH sources, register consumer gate ------------------
 FN(attachCompositePipe) {
@@ -122,12 +106,12 @@ FN(attachCompositePipe) {
     const uint32_t maxW = spec.maxWidth ? spec.maxWidth : spec.width;
     const uint32_t maxH = spec.maxHeight ? spec.maxHeight : spec.height;
 
-    ChainedStream::Source left = resolveSource(leftId);
+    ChainedStream::Source left = findConvertedFrameSource(leftId);
     JS_ASSERT(left != nullptr, Error,
               "attachCompositePipe: no convert/undistort/fovea/scale brick on "
               "LEFT pipe " + leftId,
               env.Undefined());
-    ChainedStream::Source right = resolveSource(rightId);
+    ChainedStream::Source right = findConvertedFrameSource(rightId);
     JS_ASSERT(right != nullptr, Error,
               "attachCompositePipe: no convert/undistort/fovea/scale brick on "
               "RIGHT pipe " + rightId,
@@ -152,7 +136,7 @@ FN(attachCompositePipe) {
         return;
       auto &b = it->second;
       if (active && !b.subscriber)
-        b.subscriber = std::make_unique<PipeOfferSubscriber>(
+        b.subscriber = subscribeTo<PipeOfferSubscriber>(
             b.stream.get(), b.sink, b.maxW, b.maxH, /*maxBound=*/true);
       else if (!active && b.subscriber)
         b.subscriber.reset();

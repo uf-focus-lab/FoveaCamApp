@@ -8,9 +8,10 @@
 // unit-tested with fakes): open-window registry by class, the welcome rule, app
 // exclusivity with drain-aware switching, switch inheritance, and manifest
 // collection for dev restart.
-// spec: docs/spec/windows.md#window-manager
+// spec: docs/spec/application/windows.md#window-manager
 
 import {
+  appById,
   entryFor,
   PROFILER_INSTANCE_PARAM,
   PROFILER_SESSION_PARAM,
@@ -24,6 +25,8 @@ import type { ManifestWindow, WindowBounds, WindowManifest } from "./window-mani
 export interface WindowDescriptor {
   class: WindowClass;
   appId?: string;
+  /** Clear origin-local app preferences before the replacement renderer mounts. */
+  resetLocalPreferences?: true;
   /** Entry path relative to the renderer root (dev URL / dist file). */
   entry: string;
   /** URL query string (starts with "?") carrying state-in-URL params —
@@ -157,6 +160,10 @@ export class WindowManager {
     return this.byClass("app")[0] ?? null;
   }
 
+  isSwitchingApp(): boolean {
+    return this.inSwitch;
+  }
+
   /** Open sub-windows owned by `win`. */
   childrenOf(win: ManagedWindow): ManagedWindow[] {
     return this.open().filter((w) => w.owner === win);
@@ -233,6 +240,7 @@ export class WindowManager {
     // see main.ts `entryURL`), so `search` is the one slot that carries the id
     // in every mode. Idempotent when the restored URL already carried it.
     const params = new URLSearchParams(desc.search ?? "");
+    if (desc.owner?.windowId) params.set("owner", desc.owner.windowId);
     params.set(WINDOW_ID_PARAM, windowId);
     return this.track(
       this.deps.spawn({ ...desc, search: "?" + params.toString(), windowId }),
@@ -258,9 +266,6 @@ export class WindowManager {
   /**
    * Open (or focus) the app-wide Settings window (Cmd+, / "Settings…" menu).
    * SINGLETON — a second open focuses the existing one (like `ensureWelcome`).
-   * Unbound + orchestrator-free: its store goes straight to MAIN (the single
-   * config authority), so cross-window edits apply live with no orchestrator
-   * instance to back it.
    */
   openConfig(): ManagedWindow {
     const existing = this.byClass("config")[0];
@@ -273,10 +278,7 @@ export class WindowManager {
 
   /**
    * Open (or focus) the TeleCanvas window (title-bar TV icon). SINGLETON like
-   * the config window — a second open focuses the existing one. Unbound: its
-   * store connection routes to the live app instance when one is up (shared
-   * store-hub → live cross-window apply), else to the non-hardware settings
-   * instance main forks (same store-backing path as the config window).
+   * the config window — a second open focuses the existing one.
    */
   openTeleCanvas(): ManagedWindow {
     const existing = this.byClass("telecanvas")[0];
@@ -285,6 +287,15 @@ export class WindowManager {
       return existing;
     }
     return this.spawn({ class: "telecanvas", entry: entryFor("telecanvas") });
+  }
+
+  openTelemetry(opts: { bounds?: WindowBounds; url?: string } = {}): ManagedWindow {
+    const existing = this.byClass("telemetry")[0];
+    if (existing) {
+      existing.focus();
+      return existing;
+    }
+    return this.spawn({ class: "telemetry", entry: entryFor("telemetry"), ...opts });
   }
 
   /**
@@ -467,6 +478,51 @@ export class WindowManager {
     return run;
   }
 
+  /** Drain and replace the exact requesting app. Run the preference clear in
+   *  the gap between disposing its writers and starting the replacement. */
+  resetApp(
+    owner: ManagedWindow,
+    clearAfterClose: (writers: readonly ManagedWindow[]) => Promise<void>,
+  ): Promise<void> {
+    const run = this.switching.then(async () => {
+      const appId = owner.appId;
+      const preferences = appId ? appById(appId)?.preferences : undefined;
+      if (!appId || !preferences || this.quitting || this.appWindow() !== owner)
+        throw new Error("The requesting sub-app is no longer active.");
+
+      this.inSwitch = true;
+      const display = displayStateOf(owner);
+      let resetLocal = false;
+      try {
+        const drained = await this.deps.drainSessions();
+        if (!drained.ok) throw new Error(drained.reason ?? "The sub-app is busy.");
+        if (this.quitting) return;
+        const writers = [
+          owner,
+          ...this.childrenOf(owner).filter((child) => WINDOWS[child.class].onOwnerClose === "cascade"),
+        ];
+        if (!owner.isDestroyed()) owner.close();
+        await clearAfterClose(writers);
+        resetLocal = !!preferences.localStoragePrefixes?.length;
+      } finally {
+        this.inSwitch = false;
+        // Restore the app on a disk error as well, with a fresh instance. The
+        // old renderer is already gone and cannot display the reset error.
+        if (!this.quitting && owner.isDestroyed()) {
+          this.spawn({
+            class: "app",
+            appId,
+            entry: entryFor("app", appId),
+            ...display,
+            resetLocalPreferences: resetLocal ? true : undefined,
+          });
+        }
+      }
+    });
+    this.switching = run.catch(() => {});
+    return run;
+  }
+
   private async openAppInner(
     appId: string,
     opts: { bounds?: WindowBounds; url?: string },
@@ -530,6 +586,9 @@ export class WindowManager {
       switch (w.class) {
         case "welcome":
           this.ensureWelcome(opts);
+          break;
+        case "telemetry":
+          this.openTelemetry(opts);
           break;
         case "profiler": {
           // Recover the per-instance binding from the persisted URL so a

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>B — Focus Gate</title>
+  <desc>A squared optical gate converges on a vermilion diamond, combining the precision of a viewfinder with a central high-acuity focus.</desc>
+  <defs>
+    <linearGradient id="tile" x1="152" y1="96" x2="858" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff9ef"/>
+      <stop offset="1" stop-color="#e9dfcb"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="260" y1="242" x2="742" y2="782" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#29393e"/>
+      <stop offset="1" stop-color="#10242a"/>
+    </linearGradient>
+    <linearGradient id="focus" x1="440" y1="420" x2="580" y2="620" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff7248"/>
+      <stop offset="1" stop-color="#dd3f22"/>
+    </linearGradient>
+    <path id="corner" d="M244 244H454V350H350V454H244Z"/>
+  </defs>
+  <rect x="96" y="96" width="832" height="832" rx="184" fill="url(#tile)"/>
+  <rect x="99" y="99" width="826" height="826" rx="181" fill="none" stroke="#c4bca9" stroke-opacity=".55" stroke-width="6"/>
+  <g fill="#998c72" opacity=".16" transform="translate(0 16)">
+    <use href="#corner"/>
+    <use href="#corner" transform="rotate(90 512 512)"/>
+    <use href="#corner" transform="rotate(180 512 512)"/>
+    <use href="#corner" transform="rotate(270 512 512)"/>
+  </g>
+  <g fill="url(#metal)">
+    <use href="#corner"/>
+    <use href="#corner" transform="rotate(90 512 512)"/>
+    <use href="#corner" transform="rotate(180 512 512)"/>
+    <use href="#corner" transform="rotate(270 512 512)"/>
+  </g>
+  <path d="M512 378 646 512 512 646 378 512Z" fill="url(#focus)"/>
+  <path d="M512 466 558 512 512 558 466 512Z" fill="#fff4dd"/>
+</svg>

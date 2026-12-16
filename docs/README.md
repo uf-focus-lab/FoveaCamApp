@@ -1,18 +1,26 @@
 # FoveaCam Duo documentation
 
-FoveaCam Duo is a stereo MEMS-foveated camera rig running on Electron. This tree
-holds the user manual and the developer reference for the app, the stream engine,
-and the hardware.
+FoveaCam Duo is a stereo camera rig that uses MEMS mirrors to steer its high-resolution views. The desktop app runs on Electron.
 
-| Tree | What it covers |
-|---|---|
-| [`manual/`](./manual/README.md) | **The user manual.** What each app window does and how to run the rig day to day — cameras, calibration, steering, tracking, recording, playback, settings. Start here. |
-| [`spec/`](./spec/README.md) | Per-feature behavior specifications — the authoritative contract for each app and each core subsystem (streams, pipes, trackers, orchestrator protocol, viewer, calibration). |
-| [`architecture/`](./architecture/README.md) | How the system fits together: processes, sessions, the stream node graph, windows, metering, the recorder, and the serial protocol. |
-| [`hardware/`](./hardware/rig.md) | The physical rig — cameras, MEMS mirrors, the controller, and wiring. |
-| [`design/`](./design/design-language.md) | The standing UI design language every window follows. |
-| `schema/` | **Not prose docs** — a code-imported schema workspace. `pixel-formats.ts`, `anaglyph.ts`, and `fovea.ts` are imported by the app and generate the C++ header; the `codec/` vectors pin conformance tests. Do not move or rename. The [calibration record format](./schema/calibration-record.md) is documented here. |
+- [Manual](./manual/README.md) for setup, calibration, steering, tracking, recording, and playback.
+- [Spec](./spec/README.md) for architecture, orchestration interfaces, the MCU controller, and application behavior.
+- [Downloads](./downloads.md) for desktop packages and SHA-256 checksums.
 
-The site is built with VitePress; the navbar and sidebar are generated
-automatically from this tree by the config in `.vitepress/`. Run it locally
-with `npm run docs:dev`.
+## Develop the docs
+
+From the repository root, run `npm --prefix docs ci` once, then `npm run docs:dev`.
+VitePress serves the site at [http://127.0.0.1:8080/](http://127.0.0.1:8080/)
+and accepts `dev.z-yx.net` as the tunnel's Host header.
+
+Store round notes under `docs/internal/YYYY-MM-DD-slug/`. The first heading in
+`index.md` summarizes the round and names its sidebar group. Include the original
+instructions and an itemized account of the changes on that page. Add one
+Markdown file per delivered feature alongside the index and link to supporting
+reports in a subdirectory. VitePress adds each round to the **Rounds** menu and
+lists its feature pages in the internal sidebar during development.
+Add a numeric `roundNavOrder` to a nested category's `index.md` frontmatter to
+include that category and its feature pages in the round sidebar.
+
+Git ignores `docs/internal/`. Run `npm run docs:build` for the public GitHub Pages
+site at `/FoveaCamApp/`. The public build excludes internal pages, previews, and
+assets. See `scripts/docs/README.md` for staging desktop downloads.

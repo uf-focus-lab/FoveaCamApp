@@ -1,0 +1,215 @@
+<script setup lang="ts">
+import { computed, ref, useId, watch } from 'vue';
+import { angleDisplayDigits, convertAngle, isAngleUnit, otherAngleUnit, parseDecimal, type AngleUnit } from './angle-units';
+import { arrowDelta, clamp, round, wrap } from './precision';
+import UiFieldUnit from './UiFieldUnit.vue';
+import UiFieldValidation from './UiFieldValidation.vue';
+
+const props = defineProps<{
+  modelValue: number;
+  id?: string;
+  initialDraft?: string;
+  label: string;
+  min: number;
+  max: number;
+  digits: number;
+  step: number;
+  wrap?: boolean;
+  disabled?: boolean;
+  readonly?: boolean;
+  showOutOfRange?: boolean;
+  variant?: 'default' | 'invisible';
+  swappableUnit?: boolean;
+  boundsUnit?: AngleUnit;
+}>();
+const unit = defineModel<string>('unit');
+const emit = defineEmits<{ 'update:modelValue': [number] }>();
+const uid = useId();
+const draft = ref(props.initialDraft ?? '');
+const error = ref('');
+const initialUnit = unit.value;
+const editingDisabled = computed(() => props.disabled || props.readonly);
+const sourceUnit = computed(() => props.boundsUnit ?? (props.swappableUnit ? initialUnit : undefined));
+
+function inDisplayUnit(value: number) {
+  const source = sourceUnit.value;
+  const target = unit.value;
+  return isAngleUnit(source) && isAngleUnit(target) ? convertAngle(value, source, target) : value;
+}
+
+function inSourceUnit(value: number) {
+  const source = sourceUnit.value;
+  const target = unit.value;
+  return isAngleUnit(source) && isAngleUnit(target) ? convertAngle(value, target, source) : value;
+}
+
+const min = computed(() => inDisplayUnit(props.min));
+const sourceMax = computed(() => props.wrap
+  ? (Math.ceil(props.max * 10 ** props.digits) - 1) / 10 ** props.digits
+  : props.max);
+const displayMax = computed(() => inDisplayUnit(sourceMax.value));
+const displayDigits = computed(() => {
+  const source = sourceUnit.value;
+  const target = unit.value;
+  return isAngleUnit(source) && isAngleUnit(target) ? angleDisplayDigits(props.digits, source, target) : props.digits;
+});
+const valueCapacity = computed(() => {
+  const bounds = [props.min, props.max];
+  const source = sourceUnit.value;
+  const lengths = bounds.map(value => value.toFixed(props.digits).length);
+  if (props.swappableUnit && isAngleUnit(source)) {
+    const target = otherAngleUnit(source);
+    const digits = angleDisplayDigits(props.digits, source, target);
+    lengths.push(...bounds.map(value => convertAngle(value, source, target).toFixed(digits).length));
+  }
+  return `${Math.max(7, ...lengths)}ch`;
+});
+
+function format(value: number) {
+  return clamp(value, min.value, displayMax.value).toFixed(displayDigits.value);
+}
+
+const displayedModel = computed(() => props.showOutOfRange
+  ? props.modelValue.toFixed(displayDigits.value) : format(props.modelValue));
+const isEdited = computed(() => draft.value !== displayedModel.value);
+const valueText = computed(() => unit.value ? `${displayedModel.value} ${unit.value}` : displayedModel.value);
+
+function restore() {
+  draft.value = displayedModel.value;
+  error.value = '';
+}
+
+function validate(next: number | undefined) {
+  if (next === undefined) return 'Enter a number.';
+  const converted = isAngleUnit(sourceUnit.value) && isAngleUnit(unit.value) && sourceUnit.value !== unit.value;
+  const lower = converted ? Math.min(min.value, Number(format(min.value))) : min.value;
+  const upper = converted ? Math.max(displayMax.value, Number(format(displayMax.value))) : displayMax.value;
+  if (next < lower || next > upper) {
+    const suffix = unit.value ? ` ${unit.value}` : '';
+    return `Use ${format(min.value)}–${format(displayMax.value)}${suffix}.`;
+  }
+  return '';
+}
+
+if (props.initialDraft === undefined) restore();
+else error.value = validate(parseDecimal(draft.value));
+watch([() => props.modelValue, unit, min, displayMax, displayDigits], restore);
+
+function parsedEdit() {
+  const next = parseDecimal(draft.value);
+  error.value = validate(next);
+  return error.value ? undefined : next;
+}
+
+function commit() {
+  if (editingDisabled.value || !isEdited.value) return;
+  const next = parsedEdit();
+  if (next !== undefined) update(inSourceUnit(next));
+}
+
+function update(next: number) {
+  const bounded = props.wrap
+    ? wrap(round(next, props.digits), props.min, round(sourceMax.value + 10 ** -props.digits, props.digits))
+    : clamp(next, props.min, props.max);
+  const value = inDisplayUnit(clamp(round(bounded, props.digits), props.min, sourceMax.value));
+  draft.value = format(value);
+  error.value = '';
+  emit('update:modelValue', value);
+}
+
+function swapUnit() {
+  const source = unit.value;
+  if (editingDisabled.value || !isAngleUnit(source)) return;
+  const value = isEdited.value ? parsedEdit() : props.modelValue;
+  if (value === undefined) return;
+  const nextUnit = otherAngleUnit(source);
+  const next = convertAngle(value, source, nextUnit);
+  if (!Number.isFinite(next)) return;
+  unit.value = nextUnit;
+  emit('update:modelValue', next);
+}
+
+function keydown(event: KeyboardEvent) {
+  if (editingDisabled.value) return;
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    const delta = arrowDelta(event, props.step, 10 ** -props.digits)!;
+    const value = isEdited.value ? parseDecimal(draft.value) : undefined;
+    const base = value !== undefined && !validate(value) ? value : props.modelValue;
+    event.preventDefault();
+    update(round(inSourceUnit(base), props.digits) + delta);
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    commit();
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    restore();
+  }
+}
+</script>
+
+<template>
+  <div class="number" :data-variant="variant" :data-invalid="!!error" :data-disabled="disabled" :data-readonly="readonly"
+    :style="variant === 'invisible' ? { '--ui-field-value-capacity': valueCapacity } : undefined">
+    <div class="well">
+      <UiFieldValidation :id="uid" :message="error" :invalid="Boolean(error)" />
+      <input
+        :id="id"
+        v-model="draft"
+        type="text"
+        role="spinbutton"
+        inputmode="decimal"
+        autocomplete="off"
+        spellcheck="false"
+        :aria-label="label"
+        :aria-valuenow="modelValue"
+        :aria-valuemin="min"
+        :aria-valuemax="displayMax"
+        :aria-valuetext="valueText"
+        :aria-invalid="!!error"
+        :aria-describedby="error ? uid : undefined"
+        :disabled="disabled"
+        :readonly="readonly"
+        @input="error = ''"
+        @blur="commit"
+        @keydown="keydown"
+      />
+      <UiFieldUnit :unit="unit" :swappable="swappableUnit" :unavailable="editingDisabled" @swap="swapUnit" />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.number { min-width: 0; position: relative; }
+.well {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 6px;
+  height: var(--ui-control-height);
+  line-height: var(--ui-control-line-height);
+  padding: 0 7px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background: var(--ui-bg);
+}
+.well:focus-within { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.number[data-disabled='true'] { opacity: .55; }
+.number[data-readonly='true'] .well { color: var(--ui-muted); }
+.number[data-variant='invisible'] { width: fit-content; max-width: 100%; }
+.number[data-variant='invisible'] .well { border-color: transparent; background: transparent; }
+.number[data-invalid='true'] .well { border-color: var(--ui-danger); }
+.number[data-variant='invisible'] input { width: var(--ui-field-input-width, var(--ui-field-value-capacity)); min-width: 0; }
+input {
+  min-width: 0;
+  width: 100%;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+input:focus-visible { outline: none; }
+</style>

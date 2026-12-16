@@ -9,7 +9,7 @@
 // pipes. One advertise per id ever (kills the double-advertise clobber class); the
 // first acquirer advertises+attaches, later acquirers share; the last release detaches
 // + unadvertises. Distinct ids per payload kind. Seam-injected (never imports core).
-// spec: docs/spec/pipes.md#raw-pipe
+// spec: docs/spec/orchestration/pipes.md#raw-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import { pixelFormatSpec } from "../../docs/schema/pixel-formats.js";

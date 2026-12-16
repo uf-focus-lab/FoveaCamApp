@@ -1,5 +1,5 @@
 // Controller node routing of the protocol v2.2.0 surfaces
-// (docs/spec/controller.md#scheduled-inputs, #trajectory-ownership):
+// (docs/spec/orchestration/controller.md#scheduled-inputs, #trajectory-ownership):
 //   (1) openTrajectory requires a bound v2.2 controller; ONE open at a time.
 //   (2) enable lifecycle — enable on open, disable on the last close iff the
 //       node enabled it (trajectory + position inputs counted together).
@@ -140,7 +140,7 @@ function makeTrajectoryHandle(id = 0) {
 }
 
 function makeController(
-  opts: { v22?: boolean; enabled?: boolean; port?: string } = {},
+  opts: { v22?: boolean; v23?: boolean; enabled?: boolean; port?: string } = {},
 ) {
   const streams: Array<{
     id: number;
@@ -153,6 +153,7 @@ function makeController(
     port: opts.port ?? "/dev/v22",
     v2Capable: true,
     v22Capable: opts.v22 ?? true,
+    v23Capable: opts.v23 ?? true,
     connected: true,
     enabled: opts.enabled ?? false,
     clockOffsetNs: 0n,
@@ -1397,5 +1398,55 @@ describe("NodeTrajectory.replace", () => {
       expect(lateness(h, 7, 0, 2_000, 43)).toBe(43); // expired: no longer RESHAPED's
       await t.close();
     });
+  });
+});
+
+
+describe("independent trajectory lanes",()=>{
+  const left:TrajectorySpec={...SPEC,leftOnly:true,markers:SPEC.markers!.map(m=>({...m,cameras:["L"]}))};
+  const right:TrajectorySpec={...SPEC,rightOnly:true,periodUs:20000,markers:SPEC.markers!.map(m=>({...m,cameras:["R"]}))};
+  it("admits disjoint lanes and refuses overlapping or full-mask owners",async()=>{
+    node=new ControllerNode();const c=makeController();node.bindController(c as never);
+    const l=await node.openTrajectory(left,{name:"left"});
+    const r=await node.openTrajectory(right,{name:"right"});
+    expect(c.uploadTrajectory).toHaveBeenCalledTimes(2);
+    expect(node.statsSnapshot().trajectories).toHaveLength(2);
+    await expect(l.replace(right)).rejects.toThrow(/preserve the eye lane/);
+    await expect(node.openTrajectory(left,{name:"left-again"})).rejects.toThrow(/already open/);
+    await expect(node.openTrajectory(SPEC,{name:"both"})).rejects.toThrow(/already open/);
+    await l.close();expect(c.disable).not.toHaveBeenCalled();
+    await r.close();expect(c.disable).toHaveBeenCalledTimes(1);
+  });
+  it("keeps inputs held after stopping one lane and resumes after the final lane",async()=>{
+    const {c,input,n}=await withStream();const stream=c.streams[0]!;
+    const l=await n.openTrajectory(left,{name:"left"});
+    const r=await n.openTrajectory(right,{name:"right"});
+    await l.start(nowNs+1000000n);await r.start(nowNs+2000000n);
+    stream.update.mockClear();input.update(PAIR(P(3,4),P(5,6)));
+    expect(stream.update).not.toHaveBeenCalled();
+    await l.stop();expect(r.state).toBe("running");
+    expect(stream.update).not.toHaveBeenCalled();
+    await l.close();expect(stream.update).not.toHaveBeenCalled();
+    await r.stop();expect(stream.update).toHaveBeenCalledWith(PAIR(P(3,4),P(5,6)),{force:true});
+    await r.close();await input.close();
+  });
+  it("holds idle inputs through a stopped lane's exposure drain until close",async()=>{
+    const {c,input,n}=await withStream();const stream=c.streams[0]!;
+    const l=await n.openTrajectory(left,{name:"left"});await l.start();stream.update.mockClear();
+    await l.stop(true);input.update(PAIR(P(3,4),P(5,6)));
+    expect(stream.update).not.toHaveBeenCalled();
+    await l.close();expect(stream.update).toHaveBeenCalledWith(PAIR(P(3,4),P(5,6)),{force:true});
+    await input.close();
+  });
+  it("requires the independent-clock firmware capability before uploading",async()=>{
+    node=new ControllerNode();const c=makeController({v23:false});node.bindController(c as never);
+    await expect(node.openTrajectory(left,{name:"left"})).rejects.toThrow(/2.3.0/);
+    expect(c.uploadTrajectory).not.toHaveBeenCalled();
+  });
+  it("detaches both lanes on disconnect",async()=>{
+    node=new ControllerNode();const c=makeController();node.bindController(c as never);
+    const l=await node.openTrajectory(left,{name:"left"});const r=await node.openTrajectory(right,{name:"right"});
+    await l.start();await r.start();await node.unbindController();
+    expect(l.state).toBe("detached");expect(r.state).toBe("detached");
   });
 });

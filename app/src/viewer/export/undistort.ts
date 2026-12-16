@@ -8,7 +8,7 @@
 // unit-tested; the viewer has no core): standard OpenCV `initUndistortRectifyMap`
 // from the recording's embedded camera matrix, emitted as two 16-bit PGM maps
 // for ffmpeg's `remap`.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 /** A 3×3 pinhole camera matrix, row-major. */
 export type CameraMatrix = readonly [

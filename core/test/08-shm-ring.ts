@@ -164,9 +164,23 @@ function assertPattern(result: ReaderResultWithData): void {
   assert(readOnce(handle, descriptor));
   reader.close(handle);
   const swept = Shm.sweep();
-  assert(swept >= 1);
-  assert.throws(() => reader.open(descriptor.shm.seg), /shm_open/);
-  writer.close();
+  if (process.platform === "win32") {
+    // Windows named mappings have no unlink operation. Sweeping leaves a
+    // live publisher attachable; the final retained view owns its lifetime.
+    assert.equal(swept, 0);
+    const retained = reader.open(descriptor.shm.seg);
+    assert(readOnce(retained, descriptor));
+    writer.close();
+    assert(readOnce(retained, descriptor));
+    const stillNamed = reader.open(descriptor.shm.seg);
+    reader.close(stillNamed);
+    reader.close(retained);
+    assert.throws(() => reader.open(descriptor.shm.seg), /OpenFileMapping/);
+  } else {
+    assert(swept >= 1);
+    assert.throws(() => reader.open(descriptor.shm.seg), /shm_open/);
+    writer.close();
+  }
 }
 
 {

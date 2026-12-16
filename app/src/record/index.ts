@@ -41,6 +41,11 @@ export type RecordableContract = Contract & {
   };
 };
 
+// The recorder appends the extension only when it is missing.
+export function recordingFile(path: string) {
+  return path.endsWith(".fcap") ? path : path + ".fcap";
+}
+
 export const current_recording = shallowRef<Recording<RecordableContract> | null>(null);
 
 export default class Recording<C extends RecordableContract> extends SavePath {
@@ -53,7 +58,7 @@ export default class Recording<C extends RecordableContract> extends SavePath {
     private readonly session: Session<C>,
     namespace: string,
   ) {
-    super(namespace);
+    super(namespace, "recording");
     if (current_recording.value !== null)
       throw new Error(
         `A recording context is already active for "${current_recording.value.namespace}".`,
@@ -79,6 +84,16 @@ export default class Recording<C extends RecordableContract> extends SavePath {
 
   dispose() {
     if ((current_recording.value as unknown) === this) current_recording.value = null;
+  }
+
+  async startInRun(directory?: string, sequence?: string): Promise<boolean> {
+    const { path, commit } = await this.destination(directory, sequence);
+    // A directory selected in Capture may already contain this recording.
+    // Check here too so the keyboard shortcut cannot overwrite it.
+    if (await window.foveaBridge.pathExists(recordingFile(path))) return false;
+    if (!(await this.start(path))) return false;
+    await commit();
+    return true;
   }
 
   async start(path: string): Promise<boolean> {

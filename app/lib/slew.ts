@@ -8,7 +8,7 @@
 // idle pose) — slew the commanded pose toward the latest pointer target so each
 // 1 ms tick is a DISTINCT pose the StreamUpdateGate passes (else the raw re-push
 // dedupes to the pointer rate), then epsilon-snap and go quiet. Pure + Vue-free
-// (unit-tested). Behavior spec: docs/spec/manual-control.md §drag-slew.
+// (unit-tested). Behavior spec: docs/spec/application/manual-control.md §drag-slew.
 
 export type SlewPos = { x: number; y: number };
 export type SlewPair = { l: SlewPos; r: SlewPos };

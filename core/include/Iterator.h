@@ -9,10 +9,13 @@
 #include <Aravis/Stream.h>
 #include <Stream/Stream.h>
 #include <Threading/Guard.h>
+#include <chrono>
 #include <condition_variable>
+#include <mutex>
 #include <pointer.h>
 #include <queue>
 #include <stdexcept>
+#include <utility>
 
 #include "CoreObject.h"
 #include "Dispatcher.h"
@@ -26,7 +29,10 @@ using namespace Dispatcher;
 template <SmartPtrLike T>
 class Queue : public Subscriber<T>, public Shared<Queue<T>> {
 public:
-  using Subscriber<T>::Subscriber;
+  using typename Shared<Queue<T>>::Ptr;
+  static Ptr create(Stream<T> *stream) {
+    return subscribeTo<Queue>(stream);
+  }
   static inline const std::string NAME =
       "Subscriber<" + type_name<T>() + ">::Queue";
   static constexpr size_t MAX_BUFFERED = 8;
@@ -44,6 +50,20 @@ private:
   // Guarded access ensures thread safety
   Threading::Guard<Data> data;
 
+  static Napi::Value rejection(Napi::Env env, const TracedError::Ptr &err) {
+    auto error = Napi::Error::New(env, err->message);
+    return injectNativeStack(error, err->stack).Value();
+  }
+
+  static void settle(Future::Ptr &&future, auto callback) {
+    auto env = future->Env();
+    // The loop can finish before dispatch returns. Transfer the last owner.
+    tryDispatch(env, [future = std::move(future),
+                      callback = std::move(callback)](Napi::Env env) {
+      callback(env, *future);
+    });
+  }
+
   void push(const T &value) override {
     auto ref = data.ref();
     if (ref->future_queue.empty()) {
@@ -57,47 +77,29 @@ private:
       VERBOSE("%s::push(%p) -> data queue [%p]", NAME.c_str(), value.get(),
               &ref->data_queue.back());
     } else {
-      // COPY the Ptr out before pop() — a reference into the queue would
-      // dangle once popped.
-      auto future = ref->future_queue.front();
-      VERBOSE("%s::push(%p) -> Future[%p]", NAME.c_str(), value.get(),
-              future.get());
-      auto task = [future, value](Napi::Env env) {
-        VERBOSE("Resolving Future[%p] with %s[%p]", future.get(),
-                type_name<T>().c_str(), value.get());
-        future->Resolve(IterNext(env, convert(env, value)));
-      };
+      auto future = std::move(ref->future_queue.front());
       ref->future_queue.pop();
       ref.release();
-      dispatch(future->Env(), task);
+      VERBOSE("%s::push(%p) -> Future[%p]", NAME.c_str(), value.get(),
+              future.get());
+      settle(std::move(future), [value](Napi::Env env, Future &future) {
+        VERBOSE("Resolving Future[%p] with %s[%p]", &future,
+                type_name<T>().c_str(), value.get());
+        future.Resolve(IterNext(env, convert(env, value)));
+      });
     }
   };
-  void close(bool unsubscribe, TracedError::Ptr err) override {
-    VERBOSE("%s::close()", NAME.c_str());
-    Subscriber<T>::close(unsubscribe, err);
-    // Drain ALL pending futures under ONE guard hold, then dispatch after
-    // release. Releasing the guard inside the loop and re-evaluating
-    // `ref->future_queue.empty()` in the while condition would be a Guard
-    // use-after-release (a queue closing with a pending future).
-    std::queue<Future::Ptr> drained;
-    {
-      auto ref = data.ref();
-      drained.swap(ref->future_queue);
-    }
-    while (!drained.empty()) {
-      auto future = drained.front();
-      drained.pop();
-      if (err) {
-        auto task = [future, err](Napi::Env env) {
-          auto error = Napi::Error::New(env, err->what());
-          injectNativeStack(error, err->stack);
-          future->Reject(error.Value());
-        };
-        dispatch(future->Env(), task);
-      } else {
-        auto task = [future](Napi::Env env) { future->Resolve(IterNext(env)); };
-        dispatch(future->Env(), task);
-      }
+  void onClose(const TracedError::Ptr &err) noexcept override {
+    auto ref = data.ref();
+    while (!ref->future_queue.empty()) {
+      auto future = std::move(ref->future_queue.front());
+      ref->future_queue.pop();
+      settle(std::move(future), [err](Napi::Env env, Future &future) {
+        if (err)
+          future.Reject(rejection(env, err));
+        else
+          future.Resolve(IterNext(env));
+      });
     }
   };
 
@@ -106,28 +108,42 @@ public:
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
     auto promise = deferred.Promise();
-    auto ref = data.ref();
-    if (!ref->data_queue.empty()) {
-      auto value = std::move(ref->data_queue.front());
-      ref->data_queue.pop();
-      ref.release();
+    T value = nullptr;
+    TracedError::Ptr err;
+    {
+      // The producer takes state before data, including during closure.
+      auto state = this->state.ref();
+      auto ref = data.ref();
+      if (!ref->data_queue.empty()) {
+        value = std::move(ref->data_queue.front());
+        ref->data_queue.pop();
+      } else if (state->isActive()) {
+        ref->future_queue.push(Future::create(std::move(deferred)));
+        VERBOSE("%s::next(pending) -> Future[%p]", NAME.c_str(),
+                ref->future_queue.back().get());
+        return promise;
+      } else {
+        err = state->error;
+      }
+    }
+    if (value) {
       VERBOSE("%s::next(%p)", NAME.c_str(), value.get());
       deferred.Resolve(IterNext(env, convert(env, std::move(value))));
+    } else if (err) {
+      deferred.Reject(rejection(env, err));
     } else {
-      ref->future_queue.push(Future::create(std::move(deferred)));
-      VERBOSE("%s::next(pending) -> Future[%p]", NAME.c_str(),
-              ref->future_queue.back().get());
-      ref.release();
+      deferred.Resolve(IterNext(env));
     }
     return promise;
   };
   FN(stop) {
-    VERBOSE("%s::stop([From JS])", NAME.c_str());
-    // VIRTUAL close — must reach Queue::close so pending futures are drained
-    // ({done} resolution). A QUALIFIED (static) `Subscriber<T>::close()` call
-    // bypasses the override, leaving a consumer parked on a pending next()
-    // (from JS return()) unresolved — its await leaks forever.
-    close(true, nullptr);
+    this->close();
+    std::queue<T> discarded;
+    {
+      auto state = this->state.ref();
+      state->error.reset();
+      discarded.swap(data.ref()->data_queue);
+    }
     auto env = info.Env();
     auto deferred = Napi::Promise::Deferred::New(env);
     deferred.Resolve(IterNext(env));
@@ -139,13 +155,18 @@ template <typename T>
 // Synchronous iterator that always returns the latest frame
 class Latest : public Subscriber<T>, public Shared<Latest<T>> {
 public:
-  using Subscriber<T>::Subscriber;
+  using typename Shared<Latest<T>>::Ptr;
+  static Ptr create(Stream<T> *stream) {
+    return subscribeTo<Latest>(stream);
+  }
   static inline const std::string NAME =
       "Subscriber<" + type_name<T>() + ">::Latest";
 
 private:
-  Threading::Guard<T> data = {nullptr};
+  std::mutex mutex;
   std::condition_variable signal;
+  T latest = nullptr;
+  bool closed = false;
   // Frames overwritten before they were consumed — a latest-wins "drop". The
   // count is the load-bearing "the consumer can't keep up" signal (e.g. the
   // 1d KCF thread falling behind the camera fps); metered off it. Written on
@@ -153,10 +174,10 @@ private:
   std::atomic<uint64_t> dropped_{0};
   void push(const T &value) override {
     {
-      auto ref = data.ref();
-      if (*ref != nullptr) // overwriting an unconsumed frame == a drop
+      std::scoped_lock lock(mutex);
+      if (latest != nullptr)
         dropped_.fetch_add(1, std::memory_order_relaxed);
-      *ref = value;
+      latest = value;
     }
     signal.notify_all();
   };
@@ -167,38 +188,36 @@ public:
   }
 
 private:
-  void close(bool unsubscribe = true, TracedError::Ptr err = nullptr) override {
-    Subscriber<T>::close(unsubscribe, err);
+  void onClose(const TracedError::Ptr &) noexcept override {
+    {
+      std::scoped_lock lock(mutex);
+      closed = true;
+    }
     signal.notify_all();
   }
 
 public:
-  inline T peek() { return *data.ref(); }
+  inline T peek() {
+    std::scoped_lock lock(mutex);
+    return latest;
+  }
   inline T consume() {
-    auto ref = data.ref();
-    auto v = *ref;
-    *ref = nullptr;
-    return v;
+    std::scoped_lock lock(mutex);
+    return std::exchange(latest, nullptr);
   }
   inline T wait() {
-    auto ref = data.ref();
-    if (!*ref)
-      ref.wait(signal);
-    auto v = *ref;
-    *ref = nullptr;
-    return v;
+    std::unique_lock lock(mutex);
+    // A quiet upstream must not prevent the downstream stream from joining.
+    signal.wait_for(lock, std::chrono::milliseconds(100),
+                    [&] { return latest != nullptr || closed; });
+    return std::exchange(latest, nullptr);
   }
 
   FN(next) {
     auto env = info.Env();
-    {
-      auto ref = data.ref();
-      auto latest = *ref;
-      if (latest) {
-        *ref = nullptr; // Clear after reading
-        VERBOSE("%s::next(%p)", NAME.c_str(), latest.get());
-        return IterNext(env, convert(env, latest));
-      }
+    if (auto value = consume()) {
+      VERBOSE("%s::next(%p)", NAME.c_str(), value.get());
+      return IterNext(env, convert(env, value));
     }
     // No new frame, check if still active
     const auto s = Subscriber<T>::state.snapshot();
@@ -221,16 +240,14 @@ public:
   FN(stop) {
     VERBOSE("%s::stop()", NAME.c_str());
     auto env = info.Env();
-    // Virtual close (same as Queue::stop): reach Latest::close so the
-    // native `wait()` blockers are notified, not just the base state flip.
-    close(true, nullptr);
+    this->close();
+    consume();
     return IterNext(env);
   };
   GET(current) {
     auto env = info.Env();
-    auto ref = data.ref();
-    auto &latest = *ref;
-    return latest ? convert(env, latest) : env.Null();
+    auto value = peek();
+    return value ? convert(env, value) : env.Null();
   };
 };
 
@@ -291,7 +308,12 @@ protected:
   // start/stop are overridable (call the base!) so a brick can release its
   // reused full-frame buffers on the active→parked edge — both run on the
   // stream thread, so the single-writer rule over transform-owned state holds.
-  void start() override { sub = Sub::Latest<I>::create(upstream()); }
+  void start() override {
+    auto input = Sub::Latest<I>::create(upstream());
+    if (!input->wasAccepted())
+      throw std::runtime_error("TransformStream upstream is unavailable");
+    sub = std::move(input);
+  }
   void stop() override { sub = nullptr; }
 
 private:

@@ -7,7 +7,7 @@
 // The viewer export RUNNER — the impure edge (child_process, fs), hosted by the
 // engine: drives the pure ExportQueue with real ffmpeg processes (decode →
 // normalize → pipe → parse progress → SIGKILL+unlink on abort).
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, writeFile, rm, unlink } from "node:fs/promises";

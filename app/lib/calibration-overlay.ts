@@ -9,7 +9,7 @@
 // toggle is visible LIVE in a running calibrate-extrinsic view (or any StreamView for the
 // target camera) with no bespoke IPC. The overlay renderer is the same component as the
 // standalone visualizer; this doc only says WHICH record to draw and for WHICH camera.
-// spec: docs/spec/calibration.md#calibration-overlay
+// spec: docs/spec/application/calibration.md#calibration-overlay
 
 /** The store doc backing the overlay toggle (`["ui", "cal-overlay"]`). */
 export const OVERLAY_DOC = ["ui", "cal-overlay"];

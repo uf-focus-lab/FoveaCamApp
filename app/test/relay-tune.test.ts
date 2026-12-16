@@ -1,5 +1,5 @@
 // Relay (Åström–Hägglund) auto-tune experiment — stage 1 of the vergence
-// two-stage tune (spec docs/spec/disparity-scope.md#autotune). Pure state
+// two-stage tune (spec docs/spec/application/disparity-scope.md#autotune). Pure state
 // machine over synthetic plants: limit-cycle detection, bounded amplitude
 // escalation, hard-timeout
 // failure verdicts (never a throw), and the safety envelope (commands clamped

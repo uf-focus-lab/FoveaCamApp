@@ -3,7 +3,7 @@
 // (simulation is used only to smoke-test the optimizer itself). This asserts
 // the pipeline produces finite, bounded gains that improve the SIM cost vs
 // DEFAULT_TUNING — it is
-// NOT a claim about the rig (spec docs/spec/disparity-scope.md#autotune).
+// NOT a claim about the rig (spec docs/spec/application/disparity-scope.md#autotune).
 
 import { describe, expect, it } from "vitest";
 import { PID, PID2D } from "@lib/pid";

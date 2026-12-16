@@ -9,7 +9,7 @@
 // variable-size pipe. One reactive sizing param (ratio/dwidth/dheight/dsize),
 // output dims recomputed per frame from the active input dims; the crop origin is
 // forwarded unscaled. Seam-injected (never imports core).
-// spec: docs/spec/pipes.md#scale-pipe
+// spec: docs/spec/orchestration/pipes.md#scale-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 

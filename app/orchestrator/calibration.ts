@@ -27,14 +27,24 @@ import type { ExtrinsicDataset } from "@lib/camera-config";
 import {
   EXTRINSIC_STORE,
   INTRINSIC_STORE,
+  canonicalize,
   isRecordId,
   resolveActiveDataset,
   resolveActiveIntrinsic,
   stableHash,
   type CalibrationRecord,
 } from "@lib/calibration-records";
+import {
+  MIRROR_DYNAMICS_STORE,
+  mirrorBaseline,
+  resolveMirrorDynamics,
+  type MirrorDynamicsBinding,
+  type MirrorDynamicsDecision,
+  type MirrorDynamicsProfile,
+} from "@lib/mirror-dynamics";
+import type { Controller } from "./controller.js";
 import { cameraConfigPath } from "./camera.js";
-import { read, list } from "./store-hub.js";
+import { read, list, subscribe, subscribeDirectory } from "./store-hub.js";
 import { timeSpan } from "./diagnostics.js";
 import { matchTriple, retryUntil, type CameraLease } from "./registry.js";
 import type { ServerSession } from "./runtime.js";
@@ -116,7 +126,7 @@ export class ExtrinsicFitError extends Error {
 // persisted) dataset, same math as loading a saved one.
 export async function fitExtrinsicRegression(
   ds: ExtrinsicDataset,
-): Promise<ConversionInputs["LE"]> {
+) {
   if (!Array.isArray(ds) || ds.length === 0)
     throw new Error("No extrinsic data for regression");
   if (ds.length < MIN_EXTRINSIC_SAMPLES)
@@ -147,7 +157,7 @@ export async function fitExtrinsicRegression(
     scale_std,
     magnification,
     magnification_std,
-  };
+  } satisfies ConversionInputs["LE"];
 }
 
 /**
@@ -173,9 +183,7 @@ async function loadExtrinsicDataset(camera: Camera): Promise<ExtrinsicDataset> {
   return read<ExtrinsicDataset>(["calibrate-extrinsic", cameraKey], []);
 }
 
-async function loadExtrinsic(
-  camera: Camera,
-): Promise<ConversionInputs["LE"]> {
+async function loadExtrinsic(camera: Camera) {
   return fitExtrinsicRegression(await loadExtrinsicDataset(camera));
 }
 
@@ -211,15 +219,19 @@ export async function loadConversions(
   L: Camera,
   C: Camera,
   R: Camera,
-): Promise<ConversionInputs> {
+) {
   const [CI, LE, RE, config] = await timeSpan("calibration.loadConversions", () =>
     Promise.all([loadIntrinsic(C), loadExtrinsic(L), loadExtrinsic(R), loadConfig(L, C, R)]),
   );
-  return { CI, LE, RE, config };
+  return { CI, LE, RE, config } satisfies ConversionInputs;
 }
+
+const posFinite = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
 
 export type CalibratedTriple = {
   leases: Record<Role, CameraLease>;
+  inputs: Awaited<ReturnType<typeof loadConversions>>;
   conv: CoordinateConversions;
   undistort: Undistort | null;
   /** Calibration-MEASURED fovea↔wide magnification per eye (the marker-quad
@@ -238,11 +250,7 @@ export type CalibratedTriple = {
    *  app-level value + a 200 default by `@lib/calibration-data`'s
    *  `resolveBaseline` at the consumer. */
   baselineMm: number | null;
-  /** The per-triple trigger SETTLE hold (µs, v2.0) — 0 when unset (no hold).
-   *  The multi-fovea session seeds its live `settle_time_us` state from this at
-   *  activation and pushes it into every CMD_FRAME (the drawer overrides live).
-   *  Unlike `zoomOverride`/`baselineMm`, 0 is a MEANINGFUL value (no hold), so
-   *  it resolves to a number, not null. */
+  /** Hold after switching CMD_FRAME streams, in µs. */
   settleTimeUs: number;
   /** The per-triple tracking-chain DELAY COMPENSATION (ms, SIGNED; 0 = off).
    *  Disparity-scope reads this at activation and chains an IMM motion
@@ -275,13 +283,9 @@ export async function leaseCalibratedTriple(): Promise<CalibratedTriple | null> 
   try {
     const inputs = await loadConversions(leases.L.camera, leases.C.camera, leases.R.camera);
     const configPath = await tripleConfigPath(leases.L.camera, leases.C.camera, leases.R.camera);
-    // Accept a stored per-triple override/baseline only when it is a finite
-    // positive number (0 / NaN / negative ⇒ unset ⇒ null → the consumer falls
-    // back per the resolution order).
-    const posFinite = (v: unknown): number | null =>
-      typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
     return {
       leases,
+      inputs,
       conv: useCoordinateConversions(inputs),
       undistort: inputs.CI.undistort,
       magnification: {
@@ -323,4 +327,85 @@ export async function acquireTriple<C extends Contract>(
   s.telemetry({ ready: false } as any);
   s.fail(TRIPLE_UNAVAILABLE);
   return null;
+}
+
+export function mirrorStaticHash({ inputs, baselineMm }: Pick<CalibratedTriple, "inputs" | "baselineMm">) {
+  const { LE, RE, CI, config } = inputs;
+  const fit = ({ features, targets, expansions, parameters }: typeof LE.A2V | typeof LE.A2H) =>
+    ({ features, targets, expansions, parameters });
+  const eye = ({ A2V, V2A, A2H, magnification }: typeof LE) =>
+    ({ A2V: fit(A2V), V2A: fit(V2A), A2H: fit(A2H), magnification });
+  const center = CI.undistort?.calibration;
+  return stableHash(canonicalize({
+    L: eye(LE), R: eye(RE), baselineMm, driftL: config.drift_l, driftR: config.drift_r,
+    sensor: center?.sensor_size, intrinsic: center?.camera_matrix, distortion: center?.dist_coeffs,
+  }));
+}
+
+/** Pin one shadow model for the run. A replacement can qualify only on a fresh lookup. */
+export async function watchMirrorDynamics(
+  triple: CalibratedTriple,
+  controller: Pick<Controller, "serialNumber">,
+  settings: Awaited<ReturnType<Controller["visitSettings"]>>,
+  onInvalidated: () => void,
+): Promise<{ decision: MirrorDynamicsDecision; dispose(): void }> {
+  const { firmware, bias, dv, lpf } = settings;
+  const rig = {
+    controllerSerial: controller.serialNumber,
+    cameraSerials: { L: triple.leases.L.camera.serial, R: triple.leases.R.camera.serial },
+    firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "",
+    staticHash: "", bias, dv, lpf,
+  };
+  let decision = await resolveMirrorDynamics(rig, null, null, Date.now());
+  const listeners: (() => void)[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let invalidated = false;
+  function dispose() {
+    invalidated = true;
+    clearTimeout(timer);
+    for (const unsubscribe of listeners.splice(0)) unsubscribe();
+  }
+  function invalidate() {
+    if (invalidated) return;
+    invalidated = true;
+    if (decision.mode === "qualified") {
+      dispose();
+      onInvalidated();
+    }
+  }
+  function expireAt(deadline: number) {
+    const delay = deadline - Date.now();
+    if (delay <= 0) invalidate();
+    else timer = setTimeout(() => expireAt(deadline), Math.min(delay, 0x7fffffff));
+  }
+  if (decision.mode === "inhibited") return { decision, dispose };
+
+  try {
+    const activePath = [MIRROR_DYNAMICS_STORE, "active", triple.configPath[1]];
+    listeners.push(subscribe(activePath, invalidate));
+    const binding = await read<MirrorDynamicsBinding | null>(activePath, null);
+    if (binding && typeof binding.revision === "string" && isRecordId(binding.revision)) {
+      const profilePath = [MIRROR_DYNAMICS_STORE, "profiles", binding.revision];
+      listeners.push(subscribe(profilePath, invalidate));
+      listeners.push(subscribe(triple.configPath, invalidate));
+      listeners.push(subscribeDirectory(INTRINSIC_STORE, invalidate));
+      listeners.push(subscribeDirectory(EXTRINSIC_STORE, invalidate));
+      const profile = await read<MirrorDynamicsProfile | null>(profilePath, null);
+      rig.staticHash = await mirrorStaticHash(triple);
+      let result = await resolveMirrorDynamics(rig, binding, profile, Date.now());
+      if (result.mode === "qualified" && !invalidated) {
+        // The window leases its static mapping once, even across successive runs.
+        const { L, C, R } = triple.leases;
+        const inputs = await loadConversions(L.camera, C.camera, R.camera);
+        const current = await mirrorStaticHash({ inputs, baselineMm: posFinite(inputs.config.baseline_mm) });
+        if (current !== rig.staticHash) result = mirrorBaseline("Static calibration changed since acquisition");
+        else expireAt(result.expiresAtMs);
+      }
+      decision = invalidated ? mirrorBaseline("Mirror calibration changed during lookup") : result;
+    }
+  } catch {
+    decision = mirrorBaseline("Mirror calibration unavailable");
+  }
+  if (decision.mode !== "qualified") dispose();
+  return { decision, dispose };
 }

@@ -33,7 +33,7 @@ import {
   type WritableComputedRef,
 } from "vue";
 import StreamView from "@src/components/StreamView.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import { CAMERA_CONTROLS, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeFrame, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -476,7 +476,8 @@ function beginEdit(c: Control) {
 // flow continues; a blur commit doesn't — the user deliberately left.
 function refocusSlider(e?: Event) {
   (e?.target as HTMLElement | null)
-    ?.closest<HTMLElement>(".range-slider")
+    ?.closest<HTMLElement>(".control-value-row")
+    ?.querySelector<HTMLElement>('[role="slider"]')
     ?.focus();
 }
 function commitEdit(c: Control, e?: Event) {
@@ -493,7 +494,12 @@ function cancelEdit(e?: Event) {
 </script>
 
 <template>
-  <div class="view">
+  <section class="view" :class="{ 'pair-panel': variant === 'pair' }">
+    <header v-if="variant !== 'pair'" class="camera-heading">
+      <h3>{{ view?.role === 'L' ? 'Fovea Left' : view?.role === 'R' ? 'Fovea Right' : view?.role === 'C' ? 'Wide Angle' : 'Unassigned camera' }}</h3>
+      <p>{{ view?.description || 'Camera' }}</p>
+      <p class="serial">Serial {{ serial }}</p>
+    </header>
     <StreamView
       v-if="variant !== 'pair'"
       class="stream"
@@ -504,11 +510,12 @@ function cancelEdit(e?: Event) {
     />
     <header v-if="variant === 'pair'" class="pair-heading">
       <h3>Fovea Pair</h3>
+      <span class="pair-badge">Linked controls · L + R</span>
       <p
         class="hint"
         title="Both fovea cameras share one config: every edit here applies to the left and right camera together, and is saved into both cameras' configs. Change either camera's Role to unlink."
       >
-        L {{ pair?.left }} · R {{ pair?.right }}
+        Shared controls for both fovea cameras. Change a camera’s role to unlink.
       </p>
     </header>
 
@@ -518,6 +525,7 @@ function cancelEdit(e?: Event) {
         <span>Role</span>
         <select
           v-model="role"
+          :aria-label="`Role for camera ${serial}`"
           class="inline"
           title="Tell the stereo and tracking apps which position this camera occupies; changing it unlinks the Fovea Pair"
         >
@@ -527,6 +535,7 @@ function cancelEdit(e?: Event) {
           <option value="R">Fovea Right</option>
         </select>
       </h4>
+      <p class="linked-note">Controlled by Fovea Pair</p>
       <dl class="readouts" title="Read-only — edit exposure, gain, black level, and pixel format in the Fovea Pair panel. Change Role to unlink.">
         <template v-if="view.pixel_format">
           <dt>Pixel Format</dt>
@@ -546,6 +555,7 @@ function cancelEdit(e?: Event) {
         <span>Role</span>
         <select
           v-model="role"
+          :aria-label="`Role for camera ${serial}`"
           class="inline"
           title="Tell the stereo and tracking apps which position this camera occupies. Assigning both Fovea Left and Fovea Right links those two cameras into the Fovea Pair panel."
         >
@@ -564,14 +574,14 @@ function cancelEdit(e?: Event) {
             title="Copy the left camera's settings onto the right camera"
             @click="unify(pair!.left)"
           >
-            {{ unifyBusy ? "Unifying…" : "Use Left's" }}
+            {{ unifyBusy ? "Unifying…" : "Use Left settings" }}
           </button>
           <button
             :disabled="unifyBusy"
             title="Copy the right camera's settings onto the left camera"
             @click="unify(pair!.right)"
           >
-            {{ unifyBusy ? "Unifying…" : "Use Right's" }}
+            {{ unifyBusy ? "Unifying…" : "Use Right settings" }}
           </button>
         </div>
       </template>
@@ -582,6 +592,7 @@ function cancelEdit(e?: Event) {
           <select
             class="inline"
             :value="view.pixel_format"
+            aria-label="Pixel format"
             :disabled="formatBusy"
             title="Sensor readout format; changing it briefly pauses the preview. 12-bit packed (e.g. BayerRG12p) reads full sensor depth to cut debayer quantization noise."
             @change="
@@ -598,8 +609,9 @@ function cancelEdit(e?: Event) {
           </select>
         </h4>
       </template>
+      <div class="image-controls">
       <template v-for="c in editControls" :key="c.key">
-        <template v-if="c.available()">
+        <div v-if="c.available()" class="control">
           <h4>
             <span>{{ c.label }}</span>
             <select
@@ -617,6 +629,7 @@ function cancelEdit(e?: Event) {
               </option>
             </select>
           </h4>
+          <div class="control-value-row">
           <RangeSlider
             v-model="c.slider.value"
             :min="c.min()"
@@ -624,16 +637,19 @@ function cancelEdit(e?: Event) {
             :step="c.step"
             :detents="c.detents()"
             :disabled="!c.manual()"
+            :aria-label="c.label"
+            :aria-valuetext="c.readout()"
           >
-            <span>{{ c.label }}</span>
-            <!-- keydown.stop: arrow keys must edit the TEXT, not bubble to the
-                 slider root's handler (which would move the camera value under
-                 the caret). -->
+            <span class="slider-hint">{{ c.manual() ? 'Adjust' : 'Automatic' }}</span>
+          </RangeSlider>
+            <!-- Keep the exact editor beside the slider so assistive technology
+                 exposes both controls independently. -->
             <input
               v-if="editing === c.key"
               v-focus
               v-model="draft"
               class="value"
+              :aria-label="`${c.label} exact value in ${c.editUnits}`"
               :title="`Exact value in ${c.editUnits}; Enter commits, Esc cancels`"
               @mousedown.stop
               @keydown.stop
@@ -641,19 +657,25 @@ function cancelEdit(e?: Event) {
               @keydown.esc="cancelEdit($event)"
               @blur="commitEdit(c)"
             />
-            <span
+            <button
               v-else
+              type="button"
               class="value"
+              :disabled="!c.manual()"
+              :aria-label="`Edit ${c.label} exact value, ${c.readout()}`"
+              @keydown.stop
               :class="{ editable: c.manual() }"
               :title="c.manual() ? 'Click to type an exact value' : undefined"
               @mousedown.stop
               @click="beginEdit(c)"
             >
               {{ c.readout() }}
-            </span>
-          </RangeSlider>
-        </template>
+            </button>
+          </div>
+        </div>
       </template>
+      </div>
+      <div v-if="variant === 'pair'" class="diagnostics">
       <template v-if="variant === 'pair' && pair?.budget">
         <h4><span>Trigger Budget</span></h4>
         <p class="hint budget" :title="budgetTitle">{{ budgetText }}</p>
@@ -667,17 +689,24 @@ function cancelEdit(e?: Event) {
             title="Fires a real software then hardware trigger on both fovea cameras (and the Wide Angle camera, if assigned) and checks a frame arrives. Briefly pauses the previews."
             @click="runTriggerTest"
           >
-            test
+            {{ testing ? 'Testing…' : 'Test triggers' }}
           </button>
           <span
             class="verdict"
+            role="status"
+            aria-live="polite"
             :class="triggerReadout.tone"
             :title="triggerReadout.title"
           >
             {{ triggerReadout.text }}
           </span>
         </div>
+        <details class="test-details">
+          <summary>Trigger test details</summary>
+          <p class="hint">{{ triggerReadout.title }}</p>
+        </details>
       </template>
+      </div>
       <button
         v-if="variant === 'single'"
         class="reset-config"
@@ -688,7 +717,8 @@ function cancelEdit(e?: Event) {
       </button>
       </template>
     </div>
-  </div>
+    <p v-if="formatBusy" class="hint" role="status">Changing pixel format… Preview will resume shortly.</p>
+  </section>
 </template>
 
 <style scoped lang="scss">
@@ -708,7 +738,6 @@ function cancelEdit(e?: Event) {
     justify-content: space-between;
     margin: 0.75em 0 0.25em;
     font-weight: 600;
-    opacity: 0.7;
     text-transform: uppercase;
     font-size: 0.8em;
     letter-spacing: 0.02em;
@@ -750,7 +779,7 @@ function cancelEdit(e?: Event) {
   text-align: right;
   pointer-events: auto;
 }
-span.value.editable {
+button.value.editable {
   cursor: text;
 }
 input.value {
@@ -899,4 +928,32 @@ input.value {
     }
   }
 }
+</style>
+
+<style scoped lang="scss">
+.view { min-width: 0; padding: 16px; border: 1px solid var(--tint-3); border-radius: 8px; background: var(--tint-1); gap: 14px; box-sizing: border-box; }
+.camera-heading { h3 { margin: 0 0 4px; font-size: 1em; } p { margin: 3px 0; font-size: .82em; } .serial { opacity: .65; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; } }
+.stream { width: 100%; min-width: 0; }
+.linked-note { margin: 12px 0; color: var(--accent); font-size: .82em; }
+.pair-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; .hint { flex-basis: 100%; } }
+.pair-badge { font-size: .75em; color: var(--accent); }
+.pair-panel .options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 12px 28px; }
+.pair-panel .options > h4 { grid-column: 1 / -1; max-width: 480px; width: 100%; }
+.pair-panel .image-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.pair-panel .diagnostics { border-left: 1px solid var(--tint-3); padding-left: 22px; }
+.options h4 { gap: 10px; line-height: 1.5; font-size: .8em; text-transform: none; }
+.options select.inline { padding: 5px 8px; max-width: 65%; min-width: 0; }
+.control { min-width: 0; }
+.control-value-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; margin: 10px 0 18px; }
+.control-value-row :deep(.range-slider-control) { margin: 0; }
+.slider-hint { font-size: .75em; opacity: .6; }
+button.value { background: var(--tint-1); color: inherit; font: inherit; font-size: .85em; border: 1px solid var(--tint-4); border-radius: 4px; padding: 3px 5px; cursor: text; }
+button.value:disabled { border-color: transparent; cursor: default; }
+button.value:focus-visible { outline: 2px solid var(--accent); }
+.hint { line-height: 1.5; opacity: .8; }
+.test-details { margin-top: 12px; font-size: .85em; summary { cursor: pointer; } .hint { font-size: inherit; } }
+.readouts { font-size: .85em; line-height: 1.5; dd { overflow-wrap: anywhere; } }
+.diverge, .unify { grid-column: 1 / -1; }
+@media (max-width: 1150px) { .pair-panel .image-controls { grid-template-columns: 1fr; gap: 0; } }
+@media (max-width: 650px) { .view { padding: 14px; } .pair-panel .options { grid-template-columns: 1fr; } .pair-panel .diagnostics { border-left: 0; border-top: 1px solid var(--tint-3); padding: 14px 0 0; } }
 </style>

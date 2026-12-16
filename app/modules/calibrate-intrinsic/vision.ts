@@ -6,7 +6,7 @@
 //
 // calibrate-intrinsic CHECKER vision kernel — grayscale + `findChessboardCorners`
 // off the JS loop, posting the corner points AND the gray frame (main retains it
-// for the capture-time solve). See docs/spec/calibrate-intrinsic.md §detection.
+// for the capture-time solve). See docs/spec/application/calibrate-intrinsic.md §detection.
 
 import { cvtColor, findChessboardCorners, type Mat } from "core/Vision";
 import type {

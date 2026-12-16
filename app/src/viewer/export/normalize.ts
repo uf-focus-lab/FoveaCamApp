@@ -6,7 +6,7 @@
 //
 // PURE decoded-Mat → raw `rgba` normalization for the export pipe (unit-tested);
 // mirrors FrameView.vue's `expandToRGBA` exactly so exports match the preview.
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 /** Expand a decoded frame (row-major, `channels` interleaved) to a tightly
  *  packed WxH·4 RGBA byte buffer, opaque alpha for 1/3-channel sources. A

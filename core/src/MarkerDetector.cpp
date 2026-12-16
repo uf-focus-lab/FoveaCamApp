@@ -120,7 +120,7 @@ template <> DictType convert(const Napi::Value &value) {
   return convert<DictType>(convert<std::string>(value));
 }
 
-template <> Napi::Value convert(Napi::Env env, const DictType &type) noexcept {
+template <> Napi::Value convert(Napi::Env env, const DictType &type) {
   try {
     return convert(env, convert<std::string>(type));
   }
@@ -129,7 +129,7 @@ template <> Napi::Value convert(Napi::Env env, const DictType &type) noexcept {
 
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value &container,
-                    const DictType &type) noexcept {
+                    const DictType &type) {
   return convert(env, type);
 }
 
@@ -146,7 +146,7 @@ typedef struct MarkerDetectionResult : public Shared<MarkerDetectionResult> {
 
 using Result = MarkerDetectionResult;
 
-template <> Value convert(Napi::Env env, const Result::Ptr &results) noexcept {
+template <> Value convert(Napi::Env env, const Result::Ptr &results) {
   VERBOSE("Converting MarkerDetectionResult[%p] to JS object (%lu results)",
           results.get(), results->detections.size());
   auto arr = Array::New(env, results->detections.size());
@@ -175,7 +175,7 @@ template <> Value convert(Napi::Env env, const Result::Ptr &results) noexcept {
 
 template <>
 Value convert(Napi::Env env, const Napi::Value &container,
-              const Result::Ptr &results) noexcept {
+              const Result::Ptr &results) {
   return convert(env, results);
 };
 

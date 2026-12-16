@@ -12,10 +12,10 @@
 // recreateServer). Adding/removing/renaming a .md does NOT touch a configDep, so
 // the sidebar would otherwise go stale in dev.
 //
-// The auto-nav watch plugin (auto-nav.ts) therefore rewrites THIS file whenever
+// The auto-nav watch plugin (auto-nav.ts) therefore updates this file's timestamp whenever
 // the docs *tree* changes structurally. That write is a configDep change, which
 // makes VitePress re-run config.ts -> buildAutoNav() -> fresh nav + sidebar, live,
-// with no manual restart. The stamp value itself is irrelevant; only its mtime/
-// content-change matters. It is referenced (passed to autoNavWatch) so esbuild
+// with no manual restart. The stamp value itself is irrelevant; only its
+// mtime matters. It is referenced (passed to autoNavWatch) so esbuild
 // never tree-shakes the import away.
 export const NAV_TRIGGER_STAMP = 0;

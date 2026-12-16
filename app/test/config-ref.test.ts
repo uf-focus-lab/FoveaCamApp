@@ -77,7 +77,6 @@ describe("APP_CONFIG_DEFAULTS", () => {
       baseline_distance_mm: 200,
       cal_marker_size_mm: 60,
       cal_marker_ratio: 1.0,
-      cap_stack: 5,
     });
   });
 });

@@ -8,7 +8,7 @@
 // through one worker_threads writer per topology key. Live recording flows through
 // recorder-node.ts (native brick) instead; this sink + McapWriterWorker remain the
 // container surface the recorder bench + tests drive directly.
-// spec: docs/spec/capture-recording.md#recorder-sink
+// spec: docs/spec/orchestration/capture-recording.md#recorder-sink
 
 import fs from "node:fs/promises";
 import { resolve } from "node:path";

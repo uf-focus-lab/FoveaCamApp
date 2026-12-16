@@ -42,13 +42,6 @@ const RIG_GATED = new Set([
   "05-calibrate-camera",
 ]);
 
-// Hardware-free but currently BLOCKED (does not pass standalone) — excluded from
-// the "all" sweep so one known-broken test can't wedge the whole run. Add a test
-// stem here to quarantine it; run it explicitly by number when working the fix.
-// (50-strobe-polarity left this list with the V0.1 board: strobe now reads the
-// non-isolated ExposureActive line, keyed on Board::STROBE_ACTIVE_LEVEL.)
-const KNOWN_BLOCKED = new Set([]);
-
 const PER_TEST_TIMEOUT_MS = 180_000;
 
 const all = readdirSync(DIR)
@@ -93,10 +86,9 @@ if (arg && arg !== "all") {
 }
 
 // Default: every hardware-free test, sequentially, stop on first failure.
-const free = all.filter((f) => !RIG_GATED.has(stem(f)) && !KNOWN_BLOCKED.has(stem(f)));
+const free = all.filter((f) => !RIG_GATED.has(stem(f)));
 console.log(
-  `Running ${free.length} hardware-free tests (skipping ${RIG_GATED.size} rig-gated, ` +
-    `${KNOWN_BLOCKED.size} known-blocked). Build core first if you haven't.`,
+  `Running ${free.length} hardware-free tests (skipping ${RIG_GATED.size} rig-gated). Build core first if you haven't.`,
 );
 let passed = 0;
 for (const f of free) {

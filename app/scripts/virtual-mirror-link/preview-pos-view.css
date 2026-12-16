@@ -1,0 +1,45 @@
+/* The preview has a fixed-height app viewport. Give camera stacks the available
+   height and let the pad's slot take the space left by the stream and controls. */
+.main:has(> :is(.cameras, .stage) > .view > .position-pad-slot) {
+  display: flex;
+  flex-direction: column;
+}
+
+.main > :is(.cameras, .stage):has(> .view > .position-pad-slot) {
+  --preview-pad-min-size: 112px;
+  flex: 1 0 0;
+  min-block-size: calc(20rem + var(--p, 0px));
+  grid-auto-rows: minmax(0, 1fr);
+
+  > .view {
+    container-type: inline-size;
+    block-size: 100%;
+    min-block-size: 0;
+  }
+
+  > .view > :not(.stream, .position-pad-slot) {
+    flex-shrink: 0;
+  }
+
+  > .view > .stream {
+    flex: 0 1 auto;
+    inline-size: auto;
+    block-size: 75cqi;
+    aspect-ratio: 4 / 3;
+    max-inline-size: 100%;
+    min-block-size: 96px;
+  }
+
+  > .view > .position-pad-slot {
+    container-type: size;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    /* Keep steering usable when a full-width camera would take most of the row. */
+    flex: 1 0 max(var(--preview-pad-min-size), 44%);
+  }
+
+  > .view > .position-pad-slot > .ui-pos-view {
+    inline-size: min(100cqi, 100cqb);
+  }
+}

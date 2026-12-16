@@ -31,9 +31,16 @@
 #include <cstring>
 #include <exception>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <unistd.h>
+#endif
 
 #include <napi.h>
 
@@ -50,9 +57,18 @@ volatile sig_atomic_t g_dumped = 0;
 
 constexpr int kStderr = 2;
 
+inline void write_bytes(const char *s, size_t size) {
+#ifdef _WIN32
+  DWORD written = 0;
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), s, static_cast<DWORD>(size),
+            &written, nullptr);
+#else
+  (void)!::write(kStderr, s, size);
+#endif
+}
+
 inline void write_str(const char *s) {
-  if (s)
-    (void)!::write(kStderr, s, std::strlen(s));
+  if (s) write_bytes(s, std::strlen(s));
 }
 
 // Async-signal-safe "0x…" hex writer (no printf).
@@ -70,7 +86,7 @@ inline void write_hex(uintptr_t v) {
       started = true;
     }
   }
-  (void)!::write(kStderr, buf, static_cast<size_t>(p - buf));
+  write_bytes(buf, static_cast<size_t>(p - buf));
 }
 
 void print_module_info() {
@@ -78,16 +94,29 @@ void print_module_info() {
   write_str(g_module_path[0] ? g_module_path : "<core.node>");
   write_str("  base=");
   write_hex(g_module_base);
+#ifdef _WIN32
+  write_str("\n  symbolicate addresses with the matching core.node PDB\n");
+#else
   write_str("\n  symbolicate offset-only frames with: atos -o <core.node> -l ");
   write_hex(g_module_base);
   write_str(" <addr>\n");
+#endif
 }
 
 void print_backtrace() {
   void *frames[128];
+#ifdef _WIN32
+  const auto n = CaptureStackBackTrace(0, 128, frames, nullptr);
+  for (USHORT i = 0; i < n; ++i) {
+    write_str("  ");
+    write_hex(reinterpret_cast<uintptr_t>(frames[i]));
+    write_str("\n");
+  }
+#else
   const int n = ::backtrace(frames, 128);
   // backtrace_symbols_fd is async-signal-safe (writes directly, no malloc).
   ::backtrace_symbols_fd(frames, n, kStderr);
+#endif
 }
 
 const char *signal_name(int sig) {
@@ -96,8 +125,10 @@ const char *signal_name(int sig) {
     return "SIGABRT";
   case SIGSEGV:
     return "SIGSEGV";
+#ifdef SIGBUS
   case SIGBUS:
     return "SIGBUS";
+#endif
   default:
     return "signal";
   }
@@ -161,6 +192,18 @@ Napi::Value installCrashHandler(const Napi::CallbackInfo &info) {
   bool expected = false;
   if (installed.compare_exchange_strong(expected, true)) {
     // Capture this module's load base for offline symbolication.
+#ifdef _WIN32
+    HMODULE module = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&installCrashHandler),
+                           &module)) {
+      GetModuleFileNameA(module, g_module_path,
+                         static_cast<DWORD>(sizeof(g_module_path)));
+      g_module_path[sizeof(g_module_path) - 1] = '\0';
+      g_module_base = reinterpret_cast<uintptr_t>(module);
+    }
+#else
     Dl_info dli;
     if (::dladdr(reinterpret_cast<void *>(&installCrashHandler), &dli)) {
       if (dli.dli_fname) {
@@ -169,7 +212,9 @@ Napi::Value installCrashHandler(const Napi::CallbackInfo &info) {
       }
       g_module_base = reinterpret_cast<uintptr_t>(dli.dli_fbase);
     }
+#endif
     std::set_terminate(crash_terminate_handler);
+#ifndef _WIN32
     struct sigaction sa;
     std::memset(&sa, 0, sizeof(sa));
     sa.sa_handler = crash_signal_handler;
@@ -180,6 +225,9 @@ Napi::Value installCrashHandler(const Napi::CallbackInfo &info) {
     ::sigaction(SIGABRT, &sa, nullptr);
     ::sigaction(SIGSEGV, &sa, nullptr);
     ::sigaction(SIGBUS, &sa, nullptr);
+#endif
+    // Windows structured faults retain Electron/Crashpad's existing handler;
+    // the terminate hook above prints native addresses then calls abort().
   }
   return env.Undefined();
 }

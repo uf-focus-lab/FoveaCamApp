@@ -86,6 +86,8 @@
 #include "Global.h"
 #include "Streams.h"
 #include "Trajectory.h"
+#include "Visit.h"
+#include "SerialService.h"
 
 #include "sim.h"
 
@@ -124,6 +126,8 @@ std::mt19937 rng(42); // deterministic across runs
 
 bool running = true;
 uint64_t loopUs = 50;
+uint64_t fixedTickUs = 0;
+bool paced = false;
 // A service-loop gap above this is reported as a `stall` line (the idle loop
 // runs every ~0.1 ms; 2 ms is far outside its jitter).
 constexpr uint64_t STALL_REPORT_US = 2000;
@@ -207,9 +211,32 @@ void pumpStrobes() {
 
 std::string controlBuf;
 
+// Per-loop wire-level counts from the real GPIO decoder. Opt-in diagnostics
+// keep ordinary simulation output unchanged.
+uint32_t passWords[2] = {};
+uint32_t maxWords[2] = {};
+uint64_t totalWords[2] = {};
+uint64_t writingPasses = 0;
+bool countBuses = false;
+
 void handleControlLine(const std::string &line) {
   if (line.empty())
     return;
+  if (line == "busstats reset") {
+    maxWords[0] = maxWords[1] = 0;
+    totalWords[0] = totalWords[1] = 0;
+    writingPasses = 0;
+    countBuses = true;
+    Sim::emit("ok %s", line.c_str());
+    return;
+  }
+  if (line == "busstats report") {
+    Sim::emit("busstats loops=%llu left=%llu right=%llu maxLeft=%u maxRight=%u",
+      (unsigned long long)writingPasses, (unsigned long long)totalWords[0],
+      (unsigned long long)totalWords[1], maxWords[0], maxWords[1]);
+    Sim::emit("ok %s", line.c_str());
+    return;
+  }
   if (line == "quit") {
     running = false;
     Sim::emit("ok %s", line.c_str());
@@ -301,6 +328,8 @@ void Sim::onPinWrite(unsigned pin, uint8_t level) {
 }
 
 void Sim::onDacWord(uint8_t csMask, const uint8_t *bytes, size_t len) {
+  for (unsigned lane=0; lane<2; ++lane) if (csMask & (1u << lane)) ++passWords[lane];
+  if (paced) return; // Avoid serializing each simulated SPI word to the host.
   static const char *CS[] = {"-", "L", "R", "LR"};
   char hex[2 * 8 + 1] = {0};
   for (size_t i = 0; i < len && i < 8; i++)
@@ -351,6 +380,14 @@ void tick(); // Non-blocking Actuate/Trigger completion (Protocol.cpp)
 void handle(const Protocol::RawPacket &&packet) {
   const auto header = packet.validate();
   const auto &seq = packet.header().sequence;
+  if (fixedTickUs && header == HEADER(SET, CMD_TRAJECTORY) &&
+      packet.dataSize() >= sizeof(Visit::Key)) {
+    Visit::Key key;
+    std::memcpy(&key, packet.data(), sizeof(key));
+    if (key.op == Visit::BEGIN || key.op == Visit::QUEUE_NEXT)
+      Sim::emit("visit-wire %u %u %llu", unsigned(key.op), unsigned(key.visit),
+                static_cast<unsigned long long>(Global::time.now()));
+  }
   switch (header) {
     CASE_GET(System::Info);
     CASE_GET(System::Version);
@@ -374,13 +411,13 @@ void handle(const Protocol::RawPacket &&packet) {
   case Protocol::INVALID: {
     auto packet = Packet::reject("Bad packet");
     if (COBS::tx.encode(packet))
-      Serial.write(COBS::tx.data(), COBS::tx.size());
+      TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
     break;
   }
   default: {
     auto packet = Packet::reject("Unknown packet type");
     if (COBS::tx.encode(packet))
-      Serial.write(COBS::tx.data(), COBS::tx.size());
+      TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
     break;
   }
   }
@@ -390,8 +427,14 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--loop-us") == 0 && i + 1 < argc) {
       loopUs = std::strtoull(argv[++i], nullptr, 10);
+    } else if (std::strcmp(argv[i], "--paced-tick-us") == 0 && i + 1 < argc) {
+      fixedTickUs = std::strtoull(argv[++i], nullptr, 10);
+      if (!fixedTickUs) return 2;
+      paced = true;
+    } else if (std::strcmp(argv[i], "--fixed-tick-us") == 0 && i + 1 < argc) {
+      fixedTickUs = std::strtoull(argv[++i], nullptr, 10);
     } else {
-      std::fprintf(stderr, "usage: %s [--loop-us <n>]\n", argv[0]);
+      std::fprintf(stderr, "usage: %s [--loop-us <n>] [--fixed-tick-us <n> | --paced-tick-us <n>]\n", argv[0]);
       return 2;
     }
   }
@@ -417,6 +460,7 @@ int main(int argc, char **argv) {
   Sim::emit("pty %s", path);
 
   // --- setup(): mirrors Firmware.cpp::setup() --------------------------------
+  if (fixedTickUs) Sim::setManualClock(1);
   Serial.begin(115200);
   Board::init();
   Board::fclk.freq(Global::lpf_frequency);
@@ -431,6 +475,8 @@ int main(int argc, char **argv) {
   // asynchronous surfaces (host serial ISR = stdin, pin-change ISR = injected
   // edges). `--loop-us` throttles the whole service loop (device-saturation
   // emulation, the serial-rate governor's future sparring partner).
+  using Clock = std::chrono::steady_clock;
+  const auto epoch = Clock::now();
   uint64_t lastPass = 0; // Sim::nowUs() at the previous iteration's start
   while (running) {
     const uint64_t pass = Sim::nowUs();
@@ -446,17 +492,38 @@ int main(int argc, char **argv) {
                 static_cast<unsigned long long>(pass - lastPass),
                 static_cast<unsigned long long>(Global::time.now()));
     lastPass = pass;
+    passWords[0] = passWords[1] = 0;
     Streams::tick();
     Trajectory::tick(); // v2.2.0: DAC playback + marker triggers
     Capture::tick();
     Protocol::tick();
-    for (int available = Serial.available(); available > 0; available--) {
-      auto byte = Serial.read();
-      if (byte >= 0 && COBS::rx.recv(byte))
-        handle(COBS::rx.get());
+    // Catch up missed MCU ticks before accepting host packets at wall-clock time.
+    const auto next = epoch + std::chrono::microseconds(pass + fixedTickUs);
+    if (!paced || Clock::now() < next) {
+      SerialService::receive(Serial, COBS::rx, [](auto packet) {
+        const uint32_t began = TrajectoryTiming::cycles();
+        Protocol::RawPacket raw(std::move(packet));
+        const bool passive = SerialService::passiveQuery(raw);
+        handle(std::move(raw));
+        TrajectoryTiming::packetHandled(began);
+        return passive || Visit::reserved();
+      }, SerialService::BOUNDED && (Trajectory::running() || !Capture::idle()));
     }
+    TrajectoryTiming::serviceReport();
 
-    if (loopUs > 0)
+    if (countBuses && (passWords[0] || passWords[1])) {
+      ++writingPasses;
+      for (unsigned lane=0; lane<2; ++lane) {
+        totalWords[lane] += passWords[lane];
+        maxWords[lane] = std::max(maxWords[lane],passWords[lane]);
+      }
+    }
+    // Fixed steps keep host scheduling jitter out of firmware deadline tests.
+    if (fixedTickUs) Sim::setManualClock(Sim::nowUs() + fixedTickUs);
+    if (paced) {
+      // A desktop sleep quantum can exceed an entire tick, starving serial I/O.
+      while (Clock::now() < next) {}
+    } else if (loopUs > 0)
       std::this_thread::sleep_for(std::chrono::microseconds(loopUs));
   }
 

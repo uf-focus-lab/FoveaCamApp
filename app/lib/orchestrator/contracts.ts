@@ -12,6 +12,7 @@
 import { cmd, defineContract } from "./protocol.js";
 import type { Command, FramePayload, FrameTopicStats, Serializable } from "./protocol.js";
 import type { GraphTopology } from "./graph-contract.js";
+import type { PreviewCapture } from "../capture-preview";
 import type { Pos } from "../controller-codec.js";
 
 /** Minimal camera descriptor — plain data, safe to cross the boundary. */
@@ -104,6 +105,7 @@ export function captureTelemetry(): {
 /** Commands a capture-capable app exposes. Spread into a contract's `commands`:
  *  `commands: { ...captureCommands(), ...myCommands }`. */
 export function captureCommands(): {
+  quickCapture: Command<{ path: string; preview?: PreviewCapture }, string>;
   captureShot: Command<{ tag?: number }, void>;
   getCapturePreview: Command<{ resource: string; index?: number }, FramePayload | null>;
   saveCapture: Command<{ path: string; format: string }, void>;
@@ -114,6 +116,7 @@ export function captureCommands(): {
      *  the capture worker, holding the full-depth resources. `tag` present ⇒ a
      *  raster shot accumulating an indexed resource; absent/0 ⇒ a fresh
      *  accumulation. Refused while a recording is active. */
+    quickCapture: cmd<{ path: string; preview?: PreviewCapture }, string>(),
     captureShot: cmd<{ tag?: number }>(),
     /** Pull one held capture resource downconverted to 8-bit BGRA —
      *  `index` selects an entry of a raster resource (default: the latest). */
@@ -226,7 +229,7 @@ export type StreamStat = { id: number; hz: number; left: Pos; right: Pos };
 
 /** The controller node's uploaded-trajectory row (v2.2.0 CMD_TRAJECTORY,
  *  MirrorLink) — null when no trajectory is open. Plain numbers (telemetry
- *  must stay JSON-friendly). spec: docs/spec/controller.md#trajectory-ownership */
+ *  must stay JSON-friendly). spec: docs/spec/orchestration/controller.md#trajectory-ownership */
 export type TrajectoryStat = {
   /** The input port name the session opened it under. */
   name: string;
@@ -311,6 +314,9 @@ export const controller = defineContract({
   frames: [] as const,
   commands: {
     connect: cmd<void, boolean>(),
+    /** Read the existing controller's firmware description with System.Info.
+     * Does not connect, activate, enable, or change controller settings. */
+    getInfo: cmd<void, string>(),
     disconnect: cmd(),
     enable: cmd(),
     disable: cmd(),

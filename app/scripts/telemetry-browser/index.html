@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FoveaCam Telemetry Client</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.4 system-ui, sans-serif; }
+    body { max-width: 670px; margin: 24px auto; padding: 0 16px; }
+    h1 { font-size: 20px; }
+    form, section { display: grid; gap: 12px; margin-block: 16px; }
+    section { border-top: 1px solid GrayText; padding-top: 16px; }
+    label, .identity { display: grid; gap: 4px; }
+    input, textarea, button { font: inherit; padding: 4px 7px; }
+    input, textarea { min-width: 0; }
+    textarea { font-family: monospace; resize: vertical; }
+    code, pre { overflow-wrap: anywhere; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    [hidden] { display: none; }
+    pre { max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>FoveaCam Telemetry Client</h1>
+  <form id="connection">
+    <label>Telemetry connection details
+      <textarea id="endpoint" rows="4" placeholder="Paste the JSON copied from FoveaCam → Telemetry" spellcheck="false" required></textarea>
+    </label>
+    <label>Client name <input id="client-name" maxlength="80" value="Browser demo" required></label>
+    <div class="actions">
+      <button id="connect">Connect</button>
+      <button id="cancel" type="button" hidden>Cancel</button>
+    </div>
+    <output id="connection-status" role="status">Disconnected</output>
+    <div id="identity" class="identity" hidden>
+      <span>Client fingerprint</span>
+      <code id="fingerprint"></code>
+    </div>
+  </form>
+  <section aria-label="Topic operations">
+    <label>Topic <input id="topic" value="demo/browser" required></label>
+    <label>JSON payload <textarea id="payload" rows="3">{"state":"ready"}</textarea></label>
+    <div class="actions">
+      <button id="publish" disabled>Publish</button>
+      <button id="read" disabled>Read latest</button>
+      <button id="watch" disabled aria-pressed="false">Watch</button>
+    </div>
+    <pre id="activity" aria-label="Telemetry activity"></pre>
+  </section>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

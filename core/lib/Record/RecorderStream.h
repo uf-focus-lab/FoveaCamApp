@@ -100,6 +100,9 @@ struct RecorderConfig {
   std::string descriptorEncoding; // "json"
   std::string telemetryEncoding;  // "json"
   std::string telemetryTopic;     // "telemetry"
+  // Optional independent JSON channel for externally published telemetry.
+  std::string externalTelemetryTopic, externalTelemetrySchemaName,
+      externalTelemetrySchemaData;
 };
 
 /** Cumulative per-stream counters (recorder-node.ts StreamCounters shape). */
@@ -155,6 +158,9 @@ public:
    *  the OWNING frame's seq + logTime (correlation contract unchanged). */
   void appendTelemetry(uint32_t seq, int64_t logTimeNs,
                        const std::string &payloadJson);
+  /** Record external telemetry at native monotonic admission time. False
+   *  means the queue rejected the document (counted in finalize metadata). */
+  bool appendExternalTelemetry(std::string payloadJson);
 
   /** Drain pending frame notices (host poll — out-of-loop, bounded buffer). */
   std::vector<FrameNotice> takeNotices();
@@ -183,7 +189,9 @@ public:
 private:
   struct Stream; // internal per-stream state
 
-  enum class ItemKind : uint8_t { Frame, Telemetry, Data, DataChannel, Finalize };
+  enum class ItemKind : uint8_t {
+    Frame, Telemetry, ExternalTelemetry, Data, DataChannel, Finalize
+  };
   struct Item {
     ItemKind kind;
     Stream *stream = nullptr;       // Frame
@@ -226,6 +234,7 @@ private:
   const RecorderConfig cfg_;
   McapWriter writer_; // writer-thread-owned after the ctor spawns the thread
   uint16_t telemetryChannelId_ = 0;
+  uint16_t externalTelemetryChannelId_ = 0;
 
   mutable std::mutex m_;            // guards queue_, streams_ map, data sets
   std::condition_variable cv_;
@@ -234,6 +243,9 @@ private:
   std::map<std::string, uint32_t> dataSeq_;   // per data channel doc sequence
   std::map<std::string, bool> dataLive_;      // admits postData
   std::map<std::string, uint16_t> dataChannelId_; // writer thread only
+  size_t externalTelemetryBytes_ = 0;
+  uint32_t externalTelemetrySeq_ = 0;
+  uint64_t externalTelemetryDropped_ = 0;
   bool finalizing_ = false; // set under m_: refuse new taps/admissions
 
   std::atomic<bool> abortRequested_{false};

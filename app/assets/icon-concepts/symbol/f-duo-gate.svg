@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>F · Duo Gate</title>
+  <desc>Two contrasting halves of an angular optical gate form a single precise field of view.</desc>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="#111313"/>
+  <path d="M486 188L206 350V674L486 836V680L342 597V427L486 344Z" fill="#F5F4E9"/>
+  <path d="M538 188L818 350V674L538 836V680L682 597V427L538 344Z" fill="#D9F85D"/>
+</svg>

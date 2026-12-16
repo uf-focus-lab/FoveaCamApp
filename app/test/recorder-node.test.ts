@@ -542,6 +542,23 @@ describe("createRecorderNode dynamic streams + data channels", () => {
 });
 
 describe("createRecorderNode stop() + extras round-trip", () => {
+  it("forwards final frame identities after extras have been sealed", async () => {
+    const { native, state } = fakeNative();
+    const received: FrameNotice[] = [];
+    const node = createRecorderNode({
+      id: "recorder/final-notice", path: "/tmp/rec-final", timestamp: "t", native,
+      streams: { left: { pipeId: "pipe/l" } }, connect: fakeConn([]),
+      onFrame: () => ({ example: 1 }), onWritten: n => received.push(n),
+    });
+    const stopping = node.stop();
+    const last = { stream: "left", seq: 0, tNs: 100n, logTimeNs: 101n };
+    state.notices.push(last);
+    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 500 });
+    await stopping;
+    expect(received).toEqual([last]);
+    expect(state.telemetry).toEqual([]);
+  });
+
   it("finalizes, maps native stats to FinalizeStats, destroys, releases pipes AFTER", async () => {
     const released: string[] = [];
     const { native, state } = fakeNative();
@@ -616,6 +633,31 @@ describe("createRecorderNode stop() + extras round-trip", () => {
       t: 2, // trusted capture time in seconds
       volt: { x: 5, y: 0 },
     });
+  });
+
+  it("keeps the camera tap connected until an outstanding readout is written", async () => {
+    vi.useFakeTimers();
+    try {
+      const { native, state } = fakeNative();
+      const written: FrameNotice[] = [];
+      const node = createRecorderNode({
+        id: "recorder/readout", path: "/tmp/rec-readout",
+        streams: { right: { pipeId: "pipe/R" } }, connect: fakeConn([]), timestamp: "t", native,
+        onWritten: notice => written.push(notice),
+        awaitingReadout: () => written.length === 0,
+      });
+      const stopping = node.stop();
+      await vi.advanceTimersByTimeAsync(3);
+      expect(state.of("finalize")).toHaveLength(0);
+      state.notices.push({ stream: "right", seq: 7, logTimeNs: 21_000_000n, tNs: 14_000_000n });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(written.map(n => n.seq)).toEqual([7]);
+      expect(state.of("finalize")).toHaveLength(1);
+      state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("re-folds stats AFTER finalize so the drain's tail frames are counted", async () => {

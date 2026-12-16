@@ -117,13 +117,30 @@ void lerpPosition(const MirrorPosition &a, const MirrorPosition &b,
     out.ch[i] = lerp(a.ch[i], b.ch[i], elapsed, span);
 }
 
+struct AppliedPair {
+  const MirrorPosition &left;
+  const MirrorPosition &right;
+};
+
+// Called synchronously inside the final physical APPLY-edge critical section.
+// No interrupt manipulation here: the bus restores the caller's IRQ state.
+void publishApplied(void *context) {
+  TrajectoryTiming::appliedEdge(); // diagnostic latch only; no aggregate work
+  const auto &pair = *static_cast<const AppliedPair *>(context);
+  dacLeft = pair.left;
+  dacRight = pair.right;
+  dacKnown = true;
+  if (dacOwner != Owner::STREAMS) {
+    driveLeft = pair.left;
+    driveRight = pair.right;
+  }
+}
+
 void writeDac(const MirrorPosition &left, const MirrorPosition &right) {
+  AppliedPair pair{left,right};
   MEMS::set(MEMS::Device::LEFT, left);
   MEMS::set(MEMS::Device::RIGHT, right);
-  MEMS::apply();
-  dacLeft = left;
-  dacRight = right;
-  dacKnown = true;
+  MEMS::apply(publishApplied, &pair);
 }
 
 // Sets a stream's target (ISR-safe against Capture's snapshot) and marks the
@@ -303,10 +320,10 @@ void tick() {
     dacOwner = Owner::STREAMS; // a fresh stream write reclaims the DAC
   if (dacOwner != Owner::STREAMS) {
     dirty = false;
-    // Before the run's first drive() the driven position is the previous
-    // run's: a touch() landing after claim() (a MEMS recovery in the START
-    // batch) stays pending for drive() instead.
-    if (refresh && !(dacOwner == Owner::TRAJECTORY && firstDrive)) {
+    // A running trajectory owns the next paired drive(), including refresh.
+    // Recommitting here would send the previous pair before that new target;
+    // HOLD has no subsequent trajectory tick and refreshes its held pair now.
+    if (refresh && dacOwner == Owner::HOLD) {
       writeDac(driveLeft, driveRight);
       refresh = false;
     }
@@ -379,14 +396,20 @@ uint32_t droppedFull() { return dropFull; }
 
 Owner owner() { return dacOwner; }
 
+void committed(MirrorPosition &left, MirrorPosition &right) {
+  left = dacLeft;
+  right = dacRight;
+  if (!dacKnown)
+    for (uint8_t i = 0; i < 4; i++)
+      left.ch[i] = right.ch[i] = Global::bias_voltage;
+}
+
 void claim() {
   // Seed first, then flip the owner and the drive position TOGETHER: a strobe
   // edge latching snapshot() between the two must never pair TRAJECTORY
   // ownership with the previous run's drive position.
-  MirrorPosition left = dacLeft, right = dacRight;
-  if (!dacKnown)
-    for (uint8_t i = 0; i < 4; i++)
-      left.ch[i] = right.ch[i] = Global::bias_voltage;
+  MirrorPosition left, right;
+  committed(left, right);
   dirty = false;
   refresh = false; // never re-drive the previous run's position
   firstDrive = true;
@@ -403,10 +426,8 @@ void drive(const MirrorPosition &left, const MirrorPosition &right) {
   if (!firstDrive && !refresh && samePosition(left, driveLeft) &&
       samePosition(right, driveRight))
     return;
-  noInterrupts();
-  driveLeft = left;
-  driveRight = right;
-  interrupts();
+  // The previous pair remains visible until the final APPLY edge. writeDac's
+  // hook publishes within that edge's IRQ window, before a strobe can run.
   writeDac(left, right);
   refresh = false;
   firstDrive = false;

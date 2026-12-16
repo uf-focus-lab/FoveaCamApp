@@ -11,7 +11,7 @@
 // capture + control plane. Proves:
 //   a. DAC quiescence — no DAC traffic at all while disabled, nor while
 //      enabled with an idle live stream (no periodic re-assertion on the V0.1
-//      board: docs/spec/serial-protocol.md#mems-refresh).
+//      board: docs/spec/controller/serial-protocol.md#mems-refresh).
 //   b. M2 targeted DAC recovery — SET System::Reset type=MEMS while enabled
 //      replays the FULL MEMS enable() word train (incl. RESET) on the wire,
 //      ACKs, and re-commits the active stream's target; while DISABLED it REJs.

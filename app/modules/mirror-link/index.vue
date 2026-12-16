@@ -5,16 +5,25 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
   MirrorLink — a thin client over the `mirror-link` session: drag the wide view
-  to place the scan center (or its handle to turn the scan axis), converge with
+  to place the scan center, converge with
   verge/shift (or Auto Vergence), and run the scan pattern set in the Scan
   Pattern pane — an ellipse, a triangle or a sawtooth sweep whose exposure
   windows trigger the foveas. Renders frames, overlays telemetry, drives state; no core /
   camera / calibration access.
-  Behavior spec: docs/spec/mirror-link.md.
+  Behavior spec: docs/spec/application/mirror-link.md.
 -->
+<script lang="ts">
+let nextPsfRequestId = Date.now();
+</script>
+
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
-import type { Rect } from "core/Geometry";
+import { snapshotDecoderArtifacts } from "@lib/decoder-export";
+import { captureJsonReplacer } from "@lib/capture-preview";
+import { computed, nextTick, onBeforeUnmount, onUnmounted, ref, useTemplateRef, watch } from "vue";
+import type { CheckerPoint } from "@lib/checker-decoder";
+import { chipGridDecoderCells } from "@lib/chip-grid-geometry";
+import type { DecoderCell, DecoderCellId, DecoderInspectionRequest } from "@lib/decoder-inspection";
+import { pointInDecoderCell } from "@lib/decoder-psf";
 import type { Pos } from "@lib/controller-codec";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
@@ -23,17 +32,15 @@ import { getController } from "@src/components/Controller.vue";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
-import PosView from "@src/components/PosView.vue";
+import PosPad from "@src/components/PosPad.vue";
 import Line2D from "@src/components/Line2D.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
-import RangeSlider from "@src/inputs/range-slider.vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faArrowRotateLeft } from "@fortawesome/free-solid-svg-icons";
-import SingleSelect, {
-  type SingleSelectOption,
-} from "@src/inputs/single-select.vue";
+import UiButton from "@src/ui/UiButton.vue";
+import UiSegmented from "@src/ui/UiSegmented.vue";
+import UiToggle from "@src/ui/UiToggle.vue";
+import "@src/ui/native-controls.css";
+import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
-import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
 import { distanceToVerge, vergeToDistance } from "@lib/stereo";
 import {
   DEFAULT_VERGENCE_TUNING,
@@ -42,33 +49,44 @@ import {
   type VergenceTuning,
 } from "@lib/vergence/tuning";
 import RingOverlay from "./RingOverlay.vue";
+import DecoderView from "./DecoderView.vue";
+import DecoderFramePointer from "./DecoderFramePointer.vue";
+import DecoderPsfPanel from "./DecoderPsfPanel.vue";
+import { checkerFailureCaption } from "./decoder-status";
+import CheckerSpots from "./CheckerSpots.vue";
+import CheckerCaptureControls from "./CheckerCaptureControls.vue";
+import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
+import ScanPatternIcon from "./ScanPatternIcon.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
+import { scanMaxHz } from "./scan-controls";
+import { profileWindowMarkers, scanDefinition } from "./scan-definition";
+import { mirrorDragInteraction } from "./interaction";
+import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import {
-  AXIS_HANDLE_DOT,
-  axisHandleAt,
-  hitsAxisHandle,
   polylinePath,
-  scanCenterOf,
   ringGeometry,
   strokeFor,
 } from "./overlay";
-import { mirrorLink, type ScanTelemetry } from "./contract";
+import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
+import { mirrorLink, MAX_CHECKER_SAMPLES, type DecoderKind, type EyeDisplayPatch, type ScanMode, type ScanProfile, type ScanTelemetry } from "./contract";
 import {
-  patternPeriodUs,
-  SCAN_HZ_RANGE,
+  SCAN_HZ_DIGITS,
   SCAN_PHASE_RANGE,
   SHIFT_RANGE_DEG,
 } from "./scan";
 
 const session = useSession(mirrorLink, "mirror-link");
 const { state, telemetry } = session;
+const eyes = ["L", "R"] as const;
+type Eye = typeof eyes[number];
+let lastScanEye: Eye = "L";
+const patternIcons = [
+  { value: "ellipse", label: "Ellipse", iconOnly: true },
+  { value: "triangle", label: "Triangle", iconOnly: true },
+  { value: "sawtooth", label: "Sawtooth", iconOnly: true },
+] as const;
 const controller = computed(getController);
-
-// Title-bar capture + record buttons (the facades register themselves on
-// construction; capture opens the preview window with Cmd/Ctrl-S).
-new Capture(session, "mirror-link");
-new Recording(session, "mirror-link");
 
 // The L/R views bind the session's FLIP pipes while the triangle runs (the
 // falling-sweep frame upright, spec §triangle-flip), else the RECTIFY pipes
@@ -89,6 +107,19 @@ const frameC = usePipeFrame(
     (state.serials?.C ? nodeId.convert(state.serials.C) : null),
 );
 
+// Snapshot the selected views synchronously when Cmd/Ctrl-S is pressed.
+new Capture(session, "mirror-link", {
+  source: () => ({
+    left: frameL.value,
+    center: frameC.value,
+    right: frameR.value,
+  }),
+  png16: () => decoderKind("L") === "checker" || decoderKind("R") === "checker",
+  artifacts: (snapshot) => snapshotDecoderArtifacts({L:decoderKind("L") === "pixels"?telemetry.ring.L:null,R:decoderKind("R") === "pixels"?telemetry.ring.R:null},snapshot),
+  stage: (snapshot) => session.call("stagePreviewCapture", snapshot),
+});
+new Recording(session, "mirror-link");
+
 // Overlay geometry comes from the wide payload itself — the session never
 // publishes a frame size, the pipe already carries it.
 const size = computed(() => ({
@@ -97,95 +128,268 @@ const size = computed(() => ({
 }));
 const stroke = computed(() => strokeFor(frameC.value?.shape));
 
-// --- steering + the axis handle (spec §targeting, §views) -------------------
-// The StreamView cursor is already in wide FRAME px (the overlay's viewBox).
-// The handle is DRAWN at least `AXIS_HANDLE_MIN_DIST` strokes out along the
-// axis (`axisHandleAt` — it only sets a direction), and a press landing within
-// `stroke · AXIS_HANDLE_HIT` of that drawn dot — but never that close to the
-// center itself — starts an AXIS drag: every move then turns the main axis
-// (`setAxis`) and steering is suppressed until release. Anywhere else the drag
-// steers, as it always has.
-// The spoke, the handle ray and the hit test are anchored on the PATH center
-// (`scan_center_px`, the panned center the trajectory and `setAxis` use), not
-// on `target`: the two differ while the vergence loop holds a pan. The
-// crosshair stays at `target`.
-// Both go out per cursor event, fire-and-forget, exactly alike — the session
-// coalesces the trajectory re-upload (spec §actuation).
-const cursor = shallowRef<(Rect & { buttons: number }) | null>(null);
-const axisDrag = ref(false);
-const scanCenter = computed(() =>
-  scanCenterOf(telemetry.scan_center_px, telemetry.target),
-);
-watch(cursor, (c, prev) => {
-  if (!c) {
-    axisDrag.value = false;
-    return;
-  }
-  // The FIRST event of a drag (null → point) is the press: classify it once.
-  if (!prev)
-    axisDrag.value = hitsAxisHandle(
-      c,
-      scanCenter.value,
-      telemetry.axis_handle_px,
-      stroke.value,
-    );
-  const px = { x: c.x, y: c.y };
-  if (axisDrag.value) void session.call("setAxis", px);
-  else void session.call("steer", px);
+// Wide-view drags place the shared target; each voltage pad aims its own eye.
+const dragInteraction = mirrorDragInteraction({
+  isScanning: () => telemetry.scan !== null,
+  steer: (px) => { void session.call("steer", px); },
+  finishSteer: () => { void session.call("finishSteer", undefined); },
 });
-/** The DRAWN handle; null (hidden) on the {0,0} uncalibrated sentinel or a
- *  handle with no direction from the center. */
-const handlePx = computed(() =>
-  axisHandleAt(scanCenter.value, telemetry.axis_handle_px, stroke.value),
-);
-// Hover affordance: a grab cursor over the handle's hit zone.
-const overHandle = ref(false);
-function onHover(m: { x: number; y: number } | null): void {
-  overHandle.value =
-    m !== null &&
-    hitsAxisHandle(m, scanCenter.value, telemetry.axis_handle_px, stroke.value);
+onUnmounted(dragInteraction.cancel);
+function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
+  if (pos) void session.call("steerEye", { side, pos });
 }
 
 const drawer_height = ref(0);
+const workspace = useTemplateRef<HTMLDivElement>("workspace");
+watch(workspace, (layout, _, onCleanup) => {
+  const viewport = layout?.parentElement;
+  if (!layout || !viewport) return;
+  const observer = new ResizeObserver(([entry]) => {
+    layout.style.setProperty("--viewport-height", `${entry!.contentRect.height}px`);
+  });
+  observer.observe(viewport);
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+
+const vergenceDialog = ref<HTMLDialogElement | null>(null);
+const vergenceSettingsButton = ref<InstanceType<typeof UiButton> | null>(null);
+function onVergenceKey(event: KeyboardEvent) { if (event.key === "Escape") { event.preventDefault(); closeVergenceSettings(); } }
+function onVergenceOutside(event: PointerEvent) {
+  if (event.target instanceof Node && !vergenceDialog.value?.contains(event.target) && !vergenceSettingsButton.value?.$el.contains(event.target)) closeVergenceSettings();
+}
+function openVergenceSettings() {
+  if (vergenceDialog.value?.open) { closeVergenceSettings(); return; }
+  vergenceDialog.value?.show();
+  void nextTick(() => vergenceDialog.value?.querySelector<HTMLButtonElement>("button")?.focus());
+  window.addEventListener("keydown", onVergenceKey);
+  window.addEventListener("pointerdown", onVergenceOutside);
+}
+function closeVergenceSettings() { vergenceDialog.value?.close(); }
+function restoreVergenceFocus() {
+  window.removeEventListener("keydown", onVergenceKey);
+  window.removeEventListener("pointerdown", onVergenceOutside);
+  void nextTick(() => vergenceSettingsButton.value?.$el.focus());
+}
+onUnmounted(() => { window.removeEventListener("keydown", onVergenceKey); window.removeEventListener("pointerdown", onVergenceOutside); });
+function closeOnBackdrop(event: MouseEvent) {
+  if (vergenceDialog.value && event.target === vergenceDialog.value) {
+    const rect = vergenceDialog.value.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeVergenceSettings();
+  }
+}
+function profileProxy(side: "L" | "R"): ScanProfile {
+  return new Proxy({} as ScanProfile, {
+    get: (_, key) => state.scan_profiles[state.scan_synced ? "L" : side][key as keyof ScanProfile],
+    set: (_, key, value) => {
+      patchScanProfile(side, { [key]: value });
+      return true;
+    },
+  });
+}
+function patchScanProfile(side: Eye, patch: Partial<ScanProfile>) {
+  lastScanEye = side;
+  if (state.scan_synced) {
+    const next = { ...state.scan_profiles.L, ...patch };
+    state.scan_profiles = { L: next, R: { ...next } };
+  } else state.scan_profiles = { ...state.scan_profiles, [side]: { ...state.scan_profiles[side], ...patch } };
+}
+function decoderKind(side: Eye): DecoderKind | null {
+  const options = state.decoder_eyes[side];
+  return options.enabled ? options.kind ?? "pixels" : null;
+}
+const decoderOptions = [
+  { value: "pixels", label: "Pixels" },
+  { value: "checker", label: "Checker" },
+] as const;
+const algorithmOptions = [
+  { value: "adaptive", label: "Adaptive" },
+  { value: "original", label: "Original" },
+] as const;
+function setAlgorithm(side: Eye, algorithm: LinearDecoderAlgorithm | null) {
+  if (algorithm) state.decoder_eyes = {
+    ...state.decoder_eyes, [side]: { ...state.decoder_eyes[side], algorithm },
+  };
+}
+function setDecoder(side: Eye, kind: DecoderKind | null) {
+  const current = state.decoder_eyes[side];
+  state.decoder_eyes = {
+    ...state.decoder_eyes,
+    [side]: { ...current, kind: kind ?? current.kind, enabled: kind !== null },
+  };
+}
+function decoderView(side: "L" | "R") {
+  return computed({ get: () => state.decoder_eyes[side].view, set: value => { state.decoder_eyes = { ...state.decoder_eyes, [side]: { ...state.decoder_eyes[side], view: value } }; } });
+}
+const sampleGridL = ref(false), sampleGridR = ref(false);
+const matrixHover = ref<Record<Eye, DecoderCellId | null>>({ L: null, R: null });
+const frameHover = ref<Record<Eye, CheckerPoint | null>>({ L: null, R: null });
+watch(() => drawer_height.value > 0, () => {
+  matrixHover.value = { L: null, R: null };
+});
+const checkerPsfVisible = computed(() => drawer_height.value > 0 && eyes.some(side => decoderKind(side) === "checker"));
+watch(checkerPsfVisible, visible => {
+  void session.call("setDecoderPsfVisible", { visible }).catch(() => {});
+}, { immediate: true });
+onBeforeUnmount(() => { void session.call("setDecoderPsfVisible", { visible: false }).catch(() => {}); });
+function sampleReadout(side: "L" | "R") {
+  const blocked = ref<import("@lib/chip-grid").ChipGridReadout>();
+  watch(() => foveaPipe(side), () => { blocked.value = telemetry.ring[side]?.grid; });
+  return computed(() => {
+    const readout = telemetry.ring[side], grid = readout?.grid;
+    const frame = side === "L" ? frameL.value : frameR.value;
+    const source = readout?.source, mode = eyeMode(side);
+    if (!grid || grid === blocked.value || decoderKind(side) !== "pixels" || !scanning.value || !source || source.role !== side || source.scanMode !== (mode === "ellipse" ? "ring" : mode)) return null;
+    if (grid.geometry?.width !== frame?.shape[1] || grid.geometry?.height !== frame?.shape[0]) return null;
+    return grid;
+  });
+}
+const sampleReadoutL = sampleReadout("L"), sampleReadoutR = sampleReadout("R");
+const decoderViewL = decoderView("L"), decoderViewR = decoderView("R");
+function eyeMode(side: "L" | "R") { return telemetry.scan_eyes[side]?.mode ?? state.scan_profiles[side].scan_mode; }
+function decoderStage(side: "L" | "R") { const view = state.decoder_eyes[side].view; return view === "off" ? "polar" : view; }
+const frameByEye = { L: frameL, R: frameR };
+const streamByEye = {
+  L: useTemplateRef<InstanceType<typeof StreamView>>("leftStream"),
+  R: useTemplateRef<InstanceType<typeof StreamView>>("rightStream"),
+};
+function checkerSupported(side: Eye) {
+  const profile = state.scan_profiles[side];
+  return !profile.scan_fourier && (profile.scan_mode === "triangle" || profile.scan_mode === "sawtooth");
+}
+function checkerReadout(side: Eye) {
+  const readout = telemetry.checker[side];
+  const frame = frameByEye[side].value;
+  return decoderKind(side) === "checker" && checkerSupported(side) && scanning.value &&
+    readout?.source.width === frame?.shape[1] && readout?.source.height === frame?.shape[0] ? readout : null;
+}
+const checkerReadouts = computed(() => ({ L: checkerReadout("L"), R: checkerReadout("R") }));
+function checkerReason(side: Eye) {
+  if (!checkerSupported(side)) return "Triangle or sawtooth scan required";
+  if (!scanning.value) return "Scan is idle";
+  const readout = checkerReadouts.value[side];
+  if (!readout) return "Waiting for frame";
+  if (!readout.ok) return checkerFailureCaption(readout.reason);
+}
+const pixelGrids = { L: sampleReadoutL, R: sampleReadoutR };
+function cellsForEye(side: Eye) {
+  return computed<DecoderCell[]>(() => {
+    if (decoderKind(side) === "checker") return checkerReadouts.value[side]?.cells ?? [];
+    const grid = pixelGrids[side].value;
+    return grid ? chipGridDecoderCells(grid) : [];
+  });
+}
+const decoderCells = { L: cellsForEye("L"), R: cellsForEye("R") };
+
+function cellAtFrame(side: Eye, point: CheckerPoint): DecoderCellId | null {
+  const position = decoderKind(side) === "checker" ? { x: point.x - 0.5, y: point.y - 0.5 } : point;
+  const cell = decoderCells[side].value.find(cell => pointInDecoderCell(position, cell.polygon));
+  return cell ? { row: cell.row, column: cell.column } : null;
+}
+function hoveredCell(side: Eye) {
+  const point = frameHover.value[side];
+  return point ? cellAtFrame(side, point) : decoderKind(side) === "pixels" ? matrixHover.value[side] : null;
+}
+const hoveredL = computed(() => hoveredCell("L"));
+const hoveredR = computed(() => hoveredCell("R"));
+const hoveredByEye = { L: hoveredL, R: hoveredR };
+const psfRequestIds = ref({ L: 0, R: 0 });
+for (const side of eyes) {
+  const focus = () => checkerPsfVisible.value && decoderKind(side) === "checker" ? hoveredByEye[side].value : null;
+  watch([() => focus()?.row, () => focus()?.column], ([row, column]) => {
+    const selectedCell = row === undefined || column === undefined ? null : { row, column };
+    const requestId = psfRequestIds.value[side] = ++nextPsfRequestId;
+    void session.call("setDecoderPsfFocus", { side, selectedCell, requestId }).catch(() => {});
+  }, { flush: "sync" });
+}
+
+const inspectionClicks = { L: 0, R: 0 };
+let inspectorAvailable = true;
+onUnmounted(() => { inspectorAvailable = false; });
+async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, event: MouseEvent) {
+  const both = event.metaKey || event.ctrlKey;
+  const requests: Partial<Record<Eye, DecoderInspectionRequest>> = {};
+  const clicks: Partial<Record<Eye, number>> = {};
+  for (const eye of both ? eyes : [side]) {
+    const frame = streamByEye[eye].value?.snapshotDisplayedFrame();
+    if (!frame) continue;
+    const kind = decoderKind(eye) ?? state.decoder_eyes[eye].kind ?? "pixels";
+    const readout = kind === "checker" ? checkerReadouts.value[eye]
+      : pixelGrids[eye].value ? telemetry.ring[eye] : undefined;
+    const decoderSource = readout?.source;
+    // The displayed frame and decoder results have independent transport clocks.
+    // Keep their provenance separate and use the overlay in the same coordinates.
+    const matchingSize = decoderSource?.width === frame.shape[1] && decoderSource?.height === frame.shape[0];
+    const cells = matchingSize ? decoderCells[eye].value : [];
+    const selected = eye === side && selectedCell &&
+      cells.some(cell => cell.row === selectedCell.row && cell.column === selectedCell.column) ? selectedCell : null;
+    const { psf: _psf, ...decoder } = readout ?? {};
+    const decoderReadout = matchingSize ? JSON.parse(JSON.stringify(decoder, captureJsonReplacer)) : undefined;
+    requests[eye] = {
+      kind, frame, cells: JSON.parse(JSON.stringify(cells)), selectedCell: selected,
+      decoderSource: decoderReadout?.source,
+      decoderReadout,
+      previewInverted: state.display_profiles[eye].output_invert,
+    };
+    clicks[eye] = ++inspectionClicks[eye];
+  }
+  if (!Object.keys(requests).length) return;
+  try {
+    const opened = await session.call("inspectDecoder", { requests });
+    if (!inspectorAvailable) return;
+    for (const eye of eyes) {
+      if (opened[eye] !== undefined && clicks[eye] === inspectionClicks[eye])
+        window.foveaBridge.openDebugWindow("mirror-link", eye === "L" ? "decoder-left" : "decoder-right");
+    }
+  } catch {
+    // Session command errors are surfaced by the shared error tray.
+  }
+}
+function patchCheckerCapture(side: Eye, patch: { count?: number; armed?: boolean }) {
+  void session.call("setCheckerCapture", { side, ...patch }).catch(() => {});
+}
+const profileL = profileProxy("L");
+const profileR = profileProxy("R");
+const profiles = { L: profileL, R: profileR };
+function toggleScanSync() { void session.call("setScanLinked", { linked: !state.scan_synced, source: lastScanEye }); }
+
 const distance = computed(() => vergeToDistance(state.verge, state.baseline));
 const plusSign = (v: string) => (v.startsWith("-") ? v : "+" + v);
 const ms = (us: number) => (us / 1000).toFixed(1);
 
-// --- gain (spec §gain) ------------------------------------------------------
-// `state.gain` is null until the session seeds it from the leased cameras, and
-// a carried-over value may sit outside a new pair's range — so the proxy CLAMPS
-// on read (an out-of-range value would paint the cursor past the track) and
-// refuses writes while disabled (RangeSlider only checks `disabled` at
-// mousedown, so a lease drop mid-drag would otherwise persist range-min).
-const gainDisabled = computed(
-  () =>
-    !telemetry.ready ||
-    telemetry.gain_range.min === telemetry.gain_range.max ||
-    state.gain === null,
-);
-const gain = computed<number>({
-  get: () => {
-    const { min, max } = telemetry.gain_range;
-    return Math.min(Math.max(state.gain ?? min, min), max);
-  },
-  set: (v) => {
-    if (!gainDisabled.value) state.gain = v;
-  },
-});
-const gainTitle = computed(() =>
-  gainDisabled.value
-    ? "Waiting for both foveas to report a shared gain range."
-    : "Sensor gain applied to BOTH foveas while MirrorLink is open; Manage Cameras' gain is restored on exit. " +
-      "No right-click reset: that would slam a live camera to minimum gain.",
-);
-
+// Gain uses the intersection while linked, and each leased camera's range when split.
+type GainMode = "preview" | ScanMode;
+let lastDisplayEye: Eye = "L";
+function patchDisplay(side: Eye, patch: EyeDisplayPatch) {
+  lastDisplayEye = side;
+  void session.call("patchDisplayProfile", { side, patch });
+}
+function toggleDisplaySync() {
+  void session.call("setDisplayLinked", { linked: !state.display_synced, source: lastDisplayEye });
+}
+function gainRange(side: Eye) {
+  return state.display_synced ? telemetry.gain_range : telemetry.eye_gain_ranges[side];
+}
+function gainValue(side: Eye, mode: GainMode) {
+  const profile = state.display_profiles[side];
+  return mode === "preview" ? profile.preview_gain : profile.scan_gains[mode];
+}
+function gainDisabled(side: Eye, mode: GainMode) {
+  const range = gainRange(side);
+  return !telemetry.ready || range.min === range.max || gainValue(side, mode) === null;
+}
+function boundedGain(side: Eye, mode: GainMode) {
+  const { min, max } = gainRange(side);
+  return Math.min(max, Math.max(min, gainValue(side, mode) ?? min));
+}
+function setGain(side: Eye, mode: GainMode, value: number) {
+  if (gainDisabled(side, mode)) return;
+  patchDisplay(side, mode === "preview" ? { preview_gain: value } : { scan_gains: { [mode]: value } });
+}
+function gainModes(side: Eye): [GainMode, GainMode] {
+  return ["preview", state.scan_profiles[side].scan_mode];
+}
 // --- scan (spec §lifecycle, §scan-patterns) ---------------------------------
 const scanning = computed(() => telemetry.scan !== null);
-/** The base period T in ms, unrounded (readouts format it themselves). */
-const periodMs = computed(
-  () => 1000 / Math.max(state.scan_hz, SCAN_HZ_RANGE.min),
-);
-
 /** One exposure window as `start–end` (ms) within the trajectory period. */
 const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
   `${ms(w.t_offset_us)}–${ms(w.t_offset_us + w.pulse_us)}`;
@@ -222,6 +426,7 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
   t.exposure_mode === "TriggerWidth" || t.exposure_us[side] === 0
     ? "exposure = trigger pulse"
     : `exposure ${ms(t.exposure_us[side])} ms`;
+const scanModeLabel = (t: ScanTelemetry) => t.compilation?.authoring === "fourier-v1" ? "custom" : t.mode;
 
 const scanStatus = computed<{ text: string; tone: string; title: string }>(
   () => {
@@ -229,7 +434,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     if (t) {
       const timed = t.exposure_mode === "Timed";
       const text =
-        `${t.mode} · ${t.hz.toFixed(1)} Hz · ${ms(t.period_us)} ms · ` +
+        `${scanModeLabel(t)} · ${t.hz.toFixed(SCAN_HZ_DIGITS)} Hz · ${ms(t.period_us)} ms · ` +
         `${t.windows.map(windowText).join(" + ")} ms` +
         (timed ? " · timed" : "");
       const traj = telemetry.perf.trajectory;
@@ -286,13 +491,11 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     // under the operator — never re-evaluated, so the hover says how to.
     const reason = telemetry.scan_blocked;
     const stopped = telemetry.scan_blocked_kind === "stopped";
-    const triangle = state.scan_mode === "triangle";
-    const period = (
-      patternPeriodUs(
-        state.scan_mode,
-        Math.max(state.scan_hz, SCAN_HZ_RANGE.min),
-      ) / 1000
-    ).toFixed(1);
+    const requestedSummary = (side: 'L' | 'R') => {
+      const p = state.scan_profiles[side], count = profileWindowMarkers(p).length;
+      const period = (scanDefinition(p).periodUs / 1000).toFixed(1);
+      return `${side}: ${p.scan_fourier ? 'custom' : p.scan_mode}, ${count} trigger${count === 1 ? '' : 's'} per ${period} ms`;
+    };
     if (reason)
       return {
         text: stopped ? "idle — stopped" : "idle — refused",
@@ -307,11 +510,16 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
       text: "idle",
       tone: "muted",
       title:
-        `Start the ${state.scan_mode} scan: the controller runs it and triggers both foveas ` +
-        `${triangle ? "twice" : "once"} per ${period} ms period. Manage Cameras' settings are restored on stop.`,
+        `Start scans — ${requestedSummary('L')}; ${requestedSummary('R')}. Manage Cameras' settings are restored on stop.`,
     };
   },
 );
+const scanStatusText = computed(() => {
+  const { L, R } = telemetry.scan_eyes;
+  if (L && R && (scanModeLabel(L) !== scanModeLabel(R) || L.hz !== R.hz))
+    return `L ${scanModeLabel(L)} · ${L.hz.toFixed(SCAN_HZ_DIGITS)} Hz\nR ${scanModeLabel(R)} · ${R.hz.toFixed(SCAN_HZ_DIGITS)} Hz`;
+  return scanStatus.value.text;
+});
 
 // The commanded path in volt space, closed back onto its first point for the
 // ellipse so the PosView polyline reads as a loop; the line and the triangle
@@ -532,25 +740,23 @@ const vergeLimit = computed(() =>
 );
 
 // --- ring histogram views (spec §ring-views) --------------------------------
-const RING_VIEW_OPTIONS: readonly SingleSelectOption<
-  "off" | "polar" | "binary" | "segments"
->[] = [
+const RING_VIEW_OPTIONS = [
   { value: "off", label: "Off" },
   { value: "polar", label: "Polar" },
   { value: "binary", label: "Binary" },
   { value: "segments", label: "Segments" },
-];
+] as const;
 const { "ring-L": stripL, "ring-R": stripR } = useFrames(session, [
   "ring-L",
   "ring-R",
 ]);
 const ringViewOn = computed(
-  () => state.ring_reader && state.ring_view !== "off",
+  () => state.ring_reader && state.scan_mode === "ellipse" && state.ring_view !== "off",
 );
 const RING_VIEW_TITLE =
   "What the decoder sees, per eye: the polar image of the annulus, the " +
   "normalized ring with its threshold, or the decoded frame boundaries. " +
-  "Needs the Ring Reader on; Off stops the worker building them.";
+  "Segments enables MirrorLink packet decoding for this eye. All views use the same optical grid.";
 const ringStage = computed(() =>
   state.ring_view === "off"
     ? ("polar" as const)
@@ -559,41 +765,21 @@ const ringStage = computed(() =>
 
 // --- ring reader (spec §reader) ---------------------------------------------
 // An OPTIONAL node, default off — the session builds/disposes it on this state.
-// SingleSelect over a string proxy is the house idiom for a boolean drawer
-// control (manual-control's Capture Mode).
-const OFF_ON_OPTIONS: readonly SingleSelectOption<"off" | "on">[] = [
-  { value: "off", label: "Off" },
-  { value: "on", label: "On" },
-];
-const ringReader = computed<"off" | "on">({
-  get: () => (state.ring_reader ? "on" : "off"),
-  set: (v) => (state.ring_reader = v === "on"),
-});
 const RING_TITLE =
-  "Decode the blinking emitter's message from the ring in each fovea frame. " +
-  "Runs only while the scan is active, and costs a worker thread reading every fovea frame.";
+  "Decode the blinking emitter's chips in each fovea frame for every scan pattern. " +
+  "Turn on, then Start Scan to see each eye's chip grid. Uses a worker at up to 10 updates per second.";
 
-// --- rectification (spec §views) --------------------------------------------
-const rectify = computed<"off" | "on">({
-  get: () => (state.rectify ? "on" : "off"),
-  set: (v) => (state.rectify = v === "on"),
-});
-const RECTIFY_TITLE =
-  "Straighten each fovea view into the wide view's frame, using where the mirror is aimed (the scan center), " +
-  "not where it is mid-scan. The ring reader reads the same image; captures and recordings stay raw. " +
-  "Off shows the raw sensor image.";
-/** On, leased, yet no rectify pipes (uncalibrated, or the build failed): the
- *  views are raw, so the hover says so. */
-const rectifyTitle = computed(() =>
-  telemetry.ready && state.rectify && !state.rectifyPipes?.L
-    ? RECTIFY_TITLE + " Unavailable: no calibration; views show the raw image."
-    : RECTIFY_TITLE,
-);
+function rectifyTitle(side: Eye) {
+  return telemetry.ready && state.display_profiles[side].rectify && !state.rectifyPipes[side]
+    ? "Rectification unavailable for this camera setup."
+    : "Rectify the fovea image using the nominal mirror pose.";
+}
 
-// --- exposure phase (spec §scan-patterns) ------------------------------------
+// --- schedule phase (spec §scan-patterns) ------------------------------------
 const PHASE_TITLE =
-  "Delays every exposure by this angle of the full scan cycle (2π = one whole cycle, both sweeps for the triangle). " +
-  "Raise it when, at high frequency, the frames expose a later stretch of the path than drawn. Right-click resets to 0.";
+  "Delay mirror motion and exposure triggers together relative to the scan's original start reference " +
+  "(2π = one full cycle, including both triangle sweeps). Exposures stay on the same path windows. " +
+  "Live adjustment briefly restarts the schedule. Right-click resets to 0.";
 
 // Annotations are drawn in FOVEA FRAME px. The stroke scalar is hoisted per eye
 // so a new frame with unchanged dims does NOT invalidate the geometry: the
@@ -604,13 +790,16 @@ const sR = computed(() => strokeFor(frameR.value?.shape));
 /** Annotations assert a decode of the CURRENT frame — they are meaningless
  *  with the reader off or the scan stopped (the session also clears the
  *  readouts; this is the renderer-side belt). */
-const ringActive = computed(() => state.ring_reader && telemetry.scan !== null);
+const decoderActive = computed(() =>
+  state.ring_reader && telemetry.scan !== null && telemetry.scan.mode === state.scan_mode,
+);
+const ringActive = computed(() => decoderActive.value && state.scan_mode === "ellipse");
 
 const ringL = computed(() =>
-  ringGeometry(ringActive.value ? telemetry.ring.L : null, sL.value),
+  ringGeometry(decoderKind("L") === "pixels" && scanning.value && eyeMode("L") === "ellipse" ? telemetry.ring.L : null, sL.value),
 );
 const ringR = computed(() =>
-  ringGeometry(ringActive.value ? telemetry.ring.R : null, sR.value),
+  ringGeometry(decoderKind("R") === "pixels" && scanning.value && eyeMode("R") === "ellipse" ? telemetry.ring.R : null, sR.value),
 );
 
 const ellipsis = (t: string) => (t.length > 12 ? t.slice(0, 12) + "…" : t);
@@ -627,7 +816,7 @@ function ringStatus(side: "L" | "R"): {
 } {
   // Mounted only while the reader is on (no `off` branch); the strip's
   // caption uses the same `idle` / `reading…` (spec §views).
-  const r = ringActive.value ? telemetry.ring[side] : null;
+  const r = decoderKind(side) === "pixels" && scanning.value && eyeMode(side) === "ellipse" ? telemetry.ring[side] : null;
   if (!r)
     return {
       text: scanning.value ? "reading…" : "idle",
@@ -636,6 +825,14 @@ function ringStatus(side: "L" | "R"): {
         ? "Waiting for the first fovea frame of the scan."
         : "The ring reader decodes only while the scan is running.",
     };
+  if (state.decoder_eyes[side].view !== "segments") {
+    const count = r.grid?.rows.reduce((n, row) => n + row.confidences.length, 0) ?? 0;
+    return {
+      text: count ? `${count} optical cells` : (r.reason ?? "Waiting for grid"),
+      tone: "muted",
+      title: r.grid?.reason ?? "Select Segments to decode MirrorLink packets.",
+    };
+  }
   if (r.ok) {
     const text = r.text ?? "";
     const chip =
@@ -673,538 +870,529 @@ const statusR = computed(() => ringStatus("R"));
 </script>
 
 <template>
-  <div
-    class="cameras"
-    :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
-  >
-    <div class="view">
-      <StreamView
-        class="stream"
-        :title="ROLE.L"
-        :payload="frameL"
-        :theme="THEME.L"
-      >
-        <RingOverlay v-if="state.ring_reader" :view="ringL" :color="THEME.L" />
-      </StreamView>
-      <div
-        v-if="state.ring_reader"
-        class="ring-row"
-        :class="statusL.tone"
-        :title="statusL.title"
-      >
-        {{ statusL.text }}
+  <div ref="workspace" class="mirror-workspace">
+    <div class="cameras">
+      <div class="view eye-view">
+        <StreamView
+          class="stream"
+          ref="leftStream"
+          :title="ROLE.L"
+          :payload="frameL"
+          :invert="state.display_profiles.L.output_invert"
+          :theme="THEME.L"
+        >
+          <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
+          <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="sampleReadoutL" :show-grid="eyeMode('L') !== 'ellipse' && sampleGridL" :hovered="hoveredL" :color="THEME.L" />
+          <RingOverlay v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" :view="ringL" :color="THEME.L" />
+          <DecoderFramePointer @hover="frameHover.L = $event"
+            @inspect="(point, event) => inspectDecoder('L', cellAtFrame('L', point), event)" />
+        </StreamView>
+        <div
+          :style="{ visibility: decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse' ? 'visible' : 'hidden' }"
+          class="ring-row"
+          :class="statusL.tone"
+          :title="statusL.title"
+        >
+          {{ statusL.text }}
+        </div>
       </div>
-      <PosView
-        :pos="telemetry.volt.L"
-        :lim="controller?.dv ?? 200"
-        :color="THEME.L"
-        style="width: 100%"
-      >
-        <!-- The commanded scan path in volt space (closed for the ellipse,
-             open otherwise); the crosshair marks its CENTER (spec §views). An
-             empty path draws nothing. -->
-        <Line2D
-          :data="scanPath.L"
-          :color="THEME.L"
-          :marker="null"
-          :line-width="(controller?.dv ?? 200) * 0.012"
-          :style="{ opacity: scanning ? 1 : 0.7 }"
-        />
-      </PosView>
-    </div>
-    <div class="view">
-      <StreamView
-        class="stream"
-        :title="ROLE.C"
-        :payload="frameC"
-        :theme="THEME.C"
-        :class="{ 'axis-grab': overHandle, 'axis-drag': axisDrag }"
-        v-model="cursor"
-        @mouse="onHover"
-      >
-        <!-- Scan path: dashed + faint while idle (a preview), solid while
-             active; closed for the ellipse, open for the line and the
-             triangle. The EXPOSED windows ride on top, emphasized — thicker,
-             full opacity — and dashed with it while idle (spec §views). Empty
-             uncalibrated. -->
-        <path
-          v-if="pathD"
-          :d="pathD"
-          fill="none"
-          :stroke="THEME.C"
-          :stroke-width="stroke"
-          stroke-linejoin="round"
-          :stroke-dasharray="scanning ? undefined : stroke * 4"
-          :opacity="scanning ? 0.6 : 0.4"
-        />
-        <path
-          v-for="(d, i) in windowDs"
-          :key="'w' + i"
-          :d="d"
-          fill="none"
-          :stroke="THEME.C"
-          :stroke-width="stroke * 2"
-          stroke-linejoin="round"
-          :stroke-dasharray="scanning ? undefined : stroke * 4"
-        />
-        <!-- The main-axis handle: a spoke from the scan center
-             (`scan_center_px`, not the crosshair) out along the axis
-             direction and a dot at its end — at the +amp end, or further out
-             when the amplitude is small (`axisHandleAt`: it only sets the
-             direction); press within its hit zone and drag to turn the axis
-             (spec §views). Hidden uncalibrated ({0,0}). -->
-        <g v-if="handlePx" :opacity="overHandle || axisDrag ? 1 : 0.75">
-          <line
-            :x1="scanCenter.x"
-            :y1="scanCenter.y"
-            :x2="handlePx.x"
-            :y2="handlePx.y"
+      <div class="view center-view">
+        <StreamView
+          class="stream"
+          :title="ROLE.C"
+          :payload="frameC"
+          :theme="THEME.C"
+          @mousedown.left.capture="dragInteraction.begin"
+          @update:model-value="dragInteraction.update"
+          @pointercancel="dragInteraction.cancel"
+        >
+          <!-- Scan path: dashed + faint while idle (a preview), solid while
+               active; closed for the ellipse, open for the line and the
+               triangle. The EXPOSED windows ride on top, emphasized — thicker,
+               full opacity — and dashed with it while idle (spec §views). Empty
+               uncalibrated. -->
+          <path
+            v-if="pathD"
+            :d="pathD"
+            fill="none"
             :stroke="THEME.C"
             :stroke-width="stroke"
+            stroke-linejoin="round"
+            :stroke-dasharray="scanning ? undefined : stroke * 4"
+            :opacity="scanning ? 0.6 : 0.4"
           />
-          <circle
-            :cx="handlePx.x"
-            :cy="handlePx.y"
-            :r="stroke * AXIS_HANDLE_DOT * (axisDrag ? 1.3 : 1)"
-            :fill="THEME.C"
-          />
-        </g>
-        <!-- Where each fovea is AIMED (the offset-free center pose, shift
-             included) — hidden uncalibrated. -->
-        <template v-if="state.undistortPipe">
-          <circle
-            :cx="telemetry.L_PX.x"
-            :cy="telemetry.L_PX.y"
-            :r="stroke * 2.5"
+          <path
+            v-for="(d, i) in windowDs"
+            :key="'w' + i"
+            :d="d"
             fill="none"
-            :stroke="THEME.L"
-            :stroke-width="stroke"
+            :stroke="THEME.C"
+            :stroke-width="stroke * 2"
+            stroke-linejoin="round"
+            :stroke-dasharray="scanning ? undefined : stroke * 4"
           />
-          <circle
-            :cx="telemetry.R_PX.x"
-            :cy="telemetry.R_PX.y"
-            :r="stroke * 2.5"
-            fill="none"
-            :stroke="THEME.R"
-            :stroke-width="stroke"
+          <!-- Where each fovea is AIMED (the offset-free center pose, shift
+               included) — hidden uncalibrated. -->
+          <template v-if="state.undistortPipe">
+            <circle
+              :cx="telemetry.L_PX.x"
+              :cy="telemetry.L_PX.y"
+              :r="stroke * 2.5"
+              fill="none"
+              :stroke="THEME.L"
+              :stroke-width="stroke"
+            />
+            <circle
+              :cx="telemetry.R_PX.x"
+              :cy="telemetry.R_PX.y"
+              :r="stroke * 2.5"
+              fill="none"
+              :stroke="THEME.R"
+              :stroke-width="stroke"
+            />
+          </template>
+          <!-- Where each fovea was MATCHED into the wide view while the loop runs
+               (spec §targeting): a `hold: match low score` still shows what it
+               found, so a wrong lock is visible instead of inferred. -->
+          <template v-if="engaged">
+            <circle
+              v-for="m in matchMarkers"
+              :key="m.side"
+              :cx="m.x"
+              :cy="m.y"
+              :r="stroke * 1.5"
+              fill="none"
+              :stroke="m.color"
+              :stroke-width="stroke"
+              :stroke-dasharray="stroke * 2"
+            />
+          </template>
+          <FrameCursor
+            :cursor="{
+              ...telemetry.target,
+              width: size.width,
+              height: size.height,
+            }"
+            :angle="telemetry.target_angle"
+            box="dot"
+            :color="THEME.C"
           />
-        </template>
-        <!-- Where each fovea was MATCHED into the wide view while the loop runs
-             (spec §targeting): a `hold: match low score` still shows what it
-             found, so a wrong lock is visible instead of inferred. -->
-        <template v-if="engaged">
-          <circle
-            v-for="m in matchMarkers"
-            :key="m.side"
-            :cx="m.x"
-            :cy="m.y"
-            :r="stroke * 1.5"
-            fill="none"
-            :stroke="m.color"
-            :stroke-width="stroke"
-            :stroke-dasharray="stroke * 2"
-          />
-        </template>
-        <FrameCursor
-          :cursor="{
-            ...telemetry.target,
-            width: size.width,
-            height: size.height,
-          }"
-          :angle="telemetry.target_angle"
-          box="dot"
-          :color="THEME.C"
-        />
-      </StreamView>
-      <!-- A plain row, NOT a ConfigEntry: that renders a <label>, which would
-           forward a click on the status text to the button and toggle a
-           hardware exposure override. -->
-      <div class="scan-row" :title="scanHint">
-        <button
-          class="scan-button"
-          :class="{ on: scanning, busy }"
-          :disabled="!telemetry.ready || busy || verging"
-          @click="toggleScan"
-        >
-          {{ scanning ? "Stop Scan" : "Start Scan" }}
-        </button>
-        <span
-          class="scan-status"
-          :class="scanStatus.tone"
-          :title="scanStatus.title"
-        >
-          {{ scanStatus.text }}
-        </span>
+        </StreamView>
       </div>
-      <!-- The decoder's own views (spec §ring-views) fill the center column's
-           tail — it is shorter than L/R by their PosViews — so both eyes' rings
-           sit under the wide tile they came from. -->
-      <div class="ring-views">
-        <!-- The title rides the ROW: a disabled option suppresses hover. -->
-        <div class="toggle-row" :title="RING_VIEW_TITLE">
-          <span>Ring View</span>
-          <SingleSelect
-            v-model="state.ring_view"
-            :options="RING_VIEW_OPTIONS"
-            :disabled="!state.ring_reader"
-            class="ring-stage"
-            aria-label="Ring View"
-          />
+      <div class="view eye-view">
+        <StreamView
+          class="stream"
+          ref="rightStream"
+          :title="ROLE.R"
+          :payload="frameR"
+          :invert="state.display_profiles.R.output_invert"
+          :theme="THEME.R"
+        >
+          <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
+          <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="sampleReadoutR" :show-grid="eyeMode('R') !== 'ellipse' && sampleGridR" :hovered="hoveredR" :color="THEME.R" />
+          <RingOverlay v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" :view="ringR" :color="THEME.R" />
+          <DecoderFramePointer @hover="frameHover.R = $event"
+            @inspect="(point, event) => inspectDecoder('R', cellAtFrame('R', point), event)" />
+        </StreamView>
+        <div
+          :style="{ visibility: decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse' ? 'visible' : 'hidden' }"
+          class="ring-row"
+          :class="statusR.tone"
+          :title="statusR.title"
+        >
+          {{ statusR.text }}
         </div>
-        <template v-if="ringViewOn">
-          <RingHistogram
-            :title="ROLE.L"
+      </div>
+    </div>
+    <div class="workspace-controls">
+      <section class="pad-group left-pad" aria-label="Left mirror steering">
+        <PosPad
+          :pos="telemetry.volt.L"
+          @select="steerEye('L', $event)"
+          :lim="controller?.dv ?? 200"
+          :color="THEME.L"
+          aria-label="Left mirror position"
+          class="position-pad"
+        >
+          <!-- The commanded scan path in volt space (closed for the ellipse,
+               open otherwise); the crosshair marks its CENTER (spec §views). An
+               empty path draws nothing. -->
+          <Line2D
+            :data="scanPath.L"
             :color="THEME.L"
-            :stage="ringStage"
-            :payload="stripL.payload.value"
-            :readout="telemetry.ring.L"
-            :scanning="scanning"
+            :marker="null"
+            :line-width="(controller?.dv ?? 200) * 0.012"
+            :style="{ opacity: scanning ? 1 : 0.7 }"
           />
-          <RingHistogram
-            :title="ROLE.R"
-            :color="THEME.R"
-            :stage="ringStage"
-            :payload="stripR.payload.value"
-            :readout="telemetry.ring.R"
-            :scanning="scanning"
-          />
-        </template>
-      </div>
-    </div>
-    <div class="view">
-      <StreamView
-        class="stream"
-        :title="ROLE.R"
-        :payload="frameR"
-        :theme="THEME.R"
-      >
-        <RingOverlay v-if="state.ring_reader" :view="ringR" :color="THEME.R" />
-      </StreamView>
-      <div
-        v-if="state.ring_reader"
-        class="ring-row"
-        :class="statusR.tone"
-        :title="statusR.title"
-      >
-        {{ statusR.text }}
-      </div>
-      <PosView
-        :pos="telemetry.volt.R"
-        :lim="controller?.dv ?? 200"
-        :color="THEME.R"
-        style="width: 100%"
-      >
-        <!-- The commanded scan path in volt space (closed for the ellipse,
-             open otherwise); the crosshair marks its CENTER (spec §views). An
-             empty path draws nothing. -->
-        <Line2D
-          :data="scanPath.R"
-          :color="THEME.R"
-          :marker="null"
-          :line-width="(controller?.dv ?? 200) * 0.012"
-          :style="{ opacity: scanning ? 1 : 0.7 }"
-        />
-      </PosView>
-    </div>
-  </div>
-  <Drawer v-model="drawer_height">
-    <!-- FOUR columns (spec §views): mirror controls · the vergence loop (its
-         toggle + status, then the shared tuning block) · the Scan Pattern
-         pane · gain / scan frequency / ring reader / status. The ring views
-         live under the center tile, not here. Nested splits rather than a new
-         layout component, ≈ 0.20 / 0.23 / 0.27 / 0.30 of the drawer: the two
-         right columns carry the longest strings (the window readouts, the
-         frequency readout and the status line). -->
-    <HorizontalDivision
-      :division="0.2"
-      class="fill"
-      :min-width-left="0.15"
-      :min-width-right="0.6"
-    >
-      <template #left>
-        <div class="options fill">
-          <!-- Both DOF sliders belong to the vergence loop while it runs: the
-               pointer takes the write-back offline for the length of the drag
-               (`holdDof`) and hands the loop the final value on release. -->
-          <div @pointerdown="holdDof">
-            <RangeSlider
-              v-model="state.verge"
-              :title="`Depth both foveas converge on — far end is ∞ (parallel gaze). ${DOF_SLIDER_TITLE} Right-click resets to neutral.`"
-              :min="vergeLimit"
-              :max="0"
-              :neutral="0"
-              :step="0.01"
-              :color="dofSliderColor"
-            >
-              <span>Verge Distance</span>
-              <span>
-                <template v-if="distance !== Infinity">
-                  {{ (distance / 1000).toFixed(4) }}m
-                </template>
-                <template v-else> &#x221E; </template>
-              </span>
+        </PosPad>
+      </section>
+      <div class="workspace-actions">
+        <!-- A plain row, NOT a ConfigEntry: that renders a <label>, which would
+             forward a click on the status text to the button and toggle a
+             hardware exposure override. -->
+        <div class="scan-row ui-controls native-controls">
+          <span class="action-hint" :title="scanHint">
+            <UiButton class="scan-button" :variant="scanning ? 'default' : 'primary'" :pressed="scanning"
+              :disabled="!telemetry.ready || verging" :pending="busy" :icon="scanning ? 'stop' : 'play'"
+              :title="scanHint" @click="toggleScan">
+              {{ scanning ? "Stop Scan" : "Start Scan" }}
+            </UiButton>
+          </span>
+          <span class="action-hint" :title="vergenceHint">
+            <UiButton class="scan-button" :pressed="engaged"
+              :disabled="!telemetry.ready || busy" :pending="verging" icon="crosshair"
+              :title="vergenceHint" @click="toggleVergence">
+              {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
+            </UiButton>
+            <UiButton ref="vergenceSettingsButton" class="settings-button" icon="sliders"
+              title="Auto Vergence settings" aria-label="Auto Vergence settings" @click="openVergenceSettings" />
+          </span>
+          <span
+            class="scan-status"
+            :class="scanStatus.tone"
+            :title="scanStatus.title"
+          >
+            {{ scanStatusText }}
+          </span>
+          <span
+            class="vergence-status"
+            :class="vergenceStatus.tone"
+            :title="vergenceStatus.title"
+          >
+            Vergence: {{ vergenceStatus.text }}
+          </span>
+        </div>
+        <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">
+          <div v-for="side in eyes" :key="side" class="options display-eye" :aria-label="`${side} gain and display`">
+            <h4>{{ side === "L" ? "Left" : "Right" }}</h4>
+            <RangeSlider v-for="mode in gainModes(side)" :key="mode" class="gain-slider"
+              :model-value="boundedGain(side, mode)" @update:model-value="setGain(side, mode, $event)"
+              :aria-label="`${side} ${mode === 'preview' ? 'Preview Gain' : 'Scan Gain'}`"
+              tick-marks="both" :min="gainRange(side).min" :max="gainRange(side).max" :step="0.1" :disabled="gainDisabled(side, mode)" :title="mode === 'preview' ? 'Gain while previewing' : 'Gain during ' + mode + ' scans'">
+              <span>{{ mode === "preview" ? "Preview Gain" : "Scan Gain" }}</span>
+              <span>{{ gainDisabled(side, mode) ? "—" : boundedGain(side, mode).toFixed(1) + " dB" }}</span>
             </RangeSlider>
-            <RangeSlider
-              v-model="state.shift"
-              :title="`Vertical toe between the foveas: raises the LEFT eye and lowers the RIGHT by this much. ${DOF_SLIDER_TITLE} Right-click resets to neutral.`"
-              :min="SHIFT_RANGE_DEG.min"
-              :max="SHIFT_RANGE_DEG.max"
-              :neutral="0"
-              :step="0.01"
-              :color="dofSliderColor"
-            >
-              <span>Vertical Shift</span>
-              <span>{{ plusSign(state.shift.toFixed(2)) }}&deg;</span>
-            </RangeSlider>
+            <div class="toggle-row">
+              <span>Invert brightness</span>
+              <UiToggle :model-value="state.display_profiles[side].output_invert" :label="`${side} invert brightness`"
+                @update:model-value="patchDisplay(side, { output_invert: $event })" />
+            </div>
+            <div class="toggle-row" :title="rectifyTitle(side)">
+              <span>Rectify</span>
+              <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`"
+                @update:model-value="patchDisplay(side, { rectify: $event })" />
+            </div>
+          </div>
+          <div class="display-divider">
+            <UiButton class="join-profiles" :pressed="state.display_synced" :icon="state.display_synced ? 'link' : 'unlink'"
+              :title="state.display_synced ? 'Unlink gain and display controls' : 'Link gain and display controls using the last edited eye'"
+              aria-label="Link gain and display controls" @click="toggleDisplaySync" />
           </div>
         </div>
-      </template>
-      <template #right>
-        <!-- Nested split: the vergence column, then the two scan columns. -->
-        <HorizontalDivision
-          :division="0.29"
-          class="fill"
-          :min-width-left="0.2"
-          :min-width-right="0.5"
+      </div>
+      <section class="pad-group right-pad" aria-label="Right mirror steering">
+        <PosPad
+          :pos="telemetry.volt.R"
+          @select="steerEye('R', $event)"
+          :lim="controller?.dv ?? 200"
+          :color="THEME.R"
+          aria-label="Right mirror position"
+          class="position-pad"
         >
-          <template #left>
-            <div class="options fill">
-              <!-- The loop toggle + its status FIRST: the thing you press and
-                   the thing you read, above the knobs that tune them. -->
-              <div class="vergence-row" :title="vergenceHint">
-                <button
-                  class="vergence-button"
-                  :class="{ on: engaged, busy: verging }"
-                  :disabled="!telemetry.ready || verging"
-                  @click="toggleVergence"
-                >
-                  {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
-                </button>
-                <span
-                  class="vergence-status"
-                  :class="vergenceStatus.tone"
-                  :title="vergenceStatus.title"
-                >
-                  {{ vergenceStatus.text }}
-                </span>
-              </div>
-              <!-- The shared vergence tuning block — the same groups, keys,
-                   defaults, ranges and hovers as Disparity Scope's. -->
-              <template v-for="g in gainGroups" :key="g.key">
-                <h4 :title="g.hint">
-                  <span>{{ g.title }}</span>
-                  <button
-                    class="reset"
-                    title="Reset to defaults"
-                    @click="resetGain(g.key)"
-                  >
-                    <Icon :icon="faArrowRotateLeft" />
-                  </button>
-                </h4>
-                <RangeSlider
-                  v-for="(term, i) in g.terms"
-                  :key="i"
-                  v-model="term.value"
-                  :title="GAIN_TITLES[i]"
-                  :min="g.range[0]"
-                  :max="g.range[1]"
-                  :neutral="DEFAULT_VERGENCE_TUNING[g.key][i]"
-                  :step="g.step"
-                >
-                  <span>{{ GAIN_LABELS[i] }}</span>
-                  <span>{{ term.value.toFixed(2) }}</span>
-                </RangeSlider>
-              </template>
-              <RangeSlider
-                v-model="minScore"
-                title="Minimum match confidence the loop will steer on — below it the mirrors hold."
-                :min="0"
-                :max="1"
-                :neutral="DEFAULT_VERGENCE_TUNING.min_score"
-                :step="0.01"
-              >
-                <span>Min Match Score</span>
-                <span>{{ minScore.toFixed(2) }}</span>
-              </RangeSlider>
-            </div>
-          </template>
-          <template #right>
-            <!-- Innermost split: the Scan Pattern pane, then gain / frequency
-                 / ring reader / status. -->
-            <HorizontalDivision
-              :division="0.47"
-              class="fill"
-              :min-width-left="0.35"
-              :min-width-right="0.35"
-            >
-              <template #left>
-                <ScanPatternPane
-                  :state="state"
-                  :timed="telemetry.scan?.exposure_mode === 'Timed'"
-                />
-              </template>
-              <template #right>
-                <div class="options fill">
-                  <!-- Gain leads the column: it is SESSION-wide, not
-                       scan-scoped (spec §gain). No `neutral` — a stray
-                       right-click must never slam a LIVE camera to range-min. -->
-                  <RangeSlider
-                    v-model="gain"
-                    :title="gainTitle"
-                    :min="telemetry.gain_range.min"
-                    :max="telemetry.gain_range.max"
-                    :step="0.1"
-                    :disabled="gainDisabled"
-                  >
-                    <span>Gain</span>
-                    <span>{{
-                      gainDisabled ? "—" : gain.toFixed(1) + " dB"
-                    }}</span>
-                  </RangeSlider>
-                  <!-- The BASE period every pattern shares (spec
-                       §scan-patterns): one ellipse revolution, one triangle
-                       sweep, one sawtooth sweep + snap back. -->
-                  <RangeSlider
-                    v-model="state.scan_hz"
-                    title="Base scan frequency: one ellipse revolution, one triangle sweep, or one sawtooth sweep (with its instant snap back) per period — the triangle's full period is twice this. Right-click resets to neutral."
-                    :min="SCAN_HZ_RANGE.min"
-                    :max="SCAN_HZ_RANGE.max"
-                    :neutral="10"
-                    :step="0.5"
-                  >
-                    <span>Scan Frequency</span>
-                    <span
-                      >{{ state.scan_hz.toFixed(1) }} Hz &middot;
-                      {{ periodMs.toFixed(1) }} ms</span
-                    >
-                  </RangeSlider>
-                  <RangeSlider
-                    v-model="state.scan_phase"
-                    :title="PHASE_TITLE"
-                    :min="SCAN_PHASE_RANGE.min"
-                    :max="SCAN_PHASE_RANGE.max"
-                    :neutral="0"
-                    :step="0.01"
-                  >
-                    <span>Scan Phase</span>
-                    <span>{{ state.scan_phase.toFixed(2) }} rad</span>
-                  </RangeSlider>
-                  <div class="toggle-row" :title="RING_TITLE">
-                    <span>Ring Reader</span>
-                    <SingleSelect
-                      v-model="ringReader"
-                      :options="OFF_ON_OPTIONS"
-                      :disabled="!telemetry.ready"
-                      class="compact-toggle"
-                      aria-label="Ring reader"
-                    />
-                  </div>
-                  <div class="toggle-row" :title="rectifyTitle">
-                    <span>Rectify</span>
-                    <SingleSelect
-                      v-model="rectify"
-                      :options="OFF_ON_OPTIONS"
-                      :disabled="!telemetry.ready"
-                      class="compact-toggle"
-                      aria-label="Rectify"
-                    />
-                  </div>
-                  <div class="status-row">
-                    <span>Status</span>
-                    <span
-                      class="scan-status"
-                      :class="scanStatus.tone"
-                      :title="scanStatus.title"
-                    >
-                      {{ scanStatus.text }}
-                    </span>
-                  </div>
-                </div>
-              </template>
-            </HorizontalDivision>
-          </template>
-        </HorizontalDivision>
-      </template>
-    </HorizontalDivision>
+          <!-- The commanded scan path in volt space (closed for the ellipse,
+               open otherwise); the crosshair marks its CENTER (spec §views). An
+               empty path draws nothing. -->
+          <Line2D
+            :data="scanPath.R"
+            :color="THEME.R"
+            :marker="null"
+            :line-width="(controller?.dv ?? 200) * 0.012"
+            :style="{ opacity: scanning ? 1 : 0.7 }"
+          />
+        </PosPad>
+      </section>
+    </div>
+  </div>
+  <div v-if="drawer_height" :style="{ height: drawer_height + 20 + 'px' }" aria-hidden="true" />
+  <Drawer v-model="drawer_height" class="mirror-controls" label="Controls">
+    <div class="control-grid ui-controls native-controls">
+      <section class="options decoder-column" aria-label="L decoder">
+        <div class="decoder-title">
+          <h3>L Decoder</h3>
+          <UiSegmented allow-empty label="L decoder" :options="decoderOptions"
+            :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
+        </div>
+        <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode !== 'ellipse' && !state.scan_profiles.L.scan_fourier"
+          class="toggle-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
+          <span>Signal</span>
+          <UiSegmented :model-value="state.decoder_eyes.L.algorithm ?? 'adaptive'" :options="algorithmOptions"
+            label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
+        </div>
+        <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode === 'ellipse' && !state.scan_profiles.L.scan_fourier"
+          class="toggle-row" :title="RING_VIEW_TITLE">
+          <span>Ring View</span>
+          <UiSegmented :model-value="decoderViewL" :options="RING_VIEW_OPTIONS" label="L ring view"
+            @update:model-value="$event && (decoderViewL = $event)" />
+        </div>
+        <DecoderView v-if="decoderKind('L') === 'pixels'"
+          :key="`${foveaPipe('L')}:${eyeMode('L')}:${frameL?.shape[1]}x${frameL?.shape[0]}`"
+          v-model:show-sample-grid="sampleGridL" :sample-grid-label="eyeMode('L') !== 'ellipse' ? 'Left sample grid' : undefined"
+          :readout="telemetry.ring.L" :scanning="scanning" :preview-inverted="state.display_profiles.L.output_invert"
+          @hover="matrixHover.L = $event"
+          @inspect="(cell, event) => inspectDecoder('L', cell, event)" />
+        <RingHistogram v-if="decoderKind('L') === 'pixels' && decoderViewL !== 'off' && eyeMode('L') === 'ellipse'" :title="ROLE.L" :color="THEME.L" :stage="decoderStage('L')" :payload="stripL.payload.value" :readout="telemetry.ring.L" :scanning="scanning" />
+        <DecoderPsfPanel v-if="decoderKind('L') === 'checker'" :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
+          :empty-reason="checkerReason('L')" />
+        <CheckerCaptureControls v-if="decoderKind('L') === 'checker'" eye="L" :max-samples="MAX_CHECKER_SAMPLES"
+          :model-value="state.checker_capture.L.count" :armed="state.checker_capture.L.armed"
+          :progress="telemetry.checker_collecting.L"
+          @update:model-value="patchCheckerCapture('L', { count: $event })"
+          @update:armed="patchCheckerCapture('L', { armed: $event })" />
+      </section>
+      <section class="options pattern-section" aria-label="Scan controls">
+        <div class="scan-headings">
+          <div v-for="side in eyes" :key="side" class="scan-heading" :class="{ 'scan-heading-right': side === 'R' }">
+            <h4 v-if="side === 'L'">Left</h4>
+            <UiSegmented class="scan-pattern-choices" :label="`${side} scan pattern`" :options="patternIcons"
+              :model-value="profiles[side].scan_fourier ? null : profiles[side].scan_mode"
+              @update:model-value="$event && patchScanProfile(side, { scan_mode: $event, scan_fourier: null })">
+              <template #option="{ option }"><ScanPatternIcon :mode="option.value" /></template>
+            </UiSegmented>
+            <h4 v-if="side === 'R'">Right</h4>
+          </div>
+          <h3>Scan Controls</h3>
+        </div>
+        <div class="scan-profiles">
+          <div v-for="side in eyes" :key="side" class="scan-profile">
+            <ScanPatternPane :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]"
+              :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
+              :max-hz="scanMaxHz(telemetry.scan_max_hz, state.scan_synced, side)"
+              :timed="telemetry.scan_eyes?.[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
+          </div>
+          <div class="scan-divider">
+            <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
+              :title="state.scan_synced ? 'Unlink scan controls' : 'Link scan controls using the last edited eye'"
+              aria-label="Link scan controls" @click="toggleScanSync" />
+          </div>
+        </div>
+
+      </section>
+      <section class="options decoder-column" aria-label="R decoder">
+        <div class="decoder-title">
+          <h3>R Decoder</h3>
+          <UiSegmented allow-empty label="R decoder" :options="decoderOptions"
+            :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
+        </div>
+        <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode !== 'ellipse' && !state.scan_profiles.R.scan_fourier"
+          class="toggle-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
+          <span>Signal</span>
+          <UiSegmented :model-value="state.decoder_eyes.R.algorithm ?? 'adaptive'" :options="algorithmOptions"
+            label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
+        </div>
+        <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode === 'ellipse' && !state.scan_profiles.R.scan_fourier"
+          class="toggle-row" :title="RING_VIEW_TITLE">
+          <span>Ring View</span>
+          <UiSegmented :model-value="decoderViewR" :options="RING_VIEW_OPTIONS" label="R ring view"
+            @update:model-value="$event && (decoderViewR = $event)" />
+        </div>
+        <DecoderView v-if="decoderKind('R') === 'pixels'"
+          :key="`${foveaPipe('R')}:${eyeMode('R')}:${frameR?.shape[1]}x${frameR?.shape[0]}`"
+          v-model:show-sample-grid="sampleGridR" :sample-grid-label="eyeMode('R') !== 'ellipse' ? 'Right sample grid' : undefined"
+          :readout="telemetry.ring.R" :scanning="scanning" :preview-inverted="state.display_profiles.R.output_invert"
+          @hover="matrixHover.R = $event"
+          @inspect="(cell, event) => inspectDecoder('R', cell, event)" />
+        <RingHistogram v-if="decoderKind('R') === 'pixels' && decoderViewR !== 'off' && eyeMode('R') === 'ellipse'" :title="ROLE.R" :color="THEME.R" :stage="decoderStage('R')" :payload="stripR.payload.value" :readout="telemetry.ring.R" :scanning="scanning" />
+        <DecoderPsfPanel v-if="decoderKind('R') === 'checker'" :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
+          :empty-reason="checkerReason('R')" />
+        <CheckerCaptureControls v-if="decoderKind('R') === 'checker'" eye="R" :max-samples="MAX_CHECKER_SAMPLES"
+          :model-value="state.checker_capture.R.count" :armed="state.checker_capture.R.armed"
+          :progress="telemetry.checker_collecting.R"
+          @update:model-value="patchCheckerCapture('R', { count: $event })"
+          @update:armed="patchCheckerCapture('R', { armed: $event })" />
+      </section>
+    </div>
   </Drawer>
+  <dialog ref="vergenceDialog" class="vergence-dialog ui-controls native-controls" aria-label="Auto Vergence settings" @click="closeOnBackdrop" @close="restoreVergenceFocus">
+    <UiButton class="popup-close" variant="quiet" icon="close" title="Close Auto Vergence settings" aria-label="Close Auto Vergence settings" @click="closeVergenceSettings" />
+      <section class="options" aria-label="Auto Vergence settings">
+        <h3>Alignment</h3>
+        <div @pointerdown="holdDof">
+          <RangeSlider
+            v-model="state.verge" tick-marks="both" aria-label="Verge Distance"
+            :title="`Depth both foveas converge on — far end is ∞ (parallel gaze). ${DOF_SLIDER_TITLE} Right-click resets to neutral.`"
+            :min="vergeLimit"
+            :max="0"
+            :neutral="0"
+            :step="0.01"
+            :color="dofSliderColor"
+          >
+            <span>Verge Distance</span>
+            <span>
+              <template v-if="distance !== Infinity">
+                {{ (distance / 1000).toFixed(4) }}m
+              </template>
+              <template v-else> &#x221E; </template>
+            </span>
+          </RangeSlider>
+          <RangeSlider
+            v-model="state.shift" tick-marks="both" aria-label="Vertical Shift"
+            :title="`Vertical toe between the foveas: raises the LEFT eye and lowers the RIGHT by this much. ${DOF_SLIDER_TITLE} Right-click resets to neutral.`"
+            :min="SHIFT_RANGE_DEG.min"
+            :max="SHIFT_RANGE_DEG.max"
+            :neutral="0"
+            :step="0.01"
+            :color="dofSliderColor"
+          >
+            <span>Vertical Shift</span>
+            <span>{{ plusSign(state.shift.toFixed(2)) }}&deg;</span>
+          </RangeSlider>
+        </div>
+        <h3 class="subsection">Auto Vergence</h3>
+        <RangeSlider
+          v-model="state.auto_vergence_timeout_s" tick-marks="both"
+          title="Maximum time for Auto Vergence started by releasing a target drag. Applies to the next release; the current deadline stays fixed. The mirrors hold their final alignment when time expires. The Auto Vergence button runs continuously until stopped."
+          aria-label="Auto Vergence Timeout"
+          :aria-valuetext="`${state.auto_vergence_timeout_s.toFixed(1)} seconds`"
+          :min="AUTO_VERGENCE_TIMEOUT_RANGE.min"
+          :max="AUTO_VERGENCE_TIMEOUT_RANGE.max"
+          :neutral="DEFAULT_AUTO_VERGENCE_TIMEOUT_S"
+          :step="0.1"
+        >
+          <span>Auto Vergence Timeout</span>
+          <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
+        </RangeSlider>
+        <!-- The shared vergence tuning block — the same groups, keys,
+             defaults, ranges and hovers as Disparity Scope's. -->
+        <template v-for="g in gainGroups" :key="g.key">
+          <h4 :title="g.hint">
+            <span>{{ g.title }}</span>
+            <UiButton class="reset" icon="refresh" :aria-label="`Reset ${g.title} to defaults`" title="Reset to defaults" @click="resetGain(g.key)" />
+          </h4>
+          <RangeSlider
+            v-for="(term, i) in g.terms"
+            :key="i"
+            v-model="term.value" tick-marks="major" :aria-label="`${g.title} ${GAIN_LABELS[i]}`"
+            :title="GAIN_TITLES[i]"
+            :min="g.range[0]"
+            :max="g.range[1]"
+            :neutral="DEFAULT_VERGENCE_TUNING[g.key][i]"
+            :step="g.step"
+          >
+            <span>{{ GAIN_LABELS[i] }}</span>
+            <span>{{ term.value.toFixed(2) }}</span>
+          </RangeSlider>
+        </template>
+        <RangeSlider
+          v-model="minScore" tick-marks="both" aria-label="Min Match Score"
+          title="Minimum match confidence the loop will steer on — below it the mirrors hold."
+          :min="0"
+          :max="1"
+          :neutral="DEFAULT_VERGENCE_TUNING.min_score"
+          :step="0.01"
+        >
+          <span>Min Match Score</span>
+          <span>{{ minScore.toFixed(2) }}</span>
+        </RangeSlider>
+      </section>
+  </dialog>
 </template>
 
 <style scoped lang="scss">
-.cameras {
-  position: relative;
-  display: flex;
-  justify-content: space-evenly;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  flex-direction: row;
-  width: 100%;
-  --p: 0;
-  padding: 1em 0 calc(1em + var(--p)) 0;
-  margin: 0;
-
-  & > * {
-    width: 30vw;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: flex-start;
-  }
-
-  .stream {
-    width: 30vw;
-    height: 22.5vw;
-  }
-
-  // The axis handle's affordance on the center view (spec §views): the grab
-  // cursor over its hit zone, grabbing for the length of an axis drag.
-  .stream.axis-grab :deep(canvas) {
-    cursor: grab;
-  }
-  .stream.axis-drag :deep(canvas) {
-    cursor: grabbing;
-  }
-}
-
-.fill {
-  width: 100%;
-  height: 100%;
-}
-
-// The decoder's views under the wide tile: a segmented stage row, then the two
-// strips at the tile's own width (4:1 → 7.5vw each, so the column still ends
-// well short of L/R's PosViews).
-.ring-views {
-  width: 100%;
+.mirror-workspace {
+  --workspace-gap: clamp(8px, 1.25vw, 20px);
+  --workspace-top: .75rem;
+  --title-space: 1.35rem;
+  --readout-space: 1.35rem;
+  --readout-gap: .25rem;
+  --camera-chrome: calc(var(--title-space) + var(--readout-space) + var(--readout-gap));
+  --max-tile-width: max(0px, calc((var(--viewport-height, 100svh) - var(--workspace-top) - var(--camera-chrome)) * 4 / 3));
+  --tile-width: calc((100cqi - 2 * var(--workspace-gap)) / 3);
+  container: mirror-workspace / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 0.4em;
+  gap: clamp(8px, 1.25vh, 16px);
+  width: 100%;
+  max-width: calc(3 * var(--max-tile-width) + 4 * var(--workspace-gap));
+  min-height: 100%;
+  margin-inline: auto;
+  padding: var(--workspace-top) var(--workspace-gap) 1.75rem;
+}
 
-  .ring-stage {
-    flex: 1;
-    flex-direction: row;
-    gap: 0.25em;
+:global(.main:has(> .mirror-workspace)) { scrollbar-gutter: stable both-edges; }
 
-    :deep(.option) {
-      width: auto;
-      flex: 1;
-      align-items: center;
-      text-align: center;
-      padding: 0.1em 0.4em;
-    }
-    // The GROUP's 0.5 is the whole dim — SingleSelect also fades each disabled
-    // option, and 0.5 × 0.55 on --bg-app is unreadable.
-    :deep(.option:disabled) {
-      opacity: 1;
-    }
+.cameras {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: start;
+  column-gap: var(--workspace-gap);
+  width: 100%;
+
+  .view {
+    flex: 0 0 var(--tile-width);
+    min-width: 0;
+    height: calc(var(--tile-width) * 3 / 4 + var(--camera-chrome));
+    padding-top: var(--title-space);
   }
+  .stream { width: 100%; aspect-ratio: 4 / 3; margin-top: 0 !important; }
+  .stream :deep(.title) {
+    height: var(--title-space);
+    line-height: var(--title-space);
+    font-size: clamp(.65rem, 1.25cqi, .9rem);
+    white-space: nowrap;
+  }
+  .stream :deep(.title > span) { overflow: hidden; text-overflow: ellipsis; }
+  .stream :deep(.titlebar-icon) { flex: none; }
+}
+
+.workspace-controls {
+  // Allow up to 31px per side for the pad's readout rails.
+  --pad-size: min(calc((100cqi - 2 * var(--workspace-gap)) / 2), max(7.5rem, calc(var(--tile-width) / 2 + 62px)));
+  display: grid;
+  grid-template-columns: var(--pad-size) minmax(0, 1fr) var(--pad-size);
+  align-items: start;
+  gap: var(--workspace-gap);
+}
+.workspace-actions {
+  --action-columns: minmax(0, 1fr) 1.8rem minmax(0, 1fr);
+  --action-column-gap: clamp(.625rem, 1.4cqi, 1rem);
+  display: grid;
+  grid-column: 2;
+  row-gap: 1.125rem;
+  min-width: 0;
+}
+.left-pad { grid-column: 1; grid-row: 1; }
+.right-pad { grid-column: 3; grid-row: 1; }
+.position-pad { display: block; width: 100%; aspect-ratio: 1; }
+@container mirror-workspace (max-width: 640px) {
+  .workspace-actions { grid-column: 1 / -1; grid-row: 2; }
+}
+
+.control-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.5em;
+  padding: 1.25em;
+  > * { min-width: 0; }
+}
+.options > h3 {
+  margin: 0 0 0.75em; font-size: 0.9em; font-weight: 600; color: var(--text-bright);
+  &.subsection { margin-top: 1.5em; }
+}
+@media (max-width: 1100px) {
+  .control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .control-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 // The ring readout under each fovea view. ALWAYS occupies its row (fixed
 // height, no reflow when the text swaps between a decode and a reason).
 .ring-row {
   width: 100%;
-  height: 1.6em;
-  line-height: 1.6em;
+  height: var(--readout-space);
+  margin-top: var(--readout-gap);
+  line-height: var(--readout-space);
   font-family: var(--font-mono);
   font-size: 0.85em;
   // START-aligned: a centered nowrap row clips the HEAD of a long decode, which
@@ -1222,64 +1410,44 @@ const statusR = computed(() => ringStatus("R"));
   }
 }
 
-// The button + status line under the center tile. A plain row (see the
+// The scan and vergence actions under the center tile. A plain row (see the
 // template): a <label> would forward status-span clicks to the button.
-// The row spans the tile, and the button owns a FIXED first column: its left
-// edge is the row's, its width never depends on the label or on the status
-// text (which is confined to a `minmax(0, 1fr)` ellipsis cell). No status
-// string can move it.
+// Each action has a reserved status row underneath so live text cannot move
+// the controls or the diagnostics below them.
 .scan-row {
-  width: 100%;
   display: grid;
-  grid-template-columns: 9em minmax(0, 1fr);
-  align-items: center;
-  gap: 1ch;
-  margin: 0.4em 0;
+  grid-template-columns: var(--action-columns);
+  align-items: start;
+  gap: .625rem var(--action-column-gap);
+  margin-block-start: .25rem;
+  .action-hint { display: flex; min-width: 0; }
+  .action-hint:nth-child(2) { grid-column: 3; }
+  .scan-button {
+    font-size: .8em;
+    flex: 1 1 0;
+    min-width: 0;
+    :deep(.button-label) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  }
+  .scan-status, .vergence-status {
+    height: 2.6em;
+    text-align: start;
+    font-size: .75em;
+    line-height: 1.3;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .scan-status { grid-column: 1; grid-row: 2; }
+  .vergence-status { grid-column: 3; grid-row: 2; }
 }
 
-// ONE button whose label swaps. Emphasis is a SOLID FILL, never a border
-// (Principles §5, borderless inline controls; the RecordControls action-button
-// recipe). Text/fill pairs are AA: #111 on --accent = 4.9:1, #fff on --danger
-// = 7.8:1, and both press/hover states BRIGHTEN the fill, which only raises the
-// dark-on-accent ratio. No transition — state changes snap.
-.scan-button {
-  width: 100%;
-  min-height: 2em;
-  padding: 0.35em 1em;
-  border: none;
-  border-radius: 4px;
-  background: var(--accent);
-  color: var(--bg-chrome);
-  font: inherit;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-
-  &.on {
-    background: var(--danger);
-    color: var(--text);
-  }
-  &:hover:not(:disabled) {
-    filter: brightness(1.15);
-  }
-  &:active:not(:disabled) {
-    filter: brightness(1.25);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--accent-bright);
-    outline-offset: 2px;
-  }
-  // Mid-round-trip: hold the CURRENT fill, just dimmed (a flash through a
-  // neutral grey on every toggle reads as a third state).
-  &.busy {
-    opacity: 0.5;
-    cursor: progress;
-  }
-  &:disabled:not(.busy) {
-    background: var(--tint-2);
-    color: var(--text);
-    opacity: 0.5;
-    cursor: not-allowed;
+@container mirror-workspace (max-width: 420px) {
+  .scan-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1rem;
+    .action-hint:nth-child(2), .vergence-status { grid-column: 2; }
   }
 }
 
@@ -1309,12 +1477,8 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 .options {
-  padding: 1em;
-  overflow-x: hidden;
-  overflow-y: scroll;
-  & > * {
-    height: 2em;
-  }
+  min-width: 0;
+  & > :not(h3):not(h4) { min-height: 2.4em; }
 
   // Group heading + its reset, as in the disparity-scope drawer.
   h4 {
@@ -1334,122 +1498,83 @@ const statusR = computed(() => ringStatus("R"));
     }
   }
 
-  // Borderless at rest (Principles §5): a faint wash that darkens on hover
-  // and strengthens on press; the focus ring is the only outline.
-  .reset {
-    min-width: 3ch;
-    cursor: pointer;
-    border: none;
-    border-radius: 4px;
-    background: var(--tint-2);
-    color: inherit;
-    font: inherit;
-    text-transform: none;
-    letter-spacing: 0;
-    padding: 0.1em 0.6em;
-    opacity: 0.8;
-
-    &:hover {
-      background: var(--tint-3);
-      opacity: 1;
-    }
-    &:active {
-      background: var(--tint-4);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--accent-bright);
-      outline-offset: 2px;
-    }
-  }
 }
 
-// Auto Vergence: a running toggle that shares Start/Stop Scan's solid fills
-// on purpose (Principles §5 — emphasis is a fill, never a border). Fixed track
-// so the label swap never moves anything.
-.vergence-row {
-  display: grid;
-  // 10.5em: "Stop Vergence" is 13 characters — a narrower track spills it.
-  grid-template-columns: 10.5em minmax(0, 1fr);
-  align-items: center;
-  gap: 1ch;
-  font-size: 0.9em;
-
-  // ONE running-toggle vocabulary app-wide: the same fills as Start/Stop Scan
-  // — `--accent` idle, `--danger` while it runs.
-  .vergence-button {
-    width: 100%;
-    min-height: 2em;
-    padding: 0.25em 1em;
-    border: none;
-    border-radius: 4px;
-    background: var(--accent);
-    color: var(--bg-chrome);
-    font: inherit;
-    font-weight: 600;
-    white-space: nowrap;
-    cursor: pointer;
-
-    &.on {
-      background: var(--danger);
-      color: var(--text);
-    }
-    &:hover:not(:disabled) {
-      filter: brightness(1.15);
-    }
-    &:active:not(:disabled) {
-      filter: brightness(1.25);
-    }
-    &:focus-visible {
-      outline: 2px solid var(--accent-bright);
-      outline-offset: 2px;
-    }
-    // Mid-round-trip: hold the CURRENT fill, dimmed (mirrors .scan-button).
-    &.busy {
-      opacity: 0.5;
-      cursor: progress;
-    }
-    &:disabled:not(.busy) {
-      background: var(--tint-2);
-      color: var(--text);
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-  }
-}
-
-.status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1ch;
-  font-size: 0.9em;
-
-  // Flex needs the explicit shrink basis the grid cell provides on its own.
-  .scan-status {
-    flex: 1 1 auto;
-  }
-}
-
-// Ring Reader / Rectify: a label + a compact two-option SingleSelect on ONE
-// drawer row — the component stacks vertically by default, which would tower
-// over the slider rows it sits among.
 .toggle-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1ch;
   font-size: 0.9em;
+}
+</style>
 
-  .compact-toggle {
-    flex-direction: row;
-    gap: 0.25em;
-
-    :deep(.option) {
-      width: auto;
-      align-items: center;
-      text-align: center;
-      padding: 0.1em 0.9em;
-    }
-  }
+<style scoped lang="scss">
+.control-grid {
+  --column-gap: 1.2em;
+  grid-template-columns: minmax(0, .85fr) minmax(0, 2fr) minmax(0, .85fr);
+  gap: 1.2em var(--column-gap);
+  padding: .8em 1em;
+}
+.display-controls {
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: var(--action-columns);
+  column-gap: var(--action-column-gap);
+}
+.display-eye { display: grid; align-content: start; row-gap: .625rem; }
+.display-eye:first-child { grid-column: 1; }
+.display-eye:nth-child(2) { grid-column: 3; }
+.display-eye h4 { margin: 0 0 .125rem; color: var(--text-muted); font-size: .8em; }
+.display-eye .gain-slider {
+  font-size: .75em;
+  margin-block: 0;
+  :deep(.intent) { gap: .5ch; padding-inline: .6ch; }
+}
+.display-eye .gain-slider + .toggle-row { margin-block-start: .25rem; }
+.display-eye .toggle-row { flex-wrap: wrap; min-height: 1.5rem; font-size: .72em; }
+.display-divider { grid-column: 2; grid-row: 1; display: grid; place-items: center; position: relative; }
+.display-divider::before { content: ""; position: absolute; inset-block: 0; border-left: 1px dashed var(--border); }
+.display-divider button { z-index: 1; margin: 0; align-self: center; }
+.mirror-controls { z-index: 2; }
+.decoder-title, .scan-heading { display: flex; min-width: 0; align-items: center; gap: .45em; }
+.decoder-title { justify-content: space-between; margin-bottom: .4em; }
+.decoder-title h3, .scan-headings h3, .scan-heading h4 { margin: 0; font-size: .82em; }
+.pattern-section { border-inline: 1px solid var(--border); padding-inline: var(--column-gap); align-self: stretch; }
+.scan-headings, .scan-profiles { display: grid; grid-template-columns: minmax(0, 1fr) 2em minmax(0, 1fr); min-width: 0; gap: .5em; }
+.scan-headings { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); margin-bottom: .5em; align-items: center; }
+.scan-pattern-choices :deep(button) { padding-inline: 3px; }
+.scan-heading-right { justify-content: flex-end; }
+.scan-heading h4 { text-transform: uppercase; }
+.scan-headings h3 { grid-column: 2; grid-row: 1; white-space: nowrap; }
+.scan-heading:first-child, .scan-profile:first-child { grid-column: 1; grid-row: 1; }
+.scan-heading:nth-child(2), .scan-profile:nth-child(2) { grid-column: 3; grid-row: 1; }
+.scan-divider { grid-column: 2; grid-row: 1; position: relative; display: flex; justify-content: center; align-items: flex-start; }
+.scan-divider::before { content: ""; position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--border); }
+.scan-divider .join-profiles { position: sticky; top: 0.5em; z-index: 1; margin: 0; }
+.decoder-title .ui-segmented { font-size: .78em; }
+.decoder-column .toggle-row { flex-wrap: wrap; min-height: 1.8em; font-size: .78em; }
+.pattern-section > .subsection { margin-top: .65em; margin-bottom: .25em; }
+.pattern-section > .toggle-row { min-height: 1.9em; font-size: .78em; }
+.join-profiles { align-self: start; }
+.settings-button { margin-left: 0.4em; flex: 0 0 var(--ui-control-height); }
+.vergence-dialog { position: fixed; z-index: 1000; top: 5em; right: 1.5em; left: auto; margin: 0; width: min(28em, calc(100vw - 3em)); max-height: 85vh; overflow-y: auto; padding: 1.5em; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-app); color: var(--text); box-shadow: 0 8px 40px #0008; &::backdrop { background: #0004; } }
+.popup-close { float: right; }
+@media (max-width: 1100px) {
+  .control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pattern-section { grid-column: 1 / -1; grid-row: 1; }
+  .decoder-column { grid-row: 2; }
+}
+@media (max-width: 700px) {
+  .control-grid { grid-template-columns: minmax(0, 1fr); }
+  .decoder-column { grid-row: auto; }
+}
+@media (max-width: 520px) {
+  .scan-headings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scan-headings h3 { grid-column: 1 / -1; grid-row: 1; text-align: center; }
+  .scan-heading:first-child { grid-column: 1; grid-row: 2; }
+  .scan-heading:nth-child(2) { grid-column: 2; grid-row: 2; }
+  .scan-profile:first-child { padding-inline-end: 4px; }
+  .scan-profile:nth-child(2) { padding-inline-start: 4px; }
 }
 </style>

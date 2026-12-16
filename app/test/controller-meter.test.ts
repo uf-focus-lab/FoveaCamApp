@@ -31,6 +31,7 @@ vi.mock("core/Controller", () => {
       if (prop === "Actuate")
         return { left: [0, 0, 0, 0], right: [0, 0, 0, 0], complete_time: 0 };
       if (prop === "Bias") return 200; // setBias reads a numeric DAC value back
+      if (prop === "LPF") return 120;
       if (prop === "Timestamp") return Object(0n); // reset echoes the fresh clock
       return true;
     });

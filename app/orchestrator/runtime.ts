@@ -38,6 +38,12 @@ import type {
   SessionFrameSource,
 } from "./frame-transport.js";
 
+import { agentContracts } from "../lib/agent/contracts.generated.js";
+import { AgentError, contractSignature, type AgentContractMetadata } from "../lib/agent/types.js";
+import { validateSchema } from "../lib/agent/schema.js";
+import type { DecoderEyes } from "../lib/decoder-transport.js";
+import { DecoderDelivery } from "./decoder-delivery.js";
+
 function mainEndpoint(port: MessagePortMain): Endpoint {
   return {
     // MessagePortMain.postMessage only transfers MessagePortMain objects — not
@@ -71,6 +77,14 @@ export function setFrameTransportFactory(factory: FrameTransportFactory): void {
 }
 
 export class ServerSession<C extends Contract> {
+  private readonly decoderDelivery = new DecoderDelivery<Channel>((ch, id, eyes) =>
+    ch.emit(topic.decoder(this.name), { id, eyes }));
+  readonly metadata: AgentContractMetadata | null;
+  private revision = 0;
+  private readonly agentObservers = new Set<(event: unknown) => void>();
+  private readonly originalCommands = new Map<string, (arg: any, ctx?: { channel: Channel }) => any>();
+  private readonly patchRevisions = new Map<string, number>();
+  private readonly patchedCommands = new Set<string>();
   /** Authoritative state, seeded from the contract defaults. */
   readonly state: StateOf<C>;
   private readonly telemetryDefaults: Record<string, any>;
@@ -88,6 +102,7 @@ export class ServerSession<C extends Contract> {
   private readonly channels = new Set<Channel>(); // attached (command-capable)
   private readonly subscribers = new Set<Channel>(); // observers (state/telemetry/frames)
   private readonly activeSubscribers = new Set<Channel>(); // activation interest
+  private readonly wireScopes = new Map<Channel, Map<number, boolean>>();
   // Last payload per frame topic, so a one-shot resource (e.g. a capture
   // preview, published exactly once) still reaches a channel that only opens
   // its `frame(name)` ref *after* the publish — otherwise it's silently
@@ -118,6 +133,8 @@ export class ServerSession<C extends Contract> {
     readonly name: string,
     contract: C,
   ) {
+    const signature = contractSignature(contract.state, contract.commands);
+    this.metadata = agentContracts.find(m => m.signature === signature) ?? null;
     this.state = { ...contract.state } as StateOf<C>;
     this.telemetryDefaults = cloneDefault(contract.telemetry);
     this.telemetrySnapshot = cloneDefault(this.telemetryDefaults);
@@ -135,6 +152,7 @@ export class ServerSession<C extends Contract> {
     ) => CommandsOf<C>[K]["ret"] | Promise<CommandsOf<C>[K]["ret"]>,
   ): this {
     this.commands.set(String(name), handler);
+    this.originalCommands.set(String(name), handler);
     return this;
   }
 
@@ -190,14 +208,27 @@ export class ServerSession<C extends Contract> {
 
   setState<K extends keyof StateOf<C>>(key: K, value: StateOf<C>[K]): void {
     this.state[key] = value;
+    this.revision++;
+    this.agentEmit({ kind: "state", revision: this.revision, key, value });
     const patch = { key: String(key), value };
     for (const ch of this.subscribers) ch.emit(topic.state(this.name), patch);
   }
 
   telemetry(patch: Partial<TelemetryOf<C>>): void {
+    const previousRing = this.telemetrySnapshot.ring;
     Object.assign(this.telemetrySnapshot, patch);
-    for (const ch of this.subscribers)
-      ch.emit(topic.telemetry(this.name), patch);
+    this.agentEmit({ kind: "telemetry", patch });
+    if (!this.subscribers.size) return;
+    if (this.name === "mirror-link" && "ring" in patch) {
+      const { ring, ...other } = patch as Record<string, any>;
+      const changed: Partial<DecoderEyes> = {};
+      for (const side of ["L", "R"] as const)
+        if (ring[side] !== previousRing?.[side]) changed[side] = ring[side];
+      for (const ch of this.subscribers) {
+        if (Object.keys(other).length) ch.emit(topic.telemetry(this.name), other);
+        this.decoderDelivery.offer(ch, changed);
+      }
+    } else for (const ch of this.subscribers) ch.emit(topic.telemetry(this.name), patch);
   }
 
   /** Republish telemetry defaults declared on the contract. With `keys`, only
@@ -231,6 +262,7 @@ export class ServerSession<C extends Contract> {
   // Emit a COPY of the status snapshot — never the mutable snapshot itself, so
   // a later `fail`/`clearError` can't retro-alter an already-queued message.
   private broadcastStatus(): void {
+    this.agentEmit({ kind: "status", status: cloneDefault(this.statusSnapshot) });
     for (const ch of this.subscribers)
       ch.emit(topic.status(this.name), { ...this.statusSnapshot });
   }
@@ -272,12 +304,6 @@ export class ServerSession<C extends Contract> {
       done: (id) => publish((items = withStepState(items, id, "done"))),
       complete: () => publish(null),
     };
-  }
-
-  /** @deprecated Alias of `fail()` — kept for callers that read as "report an
-   *  error". Both log + surface to the renderer. */
-  error(message: string): void {
-    this.fail(message);
   }
 
   // `string & {}` allows dynamic channels (e.g. one per camera serial) while
@@ -327,12 +353,79 @@ export class ServerSession<C extends Contract> {
     for (const cb of this.frameInterestListeners) cb();
   }
 
+  /** Passive authoritative agent access. No subscription or activation occurs. */
+  agentSnapshot(): unknown {
+    return cloneDefault({ name: this.name, revision: this.revision, state: this.state,
+      telemetry: this.telemetrySnapshot, status: this.statusSnapshot,
+      active: this.activeSubscribers.size > 0, metadata: this.metadata,
+      commands: [...this.commands.keys()], frames: [...this.frameCache.keys()] });
+  }
+
+  observeAgent(fn: (event: unknown) => void): () => void {
+    this.agentObservers.add(fn); return () => this.agentObservers.delete(fn);
+  }
+
+  private agentEmit(event: unknown): void {
+    for (const fn of this.agentObservers) { try { fn(event); } catch { /* observer cannot break producer */ } }
+  }
+
+  agentPatchState(patch: Record<string, unknown>, expected?: number): unknown {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new AgentError("invalid_state", "patch must be an object");
+    if (expected !== undefined && expected !== this.revision) throw new AgentError("revision_conflict", `Expected revision ${expected}; current ${this.revision}`, 409);
+    for (const [key, value] of Object.entries(patch)) {
+      const field = this.metadata?.state[key];
+      if (!field?.writable || !Object.hasOwn(this.state, key)) throw new AgentError("readonly_state", `State field ${key} has no supported writable schema`);
+      const error = validateSchema(field.schema, value); if (error) throw new AgentError("invalid_state", `${key}: ${error}`);
+    }
+    // Validation is atomic. Watcher side effects cannot be rolled back.
+    for (const [key, value] of Object.entries(patch)) {
+      this.setState(key, cloneDefault(value) as StateOf<C>[string]);
+      try { for (const fn of this.stateWatchers) fn(key, value); }
+      catch (error) { throw new AgentError("state_handler_failed", `${String(error)}; state revision is ${this.revision}`, 422); }
+    }
+    return this.agentSnapshot();
+  }
+
+  invokeCommand(name: string, argument: unknown, context?: { channel: Channel }): unknown {
+    const handler = this.commands.get(name);
+    if (!handler) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
+    return handler(argument, context);
+  }
+
+  agentCommand(name: string, argument: unknown): unknown {
+    const command = this.metadata?.commands[name];
+    if (!command) throw new AgentError("unsupported_command", `No input schema for command ${name}`);
+    const error = validateSchema(command.argument, argument); if (error) throw new AgentError("invalid_argument", error);
+    return this.invokeCommand(name, argument);
+  }
+
+  agentPatchCommand(name: string, handler: ((arg: any, ctx?: { channel: Channel }) => any) | null, expected?: number): unknown {
+    if (!this.originalCommands.has(name)) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
+    const current = this.patchRevisions.get(name) ?? 0;
+    if (expected !== undefined && expected !== current) throw new AgentError("revision_conflict", `Current patch revision ${current}`, 409);
+    this.commands.set(name, handler ?? this.originalCommands.get(name)!);
+    if (handler) this.patchedCommands.add(name); else this.patchedCommands.delete(name);
+    this.patchRevisions.set(name, current + 1);
+    const result = { session: this.name, command: name, revision: current + 1, patched: !!handler };
+    this.agentEmit({ kind: "patch", ...result }); return result;
+  }
+
+  agentPatches(): unknown[] {
+    return [...this.patchedCommands].map(command => ({ session: this.name, command, revision: this.patchRevisions.get(command) }));
+  }
+
+  agentCleanup(): void {
+    for (const command of [...this.patchedCommands]) this.agentPatchCommand(command, null);
+  }
+
   /** Wire one client connection to this session (commands + state writes). */
   attach(ch: Channel): void {
     this.channels.add(ch);
-    for (const [cname, fn] of this.commands)
+    ch.on(topic.decoderAck(this.name), ({ id, requestFullLayout }: { id: number; requestFullLayout?: true }) =>
+      this.decoderDelivery.acknowledge(ch, id, requestFullLayout ? this.telemetrySnapshot.ring as DecoderEyes : undefined));
+    for (const cname of this.commands.keys())
       ch.handle(topic.command(this.name, cname), (arg: unknown) =>
-        fn(arg, { channel: ch }),
+        this.invokeCommand(cname, arg, { channel: ch }),
       );
     // Replay a cached last-payload to a channel that declares interest
     // in a frame topic *after* it was already published — see `frame()`.
@@ -347,6 +440,8 @@ export class ServerSession<C extends Contract> {
     // back via the `state` topic), so listen with `on`, not `handle`.
     ch.on(topic.setState(this.name), ({ key, value }) => {
       (this.state as any)[key] = value;
+      this.revision++;
+      this.agentEmit({ kind: "state", revision: this.revision, key, value });
       for (const fn of this.stateWatchers) fn(key, value);
       // Echo to every *other* interested window so multi-window views stay
       // consistent. Skip the originating channel: it already applied the
@@ -361,6 +456,7 @@ export class ServerSession<C extends Contract> {
 
   detach(ch: Channel): void {
     this.channels.delete(ch);
+    this.wireScopes.delete(ch);
     this.unsubscribe(ch);
   }
 
@@ -373,7 +469,11 @@ export class ServerSession<C extends Contract> {
       // published before this subscriber arrived would never reach it.
       for (const key of Object.keys(this.state))
         ch.emit(topic.state(this.name), { key, value: (this.state as any)[key] });
-      ch.emit(topic.telemetry(this.name), this.telemetrySnapshot);
+      if (this.name === "mirror-link") {
+        const { ring, ...other } = this.telemetrySnapshot;
+        ch.emit(topic.telemetry(this.name), other);
+        this.decoderDelivery.subscribe(ch, ring as DecoderEyes);
+      } else ch.emit(topic.telemetry(this.name), this.telemetrySnapshot);
       ch.emit(topic.status(this.name), { ...this.statusSnapshot }); // A-P13: seed error state
     }
     if (options.passive || this.activeSubscribers.has(ch)) return;
@@ -388,11 +488,37 @@ export class ServerSession<C extends Contract> {
     }
   }
 
+  subscribeScope(ch: Channel, passive: boolean, scope?: number): void {
+    let scopes = this.wireScopes.get(ch);
+    if (!scopes) this.wireScopes.set(ch, scopes = new Map());
+    scopes.set(scope ?? (passive ? -1 : -2), passive);
+    this.subscribe(ch, { passive });
+  }
+
+  unsubscribeScope(ch: Channel, passive: boolean, scope?: number): void {
+    const scopes = this.wireScopes.get(ch);
+    if (!scopes || !scopes.delete(scope ?? (passive ? -1 : -2))) return;
+    if (!scopes.size) {
+      this.wireScopes.delete(ch);
+      this.unsubscribe(ch, { passive });
+    } else if (!passive && [...scopes.values()].every(p => p)) {
+      this.unsubscribe(ch, { keepPassive: true });
+    }
+  }
+
+  private clearDecoder(ch: Channel): void {
+    this.decoderDelivery.unsubscribe(ch);
+    if (this.name !== "mirror-link") return;
+    try { ch.emit(topic.decoderReset(this.name), null); }
+    catch { /* detached port */ }
+  }
+
   /** A renderer stopped observing; release resources when active interest ends. */
-  unsubscribe(ch: Channel, options: { passive?: boolean } = {}): void {
+  unsubscribe(ch: Channel, options: { passive?: boolean; keepPassive?: boolean } = {}): void {
     if (options.passive && this.activeSubscribers.has(ch)) return;
     const wasActive = this.activeSubscribers.delete(ch);
-    const wasSubscriber = this.subscribers.delete(ch);
+    const wasSubscriber = !options.keepPassive && this.subscribers.delete(ch);
+    if (wasSubscriber) this.clearDecoder(ch);
     if (wasSubscriber) this.notifyFrameInterestChange(); // interest may have shrunk
     if (wasActive && this.activeSubscribers.size === 0) {
       this.runIdle();
@@ -419,8 +545,13 @@ export class ServerSession<C extends Contract> {
    * `activateFn` (the count would never have returned to zero).
    */
   dispose(): void {
+    this.agentCleanup();
+    this.agentObservers.clear();
     const wasActive = this.activeSubscribers.size > 0;
+    for (const channel of this.subscribers) this.clearDecoder(channel);
     this.subscribers.clear();
+    this.wireScopes.clear();
+    this.decoderDelivery.clear();
     this.activeSubscribers.clear();
     if (wasActive) this.runIdle();
     this.clearFrameCache();
@@ -429,9 +560,11 @@ export class ServerSession<C extends Contract> {
 
 function parseSubscriptionPayload(
   payload: SessionSubscriptionPayload,
-): { name: string; passive?: boolean } {
-  if (typeof payload === "string") return { name: payload };
-  return { name: payload.name, passive: payload.passive };
+): { name: string; passive: boolean; scope?: number } {
+  if (typeof payload === "string") return { name: payload, passive: false };
+  const scope = typeof payload.scope === "number" && Number.isSafeInteger(payload.scope) && payload.scope > 0
+    ? payload.scope : undefined;
+  return { name: payload.name, passive: payload.passive === true, scope };
 }
 
 /**
@@ -441,7 +574,7 @@ function parseSubscriptionPayload(
  * and `watch` is typed per state key instead of a manually-`switch`ed
  * `(key, value)` callback. `build` receives the already-constructed
  * `ServerSession` so handlers can close over `s.state`/`s.telemetry`/`s.frame`/
- * `s.error` — the same object `defineSession` returns.
+ * `s.fail` — the same object `defineSession` returns.
  */
 export interface SessionDefinition<C extends Contract> {
   /** First renderer subscribed — (re)start session-owned resources. */
@@ -505,6 +638,21 @@ export class Hub {
     return session;
   }
 
+  /** Exact-name lookup for agent requests; never creates or activates sessions. */
+  agentSession(name: string): ServerSession<any> {
+    const session = this.byName.get(name);
+    if (!session) throw new AgentError("unknown_session", `Unknown session ${name}`, 404);
+    return session;
+  }
+
+  agentSessions(): unknown[] { return this.sessions.map(s => s.agentSnapshot()); }
+  agentCleanup(): void { for (const s of this.sessions) s.agentCleanup(); }
+  agentPatches(): unknown[] { return this.sessions.flatMap(s => s.agentPatches()); }
+  observeAgent(fn: (event: unknown) => void): () => void {
+    const disposers = this.sessions.map(s => s.observeAgent(event => fn({ session: s.name, event })));
+    return () => disposers.forEach(dispose => dispose());
+  }
+
   /** The stable windowId a channel's window carries, if the connect
    *  handshake supplied one. Undefined for untagged/legacy connections. */
   windowIdOf(ch: Channel): string | undefined {
@@ -545,12 +693,12 @@ export class Hub {
     // `Store` clients talk to MAIN directly (config-store-main-authority.md).
     // Per-session interest: route subscribe/unsubscribe to the named session.
     ch.on(topic.subscribe, (payload: SessionSubscriptionPayload) => {
-      const { name, passive } = parseSubscriptionPayload(payload);
-      this.byName.get(name)?.subscribe(ch, { passive });
+      const { name, passive, scope } = parseSubscriptionPayload(payload);
+      this.byName.get(name)?.subscribeScope(ch, passive, scope);
     });
     ch.on(topic.unsubscribe, (payload: SessionSubscriptionPayload) => {
-      const { name, passive } = parseSubscriptionPayload(payload);
-      this.byName.get(name)?.unsubscribe(ch, { passive });
+      const { name, passive, scope } = parseSubscriptionPayload(payload);
+      this.byName.get(name)?.unsubscribeScope(ch, passive, scope);
     });
     port.on("close", () => {
       // Reconcile per-channel native state (pipe connect refcounts) BEFORE the

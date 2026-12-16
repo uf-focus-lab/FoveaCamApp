@@ -13,6 +13,8 @@
 //
 // The value math lives in `./dual-range` (unit-tested).
 import { computed, ref, useTemplateRef, type PropType } from "vue";
+import { isFocusedControlKey } from "../ui/control-keys";
+import { arrowSlider, modifierScale, sliderStep, snapSlider } from "../ui/slider-step";
 import {
   moveThumb,
   nearestThumb,
@@ -36,7 +38,7 @@ const props = defineProps({
     required: false,
     default: 100,
   },
-  /** Keyboard increment (modifiers scale it by 0.1 each, as RangeSlider). */
+  /** Input grid (modifiers scale it by 0.1 each, as RangeSlider). */
   step: {
     type: Number,
     required: false,
@@ -49,9 +51,7 @@ const props = defineProps({
     required: false,
     default: 0,
   },
-  /** Right-click reset target. UNDECLARED = no meaningful neutral: right-click
-   *  reset is disabled (RangeSlider's rule — a stray context-click must never
-   *  move a live hardware setting). */
+  /** Optional whole-interval reset target for right-click and focused thumbs. */
   neutral: {
     type: Array as unknown as PropType<Pair | undefined>,
     required: false,
@@ -121,8 +121,8 @@ const infillStyle = computed(() => {
   };
 });
 
-function set(which: Thumb, value: number) {
-  const next = moveThumb(pair.value, which, value, bounds.value);
+function set(which: Thumb, value: number, step = Math.abs(props.step)) {
+  const next = moveThumb(pair.value, which, value, { ...bounds.value, step });
   const cur = props.modelValue;
   if (next[0] !== cur[0] || next[1] !== cur[1]) emit("update:modelValue", next);
 }
@@ -143,7 +143,10 @@ function trackUntilRelease(e: MouseEvent) {
     return;
   }
   const v = valueAt(e);
-  if (v !== null) set(active.value, v);
+  if (v !== null) {
+    const step = sliderStep(props.step, modifierScale(e));
+    set(active.value, snapSlider(v, step), step);
+  }
 }
 
 function track(e: MouseEvent) {
@@ -160,16 +163,13 @@ function track(e: MouseEvent) {
   trackUntilRelease(e);
 }
 
-function resetToNeutral(e: MouseEvent) {
-  e.preventDefault();
+function resetToNeutral() {
   if (props.disabled || props.neutral === undefined) return;
   emit("update:modelValue", normalizePair(props.neutral, bounds.value));
 }
 
 function handleKeydown(which: Thumb, e: KeyboardEvent) {
-  if (props.disabled) return;
-  const modifiers = [e.ctrlKey, e.metaKey, e.altKey, e.shiftKey];
-  const scale = modifiers.reduce((a, b) => a * (b ? 0.1 : 1), 1);
+  if (props.disabled || !isFocusedControlKey(e, thumbs[which])) return;
   let dir: number;
   switch (e.key) {
     case "ArrowLeft":
@@ -180,11 +180,18 @@ function handleKeydown(which: Thumb, e: KeyboardEvent) {
     case "ArrowUp":
       dir = 1;
       break;
+    case "Backspace":
+    case "Delete":
+      if (props.neutral === undefined) return;
+      e.preventDefault();
+      if (!e.repeat) resetToNeutral();
+      return;
     default:
       return;
   }
   e.preventDefault();
-  set(which, pair.value[which] + dir * scale * Math.abs(props.step));
+  const step = sliderStep(props.step, modifierScale(e));
+  set(which, arrowSlider(pair.value[which], step, dir), step);
 }
 
 const THUMB_LABELS = computed(() =>
@@ -213,7 +220,7 @@ const thumbAria = computed(() => {
     :aria-disabled="disabled || undefined"
     :class="{ dragging: active !== null }"
     @mousedown="track"
-    @contextmenu="resetToNeutral"
+    @contextmenu.prevent="resetToNeutral"
     :disabled="disabled || undefined"
   >
     <div class="intent">
@@ -235,6 +242,7 @@ const thumbAria = computed(() => {
       :aria-valuenow="thumbAria[i].now"
       :aria-valuetext="valueText?.(thumbAria[i].now)"
       :aria-disabled="disabled || undefined"
+      :aria-keyshortcuts="!disabled && neutral !== undefined ? 'Backspace Delete' : undefined"
       @keydown="handleKeydown(i as Thumb, $event)"
     ></div>
   </div>
@@ -285,10 +293,23 @@ const thumbAria = computed(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 1ch;
+    white-space: nowrap;
     border-radius: 4px;
     overflow: hidden;
     padding: 0 1ch;
     pointer-events: none;
+    > :deep(:first-child) {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    > :deep(:not(:first-child):not(.infill)) {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
   }
   .infill,
   .cursor {

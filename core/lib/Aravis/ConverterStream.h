@@ -8,7 +8,7 @@
 // The per-stream format converter thread: one thread per (camera × target
 // format) runs the shared convertFrame OFF the capture thread and offers the
 // converted bytes to C's pipe FrameSink; auto-parks when consumers drain.
-// spec: docs/spec/core-frame-bricks.md#converter
+// spec: docs/spec/orchestration/core-frame-bricks.md#converter
 
 #include <atomic>
 #include <chrono>
@@ -38,7 +38,7 @@ inline int64_t converterNowMs() {
 
 // Post-convert product of a ConverterStream. `mat` IS the ConverterStream's
 // REUSED buffer, valid ONLY during synchronous dispatch — a buffering consumer
-// MUST copy. spec: docs/spec/core-frame-bricks.md#reuse-contract
+// MUST copy. spec: docs/spec/orchestration/core-frame-bricks.md#reuse-contract
 struct ConvertedFrame : Shared<ConvertedFrame> {
   cv::Mat mat;
   PixelFormat format = RGBA8; // stamped so in-process taps carry the frame typing
@@ -54,7 +54,7 @@ struct ConvertedFrame : Shared<ConvertedFrame> {
 // The OWNED element of the in-process brick→brick Leaky tap: `mat` OWNS its heap
 // buffer (deep-copied at publish), so a downstream brick may retain/consume it at
 // its own pace. Allocated ONLY while ≥1 tap is subscribed.
-// spec: docs/spec/core-frame-bricks.md#owned-frame
+// spec: docs/spec/orchestration/core-frame-bricks.md#owned-frame
 struct OwnedFrame : Shared<OwnedFrame> {
   cv::Mat mat; // OWNS its data (deep copy); width/height/stride/type live here
   PixelFormat format = RGBA8;
@@ -178,18 +178,15 @@ struct ChannelKind {
 // (Unsubscribe).
 class TapPublisher : public Subscriber<ConvertedFrame::Ptr> {
 public:
-  TapPublisher(::Stream<ConvertedFrame::Ptr> *producer, TapChannel::Ptr channel)
-      : Subscriber<ConvertedFrame::Ptr>(producer),
-        channel_(std::move(channel)) {}
-  ~TapPublisher() { close(); }
+  explicit TapPublisher(TapChannel::Ptr channel)
+      : channel_(std::move(channel)) {}
 
-  void close(bool unsubscribe = true, TracedError::Ptr err = nullptr) override {
-    Subscriber<ConvertedFrame::Ptr>::close(unsubscribe, err);
+protected:
+  void onClose(const TracedError::Ptr &) noexcept override {
     if (channel_)
       channel_->close(); // downstream `poll()` throws EOS -> orderly stop
   }
 
-protected:
   void push(const ConvertedFrame::Ptr &cf) override {
     if (!cf || !channel_)
       return;
@@ -260,9 +257,9 @@ protected:
       auto ref = channel_.ref();
       *ref = ch;
     }
-    pub_ = std::make_unique<TapPublisher>(source_.get(), ch);
+    pub_ = subscribeTo<TapPublisher>(source_.get(), ch);
     // A terminated source refuses the subscription (state closed immediately).
-    if (!pub_->state.snapshot().isActive())
+    if (!pub_->wasAccepted())
       throw std::runtime_error("chain source stream already terminated");
   }
 
@@ -333,7 +330,7 @@ protected:
 private:
   ChannelKind kind_;
   Threading::Guard<TapChannel::Ptr> channel_{nullptr};
-  std::unique_ptr<TapPublisher> pub_; // exists only while active (start..stop)
+  Subscription<TapPublisher> pub_; // exists only while active (start..stop)
   uint64_t lastSeq_ = 0;              // this thread only (start() epoch-safe:
                                       // a fresh tap restarts seq at 1; gaps
                                       // only ever shrink to 0 across restarts)
@@ -468,12 +465,10 @@ public:
   // match the advertised w/h EXACTLY. `maxBound=true` (fovea): w/h are the
   // ring's MAX footprint — any active frame ≤ max is offered, its per-frame
   // w/h riding the slot header (Publisher::offer re-validates ≤ max).
-  PipeOfferSubscriber(::Stream<ConvertedFrame::Ptr> *producer,
-                      Pipe::FrameSink *sink, uint32_t width, uint32_t height,
+  PipeOfferSubscriber(Pipe::FrameSink *sink, uint32_t width, uint32_t height,
                       bool maxBound = false)
-      : Subscriber<ConvertedFrame::Ptr>(producer), sink_(sink), width_(width),
+      : sink_(sink), width_(width),
         height_(height), maxBound_(maxBound) {}
-  ~PipeOfferSubscriber() { close(); } // unsubscribe before converter releases
 
 protected:
   void push(const ConvertedFrame::Ptr &cf) override {

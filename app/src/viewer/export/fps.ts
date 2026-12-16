@@ -6,7 +6,7 @@
 //
 // PURE fps detection (median interval) + temporal frame-blend math for the
 // viewer export (renderer-safe, Node-free, unit-tested).
-// spec: docs/spec/viewer.md#export
+// spec: docs/spec/application/viewer.md#export
 
 /** Median of a numeric array (returns 0 for an empty array). Copies + sorts. */
 function median(values: number[]): number {

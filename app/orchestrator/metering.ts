@@ -10,7 +10,7 @@
 // HARD RULE: meters observe, never gate — every WorkloadHandle method is a safe no-op
 // after dispose() (measure() still invokes the wrapped fn), so a wiring bug or a stale
 // handle can never throw into or change the outcome of the metered path.
-// spec: docs/spec/graph.md#metering
+// spec: docs/spec/orchestration/graph.md#metering
 
 import {
   counterRate,

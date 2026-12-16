@@ -10,7 +10,7 @@
 // overlay generically — no typed contract per app. Renderer-safe and Vue-free, and a LEAF
 // (no import of runtime.ts / protocol.ts) so protocol.ts can reference ProgressItem
 // without an import cycle.
-// spec: docs/spec/orchestrator-protocol.md#progress
+// spec: docs/spec/orchestration/orchestrator-protocol.md#progress
 
 export type ProgressState = "pending" | "active" | "done";
 

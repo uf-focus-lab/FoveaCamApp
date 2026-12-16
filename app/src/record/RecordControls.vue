@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { ref, watch } from "vue";
+import { useSaveFields } from "@lib/save-path";
 import { useAsyncComputed } from "@lib/util/vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faCircle, faXmark } from "@fortawesome/free-solid-svg-icons";
-import { current_recording } from ".";
+import { current_recording, recordingFile } from ".";
 
 const emit = defineEmits(["exit"]);
 
@@ -15,23 +16,7 @@ const recording = current_recording.value;
 const sequence_element = ref<HTMLInputElement | null>(null);
 watch(sequence_element, (el) => el?.focus());
 
-const sequence_override = ref<string | null>(null);
-const sequence = computed({
-  get() {
-    return sequence_override.value ?? recording.sequence;
-  },
-  set(val) {
-    sequence_override.value = val;
-  },
-});
-
-const save_path = ref(recording.current_path);
-watch(
-  () => recording.current_path,
-  (p) => {
-    if (save_path.value === "") save_path.value = p;
-  },
-);
+const { save_path, sequence } = useSaveFields(recording);
 
 const path_valid = useAsyncComputed(
   () => window.foveaBridge.validateWritablePath(save_path.value),
@@ -49,17 +34,13 @@ const resolved_seq_path = useAsyncComputed(
 const seq_valid = useAsyncComputed(
   async () =>
     resolved_seq_path.value !== "" &&
-    !(await window.foveaBridge.pathExists(resolved_seq_path.value + FCAP_SUFFIX)),
+    !(await window.foveaBridge.pathExists(recordingFile(resolved_seq_path.value))),
   true,
 );
 
 async function start() {
-  const path = save_path.value || recording.current_path;
-  const full = await window.foveaBridge.resolvePath(path, sequence.value);
-  await recording.start(full);
-  recording.updateSequence(sequence.value);
-  recording.current_path = path;
-  emit("exit");
+  if (!path_valid.value || !seq_valid.value) return;
+  if (await recording.startInRun(save_path.value, sequence.value)) emit("exit");
 }
 </script>
 

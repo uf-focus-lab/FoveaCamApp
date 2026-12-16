@@ -9,7 +9,7 @@
 // anchors on the brick's own thread; batched async-iterator record output). Always-
 // running (NOT consumer-gated), trigger mode only (free-run idles with an empty
 // anchor pool). Seam-injected (never imports core).
-// spec: docs/spec/pipes.md#pair-pipe
+// spec: docs/spec/orchestration/pipes.md#pair-pipe
 
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import type {

@@ -38,6 +38,23 @@ function connectChild(main: StoreMain) {
 }
 
 describe("store proxy ↔ main authority", () => {
+  it("invalidates a directory on new and edited records without changing document subscriptions", async () => {
+    const main = new StoreMain(() => {}, memFs());
+    const reader = connectChild(main);
+    const writer = connectChild(main);
+    const changed = vi.fn(), exact = vi.fn();
+    const stop = reader.proxy.subscribeDirectory("records", changed);
+    reader.proxy.subscribe("records", exact);
+    await writer.proxy.write(["records", "new"], { x: 1 });
+    await writer.proxy.update(["records", "new"], { x: 2 });
+    await writer.proxy.write(["records", "nested", "item"], {});
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(exact).not.toHaveBeenCalled();
+    stop();
+    await writer.proxy.clear(["records", "new"]);
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it("read/write round-trips through the main authority", async () => {
     const fs = memFs();
     const main = new StoreMain(() => {}, fs);

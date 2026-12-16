@@ -9,7 +9,7 @@
 // worker with the shmNames + reader-addon path and pumps params/results over a MessagePort;
 // on release terminate() (tied to the ResourceScope). This host owns the broker/gate and
 // passes only shmNames — the worker is READ-ONLY SHM. Orchestrator-side, Vue-free.
-// spec: docs/spec/vision.md#vision-worker
+// spec: docs/spec/orchestration/vision.md#vision-worker
 
 import { Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
@@ -17,6 +17,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { report } from "./diagnostics.js";
 import { registerNativeProbe } from "./native-probes.js";
+import { createDecoderResultUnpacker } from "@lib/decoder-transport.js";
+import type { CheckerCapture } from "@lib/checker-decoder.js";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import type {
   VisionInit,
@@ -34,10 +36,9 @@ const requireHere = createRequire(import.meta.url);
  *  the orchestrator thread for a single on-demand frame). */
 export function readerAddonPath(): string {
   const coreEntry = requireHere.resolve("core");
-  const dir = coreEntry.slice(0, coreEntry.lastIndexOf("/"));
   const runtime = process.versions.electron ? "electron" : "node";
   const version = process.versions[runtime as "electron" | "node"]!;
-  return `${dir}/.bin/${runtime}-${version}-${process.arch}-shm-reader.node`;
+  return join(dirname(coreEntry), ".bin", `${runtime}-${version}-${process.arch}-shm-reader.node`);
 }
 
 /** The bundled worker entry, next to this orchestrator bundle in
@@ -54,6 +55,8 @@ const workerPath = (): string =>
 export interface VisionWorkerHandle {
   /** Push a live param update (homography matrices, tuning, zoom, view, …). */
   sendParams(params: Record<string, unknown>): void;
+  /** Snapshot the last decoded mirror-checker image if the context and optional sequence still match. */
+  captureCheckerFrame(role: string, contextId: string, seqExact?: string): Promise<CheckerCapture | null>;
   /** Terminate the worker (idempotent). */
   terminate(): void;
 }
@@ -91,6 +94,21 @@ export function createVisionWorker(
   const worker = (opts.spawn ?? (() => new Worker(workerPath()) as unknown as WorkerLike))();
   const readerPath = opts.readerPath ?? readerAddonPath();
   let alive = true;
+  const mirrorChecker = init.params.kind === "mirror-checker";
+  const unpackPixelResults = init.params.kind === "ring" ? createDecoderResultUnpacker() : undefined;
+  let requestId = 0;
+  let pendingCapture: {
+    id: number;
+    resolve(sample: CheckerCapture | null): void;
+    timeout: ReturnType<typeof setTimeout>;
+  } | undefined;
+  function finishCapture(sample: CheckerCapture | null): void {
+    if (!pendingCapture) return;
+    const { timeout, resolve } = pendingCapture;
+    pendingCapture = undefined;
+    clearTimeout(timeout);
+    resolve(sample);
+  }
 
   // Worker self-meter splice (VisionInit.meterName): the latest posted stats
   // row is served as a native-probe source — the kernel appears in
@@ -108,7 +126,32 @@ export function createVisionWorker(
     : null;
 
   worker.on("message", (msg: VisionWorkerOut) => {
-    if (msg.kind === "result") onResult(msg);
+    if (!alive) return;
+    if (msg.kind === "result") {
+      const received = msg.timeHostService ? performance.now() : undefined;
+      let requestFullLayout = false;
+      try {
+        let result = msg;
+        if (unpackPixelResults) {
+          try { result = { ...msg, values: unpackPixelResults(msg.values) }; }
+          catch (error) {
+            requestFullLayout = true;
+            report("vision-worker", `Pixels result decode failed: ${String(error)}`);
+            return;
+          }
+        }
+        onResult(result);
+      } finally {
+        if (alive && (init.params.kind === "ring" || mirrorChecker))
+          worker.postMessage({ kind: "result-ack",
+            ...(received !== undefined && { hostServiceMs: performance.now() - received }),
+            ...(requestFullLayout && { requestFullLayout: true }),
+          } satisfies VisionWorkerIn);
+      }
+    }
+    else if (msg.kind === "checker-capture") {
+      if (pendingCapture?.id === msg.requestId) finishCapture(msg.sample);
+    }
     else if (msg.kind === "stats") {
       latestStats = msg.workload;
       statsAt = Date.now();
@@ -117,6 +160,7 @@ export function createVisionWorker(
   worker.on("error", (err) => report("vision-worker", err.message));
   worker.on("exit", () => {
     alive = false;
+    finishCapture(null);
     disposeProbe?.();
   });
 
@@ -130,10 +174,19 @@ export function createVisionWorker(
     sendParams(params) {
       post({ kind: "params", params });
     },
+    captureCheckerFrame(role, contextId, seqExact) {
+      if (!alive || !mirrorChecker || pendingCapture) return Promise.resolve(null);
+      return new Promise(resolve => {
+        const id = ++requestId;
+        pendingCapture = { id, resolve, timeout: setTimeout(() => finishCapture(null), 1000) };
+        post({ kind: "checker-capture", requestId: id, role, contextId, seqExact });
+      });
+    },
     terminate() {
       if (!alive) return;
       post({ kind: "stop" }); // post BEFORE clearing `alive` (post is gated on it)
       alive = false;
+      finishCapture(null);
       disposeProbe?.();
       void worker.terminate();
     },

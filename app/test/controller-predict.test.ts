@@ -25,6 +25,7 @@ vi.mock("core/Controller", () => {
       if (prop === "Actuate")
         return { left: arg.left, right: arg.right, complete_time: 0 };
       if (prop === "Bias") return 200;
+      if (prop === "LPF") return 120;
       return true;
     });
   }
