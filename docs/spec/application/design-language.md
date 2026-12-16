@@ -231,17 +231,16 @@ Reusable set under `app/src/components/**` (+ inputs/layouts/record/capture). "T
 | `Badge` | pill label | `color, solid`, slot | `--theme` (default `gray`) | **only badge primitive** |
 | `CameraRole` | L/C/R badge | `role` | via `THEME[role]` | thin wrapper over Badge |
 | `RangeSelect` / `RangeSlider` | Numeric range input | See [shared UI](./shared-ui.md) for the slider contract | `color` | `components/RangeSelect` and shared `app/src/ui/RangeSlider.vue` |
-| `dual-range-slider` (inputs) | two-thumb `[start, end]` interval input | `modelValue, min, max, step, minGap, neutral, disabled, color, label, valueText`; label slot | `color` (infill + glyphs), `--theme`/`--accent` focus outline | `RangeSlider`'s two-thumb counterpart (same body, infill, glyphs, keyboard, right-click-neutral); value math in `inputs/dual-range.ts`; first user MirrorLink's Scan Pattern pane |
 | `Matrix` | numeric matrix table | `mat, round` | `#ccc`/`#eee` borders (hardcoded) | monospace right-aligned cells |
 | `PosView` | 2D XY pad (voltage/angle), drag | `pos, color, unit, lim` | `--color` (active) / gray (idle) | drag surface pattern |
 | `NavBack` | back arrow bar | slot; `back` event | `#fff3` hover | hand-rolled button + SVG |
 | `TitleBar` | window chrome + actions slot + overlay host | `title, subtitle, homeButton` | `#111`/`#333`/`#08c` | fullscreen-aware; drag regions |
 | `ProgressMonitor` | spin-up step overlay | `items`; `close` event | dimmed/bright/`#4caf50` | **the standing progress vocabulary lives here only** |
 | `RecordButton` + `RecordControls` | record toggle + destination popup | via `current_recording` | `#080`/`#a00` action buttons | `button.action` CSS **duplicated verbatim** with `SaveControls` |
-| `SaveControls` + `SaveReport` (capture) | save destination + report | `capture` | `#080`/`#a00`, `#0af` focus | see above duplication |
+| `SaveControls` (capture) | save destination, format and Save/Discard icon buttons | `capture` | `#080`/`#a00`, `#0af` focus | see above duplication |
 | `SessionStatus` | session `status.error` banner | `name` | `#c0392b` scheme | **its own error palette** |
 | `ErrorBoundary` | crash catcher (component errors) | slot | `#e74c3c`/`#3498db` | **foreign Flat-UI palette; only crash surface** |
-| `Loading` | full-window spinner + action label | `setAction()` singleton | `#222` bg | 7-dot SVG spinner |
+| `Loading` | full-window spinner | — | `#222` bg | 7-dot SVG spinner |
 | `Sparkline` | inline trend line | `values, max, color` | `color` default `#0af` | canvas |
 | `Controller`, `Drawer`, `InlineSelect`, `Line2D`, `FrameCursor`, `MarkerTargetInputs`, `RemoteCanvas`(+`Teleport`,`Splash`) | misc app-specific | — | — | RemoteCanvas = projection teleport |
 | `graphics/*` (`Checker`, `CrossHair`, `Marker`, `StereoFrameGuide`) | SVG frame annotations | — | — | overlay glyphs on streams |

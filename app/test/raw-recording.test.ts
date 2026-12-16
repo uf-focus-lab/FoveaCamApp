@@ -195,4 +195,40 @@ describe("raw recording facility — record_compression routing", () => {
     expect(nodes[1]!.options.streams.left!.pipeId).toBe("camera/SL/raw/zlib");
     await rec.stop();
   });
+
+  it("a failed acquire on a later camera releases the earlier ones", async () => {
+    const { deps, registry, nodes } = makeDeps({
+      streams: () => ({
+        left: camera("SL"),
+        right: {
+          serial: "SR",
+          pixel_format: "BayerRG12p",
+          getFeatureInt: () => {
+            throw new Error("camera gone");
+          },
+        },
+      }),
+    });
+    const rec = createRawRecording(deps);
+    await expect(rec.start(tmp())).rejects.toThrow("camera gone");
+    expect(registry.refCount("camera/SL/raw")).toBe(0);
+    expect(nodes).toHaveLength(0);
+  });
+
+  it("a recorder connection releases its own epoch once", async () => {
+    const released: Array<[string, number | undefined]> = [];
+    const broker = {
+      ...fakeBroker(),
+      connect: (pipeId: string) => ({ ...fakeBroker().connect(pipeId), epoch: 7 }),
+      disconnect: (pipeId: string, epoch?: number) => (released.push([pipeId, epoch]), 0),
+    } as unknown as PipeBroker;
+    const { deps, nodes } = makeDeps({ broker });
+    const rec = createRawRecording(deps);
+    await rec.start(tmp());
+    const conn = nodes[0]!.options.connect("camera/SL/raw");
+    conn.release();
+    conn.release();
+    expect(released).toEqual([["camera/SL/raw", 7]]);
+    await rec.stop();
+  });
 });

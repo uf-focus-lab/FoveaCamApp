@@ -80,10 +80,8 @@ let pixelStatsTimer: NodeJS.Timeout | undefined;
 const resultCredit = () => resultSentAt.length < (pixelPump ? 2 : 1);
 let kernel: VisionKernel | null = null;
 let decoderPsf: DecoderPsfObserver | undefined;
-// TEMP size-trace (debug — remove): the kernel kind (gates the runtime frame
-// trace to the disparity template-match worker) + a first-sight/on-change cache.
-let traceKind = "";
-const useResultCredit = () => traceKind === "ring" || traceKind === "mirror-checker";
+let kind = "";
+const useResultCredit = () => kind === "ring" || kind === "mirror-checker";
 let checkerParams: Partial<CheckerDecoderParams> = {};
 
 function updateCheckerParams(params: Record<string, unknown>): void {
@@ -93,12 +91,6 @@ function updateCheckerParams(params: Record<string, unknown>): void {
     if (!checkerParams.enabled || !options || options.enabled === false ||
         options.contextId !== pipe.checker?.contextId) pipe.checker?.clear();
   }
-}
-const __sizeTraceSeen = new Map<string, string>();
-function __sizeTrace(key: string, line: string): void {
-  if (__sizeTraceSeen.get(key) === line) return;
-  __sizeTraceSeen.set(key, line);
-  console.log(`[size-trace] ${line}`);
 }
 let addon: VisionShmReader | null = null;
 let pipes: OpenPipe[] = [];
@@ -192,17 +184,13 @@ function fail(message: string): void {
 }
 
 function start(init: VisionInit): void {
-  const kind = String((init.params as { kind?: unknown }).kind ?? "");
-  traceKind = kind; // TEMP size-trace (debug — remove)
+  kind = String((init.params as { kind?: unknown }).kind ?? "");
   const factory = KERNELS[kind];
   if (!factory) {
     fail(`unknown vision kernel: ${kind}`);
     return;
   }
-  // TEMP size-trace (debug — remove): pass meterName in so the kernel can label
-  // its matchTemplate trace per side (win/disparity-scope/match/L|R). Unknown
-  // params are ignored by every kernel's setParams.
-  kernel = factory({ ...init.params, __traceMeter: init.meterName });
+  kernel = factory(init.params);
   if (kind === "mirror-checker") {
     decoderPsf = new DecoderPsfObserver(fileURLToPath(import.meta.url));
     decoderPsf.setParams(init.params);
@@ -283,16 +271,6 @@ function readFrames(): FrameSet | "closed" {
       meter.dropsTotal += Number(r.seq - pipe.lastSeq - 1n);
     pipe.lastSeq = r.seq;
     const len = r.width * r.height * pipe.input.channels;
-    // TEMP size-trace (debug — remove): the RUNTIME frame arriving at the match
-    // worker per role (needle / haystack) — origin excluded (it moves with the
-    // crop; only size changes reprint). Gated to the disparity template-match.
-    if (traceKind === "template-match") {
-      const ch = pipe.input.channels;
-      __sizeTrace(
-        `read/${meterName}/${role}`,
-        `worker-in[${meterName}] ${role} ${r.width}x${r.height} ch=${ch} stride=${r.width * ch}`,
-      );
-    }
     const view = new Uint8Array(destination.buffer, destination.byteOffset, len);
     frames[pipe.input.role] = {
       mat: makeMat(view, [r.height, r.width], pipe.input.channels),
@@ -345,7 +323,7 @@ function postResult(values: Record<string, unknown>, mats: { name: string; mat: 
     seq: typeof values.seq === "number" ? values.seq : undefined,
     deviceTimestamp: typeof values.deviceTimestamp === "number" ? values.deviceTimestamp : undefined,
     values: packPixelResults ? packPixelResults(values, transfer) :
-      traceKind === "ring" ? packDecoderValues(values, transfer) : values,
+      kind === "ring" ? packDecoderValues(values, transfer) : values,
     frames: derived,
     ...(pixelPump && meterName && { timeHostService: true as const }),
   };
@@ -370,7 +348,7 @@ async function processFrames(read: FrameSet): Promise<void> {
     meter.busyMs += kernelMs;
     if (pixelPump && meterName) phases.kernelMs.push(kernelMs);
     if (!out) return;
-    if (traceKind === "mirror-checker") {
+    if (kind === "mirror-checker") {
       for (const [role, readout] of Object.entries(out.values as CheckerValues)) {
         const frame = read[role];
         const pipe = pipes.find(pipe => pipe.input.role === role);
@@ -452,7 +430,7 @@ if (decoderPsfObserver) {
       break;
     }
     case "params":
-      if (traceKind === "mirror-checker") updateCheckerParams(msg.params);
+      if (kind === "mirror-checker") updateCheckerParams(msg.params);
       decoderPsf?.setParams(msg.params);
       kernel?.setParams(msg.params);
       pixelPump?.update(msg.params);

@@ -31,7 +31,7 @@ const LOOP_LAG_PUBLISH_INTERVAL_MS = 1000; // ≤ 1 Hz per the perf-substrate co
  * itself so this session stays easy to unit-test against a stub.
  */
 export function systemSession(
-  cameraOwning: () => Iterable<{ dispose(): void }>,
+  cameraOwning: () => Iterable<{ releaseResources(): void; drained(): Promise<void> }>,
   frameStats: () => Record<
     string,
     FrameTopicStats
@@ -60,7 +60,9 @@ export function systemSession(
           // needing exclusive access isn't racing an async idle release.
           // `registry.releaseAll()` is a backstop for any handle outside
           // session control.
-          for (const c of cameraOwning()) c.dispose();
+          const sessions = [...cameraOwning()];
+          for (const c of sessions) c.releaseResources();
+          await Promise.all(sessions.map((c) => c.drained()));
           await releaseAll();
         },
         async perfSnapshot(): Promise<PerfSnapshot> {

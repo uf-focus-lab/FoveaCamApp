@@ -371,9 +371,13 @@ generation. Results from an older generation cannot steer the new one.
 The workspace invokes `startRolling` automatically. This requires a calibrated triple and a compatible
 [controller](../controller/serial-protocol.md#rolling-visits). It checks for exclusive controller access before starting.
 `updateRolling` replaces the editable roster. `stopRolling` stops the
-executor, finishes any recording, restores camera timing and releases the
-mirrors, returning to the idle editor. If release fails, the session blocks
-further control until reactivation.
+executor and unwinds three undo stacks in order: mirrors (ramp back, then
+release the `visit` actuation lease), session (dynamics watch, tracks,
+recording) and cameras (restore timing). A failed start unwinds the same
+stacks. The lease's release is registered before it energizes, so a lost
+ENABLE reply still disables the drivers. If a mirror or camera restore fails,
+the session enters `fault` and blocks further control until reactivation.
+A user Stop holds through edits and reconnects until Play.
 The [visit journal](#visit-journal) records the executed
 plan and evidence independently of display updates. Before switching to
 TriggerWidth the app runs the foveas with a 1 ms Timed exposure for 300 ms.

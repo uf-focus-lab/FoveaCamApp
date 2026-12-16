@@ -24,21 +24,29 @@ function update(value: number) {
   }
   emit("update:modelValue", Math.max(0, value));
 }
+function onKey(event: KeyboardEvent) {
+  const editing = event.target instanceof HTMLInputElement;
+  const step = { ArrowUp: -1, ArrowDown: 1, ...(editing ? {} : { ArrowLeft: -1, ArrowRight: 1 }) }[event.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  update(props.modelValue + step);
+}
+function commit(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const value = Number.parseInt(input.value, 10);
+  if (Number.isFinite(value)) update(value - 1);
+  input.value = String(props.modelValue + 1);
+}
 </script>
 <template>
-  <div
-    class="range-select"
-    @keydown.left="update(modelValue - 1)"
-    @keydown.up="update(modelValue - 1)"
-    @keydown.right="update(modelValue + 1)"
-    @keydown.down="update(modelValue + 1)"
-  >
-    <button class="arrow">
-      <Icon :icon="LArrow" @click="update(modelValue - 1)" />
+  <div class="range-select" @keydown="onKey">
+    <button type="button" class="arrow" aria-label="Previous" @click="update(modelValue - 1)">
+      <Icon :icon="LArrow" />
     </button>
-    <span class="label"><input :value="modelValue + 1" /> / {{ count }}</span>
-    <button class="arrow">
-      <Icon :icon="RArrow" @click="update(modelValue + 1)" />
+    <span class="label"><input :value="modelValue + 1" inputmode="numeric" aria-label="Index"
+      @change="commit" @keydown.enter="commit" /> / {{ count }}</span>
+    <button type="button" class="arrow" aria-label="Next" @click="update(modelValue + 1)">
+      <Icon :icon="RArrow" />
     </button>
   </div>
 </template>

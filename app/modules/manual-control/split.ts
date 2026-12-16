@@ -32,8 +32,3 @@ export function resolveVolts(
 export function splitFlags(split: SplitVolts): { l: boolean; r: boolean } {
   return { l: split.l !== null, r: split.r !== null };
 }
-
-/** True while EITHER eye is overridden (the wide-view footprints diverge). */
-export function isSplit(split: SplitVolts): boolean {
-  return split.l !== null || split.r !== null;
-}

@@ -14,8 +14,6 @@ import {
   DEFAULT_SPLIT,
   MAX_PANEL_WIDTH,
   MIN_PANEL_WIDTH,
-  defaultSidecar,
-  parseSidecar,
   serializeSidecar,
   sidecarPathFor,
   type SidecarState,
@@ -230,11 +228,7 @@ describe("retired tileWidth (write dropped, read tolerated)", () => {
   });
 });
 
-describe("parseSidecar (best-effort) + path", () => {
-  it("absent/corrupt → defaults", () => {
-    expect(parseSidecar(null)).toEqual(defaultSidecar());
-    expect(parseSidecar("{bad")).toEqual(defaultSidecar());
-  });
+describe("sidecar path", () => {
   it("derives <path>.ui.json next to the container", () => {
     expect(sidecarPathFor("/data/rec/recording.fcap")).toBe(
       "/data/rec/recording.fcap.ui.json",

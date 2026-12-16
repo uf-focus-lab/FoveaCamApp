@@ -163,7 +163,7 @@ export default function calibrateDistortionSession(
         { id: "controller", label: "Wiring controller" },
       ]);
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s), releaseLeases);
+      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       monitor.done("lease");
       triple = t;

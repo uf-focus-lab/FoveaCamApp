@@ -106,7 +106,9 @@ Push model: the SESSION owns the 1 ms pacer cadence.
 Each tick slews toward `targetVolts`, pushes the pose, and uses the node's synchronous
 predicted-volts return for the local mirror mirror + telemetry. `onApplied` supplies the
 awaited round-trip ms on the v1 fallback (~0 on the v2 streaming path). Volt + pose telemetry
-is throttled to `VOLT_TELEMETRY_INTERVAL_MS`.
+is throttled to `VOLT_TELEMETRY_INTERVAL_MS`. The stereo baseline is resolved from the leased
+triple (`resolveBaseline`, triple > legacy app > 200 mm) and published as
+`telemetry.baseline`; distance readout, toe-in and capture metadata use it.
 
 ## Capture & recording {#capture}
 
@@ -126,9 +128,8 @@ Recording flows entirely through the RECORDER NODE (`@orchestrator/recorder-node
 thread FIFO-consuming the full-bit-depth `camera/<serial>/raw` pipes and hosting the mcap writer
 in-worker (built on the shared `@orchestrator/recording-service`). Main only advertises the raw
 pipes, creates/retires the node, and answers the per-frame metadata callback. Only the
-L/R foveae carry a voltage binding (`resolveFoveaBinding`/`buildFoveaMeta`): FIN-bound frames
-carry the exposure-averaged voltage + frame_id (`volt.source: fin-averaged`), free-run frames a
-live snapshot (`live-snapshot`); both add the mirror angle + homography. The center channel skips
+L/R foveae carry a voltage binding (`foveaFrameExtras`): a live snapshot of the mirror voltage
+(`volt.source: live-snapshot`), the mirror angle and the homography. The center channel skips
 the per-frame notice. On finalize, main is notified (`recording:finished`) so the viewer
 auto-opens the finished `.fovea`.
 
@@ -139,6 +140,11 @@ is false, so a recording CAN start there; the next capture shot is then refused 
 guard. `busy()` refuses a mid-recording/mid-capture drain.
 
 ## Teardown ordering {#teardown}
+
+Every await that does not take a resource (config and anaglyph-style reads) happens before
+the camera lease, followed by a `scope.cancelled` check, so no await remains after the first
+resource. The stereo/heatmap/composite retire defer is registered before those bricks are
+created.
 
 The trickiest teardown in the fleet: a capture/recording pass may still be reading a stream (or
 awaiting a one-shot center-pipe read) when the last subscriber leaves — it MUST fully drain BEFORE

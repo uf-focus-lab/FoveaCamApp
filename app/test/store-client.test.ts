@@ -41,13 +41,18 @@ const main = new StoreMain((wc, path, value) => {
 }, fs);
 
 const patchCalls: Array<{ path: string[]; ops: PatchOp[] }> = [];
+let rejectNextPatch = false;
 const foveaBridge = {
   // Faithful stand-in for preload: opaque pass-through of WIRE-ENCODED strings.
   readStore: (path: string[], fb: string) => main.read(clientWc, path, fb),
   readStoreOnce: (path: string[], fb: string) => main.readOnce(path, fb),
   patchStore: (path: string[], ops: string) => {
     patchCalls.push({ path, ops: wireDecode<PatchOp[]>(ops) });
-    return main.patch(clientWc, path, ops).then(() => undefined);
+    if (rejectNextPatch) {
+      rejectNextPatch = false;
+      return Promise.reject(new Error("disk full"));
+    }
+    return main.patch(clientWc, path, ops);
   },
   clearStore: (path: string[]) => main.clear(clientWc, path),
   listStore: (path: string[]) => main.list(path),
@@ -153,5 +158,36 @@ describe("renderer Store client", () => {
     expect(Array.from(revived)).toEqual([1.5, -2.25, 3, 4]);
     expect(revived.shape).toEqual([2, 2]);
     expect(revived.channels).toBe(1);
+  });
+
+  it("a rejected patch reverts the window to the authority's document", async () => {
+    await main.patch(otherWc, ["c-reject"], wireEncode([{ key: "a", value: 1 }]));
+    const doc = await Store.open<Record<string, unknown>>(["c-reject"], {} as any);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    rejectNextPatch = true;
+    (doc as any).a = 2;
+    await flush();
+    await flush();
+    expect(doc.a).toBe(1);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+    patchCalls.length = 0;
+    (doc as any).a = 3;
+    await flush();
+    expect(patchCalls).toEqual([{ path: ["c-reject"], ops: [{ key: "a", value: 3 }] }]);
+  });
+
+  it("adopts the merged document main returns", async () => {
+    const doc = await Store.open<Record<string, unknown>>(["c-merge"], {} as any);
+    // A change the window never saw: main's broadcast to it was lost.
+    await fs.write(["c-merge"], { other: 7 });
+    const fresh = new StoreMain(() => {}, fs);
+    const original = foveaBridge.patchStore;
+    foveaBridge.patchStore = (path: string[], ops: string) => fresh.patch(otherWc, path, ops);
+    (doc as any).mine = 1;
+    await flush();
+    await flush();
+    foveaBridge.patchStore = original;
+    expect({ ...doc }).toEqual({ other: 7, mine: 1 });
   });
 });

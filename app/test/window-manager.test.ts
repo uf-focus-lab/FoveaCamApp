@@ -149,7 +149,7 @@ describe("WindowManager", () => {
     old.maximized = true;
     const debug = manager.openDebug("manual-control", old, "capture");
     const viewer = manager.openViewer("/saved.fcap");
-    await manager.resetApp(old, async (writers) => {
+    await manager.replaceApp(old, async (writers) => {
       expect(drain).toHaveBeenCalledOnce();
       expect(writers).toEqual([old, debug]);
       expect(writers.every((writer) => writer.isDestroyed())).toBe(true);
@@ -171,7 +171,7 @@ describe("WindowManager", () => {
     const { manager, spawned } = harness({ ok: false, reason: "Recording is active" });
     await manager.openApp("mirror-link");
     const clear = vi.fn(async () => {});
-    await expect(manager.resetApp(spawned[0], clear)).rejects.toThrow("Recording is active");
+    await expect(manager.replaceApp(spawned[0], clear)).rejects.toThrow("Recording is active");
     expect(clear).not.toHaveBeenCalled();
     expect(manager.appWindow()).toBe(spawned[0]);
     expect(manager.isSwitchingApp()).toBe(false);
@@ -708,5 +708,43 @@ describe("stable window identity", () => {
     manager.openViewer("/tmp/x.fovea");
     const ids = manager.open().map((w) => w.windowId);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe("WindowManager — quit and restart", () => {
+  it("a switch whose drain settles during quit spawns nothing", async () => {
+    let release!: (r: DrainResult) => void;
+    const { manager, spawned } = harness(() => new Promise<DrainResult>((r) => (release = r)));
+    await manager.openApp("manual-control");
+    const switching = manager.openApp("mirror-link");
+    await Promise.resolve();
+    manager.markQuitting();
+    release({ ok: true });
+    await switching;
+    expect(spawned.filter((w) => w.appId === "mirror-link")).toEqual([]);
+  });
+
+  it("refuses every new window once quitting", async () => {
+    const { manager, spawned } = harness();
+    manager.markQuitting();
+    expect(manager.openViewer("/done.fcap")).toBeNull();
+    expect(manager.ensureWelcome()).toBeNull();
+    await manager.openApp("manual-control");
+    expect(spawned).toEqual([]);
+  });
+
+  it("restarts a crashed app in place without clearing preferences", async () => {
+    const { manager, spawned, drain } = harness();
+    await manager.openApp("mirror-link");
+    const old = spawned[0] as FakeWindow;
+    old.maximized = true;
+    await manager.replaceApp(old);
+    const fresh = manager.appWindow() as FakeWindow;
+    expect(fresh).not.toBe(old);
+    expect(old.isDestroyed()).toBe(true);
+    expect(fresh.desc).toMatchObject({ appId: "mirror-link", maximized: true });
+    expect(fresh.desc.resetLocalPreferences).toBeUndefined();
+    expect(drain).toHaveBeenCalledOnce();
+    expect(spawned.map((w) => w.class)).not.toContain("welcome");
   });
 });

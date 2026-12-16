@@ -8,7 +8,7 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import VisitSlider from "./VisitSlider.vue";
 import { programTiming } from "./planner/schedule";
-import { ROLLING_LIMITS } from "./planner/rig";
+import { ROLLING_LIMITS } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 import type { MirrorLoop, MultiFoveaContract } from "./contract";
 import type { GalleryTarget } from "./gallery";

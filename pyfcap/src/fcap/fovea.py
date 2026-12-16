@@ -42,7 +42,7 @@ from mcap.reader import NonSeekingReader, SeekingReader
 from mcap.records import Channel, Message
 
 from .dtypes import decode_payload, significant_bits, to_display
-from .schema import TELEMETRY_TOPIC
+from .schema import RAW_FRAME_MESSAGE_ENCODING, TELEMETRY_TOPIC
 
 
 @dataclass(frozen=True)
@@ -55,6 +55,7 @@ class StreamInfo:
     channels: int
     pixel_format: str
     significant_bits: int
+    stride: int = 0
 
 
 class XY(NamedTuple):
@@ -83,9 +84,8 @@ class FoveaFrame:
     @property
     def raw(self) -> np.ndarray:
         """Decoded frame — 12p payloads unpacked to uint16, else zero-copy."""
-        return decode_payload(
-            self.data, self.stream.dtype, self.stream.shape, self.stream.pixel_format
-        )
+        s = self.stream
+        return decode_payload(self.data, s.dtype, s.shape, s.pixel_format, s.stride)
 
     @property
     def display(self) -> np.ndarray:
@@ -153,7 +153,12 @@ def _stream_info(channel: Channel) -> StreamInfo:
         channels=int(meta.get("channels", "1")),
         pixel_format=fmt,
         significant_bits=int(meta.get("significantBits", "0")) or significant_bits(fmt),
+        stride=int(meta.get("stride", "0") or 0),
     )
+
+
+def _is_frame_channel(channel: Channel) -> bool:
+    return channel.message_encoding == RAW_FRAME_MESSAGE_ENCODING
 
 
 class FoveaReader:
@@ -204,7 +209,7 @@ class FoveaReader:
                 raise McapError("no summary section (footerless file?)")
             self._seeking = reader
             for channel in summary.channels.values():
-                if channel.topic != TELEMETRY_TOPIC:
+                if _is_frame_channel(channel):
                     self.streams[channel.topic] = _stream_info(channel)
             for metadata in reader.iter_metadata():
                 if metadata.name.startswith("fovea:"):
@@ -238,7 +243,7 @@ class FoveaReader:
             _schema, channel, message = schema_channel_message
             if channel.topic == TELEMETRY_TOPIC:
                 self._note_telemetry(message.data)
-            else:
+            elif _is_frame_channel(channel):
                 self.streams.setdefault(channel.topic, _stream_info(channel))
                 self._recovered.append((channel, message))
         # parity with the indexed path: yield in log-time order
@@ -297,10 +302,8 @@ class FoveaReader:
                 if stream is None or channel.topic == stream:
                     yield self._frame(channel.topic, message)
             return
-        topics = None if stream is None else [stream]
+        topics = list(self.streams) if stream is None else [stream]
         for _schema, channel, message in self._seeking.iter_messages(topics=topics):
-            if channel.topic == TELEMETRY_TOPIC:
-                continue
             yield self._frame(channel.topic, message)
 
     def frames(self, stream: str | None = None) -> list[FoveaFrame]:
@@ -364,6 +367,8 @@ class FoveaReader:
                             # evict oldest to stay bounded (dict is insertion-
                             # ordered).
                             pending.pop(next(iter(pending)))
+                    continue
+                if not _is_frame_channel(channel):
                     continue
                 info = self.streams.get(channel.topic)
                 if info is None:

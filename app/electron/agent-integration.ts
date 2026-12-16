@@ -26,9 +26,6 @@ export function agentCliStartup(argv: string[]): { agent: AgentEnableOptions; li
   };
 }
 
-export function agentCliOptions(argv: string[]): AgentEnableOptions | null {
-  return agentCliStartup(argv)?.agent ?? null;
-}
 export function withoutAgentCliOptions(argv: string[]): string[] {
   return argv.filter(a => a !== "--agent-api" && !a.startsWith("--agent-api-"));
 }

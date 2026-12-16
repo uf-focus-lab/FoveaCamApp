@@ -25,7 +25,7 @@ export function startPixelPump(init: VisionInit, workerPath: string, options: Pi
     const role = params.roles?.[input.role];
     enabled = !!params.enabled && (!params.roles || !!role?.enabled);
     return JSON.stringify([enabled, role?.scanMode ?? params.scanMode ?? "ring",
-      role?.profileRevision, role?.imageRevision, role?.targetSlot, role?.algorithm]);
+      role?.profileRevision, role?.algorithm]);
   };
   let key = context();
   const workerData: { pixelIngress: PixelIngressInit } = {

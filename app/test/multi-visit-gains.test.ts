@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it } from "vitest";
 import { checkGains, foveaGains, RollingGains } from "@modules/multi-fovea/planner/gains";
-import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
+import type { Target, TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import type { CameraLease } from "@orchestrator/registry";
 
 function mockCamera(initialGain: number, initialAuto = false) {
@@ -27,9 +27,11 @@ function mockCamera(initialGain: number, initialAuto = false) {
   return { lease: { camera, reconfigure: async (fn: () => void) => fn() } as unknown as CameraLease, writes };
 }
 
-function gainTarget(id: string, eyes: TargetDefinition["eyes"], left?: number, right = 0): TargetDefinition {
+type Editable = TargetDefinition & Pick<Target, "revision" | "enabledSince" | "generation">;
+
+function gainTarget(id: string, eyes: TargetDefinition["eyes"], left?: number, right = 0): Editable {
   return {
-    id, label: id, eyes, enabled: true, distanceMm: null,
+    id, label: id, eyes, enabled: true, distanceMm: null, revision: 1, enabledSince: 1, generation: 1,
     camera: left === undefined ? undefined : { linked: false, L: { gainDb: left }, R: { gainDb: right } },
     location: { kind: "fixed", angle: { x: 0, y: 0 } },
     program: { kind: "object", exposureUs: 2_000 },
@@ -92,4 +94,46 @@ it("pins automatic targets to the physical floor and learns only later visits' d
   expect(gains.forVisit(auto).L?.digitalGainDb).toBeCloseTo(20 * Math.log10(2));
   expect(left.writes).toEqual(["Off", 0]);
   expect(first.digitalGainDb).toBe(0);
+});
+
+it("keeps a learned automatic gain across edits of the same target and forgets it on removal or re-enable", async () => {
+  const left = mockCamera(4);
+  const right = mockCamera(8);
+  const leases = { L: left.lease, R: right.lease };
+  const gains = new RollingGains(leases, foveaGains(leases));
+  const auto = gainTarget("auto", "L", 12);
+  auto.camera!.L.autoGain = true;
+  await gains.apply(gains.minimum([auto]));
+  expect(gains.observe(auto, "L", 10_000, gains.forVisit(auto).L!, 0.35)).toBe(true);
+  const learned = gains.forVisit(auto).L!.requestedGainDb;
+  expect(learned).toBeCloseTo(20 * Math.log10(2));
+
+  const edited = { ...auto, revision: 2, program: { kind: "object" as const, exposureUs: 3_000 } };
+  expect(gains.minimum([edited])).toEqual({ L: 0 });
+  expect(gains.forVisit(edited).L!.requestedGainDb).toBe(learned);
+
+  const reenabled = { ...edited, revision: 4, enabledSince: 4 };
+  expect(gains.forVisit(reenabled).L!.requestedGainDb).toBe(0);
+
+  gains.minimum([]);
+  expect(gains.forVisit(edited).L!.requestedGainDb).toBe(0);
+});
+
+it("honours a manual gain after auto and relearns when auto returns", async () => {
+  const left = mockCamera(4);
+  const right = mockCamera(8);
+  const leases = { L: left.lease, R: right.lease };
+  const gains = new RollingGains(leases, foveaGains(leases));
+  const auto = gainTarget("auto", "L", 12);
+  auto.camera!.L.autoGain = true;
+  await gains.apply(gains.minimum([auto]));
+  expect(gains.observe(auto, "L", 10_000, gains.forVisit(auto).L!, 0.35)).toBe(true);
+
+  const manual = { ...auto, revision: 2, camera: { ...auto.camera!, L: { gainDb: 5 } } };
+  await gains.apply(gains.minimum([manual]));
+  expect(gains.forVisit(manual).L).toMatchObject({ requestedGainDb: 5, digitalGainDb: 0 });
+
+  const again = { ...manual, revision: 3, camera: { ...manual.camera, L: { gainDb: 5, autoGain: true } } };
+  expect(gains.minimum([again])).toEqual({ L: 0 });
+  expect(gains.forVisit(again).L!.requestedGainDb).toBe(0);
 });

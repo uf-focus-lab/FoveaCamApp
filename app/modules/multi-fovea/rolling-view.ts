@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Mat } from "core/Vision";
-import { ROLLING_LIMITS } from "./planner/rig";
+import { ROLLING_LIMITS } from "./planner/defaults";
 import { clipToField, inField, reach, type RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
 type Eyes = TargetDefinition["eyes"];

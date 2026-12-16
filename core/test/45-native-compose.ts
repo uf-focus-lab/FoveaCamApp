@@ -5,9 +5,8 @@
 // -------------------------------------------------------
 //
 // Native compose brick + controller pos_in sink — NO hardware. Proves:
-//   1. COMPOSE CONFORMANCE — shared vectors (docs/schema/codec/
-//      compose-vectors.json, generated from the JS composeVolts
-//      reference): rebase + a piped prediction tick reproduce
+//   1. COMPOSE CONFORMANCE — pinned vectors (docs/schema/codec/
+//      compose-vectors.json): rebase + a piped prediction tick reproduce
 //      V = V_pid + J·(p_pred − p_meas); feedForward=false and a coasted miss
 //      hold the baseline; every rebase emits the baseline FLOOR.
 //   2. GATE — the native stream-update gate replicates the JS
@@ -185,7 +184,7 @@ const fixture = JSON.parse(
   src.release();
   compose.release();
   console.log(
-    `45-native-compose: conformance OK — ${fixture.vectors.length} vectors match the JS composeVolts reference (floor + tick).`,
+    `45-native-compose: conformance OK — ${fixture.vectors.length} vectors match the pinned expectations (floor + tick).`,
   );
 }
 

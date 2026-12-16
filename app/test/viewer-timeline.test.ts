@@ -10,9 +10,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  activeChannels,
   autoPack,
-  composeTiles,
   composeTileSlots,
   decodeSet,
   detectMaster,
@@ -23,7 +21,6 @@ import {
   insertBlockAt,
   layoutMismatch,
   moveBlock,
-  nsAtClientX,
   reconcileLayout,
   reconcileTileOrder,
   sideOf,
@@ -163,45 +160,6 @@ function pairModes(
   return m;
 }
 
-describe("composeTiles (Z order → tile order)", () => {
-  const pairs = detectPairs(["left-cam", "right-cam"]);
-
-  it("keeps master-first, top→bottom order for singles", () => {
-    const tiles = composeTiles(["center", "aux"], new Map());
-    expect(tiles.map((t) => (t.kind === "single" ? t.channel : ""))).toEqual([
-      "center",
-      "aux",
-    ]);
-  });
-
-  it("disabled 3D mode → two independent tiles", () => {
-    const tiles = composeTiles(["left-cam", "right-cam"], pairModes(pairs, {}));
-    expect(tiles.map((t) => t.kind)).toEqual(["single", "single"]);
-  });
-
-  it("anaglyph collapses the pair to ONE tile at the higher (earlier) position", () => {
-    const tiles = composeTiles(
-      ["center", "left-cam", "right-cam"],
-      pairModes(pairs, { cam: "anaglyph" }),
-    );
-    expect(tiles).toHaveLength(2);
-    expect(tiles[0]).toMatchObject({ kind: "single", channel: "center" });
-    expect(tiles[1]).toMatchObject({ kind: "pair", mode: "anaglyph" });
-    expect((tiles[1] as { channels: string[] }).channels).toEqual(["left-cam", "right-cam"]);
-  });
-
-  it("left-only renders one tile decoding only the left side", () => {
-    const tiles = composeTiles(
-      ["left-cam", "right-cam"],
-      pairModes(pairs, { cam: "left-only" }),
-    );
-    expect(tiles).toHaveLength(1);
-    expect(tiles[0]).toMatchObject({ kind: "pair", mode: "left-only" });
-    expect((tiles[0] as { channels: string[] }).channels).toEqual(["left-cam"]);
-  });
-});
-
-// ---- enabled / decode set -------------------------------------------------
 
 describe("decodeSet (enabled-set worker protocol shape)", () => {
   const pairs = detectPairs(["left-cam", "right-cam"]);
@@ -240,22 +198,6 @@ describe("decodeSet (enabled-set worker protocol shape)", () => {
     expect(decodeSet(chans, global("left-only"))).toEqual(["left-cam", "left-eye"]);
     expect(decodeSet(chans, global("right-only"))).toEqual(["right-cam", "right-eye"]);
     expect(decodeSet(chans, global("anaglyph"))).toEqual(chans.slice().sort());
-  });
-});
-
-// ---- active channels ------------------------------------------------------
-
-describe("activeChannels", () => {
-  const blocks = [b("center", 0, 300), b("left", 0, 100), b("aux", 200, 300)];
-  const rows = [["center"], ["left", "aux"]];
-
-  it("returns Z-ordered channels whose block spans the playhead and are enabled", () => {
-    const enabled = new Set(["center", "left", "aux"]);
-    expect(activeChannels(rows, blocks, 50, enabled)).toEqual(["center", "left"]);
-    expect(activeChannels(rows, blocks, 250, enabled)).toEqual(["center", "aux"]);
-  });
-  it("excludes disabled channels", () => {
-    expect(activeChannels(rows, blocks, 50, new Set(["center"]))).toEqual(["center"]);
   });
 });
 
@@ -299,31 +241,6 @@ describe("reconcileLayout / layoutMismatch", () => {
   it("drops absent channels and appends present-but-missing ones", () => {
     const next = reconcileLayout([["center"], ["gone"]], ["center", "added"]);
     expect(next).toEqual([["center"], ["added"]]);
-  });
-});
-
-// ---- playhead ⟷ time mapping ------------------------
-
-describe("nsAtClientX", () => {
-  // A 200px-wide track area at left=100 over a 10 s (10e9 ns) recording.
-  const L = 100;
-  const W = 200;
-  const D = 10e9;
-
-  it("maps the pointer fraction across the track width to ns", () => {
-    expect(nsAtClientX(100, L, W, D)).toBe(0); // left edge
-    expect(nsAtClientX(200, L, W, D)).toBe(5e9); // halfway → 5 s
-    expect(nsAtClientX(300, L, W, D)).toBe(10e9); // right edge → duration
-  });
-
-  it("clamps before the left edge to 0 and past the right edge to duration", () => {
-    expect(nsAtClientX(0, L, W, D)).toBe(0); // well left of the strip
-    expect(nsAtClientX(9999, L, W, D)).toBe(D); // well right of the strip
-  });
-
-  it("degenerate geometry (zero width / zero duration) → 0", () => {
-    expect(nsAtClientX(150, L, 0, D)).toBe(0);
-    expect(nsAtClientX(150, L, W, 0)).toBe(0);
   });
 });
 

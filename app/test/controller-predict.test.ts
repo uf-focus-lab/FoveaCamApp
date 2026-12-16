@@ -44,6 +44,7 @@ vi.mock("core/Controller", () => {
 vi.mock("serialport", () => ({ SerialPort: { list: vi.fn(async () => []) } }));
 
 import { Controller } from "@orchestrator/controller";
+import { channels, volt2dac } from "@lib/controller-codec";
 
 describe("Controller.predictVolts", () => {
   it("equals the awaited actuate() readback decode (firmware echoes channels)", async () => {
@@ -71,5 +72,14 @@ describe("Controller.predictVolts", () => {
     expect(ctrl.pos.left).toEqual(predicted.left);
     expect(ctrl.pos.right).toEqual(predicted.right);
     ctrl.release();
+  });
+});
+
+describe("controller codec", () => {
+  it("refuses a non-finite voltage instead of writing a rail", () => {
+    expect(() => volt2dac(Number.NaN)).toThrow(RangeError);
+    expect(() => channels({ x: Number.NaN, y: 0 }, 100, 170)).toThrow(RangeError);
+    expect(() => channels({ x: 0, y: Number.POSITIVE_INFINITY }, 100, 170)).toThrow(RangeError);
+    expect(channels({ x: 0, y: 0 }, 100, 170)).toEqual([32767, 32767, 32767, 32767]);
   });
 });

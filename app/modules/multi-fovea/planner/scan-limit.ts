@@ -5,7 +5,8 @@ import { verticalScanFov } from "@modules/mirror-link/amplitude";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ } from "../contract";
 import type { VisitRig } from "./loop";
 import { clipToField, reach, type RollingField } from "./field";
-import { ROLLING_LIMITS, type Eye, type RollingScanDefaults } from "./rig";
+import { ROLLING_LIMITS, type RollingScanDefaults } from "./defaults";
+import type { Eye } from "./rig";
 import { visitOffset, type VisitScan } from "./scan";
 import type { TargetDefinition } from "./targets";
 

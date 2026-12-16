@@ -219,7 +219,7 @@ export type SystemContract = typeof system;
 
 /**
  * MEMS mirror controller (serial). A global singleton — the orchestrator owns
- * the serial device; renderers connect/enable/actuate via commands and read
+ * the serial device; renderers connect and enable via commands and read
  * status via telemetry. The session stays idle until `connect` is commanded
  * (the title-bar `Controller.vue`, a thin client over this session, connects on
  * mount).
@@ -254,15 +254,6 @@ export type TrajectoryStat = {
   latenessExact: boolean;
   /** Position-input pushes held locally while the trajectory owned the DAC. */
   heldPushes: number;
-  /** Successful `replace()` swaps since open (phase-continuous re-shapes
-   *  while running, plain re-uploads from `ready`). */
-  reuploads: number;
-  /** How the last RUNNING swap went: `atomic` = the firmware 2.2.1 in-place
-   *  START (no HOLD; a marker is never doubled, and one moved before the swap
-   *  phase first fires next cycle), `stop-start` = the STOP + START pair
-   *  (older firmware, or the atomic START REJected "already running" — any
-   *  other REJ swaps nothing); null before one. */
-  lastSwap: "atomic" | "stop-start" | null;
 };
 
 export const controller = defineContract({
@@ -270,6 +261,8 @@ export const controller = defineContract({
   telemetry: {
     connected: false as boolean,
     pending: false as boolean,
+    /** The drivers may be energized: from the moment ENABLE is sent until a
+     *  DISABLE is acknowledged. */
     enabled: false as boolean,
     // Firmware exposes the System::Reset MEMS recovery type (>= 2.1.0) —
     // gates the title-bar "Recover mirror" button. False while disconnected
@@ -318,17 +311,16 @@ export const controller = defineContract({
      * Does not connect, activate, enable, or change controller settings. */
     getInfo: cmd<void, string>(),
     disconnect: cmd(),
+    /** Allow the mirror drivers to energize; they switch on while an
+     *  actuation path (pose, native, trajectory or visit) holds them. */
     enable: cmd(),
+    /** Disable the mirror drivers and keep them off until `enable`. Rejects
+     *  when the controller does not acknowledge the disable. */
     disable: cmd(),
     /** Re-initialize the MEMS DACs without dropping the session — sends
      *  System::Reset(MEMS). Resolves on ACK, rejects on REJ (firmware REJs
      *  when disabled / below v2.1.0). */
     recoverMems: cmd(),
-    actuate: cmd<
-      { left?: Pos; right?: Pos; settleTime?: number },
-      { left: Pos; right: Pos; completeTime: number }
-    >(),
-    trigger: cmd<number>(),
     setBias: cmd<number, number>(),
     setLPF: cmd<number, number>(),
   },

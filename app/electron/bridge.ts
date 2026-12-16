@@ -87,6 +87,8 @@ export interface FoveaBridge {
   openAppWindow(appId: string): void;
   /** Reset the requesting app window's preferences and reopen it. */
   resetSubApp(): Promise<void>;
+  /** Replace this app window and its dead instance with fresh ones. */
+  restartApp(): Promise<void>;
   /** One-shot startup instruction issued to a replacement app renderer. */
   consumeLocalPreferenceReset(): Promise<boolean>;
   /** Open a projection window (split-pane viewer) seeded with ONE pane. `pane`
@@ -193,16 +195,16 @@ export interface FoveaBridge {
    *  an orchestrator-internal session's — arrives via `onStoreChanged`.
    *  Values cross the wire CODEC-ENCODED (wireEncode/wireDecode strings —
    *  structured clone strips a Mat's attached `shape`; store-codec framing). */
-  readStore<T>(path: string[], fallback: string): Promise<T>;
+  readStore(path: string[], fallback: string): Promise<string>;
   /** One-shot read WITHOUT subscribing (`Store.read`) — the enumeration
    *  primitive (calibration-data manager reads many docs for metadata).
    *  Wire-encoded like `readStore`. */
-  readStoreOnce<T>(path: string[], fallback: string): Promise<T>;
+  readStoreOnce(path: string[], fallback: string): Promise<string>;
   /** Apply a key-level PATCH (set/delete per top-level key, or a whole replace)
    *  to a config document. Main merges + persists + broadcasts to every OTHER
    *  subscriber, so concurrent writers to different keys both survive. `ops` is
-   *  a wire-encoded PatchOp[]. */
-  patchStore(path: string[], ops: string): Promise<void>;
+   *  a wire-encoded PatchOp[]. Resolves to the merged document, wire-encoded. */
+  patchStore(path: string[], ops: string): Promise<string>;
   /** Delete a config document (`Store.clear`). */
   clearStore(path: string[]): Promise<void>;
   /** List entry names under a config store directory (`Store.list`). */
@@ -217,19 +219,12 @@ export interface FoveaBridge {
    *  file, `shell.trashItem`s it, then clears the doc from the authority cache +
    *  broadcasts. A no-op when the file is already gone. */
   trashStoreDoc(path: string[]): Promise<void>;
-  // ---- JSON import/export dialogs + files (calibration records) -------------
-  /** System save dialog for a JSON export (calibration record / device-config
-   *  bundle). `defaultName` is the suggested basename (no extension). Resolves
-   *  to the chosen absolute path (`.json` enforced), or null when cancelled. */
-  showJsonSaveDialog(defaultName: string): Promise<string | null>;
-  /** System open dialog for a JSON import. Resolves to the chosen absolute path,
-   *  or null when cancelled. */
-  showJsonOpenDialog(): Promise<string | null>;
-  /** Write UTF-8 text to an absolute path (the JSON export sink). */
-  writeTextFile(path: string, content: string): Promise<void>;
-  /** Read UTF-8 text from an absolute path, or null when absent/unreadable (the
-   *  JSON import source). */
-  readTextFile(path: string): Promise<string | null>;
+  // ---- JSON import/export (calibration records) ----------------------------
+  /** Save dialog, then write `text` to the chosen `.json` file. False when
+   *  cancelled. `defaultName` is the suggested basename (no extension). */
+  exportJson(defaultName: string, text: string): Promise<boolean>;
+  /** Open dialog, then the chosen file's text; null when cancelled. */
+  importJson(): Promise<string | null>;
 }
 
 // ---- Typed IPC channel registry -------------------------------------------
@@ -247,6 +242,7 @@ export interface FoveaBridge {
 /** Request→response channels (`ipcRenderer.invoke` ↔ `ipcMain.handle`). */
 export interface InvokeChannels {
   "window:reset-sub-app": { args: []; ret: void };
+  "window:restart-app": { args: []; ret: void };
   "window:consume-local-preference-reset": { args: []; ret: boolean };
   "agent:status": { args: []; ret: AgentStatus };
   "agent:enable": { args: [AgentEnableOptions]; ret: AgentStatus };
@@ -293,14 +289,8 @@ export interface InvokeChannels {
   /** Move a store doc's backing file to the OS trash + clear the cache. */
   "store:trash": { args: [path: string[]]; ret: void };
   // ---- JSON import/export (calibration records) ----------------------------
-  /** JSON export save dialog → chosen path (`.json`) or null (cancelled). */
-  "dialog:save-json": { args: [defaultName: string]; ret: string | null };
-  /** JSON import open dialog → chosen path or null (cancelled). */
-  "dialog:open-json": { args: []; ret: string | null };
-  /** Write UTF-8 text to an absolute path. */
-  "fs:write-text": { args: [path: string, content: string]; ret: void };
-  /** Read UTF-8 text from an absolute path (null when absent/unreadable). */
-  "fs:read-text": { args: [path: string]; ret: string | null };
+  "dialog:export-json": { args: [defaultName: string, text: string]; ret: boolean };
+  "dialog:import-json": { args: []; ret: string | null };
 }
 
 /** Fire-and-forget renderer→main signals (`ipcRenderer.send` ↔ `ipcMain.on`).

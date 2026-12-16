@@ -24,24 +24,24 @@ const data = computed(() => {
         <slot></slot>
       </div>
     </div>
-    <template v-if="data">
-      <PreviewMetaItem
-        v-for="[k, v] of Object.entries(data)"
-        :key="k"
-        :value="v"
-      ></PreviewMetaItem>
-    </template>
-    <template v-else>
-      <span class="error">Invalid Meta Data</span>
-    </template>
+    <div v-if="data" class="grid">
+      <PreviewMetaItem v-for="[k, v] of Object.entries(data)" :key="k" :name="k" :value="v" />
+    </div>
+    <span v-else class="error" title="Metadata is not serializable">—</span>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .meta {
-  border: 1px solid #ccc;
-  border-radius: 4px;
   padding: 8px;
+  border-bottom: 1px solid var(--tint-3);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 1ch;
+  font-size: 0.85em;
 }
 
 .header {

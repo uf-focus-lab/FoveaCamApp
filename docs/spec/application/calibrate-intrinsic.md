@@ -12,8 +12,9 @@ Two calibration-target detectors, restarted on any of `method`/`pattern_size`/
 
 - **CHECKER** runs in the `checker` vision worker (off the JS event loop) on the
   registry's shared RGBA8 preview (converted to grayscale in the kernel). It posts the
-  corner points + the gray frame; main retains the gray for `cornerSubPix` /
-  `calibrateCamera` at capture time.
+  corner points + the gray frame. A capture runs `cornerSubPix` at once and keeps only
+  the refined corners and the thumbnail; `calibrateNow` solves from the stored points. A
+  capture whose camera selection changed meanwhile is dropped.
 - **MARKER** can't use the shared preview: `MarkerDetector` consumes a raw
   `Frame`/`Stream<Frame>`, not a `Mat`. Following the concurrent-raw-stream precedent
   (core's `Sub::Queue` gives each iterator its own bounded backlog), marker detection

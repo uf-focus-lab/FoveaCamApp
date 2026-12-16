@@ -68,7 +68,7 @@ import {
 } from "./contract";
 
 type Sample = { img_points: Point2d[]; obj_points: Point3d[] };
-type Record_ = { gray: Mat<Uint8Array>; samples: Sample[]; thumb: RecordThumb };
+type Record_ = { samples: Sample[]; thumb: RecordThumb };
 
 const CAMERA_UNAVAILABLE =
   "Camera unavailable — held by another app or not connected";
@@ -137,12 +137,14 @@ export default function calibrateIntrinsicSession(
 
     let activeInfo: CameraInfo | null = null;
     let activeLease: CameraLease | null = null;
-    let previewDisposer: (() => void) | null = null;
     // Selection GENERATION: bumped by every select AND every deselect, so any
     // code holding a captured `gen` across an await can detect it was
     // superseded (a second select won, or the session idled) and unwind
     // instead of installing stale resources.
     let selectGen = 0;
+    // The in-flight select's lease retry; deselect aborts and awaits it so a
+    // drain never resolves while a lease is still being acquired.
+    let acquiring: { abort: AbortController; lease: Promise<CameraLease | null> } | null = null;
     // One solve at a time: re-entry guard + busy() coverage so the drain path
     // refuses to force-idle mid-solve.
     let calibrating = false;
@@ -479,7 +481,15 @@ export default function calibrateIntrinsicSession(
         { id: "detection", label: "Starting detection" },
       ]);
       monitor.start("lease");
-      const lease = await retryUntil(() => acquire(serial));
+      const abort = new AbortController();
+      const pending = { abort, lease: retryUntil(() => acquire(serial), { signal: abort.signal }) };
+      acquiring = pending;
+      let lease: CameraLease | null;
+      try {
+        lease = await pending.lease;
+      } finally {
+        if (acquiring === pending) acquiring = null;
+      }
       // Supersede guard: a second select or a deselect/idle won while the
       // bounded lease retry ran — release the late lease instead of installing
       // it (a stray lease wedges the camera until restart). `monitor.complete()`
@@ -535,6 +545,10 @@ export default function calibrateIntrinsicSession(
       // Supersede any in-flight select: its post-await guard sees the bump and
       // releases the lease it was still acquiring.
       selectGen++;
+      if (acquiring) {
+        acquiring.abort.abort();
+        await acquiring.lease.catch(() => {});
+      }
       // Finalize an in-flight recording before the lease releases (the recorder
       // drains + releases its raw pipe while the camera is still leased).
       await recording.stop();
@@ -546,8 +560,6 @@ export default function calibrateIntrinsicSession(
         captureHelper = null;
         s.telemetry({ capture_meta: {} });
       }
-      previewDisposer?.();
-      previewDisposer = null;
       stopRateTimer();
       stopCheckerWorker();
       stopMarkerTask();
@@ -561,22 +573,30 @@ export default function calibrateIntrinsicSession(
       s.telemetry({ detection: null, size: { width: 0, height: 0 }, lastRms: null });
     }
 
-    /** Commit one captured (gray, samples) pair as a record + its preview
-     *  thumbnail, then republish the records list. */
-    async function pushRecord(gray: Mat<Uint8Array>, samples: Sample[]): Promise<void> {
+    /** Refine the captured corners on `gray` and commit them with a preview
+     *  thumbnail; the gray frame is not retained. Dropped when the selection
+     *  changed meanwhile. */
+    async function pushRecord(gray: Mat<Uint8Array>, samples: Sample[], gen: number): Promise<void> {
+      const refined = await Promise.all(
+        samples.map(async (sm) => ({ ...sm, img_points: await cornerSubPix(gray, sm.img_points) })),
+      );
       const thumb = await makeThumb(gray, recordSeq++);
-      records.push({ gray, samples, thumb });
+      if (gen !== selectGen) return;
+      records.push({ samples: refined, thumb });
       publishRecords();
     }
 
     async function capture(): Promise<void> {
+      const gen = selectGen;
       if (s.state.method === "CHECKER") {
         const d = latestChecker;
         if (!d) return;
         latestChecker = null;
-        await pushRecord(d.gray, [
-          { img_points: d.img_points, obj_points: checkerObjPoints(s.state.pattern_size) },
-        ]);
+        await pushRecord(
+          d.gray,
+          [{ img_points: d.img_points, obj_points: checkerObjPoints(s.state.pattern_size) }],
+          gen,
+        );
       } else {
         const d = latestMarker;
         const detector = markerDetector;
@@ -599,7 +619,7 @@ export default function calibrateIntrinsicSession(
         // Refuse a ZERO-SAMPLE record: an empty detection set would commit a
         // thumbnail that contributes nothing and later trips the solve.
         if (samples.length === 0) return;
-        await pushRecord(gray, samples);
+        await pushRecord(gray, samples, gen);
       }
     }
 
@@ -645,9 +665,8 @@ export default function calibrateIntrinsicSession(
       calibrating = true;
       s.telemetry({ busy: true });
       try {
-        const flat = snapshot.flatMap((r) => r.samples.map((sm) => ({ ...sm, gray: r.gray })));
-        const img_points = await Promise.all(flat.map((sm) => cornerSubPix(sm.gray, sm.img_points)));
-        if (superseded()) return discard();
+        const flat = snapshot.flatMap((r) => r.samples);
+        const img_points = flat.map((sm) => sm.img_points);
         const obj_points = flat.map((sm) => sm.obj_points);
         const result: CameraCalibration = await calibrateCamera(size, img_points, obj_points);
         if (superseded()) return discard();
@@ -748,9 +767,7 @@ export default function calibrateIntrinsicSession(
         // native, so a downscale change never invalidates samples.
         scale: () => restartDetection(true),
       },
-      idle() {
-        void deselect();
-      },
+      idle: deselect,
       busy() {
         if (calibrating) return "calibration solve in progress";
         if (captureHelper?.capturing) return "capture in progress";

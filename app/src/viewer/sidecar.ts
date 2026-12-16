@@ -62,29 +62,10 @@ export const MIN_SPLIT = 0.15;
 export const MAX_SPLIT = 0.92;
 export const COLLAPSED_SPLIT = 0; // sentinel: timeline drawer collapsed
 export const DEFAULT_SPLIT = 0.5;
-/** Legacy px tile-width bounds, replaced by the fraction-based split in
- *  `tile-split.ts`. No longer written to the sidecar and no longer read, but
- *  kept EXPORTED because other modules still import them. */
-export const MIN_TILE_WIDTH = 120;
-export const MAX_TILE_WIDTH = 900;
-export const DEFAULT_TILE_WIDTH = 320;
 /** Property-panel width bounds. */
 export const MIN_PANEL_WIDTH = 220;
 export const MAX_PANEL_WIDTH = 560;
 export const DEFAULT_PANEL_WIDTH = 300;
-
-export function defaultSidecar(): SidecarState {
-  return {
-    v: SIDECAR_VERSION,
-    tracks: [],
-    disabled: [],
-    threeD: "disabled",
-    split: DEFAULT_SPLIT,
-    playheadNs: 0,
-    panelOpen: false,
-    panelWidth: DEFAULT_PANEL_WIDTH,
-  };
-}
 
 function clampPanelWidth(n: unknown): number {
   if (typeof n !== "number" || !Number.isFinite(n)) return DEFAULT_PANEL_WIDTH;
@@ -219,13 +200,6 @@ export function classifySidecar(text: string | null | undefined): SidecarLoad {
   const o = parsed as Record<string, unknown>;
   if (o.v !== SIDECAR_VERSION) return { status: "corrupt" }; // version skew
   return { status: "ok", state: coerceValid(o) };
-}
-
-/** Convenience for callers that only want a best-effort state (absent/corrupt
- *  → defaults). Never throws. */
-export function parseSidecar(text: string | null | undefined): SidecarState {
-  const load = classifySidecar(text);
-  return load.status === "ok" ? load.state : defaultSidecar();
 }
 
 export function serializeSidecar(state: SidecarState): string {

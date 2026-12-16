@@ -3,6 +3,7 @@
 
 import type { Point2d } from "core/Geometry";
 import { normalizeAxisDeg } from "@modules/mirror-link/scan";
+import { MAX_TRACK_AGE_US } from "./defaults";
 import type { Target } from "./targets";
 
 export type Observation = {
@@ -69,7 +70,6 @@ export function predictedStripAxis(target: Target, estimate: Estimate | undefine
   return normalizeAxisDeg(angleDeg + turn);
 }
 
-export const MAX_TRACK_AGE_US = 1_000_000;
 const MAX_SAMPLES = 8;
 const FALLBACK_NOISE_RAD = 0.0005;
 const zero = { x: 0, y: 0 };

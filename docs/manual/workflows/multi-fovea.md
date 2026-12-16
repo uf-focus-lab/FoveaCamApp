@@ -5,6 +5,12 @@ a [calibrated rig](./calibration.md) and a controller that supports rolling
 visits. The mirrors start visiting the enabled targets automatically.
 Each target can hold a fixed position or follow a moving feature.
 
+The tour button at the top left of the controls panel stops the tour and starts it again. A
+stopped tour stays stopped through edits and reconnects until you press it.
+The button turns red when the tour is unavailable; hover it for the reason.
+A skip mark beside a target number shows its last skipped visit; hover it for
+the reason.
+
 ## Inspect the tour
 
 Hover over **L** or **R** after the wide camera controls to preview that

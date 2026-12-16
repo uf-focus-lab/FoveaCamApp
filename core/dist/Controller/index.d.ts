@@ -270,6 +270,7 @@ declare module "core/Controller" {
 
   export class Device {
     // Properties
+    /** False after release() or once the link dropped (unplug, hangup). */
     readonly connected: boolean;
     /** See verifyVersion() and TwoPhase above. Starts false. */
     readonly v2Capable: boolean;
@@ -371,6 +372,11 @@ declare module "core/Controller" {
       cb: ((frame: PacketInstance<never, TrajectoryFrame>) => void) | null,
     ): void;
     onPush(fn: typeof Protocol.Command.Visit, cb: ((packet: ArrayBuffer) => void) | null): void;
+
+    /** `cb(reason)` runs once on the JS thread if the link drops under us
+     *  (unplug, hangup, read error); every pending request has already been
+     *  rejected. Never fires after release(). `null` unsubscribes. */
+    onClosed(cb: ((reason: string) => void) | null): void;
 
     /** TEST-ONLY (core/test/46): deterministic pressure scripting — force
      *  the outq gauge (`outq`, <0 restores the real ioctl), inject synthetic

@@ -159,13 +159,11 @@ describe("openNativePosition", () => {
     await tick();
     expect(onAttach).toHaveBeenCalledTimes(1);
 
-    await node.unbindController(); // disconnect: detach + best-effort close
+    expect(await node.unbindController()).toBe(true);
     expect(onDetach).toHaveBeenCalledTimes(1);
     expect(c1.sinkHandles[0]!.close).toHaveBeenCalled();
     expect(input.sink).toBeNull();
-    // Unbind NEVER disables (hardware-quiescence ownership stays with the
-    // session/janitor — the JS input invariant).
-    expect(c1.disable).not.toHaveBeenCalled();
+    expect(c1.disable).toHaveBeenCalledTimes(1);
 
     const c2 = makeV2Controller();
     node.bindController(c2 as never); // reconnect: attach against the new device

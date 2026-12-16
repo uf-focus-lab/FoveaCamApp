@@ -21,9 +21,6 @@ export type CheckerDecoderOptions = {
   trajectory?: CheckerTrajectory;
   /** Other projected directions possible when the source alternates frame flips. */
   trajectoryAlternates?: readonly CheckerTrajectory[];
-  selectedCell?: CheckerCellId;
-  /** If set, a selection belongs only to this acquired layout. */
-  selectedLayoutId?: number;
 };
 
 export type CheckerDecoderParams = {
@@ -38,16 +35,6 @@ export type CheckerCell = CheckerCellId & {
   center: CheckerPoint;
   polygon: CheckerPoint[];
   peak: number;
-};
-
-export type CheckerProfile = { offset: number; intensity: number }[];
-
-export type CheckerDetail = CheckerCellId & {
-  /** Frame-local crop of monochrome counts (max color channel for color sources). */
-  crop: { x: number; y: number; width: number; height: number; pixels: Uint8Array };
-  /** Unnormalized centerline samples along decoder-frame X and Y axes. */
-  xProfile: CheckerProfile;
-  yProfile: CheckerProfile;
 };
 
 export type CheckerSource = {
@@ -71,7 +58,6 @@ export type CheckerReadout = {
   cells: CheckerCell[];
   psf?: DecoderPsf;
   pitch?: { row: number; column: number };
-  selected?: CheckerDetail;
 };
 
 export type CheckerValues = Partial<Record<string, CheckerReadout>>;

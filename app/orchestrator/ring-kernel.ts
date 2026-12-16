@@ -837,10 +837,6 @@ export type RingParams = {
     scanMode?: "ring" | "triangle" | "sawtooth";
     profileRevision?: number;
     profile?: Record<string, string | number | boolean>;
-    /** Logical target identity within this camera stream. */
-    targetSlot?: string;
-    /** Revision of the decoder image coordinate system within this pipe. */
-    imageRevision?: number;
     /** Projected trajectory direction in actual decoder pixels. */
     linearAxis?: LinearGridAxis;
   }>;
@@ -851,10 +847,7 @@ export type RingValues = Partial<Record<string, RingReadout>>;
 
 /** The `ring` kernel: one reader per role, decoding every arriving fovea frame
  *  while the scan is running. */
-export function createRingKernel(
-  initial: Record<string, unknown>,
-  targetContexts = 2,
-): VisionKernel {
+export function createRingKernel(initial: Record<string, unknown>): VisionKernel {
   const p: Required<Omit<RingParams, "kind" | "roles">> = {
     scanMode: "ring",
     enabled: false,
@@ -863,8 +856,7 @@ export function createRingKernel(
     debug: false,
   };
   const readers = new Map<string, RingReader>();
-  const linearReaders = new Map<string, Map<string, { revision: string; reader: ReturnType<typeof createLinearGridReader> }>>();
-  const maxTargetContexts = Number.isSafeInteger(targetContexts) && targetContexts > 0 ? targetContexts : 2;
+  const linearReaders = new Map<string, { revision: string; reader: ReturnType<typeof createLinearGridReader> }>();
   let roles: RingParams["roles"];
 
   const kernel: VisionKernel = {
@@ -896,21 +888,15 @@ export function createRingKernel(
           channels: mat.channels, range: frame.pixelRange};
         const source={role,seq:frame.seq,seqExact:frame.seqExact,deviceTimestamp:frame.deviceTimestamp,deviceTimestampExact:frame.deviceTimestampExact,width:image.width,height:image.height,scanMode:mode,profileRevision:rp?.profileRevision,profile:rp?.profile};
         if (mode !== "ring") {
-          let targets = linearReaders.get(role);
-          if (!targets) linearReaders.set(role, targets = new Map());
-          const target = rp?.targetSlot ?? "";
           const algorithm = rp?.algorithm ?? "adaptive";
-          const revision = JSON.stringify([mode, algorithm, rp?.profileRevision, rp?.imageRevision, frame.originX ?? 0, frame.originY ?? 0]);
-          let context = targets.get(target);
-          if (!context || context.revision !== revision) context = { revision, reader: createLinearGridReader(algorithm) };
-          targets.delete(target);
-          targets.set(target, context);
-          if (targets.size > maxTargetContexts) targets.delete(targets.keys().next().value!);
+          const revision = JSON.stringify([mode, algorithm, rp?.profileRevision, frame.originX ?? 0, frame.originY ?? 0]);
+          let context = linearReaders.get(role);
+          if (context?.revision !== revision) linearReaders.set(role, context = { revision, reader: createLinearGridReader(algorithm) });
           values[role] = {ok:false, reason:"no ring", circle:null, grid:context.reader.read(image, rp?.linearAxis),source:{...source, algorithm}};
           any = true;
           continue;
         }
-        linearReaders.get(role)?.delete(rp?.targetSlot ?? "");
+        linearReaders.delete(role);
         let reader = readers.get(role);
         if (!reader) readers.set(role, reader = createRingReader());
         const read = reader.read(

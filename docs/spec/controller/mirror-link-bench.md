@@ -27,9 +27,8 @@ download was blocked, and the native addon needs Aravis + OpenCV. Build all
 three locally, in this order.
 
 1. **Firmware** — `cd firmware && pio run -t upload` (board `teensy40`,
-   `platformio.ini`). Confirm the version the app sees: with 2.2.0 **Start
-   Scan** works but `perf.trajectory.last_swap` reads `stop-start`; below
-   2.2.0 Start is refused with "controller firmware >= 2.2.0 required".
+   `platformio.ini`). Confirm the version the app sees: below the required
+   firmware **Start Scan** is refused with the version in the reason.
 2. **Native core** — `cd core && make` (also runs as `npm install`'s
    postinstall). The new `FlipStream` brick lives in `core/lib/Aravis/`; its
    hardware-free test is `core/test/54-flip-stream.ts`. Run the core test set
@@ -65,13 +64,13 @@ disagrees and keep the app's tray warnings and the controller log.
 
 1. **Ellipse, defaults** (10 Hz, amplitude 0.5°, ratio 1, window 0–95 %).
    Start Scan → status `ellipse · 10.0 Hz · 100.0 ms · 0.0–95.0 ms`, hover shows
-   `pushes.ok` climbing, `lateness_us` within tens of µs, `last_swap` null.
+   `pushes.ok` climbing, `lateness_us` within tens of µs.
    Scope Line3/Line2 on one eye: strobe width = `pulse_us`, start =
    `t_offset_us` into the period.
-2. **Live edits, no restart**: drag steer, amplitude, ratio, the axis handle
-   and the window slider for a minute. No stutter, `pushes.timeout`/`busy`
-   flat, `reuploads` ≤ 10/s, `last_swap` = `atomic` (2.2.1). Edits at the
-   window's ends and ratio 0 (`line`) included.
+2. **Live edits**: drag steer, amplitude, ratio, the axis handle and the
+   window slider for a minute, edits at the window's ends and ratio 0
+   (`line`) included. Expected: at most one lane restart per 100 ms, the scan
+   resumes after each, and `pushes.timeout`/`busy` stay flat.
 3. **Period change**: Scan Frequency 10 → 20 Hz restarts the run (short pause,
    cameras keep their config, `trajectories` count +1 in the profiler).
 4. **Triangle**: Mode → Triangle, axis 90°. Two frames per 2T; the falling

@@ -7,6 +7,9 @@
 
 #include <arv.h>
 
+#include <atomic>
+#include <memory>
+
 #include <Stream/Stream.h>
 #include <pointer.h>
 #include <utils/ref-count.h>
@@ -50,7 +53,12 @@ public:
   ~Stream();
 
 private:
-  ArvStream *stream = nullptr;
+  struct GObjectUnref {
+    void operator()(gpointer object) const { g_object_unref(object); }
+  };
+  std::unique_ptr<ArvStream, GObjectUnref> stream;
+  // Incomplete buffers skipped so far; logged at powers of two.
+  std::atomic<uint64_t> badBuffers_{0};
   // Buffer-tap registry. `tapCount_` is the lock-free fast-path gate read once
   // per iterate() (relaxed — a newly (un)registered tap taking effect one frame
   // late is harmless); `tapMutex_` guards the set for the rare (un)register and

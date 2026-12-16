@@ -156,16 +156,24 @@ declare module "core" {
         /** The writer thread's profiling metric block (same snapshot shape as
          *  every other native brick probe). */
         function probe(handle: number): unknown;
+        /** How a recording ended: `ok`, `truncated` (aborted by the host) or
+         *  `failed` (a write error; `reason` says which). */
+        interface FinalizeResult {
+            outcome: "ok" | "truncated" | "failed";
+            reason?: string;
+            messageCount: bigint;
+            chunkCount: number;
+            bytes: number;
+        }
         /** Finalize: detach every tap, drain the queue snapshot, write the
-         *  summary/footer. Resolve AFTER the writer finished; call destroy()
-         *  only after this promise settles. */
-        function finalize(
-            handle: number,
-            durationSec: number,
-        ): Promise<{ messageCount: bigint; chunkCount: number; bytes: number }>;
+         *  summary/footer. Resolves after the writer finished. */
+        function finalize(handle: number, durationSec: number): Promise<FinalizeResult>;
         /** Crash-shape stop (no footer); unblocks a pending finalize. */
         function abort(handle: number): void;
-        /** Join + free. Only after the finalize promise settled. */
+        /** The write failure that stopped the recording, or null. A failed
+         *  recorder admits nothing further. */
+        function failure(handle: number): string | null;
+        /** Abort if still running and free. Never blocks on a wedged writer. */
         function destroy(handle: number): void;
     }
 

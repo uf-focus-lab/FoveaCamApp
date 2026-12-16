@@ -278,7 +278,9 @@ engine.
 - **runner.ts** — the impure edge (child_process, fs), hosted by the engine (the
   one process with random `.fcap` access + core decoders): decode → normalize to raw
   `rgba` → pipe into ffmpeg (optionally through a remap filter for undistort) →
-  parse progress from fed frames → SIGKILL + unlink on abort.
+  parse progress from fed frames → SIGKILL + unlink on abort. A failed job reports
+  ffmpeg's exit code with its stderr and unlinks the partial output; a job whose
+  ffmpeg never started leaves an existing file at the path untouched.
 - **undistort.ts** — PURE TS remap-map generation (viewer has no core). From
   the recording's embedded camera matrix + distortion (`fovea:wide-camera` singleton
   — only the WIDE/center stream carries it; fovea streams get disabled-with-hint).

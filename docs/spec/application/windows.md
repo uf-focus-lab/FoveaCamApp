@@ -70,15 +70,35 @@ is reserved for the recorder trigger in every mode.
 unit-tested); the fork/port/janitor wiring is injected from main.ts. Each app
 activation forks a FRESH orchestrator `utilityProcess` that owns `core` (cameras,
 vision, control, hardware I/O). Closing/switching the app disposes it: bounded
-drain-and-quiesce → ack/timeout → kill → janitor. Teardown errors die with the
+drain-and-quiesce → ack/timeout → SIGTERM (then SIGKILL) → janitor. Teardown errors die with the
 process, so the Welcome launcher never wedges.
 
 - **Hardware gate** — the registry enforces ≤ 1 hardware instance (Aravis is
   per-process exclusive). `hardwareAlive()` pauses the enumerate-only probe and
   broadcasts the live-session banner.
 - **Clean-vs-crash** — decided by the `quiesced` ack, NEVER the exit code. A clean
-  exit acks after MEMS-disable + camera-release; any exit without that ack is a
-  crash → the janitor runs.
+  exit acks after an acknowledged MEMS disable + camera release; any exit without that
+  ack is a crash → the janitor runs.
+- **Reap** — `teardown` sends `shutdown` and arms the reap at `QUIESCE_MS` (6 s, above
+  the child's worst-case drain of about 4.75 s). Every reap (deadline or ack) sends
+  SIGTERM, then SIGKILL after a 1 s grace if the process is still there. A
+  `{ type: "finalizing" }` message from a draining, un-acked instance re-arms the reap
+  once at 32 s (the recorder allows 30 s) and extends the release deadline.
+- **Switch drain** — `drainInstance` returns `ok | refused | timeout`. Only `refused`
+  (a busy session) keeps the current app; on `timeout` the instance is torn down and
+  the switch continues. The child idles each camera-owning session with
+  `releaseResources()` (Agent and passive observers stay subscribed), awaits every
+  `drained()`, then `releaseAll()`.
+- **Down reports** reach the instance's owned and attached windows and every unbound
+  (projection/debug) window whose channel was brokered to it.
+- **Reopen** — CrashReport's "Reopen app" calls `foveaBridge.restartApp()`. Main
+  resolves the sender to its app window (also from an owned debug window), requires the
+  bound instance to be dead, and replaces the window and instance in place; the new
+  instance waits on the hardware-clear gate. A rejected restart leaves the button in a
+  failed state with the error in its title.
+- **Closed registry** — once quitting, `WindowManager.spawn` and
+  `OrchestratorInstances.open` refuse, so a `recording:finished` during quit opens
+  nothing.
 - **Brokering** — main brokers a direct `MessagePort` between each
   renderer and its instance; frames/commands then flow point-to-point. A window
   BOUND to an instance (an app window that owns it, or an attached profiler) routes
@@ -102,30 +122,62 @@ unbound → "no active session".
 Safety invariant: MEMS mirrors + cameras must NEVER stay armed past orchestrator
 death, even on crash. Three nested nets:
 
-1. **Quiesced handshake** — an instance confirms `quiesced` (MEMS disabled +
-   cameras released) before a graceful exit.
+1. **Quiesced handshake** — on `shutdown` the instance disarms the MEMS first
+   (`quiesceController`: latch every enable off, disable, release the device even when
+   the disable fails), then idles every camera-owning session with
+   `releaseResources()` and waits up to 1.5 s for their drains, then `closeRegistry()`
+   (bounded at 1 s; refuses later opens, closes the open cameras before awaiting a
+   pending discovery pass). An instance never granted hardware-clear has no cameras to
+   release. It posts `quiesced` only when the disable was acknowledged and the camera
+   release completed. Once the disarm is acknowledged and a session is still
+   finalizing a recording, it posts `{ type: "finalizing" }` and drains for up to
+   30 s. Every exit without the ack (a failed disarm or release, an uncaught
+   exception, a cold SIGTERM) ends in a self-SIGKILL: `process.exit` can hang on a
+   wedged writer and main's reap deadline covers only an instance it is tearing
+   down. Main's janitor then sweeps the mirrors and cameras.
 2. **Janitor** — a one-shot cleanup `utilityProcess` (`orchestrator/janitor.ts`)
-   forked by main on ANY non-clean instance death: fresh process, fresh device
-   claims, disables the MEMS controller over serial, stops every camera's
-   acquisition (also clearing TLParamsLocked for the next instance). Deduped —
-   one run covers everything armed by the dead orchestrator.
+   forked by main on ANY non-clean instance death: fresh process, fresh device claims.
+   It disables every serial port matching the default controller ids plus every port
+   an instance recorded with `{ type: "controller:port", path }` (posted on connect;
+   `path: null` only after an acknowledged disable). It sends Enable=false even on a
+   version mismatch or a failed version check, bounds each attempt at about 1 s,
+   retries 3 times per port, handles ports in parallel and stops every camera's
+   acquisition once the MEMS step settles or after 2 s (the stops are synchronous
+   native calls and must not starve the disable exchange), also clearing
+   TLParamsLocked. It exits 1 on any failure or
+   on its 8 s deadline. Main treats only exit 0 within 10 s as success; a failure shows
+   a "Hardware not disarmed" dialog (during quit the shutdown shows it once, before
+   main exits) and keeps the instance unreleased. The hardware-clear gate still opens for the next instance.
 3. **Detached watchdog** — a sibling process (`janitor.js` in `watchdog` mode,
-   `ELECTRON_RUN_AS_NODE` so it outlives main and can load `core`) that reads a
-   per-main-pid state file and polls main's liveness. On CLEAN shutdown main deletes
-   the file first (stand-down). If main dies with the file present, the watchdog
-   waits for the orphaned orchestrator to be reaped, runs the same quiescence, and
-   exits. It never keeps the app open, never fights the normal janitor path (that
-   runs only while main is ALIVE; the watchdog acts only after main is GONE).
-   Closes gap 1: main's own hard crash (SIGKILL/SIGSEGV) reaps the orchestrator
-   with nothing left to disarm the mirrors (releasing a serial port does not
-   de-energize them).
+   `ELECTRON_RUN_AS_NODE` so it outlives main and can load `core`) that polls a
+   per-main-pid state file and main's liveness. Main writes the file atomically
+   (`<file>.tmp` + rename) with the live pids, the recorded serial ports and
+   `watchdogPid`. Only an absent file stands the watchdog down; an unreadable read
+   keeps it polling with the last readable state. If main dies with the file present,
+   the watchdog waits for the orphaned orchestrator to be reaped, runs the same
+   quiescence and exits. A failed quiescence leaves `hardware-unreleased.json` in the
+   data directory; the next launch removes it and shows "Hardware not disarmed". The
+   watchdog ignores SIGTERM, SIGINT and SIGHUP, which a dev restart sends to every
+   child of main, detached or not. The startup sweep removes a stale file only when both its
+   main pid and its watchdog pid are dead.
 
-Quit path — WINDOW-FIRST teardown: close owned sub-windows (cascade),
-then app/top windows, let their teardown (pipe reads, `window:closed`) flush
-BEFORE the instance handshakes so no renderer is mid pipe-read while an instance
-disarms; then flush viewer engines, then quiesce every instance (bounded), then
-kill the probe + stand the watchdog down. All waits bounded so a stuck window/hung
-quiesce can't stall quit over armed hardware.
+Quit path (`app/electron/shutdown.ts`, shared by quit and dev restart):
+
+1. Confirm running viewer exports (Cancel leaves the app untouched).
+2. Mark quitting and close the instance registry.
+3. Close windows (bounded at 3 s).
+4. Release hardware and stop services together: `registry.releaseAll()` tears every
+   instance down and resolves true once all are released (acked, or janitor
+   succeeded), false at once when a janitor failed and after the release deadline
+   otherwise. Telemetry, Agent, viewer engines, probe and TeleCanvas stop alongside,
+   bounded at 3 s.
+5. Stand the watchdog down only when every instance was released; otherwise show
+   "Hardware not disarmed" and exit with the state file in place, so the watchdog
+   quiesces.
+
+Open risk until the wave 2 firmware adds the MCU host timeout: a live orchestrator
+that hangs (native or JS) while its window stays open is not detected. The mirrors
+stay as they were until the window closes; then the reap and the janitor apply.
 
 ## Crash diagnostics {#crash-diagnostics}
 

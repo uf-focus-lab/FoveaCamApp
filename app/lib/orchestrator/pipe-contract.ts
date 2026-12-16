@@ -116,9 +116,10 @@ export const pipes = defineContract({
     /** One-time handshake: validates the id against the advertised specs,
      *  ensures the publisher (refcount++), and returns the `PipeHandle`. */
     connectPipe: cmd<{ pipeId: string }, PipeHandle>(),
-    /** Release a consumer (refcount--). At zero the publisher pauses
-     *  production, but the pipe stays advertised and is reconnectable. */
-    disconnectPipe: cmd<{ pipeId: string }, void>(),
+    /** Release a consumer (refcount--) of the epoch it connected to. At zero
+     *  the publisher pauses production, but the pipe stays advertised and is
+     *  reconnectable. A retired epoch is a no-op. */
+    disconnectPipe: cmd<{ pipeId: string; epoch: number }, void>(),
     /** Materialize a node (two-mode — see ComposeRequest). Idempotent per
      *  (window, id): a re-compose refs the existing node. */
     compose: cmd<ComposeRequest, NodeAdvert>(),

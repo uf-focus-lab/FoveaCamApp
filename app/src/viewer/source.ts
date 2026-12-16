@@ -77,11 +77,6 @@ export interface FoveaSource {
  *  scan — large enough to amortize syscalls, small enough to stay polite. */
 const READ_CHUNK = 512 * 1024;
 
-/** Reverse-scan cap for the indexed `latestBefore` — bounds a paused-scrub
- *  redraw on files where some requested channel is sparse or absent (without
- *  a cap, one missing channel would walk the whole file backwards). */
-const LATEST_SCAN_CAP = 1024;
-
 class HandleReadable implements IReadable {
   constructor(private readonly handle: FileHandle) {}
   async size(): Promise<bigint> {
@@ -171,21 +166,12 @@ class IndexedSource implements FoveaSource {
     tNs: bigint,
     topics: readonly string[],
   ): Promise<Map<string, FoveaMessage>> {
-    const wanted = new Set(topics);
-    const byTopic = new Map<number, string>(
-      this.channels.filter((c) => wanted.has(c.topic)).map((c) => [c.id, c.topic]),
-    );
     const out = new Map<string, FoveaMessage>();
-    let scanned = 0;
-    for await (const m of this.reader.readMessages({
-      endTime: tNs,
-      topics: [...wanted],
-      reverse: true,
-    })) {
-      const topic = byTopic.get(m.channelId);
-      if (topic && !out.has(topic))
+    for (const topic of new Set(topics)) {
+      for await (const m of this.reader.readMessages({ endTime: tNs, topics: [topic], reverse: true })) {
         out.set(topic, { channelId: m.channelId, logTime: m.logTime, data: m.data });
-      if (out.size >= wanted.size || ++scanned >= LATEST_SCAN_CAP) break;
+        break;
+      }
     }
     return out;
   }

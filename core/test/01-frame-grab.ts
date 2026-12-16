@@ -4,6 +4,7 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+// rig: live camera
 import { Camera, __origin__ } from "core/Aravis";
 import type { Mat } from "core/Vision";
 console.log("imported", { Camera }, "from", __origin__);

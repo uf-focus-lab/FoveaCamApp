@@ -214,8 +214,7 @@ export function patternOffset(
  *
  * Float-safe: `(a + WINDOW_MIN) − a` can land a hair BELOW `WINDOW_MIN` (most
  * 0.005-grid starts do), so the moved end is nudged outward by one ULP at a
- * time until `w1 − w0 >= WINDOW_MIN` holds exactly — the pane's `gapEdge`
- * rule (`app/src/inputs/dual-range.ts`), so the result passes its own check.
+ * time until `w1 − w0 >= WINDOW_MIN` holds exactly, so the result passes its own check.
  * Compare windows with {@link sameWindowValue} (a tolerance), not `===`.
  */
 export function clampWindow(w: readonly [number, number]): ScanWindow {
@@ -410,22 +409,6 @@ export function markerFlipped(
   if (m.sweep) return (m.sweep === "fall") !== invert;
   const mid = (m.tOffsetUs + m.pulseUs / 2) % periodUs;
   return mid >= periodUs / 2 !== invert;
-}
-
-/** The flip markers of a trajectory's markers: each marker's start and end
- *  edges and its {@link markerFlipped} flag — the anchor rule of the session
- *  (spec §triangle-flip). */
-export function flipEdges(
-  mode: ScanMode,
-  periodUs: number,
-  markers: readonly WindowMarker[],
-  invert = false,
-): FlipMarkerEdges[] {
-  return markers.map((m) => ({
-    startUs: m.tOffsetUs,
-    endUs: m.tOffsetUs + m.pulseUs,
-    flip: markerFlipped(mode, periodUs, m, invert),
-  }));
 }
 
 /**

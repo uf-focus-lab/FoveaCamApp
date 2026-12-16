@@ -3,24 +3,10 @@
 import { describe, expect, it } from "vitest";
 import { prepareDecoderPsf } from "@lib/decoder-psf";
 import {
-  checkerOffsetTicks, checkerProfileRange, checkerPsfBand, checkerPsfTrace, checkerPsfViewport,
+  checkerOffsetTicks, checkerPsfBand, checkerPsfTrace, checkerPsfViewport,
 } from "@modules/mirror-link/checker-profile-plot";
 
 describe("checker intensity plot", () => {
-  it("aligns offsets to the centers of pixels in a crop around a fractional detection", () => {
-    const range = checkerProfileRange(11, 4, 12.25, [{ offset: 0, intensity: 190 }]);
-    expect(range).toEqual({ start: -1.75, end: 2.25, cropStart: -1.75, cropEnd: 2.25 });
-    expect(11 - 12.25 - range.start).toBe(0.5);
-    expect(14 - 12.25 - range.start).toBe(3.5);
-  });
-
-  it("preserves a sample past the crop edge without shifting the crop", () => {
-    const range = checkerProfileRange(11, 4, 12.125, [
-      { offset: -2, intensity: 7 }, { offset: -1, intensity: 10 }, { offset: 0, intensity: 90 },
-    ]);
-    expect(range).toEqual({ start: -2, end: 2.375, cropStart: -1.625, cropEnd: 2.375 });
-  });
-
   it("places major and minor ticks in pixel units on a clipped asymmetric axis", () => {
     expect(checkerOffsetTicks(-3.4, 12.6, 160, 29)).toEqual({
       major: [0, 5, 10], minor: [-2.5, 2.5, 7.5, 12.5],

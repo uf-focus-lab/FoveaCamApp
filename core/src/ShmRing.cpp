@@ -164,11 +164,10 @@ std::vector<int> shapeFromValue(const Napi::Value &value) {
 // keep the `Meta` name locally so the NAPI conversion helpers below are untouched.
 using Meta = FrameMeta;
 
-uint64_t optionalBigInt(const Napi::Object &obj, const char *key) {
+uint64_t optionalU64(const Napi::Object &obj, const char *key) {
   if (!obj.Has(key) || obj.Get(key).IsNull() || obj.Get(key).IsUndefined())
     return 0;
-  bool lossless = false;
-  return obj.Get(key).As<Napi::BigInt>().Uint64Value(&lossless);
+  return convert<uint64_t>(obj.Get(key));
 }
 
 double optionalNumber(const Napi::Object &obj, const char *key) {
@@ -184,8 +183,8 @@ Meta metaFromValue(const Napi::Value &value) {
   return {
       .tCapture = optionalNumber(obj, "tCapture"),
       .convertMs = optionalNumber(obj, "convertMs"),
-      .deviceTimestamp = optionalBigInt(obj, "deviceTimestamp"),
-      .systemTimestamp = optionalBigInt(obj, "systemTimestamp"),
+      .deviceTimestamp = optionalU64(obj, "deviceTimestamp"),
+      .systemTimestamp = optionalU64(obj, "systemTimestamp"),
   };
 }
 

@@ -91,23 +91,21 @@ test("reuses the observed lattice across a different payload and rejects a shift
   expect(shifted.traceRows![10].path).not.toBe(acquired.traceRows![10].path);
 });
 
-test("keeps separate linear geometry for target slots and invalidates image revisions", async () => {
+test("keeps one linear reader per role and replaces it on a profile revision", async () => {
   const { createRingKernel } = await import("@orchestrator/ring-kernel");
   const { makeMat } = await import("@lib/mat");
   const image = captured("154425-right");
   const mat = makeMat(image.data, [image.height, image.width], image.channels);
   const kernel = createRingKernel({ enabled: true });
-  const readTarget = (targetSlot: string, imageRevision: number, seq: number) => {
-    kernel.setParams({ roles: { R: { enabled: true, scanMode: "triangle", targetSlot, imageRevision } } });
+  const read = (profileRevision: number, seq: number) => {
+    kernel.setParams({ roles: { R: { enabled: true, scanMode: "triangle", profileRevision } } });
     const result = kernel.process({ R: { mat, seq } });
     return (result!.values.R as { grid: ReturnType<typeof readLinearGrid> }).grid;
   };
   try {
-    const first = readTarget("first", 1, 1);
-    const second = readTarget("second", 1, 2);
-    expect(second.traceRows![0].path).not.toBe(first.traceRows![0].path);
-    expect(readTarget("first", 1, 3).traceRows![0].path).toBe(first.traceRows![0].path);
-    expect(readTarget("first", 2, 4).traceRows![0].path).not.toBe(first.traceRows![0].path);
+    const first = read(1, 1);
+    expect(read(1, 2).traceRows![0].path).toBe(first.traceRows![0].path);
+    expect(read(2, 3).traceRows![0].path).not.toBe(first.traceRows![0].path);
   } finally {
     kernel.dispose();
   }

@@ -69,11 +69,13 @@ public:
    *  parent stream (fovea nodes); uncropped streams leave them 0.
    *  `payloadBytes` (v5) records the ACTUAL blob length for a variable-length
    *  payload (compression bricks); 0 = derive from dims (every existing caller
-   *  omits it → the slot's payloadBytes stays 0, zero behavior change). */
+   *  omits it → the slot's payloadBytes stays 0, zero behavior change).
+   *  `activeBytes` (v6) is the byte count written at the head of the slot;
+   *  0 = the whole slot. */
   uint64_t publish(uint32_t slot, const FrameMeta &meta,
                    uint32_t activeWidth = 0, uint32_t activeHeight = 0,
                    uint32_t originX = 0, uint32_t originY = 0,
-                   uint64_t payloadBytes = 0);
+                   uint64_t payloadBytes = 0, uint64_t activeBytes = 0);
   /** Release-ordered `state` store — the symmetric-close signal. Call
    *  after the final `publish()`; consumers observe it on their next read. */
   void setState(PipeState state);

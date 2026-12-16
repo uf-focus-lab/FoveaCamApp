@@ -6,14 +6,12 @@
 //
 // Server-side recording — thin config over the shared
 // `@orchestrator/recording-service`: the L/C/R fovea streams (full-bit-depth
-// `camera/<serial>/raw` pipes) + the fovea-binding `onFrame`. Recording
+// `camera/<serial>/raw` pipes) + the per-frame fovea `onFrame` metadata. Recording
 // flows through the RECORDER NODE (its own worker thread); main only advertises,
 // creates/retires, and answers per-frame metadata. Behavior spec:
 // docs/spec/application/manual-control.md §capture.
 
-import type { Point2d } from "core/Geometry";
-import type { Mat } from "core/Vision";
-import { frameVoltageExtras } from "@orchestrator/recorder";
+import type { VoltSource } from "@orchestrator/recorder/metadata";
 import {
   type RecorderConnect,
   type RecorderStreamStats,
@@ -32,14 +30,6 @@ import { matToArray } from "@lib/mat";
 import type { Pos } from "@lib/controller-codec";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 
-/** A recorded fovea frame's voltage provenance (spec §capture): `fin` = the
- *  FIN's exposure-averaged voltage (`fin-averaged`), `live` = a controller
- *  reading at frame arrival (`live-snapshot`, the free-run default). */
-export type FoveaBinding = { A: Point2d; H: Mat<Float64Array> } & (
-  | { source: "fin"; frameId: number; volt: Pos }
-  | { source: "live"; volt: Pos }
-);
-
 export interface RecordingDeps {
   getTriple(): CalibratedTriple | null;
   volts(): { L: Pos; R: Pos };
@@ -52,51 +42,30 @@ export interface RecordingDeps {
   /** Notify main a recording finished so the viewer auto-opens it. Injected
    *  (production: `process.parentPort` post). */
   finished(foveaPath: string): void;
-  /** The FIN outcome matched to the frame being recorded on this fovea mirror,
-   *  else null → free-run live snapshot (spec §capture). */
-  foveaBinding?(mirror: "L" | "R"): { frameId: number; volt: Pos } | null;
   telemetry(patch: {
     recording_active?: boolean;
     recordingStreams?: Record<string, RecorderStreamStats>;
   }): void;
 }
 
-/** Resolve a fovea frame's voltage binding: the FIN's exposure-averaged
- *  voltage when a triggered capture is matched to this frame, else the live
- *  snapshot. `conv` is captured from the recording's triple at `start()` (stays
- *  valid even if the triple is released mid-recording). Pure over `deps`/`conv`. */
-export function resolveFoveaBinding(
-  deps: RecordingDeps,
+/** A recorded fovea frame's metadata: the commanded voltage at frame arrival
+ *  (`live-snapshot`) with its mirror angle and homography. `conv` is captured
+ *  from the recording's triple at start, so it stays valid if the triple is
+ *  released mid-recording. */
+export function foveaFrameExtras(
   conv: CalibratedTriple["conv"],
   mirror: "L" | "R",
-): FoveaBinding {
-  const fin = deps.foveaBinding?.(mirror) ?? null;
-  const V = fin ? fin.volt : deps.volts()[mirror];
-  const A = mirror === "L" ? conv.V2A.L(V) : conv.V2A.R(V);
-  const H = mirror === "L" ? conv.A2H.L(A) : conv.A2H.R(A);
-  return fin
-    ? { source: "fin", frameId: fin.frameId, volt: V, A, H }
-    : { source: "live", volt: V, A, H };
-}
-
-/** Build a recorded fovea frame's per-frame metadata from its voltage binding.
- *  FIN-bound frames carry the exposure-averaged voltage + `frame_id` via B's
- *  `frameVoltageExtras` (`volt.source: "fin-averaged"`); free-run frames carry
- *  a live snapshot (`"live-snapshot"`). Both add the mirror angle + homography. */
-export function buildFoveaMeta(b: FoveaBinding): Record<string, unknown> {
-  const volt =
-    b.source === "fin"
-      ? frameVoltageExtras(b.frameId, b.volt)
-      : {
-          volt: { x: b.volt.x, y: b.volt.y },
-          "volt.unit": "volt",
-          "volt.source": "live-snapshot" as const,
-        };
+  volt: Pos,
+) {
+  const A = conv.V2A[mirror](volt);
+  const H = conv.A2H[mirror](A);
   return {
-    ...volt,
-    angle: { x: b.A.x, y: b.A.y },
+    volt: { x: volt.x, y: volt.y },
+    "volt.unit": "volt",
+    "volt.source": "live-snapshot" satisfies VoltSource,
+    angle: { x: A.x, y: A.y },
     "angle.unit": "radian",
-    affine: matToArray(b.H),
+    affine: matToArray(H),
   };
 }
 
@@ -164,7 +133,7 @@ export function createRecording(deps: RecordingDeps): RecordingController {
           onFrame: (stream) => {
             const mirror = STREAM_MIRROR[stream];
             if (!mirror) return null;
-            return buildFoveaMeta(resolveFoveaBinding(deps, conv, mirror));
+            return foveaFrameExtras(conv, mirror, deps.volts()[mirror]);
           },
         },
         release: () => {

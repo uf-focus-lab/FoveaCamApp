@@ -5,22 +5,23 @@
 // -------------------------------------------------------
 //
 // Composite (anaglyph / L-vs-R difference) brick: a two-input RGBA op modelled
-// on StereoStream. NO hardware (fake camera).
+// on StereoStream. NO hardware.
 //
-// The stereo pair is SYNTHESIZED with two slice (fovea) crops of the SAME
-// convert source — the LEFT crop at RL, the RIGHT crop at RR. With ZERO offset
-// (RL == RR) both crops carry the identical pixels, so the difference output is
-// exactly zero on the color planes (alpha stays 255). With a horizontal offset
-// the anaglyph output's R plane must equal the LEFT crop's R plane and the G/B
-// planes the RIGHT crop's (red = LEFT eye, cyan = RIGHT eye).
+// The stereo pair is SYNTHESIZED with two slice (fovea) crops of ONE static test
+// source — the LEFT crop at RL, the RIGHT crop at RR. The source repeats the
+// same picture every tick, so whichever frames the composite pairs, the crops
+// are exact: with ZERO offset (RL == RR) the difference output is zero on the
+// color planes (alpha stays 255); with a horizontal offset the anaglyph output's
+// R plane equals the LEFT crop's R plane and the G/B planes the RIGHT crop's
+// (red = LEFT eye, cyan = RIGHT eye).
 //
 // Proves:
 //   1. ATTACH GUARDS — unknown target / unknown source / bad mode throw named.
 //   2. PARKED before a consumer — connecting the composite pipe
-//      wakes the whole chain (composite → two slice taps → convert → camera);
+//      wakes the whole chain (composite → two slice taps → source);
 //      both input ports metered; output RGBA8 with alpha 255.
 //   3. ANAGLYPH channel identity — output R == LEFT crop R, G/B == RIGHT crop.
-//   4. DIFFERENCE sanity — zero-offset crops ⇒ color planes all zero.
+//   4. DIFFERENCE — zero-offset crops ⇒ color planes all zero.
 //   5. REACTIVE mode retune — setCompositeParams applies live; invalid mode
 //      throws; unknown pipe → false.
 //   6. PARK on disconnect; detach idempotency + orderly teardown → natural exit.
@@ -44,18 +45,19 @@ const reader = require(join(dirname(__origin__), `${prefix}-shm-reader.node`)) a
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P = Pipe as any, A = Aravis as any;
 
-A.enableFakeCamera();
-const camera = (await A.Camera.list())[0];
-const probe0 = await camera.grab(2_000_000);
-const [H, W] = probe0.raw.shape as [number, number];
-probe0.release?.();
-const serial = String(camera.serial ?? "0");
-
+const W = 640, H = 480;
 const CH = 4; // RGBA8
+const image = new Uint8Array(W * H * CH) as Uint8Array & { shape: number[]; channels: number };
+for (let y = 0; y < H; y++)
+  for (let x = 0; x < W; x++)
+    for (let c = 0; c < 3; c++) image[(y * W + x) * CH + c] = ((x * 7 + y * 13 + c * 61) ^ (x >> 3)) & 0xff;
+for (let i = 3; i < image.length; i += CH) image[i] = 255;
+image.shape = [H, W];
+image.channels = CH;
+
 const D = 24; // horizontal shift for the anaglyph identity crops
 const SW = Math.min(256, W - 96 - D);
 const SH = Math.min(192, H - 96);
-assert(SW >= 128 && SH >= 96, `fake camera too small for the crops (${W}x${H})`);
 // Left/right crops. For anaglyph identity + difference sanity we want the SAME
 // pixels in both when zero-offset; a distinct RIGHT crop (offset D) proves the
 // per-channel routing. We advertise both a ZERO-offset and a D-offset right
@@ -64,34 +66,32 @@ const RL = { x: 64, y: 48, width: SW, height: SH };
 const RR0 = { x: 64, y: 48, width: SW, height: SH };       // zero offset (== RL)
 const RRD = { x: 64 + D, y: 48, width: SW, height: SH };   // shifted right crop
 
-const rawId = `camera/${serial}/convert`;
-const slcLId = `camera/${serial}/convert/slice/comp-l`;
-const slcR0Id = `camera/${serial}/convert/slice/comp-r0`;
-const slcRDId = `camera/${serial}/convert/slice/comp-rd`;
+const rawId = "test/static";
+const slcLId = `${rawId}/slice/comp-l`;
+const slcR0Id = `${rawId}/slice/comp-r0`;
+const slcRDId = `${rawId}/slice/comp-rd`;
 const cmpDiffId = `stereo/composite-diff`; // zero-offset pair → difference == 0
 const cmpAnaId = `stereo/composite-ana`;   // shifted pair → anaglyph identity
 
-const fullBytes = W * H * CH;
-P.advertise({ id: rawId, pixelFormat: "RGBA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: fullBytes, ringDepth: 4 });
 const advertiseSlice = (id: string, r: { width: number; height: number }) =>
   P.advertise({ id, pixelFormat: "RGBA8", dtype: "U8", width: r.width, height: r.height, channels: CH, stride: r.width * CH, bytesPerFrame: r.width * r.height * CH, ringDepth: 4, maxWidth: SW, maxHeight: SH, maxBytes: SW * SH * CH });
 advertiseSlice(slcLId, RL);
 advertiseSlice(slcR0Id, RR0);
 advertiseSlice(slcRDId, RRD);
-const bgraOut = (id: string) =>
+const rgbaOut = (id: string) =>
   P.advertise({ id, pixelFormat: "RGBA8", dtype: "U8", width: SW, height: SH, channels: CH, stride: SW * CH, bytesPerFrame: SW * SH * CH, ringDepth: 4, maxWidth: SW, maxHeight: SH, maxBytes: SW * SH * CH });
-bgraOut(cmpDiffId);
-bgraOut(cmpAnaId);
+rgbaOut(cmpDiffId);
+rgbaOut(cmpAnaId);
 
-assert.equal(A.attachCameraPipe(camera, rawId), true, "converter attaches");
+A.attachTestSource(rawId, image, 60);
 assert.equal(A.attachFoveaPipe(rawId, slcLId, { rect: RL }), true, "left slice attaches");
 assert.equal(A.attachFoveaPipe(rawId, slcR0Id, { rect: RR0 }), true, "zero-offset right slice attaches");
 assert.equal(A.attachFoveaPipe(rawId, slcRDId, { rect: RRD }), true, "shifted right slice attaches");
 
 // --- 1: attach guards --------------------------------------------------------
 assert.throws(() => A.attachCompositePipe(slcLId, slcR0Id, "stereo/none", { mode: "difference" }), /unknown pipe/, "unknown target pipe throws");
-assert.throws(() => A.attachCompositePipe("camera/none/convert", slcR0Id, cmpDiffId, { mode: "difference" }), /LEFT/, "unknown LEFT source throws (named)");
-assert.throws(() => A.attachCompositePipe(slcLId, "camera/none/convert", cmpDiffId, { mode: "difference" }), /RIGHT/, "unknown RIGHT source throws (named)");
+assert.throws(() => A.attachCompositePipe("test/none", slcR0Id, cmpDiffId, { mode: "difference" }), /LEFT/, "unknown LEFT source throws (named)");
+assert.throws(() => A.attachCompositePipe(slcLId, "test/none", cmpDiffId, { mode: "difference" }), /RIGHT/, "unknown RIGHT source throws (named)");
 assert.throws(() => A.attachCompositePipe(slcLId, slcR0Id, cmpDiffId, { mode: "bogus" }), /mode/, "bad mode throws");
 assert.throws(() => A.attachCompositePipe(slcLId, slcR0Id, cmpDiffId, { mode: "anaglyph", style: "XX" }), /style/, "bad anaglyph style throws (named)");
 
@@ -140,7 +140,7 @@ const diff = open(cmpDiffId, SW * SH * CH);
       ok++;
     } else await sleep(5);
   }
-  assert(ok >= 3, `difference frames flowed (${ok}) — demand propagated composite → slices → convert`);
+  assert(ok >= 3, `difference frames flowed (${ok}) — demand propagated composite → slices → source`);
   const p = A.compositeProbeAll()[cmpDiffId];
   assert(p.outputs.composite.count >= 3, "composite brick WOKE on the consumer");
   assert(p.inputs.left.count >= 3 && p.inputs.right.count >= 1, "both composite inputs metered");
@@ -148,8 +148,8 @@ const diff = open(cmpDiffId, SW * SH * CH);
 }
 
 // --- 3: anaglyph channel identity (shifted pair) -----------------------------
-// Read the composite output AND both source slices, matching by nothing but
-// steady-state pixels: with a static-ish region the identity holds per plane.
+// Read the composite output AND both source slices: the source never changes,
+// so the identity holds on every pixel of every frame.
 const ana = open(cmpAnaId, SW * SH * CH);
 const srcL = open(slcLId, SW * SH * CH);
 const srcR = open(slcRDId, SW * SH * CH);
@@ -166,9 +166,8 @@ const srcR = open(slcRDId, SW * SH * CH);
     const out = new Uint8Array(ana.dest, 0, SW * SH * CH);
     const L = new Uint8Array(srcL.dest, 0, SW * SH * CH);
     const R = new Uint8Array(srcR.dest, 0, SW * SH * CH);
-    // Honest RGBA8: channel 0 = R, 1 = G, 2 = B, 3 = A. Anaglyph: out.R = L.R
-    // (channel 0 from LEFT), out.G = R.G, out.B = R.B. The moving fake pattern
-    // may skew L/R/out by a frame; count matching pixels and require a majority.
+    // RGBA8: channel 0 = R, 1 = G, 2 = B, 3 = A. Anaglyph: out.R = L.R
+    // (channel 0 from LEFT), out.G = R.G, out.B = R.B.
     let rMatch = 0, gMatch = 0, bMatch = 0, alphaOk = 0;
     const n = SW * SH;
     for (let i = 0; i < n; i++) {
@@ -178,13 +177,11 @@ const srcR = open(slcRDId, SW * SH * CH);
       if (out[i * 4 + 3] === 255) alphaOk++;
     }
     assert.equal(alphaOk, n, "anaglyph alpha = 255 on every pixel");
-    // Require ≥90% plane identity — the residue is frame-skew between the three
-    // independently-paced SHM readers, not a routing error.
-    if (rMatch >= 0.9 * n && gMatch >= 0.9 * n && bMatch >= 0.9 * n) {
-      proven = true;
-      console.log(`27-composite: anaglyph channel identity OK (R=${((rMatch / n) * 100).toFixed(1)}% ` +
-        `G=${((gMatch / n) * 100).toFixed(1)}% B=${((bMatch / n) * 100).toFixed(1)}%).`);
-    }
+    assert.equal(rMatch, n, "anaglyph R == LEFT R on every pixel");
+    assert.equal(gMatch, n, "anaglyph G == RIGHT G on every pixel");
+    assert.equal(bMatch, n, "anaglyph B == RIGHT B on every pixel");
+    proven = true;
+    console.log("27-composite: anaglyph channel identity OK.");
   }
   assert(proven, "anaglyph R==LEFT, G/B==RIGHT channel identity held on a frame (default style RC)");
 }
@@ -217,10 +214,10 @@ assert.equal(A.setCompositeParams(cmpAnaId, { mode: "anaglyph", style: "BR" }), 
     }
     assert.equal(alphaOk, n, "BR anaglyph alpha = 255 on every pixel");
     assert.equal(gZero, n, "BR anaglyph green plane forced 0 on every pixel");
-    if (rMatch >= 0.9 * n && bMatch >= 0.9 * n) {
+    // The first frame after the retune may still carry the previous style.
+    if (rMatch === n && bMatch === n) {
       proven = true;
-      console.log(`27-composite: BR style channel identity OK (R=${((rMatch / n) * 100).toFixed(1)}% ` +
-        `B=${((bMatch / n) * 100).toFixed(1)}%, G=0).`);
+      console.log("27-composite: BR style channel identity OK.");
     }
   }
   assert(proven, "BR anaglyph out.R==RIGHT, out.B==LEFT, out.G==0 channel identity held on a frame");
@@ -271,8 +268,7 @@ P.close(cmpDiffId); P.drop(cmpDiffId);
 assert.equal(A.detachFoveaPipe(slcLId), true, "detach left slice");
 assert.equal(A.detachFoveaPipe(slcR0Id), true, "detach zero-offset right slice");
 assert.equal(A.detachFoveaPipe(slcRDId), true, "detach shifted right slice");
-A.detachCameraPipe(rawId);
-for (const id of [rawId, slcLId, slcR0Id, slcRDId]) { P.close(id); P.drop(id); }
-camera.release();
+assert.equal(A.detachTestSource(rawId), true, "detach the static source");
+for (const id of [slcLId, slcR0Id, slcRDId]) { P.close(id); P.drop(id); }
 
 console.log("27-composite: orderly teardown complete — exiting naturally.");

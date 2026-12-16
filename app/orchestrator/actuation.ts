@@ -1,0 +1,190 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// The one owner of the MEMS driver enable. Every change runs on one serialized
+// chain: drivers are wanted on while the operator allows it, the process is
+// not quiescing and at least one lease has asked to energize.
+// spec: docs/spec/orchestration/controller.md#actuation-arbiter
+
+import { report } from "./diagnostics.js";
+
+export type LeaseKind = "pose" | "native" | "trajectory" | "visit";
+
+/** What the arbiter needs of a controller. `enabled` reads true from the
+ *  moment ENABLE is sent until a DISABLE is acknowledged. */
+export interface Actuator {
+  readonly connected: boolean;
+  readonly enabled: boolean;
+  enable(): Promise<void>;
+  disable(): Promise<void>;
+}
+
+export interface ActuationLease {
+  readonly kind: LeaseKind;
+  /** Resolves once the drivers are on for this lease; rejects when they may
+   *  not be (operator off, quiescing, no device, failed ENABLE). */
+  energize(): Promise<void>;
+  /** Ends the lease; the last one out disables the drivers and rejects when
+   *  the disable was not acknowledged. */
+  release(): Promise<void>;
+}
+
+const DISABLE_ATTEMPTS = 2;
+export const REPLY_TIMEOUT_MS = 750;
+
+export class ActuationArbiter {
+  private device: Actuator | null = null;
+  /** Leases that asked to energize and were not released since. */
+  private readonly energized = new Set<ActuationLease>();
+  private operatorOn = true;
+  private quiesced = false;
+  /** ENABLE was acknowledged and no DISABLE was sent since. */
+  private on = false;
+  /** A device went away while possibly energized. */
+  private unconfirmed = false;
+  private chain: Promise<unknown> = Promise.resolve();
+  private readonly replyTimeoutMs: number;
+
+  constructor(opts: { replyTimeoutMs?: number } = {}) {
+    this.replyTimeoutMs = opts.replyTimeoutMs ?? REPLY_TIMEOUT_MS;
+  }
+
+  get permitted(): boolean {
+    return this.operatorOn && !this.quiesced;
+  }
+
+  /** A freshly connected device; connecting already disabled it. */
+  bind(device: Actuator): void {
+    this.device = device;
+    this.on = false;
+    this.unconfirmed = false;
+  }
+
+  /** Detach the device, disabling it first. True when the disable was
+   *  acknowledged, or the device was known to be off. */
+  unbind(): Promise<boolean> {
+    const c = this.device;
+    this.device = null;
+    this.on = false;
+    this.energized.clear();
+    if (!c) return Promise.resolve(true);
+    return this.serialize(async () => {
+      const off = c.connected ? await this.disarm(c) : !c.enabled;
+      if (!off) this.unconfirmed = true;
+      return off;
+    });
+  }
+
+  acquire(kind: LeaseKind): ActuationLease {
+    let released = false;
+    const lease: ActuationLease = {
+      kind,
+      energize: async () => {
+        if (released) throw new Error(`The ${kind} actuation lease was released`);
+        if (!this.permitted) throw new Error("Mirror output is disabled");
+        this.energized.add(lease);
+        const error = await this.serialize(() => this.reconcile());
+        if (error) throw error;
+        if (released || !this.on) throw new Error("Mirror output is not enabled");
+      },
+      release: async () => {
+        if (released) return;
+        released = true;
+        if (!this.energized.delete(lease)) return;
+        const error = await this.serialize(() => this.reconcile());
+        if (error) throw error;
+      },
+    };
+    return lease;
+  }
+
+  /** The operator's switch. Off is a latch: it disables now and blocks every
+   *  enable until the operator switches on again. Throws when the switch did
+   *  not take: a disable or a wanted enable was not acknowledged. */
+  async operator(on: boolean): Promise<void> {
+    this.operatorOn = on;
+    const error = await this.serialize(async () => {
+      const c = this.device;
+      if (!on && c?.connected && !(await this.disarm(c)))
+        return new Error("Mirror output did not disable");
+      return this.reconcile();
+    });
+    if (error) throw error;
+  }
+
+  /** Latch every enable off for good and disable the device. True only for
+   *  an acknowledged disable, or when nothing could be energized. */
+  quiesce(): Promise<boolean> {
+    this.quiesced = true;
+    return this.serialize(async () => {
+      const c = this.device;
+      if (!c) return !this.unconfirmed;
+      if (!c.connected) return !c.enabled && !this.unconfirmed;
+      return (await this.disarm(c)) && !this.unconfirmed;
+    });
+  }
+
+  private wanted(): boolean {
+    return this.permitted && this.energized.size > 0;
+  }
+
+  /** One pass toward the wanted state; returns the error of a failed ENABLE
+   *  or an unacknowledged DISABLE. A repeated ENABLE is harmless, so anything
+   *  short of an acknowledged one is sent again. */
+  private async reconcile(): Promise<unknown> {
+    const c = this.device;
+    if (!c) return null;
+    let error: unknown = null;
+    if (this.wanted() && !this.on && c.connected) {
+      try {
+        await bounded(c.enable(), this.replyTimeoutMs);
+        this.on = this.device === c;
+      } catch (e) {
+        error = e;
+      }
+    }
+    if (this.device === c && !this.wanted() && (this.on || c.enabled) && c.connected
+        && !(await this.disarm(c)))
+      return new Error("Mirror output did not disable");
+    return error;
+  }
+
+  /** DISABLE with one retry, each attempt bounded. */
+  private async disarm(c: Actuator): Promise<boolean> {
+    let last: unknown = null;
+    this.on = false;
+    for (let attempt = 0; attempt < DISABLE_ATTEMPTS; attempt++) {
+      try {
+        await bounded(c.disable(), this.replyTimeoutMs);
+        return true;
+      } catch (e) {
+        last = e;
+      }
+    }
+    report("controller", `Mirror disable failed: ${errorMessage(last)}`);
+    return false;
+  }
+
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn);
+    this.chain = run.catch(() => {});
+    return run;
+  }
+}
+
+function bounded(p: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`no reply within ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

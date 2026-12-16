@@ -62,6 +62,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -124,6 +125,16 @@ struct FrameNotice {
   int64_t tNs = 0;
 };
 
+/** How a recording ended: finalized cleanly, aborted by the host, or stopped
+ *  by a write failure (`reason` set). */
+enum class Outcome : uint8_t { Ok, Truncated, Failed };
+
+struct FinalizeResult {
+  Outcome outcome = Outcome::Ok;
+  std::string reason;
+  McapWriter::Stats stats{};
+};
+
 class RecorderStream {
 public:
   explicit RecorderStream(RecorderConfig cfg);
@@ -178,13 +189,18 @@ public:
    *  marker. Idempotent. */
   void beginFinalize(double durationSec);
   /** Phase 2 (any thread — drive from an AsyncTask): block until the writer
-   *  drained the snapshot + wrote the summary/footer (or an abort short-
-   *  circuited it). Returns the final stats. */
-  McapWriter::Stats waitFinalize();
+   *  drained the snapshot + wrote the summary/footer, an abort short-circuited
+   *  it, or a write failed. */
+  FinalizeResult waitFinalize();
   /** Crash-shape (NAPI THREAD): detach taps, discard the queue, close the fd
-   *  with no footer. Unblocks a concurrent waitFinalize with truncated stats.
+   *  with no footer. Unblocks a concurrent waitFinalize as truncated.
    *  Idempotent. */
   void abort();
+  /** The write failure that stopped the recording, if any. A failed recorder
+   *  admits nothing further; its taps stay attached until abort/finalize. */
+  std::optional<std::string> failure() const;
+  /** True once the writer thread has exited (the destructor will not block). */
+  bool writerDone();
 
 private:
   struct Stream; // internal per-stream state
@@ -228,6 +244,7 @@ private:
   void detachTap(Stream &s);
   void detachAllTaps();
   void writerMain();
+  void fail(const std::string &reason);
   void writeItem(Item &item);
   void registerFrameChannel(Stream &s);
 
@@ -247,6 +264,7 @@ private:
   uint32_t externalTelemetrySeq_ = 0;
   uint64_t externalTelemetryDropped_ = 0;
   bool finalizing_ = false; // set under m_: refuse new taps/admissions
+  std::optional<std::string> failure_; // under m_
 
   std::atomic<bool> abortRequested_{false};
   std::atomic<bool> writerBusy_{false}; // drop attribution (queue vs ring)
@@ -255,7 +273,7 @@ private:
   std::mutex doneM_;
   std::condition_variable doneCv_;
   bool done_ = false;
-  McapWriter::Stats finalStats_{};
+  FinalizeResult result_{};
 
   // Notice ring (writer thread pushes, host poll drains; bounded drop-oldest —
   // extras are best-effort by contract).

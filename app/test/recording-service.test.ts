@@ -160,6 +160,17 @@ describe("recording service facility", () => {
     expect(await svc.stop()).toBe(false);
   });
 
+  it("stops on its own when the recorder reports a write failure", async () => {
+    const { config, released } = makeConfig();
+    const { createNode, nodes } = fakeNodeFactory();
+    const svc = createRecordingService({ ...config, createNode });
+    await svc.start(tmp());
+    nodes[0]!.options.onFailed!("write failed: No space left on device");
+    await vi.waitFor(() => expect(svc.active).toBe(false));
+    expect(nodes[0]!.stopped).toBe(true);
+    expect(released).toEqual(["raw:1", "raw:0"]);
+  });
+
   it("runs onStarted (after active) + onStopped (after release)", async () => {
     const events: string[] = [];
     const { config } = makeConfig({

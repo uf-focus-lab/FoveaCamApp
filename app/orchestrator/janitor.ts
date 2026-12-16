@@ -5,53 +5,130 @@
 // -------------------------------------------------------
 //
 // Hardware janitor — the single hardware-safety codebase, run in two modes:
-// one-shot (a utilityProcess forked when the orchestrator dies without confirming
+// sweep (a utilityProcess forked when the orchestrator dies without confirming
 // quiescence) and watchdog (a detached process covering main's own hard crash).
 // Enforces the hardware-safety invariant: MEMS never energized and no camera
 // streaming/locked after the process that armed them is gone. Every step is
-// best-effort, always exits 0, guarded by a global deadline.
+// guarded by a global deadline; the exit code is nonzero when any step failed.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#janitor
 
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { SerialPort } from "serialport";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { controller } from "@lib/orchestrator/contracts";
 
-const DEADLINE_MS = 8000;
+export const JANITOR_DEADLINE_MS = 8000;
+const DISABLE_ATTEMPTS = 3;
+const DISABLE_RETRY_MS = 200;
+const VERSION_CHECK_MS = 1000;
+const DISABLE_TIMEOUT_MS = 1000;
+/** Camera stops are synchronous native calls; they wait this long for the
+ *  MEMS step so a blocking camera cannot starve the disable exchange. */
+const CAMERA_STOP_DELAY_MS = 2000;
 const log = (msg: string): void => console.log(`[janitor] ${msg}`);
 const warn = (msg: string, e: unknown): void =>
   console.warn(`[janitor] ${msg}:`, e instanceof Error ? e.message : e);
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-async function disableMems(): Promise<void> {
-  const { Device, Protocol } = await import("core/Controller");
-  // Same match the controller session uses on connect: the contract's default
-  // vendor/product ids (a UI override is per-boot state unavailable to the
-  // janitor — the defaults are the persistent source of truth).
-  const { vendorId, productId } = controller.state;
-  const ports = await SerialPort.list();
-  const info = ports.find(
-    (p) => p.vendorId === vendorId && p.productId === productId,
-  );
-  if (!info) {
-    log("no MEMS controller port found — nothing to disable");
-    return;
-  }
-  const device = new Device(info.path);
-  try {
-    await device.verifyVersion();
-    await device.set(Protocol.System.Enable, false);
-    log(`MEMS disabled on ${info.path}`);
-  } finally {
-    device.release();
-  }
+export interface SerialPortInfo {
+  path: string;
+  vendorId?: string;
+  productId?: string;
 }
 
-async function quiesceCameras(): Promise<void> {
+export interface MemsDevice {
+  verifyVersion(): Promise<{ compatible: boolean }>;
+  disable(): Promise<void>;
+  release(): void;
+}
+
+export interface MemsDeps {
+  listPorts(): Promise<SerialPortInfo[]>;
+  open(path: string): MemsDevice;
+  sleep?(ms: number): Promise<void>;
+}
+
+/** Ports to disarm: every path an instance reported in use, plus every port
+ *  matching the controller's default ids. */
+export function memsPorts(ports: SerialPortInfo[], recorded: readonly string[]): string[] {
+  const { vendorId, productId } = controller.state;
+  const present = new Set(ports.map((p) => p.path));
+  const matched = ports
+    .filter((p) => p.vendorId === vendorId && p.productId === productId)
+    .map((p) => p.path);
+  for (const path of recorded) if (!present.has(path)) log(`recorded port ${path} is gone`);
+  return [...new Set([...recorded.filter((p) => present.has(p)), ...matched])];
+}
+
+/** Settle with `promise`, or reject once `ms` passes on `wait`. */
+function within<T>(promise: Promise<T>, ms: number, wait: (ms: number) => Promise<void>): Promise<T> {
+  promise.catch(() => {});
+  return Promise.race([
+    promise,
+    wait(ms).then(() => Promise.reject(new Error(`no answer in ${ms} ms`))),
+  ]);
+}
+
+async function disablePort(deps: MemsDeps, path: string, wait: (ms: number) => Promise<void>): Promise<boolean> {
+  for (let attempt = 1; attempt <= DISABLE_ATTEMPTS; attempt++) {
+    let device: MemsDevice | null = null;
+    try {
+      device = deps.open(path);
+      await within(device.verifyVersion(), VERSION_CHECK_MS, wait).then(
+        (v) => { if (!v.compatible) log(`${path}: firmware version mismatch — disabling anyway`); },
+        (e) => warn(`${path}: version check failed — disabling anyway`, e),
+      );
+      await within(device.disable(), DISABLE_TIMEOUT_MS, wait);
+      log(`MEMS disabled on ${path}`);
+      return true;
+    } catch (e) {
+      warn(`${path}: disable attempt ${attempt} failed`, e);
+      if (attempt < DISABLE_ATTEMPTS) await wait(DISABLE_RETRY_MS);
+    } finally {
+      try { device?.release(); } catch (e) { warn(`${path}: release failed`, e); }
+    }
+  }
+  return false;
+}
+
+/** Send Enable=false to every candidate port in parallel, regardless of
+ *  firmware version, with bounded attempts. True when no port was left
+ *  possibly enabled. */
+export async function disableMems(deps: MemsDeps, recorded: readonly string[]): Promise<boolean> {
+  const wait = deps.sleep ?? sleep;
+  const paths = memsPorts(await deps.listPorts(), recorded);
+  if (paths.length === 0) {
+    log("no MEMS controller port found — nothing to disable");
+    return true;
+  }
+  const results = await Promise.all(paths.map((path) => disablePort(deps, path, wait)));
+  return results.every(Boolean);
+}
+
+async function nativeMemsDeps(): Promise<MemsDeps> {
+  const { SerialPort } = await import("serialport");
+  const { Device, Protocol } = await import("core/Controller");
+  return {
+    listPorts: () => SerialPort.list(),
+    open: (path) => {
+      const device = new Device(path);
+      return {
+        verifyVersion: () => device.verifyVersion(),
+        disable: () => device.set(Protocol.System.Enable, false).then(() => undefined),
+        release: () => device.release(),
+      };
+    },
+  };
+}
+
+async function quiesceCameras(after: Promise<void>): Promise<boolean> {
   const { Camera } = await import("core/Aravis");
   const cameras = await Camera.list();
   if (cameras.length === 0) {
     log("no cameras found — nothing to stop");
-    return;
+    return true;
   }
+  await after;
+  let ok = true;
   for (const camera of cameras) {
     const serial = (() => {
       try {
@@ -67,6 +144,7 @@ async function quiesceCameras(): Promise<void> {
       camera.stopAcquisition();
       log(`camera ${serial}: acquisition stopped`);
     } catch (e) {
+      ok = false;
       warn(`camera ${serial}: stopAcquisition failed`, e);
     }
     try {
@@ -75,52 +153,50 @@ async function quiesceCameras(): Promise<void> {
       warn(`camera ${serial}: release failed`, e);
     }
   }
+  return ok;
 }
 
-async function run(): Promise<void> {
-  try {
-    await disableMems();
-  } catch (e) {
-    warn("MEMS disable failed", e);
-  }
-  try {
-    await quiesceCameras();
-  } catch (e) {
-    warn("camera quiescence failed", e);
-  }
+async function run(recorded: readonly string[]): Promise<boolean> {
+  const mems = nativeMemsDeps()
+    .then((deps) => disableMems(deps, recorded))
+    .catch((e) => (warn("MEMS disable failed", e), false));
+  const memsSettled = Promise.race([mems.then(() => {}), sleep(CAMERA_STOP_DELAY_MS)]);
+  const cameras = quiesceCameras(memsSettled)
+    .catch((e) => (warn("camera quiescence failed", e), false));
+  return (await mems) && (await cameras);
 }
 
 /** The whole hardware-safety action (both modes): disable MEMS + stop cameras,
- *  bounded by DEADLINE_MS, then release the native module's per-env contexts. */
-async function quiesceAll(): Promise<void> {
-  const deadline = new Promise<void>((r) => {
+ *  bounded by the deadline, then release the native module's per-env contexts.
+ *  False when a step failed or the deadline cut it short. */
+async function quiesceAll(recorded: readonly string[]): Promise<boolean> {
+  const deadline = new Promise<boolean>((r) => {
     setTimeout(() => {
-      console.error(`[janitor] deadline (${DEADLINE_MS}ms) hit — exiting`);
-      r();
-    }, DEADLINE_MS);
+      console.error(`[janitor] deadline (${JANITOR_DEADLINE_MS}ms) hit — exiting`);
+      r(false);
+    }, JANITOR_DEADLINE_MS).unref();
   });
-  await Promise.race([run(), deadline]);
+  const ok = await Promise.race([run(recorded), deadline]);
   // Release the native module's per-env contexts NOW, while statics are
   // alive — leaving it to process.exit teardown runs the same hooks after
-  // static mutex destruction and spams "[Cleanup] … mutex lock failed:
-  // Invalid argument" (harmless but reads like a crash).
+  // static mutex destruction and spams "[Cleanup] … mutex lock failed".
   try {
     const { cleanup } = await import("core");
     cleanup();
   } catch {
     // core may not have loaded at all (nothing to clean).
   }
+  return ok;
 }
 
 // ---- Watchdog mode (main-crash coverage) ----------------------------------
 
 const WATCHDOG_POLL_MS = 500;
 const ORPHAN_WAIT_MS = 5000;
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** Liveness probe. `kill(pid, 0)` throws ESRCH when the pid is gone; EPERM
  *  means it exists but we can't signal it (still alive). */
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -129,20 +205,91 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-interface WatchdogState {
-  mainPid: number;
-  /** Live orchestrator instance pids (disposable model: 0..N alive).
-   *  `orchestratorPid` is the legacy single-pid field, still read for
-   *  backward-compat with a state file written by an older main. */
-  orchestratorPids?: number[];
-  orchestratorPid?: number | null;
+/** Left by a watchdog whose quiescence failed; the next launch reports it. */
+export function unreleasedMarkerPath(dataDir: string): string {
+  return path.join(dataDir, "hardware-unreleased.json");
 }
-function readState(statePath: string): WatchdogState | null {
+
+export interface WatchdogState {
+  mainPid: number;
+  watchdogPid?: number;
+  orchestratorPids: number[];
+  serialPaths: string[];
+}
+
+/** Only `absent` means main stood the watchdog down; an unreadable file is a
+ *  write in progress or damage, and keeps the guard armed. */
+export type StateRead =
+  | { kind: "absent" }
+  | { kind: "unreadable" }
+  | { kind: "present"; state: WatchdogState };
+
+export function readState(statePath: string): StateRead {
+  let text: string;
   try {
-    if (!existsSync(statePath)) return null;
-    return JSON.parse(readFileSync(statePath, "utf8")) as WatchdogState;
+    text = readFileSync(statePath, "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "absent" } : { kind: "unreadable" };
+  }
+  try {
+    const state = JSON.parse(text) as Partial<WatchdogState>;
+    if (typeof state.mainPid !== "number") return { kind: "unreadable" };
+    return {
+      kind: "present",
+      state: {
+        mainPid: state.mainPid,
+        watchdogPid: state.watchdogPid,
+        orchestratorPids: Array.isArray(state.orchestratorPids) ? state.orchestratorPids : [],
+        serialPaths: Array.isArray(state.serialPaths) ? state.serialPaths : [],
+      },
+    };
   } catch {
-    return null; // mid-write / malformed — treat as absent, re-read next tick
+    return { kind: "unreadable" };
+  }
+}
+
+export interface WatchdogDeps {
+  statePath: string;
+  mainPid: number;
+  readState(path: string): StateRead;
+  pidAlive(pid: number): boolean;
+  sleep(ms: number): Promise<void>;
+  waitForOrphanGone(pid: number): Promise<void>;
+  quiesce(serialPaths: readonly string[]): Promise<boolean>;
+  removeState(path: string): void;
+  markUnreleased(serialPaths: readonly string[]): void;
+}
+
+/** Poll until main stands down (state file absent) or dies with the file in
+ *  place. The last readable state is what a crash is quiesced against. */
+export async function runWatchdog(d: WatchdogDeps): Promise<"stood-down" | "quiesced" | "failed"> {
+  let last: WatchdogState | null = null;
+  for (;;) {
+    const read = d.readState(d.statePath);
+    if (read.kind === "absent") {
+      log("watchdog stand-down (state file gone) — exiting");
+      return "stood-down";
+    }
+    if (read.kind === "present") last = read.state;
+    if (!d.pidAlive(d.mainPid)) {
+      // Main deletes the file just before it exits; the delete may land after
+      // the dead pid is observed.
+      await d.sleep(200);
+      const again = d.readState(d.statePath);
+      if (again.kind === "absent") {
+        log("watchdog: main exited cleanly — exiting");
+        return "stood-down";
+      }
+      if (again.kind === "present") last = again.state;
+      log("watchdog: main died with the state file present — enforcing quiescence");
+      for (const pid of last?.orchestratorPids ?? []) await d.waitForOrphanGone(pid);
+      const ok = await d.quiesce(last?.serialPaths ?? []);
+      if (!ok) d.markUnreleased(last?.serialPaths ?? []);
+      d.removeState(d.statePath);
+      log(`watchdog quiescence ${ok ? "complete" : "FAILED"}`);
+      return ok ? "quiesced" : "failed";
+    }
+    await d.sleep(WATCHDOG_POLL_MS);
   }
 }
 
@@ -162,61 +309,61 @@ async function waitForOrphanGone(pid: number): Promise<void> {
   }
 }
 
-async function runWatchdog(): Promise<void> {
+function recordedSerialPaths(): string[] {
+  try {
+    const parsed = JSON.parse(process.env.FOVEA_JANITOR_SERIAL ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+async function main(mode: string): Promise<boolean> {
+  // Trace a native crash in the janitor itself — the last line of
+  // hardware-quiescence defense — before it dies.
+  (await import("core")).installCrashHandler();
+  if (mode !== "watchdog") {
+    const ok = await quiesceAll(recordedSerialPaths());
+    log(ok ? "done" : "FAILED");
+    return ok;
+  }
   const statePath = process.env.FOVEA_WATCHDOG_STATE;
   const mainPid = Number(process.env.FOVEA_MAIN_PID);
   if (!statePath || !Number.isFinite(mainPid)) {
     console.error("[janitor] watchdog: missing FOVEA_WATCHDOG_STATE / FOVEA_MAIN_PID");
-    return;
+    return false;
   }
+  // A dev restart signals every child of main, detached or not; the watchdog
+  // ends only when the state file goes or main dies.
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => {});
   log(`watchdog armed (main pid ${mainPid})`);
-  for (;;) {
-    // Stand-down: main deleted the file (clean shutdown) — nothing to guard.
-    if (!readState(statePath)) {
-      log("watchdog stand-down (state file gone) — exiting");
-      return;
-    }
-    if (!pidAlive(mainPid)) {
-      // Main is gone. Re-check the file once to resolve the clean-shutdown race
-      // (main deletes the file JUST before it dies — the delete may land after
-      // we observe the dead pid).
-      await sleep(200);
-      const state = readState(statePath);
-      if (!state) {
-        log("watchdog: main exited cleanly — exiting");
-        return;
-      }
-      // CRASH: main died with the state file still present → enforce quiescence.
-      log("watchdog: main crashed (state file present) — enforcing quiescence");
-      // Wait for EVERY live orchestrator instance to be reaped so their
-      // per-process device claims free (disposable model: 0..N alive). Falls
-      // back to the legacy single-pid field for an older state file.
-      const pids =
-        state.orchestratorPids ??
-        (typeof state.orchestratorPid === "number" ? [state.orchestratorPid] : []);
-      for (const pid of pids) await waitForOrphanGone(pid);
-      await quiesceAll();
+  const outcome = await runWatchdog({
+    statePath,
+    mainPid,
+    readState,
+    pidAlive,
+    sleep,
+    waitForOrphanGone,
+    quiesce: quiesceAll,
+    removeState: (file) => {
       try {
-        unlinkSync(statePath);
+        if (existsSync(file)) unlinkSync(file);
       } catch {
         /* best-effort */
       }
-      log("watchdog quiescence complete");
-      return;
-    }
-    await sleep(WATCHDOG_POLL_MS);
-  }
+    },
+    markUnreleased: (serialPaths) => {
+      const dataDir = process.env.FOVEA_DATA_PATH;
+      if (!dataDir) return;
+      try {
+        writeFileSync(unreleasedMarkerPath(dataDir), JSON.stringify({ at: new Date().toISOString(), serialPaths }));
+      } catch (e) {
+        warn("unreleased marker write failed", e);
+      }
+    },
+  });
+  return outcome !== "failed";
 }
 
-void (async () => {
-  // Trace a native crash in the janitor itself — the last line of
-  // hardware-quiescence defense — before it dies.
-  (await import("core")).installCrashHandler();
-  if (process.env.FOVEA_JANITOR_MODE === "watchdog") {
-    await runWatchdog();
-  } else {
-    await quiesceAll();
-    log("done");
-  }
-  process.exit(0);
-})();
+const mode = process.env.FOVEA_JANITOR_MODE;
+if (mode) void main(mode).then((ok) => process.exit(ok ? 0 : 1), () => process.exit(1));

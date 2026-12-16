@@ -79,8 +79,8 @@ The **camera** icon in the title bar opens the **Capture preview** window; `Cmd/
 1. Click the title-bar **camera** icon (or press `Cmd/Ctrl-S`) to open the **Capture preview** window.
 2. Click **Capture shot** (bottom-right of the window). While the shot is being taken the button reads **Capturing…**.
 3. The window fills with the shot: a metadata list on the left (click any row to expand its detail) and preview images on the right — one tile per captured stream (left / right / center, or the single sensor).
-4. In the **Save As** row at the top, set the **directory** and **sequence** name (same `/`-separated path fields as recording). An invalid or already-used path outlines red and disables **Save**.
-5. Click **Save** (green). The images are written and the window closes. Click **Discard** (red) instead to throw the shot away and close the window.
+4. In the path row at the top, set the **directory** and **sequence** name (same `/`-separated path fields as recording) and pick the image format (`.png .jpg .bmp .tiff`; 16-bit data always saves as `.png`). An invalid or already-used path outlines red and disables **Save**.
+5. Click the **Save** icon button. It spins while the images are written, and the window closes once they are. Click the **Discard** (trash) icon instead to throw the shot away and close the window.
 
 Closing the **Capture preview** window at any time keeps the held shot on the server until your next capture, save, or discard — reopening the window shows it again.
 

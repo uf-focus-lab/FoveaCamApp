@@ -13,6 +13,7 @@ import type { Point2d, Size } from "core/Geometry";
 import type { Pos } from "@lib/controller-codec";
 import { captureCommands, captureTelemetry, type Stat } from "@lib/orchestrator/contracts";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
+import { DEFAULT_BASELINE_MM } from "@lib/calibration-data";
 
 /** The center-tile view (spec §views). `sliced` rides the display worker's
  *  magnified `session.frame`; `disparity`/`anaglyph` bind the COMPOSITE pipe,
@@ -71,7 +72,6 @@ export const manualControl = defineContract({
      *  `camera:<serial>` pipe. */
     undistortPipe: null as string | null,
     // Actuation parameters (renderer resolves and pushes concrete values).
-    baseline: 200, // stereo baseline (mm)
     verge: 0, // verge slider (0 → ∞ distance)
     shift: 0, // vertical shift (deg)
     // Display parameters.
@@ -96,6 +96,8 @@ export const manualControl = defineContract({
   },
   telemetry: {
     ready: false as boolean, // calibrated triple leased + conversions loaded
+    /** The rig's stereo baseline (mm), resolved from the triple at activation. */
+    baseline: DEFAULT_BASELINE_MM,
     size: { width: 0, height: 0 } as Size, // center frame size (renderer clamps)
     target: { x: 0, y: 0 } as Point2d, // current steered target (center px)
     target_angle: { x: 0, y: 0 } as Point2d, // ...and in radians (angular)

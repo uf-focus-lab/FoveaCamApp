@@ -42,25 +42,6 @@ static inline string tag(const cv::Mat &mat) {
          "bit";
 }
 
-static FN(load) {
-  auto env = info.Env();
-  try {
-    const auto path = convert<std::string>(info[0]);
-    const auto task = [path] { return cv::imread(path); };
-    return AsyncTask<cv::Mat>::run(env, task, "load(" + path + ")");
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-static FN(loadSync) {
-  auto env = info.Env();
-  try {
-    const auto path = convert<std::string>(info[0]);
-    return convert(env, cv::imread(path));
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
 static FN(save) {
   auto env = info.Env();
   try {
@@ -68,16 +49,6 @@ static FN(save) {
     const auto path = convert<std::string>(info[1]);
     auto task = [mat, path] { return cv::imwrite(path, mat); };
     return AsyncTask<bool>::run(env, task, "save(" + path + ")");
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-static FN(saveSync) {
-  auto env = info.Env();
-  try {
-    const auto mat = convert<cv::Mat>(info[0]);
-    const auto path = convert<std::string>(info[1]);
-    return convert(env, cv::imwrite(path, mat));
   }
   JS_EXCEPT(env.Undefined())
 }
@@ -235,15 +206,6 @@ static FN(heatmap) {
         n.convertTo(mat, CV_8UC1, 255.0 / 65535.0);
       } else {
         view.convertTo(mat, CV_8UC1, 255.0 / 65535.0);
-      }
-      break;
-    case CV_16SC1:
-      if (norm) {
-        cv::Mat n;
-        cv::normalize(view, n, static_cast<double>(INT32_MAX), 0, NORM_MINMAX);
-        n.convertTo(mat, CV_8UC1, 255.0 / static_cast<double>(INT32_MAX));
-      } else {
-        view.convertTo(mat, CV_8UC1, 255.0 / static_cast<double>(INT32_MAX));
       }
       break;
     case CV_16FC1:
@@ -678,7 +640,10 @@ static FN(matchTemplate) {
         optionalArgument<TemplateMatchModes>(info[2], TM_SQDIFF_NORMED);
     auto task = [haystack, needle, method] {
       cv::Mat result;
-      cv::matchTemplate(*haystack, *needle, result, method);
+      if (method == TM_CCOEFF_NORMED)
+        Vision::matchNormalized(*haystack, *needle, result);
+      else
+        cv::matchTemplate(*haystack, *needle, result, method);
       return result;
     };
     return AsyncTask<cv::Mat>::run(env, task,
@@ -1274,10 +1239,7 @@ CORE_OBJECT(Projector);
 
 #define EXPORT(OBJ, F) OBJ.Set(#F, Function::New<F>(env, #F));
 void exportVisionNamespace(Napi::Env env, Napi::Object &exports) {
-  EXPORT(exports, load);
-  EXPORT(exports, loadSync);
   EXPORT(exports, save);
-  EXPORT(exports, saveSync);
   EXPORT(exports, convertType);
   EXPORT(exports, cvtColor);
   EXPORT(exports, slice);

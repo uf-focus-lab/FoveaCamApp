@@ -430,7 +430,7 @@ void RecorderStream::writerMain() {
       // R-1 drain complete (taps were detached before the marker was enqueued,
       // so everything ahead of it was the snapshot). Write the closing
       // metadata + summary/footer.
-      McapWriter::Stats stats{};
+      FinalizeResult result;
       try {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%g", item.durationSec);
@@ -439,14 +439,14 @@ void RecorderStream::writerMain() {
         if (!cfg_.externalTelemetryTopic.empty())
           metadata.emplace_back("externalTelemetryDropped", std::to_string(externalTelemetryDropped_));
         writer_.addMetadata(cfg_.finalizeMetaName, metadata);
-        stats = writer_.end();
+        result.stats = writer_.end();
       } catch (const std::exception &e) {
-        ERROR("RecorderStream finalize failed: %s", e.what());
+        fail(e.what());
         writer_.abort();
-        stats = writer_.stats();
+        result = {Outcome::Failed, e.what(), writer_.stats()};
       }
       std::scoped_lock lock(doneM_);
-      finalStats_ = stats;
+      result_ = std::move(result);
       done_ = true;
       doneCv_.notify_all();
       return;
@@ -454,10 +454,11 @@ void RecorderStream::writerMain() {
     try {
       writeItem(item);
     } catch (const std::exception &e) {
-      // A write failure (disk full/IO error) is unrecoverable for this
-      // container: leave the crash-shape file (abort) and unblock finalize.
-      ERROR("RecorderStream write failed: %s", e.what());
-      abortRequested_.store(true, std::memory_order_release);
+      if (item.kind == ItemKind::Frame) {
+        item.stream->dropped.fetch_add(1, std::memory_order_relaxed);
+        item.stream->droppedQueue.fetch_add(1, std::memory_order_relaxed);
+      }
+      fail(e.what());
       break;
     }
     if (item.kind == ItemKind::Frame) {
@@ -468,24 +469,49 @@ void RecorderStream::writerMain() {
         item.stream->pool.push_back(std::move(item.payload));
     }
   }
-  // Abort path (requested, or a write failure above): crash-shape file.
+  // Abort or write failure: crash-shape file.
   writer_.abort();
+  FinalizeResult result{Outcome::Truncated, {}, writer_.stats()};
+  if (auto reason = failure()) {
+    result.outcome = Outcome::Failed;
+    result.reason = *reason;
+  }
   std::scoped_lock lock(doneM_);
-  finalStats_ = writer_.stats();
+  result_ = std::move(result);
   done_ = true;
   doneCv_.notify_all();
+}
+
+// A write failure is unrecoverable for this container: stop admitting, account
+// the frames still queued as drops, and leave the reason for the host.
+void RecorderStream::fail(const std::string &reason) {
+  ERROR("RecorderStream write failed: %s", reason.c_str());
+  std::scoped_lock lock(m_);
+  if (!failure_)
+    failure_ = reason;
+  finalizing_ = true;
+  for (auto &item : queue_)
+    if (item.kind == ItemKind::Frame) {
+      item.stream->dropped.fetch_add(1, std::memory_order_relaxed);
+      item.stream->droppedQueue.fetch_add(1, std::memory_order_relaxed);
+      --item.stream->pending;
+    }
+  queue_.clear();
+  externalTelemetryBytes_ = 0;
 }
 
 // ---- finalize / abort --------------------------------------------------------
 
 void RecorderStream::beginFinalize(double durationSec) {
+  bool already;
   {
     std::scoped_lock lock(m_);
-    if (finalizing_)
-      return; // idempotent
+    already = finalizing_;
     finalizing_ = true;
   }
   detachAllTaps(); // NAPI thread — publisher-registry access stays serialized
+  if (already)
+    return;
   {
     std::scoped_lock lock(m_);
     Item item;
@@ -496,10 +522,20 @@ void RecorderStream::beginFinalize(double durationSec) {
   cv_.notify_one();
 }
 
-McapWriter::Stats RecorderStream::waitFinalize() {
+FinalizeResult RecorderStream::waitFinalize() {
   std::unique_lock lk(doneM_);
   doneCv_.wait(lk, [&] { return done_; });
-  return finalStats_;
+  return result_;
+}
+
+bool RecorderStream::writerDone() {
+  std::scoped_lock lock(doneM_);
+  return done_;
+}
+
+std::optional<std::string> RecorderStream::failure() const {
+  std::scoped_lock lock(m_);
+  return failure_;
 }
 
 void RecorderStream::abort() {

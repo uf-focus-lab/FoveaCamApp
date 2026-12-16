@@ -323,18 +323,6 @@ export function getCameraKey(camera: Pick<Camera, "vendor" | "model" | "serial">
     .join("_");
 }
 
-export function getCameraInfo(camera?: Camera) {
-  const { frame_rate = NaN, exposure = NaN, gain = NaN } = camera ?? {};
-  return {
-    Vendor: camera?.vendor ?? "Unknown",
-    Camera: camera?.model ?? "Unknown",
-    Serial: camera?.serial ?? "Unknown",
-    FrameRate: `${frame_rate?.toFixed(2) ?? 0} FPS`,
-    Exposure: `${(exposure / 1000)?.toFixed(2) ?? 0} ms`,
-    Gain: `${gain?.toFixed(2) ?? 0} dB`,
-  };
-}
-
 // Per-fovea extrinsic calibration sample. Lives here — the dependency-free,
 // both-processes home for pure camera types — because both
 // `orchestrator/calibration.ts` and `modules/calibrate-extrinsic/session.ts`

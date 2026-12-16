@@ -362,7 +362,7 @@ export default function splitTrackingSession(
       ]);
 
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s), releaseLeases); // drains LAST
+      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       triple = t;
       monitor.done("lease");
@@ -428,6 +428,14 @@ export default function splitTrackingSession(
       monitor.start("trackers");
       runningTrackerType = s.state.tracker_type as TrackerType;
       for (const eye of EYES) {
+        // Releases whichever tracker holds the slot at teardown, including one
+        // a hot-swap created.
+        scope.defer(() => {
+          trackerSrc[eye].pipe = trackerSrc[eye].node = null; // a later swap is a no-op
+          tk[eye]?.release(); // closes the iterator → drainTracker exits
+          tk[eye] = null;
+          armed[eye] = false;
+        });
         try {
           tk[eye] = createTrackerOfType(eye, runningTrackerType);
         } catch (e) {
@@ -438,11 +446,6 @@ export default function splitTrackingSession(
           const eyeTk = tk[eye]!;
           const node = trackerSrc[eye].node!;
           void drainTracker(eye, eyeTk);
-          scope.defer(() => {
-            eyeTk.release(); // closes the iterator → drainTracker exits
-            tk[eye] = null;
-            armed[eye] = false;
-          });
           // Register the tracker's graph node + probe (self-metered by node id).
           scope.defer(
             registerGraphWiring({

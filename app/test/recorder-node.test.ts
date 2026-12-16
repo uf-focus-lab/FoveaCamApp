@@ -17,6 +17,7 @@
 //    deadline abort, and the build-failure unwind.
 
 import { describe, expect, it, vi } from "vitest";
+import type { InstanceTelemetryClient } from "../lib/telemetry/instance.js";
 import {
   foldStreamStats,
   dispatchFrame,
@@ -28,7 +29,7 @@ import {
   type ExtrasMessage,
   type FrameNotice,
   type RecorderNative,
-  type NativeFinalizeStats,
+  type NativeFinalizeResult,
   type RecorderPipeConnection,
 } from "@orchestrator/recorder-node";
 
@@ -209,7 +210,7 @@ type CreateOpts = Parameters<RecorderNative["create"]>[0];
  *  deferred the test resolves (or leaves pending to exercise the deadline). */
 function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, StreamCounters> } = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = [];
-  let resolveFinalize: ((s: NativeFinalizeStats) => void) | null = null;
+  let resolveFinalize: ((s: NativeFinalizeResult) => void) | null = null;
   const state = {
     calls,
     createOpts: null as CreateOpts | null,
@@ -218,7 +219,10 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
     telemetry: [] as Array<{ seq: number; logTimeNs: bigint; payload: string }>,
     aborted: false,
     destroyed: false,
-    finalize: (s: NativeFinalizeStats) => resolveFinalize?.(s),
+    failure: null as string | null,
+    finalize: (
+      s: Omit<NativeFinalizeResult, "outcome"> & Partial<Pick<NativeFinalizeResult, "outcome" | "reason">>,
+    ) => resolveFinalize?.({ outcome: "ok", ...s }),
     of: (method: string) => calls.filter((c) => c.method === method),
   };
   const record =
@@ -250,12 +254,15 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
     },
     finalize() {
       calls.push({ method: "finalize", args: [] });
-      return new Promise<NativeFinalizeStats>((res) => {
+      return new Promise<NativeFinalizeResult>((res) => {
         resolveFinalize = res;
       });
     },
     abort() {
       state.aborted = true;
+    },
+    failure() {
+      return state.failure;
     },
     destroy() {
       state.destroyed = true;
@@ -421,6 +428,27 @@ describe("createRecorderNode (thin native driver)", () => {
       }),
     ).toThrow("no disk");
     expect(released).toEqual(["pipe/a"]); // no orphaned refcount
+  });
+
+  it("releases earlier pipes when a later initial connect throws", () => {
+    const released: string[] = [];
+    const { native, state } = fakeNative();
+    const connect = (pipeId: string) => {
+      if (pipeId === "pipe/b") throw new Error("pipe gone");
+      return fakeConn(released)(pipeId);
+    };
+    expect(() =>
+      createRecorderNode({
+        id: "recorder/fail-connect",
+        path: "/tmp/rec-fail-connect",
+        streams: { a: { pipeId: "pipe/a" }, b: { pipeId: "pipe/b" } },
+        connect,
+        timestamp: "t",
+        native,
+      }),
+    ).toThrow("pipe gone");
+    expect(released).toEqual(["pipe/a"]);
+    expect(state.of("create")).toHaveLength(0);
   });
 
   it("aborts + releases when an initial tap fails (unknown pipe)", () => {
@@ -600,8 +628,79 @@ describe("createRecorderNode stop() + extras round-trip", () => {
     // surface it instead of publishing a clean stop.
     expect(stats).toEqual({ messageCount: "0", chunkCount: 0, bytes: 0, truncated: true });
     expect(state.aborted).toBe(true);
+    // The native finalize never settled, so its handle is left alone.
+    expect(state.destroyed).toBe(false);
     // Ordering preserved: pipes released only AFTER the (forced) stop.
     expect(released).toEqual(["pipe/center"]);
+  });
+
+  it("raises a native write failure once, while recording", async () => {
+    vi.useFakeTimers();
+    try {
+      const { native, state } = fakeNative();
+      const failures: string[] = [];
+      const node = createRecorderNode({
+        id: "recorder/write-failure",
+        path: "/tmp/rec-write-failure",
+        streams: { a: { pipeId: "pipe/a" } },
+        connect: fakeConn([]),
+        timestamp: "t",
+        native,
+        pollMs: 10,
+        onFailed: (reason) => failures.push(reason),
+      });
+      vi.advanceTimersByTime(30);
+      expect(failures).toEqual([]);
+      state.failure = "write failed: No space left on device";
+      vi.advanceTimersByTime(50);
+      expect(failures).toEqual(["write failed: No space left on device"]);
+      const stopping = node.stop();
+      await vi.advanceTimersByTimeAsync(0);
+      state.finalize({
+        outcome: "failed",
+        reason: "write failed: No space left on device",
+        messageCount: 3n,
+        chunkCount: 1,
+        bytes: 10,
+      });
+      expect(await stopping).toEqual({
+        messageCount: "3",
+        chunkCount: 1,
+        bytes: 10,
+        truncated: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finalizes within a second when the telemetry drain hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      const { native, state } = fakeNative();
+      native.appendExternalTelemetry = () => true;
+      const watch = { ready: Promise.resolve({ topic: "t/a" }), dispose() {}, finish: () => new Promise<void>(() => {}) };
+      const client = { instanceId: "i", watch: () => watch, watchFamily: () => watch } as unknown as InstanceTelemetryClient;
+      const node = createRecorderNode({
+        id: "recorder/telemetry-drain",
+        path: "/tmp/rec-telemetry-drain",
+        streams: { a: { pipeId: "pipe/a" } },
+        connect: fakeConn([]),
+        timestamp: "t",
+        native,
+        externalTelemetry: { client, topics: ["t/a"] },
+      });
+      const stopping = node.stop();
+      await vi.advanceTimersByTimeAsync(900);
+      expect(state.of("finalize")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(state.of("finalize")).toHaveLength(1);
+      state.finalize({ messageCount: 0n, chunkCount: 0, bytes: 0 });
+      await vi.runAllTimersAsync();
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("drains notices at stop(): extras ride back via appendTelemetry, co-clocked", async () => {

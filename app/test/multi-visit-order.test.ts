@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it, vi } from "vitest";
 import { VisitLoop } from "@modules/multi-fovea/planner/loop";
-import { optimizeTourOrder, orderPass, simulateTourOrder } from "@modules/multi-fovea/planner/order";
+import { optimizeTourOrder, planPassOrder, simulateTourOrder } from "@modules/multi-fovea/planner/order";
 import { TargetPredictor } from "@modules/multi-fovea/planner/prediction";
-import { calibratedRig, rigTargets } from "@modules/multi-fovea/planner/rig";
+import { calibratedRig } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 import { demoRig, demoTargets } from "@modules/multi-fovea/planner/simulation";
 import { TargetRoster, type PassEntry, type TargetDefinition } from "@modules/multi-fovea/planner/targets";
 
@@ -132,8 +133,7 @@ it("returns a complete live order and keeps the original when scoring times out"
     ...base, id: String(i), location: { kind: "fixed", angle: { x, y: 0 } },
   })));
   const rig = { ...input.rig, orderMetrics: ["angularTravelRad"] as const };
-  const calculate = () => orderPass(input.entries, input.roster, input.predictor, rig, input.initial,
-    input.nowUs, undefined, true);
+  const calculate = () => planPassOrder({ ...input, rig }, true).entries;
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   try {
     const ordered = calculate();

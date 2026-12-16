@@ -4,8 +4,6 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-import { computed, ref } from "vue";
-
 export function crash(message: string, capture?: Function): never {
   const error = new Error(message);
   Error.captureStackTrace?.(error, capture ?? crash);
@@ -55,10 +53,6 @@ export function degrees(rad: number) {
   return (rad * 180.0) / Math.PI;
 }
 
-export function isValidNumber(value: any): value is number {
-  return typeof value === "number" && !isNaN(value) && isFinite(value);
-}
-
 export default function linspace(
   start: number,
   end: number,
@@ -90,34 +84,6 @@ export class Shared {
   cleanup() {}
 }
 
-export function cachedRef<T>(key: string, value: T) {
-  try {
-    const storedValue = localStorage.getItem(key);
-    if (storedValue !== null) value = JSON.parse(storedValue) as T;
-  } catch {
-    localStorage.removeItem(key);
-  }
-  const internal = ref<T>(value);
-  return computed<T>({
-    get() {
-      return internal.value;
-    },
-    set(value: T) {
-      internal.value = value;
-      localStorage.setItem(key, JSON.stringify(value));
-    },
-  });
-}
-
-export async function* renderTicks() {
-  while (true) {
-    yield;
-    const { promise, resolve } = defer();
-    requestAnimationFrame(resolve);
-    await promise;
-  }
-}
-
 export function gaussian(
   sigma = 1,
   x: Sequence<number> = linspace(-3 * sigma, 3 * sigma, sigma / 10),
@@ -144,15 +110,6 @@ export function isGenerator<T = any>(obj: any): obj is Generator<T> {
     typeof obj.next === "function" &&
     typeof obj.throw === "function"
   );
-}
-
-export function hasNext(g: Generator<any>): boolean {
-  try {
-    const { done } = g.next();
-    return !done;
-  } catch {
-    return false;
-  }
 }
 
 export type RecursiveArray<T, A = {}> = (Array<RecursiveArray<T, A>> & A) | T;
@@ -211,14 +168,6 @@ export function reverse<T>(sequence: Sequence<T>) {
   };
 }
 
-export function getCurrentSelection(): Partial<Selection> | null {
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0) return null;
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-  if (!anchorNode || !focusNode) return null;
-  return { anchorNode, anchorOffset, focusNode, focusOffset };
-}
-
 export function getCursorOffset(el: Node, offset: number) {
   if (el.nodeType === Node.TEXT_NODE) {
     return offset;
@@ -232,10 +181,6 @@ export function getCursorOffset(el: Node, offset: number) {
   } else {
     crash(`Unsupported node ${el}`, getCursorOffset);
   }
-}
-
-export function deepCopy<T>(obj: T): T {
-  return JSON.parse(JSON.stringify(obj));
 }
 
 export type FormatNumberOptions = {

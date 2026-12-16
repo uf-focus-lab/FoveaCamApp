@@ -62,19 +62,24 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         print(f"{args.path}: MCAP container{flag}")
         if reader.session:
             print("  session: " + ", ".join(f"{k}={v}" for k, v in sorted(reader.session.items())))
+        seen: dict[str, dict] = {}
+        for frame in reader.iter_frames():
+            entry = seen.setdefault(frame.stream.name, {"count": 0, "first": frame.t, "extra": 0})
+            entry["count"] += 1
+            entry["last"] = frame.t
+            entry["extra"] += bool(frame.extra)
         for name, info in reader.streams.items():
-            frames = reader.frames(name)
-            if not frames:
+            entry = seen.get(name)
+            if entry is None:
                 print(f"  {name}: 0 frames")
                 continue
-            span = frames[-1].t - frames[0].t
-            fps = (len(frames) - 1) / span if span > 0 else 0.0
-            with_extra = sum(1 for f in frames if f.extra)
+            span = entry["last"] - entry["first"]
+            fps = (entry["count"] - 1) / span if span > 0 else 0.0
             print(
-                f"  {name}: {len(frames)} frames, {info.pixel_format} {list(info.shape)}"
+                f"  {name}: {entry['count']} frames, {info.pixel_format} {list(info.shape)}"
                 f" {info.dtype} ({info.significant_bits} bits),"
-                f" t=[{frames[0].t:.3f}, {frames[-1].t:.3f}]s (~{fps:.1f} fps),"
-                f" {with_extra} with telemetry"
+                f" t=[{entry['first']:.3f}, {entry['last']:.3f}]s (~{fps:.1f} fps),"
+                f" {entry['extra']} with telemetry"
             )
         return 0
 

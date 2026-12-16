@@ -272,8 +272,8 @@ export type CalibratedTriple = {
  * place. Returns null if no complete triple could be leased within the
  * retry window — caller is responsible for publishing `ready: false`.
  */
-export async function leaseCalibratedTriple(): Promise<CalibratedTriple | null> {
-  const leases = await timeSpan("calibration.matchTriple", () => retryUntil(matchTriple));
+export async function leaseCalibratedTriple(signal?: AbortSignal): Promise<CalibratedTriple | null> {
+  const leases = await timeSpan("calibration.matchTriple", () => retryUntil(matchTriple, { signal }));
   if (!leases) return null;
   // Release-on-throw: anything after the acquire can throw — and a
   // fresh/uncalibrated rig ALWAYS throws in `loadConversions` (no extrinsic
@@ -321,9 +321,10 @@ const TRIPLE_UNAVAILABLE =
 
 export async function acquireTriple<C extends Contract>(
   s: ServerSession<C>,
+  signal?: AbortSignal,
 ): Promise<CalibratedTriple | null> {
-  const triple = await leaseCalibratedTriple();
-  if (triple) return triple;
+  const triple = await leaseCalibratedTriple(signal);
+  if (triple || signal?.aborted) return triple;
   s.telemetry({ ready: false } as any);
   s.fail(TRIPLE_UNAVAILABLE);
   return null;

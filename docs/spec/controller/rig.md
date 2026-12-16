@@ -220,13 +220,11 @@ offset ping lands). The checks:
   anything else is a clock-alignment problem. Squeeze the two windows together
   at a high `scan_hz` until `mismatch_reason` reads "exposure windows too close
   for reliable flipping at this frequency"; the scan keeps running.
-- **Replace continuity.** While scanning a point source, drag steer, the
-  amplitude, the ratio and the axis continuously for a minute. The path must
-  move without a visible stutter or a gap, `pushes.timeout`/`busy` must not
-  jump, and `perf.trajectory.reuploads` climbs at ≤ 10/s. `last_swap` reads
-  `atomic` on firmware 2.2.1 (the swap keeps the phase clock and the marker
-  state) and `stop-start` on 2.2.0 (a brief HOLD per swap is acceptable there).
-  A `scan_hz` or mode change restarts the run instead (a short pause).
+- **Live edits.** While scanning a point source, drag steer, the amplitude,
+  the ratio and the axis continuously for a minute. Each burst restarts only
+  the changed lane, at most once per 100 ms, and `pushes.timeout`/`busy` must
+  not jump. Stop during a burst of restarts must stop the scan and restore the
+  cameras.
 - **Restore leaves Manage Cameras byte-identical.** Note each fovea's exposure /
   exposure mode / trigger activation / trigger overlap / frame rate /
   frame-rate-enable / auto-exposure AND gain / auto-gain before scanning; stop

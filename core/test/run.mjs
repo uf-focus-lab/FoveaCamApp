@@ -11,7 +11,7 @@
 // shebangs on the files are stale and unused.
 //
 //   node test/run.mjs            run every HARDWARE-FREE test, sequentially,
-//                                stopping on the first failure.
+//                                and report every failure at the end.
 //   node test/run.mjs 07         run the test(s) whose number/name matches
 //                                `07` (here `07-regression.ts`). A bare number
 //                                that matches several files (01, 10, 11) runs
@@ -19,28 +19,17 @@
 //                                (e.g. `01-frame`).
 //   node test/run.mjs all        same as no argument.
 //
+// A test that needs the physical rig declares it in its header with a
+// `// rig: <what it needs>` line; the default sweep skips those.
+//
 // It NEVER builds core — build first with `cd core && make build`.
 
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const DIR = dirname(fileURLToPath(import.meta.url));
-
-// Tests that acquire REAL hardware — a live Aravis camera (`Camera.list()` with
-// no `enableFakeCamera` fake) or the Teensy controller over a REAL serial port
-// (`serialport`, not a test pty). Derived from each file's imports/header (see
-// README.md "The split"). A NEW hardware test must be added here; everything
-// else is treated as hardware-free.
-const RIG_GATED = new Set([
-  "01-camera-capture",
-  "01-frame-grab",
-  "02-serial-protocol",
-  "03-ArUco-detector",
-  "04-ArUco-detector-stream",
-  "05-calibrate-camera",
-]);
 
 const PER_TEST_TIMEOUT_MS = 180_000;
 
@@ -48,10 +37,16 @@ const all = readdirSync(DIR)
   .filter((f) => /^\d.*\.ts$/.test(f))
   .sort();
 const stem = (f) => f.replace(/\.ts$/, "");
+const HEADER_LINES = 20;
+const rigNeed = (f) =>
+  readFileSync(join(DIR, f), "utf8")
+    .split("\n", HEADER_LINES)
+    .map((line) => /^\/\/ rig: (.+)$/.exec(line)?.[1])
+    .find(Boolean);
 
 function run(file) {
   process.stdout.write(`\n\x1b[1m▶ ${file}\x1b[0m\n`);
-  const r = spawnSync("node", [join(DIR, file)], {
+  const r = spawnSync(process.execPath, [join(DIR, file)], {
     stdio: "inherit",
     timeout: PER_TEST_TIMEOUT_MS,
   });
@@ -85,18 +80,15 @@ if (arg && arg !== "all") {
   process.exit(failed ? 1 : 0);
 }
 
-// Default: every hardware-free test, sequentially, stop on first failure.
-const free = all.filter((f) => !RIG_GATED.has(stem(f)));
+const rig = all.filter((f) => rigNeed(f));
+const free = all.filter((f) => !rigNeed(f));
 console.log(
-  `Running ${free.length} hardware-free tests (skipping ${RIG_GATED.size} rig-gated). Build core first if you haven't.`,
+  `Running ${free.length} hardware-free tests (skipping ${rig.length} rig tests). Build core first if you haven't.`,
 );
-let passed = 0;
-for (const f of free) {
-  if (!run(f)) {
-    console.error(`\n\x1b[31mStopped on first failure: ${f}\x1b[0m`);
-    console.error(`(${passed}/${free.length} passed before this)`);
-    process.exit(1);
-  }
-  passed++;
+const failed = free.filter((f) => !run(f));
+if (failed.length) {
+  console.error(`\n\x1b[31m${failed.length}/${free.length} failed:\x1b[0m`);
+  for (const f of failed) console.error(`  ${f}`);
+  process.exit(1);
 }
-console.log(`\n\x1b[32mAll ${passed} hardware-free tests passed.\x1b[0m`);
+console.log(`\n\x1b[32mAll ${free.length} hardware-free tests passed.\x1b[0m`);

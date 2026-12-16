@@ -17,7 +17,7 @@
 //      width/height/content exactly as ring v4 (regression).
 //   3. DestTooSmall is judged against the ACTUAL length: a dst sized to the blob
 //      (< slot capacity) SUCCEEDS; a dst smaller than the blob THROWS. A dims-
-//      derived frame still needs the full slot (dst < slotBytes THROWS).
+//      derived frame needs only its active bytes (ring v6 `activeBytes`).
 //   4. Natural exit 0 (orderly disconnect/close/drop).
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/31-ring-v5-payload-bytes.ts
 
@@ -143,13 +143,13 @@ const ramp = (seed: number, i: number): number => (seed + i) & 0xff;
     "dst < payloadBytes throws DestTooSmall",
   );
 
-  // 3c: a DIMS-derived frame still needs the FULL slot (dst < slotBytes throws).
+  // 3c: a DIMS-derived frame needs only its active bytes, not the full slot.
   P.offerFrame(ID, W, H, 5); // seq 4: dims-derived
-  const half = new ArrayBuffer(SLOT_CAP - 1);
+  assert(isOk(readSeq(4, new ArrayBuffer(DIMS_BYTES))), "dims-derived frame: dst == active bytes succeeds");
   assert.throws(
-    () => reader.readSeqInto(rh, half, 4n),
+    () => reader.readSeqInto(rh, new ArrayBuffer(DIMS_BYTES - 1), 4n),
     /smaller than SHM frame/,
-    "dims-derived frame: dst < slotBytes still throws",
+    "dims-derived frame: dst < active bytes throws",
   );
   console.log("31-ring-v5: DestTooSmall judged against the actual length OK.");
 }

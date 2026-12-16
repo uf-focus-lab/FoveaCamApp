@@ -71,24 +71,10 @@ describe("MirrorLink checker decoder", () => {
     expect(read).toMatchObject({ ok: false, reason: "no scan-aligned lattice", cells: [] });
   });
 
-  it("reports the selected raw-intensity cross sections and crop from the result frame", () => {
+  it("stamps the result with the frame's context and origin", () => {
     const { image, trajectory } = frame();
-    const reader = createCheckerReader();
-    const options = { contextId: "L/a", trajectory, selectedCell: { row: 6, column: 6 } };
-    const read = reader.read(image, options, stamp(456, 18));
+    const read = createCheckerReader().read(image, { contextId: "L/a", trajectory }, stamp(456, 18));
     expect(read.source).toMatchObject({ contextId: "L/a", seq: 456, seqExact: "456", originX: 18 });
-    const detail = read.selected!;
-    expect(detail).toMatchObject({ row: 6, column: 6 });
-    const { x, y, width, height, pixels } = detail.crop;
-    expect(pixels).toHaveLength(width * height);
-    expect(pixels.subarray(0, width)).toEqual(image.data.subarray(y * image.width + x, y * image.width + x + width));
-    const xCenter = detail.xProfile.find(p => p.offset === 0)!.intensity;
-    const yCenter = detail.yProfile.find(p => p.offset === 0)!.intensity;
-    expect(xCenter).toBeGreaterThan(180);
-    expect(xCenter).toBe(yCenter);
-    expect(detail.xProfile.filter(p => p.intensity > 100).length).toBeGreaterThan(
-      detail.yProfile.filter(p => p.intensity > 100).length,
-    );
   });
 
   it("keeps visible chips on partial fields and invalidates indices on abrupt changes and contexts", () => {
@@ -147,15 +133,14 @@ it("uses the supported reflected prior and refuses a scan/strip ambiguity", () =
   expect(unresolved).toMatchObject({ ok: false, reason: "no scan-aligned lattice", cells: [] });
 });
 
-it("invalidates a selection after a whole-period relocation with overlapping spots", () => {
+it("starts a new layout after a whole-period relocation with overlapping spots", () => {
   const source = frame({ angle: 0, warp: false });
   const moved = frame({ angle: 0, warp: false, offset: 48 });
   const reader = createCheckerReader();
-  const opts = { contextId: "L/translation", trajectory: source.trajectory, selectedCell: { row: 6, column: 6 } };
+  const opts = { contextId: "L/translation", trajectory: source.trajectory };
   const initial = reader.read(source.image, opts, stamp());
-  expect(initial.selected).toBeDefined();
-  const next = reader.read(moved.image, { ...opts, selectedLayoutId: initial.source.layoutId }, stamp(2));
+  expect(initial.ok).toBe(true);
+  const next = reader.read(moved.image, opts, stamp(2));
   expect(next.ok).toBe(true);
   expect(next.source.layoutId).toBeGreaterThan(initial.source.layoutId);
-  expect(next.selected).toBeUndefined();
 });

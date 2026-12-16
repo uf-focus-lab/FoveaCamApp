@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -43,6 +44,7 @@ struct PipeSpec {
   uint32_t maxWidth = 0;  // ring capacity (defaults to width if 0)
   uint32_t maxHeight = 0; // ring capacity (defaults to height if 0)
   uint64_t maxBytes = 0;  // slot size (defaults to bytesPerFrame if 0)
+  bool operator==(const PipeSpec &) const = default;
 };
 
 /** Geometry of one already-converted frame (in the pipe's advertised format).
@@ -215,10 +217,14 @@ struct PipeEntry {
 class PipeHub {
 public:
   static PipeHub &instance();
-  /** Advertise (idempotent for a LIVE id). A first advertise, or one after
-   *  `drop`, bumps a per-id epoch → a NEW segment name, so stale consumers on
-   *  the old segment see CLOSED. spec: docs/spec/orchestration/core-pipe.md#epoch */
+  /** Advertise. Re-advertising a LIVE id with an equal spec returns its epoch;
+   *  a different spec throws. A first advertise, or one after `drop`, bumps a
+   *  per-id epoch → a NEW segment name, so stale consumers on the old segment
+   *  see CLOSED. spec: docs/spec/orchestration/core-pipe.md#epoch */
   uint32_t advertise(const PipeSpec &spec);
+  /** Release one consumer of `id`. Returns the remaining count; 0 and no
+   *  effect for an unknown id or an epoch that is no longer live. */
+  uint32_t disconnect(const std::string &id, std::optional<uint32_t> epoch);
   Publisher &publisher(const std::string &id);   // throws if unknown
   FrameSink *sink(const std::string &id);        // nullptr if unknown
   /** Register a pipe's consumer-presence gate — B's `attachCameraPipe`

@@ -25,7 +25,7 @@
 //                 style RC = out.R←LEFT, out.G/B←RIGHT (red = LEFT eye, cyan =
 //                 RIGHT — the back-compat default when `style` is absent).
 //   - difference: cv::absdiff(L, R) on the color channels (alpha forced 255).
-// Input dims must match AND both must be 4-channel (unequal / non-BGRA → drop +
+// Input dims must match AND both must be 4-channel (unequal / non-RGBA → drop +
 // meter_.drop, the transient during steer/retune). The retune rebuilds nothing
 // (the mode + style enums are applied directly on the next tick).
 
@@ -69,7 +69,7 @@ inline constexpr int kAnaglyphChannelSrc[4][3] = {
 };
 
 // A two-source variant modelled on StereoStream: it owns two TapChannels + two
-// TapPublishers. Output is a ConvertedFrame carrying a BGRA8 (CV_8UC4) mat.
+// TapPublishers. Output is a ConvertedFrame carrying a RGBA8 (CV_8UC4) mat.
 class CompositeStream : public ::Stream<ConvertedFrame::Ptr> {
 public:
   using Ptr = std::shared_ptr<CompositeStream>;
@@ -209,8 +209,8 @@ private:
     if (hasPending_.exchange(false, std::memory_order_acquire))
       params_ = *pending_.ref();
 
-    // Unequal L/R dims OR a non-BGRA input → drop (the transient during
-    // steering/retune; every frame pipe is BGRA8 in steady state).
+    // Unequal L/R dims OR a non-RGBA input → drop (the transient during
+    // steering/retune; every frame pipe is RGBA8 in steady state).
     if (left->mat.cols != right->mat.cols ||
         left->mat.rows != right->mat.rows) {
       meter_.drop(); // reason: dims-mismatch
@@ -279,7 +279,7 @@ private:
     return cf;
   }
 
-  // Force the BGRA alpha channel to a solid 255 (reused single-channel buffer).
+  // Force the RGBA alpha channel to a solid 255 (reused single-channel buffer).
   void setAlpha255(cv::Mat &m) {
     if (alpha_.rows != m.rows || alpha_.cols != m.cols)
       alpha_ = cv::Mat(m.rows, m.cols, CV_8UC1, cv::Scalar(255));
@@ -326,7 +326,7 @@ private:
   OwnedFrame::Ptr lastRight_; // retained newest right frame (brick thread only)
 
   Meter::ThreadMeter meter_; // single writer = this brick's thread
-  cv::Mat buf_, alpha_;      // reused BGRA output + alpha buffers (this thread)
+  cv::Mat buf_, alpha_;      // reused RGBA output + alpha buffers (this thread)
   CompositeParams params_;   // current spec (this thread)
   Threading::Guard<CompositeParams> pending_ = {CompositeParams{}};
   std::atomic<bool> hasPending_{false};

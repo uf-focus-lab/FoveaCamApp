@@ -285,6 +285,7 @@ public:
     auto env = info.Env();
     try {
       const auto type = convert<DictType>(info[0]);
+      dictType = type;
 #if CV_ARUCO_OBJDETECT
       // >= 4.7: getPredefinedDictionary returns a Dictionary by value.
       dict = makePtr<aruco::Dictionary>(aruco::getPredefinedDictionary(type));

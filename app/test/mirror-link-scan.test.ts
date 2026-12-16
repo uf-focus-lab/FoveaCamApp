@@ -26,7 +26,6 @@ import {
   delayWindowMarkers,
   clampWindow,
   FLIP_TOLERANCE_FLOOR_US,
-  flipEdges,
   flipRebuildNeeded,
   flipToleranceUs,
   isScanMode,
@@ -57,6 +56,7 @@ import {
   WINDOW_MAX,
   WINDOW_MIN,
   windowMarkers,
+  type WindowMarker,
   type WindowState,
 } from "@modules/mirror-link/scan";
 import { VSHIFT_LIMIT_DEG } from "@lib/vergence/tuning";
@@ -86,6 +86,10 @@ const oldCircle = (phase: number, ampDeg: number): Point2d => ({
   x: ampDeg * DEG * Math.cos(2 * Math.PI * phase),
   y: ampDeg * DEG * Math.sin(2 * Math.PI * phase),
 });
+
+
+const flipEdges = (mode: ScanMode, periodUs: number, markers: readonly WindowMarker[], invert = false) =>
+  markers.map((m) => ({ startUs: m.tOffsetUs, endUs: m.tOffsetUs + m.pulseUs, flip: markerFlipped(mode, periodUs, m, invert) }));
 
 describe("patternOffset — ellipse", () => {
   it("reproduces the old circle at ratio 1, axis 0", () => {

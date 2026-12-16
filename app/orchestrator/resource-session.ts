@@ -14,6 +14,7 @@
 import { defineSession, type ServerSession, type SessionDefinition } from "./runtime.js";
 import type { Contract } from "@lib/orchestrator/protocol";
 import type { Disposer } from "./session-resources.js";
+import { report } from "./diagnostics.js";
 
 /** One activation's resource scope — see the module header. Passed to
  *  `activate`; the session registers every cleanup on it. */
@@ -22,6 +23,9 @@ export interface ResourceScope {
    *  re-activated since it began). `activate` MUST bail after any `await` where
    *  this is true — the resources it would create are no longer wanted. */
   readonly cancelled: boolean;
+  /** Aborted when the activation is superseded; pass it to bounded waits
+   *  (`retryUntil`, `acquireTriple`) so they stop early. */
+  readonly signal: AbortSignal;
   /** Register a cleanup (sync or async); runs LIFO on drain. If the scope is
    *  already draining/cancelled, the cleanup runs immediately so a
    *  late-registered resource can't leak. */
@@ -41,17 +45,30 @@ export interface ResourceScope {
 
 class Scope implements ResourceScope {
   private readonly cleanups: Array<() => void | Promise<void>> = [];
+  private readonly late: Promise<void>[] = [];
+  private readonly controller = new AbortController();
   private draining = false;
 
-  constructor(private readonly superseded: () => boolean) {}
+  constructor(
+    private readonly name: string,
+    private readonly superseded: () => boolean,
+  ) {}
 
   get cancelled(): boolean {
     return this.draining || this.superseded();
   }
 
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  cancel(): void {
+    this.controller.abort();
+  }
+
   defer(cleanup: () => void | Promise<void>): void {
     if (this.cancelled) {
-      void Promise.resolve().then(cleanup).catch(() => {});
+      this.late.push(Promise.resolve().then(() => this.run(cleanup)));
       return;
     }
     this.cleanups.push(cleanup);
@@ -86,13 +103,19 @@ class Scope implements ResourceScope {
   async drain(): Promise<void> {
     if (this.draining) return;
     this.draining = true;
-    const cleanups = this.cleanups.splice(0).reverse();
-    for (const c of cleanups) {
-      try {
-        await c();
-      } catch {
-        // Swallow — one bad cleanup must not wedge the rest of the drain.
-      }
+    for (const c of this.cleanups.splice(0).reverse()) await this.run(c);
+  }
+
+  /** Resolves once every cleanup deferred after cancellation has finished. */
+  async settled(): Promise<void> {
+    while (this.late.length) await Promise.all(this.late.splice(0));
+  }
+
+  private async run(cleanup: () => void | Promise<void>): Promise<void> {
+    try {
+      await cleanup();
+    } catch (e) {
+      report(this.name, `cleanup: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 }
@@ -126,14 +149,17 @@ export function defineResourceSession<C extends Contract>(
     // The previous idle's drain; the next activate serializes behind it so two
     // activations never overlap on the shared leases.
     let lastDrain: Promise<void> = Promise.resolve();
+    // The running activation, awaited by idle so `drained()` covers resources
+    // an in-flight activation is still acquiring.
+    let running: Promise<void> = Promise.resolve();
 
     function activate(): void {
       const gen = ++generation;
       const prev = lastDrain;
-      void (async () => {
+      running = (async () => {
         await prev; // wait out the previous idle's drain
         if (gen !== generation) return; // superseded before we even started
-        const sc = new Scope(() => gen !== generation);
+        const sc = new Scope(name, () => gen !== generation);
         scope = sc;
         try {
           await def.activate(sc, s);
@@ -143,21 +169,25 @@ export function defineResourceSession<C extends Contract>(
           // broadcasts it, so an activation failure shows the banner (+ the
           // tray) rather than a dead black view. The runtime clears the error
           // on the next activation (subscribe → clearError), preserving
-          // retry-on-reactivate.
-          s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
+          // retry-on-reactivate. A superseded activation's failure is moot.
+          if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
         }
         // Superseded mid-activate → drain whatever we set up. If idle
         // already drained this scope, `drain()` is a no-op.
         if (sc.cancelled) await sc.drain();
+        await sc.settled();
       })();
     }
 
     function idle(): Promise<void> {
       const sc = scope;
+      const activation = running;
       scope = null;
       generation++; // supersede any in-flight activation
+      sc?.cancel();
       lastDrain = (async () => {
         if (sc) await sc.drain();
+        await activation;
         await def.idle?.(s);
       })();
       return lastDrain;

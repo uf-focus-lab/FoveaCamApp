@@ -124,8 +124,9 @@ export default function calibrateExtrinsicSession(
     let previewStop: (() => void) | null = null;
     let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
     let records: ExtrinsicRecord[] = [];
-    let fittedL: ExtrinsicConversions | null = null;
-    let fittedR: ExtrinsicConversions | null = null;
+    /** Both eyes fitted from exactly `records`; cleared when the records change. */
+    let fit: { records: ExtrinsicRecord[]; L: ExtrinsicConversions; R: ExtrinsicConversions } | null =
+      null;
 
     // Per-role wall-clock stamp of the last PUBLISHED detection: a frozen
     // tracker (camera loss) stops stamping, the
@@ -229,6 +230,8 @@ export default function calibrateExtrinsicSession(
     }
 
     async function persistRecords(): Promise<void> {
+      if (fit) s.telemetry({ finalized: false });
+      fit = null;
       await write(SCRATCH_PATH, records);
       s.telemetry({ records, saved: false });
     }
@@ -245,7 +248,7 @@ export default function calibrateExtrinsicSession(
         { id: "actuation", label: "Starting actuation" },
       ]);
       monitor.start("lease");
-      const matched = await retryUntil(matchTriple);
+      const matched = await retryUntil(matchTriple, { signal: scope.signal });
       if (scope.cancelled) {
         if (matched) releaseLeases(matched);
         return;
@@ -449,7 +452,7 @@ export default function calibrateExtrinsicSession(
     return {
       activate: (scope) => activateSession(scope),
       idle() {
-        fittedL = fittedR = null;
+        fit = null;
         s.resetTelemetry([
           "ready",
           "detection",
@@ -543,7 +546,7 @@ export default function calibrateExtrinsicSession(
         },
         async finalize() {
           s.setState("step", "FIN");
-          fittedL = fittedR = null;
+          fit = null;
           s.telemetry({ finalized: false, fin: null });
           enterStep("FIN");
           // Below the fit threshold the SVD returns a silently-plausible
@@ -555,23 +558,21 @@ export default function calibrateExtrinsicSession(
             });
             return;
           }
+          const fitted = records;
           const [l, r] = await Promise.all([
-            fitExtrinsicRegression(createDataSet(records, "L")).catch(() => null),
-            fitExtrinsicRegression(createDataSet(records, "R")).catch(() => null),
+            fitExtrinsicRegression(createDataSet(fitted, "L")).catch(() => null),
+            fitExtrinsicRegression(createDataSet(fitted, "R")).catch(() => null),
           ]);
-          fittedL = l;
-          fittedR = r;
+          if (fitted !== records) return;
+          fit = l && r ? { records: fitted, L: l, R: r } : null;
           s.telemetry({
-            finalized: !!(fittedL && fittedR),
+            finalized: !!fit,
             // Per-record volt-space residuals of the fit that was just produced.
-            fin: computeFinStats(records, {
-              L: fittedL ? fittedL.A2V : null,
-              R: fittedR ? fittedR.A2V : null,
-            }),
+            fin: computeFinStats(fitted, { L: l ? l.A2V : null, R: r ? r.A2V : null }),
           });
         },
         async setStep({ step }) {
-          if (step === "PRV" && !(fittedL && fittedR)) return;
+          if (step === "PRV" && !fit) return;
           // FIN is a review of CAPTURED records — a `?step=FIN` URL seed with
           // nothing captured lands on an empty review with a live Confirm
           // button; bounce back to CAL instead.
@@ -580,30 +581,28 @@ export default function calibrateExtrinsicSession(
           enterStep(step);
         },
         async setPreviewTarget({ p }) {
-          if (!undistort || !fittedL || !fittedR) return;
+          if (!undistort || !fit) return;
           const [angle] = undistort.angular([p], true);
           // angle → volt (A2V), NOT the reverse (spec §capture-measurements).
-          const l = fittedL.A2V.predict(angle);
-          const r = fittedR.A2V.predict(angle);
+          const l = fit.L.A2V.predict(angle);
+          const r = fit.R.A2V.predict(angle);
           previewVolt = { l, r };
           // Round-trip each volt back through V2A → angle → pixel for the overlay.
-          const cursor_l = undistort.position([fittedL.V2A.predict(l)], true)[0];
-          const cursor_r = undistort.position([fittedR.V2A.predict(r)], true)[0];
+          const cursor_l = undistort.position([fit.L.V2A.predict(l)], true)[0];
+          const cursor_r = undistort.position([fit.R.V2A.predict(r)], true)[0];
           s.telemetry({ preview: { pos: { L: l, R: r }, cursor_l, cursor_r } });
         },
         async confirm() {
           // Never persist an unfitted / empty dataset — an empty latest record
           // would SHADOW older good ones at resolve time.
-          if (!leases || !(fittedL && fittedR) || records.length === 0) return;
+          const saving = fit;
+          const held = leases;
+          if (!held || !saving) return;
           // Persist each eye's dataset as a content-hashed record (spec §persistence).
-          const [, tripleHash] = await tripleConfigPath(
-            leases.L.camera,
-            leases.C.camera,
-            leases.R.camera,
-          );
-          await saveExtrinsicRecord("L", leases.L.camera, createDataSet(records, "L"), tripleHash);
-          await saveExtrinsicRecord("R", leases.R.camera, createDataSet(records, "R"), tripleHash);
-          s.telemetry({ saved: true });
+          const [, tripleHash] = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
+          await saveExtrinsicRecord("L", held.L.camera, createDataSet(saving.records, "L"), tripleHash);
+          await saveExtrinsicRecord("R", held.R.camera, createDataSet(saving.records, "R"), tripleHash);
+          if (fit === saving) s.telemetry({ saved: true });
         },
         // Capture — forward to the shared helper.
         async quickCapture({ path, preview }) {

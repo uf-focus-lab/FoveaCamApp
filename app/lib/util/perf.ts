@@ -77,30 +77,3 @@ if (typeof window !== "undefined") {
         }
     });
 }
-
-export class PerfTimer extends RollingAverage {
-    constructor(
-        decay: number = 0.9,
-        digits: number = 2,
-        unit: string | null = "ms"
-    ) {
-        super(decay, digits, unit);
-    }
-    public measure<T>(fn: () => T): T {
-        const start = performance.now();
-        const result = fn();
-        if (result instanceof Promise) {
-            return result.then((res) => {
-                const end = performance.now();
-                const mea = end - start;
-                this.roll(mea);
-                return res;
-            }) as unknown as T;
-        } else {
-            const end = performance.now();
-            const mea = end - start;
-            this.roll(mea);
-            return result;
-        }
-    }
-}

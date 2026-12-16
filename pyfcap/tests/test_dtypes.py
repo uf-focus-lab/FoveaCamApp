@@ -7,6 +7,7 @@
 significant-bits display scaling."""
 
 import json
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -78,3 +79,30 @@ def test_to_display_scales_by_true_bit_depth():
     assert to_display(img16, "Mono16").tolist() == [[0, 255]]
     img8 = np.array([[7]], dtype=np.uint8)
     assert to_display(img8, "Mono8").tolist() == [[7]]  # untouched
+
+
+def test_decode_payload_codec_chain_and_stride():
+    packed = bytes.fromhex(next(v for v in vectors() if v["name"] == "nibbles")["packedHex"])
+    rows = [packed[:3] + b"\xee", packed[3:] + b"\xee"]
+    out = decode_payload(zlib.compress(b"".join(rows)), "U8", (2, 2), "BayerRG12p/zlib", stride=4)
+    assert out.dtype == np.uint16
+    assert out.ravel().tolist() == next(v for v in vectors() if v["name"] == "nibbles")["samples"]
+
+
+def test_decode_payload_codec_over_unpacked_container():
+    data = np.array([1, 2, 3, 4], dtype=np.uint16).tobytes()
+    out = decode_payload(zlib.compress(data), "U8", (2, 2), "BayerRG12p/zlib")
+    assert out.dtype == np.uint16 and out.ravel().tolist() == [1, 2, 3, 4]
+
+
+def test_decode_payload_unknown_codec_raises():
+    with pytest.raises(ValueError, match="codec"):
+        decode_payload(b"\x00" * 4, "U8", (2, 2), "Mono8/bz9")
+
+
+def test_demosaic_uses_the_corrected_opencv_prefix():
+    from fcap.pixel_formats import pixel_format_spec
+
+    assert pixel_format_spec("BayerRG8").cv_bayer == "BayerBG"
+    assert pixel_format_spec("BayerGR12p").cv_bayer == "BayerGB"
+    assert pixel_format_spec("Mono8").cv_bayer is None

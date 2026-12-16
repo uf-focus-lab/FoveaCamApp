@@ -806,7 +806,7 @@ fallback note and the applied per-eye exposure — `exposure = trigger pulse` (t
 length) on a TriggerWidth eye (the scan's `exposure_mode`, or a mixed rig's eye whose
 `exposure_us` is the TriggerWidth 0), the applied ms on a Timed one — and the `max frame
 rate` per eye (the camera's readback limit); then, while stalled, the stall
-sentence; then the `perf.trajectory` bookkeeping (pushes ok / timeout / busy / other, last lateness, live re-uploads, and in
+sentence; then the `perf.trajectory` bookkeeping (pushes ok / timeout / busy / other, last lateness, and in
 triangle mode flipped / unmatched / `skew_us` per eye — "—" for an eye whose `flipped`
 count is 0, so a never-matched eye does not read as a perfect 0 µs — and
 `flip_tolerance_us`) — or, idle, what Start would run (its period from
@@ -862,33 +862,17 @@ boolean in the drawer that is not an Off | On `SingleSelect`; checked it fills w
 to design-language principle 5). Sync means identical
 TIMING: the falling window takes the rising window's fractions, each counted from the
 start of its own sweep, so an asymmetric window exposes opposite ends of the line on the
-two frames; the Sync hover and the synced Falling Window hover both say so. The window controls are
-`app/src/inputs/dual-range-slider.vue` (model `[start, end]`, 0..`WINDOW_MAX` = 0.95,
-step and `minGap` 0.005, neutral = the contract default), read out as `start–end ms` of
+two frames; the Sync hover and the synced Falling Window hover both say so. The windows are edited on the scan scope
+(`ScanScope.vue`): drag a window to move it or a handle to resize it; ←/→ steps a focused
+window by 0.1 % of the period (1 % with Shift). Each reads out as `start–end ms` of
 the slope (`slopeUs`) — of the period for the ellipse, of each sweep for the
-triangle, of the forward sweep `Tf` for the sawtooth. While synced the falling slider is DISABLED and paints the rising values (its
-proxy reads `tri_window_rise` and refuses writes; the session mirrors the state). On the
+triangle, of the forward sweep `Tf` for the sawtooth. While synced the falling window
+follows the rising one. On the
 `Timed` exposure fallback (`index.vue` passes the pane `timed` =
 `telemetry.scan?.exposure_mode === "Timed"`) every marker exposes for the RISING window's
-length, so in triangle mode the Falling Window readout gains a `(timed: rising length)`
-cue and its hover explains it (the falling frame exposes that long from its start, moved
-earlier if it would overrun the sweep); the pane shows nothing more — the windows
-actually applied are on the status line. The
-dual slider is RangeSlider's twin: the same body, infill (between the thumbs, exclusion
-blend), label slot (two `<span>`s), cursor glyphs; a press grabs the NEARER thumb and
-drags it through a WINDOW `mousemove` listener (no pointer capture), the dragged thumb
-stopping at the range ends and `minGap` short of the other (never pushing it) — a thumb
-stopped by the gap lands on the `step` grid and is nudged outward by ULPs so `end −
-start >= minGap` holds in floating point (the session's `clampWindow` never rewrites a
-pane value); each thumb is its own tab stop and the arrows step it by `step` (×0.1 per
-modifier); right-click resets to `neutral` only when one is declared. The thumbs are
-`pointer-events: none` (the root takes the press, as RangeSlider's cursor). While
-disabled the thumbs drop their `tabindex`, pointer and keyboard input are ignored and
-hover does not lift the disabled opacity. ARIA: the `role="group"` root carries the
-`label` prop as its name (`Exposure window` / `Rising window` / `Falling window`), each
-`role="slider"` thumb `<label> start` / `<label> end` and an `aria-valuetext` from the
-`valueText` prop (the pane passes the ms readout). Its value math is
-`app/src/inputs/dual-range.ts` (unit-tested).
+length, so the falling window's end is locked and its hover explains it (the falling frame
+exposes that long from its start, moved earlier if it would overrun the sweep); the
+windows actually applied are on the status line.
 
 One STATUS vocabulary across the drawer, scan and vergence alike: `muted` = nothing
 running, `ok` = healthy, `warn` = the operator must look, with a `dim` modifier on `ok` for
@@ -1159,10 +1143,9 @@ Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
 - **Timing.** `perf.trajectory.lateness_us` within tens of µs; restore leaves Manage
   Cameras' values byte-identical (ExposureMode / TriggerActivation / TriggerOverlap
   included).
-- **Replace continuity.** A live steer / slider / axis drag while scanning moves the path
-  without a visible stutter (a marker is never doubled; one moved before the swap phase
-  first fires next cycle); `perf.trajectory.last_swap` reads
-  `atomic` on firmware 2.2.1 (`stop-start` on 2.2.0).
+- **Live edits.** A burst of steer / slider / axis edits while scanning restarts only the
+  changed lane, at most once per 100 ms (the latest edit wins); a failed restart activation
+  restores the camera gain.
 - **Sawtooth.** One frame per period, all swept the same way; the LPF's step response
   (the physical retrace) settles within the default 5 % lead (the frame's start shows no
   smear back toward −a). At 100 Hz (a 0.5 ms lead) widen the lead if it does not.

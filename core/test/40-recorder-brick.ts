@@ -22,7 +22,11 @@
 //      iterations — the teardown soak (writer-thread join, tap detach under
 //      live producers). A wedge is caught by the out-of-process SIGKILL
 //      watchdog (same rationale as tests 36/38: a wedged native join freezes
-//      the JS thread, so an in-process timer could never fire).
+//      the JS thread, so an in-process timer could never fire);
+//   6. a write failure (FIFO with its reader closed) is reported while
+//      recording, stops admission, and finalizes as `failed`;
+//   7. destroy with a writer blocked in write() (an undrained FIFO) returns
+//      at once.
 //
 // Run UNSANDBOXED from the repo root:
 //   /opt/homebrew/bin/node core/test/40-recorder-brick.ts
@@ -350,6 +354,61 @@ async function run(): Promise<void> {
     }
     P.disconnect("rec40:a");
     console.log(`  phase 4 OK: ${ITERATIONS} create→record→finalize|abort→destroy churns`);
+  }
+
+  // ==== Phase 5: a write failure stops admission and finalizes as failed ====
+  {
+    const { execFileSync } = await import("node:child_process");
+    const { openSync, closeSync, constants } = await import("node:fs");
+    const fifo = join(dir, "failing.fcap");
+    execFileSync("mkfifo", [fifo]);
+    const readEnd = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+    P.connect("rec40:a");
+    const h = R.create(createOpts("recorder/failing", fifo));
+    R.addStream(h, "camA", "rec40:a", metaFor(pipes[0]!), false);
+    closeSync(readEnd);
+    let failure: string | null = null;
+    for (let i = 0; i < 200 && !failure; i++) {
+      await sleep(10);
+      failure = R.failure(h);
+    }
+    assert.ok(failure, "the write error is reported while recording");
+    const ingested = R.stats(h).camA.ingested;
+    await sleep(100);
+    assert.equal(R.stats(h).camA.ingested, ingested, "no admission after failure");
+    const s = R.stats(h).camA;
+    assert.equal(s.written + s.dropped, s.ingested, "failure keeps the drop invariant");
+    const fin = await R.finalize(h, 0.1);
+    assert.equal(fin.outcome, "failed");
+    assert.equal(fin.reason, failure);
+    R.destroy(h);
+    P.disconnect("rec40:a");
+    console.log(`  phase 5 OK: write failure reported (${failure})`);
+  }
+
+  // ==== Phase 6: destroy never blocks on a writer wedged in write() =========
+  {
+    const { execFileSync } = await import("node:child_process");
+    const { openSync, closeSync, constants } = await import("node:fs");
+    const fifo = join(dir, "wedged.fcap");
+    execFileSync("mkfifo", [fifo]);
+    const readEnd = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+    P.connect("rec40:a");
+    P.connect("rec40:b");
+    const h = R.create(createOpts("recorder/wedged", fifo));
+    R.addStream(h, "camA", "rec40:a", metaFor(pipes[0]!), false);
+    R.addStream(h, "camB", "rec40:b", metaFor(pipes[1]!), false);
+    // Nobody drains the FIFO: once its buffer is full the writer blocks.
+    await sleep(1500);
+    const t0 = performance.now();
+    R.abort(h);
+    R.destroy(h);
+    const blockedMs = performance.now() - t0;
+    assert.ok(blockedMs < 100, `destroy returned in ${blockedMs.toFixed(1)}ms`);
+    P.disconnect("rec40:a");
+    P.disconnect("rec40:b");
+    closeSync(readEnd);
+    console.log(`  phase 6 OK: destroy with a wedged writer returned in ${blockedMs.toFixed(1)}ms`);
   }
 
   for (const p of pipes) P.drop(p.id);

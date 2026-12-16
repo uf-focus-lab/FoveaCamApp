@@ -4,7 +4,7 @@ import { useId } from "vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ } from "./contract";
-import { ROLLING_LIMITS } from "./planner/rig";
+import { ROLLING_LIMITS } from "./planner/defaults";
 import VisitSlider from "./VisitSlider.vue";
 
 const enabled = defineModel<boolean>("enabled", { required: true });

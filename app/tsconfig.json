@@ -40,6 +40,8 @@
     "modules",
     "orchestrator",
     "scripts",
+    "electron",
+    "vite.config.ts",
     "test/port-pipe.types.ts",
     "*.d.ts"
   ]

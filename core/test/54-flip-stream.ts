@@ -11,10 +11,10 @@
 // pixels are tagged in RGBA byte order (byte 0 R = row index, byte 1 G = frame
 // index, byte 2 B = column, byte 3 A = 255), so a flipped frame reads its row
 // tags reversed. Proves:
-//   1. ATTACH GUARDS — unknown pipe / unknown source / missing, Number or
+//   1. ATTACH GUARDS — unknown pipe / unknown source / missing, fractional or
 //      negative toleranceNs / non-integer anchorCap / non-string anchorFrom
 //      throw; anchorCap clamps to [1, 1024]; pushFlipAnchor / flipProbe on an
-//      unknown pipe → false / null; a malformed anchor (missing or Number
+//      unknown pipe → false / null; a malformed anchor (missing or unsafe
 //      edge, tEnd < tStart, missing flip) throws. Every probe field is a
 //      Number and flipProbeAll() JSON-stringifies.
 //   2. ON-DEMAND — attached with no consumer, the brick processes nothing;
@@ -134,7 +134,7 @@ P.advertise({ id: pipe2, ...SPEC });
 assert.throws(() => A.attachFlipPipe(srcId, "test/flip/none", { toleranceNs: TOL }), /unknown pipe/, "unknown target pipe throws");
 assert.throws(() => A.attachFlipPipe("test/flip/nosrc", pipeId, { toleranceNs: TOL }), /no convert\/undistort\/fovea\/scale/, "unknown source throws");
 assert.throws(() => A.attachFlipPipe(srcId, pipeId, {}), /toleranceNs/, "missing toleranceNs throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: 2_000_000 }), /toleranceNs.*bigint/, "Number toleranceNs throws (no int32 truncation)");
+assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: 1.5 }), /safe integer/, "fractional toleranceNs throws");
 assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: -1n }), /toleranceNs/, "negative toleranceNs throws");
 assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: 1.5 }), /anchorCap/, "fractional anchorCap throws");
 assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: "8" }), /anchorCap/, "string anchorCap throws");
@@ -174,7 +174,7 @@ assert.equal(
 assert.throws(() => A.pushFlipAnchor(pipeId, { tStart: T0, tEnd: T0 }), /flip/, "anchor without `flip` throws");
 assert.throws(() => A.pushFlipAnchor(pipeId, { tEnd: T0, flip: true }), /tStart/, "anchor without `tStart` throws");
 assert.throws(() => A.pushFlipAnchor(pipeId, { tStart: T0, flip: true }), /tEnd/, "anchor without `tEnd` throws");
-assert.throws(() => A.pushFlipAnchor(pipeId, { tStart: 5_000_000_000, tEnd: T0, flip: true }), /tStart/, "Number tStart throws (no int32 truncation)");
+assert.throws(() => A.pushFlipAnchor(pipeId, { tStart: 2 ** 60, tEnd: T0, flip: true }), /safe integer/, "unsafe Number tStart throws");
 assert.throws(() => A.pushFlipAnchor(pipeId, { tStart: T0, tEnd: T0 - 1n, flip: true }), /tEnd/, "tEnd < tStart throws");
 assert.throws(() => A.pushFlipAnchor(pipeId, { tExposure: T0, flip: true }), /tStart/, "the old one-edge shape throws");
 {

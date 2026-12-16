@@ -18,104 +18,6 @@
 
 #include "napi-helper.h"
 
-#if defined ASYNC_TASK_EXTERNAL
-#include "Dispatcher.h"
-#include <thread>
-
-template <typename T> class AsyncTask {
-  static inline const std::string NAME = "AsyncTask<" + type_name<T>() + ">";
-  const Napi::Env env;
-  const std::string action;
-  Napi::Reference<Napi::Value> container;
-  Dispatcher::Future future = {env};
-  T result;
-  void work(std::function<T()> task) {
-    try {
-      VERBOSE("%s Started", action.c_str());
-      result = task();
-      VERBOSE("%s Completed", action.c_str());
-      Dispatcher::dispatch(env, [this](napi_env) { this->Resolve(); });
-    } catch (const TracedError &e) {
-      ERROR("%s Error in task(): %s", action.c_str(), e.what());
-      Dispatcher::dispatch(
-          env, [this, what = std::string(e.what()), stack = e.stack](napi_env) {
-            this->Reject(what, stack);
-          });
-    } catch (const std::exception &e) {
-      ERROR("%s Error in task(): %s", action.c_str(), e.what());
-      Dispatcher::dispatch(env, [this, what = std::string(e.what()),
-                                 stack = Stacktrace::capture()](napi_env) {
-        this->Reject(what, stack);
-      });
-    } catch (...) {
-      ERROR("%s Unknown error in task()", action.c_str());
-      VERBOSE("Stack trace:\n%s", Stacktrace::capture().c_str());
-      Dispatcher::dispatch(env,
-                           [this, stack = Stacktrace::capture()](napi_env) {
-                             this->Reject("Unknown error", stack);
-                           });
-    }
-  }
-  inline void Resolve() {
-    try {
-      future.Resolve(container.IsEmpty()
-                         ? convert(env, result)
-                         : convert(env, container.Value(), result));
-    } catch (const TracedError &e) {
-      ERROR("%s Failed to resolve: %s", action.c_str(), e.what());
-      return Reject(std::string("Error in convert: ") + e.what(), e.stack);
-    } catch (const std::exception &e) {
-      ERROR("%s Failed to resolve: %s", action.c_str(), e.what());
-      VERBOSE("Stack trace:\n%s", Stacktrace::capture().c_str());
-      return Reject(e.what(), Stacktrace::capture());
-    } catch (...) {
-      ERROR("%s Failed to resolve: Unknown Error", action.c_str());
-      VERBOSE("Stack trace:\n%s", Stacktrace::capture().c_str());
-      return Reject("Unknown error", Stacktrace::capture());
-    }
-    delete this;
-  }
-  inline void Reject(std::string what, std::string stack) {
-    auto e = Napi::Error::New(this->env, what);
-    future.Reject(injectNativeStack(e, stack).Value());
-    delete this;
-  }
-  static inline std::string makeAction(const std::string &name) {
-    if (name.empty())
-      return NAME;
-    else
-      return NAME + "::" + name;
-  }
-  inline AsyncTask(Napi::Env env, std::function<T()> task,
-                   const std::string action = "")
-      : env(env), action(makeAction(action)), future(env) {
-    std::thread(&AsyncTask::work, this, task).detach();
-  }
-  inline AsyncTask(const Napi::Value &container, std::function<T()> task,
-                   const std::string action = "")
-      : env(container.Env()), container(Napi::Persistent(container)),
-        action(makeAction(action)), future(env) {
-    std::thread(&AsyncTask::work, this, task).detach();
-  }
-
-public:
-  static inline Napi::Promise run(Napi::Env env, std::function<T()> task,
-                                  const std::string &action = "") {
-    auto asyncTask = new AsyncTask(env, task, action);
-    return asyncTask->future.Promise();
-  }
-  static inline Napi::Promise run(const Napi::Value &container,
-                                  std::function<T()> task,
-                                  const std::string &action = "") {
-    auto asyncTask = (container.IsNull() || container.IsUndefined())
-                         ? new AsyncTask(container.Env(), task, action)
-                         : new AsyncTask(container, task, action);
-    return asyncTask->future.Promise();
-  }
-};
-
-#else
-
 template <typename R> class AsyncTask : public Napi::AsyncWorker {
   static inline const std::string NAME = "AsyncTask<" + type_name<R>() + ">";
   // To be executed in worker thread, performs the actual task
@@ -296,4 +198,3 @@ public:
   }
 };
 
-#endif

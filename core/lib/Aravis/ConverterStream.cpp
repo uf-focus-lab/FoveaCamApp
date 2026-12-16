@@ -11,13 +11,16 @@
 // drives (subscribe when a consumer connects → wakes the converter; unsubscribe
 // when they drain → converter auto-parks). Retires the inline-convert path.
 
+#include <chrono>
 #include <functional>
 #include <map>
+#include <thread>
 #include <memory>
 #include <mutex>
 #include <string_view>
 
 #include <Topology.h>
+#include <Vision.h>
 #include <napi-helper.h>
 
 #include "ConverterStream.h"
@@ -46,6 +49,93 @@ ConverterStream::Ptr findConverter(const std::string &pipeId) {
   std::scoped_lock lock(g_mutex);
   auto it = g_pipes.find(pipeId);
   return it != g_pipes.end() ? it->second.converter : nullptr;
+}
+
+// ---- static test source ----------------------------------------------------
+class StaticSourceStream : public ::Stream<ConvertedFrame::Ptr> {
+public:
+  using Ptr = std::shared_ptr<StaticSourceStream>;
+  StaticSourceStream(cv::Mat image, PixelFormat format, double fps)
+      : image_(std::move(image)), format_(format),
+        period_(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(1.0 / fps))) {}
+  ~StaticSourceStream() { shutdown(); }
+
+protected:
+  void start() override { next_ = std::chrono::steady_clock::now(); }
+  void stop() override {}
+  ConvertedFrame::Ptr iterate() override {
+    std::this_thread::sleep_until(next_);
+    next_ += period_;
+    auto cf = ConvertedFrame::create();
+    cf->mat = image_;
+    cf->format = format_;
+    cf->deviceTimestamp = ++frames_;
+    cf->systemTimestamp = static_cast<uint64_t>(converterNowMs()) * 1000000;
+    return cf;
+  }
+
+private:
+  const cv::Mat image_;
+  const PixelFormat format_;
+  const std::chrono::steady_clock::duration period_;
+  std::chrono::steady_clock::time_point next_{};
+  uint64_t frames_ = 0;
+};
+
+static std::map<std::string, StaticSourceStream::Ptr> g_testSources;
+
+ChainedStream::Source findTestSource(const std::string &pipeId) {
+  std::scoped_lock lock(g_mutex);
+  auto it = g_testSources.find(pipeId);
+  return it != g_testSources.end() ? it->second : nullptr;
+}
+
+// attachTestSource(pipeId, image: Mat (RGBA8 or Mono8), fps)
+FN(attachTestSource) {
+  auto env = info.Env();
+  try {
+    const auto pipeId = info[0].As<Napi::String>().Utf8Value();
+    cv::Mat image = convert<cv::MatView>(info[1]).clone();
+    const double fps = info[2].As<Napi::Number>().DoubleValue();
+    JS_ASSERT(fps > 0, RangeError, "attachTestSource: fps must be positive",
+              env.Undefined());
+    PixelFormat format;
+    switch (image.type()) {
+    case CV_8UC4:
+      format = RGBA8;
+      break;
+    case CV_8UC1:
+      format = Mono8;
+      break;
+    default:
+      JS_THROW(TypeError, "attachTestSource: image must be RGBA8 or Mono8",
+               env.Undefined());
+    }
+    auto source = std::make_shared<StaticSourceStream>(std::move(image), format, fps);
+    std::scoped_lock lock(g_mutex);
+    g_testSources[pipeId] = std::move(source);
+    return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+FN(detachTestSource) {
+  auto env = info.Env();
+  try {
+    const auto pipeId = info[0].As<Napi::String>().Utf8Value();
+    StaticSourceStream::Ptr removed;
+    {
+      std::scoped_lock lock(g_mutex);
+      auto it = g_testSources.find(pipeId);
+      if (it != g_testSources.end()) {
+        removed = std::move(it->second);
+        g_testSources.erase(it);
+      }
+    }
+    return Boolean::New(env, removed != nullptr);
+  }
+  JS_EXCEPT(env.Undefined())
 }
 
 // ---- Meter::Snapshot -> JS (per-pipe converter probe, for perfSnapshot) ---

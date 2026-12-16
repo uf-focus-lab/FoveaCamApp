@@ -17,7 +17,11 @@ import {
 } from "../controller.js";
 import { controllerNode } from "../controller-node.js";
 import { report, timeSpan } from "../diagnostics.js";
-import { pingControllerOffset, setCalibration } from "../time-align.js";
+import {
+  clearCalibration,
+  pingControllerOffset,
+  setCalibration,
+} from "../time-align.js";
 import { currentAppliedLookahead } from "../serial-latency.js";
 import { awaitHardwareClear } from "../hardware-gate.js";
 import { controller } from "@lib/orchestrator/contracts";
@@ -134,6 +138,36 @@ export function startControllerClockSync(
   };
 }
 
+// Connect, disconnect and link loss change the active device one at a time.
+let deviceOps: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const run = deviceOps.then(fn);
+  deviceOps = run.catch(() => {});
+  return run;
+}
+let quiescing = false;
+
+/** Main records the open port so its janitor can disarm it if this process
+ *  dies; it stays recorded while the drivers may be on. */
+function announcePort(path: string | null): void {
+  try {
+    process.parentPort?.postMessage({ type: "controller:port", path });
+  } catch {
+    /* parent may already be gone */
+  }
+}
+
+/** Process exit: latch the drivers off, disable them and release the device.
+ *  True only when the disable was acknowledged (or nothing was armed). */
+export async function quiesceController(): Promise<boolean> {
+  quiescing = true;
+  const disarmed = await controllerNode().quiesce();
+  const c = activeController();
+  setActiveController(null);
+  c?.release();
+  return disarmed;
+}
+
 export function controllerSession(): ServerSession<typeof controller> {
   return defineSession("controller", controller, (s) => {
     // The active device lives in the shared holder so control-loop sessions
@@ -157,9 +191,6 @@ export function controllerSession(): ServerSession<typeof controller> {
 
     let probeTimer: ReturnType<typeof setInterval> | null = null;
     let stopClockSync: (() => void) | null = null;
-    // One-shot unplug latch (reset per probe start) — the ping rejects every
-    // 500 ms while unplugged; the banner must fire once, not spam.
-    let unplugReported = false;
     let prevStats: { txBytes: number; rxBytes: number; txPackets: number; rxPackets: number } | null = null;
 
     function stopProbe(): void {
@@ -178,7 +209,6 @@ export function controllerSession(): ServerSession<typeof controller> {
 
     function startProbe(): void {
       stopProbe();
-      unplugReported = false;
       const dtSec = PROBE_INTERVAL_MS / 1000;
       probeTimer = setInterval(() => {
         const c = ctrl();
@@ -212,10 +242,6 @@ export function controllerSession(): ServerSession<typeof controller> {
           ackRttMs: cur.ackRttMs ?? ZERO_PRESSURE.ackRttMs,
           appliedLookaheadMs: currentAppliedLookahead(),
         };
-        // Re-read the LIVE connection state every probe tick — a USB unplug
-        // flips `c.connected`, and nothing else re-publishes it, so without
-        // this the title-bar indicator would stay green while the mirrors
-        // silently stopped steering.
         s.telemetry({
           connected: !!c.connected,
           enabled: !!c.enabled,
@@ -225,19 +251,23 @@ export function controllerSession(): ServerSession<typeof controller> {
           trajectory: controllerNode().trajectorySnapshot(),
         });
         // PROBE PING: keep ackRttMs live even when no user traffic flows — the
-        // device-loop-saturation proxy. A SYS_TIMESTAMP GET (the clock-ping
-        // machinery) is NOT Actuate, so it coexists with an active stream. A
-        // rejection is ALSO the unplug signal: when the device reports
-        // disconnected, flip the telemetry + banner ONCE instead of discarding
-        // the exact rejection that carries the news.
-        void c.readTimestamp?.().catch(() => {
-          if (!c.connected && !unplugReported) {
-            unplugReported = true;
-            s.telemetry({ connected: false, enabled: false });
-            s.fail("Controller disconnected (USB unplugged?)");
-          }
-        });
+        // device-loop-saturation proxy. A SYS_TIMESTAMP GET is NOT Actuate, so
+        // it coexists with an active stream.
+        void c.readTimestamp?.().catch(() => {});
       }, PROBE_INTERVAL_MS);
+    }
+
+    /** Disable first, then drop streams, then let go of the device. */
+    async function teardown(c: Controller): Promise<void> {
+      if (await controllerNode().unbindController()) announcePort(null);
+      else report("controller", "Mirror disable on disconnect was not acknowledged");
+      setActiveController(null);
+      stopClockSync?.();
+      stopClockSync = null;
+      clearCalibration("controller");
+      c.release();
+      stopProbe();
+      publish();
     }
 
     return {
@@ -248,78 +278,74 @@ export function controllerSession(): ServerSession<typeof controller> {
           return String(await c.info);
         },
         async connect() {
-          if (ctrl()) return true;
           // Disposable-orchestrator gate: defer opening the exclusive
           // MEMS serial until main confirms the previous instance released it.
           await awaitHardwareClear();
-          s.telemetry({ pending: true });
-          try {
-            return await timeSpan("controller.connect", async () => {
-              const info = await Controller.match({
-                vendorId: s.state.vendorId,
-                productId: s.state.productId,
+          return serialized(async () => {
+            if (quiescing) throw new Error("The orchestrator is shutting down");
+            const stale = ctrl();
+            if (stale?.connected) return true;
+            if (stale) await teardown(stale);
+            s.telemetry({ pending: true });
+            try {
+              return await timeSpan("controller.connect", async () => {
+                const info = await Controller.match({
+                  vendorId: s.state.vendorId,
+                  productId: s.state.productId,
+                });
+                if (!info) return false;
+                const c = new Controller(info);
+                try {
+                  await c.ready;
+                  if (quiescing) throw new Error("The orchestrator is shutting down");
+                } catch (error) {
+                  c.release();
+                  throw error;
+                }
+                setActiveController(c);
+                announcePort(c.port);
+                controllerNode().bindController(c);
+                c.onClosed(() =>
+                  void serialized(async () => {
+                    if (ctrl() !== c) return;
+                    await teardown(c);
+                    s.fail("Controller disconnected (USB unplugged?)");
+                  }),
+                );
+                publish();
+                startProbe();
+                // MCU↔host clock calibration via the System.Timestamp ping —
+                // now, then every 30 s, each round raced against a 3 s deadline.
+                stopClockSync?.();
+                stopClockSync = startControllerClockSync(c, {
+                  onChange: () => {
+                    if (ctrl() === c) publish();
+                  },
+                });
+                return true;
               });
-              if (!info) return false;
-              const c = new Controller(info);
-              try {
-                await c.ready;
-              } catch (error) {
-                c.release();
-                throw error;
-              }
-              setActiveController(c);
-              // Bind the device into the long-lived controller NODE (position
-              // streams + trigger mode). Folds its `controller:<port>` serial
-              // meter into the node's graph stats; streams recreate lazily.
-              controllerNode().bindController(c);
-              publish();
-              startProbe();
-              // Unified time: MCU↔host clock calibration via the v1.1
-              // System.Timestamp ping — now, then every 30 s (the offset
-              // drifts like the cameras'), each round raced against a 3 s
-              // deadline (pre-v1.1 firmware never answers). Publishes
-              // `clockCalibrated` whenever it flips.
-              stopClockSync?.();
-              stopClockSync = startControllerClockSync(c, {
-                onChange: () => {
-                  if (ctrl() === c) publish();
-                },
-              });
-              return true;
-            });
-          } finally {
-            s.telemetry({ pending: false });
-          }
+            } finally {
+              s.telemetry({ pending: false });
+            }
+          });
         },
-        async disconnect() {
-          const c = ctrl();
-          setActiveController(null);
-          // Unbind from the node FIRST (drops MCU streams, stops the v1 loop) so
-          // the disable-on-disconnect below is the sole quiescence path — the
-          // node never bypasses it (hardware-quiescence invariant).
-          await controllerNode().unbindController();
-          try {
-            // An enable can already be on the wire while its acknowledgement is pending.
-            if (c?.connected) await c.disable();
-          } catch (e) {
-            // A failed disable-on-disconnect is a safety-relevant event —
-            // surface it in the renderer error tray, not just an unwatched
-            // console.
-            report("controller", `disable-on-disconnect failed: ${(e as Error).message}`);
-          }
-          stopClockSync?.();
-          stopClockSync = null;
-          c?.release();
-          stopProbe();
-          publish();
+        disconnect() {
+          return serialized(async () => {
+            const c = ctrl();
+            if (c) await teardown(c);
+            else publish();
+          });
         },
         async enable() {
-          await ctrl()?.enable();
+          await controllerNode().operator(true);
           publish();
         },
         async disable() {
-          await ctrl()?.disable();
-          publish();
+          try {
+            await controllerNode().operator(false);
+          } finally {
+            publish();
+          }
         },
         async recoverMems() {
           const c = ctrl();
@@ -327,16 +353,6 @@ export function controllerSession(): ServerSession<typeof controller> {
           // Propagates the firmware ACK/REJ to the caller (the renderer
           // surfaces failure in the error tray).
           await c.recoverMems();
-        },
-        async actuate(arg) {
-          const c = ctrl();
-          if (!c) throw new Error("Controller not connected");
-          const res = await c.actuate(arg, arg.settleTime);
-          s.telemetry({ pos: { left: res.left, right: res.right } });
-          return res;
-        },
-        async trigger(ns) {
-          await ctrl()?.trigger(ns);
         },
         async setBias(v) {
           return (await ctrl()?.setBias(v)) ?? 0;

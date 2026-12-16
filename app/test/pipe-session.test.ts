@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import {
   createFoveaMaterializer,
+  leasePipe,
   pipeSession,
   type FoveaBrickSeam,
   type PipeBroker,
@@ -50,7 +51,8 @@ function fakeBroker() {
         headerLayout: { layoutVersion: 4, magic: "FVSHMRG" },
       };
     }),
-    disconnect: vi.fn((id: string) => {
+    disconnect: vi.fn((id: string, epoch?: number) => {
+      if (!consumers.has(id) || (epoch !== undefined && epoch !== epochs.get(id))) return 0;
       const n = Math.max(0, (consumers.get(id) ?? 0) - 1);
       consumers.set(id, n);
       return n;
@@ -130,8 +132,20 @@ describe("pipe session", () => {
     await h.call("connectPipe", { pipeId: "preview:L" });
     await h.call("connectPipe", { pipeId: "preview:L" });
     expect(h.consumers.get("preview:L")).toBe(2);
-    await h.call("disconnectPipe", { pipeId: "preview:L" });
+    await h.call("disconnectPipe", { pipeId: "preview:L", epoch: 1 });
     expect(h.consumers.get("preview:L")).toBe(1);
+  });
+
+  it("a lease releases its own epoch exactly once", () => {
+    const { broker, consumers } = fakeBroker();
+    broker.advertise(spec("preview:L"));
+    const lease = leasePipe(broker, "preview:L");
+    expect(lease.handle.epoch).toBe(1);
+    lease.release();
+    lease.release();
+    expect(broker.disconnect).toHaveBeenCalledTimes(1);
+    expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1);
+    expect(consumers.get("preview:L")).toBe(0);
   });
 
   it("rejects an unknown pipeId instead of brokering it", async () => {
@@ -159,7 +173,7 @@ describe("pipe session connect-ledger reconciliation", () => {
   function ledgerHarness() {
     const { broker, consumers } = fakeBroker();
     let fireChannelClosed: ((ch: Channel) => void) | null = null;
-    const { session } = pipeSession({
+    const { session, advertise, unadvertise } = pipeSession({
       specs: [spec("camera/1/convert")],
       broker,
       onChannelClosed: (fn) => {
@@ -174,8 +188,44 @@ describe("pipe session connect-ledger reconciliation", () => {
     session.subscribe(server);
     const call = <T = unknown>(cmd: string, arg?: unknown) =>
       client.request<T>(topic.command("pipes", cmd), arg);
-    return { consumers, server, call, close: () => fireChannelClosed!(server) };
+    const [peerServerEp, peerClientEp] = createEndpointPair();
+    const peerServer = new Channel(peerServerEp);
+    const peerClient = new Channel(peerClientEp);
+    session.attach(peerServer);
+    const peerCall = <T = unknown>(cmd: string, arg?: unknown) =>
+      peerClient.request<T>(topic.command("pipes", cmd), arg);
+    return {
+      consumers,
+      server,
+      call,
+      peerCall,
+      advertise,
+      unadvertise,
+      close: () => fireChannelClosed!(server),
+    };
   }
+
+  it("a late disconnect for a retired epoch keeps the new epoch's consumers", async () => {
+    const h = ledgerHarness();
+    await h.call("connectPipe", { pipeId: "camera/1/convert" });
+    h.unadvertise("camera/1/convert");
+    h.advertise(spec("camera/1/convert"));
+    await h.peerCall("connectPipe", { pipeId: "camera/1/convert" });
+    await h.call("disconnectPipe", { pipeId: "camera/1/convert", epoch: 1 });
+    expect(h.consumers.get("camera/1/convert")).toBe(1);
+    h.close();
+    expect(h.consumers.get("camera/1/convert")).toBe(1);
+  });
+
+  it("closing a channel that still holds a retired pipe leaves its successor alone", async () => {
+    const h = ledgerHarness();
+    await h.call("connectPipe", { pipeId: "camera/1/convert" });
+    h.unadvertise("camera/1/convert");
+    h.advertise(spec("camera/1/convert"));
+    await h.peerCall("connectPipe", { pipeId: "camera/1/convert" });
+    expect(() => h.close()).not.toThrow();
+    expect(h.consumers.get("camera/1/convert")).toBe(1);
+  });
 
   it("reconciles leaked connect refcounts when the channel closes (reload/crash)", async () => {
     const h = ledgerHarness();
@@ -194,12 +244,12 @@ describe("pipe session connect-ledger reconciliation", () => {
     const h = ledgerHarness();
     await h.call("connectPipe", { pipeId: "camera/1/convert" });
     await h.call("connectPipe", { pipeId: "camera/1/convert" });
-    await h.call("disconnectPipe", { pipeId: "camera/1/convert" });
-    await h.call("disconnectPipe", { pipeId: "camera/1/convert" });
+    await h.call("disconnectPipe", { pipeId: "camera/1/convert", epoch: 1 });
+    await h.call("disconnectPipe", { pipeId: "camera/1/convert", epoch: 1 });
     expect(h.consumers.get("camera/1/convert")).toBe(0);
     // A third (buggy/duplicate) disconnect is an idempotent no-op — the native
     // refcount stays put (it would otherwise steal a peer window's consumer).
-    await h.call("disconnectPipe", { pipeId: "camera/1/convert" });
+    await h.call("disconnectPipe", { pipeId: "camera/1/convert", epoch: 1 });
     expect(h.consumers.get("camera/1/convert")).toBe(0);
     // Nothing left to reconcile on close.
     h.close();

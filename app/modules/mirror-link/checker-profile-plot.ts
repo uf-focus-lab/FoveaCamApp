@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 
-import type { CheckerProfile } from "@lib/checker-decoder";
 import type { PsfTile } from "@lib/decoder-psf";
 
 type PlotPoint = [number, number];
@@ -55,16 +54,6 @@ export function checkerPsfViewport(square: { x: number; y: number; size: number 
     halfSpan, atX, atY,
     raster: { x: atX(-halfX), y: atY(-halfY), width: 2 * halfX * scale, height: 2 * halfY * scale },
   };
-}
-
-export function checkerProfileRange(firstPixel: number, pixelCount: number, center: number, samples: CheckerProfile) {
-  // The decoder treats integer frame coordinates as pixel centers. The image
-  // starts half a pixel earlier. An interpolated sample can fall beyond it.
-  const cropStart = firstPixel - center - 0.5;
-  const cropEnd = cropStart + pixelCount;
-  const start = Math.min(cropStart, samples[0]?.offset ?? cropStart);
-  const end = Math.max(cropEnd, samples.at(-1)?.offset ?? cropEnd);
-  return { start, end, cropStart, cropEnd };
 }
 
 export function checkerOffsetTicks(start: number, end: number, length: number, labelGap: number) {

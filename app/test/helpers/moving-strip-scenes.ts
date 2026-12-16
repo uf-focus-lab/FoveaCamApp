@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. MIT license.
 import { readFileSync } from "node:fs";
 import { steeringField } from "@modules/multi-fovea/planner/field";
-import { ROLLING_LIMITS, calibratedMirrorTiming, calibratedRig } from "@modules/multi-fovea/planner/rig";
+import { calibratedMirrorTiming, calibratedRig } from "@modules/multi-fovea/planner/rig";
+import { ROLLING_LIMITS } from "@modules/multi-fovea/planner/defaults";
 import { DEFAULT_VISIT_SCAN } from "@modules/multi-fovea/planner/scan";
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import calibration from "../fixtures/moving-strip-rig.json";

@@ -52,17 +52,3 @@ export interface RecordedFrameExtras {
   /** 3×3 homography (row-major, 9 numbers) for this stream. */
   affine?: number[];
 }
-
-/** Build the frame↔voltage binding extras for one recorded frame from
- *  a FIN completion: the capture `frameId` + that stream's mirror
- *  exposure-averaged `volt`. Merge the result into the frame's `extra` so the
- *  recorded frame carries the averaged MEMS voltage that produced it, e.g.
- *  `sink.write(name, frame, format, t, { ...frameVoltageExtras(frameId, V), angle, affine })`. */
-export function frameVoltageExtras(frameId: number, volt: Volt): RecordedFrameExtras {
-  return {
-    frame_id: frameId,
-    volt: { x: volt.x, y: volt.y },
-    "volt.unit": "volt",
-    "volt.source": "fin-averaged",
-  };
-}

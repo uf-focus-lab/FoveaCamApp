@@ -48,19 +48,14 @@ MEMS buses are bench-verified, so recovery is host-triggered only
   itself resolves on **FIN** carrying `frame_id`, MCU trigger/exposure
   timestamps, and the **exposure-AVERAGED mirror voltage** (sampled at
   exposure start AND finish) — the authoritative frame↔voltage binding the
-  recorder stores (`recorder.md` §1). `sync.ts` pairs L/R FINs by timestamp.
+  recorder stores (`recorder.md` §1).
 - **FW5 (firmware constraint):** never mix awaited `Actuate` writes with an
   active stream — `Streams::snapshot()` would report the stream target
   rather than the DAC's actual state. A control loop owns its stream
   exclusively while running.
 - **CMD_SCHEDULE (protocol v2.2.0)** — timestamped keyframes on an existing
-  stream: `StreamHandle.scheduleAt(hostNs, pos, { interpolate })` converts the
-  host-steady instant to the MCU clock through the controller's calibrated
-  offset (the inverse of the FIN decode) and sends it fire-and-forget. The
-  firmware applies each keyframe at its MCU time from a 32-deep per-stream ring,
-  optionally ramping linearly between keyframes at DAC write rate, so serial
-  jitter no longer lands in the motion. `update()` still means "now, latest
-  wins" and clears pending keyframes. Spec: `docs/spec/controller/serial-protocol.md#schedule`.
+  stream, applied at their MCU time from a 32-deep per-stream ring. The host has
+  no caller. Spec: `docs/spec/controller/serial-protocol.md#schedule`.
 - **CMD_TRAJECTORY (protocol v2.2.0) — MirrorLink.** For a periodic motion
   with captures at fixed phases, even timestamped streaming wastes the link:
   every sample crosses the wire, and each frame needs its own CMD_FRAME round
@@ -94,29 +89,23 @@ round-trip caps the rate — publishing **locally predicted** volts via
 `Controller.predictVolts(pos)`, the exact `channels()`→`dac2volt` math the
 Actuate ACK would echo; the MCU stream holds position between pushes). On v1
 it runs one internal paced awaited `actuate()` loop over the latest pushed
-pose. Enable lifecycle: enable on first open if disabled, disable on last
-close iff the node enabled it; streams drop + lazily recreate on controller
-reconnect. `update()` also records the predicted trajectory into
-mirror-history (the single trusted-time writer). Prediction accuracy (vs a
+pose. Every input holds an actuation lease; one arbiter energizes the
+drivers while a lease asks for it and disables them when the last one ends
+(`docs/spec/orchestration/controller.md#actuation-arbiter`). Streams drop and
+lazily recreate on controller reconnect. `update()` records an accepted pose
+into mirror-history (the single trusted-time writer). Prediction accuracy (vs a
 sampled readback) and FW5 coexistence with CMD_FRAME require verification on
 the full hardware rig.
 
-Sessions reach the v2.2.0 surfaces through the same node, never through the
-raw `Controller`, so enable/disable, reconnect, teardown, mirror history and
-FIN routing stay in one owner. A position input's `updateAt(hostNs, pos, {
-interpolate })` sends a CMD_SCHEDULE keyframe on its stream (falling back to
-`update()` on older firmware or before the stream exists) and records the
-pose in mirror history at the scheduled instant; an immediate `update()`
-supersedes pending keyframes there just as the firmware clears its ring.
-`node.openTrajectory(spec, { name })` uploads THE trajectory (one at a time,
-shown as a named `controller/trajectory` input in the graph) and returns
-`{ start, stop, close, onFrame, onStateChange, reupload, state }`: while it
-runs, position-input pushes are held host-side and re-asserted when the run
-ends; its OK pushes go to the registered FIN sinks (the anchor node — tagged
-`FrameOutcome.trajectory`) and into mirror history at the exposure time;
-a controller unbind leaves it `detached` until the session reuploads or
-closes it. Contract: `docs/spec/orchestration/controller.md#scheduled-inputs` and
-`#trajectory-ownership`.
+Sessions reach the trajectory surface through the same node, never through
+the raw `Controller`, so enable/disable, reconnect, teardown and mirror
+history stay in one owner. `node.openTrajectory(spec, { name })` uploads a
+trajectory (shown as a named `controller/trajectory` input in the graph) and
+returns `{ start, stop, close, onFrame, onStateChange, reupload, state }`:
+while it runs, position-input pushes are held host-side and re-asserted when
+the run ends; its OK pushes go into mirror history at the exposure time; a
+controller unbind leaves it `detached` until the session reuploads or closes
+it. Contract: `docs/spec/orchestration/controller.md#trajectory-ownership`.
 
 ## 5. Hardware triggering
 

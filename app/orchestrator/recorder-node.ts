@@ -49,6 +49,14 @@ import {
 
 const requireFromHere = createRequire(import.meta.url);
 
+const TELEMETRY_DRAIN_MS = 1_000;
+
+const delay = (ms: number) =>
+  new Promise<null>((resolve) => {
+    const t = setTimeout(() => resolve(null), ms);
+    (t as { unref?: () => void }).unref?.();
+  });
+
 // Exported for capture-node.ts's bounded FIFO consumer (core/test/29-raw-pipe.ts
 // is the canonical read-classification contract).
 
@@ -223,8 +231,11 @@ export function dispatchFrame(
 // Native seam — the `core.Recorder.*` surface the host drives, injected so vitest
 // exercises the host with a fake and never loads core.
 
-/** Finalize result as the native promise resolves it. */
-export interface NativeFinalizeStats {
+/** Finalize result as the native promise resolves it: `truncated` when the
+ *  host aborted, `failed` (with `reason`) when a write failed. */
+export interface NativeFinalizeResult {
+  outcome: "ok" | "truncated" | "failed";
+  reason?: string;
   messageCount: bigint;
   chunkCount: number;
   bytes: number;
@@ -272,8 +283,10 @@ export interface RecorderNative {
   appendExternalTelemetry?(handle: number, payloadJson: string): boolean;
   takeNotices(handle: number): FrameNotice[];
   stats(handle: number): Record<string, StreamCounters>;
-  finalize(handle: number, durationSec: number): Promise<NativeFinalizeStats>;
+  finalize(handle: number, durationSec: number): Promise<NativeFinalizeResult>;
   abort(handle: number): void;
+  /** The write failure that stopped the recording, or null. */
+  failure(handle: number): string | null;
   destroy(handle: number): void;
 }
 
@@ -380,6 +393,9 @@ export interface RecorderNodeOptions {
    *  produces a per-frame notice (and the host invokes `onFrame`) ONLY for
    *  these. Omit ⇒ every stream posts notices (backward-compatible). */
   extrasStreams?: string[];
+  /** A write failure stopped the recording (disk full, IO error); the brick
+   *  admits nothing further. Called once, from the poll. */
+  onFailed?: (reason: string) => void;
   /** A recording-start selection. The native node owns the watch lifetime. */
   externalTelemetry?: { client: InstanceTelemetryClient; topics: readonly string[] };
   /** Test seam: the native recorder surface (default: `core.Recorder`). */
@@ -507,19 +523,24 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     lossy: false, // bounded queue — lossless up to the window, drops accounted
   });
 
-  const initial: Array<{ name: string; pipeId: string; conn: RecorderPipeConnection }> = [];
-  for (const [name, { pipeId }] of Object.entries(streams)) {
-    const conn = connect(pipeId);
-    connections.set(name, conn);
-    streamNames.push(name);
-    edges.push(frameEdge(pipeId, name, conn));
-    initial.push({ name, pipeId, conn });
-  }
-
   const releaseAllConnections = (): void => {
     for (const c of connections.values()) c.release();
     connections.clear();
   };
+
+  const initial: Array<{ name: string; pipeId: string; conn: RecorderPipeConnection }> = [];
+  try {
+    for (const [name, { pipeId }] of Object.entries(streams)) {
+      const conn = connect(pipeId);
+      connections.set(name, conn);
+      streamNames.push(name);
+      edges.push(frameEdge(pipeId, name, conn));
+      initial.push({ name, pipeId, conn });
+    }
+  } catch (err) {
+    releaseAllConnections();
+    throw err;
+  }
 
   // --- create the native brick (container open + writer thread) -------------
   // JSON-encode the wide-camera singleton into the string→string metadata map
@@ -607,8 +628,18 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   // deterministically (the brick also refuses late admissions; both guard).
   let finalizing = false;
 
+  let failure: string | null = null;
+  const checkFailure = (): void => {
+    if (failure !== null) return;
+    failure = native.failure(handle);
+    if (failure === null) return;
+    report(id, `recording stopped: ${failure}`);
+    options.onFailed?.(failure);
+  };
+
   // --- the low-rate poll: stats fold + frame-notice dispatch ----------------
   const pollOnce = (): void => {
+    checkFailure();
     uiStats = foldStreamStats(meter, folds, native.stats(handle));
     // Drain the brick's frame notices and, when the session callback returns
     // extras, ride them back on the telemetry channel (correlated by
@@ -699,7 +730,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       finalizing = true;
       clearInterval(pollTimer);
       if (stopExternalTelemetry) {
-        await stopExternalTelemetry();
+        await Promise.race([stopExternalTelemetry(), delay(TELEMETRY_DRAIN_MS)]);
         if (externalDropped) report(id, "Dropped " + externalDropped + " external telemetry documents", "warning");
       }
       const durationSec = (performance.now() - startedAt) / 1000;
@@ -726,16 +757,25 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       // Finalize with the hard deadline: a wedged writer must NEVER hang
       // teardown / hardware quiescence. On expiry: abort (crash-shape
       // container left on disk — the documented contract) and return truncated.
+      let settled = false;
       const finalizePromise: Promise<FinalizeStats | null> = native
         .finalize(handle, durationSec)
-        .then((s) => ({
-          messageCount: String(s.messageCount),
-          chunkCount: s.chunkCount,
-          bytes: s.bytes,
-        }))
+        .then((s): FinalizeStats => {
+          if (s.outcome === "failed" && failure === null)
+            report(id, `recording stopped: ${s.reason ?? "write failed"}`);
+          return {
+            messageCount: String(s.messageCount),
+            chunkCount: s.chunkCount,
+            bytes: s.bytes,
+            ...(s.outcome === "ok" ? {} : { truncated: true }),
+          };
+        })
         .catch((e) => {
           report("recorder-node", `finalize failed: ${(e as Error).message}`);
           return null;
+        })
+        .finally(() => {
+          settled = true;
         });
       let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<null>((res) => {
@@ -745,8 +785,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       let stats = await Promise.race([finalizePromise, deadline]);
       if (stats === null) {
         // Deadline expiry (or a finalize failure): abort unblocks the native
-        // finalize waiter; give it a short grace so destroy() is safe. A writer
-        // wedged in a syscall keeps its handle (leaked — process exit recovers).
+        // finalize waiter. A writer wedged in a syscall keeps its handle.
         report(
           "recorder-node",
           `finalize exceeded ${finalizeDeadlineMs}ms or failed — aborting; ` +
@@ -757,11 +796,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
         } catch {
           /* already gone */
         }
-        const grace = new Promise<null>((res) => {
-          const t = setTimeout(() => res(null), 1_000);
-          (t as { unref?: () => void }).unref?.();
-        });
-        await Promise.race([finalizePromise, grace]);
+        await Promise.race([finalizePromise, delay(1_000)]);
         stats = truncated;
       }
       if (deadlineTimer) clearTimeout(deadlineTimer);
@@ -779,10 +814,14 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
           uiStats = {};
         }
       }
-      try {
-        native.destroy(handle);
-      } catch (e) {
-        report("recorder-node", `destroy failed: ${(e as Error).message}`);
+      if (settled) {
+        try {
+          native.destroy(handle);
+        } catch (e) {
+          report("recorder-node", `destroy failed: ${(e as Error).message}`);
+        }
+      } else {
+        report(id, "recorder writer is wedged; its native handle is left open");
       }
       // Disconnect every pipe still connected AFTER the brick stopped tapping.
       releaseAllConnections();

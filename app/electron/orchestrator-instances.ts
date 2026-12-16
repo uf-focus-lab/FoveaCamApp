@@ -30,7 +30,6 @@ export interface InstanceProc {
   /** `transfer` carries a MessagePort on the connect handshake; the registry
    *  itself never uses it (control messages only). */
   postMessage(message: unknown, transfer?: unknown[]): void;
-  kill(): void;
   readonly pid?: number | undefined;
 }
 
@@ -62,9 +61,12 @@ export interface InstanceRegistryDeps {
   sendShutdown(inst: InstanceView): void;
   /** Reap the instance process (SIGTERM). */
   kill(inst: InstanceView): void;
+  /** SIGKILL: a SIGTERM handler needs the event loop, which a native hang holds. */
+  forceKill(inst: InstanceView): void;
   /** Run the hardware janitor for a non-cleanly-dead instance (fresh process,
-   *  disarms MEMS + stops cameras). Resolves when the sweep completes. */
-  runJanitor(inst: InstanceView, reason: string): Promise<void>;
+   *  disarms MEMS + stops cameras). Resolves true only when it confirmed the
+   *  hardware disarmed. */
+  runJanitor(inst: InstanceView, reason: string): Promise<boolean>;
   /** Push a typed down report to the instance's owned windows (crash surface —
    *  scoped to the instance's windows). */
   notifyDown(inst: InstanceView, report: OrchestratorDownReport): void;
@@ -78,9 +80,20 @@ export interface InstanceRegistryDeps {
   /** Injectable timer (bounded quiesce), defaults to setTimeout/clearTimeout. */
   schedule?(fn: () => void, ms: number): TimerToken;
   cancel?(t: TimerToken): void;
-  /** Bounded quiesce deadline (ms) before a kill (~3-5s). */
+  now?(): number;
+  /** Bounded quiesce deadline (ms) before a kill. */
   quiesceMs?: number;
 }
+
+/** Longer than the child's worst-case drain without a finalizing recording
+ *  (bounded ENABLE wait, two DISABLE attempts, session drain, camera release:
+ *  about 4.75 s). */
+export const QUIESCE_MS = 6000;
+export const KILL_GRACE_MS = 1000;
+export const JANITOR_TIMEOUT_MS = 10_000;
+/** Reap deadline once a draining instance reports its mirrors disarmed and a
+ *  recording still finalizing (the recorder allows 30 s). */
+export const FINALIZE_MS = 32_000;
 
 interface InstanceRec {
   id: string;
@@ -95,6 +108,14 @@ interface InstanceRec {
   expected: boolean;
   /** Janitor sweep for this instance's non-clean death completed. */
   janitorDone: boolean;
+  /** ...and confirmed the hardware disarmed. */
+  janitorOk: boolean;
+  finalizing: boolean;
+  /** Latest time by which this instance is expected to be released. */
+  releaseBy: number;
+  serialPath: string | null;
+  /** Unbound windows (projection/debug) whose channel was brokered here. */
+  brokered: Set<string>;
   /** Owned windows (windowIds). A hardware instance dies when its last
    *  owned window closes. */
   windows: Set<string>;
@@ -104,6 +125,7 @@ interface InstanceRec {
    *  route their connect to this instance (never any other). */
   attachments: Set<string>;
   drainTimer: TimerToken | null;
+  killTimer: TimerToken | null;
 }
 
 function view(rec: InstanceRec): InstanceView {
@@ -116,10 +138,16 @@ function view(rec: InstanceRec): InstanceView {
   };
 }
 
-/** A hardware instance no longer holds any hardware iff its process is dead AND
- *  it either acked a clean quiesce (released in-process) or its janitor swept. */
+/** The next instance may acquire once this process is dead AND it either acked
+ *  a clean quiesce or its janitor finished (a failed sweep is surfaced, and the
+ *  next instance's own controller disable is the better remedy than a lockout). */
 function hardwareReleased(rec: InstanceRec): boolean {
   return rec.phase === "dead" && (rec.quiesced || rec.janitorDone);
+}
+
+/** Proven disarmed: the only condition under which the watchdog may stand down. */
+function confirmedReleased(rec: InstanceRec): boolean {
+  return rec.phase === "dead" && (rec.quiesced || rec.janitorOk);
 }
 
 export class OrchestratorInstances {
@@ -128,12 +156,15 @@ export class OrchestratorInstances {
   private lastHardwareAlive = false;
   private readonly schedule: (fn: () => void, ms: number) => TimerToken;
   private readonly cancel: (t: TimerToken) => void;
+  private readonly now: () => number;
   private readonly quiesceMs: number;
+  private closed = false;
 
   constructor(private readonly deps: InstanceRegistryDeps) {
     this.schedule = deps.schedule ?? ((fn, ms) => setTimeout(fn, ms));
     this.cancel = deps.cancel ?? ((t) => clearTimeout(t));
-    this.quiesceMs = deps.quiesceMs ?? 4000;
+    this.now = deps.now ?? Date.now;
+    this.quiesceMs = deps.quiesceMs ?? QUIESCE_MS;
   }
 
   /** All non-dead instances (typed table snapshot, most-recent last). */
@@ -156,9 +187,22 @@ export class OrchestratorInstances {
     return null;
   }
 
-  /** Broker target for an unbound renderer connection (projection / debug). */
-  connectTarget(): InstanceProc | null {
-    return this.currentHardware()?.proc ?? null;
+  /** Broker target for an unbound renderer connection (projection / debug);
+   *  the window is recorded so the instance's death reaches it. */
+  connectTarget(windowId?: string | null): InstanceProc | null {
+    const cur = this.currentHardware();
+    if (!cur) return null;
+    if (windowId) {
+      for (const r of this.instances) r.brokered.delete(windowId);
+      this.byId(cur.id)!.brokered.add(windowId);
+    }
+    return cur.proc;
+  }
+
+  /** Every window a death report must reach: owned, attached and brokered. */
+  downTargets(id: string): string[] {
+    const rec = this.byId(id);
+    return rec ? [...new Set([...rec.windows, ...rec.attachments, ...rec.brokered])] : [];
   }
 
   /** True while a hardware orchestrator process is alive (main pauses the probe
@@ -174,9 +218,53 @@ export class OrchestratorInstances {
       .map((r) => r.proc.pid as number);
   }
 
-  /** Any orchestrator process still alive (quit gate / watchdog stand-down). */
+  /** Any orchestrator process still alive. */
   anyAlive(): boolean {
     return this.instances.some((r) => r.phase !== "dead");
+  }
+
+  /** Every instance dead and proven disarmed (ack or successful janitor). */
+  allReleased(): boolean {
+    return this.instances.every(confirmedReleased);
+  }
+
+  /** The latest release bound of any instance still pending (janitor or
+   *  reap); null when no pending instance can still become released. */
+  releaseDeadline(): number | null {
+    let deadline: number | null = null;
+    for (const r of this.instances)
+      if (!confirmedReleased(r) && !(r.phase === "dead" && r.janitorDone))
+        deadline = Math.max(deadline ?? r.releaseBy, r.releaseBy);
+    return deadline;
+  }
+
+  /** Tear every instance down and wait until all are proven disarmed. False
+   *  once nothing still pending can succeed or the release deadline passed. */
+  async releaseAll(pollMs = 50): Promise<boolean> {
+    for (;;) {
+      this.teardownAll();
+      if (this.allReleased()) return true;
+      const deadline = this.releaseDeadline();
+      if (deadline === null || this.now() > deadline) return false;
+      await new Promise<void>((r) => this.schedule(r, pollMs));
+    }
+  }
+
+  /** Quit: no instance may be forked from here on. */
+  close(): void {
+    this.closed = true;
+  }
+
+  /** The controller port an instance reported in use (janitor + watchdog). */
+  setSerialPath(id: string, path: string | null): void {
+    const rec = this.byId(id);
+    if (rec) rec.serialPath = path;
+  }
+
+  serialPaths(): string[] {
+    return [...new Set(this.instances
+      .filter((r) => !confirmedReleased(r) && r.serialPath)
+      .map((r) => r.serialPath as string))];
   }
 
   private byId(id: string): InstanceRec | undefined {
@@ -191,6 +279,7 @@ export class OrchestratorInstances {
    * other hardware instance has fully released.
    */
   open(sessionName?: string): InstanceView {
+    if (this.closed) throw new Error("FoveaCam is closing.");
     const id = `hw-${++this.idCounter}`;
     const proc = this.deps.fork(id);
     const rec: InstanceRec = {
@@ -202,9 +291,15 @@ export class OrchestratorInstances {
       quiesced: false,
       expected: false,
       janitorDone: false,
+      janitorOk: false,
+      finalizing: false,
+      releaseBy: this.now(),
+      serialPath: null,
       windows: new Set(),
       attachments: new Set(),
+      brokered: new Set(),
       drainTimer: null,
+      killTimer: null,
     };
     this.instances.push(rec);
     this.tryGrantHardware();
@@ -265,7 +360,10 @@ export class OrchestratorInstances {
   onWindowClosed(windowId: string): void {
     // Drop any observer binding first (profiler close) — this never affects an
     // instance's lifecycle, so it can't tear anything down.
-    for (const r of this.instances) r.attachments.delete(windowId);
+    for (const r of this.instances) {
+      r.attachments.delete(windowId);
+      r.brokered.delete(windowId);
+    }
     const rec = this.instances.find((r) => r.windows.has(windowId));
     if (!rec) return;
     rec.windows.delete(windowId);
@@ -284,12 +382,37 @@ export class OrchestratorInstances {
     rec.phase = "draining";
     rec.expected = true;
     this.deps.sendShutdown(view(rec));
+    this.armReap(rec, this.quiesceMs);
+  }
+
+  /** Reap at `ms` unless acked first; the exit handler janitors the ack-less
+   *  death. */
+  private armReap(rec: InstanceRec, ms: number): void {
+    if (rec.drainTimer !== null) this.cancel(rec.drainTimer);
+    rec.releaseBy = this.now() + ms + KILL_GRACE_MS + JANITOR_TIMEOUT_MS;
     rec.drainTimer = this.schedule(() => {
       rec.drainTimer = null;
-      // The quiesce wedged — kill it (its exit handler runs the janitor since
-      // no clean-exit ack arrived). Teardown errors die with the process.
-      if (rec.phase === "draining") this.deps.kill(view(rec));
-    }, this.quiesceMs);
+      if (rec.phase === "draining") this.reap(rec);
+    }, ms);
+  }
+
+  /** SIGTERM now, SIGKILL if the process is still there after the grace. */
+  private reap(rec: InstanceRec): void {
+    this.deps.kill(view(rec));
+    if (rec.killTimer !== null) return;
+    rec.killTimer = this.schedule(() => {
+      rec.killTimer = null;
+      if (rec.phase !== "dead") this.deps.forceKill(view(rec));
+    }, KILL_GRACE_MS);
+  }
+
+  /** The draining instance disarmed its mirrors and is finalizing a recording:
+   *  give it the finalize window before the reap. Once per instance. */
+  onFinalizing(id: string): void {
+    const rec = this.byId(id);
+    if (!rec || rec.phase !== "draining" || rec.quiesced || rec.finalizing) return;
+    rec.finalizing = true;
+    this.armReap(rec, FINALIZE_MS);
   }
 
   /** Begin teardown of EVERY live instance (full quit) — bounded per instance. */
@@ -309,7 +432,7 @@ export class OrchestratorInstances {
         this.cancel(rec.drainTimer);
         rec.drainTimer = null;
       }
-      this.deps.kill(view(rec));
+      this.reap(rec);
     }
   }
 
@@ -319,10 +442,8 @@ export class OrchestratorInstances {
   onExit(id: string, code: number | null): void {
     const rec = this.byId(id);
     if (!rec || rec.phase === "dead") return;
-    if (rec.drainTimer !== null) {
-      this.cancel(rec.drainTimer);
-      rec.drainTimer = null;
-    }
+    for (const timer of [rec.drainTimer, rec.killTimer]) if (timer !== null) this.cancel(timer);
+    rec.drainTimer = rec.killTimer = null;
     rec.phase = "dead";
     const report = classifyOrchestratorExit({
       acked: rec.quiesced,
@@ -331,9 +452,14 @@ export class OrchestratorInstances {
     });
     this.deps.notifyDown(view(rec), report);
     if (shouldRunJanitor(report)) {
+      rec.releaseBy = this.now() + JANITOR_TIMEOUT_MS;
       void this.deps
         .runJanitor(view(rec), `${rec.id} ${report.reason} (code ${code})`)
-        .finally(() => {
+        .then((ok) => {
+          rec.janitorDone = true;
+          rec.janitorOk = ok;
+          this.tryGrantHardware();
+        }, () => {
           rec.janitorDone = true;
           this.tryGrantHardware();
         });

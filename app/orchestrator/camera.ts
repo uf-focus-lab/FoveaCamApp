@@ -5,14 +5,11 @@
 // -------------------------------------------------------
 //
 // Orchestrator-side camera helpers shared by the camera-owning sessions
-// (live-view, manage-cameras, calibration): config persistence, enumeration,
-// and the BGRA preview-stream loop.
+// (live-view, manage-cameras, calibration): config persistence and enumeration.
 
 import type { Camera } from "core/Aravis";
-import type { Mat } from "core/Vision";
 import { getCameraKey, initCamera } from "@lib/camera-config";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
-import type { FrameMeta, FramePayload } from "@lib/orchestrator/protocol";
 import { read } from "./store-hub.js";
 
 /** Store path for a camera's persisted config. Accepts a live `Camera` or
@@ -77,24 +74,3 @@ export async function applyStoredConfig(camera: Camera): Promise<void> {
   }
 }
 
-/**
- * Convert a BGRA view Mat into a transferable frame payload (copy). Used by the
- * registry's shared preview loop ([`./registry.ts`]) to fan one converted frame
- * out to every viewer. `meta` carries producer-side profiling timestamps
- * (`tCapture`/`convertMs`) where the caller measured them — the transport
- * stamps `seq`/`tPublish` itself on send.
- */
-export function toFramePayload(
-  view: Mat<Uint8Array>,
-  meta?: FrameMeta,
-): FramePayload {
-  return {
-    data: view.buffer.slice(
-      view.byteOffset,
-      view.byteOffset + view.byteLength,
-    ) as ArrayBuffer,
-    shape: view.shape,
-    channels: view.channels,
-    meta,
-  };
-}

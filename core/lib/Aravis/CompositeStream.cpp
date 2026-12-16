@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Composite NAPI seam: the two-input COMPOSITE
-// brick — a per-pixel BGRA op (anaglyph / L-vs-R difference) whose two inputs
+// brick — a per-pixel RGBA op (anaglyph / L-vs-R difference) whose two inputs
 // are OwnedFrame taps on any convert / undistort / fovea / scale pipe.
 //   attachCompositePipe(leftPipeId, rightPipeId, pipeId, params)
 //     left/rightPipeId = live convert | undistort | fovea | scale pipe ids.
@@ -14,7 +14,7 @@
 //   detachCompositePipe(pipeId)         — idempotent.
 //   compositeProbeAll()                 — meter rows + active out dims + origin.
 // The gated `PipeOfferSubscriber` stays MAX-BOUND. The output pipe is
-// BGRA8 (like the heatmap). Probe keys AND meter names = the pipeId (= the
+// RGBA8 (like the heatmap). Probe keys AND meter names = the pipeId (= the
 // node id). Modelled 1:1 on StereoStream.cpp (SIMPLER: no matcher rebuild).
 
 #include <map>
@@ -205,8 +205,8 @@ FN(compositeProbeAll) {
 }
 
 // ---- Topology.report() rows -------------------------------------------------
-// kind "composite" with TWO inputs (ports "left"/"right", BGRA8/U8 from the
-// source bricks); output BGRA8/U8 (via decoratePipe fallback).
+// kind "composite" with TWO inputs (ports "left"/"right", RGBA8/U8 from the
+// source bricks); output RGBA8/U8 (via decoratePipe fallback).
 void appendCompositeReports(Napi::Env env, Napi::Array &rows,
                             std::set<std::string> &seen) {
   std::scoped_lock lock(g_mutex);

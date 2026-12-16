@@ -25,7 +25,9 @@ import type { PlannedVisit } from "@modules/multi-fovea/planner/loop";
 import { heldPose, ramp } from "@modules/multi-fovea/planner/rig-poses";
 import { armVisitCamera, restoreVisitCamera, snapshotVisitCamera } from "@modules/multi-fovea/planner/rig-cameras";
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
-import { calibratedMirrorTiming, compileRigProof, joinRigFrames, ROLLING_LIMITS, type Eye } from "@modules/multi-fovea/planner/rig";
+import { calibratedMirrorTiming, type Eye } from "@modules/multi-fovea/planner/rig";
+import { ROLLING_LIMITS } from "@modules/multi-fovea/planner/defaults";
+import { compileRigProof, joinRigFrames } from "./helpers/multi-rig-proof";
 import { earliestTrigger, type PreviousExposure } from "@modules/multi-fovea/planner/schedule";
 
 const serial = process.env.FOVEA_TOUR_CONTROLLER;

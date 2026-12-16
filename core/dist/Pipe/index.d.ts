@@ -28,16 +28,18 @@ declare module "core/Pipe" {
     headerLayout: { layoutVersion: number; magic: string };
   }
 
-  /** Register a pipe's spec + create its publisher. Idempotent for a LIVE id
-   *  (returns its current epoch); a first advertise or one after `drop` bumps
-   *  the per-id epoch → a new segment. Returns the epoch. */
+  /** Register a pipe's spec + create its publisher. Re-advertising a LIVE id
+   *  with an equal spec returns its current epoch; a different spec throws. A
+   *  first advertise or one after `drop` bumps the per-id epoch → a new
+   *  segment. Returns the epoch. */
   export function advertise(spec: PipeSpec): number;
   /** One-time consumer handshake: ensures the publisher, refcount++, returns
    *  the handle. */
   export function connect(id: string): PipeHandle;
   /** Release a consumer (refcount--); returns the new consumer count. At zero
-   *  the publisher pauses production but the pipe stays advertised. */
-  export function disconnect(id: string): number;
+   *  the publisher pauses production but the pipe stays advertised. An unknown
+   *  id, or an `epoch` that is no longer live, is a no-op returning 0. */
+  export function disconnect(id: string, epoch?: number): number;
   /** Current consumer refcount. */
   export function consumers(id: string): number;
   /** Producer-side close: `state=CLOSED` after the final frame, stop the

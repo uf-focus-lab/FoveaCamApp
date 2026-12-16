@@ -9,7 +9,7 @@ import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Stat } from "@lib/orchestrator/contracts";
 import type { ScanAmplitudeRange, ScanLimitRequest } from "./planner/scan-limit";
 import type { RollingField } from "./planner/field";
-import type { RollingScanDefaults } from "./planner/rig";
+import type { RollingScanDefaults } from "./planner/defaults";
 import type { TourOrderMetric } from "./planner/order";
 import type { MirrorKinetics } from "./planner/schedule";
 import type { TargetDefinition } from "./planner/targets";

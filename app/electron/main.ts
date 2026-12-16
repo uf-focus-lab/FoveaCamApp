@@ -18,10 +18,16 @@ import {
   MessageChannelMain,
 } from "electron";
 import {
+  JANITOR_TIMEOUT_MS,
+  KILL_GRACE_MS,
   OrchestratorInstances,
+  QUIESCE_MS,
   type InstanceProc,
   type InstanceView,
 } from "./orchestrator-instances";
+import { createShutdown } from "./shutdown";
+import { pidAlive, readState, unreleasedMarkerPath } from "../orchestrator/janitor.js";
+import { onCorrupt as onCorruptStore, storeFile } from "../orchestrator/store.js";
 import type { OrchestratorDownReport } from "./orchestrator-exit";
 import { createInstanceCaptureSpool } from "./instance-capture-spool";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
@@ -38,6 +44,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -332,11 +339,17 @@ function handleSender<K extends keyof InvokeChannels>(
 // `forkInstance` / `spawnProbe`).
 // spec: docs/spec/application/windows.md#config-store
 const storeMain = new StoreMain((wc, path, value) => pushTo(wc, "store:changed", path, value));
+onCorruptStore((file, movedTo) => {
+  void dialog.showMessageBox({
+    type: "warning",
+    title: "Unreadable settings file",
+    message: `${path.basename(file)} could not be read and was set aside.`,
+    detail: movedTo,
+  });
+});
 handleSender("store:read", (wc, path, fallback) => storeMain.read(wc, path, fallback));
 handle("store:read-once", (path, fallback) => storeMain.readOnce(path, fallback));
-handleSender("store:patch", (wc, path, ops) =>
-  storeMain.patch(wc, path, ops).then(() => undefined),
-);
+handleSender("store:patch", (wc, path, ops) => storeMain.patch(wc, path, ops));
 handleSender("store:clear", (wc, path) => storeMain.clear(wc, path));
 handle("store:list", (path) => storeMain.list(path));
 // Refcount-to-zero record delete: move the backing
@@ -344,7 +357,7 @@ handle("store:list", (path) => storeMain.list(path));
 // authority cache + broadcast. The clear's `rm` no-ops on the already-trashed
 // file. Store docs live at `<DATA>/store/<...segments>.json`.
 handleSender("store:trash", async (wc, storePath) => {
-  const file = path.join(DATA, "store", ...storePath) + ".json";
+  const file = storeFile(storePath);
   if (existsSync(file)) {
     try {
       await shell.trashItem(file);
@@ -355,39 +368,24 @@ handleSender("store:trash", async (wc, storePath) => {
   await storeMain.clear(wc, storePath);
 });
 
-// ---- JSON import/export dialogs + files (calibration records) --------------
-handle("dialog:save-json", async (defaultName) => {
-  const focused = BrowserWindow.getFocusedWindow();
-  const options = {
-    defaultPath: `${defaultName}.json`,
-    filters: [{ name: "JSON", extensions: ["json"] }],
-  };
-  const result = focused
-    ? await dialog.showSaveDialog(focused, options)
-    : await dialog.showSaveDialog(options);
-  if (result.canceled || !result.filePath) return null;
-  return result.filePath.endsWith(".json") ? result.filePath : `${result.filePath}.json`;
+// ---- JSON import/export (calibration records) ------------------------------
+// The renderer never names a path: the file is whatever the user picked.
+const JSON_FILTERS = [{ name: "JSON", extensions: ["json"] }];
+handleSender("dialog:export-json", async (wc, defaultName, text) => {
+  const owner = BrowserWindow.fromWebContents(wc);
+  const options: Electron.SaveDialogOptions = { defaultPath: `${defaultName}.json`, filters: JSON_FILTERS };
+  const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+  if (result.canceled || !result.filePath) return false;
+  const file = result.filePath.endsWith(".json") ? result.filePath : `${result.filePath}.json`;
+  await writeFile(file, text, "utf8");
+  return true;
 });
-handle("dialog:open-json", async () => {
-  const focused = BrowserWindow.getFocusedWindow();
-  const options = {
-    properties: ["openFile"] as const,
-    filters: [{ name: "JSON", extensions: ["json"] }],
-  };
-  const result = focused
-    ? await dialog.showOpenDialog(focused, options)
-    : await dialog.showOpenDialog(options);
-  return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]!;
-});
-handle("fs:write-text", async (file, content) => {
-  await writeFile(file, content, "utf8");
-});
-handle("fs:read-text", async (file) => {
-  try {
-    return await readFile(file, "utf8");
-  } catch {
-    return null;
-  }
+handleSender("dialog:import-json", async (wc) => {
+  const owner = BrowserWindow.fromWebContents(wc);
+  const options: Electron.OpenDialogOptions = { properties: ["openFile"], filters: JSON_FILTERS };
+  const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+  const file = result.canceled ? undefined : result.filePaths[0];
+  return file ? readFile(file, "utf8") : null;
 });
 
 // ---- Renderer bridge handlers ---------------------------------------------
@@ -462,7 +460,8 @@ let drainSeq = 0;
 // Per-instance window:drain resolvers (the switch busy-check) — keyed by
 // instance id then request seq, so a dying instance's pending drains can be
 // settled without touching another instance's.
-const instanceDrains = new Map<string, Map<number, (r: { ok: boolean; reason?: string }) => void>>();
+type DrainOutcome = { status: "ok" } | { status: "refused"; reason?: string } | { status: "timeout" };
+const instanceDrains = new Map<string, Map<number, (r: DrainOutcome) => void>>();
 // windowId → its live webContents, so the registry's `notifyDown` can push a
 // crash report to a dying instance's OWNED windows only.
 const webContentsByWindowId = new Map<string, Electron.WebContents>();
@@ -529,31 +528,68 @@ function writeCrashLog(id: string, text: string): string | undefined {
 // the `quiesced` ack, never the exit code): fresh device claims, disable the
 // MEMS controller, stop every camera (also clearing TLParamsLocked). One run
 // covers everything armed by the dead orchestrator — dedupe concurrent triggers
-// (unexpected-exit racing the quit path).
+// (unexpected-exit racing the quit path). Resolves true only on a confirmed
+// disarm (exit code 0 within the bound).
 // spec: docs/spec/application/windows.md#quiescence
-let janitorRun: Promise<void> | null = null;
-function ensureJanitor(reason: string): Promise<void> {
-  janitorRun ??= runJanitor(reason).finally(() => {
+let janitorRun: Promise<boolean> | null = null;
+function ensureJanitor(reason: string): Promise<boolean> {
+  janitorRun ??= runJanitor(reason).then((ok) => {
     janitorRun = null;
+    if (!ok) reportUnreleasedHardware(reason);
+    return ok;
   });
   return janitorRun;
 }
-function runJanitor(reason: string): Promise<void> {
+function runJanitor(reason: string): Promise<boolean> {
   console.warn(`[janitor] launching (${reason})`);
   return new Promise((resolve) => {
     const proc = utilityProcess.fork(path.join(DIR, "janitor.js"), [], {
       stdio: "inherit",
-      env: { ...process.env, FOVEA_DATA_PATH: DATA },
+      env: {
+        ...process.env,
+        FOVEA_DATA_PATH: DATA,
+        FOVEA_JANITOR_MODE: "sweep",
+        FOVEA_JANITOR_SERIAL: JSON.stringify(registry.serialPaths()),
+      },
     });
+    let timedOut = false;
     const timer = setTimeout(() => {
       console.error("[janitor] timed out — killing");
+      timedOut = true;
       proc.kill();
-    }, 10_000);
-    proc.on("exit", () => {
+    }, JANITOR_TIMEOUT_MS);
+    proc.on("exit", (code) => {
       clearTimeout(timer);
-      resolve();
+      resolve(!timedOut && code === 0);
     });
   });
+}
+
+/** During shutdown the shutdown itself reports once, before main exits. */
+function reportUnreleasedHardware(reason: string): void {
+  console.error(`[janitor] hardware may still be armed (${reason})`);
+  if (!shuttingDown) void showUnreleasedHardware(reason);
+}
+
+async function showUnreleasedHardware(reason: string): Promise<void> {
+  await dialog.showMessageBox({
+    type: "error",
+    title: "Hardware not disarmed",
+    message: "The mirrors or cameras may still be armed.",
+    detail: `Automatic disarm failed after: ${reason}. Switch the MEMS driver off before handling the rig.`,
+  });
+}
+
+/** A watchdog that could not disarm after main died left a marker. */
+function reportPreviousUnreleasedHardware(): void {
+  const marker = unreleasedMarkerPath(DATA);
+  if (!existsSync(marker)) return;
+  try {
+    unlinkSync(marker);
+  } catch {
+    /* shown once regardless */
+  }
+  void showUnreleasedHardware("the previous session ended unexpectedly");
 }
 
 // ---- Main-crash watchdog (safety invariant) -------------------------------
@@ -571,26 +607,31 @@ function runJanitor(reason: string): Promise<void> {
 // spec: docs/spec/application/windows.md#quiescence
 const watchdogStatePath = path.join(DATA, `watchdog-${process.pid}.json`);
 let watchdogSpawned = false;
+let watchdogPid: number | undefined;
 
-/** (Re)write this main instance's watchdog state file — mainPid is fixed;
- *  `orchestratorPids` is the CURRENT set of live instance pids (disposable
- *  model: 0..N alive), refreshed whenever the set changes so the
- *  watchdog waits on the right orphans before quiescing. */
+/** Atomically (temp + rename) rewrite this main's watchdog state: the live
+ *  instance pids and the controller ports in use, so a poll never reads a torn
+ *  file. */
 function writeWatchdogState(): void {
+  if (!watchdogSpawned) return;
+  const tmp = `${watchdogStatePath}.tmp`;
   try {
     writeFileSync(
-      watchdogStatePath,
+      tmp,
       JSON.stringify({
         mainPid: process.pid,
+        watchdogPid,
         orchestratorPids: registry?.livePids() ?? [],
+        serialPaths: registry?.serialPaths() ?? [],
       }),
     );
+    renameSync(tmp, watchdogStatePath);
   } catch (e) {
     console.error("[watchdog] state write failed:", e);
   }
 }
 
-/** Spawn the detached watchdog ONCE, at orchestrator-spawn time. */
+/** Spawn the detached watchdog ONCE, at startup. */
 function spawnWatchdog(): void {
   if (watchdogSpawned) return;
   watchdogSpawned = true;
@@ -611,6 +652,8 @@ function spawnWatchdog(): void {
       },
     });
     wd.unref();
+    watchdogPid = wd.pid;
+    writeWatchdogState();
   } catch (e) {
     console.error("[watchdog] spawn failed:", e);
     watchdogSpawned = false;
@@ -628,24 +671,20 @@ function standDownWatchdog(): void {
   }
 }
 
-/** Best-effort sweep of watchdog state files left by a dead main whose watchdog
- *  also died before cleaning up (double-fault) — keeps the data dir tidy. */
+/** Remove state files left by a dead main whose watchdog is also gone — a live
+ *  watchdog may still be about to read its file. */
 function sweepStaleWatchdogState(): void {
   try {
     for (const f of readdirSync(DATA)) {
       const m = /^watchdog-(\d+)\.json$/.exec(f);
       if (!m) continue;
       const pid = Number(m[1]);
-      if (pid === process.pid) continue;
-      const alive = (() => {
-        try {
-          process.kill(pid, 0);
-          return true;
-        } catch (e) {
-          return (e as NodeJS.ErrnoException).code === "EPERM";
-        }
-      })();
-      if (!alive) unlinkSync(path.join(DATA, f));
+      if (pid === process.pid || pidAlive(pid)) continue;
+      const file = path.join(DATA, f);
+      const read = readState(file);
+      const guard = read.kind === "present" ? read.state.watchdogPid : undefined;
+      if (guard !== undefined && pidAlive(guard)) continue;
+      unlinkSync(file);
     }
   } catch {
     /* best-effort */
@@ -725,6 +764,15 @@ function forkInstance(id: string): InstanceProc {
       registry.onAck(id);
       return;
     }
+    if (msg?.type === "finalizing") {
+      registry.onFinalizing(id);
+      return;
+    }
+    if (msg?.type === "controller:port") {
+      registry.setSerialPath(id, typeof msg.path === "string" ? msg.path : null);
+      writeWatchdogState();
+      return;
+    }
     // Open each finalized recording in its viewer window.
     if (msg?.type === "recording:finished") {
       if (typeof msg.path === "string" && msg.path) manager.openViewer(msg.path);
@@ -732,11 +780,12 @@ function forkInstance(id: string): InstanceProc {
     }
     if (msg?.type !== "window:drain-result" || msg.id === undefined) return;
     const map = instanceDrains.get(id);
-    map?.get(msg.id)?.({ ok: !!msg.ok, reason: msg.reason });
+    map?.get(msg.id)?.(msg.ok ? { status: "ok" } : { status: "refused", reason: msg.reason });
     map?.delete(msg.id);
   });
   spool.watchExit(proc, (code) => {
     console.warn(`Orchestrator instance ${id} exited:`, code);
+    instanceProcs.delete(id);
     telemetry.dispose();
     store.detach();
     // Registry classifies (ack-based), janitors non-clean paths, surfaces the
@@ -750,18 +799,29 @@ function forkInstance(id: string): InstanceProc {
     // it rather than letting it time out.
     const map = instanceDrains.get(id);
     if (map) {
-      for (const resolve of map.values()) resolve({ ok: true });
+      for (const resolve of map.values()) resolve({ status: "ok" });
       instanceDrains.delete(id);
     }
   });
+  instanceProcs.set(id, proc);
   return {
     postMessage: (message: unknown, transfer?: unknown[]) =>
       proc.postMessage(message, transfer as Electron.MessagePortMain[] | undefined),
-    kill: () => proc.kill(),
     get pid() {
       return proc.pid;
     },
   };
+}
+
+const instanceProcs = new Map<string, Electron.UtilityProcess>();
+function forceKillInstance(id: string): void {
+  const pid = instanceProcs.get(id)?.pid;
+  if (pid === undefined) return;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    /* already gone */
+  }
 }
 
 // ---- Camera-enumeration probe ---------------------------------------------
@@ -814,7 +874,8 @@ registry = new OrchestratorInstances({
   fork: forkInstance,
   sendHardwareClear: (inst) => inst.proc.postMessage({ type: "hardware-clear" }),
   sendShutdown: (inst) => inst.proc.postMessage({ type: "shutdown" }),
-  kill: (inst) => inst.proc.kill(),
+  kill: (inst) => instanceProcs.get(inst.id)?.kill(),
+  forceKill: (inst) => forceKillInstance(inst.id),
   // Reuse the deduped hardware janitor as the per-instance non-clean-death
   // sweep; it disarms ALL hardware in a fresh process regardless of instance.
   runJanitor: (inst, reason) => ensureJanitor(`${inst.id}: ${reason}`),
@@ -830,18 +891,11 @@ registry = new OrchestratorInstances({
     // Remember it so a profiler that attaches after this death still gets the
     // frozen banner (the connect broker replays it below).
     lastDownReports.set(inst.id, report);
-    // Scope the down report to the DYING instance's OWNED windows
-    // PLUS its attached observer windows (the profiler — it freezes
-    // with its accumulated data and shows "session ended/crashed"): a NEW
-    // instance's app window must never react to the OLD instance's death. On a
-    // crash the app window is still open (its channel rejects in-flight calls +
-    // CrashReport.vue shows); on a clean switch/close its app window is already
-    // gone, so only a surviving profiler is informed (correct).
-    const targets = new Set([
-      ...registry.windowsOf(inst.id),
-      ...registry.attachmentsOf(inst.id),
-    ]);
-    for (const windowId of targets) {
+    // Scope the down report to the windows of the DYING instance: owned,
+    // attached observers (the profiler freezes with its data) and unbound
+    // windows whose channel was brokered to it (projections). A NEW instance's
+    // app window must never react to the OLD instance's death.
+    for (const windowId of registry.downTargets(inst.id)) {
       const wc = webContentsByWindowId.get(windowId);
       if (wc && !wc.isDestroyed()) pushTo(wc, "orchestrator:down", report);
     }
@@ -857,20 +911,20 @@ registry = new OrchestratorInstances({
   },
   // Keep the crash-watchdog state file tracking whichever instances are alive.
   onLivePidsChange: () => writeWatchdogState(),
-  quiesceMs: 4000,
 });
 
 /** Ask an instance to idle every camera-owning session and wait for the
- *  releases to settle ("closed" = session-idle-drained).
- *  `{ok: false}` = refused: a session is mid-capture/recording. */
-function drainInstance(inst: InstanceView): Promise<{ ok: boolean; reason?: string }> {
+ *  releases to settle ("closed" = session-idle-drained). `refused` = a session
+ *  is mid-capture/recording and nothing was drained; `timeout` = the sessions
+ *  may already be disposed. */
+function drainInstance(inst: InstanceView): Promise<DrainOutcome> {
   const seq = ++drainSeq;
   let map = instanceDrains.get(inst.id);
   if (!map) instanceDrains.set(inst.id, (map = new Map()));
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       map!.delete(seq);
-      resolve({ ok: false, reason: "session drain timed out (10s)" });
+      resolve({ status: "timeout" });
     }, 10_000);
     map!.set(seq, (result) => {
       clearTimeout(timer);
@@ -882,17 +936,17 @@ function drainInstance(inst: InstanceView): Promise<{ ok: boolean; reason?: stri
 
 /** The switch drain (window-manager dep): busy-check + best-effort session
  *  drain of the OUTGOING hardware instance, then dispose it (its process death
- *  is the containment). `{ok:false}` keeps the current app (mid-capture/
- *  recording). With no current instance (first app from Welcome) it's a no-op
- *  pass. Note the new instance forks separately at app-window spawn and defers
- *  hardware until this outgoing one is confirmed dead + swept. */
-function drainSessions(): Promise<{ ok: boolean; reason?: string }> {
+ *  is the containment). Only a refusal keeps the current app; a timed-out
+ *  drain may have disposed its sessions, so it is torn down like a success.
+ *  The new instance forks separately at app-window spawn and defers hardware
+ *  until this outgoing one is confirmed dead + swept. */
+async function drainSessions(): Promise<{ ok: boolean; reason?: string }> {
   const cur = registry.currentHardware();
-  if (!cur) return Promise.resolve({ ok: true });
-  return drainInstance(cur).then((result) => {
-    if (result.ok) registry.teardown(cur.id);
-    return result;
-  });
+  if (!cur) return { ok: true };
+  const result = await drainInstance(cur);
+  if (result.status === "refused") return { ok: false, reason: result.reason };
+  registry.teardown(cur.id);
+  return { ok: true };
 }
 
 // Sender (webContents id) → stable windowId, maintained by spawnWindow.
@@ -926,7 +980,7 @@ ipcMain.on("orchestrator:connect" satisfies keyof SendChannels, (event) => {
     }
     target = bound.proc;
   } else {
-    target = registry.connectTarget();
+    target = registry.connectTarget(windowId);
   }
   if (!target) return;
   const { port1, port2 } = new MessageChannelMain();
@@ -1013,6 +1067,21 @@ ipcMain.on("viewer:spawn" satisfies keyof SendChannels, (event, file) => {
 // intercept. A confirmed-abort close is recorded so the re-`close()` passes.
 const viewerExportsActive = new Map<number, boolean>();
 const viewerCloseConfirmed = new Set<number>();
+
+/** Before any teardown: running exports are only abandoned with consent. */
+async function confirmExports(): Promise<boolean> {
+  if (![...viewerExportsActive.values()].some(Boolean)) return true;
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    title: "Exports running",
+    message: "Video exports are still running.",
+    detail: "Quitting aborts them.",
+    buttons: ["Cancel", "Abort Exports"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return response === 1;
+}
 
 ipcMain.on("viewer:exports-active" satisfies keyof SendChannels, (event, active) => {
   viewerExportsActive.set(event.sender.id, !!active);
@@ -1381,7 +1450,7 @@ function spawnWindow(desc: WindowDescriptor): ManagedWindow {
     // renderer to confirm the abort; it aborts + calls `confirmViewerClose`,
     // which re-`close()`s with the confirmed flag set (letting this pass).
     win.on("close", (e) => {
-      if (viewerCloseConfirmed.has(engineKey)) return; // confirmed → proceed
+      if (shuttingDown || viewerCloseConfirmed.has(engineKey)) return;
       if (!viewerExportsActive.get(engineKey)) return; // no exports → proceed
       e.preventDefault();
       pushTo(win.webContents, "viewer:confirm-close");
@@ -1630,13 +1699,13 @@ handleSender("window:reset-sub-app", async (wc) => {
 
   const instance = registry.instanceForWindow(windowId);
   try {
-    await manager.resetApp(owner, async (writers) => {
+    await manager.replaceApp(owner, async (writers) => {
       // Wait for closing renderers and the process's exit, including its store
       // transport detach. The authority then drains any ops it already began.
       const writersClosed = () =>
         writers.every((writer) => writer.isDestroyed()) &&
         (!instance || registry.get(instance.id)?.phase === "dead");
-      await waitUntil(writersClosed, 6000);
+      await waitUntil(writersClosed, QUIESCE_MS + KILL_GRACE_MS + 1000);
       if (!writersClosed()) throw new Error("The previous sub-app did not close in time.");
       await storeMain.clearPreferences(meta.preferences?.storeNamespaces ?? []);
     });
@@ -1648,6 +1717,19 @@ handleSender("window:reset-sub-app", async (wc) => {
       detail: error instanceof Error ? error.message : String(error),
     });
   }
+});
+// The CrashReport's reopen: a window bound to a dead instance gets a fresh
+// window and instance in place; the new instance waits for the janitor through
+// the hardware-clear gate.
+handleSender("window:restart-app", async (wc) => {
+  const senderId = windowIdBySender.get(wc.id);
+  const sender = manager.open().find((w) => w.windowId === senderId);
+  const owner = sender?.class === "app" ? sender : sender?.owner;
+  if (!owner?.windowId || owner !== manager.appWindow())
+    throw new Error("Restart requires the active sub-app window.");
+  if (registry.boundInstance(owner.windowId)?.phase !== "dead")
+    throw new Error("The sub-app is still running.");
+  await manager.replaceApp(owner);
 });
 handleSender("window:consume-local-preference-reset", (wc) =>
   pendingLocalPreferenceResets.delete(wc),
@@ -1663,7 +1745,7 @@ onRenderer("open-profiler-window", () => {
   const win = manager.openProfiler(
     inst ? { instanceId: inst.id, sessionName: inst.sessionName } : {},
   );
-  if (inst && win.windowId) registry.attachWindow(inst.id, win.windowId);
+  if (inst && win?.windowId) registry.attachWindow(inst.id, win.windowId);
 });
 onRenderer("window:open-projection", (pane) => {
   // `pane` is a serialized pane descriptor — the
@@ -1685,34 +1767,55 @@ onRenderer("window:open-debug", (session, kind) => {
     manager.openDebug(session, manager.appWindow(), kind);
 });
 
-// ---- Dev restart (Ctrl/Cmd-Shift-R) ---------------------------------------
-// Persist the window manifest → relaunch the whole app (orchestrator dies
-// with main and boots fresh) → startup consumes the manifest below.
-let restarting = false;
-async function devRestart(): Promise<void> {
-  if (restarting) return;
-  restarting = true;
-  manager.markQuitting();
-  try {
-    await saveManifest(DATA, manager.collectManifest());
-  } catch (error) {
-    console.error("Failed to persist window manifest:", error);
-  }
-  await stopUtility();
-  app.relaunch({ args: withoutAgentCliOptions(process.argv.slice(1)) });
-  // `app.exit()` skips `before-quit`, so dispose the current instance(s) here:
-  // each drains + disarms hardware + acks (the registry kills + janitors any
-  // that wedge). Bounded so a hung quiesce can't stall the relaunch over armed
-  // hardware. The probe (utilityProcess child) dies with main; the relaunched
-  // main spawns fresh ones (an instance killed here re-forks on next open; the
-  // probe survives via respawn).
-  registry.teardownAll();
-  await waitUntil(() => !registry.anyAlive(), 3000);
-  killProbe();
-  telecanvas.killAll();
-  // The relaunched main spawns its own watchdog — stand this instance's down.
-  standDownWatchdog();
-  app.exit(0);
+// ---- Shutdown (quit and dev restart) --------------------------------------
+// One order for both: confirm exports, refuse new windows and instances, close
+// windows (their teardown flushes before the instance handshakes), then release
+// hardware alongside a bounded service stop. The watchdog stands down only when
+// every instance is proven disarmed; otherwise main exits with the state file in
+// place and the detached watchdog quiesces.
+// spec: docs/spec/application/windows.md#quiescence
+let shuttingDown = false;
+let quitReady = false;
+
+const shutdown = createShutdown({
+  confirmExports,
+  begin: async (next) => {
+    shuttingDown = true;
+    const manifest = next === "relaunch" ? manager.collectManifest() : null;
+    manager.markQuitting();
+    registry.close();
+    if (manifest)
+      await saveManifest(DATA, manifest).catch((error) =>
+        console.error("Failed to persist window manifest:", error));
+  },
+  closeWindows: async () => {
+    manager.closeAll();
+    await waitUntil(() => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()), 3000);
+  },
+  releaseHardware: () => registry.releaseAll(),
+  stopServices: async () => {
+    killProbe();
+    telecanvas.killAll();
+    await Promise.all([stopUtility(), viewerEngines.killAll()]);
+  },
+  standDownWatchdog,
+  reportUnreleased: () => {
+    console.error("[shutdown] hardware may still be armed");
+    return showUnreleasedHardware("app shutdown");
+  },
+  finish: (next) => {
+    if (next === "relaunch") {
+      app.relaunch({ args: withoutAgentCliOptions(process.argv.slice(1)) });
+      app.exit(0);
+      return;
+    }
+    quitReady = true;
+    app.quit();
+  },
+});
+
+function devRestart(): void {
+  void shutdown("relaunch");
 }
 
 // ---- File association ------------------------------------------------------
@@ -1756,6 +1859,7 @@ async function createInitialWindows(): Promise<void> {
 app
   .whenReady()
   .then(sweepStaleWatchdogState)
+  .then(reportPreviousUnreleasedHardware)
   .then(customizeApp)
   // Store-schema migrations run FIRST — before the
   // probe or any window can read the store — so no client observes a
@@ -1777,55 +1881,15 @@ app
   })
   .catch(error => console.error("Startup failed:", error));
 
-// Quit = graceful hardware quiescence first (safety invariant): dispose EVERY
-// live instance (each drains sessions, DISABLES the MEMS controller over serial
-// — an async write a bare SIGTERM can't complete — releases the cameras, and
-// confirms `quiesced`); the registry kills + janitors any that wedge. Then kill
-// the probe + stand the watchdog down, and quit for real.
-let quitting = false;
 app.on("before-quit", (event) => {
-  manager.markQuitting();
-  if (quitting) return; // second pass: proceed with the real quit
-  quitting = true;
+  if (quitReady) return;
   event.preventDefault();
-  void (async () => {
-    try {
-      await stopUtility();
-      // WINDOW-FIRST teardown order: close owned sub-windows (they
-      // cascade) then app/top windows, and let their teardown (pipe reads,
-      // `window:closed`) flush BEFORE the instance handshakes, so no renderer is
-      // mid pipe-read while an instance disarms. Bounded so a stuck window can't
-      // hang quit. (Closing an app window already begins its instance teardown.)
-      manager.closeAll();
-      await waitUntil(
-        () => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()),
-        3000,
-      );
-      // Viewer engines are MAIN-owned utilityProcesses independent of the
-      // instances/hardware — flush their sidecars (bounded) and reap them.
-      await viewerEngines.killAll();
-      // Instance handshakes: every live instance quiesces + acks;
-      // the registry reaps on the ack or kills + janitors at the bounded
-      // deadline. Await all deaths (bounded — the per-instance timers guarantee
-      // progress even if this outer wait lapses).
-      registry.teardownAll();
-      await waitUntil(() => !registry.anyAlive(), 6000);
-    } finally {
-      killProbe();
-      // Kill the TeleCanvas host (main-owned utilityProcess, no hardware).
-      telecanvas.killAll();
-      // Clean shutdown reached — stand the crash watchdog down before we exit.
-      standDownWatchdog();
-      app.quit();
-    }
-  })();
+  void shutdown("quit");
 });
 
 app.on("window-all-closed", () => {
-  // before-quit already owns the teardown order — don't race it (and on
-  // non-darwin, closing the last window here during a controlled quit would
-  // otherwise fire a premature app.quit()).
-  if (quitting || manager.isSwitchingApp()) return;
+  // The shutdown owns the teardown order while it runs.
+  if (shuttingDown || manager.isSwitchingApp()) return;
   // On non-macOS, no windows = quit.
   if (process.platform !== "darwin") {
     app.quit();

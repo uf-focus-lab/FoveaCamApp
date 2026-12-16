@@ -42,8 +42,8 @@ The store carries a SCHEMA VERSION in the reserved doc `["schema"]`
 `MIGRATIONS` is an ORDERED registry of `(from → to)` steps. On boot:
 
 1. read the on-disk version;
-2. if it is behind `STORE_SCHEMA_VERSION`, SNAPSHOT the store repo (a git commit; push is
-   best-effort — offline must not block boot), then
+2. if it is behind `STORE_SCHEMA_VERSION`, SNAPSHOT the store repo (a local git commit;
+   nothing is pushed), then
 3. apply each pending migration in order (each idempotent + pure over the injected fs
    surface), then
 4. write the new version and SNAPSHOT the migrated result.
@@ -79,7 +79,9 @@ mutation queues a patch on the next microtask (debounced). A change from another
 an orchestrator-internal session) arrives as `store:changed` and is applied onto the SAME
 object reference via the `applying` guard, so templates/computed update for free. Values
 cross via ipcRenderer's structured clone (bigint/Date/TypedArray survive) — no codec needed
-here.
+here. `store:patch` returns the merged document, which the client adopts when no newer
+local edit exists. A rejected patch is logged, and the client re-reads the authority's
+value and adopts it.
 
 ## Config schema (shared constants) {#config-schema}
 
@@ -106,7 +108,8 @@ it's unit-testable with an in-memory map, and so the one real instance can live 
 `orchestrator/store.ts`'s fs primitives (same on-disk codec, zero migration). `patch` is the
 key-level merge the renderer client drives; `write`/`update`/`clear` keep the exact
 orchestrator-internal semantics. Every mutating op returns the RESULTING document value so a
-proxy can cache + notify exactly what was persisted.
+proxy can cache + notify exactly what was persisted. The cache takes a new value only after
+the fs write succeeded.
 
 ## Store proxy (client) {#store-proxy}
 
@@ -133,6 +136,14 @@ notifications stay authoritative. Reads/writes the same on-disk JSON files as th
 path comes from `FOVEA_DATA_PATH`. Writes are atomic (temp file + rename) and operations on
 the same file are serialized, so rapid edits (e.g. dragging the exposure slider) can never
 tear a concurrent read or lose a read-modify-write.
+
+- A read falls back to the default only when the file does not exist (ENOENT). An empty or
+  unparsable document is renamed to `<file>.corrupt-<ts>`, logged and reported through
+  `onCorrupt` (main shows a warning dialog), and the default is used.
+- `list` returns only `*.json` entries, so set-aside copies and temp files never appear.
+- `pathOf`, `list` and `clearNamespace` reject an empty, `.`, `..`, `/`, `\` or NUL
+  segment and any path that leaves the store root. Renderers import and export JSON only
+  through `dialog:export-json(name, text)` and `dialog:import-json()`.
 
 ## Patch protocol helpers {#store-patch}
 

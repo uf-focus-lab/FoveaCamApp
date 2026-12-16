@@ -130,14 +130,13 @@ export function decodeChipProfile(profile: ArrayLike<number>, options: {
   if(k>1024) return empty('too many chips');
   // Gaussian-blurred rectangular basis; bounded least squares removes bleed
   // from neighboring lit chips without allowing negative/overshooting light.
-  const erf=(x:number)=>{const sign=x<0?-1:1; x=Math.abs(x); const t=1/(1+.3275911*x);return sign*(1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-x*x));};
   const bases: {indices:number[]; values:number[]; norm:number}[]=[];
   const predicted=new Float64Array(n), amps=new Float64Array(k);
   for(let c=0;c<k;c++) {
     const a=boundaries[c],b=boundaries[c+1],indices:number[]=[],values:number[]=[];
     let norm=0;
     for(let i=options.circular ? Math.floor(a-4*sigma) : Math.max(0,Math.floor(a-4*sigma)); i<(options.circular ? Math.ceil(b+4*sigma) : Math.min(n,Math.ceil(b+4*sigma)));i++) {
-      const v=.5*(erf((i-a)/(Math.SQRT2*sigma))-erf((i-b)/(Math.SQRT2*sigma)));
+      const v=blurredCell(i,a,b,sigma);
       indices.push(((i%n)+n)%n);values.push(v);norm+=v*v;
     }
     bases.push({indices,values,norm});
@@ -159,6 +158,19 @@ export function decodeChipProfile(profile: ArrayLike<number>, options: {
   };
 }
 
+function erf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  const t = 1 / (1 + .3275911 * x);
+  return sign * (1 - (((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-x*x));
+}
+
+/** Sample `i` of the cell [a, b) blurred by a Gaussian of `sigma` pixels. */
+function blurredCell(i: number, a: number, b: number, sigma: number): number {
+  const width = Math.SQRT2 * sigma;
+  return .5 * (erf((i - a) / width) - erf((i - b) / width));
+}
+
 /** Compile the observed Gaussian cell basis for a fixed lattice and sample mask. */
 export function prepareObservedChipCells(
   n: number,
@@ -172,13 +184,6 @@ export function prepareObservedChipCells(
   const minChipPx = Math.min(...pitches);
   if (minChipPx < sigma * 1.7) return null;
 
-  const erf = (x: number) => {
-    const sign = x < 0 ? -1 : 1;
-    x = Math.abs(x);
-    const t = 1 / (1 + .3275911 * x);
-    return sign * (1 - (((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-x*x));
-  };
-  const width = Math.SQRT2 * sigma;
   const bases = pitches.map((_, c) => {
     const a = boundaries[c], b = boundaries[c + 1];
     const start = Math.max(0, Math.floor(a - 4 * sigma));
@@ -187,7 +192,7 @@ export function prepareObservedChipCells(
     let norm = 0;
     for (let i = start; i < end; i++) {
       if (observed && !observed[i]) continue;
-      const v = .5 * (erf((i - a) / width) - erf((i - b) / width));
+      const v = blurredCell(i, a, b, sigma);
       values[i - start] = v;
       norm += v*v;
     }
@@ -247,11 +252,6 @@ export function prepareObservedChipCells(
       sourceRange: [boundaries[0], boundaries[k]], clipped: true,
     };
   };
-}
-
-/** Fit observed samples on an optically supported shared lattice, including partial cells. */
-export function fitObservedChipCells(profile: ArrayLike<number>, boundaries: number[], sigma: number, observed?: ArrayLike<number>): ChipGridRow | null {
-  return prepareObservedChipCells(profile.length, boundaries, sigma, observed)?.(profile) ?? null;
 }
 
 /** A visible majority is necessary, but cannot replace actual camera samples. */

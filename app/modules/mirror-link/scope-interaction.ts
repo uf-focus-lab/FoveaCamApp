@@ -13,11 +13,6 @@ export function snapshotScopeProfile(profile: ScanProfile): ScanProfile {
 }
 
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high, n));
-export function compassAngle(x: number, y: number, mode: ScanMode, continuous = false, inverted = false): number {
-  if (inverted) { x = -x; y = -y; }
-  const angle = Math.atan2(y, x) * 180 / Math.PI - (mode === 'sawtooth' ? 90 : 0);
-  return normalizeAxisDeg(continuous ? angle : Math.round(angle));
-}
 export function compassStep(axis: number, direction: -1 | 1, continuous = false): number {
   return normalizeAxisDeg(continuous ? axis + direction * .1 : arrowSlider(axis, 1, direction));
 }

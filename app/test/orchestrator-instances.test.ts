@@ -7,8 +7,9 @@
 //   • janitor on every non-clean death path; clean death skips it
 // Modeled on viewer-engine.test.ts (injected-wiring manager with fake timers).
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  JANITOR_TIMEOUT_MS,
   OrchestratorInstances,
   type InstanceProc,
   type InstanceRegistryDeps,
@@ -32,6 +33,7 @@ function fakeTimers() {
       fn?.();
     },
     pendingCount: () => pending.size,
+    pendingIds: () => [...pending.keys()],
   };
 }
 
@@ -39,8 +41,9 @@ type Harness = {
   reg: OrchestratorInstances;
   events: string[];
   procs: Map<string, FakeProc>;
-  janitorResolvers: Array<() => void>;
+  janitorResolvers: Array<(ok?: boolean) => void>;
   timers: ReturnType<typeof fakeTimers>;
+  clock: { now: number };
 };
 
 interface FakeProc extends InstanceProc {
@@ -50,31 +53,34 @@ interface FakeProc extends InstanceProc {
 function harness(quiesceMs = 4000): Harness {
   const events: string[] = [];
   const procs = new Map<string, FakeProc>();
-  const janitorResolvers: Array<() => void> = [];
+  const janitorResolvers: Array<(ok?: boolean) => void> = [];
   const timers = fakeTimers();
+  const clock = { now: 0 };
   let pid = 100;
   const deps: InstanceRegistryDeps = {
     fork: (id) => {
       events.push(`fork:${id}`);
-      const proc: FakeProc = { pid: ++pid, postMessage: () => {}, kill: () => {} };
+      const proc: FakeProc = { pid: ++pid, postMessage: () => {} };
       procs.set(id, proc);
       return proc;
     },
     sendHardwareClear: (inst: InstanceView) => events.push(`clear:${inst.id}`),
     sendShutdown: (inst: InstanceView) => events.push(`shutdown:${inst.id}`),
     kill: (inst: InstanceView) => events.push(`kill:${inst.id}`),
+    forceKill: (inst: InstanceView) => events.push(`sigkill:${inst.id}`),
     runJanitor: (inst: InstanceView, reason: string) => {
       events.push(`janitor:${inst.id}`);
       void reason;
-      return new Promise<void>((r) => janitorResolvers.push(r));
+      return new Promise<boolean>((r) => janitorResolvers.push((ok = true) => r(ok)));
     },
     notifyDown: (inst: InstanceView, report) => events.push(`down:${inst.id}:${report.reason}`),
     onHardwareAliveChange: (alive) => events.push(`alive:${alive}`),
     schedule: timers.schedule,
     cancel: timers.cancel,
+    now: () => clock.now,
     quiesceMs,
   };
-  return { reg: new OrchestratorInstances(deps), events, procs, janitorResolvers, timers };
+  return { reg: new OrchestratorInstances(deps), events, procs, janitorResolvers, timers, clock };
 }
 
 describe("OrchestratorInstances — fork + hardware-clear", () => {
@@ -140,14 +146,15 @@ describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering
 });
 
 describe("OrchestratorInstances — teardown transitions", () => {
-  it("acks before the deadline: cancels the timer, kills, classifies clean", () => {
+  it("acks before the deadline: swaps the deadline for the SIGKILL grace, kills, classifies clean", () => {
     const h = harness();
     const a = h.reg.open();
     h.reg.teardown(a.id);
     expect(h.timers.pendingCount()).toBe(1);
     h.reg.onAck(a.id);
-    expect(h.timers.pendingCount()).toBe(0); // grace cancelled
+    expect(h.timers.pendingCount()).toBe(1);
     h.reg.onExit(a.id, 0);
+    expect(h.timers.pendingCount()).toBe(0);
     expect(h.events.filter((e) => e.startsWith("down:"))).toEqual(["down:hw-1:clean"]);
   });
 
@@ -279,5 +286,196 @@ describe("OrchestratorInstances — liveness signals", () => {
     const b = h.reg.open();
     expect(h.reg.currentHardware()?.id).toBe(b.id);
     expect(h.reg.connectTarget()).toBe(b.proc);
+  });
+});
+
+describe("OrchestratorInstances — release guarantees", () => {
+  const lastTimer = (h: Harness) => h.timers.pendingIds().at(-1)!;
+
+  it("escalates to SIGKILL when the deadline kill does not end the process", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    h.timers.fire(lastTimer(h));
+    expect(h.events).toContain("kill:hw-1");
+    expect(h.events).not.toContain("sigkill:hw-1");
+    h.timers.fire(lastTimer(h));
+    expect(h.events).toContain("sigkill:hw-1");
+  });
+
+  it("escalates to SIGKILL when the process hangs after its ack", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    h.reg.onAck(a.id);
+    expect(h.events).toContain("kill:hw-1");
+    h.timers.fire(lastTimer(h));
+    expect(h.events).toContain("sigkill:hw-1");
+  });
+
+  it("does not SIGKILL a process that exited within the grace", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    h.reg.onAck(a.id);
+    h.reg.onExit(a.id, 0);
+    expect(h.timers.pendingCount()).toBe(0);
+    expect(h.events).not.toContain("sigkill:hw-1");
+  });
+
+  it("allReleased waits for the janitor's success, not just death", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    h.timers.fire(lastTimer(h));
+    h.reg.onExit(a.id, null);
+    expect(h.reg.anyAlive()).toBe(false);
+    expect(h.reg.allReleased()).toBe(false);
+    h.janitorResolvers[0]!(true);
+    return Promise.resolve().then(() => {
+      expect(h.reg.allReleased()).toBe(true);
+    });
+  });
+
+  it("a failed janitor never counts as released, but no longer blocks the next app", async () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.onExit(a.id, 6);
+    const b = h.reg.open();
+    expect(h.events).not.toContain(`clear:${b.id}`);
+    h.janitorResolvers[0]!(false);
+    await Promise.resolve();
+    expect(h.events).toContain(`clear:${b.id}`);
+    h.reg.teardown(b.id);
+    h.reg.onAck(b.id);
+    h.reg.onExit(b.id, 0);
+    expect(h.reg.allReleased()).toBe(false);
+  });
+
+  it("a clean ack releases without a janitor", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    h.reg.onAck(a.id);
+    h.reg.onExit(a.id, 0);
+    expect(h.reg.allReleased()).toBe(true);
+  });
+
+  it("the release deadline covers quiesce, SIGKILL grace and the janitor", () => {
+    const h = harness(4000);
+    h.clock.now = 1000;
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    const deadline = h.reg.releaseDeadline();
+    expect(deadline).toBeGreaterThan(1000 + 4000 + 1000 + 10_000 - 1);
+  });
+
+  it("refuses to open once closed", () => {
+    const h = harness();
+    h.reg.close();
+    expect(() => h.reg.open()).toThrow();
+    expect(h.events.filter((e) => e.startsWith("fork"))).toEqual([]);
+  });
+
+  it("finalizing extends only the reap deadline of a draining instance", () => {
+    const h = harness(4000);
+    const a = h.reg.open();
+    h.reg.onFinalizing(a.id);
+    expect(h.timers.pendingCount()).toBe(0);
+    h.reg.teardown(a.id);
+    const before = h.reg.releaseDeadline();
+    h.reg.onFinalizing(a.id);
+    expect(h.reg.releaseDeadline()).toBeGreaterThan(before);
+    expect(h.timers.pendingCount()).toBe(1);
+    h.reg.onFinalizing(a.id);
+    expect(h.timers.pendingCount()).toBe(1);
+    h.timers.fire(lastTimer(h));
+    expect(h.events).toContain("kill:hw-1");
+  });
+
+  it("finalizing after the ack changes nothing", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.teardown(a.id);
+    h.reg.onAck(a.id);
+    const before = h.reg.releaseDeadline();
+    h.reg.onFinalizing(a.id);
+    expect(h.reg.releaseDeadline()).toBe(before);
+  });
+
+  it("reports a death to every window brokered to the instance", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.claimWindow(a.id, "app-1");
+    expect(h.reg.connectTarget("projection-2")).toBe(a.proc);
+    expect(h.reg.boundInstance("projection-2")).toBeNull();
+    expect(h.reg.downTargets(a.id).sort()).toEqual(["app-1", "projection-2"]);
+    h.reg.onWindowClosed("projection-2");
+    expect(h.reg.downTargets(a.id)).toEqual(["app-1"]);
+  });
+
+  it("tracks the controller port of instances not yet released", () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.setSerialPath(a.id, "/dev/tty.mems");
+    expect(h.reg.serialPaths()).toEqual(["/dev/tty.mems"]);
+    h.reg.teardown(a.id);
+    h.reg.onAck(a.id);
+    h.reg.onExit(a.id, 0);
+    expect(h.reg.serialPaths()).toEqual([]);
+  });
+});
+
+describe("OrchestratorInstances — releaseAll on the real clock", () => {
+  afterEach(() => vi.useRealTimers());
+
+  function realRegistry(janitor: () => Promise<boolean>) {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const reg = new OrchestratorInstances({
+      fork: () => ({ pid: 1, postMessage: () => {} }),
+      sendHardwareClear: () => {},
+      sendShutdown: (inst) => events.push(`shutdown:${inst.id}`),
+      kill: () => {},
+      forceKill: () => {},
+      runJanitor: janitor,
+      notifyDown: () => {},
+      quiesceMs: 100,
+    });
+    return { reg, events };
+  }
+
+  const settle = async (p: Promise<boolean>, ms: number) => {
+    let result: boolean | undefined;
+    void p.then((r) => (result = r));
+    await vi.advanceTimersByTimeAsync(ms);
+    return result;
+  };
+
+  it("resolves true once every instance acked", async () => {
+    const { reg, events } = realRegistry(async () => true);
+    const a = reg.open();
+    const done = reg.releaseAll();
+    expect(events).toEqual([`shutdown:${a.id}`]);
+    reg.onAck(a.id);
+    reg.onExit(a.id, 0);
+    expect(await settle(done, 100)).toBe(true);
+  });
+
+  it("gives up at once after a failed janitor", async () => {
+    const { reg } = realRegistry(async () => false);
+    const a = reg.open();
+    reg.onExit(a.id, 6);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await settle(reg.releaseAll(), 0)).toBe(false);
+  });
+
+  it("gives up after the deadline when the janitor never settles", async () => {
+    const { reg } = realRegistry(() => new Promise<boolean>(() => {}));
+    const a = reg.open();
+    reg.onExit(a.id, 6);
+    const done = reg.releaseAll();
+    expect(await settle(done, JANITOR_TIMEOUT_MS - 100)).toBeUndefined();
+    expect(await settle(done, 200)).toBe(false);
   });
 });

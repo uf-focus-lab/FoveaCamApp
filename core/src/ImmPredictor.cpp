@@ -12,13 +12,11 @@
 // 600 Hz), so the imm node shows on the profiler graph with a truthful high
 // output rate.
 //
-// The pure filter is a byte-faithful C++ port of `app/lib/imm-predictor.ts`
-// (KEPT as the REFERENCE implementation): three models (CP/CV/CA) over a shared
-// per-axis [pos,vel,acc] state, two decoupled scalar-position IMMs, a JOINT
-// innovation gate, and identical reset/passthrough/NaN-hygiene semantics. The
-// TS reference and this brick are pinned to the SAME conformance vectors
-// (docs/schema/codec/imm-vectors.json), validated by BOTH vitest (against the
-// TS filter) and core/test/42-imm-predictor.ts (against this brick's `ingest`).
+// The pure filter: three models (CP/CV/CA) over a shared per-axis
+// [pos,vel,acc] state, two decoupled scalar-position IMMs, a JOINT innovation
+// gate, and reset/passthrough/NaN-hygiene semantics. It is pinned to the
+// conformance vectors in docs/schema/codec/imm-vectors.json by
+// core/test/42-imm-predictor.ts.
 //
 // TIME: the measurement-update `dt` uses the TRUSTED device timestamp (never
 // wall clock — the ruled invariant). The BETWEEN-frame coasting uses a local
@@ -92,9 +90,7 @@ static double clampRate(double hz) {
 }
 
 // ===========================================================================
-// Pure IMM filter — a faithful port of app/lib/imm-predictor.ts. All arithmetic
-// mirrors the reference operation-by-operation so the shared conformance
-// vectors reproduce on both sides.
+// Pure IMM filter.
 // ===========================================================================
 
 using Vec3 = std::array<double, 3>;

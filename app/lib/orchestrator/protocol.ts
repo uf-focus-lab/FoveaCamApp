@@ -127,8 +127,12 @@ export type FrameTopicStats = FrameCounterStats & {
  *  ships to the renderer) used only to carry the types. */
 export type Command<Arg = void, Ret = void> = { arg: Arg; ret: Ret };
 
-export function cmd<Arg = void, Ret = void>(): Command<Arg, Ret> {
-  return undefined as unknown as Command<Arg, Ret>;
+/** The bare overload keeps `cmd()` at `Command<void, void>`; a single generic
+ *  signature would infer `any` from the contract's contextual type. */
+export function cmd(): Command<void, void>;
+export function cmd<Arg, Ret = void>(): Command<Arg, Ret>;
+export function cmd(): Command<unknown, unknown> {
+  return undefined as unknown as Command<unknown, unknown>;
 }
 
 /**
@@ -193,6 +197,7 @@ type FrameListener = (payload: FramePayload) => void;
 
 export class Channel {
   private seq = 0;
+  private closed = false;
   private readonly pending = new Map<
     number,
     { resolve: (v: any) => void; reject: (e: any) => void }
@@ -311,6 +316,7 @@ export class Channel {
 
   /** Issue a request and await its response. */
   request<T = any>(method: string, params?: any): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("Channel closed"));
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -389,6 +395,7 @@ export class Channel {
   }
 
   close(): void {
+    this.closed = true;
     this.frameInflight.clear();
     this.framePending.clear();
     // Reject in-flight requests instead of leaving callers hanging forever —

@@ -184,9 +184,11 @@ async function verifyInteractions() {
     await evaluate((query, i) => document.querySelectorAll(query)[i].click(), selector, index);
   }
   async function press(selector, key, index = 0, shiftKey = false) {
-    await evaluate((query, i, key, shiftKey) => document.querySelectorAll(query)[i].dispatchEvent(
-      new KeyboardEvent("keydown", { key, shiftKey, bubbles: true }),
-    ), selector, index, key, shiftKey);
+    await evaluate((query, i, key, shiftKey) => {
+      const target = document.querySelectorAll(query)[i];
+      target.focus();
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true }));
+    }, selector, index, key, shiftKey);
   }
   const dial = label => `[role="slider"][aria-label="${label}"]`;
   const controls = await evaluate(() => ({

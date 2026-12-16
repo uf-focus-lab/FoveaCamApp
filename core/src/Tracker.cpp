@@ -526,7 +526,7 @@ protected:
   bool engineInit(const cv::Mat &src, const cv::Rect &roi) override {
     const cv::Mat &gray = toGray(src, grayBuf_);
     const cv::Rect r = roi & cv::Rect(0, 0, gray.cols, gray.rows);
-    if (r.width < 4 || r.height < 4)
+    if (r.width < 4 || r.height < 4 || Vision::isFeatureless(gray(r)))
       return false;
     gray(r).copyTo(anchor_); // deep copy — owns memory (survives Frame release)
     anchor_.copyTo(adaptive_);
@@ -546,8 +546,8 @@ protected:
     // FAST PATH: dual-template NCC in a motion-adaptive window around `last_`.
     const cv::Rect win = windowAround(last_, searchRadius(), gray.size());
     if (win.width >= tmpl_.width && win.height >= tmpl_.height) {
-      cv::matchTemplate(gray(win), adaptive_, mapAd_, cv::TM_CCOEFF_NORMED);
-      cv::matchTemplate(gray(win), anchor_, mapAnc_, cv::TM_CCOEFF_NORMED);
+      Vision::matchNormalized(gray(win), adaptive_, mapAd_);
+      Vision::matchNormalized(gray(win), anchor_, mapAnc_);
       double adMax, ancMax;
       cv::Point adLoc, ancLoc;
       cv::minMaxLoc(mapAd_, nullptr, &adMax, nullptr, &adLoc);
@@ -690,7 +690,7 @@ private:
             double scale, cv::Point2d &center, double &score) {
     if (sub.cols < tmpl.cols || sub.rows < tmpl.rows)
       return false;
-    cv::matchTemplate(sub, tmpl, mapRec_, cv::TM_CCOEFF_NORMED);
+    Vision::matchNormalized(sub, tmpl, mapRec_);
     double mx;
     cv::Point loc;
     cv::minMaxLoc(mapRec_, nullptr, &mx, nullptr, &loc);

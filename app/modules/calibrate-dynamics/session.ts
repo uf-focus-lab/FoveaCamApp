@@ -121,17 +121,13 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         const wideSpot = triple ? await locateWideLed(leases.C, broker, rawPipes, settings, signal) : null;
         s.telemetry({ wideSpot });
         guard(controller, signal);
-        // Enable only at neutral. When the app powered the mirrors, register
-        // shutdown before sending ENABLE, including a lost acknowledgement.
         if (!controller.enabled) {
           if (!isNeutral(await probeVisits(link), link)) throw new Error("Controller is away from neutral");
           guard(controller, signal);
-          cleanups.push(async () => {
-            await controller.disable();
-            if (controller.enabled) throw new Error("Mirror output did not disable");
-          });
-          await controller.enable();
         }
+        const drive = controllerNode().lease("visit");
+        cleanups.push(() => drive.release());
+        await drive.energize();
         guard(controller, signal);
         await verifyNeutral(controller);
 
@@ -142,7 +138,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
               if (!controller.connected) throw new Error("Controller disconnected during restoration");
             });
           } catch (error) {
-            if (controller.enabled && controller.connected) await controller.disable();
+            await drive.release();
             throw error;
           }
         });
@@ -224,9 +220,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
               await waitClosed(device);
             }
           } catch (error) {
-            // If the controller still answers, removing drive takes priority
-            // over preserving its previous enabled state after a fault.
-            if (controller.enabled && controller.connected) await controller.disable();
+            await drive.release();
             throw error;
           } finally {
             device.dispose();

@@ -4,12 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-import {
-  Projector,
-  type MarkerDetectResult,
-  findHomography,
-  Mat,
-} from "core/Vision";
+import { findHomography, Mat } from "core/Vision";
 import { area, type Point2d } from "core/Geometry";
 import type { ExtrinsicDataset } from "./camera-config.js";
 import { fitMagnification } from "./coordinate-conversions.js";
@@ -18,7 +13,6 @@ import Regression, { RegressionConfig } from "core/Regression";
 // the renderer's calibration visualizer can share it). Re-exported here so the
 // existing core-importing consumers (calibrate-* sessions) keep their import.
 import {
-  CORNER_OBJ_POINTS,
   bilinearInterpolate,
   relativeToAbsolute,
   transformPoints,
@@ -32,10 +26,6 @@ export {
   relativeToAbsolute,
   transformPoints,
 } from "./projection-geom.js";
-
-export function getMarkerProjection(result: MarkerDetectResult) {
-  return Projector.solve(result, CORNER_OBJ_POINTS);
-}
 
 /**
  * Fit the angle→homography regression for one fovea from its extrinsic dataset.
@@ -67,7 +57,6 @@ export async function findPinholeProjection(ds: ExtrinsicDataset) {
   );
   // Magnification: same-side-marker ratio (else center-marker fallback).
   const { magnification, magnification_std } = fitMagnification(ds, area);
-  console.log({ scale, scale_std, magnification, magnification_std });
   // Ger homography projection matrix H per angle
   const H = await Promise.all(
     relative.map((r, i) => {

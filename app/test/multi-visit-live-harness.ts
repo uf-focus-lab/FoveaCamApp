@@ -5,11 +5,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Aravis, Pipe } from "core";
 import type { Camera } from "core/Aravis";
 import type { Controller } from "@orchestrator/controller";
+import { controllerNode } from "@orchestrator/controller-node";
 import { asBroker } from "@orchestrator/pipe-session";
 import { advertiseCameraPipe, retireCameraPipe, type RegistryPipeSeam, type CameraLease } from "@orchestrator/registry";
 import { idleRolling } from "@modules/multi-fovea/contract";
 import { RollingSession } from "@modules/multi-fovea/planner/live";
-import { rigTargets, type compileRigProof } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { type compileRigProof } from "./helpers/multi-rig-proof";
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
 import { createRigRecording, verifyRollingRecording } from "./helpers/visit-recording";
 
@@ -36,10 +38,11 @@ export async function runLiveHarness(
   });
   let state = idleRolling();
   let previewsHeld = false;
+  controllerNode().bindController(controller);
   const session = new RollingSession({
     controller: () => controller,
     leases: { L: lease(cams.L), R: lease(cams.R) },
-    A2V: proof.rig.motion.A2V, baselineMm: proof.rig.motion.baselineMm, gainDb: 32,
+    A2V: proof.rig.motion.A2V, baselineMm: proof.rig.motion.baselineMm,
     busy: () => null,
     async acquirePreviews() { previewsHeld = true; },
     releasePreviews() { previewsHeld = false; },

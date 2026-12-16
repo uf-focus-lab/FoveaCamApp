@@ -42,7 +42,7 @@ function cppBayerCvRows() {
 function pyRows() {
   const text = repoFile("pyfcap/src/fcap/pixel_formats.py");
   const re =
-    /PixelFormatSpec\(name="([^"]+)", aravis="([^"]+)", cv="([^"]+)", dtype="([^"]+)", channels=(\d+), significant_bits=(\d+), is_packed=(True|False), bayer=(None|"[^"]+")\)/g;
+    /PixelFormatSpec\(name="([^"]+)", aravis="([^"]+)", cv="([^"]+)", dtype="([^"]+)", channels=(\d+), significant_bits=(\d+), is_packed=(True|False), bayer=(None|"[^"]+"), cv_bayer=(None|"[^"]+")\)/g;
   return [...text.matchAll(re)].map((m) => ({
     name: m[1],
     aravis: m[2],
@@ -52,6 +52,7 @@ function pyRows() {
     significantBits: Number(m[6]),
     isPacked: m[7] === "True",
     bayer: m[8] === "None" ? null : m[8].slice(1, -1),
+    cvBayer: m[9] === "None" ? null : m[9].slice(1, -1),
   }));
 }
 
@@ -95,6 +96,7 @@ describe("pixel-format registry codegen conformance (TS source ↔ generated C++
         significantBits: spec.significantBits,
         isPacked: spec.isPacked,
         bayer: spec.bayer,
+        cvBayer: spec.bayer && cvBayerPrefix(spec.bayer),
       });
     });
   });

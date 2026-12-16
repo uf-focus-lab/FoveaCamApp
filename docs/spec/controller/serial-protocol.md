@@ -358,12 +358,7 @@ enabled`, `Unknown stream id`, `Schedule full (32 pending keyframes per stream)`
 `Keyframe older than the last applied one (dropped)`, `A trajectory owns the DAC
 (STOP it first)`.
 
-Host: `StreamHandle.scheduleAt(hostNs, pos, { interpolate })`
-(`app/orchestrator/controller.ts`) converts host-steady ns to MCU µs through the
-calibrated clock offset (`(hostNs - clockOffsetNs) / 1000`, rounded) and sends
-fire-and-forget; gated on firmware `>= 2.2.0` (`v22Capable`). Sessions use it
-through a controller-node position input's `updateAt` (mirror history,
-supersede rule: `docs/spec/orchestration/controller.md#scheduled-inputs`).
+Host: no caller. The host sends no keyframes; position inputs use `CMD_STREAM UPDATE`.
 
 ## uploaded trajectories — CMD_TRAJECTORY {#trajectory}
 
@@ -487,7 +482,7 @@ Teensy DMAMEM, 80 KB, first-fit), `MAX_MARKERS = 8` per table.
   first)` and leaves `a` running — the same text as before 2.2.1, so a host that
   gets it (older firmware) falls back to `STOP(a)` + `START(b, original t_start)`
   back to back, which joins in progress (markers due between the two are lost).
-  Host: `TrajectoryHandle.replace` (`app/orchestrator/controller.ts`). Guarded by
+  The host does not swap tables. Guarded by
   `test/fw-sim-check.cpp` stages C5 (swap mid-capture, `b`'s marker later), C6
   (`b`'s marker earlier than the swap phase; `b` with more markers than `a`) and
   C6c (a swap while armed pre-positions at `b`'s phase 0; a swap whose `cycles`
@@ -510,11 +505,11 @@ checks (`Bad BEGIN length`, `Bad DATA length …`, …) and `Unknown trajectory
 operation`.
 
 Host: `Controller.uploadTrajectory({ samples, periodUs, markers, step })` →
-`{ id, start(atHostNs?, cycles?), stop(), dispose(), onFrame(cb), replace(spec) }`
+`{ id, start(atHostNs?, cycles?), stop(), dispose(), onFrame(cb) }`
 (`app/orchestrator/controller.ts`), gated on `>= 2.2.0`. Core delivers the pushes
 through `Device.onPush(Protocol.Command.TrajectoryFrame, cb)` — the generic
 non-LOG SYN dispatch in `core/src/Controller.cpp`. Sessions use it through
-`controllerNode().openTrajectory` (one at a time, input holding, FIN routing,
+`controllerNode().openTrajectory` (input holding, push routing,
 detach on reconnect: `docs/spec/orchestration/controller.md#trajectory-ownership`).
 
 ### Independent eye trajectories (v2.3.0)

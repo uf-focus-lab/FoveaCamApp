@@ -9,12 +9,8 @@ import { planObject } from "./object";
 import { chooseRingPhaseUs, planRing } from "./ring";
 import { boundaryJet } from "./hermite";
 import { sweepUs } from "@modules/mirror-link/scan";
-import { localTiming, type ScheduleInput, type scheduleVisit } from "./schedule";
-import { moving, type AngularHandoff, type AngularState, type LocalScan } from "./trajectory";
-
-export type PlannerModel = LocalScan["model"] & Pick<ScheduleInput, "kinetics" | "objectSettleUs" | "triggerDelayUs">;
-export type ScanParameters = Pick<LocalScan, "aimAt" | "distanceMm" | "eyes"> &
-  Pick<ScheduleInput, "program" | "ringJoinPhaseUs">;
+import type { scheduleVisit } from "./schedule";
+import { moving, type AngularHandoff, type LocalScan } from "./trajectory";
 
 export function planLocalScan(scan: LocalScan, field?: RollingField) {
   const { durationUs, exposure, model, profile } = scan;
@@ -81,22 +77,4 @@ export function selectRingJoin(rig: VisitRig, target: Target, previousAngles: An
     baselineMm: rig.motion.baselineMm, shiftRad: rig.motion.shiftRad,
     profile: program.profile, eyes: target.eyes, entryUs, previousAngles, previousVelocity, center, distanceMm,
   });
-}
-
-export function planTrajectory(initial: AngularState, model: PlannerModel, scan: ScanParameters) {
-  const { program, aimAt, eyes, distanceMm } = scan;
-  const defaultTiming = localTiming({ ...model, eyes, program });
-  const hasVelocity = moving(initial.velocity.left) || moving(initial.velocity.right);
-  const ringJoinPhaseUs = scan.ringJoinPhaseUs ?? (program.kind === "ring" && program.autoTiming !== false ? chooseRingPhaseUs({
-    ...model, previousAngles: initial.position, previousVelocity: initial.velocity,
-    defaultJoinUs: defaultTiming.entryUs - defaultTiming.preUs + defaultTiming.ringOffsetUs,
-    centerAfterUs: hasVelocity ? aimAt(1) : undefined,
-    center: aimAt(hasVelocity ? 0 : model.entryUs / 2), eyes, distanceMm,
-    profile: program.profile,
-  }) : undefined);
-  const { entryUs, exitUs, durationUs, exposure, preUs, profile, ringOffsetUs } =
-    ringJoinPhaseUs === undefined ? defaultTiming : localTiming({ ...model, eyes, program, ringJoinPhaseUs });
-  const trajectory = planLocalScan({ initial, model: { ...model, entryUs, exitUs }, eyes, distanceMm,
-    aimAt, durationUs, exposure, waveformUs: preUs, profile, ringOffsetUs });
-  return { ...trajectory, ringJoinPhaseUs };
 }

@@ -281,9 +281,8 @@ If a running scan is stopped under you, the status line reads *idle — stopped*
 the controller disconnected; a **Mode** / **Scan Frequency** restart, or the
 app's own restart when live edits used up the controller's pattern tables,
 failed (*scan restart failed*); after a live edit, a timed-fallback camera rejected
-its new exposure (*exposure re-apply failed*), the triangle's frame flipping
-could not be rebuilt (*flip pipe rebuild failed*) or the re-upload ended the
-run (*live trajectory re-upload ended the run*); or the controller's clock had lapsed when
+its new exposure (*exposure re-apply failed*) or the triangle's frame flipping
+could not be rebuilt (*flip pipe rebuild failed*); or the controller's clock had lapsed when
 you changed **Mode** or **Scan Frequency**, or when the app restarted the scan
 because live edits used up the controller's pattern tables (*controller clock
 calibration lapsed — press Start once it recovers*).

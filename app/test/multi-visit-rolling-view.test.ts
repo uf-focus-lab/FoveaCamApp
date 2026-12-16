@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it } from "vitest";
 import { inField, steeringField } from "@modules/multi-fovea/planner/field";
-import { rigTargets } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 import { eyeTrace } from "@modules/multi-fovea/loop-view";
 import { LoopMonitor, mirrorPaths, throughExposure } from "@modules/multi-fovea/planner/paths";
 import { demoRig, runSimulation } from "@modules/multi-fovea/planner/simulation";

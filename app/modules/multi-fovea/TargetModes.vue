@@ -3,7 +3,7 @@
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import TargetSymbol from "./TargetSymbol.vue";
-import { rigTargets, scanDefaultProfile, type RollingScanDefaults } from "./planner/rig";
+import { rigTargets, scanDefaultProfile, type RollingScanDefaults } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 
 const props = defineProps<{

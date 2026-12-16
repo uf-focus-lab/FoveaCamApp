@@ -39,24 +39,31 @@ freshly built addon.
    node test/run.mjs 07        # run 07-regression.ts
    node test/run.mjs 01        # a bare number matching several files runs all
    node test/run.mjs 01-frame  # pass more of the name to narrow
-   node test/run.mjs           # run EVERY hardware-free test, stop on 1st fail
+   node test/run.mjs           # run EVERY hardware-free test, report all failures
    node test/run.mjs all       # same as no argument
    ```
 
-   The runner never builds core and never runs the rig-gated tests in its `all`
-   sweep. It shells out to `node <file>.ts` per test with a 3-minute timeout.
+   The runner never builds core and never runs the rig tests in its `all`
+   sweep. It runs `<this node> <file>.ts` per test with a 3-minute timeout,
+   keeps going past a failure, and lists every failure at the end.
 
 ## The split: hardware-free vs rig-gated
 
-Derived from what each file actually acquires (its imports + header notes). The
-runner encodes the same split in `RIG_GATED` — **keep the two in sync** when a
-new hardware test lands.
+A test that needs the physical bench says so in its header, right after the
+license block:
+
+```ts
+// rig: live camera
+```
+
+The runner reads that line; there is no central list to keep in sync.
 
 ### Rig-gated — need the physical bench
 
 These call `Camera.list()` on a **real** Aravis camera (no `enableFakeCamera`
 fake) or drive the Teensy controller over a **real** serial port. They no-op or
-fail with no hardware attached, so the runner excludes them from `all`.
+fail with no hardware attached, so the runner excludes them from `all`. Today
+these carry the tag:
 
 | Test | Needs |
 |---|---|

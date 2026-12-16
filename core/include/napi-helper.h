@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Dispatcher.h"
+#include <cmath>
 #include <iostream>
 #include <napi.h>
 
@@ -120,6 +121,15 @@ public:
 class TypeError : public ErrorBase {
   Napi::Error createJsError() const override {
     return Napi::TypeError::New(env, Napi::String::New(env, message));
+  }
+
+public:
+  using ErrorBase::ErrorBase;
+};
+
+class RangeError : public ErrorBase {
+  Napi::Error createJsError() const override {
+    return Napi::RangeError::New(env, Napi::String::New(env, message));
   }
 
 public:
@@ -299,26 +309,6 @@ inline Buffer<T> bufferView(const Napi::Value &value) {
   }
   throw JS::TypeError(value.Env(), "Value is not buffer-like");
 }
-
-template <typename T> class ThreadSafeReference {
-private:
-  const Napi::Env env;
-  const Napi::Reference<T> *ref;
-
-public:
-  ThreadSafeReference(T &value)
-      : env(value.Env()),
-        ref(new Napi::Reference<T>(env, Napi::Persistent(value))) {
-    VERBOSE("[ThreadSafeReference] Created @ %p", ref);
-  }
-  ~ThreadSafeReference() {
-    if (ref)
-      Dispatcher::dispatch(env, [ref = ref](napi_env) {
-        VERBOSE("[ThreadSafeReference] Destroyed @ %p", ref);
-        delete ref;
-      });
-  }
-};
 
 // Conversion between JS value and native value
 
@@ -524,9 +514,20 @@ inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
 
 CONVERT_ARRAY_OF(int32_t, inline);
 
+// A Number converts to a 64-bit integer only when it is an exact safe integer.
+inline double safeInteger(const Napi::Value &value, const char *type) {
+  constexpr double kMaxSafe = 9007199254740991.0;
+  const double v = value.As<Napi::Number>().DoubleValue();
+  if (!std::isfinite(v) || std::trunc(v) != v || std::fabs(v) > kMaxSafe)
+    throw JS::RangeError(value.Env(), std::string("Number is not a safe integer for ") + type + ".");
+  return v;
+}
+
 template <> inline uint64_t convert(const Napi::Value &value) {
   if (value.IsNumber()) {
-    auto v = value.As<Napi::Number>().Uint32Value();
+    const double v = safeInteger(value, "uint64");
+    if (v < 0)
+      throw JS::RangeError(value.Env(), "Negative value cannot be converted to uint64.");
     return static_cast<uint64_t>(v);
   }
   if (value.IsBigInt()) {
@@ -553,10 +554,8 @@ inline Napi::Value convert(Napi::Env env, const Napi::Value &container,
 CONVERT_ARRAY_OF(uint64_t, inline);
 
 template <> inline int64_t convert(const Napi::Value &value) {
-  if (value.IsNumber()) {
-    auto v = value.As<Napi::Number>().Int32Value();
-    return static_cast<int64_t>(v);
-  }
+  if (value.IsNumber())
+    return static_cast<int64_t>(safeInteger(value, "int64"));
   if (value.IsBigInt()) {
     bool lossless = false;
     auto v = value.As<Napi::BigInt>().Int64Value(&lossless);

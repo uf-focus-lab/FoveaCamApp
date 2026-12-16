@@ -5,12 +5,11 @@
 // -------------------------------------------------------
 //
 // Stereo pipe seam plumbing + the signed window: the window constant BOTH
-// sessions attach with, the params pass-through on attach/attachPaired/retune
+// sessions attach with, the params pass-through on attach/retune
 // (including the throughput strategy params), and the advert/retire lifecycle.
 
 import { describe, expect, it } from "vitest";
 import {
-  createPairedStereoPipe,
   createStereoPipe,
   SIGNED_DISPARITY_HEATMAP_RANGE,
   SIGNED_DISPARITY_WINDOW,
@@ -23,18 +22,15 @@ function fakeSeam() {
   const calls: {
     adverts: PipeSpec[];
     attaches: Array<{ left: string; right: string; pipeId: string; params: StereoParams }>;
-    paired: Array<{ stage: string; pipeId: string; params: StereoParams }>;
     retunes: Array<{ pipeId: string; params: StereoParams }>;
     detached: string[];
     unadvertised: string[];
-  } = { adverts: [], attaches: [], paired: [], retunes: [], detached: [], unadvertised: [] };
+  } = { adverts: [], attaches: [], retunes: [], detached: [], unadvertised: [] };
   const seam: StereoPipeSeam = {
     advertise: (spec) => (calls.adverts.push(spec), 1),
     unadvertise: (pipeId) => void calls.unadvertised.push(pipeId),
     attach: (left, right, pipeId, params) =>
       void calls.attaches.push({ left, right, pipeId, params }),
-    attachPaired: (stage, pipeId, params) =>
-      void calls.paired.push({ stage, pipeId, params }),
     retune: (pipeId, params) => void calls.retunes.push({ pipeId, params }),
     detach: (pipeId) => void calls.detached.push(pipeId),
   };
@@ -109,24 +105,5 @@ describe("createStereoPipe", () => {
     h.retire();
     expect(calls.detached).toEqual(["stereo/scope"]);
     expect(calls.unadvertised).toEqual(["stereo/scope"]);
-  });
-});
-
-describe("createPairedStereoPipe", () => {
-  it("attaches the paired variant with the same params + advert", () => {
-    const { seam, calls } = fakeSeam();
-    createPairedStereoPipe(seam, "pair/undistort", "stereo/paired", {
-      maxWidth: 1440,
-      maxHeight: 1080,
-      params: SIGNED_DISPARITY_WINDOW,
-    });
-    expect(calls.adverts[0]).toMatchObject({ id: "stereo/paired", pixelFormat: "Disparity32F" });
-    expect(calls.paired).toEqual([
-      {
-        stage: "pair/undistort",
-        pipeId: "stereo/paired",
-        params: { numDisparities: 512, minDisparity: -256 },
-      },
-    ]);
   });
 });

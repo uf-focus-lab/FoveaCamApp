@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { readLinearGrid } from '@orchestrator/chip-grid-reader';
-import { chipCellHasConfidence, fitObservedChipCells, type ChipGridReadout } from '@lib/chip-grid';
+import { chipCellHasConfidence, prepareObservedChipCells, type ChipGridReadout } from '@lib/chip-grid';
 import { chipGridSourceCellFootprint, clipChipGridFootprint, polygonArea } from '@lib/chip-grid-geometry';
 
 function finderAgreement(result:ChipGridReadout){
@@ -44,11 +44,11 @@ it.each(['2359-left','2359-right','0003-left','0003-right'])('retains current in
 });
 it('fits amplitudes exclusively from observed samples without converting missing camera data to black',()=>{
  const profile=Float64Array.from({length:50},(_,i)=>i<20||i>=40?0:1),observed=Uint8Array.from({length:50},(_,i)=>i>=22&&i<47?1:0);
- const row=fitObservedChipCells(profile,[-10,0,20,40,60],.5,observed)!;
+ const row=prepareObservedChipCells(profile.length,[-10,0,20,40,60],.5,observed)!(profile);
  expect(row).not.toBeNull();expect(row.confidences[2]).toBeGreaterThan(.98);expect(row.confidences[3]).toBeLessThan(.02);
  // Changing entirely unobserved values cannot influence the fit.
  const poisoned=profile.map((v,i)=>observed[i]?v:1-v);
- expect(fitObservedChipCells(poisoned,[-10,0,20,40,60],.5,observed)!.confidences).toEqual(row.confidences);
+ expect(prepareObservedChipCells(poisoned.length,[-10,0,20,40,60],.5,observed)!(poisoned).confidences).toEqual(row.confidences);
 });
 it.each([.49,.5,.51])('keeps partial tile geometry at %s camera coverage with a strict majority threshold',(fraction)=>{
  const grid:ChipGridReadout={status:'ambiguous',quality:1,geometry:{kind:'linear',width:10,height:10,axis:{x:1,y:0},transverseSpacing:10,domain:'camera-intersections'},rows:[]};

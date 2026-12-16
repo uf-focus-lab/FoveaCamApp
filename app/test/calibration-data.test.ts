@@ -13,7 +13,6 @@ import {
   cameraLabel,
   tripleLabel,
   tripleHash,
-  mergeTripleConfig,
   resolveBaseline,
   connectedTripleHash,
   orderTriples,
@@ -155,61 +154,6 @@ describe("enumerateCalibrationData", () => {
     await deleteCalibrationEntry(store, target);
     const after = await enumerateCalibrationData(store, [camC, camL]);
     expect(after.map((e) => e.category)).toEqual(["calibrate-extrinsic"]);
-  });
-});
-
-describe("mergeTripleConfig", () => {
-  it("adds zoom_override WITHOUT clobbering drift or unknown fields", () => {
-    const existing = { drift_l: 0.1, drift_r: -0.2, some_future_field: 7 };
-    const merged = mergeTripleConfig(existing, { zoom_override: 2.5 });
-    expect(merged).toEqual({
-      drift_l: 0.1,
-      drift_r: -0.2,
-      some_future_field: 7,
-      zoom_override: 2.5,
-    });
-  });
-
-  it("read → merge → write round-trips, preserving drift", async () => {
-    const hash = "deadbeef";
-    const store = fakeStore({ [`triples/${hash}`]: { drift_l: 0.5, drift_r: 0.6 } });
-    const existing = await store.read<Record<string, unknown>>(["triples", hash], {});
-    const merged = mergeTripleConfig(existing, { zoom_override: 4 });
-    (store as any).disk.set(`triples/${hash}`, merged);
-    const back = await store.read<Record<string, unknown>>(["triples", hash], {});
-    expect(back).toEqual({ drift_l: 0.5, drift_r: 0.6, zoom_override: 4 });
-  });
-
-  it("an undefined patch value CLEARS the field", () => {
-    const merged = mergeTripleConfig(
-      { drift_l: 1, zoom_override: 2 },
-      { zoom_override: undefined },
-    );
-    expect(merged).toEqual({ drift_l: 1 });
-    expect("zoom_override" in merged).toBe(false);
-  });
-
-  it("round-trips ALL fields, preserving baseline_mm alongside drift + zoom", () => {
-    const existing = {
-      drift_l: 0.1,
-      drift_r: -0.2,
-      zoom_override: 3,
-      baseline_mm: 175,
-      some_future_field: 7,
-    };
-    // A no-op-shaped patch (re-writing baseline) must keep everything else.
-    const merged = mergeTripleConfig(existing, { baseline_mm: 250 });
-    expect(merged).toEqual({
-      drift_l: 0.1,
-      drift_r: -0.2,
-      zoom_override: 3,
-      baseline_mm: 250,
-      some_future_field: 7,
-    });
-    // Clearing baseline leaves the rest intact.
-    const cleared = mergeTripleConfig(merged, { baseline_mm: undefined });
-    expect("baseline_mm" in cleared).toBe(false);
-    expect(cleared).toMatchObject({ drift_l: 0.1, zoom_override: 3, some_future_field: 7 });
   });
 });
 

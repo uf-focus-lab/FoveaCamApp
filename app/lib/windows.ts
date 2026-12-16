@@ -429,20 +429,3 @@ export function entryTitle(key: string): string {
   if (app) return `FoveaCam Duo — ${app.title}`;
   throw new Error(`Unknown window entry key: ${key}`);
 }
-
-/** Derive the app id back out of an app-window entry URL/pathname (the app
- *  entries all share one generated boot script — `src/windows/boot-entry.ts`
- *  dispatches on the entry key). */
-export function appIdFromPathname(pathname: string): string | null {
-  const m = /(?:^|\/)windows\/([\w-]+)\.html$/.exec(pathname);
-  if (!m) return null;
-  const id = m[1];
-  if (
-    id === "welcome" ||
-    id === "profiler" ||
-    id === "projection" ||
-    id === "viewer"
-  )
-    return null;
-  return appById(id)?.id ?? null;
-}

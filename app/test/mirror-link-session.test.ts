@@ -9,7 +9,7 @@
 //   - spec building for both patterns through the EXACT chain,
 //   - start refuses without a v2.2 controller (and touches no camera),
 //   - camera programming + restore around a run,
-//   - live geometry → throttled, latest-wins `replace`,
+//   - live geometry → throttled, latest-wins restart,
 //   - a period change restarts the run (cameras kept),
 //   - triangle window sync mirroring,
 //   - flip pipe lifecycle + anchor pushes, the ring reader re-binding,
@@ -62,16 +62,13 @@ const ctl = vi.hoisted(() => ({
   controllerReads: 0,
   trajectories: [] as Array<FakeTrajectory>,
   openError: null as Error | null,
-  replaceError: null as Error | null,
-  /** When set, the matching call parks on it (an in-flight open/start/replace). */
+  /** When set, the matching call parks on it (an in-flight open/start). */
   openGate: null as Promise<void> | null,
   startGate: null as Promise<void> | null,
-  replaceGate: null as Promise<void> | null,
+  /** Parks one trajectory's START (by its index in `trajectories`). */
+  startGateAt: null as null | { index: number; gate: Promise<void> },
   captureSnapshot: null as null | ((reset: boolean, indexed: boolean) => any),
   nextId: 1,
-  /** A replace swaps between TWO ids (the controller's real allocation: the
-   *  retired id is free again after its grace) instead of a fresh one. */
-  alternateIds: false,
   /** Ordered teardown-relevant events (trajectory stop/close, position close). */
   events: [] as string[],
   pacerTick: null as null | (() => void),
@@ -87,6 +84,8 @@ const ctl = vi.hoisted(() => ({
   /** When set, every worker's `sendParams` throws it. */
   sendParamsError: null as Error | null,
   decoderSpawnFailure: null as "L"|"R"|null,
+  /** A worker meter name whose spawn throws. */
+  spawnFailure: null as string | null,
   hostNs: 1_000_000_000n,
   /** The triple `acquireTriple` hands out — built per test (fake cameras). */
   triple: null as unknown,
@@ -98,17 +97,12 @@ const ctl = vi.hoisted(() => ({
 // factory-built object typed here.
 type FakeTrajectory = {
   name: string;
-  /** The CURRENT MCU table id (a replace swaps it, like the real handle). */
   id: number;
-  /** The id retired by the last replace (`ctl.alternateIds`). */
-  prevId?: number;
   spec: Spec;
   state: string;
   startedAt: bigint | null;
   /** `start()` calls (a cancelled start never sends one). */
   startCalls: number;
-  replaceCalls: number;
-  replaced: Spec[];
   stops: number;
   closes: number;
   frameCbs: Array<(f: unknown) => void>;
@@ -116,7 +110,6 @@ type FakeTrajectory = {
   start(at?: bigint): Promise<void>;
   stop(): Promise<void>;
   close(): Promise<void>;
-  replace(spec: Spec): Promise<void>;
   onFrame(cb: (f: unknown) => void): () => void;
   onStateChange(
     cb: (s: string, d: { controllerAvailable: boolean }) => void,
@@ -147,8 +140,6 @@ vi.mock("@orchestrator/controller-node", () => {
       state: "ready",
       startedAt: null,
       startCalls: 0,
-      replaceCalls: 0,
-      replaced: [],
       stops: 0,
       closes: 0,
       frameCbs: [],
@@ -159,6 +150,7 @@ vi.mock("@orchestrator/controller-node", () => {
         // The node holds inputs (state running) BEFORE the START await.
         t.state = "running";
         if (ctl.startGate) await ctl.startGate;
+        if (ctl.startGateAt && ctl.trajectories[ctl.startGateAt.index] === t) await ctl.startGateAt.gate;
       },
       async stop() {
         t.stops++;
@@ -169,21 +161,6 @@ vi.mock("@orchestrator/controller-node", () => {
         t.closes++;
         ctl.events.push("traj-close");
         t.state = "closed";
-      },
-      async replace(next) {
-        t.replaceCalls++;
-        ctl.events.push("traj-replace");
-        if (ctl.replaceGate) await ctl.replaceGate;
-        if (ctl.replaceError) throw ctl.replaceError;
-        if (t.state === "running" && next.periodUs !== t.spec.periodUs)
-          throw new Error("period change while running");
-        t.replaced.push(next);
-        t.spec = next;
-        if (ctl.alternateIds) {
-          const back = t.prevId ?? ctl.nextId++;
-          t.prevId = t.id;
-          t.id = back;
-        } else t.id = ctl.nextId++;
       },
       onFrame(cb) {
         t.frameCbs.push(cb);
@@ -218,15 +195,12 @@ vi.mock("@orchestrator/controller-node", () => {
   const node = {
     openPosition: () => ({
       streamId: null,
-      scheduleFallbacks: 0,
       update: (p: { left: Point2d; right: Point2d }) => {
         ctl.positionUpdates++;
         return p;
       },
-      updateAt: (_t: bigint, p: unknown) => p,
       close: async () => void ctl.events.push("pos-close"),
     }),
-    trajectorySnapshot: () => ({ lastSwap: "atomic" }),
     async openTrajectory(spec: Spec, opts: { name: string }) {
       if (ctl.openGate) await ctl.openGate;
       if (ctl.openError) throw ctl.openError;
@@ -265,17 +239,6 @@ vi.mock("@orchestrator/controller", () => ({
   TrajectoryCapacityError: class TrajectoryCapacityError extends Error {
     constructor() {
       super("Trajectory capacity (4 tables) exceeded");
-    }
-  },
-  TrajectoryReplaceError: class TrajectoryReplaceError extends Error {
-    constructor(
-      message: string,
-      readonly running: boolean,
-      readonly cause?: unknown,
-      readonly replacement: { id: number; maybeLive: boolean } | null = null,
-      readonly retiredSiblings: readonly number[] = [],
-    ) {
-      super(message);
     }
   },
 }));
@@ -327,6 +290,7 @@ vi.mock("@orchestrator/graph-topology", () => ({
 vi.mock("@orchestrator/vision-worker-host", () => ({
   createVisionWorker: (init: (typeof ctl.workers)[number]["init"],result:(r:any)=>void) => {
     if(ctl.decoderSpawnFailure && init.meterName===`win/mirror-link/chip-decoder/${ctl.decoderSpawnFailure}`)throw new Error("decoder spawn failed");
+    if(ctl.spawnFailure && init.meterName===ctl.spawnFailure)throw new Error("worker spawn failed");
     const w:typeof ctl.workers[number] = { init,result,params:init.params };
     ctl.workers.push(w);
     return {
@@ -622,15 +586,14 @@ async function harness(
     decoderSpawnFailure?: "L"|"R";
     optical?: { focalY: number; L: number | null; R: number | null; override?: number };
     state?: Record<string, unknown>;
+    rawAcquireError?: Error;
   } = {},
 ) {
   ctl.controller = { v22Capable: true, v23Capable: true, dv: 170, clockCalibrated: true };
-  ctl.alternateIds = false;
   ctl.hostNs = 1_000_000_000n;
   ctl.trajectories.length = 0;
   ctl.openError = null;
-  ctl.replaceError = null;
-  ctl.openGate = ctl.startGate = ctl.replaceGate = null;
+  ctl.openGate = ctl.startGate = ctl.startGateAt = null;
   ctl.captureSnapshot = null;
   ctl.events.length = 0;
   ctl.triggerOn.length = 0;
@@ -640,6 +603,7 @@ async function harness(
   ctl.workers.length = 0;
   ctl.sendParamsError = null;
   ctl.decoderSpawnFailure=opts.decoderSpawnFailure??null;
+  ctl.spawnFailure = null;
   ctl.positionUpdates = 0;
   ctl.hPushes.length = 0;
   const triple = makeTriple(opts);
@@ -687,7 +651,10 @@ async function harness(
       }),
     detach: (id: string) => void undistortSeam.detached.push(id),
   };
-  const rawPipes = { acquire: () => ({ release: () => {} }) };
+  const rawPipes = { acquire: () => {
+    if (opts.rawAcquireError) throw opts.rawAcquireError;
+    return { release: () => {} };
+  } };
   const session = mirrorLinkSession(
     broker as never,
     undistortSeam as never,
@@ -833,6 +800,18 @@ describe("spec building", () => {
     await h.call("startScan");
     expect(h.traj().spec.samples[0]!.left).toEqual({ x: 1, y: -2 });
     expect(h.traj().spec.samples[0]!.right).toEqual({ x: -1, y: 2 });
+  });
+
+  it("releases a partially built vergence chain and can engage again", async () => {
+    const h = await harness();
+    ctl.spawnFailure = "win/mirror-link/match/R";
+    const connected = h.broker.connect.mock.calls.length, disconnected = h.broker.disconnect.mock.calls.length;
+    expect(await h.call("startVergence")).toBe(false);
+    expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(0);
+    expect(h.broker.disconnect.mock.calls.length - disconnected).toBe(h.broker.connect.mock.calls.length - connected);
+    ctl.spawnFailure = null;
+    expect(await h.call("startVergence")).toBe(true);
+    expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(2);
   });
 
   it("keeps independent eye centers unchanged when manual vergence engages", async () => {
@@ -1075,22 +1054,20 @@ describe("start / stop", () => {
     expect(h.tele.scan_eyes.R.exposure_mode).toBe("Timed");
     expect(h.tele.scan.mismatch).toBe(false);
     // Every marker carries marker 0's pulse and the falling START is unmoved,
-    // so the MCU spec does not change — no replace goes out — but the
+    // so the MCU spec does not change — no restart goes out — but the
     // REQUESTED windows now differ: the Timed mismatch must say so.
     await h.setState("tri_window_fall", [0.1, 0.8]);
     await vi.advanceTimersByTimeAsync(0);
     await settle();
-    expect(h.traj().replaced).toHaveLength(0);
     expect(h.tele.scan.mismatch).toBe(true);
     expect(h.tele.scan.mismatch_reason).toBe(
       "unequal windows: Timed exposure gives both the rising window's length",
     );
-    // ...and back to equal clears it, again without a replace.
-    perfNow += 200; // past the replace throttle
+    // ...and back to equal clears it, again without a restart.
+    perfNow += 200; // past the restart throttle
     await h.setState("tri_window_fall", [0.1, 0.5]);
     await vi.advanceTimersByTimeAsync(200);
     await settle();
-    expect(h.traj().replaced).toHaveLength(0);
     expect(h.tele.scan.mismatch).toBe(false);
     expect(h.tele.scan.mismatch_reason).toBeNull();
   });
@@ -1217,7 +1194,7 @@ describe("start / stop", () => {
     expect(h.tele.scan.mismatch_reason).toBe(
       "exposures closer than the sensor readout",
     );
-    // Spread them and the replace clears it.
+    // Spread them and the restart clears it.
     await h.setState("tri_window_fall", [0.05, 0.6]);
     await vi.advanceTimersByTimeAsync(0);
     await settle();
@@ -1283,6 +1260,7 @@ describe("period change", () => {
     await h.call("startScan");
     const first = h.traj();
     await h.setState("scan_hz", 20);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(first.closes).toBe(1);
     expect(ctl.trajectories).toHaveLength(4);
@@ -1293,11 +1271,24 @@ describe("period change", () => {
     expect(h.tele.scan.hz).toBe(20);
   });
 
+  it("coalesces a burst of rate edits into one throttled restart", async () => {
+    const h = await harness();
+    await h.call("startScan");
+    for (const hz of [20, 21, 22]) await h.setState("scan_hz", hz);
+    await settle(30);
+    expect(ctl.trajectories).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(ctl.trajectories).toHaveLength(4);
+    expect(h.tele.scan.hz).toBe(22);
+  });
+
   it("scan_mode while active: restarts into the triangle and builds the flip pipes", async () => {
     const h = await harness();
     await h.call("startScan");
     expect(h.flipSeam.attached).toHaveLength(0);
     await h.setState("scan_mode", "triangle");
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(ctl.trajectories).toHaveLength(4);
     expect(h.traj().spec.periodUs).toBe(200_000);
@@ -1306,6 +1297,7 @@ describe("period change", () => {
       "camera/SR/convert/flip",
     ]);
     await h.setState("scan_mode", "ellipse");
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(h.flipSeam.detached).toEqual([
       "camera/SL/convert/flip",
@@ -1501,7 +1493,7 @@ describe("triangle flip", () => {
     expect(h.tele.scan.mismatch).toBe(false);
     // The round-1 review's "OK" case: rising [0.88, 0.95] STARTS 2.4 ms before
     // the fall but ENDS 1 ms before it — cap 0.45 ms < the floor → too close;
-    // the tolerance is the cap (rebuilt tighter on the replace) and mismatch
+    // the tolerance is the cap (rebuilt tighter on the restart) and mismatch
     // names it.
     await h.setState("tri_window_rise", [0.88, 0.95]);
     await vi.advanceTimersByTimeAsync(0);
@@ -1589,7 +1581,6 @@ describe("triangle flip", () => {
       await vi.advanceTimersByTimeAsync(200);
       await settle();
     }
-    expect(h.traj().replaced).toHaveLength(0);
     expect(h.traj().spec.markers![1]!.tOffsetUs).toBe(104_200);
     expect(h.flipSeam.attached).toHaveLength(2); // no rebuild
     expect(h.flipSeam.detached).toEqual([]);
@@ -1740,12 +1731,10 @@ describe("telemetry", () => {
       running: true,
       pushes: { ok: 1, timeout: 1, busy: 1, other: 1 },
       lateness_us: 37,
-      reuploads: 0,
       flipped: { L: 0, R: 0 },
       unmatched: { L: 0, R: 0 },
       skew_us: { L: 0, R: 0 },
       flip_tolerance_us: 0,
-      last_swap: null,
       stalled: false,
     });
   });
@@ -1895,6 +1884,30 @@ describe("lifecycle: a run ending during an await", () => {
   });
 });
 
+describe("lifecycle: a Stop during the commit's lane restart", () => {
+  it("stops the restarted run instead of orphaning it", async () => {
+    const h = await harness();
+    const opened = gate(), restarted = gate();
+    ctl.openGate = opened.p;
+    const started = h.call<boolean>("startScan");
+    await settle();
+    await h.setState("scan_amp", 0.9);
+    ctl.startGateAt = { index: 3, gate: restarted.p };
+    opened.open();
+    await vi.waitFor(() => expect(ctl.trajectories[3]?.startCalls).toBe(1));
+    const stopped = h.call("stopScan");
+    await settle();
+    restarted.open();
+    expect(await started).toBe(false);
+    await stopped;
+    await settle(40);
+    expect(ctl.trajectories.every(t => t.state !== "running")).toBe(true);
+    expect(ctl.trajectories.every(t => t.closes === 1)).toBe(true);
+    expect(ctl.triggerOff).toEqual(["SL", "SR"]);
+    expect(await h.call<boolean>("startScan")).toBe(true);
+  });
+});
+
 describe("lifecycle: edits during a start are reconciled at the commit", () => {
   it("captures confirmed profiles and table provenance separately from a pending retune", async () => {
     const h = await harness();
@@ -1967,7 +1980,6 @@ describe("lifecycle: edits during a start are reconciled at the commit", () => {
     expect(await started).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
     await settle();
-    expect(h.traj().replaced).toHaveLength(0);
     const sample = h.traj().spec.samples[3]!;
     const want = chainVolts({ x: 0, y: 0 }, patternOffset("ellipse", sample.tOffsetUs / h.traj().spec.periodUs, 0, 0.9, 1));
     expect(h.traj().spec.samples[3]!.left.x).toBeCloseTo(
@@ -2017,8 +2029,8 @@ describe("lifecycle: round-2 interleavings", () => {
     const h = await harness();
     await h.call("startScan");
     const g = gate();
-    ctl.replaceGate = g.p;
-    await h.setState("scan_amp", 0.9); // a replace parks the op chain
+    ctl.openGate = g.p;
+    await h.setState("scan_amp", 0.9); // the restart parks the op chain on its open
     await vi.advanceTimersByTimeAsync(0);
     await settle();
     h.session.unsubscribe(h.server); // teardown queues its stop + gain restore
@@ -2035,6 +2047,7 @@ describe("lifecycle: round-2 interleavings", () => {
     await h.call("startScan");
     h.traj().state = "detached"; // the notice not delivered yet
     await h.setState("scan_hz", 20);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(ctl.trajectories).toHaveLength(2);
     expect(h.tele.scan).toBeNull();
@@ -2048,6 +2061,7 @@ describe("lifecycle: round-2 interleavings", () => {
     await h.call("startScan");
     ctl.controller!.clockCalibrated = false;
     await h.setState("scan_hz", 20);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(ctl.trajectories).toHaveLength(2);
     expect(h.tele.scan).toBeNull();
@@ -2120,6 +2134,8 @@ describe("lifecycle: no START after a stop or teardown was requested", () => {
     const g = gate();
     ctl.openGate = g.p;
     await h.setState("scan_hz", 20); // restart: close, then open (parked)
+    await vi.advanceTimersByTimeAsync(200);
+    await settle();
     h.session.unsubscribe(h.server);
     await settle();
     g.open();
@@ -2206,7 +2222,6 @@ describe("sawtooth + schedule phase", () => {
     expect(h.session.state.tri_window_rise).toEqual([0.05, 0.95]);
     await vi.advanceTimersByTimeAsync(0);
     await settle();
-    expect(h.traj().replaced).toHaveLength(0);
     expect(h.traj().spec.markers).toEqual([
       { tOffsetUs: 50_000, pulseUs: 44_999, cameras: LR },
     ]);
@@ -2223,6 +2238,7 @@ describe("sawtooth + schedule phase", () => {
     await settle();
     expect(h.flipSeam.attached).toHaveLength(2);
     await h.setState("scan_mode", "sawtooth");
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(ctl.trajectories).toHaveLength(4);
     expect(h.traj().spec.periodUs).toBe(100_000);
@@ -2257,20 +2273,22 @@ describe("sawtooth + schedule phase", () => {
     const ref = original.startedAt!;
     ctl.hostNs += 30_000_000n;
     await h.setState("scan_phase", Math.PI / 2);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(ctl.trajectories).toHaveLength(4);
     expect(h.traj().startedAt).toBe(ref + 125_000_000n);
     expect(h.traj().spec).toEqual(spec);
     expect(h.tele.scan_window_px).toEqual(windows);
-    expect(original.replaced).toHaveLength(0);
     expect(original.closes).toBe(1);
     expect(ctl.triggerOn).toEqual(["SL", "SR"]);
     expect(ctl.triggerOff).toEqual([]);
     ctl.hostNs += 300_000_000n;
     await h.setState("scan_phase", Math.PI);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect((h.traj().startedAt! - ref) % 100_000_000n).toBe(50_000_000n);
     await h.setState("scan_phase", 0);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect((h.traj().startedAt! - ref) % 100_000_000n).toBe(0n);
     expect(h.traj().spec).toEqual(spec);
@@ -2412,6 +2430,7 @@ describe("gain profiles, persistence and drag release", () => {
     const h = await harness();
     await h.setState("preview_gain", 5);
     await h.setState("scan_gains", { ellipse: 11, triangle: 17, sawtooth: 8 });
+    await vi.advanceTimersByTimeAsync(200);
     const cam = h.triple.leases.L.camera;
     expect(cam.gain).toBe(5);
     expect(h.session.state.gain).toBe(5);
@@ -2420,6 +2439,7 @@ describe("gain profiles, persistence and drag release", () => {
     await h.setState("preview_gain", 7);
     expect(cam.gain).toBe(11);
     await h.setState("scan_mode", "triangle");
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(cam.gain).toBe(17);
     await h.call("stopScan");
@@ -2458,6 +2478,18 @@ describe("gain profiles, persistence and drag release", () => {
     await h.setState("scan_invert", false);
     expect(h.session.state.output_invert).toBe(true);
     expect(ctl.preferences).toMatchObject({ scan_invert: false, output_invert: true });
+  });
+
+  it("restores the preview gain override and the leases when activation fails after it", async () => {
+    ctl.preferences = { preview_gain: 7 };
+    const h = await harness({ rawAcquireError: new Error("ring allocation failed") });
+    expect(h.triple.leases.L.camera.gain).toBe(7);
+    h.session.unsubscribe(h.server);
+    await h.session.drained();
+    expect(h.triple.leases.L.camera.gain).toBe(3);
+    expect(h.triple.leases.R.camera.gain).toBe(3);
+    expect(h.triple.leases.L.release).toHaveBeenCalledOnce();
+    expect(ctl.positionUpdates).toBe(0);
   });
 
   it("restores preview gain on a refused scan start and on an unexpected run end", async () => {
@@ -2961,11 +2993,13 @@ describe("independent scan profiles", () => {
   it("edits only the changed eye's clock and restores both cameras on failure", async () => {
     const h=await harness({maxFps:500});
     await h.setState("scan_synced",false);
+    await vi.advanceTimersByTimeAsync(200);
     expect(await h.call("startScan")).toBe(true);
     const originalRight=ctl.trajectories[1]!;
     const profiles=structuredClone(h.session.state.scan_profiles);
     profiles.L.scan_hz=23;
     await h.setState("scan_profiles",profiles);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(40);
     expect(originalRight.closes).toBe(0);
     expect(originalRight.startCalls).toBe(1);
@@ -2973,6 +3007,7 @@ describe("independent scan profiles", () => {
     ctl.openError=new Error("table unavailable");
     profiles.L.scan_hz=27;
     await h.setState("scan_profiles",profiles);
+    await vi.advanceTimersByTimeAsync(200);
     await settle(40);
     expect(h.tele.scan).toBeNull();
     expect(h.tele.scan_blocked_kind).toBe("stopped");
@@ -3107,7 +3142,9 @@ describe("independent per-eye chip decoders",()=>{
     right.result!({kind:"result",frames:[],values:{R:result("R",right)}});await settle();
     expect(h.tele.ring.R?.source.role).toBe("R");
     await h.setState("scan_synced",false);
+    await vi.advanceTimersByTimeAsync(200);
     await h.setState("scan_profiles",{...h.session.state.scan_profiles,L:{...h.session.state.scan_profiles.L,scan_mode:"triangle"}});
+    await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(decoders().find(w=>w.init.pipes[0].role==="R")).toBe(right);
     expect(decoders().find(w=>w.init.pipes[0].role==="L")).not.toBe(left);

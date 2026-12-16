@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   calibration,
+  clearCalibration,
   clearCalibrations,
   estimateOffsetNs,
   estimateOffsetOneSidedNs,
@@ -125,6 +126,18 @@ describe("calibration registry", () => {
     });
     expect(toHostNs("camera:SN1", 10n)).toBe(510n);
     expect(calibration("camera:SN1")?.method).toBe("latch");
+  });
+
+  it("drift spans only calibrations of one connection", () => {
+    const cal = (offsetNs: bigint, atNs: bigint) => ({
+      offsetNs, jitterNs: 0n, samples: 1, method: "ping" as const, atNs,
+    });
+    setCalibration("controller", cal(0n, 1_000_000_000n));
+    setCalibration("controller", cal(1_000n, 2_000_000_000n));
+    expect(calibration("controller")?.driftPpm).toBeCloseTo(1);
+    clearCalibration("controller");
+    setCalibration("controller", cal(-5_000_000_000n, 3_000_000_000n));
+    expect(calibration("controller")?.driftPpm).toBeUndefined();
   });
 });
 

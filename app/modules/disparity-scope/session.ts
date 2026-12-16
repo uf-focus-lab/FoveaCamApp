@@ -9,7 +9,8 @@
 // Behavior spec (topology, drag, freeze window, tracker, join, actuation,
 // teardown): docs/spec/application/disparity-scope.md.
 
-import { defineSession, type ServerSession } from "@orchestrator/runtime";
+import { type ServerSession } from "@orchestrator/runtime";
+import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { read, subscribe } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
@@ -165,15 +166,6 @@ import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 const ZERO: Point2d = { x: 0, y: 0 };
 const now = () => performance.now();
 
-/** TEMP debug size-trace: log a pipeline stage's dims on first sight + on change
- *  (near-static; per-frame spam at 38fps would drown the signal). */
-const __sizeTraceSeen = new Map<string, string>();
-function __sizeTrace(key: string, line: string): void {
-  if (__sizeTraceSeen.get(key) === line) return;
-  __sizeTraceSeen.set(key, line);
-  console.log(`[size-trace] ${line}`);
-}
-
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 const DT_MAX_FRAMES = 10;
@@ -222,7 +214,7 @@ export default function disparityScopeSession(
   rawPipes: RawPipeRegistry,
   compress?: CompressPipeSeam,
 ): ServerSession<typeof disparity> {
-  return defineSession("disparity-scope", disparity, (s) => {
+  return defineResourceSession("disparity-scope", disparity, (s) => {
     let triple: CalibratedTriple | null = null;
 
     // Capture + recording over the leased triple — see spec §capture. Both null
@@ -579,7 +571,7 @@ export default function disparityScopeSession(
         consume: (nt) => {
           // Re-establish the native measurement link into the SAME imm brick.
           if (imm) measureLink = nt.track_out.pipe(imm.measure_in);
-          void consumeTracker(nt, trackerFeed);
+          consumeWithHeartbeat(nt);
         },
         rearm: (nt) => {
           nt.arm(
@@ -718,6 +710,15 @@ export default function disparityScopeSession(
     // miss — delivery is what the count-based tolerance already covers);
     // checked on the telemetry cadence below.
     let lastTrackerResultAt = 0;
+
+    /** The one consumer of a tracker's results; every delivery feeds the
+     *  stall watchdog. */
+    function consumeWithHeartbeat(tracker: KcfTracker): void {
+      void consumeTracker(tracker, (r) => {
+        lastTrackerResultAt = now();
+        trackerFeed(r);
+      });
+    }
 
     // --- PID-node override slot (generic volts path ONLY) --------
 
@@ -1636,12 +1637,6 @@ export default function disparityScopeSession(
       const handle = broker.connect(pipeId);
       disposers.add(() => broker.disconnect(pipeId));
       const { width, height, channels, bytesPerFrame, maxBytes } = handle.spec;
-      __sizeTrace(
-        `advert/pipe/${role}/${pipeId}`,
-        `advert pipe ${role} ${pipeId} ${width}x${height} ch=${channels} ` +
-          `stride=${handle.spec.stride} fmt=${handle.spec.pixelFormat} dtype=${handle.spec.dtype} ` +
-          `bytes=${bytesPerFrame} max=${handle.spec.maxWidth ?? width}x${handle.spec.maxHeight ?? height}`,
-      );
       return {
         role,
         shmName: handle.shmName,
@@ -1652,7 +1647,7 @@ export default function disparityScopeSession(
       };
     }
 
-    async function activateSession(): Promise<void> {
+    async function activateSession(scope: ResourceScope): Promise<void> {
       // Reset the activity/control clocks per activation (spec §freeze-window:
       // session-creation clocks left a late re-entry frozen before frame one).
       // The progress monitor's steps stay FROZEN at the step an early-return
@@ -1678,9 +1673,22 @@ export default function disparityScopeSession(
         { id: "tracker", label: "Starting tracker" },
         { id: "controller", label: "Wiring controllers" },
       ]);
+      // Every await precedes the first resource, so a cancellation never strands
+      // a half-built graph.
+      const [legacyCfg, style, immRate, latencyComp] = await Promise.all([
+        read<{ baseline_distance_mm?: number }>(["config"], {}),
+        readAnaglyphStyle(),
+        readPredictionRateHz(),
+        readSerialLatencyComp(),
+      ]);
+      if (scope.cancelled) return;
       monitor.start("lease");
-      const t = await acquireTriple(s);
+      const t = await acquireTriple(s, scope.signal);
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
+      if (scope.cancelled) {
+        releaseLeases(t);
+        return;
+      }
       monitor.done("lease");
       triple = t;
       publishSerials(t.leases, disposers, s);
@@ -1690,7 +1698,6 @@ export default function disparityScopeSession(
       // (a Settings edit applies on the next start). Set state (renderer slider)
       // AND the verge limit directly (the `baseline` watch may not fire on a
       // server-side write).
-      const legacyCfg = await read<{ baseline_distance_mm?: number }>(["config"], {});
       const resolvedBaseline = resolveBaseline(t.baselineMm, legacyCfg.baseline_distance_mm);
       s.setState("baseline", resolvedBaseline);
       // setLimits, NOT `.limits =` — the integral clamp aliases the construction
@@ -1826,30 +1833,6 @@ export default function disparityScopeSession(
         );
       }
 
-      // TEMP debug size-trace: composition-time (advertised) geometry from the
-      // raw sources down to the pre-sized match inputs.
-      __sizeTrace(
-        "advert/wide",
-        `advert C-source raw-wide ${wide.width}x${wide.height} fmt=${camC.pixel_format}`,
-      );
-      __sizeTrace(
-        "advert/fovea",
-        `advert L/R-source raw-fovea(needle src) ${fovea.width}x${fovea.height} fmt=${t.leases.L.camera.pixel_format}`,
-      );
-      __sizeTrace(
-        "advert/strip-slice",
-        `advert strip-slice guide-crop ${stripRect.width}x${stripRect.height} @${stripRect.x},${stripRect.y}`,
-      );
-      __sizeTrace(
-        "advert/strip-scale",
-        `advert strip-scale guide ratio=${stripScaleFactor.toFixed(4)} ` +
-          `~${Math.round(stripRect.width * stripScaleFactor)}x${Math.round(stripRect.height * stripScaleFactor)}`,
-      );
-      __sizeTrace(
-        "advert/needle-scale",
-        `advert needle-scale L&R dsize ${dsize0.width}x${dsize0.height}`,
-      );
-
       // The L/R homography-warped undistort pipes — the wide-aligned sources
       // the STEREO + COMPOSITE bricks want (NOT the needle source; spec
       // §needle-geometry). Convert fallback on an uncalibrated fovea cam.
@@ -1893,9 +1876,9 @@ export default function disparityScopeSession(
 
       // COMPOSITE (spec §topology): the center view's "Disparity (L v.s. R)" and
       // "Anaglyph" options, parked until the renderer connects it; mode retuned
-      // from `state.view` below. Read the configured anaglyph style for the
-      // initial attach, then watch it for LIVE retunes (deduped, disposed on idle).
-      anaglyphStyle = await readAnaglyphStyle();
+      // from `state.view` below. The configured anaglyph style for the initial
+      // attach, then watched for LIVE retunes (deduped, disposed on idle).
+      anaglyphStyle = style;
       composite = createCompositePipe(
         compositeSeam,
         warpedSources.L,
@@ -1949,7 +1932,6 @@ export default function disparityScopeSession(
         });
         // The native IMM predictor brick — ALWAYS created while tracking (spec
         // §actuation); free-runs at `prediction_rate_hz`, live-applied below.
-        const immRate = await readPredictionRateHz();
         currentRateHz = immRate;
         imm = createImmPredictor({
           rateHz: immRate,
@@ -1983,10 +1965,7 @@ export default function disparityScopeSession(
         });
         // JS keeps its own tracker consumption (pid target + steer + telemetry);
         // pid reads RAW results, not imm predictions (spec §actuation).
-        void consumeTracker(tk, (r) => {
-          lastTrackerResultAt = now(); // stall watchdog: delivery heartbeat
-          trackerFeed(r);
-        });
+        consumeWithHeartbeat(tk);
       }
 
       monitor.done("tracker");
@@ -2227,7 +2206,7 @@ export default function disparityScopeSession(
       {
         const fixedDelayMs = t.delayCompensationMs;
         const estimator = new SerialLatencyEstimator();
-        let latencyEnabled = await readSerialLatencyComp();
+        let latencyEnabled = latencyComp;
         let appliedDelayMs = fixedDelayMs;
         publishAppliedLookahead(fixedDelayMs);
         const applyDelay = (totalMs: number): void => {
@@ -2676,10 +2655,10 @@ export default function disparityScopeSession(
           performTrackerSwap(type);
         },
       },
-      activate() {
-        void activateSession();
+      async activate(scope) {
+        scope.defer(idleSession);
+        await activateSession(scope);
       },
-      idle: idleSession,
       busy() {
         // Drain refusal: never force-drain mid-recording or mid-capture.
         if (captureHelper?.capturing) return "capture in progress";

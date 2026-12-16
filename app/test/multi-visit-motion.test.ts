@@ -4,8 +4,8 @@ import { patternOffset, scanAngles } from "@modules/mirror-link/scan";
 import type { Pos } from "@lib/controller-codec";
 import { compileVisitMotion, EntrySlewError } from "@modules/multi-fovea/planner/motion";
 import { clipToField, inField, steeringField } from "@modules/multi-fovea/planner/field";
-import { planTrajectory, type ScanParameters } from "@modules/multi-fovea/planner/modes";
-import { scheduleVisit } from "@modules/multi-fovea/planner/schedule";
+import { localTiming, scheduleVisit } from "@modules/multi-fovea/planner/schedule";
+import { planLocalScan } from "@modules/multi-fovea/planner/modes";
 import { demoRig } from "@modules/multi-fovea/planner/simulation";
 
 const calibration = {
@@ -22,52 +22,6 @@ const request: Parameters<typeof compileVisitMotion>[0] = {
   aimAt: () => origin, maxSamples: 2048, toleranceVolts: 0.003, voltageLimit: 170,
   maxSlewVoltsPerMs: 30,
 };
-
-const angularPrograms: Array<{ program: ScanParameters["program"]; startUs: number; pulseUs: number }> = [
-  { program: { kind: "object", exposureUs: 2_000 }, startUs: 26_000, pulseUs: 2_000 },
-  { program: { kind: "ring", autoTiming: true, profile: DEFAULT_VISIT_SCAN }, startUs: 21_000, pulseUs: 20_000 },
-  { program: { kind: "strip", profile: { ...DEFAULT_VISIT_SCAN, scan_mode: "linear", scan_window: [.2, .8] } },
-    startUs: 22_000, pulseUs: 12_000 },
-];
-
-describe.each(angularPrograms)("angular $program.kind trajectory", ({ program, startUs, pulseUs }) => {
-  it.each([-5_350, 5_350])("honors launch velocity and contains the exposure at offset %i µs", triggerDelayUs => {
-    const initial = {
-      position: { left: { x: -0.012, y: 0.022 }, right: { x: 0.016, y: 0.028 } },
-      velocity: { left: { x: 0.1, y: -0.3 }, right: { x: -0.2, y: 0.35 } },
-    };
-    const model = { entryUs: 18_000, exitUs: 6_000, objectSettleUs: 8_000, triggerDelayUs,
-      kinetics: { ringLeadUs: 3_000 }, baselineMm: 200, shiftRad: 0 };
-    const path = planTrajectory(initial, model, { eyes: "stereo", distanceMm: null,
-      aimAt: t => ({ x: 0.007 + 0.12 * t / 1e6, y: -0.002 }), program });
-    const earliestOpenUs = startUs + (program.kind === "strip" ? triggerDelayUs : Math.max(0, triggerDelayUs));
-    const { tOffsetUs: openUs } = path.exposure;
-    const closeUs = openUs + pulseUs;
-    expect(path.exposure.pulseUs).toBe(pulseUs);
-    if (program.kind === "ring") {
-      expect(openUs).toBeGreaterThanOrEqual(earliestOpenUs);
-      expect(openUs).toBeLessThan(earliestOpenUs + pulseUs);
-      expect(path.durationUs - closeUs).toBe(model.exitUs);
-    } else expect(openUs).toBe(earliestOpenUs);
-    expect(closeUs).toBeLessThan(path.durationUs);
-    expect(path.knots.has(openUs) && path.knots.has(closeUs)).toBe(true);
-    const handoffUs = program.kind === "strip" ? Math.max(closeUs, 38_000) : closeUs;
-    expect(path.handoff.tOffsetUs).toBe(handoffUs);
-    expect(path.handoff.position).toEqual(path.anglesAt(handoffUs));
-
-    const start = path.anglesAt(0), next = path.anglesAt(1);
-    const beforeEnd = path.anglesAt(path.durationUs - 1), end = path.anglesAt(path.durationUs);
-    for (const eye of ["left", "right"] as const) {
-      for (const axis of ["x", "y"] as const) {
-        expect(start[eye][axis]).toBeCloseTo(initial.position[eye][axis], 10);
-        expect(1e6 * (next[eye][axis] - start[eye][axis])).toBeCloseTo(initial.velocity[eye][axis], 5);
-        expect(1e6 * (end[eye][axis] - beforeEnd[eye][axis])).toBeCloseTo(0, 5);
-        const position = (t: number) => path.anglesAt(handoffUs + t)[eye][axis];
-        expect(path.handoff.velocity[eye][axis]).toBeCloseTo(250_000 * (position(2) - position(-2)), 5);
-      }
-    }
-  });
-});
 
 describe("finite visits", () => {
   it("holds object motion through both markers and hands off after the right exposure", () => {
@@ -164,8 +118,11 @@ describe("finite visits", () => {
     const position = { left: { x: -.04, y: 0 }, right: origin };
     const velocity = { left: { x: .1, y: 0 }, right: origin };
     const model = { entryUs: 20_000, exitUs: 6_000, baselineMm: 200, shiftRad: 0, transferRampUs: 3_000 };
-    const { anglesAt } = planTrajectory({ position, velocity }, model,
-      { eyes: "L", distanceMm: null, aimAt: () => origin, program: { kind: "strip", profile } });
+    const eyes = "L" as const;
+    const { entryUs, exitUs, durationUs, exposure, preUs, ringOffsetUs } =
+      localTiming({ ...model, eyes, program: { kind: "strip", profile } });
+    const { anglesAt } = planLocalScan({ initial: { position, velocity }, model: { ...model, entryUs, exitUs },
+      eyes, distanceMm: null, aimAt: () => origin, durationUs, exposure, waveformUs: preUs, profile, ringOffsetUs });
     const launchUs = model.entryUs - 2_500;
     expect(anglesAt(launchUs + 1).left.x).toBeGreaterThan(anglesAt(launchUs - 1).left.x);
     expect((anglesAt(launchUs + 1).left.x - anglesAt(launchUs - 1).left.x) * 5e5).toBeGreaterThan(.1);

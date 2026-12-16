@@ -1,0 +1,113 @@
+name: CI
+# Hardware-free gates on every push and pull request. No camera, serial port,
+# MEMS or flashing.
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
+      PKG_CONFIG_PATH: ${{ github.workspace }}/.dist/native-prefix/lib/pkgconfig
+      OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
+      LD_LIBRARY_PATH: ${{ github.workspace }}/.dist/native-prefix/lib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev
+      - id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: .dist/native-prefix
+          key: native-prefix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/packaging/build-deps.py', 'scripts/packaging/native-deps.py') }}
+      - name: Build pinned Aravis and lean OpenCV
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install meson==1.7.2
+          python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+      - run: npm ci --ignore-scripts
+      - name: Build core
+        run: node scripts/packaging/build-native.mjs
+      - name: Process boundaries
+        run: node scripts/check-boundaries.mjs
+      - name: Type check (renderer, orchestrator, electron, vite config)
+        working-directory: app
+        run: node ../node_modules/vue-tsc/bin/vue-tsc.js --noEmit
+      - name: Unit tests
+        working-directory: app
+        run: node ../node_modules/vitest/vitest.mjs run
+      - name: Agent contracts are current
+        run: |
+          node app/scripts/generate-agent-contracts.mjs
+          git status --porcelain -- app/lib/agent/contracts.generated.ts
+          test -z "$(git status --porcelain -- app/lib/agent/contracts.generated.ts)"
+      - name: Core tests (hardware-free)
+        run: node core/test/run.mjs
+      - name: Packaging entries
+        run: node scripts/packaging/verify.mjs --required
+
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libaravis-dev
+      - name: Build host C++ tests and the firmware simulator
+        run: |
+          cmake -S test -B test/build
+          cmake --build test/build -j
+      - name: Run host C++ tests
+        run: |
+          for src in test/*.cpp; do
+            name="$(basename "$src" .cpp)"
+            [ -x "test/build/$name" ] || continue
+            echo "::group::$name"
+            "test/build/$name"
+            echo "::endgroup::"
+          done
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install platformio
+      - name: Build teensy40 (no upload)
+        working-directory: firmware
+        run: |
+          make libdeps-sync
+          pio run -e teensy40
+
+  pyfcap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e 'pyfcap[dev]'
+      - working-directory: pyfcap
+        run: python -m pytest

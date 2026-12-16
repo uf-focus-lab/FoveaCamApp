@@ -23,10 +23,11 @@ import { respondAgentRequest } from "./agent-transport.js";
 import type { AgentOperation } from "../lib/agent/types.js";
 import {
   armHardwareGate,
+  hardwareCleared,
   signalHardwareClear,
   onHardwareWaitChange,
 } from "./hardware-gate.js";
-import { releaseAll, setRegistryPipeSeam } from "./registry.js";
+import { closeRegistry, releaseAll, setRegistryPipeSeam } from "./registry.js";
 import { pipeSession, asBroker, createFoveaMaterializer } from "./pipe-session.js";
 import { createRawPipeRegistry } from "./raw-pipe.js";
 import type { UndistortPipeSeam } from "./undistort-pipe.js";
@@ -35,8 +36,7 @@ import { registerNativeProbe, registerNodeReports, nodeReports } from "./native-
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
-import { controllerSession } from "./sessions/controller.js";
-import { activeController, setActiveController } from "./controller.js";
+import { controllerSession, quiesceController } from "./sessions/controller.js";
 import { controllerNode } from "./controller-node.js";
 import liveViewSession from "@modules/single-capture/session";
 import manageCamerasSession from "@modules/manage-cameras/session";
@@ -277,7 +277,6 @@ const aravisStereo = Aravis as unknown as {
     pipeId: string,
     params: unknown,
   ): void;
-  attachStereoPaired(pairStage: string, pipeId: string, params: unknown): void;
   setStereoParams(pipeId: string, params: unknown): boolean;
   detachStereoPipe(pipeId: string): void;
   stereoProbeAll(): Record<string, unknown>;
@@ -299,7 +298,6 @@ const stereoSeam: import("./stereo-pipe.js").StereoPipeSeam = {
   advertise: pipeBroker.advertise,
   unadvertise: pipeBroker.unadvertise,
   attach: (l, r, id, params) => aravisStereo.attachStereoPipe(l, r, id, params),
-  attachPaired: (stage, id, params) => aravisStereo.attachStereoPaired(stage, id, params),
   retune: (id, params) => void aravisStereo.setStereoParams(id, params),
   detach: (id) => aravisStereo.detachStereoPipe(id),
 };
@@ -503,7 +501,7 @@ if (Number.isFinite(forkTs)) span("boot.sessionsRegistered", Date.now() - forkTs
 // Main asks us to idle every camera-owning session before spawning the next
 // app window ("closed" = session-idle-drained, not window-destroyed). Refuse
 // — draining NOTHING — if any session reports busy (mid-capture/recording);
-// otherwise dispose all, await their async idles, and let
+// otherwise release every session's resources, await their async idles, and let
 // `releaseAll()` backstop any handle outside session control (same order as
 // `system.releaseCameras`).
 async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }> {
@@ -511,7 +509,7 @@ async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }>
     const reason = s.busyReason();
     if (reason) return { ok: false, reason: `${s.name}: ${reason}` };
   }
-  for (const s of cameraOwning) s.dispose();
+  for (const s of cameraOwning) s.releaseResources();
   await Promise.all(cameraOwning.map((s) => s.drained()));
   await releaseAll();
   return { ok: true };
@@ -520,54 +518,72 @@ async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }>
 // --- hardware quiescence (safety invariant) --------------------------------
 // The MEMS controller must never stay energized and no camera may stay
 // streaming past this process's life, no matter how it ends. This is the
-// GRACEFUL half: an awaited disable + release, run on main's `shutdown`
-// message (app quit) and on uncaught errors. The crash half (SIGABRT/SIGSEGV,
-// where nothing here runs) is main's janitor process — it fires whenever we
-// exit without posting `quiesced` below.
-async function quiesceHardware(): Promise<void> {
-  try {
-    const c = activeController();
-    setActiveController(null);
-    if (c?.connected) {
-      await c.disable(); // energized mirrors first, cameras after
-      c.release();
-    }
-  } catch (e) {
-    console.error("[shutdown] MEMS disable failed:", e);
-  }
-  try {
-    await releaseAll();
-  } catch (e) {
-    console.error("[shutdown] camera release failed:", e);
-  }
-}
+// GRACEFUL half, run on main's `shutdown` message (app quit) and on uncaught
+// errors. The crash half (SIGABRT/SIGSEGV, where nothing here runs) is main's
+// janitor process — it fires whenever we exit without posting `quiesced`.
 
-/** Drain camera-owning sessions best-effort, then disarm all hardware. Shared
- *  by the graceful (shutdown) and cold (crash/SIGTERM) paths. */
-async function drainAndQuiesce(): Promise<void> {
-  const deadline = new Promise<void>((r) => setTimeout(r, 4000));
+/** A recording may take this long to finalize once the mirrors are safe. */
+const FINALIZE_DRAIN_MS = 30_000;
+const DRAIN_MS = 1_500;
+const RELEASE_MS = 1_000;
+
+/** Disarm the mirrors first, then drain camera-owning sessions, then release
+ *  every camera. Once the mirrors are safe a session still finalizing a
+ *  recording is reported to main, which then extends only its reap deadline. */
+async function drainAndQuiesce(): Promise<{ disarmed: boolean; released: boolean }> {
+  const disarmed = await quiesceController().catch((e) => {
+    console.error("[shutdown] MEMS disable failed:", e);
+    return false;
+  });
+  const finalizing = cameraOwning.some((s) => s.busyReason() !== null);
+  if (disarmed && finalizing) {
+    try {
+      process.parentPort.postMessage({ type: "finalizing" });
+    } catch {
+      /* parent may already be gone */
+    }
+  }
   try {
-    for (const s of cameraOwning) s.dispose();
+    for (const s of cameraOwning) s.releaseResources();
     await Promise.race([
       Promise.all(cameraOwning.map((s) => s.drained())).then(mirrorLink.closeCheckerCollections),
-      new Promise((r) => setTimeout(r, 2000)),
+      new Promise((r) => setTimeout(r, disarmed && finalizing ? FINALIZE_DRAIN_MS : DRAIN_MS)),
     ]);
   } catch {
     /* drain is best-effort on the way out */
   }
-  await Promise.race([quiesceHardware(), deadline]);
+  return { disarmed, released: await releaseCameras() };
+}
+
+/** True once every camera is closed; an instance never granted hardware-clear
+ *  opened none. */
+async function releaseCameras(): Promise<boolean> {
+  if (!hardwareCleared()) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      closeRegistry().then(() => true),
+      new Promise<boolean>((r) => { timer = setTimeout(() => r(false), RELEASE_MS); }),
+    ]);
+  } catch (e) {
+    console.error("[shutdown] camera release failed:", e);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 let quiescing = false;
-/** GRACEFUL shutdown (main's `shutdown` message): drain, disarm hardware, then
+/** GRACEFUL shutdown (main's `shutdown` message): disarm, drain, release, then
  *  post the clean-exit ACK and WAIT — main reaps us (kill) once it records the
- *  ack. NOT self-exiting is deliberate: a still-running process cannot drop the
- *  queued `quiesced` message, so main's clean/crash decision is deterministic. */
+ *  ack. Anything short of a confirmed disarm and camera release posts no ack
+ *  and exits, so main runs the janitor. */
 function quiesceAndAck(): void {
   if (quiescing) return;
   quiescing = true;
   void (async () => {
-    await drainAndQuiesce();
+    const { disarmed, released } = await drainAndQuiesce();
+    if (!disarmed || !released) return exit();
     try {
       process.parentPort.postMessage({ type: "quiesced" });
     } catch {
@@ -581,14 +597,17 @@ function quiesceAndAck(): void {
 /** COLD / CRASH exit: disarm hardware, then die. Posts NO ack, so main treats
  *  the exit as crash/killed and its janitor backstops. Used by uncaught JS
  *  errors and a cold SIGTERM (killed without a prior `shutdown`). */
-function quiesceAndExit(code: number): void {
+function quiesceAndExit(): void {
   if (quiescing) return;
   quiescing = true;
-  void (async () => {
-    await drainAndQuiesce();
-    shutdown();
-    process.exit(code);
-  })();
+  void drainAndQuiesce().finally(exit);
+}
+
+/** An un-acked exit. `process.exit` can hang on a wedged native writer and
+ *  nothing in main bounds a live instance, so the process kills itself; main's
+ *  janitor then sweeps the mirrors and cameras. */
+function exit(): void {
+  process.kill(process.pid, "SIGKILL");
 }
 
 // No headless park: with no app window there is no hardware instance at all —
@@ -601,7 +620,7 @@ function quiesceAndExit(code: number): void {
 // never reach these handlers).
 process.on("uncaughtException", (err) => {
   console.error("[orchestrator] uncaughtException:", err);
-  quiesceAndExit(1);
+  quiesceAndExit();
 });
 // A rejection is NOT a crash: teardown paths (worker termination, dropped
 // pipes on app exit) reject benignly. Exiting here would turn every sub-app
@@ -684,7 +703,7 @@ process.on("SIGTERM", () => {
     shutdown();
     process.exit(0);
   } else {
-    quiesceAndExit(0);
+    quiesceAndExit();
   }
 });
 process.on("exit", shutdown);

@@ -6,8 +6,9 @@
 //
 // Dynamic pipe lifecycle: churn (create/destroy → no leaked
 // segments), resize (active w/h varies inside a MAX-sized ring, no segment
-// recreation), and reuse-safe identity (epoch bump → new segment → a stale
-// consumer sees CLOSED). Run UNSANDBOXED: /opt/homebrew/bin/node <file>.ts
+// recreation), reuse-safe identity (epoch bump → new segment → a stale
+// consumer sees CLOSED), spec-checked re-advertise, epoch-bound disconnect, and
+// active-byte copies. Run UNSANDBOXED: /opt/homebrew/bin/node <file>.ts
 
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
@@ -35,7 +36,8 @@ const isClosed = (r: unknown): r is { closed: true } =>
 const P = Pipe as unknown as {
   advertise(spec: Record<string, unknown>): number;
   connect(id: string): { shmName: string; epoch: number; spec: { maxBytes: number } };
-  disconnect(id: string): number;
+  disconnect(id: string, epoch?: number): number;
+  consumers(id: string): number;
   offerFrame(id: string, w: number, h: number, byte: number): void;
   installTestGate(id: string): void;
   testGateLog(id: string): boolean[];
@@ -158,6 +160,65 @@ const baseSpec = (id: string, extra: Record<string, unknown> = {}) => ({
   assert.deepEqual(P.testGateLog(id), [true], "re-register reconciles to current");
   P.disconnect(id);
   P.close(id);
+  P.drop(id);
+}
+
+// ---- re-advertise: equal spec is idempotent, a different spec throws -------
+{
+  const id = "readvertise:x";
+  const e1 = P.advertise(baseSpec(id));
+  assert.equal(P.advertise(baseSpec(id)), e1, "equal spec keeps the epoch");
+  assert.equal(
+    P.advertise(baseSpec(id, { maxWidth: 4, maxHeight: 4, maxBytes: 16 })),
+    e1,
+    "explicit capacity equal to the defaults is the same spec",
+  );
+  assert.throws(
+    () => P.advertise(baseSpec(id, { width: 8, stride: 8, bytesPerFrame: 32 })),
+    /different spec/,
+  );
+  P.drop(id);
+}
+
+// ---- disconnect is bound to the epoch and never throws ---------------------
+{
+  const id = "lease:x";
+  const e1 = P.advertise(baseSpec(id));
+  P.connect(id);
+  P.drop(id);
+  assert.equal(P.disconnect(id, e1), 0, "dropped pipe: no-op");
+  assert.equal(P.disconnect(id), 0, "dropped pipe without epoch: no-op");
+
+  const e2 = P.advertise(baseSpec(id));
+  P.connect(id);
+  assert.equal(P.disconnect(id, e1), 0, "stale epoch leaves the live count");
+  assert.equal(P.consumers(id), 1);
+  assert.equal(P.disconnect(id, e2), 0, "current epoch releases");
+  assert.equal(P.consumers(id), 0);
+  P.drop(id);
+}
+
+// ---- dims-derived frames copy their active bytes, not the max slot ---------
+{
+  const id = "active:x";
+  P.advertise(baseSpec(id, {
+    width: 4, height: 4, bytesPerFrame: 16, ringDepth: 3,
+    maxWidth: 64, maxHeight: 64, maxBytes: 64 * 64,
+  }));
+  const handle = P.connect(id);
+  const rh = reader.open(handle.shmName);
+  const dest = new ArrayBuffer(4 * 4 + 8);
+  new Uint8Array(dest).fill(0x5a);
+  P.offerFrame(id, 4, 4, 0xcc);
+  let r: ReturnType<ReaderAddon["readInto"]> = null;
+  for (let i = 0; i < 50 && !r; i++) r = reader.readInto(rh, dest, 0n);
+  assert(r && !isClosed(r), "an active-sized buffer reads the frame");
+  const bytes = new Uint8Array(dest);
+  for (let k = 0; k < 16; k++) assert.equal(bytes[k], 0xcc);
+  for (let k = 16; k < bytes.length; k++)
+    assert.equal(bytes[k], 0x5a, "bytes past the active frame stay untouched");
+  reader.close(rh);
+  P.disconnect(id, handle.epoch);
   P.drop(id);
 }
 

@@ -63,7 +63,7 @@ export default class Store {
 
     ensureChangedWired();
     const initial = wireDecode<R>(
-      await window.foveaBridge.readStore<string>(path, wireEncode(fallback)),
+      await window.foveaBridge.readStore(path, wireEncode(fallback)),
     );
     const tracked = reactive(initial) as R;
 
@@ -76,6 +76,15 @@ export default class Store {
     // applying — an echo isn't a new local edit.
     let applying = false;
     let writePending = false;
+    const adopt = (value: unknown) => {
+      applying = true;
+      try {
+        replaceInPlace(tracked, value);
+        acked = snapshot(tracked) as R;
+      } finally {
+        applying = false;
+      }
+    };
     const queueWrite = () => {
       if (applying || writePending) return;
       writePending = true;
@@ -85,21 +94,21 @@ export default class Store {
         writePending = false;
         const ops: PatchOp[] = diffKeys(tracked, acked);
         if (ops.length === 0) return; // no-op edit → no patch
-        acked = snapshot(tracked) as R; // optimistic; a concurrent change reconciles below
-        void window.foveaBridge.patchStore(path, wireEncode(ops));
+        const sent = (acked = snapshot(tracked) as R);
+        window.foveaBridge.patchStore(path, wireEncode(ops)).then(
+          (merged) => {
+            if (acked === sent && !writePending) adopt(wireDecode(merged));
+          },
+          async (error) => {
+            console.error(`[store] ${key}: edit not saved, reverting:`, error);
+            adopt(wireDecode(await window.foveaBridge.readStoreOnce(path, wireEncode(fallback))));
+          },
+        );
       });
     };
     watch(() => tracked, queueWrite, { deep: true });
 
-    appliers.set(key, (value: unknown) => {
-      applying = true;
-      try {
-        replaceInPlace(tracked, value);
-        acked = snapshot(tracked) as R;
-      } finally {
-        applying = false;
-      }
-    });
+    appliers.set(key, adopt);
 
     this.registry.set(key, new WeakRef(tracked));
     this.origins.set(tracked, path);
@@ -130,7 +139,7 @@ export default class Store {
   static async read<T>(segments: string | string[], fallback: T): Promise<T> {
     const path = typeof segments === "string" ? [segments] : segments;
     return wireDecode<T>(
-      await window.foveaBridge.readStoreOnce<string>(path, wireEncode(fallback)),
+      await window.foveaBridge.readStoreOnce(path, wireEncode(fallback)),
     );
   }
 }

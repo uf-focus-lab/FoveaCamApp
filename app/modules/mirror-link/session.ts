@@ -242,8 +242,8 @@ const DEFAULT_DV = 170.0;
  *  start instant: the START must reach the MCU before it is due (a past
  *  `t_start` would join in progress and lose the exact-lateness reference). */
 
-/** Live re-upload throttle (spec §actuation): at most one `replace` per this,
- *  latest geometry wins. The node coalesces too; this keeps the wire sane. */
+/** Live restart throttle (spec §actuation): at most one lane restart per this,
+ *  latest geometry wins. */
 const REPLACE_INTERVAL_MS = 100;
 
 /** No-exposure watchdog: a run with no OK marker push for this many periods
@@ -268,8 +268,6 @@ const MISMATCH = {
   readout: "exposures closer than the sensor readout",
   flip: "exposure windows too close for reliable flipping at this frequency",
   clockLapsed: "controller clock calibration lapsed",
-  swapUnconfirmed:
-    "replacement swap unconfirmed — the mirror may run the previous edit",
 } as const;
 
 /** Physical saturation limits for the vergence DOF, in radians (the shared
@@ -436,7 +434,7 @@ export default function mirrorLinkSession(
      *  space per eye, and — calibrated — the same path and its exposed windows
      *  in wide px, all off the EXACT chain the trajectory is built from. Recomputed on every input that moves or reshapes the
      *  pattern — never per pacer tick — and, while scanning, the same inputs
-     *  re-upload the trajectory (throttled), so the re-upload rides here. */
+     *  schedule the throttled lane restart. */
     function publishScanGeometry(): void {
         if (reconcileScanProfiles()) persistPreferences("scan_profiles");
         profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
@@ -628,8 +626,8 @@ export default function mirrorLinkSession(
     let stopsPending = 0;
 
     /** FIFO mutex over the lease timing config AND the trajectory: a fast
-     *  toggle must not interleave an apply with an in-flight restore, nor a
-     *  re-upload with a restart (manual-control's idiom). */
+     *  toggle must not interleave an apply with an in-flight restore, nor two
+     *  restarts (manual-control's idiom). */
     const queueScanOp = createTriggerOpChain((e) => console.error("[mirror-link] scan op failed:", e));
 
     /** `scan_blocked` + its kind, always together: a Start refusal is
@@ -669,12 +667,6 @@ export default function mirrorLinkSession(
     const pushes = { ok: 0, timeout: 0, busy: 0, other: 0 };
 
     let latenessUs = 0;
-
-    let reuploads = 0;
-
-    let lastSwap: TrajectoryTelemetry["last_swap"] = null;
-
-    let lastOkMs = 0;
 
     /** No OK push for {@link NO_OK_PERIODS} periods of the active run — the
      *  no-OK watchdog's condition, `perf.trajectory.stalled` (see
@@ -724,9 +716,6 @@ export default function mirrorLinkSession(
     function resetRunStats(): void {
         pushes.ok = pushes.timeout = pushes.busy = pushes.other = 0;
         latenessUs = 0;
-        reuploads = 0;
-        lastSwap = null;
-        lastOkMs = 0;
         stalled = false;
         flipBase.flipped = { L: 0, R: 0 };
         flipBase.unmatched = { L: 0, R: 0 };
@@ -742,12 +731,10 @@ export default function mirrorLinkSession(
             running: scanActive && !!splitRun?.active,
             pushes: { ...pushes },
             lateness_us: latenessUs,
-            reuploads,
             flipped: { ...flipCounts.flipped },
             unmatched: { ...flipCounts.unmatched },
             skew_us: { ...flipSkewUs },
             flip_tolerance_us: flips.L || flips.R ? Number(flipToleranceNs) / 1000 : 0,
-            last_swap: lastSwap,
             stalled: scanActive && stalled,
         };
     }
@@ -773,7 +760,7 @@ export default function mirrorLinkSession(
      *  line's amber, spec §views) and one warning per run. Re-evaluated at the
      *  telemetry throttle, whose `perf` patch republishes it; the next OK push
      *  clears it at once. */
-    function watchNoOk(tick: number): void {
+    function watchNoOk(): void {
         if (scanActive && splitRun?.active) {
             const host = hostNowNs();
             const missing = SIDES.filter(side => {
@@ -1236,7 +1223,6 @@ export default function mirrorLinkSession(
                     ...(f.marker !== null && built.raw[f.marker]?.sweep ? { sweep: built.raw[f.marker]!.sweep } : {}) } };
                 if (f.status === "OK") {
                     pushes.ok++;
-                    lastOkMs = now();
                     splitLastOk[side] = hostNowNs();
                     const m = f.marker !== null ? built.spec.markers?.[f.marker] : undefined;
                     splitRun?.rebaseClock(activeController()?.clockOffsetNs ?? 0n);
@@ -1257,7 +1243,12 @@ export default function mirrorLinkSession(
                 else
                     pushes.other++;
             },
-            ended(side, state) { void queueScanOp(() => abortScanNow(`${side} scan ended: ${state === "detached" ? "controller disconnected" : state}`)); },
+            ended(side, state) {
+                void queueScanOp(async () => {
+                    if (splitRun === run)
+                        await abortScanNow(`${side} scan ended: ${state === "detached" ? "controller disconnected" : state}`);
+                });
+            },
         });
         splitRun = run;
         run.rebaseClock(c.clockOffsetNs ?? 0n);
@@ -1267,6 +1258,7 @@ export default function mirrorLinkSession(
             if (cancelled())
                 throw new Error("scan cancelled");
             scanActive = true;
+            scheduleReplace();
             runMode = s.state.scan_profiles.L.scan_mode;
             publishScanBlocked(null);
             pushRingEnabled();
@@ -1276,11 +1268,16 @@ export default function mirrorLinkSession(
         catch (e) {
             splitRun = null;
             scanActive = false;
-            activeScan = null;
-            s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
-            await applyProfileGainNow("preview");
-            if (!cancelled())
-                publishScanBlocked(`trajectory start failed: ${errorLine(e)}`, "refused");
+            try {
+                await run.stop();
+            }
+            finally {
+                activeScan = null;
+                s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
+                await applyProfileGainNow("preview");
+                if (!cancelled())
+                    publishScanBlocked(`trajectory start failed: ${errorLine(e)}`, "refused");
+            }
             return false;
         }
     }
@@ -1425,7 +1422,6 @@ export default function mirrorLinkSession(
         acceptScanProfiles(splitScanProfiles(profile));
       }
       persistPreferences();
-      if (scanActive) void queueScanOp(restartScanNow);
       publishScanGeometry();
     }
 
@@ -2700,7 +2696,7 @@ export default function mirrorLinkSession(
       if (!vergeNode) return;
       outputOf(vergeNode.step(() => vergenceStep(projection)));
       publishVergenceStatus();
-      writeBackDof(); // republishes the geometry → the idle pose + any re-upload
+      writeBackDof(); // republishes the geometry → the idle pose + any restart
     }
 
     /** Seed the integrators from the CURRENT commanded pose — ANGLES, never a
@@ -2771,114 +2767,9 @@ export default function mirrorLinkSession(
         };
       };
 
-      // Seed BEFORE engaging: `heldDof` still reads the sliders here, so the
-      // reconstruction reproduces exactly the pose the mirrors hold.
-      seedVergenceFromPose();
-
-      stripScaleFactor = effectiveScale();
-      stripSlice = createSlicePipe(
-        sliceSeam,
-        cSourceId,
-        nodeId.slice(serialC, "vergence-strip"),
-        { rect: stripRect(), maxWidth: wide.width, maxHeight: wide.height },
-      );
-      stripScale = createScalePipe(
-        scaleSeam,
-        stripSlice.pipeId,
-        nodeId.scale(stripSlice.pipeId, "match"),
-        {
-          params: { ratio: stripScaleFactor },
-          maxWidth: wide.width * 2,
-          maxHeight: wide.height * 2,
-        },
-      );
-      const g0 = needleGeometry();
-      const tile0 = foveaTileSize({
-        width: g0.base.width,
-        height: g0.base.height,
-        zoom: g0.zoom,
-        scale: stripScaleFactor,
-      });
-      const dsize0 = {
-        width: Math.max(1, Math.round(tile0.width)),
-        height: Math.max(1, Math.round(tile0.height)),
-      };
-      // The needle source is the RAW fovea CONVERT pipe (spec §needle-geometry):
-      // a homography-warped fovea has already divided by the magnification once,
-      // and the needle scaler's dsize divides again.
       const workers: Partial<Record<Side, VisionWorkerHandle>> = {};
-      for (const side of SIDES) {
-        const cam = t.leases[side].camera;
-        const src = nodeId.convert(cam.serial);
-        needleScales[side] = createScalePipe(
-          scaleSeam,
-          src,
-          nodeId.scale(src, "vergence-needle"),
-          {
-            params: { dsize: dsize0 },
-            maxWidth: cam.getFeatureInt("Width"),
-            maxHeight: cam.getFeatureInt("Height"),
-          },
-        );
-      }
-      const rgba = {
-        kind: "frame",
-        pixelFormat: "RGBA8",
-        dtype: "U8",
-      } as const;
-      const analysis = { kind: "analysis", schema: "template-match" } as const;
-      const unregister = registerGraphWiring({
-        nodes: SIDES.map((side) => ({
-          id: MATCH_IDS[side],
-          kind: "template-match",
-          owner: "win/mirror-link",
-          output: analysis,
-          transport: "worker" as const,
-        })),
-        edges: SIDES.flatMap((side) => [
-          {
-            from: needleScales[side]!.pipeId,
-            to: MATCH_IDS[side],
-            port: "needle",
-            type: rgba,
-          },
-          {
-            from: stripScale!.pipeId,
-            to: MATCH_IDS[side],
-            port: "haystack",
-            type: rgba,
-          },
-        ]),
-      });
-      for (const side of SIDES)
-        workers[side] = createVisionWorker(
-          {
-            pipes: [
-              connect("needle", needleScales[side]!.pipeId),
-              connect("haystack", stripScale.pipeId),
-            ],
-            // No debugger window in this app — the correlation heatmap is never
-            // consumed, so it is never computed.
-            params: { kind: "template-match", emitHeatmap: false },
-            meterName: MATCH_IDS[side],
-          },
-          (r) => onMatch(side, r),
-        );
-      vergeNode = createPidNode<SlewPair>({
-        id: nodeId.win("mirror-link", "pid"),
-        kind: "pid",
-        owner: "win/mirror-link",
-        inputs: [
-          { from: MATCH_IDS.L, port: "l" },
-          { from: MATCH_IDS.R, port: "r" },
-        ],
-        // Its output is the CENTER pose the "mirror-link" position input (and,
-        // scanning, the trajectory) is built around.
-        outputs: [{ to: nodeId.controller(), port: "mirror-link" }],
-        controllers: { pan, verge, v_shift },
-      });
-
-      vergenceNode = {
+      let unregister = () => {};
+      const node = {
         dispose() {
           // Stop reading BEFORE the consumer gate drops (FIFO teardown).
           for (const side of SIDES) {
@@ -2899,6 +2790,118 @@ export default function mirrorLinkSession(
           stripSlice = null;
         },
       };
+      vergenceNode = node;
+      try {
+        // Seed BEFORE engaging: `heldDof` still reads the sliders here, so the
+        // reconstruction reproduces exactly the pose the mirrors hold.
+        seedVergenceFromPose();
+
+        stripScaleFactor = effectiveScale();
+        stripSlice = createSlicePipe(
+          sliceSeam,
+          cSourceId,
+          nodeId.slice(serialC, "vergence-strip"),
+          { rect: stripRect(), maxWidth: wide.width, maxHeight: wide.height },
+        );
+        stripScale = createScalePipe(
+          scaleSeam,
+          stripSlice.pipeId,
+          nodeId.scale(stripSlice.pipeId, "match"),
+          {
+            params: { ratio: stripScaleFactor },
+            maxWidth: wide.width * 2,
+            maxHeight: wide.height * 2,
+          },
+        );
+        const g0 = needleGeometry();
+        const tile0 = foveaTileSize({
+          width: g0.base.width,
+          height: g0.base.height,
+          zoom: g0.zoom,
+          scale: stripScaleFactor,
+        });
+        const dsize0 = {
+          width: Math.max(1, Math.round(tile0.width)),
+          height: Math.max(1, Math.round(tile0.height)),
+        };
+        // The needle source is the RAW fovea CONVERT pipe (spec §needle-geometry):
+        // a homography-warped fovea has already divided by the magnification once,
+        // and the needle scaler's dsize divides again.
+        for (const side of SIDES) {
+          const cam = t.leases[side].camera;
+          const src = nodeId.convert(cam.serial);
+          needleScales[side] = createScalePipe(
+            scaleSeam,
+            src,
+            nodeId.scale(src, "vergence-needle"),
+            {
+              params: { dsize: dsize0 },
+              maxWidth: cam.getFeatureInt("Width"),
+              maxHeight: cam.getFeatureInt("Height"),
+            },
+          );
+        }
+        const rgba = {
+          kind: "frame",
+          pixelFormat: "RGBA8",
+          dtype: "U8",
+        } as const;
+        const analysis = { kind: "analysis", schema: "template-match" } as const;
+        unregister = registerGraphWiring({
+          nodes: SIDES.map((side) => ({
+            id: MATCH_IDS[side],
+            kind: "template-match",
+            owner: "win/mirror-link",
+            output: analysis,
+            transport: "worker" as const,
+          })),
+          edges: SIDES.flatMap((side) => [
+            {
+              from: needleScales[side]!.pipeId,
+              to: MATCH_IDS[side],
+              port: "needle",
+              type: rgba,
+            },
+            {
+              from: stripScale!.pipeId,
+              to: MATCH_IDS[side],
+              port: "haystack",
+              type: rgba,
+            },
+          ]),
+        });
+        for (const side of SIDES)
+          workers[side] = createVisionWorker(
+            {
+              pipes: [
+                connect("needle", needleScales[side]!.pipeId),
+                connect("haystack", stripScale.pipeId),
+              ],
+              // No debugger window in this app — the correlation heatmap is never
+              // consumed, so it is never computed.
+              params: { kind: "template-match", emitHeatmap: false },
+              meterName: MATCH_IDS[side],
+            },
+            (r) => onMatch(side, r),
+          );
+        vergeNode = createPidNode<SlewPair>({
+          id: nodeId.win("mirror-link", "pid"),
+          kind: "pid",
+          owner: "win/mirror-link",
+          inputs: [
+            { from: MATCH_IDS.L, port: "l" },
+            { from: MATCH_IDS.R, port: "r" },
+          ],
+          // Its output is the CENTER pose the "mirror-link" position input (and,
+          // scanning, the trajectory) is built around.
+          outputs: [{ to: nodeId.controller(), port: "mirror-link" }],
+          controllers: { pan, verge, v_shift },
+        });
+      } catch (e) {
+        vergenceNode = null;
+        node.dispose();
+        throw e;
+      }
       vergenceEngaged = true;
       vergenceOwner = owner;
       lastVergeStep = now();
@@ -3010,7 +3013,10 @@ export default function mirrorLinkSession(
       ]);
 
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s), releaseLeases); // drains LAST
+      const t = await scope.use(() => acquireTriple(s, scope.signal), leased => {
+        if (triple === leased) triple = null;
+        releaseLeases(leased);
+      }); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       triple = t;
       const [maxL, maxR] = await Promise.all(SIDES.map(side => probeScanMaxRate(side, t.leases[side])));
@@ -3065,6 +3071,10 @@ export default function mirrorLinkSession(
       });
       gainAllowed = true;
       rectifyAllowed = true;
+      scope.defer(() => {
+        gainAllowed = false;
+        rectifyAllowed = false;
+      });
       monitor.done("lease");
 
       // Gain override (spec §gain): snapshot both eyes, publish the shared
@@ -3077,6 +3087,7 @@ export default function mirrorLinkSession(
         const snap = safeGain(() => snapshotGain(t.leases[side].camera), null);
         if (snap) gainSnapshots[side] = snap;
       }
+      scope.defer(() => queueScanOp(restoreGainNow));
       for (const side of SIDES)
         eyeGainRanges[side] = safeGain(() => t.leases[side].camera.gain_range, ZERO_RANGE);
       gainRange = intersectRanges(eyeGainRanges.L, eyeGainRanges.R);
@@ -3098,6 +3109,7 @@ export default function mirrorLinkSession(
       // A fresh profile using the current gain need not disable auto gain.
       if (SIDES.some(side => validGain(profiles[side].preview_gain) && profiles[side].preview_gain !== seeds[side]))
         await queueScanOp(() => applyProfileGainNow("preview"));
+      if (scope.cancelled) return;
       // Save the preview preferences with their requested frequencies before
       // constraining the live profiles to the cameras leased for this session.
       reconcileScanProfiles();
@@ -3280,58 +3292,6 @@ export default function mirrorLinkSession(
           lastActuateMs = actuateMs;
         },
       });
-      scanAllowed = true;
-      publishScanGeometry();
-      // Idle slews the commanded pose toward the center with the shared
-      // first-order smoother (`@lib/slew`); the slew resumes from the last idle
-      // pose once a scan stops. The 1 ms tick is kept because its gap IS the
-      // stall meter (`perf.tickGapMs`).
-      let commanded: SlewPair | null = null;
-      let lastPaceAt = 0;
-      stopActuation = startPacer(1, () => {
-        const tick = now();
-        const dt = lastPaceAt > 0 ? tick - lastPaceAt : 1;
-        if (lastPaceAt > 0) tickGapMsStats.push(dt);
-        lastPaceAt = tick;
-        if (!scanActive) {
-          const goal = centerVolts();
-          commanded = commanded
-            ? slewStep(commanded, goal, dt).pose
-            : { l: { ...goal.l }, r: { ...goal.r } };
-          const p = posInput!.update({ left: commanded.l, right: commanded.r });
-          volts.L = p.left;
-          volts.R = p.right;
-          actuateMsStats.push(lastActuateMs);
-        }
-        if (tick - lastVoltEmit >= VOLT_TELEMETRY_INTERVAL_MS) {
-          lastVoltEmit = tick;
-          if (scanActive) {
-            probeFlips(tick);
-            watchNoOk(tick);
-            watchClock();
-          }
-          // Per-eye markers come from the CENTER pose (shift included), not
-          // the instantaneous scan pose — they show where each fovea is aimed.
-          // The published `volt` is that same center pose while scanning (the
-          // MCU owns the pattern; the path itself is drawn from `scan_path`).
-          const c = centerVolts();
-          s.telemetry({
-            volt: scanActive
-              ? { L: { ...c.l }, R: { ...c.r } }
-              : { L: volts.L, R: volts.R },
-            L_PX: projectPx("L", c.l),
-            R_PX: projectPx("R", c.r),
-            perf: perfTelemetry(),
-          });
-          actuateMsStats.resetMax();
-          tickGapMsStats.resetMax();
-        }
-      });
-
-      // --- teardown (LIFO — the LAST registered drains FIRST; spec §teardown)
-      // Drain order: (1) stop the scan, (2) stop the pacer + close the idle
-      // position input, (3) drop the triple — then the earlier registrations
-      // (capture, recording, vergence, pipes, leases).
       scope.defer(() => {
         // (3) After both below: nothing reads the triple any more.
         triple = null;
@@ -3346,6 +3306,10 @@ export default function mirrorLinkSession(
         void posInput?.close();
         posInput = null;
       });
+      // --- teardown (LIFO — the LAST registered drains FIRST; spec §teardown)
+      // Drain order: (1) stop the scan, (2) stop the pacer + close the idle
+      // position input, (3) drop the triple — then the earlier registrations
+      // (capture, recording, vergence, pipes, leases).
       scope.defer(async () => {
         // (1) FIRST: no queued start may arm or START any more, then stop the
         // scan while the leases and the idle position input are still live —
@@ -3389,6 +3353,54 @@ export default function mirrorLinkSession(
             await restoreGainNow();
           }
         });
+      });
+
+      scanAllowed = true;
+      publishScanGeometry();
+      // Idle slews the commanded pose toward the center with the shared
+      // first-order smoother (`@lib/slew`); the slew resumes from the last idle
+      // pose once a scan stops. The 1 ms tick is kept because its gap IS the
+      // stall meter (`perf.tickGapMs`).
+      let commanded: SlewPair | null = null;
+      let lastPaceAt = 0;
+      stopActuation = startPacer(1, () => {
+        const tick = now();
+        const dt = lastPaceAt > 0 ? tick - lastPaceAt : 1;
+        if (lastPaceAt > 0) tickGapMsStats.push(dt);
+        lastPaceAt = tick;
+        if (!scanActive) {
+          const goal = centerVolts();
+          commanded = commanded
+            ? slewStep(commanded, goal, dt).pose
+            : { l: { ...goal.l }, r: { ...goal.r } };
+          const p = posInput!.update({ left: commanded.l, right: commanded.r });
+          volts.L = p.left;
+          volts.R = p.right;
+          actuateMsStats.push(lastActuateMs);
+        }
+        if (tick - lastVoltEmit >= VOLT_TELEMETRY_INTERVAL_MS) {
+          lastVoltEmit = tick;
+          if (scanActive) {
+            probeFlips(tick);
+            watchNoOk();
+            watchClock();
+          }
+          // Per-eye markers come from the CENTER pose (shift included), not
+          // the instantaneous scan pose — they show where each fovea is aimed.
+          // The published `volt` is that same center pose while scanning (the
+          // MCU owns the pattern; the path itself is drawn from `scan_path`).
+          const c = centerVolts();
+          s.telemetry({
+            volt: scanActive
+              ? { L: { ...c.l }, R: { ...c.r } }
+              : { L: volts.L, R: volts.R },
+            L_PX: projectPx("L", c.l),
+            R_PX: projectPx("R", c.r),
+            perf: perfTelemetry(),
+          });
+          actuateMsStats.resetMax();
+          tickGapMsStats.resetMax();
+        }
       });
 
       monitor.done("controller");
@@ -3441,7 +3453,7 @@ export default function mirrorLinkSession(
       watch: {
         // Everything that moves or reshapes the commanded pattern republishes
         // the drawn geometry (the pacer never does — spec §views), which while
-        // scanning also re-uploads the trajectory (spec §actuation). Verge and Shift
+        // scanning also restarts the changed lanes (spec §actuation). Verge and Shift
         // ARE the loop's DOF: while engaged a MANUAL write re-seeds that
         // controller (the write-back's own values compare equal and no-op).
         verge() {
@@ -3482,8 +3494,8 @@ export default function mirrorLinkSession(
           persistPreferences("auto_vergence_timeout_s");
         },
         // Pattern SHAPE (spec §scan-patterns): live while scanning — the drawn
-        // geometry republishes and the trajectory re-uploads phase-continuously
-        // (throttled). Out-of-range values are clamped and written back, so the
+        // geometry republishes and the changed lanes restart against the run's
+        // reference phase (throttled). Out-of-range values are clamped and written back, so the
         // pane never shows a value the scan does not run (a server write fires
         // no watch — the republish below covers it).
         scan_amp(v) {
@@ -3601,7 +3613,6 @@ export default function mirrorLinkSession(
           publishScanGeometry();
         },
         // Shared epoch: keep all exposure windows on the same mirror path.
-        // Firmware cannot shift the epoch via replace, so restart the schedule.
         scan_exposure_delay_us(v) {
           const delay = normalizeExposureDelayUs(v);
           if (delay !== v) s.setState("scan_exposure_delay_us", delay);
@@ -3613,12 +3624,8 @@ export default function mirrorLinkSession(
           if (p !== v) s.setState("scan_phase", p);
           persistPreferences("scan_phase");
           if (reconcileScanProfiles()) persistPreferences("scan_profiles");
-          if (scanActive) void queueScanOp(restartScanNow);
+          scheduleReplace();
         },
-        // A PERIOD change (frequency, or the pattern family — the triangle runs
-        // 2T, the sawtooth's retrace splits T): replace cannot swap it, so the
-        // op chain restarts the run. A change made while a start is awaiting is
-        // reconciled at its commit point (`reconcileRun`).
         scan_synced(synced) {
           syncScanProfiles(synced, "L");
         },
@@ -3640,7 +3647,6 @@ export default function mirrorLinkSession(
           if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
           acceptScanProfiles(normalized);
           persistPreferences();
-          if (scanActive) void queueScanOp(restartScanNow);
           publishScanGeometry();
         },
         scan_hz(v) {
@@ -3650,12 +3656,10 @@ export default function mirrorLinkSession(
           if (hz !== v) s.setState("scan_hz", hz);
           publishScanGeometry();
           persistPreferences("scan_hz");
-          if (scanActive) void queueScanOp(restartScanNow);
         },
         scan_mode(m) {
           if (!isScanMode(m)) s.setState("scan_mode", "ellipse");
           persistPreferences("scan_mode");
-          if (scanActive) void queueScanOp(restartScanNow);
           publishScanGeometry();
         },
         // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a

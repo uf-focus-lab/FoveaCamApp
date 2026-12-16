@@ -19,7 +19,7 @@ watch(
   () => props.points.output,
   (o) => {
     const { select } = props;
-    if (select && Array.isArray(o) && select in o) return;
+    if (select != null && Array.isArray(o) && select in o) return;
     emit("update:select", null);
   },
 );
@@ -35,10 +35,12 @@ function getUnit(i: number) {
     class="point-list"
     v-if="Array.isArray(points.output) && points.output.length > 0"
   >
-    <div
+    <button
       v-for="(p, i) in points"
+      type="button"
       class="point-entry"
-      :class="{ selected: select && i === select }"
+      :class="{ selected: i === select }"
+      :aria-pressed="i === select"
       :key="i"
       @click="emit('update:select', select !== i ? i : null)"
       @mouseenter="emit('update:hover', i)"
@@ -48,7 +50,7 @@ function getUnit(i: number) {
       <pre class="coordinates">{{
         p.map((v, j) => Scale.pm(v, 2, getUnit(j))).join(", ")
       }}</pre>
-    </div>
+    </button>
   </div>
   <div
     v-else-if="error"
@@ -77,6 +79,12 @@ function getUnit(i: number) {
 }
 .point-entry {
   width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
   display: flex;
   flex-direction: row;
   align-items: center;

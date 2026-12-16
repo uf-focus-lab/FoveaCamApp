@@ -41,8 +41,11 @@ issues both STOPs before waiting for either drain; old marker identity and DAC o
 remain valid until completion. There is no separate synchronized execution path or
 MirrorLink atomic-swap path.
 
-The sections below record the **historical** original single-table/atomic-swap design and
-bench investigations. They do not override the current spec's lifecycle or interfaces.
+::: details History: original single-table design and review rounds (2026-10)
+
+These notes record the original single-table/atomic-swap design and its bench
+investigations. They name code that has since been removed (the orbit brick,
+trajectory `replace`, the dual-range slider) and do not override the current spec.
 
 ## What the owner asked for (2026-10-23)
 
@@ -789,3 +792,5 @@ the controller's allocator); the forced restart runs inline on the op chain;
   no mirror history (the ParamRing holds the newest sample). Views bind
   `flip ?? rectify ?? raw`; the ring reader follows the views; the triangle's
   flip bricks chain on the rectify pipe. Capture stays RAW.
+
+:::

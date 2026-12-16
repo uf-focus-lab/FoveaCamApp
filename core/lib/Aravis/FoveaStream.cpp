@@ -94,6 +94,8 @@ FN(attachFoveaPipe) {
         undistorted = true;
       } else if (auto conv = findConverter(srcId)) {
         source = conv; // raw crop of the converted stream
+      } else if (auto test = findTestSource(srcId)) {
+        source = test;
       } else {
         JS_THROW(Error,
                  "attachFoveaPipe: no undistort/convert brick on pipe " + srcId,

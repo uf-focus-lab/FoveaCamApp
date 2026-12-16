@@ -72,7 +72,12 @@ export function advertiseCameraPipe(
 ): string {
   const spec = cameraPipeSpec(camera);
   seam.advertise(spec);
-  seam.attach(camera as Camera, spec.id);
+  try {
+    seam.attach(camera as Camera, spec.id);
+  } catch (e) {
+    seam.unadvertise(spec.id);
+    throw e;
+  }
   return spec.id;
 }
 
@@ -120,6 +125,17 @@ const closing = new Set<Promise<void>>();
 // one's acquisition stop and every config write bounces off TLParamsLocked
 // with USB3Vision access-denied.
 const closingBySerial = new Map<string, Promise<void>>();
+// Discovery (hardware gate → pending close → Camera.list → register) runs one
+// pass at a time, so two acquisitions of one serial never both open it.
+let discovery: Promise<unknown> = Promise.resolve();
+// Set by `closeRegistry` at process end: no camera opens after it.
+let closed = false;
+
+function discover<T>(pass: () => Promise<T>): Promise<T> {
+  const run = discovery.then(pass);
+  discovery = run.catch(() => {});
+  return run;
+}
 
 /** Await any in-flight close of `serial`'s previous handle. */
 async function awaitPendingClose(serial: string): Promise<void> {
@@ -134,7 +150,7 @@ async function awaitPendingClose(serial: string): Promise<void> {
 function closeShared(s: Shared): Promise<void> {
   if (s.closed) return Promise.resolve();
   s.closed = true;
-  shared.delete(s.serial);
+  if (shared.get(s.serial) === s) shared.delete(s.serial);
   // Detach B's native producer + un-advertise the pipe (renderer
   // consumers see CLOSED and disconnect).
   if (s.pipeId && pipeSeam) {
@@ -161,10 +177,20 @@ function closeShared(s: Shared): Promise<void> {
  * devices back to a renderer module that still opens cameras directly
  * (non-migrated calibrate-* / manual-control): cameras are exclusive per OS
  * process, so the orchestrator must fully let go before the renderer can claim
- * them, not just have *started* letting go.
+ * them, not just have *started* letting go. Open cameras close before a
+ * pending discovery pass settles; whatever that pass opened closes after it.
  */
 export async function releaseAll(): Promise<void> {
-  await Promise.all([...shared.values()].map(closeShared).concat([...closing]));
+  const closeAll = () => Promise.all([...shared.values()].map(closeShared).concat([...closing]));
+  await closeAll();
+  await discovery;
+  await closeAll();
+}
+
+/** Process end: refuse every later open, then release everything. */
+export function closeRegistry(): Promise<void> {
+  closed = true;
+  return releaseAll();
 }
 
 /**
@@ -179,14 +205,27 @@ export async function releaseAll(): Promise<void> {
  */
 export async function retryUntil<T>(
   attempt: () => Promise<T | null>,
-  { timeoutMs = 5000, intervalMs = 500 }: { timeoutMs?: number; intervalMs?: number } = {},
+  {
+    timeoutMs = 5000,
+    intervalMs = 500,
+    signal,
+  }: { timeoutMs?: number; intervalMs?: number; signal?: AbortSignal } = {},
 ): Promise<T | null> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    if (signal?.aborted) return null;
     const result = await attempt();
     if (result) return result;
-    if (Date.now() >= deadline) return null;
-    await new Promise((r) => setTimeout(r, intervalMs));
+    if (Date.now() >= deadline || signal?.aborted) return null;
+    await new Promise<void>((r) => {
+      const timer = setTimeout(done, intervalMs);
+      function done(): void {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        r();
+      }
+      signal?.addEventListener("abort", done);
+    });
   }
 }
 
@@ -202,9 +241,6 @@ async function registerShared(camera: Camera): Promise<Shared> {
   } catch {
     // trigger features unavailable — the camera is free-run already
   }
-  await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
-    serial: camera.serial,
-  });
   // Unified time: clock calibration is owned by the native hardware-owner
   // THREAD (initial at device init + incremental drift) — NO JS latch driver
   // runs here: two latch drivers interleaving corrupt each other's
@@ -217,12 +253,50 @@ async function registerShared(camera: Camera): Promise<Shared> {
     refs: 0,
     closed: false,
   };
+  try {
+    await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
+      serial: camera.serial,
+    });
+    // Advertise the `camera:<serial>` RGBA8 pipe + attach B's native
+    // `CaptureSink` (produce-while-leased). Skipped when the seam
+    // isn't wired (vitest / view-tap-only) — the JS vision path still works.
+    if (pipeSeam) s.pipeId = advertiseCameraPipe(pipeSeam, camera);
+  } catch (e) {
+    await closeShared(s);
+    throw e;
+  }
   shared.set(camera.serial, s);
-  // Advertise the `camera:<serial>` RGBA8 pipe + attach B's native
-  // `CaptureSink` (produce-while-leased). Skipped when the seam
-  // isn't wired (vitest / view-tap-only) — the JS vision path still works.
-  if (pipeSeam) s.pipeId = advertiseCameraPipe(pipeSeam, camera);
   return s;
+}
+
+/** Open and register `wanted` serials not yet shared, in one discovery pass.
+ *  A failure closes everything this pass opened. */
+function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promise<void> {
+  return discover(async () => {
+    if (closed || [...wanted].every((serial) => shared.has(serial))) return;
+    // Disposable-orchestrator gate: defer opening the exclusive device until
+    // main confirms the previous hardware instance released it. No-op once
+    // cleared / while the gate is disarmed (unit tests).
+    await awaitHardwareClear();
+    // Let any mid-release previous handles settle before reopening (see
+    // `closingBySerial`) — an in-process reopen doesn't fail like a
+    // cross-process one, it "succeeds" onto a still-locked device.
+    await Promise.all([...wanted].map(awaitPendingClose));
+    const { Camera } = await import("core/Aravis");
+    const cameras = await timeSpan("camera.enumerate", () => Camera.list(), meta);
+    const registered: Shared[] = [];
+    try {
+      while (cameras.length) {
+        const camera = cameras.shift()!;
+        if (closed || shared.has(camera.serial) || !wanted.has(camera.serial)) camera.release();
+        else registered.push(await registerShared(camera));
+      }
+    } catch (e) {
+      for (const camera of cameras) camera.release();
+      await Promise.all(registered.filter((r) => r.refs === 0).map(closeShared));
+      throw e;
+    }
+  });
 }
 
 /**
@@ -230,26 +304,15 @@ async function registerShared(camera: Camera): Promise<Shared> {
  * first lease. Returns `null` if the camera is not connected.
  */
 export async function acquire(serial: string): Promise<CameraLease | null> {
-  let s = shared.get(serial);
-  if (!s) {
-    // Disposable-orchestrator gate: defer opening the exclusive
-    // device until main confirms the previous hardware instance released it.
-    // No-op once cleared / while the gate is disarmed (unit tests).
-    await awaitHardwareClear();
-    await awaitPendingClose(serial);
-    const { Camera } = await import("core/Aravis");
-    const cameras = await timeSpan("camera.enumerate", () => Camera.list(), { serial });
-    const camera = cameras.find((c) => c.serial === serial) ?? null;
-    for (const c of cameras) if (c !== camera) c.release();
-    if (!camera) return null;
-    s = await registerShared(camera);
-  }
+  if (!shared.has(serial)) await openMissing(new Set([serial]), { serial });
+  const s = shared.get(serial);
+  if (!s || closed) return null;
   s.refs++;
 
   let released = false;
   const lease: CameraLease = {
     get camera() {
-      return s!.camera;
+      return s.camera;
     },
     async reconfigure(mutate) {
       // No JS preview loop to pause — mutate the shared
@@ -259,8 +322,8 @@ export async function acquire(serial: string): Promise<CameraLease | null> {
     release() {
       if (released) return;
       released = true;
-      if (--s!.refs > 0) return;
-      void closeShared(s!);
+      if (--s.refs > 0) return;
+      void closeShared(s);
     },
   };
   return lease;
@@ -277,33 +340,17 @@ export async function acquire(serial: string): Promise<CameraLease | null> {
 export async function acquireMany(
   serials: string[],
 ): Promise<Map<string, CameraLease>> {
-  if (serials.some((serial) => !shared.has(serial))) {
-    // Disposable-orchestrator gate — see `acquire`.
-    await awaitHardwareClear();
-    // Let any mid-release previous handles settle before reopening (see
-    // `closingBySerial`) — an in-process reopen doesn't fail like a
-    // cross-process one, it "succeeds" onto a still-locked device.
-    await Promise.all(serials.map(awaitPendingClose));
-    const wanted = new Set(serials);
-    const { Camera } = await import("core/Aravis");
-    const cameras = await timeSpan("camera.enumerate", () => Camera.list(), {
-      wanted: serials.length,
-    });
-    for (const camera of cameras) {
-      if (shared.has(camera.serial) || !wanted.has(camera.serial)) {
-        camera.release();
-        continue;
-      }
-      await registerShared(camera);
-    }
-  }
+  if (serials.some((serial) => !shared.has(serial)))
+    await openMissing(new Set(serials), { wanted: serials.length });
   const leased = new Map<string, CameraLease>();
-  for (const serial of serials) {
-    // Every wanted, connected serial is now in `shared` (either already, or
-    // just registered above) — this hits `acquire()`'s fast path, no further
-    // `Camera.list()` calls.
-    const lease = await acquire(serial);
-    if (lease) leased.set(serial, lease);
+  try {
+    for (const serial of serials) {
+      const lease = await acquire(serial);
+      if (lease) leased.set(serial, lease);
+    }
+  } catch (e) {
+    for (const lease of leased.values()) lease.release();
+    throw e;
   }
   return leased;
 }

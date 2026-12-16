@@ -12,8 +12,7 @@
 // `kind` lets ONE session own more than one such window at a time:
 //   - `debugger`       — the module's `Debugger.vue` (e.g. disparity-scope's
 //                        match strip + correlation heatmaps)
-//   - `capture`        — the module's capture-preview component (previews +
-//                        SaveControls/SaveReport)
+//   - `capture`        — the shared capture preview, for any session
 // The window dedupe key is `debug:<session>:<kind>` (see WindowManager.
 // toggleDebug), so a session's debugger and capture-preview windows coexist.
 
@@ -50,31 +49,14 @@ function capturePreviewFor(session: string): Loader {
   };
 }
 
-/** Every app that composes the capture helper — registers a
- *  `(session, "capture")` preview window, so AppWindow's camera icon toggles it. */
-const CAPTURE_SESSIONS = [
-  "manual-control",
-  "mirror-link",
-  "multi-fovea",
-  "disparity-scope",
-  "calibrate-drift",
-  "calibrate-distortion",
-  "calibrate-extrinsic",
-  "calibrate-intrinsic",
-] as const;
-
 /** The module-component kinds a `debug`-class window can host. Add a new kind
  *  here + a `<kind>Title` entry below + a per-session loader in `registries`. */
 export type DebugKind = "debugger" | "capture" | "decoder-left" | "decoder-right" | "gallery";
 
-const registries: Record<DebugKind, Record<string, Loader>> = {
+const registries: Record<Exclude<DebugKind, "capture">, Record<string, Loader>> = {
   debugger: {
     "disparity-scope": () => import("@modules/disparity-scope/Debugger.vue"),
   },
-  // Capture-preview windows: the SHARED preview component, session-baked per app.
-  capture: Object.fromEntries(
-    CAPTURE_SESSIONS.map((session) => [session, capturePreviewFor(session)]),
-  ) as Record<string, Loader>,
   "decoder-left": { "mirror-link": decoderInspectorFor("L") },
   "decoder-right": { "mirror-link": decoderInspectorFor("R") },
   gallery: { "multi-fovea": () => import("@modules/multi-fovea/TargetGallery.vue") },
@@ -105,6 +87,7 @@ export function asDebugKind(kind: string | undefined | null): DebugKind {
 }
 
 export function debugLoaderFor(kind: DebugKind, session: string): Loader | null {
+  if (kind === "capture") return capturePreviewFor(session);
   return registries[kind]?.[session] ?? null;
 }
 

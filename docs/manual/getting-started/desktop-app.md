@@ -74,7 +74,7 @@ The overlay clears itself once start-up finishes. If it lingers, hover over it: 
 
 ### Crash banner
 
-If the background engine stops unexpectedly, a red crash banner appears near the bottom of the window. FoveaCam Duo runs a cleanup worker that attempts to stop camera acquisition and disable the MEMS controller. The worker can time out, so verify the rig is idle before handling it or restarting the session. Then click **Reopen app** to reload the window and reconnect.
+If the background engine stops unexpectedly, a red crash banner (**Orchestrator crashed**) appears near the bottom of the window. FoveaCam Duo runs a cleanup worker that attempts to stop camera acquisition and disable the MEMS controller. If it cannot confirm the mirrors are off, a **Hardware not disarmed** dialog appears; verify the rig is idle before continuing. Then click **Reopen app**: the app window and its session are replaced in place and reconnect once the cleanup has finished. If the reopen fails, the button shows a warning; hover it for the reason.
 
 The banner also carries a collapsed **Diagnostics** section (click to expand). It shows the last lines of the engine's output in a scrollable box and, when available, a **Log** and a **Dump** row — each a **Reveal in Finder** button that opens the saved crash log (or native minidump) in your file browser. These files live under the app's data folder (`crash-logs/` and `crash-dumps/`); attach them when reporting a problem.
 

@@ -111,6 +111,17 @@ calibration window's marker spacing live. The resolution order lives in the shar
 `resolveBaseline` (triple > legacy app > 200) so renderers and orchestrator agree by
 construction. Vue-importing → renderer-only; do NOT import from a session.ts.
 
+## Drift calibration {#drift}
+
+Source: `app/modules/calibrate-drift/session.ts`
+
+Calibrate-drift builds its own drift-free conversions
+(`useCoordinateConversions({ ...inputs, config: {} })`), so the derived drift does not depend
+on the stored one: derived drift = center angle − raw fovea angle, and the servo origin is
+`raw.A2V(r − saved)`. With the mirrors exactly on the markers, Update re-derives the stored
+drift. Update writes only `drift_l`/`drift_r` with a key-level store-hub `update`, so other
+keys of the triple document survive.
+
 ## Marker-projection geometry {#projection-geom}
 
 Source: `app/lib/projection-geom.ts`

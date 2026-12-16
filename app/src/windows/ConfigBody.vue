@@ -440,8 +440,8 @@ async function refreshNicknames(): Promise<void> {
 /** Persist a full record doc (whole-doc replace through main; wire-encoded —
  *  record datasets may carry Mats whose attached props structured clone
  *  strips, see store-codec wire framing). */
-function writeRecord(rec: CalibrationRecord): Promise<void> {
-  return window.foveaBridge.patchStore(
+async function writeRecord(rec: CalibrationRecord): Promise<void> {
+  await window.foveaBridge.patchStore(
     [recordStore(rec.inner.kind), rec.id],
     wireEncode([{ replace: rec }]),
   );
@@ -519,18 +519,14 @@ async function aggregateSelected(): Promise<void> {
 }
 
 async function exportRecord(rec: CalibrationRecord): Promise<void> {
-  const path = await window.foveaBridge.showJsonSaveDialog(`calibration-${rec.id.slice(0, 8)}`);
-  if (!path) return;
   const file = buildRecordExport(rec, new Date().toISOString());
-  await window.foveaBridge.writeTextFile(path, JSON.stringify(file, null, 2));
-  notify("Record exported.");
+  const text = JSON.stringify(file, null, 2);
+  if (await window.foveaBridge.exportJson(`calibration-${rec.id.slice(0, 8)}`, text)) notify("Record exported.");
 }
 
 async function importRecordFile(): Promise<void> {
   if (!selectedTripleKey.value) return;
-  const path = await window.foveaBridge.showJsonOpenDialog();
-  if (!path) return;
-  const text = await window.foveaBridge.readTextFile(path);
+  const text = await window.foveaBridge.importJson();
   if (!text) return;
   let file: RecordExportFile;
   try {
@@ -594,17 +590,13 @@ async function exportDevice(): Promise<void> {
     sourceTripleHash: selectedTripleKey.value,
   });
   const name = `device-${nicknames.value[selectedTripleKey.value] || selectedTripleKey.value.slice(0, 8)}`;
-  const path = await window.foveaBridge.showJsonSaveDialog(name.replace(/\s+/g, "-"));
-  if (!path) return;
-  await window.foveaBridge.writeTextFile(path, JSON.stringify(bundle, null, 2));
-  notify("Device config exported (with associated records).");
+  if (await window.foveaBridge.exportJson(name.replace(/\s+/g, "-"), JSON.stringify(bundle, null, 2)))
+    notify("Device config exported (with associated records).");
 }
 
 async function importDevice(): Promise<void> {
   if (!selectedTripleKey.value) return;
-  const path = await window.foveaBridge.showJsonOpenDialog();
-  if (!path) return;
-  const text = await window.foveaBridge.readTextFile(path);
+  const text = await window.foveaBridge.importJson();
   if (!text) return;
   let bundle: DeviceExportFile;
   try {

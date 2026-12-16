@@ -123,9 +123,9 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
   ): Promise<unknown> {
     const doc = docFor(segments);
     return enqueue(doc, async () => {
+      await fs.write(asArray(segments), value);
       doc.value = value;
       doc.loaded = true;
-      await fs.write(asArray(segments), value);
       counts.writes++;
       notify(doc, value, except);
       return value;
@@ -144,8 +144,8 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
         doc.loaded = true;
       }
       const value = { ...(doc.value as Record<string, unknown>), ...patch };
-      doc.value = value;
       await fs.write(asArray(segments), value);
+      doc.value = value;
       counts.updates++;
       notify(doc, value, except);
       return value;
@@ -164,8 +164,8 @@ export function createStoreAuthority(fs: StoreFsBackend): StoreAuthority {
         doc.loaded = true;
       }
       const value = applyOps(doc.value, ops);
-      doc.value = value;
       await fs.write(asArray(segments), value);
+      doc.value = value;
       counts.writes++;
       notify(doc, value, except);
       return value;

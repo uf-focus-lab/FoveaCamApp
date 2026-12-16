@@ -4,8 +4,8 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
-  Shared capture-preview window body: the capture previews +
-  SaveControls/SaveReport, parameterized by session name. A `debug`-class
+  Shared capture-preview window body: the capture previews + SaveControls,
+  parameterized by session name. A `debug`-class
   window (`kind: "capture"`) the camera icon toggles, mounted full-window by
   DebugWindow.
 
@@ -28,7 +28,6 @@ import type { FramePayload } from "@lib/orchestrator/protocol";
 import { captureContract } from "./contract";
 import Capture from "./index";
 import SaveControls from "./SaveControls.vue";
-import SaveReport from "./SaveReport.vue";
 import PreviewMeta from "./preview-meta/index.vue";
 import PreviewImage from "./preview-image/index.vue";
 import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
@@ -192,13 +191,10 @@ function save(directory: string, sequence: string, img_format: string) {
       @exit="discard"
       :data_ready="data_ready"
       :png16="png16"
-      :save_state="save_state !== null || discarding"
+      :saving="save_state !== null"
+      :locked="discarding"
     />
-    <HorizontalDivision
-      :division="0.2"
-      class="content"
-      v-if="save_state === null"
-    >
+    <HorizontalDivision :division="0.2" class="content">
       <template #left>
         <div class="meta-container">
           <PreviewMeta
@@ -220,7 +216,6 @@ function save(directory: string, sequence: string, img_format: string) {
         </div>
       </template>
     </HorizontalDivision>
-    <SaveReport v-else :state="save_state" @exit="close" />
   </div>
 </template>
 

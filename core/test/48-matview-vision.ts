@@ -180,6 +180,16 @@ const W = 320, H = 240;
     }
   assert.deepEqual({ bx, by }, { bx: NX, by: NY }, "template found at planted origin");
   assert(best < 1e-6, "planted match is exact");
+  // A featureless needle has no correlation peak: CCOEFF_NORMED scores it 0
+  // everywhere instead of a perfect match at the origin.
+  for (const level of [0, 17, 255]) {
+    const flat = mat(NW, NH, 1, () => level);
+    const map = await V.matchTemplate(hay, flat, "CCOEFF_NORMED");
+    assert.equal(V.minMaxLoc(map as unknown as Mat).max.value, 0, `flat ${level} scores 0`);
+  }
+  const ccoeff = await V.matchTemplate(hay, needle, "CCOEFF_NORMED");
+  const peak = V.minMaxLoc(ccoeff as unknown as Mat).max;
+  assert.deepEqual({ x: peak.x, y: peak.y }, { x: NX, y: NY }, "textured needle still matches");
   console.log("48-matview-vision: matchTemplate conformance + no-mutation OK.");
 }
 
@@ -198,7 +208,21 @@ const W = 320, H = 240;
   }
   // norm=true is the normalize path — it must not write IN PLACE on its input.
   await assertNoMutation(src, "heatmap norm", () => V.heatmap(src, true));
+  const signed = new Int16Array(64 * 32) as unknown as Mat;
+  signed.shape = [32, 64];
+  signed.channels = 1;
+  assert.throws(() => V.heatmap(signed), /Unsupported matrix type/, "16S input is rejected");
   console.log("48-matview-vision: heatmap conformance + no-mutation OK.");
+}
+
+// --- 7b: MarkerDetector reports the dictionary it was built with --------------
+{
+  const Detector = (Vision as unknown as {
+    MarkerDetector: new (type: string) => { type: string };
+  }).MarkerDetector;
+  assert.equal(new Detector("6X6_250").type, "6X6_250");
+  assert.equal(new Detector("4X4_100").type, "4X4_100");
+  console.log("48-matview-vision: MarkerDetector.type OK.");
 }
 
 // --- 8: wrapPerspective — identity homography reproduces the input -------------

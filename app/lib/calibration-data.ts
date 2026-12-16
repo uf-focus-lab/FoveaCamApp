@@ -84,27 +84,6 @@ export function resolveBaseline(
   return DEFAULT_BASELINE_MM;
 }
 
-/**
- * Merge a patch onto a triple config WITHOUT clobbering fields it doesn't
- * mention — the write contract for editing `zoom_override` while preserving
- * `drift_l`/`drift_r` (and anything else the doc holds). A patch value of
- * `undefined` CLEARS that field (e.g. removing a zoom override). Pure, so the
- * round-trip is unit-testable; the config window achieves the same effect by
- * mutating one field of the `Store.open` reactive doc (which re-persists the
- * whole tracked object).
- */
-export function mergeTripleConfig(
-  existing: Readonly<Record<string, unknown>>,
-  patch: Partial<TripleConfig>,
-): TripleConfig {
-  const out: Record<string, unknown> = { ...existing };
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === undefined) delete out[k];
-    else out[k] = v;
-  }
-  return out as TripleConfig;
-}
-
 /** The subset of the `Store` client this module needs — injected for tests. */
 export interface CalStore {
   list(...segments: string[]): Promise<string[]>;

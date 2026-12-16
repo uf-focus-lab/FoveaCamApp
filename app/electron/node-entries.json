@@ -1,0 +1,13 @@
+{
+  "main": {
+    "main": "electron/main.ts",
+    "orchestrator": "orchestrator/index.ts",
+    "vision-worker": "orchestrator/vision-worker.ts",
+    "mirror-dynamics-worker": "modules/multi-fovea/planner/dynamics/worker.ts",
+    "viewer-worker": "src/viewer/worker.ts",
+    "janitor": "orchestrator/janitor.ts",
+    "probe": "orchestrator/probe.ts",
+    "telecanvas-host": "electron/telecanvas-host.ts"
+  },
+  "preload": ["preload-renderer", "preload-profiler", "preload-viewer"]
+}

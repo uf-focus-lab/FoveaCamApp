@@ -119,6 +119,10 @@ export function setCalibration(clock: ClockId, cal: ClockCalibration): void {
 export function calibration(clock: ClockId): ClockCalibration | null {
   return calibrations.get(clock) ?? null;
 }
+/** Forget one clock's calibration: its next one starts a fresh drift baseline. */
+export function clearCalibration(clock: ClockId): void {
+  calibrations.delete(clock);
+}
 export function clearCalibrations(): void {
   calibrations.clear();
 }

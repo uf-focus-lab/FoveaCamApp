@@ -63,10 +63,7 @@ declare module "core/Vision" {
 
   export type Pixel = Point2d & { value: number };
 
-  export function load(path: string): Promise<Mat<Uint8Array>>;
-  export function loadSync(path: string): Mat<Uint8Array>;
   export function save<T extends Mat>(mat: T, path: string): Promise<boolean>;
-  export function saveSync<T extends Mat>(mat: T, path: string): boolean;
 
   /**
    * When alpha and beta are not provided, the function automatically derives
@@ -289,6 +286,7 @@ declare module "core/Vision" {
 
   export class MarkerDetector extends CoreObject<MarkerDetector> {
     constructor(type: PreDefinedDictionary);
+    readonly type: PreDefinedDictionary;
     detect(
       frame: Frame,
       scale?: number, // default 1.0

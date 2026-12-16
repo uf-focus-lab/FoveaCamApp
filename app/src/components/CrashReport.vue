@@ -12,12 +12,11 @@ You may find the full license in project root directory.
   but hidden (a graceful shutdown is not a user-facing failure).
 
   DELIBERATELY MINIMAL + neutral-styled; all styles live here (no scattered hex
-  elsewhere). "Reopen app" reloads the window, which re-runs the orchestrator
-  connect handshake (main lazily respawns the orchestrator) — transparent
-  reconnect is out of scope.
+  elsewhere). "Reopen app" asks main to replace the app window and its dead
+  instance with fresh ones.
 -->
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { orchestratorDown } from "@lib/orchestrator/client";
 
 const report = computed(() => orchestratorDown.value);
@@ -28,7 +27,7 @@ const headline = computed(() => {
   if (!r) return "";
   const code = r.code ?? "unknown";
   const verb = r.reason === "killed" ? "stopped" : "crashed";
-  return `Orchestrator ${verb} (code ${code}) — hardware parked by cleanup worker.`;
+  return `Orchestrator ${verb} (code ${code})`;
 });
 
 // Crash diagnostics: present only on a non-clean exit that captured output / a
@@ -51,9 +50,17 @@ function reveal(p: string): void {
   if (p) window.foveaBridge.revealCrashFile(p);
 }
 
-function reopen(): void {
-  // Fresh window → fresh orchestrator connect (main respawns it on demand).
-  window.location.reload();
+const reopening = ref(false);
+const reopenError = ref("");
+async function reopen(): Promise<void> {
+  reopening.value = true;
+  reopenError.value = "";
+  try {
+    await window.foveaBridge.restartApp();
+  } catch (error) {
+    reopenError.value = error instanceof Error ? error.message : String(error);
+    reopening.value = false;
+  }
 }
 </script>
 
@@ -64,7 +71,14 @@ function reopen(): void {
         <span class="crash-dot" aria-hidden="true"></span>
         <span class="crash-text">{{ headline }}</span>
       </div>
-      <button class="crash-reopen" type="button" @click="reopen">Reopen app</button>
+      <button
+        class="crash-reopen"
+        :class="{ failed: reopenError }"
+        type="button"
+        :disabled="reopening"
+        :title="reopenError || undefined"
+        @click="reopen"
+      >Reopen app</button>
     </div>
 
     <!-- Diagnostics: collapsed by default; the log tail scrolls WITHIN its own
@@ -164,8 +178,21 @@ function reopen(): void {
   color: var(--danger-text);
   font: inherit;
 
-  &:hover {
+  &:hover:not(:disabled) {
     background: var(--tint-1);
+  }
+
+  &:disabled {
+    cursor: progress;
+    opacity: 0.6;
+  }
+
+  &.failed {
+    border-style: dashed;
+
+    &::before {
+      content: "⚠ ";
+    }
   }
 }
 

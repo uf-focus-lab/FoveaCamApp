@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include <napi.h>
 
@@ -36,22 +37,25 @@ Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 // AsyncTask<T> resolves its promise via convert(env, container, result) — the
 // AsyncWorker OnOK path uses the CONTAINER form, so BOTH forms are specialized
 // (a missing form links under `-undefined dynamic_lookup` and segfaults at
-// call) BEFORE the AsyncTask<Stats> instantiation below.
+// call) BEFORE the AsyncTask<FinalizeResult> instantiation below.
 template <>
-Napi::Value convert(Napi::Env env,
-                    const Record::McapWriter::Stats &stats) {
+Napi::Value convert(Napi::Env env, const Record::FinalizeResult &result) {
+  static constexpr const char *outcomes[] = {"ok", "truncated", "failed"};
   auto out = Napi::Object::New(env);
+  out.Set("outcome", outcomes[static_cast<int>(result.outcome)]);
+  if (!result.reason.empty())
+    out.Set("reason", result.reason);
   out.Set("messageCount",
-          Napi::BigInt::New(env, static_cast<uint64_t>(stats.messageCount)));
-  out.Set("chunkCount", Napi::Number::New(env, stats.chunkCount));
+          Napi::BigInt::New(env, static_cast<uint64_t>(result.stats.messageCount)));
+  out.Set("chunkCount", Napi::Number::New(env, result.stats.chunkCount));
   out.Set("bytes",
-          Napi::Number::New(env, static_cast<double>(stats.byteCount)));
+          Napi::Number::New(env, static_cast<double>(result.stats.byteCount)));
   return out;
 }
 template <>
 Napi::Value convert(Napi::Env env, const Napi::Value & /*container*/,
-                    const Record::McapWriter::Stats &stats) {
-  return convert(env, stats);
+                    const Record::FinalizeResult &result) {
+  return convert(env, result);
 }
 
 using namespace Napi;
@@ -79,14 +83,6 @@ static Record::MetaMap readMetaMap(const Napi::Value &v) {
     out.emplace_back(key, obj.Get(key).As<Napi::String>().Utf8Value());
   }
   return out;
-}
-
-static uint64_t readU64(const Napi::Value &v) {
-  if (v.IsBigInt()) {
-    bool lossless = false;
-    return v.As<Napi::BigInt>().Uint64Value(&lossless);
-  }
-  return static_cast<uint64_t>(v.As<Napi::Number>().DoubleValue());
 }
 
 // __mcapOpen(chunkSize:number, path:string, profile:string, library:string) -> handle
@@ -160,8 +156,8 @@ Napi::Value __mcapAddMessage(const Napi::CallbackInfo &info) {
     const uint16_t channelId =
         static_cast<uint16_t>(info[1].As<Napi::Number>().Uint32Value());
     const uint32_t sequence = info[2].As<Napi::Number>().Uint32Value();
-    const uint64_t logTime = readU64(info[3]);
-    const uint64_t publishTime = readU64(info[4]);
+    const uint64_t logTime = convert<uint64_t>(info[3]);
+    const uint64_t publishTime = convert<uint64_t>(info[4]);
     auto data = info[5].As<Napi::Uint8Array>();
     w->addMessage(channelId, sequence, logTime, publishTime, data.Data(),
                   data.ByteLength());
@@ -240,7 +236,7 @@ Napi::Value __mcapAbort(const Napi::CallbackInfo &info) {
 // ============================================================================
 
 static std::mutex g_recMutex;
-static std::map<int, std::unique_ptr<Record::RecorderStream>> g_recorders;
+static std::map<int, std::shared_ptr<Record::RecorderStream>> g_recorders;
 static int g_nextRecorder = 1;
 
 static Record::RecorderStream *recLookup(int handle) {
@@ -292,7 +288,7 @@ Napi::Value recorderCreate(const Napi::CallbackInfo &info) {
       cfg.externalTelemetrySchemaName = strField(external, "schemaName");
       cfg.externalTelemetrySchemaData = strField(external, "schemaData");
     }
-    auto rec = std::make_unique<Record::RecorderStream>(std::move(cfg));
+    auto rec = std::make_shared<Record::RecorderStream>(std::move(cfg));
     std::scoped_lock lock(g_recMutex);
     const int handle = g_nextRecorder++;
     g_recorders[handle] = std::move(rec);
@@ -470,24 +466,40 @@ Napi::Value recorderProbe(const Napi::CallbackInfo &info) {
   JS_EXCEPT(env.Undefined())
 }
 
-// finalize(handle, durationSec) -> Promise<{messageCount, chunkCount, bytes}>.
-// Phase 1 (tap detach + drain marker) runs HERE on the NAPI thread; the
-// AsyncTask thread only waits for the writer's completion signal. The handle
-// stays in the registry — call destroy() after the promise settles.
+// finalize(handle, durationSec) -> Promise<{outcome, reason?, messageCount,
+// chunkCount, bytes}>. Phase 1 (tap detach + drain marker) runs HERE on the
+// NAPI thread; the AsyncTask thread only waits for the writer's completion
+// signal and shares ownership, so destroy() may run while it waits.
 Napi::Value recorderFinalize(const Napi::CallbackInfo &info) {
   auto env = info.Env();
   try {
-    Record::RecorderStream *rec = nullptr;
+    std::shared_ptr<Record::RecorderStream> rec;
     {
       std::scoped_lock lock(g_recMutex);
-      rec = recLookup(info[0].As<Napi::Number>().Int32Value());
+      auto it = g_recorders.find(info[0].As<Napi::Number>().Int32Value());
+      if (it != g_recorders.end())
+        rec = it->second;
     }
     JS_ASSERT(rec != nullptr, Error, "Recorder.finalize: bad handle",
               env.Undefined());
     const double durationSec = info[1].As<Napi::Number>().DoubleValue();
     rec->beginFinalize(durationSec);
-    return AsyncTask<Record::McapWriter::Stats>::run(
+    return AsyncTask<Record::FinalizeResult>::run(
         env, [rec] { return rec->waitFinalize(); }, "Recorder.finalize");
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+// failure(handle) -> the write failure that stopped the recording, or null.
+Napi::Value recorderFailure(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value());
+    JS_ASSERT(rec != nullptr, Error, "Recorder.failure: bad handle",
+              env.Undefined());
+    auto reason = rec->failure();
+    return reason ? Napi::Value(Napi::String::New(env, *reason)) : env.Null();
   }
   JS_EXCEPT(env.Undefined())
 }
@@ -505,12 +517,12 @@ Napi::Value recorderAbort(const Napi::CallbackInfo &info) {
   JS_EXCEPT(env.Undefined())
 }
 
-// destroy(handle) — join + free. Call ONLY after the finalize promise settled
-// (a pending waitFinalize must not outlive the object).
+// destroy(handle) — abort if still running and free. A writer that has not
+// exited (wedged in a write) is joined on a detached thread, never here.
 Napi::Value recorderDestroy(const Napi::CallbackInfo &info) {
   auto env = info.Env();
   try {
-    std::unique_ptr<Record::RecorderStream> rec;
+    std::shared_ptr<Record::RecorderStream> rec;
     {
       std::scoped_lock lock(g_recMutex);
       auto it = g_recorders.find(info[0].As<Napi::Number>().Int32Value());
@@ -519,8 +531,11 @@ Napi::Value recorderDestroy(const Napi::CallbackInfo &info) {
         g_recorders.erase(it);
       }
     }
-    // Destructs OUTSIDE the registry lock (abort + writer-thread join).
-    rec.reset();
+    if (!rec)
+      return env.Undefined();
+    rec->abort();
+    if (!rec->writerDone())
+      std::thread([rec = std::move(rec)]() mutable { rec.reset(); }).detach();
     return env.Undefined();
   }
   JS_EXCEPT(env.Undefined())
@@ -547,6 +562,7 @@ void exportRecorderNamespace(Napi::Env env, Napi::Object &exports) {
   ns.Set("probe", Function::New<recorderProbe>(env, "probe"));
   ns.Set("finalize", Function::New<recorderFinalize>(env, "finalize"));
   ns.Set("abort", Function::New<recorderAbort>(env, "abort"));
+  ns.Set("failure", Function::New<recorderFailure>(env, "failure"));
   ns.Set("destroy", Function::New<recorderDestroy>(env, "destroy"));
   exports.Set("Recorder", ns);
 }

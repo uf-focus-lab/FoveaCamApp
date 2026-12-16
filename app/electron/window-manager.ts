@@ -192,7 +192,7 @@ export class WindowManager {
     if (this.appWindow() === null) this.ensureWelcome(displayStateOf(win));
   }
 
-  /** App is quitting — stop enforcing the welcome rule. */
+  /** App is quitting — stop enforcing the welcome rule and refuse new windows. */
   markQuitting(): void {
     this.quitting = true;
   }
@@ -225,8 +225,10 @@ export class WindowManager {
   /** Single spawn chokepoint: resolves the window's stable id (recovered from
    *  a restored URL, else minted `<appId|class>-<n>`), threads it into the
    *  spawn URL as `?win=` (state-in-URL — the renderer reads its own identity,
-   *  and it survives reload/restore for free), and tracks the window. */
-  private spawn(desc: WindowDescriptor): ManagedWindow {
+   *  and it survives reload/restore for free), and tracks the window. Refuses
+   *  once quitting: a window opened then would outlive the teardown. */
+  private spawn(desc: WindowDescriptor): ManagedWindow | null {
+    if (this.quitting) return null;
     let windowId = desc.windowId ?? windowIdOf(desc.url) ?? windowIdOf(desc.search);
     if (!windowId) {
       const base = desc.appId ?? desc.class;
@@ -254,7 +256,7 @@ export class WindowManager {
       maximized?: boolean;
       url?: string;
     } = {},
-  ): ManagedWindow {
+  ): ManagedWindow | null {
     const existing = this.byClass("welcome")[0];
     if (existing) {
       existing.focus();
@@ -267,7 +269,7 @@ export class WindowManager {
    * Open (or focus) the app-wide Settings window (Cmd+, / "Settings…" menu).
    * SINGLETON — a second open focuses the existing one (like `ensureWelcome`).
    */
-  openConfig(): ManagedWindow {
+  openConfig(): ManagedWindow | null {
     const existing = this.byClass("config")[0];
     if (existing) {
       existing.focus();
@@ -280,7 +282,7 @@ export class WindowManager {
    * Open (or focus) the TeleCanvas window (title-bar TV icon). SINGLETON like
    * the config window — a second open focuses the existing one.
    */
-  openTeleCanvas(): ManagedWindow {
+  openTeleCanvas(): ManagedWindow | null {
     const existing = this.byClass("telecanvas")[0];
     if (existing) {
       existing.focus();
@@ -289,7 +291,7 @@ export class WindowManager {
     return this.spawn({ class: "telecanvas", entry: entryFor("telecanvas") });
   }
 
-  openTelemetry(opts: { bounds?: WindowBounds; url?: string } = {}): ManagedWindow {
+  openTelemetry(opts: { bounds?: WindowBounds; url?: string } = {}): ManagedWindow | null {
     const existing = this.byClass("telemetry")[0];
     if (existing) {
       existing.focus();
@@ -317,7 +319,7 @@ export class WindowManager {
       bounds?: WindowBounds;
       url?: string;
     } = {},
-  ): ManagedWindow {
+  ): ManagedWindow | null {
     const { instanceId, sessionName } = opts;
     // Per-instance dedupe key (unbound profilers share the plain key).
     const key = instanceId ? `profiler:${instanceId}` : "profiler";
@@ -349,7 +351,7 @@ export class WindowManager {
   openViewer(
     path: string,
     opts: { bounds?: WindowBounds; url?: string } = {},
-  ): ManagedWindow {
+  ): ManagedWindow | null {
     const existing = this.byClass("viewer").find((w) => w.fileKey === path);
     if (existing) {
       existing.focus();
@@ -421,7 +423,7 @@ export class WindowManager {
     session: string,
     owner: ManagedWindow | null,
     kind: string = "debugger",
-  ): ManagedWindow {
+  ): ManagedWindow | null {
     const key = `debug:${session}:${kind}`;
     const existing = this.open().find((w) => w.key === key);
     if (existing) {
@@ -448,12 +450,12 @@ export class WindowManager {
   openProjection(
     seed: ProjectionParams | { pane: string },
     opts: { bounds?: WindowBounds; url?: string } = {},
-  ): ManagedWindow {
+  ): ManagedWindow | null {
     // Two seed shapes: the split-view path passes a serialized pane descriptor
     // (`?pane=…`); the single-stream path
     // passes `{session, frame}` (`?session=…&frame=…`). The window reads either
     // and then serializes its live split tree into `?layout=…` itself.
-    const query =
+    const query: Record<string, string> =
       "pane" in seed
         ? { pane: seed.pane }
         : { session: seed.session, frame: seed.frame };
@@ -478,16 +480,17 @@ export class WindowManager {
     return run;
   }
 
-  /** Drain and replace the exact requesting app. Run the preference clear in
-   *  the gap between disposing its writers and starting the replacement. */
-  resetApp(
+  /** Drain and replace the exact requesting app with a fresh window and
+   *  instance (reset, or reopen after its instance died). A preference clear
+   *  runs in the gap between disposing its writers and starting the replacement. */
+  replaceApp(
     owner: ManagedWindow,
-    clearAfterClose: (writers: readonly ManagedWindow[]) => Promise<void>,
+    clearAfterClose?: (writers: readonly ManagedWindow[]) => Promise<void>,
   ): Promise<void> {
     const run = this.switching.then(async () => {
       const appId = owner.appId;
       const preferences = appId ? appById(appId)?.preferences : undefined;
-      if (!appId || !preferences || this.quitting || this.appWindow() !== owner)
+      if (!appId || this.quitting || this.appWindow() !== owner)
         throw new Error("The requesting sub-app is no longer active.");
 
       this.inSwitch = true;
@@ -502,8 +505,10 @@ export class WindowManager {
           ...this.childrenOf(owner).filter((child) => WINDOWS[child.class].onOwnerClose === "cascade"),
         ];
         if (!owner.isDestroyed()) owner.close();
-        await clearAfterClose(writers);
-        resetLocal = !!preferences.localStoragePrefixes?.length;
+        if (clearAfterClose) {
+          await clearAfterClose(writers);
+          resetLocal = !!preferences?.localStoragePrefixes?.length;
+        }
       } finally {
         this.inSwitch = false;
         // Restore the app on a disk error as well, with a fresh instance. The
@@ -550,6 +555,7 @@ export class WindowManager {
           current?.focus();
           return;
         }
+        if (this.quitting) return;
         for (const w of holders) if (!w.isDestroyed()) w.close();
       }
       this.spawn({

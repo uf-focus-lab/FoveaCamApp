@@ -49,9 +49,8 @@ export interface WorkloadHandle {
   /**
    * `begin()`/`end()` around `fn()` — handles both synchronous return and a
    * returned `Promise` (the span stays open until the promise settles), and
-   * always closes the span even if `fn()` throws synchronously. Same
-   * semantics as `@lib/util/perf.ts`'s `PerfTimer.measure`, but backed by
-   * cumulative busy time instead of a decayed mean.
+   * always closes the span even if `fn()` throws synchronously. Backed by
+   * cumulative busy time.
    */
   measure<T>(fn: () => T): T;
   /** Release this workload — folds any open span into busy time, then

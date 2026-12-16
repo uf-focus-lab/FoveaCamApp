@@ -277,36 +277,6 @@ function pairDecodeChannels(pair: ChannelPair, mode: ThreeDMode): string[] {
   }
 }
 
-/** Build the ordered preview tiles from the Z-ordered ACTIVE channels (the
- *  channels whose block spans the playhead AND are enabled, already in master-
- *  first, top→bottom row order). A non-`disabled` pair collapses to ONE tile at
- *  its FIRST-encountered (higher) position; `disabled` pairs stay two tiles. */
-export function composeTiles(
-  orderedChannels: readonly string[],
-  pairModeOf: ReadonlyMap<string, { pair: ChannelPair; mode: ThreeDMode }>,
-): Tile[] {
-  const tiles: Tile[] = [];
-  const seen = new Set<string>();
-  for (const ch of orderedChannels) {
-    if (seen.has(ch)) continue;
-    const info = pairModeOf.get(ch);
-    if (!info || info.mode === "disabled") {
-      tiles.push({ kind: "single", channel: ch, channels: [ch] });
-      seen.add(ch);
-      continue;
-    }
-    seen.add(info.pair.left);
-    seen.add(info.pair.right);
-    tiles.push({
-      kind: "pair",
-      pair: info.pair,
-      mode: info.mode as Exclude<ThreeDMode, "disabled">,
-      channels: pairDecodeChannels(info.pair, info.mode),
-    });
-  }
-  return tiles;
-}
-
 /** The set of frame channels the worker must DECODE (the enabled-set protocol
  *  shape). Every enabled frame channel, MINUS the hidden side of any pair whose
  *  mode is left-/right-only (that side is never displayed, so skip its decode).
@@ -329,46 +299,6 @@ export function decodeSet(
 }
 
 // ---- playhead ⟷ time geometry ---------------------------------------------
-
-/** Map a pointer `clientX` over the timeline track area to a file-relative ns,
- *  CLAMPED to [0, durationNs]. Pure so the click-to-seek and the draggable
- *  playhead share one mapping and it is unit-tested:
- *  before the left edge → 0, past the right edge → durationNs, degenerate
- *  geometry (zero width / zero duration) → 0. */
-export function nsAtClientX(
-  clientX: number,
-  rectLeft: number,
-  rectWidth: number,
-  durationNs: number,
-): number {
-  if (!(rectWidth > 0) || !(durationNs > 0)) return 0;
-  const frac = Math.min(1, Math.max(0, (clientX - rectLeft) / rectWidth));
-  return frac * durationNs;
-}
-
-/** The channels active at `playheadNs` in Z order (master row first, then
- *  top→bottom), filtered to `enabled`. At most one block per row spans a given
- *  playhead (rows never overlap), so each row contributes ≤ 1 channel. */
-export function activeChannels(
-  rows: readonly string[][],
-  blocks: readonly ChannelBlock[],
-  playheadNs: number,
-  enabled: ReadonlySet<string>,
-): string[] {
-  const byName = new Map(blocks.map((b) => [b.channel, b]));
-  const out: string[] = [];
-  for (const row of rows) {
-    for (const ch of row) {
-      if (!enabled.has(ch)) continue;
-      const b = byName.get(ch);
-      if (b && playheadNs >= b.startNs && playheadNs <= b.lastNs) {
-        out.push(ch);
-        break; // one active block per row
-      }
-    }
-  }
-  return out;
-}
 
 // ---- timeline touch-up additions ------------------------------------------
 
@@ -468,8 +398,7 @@ export function trackColor(row: readonly string[], index: number): string {
  *  track getting a `pair-collapsed` placeholder labeled with the base. A track
  *  whose spanning channel is disabled gets a `disabled` placeholder (label =
  *  that channel); a track with no channel at the playhead gets `no-frame`
- *  (label = the row's channels). Reuses `activeChannels` semantics +
- *  `pairDecodeChannels`. */
+ *  (label = the row's channels). */
 export type TileSlot =
   | { kind: "tile"; track: number; tile: Tile }
   | {
@@ -492,8 +421,7 @@ export function composeTileSlots(
     return !!b && playheadNs >= b.startNs && playheadNs <= b.lastNs;
   };
   // Per-row spanning channel (regardless of enabled) — at most one (rows never
-  // overlap). And the active (spanning + enabled) channel, mirroring
-  // activeChannels' first-match semantics.
+  // overlap) — and the first active (spanning + enabled) channel.
   const spanCh: (string | null)[] = rows.map((row) => row.find(spans) ?? null);
   const activeCh: (string | null)[] = rows.map(
     (row) => row.find((ch) => enabled.has(ch) && spans(ch)) ?? null,

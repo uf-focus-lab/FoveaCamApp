@@ -11,7 +11,6 @@
 // and per-file serialized, so rapid edits can't tear a read or lose a read-modify-write.
 // spec: docs/spec/orchestration/store.md#store-fs
 
-import { existsSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -21,7 +20,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { replacer, reviver } from "@lib/store-codec";
 
 // Resolved LAZILY (per call), not at module eval: MAIN now hosts these fs
@@ -31,9 +30,35 @@ import { replacer, reviver } from "@lib/store-codec";
 // The env is stable for a process's life, so per-call `resolve` costs nothing.
 const storeRoot = (): string => resolve(process.env.FOVEA_DATA_PATH ?? process.cwd(), "store");
 
-function pathOf(segments: string | string[]): string {
-  if (typeof segments === "string") segments = [segments];
-  return resolve(storeRoot(), ...segments) + ".json";
+/** A store directory from validated segments; never outside the store root. */
+function dirOf(segments: readonly string[]): string {
+  for (const s of segments)
+    if (typeof s !== "string" || !s || s === "." || s === ".." || /[/\\\0]/.test(s))
+      throw new Error(`Invalid store path segment: ${JSON.stringify(s)}`);
+  const root = storeRoot();
+  const dir = resolve(root, ...segments);
+  if (dir !== root && !dir.startsWith(root + sep)) throw new Error("Store path escapes the store.");
+  return dir;
+}
+
+function pathOf(segments: string | readonly string[]): string {
+  const list = typeof segments === "string" ? [segments] : segments;
+  if (list.length === 0) throw new Error("Empty store path.");
+  return dirOf(list) + ".json";
+}
+
+/** The backing file of a store document. */
+export function storeFile(segments: readonly string[]): string {
+  return pathOf(segments);
+}
+
+type CorruptListener = (file: string, movedTo: string, error: unknown) => void;
+const corruptListeners = new Set<CorruptListener>();
+/** Called after an unreadable document was moved aside and replaced by its
+ *  fallback. */
+export function onCorrupt(fn: CorruptListener): () => void {
+  corruptListeners.add(fn);
+  return () => corruptListeners.delete(fn);
 }
 
 // Per-path FIFO so writes/updates to one file never overlap. One failed op does
@@ -48,24 +73,32 @@ function serialize<T>(key: string, op: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Only a missing file yields the fallback silently. An empty or unparsable
+ *  one is moved to `<file>.corrupt-<ts>` first, so the next write cannot
+ *  replace the only copy. */
 async function readFileAs<T>(path: string, fallback: T): Promise<T> {
-  if (!existsSync(path)) return fallback;
-  const text = (await readFile(path)).toString();
-  // Empty/truncated file (e.g. a leftover from a pre-atomic-write crash) → treat
-  // as absent rather than a hard parse error.
-  if (text.trim() === "") return fallback;
+  let text: string;
   try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+    throw error;
+  }
+  try {
+    if (text.trim() === "") throw new Error("empty file");
     return JSON.parse(text, reviver) as T;
   } catch (error) {
-    process.stderr.write(`Error loading store ${path}: ${error}\n`);
+    const movedTo = `${path}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    await rename(path, movedTo);
+    process.stderr.write(`Unreadable store ${path} moved to ${movedTo}: ${error}\n`);
+    for (const fn of corruptListeners) fn(path, movedTo, error);
     return fallback;
   }
 }
 
 let tmpSeq = 0;
 async function atomicWrite(path: string, data: unknown): Promise<void> {
-  const dir = dirname(path);
-  if (!existsSync(dir)) await mkdir(dir, { recursive: true });
+  await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${tmpSeq++}.tmp`;
   await writeFile(tmp, JSON.stringify(data, replacer, 2));
   await rename(tmp, path); // atomic — readers see the old or new file, never empty
@@ -115,18 +148,13 @@ export function clear(segments: string | string[]): Promise<void> {
  *  The store authority fences and drains its document queues before calling. */
 export async function clearNamespace(segments: string[]): Promise<void> {
   await clear(segments);
-  await rm(resolve(storeRoot(), ...segments), { recursive: true, force: true });
+  await rm(dirOf(segments), { recursive: true, force: true });
 }
 
 /** List entry names (without `.json`) under a store directory. */
 export async function list(...segments: string[]): Promise<string[]> {
-  const dir = resolve(storeRoot(), ...segments);
-  if (!existsSync(dir) || !(await isDirectory(dir))) return [];
-  const entries = await readdir(dir);
-  const names = await Promise.all(
-    entries.map(async (e) =>
-      (await isDirectory(resolve(dir, e))) ? null : e.replace(/\.json$/, ""),
-    ),
-  );
-  return names.filter((n): n is string => n !== null);
+  const dir = dirOf(segments);
+  if (!(await isDirectory(dir))) return [];
+  const entries = await readdir(dir, { withFileTypes: true });
+  return entries.filter((e) => e.isFile() && e.name.endsWith(".json")).map((e) => e.name.slice(0, -5));
 }

@@ -87,7 +87,7 @@ const P = Pipe as unknown as {
   assert(handle.shmName.startsWith("/fv.p"), "pipe segment name");
   assert.equal(handle.ringDepth, ringDepth);
   assert.equal(handle.spec.bytesPerFrame, bytesPerFrame);
-  assert.equal(handle.headerLayout.layoutVersion, 5); // ring v5 (payloadBytes)
+  assert.equal(handle.headerLayout.layoutVersion, 6);
   assert.equal(P.consumers(id), 1);
 
   // Consumer read path (the reader addon — same the preload uses).

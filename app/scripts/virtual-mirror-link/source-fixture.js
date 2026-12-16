@@ -116,18 +116,9 @@ const zero = () => point(0, 0);
 const samplePoints = (wide && [0, 1, 2, 3].map(i =>
   point(wide.width * (0.43 + 0.14 * (i % 2)), wide.height * (0.43 + 0.14 * Math.floor(i / 2))))) || [];
 if (appId === 'multi-fovea') {
-  Object.assign(telemetry, { v2Capable: connected, captureRejected: '' });
-  if (wide) {
-    telemetry.targets = state.targets.map((target, index) => {
-      registerPipe(nodeId.fovea(serials.C, index), frameByRole[index % 2 ? 'R' : 'L']);
-      return {
-        index, enabled: target.enabled, active: target.enabled, bbox: null,
-        angle: point(target.preset?.pan ?? 0, target.preset?.tilt ?? 0),
-        volt: { L: point(23, -17), R: point(-27, 11) }, streamId: index,
-        streamHz: target.enabled ? 30 : 0, lastFinAgeMs: 3, lostCount: 0,
-      };
-    });
-  }
+  const phase = query.get('rollingPhase') ?? 'idle';
+  const error = query.get('rollingError');
+  Object.assign(telemetry.rolling, { available: connected && phase !== 'unavailable', phase: phase === 'unavailable' ? 'idle' : phase, error });
 }
 if (wide && telemetry.detection?.L !== undefined) {
   telemetry.detection = Object.fromEntries(['L', 'C', 'R'].map(role => [role, { points: samplePoints }]));

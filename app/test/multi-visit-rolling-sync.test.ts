@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { effectScope, nextTick, reactive, ref } from "vue";
 import { idleRolling, multiFovea, type MultiFoveaResult, type RollingTelemetry } from "@modules/multi-fovea/contract";
-import { rigTargets } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import { useRollingSync } from "@modules/multi-fovea/rolling-sync";
 
@@ -19,13 +19,13 @@ function setup(rolling = status(), ready = true) {
   const requests: Array<{
     name: string; targets: TargetDefinition[]; resolve: (result: MultiFoveaResult) => void;
   }> = [];
-  const call = vi.fn((name: string, arg: { targets: TargetDefinition[] }) => {
+  const call = vi.fn((name: string, arg?: { targets: TargetDefinition[] }) => {
     const { promise, resolve } = Promise.withResolvers<MultiFoveaResult>();
-    requests.push({ name, targets: arg.targets, resolve });
+    requests.push({ name, targets: arg?.targets ?? [], resolve });
     return promise;
   });
   const sync = scope.run(() => useRollingSync({ telemetry, call }, targets))!;
-  return { ...sync, telemetry, targets, requests, stop: () => scope.stop() };
+  return { ...sync, telemetry, targets, requests, unmount: () => scope.stop() };
 }
 afterEach(() => vi.useRealTimers());
 
@@ -184,7 +184,7 @@ it("retries a rejected start only on request, respects a stop, and starts when t
 });
 
 it("sends disabled and empty rosters and drops queued work on unmount", async () => {
-  const { requests, targets, stop } = setup();
+  const { requests, targets, unmount } = setup();
   targets.value.forEach(t => { t.enabled = false; });
   await nextTick();
   expect(requests[0].targets.every(t => !t.enabled)).toBe(true);
@@ -194,7 +194,7 @@ it("sends disabled and empty rosters and drops queued work on unmount", async ()
   expect(requests[1]).toMatchObject({ name: "updateRolling", targets: [] });
   targets.value.push(rigTargets()[0]);
   await nextTick();
-  stop();
+  unmount();
   requests[1].resolve({ ok: true });
   await vi.advanceTimersByTimeAsync(100);
   expect(requests).toHaveLength(2);
@@ -214,4 +214,26 @@ it("does not re-arm when an external stop overtakes a queued update", async () =
   targets.value[0].label = "New edit";
   await nextTick();
   expect(requests[1].name).toBe("startRolling");
+});
+
+it("holds the tour after a user stop until Play, even through edits and reconnects", async () => {
+  const { requests, telemetry, targets, stop, play, held } = setup();
+  const stopping = stop();
+  expect(held.value).toBe(true);
+  expect(requests[0].name).toBe("stopRolling");
+  requests[0].resolve({ ok: true });
+  await stopping;
+  telemetry.rolling = status(rigTargets(), 1, "idle");
+  await nextTick();
+  targets.value[0].label = "Edited while stopped";
+  await nextTick();
+  telemetry.ready = false;
+  await nextTick();
+  telemetry.ready = true;
+  await nextTick();
+  expect(requests).toHaveLength(1);
+  play();
+  expect(held.value).toBe(false);
+  expect(requests[1]).toMatchObject({ name: "startRolling" });
+  expect(requests[1].targets[0].label).toBe("Edited while stopped");
 });

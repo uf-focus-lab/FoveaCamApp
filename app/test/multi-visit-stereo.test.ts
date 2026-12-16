@@ -4,7 +4,7 @@ import { makeMat } from "@lib/mat";
 import { VisitLoop } from "@modules/multi-fovea/planner/loop";
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
 import { TargetPredictor } from "@modules/multi-fovea/planner/prediction";
-import { rigTargets } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 import { demoRig } from "@modules/multi-fovea/planner/simulation";
 import { TargetRoster } from "@modules/multi-fovea/planner/targets";
 import { steeringField } from "@modules/multi-fovea/planner/field";

@@ -3,7 +3,7 @@ import { computed, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } fro
 import type { Session } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
 import { STEERING_TIMEOUT_MS, type SteeringInput, type MultiFoveaContract } from "./contract";
-import { ROLLING_LIMITS } from "./planner/rig";
+import { ROLLING_LIMITS } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 
 const snapshot = (targets: TargetDefinition[]) => structuredClone(toRaw(targets));
@@ -15,6 +15,7 @@ export function useRollingSync(
   const { telemetry } = session;
   const ready = computed(() => telemetry.ready && telemetry.rolling.available);
   const error = ref("");
+  const held = ref(false);
   let latest = snapshot(targets.value);
   const sending = shallowRef<TargetDefinition[]>();
   const awaiting = shallowRef<{ sent: TargetDefinition[]; previous: TargetDefinition[] }>();
@@ -34,7 +35,7 @@ export function useRollingSync(
   async function flush() {
     if (closed || !ready.value || sending.value || timer !== undefined || !queued) return;
     const before = telemetry.rolling;
-    if (before.phase !== "running" && (before.phase !== "idle" || awaiting.value)) return;
+    if (before.phase !== "running" && (before.phase !== "idle" || awaiting.value || held.value)) return;
     if (before.phase === "running") {
       // A revision during upload discards that visit. Leave room for another
       // upload during continuous drags, without delaying the first change.
@@ -80,6 +81,18 @@ export function useRollingSync(
     adopt(awaiting.value?.sent ?? telemetry.rolling.targets);
   }
 
+  function play() {
+    held.value = false;
+    submit();
+  }
+
+  async function stop() {
+    held.value = true;
+    queued = false;
+    const result = await session.call("stopRolling", undefined);
+    if (!result.ok) error.value = result.reason;
+  }
+
   // The default watch flush batches multi-field changes (e.g. eye + vergence)
   // and both splices of a reorder into a single valid roster.
   watch(targets, () => {
@@ -116,7 +129,7 @@ export function useRollingSync(
     if (!deepEqual(status.targets, latest)) adopt(status.targets);
   }, { immediate: true });
 
-  return { error, retry: submit, revert, pending };
+  return { error, held, retry: submit, revert, pending, play, stop };
 }
 
 export function useRollingSteering(

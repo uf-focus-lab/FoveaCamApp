@@ -84,16 +84,6 @@ static Napi::Object flipProbeRow(Napi::Env env, const FlipStream::Ptr &s,
   return o;
 }
 
-// A BigInt-only int64 read: `convert<int64_t>` would accept a Number and
-// truncate it to int32, silently corrupting a ns timestamp.
-static bool readBigInt64(const Napi::Value &v, int64_t &out) {
-  if (!v.IsBigInt())
-    return false;
-  bool lossless = false;
-  out = v.As<Napi::BigInt>().Int64Value(&lossless);
-  return lossless;
-}
-
 // ---- attach: resolve the source brick (any ConvertedFrame producer), gate --
 FN(attachFlipPipe) {
   auto env = info.Env();
@@ -107,10 +97,9 @@ FN(attachFlipPipe) {
     JS_ASSERT(info[2].IsObject(), TypeError,
               "attachFlipPipe: options object required", env.Undefined());
     const auto opts = info[2].As<Napi::Object>();
-    int64_t toleranceNs = 0;
-    JS_ASSERT(readBigInt64(opts.Get("toleranceNs"), toleranceNs), TypeError,
-              "attachFlipPipe: `toleranceNs` must be a bigint (ns)",
-              env.Undefined());
+    JS_ASSERT(opts.Has("toleranceNs"), TypeError,
+              "attachFlipPipe: `toleranceNs` (ns) required", env.Undefined());
+    const auto toleranceNs = convert<int64_t>(opts.Get("toleranceNs"));
     JS_ASSERT(toleranceNs >= 0, RangeError,
               "attachFlipPipe: `toleranceNs` must be >= 0", env.Undefined());
     // anchorCap: an integer, clamped to [1, kMaxAnchorCap] (a non-integer or
@@ -214,11 +203,13 @@ FN(pushFlipAnchor) {
     JS_ASSERT(info[1].IsObject(), TypeError,
               "pushFlipAnchor: anchor object required", env.Undefined());
     const auto o = info[1].As<Napi::Object>();
+    JS_ASSERT(o.Has("tStart"), TypeError, "pushFlipAnchor: `tStart` (ns) required",
+              env.Undefined());
+    JS_ASSERT(o.Has("tEnd"), TypeError, "pushFlipAnchor: `tEnd` (ns) required",
+              env.Undefined());
     FlipAnchor a;
-    JS_ASSERT(readBigInt64(o.Get("tStart"), a.tStart), TypeError,
-              "pushFlipAnchor: `tStart` (bigint ns) required", env.Undefined());
-    JS_ASSERT(readBigInt64(o.Get("tEnd"), a.tEnd), TypeError,
-              "pushFlipAnchor: `tEnd` (bigint ns) required", env.Undefined());
+    a.tStart = convert<int64_t>(o.Get("tStart"));
+    a.tEnd = convert<int64_t>(o.Get("tEnd"));
     JS_ASSERT(a.tEnd >= a.tStart, RangeError,
               "pushFlipAnchor: `tEnd` must be >= `tStart`", env.Undefined());
     JS_ASSERT(o.Get("flip").IsBoolean(), TypeError,

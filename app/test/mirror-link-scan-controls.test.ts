@@ -5,30 +5,7 @@ import { buildEyeScan } from '@modules/mirror-link/independent-scan';
 import { ellipseFourier, fourierOffset } from '@modules/mirror-link/periodic';
 import { readPreferences } from '@modules/mirror-link/preferences';
 import { normalizeScanPhase, phaseShiftUs, SCAN_HZ_DIGITS, SCAN_PHASE_RANGE, sweepUs } from '@modules/mirror-link/scan';
-import { clampScanProfileHz, phaseDialAngle, reverseScanPatch, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz } from '@modules/mirror-link/scan-controls';
-
-describe('schedule phase dial', () => {
-  it('uses twelve o’clock for zero and increases clockwise', () => {
-    expect(phaseDialAngle(0, -1)).toBe(0);
-    expect(phaseDialAngle(1, 0)).toBe(Math.PI / 2);
-    expect(phaseDialAngle(0, 1)).toBe(Math.PI);
-    expect(phaseDialAngle(-1, 0)).toBe(3 * Math.PI / 2);
-  });
-
-  it('crosses zero in both directions without a discontinuity in the circular schedule', () => {
-    const t = .02;
-    const before = phaseDialAngle(-Math.sin(t), -Math.cos(t));
-    const after = phaseDialAngle(Math.sin(t), -Math.cos(t));
-    expect(before).toBeCloseTo(SCAN_PHASE_RANGE.max - t);
-    expect(after).toBeCloseTo(t);
-    expect(normalizeScanPhase(after - before)).toBeCloseTo(2 * t);
-    expect(normalizeScanPhase(before - after)).toBeCloseTo(SCAN_PHASE_RANGE.max - 2 * t);
-
-    const period = 100_000;
-    const difference = (phaseShiftUs(period, after) - phaseShiftUs(period, before) + period) % period;
-    expect(difference).toBeCloseTo(2 * Math.round(period * t / SCAN_PHASE_RANGE.max));
-  });
-});
+import { clampScanProfileHz, reverseScanPatch, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz } from '@modules/mirror-link/scan-controls';
 
 describe('scan frequency', () => {
   it('edits and reads named frequency at hundredth-hertz precision', () => {

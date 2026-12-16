@@ -4,6 +4,7 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+// rig: Teensy on a real serial port
 
 import { SerialPort } from "serialport";
 import {

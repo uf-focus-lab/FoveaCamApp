@@ -28,25 +28,42 @@ DEFAULT_MAX_QUEUED_FRAMES = 8
 
 RAW_FRAME_SCHEMA_DATA = json.dumps(
     {
-        "description": "Raw frame bytes exactly as captured (12p formats stay "
-        "packed). Decode props are in the channel metadata."
+        "description": "Frame payload exactly as it arrived on the pipe — VERBATIM, "
+        "never unpacked/decoded/decompressed. The channel metadata "
+        "(pixelFormat, width, height, stride, significantBits, dtype, "
+        "channels) is copied verbatim from the pipe advert; "
+        "`pixelFormat` is OPAQUE and may carry codec suffixes (e.g. "
+        "\"BayerRG12p/bz2\"). Those fields are the authoritative decode "
+        "props."
     }
 ).encode()
 
 TELEMETRY_SCHEMA_DATA = json.dumps(
     {
-        "description": "Per-frame JSON metadata document: {stream, seq, t, "
-        "...extras} — extras are the legacy .meta sidecar's `x` payload "
-        "(volt/angle/affine). Correlate with the frame by stream+seq (or "
-        "logTime)."
+        "description": "Per-frame JSON metadata document: {stream, seq, t, ...extras} — "
+        "extras are the legacy .meta sidecar's `x` payload "
+        "(volt/angle/affine). `volt.source` names the provenance: "
+        "`fin-averaged` (TRIGGER mode — the exposure-averaged FIN "
+        "voltage), `history-interpolated` (FREE-RUN — the mirror voltage "
+        "at the frame's exposure host-ns, linearly interpolated from the "
+        "orchestrator's actuation history), or `live-snapshot`. `affine` "
+        "is the 3x3 row-major homography A2H(angle) for the stream "
+        "(intended map: fovea frame corners into wide/undistorted pixels "
+        "— the viewer footprint quad; the H-vs-inverse orientation "
+        "shares the homography-feeder OPEN question and is "
+        "rig-unverified — see fovea-footprint-overlay.md). Correlate "
+        "with the frame by stream+seq (or logTime)."
     }
 ).encode()
 
 FRAME_METADATA_KEYS = (
     "dtype",
     "shape",
+    "width",
+    "height",
     "channels",
     "pixelFormat",
     "significantBits",
+    "stride",
 )
 

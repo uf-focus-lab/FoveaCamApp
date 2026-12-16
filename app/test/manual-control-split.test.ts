@@ -10,7 +10,6 @@ import {
   unifiedSplit,
   resolveVolts,
   splitFlags,
-  isSplit,
   type SplitVolts,
 } from "@modules/manual-control/split";
 
@@ -21,7 +20,6 @@ describe("manual-control split fovea", () => {
   it("starts unified (both eyes follow the shared solution)", () => {
     const split = unifiedSplit();
     expect(split).toEqual({ l: null, r: null });
-    expect(isSplit(split)).toBe(false);
     expect(splitFlags(split)).toEqual({ l: false, r: false });
     expect(resolveVolts(unified, split)).toEqual(unified);
   });
@@ -32,7 +30,6 @@ describe("manual-control split fovea", () => {
     expect(out.l).toEqual(pos(50, 60)); // override wins
     expect(out.r).toEqual(unified.r); // other eye holds
     expect(splitFlags(split)).toEqual({ l: true, r: false });
-    expect(isSplit(split)).toBe(true);
   });
 
   it("drag R independently: both eyes can be overridden at once", () => {
@@ -56,6 +53,5 @@ describe("manual-control split fovea", () => {
     const reunified = unifiedSplit();
     Object.assign(split, reunified);
     expect(resolveVolts(unified, split)).toEqual(unified);
-    expect(isSplit(split)).toBe(false);
   });
 });

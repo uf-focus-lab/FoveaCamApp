@@ -3,8 +3,10 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <thread>
 
 #include <napi.h>
 #ifndef _WIN32
@@ -122,6 +124,25 @@ SerialDescriptor SerialOpen(const Napi::CallbackInfo &info) noexcept {
   tcflush(fd, TCIOFLUSH);
   // fd now ready for use
   return fd;
+}
+
+std::ptrdiff_t SerialWrite(SerialDescriptor fd, const void *data,
+                           size_t bytes) {
+  return ::write(fd, data, bytes);
+}
+
+bool SerialDrain(SerialDescriptor fd, int timeoutMs) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  do {
+    int queued = 0;
+    if (::ioctl(fd, TIOCOUTQ, &queued) != 0)
+      return false;
+    if (queued <= 0)
+      return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return false;
 }
 
 #endif

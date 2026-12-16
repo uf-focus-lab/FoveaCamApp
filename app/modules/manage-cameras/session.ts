@@ -86,6 +86,9 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
     let views: Record<string, CameraView> = {};
     /** In-flight trigger self-test — `testTrigger` re-entrancy latch. */
     let triggerTestRun: Promise<void> | null = null;
+    /** Bumped by idle: a refresh that began before it releases what it opened. */
+    let generation = 0;
+    let idleAbort = new AbortController();
 
     function readView(e: Entry): CameraView {
       const c = e.lease.camera;
@@ -209,10 +212,14 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       s.telemetry({ views, pair: gatedPair(true) });
     }
 
-    async function registerEntry(serial: string, lease: CameraLease): Promise<void> {
+    async function registerEntry(serial: string, lease: CameraLease, gen: number): Promise<void> {
       const camera = lease.camera;
       const configPath = cameraConfigPath(camera);
       const config = await read<{ role?: string }>(configPath, {});
+      if (gen !== generation) {
+        lease.release();
+        return;
+      }
       const writer = new CoalescedWriter({
         write: (key, value) => {
           // Inputs send correctly-typed values — assign straight through; a
@@ -238,13 +245,13 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       // The raw preview rides the `camera:<serial>` native pipe (renderer usePipeFrame).
     }
 
-    async function openCamera(serial: string): Promise<void> {
+    async function openCamera(serial: string, gen: number): Promise<void> {
       // Retry with backoff — a failure here is a still-settling handoff race,
       // not an absent camera (it was just listed).
-      const lease = await retryUntil(() => acquire(serial));
-      if (lease) await registerEntry(serial, lease);
+      const lease = await retryUntil(() => acquire(serial), { signal: idleAbort.signal });
+      if (lease) await registerEntry(serial, lease, gen);
       // Can't lease a just-listed camera → held by another process; surface it.
-      else s.fail(`Camera ${serial} is in use by another process.`);
+      else if (gen === generation) s.fail(`Camera ${serial} is in use by another process.`);
     }
 
     function closeEntry(serial: string): void {
@@ -284,19 +291,23 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
     }
 
     async function refresh(): Promise<CameraInfo[]> {
+      await s.drained();
+      const gen = generation;
       // Clear any prior contention error; a still-contended camera re-raises it.
       s.clearError();
       const found = await listCameraInfo();
+      if (gen !== generation) return [];
       const present = new Set(found.map((c) => c.serial));
       const toOpen = found.map((c) => c.serial).filter((s) => !entries.has(s));
       if (toOpen.length > 0) {
         // One bulk discovery pass for the new cameras; per-serial retry only for
         // whichever ones a handoff race dropped.
         const leased = await acquireMany(toOpen);
-        for (const [serial, lease] of leased) await registerEntry(serial, lease);
+        for (const [serial, lease] of leased) await registerEntry(serial, lease, gen);
         for (const serial of toOpen)
-          if (!entries.has(serial)) await openCamera(serial);
+          if (!entries.has(serial) && gen === generation) await openCamera(serial, gen);
       }
+      if (gen !== generation) return [];
       for (const serial of [...entries.keys()])
         if (!present.has(serial)) closeEntry(serial);
       const list = [...entries.values()].map((e) => cameraInfo(e.lease.camera));
@@ -592,14 +603,22 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
           publishViews();
         },
       },
-      // Idle: stop the poll + release every camera; a later `refresh` re-opens.
-      idle() {
+      // Idle: stop the poll, let a running trigger test restore free-run on
+      // its live lease, then release every camera; a later `refresh` re-opens.
+      async idle() {
+        generation++;
+        idleAbort.abort();
+        idleAbort = new AbortController();
         if (poll) {
           clearInterval(poll);
           poll = null;
         }
+        await triggerTestRun?.catch(() => {});
         for (const serial of [...entries.keys()]) closeEntry(serial);
         s.telemetry({ trigger_test: null }); // stale verdicts don't outlive the session
+      },
+      busy() {
+        return triggerTestRun ? "trigger test in progress" : null;
       },
     };
   });

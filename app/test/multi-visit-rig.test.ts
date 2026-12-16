@@ -6,7 +6,9 @@ import { amplitudeAtHigherRate, AutoSelector } from "@modules/multi-fovea/auto-s
 import { inField, reach, steeringField } from "@modules/multi-fovea/planner/field";
 import { VisitLoop } from "@modules/multi-fovea/planner/loop";
 import { TargetPredictor } from "@modules/multi-fovea/planner/prediction";
-import { calibratedMirrorTiming, calibratedRig, compileRigProof, joinRigFrames, minimumTrackAgeMs, rigTargets, suggestedTrackAgeUs } from "@modules/multi-fovea/planner/rig";
+import { calibratedMirrorTiming, calibratedRig, minimumTrackAgeMs, suggestedTrackAgeUs } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { compileRigProof, joinRigFrames } from "./helpers/multi-rig-proof";
 import { rollingScanDefaults, scanAmplitudeLimit } from "@modules/multi-fovea/planner/scan-limit";
 import { widePoint } from "@modules/multi-fovea/rolling-view";
 import { earliestTrigger } from "@modules/multi-fovea/planner/schedule";

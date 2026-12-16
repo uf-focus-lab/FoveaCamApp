@@ -77,6 +77,7 @@ export function installBridge(extra: Partial<FoveaBridge> = {}) {
     onTeleCanvasTarget: (cb) => listen("telecanvas:target", (target) => cb(target)),
     openAppWindow: (appId) => send("window:open-app", appId),
     resetSubApp: () => invoke("window:reset-sub-app"),
+    restartApp: () => invoke("window:restart-app"),
     consumeLocalPreferenceReset: () => invoke("window:consume-local-preference-reset"),
     openProjectionWindow: (pane) => send("window:open-projection", pane),
     toggleDebugWindow: (session, kind) => send("window:toggle-debug", session, kind),
@@ -104,19 +105,15 @@ export function installBridge(extra: Partial<FoveaBridge> = {}) {
     setViewerExportsActive: (active) => send("viewer:exports-active", active),
     onViewerConfirmClose: (cb) => listen("viewer:confirm-close", () => cb()),
     confirmViewerClose: () => send("viewer:close-confirmed"),
-    readStore: <T>(path: string[], fallback: T) =>
-      invoke("store:read", path, fallback) as Promise<T>,
-    readStoreOnce: <T>(path: string[], fallback: T) =>
-      invoke("store:read-once", path, fallback) as Promise<T>,
+    readStore: (path, fallback) => invoke("store:read", path, fallback),
+    readStoreOnce: (path, fallback) => invoke("store:read-once", path, fallback),
     patchStore: (path, ops) => invoke("store:patch", path, ops),
     clearStore: (path) => invoke("store:clear", path),
     listStore: (path) => invoke("store:list", path),
     onStoreChanged: (cb) => listen("store:changed", (path, value) => cb(path, value)),
     trashStoreDoc: (path) => invoke("store:trash", path),
-    showJsonSaveDialog: (defaultName) => invoke("dialog:save-json", defaultName),
-    showJsonOpenDialog: () => invoke("dialog:open-json"),
-    writeTextFile: (path, content) => invoke("fs:write-text", path, content),
-    readTextFile: (path) => invoke("fs:read-text", path),
+    exportJson: (defaultName, text) => invoke("dialog:export-json", defaultName, text),
+    importJson: () => invoke("dialog:import-json"),
     ...extra,
   };
 

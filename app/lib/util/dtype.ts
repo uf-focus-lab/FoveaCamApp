@@ -80,31 +80,3 @@ export function pixelFormatDtype(
 export function pixelFormatChannels(format: PixelFormat, fallback = 1): number {
   return pixelFormatSpec(format)?.channels ?? fallback;
 }
-
-/** TypedArray constructor keyed by short dtype name. */
-export function typedArrayFrom(dtype: Dtype) {
-  switch (dtype) {
-    case "U8":
-      return Uint8Array;
-    case "I8":
-      return Int8Array;
-    case "U16":
-      return Uint16Array;
-    case "I16":
-      return Int16Array;
-    case "U32":
-      return Uint32Array;
-    case "I32":
-      return Int32Array;
-    case "F32":
-      return Float32Array;
-    case "F64":
-      return Float64Array;
-    case "U64":
-      return BigUint64Array;
-    case "I64":
-      return BigInt64Array;
-    default:
-      throw new Error(`Unknown dtype: ${dtype}`);
-  }
-}

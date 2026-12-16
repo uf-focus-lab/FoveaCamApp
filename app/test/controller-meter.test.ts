@@ -107,15 +107,13 @@ describe("Controller serial WRITE meter", () => {
     expect(packets()).toBe(before + 1);
   });
 
-  it("meters and decodes the System.Timestamp calibration ping + reset", async () => {
+  it("meters and decodes the System.Timestamp calibration ping", async () => {
     ctrl = new Controller({ path: PORT } as never);
     await ctrl.ready;
     const before = packets();
     // readTimestamp resolves the MCU clock as a PRIMITIVE µs bigint.
     await expect(ctrl.readTimestamp()).resolves.toBe(123_456_789n);
-    await ctrl.resetTimestamp();
-    // One GET packet (the ping) + one SET packet (the reset).
-    expect(packets()).toBe(before + 2);
+    expect(packets()).toBe(before + 1);
   });
 
   it("disposes the meter on release (the row disappears)", () => {

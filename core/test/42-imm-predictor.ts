@@ -9,11 +9,9 @@
 // own free-running thread, so the whole seam is verifiable rig-free.
 //
 // Three proofs:
-//  1. CONFORMANCE — feed the shared vectors (docs/schema/codec/imm-vectors.json,
-//     generated from the TS reference `app/lib/imm-predictor.ts`) and assert the
-//     brick's `ingest()` return (the zero-coast prediction) reproduces the
-//     reference `expected` centers within `tolerancePx`. The SAME fixture pins
-//     the TS filter in app/test/imm-conformance.test.ts — the two agree.
+//  1. CONFORMANCE — feed the pinned vectors (docs/schema/codec/imm-vectors.json)
+//     and assert the brick's `ingest()` return (the zero-coast prediction)
+//     reproduces the `expected` centers within `tolerancePx`.
 //  2. FREE-RUNNING RATE + COASTING — subscribe the async iterator, warm the
 //     filter with a steady measurement stream, and assert predictions flow far
 //     ABOVE camera rate (the 600 Hz free-run) with the coasting flag set and the
@@ -130,7 +128,7 @@ const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as Fixture;
   });
   brick.release();
   console.log(
-    `42-imm-predictor: conformance OK — ${checked} vectors match the TS reference within ${tol}px.`,
+    `42-imm-predictor: conformance OK — ${checked} vectors match the pinned expectations within ${tol}px.`,
   );
 }
 
@@ -309,8 +307,7 @@ const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as Fixture;
 // extrapolating the CA state quadratically forever: `predictAfter(coastMs)`
 // (deterministic — offsets against the last ingest anchor, no clock) stays
 // found=true while coastMs <= maxGapMs and flips to found=false, coasting=true
-// past the cap. Shared vectors (imm-vectors.json coastCap) — the TS reference
-// is pinned to the SAME numbers by app/test/imm-conformance.test.ts.
+// past the cap. Pinned vectors: imm-vectors.json coastCap.
 {
   const cc = fixture.coastCap;
   const brick = T.createImmPredictor({ rateHz: 600, ...cc.config });

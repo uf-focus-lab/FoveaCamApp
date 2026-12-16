@@ -15,22 +15,34 @@ import { liveview } from "./contract";
 export default function liveViewSession(): ServerSession<typeof liveview> {
   return defineSession("liveview", liveview, (s) => {
     let lease: CameraLease | null = null;
+    let active = false;
+    // The latest stream request; an older one releases whatever it opens.
+    let request: AbortController | null = null;
+    const opening = new Set<Promise<void>>();
 
-    async function stream(serial: string): Promise<void> {
+    function stream(serial: string): void {
+      request?.abort();
+      request = null;
       lease?.release();
       lease = null;
-      if (!serial) return;
-      // Lease the shared camera (the registry fans its preview to every viewer).
-      // Retry with backoff — a camera mid-release briefly fails to open.
-      const held = await retryUntil(() => acquire(serial));
-      if (!held) return;
-      // A newer serial may have superseded us while opening — honor it.
-      if (s.state.serial !== serial) {
-        held.release();
-        return;
-      }
-      lease = held;
-      // The live view rides the `camera:<serial>` native pipe (renderer usePipeFrame).
+      if (!serial || !active) return;
+      const mine = new AbortController();
+      request = mine;
+      // Lease the shared camera; the live view rides the `camera:<serial>`
+      // native pipe (renderer usePipeFrame). Retry with backoff — a camera
+      // mid-release briefly fails to open.
+      const done = retryUntil(() => acquire(serial), { signal: mine.signal })
+        .then(
+          (held) => {
+            if (request === mine) lease = held;
+            else held?.release();
+          },
+          (e) => {
+            if (request === mine) s.fail(e instanceof Error ? e.message : String(e));
+          },
+        )
+        .finally(() => opening.delete(done));
+      opening.add(done);
     }
 
     return {
@@ -42,15 +54,17 @@ export default function liveViewSession(): ServerSession<typeof liveview> {
         },
       },
       watch: {
-        serial: (value) => void stream(value),
+        serial: (value) => stream(value),
       },
       // Resume the selected stream on re-open; release the lease when idle.
       activate() {
-        if (s.state.serial) void stream(s.state.serial);
+        active = true;
+        stream(s.state.serial);
       },
-      idle() {
-        lease?.release();
-        lease = null;
+      async idle() {
+        active = false;
+        stream("");
+        await Promise.all(opening);
       },
     };
   });

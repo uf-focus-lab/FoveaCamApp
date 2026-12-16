@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from '@modules/mirror-link/contract';
-import { compassAngle, compassDisplayAngle, compassStep, repeatScopeWindows, scopeDragPatch, scopeMarkers, scopeMarkerName, scopeTimingDiffers, snapshotScopeProfile } from '@modules/mirror-link/scope-interaction';
+import { compassDisplayAngle, compassStep, repeatScopeWindows, scopeDragPatch, scopeMarkers, scopeMarkerName, scopeTimingDiffers, snapshotScopeProfile } from '@modules/mirror-link/scope-interaction';
 import { scanDefinition } from '@modules/mirror-link/scan-definition';
 const profile = (patch: Partial<ScanProfile> = {}): ScanProfile => ({ ...DEFAULT_SCAN_PROFILE, ...patch });
 describe('scope exposure editing', () => {
@@ -162,11 +162,6 @@ describe('scope exposure editing', () => {
   });
 });
 describe('compass direction', () => {
-  it('snaps to whole degrees by default and preserves fractional angles with the modifier', () => {
-    const angle=23.4*Math.PI/180;
-    expect(compassAngle(Math.cos(angle),Math.sin(angle),'ellipse')).toBe(23);
-    expect(compassAngle(Math.cos(angle)*10000,Math.sin(angle)*10000,'ellipse',true)).toBeCloseTo(23.4);
-  });
   it('keyboard arrows return fractional angles to whole degrees, modifiers retain fine adjustment', () => {
     expect(compassStep(23.4,1)).toBe(24);
     expect(compassStep(23.6,1)).toBe(24);
@@ -175,15 +170,7 @@ describe('compass direction', () => {
     expect(compassStep(23.4,1,true)).toBeCloseTo(23.5);
     expect(compassStep(180,1)).toBe(-179);
   });
-  it('round trips displayed arrow direction for legacy inverted profiles', () => {
-    for (const mode of ['ellipse','triangle','sawtooth'] as const) {
-      const display=compassDisplayAngle(32.4,mode,true)*Math.PI/180;
-      expect(compassAngle(Math.cos(display),Math.sin(display),mode,true,true)).toBeCloseTo(32.4);
-    }
-  });
   it('retains sawtooth down-zero and other pattern right-zero semantics', () => {
-    expect(compassAngle(0,1,'sawtooth')).toBe(0);
-    expect(compassAngle(1,0,'triangle')).toBe(0);
     expect(compassDisplayAngle(0,'sawtooth',false)).toBe(90);
     expect(compassDisplayAngle(0,'ellipse',true)).toBe(180);
   });

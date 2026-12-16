@@ -73,8 +73,8 @@ export interface RawPipeRequest {
 
 export interface RawPipeRegistry {
   /** Acquire (advertise+attach on 0→1, share otherwise). The first acquirer's
-   *  spec wins; later acquirers of a live id ignore their spec (ONE advertise
-   *  ever). Acquiring a live id with a DIFFERENT kind throws (distinct ids). */
+   *  ring depth wins; a live id acquired with a different kind, format or
+   *  geometry throws. */
   acquire(req: RawPipeRequest): RawPipeAcquisition;
   /** Current refcount for a pipe id (0 when idle/retired). Test/telemetry hook. */
   refCount(pipeId: string): number;
@@ -87,6 +87,15 @@ interface Entry {
   kind: RawPayloadKind;
   spec: RawPipeAdvertSpec;
   refs: number;
+}
+
+function sameGeometry(a: RawPipeAdvertSpec, b: RawPipeAdvertSpec): boolean {
+  const { ringDepth: _a, ...restA } = a;
+  const { ringDepth: _b, ...restB } = b;
+  const keys = new Set([...Object.keys(restA), ...Object.keys(restB)]);
+  return [...keys].every(
+    (k) => restA[k as keyof typeof restA] === restB[k as keyof typeof restB],
+  );
 }
 
 /**
@@ -104,12 +113,19 @@ export function createRawPipeRegistry(seam: RawPipeSeam): RawPipeRegistry {
         throw new Error(
           `raw-pipe "${pipeId}" already acquired as "${entry.kind}", not "${kind}"`,
         );
+      if (!sameGeometry(entry.spec, req.spec))
+        throw new Error(`raw-pipe "${pipeId}" is live with a different geometry`);
       entry.refs += 1;
     } else {
       // 0→1: advertise (ONCE) then attach the native producer (consumer-gated —
       // parks with no downstream consumer, zero capture-thread cost while idle).
       seam.advertise(req.spec);
-      seam.attach(kind, req.camera, pipeId);
+      try {
+        seam.attach(kind, req.camera, pipeId);
+      } catch (err) {
+        seam.unadvertise(pipeId);
+        throw err;
+      }
       entry = { kind, spec: req.spec, refs: 1 };
       entries.set(pipeId, entry);
     }

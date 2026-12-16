@@ -6,6 +6,7 @@
 // that the normal firmware simulator would send exactly once, in order.
 import assert from "node:assert/strict";
 import { closeSync, writeSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { cleanup } from "core";
 import { __serialTestPty, Device, Protocol } from "core/Controller";
 
@@ -89,6 +90,68 @@ try {
 } finally {
   device.release();
   closeSync(pty.fd);
+}
+
+// The peer hangs up: pending requests fail, the device reports disconnected
+// and onClosed fires exactly once.
+{
+  const peer = __serialTestPty();
+  const device = new Device(peer.path);
+  const closed = new Promise<string>((resolve) => device.onClosed(resolve));
+  let calls = 0;
+  void closed.then(() => calls++);
+  const pending = device.get(Protocol.System.Info);
+  closeSync(peer.fd);
+  await assert.rejects(pending, /closed/);
+  assert.match(await closed, /./);
+  assert.equal(device.connected, false);
+  await assert.rejects(device.get(Protocol.System.Info), /closed/);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(calls, 1);
+  device.release();
+}
+
+// The kernel queue stays full past the tail-flush window, then drains: the
+// abandoned tail is cut and the final DISABLE still arrives intact.
+{
+  const peer = __serialTestPty();
+  const device = new Device(peer.path);
+  const gate = new Int32Array(new SharedArrayBuffer(8));
+  const reader = new Worker(
+    `const { workerData, parentPort } = require("node:worker_threads");
+     const { readSync } = require("node:fs");
+     const gate = new Int32Array(workerData.gate);
+     parentPort.postMessage("ready");
+     Atomics.wait(gate, 0, 0);
+     Atomics.wait(gate, 1, 0, workerData.delayMs);
+     const chunks = [];
+     const buf = Buffer.alloc(1 << 16);
+     for (const end = Date.now() + 1000; Date.now() < end; ) {
+       try {
+         const n = readSync(workerData.fd, buf);
+         if (n === 0) break;
+         chunks.push(Buffer.from(buf.subarray(0, n)));
+       } catch (e) {
+         if (e.code !== "EAGAIN") break;
+       }
+     }
+     parentPort.postMessage(Buffer.concat(chunks));`,
+    { eval: true, workerData: { fd: peer.fd, gate: gate.buffer, delayMs: 80 } },
+  );
+  await new Promise((resolve) => reader.once("message", resolve));
+  const received = new Promise<Uint8Array>((resolve) => reader.once("message", resolve));
+  for (let i = 0; i < 20000 && device.stats.txQueuedBytes === 0; i++)
+    device.get(Protocol.System.Info).catch(() => {});
+  for (let i = 0; i < 64; i++) device.get(Protocol.System.Info).catch(() => {});
+  assert(device.stats.txQueuedBytes > 0, "the kernel queue never filled");
+  Atomics.store(gate, 0, 1);
+  Atomics.notify(gate, 0);
+  device.release();
+  const wire = Buffer.from(await received);
+  await reader.terminate();
+  const disable = reply(0x24, 0, [0]);
+  assert.deepEqual(wire.subarray(wire.length - disable.length - 1), Buffer.concat([Buffer.from([0]), disable]));
+  closeSync(peer.fd);
 }
 
 // Explicit env cleanup discards both queued and still-pending references.

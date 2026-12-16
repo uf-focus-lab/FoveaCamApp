@@ -12,7 +12,8 @@ import { scheduledProfile, ringMargin, type MirrorKinetics } from "./planner/sch
 import { sweepUs, SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
 import { demoTargets } from "./planner/simulation";
-import { DEFAULT_ROLLING_SCAN, minimumTrackAgeMs, ROLLING_LIMITS as limits, type RollingScanDefaults } from "./planner/rig";
+import { minimumTrackAgeMs } from "./planner/rig";
+import { DEFAULT_ROLLING_SCAN, ROLLING_LIMITS as limits, type RollingScanDefaults } from "./planner/defaults";
 import { amplitudeAtHigherRate, autoScanAmplitude, autoTargetAmplitude } from "./auto-selector";
 import { aimRange } from "./rolling-view";
 import type { ScanAmplitudeRange } from "./planner/scan-limit";

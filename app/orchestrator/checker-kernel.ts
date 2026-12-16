@@ -13,7 +13,7 @@ import type {
   CheckerTrajectory,
   CheckerValues,
 } from "@lib/checker-decoder.js";
-import { intensityAt, readCheckerDetail, type CheckerImage as Image } from "@lib/checker-detail.js";
+import { intensityAt, type CheckerImage as Image } from "@lib/checker-detail.js";
 import { findCheckerBands, type CheckerBands } from "./checker-bands.js";
 import type { VisionKernel } from "./vision-kernel.js";
 
@@ -582,18 +582,7 @@ export function createCheckerReader() {
       }
       if (!sameLayout) layoutId++;
       source.layoutId = layoutId;
-      const cells = buildCells(lattice);
-      const selected = opts.selectedCell;
-      let cell = selected && (opts.selectedLayoutId === undefined || opts.selectedLayoutId === layoutId)
-        ? cells.find(c => c.row === selected.row && c.column === selected.column)
-        : undefined;
-      if (cell && lattice.bands && previous && opts.selectedLayoutId === previous.source.layoutId) {
-        const { row, column } = cell;
-        const old = previous.cells.find(c => c.row === row && c.column === column);
-        if (!old || Math.hypot(cell.center.x - old.center.x, cell.center.y - old.center.y) > pitch.column * .5) cell = undefined;
-      }
-      const readout: CheckerReadout = { ok: true, source, cells, pitch,
-        selected: cell ? readCheckerDetail(image, cell) : undefined };
+      const readout: CheckerReadout = { ok: true, source, cells: buildCells(lattice), pitch };
       previous = readout;
       previousLattice = lattice;
       if (!tracked) outsideChanged = watchOutsideSpots(image, lattice);

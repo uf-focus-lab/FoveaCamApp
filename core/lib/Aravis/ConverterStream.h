@@ -440,6 +440,10 @@ private:
 // ConverterStream.cpp (owns the registry); NAPI-thread only.
 ConverterStream::Ptr findConverter(const std::string &pipeId);
 
+// A test source registered by `attachTestSource`: the same picture every tick,
+// so every brick downstream sees identical frames. nullptr when none.
+ChainedStream::Source findTestSource(const std::string &pipeId);
+
 // The container dtype tag of a pixel format (graph-contract `Dtype`): >8
 // significant bits live in a 16-bit container.
 inline const char *dtypeOf(PixelFormat f) {

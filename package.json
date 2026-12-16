@@ -24,11 +24,6 @@
   "devDependencies": {
     "@zhangyx1998/svg-loader": "^0.0.2",
     "glob": "^11.0.3",
-    "lint-staged": "^16.2.7",
     "electron-builder": "26.18.1"
-  },
-  "lint-staged": {
-    "*.{ts,js,vue,json}": "prettier --write",
-    "*.{cpp,h,hpp}": "clang-format -i"
   }
 }

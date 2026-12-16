@@ -17,7 +17,7 @@ import {
   type RecordingService,
 } from "@orchestrator/recording-service";
 import type { RecorderConnect, RecorderStreamStats } from "@orchestrator/recorder-node";
-import type { PipeBroker } from "@orchestrator/pipe-session";
+import { leasePipe, type PipeBroker } from "@orchestrator/pipe-session";
 import type { ExternalTelemetrySelection } from "./external-telemetry.js";
 import {
   rawPipeSpec,
@@ -110,48 +110,51 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
       const streams: Record<string, { pipeId: string }> = {};
       const significantBitsOf = new Map<string, number>();
       const compressed: CompressHandle[] = [];
-      for (const [name, camera] of entries) {
-        const pipeId = `camera/${camera.serial}/raw`;
-        const acq = deps.rawPipes.acquire({
-          kind: "raw",
-          camera,
-          pipeId,
-          spec: rawPipeSpec(camera, pipeId, DEFAULT_RAW_RING_DEPTH),
-        });
-        acquisitions.push(acq);
-        significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
-        if (useCompress) {
-          const handle = createCompressPipe(deps.compress!, acq.spec);
-          compressed.push(handle);
-          significantBitsOf.set(handle.pipeId, handle.spec.significantBits);
-          streams[name] = { pipeId: handle.pipeId };
-        } else {
-          streams[name] = { pipeId: acq.pipeId };
+      // Retire compress bricks first (they consume the raw pipes), then release
+      // the acquisitions in reverse (last release retires + unadvertises).
+      const release = () => {
+        for (const c of compressed) c.retire();
+        for (const a of [...acquisitions].reverse()) a.release();
+      };
+      try {
+        for (const [name, camera] of entries) {
+          const pipeId = `camera/${camera.serial}/raw`;
+          const acq = deps.rawPipes.acquire({
+            kind: "raw",
+            camera,
+            pipeId,
+            spec: rawPipeSpec(camera, pipeId, DEFAULT_RAW_RING_DEPTH),
+          });
+          acquisitions.push(acq);
+          significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
+          if (useCompress) {
+            const handle = createCompressPipe(deps.compress!, acq.spec);
+            compressed.push(handle);
+            significantBitsOf.set(handle.pipeId, handle.spec.significantBits);
+            streams[name] = { pipeId: handle.pipeId };
+          } else {
+            streams[name] = { pipeId: acq.pipeId };
+          }
         }
+      } catch (err) {
+        release();
+        throw err;
       }
 
       // significantBits injection (the native spec round-trip drops it
       // — the advertiser's job): wrap the plain broker connect to re-attach the
       // JS-side significantBits recorded for each advertised id (raw AND /zlib).
       const connect: RecorderConnect = (pipeId) => {
-        const handle = deps.broker.connect(pipeId);
+        const { handle, release } = leasePipe(deps.broker, pipeId);
         const sb = significantBitsOf.get(pipeId);
         return {
           shmName: handle.shmName,
           spec: sb === undefined ? handle.spec : { ...handle.spec, significantBits: sb },
-          release: () => void deps.broker.disconnect(pipeId),
+          release,
         };
       };
 
-      return {
-        nodeOptions: { streams, connect },
-        // Retire compress bricks first (they consume the raw pipes), then release
-        // ALL acquisitions in reverse (last release retires + unadvertises).
-        release: () => {
-          for (const c of compressed) c.retire();
-          for (const a of [...acquisitions].reverse()) a.release();
-        },
-      };
+      return { nodeOptions: { streams, connect }, release };
     },
   });
 }

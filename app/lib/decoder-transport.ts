@@ -197,22 +197,6 @@ export function createDecoderEyeMerger() {
   };
 }
 
-/** A missing eye is unchanged; explicit null clears that eye. Initial seeds
- * omit `previous` and always include both eyes, including nulls. */
-export function packDecoderEyes(eyes: DecoderEyes, previous?: DecoderEyes): PackedEyes {
-  const patch: PackedEyes = { $decoderEyes: 1 };
-  for (const side of sides) if (!previous || eyes[side] !== previous[side])
-    patch[side] = eyes[side] ? packDecoderReadout(eyes[side]) : null;
-  return patch;
-}
-
-export function packDecoderEyePatch(eyes: Partial<DecoderEyes>): PackedEyes {
-  const patch: PackedEyes = { $decoderEyes: 1 };
-  for (const side of sides) if (side in eyes)
-    patch[side] = eyes[side] ? packDecoderReadout(eyes[side]) : null;
-  return patch;
-}
-
 export function mergeDecoderEyes(previous: DecoderEyes, value: DecoderEyes | PackedEyes): DecoderEyes {
   if (!("$decoderEyes" in value)) return value;
   const eyes = { ...previous };

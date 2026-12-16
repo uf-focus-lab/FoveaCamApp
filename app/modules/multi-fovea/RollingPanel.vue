@@ -6,6 +6,7 @@ import type { Rect } from "core/Geometry";
 import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
@@ -27,7 +28,8 @@ import { StripOrientation, stripAxis } from "./strip-axis";
 import { useRollingSteering, useRollingSync } from "./rolling-sync";
 import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, trackAim, widePoint, targetBadges, type TargetBadge } from "./rolling-view";
 import { MAX_EXPOSURE_OFFSET_US, type MultiFoveaContract } from "./contract";
-import { rigTargets, ROLLING_LIMITS, scanDefaultProfile, suggestedTrackAgeUs } from "./planner/rig";
+import { suggestedTrackAgeUs } from "./planner/rig";
+import { rigTargets, ROLLING_LIMITS, scanDefaultProfile } from "./planner/defaults";
 import type { ScanAmplitudeRange, ScanLimitRequest } from "./planner/scan-limit";
 import type { TargetDefinition } from "./planner/targets";
 
@@ -106,10 +108,20 @@ watch(() => new Map(targets.value.map(target => [target.id, trackAgeBudgetUs(tar
     if (budget !== undefined && budget !== previous?.get(target.id)) allowTrackTime(target, budget);
   }
 }, { immediate: true });
-const { error, retry, revert, pending } = useRollingSync(props.session, targets);
+const { error, held, retry, revert, pending, play, stop } = useRollingSync(props.session, targets);
 const reseeding = ref(false);
-const canRetry = computed(() => telemetry.ready && status.value.available &&
-  (error.value || (status.value.error && status.value.phase === "idle")));
+const tour = computed(() => {
+  const { phase, available, error: fault } = status.value;
+  const reason = error.value || fault;
+  if (!telemetry.ready && !reason && phase !== "fault")
+    return { icon: "play", tone: "", title: "Starting", pending: true, run: undefined };
+  if (!telemetry.ready || !available || phase === "fault")
+    return { icon: "error", tone: "danger", title: reason || "Tour unavailable", run: undefined };
+  if (phase === "stopping") return { icon: "stop", tone: "", title: "Stopping", pending: true, run: undefined };
+  if (phase === "running" || phase === "starting")
+    return { icon: "stop", tone: "ok", title: phase === "starting" ? "Starting · Stop tour" : "Stop tour", run: stop };
+  return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
+});
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
 const frameHeight = computed(() => props.center?.shape[0] ?? 0);
 const frame = computed(() => ({ width: frameWidth.value, height: frameHeight.value }));
@@ -451,7 +463,8 @@ async function reseed() {
             <button type="button" class="choose" :aria-pressed="row.id === selectedId" :aria-label="'Target ' + row.number"
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :payload="center" :box="marks[i].box" />
-              <b class="target-id">#{{ row.number }}</b>
+              <b class="target-id">#{{ row.number }}<UiIcon v-if="status.lastSkip?.targetId === row.id" name="warning" :size="11"
+                class="skipped" :title="status.lastSkip.reason" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? row.eyes : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="targets[i].program.kind === 'strip' ? 'Linear scan' : targets[i].program.kind" />
@@ -473,6 +486,8 @@ async function reseed() {
 
     <aside class="config" aria-label="Multi Tracking controls">
       <header class="config-title">
+        <UiButton class="tour" :class="tour.tone" :icon="tour.icon" variant="quiet" :pending="tour.pending"
+          :aria-disabled="!tour.run || undefined" :aria-label="tour.title" :title="tour.title" @click="tour.run?.()" />
         <template v-if="current">
           <strong>Target <b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
           <span v-if="current.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
@@ -490,9 +505,9 @@ async function reseed() {
         </span>
       </header>
       <div class="config-scroll">
-        <div v-if="canRetry || (error && running)" class="recovery">
-          <UiButton v-if="error && running" icon="reset" title="Restore the last applied targets" @click="revert">Revert</UiButton>
-          <UiButton v-if="canRetry" icon="refresh" @click="retry">Retry</UiButton>
+        <div v-if="error && running" class="recovery">
+          <UiButton icon="reset" title="Restore the last applied targets" @click="revert">Revert</UiButton>
+          <UiButton icon="refresh" :title="'Retry · ' + error" @click="retry">Retry</UiButton>
         </div>
         <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas"
           :pathFocus="rows.find(r => r.hovered) ?? rows[selected]" />
@@ -594,6 +609,13 @@ b { color: var(--tint); }
   border-left: 1px solid var(--border-strong); background: var(--bg-app); }
 .config-title { flex: none; min-height: 38px; padding-inline: 16px; white-space: nowrap;
   border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
+.tour { flex: none; --ui-control-height: 24px; width: 24px; padding-inline: 0; margin-left: -6px; }
+.tour.ok { color: var(--ok); }
+.tour.warn { color: var(--warn); }
+.tour.danger { color: var(--danger-text); }
+.tour[aria-disabled="true"] { cursor: default; }
+.target-id { display: flex; align-items: center; gap: 3px; }
+.skipped { color: var(--warn); }
 .target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; }
 .target-order { gap: 4px; --ui-control-height: 22px; }
 .filter, .loop-rate { margin-left: auto; color: var(--text-muted); font-size: 11px; }

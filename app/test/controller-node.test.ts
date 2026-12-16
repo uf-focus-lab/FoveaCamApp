@@ -1,22 +1,17 @@
-// Controller THREAD NODE coverage. The node
-// absorbs `startActuationLoop`'s device lifecycle as a PUSH model and adds
-// trigger-mode fovea pairing. Concerns:
+// Controller THREAD NODE coverage. Concerns:
 //   (1) POSITION LIFECYCLE (v2) — createStream on first update, stream.update on
 //       subsequent, terminate on close; enable-iff-we-enabled ownership; a
 //       controller swap drops the stale stream and reopens; multi-input → one
 //       MCU stream each.
-//   (2) update() returns predictVolts synchronously + records mirror history ONCE.
+//   (2) update() returns predictVolts synchronously; mirror history records
+//       only writes that reached the wire.
 //   (3) v1 FALLBACK — no CMD_STREAM; the node's paced loop awaits actuate() and
 //       fires onApplied.
 //   (4) WIRING — an input with `from` registers a `from → controller` edge that
 //       the topology fold renders on the declared `controller` node; close
 //       retires it.
-//   (5) TRIGGER FIN FORWARDING — `startTriggerCapture` schedules CMD_FRAME and
-//       forwards each FIN outcome to every registered `onFin` sink (the L/R pair
-//       matching lives in the native PairStream).
 //
-// No serial hardware / addon: the node takes injected fake controllers + fake
-// FIN sinks (type-only `Controller`/`FrameOutcome` imports are erased).
+// No serial hardware / addon: the node takes injected fake controllers.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,7 +24,6 @@ import {
   resetTopologyStateForTest,
 } from "@orchestrator/graph-topology";
 import { mirrorHistory } from "@orchestrator/mirror-history";
-import type { FrameOutcome } from "@orchestrator/controller";
 
 type Pos = { x: number; y: number };
 const P = (x: number, y: number): Pos => ({ x, y });
@@ -145,19 +139,6 @@ describe("ControllerNode — position stream lifecycle (v2)", () => {
     expect(c.disable).toHaveBeenCalledTimes(1);
   });
 
-  it("does NOT disable a controller the caller pre-enabled (enable-iff-we-enabled)", async () => {
-    node = new ControllerNode();
-    const c = makeV2Controller();
-    c.enabled = true; // user enabled it via the title bar
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(PAIR(P(1, 1), P(2, 2)));
-    await tick();
-    expect(c.enable).not.toHaveBeenCalled();
-    await input.close();
-    expect(c.disable).not.toHaveBeenCalled();
-  });
-
   it("drops the stale stream and reopens on a controller swap", async () => {
     node = new ControllerNode();
     const c1 = makeV2Controller();
@@ -177,7 +158,7 @@ describe("ControllerNode — position stream lifecycle (v2)", () => {
     await input.close();
   });
 
-  it("unbindController drops every open stream (no disable — session/janitor owns that)", async () => {
+  it("unbindController disables the drivers, then drops every open stream", async () => {
     node = new ControllerNode();
     const c = makeV2Controller();
     node.bindController(c as never);
@@ -185,9 +166,9 @@ describe("ControllerNode — position stream lifecycle (v2)", () => {
     input.update(PAIR(P(1, 1), P(1, 1)));
     await tick();
 
-    await node.unbindController();
+    expect(await node.unbindController()).toBe(true);
     expect(c.handles[0]!.close).toHaveBeenCalledTimes(1);
-    expect(c.disable).not.toHaveBeenCalled(); // the node never disables on unbind
+    expect(c.disable).toHaveBeenCalledTimes(1);
 
     await input.close();
   });
@@ -212,7 +193,7 @@ describe("ControllerNode — position stream lifecycle (v2)", () => {
 // --- (2) update() return + mirror history ------------------------------------
 
 describe("ControllerNode — update() return + trajectory record", () => {
-  it("returns predictVolts synchronously and records mirror history ONCE", () => {
+  it("returns predictVolts synchronously and records mirror history once the write is accepted", async () => {
     node = new ControllerNode();
     const c = makeV2Controller();
     const spy = vi.spyOn(mirrorHistory, "record");
@@ -222,8 +203,48 @@ describe("ControllerNode — update() return + trajectory record", () => {
     const predicted = input.update(PAIR(P(1.5, -2.3), P(0.7, 4.1)));
     expect(predicted).toEqual(PAIR(P(1.5, -2.3), P(0.7, 4.1))); // fake predict = identity
     expect(c.predictVolts).toHaveBeenCalledTimes(1);
+    expect(spy).not.toHaveBeenCalled();
+    await tick();
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith(expect.any(BigInt), P(1.5, -2.3), P(0.7, 4.1));
+  });
+
+  it("a pose that changed during CREATE follows it at once", async () => {
+    node = new ControllerNode();
+    const c = makeV2Controller();
+    node.bindController(c as never);
+    const create = c.createStream.getMockImplementation()!;
+    let landed!: () => void;
+    const gate = new Promise<void>((r) => (landed = r));
+    c.createStream.mockImplementation(async (initial) => {
+      await gate;
+      return create(initial);
+    });
+    const input = node.openPosition("a", { initial: ORIGIN });
+    input.update(PAIR(P(1, 1), P(1, 1)));
+    await tick();
+    input.update(PAIR(P(2, 2), P(2, 2)));
+    landed();
+    await tick();
+    expect(c.createStream).toHaveBeenCalledTimes(1);
+    expect(c.createStream).toHaveBeenCalledWith(PAIR(P(1, 1), P(1, 1)));
+    expect(c.handles[0]!.update).toHaveBeenCalledWith(PAIR(P(2, 2), P(2, 2)), { force: true });
+    await input.close();
+  });
+
+  it("drops a non-finite pose: nothing predicted, sent or recorded", async () => {
+    node = new ControllerNode();
+    const c = makeV2Controller();
+    node.bindController(c as never);
+    const input = node.openPosition("a", { initial: ORIGIN });
+    input.update(PAIR(P(1, 1), P(1, 1)));
+    await tick();
+    c.predictVolts.mockClear();
+    const out = input.update(PAIR(P(Number.NaN, 0), P(0, 0)));
+    expect(out).toEqual(PAIR(P(1, 1), P(1, 1)));
+    expect(c.predictVolts).not.toHaveBeenCalled();
+    expect(c.handles[0]!.update).not.toHaveBeenCalled();
+    await input.close();
   });
 
   it("holds the last value (and records nothing) with no controller bound", () => {
@@ -281,75 +302,5 @@ describe("ControllerNode — graph wiring", () => {
     topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
     expect(topo.edges.find((e) => e.to === "controller" && e.port === "track")).toBeUndefined();
     resetControllerNodeForTest();
-  });
-});
-
-// --- (5) trigger-mode pair matching ------------------------------------------
-
-function frameOutcome(tExposure: bigint, stream = 0): FrameOutcome {
-  return {
-    frameId: 1,
-    stream,
-    tTrigger: tExposure - 100n,
-    tExposure,
-    left: P(0, 0),
-    right: P(0, 0),
-  };
-}
-
-/** A fake requester resolving every CMD_FRAME immediately with `outcome`. */
-function fakeFrameController(outcome: FrameOutcome) {
-  return {
-    port: "/dev/t",
-    v2Capable: true,
-    connected: true,
-    frame: vi.fn(() =>
-      Object.assign(Promise.resolve(outcome), { accepted: Promise.resolve() }),
-    ),
-  };
-}
-
-describe("ControllerNode — trigger-mode FIN forwarding", () => {
-  it("forwards each FIN outcome to every registered onFin sink", async () => {
-    node = new ControllerNode();
-    const c = fakeFrameController(frameOutcome(1_002_000n, 2));
-    node.bindController(c as never);
-
-    const a: FrameOutcome[] = [];
-    const b: FrameOutcome[] = [];
-    node.onFin((o) => a.push(o));
-    node.onFin((o) => b.push(o));
-
-    const cap = node.startTriggerCapture({
-      targets: [{ stream: 0 }],
-      scheduler: { maxInFlight: 1, defaultMinIntervalMs: 1000, acceptedTimeoutMs: 0, completionTimeoutMs: 0 },
-    });
-    await tick();
-    cap.stop();
-
-    // Both sinks saw the SAME FIN outcome (fan-out); no in-JS pair matching.
-    expect(a.length).toBeGreaterThan(0);
-    expect(b.length).toBe(a.length);
-    expect(a[0]!.tExposure).toBe(1_002_000n);
-    expect(a[0]!.stream).toBe(2);
-  });
-
-  it("stops forwarding once the onFin registration is disposed", async () => {
-    node = new ControllerNode();
-    const c = fakeFrameController(frameOutcome(1_002_000n));
-    node.bindController(c as never);
-
-    const seen: FrameOutcome[] = [];
-    const off = node.onFin((o) => seen.push(o));
-    off(); // unregister before any capture
-
-    const cap = node.startTriggerCapture({
-      targets: [{ stream: 0 }],
-      scheduler: { maxInFlight: 1, defaultMinIntervalMs: 1000, acceptedTimeoutMs: 0, completionTimeoutMs: 0 },
-    });
-    await tick();
-    cap.stop();
-
-    expect(seen.length).toBe(0); // no sink → nothing forwarded
   });
 });

@@ -7,6 +7,7 @@ import { voltageMaps } from "./dynamics/periodic";
 import { dynamicsStatus, ShadowMonitor, type Comparison } from "./dynamics/shadow";
 import { report, type ReportLevel } from "@orchestrator/diagnostics";
 import type { Controller } from "@orchestrator/controller";
+import { controllerNode } from "@orchestrator/controller-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { hostNowNs, pingControllerOffset } from "@orchestrator/time-align";
 import { probeVisits, type VisitStatus } from "@orchestrator/visit-controller";
@@ -24,13 +25,15 @@ import { LoopMonitor, throughExposure } from "./paths";
 import { VisitLoop, type PlannedVisit, type VisitRig } from "./loop";
 import { DEFAULT_TOUR_ORDER_METRICS, type TourOrderMetric } from "./order";
 import { TargetPredictor } from "./prediction";
-import { calibratedMirrorTiming, calibratedMotion, calibratedRig, minimumTrackAgeMs, ROLLING_LIMITS, type Eye } from "./rig";
+import { calibratedMirrorTiming, calibratedMotion, calibratedRig, expectedMirrorTiming, minimumTrackAgeMs, type Eye } from "./rig";
+import { ROLLING_LIMITS } from "./defaults";
 import { armVisitCamera, primeVisitCameras, rearmVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
 import { ramp, heldPose } from "./rig-poses";
 import { runVisitPasses } from "./rolling";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
 
 const eyes = ["L", "R"] as const;
+type Undo = () => Promise<void>;
 const maxSkewUs = 100;
 
 function rosterRevisions(roster: TargetRoster, previous: RollingTelemetry["eyeEnabledSince"] = {}) {
@@ -57,7 +60,6 @@ interface LiveRig {
   autoReorder?: () => boolean;
   exposureOffsetUs?: () => number | null;
   baselineMm: number;
-  gainDb?: number;
   gains?: FoveaGains;
   wide?: WideSource;
   stereoProjection?: StereoProjection;
@@ -208,8 +210,10 @@ export class RollingSession {
   }
 
   scanAmplitudeLimit(input: ScanLimitRequest) {
-    const { A2V, baselineMm } = this.deps;
-    const motion = this.plan?.rig.motion ?? calibratedMotion(A2V, baselineMm, this.deps.controller()?.trajectoryVoltageLimit);
+    const { A2V, baselineMm, leases } = this.deps;
+    const controller = this.deps.controller();
+    const motion = this.plan?.rig.motion ?? calibratedMotion(A2V, baselineMm, controller?.trajectoryVoltageLimit,
+      expectedMirrorTiming(controller?.serialNumber, leases));
     return scanAmplitudeLimit(input, motion, this.deps.wide?.field);
   }
 
@@ -396,7 +400,7 @@ export class RollingSession {
   private async execute(controller: Controller, roster: TargetRoster, signal: AbortSignal,
                       started: (result: MultiFoveaResult) => void) {
     const deps = this.deps;
-    const restore: Array<() => Promise<void>> = [];
+    const cameras: Undo[] = [], mirrors: Undo[] = [], session: Undo[] = [];
     const errors: string[] = [];
     let previewsHeld = false, fault = false;
     try {
@@ -410,7 +414,7 @@ export class RollingSession {
       for (const eye of eyes) {
         const lease = deps.leases[eye];
         const old = snapshotVisitCamera(lease.camera);
-        restore.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
+        cameras.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
       }
       await primeVisitCameras(deps.leases, signal);
       signal.throwIfAborted();
@@ -444,7 +448,7 @@ export class RollingSession {
           publishDynamics();
         });
         decision = watch.decision;
-        restore.push(async () => watch.dispose());
+        session.push(async () => watch.dispose());
         if (decision.mode === "inhibited") {
           fault = true;
           publishDynamics();
@@ -454,7 +458,7 @@ export class RollingSession {
       signal.throwIfAborted();
       const arm = async (eye: Eye) => {
         signal.throwIfAborted();
-        return armVisitCamera(deps.leases[eye], deps.gainDb);
+        return armVisitCamera(deps.leases[eye]);
       };
       const L = await arm("L"), R = await arm("R");
       signal.throwIfAborted();
@@ -481,14 +485,18 @@ export class RollingSession {
       controller.setClockOffsetNs(clock.offsetNs);
       signal.throwIfAborted();
       const previous = controller.enabled ? heldPose(limits) : origin;
-      if (!controller.enabled) {
-        await controller.enable();
-        restore.push(() => controller.disable());
-      }
-      restore.push(async () => {
-        const held = await probeVisits(link);
-        if (!held.closed) throw new Error("Cannot confirm visit release");
-        await ramp(controller, heldPose(held), previous, rig);
+      const drive = controllerNode().lease("visit");
+      mirrors.push(() => drive.release());
+      await drive.energize();
+      mirrors.push(async () => {
+        try {
+          const held = await probeVisits(link);
+          if (!held.closed) throw new Error("Cannot confirm visit release");
+          await ramp(controller, heldPose(held), previous, rig);
+        } catch (error) {
+          await drive.release();
+          throw error;
+        }
       });
       await ramp(controller, previous, origin, rig);
       signal.throwIfAborted();
@@ -497,7 +505,7 @@ export class RollingSession {
       journal = deps.recording({ controller: { ...settings, serialNumber: controller.serialNumber },
         triggerDelayUs: rig.triggerDelayUs, calibratedTriggerDelayUs, responseDelayUs: rig.responseDelayUs, kinetics: rig.kinetics,
         orderMetrics: rig.orderMetrics, clock, L, R, gains, limits: { ...motion, field: rig.field } });
-      restore.push(deps.finishRecording);
+      session.push(deps.finishRecording);
       publishDynamics();
       const inputs = deps.dynamics?.inputs;
       if (decision.mode === "qualified" && inputs) {
@@ -508,7 +516,7 @@ export class RollingSession {
       const predictor = new TargetPredictor();
       const tracks = deps.wide && new RollingTracks(deps.wide, roster, predictor, journal);
       if (tracks) {
-        restore.push(async () => tracks.dispose());
+        session.push(async () => tracks.dispose());
         tracks.sync();
       }
       const vergence = new RollingVergence(deps.baselineMm, deps.stereoProjection, journal, rig.field);
@@ -556,8 +564,9 @@ export class RollingSession {
           }
           if (targetId) this.latest.set(targetId, turn);
           this.loop.start(turn, atUs, targetId !== null);
+          const lastSkip = this.state.lastSkip?.targetId === turn.target.id ? null : this.state.lastSkip;
           this.publish({ phase: "running", targetId, tracks: this.tracks(), activeOrderMetrics: turn.orderMetrics?.slice(),
-            visits: this.state.visits + 1, passes: turn.pass });
+            visits: this.state.visits + 1, passes: turn.pass, lastSkip });
           started({ ok: true });
         },
         onMarker: (event, turn) => {
@@ -603,10 +612,15 @@ export class RollingSession {
       this.loop.reset();
       this.plan = undefined;
       this.publish({ phase: "stopping" });
-      for (const undo of restore.reverse()) {
-        try { await undo(); }
-        catch (error) { fault = true; errors.push(String(error)); }
-      }
+      const unwind = async (undos: Undo[], faults: boolean) => {
+        for (const undo of undos.reverse()) {
+          try { await undo(); }
+          catch (error) { fault ||= faults; errors.push(String(error)); }
+        }
+      };
+      await unwind(mirrors, true);
+      await unwind(session, false);
+      await unwind(cameras, true);
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null,
         activeOrderMetrics: undefined, dynamics: undefined, tracks: [], vergence: [], error });

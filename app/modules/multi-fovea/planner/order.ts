@@ -429,9 +429,3 @@ export function planPassOrder(input: TourOrderInput, live: boolean, accepted?: P
   const entries = best ? best.order.map(i => input.entries[i]) : input.entries;
   return { entries, order: best?.order ?? indices, targets, aims, metrics: [...metrics], triggerDelayUs };
 }
-
-export function orderPass(entries: readonly PassEntry[], roster: TargetRoster, predictor: TargetPredictor,
-    rig: VisitRig, initial: AnglePair, nowUs: number, previous?: Previous, live = false) {
-  const input = { entries, roster, predictor, rig, initial, nowUs, previous };
-  return planPassOrder(input, live).entries;
-}

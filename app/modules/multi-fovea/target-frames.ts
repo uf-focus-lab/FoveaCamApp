@@ -13,8 +13,8 @@ export function useTargetFrames(session: Session<MultiFoveaContract>, focus?: ()
   onScopeDispose(() => { for (const decoder of Object.values(decoders)) decoder.close(); });
   const frames = new TargetFrames(shallowReactive(new Map()), focus,
     focus ? undefined : useStereoAdjustment(session), steering,
-    observation => { void session.call("observeGain", observation).catch(() => {}); },
-    (eye, input, done) => (decoders[eye] ??= new RawGainPreview()).submit(input, done));
+    focus ? undefined : observation => { void session.call("observeGain", observation).catch(() => {}); },
+    (eye, id, input, done) => (decoders[eye] ??= new RawGainPreview()).submit(id, input, done));
   const { state, telemetry } = session;
   watch(() => telemetry.rolling, status => frames.sync(status), { immediate: true, flush: "sync" });
   for (const eye of ["L", "R"] as const) {

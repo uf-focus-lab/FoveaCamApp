@@ -39,7 +39,7 @@ import type {
 } from "./frame-transport.js";
 
 import { agentContracts } from "../lib/agent/contracts.generated.js";
-import { AgentError, contractSignature, type AgentContractMetadata } from "../lib/agent/types.js";
+import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
 import type { DecoderEyes } from "../lib/decoder-transport.js";
 import { DecoderDelivery } from "./decoder-delivery.js";
@@ -61,6 +61,14 @@ type FrameTransportFactory = () => FrameTransport;
 let frameTransportFactory: FrameTransportFactory = () => {
   throw new Error("No frame transport configured");
 };
+
+function reportThrow(scope: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (e) {
+    report(scope, e instanceof Error ? e.message : String(e));
+  }
+}
 
 function cloneDefault<T>(value: T): T {
   if (typeof structuredClone === "function") return structuredClone(value);
@@ -133,8 +141,7 @@ export class ServerSession<C extends Contract> {
     readonly name: string,
     contract: C,
   ) {
-    const signature = contractSignature(contract.state, contract.commands);
-    this.metadata = agentContracts.find(m => m.signature === signature) ?? null;
+    this.metadata = agentContracts.find(m => m.session === name) ?? null;
     this.state = { ...contract.state } as StateOf<C>;
     this.telemetryDefaults = cloneDefault(contract.telemetry);
     this.telemetrySnapshot = cloneDefault(this.telemetryDefaults);
@@ -439,10 +446,14 @@ export class ServerSession<C extends Contract> {
     // setState is a fire-and-forget event from the client (the value echoes
     // back via the `state` topic), so listen with `on`, not `handle`.
     ch.on(topic.setState(this.name), ({ key, value }) => {
+      if (!Object.hasOwn(this.state, key)) {
+        report(this.name, `setState: unknown key ${String(key)}`);
+        return;
+      }
       (this.state as any)[key] = value;
       this.revision++;
       this.agentEmit({ kind: "state", revision: this.revision, key, value });
-      for (const fn of this.stateWatchers) fn(key, value);
+      for (const fn of this.stateWatchers) reportThrow(`${this.name}.${key}`, () => fn(key, value));
       // Echo to every *other* interested window so multi-window views stay
       // consistent. Skip the originating channel: it already applied the
       // value optimistically, so its own echo is pure round-trip — and on a
@@ -537,24 +548,25 @@ export class ServerSession<C extends Contract> {
   }
 
   /**
-   * Force-release session resources regardless of current active count —
-   * used both for orchestrator shutdown and for handing exclusive hardware
-   * access back to a non-migrated renderer module. Clearing
-   * interest sets (not just calling `idleFn`) matters: without it, a later
-   * genuine subscribe from a still-mounted client wouldn't re-fire
-   * `activateFn` (the count would never have returned to zero).
+   * Force-idle regardless of the active count (window drain, camera handoff).
+   * Active interest is cleared so a later subscribe re-fires `activateFn`;
+   * passive observers and agent observers stay attached.
    */
+  releaseResources(): void {
+    const wasActive = this.activeSubscribers.size > 0;
+    this.activeSubscribers.clear();
+    if (wasActive) this.runIdle();
+    this.clearFrameCache();
+  }
+
+  /** Process end: release resources, revert agent patches, drop every subscriber. */
   dispose(): void {
     this.agentCleanup();
-    this.agentObservers.clear();
-    const wasActive = this.activeSubscribers.size > 0;
+    this.releaseResources();
     for (const channel of this.subscribers) this.clearDecoder(channel);
     this.subscribers.clear();
     this.wireScopes.clear();
     this.decoderDelivery.clear();
-    this.activeSubscribers.clear();
-    if (wasActive) this.runIdle();
-    this.clearFrameCache();
   }
 }
 
@@ -703,8 +715,8 @@ export class Hub {
     port.on("close", () => {
       // Reconcile per-channel native state (pipe connect refcounts) BEFORE the
       // sessions detach — the hooks still need to look the channel up.
-      for (const fn of this.channelClosedHooks) fn(ch);
-      for (const s of this.sessions) s.detach(ch);
+      for (const fn of this.channelClosedHooks) reportThrow("hub", () => fn(ch));
+      for (const s of this.sessions) reportThrow(s.name, () => s.detach(ch));
       this.channels.delete(ch);
       this.channelWindows.delete(ch);
       ch.close(); // rejects any pending outbound requests, clears frame gate state

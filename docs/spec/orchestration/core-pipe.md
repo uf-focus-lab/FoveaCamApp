@@ -40,6 +40,10 @@ slot size (defaults to `bytesPerFrame`); a renderer read must provision `maxByte
   `payloadBytes` contiguous bytes from `data` (ignoring stride/rows) and records
   the length in the slot header — `width/height/origin` still carry the SOURCE
   frame's identity. 0 = a normal dim-derived frame (unchanged).
+- `activeBytes` (ring layout v6): the publisher stores a dims-derived frame's
+  active length in the slot header. Readers (`ShmRead.cpp`, shared by the reader
+  addon) copy `payloadBytes` when set, else `activeBytes`, else the whole slot, so
+  a small frame in a large ring copies only its active bytes.
 
 `offer()` is latest-wins, non-blocking, thread-safe. A frame whose active size
 exceeds the ring slot is dropped (a bookkeeping drop, never a throw).
@@ -85,10 +89,25 @@ load per frame.
 
 ## epoch {#epoch}
 
-`advertise` is idempotent for a LIVE id (returns its current epoch). A first
+`advertise` of a LIVE id with an equal (capacity-normalised) spec returns its
+current epoch; a different spec throws "already advertised with a different spec".
+A wrapper whose attach throws after advertising unadvertises again, so the id stays
+free. A first
 advertise, or one after `drop`, bumps a per-id epoch → a NEW segment name
 (`/fv.p<hash>.g<epoch>`), so a stale consumer on the old segment sees CLOSED and
 never binds the reused id. Epochs persist across `drop`.
+
+`Pipe.disconnect(id, epoch?)` is bound to the epoch it connected: an unknown id or a
+stale epoch returns 0 and changes nothing, so a consumer of a dropped and
+re-advertised pipe cannot release the new epoch's refcount. On the orchestrator side
+`leasePipe(broker, id)` returns `{ handle, release() }` (idempotent, epoch-bound), and
+the per-channel connect ledger is keyed by `pipeId#epoch`.
+
+## test source {#test-source}
+
+`Aravis.attachTestSource(pipeId, image, fps)` / `detachTestSource(pipeId)` register a
+static RGBA8 or Mono8 image as a paced source that `attachFoveaPipe` accepts as a slice
+source. Core tests use it to feed chained bricks with exact pixels.
 
 `bytesTotal()` is the total ACTIVE bytes ring-written since advertise — one
 add per successful offer, so the topology's per-edge MB/s is exact even for

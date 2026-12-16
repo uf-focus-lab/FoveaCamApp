@@ -31,6 +31,13 @@ std::string errnoMessage(const char *action, const std::string &name) {
   return std::string(action) + " " + name + ": " + std::strerror(errno);
 }
 
+// Clamped to the slot so a torn header can never over-read the mapping before
+// the seqlock post-check discards the read.
+size_t slotCopyBytes(const SlotHeader &slot, uint64_t slotBytes) {
+  const uint64_t bytes = slot.payloadBytes ? slot.payloadBytes : slot.activeBytes;
+  return static_cast<size_t>(bytes ? std::min(bytes, slotBytes) : slotBytes);
+}
+
 } // namespace
 
 ReadMapping::ReadMapping(const std::string &name) {
@@ -163,9 +170,7 @@ ReadStatus readLatestInto(const ReadMapping &m, void *dst, size_t dstBytes,
       return closed ? ReadStatus::Closed : ReadStatus::NoNewFrame;
     // else: a newer frame WAS published before close — fall through and read it.
   }
-  // DestTooSmall is now checked INSIDE the seqlock window against the ACTUAL
-  // copied length (v5: `payloadBytes` when nonzero, else the full slot) — a
-  // consumer sized to a compressed blob (< slotBytes) is no longer rejected.
+  // DestTooSmall is checked INSIDE the seqlock window against the copied length.
 
   for (uint32_t retries = 0; retries < MAX_READ_RETRIES; ++retries) {
     const uint32_t slot = h->latestSlot.load(std::memory_order_acquire);
@@ -173,13 +178,8 @@ ReadStatus readLatestInto(const ReadMapping &m, void *dst, size_t dstBytes,
     const uint64_t before = slotHeader->seq.load(std::memory_order_acquire);
     if ((before & 1) != 0 || before == 0)
       continue;
-    // v5: the actual copy length. Clamp payloadBytes to slotBytes so a TORN read
-    // (garbage payloadBytes) can never over-read the slot mapping before the
-    // post-check discards it; a valid payloadBytes is always ≤ slotBytes.
     const uint64_t payloadBytes = slotHeader->payloadBytes;
-    const size_t copyBytes =
-        payloadBytes ? std::min<size_t>(payloadBytes, h->slotBytes)
-                     : h->slotBytes;
+    const size_t copyBytes = slotCopyBytes(*slotHeader, h->slotBytes);
     if (dstBytes < copyBytes) {
       // Might be a torn read (garbage payloadBytes) — validate the seqlock before
       // reporting; a clean read means the destination is genuinely too small.
@@ -243,8 +243,7 @@ ReadStatus readSeqInto(const ReadMapping &m, uint64_t wantSeq, void *dst,
       return closed ? ReadStatus::Closed : ReadStatus::NotYet;
     // else: wantSeq was published before close — fall through and read the slot.
   }
-  // DestTooSmall is checked INSIDE the seqlock window against the ACTUAL copied
-  // length (v5 payloadBytes), like readLatestInto.
+  // DestTooSmall is checked INSIDE the seqlock window against the copied length.
 
   // Round-robin invariant (ShmWrite): seq N occupies slot N % slotCount.
   const uint32_t slot = static_cast<uint32_t>(wantSeq % slotCount);
@@ -267,12 +266,8 @@ ReadStatus readSeqInto(const ReadMapping &m, uint64_t wantSeq, void *dst,
     }
     // The slot still holds `wantSeq` — seqlock-copy it (same discipline as
     // readLatestInto: acquire fence between the copy and the post-check).
-    // v5: copy the ACTUAL payload length (clamped to slotBytes for torn-read
-    // safety); DestTooSmall against it, validated against the seqlock.
     const uint64_t payloadBytes = slotHeader->payloadBytes;
-    const size_t copyBytes =
-        payloadBytes ? std::min<size_t>(payloadBytes, h->slotBytes)
-                     : h->slotBytes;
+    const size_t copyBytes = slotCopyBytes(*slotHeader, h->slotBytes);
     if (dstBytes < copyBytes) {
       std::atomic_thread_fence(std::memory_order_acquire);
       const uint64_t chk = slotHeader->seq.load(std::memory_order_acquire);

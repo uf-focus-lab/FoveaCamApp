@@ -170,29 +170,3 @@ export function combinations<T>(arr: T[], k: number = 2): T[][] {
         return rest.map((comb) => [v, ...comb]);
     });
 }
-
-export class Zip<T> {
-    private readonly items: Iterable<T>[];
-    constructor(...items: Iterable<T>[]) {
-        this.items = items;
-    }
-
-    *[Symbol.iterator]() {
-        const iterators = this.items.map((it) => it[Symbol.iterator]());
-        try {
-            while (true) {
-                const values = iterators.map((it) => it.next());
-                if (values.some((v) => v.done)) break;
-                yield values.map((v) => v.value) as T[];
-            }
-        } finally {
-            for (const it of iterators) {
-                try {
-                    it.return?.();
-                } catch (e) {
-                    console.error("Error during iterator return:", e);
-                }
-            }
-        }
-    }
-}

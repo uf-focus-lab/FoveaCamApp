@@ -102,6 +102,15 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
     config.telemetry({ recordingStreams: node?.stats() ?? {} });
   }
 
+  async function stop(): Promise<boolean> {
+    if (starting) await starting.catch(() => false);
+    if (stopping) return stopping;
+    if (!active) return false;
+    stopping = stopRecording();
+    try { return await stopping; }
+    finally { stopping = null; }
+  }
+
   return {
     get active() {
       return active || starting !== null || stopping !== null;
@@ -124,14 +133,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
       finally { starting = null; }
     },
 
-    async stop(): Promise<boolean> {
-      if (starting) await starting.catch(() => false);
-      if (stopping) return stopping;
-      if (!active) return false;
-      stopping = stopRecording();
-      try { return await stopping; }
-      finally { stopping = null; }
-    },
+    stop,
   };
 
   async function startRecording(path: string, externalTelemetry: RecorderNodeOptions["externalTelemetry"]): Promise<boolean> {
@@ -156,6 +158,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
         timestamp: new Date().toISOString(),
         ...acq.nodeOptions,
         ...(externalTelemetry ? { externalTelemetry } : {}),
+        onFailed: () => void stop(),
       });
     } catch (err) {
       acq.release();

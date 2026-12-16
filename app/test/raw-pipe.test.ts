@@ -182,6 +182,47 @@ describe("createRawPipeRegistry", () => {
     ).toThrow(/already acquired as "raw"/);
   });
 
+  it("shares a live id across ring depths but rejects a different geometry", () => {
+    const { seam } = fakeSeam();
+    const reg = createRawPipeRegistry(seam);
+    const id = "camera/F/raw";
+    const cam = camera("F");
+    const a = reg.acquire({ kind: "raw", camera: cam, pipeId: id, spec: rawPipeSpec(cam, id, 8) });
+    const b = reg.acquire({ kind: "raw", camera: cam, pipeId: id, spec: rawPipeSpec(cam, id, 48) });
+    expect(b.spec.ringDepth).toBe(8);
+    const resized = camera("F", "BayerRG12p", 1280, 960);
+    expect(() =>
+      reg.acquire({ kind: "raw", camera: resized, pipeId: id, spec: rawPipeSpec(resized, id) }),
+    ).toThrow(/different geometry/);
+    const mono = camera("F", "Mono8");
+    expect(() =>
+      reg.acquire({ kind: "raw", camera: mono, pipeId: id, spec: rawPipeSpec(mono, id) }),
+    ).toThrow(/different geometry/);
+    expect(reg.refCount(id)).toBe(2);
+    a.release();
+    b.release();
+  });
+
+  it("unadvertises when the attach throws, leaving the id free", () => {
+    const { seam, advertised } = fakeSeam();
+    const attach = seam.attach;
+    seam.attach = () => {
+      throw new Error("attach failed");
+    };
+    const reg = createRawPipeRegistry(seam);
+    const id = "camera/G/raw";
+    const cam = camera("G");
+    expect(() =>
+      reg.acquire({ kind: "raw", camera: cam, pipeId: id, spec: rawPipeSpec(cam, id, 8) }),
+    ).toThrow(/attach failed/);
+    expect(advertised.has(id)).toBe(false);
+    expect(reg.refCount(id)).toBe(0);
+    seam.attach = attach;
+    const a = reg.acquire({ kind: "raw", camera: cam, pipeId: id, spec: rawPipeSpec(cam, id, 48) });
+    expect(a.spec.ringDepth).toBe(48);
+    a.release();
+  });
+
   it("specOf exposes the JS-side significantBits the native spec drops", () => {
     const { seam } = fakeSeam();
     const reg = createRawPipeRegistry(seam);

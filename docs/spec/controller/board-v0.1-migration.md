@@ -114,22 +114,16 @@ and the host gates on `>= 2.2.0`. Full wire layouts and REJ reasons:
   CANCELLED, ENDED. A running trajectory owns the DAC: stream updates and
   keyframes are refused until STOP, and the mirror holds its last position
   afterwards until the next stream write.
-- Host: `StreamHandle.scheduleAt`, `Controller.uploadTrajectory` (handle with
+- Host: `Controller.uploadTrajectory` (handle with
   `start`, `stop`, `dispose`, `onFrame`), and a generic `Device.onPush` in
   core for non-LOG pushes.
 
 ### Controller node routing (`docs/spec/orchestration/controller.md`)
 
-- Position inputs gain `updateAt(hostNs, pos, { interpolate })`, routed to
-  `CMD_SCHEDULE` on 2.2 firmware with a counted immediate-update fallback.
-  Mirror history records keyframes at their scheduled time; an immediate
-  update that reaches the wire truncates pending history.
-- `node.openTrajectory(spec, { name })` owns one trajectory at a time, shares
-  the enable lifecycle with position inputs, holds position pushes while a
-  run is active and resends the latest pose when it ends, detaches on
-  controller unbind (re-upload is the session's call), and forwards OK pushes
-  to the FIN sinks as tagged `FrameOutcome`s while feeding mirror history at
-  exposure time.
+- `node.openTrajectory(spec, { name })` holds an actuation lease like the
+  position inputs, holds position pushes while a run is active and resends
+  the latest pose when it ends, detaches on controller unbind (re-upload is
+  the session's call), and feeds mirror history at exposure time.
 
 ### MirrorLink
 

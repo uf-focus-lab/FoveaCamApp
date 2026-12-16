@@ -15,14 +15,11 @@ pixels) for frames recorded packed, per the .fcap contract
 from __future__ import annotations
 
 import math
+import zlib
 
 import numpy as np
 
-# Pixel-format facts come from the generated registry mirror
-# (docs/schema/pixel-formats.ts → pixel_formats.py) so the list can't drift from
-# the C++/TS tables. BAYER_PATTERNS is re-exported here for backward-compatible
-# imports.
-from .pixel_formats import BAYER_PATTERNS, pixel_format_spec
+from .pixel_formats import pixel_format_spec
 
 #: Short dtype name -> numpy dtype. Must match ``Dtype`` in
 #: ``app/lib/util/dtype.ts``.
@@ -79,29 +76,64 @@ def unpack_12p(buffer: bytes | np.ndarray, count: int) -> np.ndarray:
     return out
 
 
+#: Per-frame decompressors keyed by the ``/codec`` suffix of ``pixelFormat``.
+CODECS = {"zlib": zlib.decompress}
+
+
+def split_codecs(pixel_format: str) -> tuple[str, list[str]]:
+    """``"BayerRG12p/zlib"`` -> ``("BayerRG12p", ["zlib"])``."""
+    base, *codecs = pixel_format.split("/")
+    return base, codecs
+
+
+def _strip_row_padding(data: bytes, stride: int, tight_row: int, rows: int) -> bytes:
+    if stride <= tight_row or rows <= 0 or len(data) < stride * (rows - 1) + tight_row:
+        return data
+    view = memoryview(data)
+    return b"".join(view[r * stride : r * stride + tight_row] for r in range(rows))
+
+
 def decode_payload(
     data: bytes,
     dtype: str,
     shape: tuple[int, ...],
     pixel_format: str,
+    stride: int = 0,
 ) -> np.ndarray:
     """Decode one raw frame payload into an ndarray of ``shape``.
 
-    Handles both storage variants the recorder may produce for 12-bit
-    formats: already-unpacked 16-bit containers (byte length matches
-    ``shape`` x dtype itemsize) and packed ``*12p`` payloads (1.5 bytes per
-    pixel — unpacked here to uint16 regardless of the declared dtype, since
-    12-bit samples do not fit the U8 the packed buffer was typed as).
+    Undoes the ``/codec`` chain right to left, strips row padding when the
+    advertised ``stride`` exceeds the tight row, then reads either an
+    unpacked container or a packed ``*12p`` payload (unpacked to uint16).
+    A codec-suffixed channel is typed U8 on the wire, so the base format's
+    own dtype is also accepted after decompression.
     """
-    np_dtype = NUMPY_DTYPE[dtype]
+    base, codecs = split_codecs(pixel_format)
+    for codec in reversed(codecs):
+        if codec not in CODECS:
+            raise ValueError(f"unsupported frame codec {codec!r} in {pixel_format}")
+        data = CODECS[codec](data)
+    spec = pixel_format_spec(base)
+    packed_format = base.endswith("12p")
+    candidates = [dtype] + ([spec.dtype] if codecs and spec and spec.dtype != dtype else [])
     count = math.prod(shape)
-    expected = count * np_dtype.itemsize
-    if len(data) == expected:
-        return np.frombuffer(data, dtype=np_dtype).reshape(shape)
-    if pixel_format.endswith("12p") and len(data) == math.ceil(count * 1.5):
+    rows = shape[0] if shape else 0
+    row_samples = count // rows if rows else 0
+    if stride:
+        tight = (
+            math.ceil(row_samples * 12 / 8)
+            if packed_format and dtype == "U8"
+            else row_samples * NUMPY_DTYPE[candidates[-1]].itemsize
+        )
+        data = _strip_row_padding(data, stride, tight, rows)
+    for candidate in candidates:
+        np_dtype = NUMPY_DTYPE[candidate]
+        if len(data) == count * np_dtype.itemsize:
+            return np.frombuffer(data, dtype=np_dtype).reshape(shape)
+    if packed_format and len(data) == math.ceil(count * 1.5):
         return unpack_12p(data, count).reshape(shape)
     raise ValueError(
-        f"payload size {len(data)} matches neither {expected} ({dtype} x {shape})"
+        f"payload size {len(data)} matches neither {count} x {'/'.join(candidates)} {shape}"
         f" nor packed 12p ({math.ceil(count * 1.5)}) for format {pixel_format}"
     )
 
@@ -119,8 +151,8 @@ def to_display(img: np.ndarray, pixel_format: str, bits: int = 0) -> np.ndarray:
 
 def demosaic(img: np.ndarray, pixel_format: str) -> np.ndarray:
     """Debayer a raw frame to RGB (requires the optional ``cv`` extra)."""
-    pattern = next((p for p in BAYER_PATTERNS if pixel_format.startswith(p)), None)
-    if pattern is None:
+    spec = pixel_format_spec(split_codecs(pixel_format)[0])
+    if spec is None or spec.cv_bayer is None:
         return img
     try:
         import cv2
@@ -128,4 +160,4 @@ def demosaic(img: np.ndarray, pixel_format: str) -> np.ndarray:
         raise ImportError(
             "demosaic requires OpenCV — install with `pip install fcap[cv]`"
         ) from e
-    return cv2.cvtColor(img, getattr(cv2, f"COLOR_{pattern}2RGB"))
+    return cv2.cvtColor(img, getattr(cv2, f"COLOR_{spec.cv_bayer}2RGB"))

@@ -4,7 +4,7 @@ import type { RollingTrackTelemetry } from "../contract";
 import type { MultiTrackResult, ResolvedTrackingKernel, TrackingKernel } from "core/Tracker";
 import type { VisitJournal } from "./journal";
 import { TargetPredictor } from "./prediction";
-import { ROLLING_LIMITS } from "./rig";
+import { ROLLING_LIMITS } from "./defaults";
 import type { TargetDefinition, TargetRoster } from "./targets";
 import { angularAxis } from "../strip-axis";
 import { inField, type RollingField } from "./field";

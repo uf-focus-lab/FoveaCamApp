@@ -45,7 +45,6 @@ private:
     std::queue<T> data_queue;
     // Holds pending futures
     std::queue<Future::Ptr> future_queue;
-    size_t dropped = 0;
   };
   // Guarded access ensures thread safety
   Threading::Guard<Data> data;
@@ -67,12 +66,8 @@ private:
   void push(const T &value) override {
     auto ref = data.ref();
     if (ref->future_queue.empty()) {
-      if (ref->data_queue.size() >= MAX_BUFFERED) {
+      if (ref->data_queue.size() >= MAX_BUFFERED)
         ref->data_queue.pop();
-        ref->dropped++;
-        WARN("%s dropped stale queued frame (%zu total)", NAME.c_str(),
-             ref->dropped);
-      }
       ref->data_queue.push(value);
       VERBOSE("%s::push(%p) -> data queue [%p]", NAME.c_str(), value.get(),
               &ref->data_queue.back());

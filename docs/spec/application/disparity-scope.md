@@ -396,6 +396,13 @@ Push-model at the projection/PID result rate, via the native compose brick.
 
 ## Teardown ordering {#teardown}
 
+Disparity-scope is a `defineResourceSession`. Its four config reads run in one
+`Promise.all` before the lease; `scope.cancelled` is checked after them and after the lease
+(which is released if cancelled). `idleSession` is the first defer, so it drains last, and a
+throw inside it is reported by the scope while the rest still drains. Activation errors
+surface through the resource session's `fail`. The initial tracker and a hot-swapped one feed
+the stall watchdog through the same consumer.
+
 `disposers` is a `DisposerBag` (FIFO). Consumers dispose before producers: pipe
 disconnects + tracker/imm/measureLink release, then scalers (chained on slices/undistorts)
 → slices (chained on the C source) → the undistort bricks + homography feeders. Retirers

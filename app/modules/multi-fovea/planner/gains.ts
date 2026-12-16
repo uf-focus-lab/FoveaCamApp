@@ -2,7 +2,7 @@
 import type { CameraLease } from "@orchestrator/registry";
 import type { FoveaGains, FrameGain, VisitGain } from "../contract";
 import type { Eye } from "./rig";
-import type { TargetDefinition } from "./targets";
+import type { Target, TargetDefinition } from "./targets";
 
 type Leases = Record<Eye, CameraLease>;
 type Minimum = Partial<Record<Eye, number>>;
@@ -35,7 +35,7 @@ export class RollingGains {
   private readonly requested: Minimum = {};
   private readonly physical: Record<Eye, number | null> = { L: null, R: null };
 
-  private readonly automatic = new WeakMap<TargetDefinition, Partial<Record<Eye, { endUs: number; gainDb: number }>>>();
+  private readonly automatic = new Map<string, { enabledSince: number } & Partial<Record<Eye, { endUs: number; gainDb: number }>>>();
 
   constructor(private readonly leases: Leases, private readonly limits: FoveaGains) {}
 
@@ -44,12 +44,20 @@ export class RollingGains {
     return setting?.autoGain ? this.limits[eye].min : setting?.gainDb ?? this.limits[eye].value;
   }
 
-  minimum(targets: readonly TargetDefinition[]): Minimum {
+  private learned({ id, enabledSince }: Target) {
+    const entry = this.automatic.get(id);
+    return entry?.enabledSince === enabledSince ? entry : undefined;
+  }
+
+  minimum(targets: readonly Target[]): Minimum {
+    const active = new Set(targets.filter(t => t.enabled).map(t => t.id));
+    for (const id of this.automatic.keys()) if (!active.has(id)) this.automatic.delete(id);
     const result: Minimum = {};
     for (const target of targets) {
       if (!target.enabled) continue;
       for (const eye of eyes) {
         if (target.eyes !== "stereo" && target.eyes !== eye) continue;
+        if (!target.camera?.[eye].autoGain) delete this.automatic.get(target.id)?.[eye];
         const gainDb = this.targetGain(target, eye);
         result[eye] = Math.min(result[eye] ?? gainDb, gainDb);
       }
@@ -86,23 +94,23 @@ export class RollingGains {
     return { requested: { ...this.requested }, physical: { ...this.physical } };
   }
 
-  observe(target: TargetDefinition, eye: Eye, endUs: number, frameGain: FrameGain, luma: number) {
+  observe(target: Target, eye: Eye, endUs: number, frameGain: FrameGain, luma: number) {
     if (!frameGain.auto || frameGain.physicalGainDb === null || !(luma >= 0 && luma <= 1)) return false;
-    const previous = this.automatic.get(target) ?? {};
+    const previous = this.learned(target) ?? { enabledSince: target.enabledSince };
     if (previous[eye] && previous[eye].endUs >= endUs) return false;
     const { min, max } = this.limits[eye];
     const estimate = luma > 0 ? frameGain.physicalGainDb + 20 * Math.log10(autoTargetLuma / luma) : max;
     previous[eye] = { endUs, gainDb: Math.max(min, Math.min(max, estimate)) };
-    this.automatic.set(target, previous);
+    this.automatic.set(target.id, previous);
     return true;
   }
 
-  forVisit(target: TargetDefinition): VisitGain {
+  forVisit(target: Target): VisitGain {
     const gain: VisitGain = {};
     for (const eye of eyes) {
       if (target.eyes !== "stereo" && target.eyes !== eye) continue;
       const auto = target.camera?.[eye].autoGain;
-      const requestedGainDb = this.automatic.get(target)?.[eye]?.gainDb ?? this.targetGain(target, eye);
+      const requestedGainDb = (auto ? this.learned(target)?.[eye]?.gainDb : undefined) ?? this.targetGain(target, eye);
       const physicalGainDb = this.physical[eye];
       gain[eye] = { requestedGainDb, physicalGainDb,
         digitalGainDb: physicalGainDb === null ? 0 : requestedGainDb - physicalGainDb, ...(auto && { auto: true }) };

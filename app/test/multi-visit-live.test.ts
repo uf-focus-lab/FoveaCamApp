@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { report } from "@orchestrator/diagnostics";
 import type { Controller } from "@orchestrator/controller";
+import { controllerNode } from "@orchestrator/controller-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { probeVisits, type VisitEvent } from "@orchestrator/visit-controller";
 import { autoScanAmplitude } from "@modules/multi-fovea/auto-selector";
@@ -11,7 +12,7 @@ import { RollingSession } from "@modules/multi-fovea/planner/live";
 import { VisitLoop } from "@modules/multi-fovea/planner/loop";
 import { DEFAULT_TOUR_ORDER_METRICS, type TourOrderMetric } from "@modules/multi-fovea/planner/order";
 import { armVisitCamera, primeVisitCameras, rearmVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "@modules/multi-fovea/planner/rig-cameras";
-import { rigTargets } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 import { runVisitPasses } from "@modules/multi-fovea/planner/rolling";
 import { demoRig, demoTargets } from "@modules/multi-fovea/planner/simulation";
 import type { WideSource } from "@modules/multi-fovea/planner/tracking";
@@ -50,8 +51,11 @@ function setup(wide?: WideSource, exposureOffsetUs?: () => number | null,
     streamSnapshot: () => [],
     readTimestamp: async () => process.hrtime.bigint() / 1_000n,
     clockCalibrated: true, clockOffsetNs: 0n, setClockOffsetNs() {},
-    enabled: false, setLPF: vi.fn(), enable: vi.fn(), actuate: vi.fn(), disable: vi.fn(),
+    enabled: false, setLPF: vi.fn(), actuate: vi.fn(),
+    enable: vi.fn(async () => { controller.enabled = true; }),
+    disable: vi.fn(async () => { controller.enabled = false; }),
   };
+  controllerNode().bindController(controller as unknown as Controller);
   const lease = (serial: string) => ({
     camera: { serial, clockCalibration: { jitterNs: 20_000n } },
     reconfigure: async (fn: () => void) => fn(),
@@ -278,7 +282,7 @@ it("hot edits the active roster atomically, drains the rolling recorder, then re
   expect(session.update(rigTargets(8_000))).toEqual({ ok: true });
   expect(roster.get("A")).toMatchObject({ revision: 2, program: { exposureUs: 8000 } });
   expect(await session.stop()).toEqual({ ok: true });
-  expect(finishRecording).toHaveBeenCalledBefore(controller.disable);
+  expect(controller.disable).toHaveBeenCalledBefore(finishRecording);
   expect(restoreVisitCamera).toHaveBeenCalledTimes(2);
   expect(restoreVisitCamera).toHaveBeenCalledBefore(releasePreviews);
   expect(status().phase).toBe("idle");
@@ -325,8 +329,10 @@ it("reports one warning per skipped target until its visits resume", async () =>
   expect([...session.startedVisits]).toHaveLength(0);
   expect(status().skipped).toBe(2);
   expect(report).toHaveBeenCalledExactlyOnceWith("multi-fovea/visit", "Object · Missed visit queue deadline", "warning");
+  expect(status().lastSkip).toEqual({ targetId: "A", reason: "Missed visit queue deadline" });
   onStarted!({ pass: 4, target: roster.get("A")!, schedule: { directHandoff: false } } as Parameters<NonNullable<typeof onStarted>>[0], 0);
   expect([...session.startedVisits].map(t => t.pass)).toEqual([4]);
+  expect(status().lastSkip).toBeNull();
   onSkipped!({ ...skip, pass: 5, visit: 13 });
   expect(report).toHaveBeenCalledTimes(2);
   await session.stop();
@@ -443,6 +449,50 @@ it("starts, edits and stops an all-moving roster before any visit is accepted", 
   expect(releasePreviews).toHaveBeenCalledOnce();
 });
 
+it("registers the disarm before ENABLE so a lost reply still disables the mirrors", async () => {
+  const { session, controller } = setup();
+  controller.enable.mockImplementationOnce(async () => {
+    controller.enabled = true;
+    throw new Error("ENABLE timed out");
+  });
+  expect(await session.start(rigTargets())).toMatchObject({ ok: false, reason: expect.stringContaining("ENABLE timed out") });
+  expect(controller.disable).toHaveBeenCalledOnce();
+  expect(session.phase).toBe("idle");
+});
+
+it("releases the mirrors before finishing the recording and does not latch a fault on a recording error", async () => {
+  const { session, controller, finishRecording, releasePreviews } = setup();
+  finishRecording.mockRejectedValueOnce(new Error("disk full"));
+  expect(await session.start(rigTargets())).toEqual({ ok: true });
+  expect(await session.stop()).toMatchObject({ ok: false, reason: expect.stringContaining("disk full") });
+  expect(controller.actuate).toHaveBeenCalledBefore(finishRecording);
+  expect(controller.disable).toHaveBeenCalledBefore(finishRecording);
+  expect(finishRecording).toHaveBeenCalledBefore(restoreVisitCamera);
+  expect(session.phase).toBe("idle");
+  expect(releasePreviews).toHaveBeenCalledOnce();
+});
+
+it("disables a pre-enabled controller when the visit release cannot be confirmed", async () => {
+  const { session, controller, releasePreviews } = setup();
+  controller.enabled = true;
+  expect(await session.start(rigTargets())).toEqual({ ok: true });
+  vi.mocked(probeVisits).mockResolvedValueOnce({ closed: false, run: 2, pose: Array(8).fill(32768) } as Awaited<ReturnType<typeof probeVisits>>);
+  expect(await session.stop()).toMatchObject({ ok: false, reason: expect.stringContaining("Cannot confirm visit release") });
+  expect(controller.disable).toHaveBeenCalledOnce();
+  expect(session.phase).toBe("fault");
+  expect(releasePreviews).not.toHaveBeenCalled();
+});
+
+it("ends in fault when the mirrors do not disable", async () => {
+  const { session, controller, releasePreviews } = setup();
+  expect(await session.start(rigTargets())).toEqual({ ok: true });
+  controller.disable.mockRejectedValue(new Error("Request timeout"));
+  expect(await session.stop()).toMatchObject({ ok: false, reason: expect.stringContaining("did not disable") });
+  expect(controller.disable).toHaveBeenCalledTimes(2);
+  expect(session.phase).toBe("fault");
+  expect(releasePreviews).not.toHaveBeenCalled();
+});
+
 it("restores both previews if the second camera refuses the short free-running exposure", async () => {
   const { session, releasePreviews } = setup();
   vi.mocked(primeVisitCameras).mockRejectedValueOnce(new Error("R camera refused short preview exposure"));
@@ -514,7 +564,7 @@ function trackerFeed() {
   return { pending, done, iterator, tracker };
 }
 
-async function connectedSession(feed = trackerFeed()) {
+async function connectedSession(feed = trackerFeed(), rig = { controller: undefined as string | undefined, L: "L", R: "R" }) {
   const { Channel, topic } = await import("@lib/orchestrator/protocol");
   const { createEndpointPair } = await import("./fake-endpoint");
   const { default: multiFoveaSession } = await import("@modules/multi-fovea/session");
@@ -524,6 +574,7 @@ async function connectedSession(feed = trackerFeed()) {
   const { createMultiTracker } = await import("core/Tracker");
   vi.mocked(createMultiTracker).mockReturnValue(feed.tracker as unknown as MultiKcfTracker);
   const { controller } = setup();
+  controller.serialNumber = rig.controller;
   vi.mocked(activeController).mockReturnValue(controller as unknown as Controller);
   const cam = (serial: string) => ({
     camera: { serial, clockCalibration: { jitterNs: 5_000n }, getFeatureInt: () => 500,
@@ -533,7 +584,7 @@ async function connectedSession(feed = trackerFeed()) {
   const graph = new Set<string>();
   const fit = { A2V: {}, V2A: {}, A2H: {} };
   vi.mocked(acquireTriple).mockResolvedValue({
-    leases: { L: cam("L"), R: cam("R"), C: cam("C") },
+    leases: { L: cam(rig.L), R: cam(rig.R), C: cam("C") },
     inputs: { LE: fit, RE: fit, CI: {}, config: {} },
     conv: { A2V: demoRig().motion.A2V, A2P: { C: () => ({ x: 100, y: 100 }) } },
     undistort: { center: { x: 250, y: 250 }, focal: { x: 1000, y: 1000 }, angular: () => [{ x: 0, y: 0 }] }, settleTimeUs: 0,
@@ -644,6 +695,21 @@ it("keeps recording through empty rosters and releases both previews on stop", a
     expect(graph.size).toBe(0);
   } finally {
     restoring.resolve();
+    session.dispose();
+    await session.drained();
+  }
+});
+
+it("publishes the calibrated rig's scan defaults before the first start", async () => {
+  vi.mocked(armVisitCamera).mockImplementation(async lease => ({
+    serial: lease.camera.serial, budget: { ...demoRig().cameras.L, overlap: false, guardUs: 2_000, readoutUs: 12_000 },
+  } as Awaited<ReturnType<typeof armVisitCamera>>));
+  const { session, telemetry, call } = await connectedSession(undefined, { controller: "19160280", L: "24044020", R: "24155467" });
+  try {
+    const before = structuredClone(telemetry.rollingScanDefaults);
+    expect(await call("startRolling", { targets: rigTargets() })).toEqual({ ok: true });
+    expect(telemetry.rollingScanDefaults).toEqual(before);
+  } finally {
     session.dispose();
     await session.drained();
   }

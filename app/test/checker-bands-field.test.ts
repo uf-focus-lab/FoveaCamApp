@@ -39,12 +39,8 @@ test.each([
       Math.abs(center.x + originX - x) < 1.5 && Math.abs(center.y + originY - y) < 5)).toBe(true);
   }
 
-  const first = result.cells[Math.floor(result.cells.length / 2)];
-  const selected = reader.read(image, { ...options, selectedCell: first, selectedLayoutId: result.source.layoutId }, stamp(2));
-  expect(selected.source).toMatchObject({ layoutId: result.source.layoutId, seqExact: "2", originX, originY });
-  const detail = selected.selected!.crop;
-  const start = detail.y * image.width + detail.x;
-  expect(detail.pixels.subarray(0, detail.width)).toEqual(image.data.subarray(start, start + detail.width));
+  const repeated = reader.read(image, options, stamp(2));
+  expect(repeated.source).toMatchObject({ layoutId: result.source.layoutId, seqExact: "2", originX, originY });
 });
 
 test("does not reuse an acquired checker after separable pulse origins disappear", () => {
@@ -61,22 +57,18 @@ test("does not reuse an acquired checker after separable pulse origins disappear
   expect(recovered.source.layoutId).toBeGreaterThan(after.source.layoutId);
 });
 
-test("preserves a selected band under read noise and invalidates it after one transverse repeat of motion", () => {
+test("keeps a band layout under read noise and replaces it after one transverse repeat of motion", () => {
   const reader = createCheckerReader();
   const { image, stamp } = reduced();
   const first = reader.read(image, options, stamp(1));
   expect(first.ok).toBe(true);
-  const center = first.cells.reduce((best, cell) => Math.hypot(cell.center.x - 180, cell.center.y - 500) <
-    Math.hypot(best.center.x - 180, best.center.y - 500) ? cell : best);
-  const selected = { ...options, selectedCell: center, selectedLayoutId: first.source.layoutId };
   let seed = 12345;
   const noisy = image.data.map(value => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return Math.max(0, Math.min(255, value + (seed >>> 24) % 5 - 2));
   });
-  const repeated = reader.read({ ...image, data: noisy }, selected, stamp(2));
+  const repeated = reader.read({ ...image, data: noisy }, options, stamp(2));
   expect(repeated.source.layoutId).toBe(first.source.layoutId);
-  expect(repeated.selected).toBeDefined();
 
   const translated = new Uint8Array(image.data.length);
   const repeat = 6;
@@ -84,10 +76,9 @@ test("preserves a selected band under read noise and invalidates it after one tr
     const start = row * image.width;
     translated.set(image.data.subarray(start, start + image.width - repeat), start + repeat);
   }
-  const moved = reader.read({ ...image, data: translated }, selected, stamp(3));
+  const moved = reader.read({ ...image, data: translated }, options, stamp(3));
   expect(moved.ok).toBe(true);
   expect(moved.source.layoutId).toBeGreaterThan(first.source.layoutId);
-  expect(moved.selected).toBeUndefined();
 });
 
 test("reacquires when illumination grows beyond the tracked field", () => {

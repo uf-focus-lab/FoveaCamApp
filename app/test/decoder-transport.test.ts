@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDecoderEyeMerger, createDecoderResultPacker, createDecoderResultUnpacker, packDecoderReadout, unpackDecoderReadout, packDecoderEyes, mergeDecoderEyes, type DecoderEyePatch, type DecoderEyes } from "../lib/decoder-transport";
+import { createDecoderEyeMerger, createDecoderResultPacker, createDecoderResultUnpacker, packDecoderReadout, unpackDecoderReadout, mergeDecoderEyes, type DecoderEyePatch, type DecoderEyes } from "../lib/decoder-transport";
 import { cameraOrientedGrid, measureCameraGrid } from "../lib/chip-grid-orientation";
 import { snapshotDecoderArtifacts } from "../lib/decoder-export";
 import { DecoderEpoch } from "../lib/decoder-epoch";
@@ -123,6 +123,9 @@ describe("decoder transport boundaries", () => {
   });
 
   it("merges independent eyes, seeds late subscribers and clears old epochs explicitly", () => {
+    const packDecoderEyes = (eyes: DecoderEyes, previous?: DecoderEyes) => ({ $decoderEyes: 1 as const,
+      ...Object.fromEntries((["L", "R"] as const).filter(side => !previous || eyes[side] !== previous[side])
+        .map(side => [side, eyes[side] ? packDecoderReadout(eyes[side]) : null])) });
     const initial: DecoderEyes = { L: readout(), R: readout("R") };
     let displayed = mergeDecoderEyes({ L: null, R: null }, structuredClone(packDecoderEyes(initial)));
     const next: DecoderEyes = { L: readout("L", 8), R: initial.R };

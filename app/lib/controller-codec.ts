@@ -21,6 +21,7 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 export function volt2dac(volt: number): number {
+  if (!Number.isFinite(volt)) throw new RangeError(`Mirror voltage must be finite (got ${volt})`);
   return clamp((65535 * volt) / 200, 0, 65535) | 0;
 }
 
@@ -29,6 +30,7 @@ export function dac2volt(dac: number): number {
 }
 
 function ch(volt: number, bias: number, dv: number): [number, number] {
+  if (!Number.isFinite(volt)) throw new RangeError(`Mirror voltage must be finite (got ${volt})`);
   const v = clamp(volt / 2, -dv, dv);
   return [volt2dac(bias + v), volt2dac(bias - v)];
 }

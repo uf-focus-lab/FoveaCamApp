@@ -3,7 +3,7 @@ import type { Point2d, Size } from "core/Geometry";
 import type { AutoDetection } from "./auto-detect";
 import type { RollingTrackTelemetry } from "./contract";
 import { inField, type RollingField } from "./planner/field";
-import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS, type RollingScanDefault, type RollingScanDefaults } from "./planner/rig";
+import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS, type RollingScanDefault, type RollingScanDefaults } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 import { centerOf, centeredBox, monoEye, trackAim, widePoint } from "./rolling-view";
 import { angularAxis } from "./strip-axis";

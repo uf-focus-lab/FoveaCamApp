@@ -158,18 +158,6 @@ recorder consumes the output pipe with zero extra config (advert-verbatim socket
 Consumer-gated: the output pipe's 0→1 connect edge spins the native runner up (connects the
 source); →0 parks it.
 
-## Pair pipe {#pair-pipe}
-
-Source: `app/orchestrator/pair-pipe.ts`
-
-A core-free typed surface over `Aravis.createPairStream` — the per-stage L/R pairing brick
-(two in-process FIFO taps joined against FIN-derived anchors on the brick's own thread;
-record output via a batched async iterator, MultiKcf pattern). ALWAYS-RUNNING lifecycle:
-a session creates its stage bricks with the trigger topology and releases them with it —
-the brick is NOT consumer-gated and keeps consuming (+ dropping) with zero subscribers.
-Trigger mode ONLY: anchors are real FIN outcomes; in free-run the pool is empty and the
-brick idles.
-
 ## Anaglyph style setting {#anaglyph-style}
 
 Source: `app/orchestrator/anaglyph-style.ts`

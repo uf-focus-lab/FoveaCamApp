@@ -61,15 +61,6 @@ private:
 public:
   FIFO(size_t max_size = 0) : max_size(max_size) {}
 
-  void wait_read() {
-    std::unique_lock lock(mutex);
-    if (closed)
-      throw EOS();
-    cond_r.wait(lock);
-    if (closed)
-      throw EOS();
-  }
-
   size_t queued_size() {
     std::scoped_lock lock(mutex);
     return queue.size();

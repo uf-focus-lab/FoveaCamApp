@@ -406,17 +406,6 @@ export function useFrames<C extends Contract, K extends string>(
   return frames;
 }
 
-export function useDynamicFrame<C extends Contract>(
-  session: Session<C>,
-  name: Ref<string | null | undefined> | (() => string | null | undefined),
-): Readonly<Ref<StreamPayload | null>> {
-  const read = typeof name === "function" ? name : () => name.value;
-  return computed(() => {
-    const key = read();
-    return key ? session.frame(key).payload.value : null;
-  });
-}
-
 // The renderer's pipe reader IO, backed by the shared shm client's pool
 // (`readPipe`/`releaseBuffer`) — the transport `createPipeConsumer` polls.
 const pipeReaderIO: PipeReaderIO = {
@@ -446,17 +435,20 @@ export function usePipeFrame(
   let consumer: PipeConsumer | null = null;
   let boundId: string | null = null;
   let boundEpoch: number | null = null;
+  let connected: PipeHandle | null = null;
   let generation = 0;
+
+  // `session.call` routes a failed disconnect (a dead channel) to the error
+  // tray; the epoch keeps a late release off a re-advertised successor.
+  const release = (handle: PipeHandle) =>
+    void session.call("disconnectPipe", { pipeId: handle.pipeId, epoch: handle.epoch });
 
   function teardown(): void {
     generation++;
     consumer?.stop();
     consumer = null;
-    // The balancing disconnect surfaces its rejection instead of hiding it:
-    // `session.call` routes a failed disconnect (a dead channel) to the error
-    // tray, and its detached default handler keeps a dead-channel reject from
-    // becoming an unhandled rejection.
-    if (boundId) void session.call("disconnectPipe", { pipeId: boundId });
+    if (connected) release(connected);
+    connected = null;
     boundId = null;
     boundEpoch = null;
     frame.value = null;
@@ -472,8 +464,11 @@ export function usePipeFrame(
     } catch {
       return; // pipe vanished between discovery and connect — the watch retries
     }
-    // A newer bind replaced us while connecting — abort this one.
-    if (generation !== gen) return;
+    if (generation !== gen) {
+      release(handle);
+      return;
+    }
+    connected = handle;
     // Client-side stamp: one address object per bind, applied to every
     // displayed payload so `StreamView` derives projectability implicitly.
     const address: PaneSource = { kind: "pipe", id };

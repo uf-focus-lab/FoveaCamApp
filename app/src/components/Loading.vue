@@ -1,16 +1,3 @@
-<script lang="ts">
-import { ref } from "vue";
-const action_singleton = ref<string | null>(null);
-
-export function setAction(name: string | null = null) {
-    action_singleton.value = name;
-}
-</script>
-
-<script setup lang="ts">
-const action = action_singleton;
-</script>
-
 <template>
     <div class="loading-overlay">
         <svg viewBox="0 0 24 24" style="width: 5em">
@@ -24,7 +11,6 @@ const action = action_singleton;
                 <circle cx="12" cy="21.5" r="1.5" />
             </g>
         </svg>
-        <div class="action" v-if="action !== null">{{ action }}</div>
     </div>
 </template>
 
@@ -38,11 +24,6 @@ const action = action_singleton;
     align-items: center;
     background-color: var(--bg-app);
     user-select: none;
-}
-
-.action {
-    margin: 2em 0;
-    color: var(--text-faint);
 }
 
 .spinner {

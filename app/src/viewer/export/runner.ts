@@ -14,6 +14,7 @@ import { mkdtemp, writeFile, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
+import type { Writable } from "node:stream";
 import type { Mat } from "core/Vision";
 import type { FoveaChannel, FoveaSource } from "../source.js";
 import type { FrameDecoder } from "../decode.js";
@@ -132,23 +133,20 @@ export class ExportRunner {
       totalFrames: null,
     };
     this.runtimes.set(id, rt);
+    let outcome: { ok: true } | { ok: false; error: string } = { ok: true };
     try {
       await this.runJob(id, request, rt);
-      if (!rt.aborted) {
-        for (const s of this.queue.complete(id, true)) void this.launch(s);
-      }
     } catch (error) {
-      if (!rt.aborted) {
-        const msg = error instanceof Error ? error.message : String(error);
-        for (const s of this.queue.complete(id, false, msg)) void this.launch(s);
-      }
-    } finally {
-      if (rt.tmpDir) await rm(rt.tmpDir, { recursive: true, force: true }).catch(() => {});
-      // Abort cleanup: remove the partial output (spec 11).
-      if (rt.aborted) await unlink(rt.outputPath).catch(() => {});
-      this.runtimes.delete(id);
-      this.push(true);
+      outcome = { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+    if (rt.tmpDir) await rm(rt.tmpDir, { recursive: true, force: true }).catch(() => {});
+    if (rt.proc && (rt.aborted || !outcome.ok)) await unlink(rt.outputPath).catch(() => {});
+    this.runtimes.delete(id);
+    if (!rt.aborted) {
+      const next = outcome.ok ? this.queue.complete(id, true) : this.queue.complete(id, false, outcome.error);
+      for (const s of next) void this.launch(s);
+    }
+    this.push(true);
   }
 
   private async runJob(id: number, request: ExportRequest, rt: JobRuntime): Promise<void> {
@@ -183,21 +181,23 @@ export class ExportRunner {
       stderrTail = (stderrTail + d.toString()).slice(-2000);
     });
     const stdin = proc.stdin!;
-    // A broken pipe (ffmpeg died) surfaces as an error on stdin — swallow it so
-    // the feed loop's write() rejects cleanly instead of crashing the engine.
     stdin.on("error", () => {});
-
     const exit = once(proc, "close") as Promise<[number | null]>;
 
-    // Feed frames, then close stdin so ffmpeg finalizes.
     try {
       rt.totalFrames = await this.feed(id, request, channel, decode, width, height, stdin, rt);
+    } catch (error) {
+      if (!stdin.destroyed) {
+        proc.kill("SIGKILL");
+        await exit;
+        throw error;
+      }
     } finally {
       if (!stdin.destroyed) stdin.end();
     }
 
     const [code] = await exit;
-    if (rt.aborted) return; // aborted: launch() unlinks; not a failure
+    if (rt.aborted) return;
     if (code !== 0)
       throw new Error(`ffmpeg exited with code ${code}${stderrTail ? `: …${stderrTail.slice(-300)}` : ""}`);
   }
@@ -212,15 +212,15 @@ export class ExportRunner {
     decode: FrameDecoder,
     width: number,
     height: number,
-    stdin: NodeJS.WritableStream,
+    stdin: Writable,
     rt: JobRuntime,
   ): Promise<number> {
     const pixels = width * height;
     const toBuf = (mat: Mat<Uint8Array>): Uint8Array => toRGBA(mat, mat.channels, pixels);
     const write = async (buf: Uint8Array): Promise<void> => {
       if (rt.aborted) throw new Error("aborted");
-      if (!stdin.write(Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)))
-        await once(stdin, "drain");
+      if (stdin.destroyed || !stdin.write(Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)))
+        await drained(stdin);
       rt.framesWritten++;
       this.meter(id, rt);
     };
@@ -284,4 +284,19 @@ export class ExportRunner {
     this.queue.progress(id, progress, fps, etaSec);
     this.push(false);
   }
+}
+
+/** Resolves on `drain`; rejects once the pipe is gone, which emits no further event. */
+function drained(stream: Writable): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (error?: Error) => {
+      stream.off("drain", onDrain).off("close", onClose).off("error", onClose);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onDrain = () => settle();
+    const onClose = () => settle(new Error("ffmpeg closed its input"));
+    if (stream.destroyed) return onClose();
+    stream.on("drain", onDrain).on("close", onClose).on("error", onClose);
+  });
 }

@@ -49,16 +49,13 @@ export type ScanTelemetry = {
    *  one falling sweep per cycle). */
   hz: number;
   /** The amplitude (°) the RUNNING table was built for — held with the run's
-   *  spec, so a failed re-upload leaves it at the value the MCU plays (unless
-   *  the failed swap's table may be live — `mismatch` then names the
-   *  unconfirmed swap), not the edited `scan_amp` (spec §exposure-windows,
-   *  telemetry). */
+   *  spec, so a failed restart leaves it at the value the MCU plays, not the
+   *  edited `scan_amp` (spec §exposure-windows, telemetry). */
   amp_deg: number;
   /** The TRAJECTORY period on the MCU (µs): T, or 2T for the triangle. */
   period_us: number;
   /** Trigger markers per period: 1 (ellipse, sawtooth) or 1–2 (triangle), in
-   *  marker order, aligned with the pattern's exposure windows, as the RUNNING table carries them (unless the failed swap's table
-   *  may be live — `mismatch` names it). Each window is `{ t_offset_us,
+   *  marker order, aligned with the pattern's exposure windows, as the RUNNING table carries them. Each window is `{ t_offset_us,
    *  pulse_us }` — the exposure starts at the offset and lasts the pulse
    *  (TriggerWidth exposure). */
   windows: { t_offset_us: number; pulse_us: number; sweep?: "rise" | "fall" }[];
@@ -68,10 +65,8 @@ export type ScanTelemetry = {
    *  windows then mismatch). */
   exposure_mode: "TriggerWidth" | "Timed";
   /** Per-eye applied values (post-clamp): the Timed exposure (0 in
-   *  TriggerWidth mode), written for the running table's windows (unless the
-   *  failed swap's table may be live — `mismatch` names it; the camera then
-   *  keeps the shorter exposure), and the camera's readback frame rate
-   *  limit. */
+   *  TriggerWidth mode), written for the running table's windows, and the
+   *  camera's readback frame rate limit. */
   exposure_us: { L: number; R: number };
   frame_rate: { L: number; R: number };
   /** Set when the scan cannot run as asked — one of the spec's reason table
@@ -80,7 +75,7 @@ export type ScanTelemetry = {
    *  overrunning the next trigger, a trigger rate above a camera's maximum
    *  frame rate, two exposures closer end-to-end than the sensor readout,
    *  triangle windows too close for reliable flipping, the controller clock
-   *  calibration lapsing mid-scan, or a live edit's swap left unconfirmed. */
+   *  calibration lapsing mid-scan. */
   mismatch: boolean;
   /** One sentence naming WHY `mismatch` is set; null when it is not. */
   mismatch_reason: string | null;
@@ -151,8 +146,6 @@ export type TrajectoryTelemetry = {
   pushes: { ok: number; timeout: number; busy: number; other: number };
   /** Last marker lateness vs its phase (µs; exact only for an explicit start). */
   lateness_us: number;
-  /** Phase-continuous re-uploads this run (steer / slider moves while active). */
-  reuploads: number;
   /** Triangle mode: frames the flip bricks flipped / could not match to a
    *  marker, per eye (0 in ellipse mode). Accumulated across brick rebuilds
    *  within one run. */
@@ -166,8 +159,6 @@ export type TrajectoryTelemetry = {
   skew_us: { L: number; R: number };
   /** The flip bricks' match tolerance this run (µs). */
   flip_tolerance_us: number;
-  /** How the last live re-upload swapped tables (`TrajectoryStat.lastSwap`); null before any. */
-  last_swap: "atomic" | "stop-start" | null;
   /** True while the scan is active and no OK push has arrived for two
    *  periods (`NO_OK_PERIODS`, the no-OK watchdog's condition) — re-evaluated
    *  at the telemetry throttle, false again on the next OK push and at run
@@ -375,10 +366,8 @@ export const mirrorLink = defineContract({
     scan_blocked: null as string | null,
     /** Which of the two `scan_blocked` is: `refused` (a Start that never
      *  ran) or `stopped` (a running scan aborted — run end, a failed restart
-     *  / re-apply / flip rebuild / re-upload, the clock lapsed on a period
-     *  change or on the capacity restart — live edits exhausted the
-     *  controller's tables); null exactly when `scan_blocked` is (spec
-     *  §lifecycle). */
+     *  / re-apply / flip rebuild, or the clock lapsed on a restart); null
+     *  exactly when `scan_blocked` is (spec §lifecycle). */
     scan_blocked_kind: null as "refused" | "stopped" | null,
     /** The vergence loop's status: `off` / `tracking` / `paused: scanning` /
      *  `hold: match low score` / `hold: match stale` / `no calibration`. */
@@ -404,12 +393,10 @@ export const mirrorLink = defineContract({
         running: false,
         pushes: { ok: 0, timeout: 0, busy: 0, other: 0 },
         lateness_us: 0,
-        reuploads: 0,
         flipped: { L: 0, R: 0 },
         unmatched: { L: 0, R: 0 },
         skew_us: { L: 0, R: 0 },
         flip_tolerance_us: 0,
-        last_swap: null,
         stalled: false,
       } as TrajectoryTelemetry,
     },

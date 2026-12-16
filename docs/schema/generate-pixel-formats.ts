@@ -86,10 +86,11 @@ try {
 // ---- Python mirror -------------------------------------------------------
 const pyRows = PIXEL_FORMATS.map((f) => {
   const bayer = f.bayer === null ? "None" : `"${f.bayer}"`;
+  const cvBayer = f.bayer === null ? "None" : `"${cvBayerPrefix(f.bayer)}"`;
   return (
     `    PixelFormatSpec(name="${f.name}", aravis="${f.aravis}", cv="${f.cv}", ` +
     `dtype="${f.dtype}", channels=${f.channels}, ` +
-    `significant_bits=${f.significantBits}, is_packed=${f.isPacked ? "True" : "False"}, bayer=${bayer}),`
+    `significant_bits=${f.significantBits}, is_packed=${f.isPacked ? "True" : "False"}, bayer=${bayer}, cv_bayer=${cvBayer}),`
   );
 });
 const py = [
@@ -116,6 +117,8 @@ const py = [
   "    significant_bits: int",
   "    is_packed: bool",
   "    bayer: Optional[str]",
+  "    #: OpenCV demosaic prefix (``COLOR_<cv_bayer>2RGB``); OpenCV names the mosaic R/B-swapped.",
+  "    cv_bayer: Optional[str]",
   "",
   "",
   "PIXEL_FORMATS: tuple[PixelFormatSpec, ...] = (",
@@ -147,31 +150,23 @@ function pyTuple(values: readonly string[]): string[] {
   return values.map((value) => `    ${pyString(value)},`);
 }
 
-const rawFrameDescription = JSON.parse(RAW_FRAME_SCHEMA_DATA).description;
-const telemetryDescription = JSON.parse(TELEMETRY_SCHEMA_DATA).description;
-const rawFrameChunks = [
-  "Raw frame bytes exactly as captured (12p formats stay ",
-  "packed). Decode props are in the channel metadata.",
-];
-const telemetryChunks = [
-  "Per-frame JSON metadata document: {stream, seq, t, ",
-  "...extras} — extras are the legacy .meta sidecar's `x` payload ",
-  "(volt/angle/affine). Correlate with the frame by stream+seq (or ",
-  "logTime).",
-];
-if (rawFrameChunks.join("") !== rawFrameDescription) {
-  throw new Error("RAW_FRAME_SCHEMA_DATA description wrapping is stale");
+function wrap(text: string, width = 64): string[] {
+  const chunks: string[] = [];
+  for (const word of text.split(/(?<= )/)) {
+    if (chunks.length && chunks[chunks.length - 1]!.length + word.length <= width) chunks[chunks.length - 1] += word;
+    else chunks.push(word);
+  }
+  return chunks;
 }
-if (telemetryChunks.join("") !== telemetryDescription) {
-  throw new Error("TELEMETRY_SCHEMA_DATA description wrapping is stale");
-}
+const rawFrameChunks = wrap(JSON.parse(RAW_FRAME_SCHEMA_DATA).description);
+const telemetryChunks = wrap(JSON.parse(TELEMETRY_SCHEMA_DATA).description);
 const schemaPy = [
   "# ------------------------------------------------------",
   "# Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc",
   "# This source code is licensed under the MIT license.",
   "# You may find the full license in project root directory.",
   "# -------------------------------------------------------",
-  '"""Mirrored constants for the recorder-container.md §2b ``.fovea`` schema."""',
+  '"""Mirrored constants for the ``.fovea``/``.fcap`` container schema."""',
   "",
   "from __future__ import annotations",
   "",
@@ -196,17 +191,15 @@ const schemaPy = [
   "",
   "RAW_FRAME_SCHEMA_DATA = json.dumps(",
   "    {",
-  `        "description": ${pyString(rawFrameChunks[0])}`,
-  `        ${pyString(rawFrameChunks[1])}`,
+  `        "description": ${pyString(rawFrameChunks[0]!)}`,
+  ...rawFrameChunks.slice(1).map((chunk) => `        ${pyString(chunk)}`),
   "    }",
   ").encode()",
   "",
   "TELEMETRY_SCHEMA_DATA = json.dumps(",
   "    {",
-  `        "description": ${pyString(telemetryChunks[0])}`,
-  `        ${pyString(telemetryChunks[1])}`,
-  `        ${pyString(telemetryChunks[2])}`,
-  `        ${pyString(telemetryChunks[3])}`,
+  `        "description": ${pyString(telemetryChunks[0]!)}`,
+  ...telemetryChunks.slice(1).map((chunk) => `        ${pyString(chunk)}`),
   "    }",
   ").encode()",
   "",

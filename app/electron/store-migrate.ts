@@ -8,8 +8,8 @@
 // any store client is served (no client observes a half-migrated tree), wiring
 // the pure framework to the real store fs + a GIT snapshot boundary over the
 // store repo (a commit before + after each migration — the pre-migration commit
-// is the safety net). Push is best-effort; offline / non-repo / migration
-// failure all log + continue, never crash boot.
+// is the safety net). Nothing is pushed; non-repo / migration failure log +
+// continue, never crash boot.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -26,7 +26,7 @@ const execFileP = promisify(execFile);
 
 /** The migration fs surface over the real store primitives + a file-mtime
  *  `stat` (legacy records inherit their file's mtime as `created`). */
-function migrationFs(dataPath: string): MigrationFs {
+function migrationFs(): MigrationFs {
   return {
     read: (segments, fallback) => fsStore.read(segments, fallback),
     write: (segments, value) => fsStore.write(segments, value),
@@ -34,8 +34,7 @@ function migrationFs(dataPath: string): MigrationFs {
     list: (...segments) => fsStore.list(...segments),
     async stat(segments) {
       try {
-        const p = resolve(dataPath, "store", ...segments) + ".json";
-        const s = await fsStat(p);
+        const s = await fsStat(fsStore.storeFile(segments));
         return { mtimeMs: s.mtimeMs };
       } catch {
         return null;
@@ -53,9 +52,8 @@ async function isGitRepo(dir: string): Promise<boolean> {
   }
 }
 
-/** Auto-snapshot the store repo around a migration (best-effort). Commit may be
- *  empty (nothing staged) — treated as success; push may fail offline — logged,
- *  never thrown. */
+/** Auto-snapshot the store repo around a migration (best-effort, local only).
+ *  Commit may be empty (nothing staged) — treated as success. */
 function gitSnapshot(dataPath: string): SnapshotHook {
   const storeDir = resolve(dataPath, "store");
   return async (phase, info) => {
@@ -74,11 +72,6 @@ function gitSnapshot(dataPath: string): SnapshotHook {
       // Nothing to commit / commit hook failure — non-fatal.
       console.warn(`[store-migrate] ${phase} commit skipped: ${e}`);
     }
-    try {
-      await execFileP("git", ["-C", storeDir, "push"]);
-    } catch (e) {
-      console.warn(`[store-migrate] ${phase} push skipped (offline?): ${e}`);
-    }
   };
 }
 
@@ -90,7 +83,7 @@ function gitSnapshot(dataPath: string): SnapshotHook {
 export async function migrateStoreOnBoot(): Promise<void> {
   const dataPath = process.env.FOVEA_DATA_PATH ?? process.cwd();
   try {
-    const res = await runMigrations(migrationFs(dataPath), {
+    const res = await runMigrations(migrationFs(), {
       snapshot: gitSnapshot(dataPath),
     });
     if (res.applied.length)

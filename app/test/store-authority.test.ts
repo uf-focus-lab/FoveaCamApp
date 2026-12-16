@@ -166,4 +166,14 @@ describe("store authority", () => {
     await a.clear(["cfg"]);
     expect(a.counts()).toEqual({ writes: 1, updates: 1, clears: 1 });
   });
+
+  it("a failed write leaves the cache on the committed value", async () => {
+    const fs = memFs();
+    const a = createStoreAuthority(fs);
+    await a.write(["config"], { x: 1 });
+    fs.write = async () => { throw new Error("disk full"); };
+    await expect(a.patch(["config"], [{ key: "x", value: 2 }])).rejects.toThrow("disk full");
+    await expect(a.write(["config"], { x: 3 })).rejects.toThrow("disk full");
+    expect(await a.read(["config"], {})).toEqual({ x: 1 });
+  });
 });

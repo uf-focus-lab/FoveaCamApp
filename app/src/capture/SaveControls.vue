@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useSaveFields } from "@lib/save-path";
 import { useAsyncComputed } from "@lib/util/vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faSave, faTrash } from "@fortawesome/free-solid-svg-icons";
+import { faSave, faSpinner, faTrash } from "@fortawesome/free-solid-svg-icons";
+import UiSegmented from "@src/ui/UiSegmented.vue";
+import "@src/ui/native-controls.css";
 import Capture from ".";
 import { NoCheck } from "@lib/util/vue";
 const props = defineProps({
@@ -19,7 +21,11 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
-  save_state: {
+  saving: {
+    type: Boolean,
+    default: false,
+  },
+  locked: {
     type: Boolean,
     default: false,
   },
@@ -36,7 +42,12 @@ const sequence_element = ref<HTMLInputElement | null>(null);
 watch(sequence_element, (el) => el?.focus());
 
 const { save_path, sequence } = useSaveFields(props.capture);
-const img_format = ref("png");
+type ImageFormat = "png" | "jpg" | "bmp" | "tiff";
+const img_format = ref<ImageFormat | null>("png");
+const busy = computed(() => props.saving || props.locked);
+const formats = computed(() => (["png", "jpg", "bmp", "tiff"] as const).map(value => ({
+  value, label: `.${value}`, disabled: busy.value,
+})));
 
 const path_valid = useAsyncComputed(
   () => window.foveaBridge.validateWritablePath(save_path.value),
@@ -55,14 +66,13 @@ const seq_valid = useAsyncComputed(
 );
 
 function save() {
-  if (!props.data_ready || !path_valid.value || !seq_valid.value || props.save_state) return;
-  emit("save", save_path.value, sequence.value, props.png16 ? "png" : img_format.value);
+  if (!props.data_ready || !path_valid.value || !seq_valid.value || busy.value) return;
+  emit("save", save_path.value, sequence.value, props.png16 ? "png" : img_format.value ?? "png");
 }
 </script>
 
 <template>
-  <div class="save-controls">
-    Save As
+  <div class="save-controls ui-controls native-controls">
     <div
       class="path-select"
       :class="{ invalid: !(path_valid && seq_valid) }"
@@ -79,7 +89,7 @@ function save() {
           type="text"
           v-model="save_path"
           placeholder="Select save directory..."
-          :disabled="save_state"
+          :disabled="busy"
         />
       </div>
       <div style="padding: 0.5ch">/</div>
@@ -88,36 +98,27 @@ function save() {
           type="text"
           v-model="sequence"
           ref="sequence_element"
-          :disabled="save_state"
+          :disabled="busy"
           :style="{
             width: sequence.length + 'ch',
           }"
         />
       </div>
     </div>
-    <div class="divider"></div>
-    <div class="format-select">
-      <label>
-        Image Format:
-        <span v-if="png16">16-bit PNG</span>
-        <select v-else v-model="img_format" :disabled="!save_state">
-          <option value="png">PNG</option>
-          <option value="jpg">JPG</option>
-          <option value="bmp">BMP</option>
-          <option value="tiff">TIFF</option>
-        </select>
-      </label>
-    </div>
-    <div class="divider"></div>
+    <span v-if="png16" class="fixed-extension" title="16-bit data is saved as PNG">.png</span>
+    <UiSegmented v-else v-model="img_format" label="Image format" :options="formats" />
     <button
       @click="save"
       class="action green"
-      :disabled="!data_ready || !path_valid || !seq_valid || save_state"
+      title="Save"
+      aria-label="Save"
+      :aria-busy="saving || undefined"
+      :disabled="!data_ready || !path_valid || !seq_valid || busy"
     >
-      <Icon :icon="faSave" /> <span>Save</span>
+      <Icon :icon="saving ? faSpinner : faSave" :spin="saving" />
     </button>
-    <button @click="emit('exit')" class="action red" :disabled="save_state">
-      <Icon :icon="faTrash" /> <span>Discard</span>
+    <button @click="emit('exit')" class="action red" title="Discard" aria-label="Discard" :disabled="busy">
+      <Icon :icon="faTrash" />
     </button>
   </div>
 </template>
@@ -133,27 +134,25 @@ function save() {
   border-radius: 8px;
   justify-content: space-evenly;
   border-bottom: 1px solid var(--tint-4);
-  &,
-  & > * {
-    flex-direction: row;
-    display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    overflow: hidden;
-  }
-  .divider {
-    height: 100%;
-    width: 1px;
-    background-color: var(--tint-4);
-  }
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.fixed-extension {
+  font-family: var(--font-mono);
+  color: var(--text-faint);
 }
 
 .path-select {
   display: flex;
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--tint-3);
   border-radius: 4px;
   background-color: var(--tint-1);
   flex-grow: 1;
+  align-items: center;
   padding: 0.2em 0.5em;
   &:focus-within {
     outline: 1px solid var(--accent-bright);
@@ -197,41 +196,6 @@ function save() {
     text-overflow: ellipsis;
     outline: none;
   }
-}
-
-.path-input::placeholder {
-  color: var(--tint-8);
-}
-
-.browse-btn {
-  padding: 0.5em;
-  border: 1px solid var(--tint-3);
-  background-color: var(--tint-2);
-  color: var(--text);
-  cursor: pointer;
-}
-
-.browse-btn:hover {
-  background-color: var(--tint-3);
-}
-
-.format-select {
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-}
-
-.format-select label {
-  color: var(--text);
-}
-
-.format-select select {
-  padding: 0.5em;
-  border: 1px solid var(--tint-3);
-  border-radius: 4px;
-  background-color: var(--tint-1);
-  color: var(--text);
-  cursor: pointer;
 }
 
 button.action {

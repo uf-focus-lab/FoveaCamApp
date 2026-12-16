@@ -52,7 +52,8 @@ import {
 class FakeController {
   port = "/dev/fake";
   v2Capable = false; // v1: the node's paced loop awaits actuate(), updating pos
-  enabled = true; // pre-enabled: skip the node's enable path (no origin actuate)
+  connected = true;
+  enabled = true;
   pos: { left: Pos; right: Pos } = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
   actuated: Array<{ left: Pos; right: Pos }> = [];
   async enable() {

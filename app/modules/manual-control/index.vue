@@ -166,7 +166,7 @@ watch(setpoint_item, (item) => {
 // server-side (needs calibration), so async-refreshed, not a computed.
 const setpoint_volts = ref<VoltPair[]>([]);
 watch(
-  () => [points.output, state.verge, state.shift, state.baseline] as const,
+  () => [points.output, state.verge, state.shift, telemetry.baseline] as const,
   async () => {
     const { output } = points;
     if (!Array.isArray(output)) {
@@ -184,7 +184,7 @@ watch(
 );
 
 const distance = computed(() =>
-  state.verge <= 0 ? Infinity : state.baseline / Math.pow(state.verge, 2),
+  state.verge <= 0 ? Infinity : telemetry.baseline / Math.pow(state.verge, 2),
 );
 const plusSign = (v: string) => (v.startsWith("-") ? v : "+" + v);
 

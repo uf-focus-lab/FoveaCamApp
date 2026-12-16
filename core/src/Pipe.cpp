@@ -62,6 +62,13 @@ std::string pipeSegmentName(const std::string &id, uint32_t generation) {
 #endif
 }
 
+PipeSpec withCapacityDefaults(PipeSpec spec) {
+  if (spec.maxWidth == 0) spec.maxWidth = spec.width;
+  if (spec.maxHeight == 0) spec.maxHeight = spec.height;
+  if (spec.maxBytes == 0) spec.maxBytes = spec.bytesPerFrame;
+  return spec;
+}
+
 int64_t nowMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
@@ -73,14 +80,10 @@ int64_t nowMs() {
 // ---- Publisher (collapsed — offer writes on the producer thread) ----------
 
 Publisher::Publisher(PipeSpec spec, uint32_t epoch)
-    : spec_(std::move(spec)),
+    : spec_(withCapacityDefaults(std::move(spec))),
       meter_(std::string("pipe:") + spec_.id, {"frame"}, {"shm"}, nowMs()) {
   if (spec_.bytesPerFrame == 0)
     throw std::runtime_error("pipe bytesPerFrame must be positive");
-  // Resolve the ring capacity: the MAX footprint (defaults to nominal).
-  if (spec_.maxWidth == 0) spec_.maxWidth = spec_.width;
-  if (spec_.maxHeight == 0) spec_.maxHeight = spec_.height;
-  if (spec_.maxBytes == 0) spec_.maxBytes = spec_.bytesPerFrame;
   shmName_ = pipeSegmentName(spec_.id, epoch);
   // The segment header carries the MAX dims (ring capacity); each frame's
   // active w/h rides the slot header (v3).
@@ -144,8 +147,7 @@ void Publisher::offer(const void *data, const FrameInfo &info,
                   src + static_cast<size_t>(y) * stride, rowBytes);
   }
   segment_->publish(slot, meta, info.width, info.height, info.originX,
-                    info.originY, // v4: frame-bound crop origin
-                    opaque ? info.payloadBytes : 0); // v5: actual blob length
+                    info.originY, opaque ? info.payloadBytes : 0, activeBytes);
   meter_.emit("shm", now);
   // C-24 item 3: exact per-edge byte flow (variable-size fovea frames make
   // rate × nominal-bytes wrong; count what was actually ring-written).
@@ -272,8 +274,12 @@ PipeHub &PipeHub::instance() {
 
 uint32_t PipeHub::advertise(const PipeSpec &spec) {
   std::lock_guard<std::mutex> lock(m_);
-  if (pipes_.count(spec.id))
-    return epochs_[spec.id]; // idempotent for a live id
+  if (auto it = pipes_.find(spec.id); it != pipes_.end()) {
+    if (withCapacityDefaults(it->second.spec) != withCapacityDefaults(spec))
+      throw std::runtime_error("pipe " + spec.id +
+                               " is already advertised with a different spec");
+    return epochs_[spec.id];
+  }
   // First advertise, or reuse after a drop: bump the per-id epoch → new segment
   // name, so a stale consumer on the old segment sees CLOSED (never binds the
   // reused id). `epochs_` persists across drop.
@@ -303,6 +309,22 @@ std::vector<PipeHub::ListEntry> PipeHub::list() {
                    p.bytesTotal()});
   }
   return out;
+}
+
+uint32_t PipeHub::disconnect(const std::string &id,
+                             std::optional<uint32_t> epoch) {
+  Publisher *pub = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(m_);
+    auto it = pipes_.find(id);
+    if (it == pipes_.end())
+      return 0;
+    pub = it->second.publisher.get();
+    if (epoch && *epoch != pub->epoch())
+      return 0;
+  }
+  // The consumer gate fires outside the hub lock; hub mutation is NAPI-thread.
+  return pub->disconnect();
 }
 
 Publisher &PipeHub::publisher(const std::string &id) {
@@ -518,7 +540,10 @@ Value disconnect(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     const auto id = info[0].As<String>().Utf8Value();
-    return Number::New(env, PipeHub::instance().publisher(id).disconnect());
+    std::optional<uint32_t> epoch;
+    if (info[1].IsNumber())
+      epoch = info[1].As<Number>().Uint32Value();
+    return Number::New(env, PipeHub::instance().disconnect(id, epoch));
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();

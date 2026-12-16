@@ -21,7 +21,7 @@ import {
   type CaptureSingleShot,
   type CaptureStreamInit,
 } from "@orchestrator/capture-node";
-import type { PipeBroker } from "@orchestrator/pipe-session";
+import { leasePipe, type PipeBroker, type PipeLease } from "@orchestrator/pipe-session";
 import {
   rawPipeSpec,
   type RawPipeRegistry,
@@ -332,10 +332,10 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
     const center = deps.centerPipe?.() ?? null;
     if (!cams || !center) throw new Error("capture: session not active");
     const { left, right } = cams;
-    let rawL: RawPipeAcquisition | null = null;
-    let rawR: RawPipeAcquisition | null = null;
-    let lConnected = false;
-    let rConnected = false;
+    const acquired: Array<RawPipeAcquisition | PipeLease> = [];
+    const unwind = () => {
+      for (const a of acquired.reverse()) a.release();
+    };
     try {
       const aL = deps.rawPipes.acquire({
         kind: "raw",
@@ -343,40 +343,32 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
         pipeId: `camera/${left.serial}/raw`,
         spec: rawPipeSpec(left, `camera/${left.serial}/raw`, CAPTURE_RING_DEPTH),
       });
-      rawL = aL;
+      acquired.push(aL);
       const aR = deps.rawPipes.acquire({
         kind: "raw",
         camera: right,
         pipeId: `camera/${right.serial}/raw`,
         spec: rawPipeSpec(right, `camera/${right.serial}/raw`, CAPTURE_RING_DEPTH),
       });
-      rawR = aR;
-      const cL = deps.broker.connect(aL.pipeId);
-      lConnected = true;
-      const cR = deps.broker.connect(aR.pipeId);
-      rConnected = true;
+      acquired.push(aR);
+      const cL = leasePipe(deps.broker, aL.pipeId);
+      acquired.push(cL);
+      const cR = leasePipe(deps.broker, aR.pipeId);
+      acquired.push(cR);
       return {
         streams: {
-          left: streamInitFrom(cL),
-          right: streamInitFrom(cR),
+          left: streamInitFrom(cL.handle),
+          right: streamInitFrom(cR.handle),
           center: {
             shmName: center.shmName,
             maxBytes: center.maxBytes,
             channels: center.channels,
           },
         },
-        release: () => {
-          deps.broker.disconnect(aL.pipeId);
-          deps.broker.disconnect(aR.pipeId);
-          aL.release();
-          aR.release();
-        },
+        release: unwind,
       };
     } catch (err) {
-      if (rConnected && rawR) deps.broker.disconnect(rawR.pipeId);
-      if (lConnected && rawL) deps.broker.disconnect(rawL.pipeId);
-      rawR?.release();
-      rawL?.release();
+      unwind();
       throw err;
     }
   }
@@ -390,31 +382,27 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
   function acquireSingleStream() {
     const cam = deps.camera?.() ?? null;
     if (!cam) throw new Error("capture: no camera selected");
-    let raw: RawPipeAcquisition | null = null;
-    let connected = false;
+    const pipeId = `camera/${cam.serial}/raw`;
+    const raw = deps.rawPipes.acquire({
+      kind: "raw",
+      camera: cam,
+      pipeId,
+      spec: rawPipeSpec(cam, pipeId, CAPTURE_RING_DEPTH),
+    });
+    let lease: PipeLease;
     try {
-      const pipeId = `camera/${cam.serial}/raw`;
-      const a = deps.rawPipes.acquire({
-        kind: "raw",
-        camera: cam,
-        pipeId,
-        spec: rawPipeSpec(cam, pipeId, CAPTURE_RING_DEPTH),
-      });
-      raw = a;
-      const c = deps.broker.connect(a.pipeId);
-      connected = true;
-      return {
-        streams: { single: streamInitFrom(c) },
-        release: () => {
-          deps.broker.disconnect(a.pipeId);
-          a.release();
-        },
-      };
+      lease = leasePipe(deps.broker, raw.pipeId);
     } catch (err) {
-      if (connected && raw) deps.broker.disconnect(raw.pipeId);
-      raw?.release();
+      raw.release();
       throw err;
     }
+    return {
+      streams: { single: streamInitFrom(lease.handle) },
+      release: () => {
+        lease.release();
+        raw.release();
+      },
+    };
   }
 
   return {

@@ -6,6 +6,8 @@
 //       landed round flips it back; one report per streak; stop() ends it.
 //   (2) the controller session publishes `clockCalibrated` in its telemetry
 //       and stops re-pinging on disconnect.
+//   (3) a dropped link tears the session down and forgets the controller's
+//       calibration, so a reconnect starts a fresh drift baseline.
 //
 // Fake timers + a pinned host clock; the fake MCU clock is the host clock
 // minus a known offset, so a ping's estimate is exact (zero RTT).
@@ -67,6 +69,13 @@ class FakeClockController {
   stats = { txBytes: 0, rxBytes: 0, txPackets: 0, rxPackets: 0 };
   streamSnapshot = () => [];
   release = vi.fn();
+  disable = vi.fn(async () => {
+    this.enabled = false;
+  });
+  closed: ((reason: string) => void) | null = null;
+  onClosed(cb: (reason: string) => void): void {
+    this.closed = cb;
+  }
 
   readTimestamp(): Promise<bigint> {
     this.reads++;
@@ -220,5 +229,57 @@ describe("controller session clock telemetry", () => {
     expect(telemetry.at(-1)).toMatchObject({ connected: false, clockCalibrated: false });
     await vi.advanceTimersByTimeAsync(CLOCK_REPING_INTERVAL_MS * 2);
     expect(fake.offsets).toHaveLength(2);
+  });
+
+  it("a dropped link tears down, forgets the calibration and fails the session", async () => {
+    const fake = new FakeClockController();
+    mockFakes.push(fake);
+    const { controllerSession } = await import("@orchestrator/sessions/controller");
+    const session = controllerSession();
+    const [serverEp, clientEp] = createEndpointPair();
+    const server = new Channel(serverEp);
+    const client = new Channel(clientEp);
+    session.attach(server);
+    session.subscribe(server);
+    const telemetry: any[] = [];
+    client.on(topic.telemetry("controller"), (patch) => telemetry.push(patch));
+
+    await client.request(topic.command("controller", "connect"));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(calibration("controller")).not.toBeNull();
+
+    fake.connected = false;
+    fake.closed!("hangup");
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+    expect(activeController).toBeNull();
+    expect(fake.release).toHaveBeenCalledTimes(1);
+    expect(calibration("controller")).toBeNull();
+    expect(telemetry.at(-1)).toMatchObject({ connected: false });
+    await vi.advanceTimersByTimeAsync(CLOCK_REPING_INTERVAL_MS * 2);
+    expect(fake.offsets).toHaveLength(1);
+  });
+
+  it("quiesce reports an unacknowledged disable and still releases the device", async () => {
+    const fake = new FakeClockController();
+    mockFakes.push(fake);
+    const { controllerSession, quiesceController } = await import("@orchestrator/sessions/controller");
+    const session = controllerSession();
+    const [serverEp, clientEp] = createEndpointPair();
+    const server = new Channel(serverEp);
+    const client = new Channel(clientEp);
+    session.attach(server);
+    session.subscribe(server);
+    await client.request(topic.command("controller", "connect"));
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+
+    fake.disable.mockRejectedValue(new Error("Request timeout"));
+    expect(await quiesceController()).toBe(false);
+    expect(fake.disable).toHaveBeenCalledTimes(2);
+    expect(fake.release).toHaveBeenCalledTimes(1);
+    expect(activeController).toBeNull();
+    await expect(client.request(topic.command("controller", "connect"))).rejects.toThrow(/shutting down/);
   });
 });

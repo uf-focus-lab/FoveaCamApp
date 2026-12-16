@@ -264,6 +264,7 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
       .mockReturnValueOnce(acquireR);
     const connect = vi.fn((pipeId: string) => ({
       shmName: `${pipeId}-shm`,
+      epoch: 1,
       spec: { pixelFormat: "Mono8", dtype: "U8", channels: 1, bytesPerFrame: 16, maxBytes: 16 },
     }));
     const disconnect = vi.fn();
@@ -290,8 +291,8 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
     expect(acq.streams.center.shmName).toBe("center-shm");
     // release disconnects both then releases both.
     acq.release();
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw");
-    expect(disconnect).toHaveBeenCalledWith("camera/R1/raw");
+    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1);
+    expect(disconnect).toHaveBeenCalledWith("camera/R1/raw", 1);
     expect(acquireL.release).toHaveBeenCalled();
     expect(acquireR.release).toHaveBeenCalled();
   });
@@ -308,6 +309,7 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
       .fn()
       .mockReturnValueOnce({
         shmName: "L-shm",
+        epoch: 1,
         spec: { pixelFormat: "Mono8", dtype: "U8", channels: 1, bytesPerFrame: 16 },
       })
       .mockImplementationOnce(() => {
@@ -330,7 +332,7 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
     helper.build();
     expect(() => nodeRef.acquireStreams!()).toThrow(/connect failed/);
     // Left was connected → disconnected on unwind; both acquisitions released.
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw");
+    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1);
     expect(acquireL.release).toHaveBeenCalled();
     expect(acquireR.release).toHaveBeenCalled();
   });
@@ -372,6 +374,7 @@ describe("single-stream capture", () => {
     const acquire = vi.fn().mockReturnValue(acquireS);
     const connect = vi.fn((pipeId: string) => ({
       shmName: `${pipeId}-shm`,
+      epoch: 1,
       spec: { pixelFormat: "Mono8", dtype: "U8", channels: 1, bytesPerFrame: 16, maxBytes: 16 },
     }));
     const disconnect = vi.fn();
@@ -399,7 +402,7 @@ describe("single-stream capture", () => {
     expect(streams.single.channels).toBe(1);
     // release disconnects then releases the one acquisition.
     acq.release();
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw");
+    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1);
     expect(acquireS.release).toHaveBeenCalled();
   });
 

@@ -349,6 +349,20 @@ describe("openFovea source layer", () => {
     await source.close();
   });
 
+  it("indexed latestBefore finds a sparse topic behind many messages of another", async () => {
+    const dir = await tempRoot();
+    const sink = await createFoveaSink(dir, "2026-07-06T00:00:00.000Z", { writer: { maxQueuedFrames: 4096 } });
+    sink.write("aux", frame16([9, 9, 9, 9]), "Mono16", 0.001);
+    for (let i = 0; i < 1500; i++) sink.write("cam", frame16([i, i, i, i]), "Mono16", 0.01 + i * 0.001);
+    await sink.finalize(1.6);
+    const source = await openFovea(join(dir, `recording${FOVEA_EXTENSION}`));
+    const latest = await source.latestBefore(2_000_000_000n, ["cam", "aux", "absent"]);
+    expect(latest.get("aux")?.logTime).toBe(1_000_000n);
+    expect(latest.get("cam")?.logTime).toBe(1_509_000_000n);
+    expect(latest.has("absent")).toBe(false);
+    await source.close();
+  });
+
   it("streaming fallback yields recovered messages — never buffer-then-throw (B's pitfall)", async () => {
     // The Python mcap reader's log_time_order=true sorts by consuming the
     // ENTIRE stream first, so a footerless file throws before yielding ONE

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { renderBayerRG12p } from "@modules/multi-fovea/raw-gain-kernel";
 
 function mosaic(r: number, g: number, b: number) {
@@ -19,4 +19,29 @@ it("preserves Bayer colors and low bits while scaling about black without alteri
   expect(Array.from(new Uint8Array(rgba))).toEqual(Array(16).fill([79, 48, 1, 255]).flat());
   expect(level).toBeCloseTo(5 / 4079, 6);
   expect(wire).toEqual(before);
+});
+
+vi.mock("@modules/multi-fovea/raw-gain.worker.ts?worker&inline", () => ({ default: class {} }));
+
+it("keeps one waiting frame per target and serves every target in turn", async () => {
+  const { RawGainPreview } = await import("@modules/multi-fovea/raw-gain");
+  const posted: number[] = [];
+  const worker = {
+    onmessage: undefined as undefined | ((event: { data: { rgba: ArrayBuffer; level: number } }) => void),
+    postMessage: (input: { width: number }) => posted.push(input.width),
+    terminate: vi.fn(),
+  };
+  const preview = new RawGainPreview(() => worker as unknown as Worker);
+  const delivered: string[] = [];
+  const submit = (key: string, width: number) => preview.submit(key, {
+    data: new ArrayBuffer(1), width, height: 1, digitalGainDb: 0, blackLevelPct: 0,
+  }, () => delivered.push(key + width));
+  submit("A", 1);
+  submit("B", 2);
+  submit("C", 3);
+  submit("B", 4);
+  const reply = () => worker.onmessage!({ data: { rgba: new ArrayBuffer(4), level: 0 } });
+  reply(); reply(); reply();
+  expect(posted).toEqual([1, 4, 3]);
+  expect(delivered).toEqual(["A1", "B4", "C3"]);
 });

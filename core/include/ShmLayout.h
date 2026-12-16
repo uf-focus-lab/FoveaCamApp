@@ -34,9 +34,11 @@ static constexpr char MAGIC[8] = {'F', 'V', 'S', 'H', 'M', 'R', 'G', '\0'};
 // frame timing). v5: SlotHeader gains per-frame `payloadBytes` — the ACTUAL
 // byte length of this slot's payload (compression bricks emit variable-length
 // blobs); 0 = derive from dims (the live/uncompressed writers leave it 0).
+// v6: SlotHeader gains per-frame `activeBytes` — the bytes a dims-derived frame
+// occupies, so readers copy the active frame instead of the whole max slot.
 // Single process — writer + reader share this header, rebuilt together, so
 // there is no version skew.
-static constexpr uint32_t LAYOUT_VERSION = 5;
+static constexpr uint32_t LAYOUT_VERSION = 6;
 // Default ring depth of the live preview writer (unchanged). Pipes carry their
 // own `ringDepth` in the segment header's `slotCount`; the reader validates it
 // against [1, MAX_SLOT_COUNT] rather than a fixed value.
@@ -111,10 +113,11 @@ struct alignas(64) SlotHeader {
   // slot. Compression bricks emit variable-length blobs, so the reader copies
   // exactly this many bytes and surfaces it to the consumer instead of the
   // dim-derived count. 0 = derive from dims (every live/uncompressed writer —
-  // publish's defaulted arg). Read UNDER the seqlock like width/height. Appended
-  // at offset 56 (uint64-aligned); dataOffset (alignUp(sizeof,64)) is unchanged,
-  // so the payload region and every existing field offset are identical.
+  // publish's defaulted arg). Read UNDER the seqlock like width/height.
   uint64_t payloadBytes;
+  // v6: bytes the frame occupies at the head of the slot. 0 = the whole slot
+  // (the live writer).
+  uint64_t activeBytes;
 };
 
 } // namespace ShmRing

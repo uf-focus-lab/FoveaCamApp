@@ -13,7 +13,8 @@ import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { read, write } from "@orchestrator/store-hub";
+import { read, update } from "@orchestrator/store-hub";
+import { useCoordinateConversions } from "@lib/coordinate-conversions";
 import { activeController } from "@orchestrator/controller";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
@@ -56,6 +57,9 @@ export default function calibrateDriftSession(
 ): ServerSession<typeof calibrateDrift> {
   return defineResourceSession("calibrate-drift", calibrateDrift, (s) => {
     let triple: CalibratedTriple | null = null;
+    // Drift is measured against the raw fovea angle, so this app's conversions
+    // carry no stored drift.
+    let raw: ReturnType<typeof useCoordinateConversions> | null = null;
     // Capture: degraded raw-stack over the leased triple.
     let captureHelper: CaptureHelper | null = null;
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
@@ -89,8 +93,8 @@ export default function calibrateDriftSession(
       return triple.undistort.angular([c], true)[0];
     }
 
-    function applyDrift(r: Point2d, d: Point2d | null): Point2d {
-      return { x: r.x + (d?.x ?? 0), y: r.y + (d?.y ?? 0) };
+    function removeDrift(r: Point2d, d: Point2d | null): Point2d {
+      return { x: r.x - (d?.x ?? 0), y: r.y - (d?.y ?? 0) };
     }
 
     function deriveDrift(fovea: Point2d | null): Point2d | null {
@@ -124,11 +128,11 @@ export default function calibrateDriftSession(
         owner: "calibrate-drift",
         originLeft: () => {
           const r = angularFromCenter();
-          return r ? triple!.conv.A2V.L(applyDrift(r, saved.L)) : { x: 0, y: 0 };
+          return r && raw ? raw.A2V.L(removeDrift(r, saved.L)) : { x: 0, y: 0 };
         },
         originRight: () => {
           const r = angularFromCenter();
-          return r ? triple!.conv.A2V.R(applyDrift(r, saved.R)) : { x: 0, y: 0 };
+          return r && raw ? raw.A2V.R(removeDrift(r, saved.R)) : { x: 0, y: 0 };
         },
       });
       const restoredL = prevL !== null && !!servo.override.left;
@@ -164,10 +168,11 @@ export default function calibrateDriftSession(
         { id: "servo", label: "Starting servo" },
       ]);
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s), releaseLeases);
+      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
       if (!t) return; // no cameras (acquireTriple published fail) or superseded
       monitor.done("lease");
       triple = t;
+      raw = useCoordinateConversions({ ...t.inputs, config: {} });
       // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
       scope.defer(
         registerGraphWiring({
@@ -184,6 +189,7 @@ export default function calibrateDriftSession(
       scope.defer(async () => void (await recording.stop()));
       scope.defer(() => {
         triple = null;
+        raw = null;
       });
       monitor.start("config");
       const doc = await read<{ drift_l?: Point2d; drift_r?: Point2d }>(t.configPath, {});
@@ -266,13 +272,13 @@ export default function calibrateDriftSession(
       // Publish live derived drift at a modest rate (it needs the actuated mirror
       // position, which only changes on the servo's own tick).
       const timer = setInterval(() => {
-        if (!triple) return;
+        if (!raw) return;
         const c = activeControllerPos();
         // Gate each eye on its tracker's live lock — unlocked → meaningless → null.
         s.telemetry({
           derived: {
-            L: gateOnLock(c ? deriveDrift(triple.conv.V2A.L(c.left)) : null, trackers?.L),
-            R: gateOnLock(c ? deriveDrift(triple.conv.V2A.R(c.right)) : null, trackers?.R),
+            L: gateOnLock(c ? deriveDrift(raw.V2A.L(c.left)) : null, trackers?.L),
+            R: gateOnLock(c ? deriveDrift(raw.V2A.R(c.right)) : null, trackers?.R),
           },
         });
       }, 200);
@@ -307,20 +313,16 @@ export default function calibrateDriftSession(
           s.setState("pidOverrideR", applyPidOverride(servo.override.right, command));
         },
         async updateDrift({ role }) {
-          if (!triple) return;
+          if (!triple || !raw) return;
           const c = activeControllerPos();
           if (!c) return;
           // Commit only an eye whose tracker is locked; else keep the saved value.
           const canL = !!trackers?.L.target;
           const canR = !!trackers?.R.target;
-          const nextL = role !== "R" && canL ? deriveDrift(triple.conv.V2A.L(c.left)) : saved.L;
-          const nextR = role !== "L" && canR ? deriveDrift(triple.conv.V2A.R(c.right)) : saved.R;
+          const nextL = role !== "R" && canL ? deriveDrift(raw.V2A.L(c.left)) : saved.L;
+          const nextR = role !== "L" && canR ? deriveDrift(raw.V2A.R(c.right)) : saved.R;
           saved = { L: nextL, R: nextR };
-          await write(triple.configPath, {
-            ...(await read(triple.configPath, {})),
-            drift_l: saved.L,
-            drift_r: saved.R,
-          });
+          await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
           s.telemetry({ saved });
         },
         async clearDrift({ role }) {
@@ -329,11 +331,7 @@ export default function calibrateDriftSession(
             L: role !== "R" ? null : saved.L,
             R: role !== "L" ? null : saved.R,
           };
-          await write(triple.configPath, {
-            ...(await read(triple.configPath, {})),
-            drift_l: saved.L,
-            drift_r: saved.R,
-          });
+          await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
           s.telemetry({ saved });
         },
         // Capture — forward to the shared helper.

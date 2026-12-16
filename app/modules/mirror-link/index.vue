@@ -405,10 +405,7 @@ const trajectoryDetail = computed(() => {
   const n = p.pushes;
   let s =
     `Marker pushes: ${n.ok} ok · ${n.timeout} timeout · ${n.busy} busy · ${n.other} other; ` +
-    `last lateness ${p.lateness_us.toFixed(0)} µs; ${p.reuploads} live re-uploads` +
-    (p.last_swap
-      ? ` (last swap ${p.last_swap === "atomic" ? "atomic" : "stop + start"})`
-      : "");
+    `last lateness ${p.lateness_us.toFixed(0)} µs`;
   if (telemetry.scan?.mode === "triangle")
     s +=
       `; flipped L ${p.flipped.L} · R ${p.flipped.R}, ` +
@@ -750,50 +747,21 @@ const { "ring-L": stripL, "ring-R": stripR } = useFrames(session, [
   "ring-L",
   "ring-R",
 ]);
-const ringViewOn = computed(
-  () => state.ring_reader && state.scan_mode === "ellipse" && state.ring_view !== "off",
-);
 const RING_VIEW_TITLE =
   "What the decoder sees, per eye: the polar image of the annulus, the " +
   "normalized ring with its threshold, or the decoded frame boundaries. " +
   "Segments enables MirrorLink packet decoding for this eye. All views use the same optical grid.";
-const ringStage = computed(() =>
-  state.ring_view === "off"
-    ? ("polar" as const)
-    : (state.ring_view as "polar" | "binary" | "segments"),
-);
-
-// --- ring reader (spec §reader) ---------------------------------------------
-// An OPTIONAL node, default off — the session builds/disposes it on this state.
-const RING_TITLE =
-  "Decode the blinking emitter's chips in each fovea frame for every scan pattern. " +
-  "Turn on, then Start Scan to see each eye's chip grid. Uses a worker at up to 10 updates per second.";
-
 function rectifyTitle(side: Eye) {
   return telemetry.ready && state.display_profiles[side].rectify && !state.rectifyPipes[side]
     ? "Rectification unavailable for this camera setup."
     : "Rectify the fovea image using the nominal mirror pose.";
 }
 
-// --- schedule phase (spec §scan-patterns) ------------------------------------
-const PHASE_TITLE =
-  "Delay mirror motion and exposure triggers together relative to the scan's original start reference " +
-  "(2π = one full cycle, including both triangle sweeps). Exposures stay on the same path windows. " +
-  "Live adjustment briefly restarts the schedule. Right-click resets to 0.";
-
 // Annotations are drawn in FOVEA FRAME px. The stroke scalar is hoisted per eye
 // so a new frame with unchanged dims does NOT invalidate the geometry: the
 // overlay then recomputes only when the readout itself changes.
 const sL = computed(() => strokeFor(frameL.value?.shape));
 const sR = computed(() => strokeFor(frameR.value?.shape));
-
-/** Annotations assert a decode of the CURRENT frame — they are meaningless
- *  with the reader off or the scan stopped (the session also clears the
- *  readouts; this is the renderer-side belt). */
-const decoderActive = computed(() =>
-  state.ring_reader && telemetry.scan !== null && telemetry.scan.mode === state.scan_mode,
-);
-const ringActive = computed(() => decoderActive.value && state.scan_mode === "ellipse");
 
 const ringL = computed(() =>
   ringGeometry(decoderKind("L") === "pixels" && scanning.value && eyeMode("L") === "ellipse" ? telemetry.ring.L : null, sL.value),

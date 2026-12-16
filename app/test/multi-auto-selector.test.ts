@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { reactive, toRaw } from "vue";
 import { AutoSelector } from "@modules/multi-fovea/auto-selector";
 import { steeringField } from "@modules/multi-fovea/planner/field";
-import { rigTargets, type RollingScanDefaults } from "@modules/multi-fovea/planner/rig";
+import { rigTargets, type RollingScanDefaults } from "@modules/multi-fovea/planner/defaults";
 import { TargetRoster, type TargetDefinition } from "@modules/multi-fovea/planner/targets";
 
 const frame = { width: 1440, height: 1080 };

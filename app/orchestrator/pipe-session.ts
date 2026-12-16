@@ -30,8 +30,33 @@ import type { Rect } from "core/Geometry";
 export interface PipeBroker {
   advertise(spec: PipeSpec): number;
   connect(pipeId: string): PipeHandle;
-  disconnect(pipeId: string): number;
+  /** Returns the remaining consumer count; 0 and no effect for an unknown pipe
+   *  or an `epoch` that is no longer live. */
+  disconnect(pipeId: string, epoch?: number): number;
   drop(pipeId: string): void;
+}
+
+/** One consumer's hold on a pipe epoch. `release` is idempotent and never
+ *  touches a later epoch of the same id. */
+export interface PipeLease {
+  readonly handle: PipeHandle;
+  release(): void;
+}
+
+export function leasePipe(
+  broker: Pick<PipeBroker, "connect" | "disconnect">,
+  pipeId: string,
+): PipeLease {
+  const handle = broker.connect(pipeId);
+  let released = false;
+  return {
+    handle,
+    release() {
+      if (released) return;
+      released = true;
+      broker.disconnect(pipeId, handle.epoch);
+    },
+  };
 }
 
 /** Adapt the native `core.Pipe` namespace to `PipeBroker`. The only seam
@@ -104,25 +129,30 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
   const advertised: Record<string, PipeAdvert> = {};
   const composed = new Map<string, ComposedNode>();
   const nodeEpochs = new Map<string, number>(); // persists across teardown
-  // Raw connect refcounts per channel, so a renderer that took `connectPipe`
-  // counts and then went away (reload / crash / abrupt close) has them
-  // RECONCILED — mirroring the composed-node ledger's window bookkeeping. Keyed
-  // by the authoritative calling channel (from the command ctx). `channel →
-  // pipeId → count`. A channel with no ctx (legacy path) isn't tracked (nothing
-  // to reconcile — it never had a stable owner).
-  const connectLedger = new Map<Channel, Map<string, number>>();
+  // Raw connect counts per channel and pipe epoch, so a renderer that went
+  // away (reload / crash / abrupt close) has them reconciled. A channel with no
+  // ctx isn't tracked (it never had a stable owner).
+  type Held = { pipeId: string; epoch: number; count: number };
+  const connectLedger = new Map<Channel, Map<string, Held>>();
+  const heldKey = (pipeId: string, epoch: number) => `${pipeId}#${epoch}`;
   let srv: ServerSession<typeof pipes>;
 
-  /** Undo every outstanding raw connect a closing channel still holds — the
-   *  balancing disconnect its `usePipeFrame` teardown never got to run. */
+  /** Undo every outstanding raw connect a closing channel still holds. */
   function reconcileChannel(ch: Channel): void {
     const held = connectLedger.get(ch);
     if (!held) return;
     connectLedger.delete(ch);
-    for (const [pipeId, count] of held)
-      for (let i = 0; i < count; i++) broker.disconnect(pipeId);
+    for (const { pipeId, epoch, count } of held.values())
+      for (let i = 0; i < count; i++) broker.disconnect(pipeId, epoch);
   }
   deps.onChannelClosed?.(reconcileChannel);
+
+  function forgetPipe(pipeId: string): void {
+    for (const [ch, held] of connectLedger) {
+      for (const [key, h] of held) if (h.pipeId === pipeId) held.delete(key);
+      if (held.size === 0) connectLedger.delete(ch);
+    }
+  }
 
   const push = () => srv.setState("pipes", { ...advertised });
   const pushNodes = () =>
@@ -139,6 +169,7 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
   };
   const unadvertise = (pipeId: string): void => {
     broker.drop(pipeId);
+    forgetPipe(pipeId);
     delete advertised[pipeId];
     push();
   };
@@ -192,34 +223,33 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
           if (!advertised[pipeId])
             throw new Error(`pipes: unknown pipeId "${pipeId}"`);
           const handle = broker.connect(pipeId);
-          // Record the connect against the caller so a channel close reconciles
-          // it (the leak fix). No channel ctx = legacy/untracked — connect as
-          // before, but it won't be auto-reconciled.
           const ch = ctx?.channel;
           if (ch) {
             let held = connectLedger.get(ch);
             if (!held) connectLedger.set(ch, (held = new Map()));
-            held.set(pipeId, (held.get(pipeId) ?? 0) + 1);
+            const key = heldKey(pipeId, handle.epoch);
+            const entry = held.get(key) ?? { pipeId, epoch: handle.epoch, count: 0 };
+            entry.count += 1;
+            held.set(key, entry);
           }
           return handle;
         },
         async disconnectPipe(
-          { pipeId }: { pipeId: string },
+          { pipeId, epoch }: { pipeId: string; epoch: number },
           ctx?: { channel: Channel },
         ): Promise<void> {
           const ch = ctx?.channel;
           if (ch) {
-            // Only release a count this channel actually holds — a double
-            // disconnect (idempotent) must NOT decrement the native refcount
-            // another window still relies on.
+            // Only release a count this channel holds, so a duplicate
+            // disconnect never takes another window's consumer.
             const held = connectLedger.get(ch);
-            const have = held?.get(pipeId) ?? 0;
-            if (have <= 0) return;
-            if (have <= 1) held!.delete(pipeId);
-            else held!.set(pipeId, have - 1);
+            const key = heldKey(pipeId, epoch);
+            const entry = held?.get(key);
+            if (!entry) return;
+            if (--entry.count === 0) held!.delete(key);
             if (held!.size === 0) connectLedger.delete(ch);
           }
-          broker.disconnect(pipeId);
+          broker.disconnect(pipeId, epoch);
         },
 
         async compose(req: ComposeRequest, ctx?: { channel: Channel }): Promise<NodeAdvert> {

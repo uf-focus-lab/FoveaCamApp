@@ -12,7 +12,7 @@ You may find the full license in project root directory.
   spec: docs/spec/application/windows.md#window-manager
 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { sortedCameras, welcomeStatus, type ProbeCamera } from "@lib/orchestrator/probe";
 import Store from "@lib/store";
 import { connectedTripleHash } from "@lib/calibration-data";
@@ -61,25 +61,18 @@ const cameraList = computed(() => sortedCameras(cameras.value));
 // so SUBSCRIBE to the triple doc (Store.open, not a one-shot read) — a Settings
 // nickname edit while Welcome is open must reflect live, not wait for the next
 // camera-list change.
-const rigNickname = ref<string | null>(null);
-let nicknameDoc: { nickname?: string } | null = null;
-watch(cameras, () => void refreshNickname(), { immediate: true });
-async function refreshNickname() {
-  const hash = await connectedTripleHash(cameras.value);
-  if (!hash) {
-    rigNickname.value = null;
-    nicknameDoc = null;
-    return;
-  }
-  // Subscribed reactive doc — cached per path, live-updated by main broadcasts.
-  nicknameDoc = await Store.open<{ nickname?: string }>(["triples", hash]);
-  const doc = nicknameDoc;
-  watchEffect(() => {
-    // Re-runs on any broadcast that touches the doc; guarded so a stale
-    // watcher from a previous hash stops writing once the rig changes.
-    if (nicknameDoc === doc) rigNickname.value = resolveNickname(hash, { [hash]: doc });
-  });
-}
+const nicknameTriple = shallowRef<{ hash: string; doc: { nickname?: string } } | null>(null);
+let nicknameRequest = 0;
+watch(cameras, async (list) => {
+  const request = ++nicknameRequest;
+  const hash = await connectedTripleHash(list);
+  const doc = hash ? await Store.open<{ nickname?: string }>(["triples", hash]) : null;
+  if (request === nicknameRequest) nicknameTriple.value = hash && doc ? { hash, doc } : null;
+}, { immediate: true });
+const rigNickname = computed(() => {
+  const triple = nicknameTriple.value;
+  return triple ? resolveNickname(triple.hash, { [triple.hash]: triple.doc }) : null;
+});
 
 // Launcher entries — dev-only apps hidden in production builds.
 const applications = launchableApps.filter((a) => a.group === "application");

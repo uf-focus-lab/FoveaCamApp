@@ -169,16 +169,34 @@ Frame pointers are nullable: free-run recordings carry left/right = null
 unmatched key is likewise null rather than absent. Offline readers treat null and
 missing identically.
 
+### Write failures
+
+The native recorder keeps its first write failure (`Recorder.failure(handle)`). From
+then on it admits no frames, counts every queued frame and the frame in flight as
+dropped (`written + dropped == ingested`), and finalize reports `failed` with the same
+reason. The node's poll raises the failure once (`report` + `onFailed`), and the
+recording service stops the recording on it, so a full volume ends the recording with
+its reason while other streams keep running.
+
 ### Finalize deadline
 
-`stop()` finalizes with a hard deadline (`finalizeDeadlineMs`, default 30s): a
+`waitFinalize()` resolves `{ outcome: "ok" | "truncated" | "failed", reason, stats }`;
+a non-ok outcome maps to `truncated: true`. `stop()` drains external telemetry for at
+most 1 s, then finalizes with a hard deadline (`finalizeDeadlineMs`, default 30 s): a
 wedged writer must never hang session teardown / hardware quiescence. On expiry the
 host logs, aborts the native recorder (crash-shape container left on disk — the
 documented contract), releases the pipes in order, and returns truncated stats
-(`truncated: true`, so the recording service surfaces it
-instead of publishing a clean stop). A writer wedged in a syscall keeps its handle
-(leaked — process exit recovers). Build-failure unwind: never
-leave a connected pipe behind a throw — the node's connects are the node's to release.
+(`truncated: true`, so the recording service surfaces it instead of publishing a clean
+stop). `destroy` runs only after finalize settled; otherwise the handle is left open and
+reported. Native `destroy` aborts and, when the writer has not exited, drops the last
+reference on a detached thread, so the JS thread never joins a wedged writer. A writer
+wedged in a syscall can still hold `process.exit`, so every orchestrator exit without
+the clean ack ends in a self-SIGKILL (`windows.md#quiescence`).
+
+Build-failure unwind: never leave a connected pipe behind a throw. The recorder's
+connect loop, raw recording and the capture helper release what they connected (in
+reverse order) when a later step throws. Acquiring a live raw ring with a different
+geometry or format throws.
 
 ## Recorder sink facade {#recorder-sink}
 

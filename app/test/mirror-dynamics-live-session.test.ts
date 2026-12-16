@@ -29,7 +29,18 @@ const rig = vi.hoisted(() => {
 vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));
-vi.mock("@orchestrator/controller-node", () => ({ controllerNode: () => ({ statsSnapshot: () => ({ trajectories: [] }) }) }));
+vi.mock("@orchestrator/controller-node", async () => {
+  const { ActuationArbiter } = await import("@orchestrator/actuation");
+  const { activeController } = await import("@orchestrator/controller");
+  return { controllerNode: () => ({
+    statsSnapshot: () => ({ trajectories: [] }),
+    lease(kind: "visit") {
+      const arbiter = new ActuationArbiter();
+      arbiter.bind(activeController()!);
+      return arbiter.acquire(kind);
+    },
+  }) };
+});
 vi.mock("@orchestrator/controller", () => {
   const controller = {
     get connected() { return rig.connected; },

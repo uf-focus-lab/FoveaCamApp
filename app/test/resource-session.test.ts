@@ -88,9 +88,9 @@ describe("resource-session lifecycle (A-P1)", () => {
     session.subscribe(ch);
     await settle(); // activate starts, blocks on gate
     session.unsubscribe(ch); // idle BEFORE the lease resolves
-    await session.drained(); // drain runs (no cleanups registered yet)
+    const drained = session.drained(); // covers the in-flight activation
     openGate(); // the slow acquire now completes
-    await settle();
+    await drained;
     expect(released).toEqual(["lease"]); // released, never installed
     expect(released).not.toContain("tracker"); // bailed after the null lease
   });
@@ -196,8 +196,9 @@ describe("resource-session lifecycle (A-P1)", () => {
     session.subscribe(ch);
     await settle();
     session.unsubscribe(ch);
-    await session.drained();
+    const drained = session.drained();
     openGate();
+    await drained;
     await settle();
     expect(released).toEqual(["late"]);
   });

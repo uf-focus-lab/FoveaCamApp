@@ -82,7 +82,7 @@ export function createCheckerCollections(
       const name = String(frames.length + 1).padStart(2, "0");
       const pixels = `${name}.png`;
       const frame = `${name}.json`;
-      const { selected: _selected, psf: _psf, ...readout } = next.readout;
+      const { psf: _psf, ...readout } = next.readout;
       const pngPath = join(directory, pixels);
       const framePath = join(directory, frame);
       try {

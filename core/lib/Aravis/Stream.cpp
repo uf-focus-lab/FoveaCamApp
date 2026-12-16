@@ -27,15 +27,13 @@ Stream::Stream(const Camera::Ptr &camera) : camera(camera) {
 Stream::~Stream() { shutdown(); }
 
 void Stream::start() {
-  if (stream != nullptr)
+  if (stream)
     return;
-  stream =
-      arv_camera_create_stream(camera->get(), nullptr, nullptr, &Error::error);
+  std::unique_ptr<ArvStream, GObjectUnref> created(
+      arv_camera_create_stream(camera->get(), nullptr, nullptr, &Error::error));
   Error::check("arv_camera_create_stream");
-  if (!ARV_IS_STREAM(stream)) {
-    g_clear_object(&stream);
+  if (!ARV_IS_STREAM(created.get()))
     throw Error("Failed to create stream object");
-  }
   size_t payload = arv_camera_get_payload(camera->get(), &Error::error);
   Error::check("arv_camera_get_payload");
   // 4 buffers, not 2: with only two, the camera has ZERO slack while the
@@ -44,20 +42,21 @@ void Stream::start() {
   // immediately after the `Frame::create` copy (iterate()), so four is
   // plenty; cost is 2 extra payloads (~8 MB each at 12-bit full-res).
   for (int i = 0; i < 4; i++)
-    arv_stream_push_buffer(stream, arv_buffer_new_allocate(payload));
+    arv_stream_push_buffer(created.get(), arv_buffer_new_allocate(payload));
   arv_camera_set_acquisition_mode(
       camera->get(), ARV_ACQUISITION_MODE_CONTINUOUS, &Error::error);
   Error::check("arv_camera_set_acquisition_mode");
   arv_camera_start_acquisition(camera->get(), &Error::error);
   Error::check("arv_camera_start_acquisition");
+  stream = std::move(created);
 }
 
 void Stream::stop() {
   if (!stream)
     return;
+  const auto stopping = std::move(stream);
   arv_camera_stop_acquisition(camera->get(), &Error::error);
   Error::check("arv_camera_stop_acquisition");
-  g_clear_object(&stream);
 }
 
 void Stream::addBufferTap(BufferTap *tap) {
@@ -88,21 +87,32 @@ void Stream::dispatchBufferTaps(ArvBuffer *buffer, int64_t clockOffsetNs) {
 Frame::Ptr Stream::iterate() {
   if (!stream)
     throw Error("Stream not started");
-  auto buffer = arv_stream_timeout_pop_buffer(stream, BUFFER_POP_TIMEOUT_US);
+  auto buffer = arv_stream_timeout_pop_buffer(stream.get(), BUFFER_POP_TIMEOUT_US);
   if (!buffer)
     return nullptr;
+  struct Requeue {
+    ArvStream *stream;
+    ArvBuffer *buffer;
+    ~Requeue() { arv_stream_push_buffer(stream, buffer); }
+  } requeue{stream.get(), buffer};
   // Owner-applied dt (unified-time): every frame is stamped with the camera's
   // calibrated clock offset at THIS choke point — atomic read per frame, so a
   // mid-task recalibration swaps cleanly between frames (never torn). Read once
   // and share with the buffer taps so their deviceTimestamp matches the Frame.
   const int64_t clockOffsetNs = camera->get_clock_offset_ns();
   // Pre-Frame ArvBuffer tap: fire BEFORE Frame::create (which unpacks packed
-  // 12p → 16-bit) and BEFORE the requeue below — the only window the verbatim
-  // packed wire payload is alive. Gated (zero cost when no tap is registered).
+  // 12p → 16-bit) and BEFORE the requeue — the only window the verbatim packed
+  // wire payload is alive. Gated (zero cost when no tap is registered).
   dispatchBufferTaps(buffer, clockOffsetNs);
-  auto frame = Frame::create(buffer, clockOffsetNs);
-  arv_stream_push_buffer(stream, buffer);
-  return frame;
+  if (arv_buffer_get_status(buffer) != ARV_BUFFER_STATUS_SUCCESS) {
+    const uint64_t n = badBuffers_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((n & (n - 1)) == 0)
+      WARN("camera stream %p skipped %llu incomplete buffers (last: %s)",
+           static_cast<void *>(this), static_cast<unsigned long long>(n),
+           status(arv_buffer_get_status(buffer)).c_str());
+    return nullptr;
+  }
+  return Frame::create(buffer, clockOffsetNs);
 }
 
 } // namespace Arv

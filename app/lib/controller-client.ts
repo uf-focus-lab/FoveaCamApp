@@ -5,9 +5,8 @@
 // -------------------------------------------------------
 //
 // Renderer facade for the orchestrator controller session, matching the
-// `getController()` interface (dv / enabled / pos / actuate / enable / disable /
-// trigger). `Controller.vue` wraps this in an app-lifetime singleton and is the
-// sole consumer, so the renderer no longer owns the serial device — the
+// `getController()` interface (dv / enabled / pos). `Controller.vue` wraps
+// this in an app-lifetime singleton and is the sole consumer, so the renderer no longer owns the serial device — the
 // orchestrator's controller session does. Other modules read it via
 // `getController()` as before.
 
@@ -20,14 +19,6 @@ export type ControllerFacade = {
   readonly dv: number;
   readonly enabled: boolean;
   readonly pos: { left: Pos; right: Pos };
-  enable(): Promise<void>;
-  disable(): Promise<void>;
-  actuate(p: {
-    left?: Pos;
-    right?: Pos;
-    settleTime?: number;
-  }): Promise<{ left: Pos; right: Pos; completeTime: number }>;
-  trigger(duration_ns: number): Promise<void>;
 };
 
 export function useControllerClient() {
@@ -53,10 +44,6 @@ export function useControllerClient() {
           get pos() {
             return pos.value;
           },
-          enable: () => session.call("enable", undefined),
-          disable: () => session.call("disable", undefined),
-          actuate: (p) => session.call("actuate", p),
-          trigger: (ns) => session.call("trigger", ns),
         }
       : null,
   );

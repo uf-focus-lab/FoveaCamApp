@@ -10,7 +10,6 @@ for (const name of ['Aravis', 'Controller', 'Vision', 'Tracker', 'Regression', '
 assert.ok(core.__origin__.includes(`electron-${process.versions.electron}-${process.arch}`));
 load(core.__origin__.replace(/\.node$/, '-shm-reader.node'));
 assert.equal(typeof load('serialport').SerialPort, 'function');
-assert.ok(load('usb').usb);
 for (const name of ['createServer', 'push', 'subscribe']) assert.equal(typeof load('telecanvas')[name], 'function', `telecanvas.${name}`);
 for (const name of ['mountView', 'TeleCanvasClient']) assert.equal(typeof load('telecanvas/view')[name], 'function', `telecanvas/view.${name}`);
 assert.ok(load('@mcap/core'));

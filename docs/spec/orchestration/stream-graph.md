@@ -80,8 +80,11 @@ seqlock uses both acquire/release fences (V8 — a torn frame can validate
 cleanly on ARM64 without them) and slot metadata is copied inside the
 validated window (V9). Dynamic pipes (fovea) allocate a **max-footprint
 ring**; each frame carries its own active w/h (+ crop origin), and every
-re-advertise of an id bumps its **epoch** so consumers detect reuse and
-reconnect. Consumers **reuse pre-allocated buffers** from a transfer pool —
+re-advertise of a dropped id bumps its **epoch** so consumers detect reuse and
+reconnect. Advertising a live id with a different spec throws, and a disconnect
+names the epoch it connected, so a stale consumer never releases a newer epoch
+(`core-pipe.md#epoch`). Ring layout v6 records each slot's active bytes, so a
+read copies only the active frame (`core-pipe.md#sizing`). Consumers **reuse pre-allocated buffers** from a transfer pool —
 never per-frame allocation.
 
 ## 3. Bricks
@@ -113,7 +116,8 @@ receive segment names.
 - **Renderer:** `usePipeFrame(pipeId)` (client.ts) — discovers the advert in
   the `pipes` session state, `connectPipe`s once for a handle, then reads
   frames via the preload's SHM reader addon into pooled buffers; reconnects
-  on epoch bumps, clears on close. The advertised set is a keyed Record —
+  on epoch bumps, clears on close, and releases exactly the handle (epoch) it
+  connected, including one that lands after a newer bind. The advertised set is a keyed Record —
   pipes appear/disappear at runtime and views react by diffing it.
 - **One-shot:** the composable capture facility (`capture-helper.ts` →
   `capture-node.ts`'s capture worker) reads a held pipe's latest SHM slot

@@ -33,7 +33,7 @@ import { VisitJournal } from "./planner/journal";
 import { RollingSession } from "./planner/live";
 import { mirrorPaths } from "./planner/paths";
 import { steeringField } from "./planner/field";
-import { calibratedMotion } from "./planner/rig";
+import { calibratedMotion, expectedMirrorTiming } from "./planner/rig";
 import { rollingScanDefaults } from "./planner/scan-limit";
 import { foveaGains } from "./planner/gains";
 import { verticalScanFov } from "@modules/mirror-link/amplitude";
@@ -205,7 +205,7 @@ export default function multiFoveaSession(
           report("multi-fovea", `Could not load exposure offset (${String(error)})`, "warning");
         }
       }
-      const t = await scope.use(() => acquireTriple(s), releaseLeases);
+      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
       monitor.done("lease");
       triple = t;
@@ -280,7 +280,9 @@ export default function multiFoveaSession(
             width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height"),
           }, zoom(eye) ?? 1);
         };
-        const motion = calibratedMotion(t.conv.A2V, resolveBaseline(t.baselineMm), activeController()?.trajectoryVoltageLimit);
+        const controller = activeController();
+        const motion = calibratedMotion(t.conv.A2V, resolveBaseline(t.baselineMm), controller?.trajectoryVoltageLimit,
+          expectedMirrorTiming(controller?.serialNumber, t.leases));
         const field = steeringField(size, t.undistort.center, t.undistort.focal,
           { L: footprint("L"), R: footprint("R") }, motion.A2V, motion.voltageLimit);
         const foveaFov = async (eye: "L" | "R") => {

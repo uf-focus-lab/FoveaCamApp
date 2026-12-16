@@ -12,9 +12,8 @@ created at orchestrator startup. It binds/unbinds the active `Controller` (seria
 device) as the controller session connects/disconnects, so PID-node edges registered
 before the device connects stay stable.
 
-Native-free by construction: it takes injected FIN-sink seams and type-only
-`Controller`/`FrameOutcome` imports, so sessions and vitest never pull the addon (same
-idiom as `UndistortPipeSeam` / the scheduler's requester).
+Native-free by construction: it takes type-only `Controller` imports, so sessions and
+vitest never pull the addon (same idiom as `UndistortPipeSeam`).
 
 ### Push actuation model (absorbs `startActuationLoop`)
 
@@ -29,51 +28,23 @@ the node transports it to the device:
 - v1 firmware — ONE node-level paced loop awaits `actuate()` over the most-recent
   pushed pose (single-input assumption holds via app exclusivity today).
 
-`update()` runs `predictVolts` + `mirrorHistory.record` (the ONE place for the
-trusted-time trajectory) and returns the predicted volts synchronously — sessions use
-the return for telemetry / homography feeders. Optional `onApplied(volts, actuateMs)`
-delivers the v1 awaited readback. When no controller is bound the last predicted value
-is returned (the mirror holds) and nothing is recorded.
-
-### Scheduled inputs (v2.2.0 CMD_SCHEDULE) {#scheduled-inputs}
-
-Sessions reach the protocol v2.2.0 surfaces through the node, never the raw
-`Controller` (`docs/spec/controller/serial-protocol.md#schedule`, `#trajectory`), so lifecycle,
-mirror history and FIN routing keep one owner.
-
-`input.updateAt(hostNs, pos, { interpolate })` is the timestamped sibling of `update()`:
-
-- Routed to `StreamHandle.scheduleAt` when the bound controller is `v22Capable` and the
-  input's MCU stream exists. Otherwise — v2.1 firmware, no stream yet (the first push
-  creates it), a native input owns the wire, no controller — it falls back to `update()`
-  (immediate) and counts it in `input.scheduleFallbacks`.
-- Mirror history records the prediction at the SCHEDULED host time, because the history
-  is "mirror position vs host time". A keyframe already due (`hostNs` ≤ now) applies on
-  arrival and is recorded at send time. To make `mirrorAt` match the firmware:
-  - Into an empty schedule (no recorded sample still in the future), a hold sample of
-    the current position is recorded at now first. The firmware anchors an interpolated
-    ramp at the arrival instant.
-  - A step keyframe (no `interpolate`) also records the previous position at its own
-    instant, so the history shows a step, not a ramp.
-- Push keyframes in time order. One older than the newest recorded sample is still sent,
-  but it is not recorded (the history ring is monotonic) and is counted.
-- Ordering rule with `update()`: an immediate push SUPERSEDES pending keyframes, because
-  the firmware clears the stream's ring on UPDATE.
-  - Once the UPDATE has actually gone out (`StreamHandle.update()` returns true), the
-    node drops every history sample newer than now (`MirrorHistory.truncateAfter`) and
-    then records the pose at send time.
-  - A gated or dropped UPDATE never reached the MCU. The schedule keeps running and its
-    history stands.
-  - When no recorded keyframe is still in the future, `update()` takes the unchanged
-    legacy path: record at send time, then send.
-- `c.pos` (`applyStreamedPos`) is not advanced for a future keyframe.
+`update()` runs `predictVolts` and returns the predicted volts synchronously — sessions
+use the return for telemetry / homography feeders. A pose enters the mirror history only
+once the stream write was accepted (`StreamHandle.update()` did not return false). When
+the gate dedupes, paces or drops a write, the input records the last pose actually sent
+at the current time, so a held pose stays a hold in the history instead of becoming a
+ramp to the next step. The first push records the CREATE pose once CREATE resolves; a
+pose that changed during CREATE is force-updated at once and recorded. Optional
+`onApplied(volts, actuateMs)` delivers the v1 awaited readback. When no controller is
+bound, while the operator switch is off, or for a non-finite pose, the last predicted
+value is returned and nothing is sent or recorded.
 
 ### Trajectory ownership (v2.2.0 CMD_TRAJECTORY, MirrorLink) {#trajectory-ownership}
 
 `node.openTrajectory(spec, { name })` uploads `spec` (`Controller.uploadTrajectory`) and
 resolves to the node's handle
 `{ name, id, state, start(atHostNs?, cycles?), stop(), close(), onFrame(cb),
-onStateChange(cb), reupload(), replace(spec) }`.
+onStateChange(cb), reupload() }`.
 
 - **Gate.** It requires a bound `v22Capable` controller (firmware 2.2+) and rejects
   otherwise. Shared two-eye trajectories remain exclusive. Firmware 2.3+
@@ -81,16 +52,15 @@ onStateChange(cb), reupload(), replace(spec) }`.
   coexist on disjoint eye lanes. An `openTrajectory` that overlaps an existing
   trajectory's eyes is refused even while that trajectory is uploading, never
   queued. Firmware 2.2 supports only the single shared two-eye trajectory.
-- **Enable lifecycle.** It shares the input bookkeeping. The node enables a disabled
-  controller on open. It disables on the last close (position, native or trajectory)
-  only if the node enabled the controller. A failed upload frees the slot.
+- **Enable lifecycle.** The trajectory holds an actuation lease from open to close
+  ([actuation arbiter](#actuation-arbiter)). A failed upload frees the slot.
 - **States.**
   - `uploading` → `ready` ⇄ `running` → `detached` → `closed`.
   - `start()` enters `running` before START goes out. The run ends on a STOP ack, on
     the run-level `ENDED` push, or on `CANCELLED` (system disabled).
   - `start()` refuses while running, uploading, detached or closed.
 - **Input holding.** While the trajectory is `running`, every position-input push
-  (`update` / `updateAt`) is held locally. Nothing is sent (the firmware would REJ it:
+  is held locally. Nothing is sent (the firmware would REJ it:
   a running trajectory refuses stream UPDATEs, keyframes, `Actuate` and the legacy
   `Trigger` — `serial-protocol.md#trajectory`) and nothing is recorded. The input
   returns its last predicted value.
@@ -98,8 +68,6 @@ onStateChange(cb), reupload(), replace(spec) }`.
     or its pre-run target. The node sends it as a FORCED UPDATE that bypasses the
     gate's dedupe, because the firmware HOLDs the trajectory's last position until the
     next stream write, even an identical one. The pose is recorded at send time.
-  - START also drops any not-yet-due scheduled-keyframe history, since those keyframes
-    no longer move the mirror.
   - Native inputs are not held. Their seq-0 UPDATEs are silently ignored by the
     firmware while the trajectory runs.
 - **Reconnect.** On `unbindController`, or a `bindController` swap to another device,
@@ -110,7 +78,7 @@ onStateChange(cb), reupload(), replace(spec) }`.
     whether to `reupload()` (same spec, back to `ready`) or `close()`.
 - **Teardown.** `close()` STOPs a running trajectory and DELETEs the table. Both are
   best-effort: a dead device never throws out of `close()`. It then resumes the inputs,
-  retires the graph input, and applies the disable-iff-we-enabled rule.
+  retires the graph input, and releases its actuation lease.
   - **Order matters for the idle pose.** The resume after STOP re-asserts each position
     input that is still OPEN. A session that closes its idle position input first and
     then stops (or closes) the trajectory leaves nothing to resume: the firmware HOLDs
@@ -118,144 +86,23 @@ onStateChange(cb), reupload(), replace(spec) }`.
     input's pose (MirrorLink: the center) must stop the trajectory BEFORE closing that
     input. The node does not reorder this for the session.
 
-**Replace (phase-continuous swap).** `replace(spec)` re-shapes the table without
-stopping the scan. MirrorLink calls it on every steer drag or slider move, at most 10 Hz.
+**Retired ids.** Firmware DELETE stops playback, but a marker capture already in flight
+finishes later and pushes with the old id, at the latest `pulse + STROBE_MARGIN_US`
+(5 ms, `firmware/src/Capture.cpp`) after its trigger. On `dispose()` the controller
+handle therefore keeps the id routed to its (now empty) listener set for
+`trajectoryGraceUs(spec) = max(marker pulseUs) + 5 000 µs + 50 000 µs`
+(`app/orchestrator/trajectory-grace.ts`; 0 for a spec without markers or a table that was
+never STARTed). Inside the grace the id is not allocated to a new table; when every id is
+held or in grace, an allocation waits for the earliest grace to run out. Past the
+deadline a straggler is dropped and the id is free again.
 
-- **States.** It throws when the handle is `detached`, `closed` or `uploading`. From
-  `ready` it is a plain re-upload: any period, and the handle stays `ready`. From
-  `running` the period must match the current one, or it throws before anything is
-  sent (stop, replace, start to change it). The state stays `running`: inputs stay held,
-  nothing resumes, and the stats row and listeners carry over. The new spec is what a
-  later `reupload()` sends and what lateness is scored against. `reuploads` in the
-  stats row counts successful swaps since open.
-- **Wire (`TrajectoryHandle.replace`, `controller.ts`).** The new spec is uploaded
-  (BEGIN/DATA/MARK/COMMIT) to a FREE table id while the old one keeps running. Then
-  the swap, ATOMIC FIRST:
-  - **Atomic (firmware ≥ 2.2.1, `Controller.v221Capable`).** A single
-    `START(new, t_start, cycles)` while the old table runs. The firmware accepts it iff
-    the new table is committed, has the same period, and `t_start` equals the running
-    table's recorded start to the µs; it then switches tables in place, keeping the
-    phase clock and the marker crossing state (no HOLD, no push). A marker is never
-    doubled; a marker the new spec moved BEFORE the swap phase first fires next cycle.
-    It is attempted only when the run's anchor is exact: `start(atHostNs)`, or a "now"
-    start after its first STOP/START pair has been ACKed. The pair sends the carried
-    anchor explicitly, so the firmware's recorded `t_start` is that value from then on
-    (`run.exact` becomes true). Before that, a "now" start's estimated anchor can never
-    match, so its first replace goes straight to the pair.
-  - **Fallback: the STOP/START pair.** On a REJ whose reason contains "already
-    running" (the firmware did not take the atomic START: older semantics or a
-    mismatch), and always below 2.2.1: `STOP(old)` and `START(new, t_start, cycles)`
-    are written back to back, with no await between them, and both are awaited
-    afterwards.
-  - **Atomic START failures: REJ versus transport.** A REJ is the firmware's answer.
-    The addon surfaces it as an `Error` carrying the firmware's reason text. A
-    host-side failure (request timeout, the 30 s sweep of an unanswered request, an
-    unexpected response, a decode error, a disconnect) carries some other message,
-    and the device MAY have applied the START. `classifyTrajectoryStartError` counts a
-    failure as a REJ only when its message is one of the firmware's START REJ texts
-    (`firmware/src/Protocol.cpp` `Trajectory::SET`, `firmware/src/Trajectory.cpp`
-    `start`, plus older firmware's unknown-packet REJ). Anything else counts as a
-    transport failure. The handle then re-STARTs the OLD table at the carried
-    `t_start` and `cycles`. That re-START is safe whichever table plays: if the new
-    one took over, it is itself an atomic swap back (same period, same anchor). If
-    neither plays, it joins the run in progress. If the old one still plays, the
-    firmware REJects it "already running".
+**Concurrency.** On the controller handle, `start` and `stop` run one at a time, in call
+order, on one chain. `dispose()` marks the handle disposed and waits for the chain; ops
+still queued then refuse ("disposed").
 
-    | atomic `START(new)` | re-`START(old)` | outcome | `TrajectoryReplaceError` |
-    |---|---|---|---|
-    | ACK | — | swapped (`lastSwap = "atomic"`), `DELETE(old)` | — |
-    | REJ "already running" | — | STOP/START pair (below) | per the pair |
-    | any other REJ | — | nothing stopped; `DELETE(new)` and unroute it at once | `running: true` |
-    | no REJ (transport) | ACK | the old table runs, phase-continuously. Serial order puts the lost `START(new)` before the re-START, so the new table is not live. It may have played briefly: its id is graced, then DELETEd | `running: true`, `replacement: { id, maybeLive: false }` |
-    | no REJ (transport) | REJ "already running" | AMBIGUOUS: the old table (or, if `START(new)` is still pending on the device, soon the new one) is live. Nothing is queried and nothing is DELETEd. Both ids stay routed to the listener set; the new id stays reserved as a *sibling* with no grace deadline | `running: true`, `replacement: { id, maybeLive: true }` |
-    | no REJ (transport) | fails otherwise | the run is over: best-effort `STOP(old)` and `STOP(each sibling)` (graced + DELETEd where the STOP landed), `DELETE(new)` (a DELETE halts a playing table), new id graced | `running: false` |
-
-    A sibling is retired by the handle's next running swap. The atomic START works
-    whichever of the two tables plays; the pair also STOPs each sibling — and when
-    that pair's `START(new)` then fails, every sibling whose STOP landed is still
-    retired (graced + DELETEd) and named on the error (`retiredSiblings`), so a
-    consumer scoring its pushes by spec moves it to the grace. A plain re-upload
-    retires it too. `stop()` STOPs the current table and every sibling;
-    each sibling whose STOP is ACKed is graced and DELETEd. `dispose()` graces and
-    DELETEs them.
-  - `DELETE(old)` follows either way, best-effort. The handle's `id` getter then reads
-    the new id, and `lastSwap` (`"atomic"` | `"stop-start"`, null before the first
-    running swap; a plain re-upload leaves it) says which path landed. The listener
-    set moves to the new id, and the new id's pushes reach it from START on.
-- **Grace for the retired id.** Firmware STOP (and the atomic swap) only stops
-  PLAYBACK. A marker capture already in flight finishes later and pushes with the OLD
-  id, at the latest `pulse + STROBE_MARGIN_US` (5 ms, `firmware/src/Capture.cpp`)
-  after its trigger. So after every swap the old id stays routed to the SAME listener
-  set for `trajectoryGraceUs(old spec) = max(marker pulseUs) + 5 000 µs + 50 000 µs`
-  (`app/orchestrator/trajectory-grace.ts`; 0 for a spec without markers, and no grace
-  for a table that was never STARTed), measured on the host clock from the swap.
-  - Inside the grace the id is not allocated to a new table: the next replace or
-    upload takes the next free id. When every id is held or in grace, the allocation
-    waits for the earliest grace to run out instead of failing at capacity.
-  - Past the deadline a straggler for that id is dropped and the id is free again.
-  - Only the listeners are kept: the run hook is not, so a retired id's run-level
-    push never ends the current run.
-  - `DELETE(old)` still goes out at once. The firmware's push for an in-flight
-    capture carries the id copied into the capture request
-    (`Capture.cpp finishActive` → `Trajectory::push`) and never looks the table up.
-  - `dispose()` honors the grace too. The disposed handle's (now empty) listener set
-    keeps the id for the grace, so a straggler reaches nobody, and in particular not
-    the id's next owner.
-  - **Per-id scoring in the node.** The node scores each OK push against the spec of
-    the table that pushed it. It keeps one entry per retired id, so a second swap
-    inside the first one's grace keeps both, each with its own deadline. The entries
-    are set AT the swap: `TrajectoryHandle.replace(spec, { onSwap })` calls `onSwap`
-    synchronously when the swap lands, with each retired id and the grace the
-    controller applied. That is before `DELETE(old)` goes out and before `replace`
-    resolves, so pushes in that window already score correctly. From that instant the
-    new id scores against the new spec. Before it, any other id is the new table and
-    scores against the in-flight spec. A handle without the hook is seen at resolve
-    instead. A `TrajectoryReplaceError` with a `replacement` keeps that id scored
-    against the replacement spec: for its grace, or, while it `maybeLive`, until the
-    next running swap, a failed pair swap that STOPped it (`retiredSiblings`), or the
-    run's end.
-- **Phase carry.** `t_start` and `cycles` are the run's original values. The firmware
-  joins a past `t_start` in progress, so the mirror continues at the phase the old
-  table was at. For `start(atHostNs)` that is the exact MCU value sent. A "now" start
-  (`t_start = 0` on the wire) has no exact MCU instant, so the handle records the host
-  clock at send time, converted to MCU µs. The carried phase is then approximate to
-  the serial latency, and it relies on the calibrated clock offset.
-- **Failures.** If the upload fails, the partial new table is DELETEd and its id
-  freed. The old table keeps running and the error is rethrown. If `START(new)` of
-  the pair is REJected after `STOP(old)` succeeded, the handle re-STARTs the old table
-  at the same `t_start` and throws `TrajectoryReplaceError`. When that restart fails too, the
-  error has `running: false`, and the node ends the run: inputs re-take the DAC. When
-  `START(new)` of the pair failed without a REJ, the new table may have started, so
-  its id is graced before the DELETE instead of being unrouted at once. The atomic
-  START's failures follow the decision table above.
-- **Concurrency.** On the controller handle, `start`, `stop` and `replace` run one at a
-  time, in call order, on one chain. A replace issued while a `start()` still awaits
-  its START ACK runs after it and sees the run, so it swaps the RUNNING table. Before,
-  it took the not-running path and DELETEd the table being started. A `stop()`
-  issued during a replace goes out after the swap. Only one replace may be queued or
-  running per handle; a second call throws. `dispose()` marks the handle disposed and
-  waits for the chain, and the ops still queued then refuse ("disposed"), so a replace
-  queued before a dispose never uploads. The node-level `start()` → immediate
-  `replace()` ordering is therefore safe. The node COALESCES: calls made while
-  a swap is in flight collapse into one pending batch. The latest spec wins and is sent
-  once the in-flight swap lands; intermediate specs are never uploaded, and every
-  caller in the batch settles with that one swap. `stop()` waits for the in-flight swap
-  and the batch pending ON ENTRY, then STOPs. A `replace()` issued after `stop()` was
-  called, until it settles, is refused ("stopping"), like the session's pending-stop
-  guard (`docs/spec/application/mirror-link.md`, Cancellation), so a steady stream of replaces
-  cannot starve the STOP; once `stop()` resolved, a replace is a plain re-upload from
-  `ready`. `close()` refuses every later `replace()` from the moment it is called
-  ("closing"), rejects the pending batch, waits for the in-flight swap, then STOPs and
-  DELETEs.
-
-**FIN routing.**
+**Push routing.**
 
 - Every push reaches the handle's `onFrame`.
-- An `OK` push is also forwarded to the registered FIN sinks (`onFin` → the anchor
-  node). It goes as a `FrameOutcome` with `stream` = the trajectory id (the firmware's
-  `result.stream`) and the extra `trajectory: { id, marker, cycle }` tag. Pairing and
-  recording consume it unchanged, and a consumer that keys on stream ids tells the two
-  sources apart by the tag.
 - Non-OK statuses (`STROBE_TIMEOUT`, `BUSY`, `CANCELLED`, `ENDED`) go to `onFrame`
   only. They are logged at most once per status per second (`RateLimitedLog`).
 - **History feeding.** Each OK push records its exposure-averaged position at its
@@ -271,24 +118,73 @@ stopping the scan. MirrorLink calls it on every steer drag or slider move, at mo
   - id, state, running, period, marker count;
   - cycles seen, per-status push counts, last marker / cycle;
   - held pushes;
-  - `reuploads` and `lastSwap` (`"atomic"` | `"stop-start"` | null), the kind of the
-    last running swap;
   - `lastLatenessUs`, the lateness of the last OK push: `t_trigger` −
     (`t_start` + cycle·period + marker offset). It is exact only when `start(atHostNs)`
     named the instant (`latenessExact`). A "now" start uses the host's send-time
     estimate, so the figure includes the serial latency. The start instant is held in
     host ns under the offset in force at the start and re-based by the difference when
     a re-ping moves `Controller.clockOffsetNs`, so the figure never steps with it.
-- `node.statsSnapshot()` adds the per-input hold/schedule counters.
+- `node.statsSnapshot()` adds the per-input hold counters.
 
-### Enable lifecycle
+### Actuation arbiter {#actuation-arbiter}
 
-Enable on first update against a live disabled controller (tracked `enabledByUs`);
-disable on last close IFF we enabled it — never disable a controller the user enabled
-via the title bar. A reconnect drops the streams and lazily recreates them; it NEVER
-calls disable on a vanished/swapped controller. The hardware-quiescence invariant
-(disable-on-disconnect in `sessions/controller.ts` + the janitor) is the sole owner of
-that path, and this node must not bypass it.
+Source: `app/orchestrator/actuation.ts`
+
+One owner decides whether the MEMS drivers are energized. Every change runs on one
+serialized chain. The drivers are wanted on while the operator switch is on, the process
+is not quiescing, and at least one lease has asked to energize.
+
+- **Leases.** `node.lease(kind)` (`pose | native | trajectory | visit`) returns
+  `{ energize(), release() }`. Every position input, native input and trajectory holds
+  one from open to close and energizes it lazily. Actuation paths outside the node take
+  a `visit` lease (Multi Tracking tours, mirror dynamics calibration), register its
+  release before energizing, and release it on stop or on a failed restore. `energize()`
+  resolves only once ENABLE was acknowledged; a lease that never energized does not keep
+  the drivers on. The last energized lease out disables a device that is possibly on,
+  and its `release()` rejects when that disable was not acknowledged (Multi Tracking then
+  ends in fault). Node inputs and trajectories tolerate the rejection on close; the
+  failure is already reported. `release()` is idempotent.
+- **Possibly on.** `Controller.enabled` is true from the moment ENABLE is written until
+  a DISABLE is acknowledged, so a lost ENABLE reply still counts as on and is disabled.
+  A DISABLE reply that arrives after a newer ENABLE was written leaves it true.
+  The arbiter keeps its own acknowledged-on flag to decide whether to send ENABLE again;
+  a repeated ENABLE is harmless.
+- **Bounds.** ENABLE and DISABLE are each bounded at 750 ms. DISABLE is retried once; a
+  failure is reported (`Mirror disable failed: …`) and retried on the next reconcile.
+- **Operator switch.** The controller session's `enable`/`disable` commands call
+  `node.operator(on)`. Off sends DISABLE to a connected device whatever `enabled`
+  reads, drops every MCU stream and native sink (the
+  firmware forgets them on disable), latches every later enable off, and rejects when
+  the disable is not acknowledged. Only operator on clears the latch; inputs then
+  re-create their streams and native inputs re-attach. `enable` permits energizing; the
+  drivers come on when a lease asks for them.
+- **Quiesce.** `node.quiesce()` latches every enable off for good and disables. It
+  returns true only for an acknowledged disable, or when nothing could be energized.
+- **Unbind.** `unbindController()` disables first, then drops streams and native sinks
+  (TERMINATE best-effort, bounded at 250 ms). It returns whether the disable was
+  acknowledged. A device unplugged while possibly energized leaves quiesce unconfirmed.
+
+### Link loss and reconnect {#link-loss}
+
+Source: `app/orchestrator/sessions/controller.ts`, `core/src/Controller.cpp`
+
+- Connect, disconnect and link-loss teardown run on one queue in the controller session;
+  a connect after shutdown began is refused. `quiesceController()` stays off the queue
+  so it never waits behind a connect blocked on `ready`.
+- The native receive loop ends on a hard read or poll error, `POLLNVAL`, or a 0-byte
+  read with `POLLHUP`/`POLLERR`. It rejects every pending request with
+  `serial port closed: <reason>`, marks the device disconnected, and fires
+  `Controller.onClosed` once on the JS thread (never after `release()`).
+- `onClosed` queues a teardown: unbind (disable), clear the `controller` clock
+  calibration row, release the device, stop the probe and clock sync, and fail the
+  session with "Controller disconnected (USB unplugged?)". `connect` tears a dead
+  controller down before reconnecting, so the drift baseline starts fresh.
+- The session posts `{ type: "controller:port", path }` to main on connect, and
+  `path: null` only after an acknowledged disable on disconnect or link loss, so a
+  possibly energized port stays on main's janitor list.
+- The final disable written on `release()` flushes the queued tail for up to 50 ms; a
+  partial frame still queued is closed with a `0x00` delimiter, then the disable frame is
+  written with its own 100 ms deadline and drained.
 
 ### Native position input {#native-position-input}
 
@@ -297,17 +193,8 @@ producer (the compose brick's `volt_out`) into the sink's `pos_in` whenever one
 attaches. Attach requires a bound v2 controller — the node creates the MCU stream
 (ACK-backed) + native sink lazily on open or on a later `bindController`, and detaches
 (sink released + stream TERMINATEd best-effort) on unbind/close. Enable/disable
-lifecycle matches the JS inputs (enable on attach, disable iff we enabled when the last
-input — JS or native — closes), so FW5 + hardware quiescence hold identically.
-
-### Trigger capture
-
-`startTriggerCapture` schedules round-robin `CMD_FRAME` (the pure, tested
-`RoundRobinFrameScheduler`, `scheduler.ts`) and forwards each FIN outcome to the
-registered FIN sinks (`onFin`) — the anchor enrichment node (`anchor-node.ts`). Per-frame
-L/R pair matching is owned by the native root PairStream: the brick tolerance-matches raw
-camera arrivals against the FIN anchor on its own thread. `sync.ts`
-`matchPair`/`matchesExposure` remain as the pure-JS reference (unit tests keep them).
+lifecycle matches the JS inputs: each native input holds an actuation lease. The native
+`MirrorSink` counts and drops non-finite volts before the gate.
 
 ## PID node {#pid-node}
 
@@ -354,22 +241,15 @@ linear interpolation between neighbors tracks the ~1 kHz actuation trajectory) t
 deliberately-unwired v1 seam) — the brick meters `passthrough`. Everything is injected
 (history/clock/push) so vitest drives the cadence with fake timers and never loads core.
 
-## Prediction-compose reference {#compose-reference}
+## Prediction compose {#compose-reference}
 
-Source: `app/orchestrator/compose-node.ts`
+Source: `core/src/ComposeStream.cpp`
 
-The prediction-compose feed-forward math, kept as the JS CONFORMANCE REFERENCE. The
-compose is the native `ComposeStream` brick (core/src/ComposeStream.cpp) piped imm →
-compose → controller, and
-its per-tick math must reproduce this function on the shared vectors
-(docs/schema/codec/compose-vectors.json) — the same TS-reference pattern as
-`@lib/imm-predictor` for the IMM brick.
-
-The form is `V(t) = V_pid + J·(p_pred(t) − p_meas(t_pid))`. This reference expresses
-`J·Δp` as the difference of a pixel→volt map evaluated at both points
-(`predVolts − measVolts`) — for the LINEAR map the native brick receives (the session's
-finite-difference Jacobian at `p_meas`), the two forms are identical, which is exactly what
-the fixture pins.
+The prediction-compose feed-forward runs in the native `ComposeStream` brick, piped imm →
+compose → controller: `V(t) = V_pid + J·(p_pred(t) − p_meas(t_pid))`, with `J` the
+session's finite-difference Jacobian at `p_meas`. The shared vectors in
+`docs/schema/codec/compose-vectors.json` pin its per-tick math, as
+`docs/schema/codec/imm-vectors.json` pins the IMM brick.
 
 ## Serial-latency compensation {#serial-latency}
 
@@ -384,20 +264,6 @@ Gated by the GLOBAL `serial_latency_comp` config key (default OFF). Off / no con
 RTT samples yet = byte-identical fixed behavior. Vue-free (store-hub read/subscribe); the EMA
 is a pure class, unit-tested.
 
-## Anchor enrichment node {#anchor-node}
-
-Source: `app/orchestrator/anchor-node.ts`
-
-A JS, FIN-rate (low, loop-safe) middle node. Each completed controller exposure (FIN
-`FrameOutcome`) becomes ONE stage-independent anchor — its exposure time + stream + the
-enrichment attachments (exposure-averaged volts, the V2A angles, and the per-side homography
-H) — pushed to EVERY registered pairing brick. One anchor source feeds all stages; the native
-brick treats the attachments as an OPAQUE `Float64Array` payload and echoes it back in the
-pair record, so the RECORDER (a downstream consumer) unpacks them JS-side. Native-free by
-construction (same idiom as controller-node.ts): the pairing bricks are injected as a small
-`PairAnchorSink` seam and the volts→angle→H math via the triple's `CoordinateConversions`, so
-vitest drives it with a fake calibration and never loads the addon.
-
 ## Mirror history {#mirror-history}
 
 Source: `app/orchestrator/mirror-history.ts`
@@ -406,12 +272,11 @@ Short memory of mirror positions vs host time. The fovea/L-R undistort homograph
 mirror position AT THE FRAME'S (past) exposure time — commands are issued up to ~1 kHz while
 frames arrive at ~60 fps, so the orchestrator keeps a small ring of `{hostNs, left, right}`
 and answers `mirrorAt(hostNs)` with linear interpolation between the two neighbors. Writers
-(controller-node.ts — the ONE trajectory place): every SENT position update records its
-`predictVolts` result; the v1 awaited `actuate()` path records the readback; a scheduled
-keyframe (`updateAt`) records at its apply time and an immediate update that supersedes
-it truncates the not-yet-due samples (`truncateAfter`); a running uploaded trajectory's
+(controller-node.ts — the ONE trajectory place): every accepted position update records its
+`predictVolts` result, and a deduped or dropped one records the last sent pose as a hold;
+the v1 awaited `actuate()` path records the readback; a running uploaded trajectory's
 OK pushes record their exposure-averaged position at `tExposure`
-(see [scheduled inputs](#scheduled-inputs), [trajectory ownership](#trajectory-ownership)). Honesty note:
+(see [trajectory ownership](#trajectory-ownership)). Honesty note:
 these are command positions. FIN gives the exposure-averaged command when present.
 The filter cutoff alone cannot predict the optical delay. On Duo 19160280 at
 120 Hz LPF, a pulsed LED and ±0.1° triangular sweeps measured about 5.4 ms

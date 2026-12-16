@@ -4,9 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// NATIVE prediction COMPOSE brick. The pure JS `composeVolts` stays as the
-// conformance reference. Joins the pid baseline with the IMM predictions in
-// the Jacobian form:
+// NATIVE prediction COMPOSE brick (conformance vectors:
+// docs/schema/codec/compose-vectors.json). Joins the pid baseline with the IMM
+// predictions in the Jacobian form:
 //
 //   V(t) = V_pid + J · (p_pred(t) − p_meas(t_pid))     per eye (J = 2×2)
 //

@@ -1,8 +1,8 @@
 /** JSON-schema subset generated from actual TypeScript contract types. */
 export type JsonSchema = boolean | { type?: string | string[]; enum?: unknown[]; const?: unknown; anyOf?: JsonSchema[]; properties?: Record<string, JsonSchema>; required?: string[]; additionalProperties?: boolean | JsonSchema; items?: JsonSchema; description?: string; [key: string]: unknown };
 export interface AgentContractMetadata {
+  session: string;
   source: string;
-  signature: string;
   state: Record<string, { schema: JsonSchema; writable: boolean; description: string }>;
   telemetry: Record<string, { schema: JsonSchema; description: string }>;
   commands: Record<string, { argument: JsonSchema; result: JsonSchema; description: string; activation: string }>;
@@ -35,4 +35,3 @@ export interface AgentAdapter {
 export class AgentError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
 }
-export const contractSignature = (state: object, commands: object): string => JSON.stringify([Object.keys(state).sort(), Object.keys(commands).sort()]);

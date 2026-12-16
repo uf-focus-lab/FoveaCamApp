@@ -22,7 +22,9 @@ const ctl = vi.hoisted(() => ({
   // registry.acquire: per-test controllable (null = lease failed).
   acquire: undefined as unknown as (serial: string) => Promise<unknown>,
   // calibrateCamera gate — tests park the solve to race it.
-  calibrate: undefined as unknown as () => Promise<Record<string, unknown>>,
+  calibrate: undefined as unknown as (...a: unknown[]) => Promise<Record<string, unknown>>,
+  // cornerSubPix: identity unless a test replaces it.
+  subPix: undefined as unknown as (pts: Array<{ x: number; y: number }>) => Promise<unknown>,
   // in-memory store
   disk: new Map<string, unknown>(),
   // spies / capture points
@@ -48,8 +50,8 @@ vi.mock("core/Vision", () => ({
       return Object.assign([[1]], { width: 1, height: 1 });
     }
   },
-  calibrateCamera: (..._a: unknown[]) => ctl.calibrate(),
-  cornerSubPix: async (_gray: unknown, pts: unknown) => pts,
+  calibrateCamera: (...a: unknown[]) => ctl.calibrate(...a),
+  cornerSubPix: (_gray: unknown, pts: Array<{ x: number; y: number }>) => ctl.subPix(pts),
   resize: async (_m: unknown, { width, height }: { width: number; height: number }) =>
     Object.assign(new Uint8Array(width * height), { shape: [height, width], channels: 1 }),
 }));
@@ -187,6 +189,7 @@ function harness() {
   ctl.reports.length = 0;
   ctl.acquire = async (serial: string) => fakeLease(serial);
   ctl.calibrate = async () => SOLVE_OK;
+  ctl.subPix = async (pts) => pts;
 
   const broker = {
     connect: vi.fn((id: string) => ({
@@ -296,6 +299,37 @@ describe("select lifecycle", () => {
     await h.call("select", { serial: "CAM1" });
     await settle();
     expect(h.status().error).toBeNull();
+  });
+
+  it("a select after a throwing acquire leases again", async () => {
+    const h = harness();
+    await h.call("refresh");
+    ctl.acquire = async () => {
+      throw new Error("config write refused");
+    };
+    await expect(h.call("select", { serial: "CAM1" })).rejects.toThrow(/config write refused/);
+    const lease = fakeLease("CAM1");
+    ctl.acquire = async () => lease;
+    await h.call("select", { serial: "CAM1" });
+    await settle();
+    expect(lease.release).not.toHaveBeenCalled();
+    await h.call("deselect");
+    expect(lease.release).toHaveBeenCalled();
+  });
+
+  it("a deselect racing a throwing acquire still tears down", async () => {
+    const h = harness();
+    await h.call("refresh");
+    let fail!: () => void;
+    const gate = new Promise<void>((_, reject) => (fail = () => reject(new Error("refused"))));
+    ctl.acquire = () => gate;
+    const sel = h.call("select", { serial: "CAM1" });
+    await settle();
+    const desel = h.call("deselect");
+    await settle();
+    fail();
+    await expect(sel).rejects.toThrow(/refused/);
+    await expect(desel).resolves.toBeUndefined();
   });
 });
 
@@ -533,5 +567,61 @@ describe("profiler visibility", () => {
     await h.call("deselect");
     await settle();
     expect(ctl.probesDisposed).toBe(1);
+  });
+});
+
+describe("teardown and capture lifetime", () => {
+  it("idle releases the lease before drained() resolves", async () => {
+    const h = harness();
+    await h.call("refresh");
+    const lease = fakeLease("CAM1");
+    ctl.acquire = async () => lease;
+    await h.call("select", { serial: "CAM1" });
+    await settle();
+    h.session.releaseResources();
+    await h.session.drained();
+    expect(lease.release).toHaveBeenCalled();
+  });
+
+  it("drops a capture that straddles a camera switch", async () => {
+    const h = harness();
+    await h.call("refresh");
+    await h.call("select", { serial: "CAM1" });
+    await settle();
+    let finishRefine!: () => void;
+    ctl.subPix = (pts) => new Promise((r) => (finishRefine = () => r(pts)));
+    h.checkerResult();
+    const capture = h.call("capture");
+    await settle();
+    ctl.subPix = async (pts) => pts;
+    await h.call("select", { serial: "CAM2" });
+    await settle();
+    finishRefine();
+    await capture;
+    await settle();
+    expect(h.tele.recordCount ?? 0).toBe(0);
+  });
+
+  it("solves with the corners refined at capture", async () => {
+    const h = harness();
+    await h.call("refresh");
+    await h.call("select", { serial: "CAM1" });
+    await settle();
+    ctl.subPix = async (pts) => pts.map((p) => ({ x: p.x + 0.5, y: p.y }));
+    for (let i = 0; i < MIN_SOLVE_SAMPLES; i++) {
+      h.checkerResult([{ x: i, y: i }]);
+      await h.call("capture");
+    }
+    ctl.subPix = async () => {
+      throw new Error("solve must not refine again");
+    };
+    let solvedWith: unknown = null;
+    ctl.calibrate = async (_size, img) => {
+      solvedWith = img;
+      return SOLVE_OK;
+    };
+    await h.call("calibrateNow");
+    await settle();
+    expect((solvedWith as Array<Array<{ x: number }>>)[0][0].x).toBe(0.5);
   });
 });

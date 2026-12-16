@@ -24,9 +24,8 @@
 //      the manual calibrateClock() retry throws; setClockOffset is the
 //      documented deprecated no-op. Release/exit joins the calibrator thread
 //      (natural exit 0 IS the no-leak proof).
-// NOTE: on a rig with real cameras attached, Camera.list() ALSO opens them
-// and their owner threads DO latch-calibrate — assertions here are strictly
-// per-serial (the fake camera's), never global-emptiness.
+// enableFakeCamera() disables every other interface, so Camera.list() sees only
+// the fake camera even on a rig; assertions stay per-serial anyway.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/24-clock-calibration.ts
 
 import assert from "node:assert/strict";

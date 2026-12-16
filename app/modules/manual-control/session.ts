@@ -23,7 +23,8 @@ import {
 // --- trigger-sync capture (spec §trigger-sync) ---
 import { activeController } from "@orchestrator/controller";
 import { report } from "@orchestrator/diagnostics";
-import { subscribe } from "@orchestrator/store-hub";
+import { read, subscribe } from "@orchestrator/store-hub";
+import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
 import { RoundRobinFrameScheduler } from "@orchestrator/scheduler";
 import {
   disableHardwareTrigger,
@@ -104,6 +105,8 @@ export default function manualControlSession(
 ): ServerSession<typeof manualControl> {
   return defineResourceSession("manual-control", manualControl, (s) => {
     let triple: CalibratedTriple | null = null;
+    /** Stereo baseline (mm) of the leased rig. */
+    let baseline = DEFAULT_BASELINE_MM;
     let posInput: PositionInput | null = null;
     let stopActuation: (() => void) | null = null;
     let worker: VisionWorkerHandle | null = null;
@@ -149,7 +152,7 @@ export default function manualControlSession(
     // --- targeting ---------------------------------------------------------
 
     function baseDistance(): number {
-      return vergeToDistance(s.state.verge, s.state.baseline);
+      return vergeToDistance(s.state.verge, baseline);
     }
     const baseShiftDeg = (): number => s.state.shift;
     const distance = (): number => distanceOverride ?? baseDistance();
@@ -157,7 +160,7 @@ export default function manualControlSession(
 
     function targetVolts(): { l: Pos; r: Pos } {
       if (!triple) return { l: ORIGIN_POS, r: ORIGIN_POS };
-      const A = inverseTriangulate(targetAngle, s.state.baseline, distance(), radians(shiftDeg()));
+      const A = inverseTriangulate(targetAngle, baseline, distance(), radians(shiftDeg()));
       const unified = { l: triple.conv.A2V.L(A.l), r: triple.conv.A2V.R(A.r) };
       return resolveVolts(unified, splitVolts); // override > unified (spec §split)
     }
@@ -201,7 +204,7 @@ export default function manualControlSession(
         const Q = createQMatrix(
           deriveFoveaIntrinsics(triple.undistort, triple.conv.V2A.L(volts.L), zoom),
           deriveFoveaIntrinsics(triple.undistort, triple.conv.V2A.R(volts.R), zoom),
-          s.state.baseline,
+          baseline,
         );
         params.qMatrix = Array.from(Q as unknown as Float64Array);
       }
@@ -269,7 +272,6 @@ export default function manualControlSession(
       const und = triple!.undistort!;
       const { conv } = triple!;
       const zoom = Math.max(1, s.state.zoom);
-      const baseline = s.state.baseline;
       const A = { L: conv.V2A.L(volts.L), R: conv.V2A.R(volts.R) };
       const intrinsics = {
         L: deriveFoveaIntrinsics(und, A.L, zoom),
@@ -591,11 +593,21 @@ export default function manualControlSession(
         { id: "capture", label: "Preparing capture" },
         { id: "controller", label: "Wiring controller" },
       ]);
+      // Every await precedes the first resource, so a cancellation never strands
+      // a half-built graph.
+      const [legacyConfig, style] = await Promise.all([
+        read<{ baseline_distance_mm?: number }>(["config"], {}),
+        readAnaglyphStyle(),
+      ]);
+      if (scope.cancelled) return;
+      anaglyphStyle = style;
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s), releaseLeases); // drains LAST
+      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       monitor.done("lease");
       triple = t;
+      baseline = resolveBaseline(t.baselineMm, legacyConfig.baseline_distance_mm);
+      s.telemetry({ baseline });
       triggerEngageAllowed = true; // latched intent re-engages via the retry tick
       // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
       scope.defer(
@@ -663,6 +675,16 @@ export default function manualControlSession(
         maxWidth: camL.getFeatureInt("Width"),
         maxHeight: camL.getFeatureInt("Height"),
       };
+      // Retire the center-view bricks before the undistort retirers above
+      // (registered later → drains earlier; LIFO).
+      scope.defer(() => {
+        stereoHeatmap?.retire();
+        stereoHeatmap = null;
+        stereo?.retire();
+        stereo = null;
+        composite?.retire();
+        composite = null;
+      });
       stereo = createStereoPipe(
         stereoSeam,
         warpedSources.L,
@@ -679,9 +701,8 @@ export default function manualControlSession(
         // Normalization PINNED to the −256…+255 window (sgbm-signed-range.md).
         { ...stereoDims, params: SIGNED_DISPARITY_HEATMAP_RANGE },
       );
-      // COMPOSITE (disparity/anaglyph): read the configured anaglyph style for
-      // the initial attach, then watch it for LIVE retunes (disposed on idle).
-      anaglyphStyle = await readAnaglyphStyle();
+      // COMPOSITE (disparity/anaglyph): the configured anaglyph style for the
+      // initial attach, then watched for LIVE retunes (disposed on idle).
       const view0 = coerceView(s.state.view);
       composite = createCompositePipe(
         compositeSeam,
@@ -697,20 +718,19 @@ export default function manualControlSession(
           syncCompositeMode(coerceView(s.state.view)); // retune iff a composite view is up
         }, anaglyphStyle),
       );
-      // Retire the center-view bricks before the undistort retirers above
-      // (registered later → drains earlier; LIFO).
-      scope.defer(() => {
-        stereoHeatmap?.retire();
-        stereoHeatmap = null;
-        stereo?.retire();
-        stereo = null;
-        composite?.retire();
-        composite = null;
-      });
       monitor.done("pipes");
 
       monitor.start("worker");
       const pipeIds: string[] = [];
+      const taps = new DisposerBag();
+      // Worker + pipes drain AFTER the awaited capture/recording drain. Terminate
+      // the worker BEFORE dropping the gate.
+      scope.defer(() => {
+        worker?.terminate();
+        worker = null;
+        for (const id of pipeIds) broker.disconnect(id);
+        taps.dispose();
+      });
       const centerInput = connectPipe(
         "C",
         undistortC ?? nodeId.convert(t.leases.C.camera.serial),
@@ -729,7 +749,6 @@ export default function manualControlSession(
         centerInput,
         connectPipe("R", nodeId.convert(t.leases.R.camera.serial), pipeIds),
       ];
-      const taps = new DisposerBag();
       publishSerials(t.leases, taps, s);
       worker = createVisionWorker(
         // meterName: the display kernel self-meters into perfSnapshot.workloads.
@@ -820,14 +839,6 @@ export default function manualControlSession(
       });
 
       // --- teardown (LIFO — reverse of drain; spec §teardown) -----------
-      // Worker + pipes drain AFTER the awaited capture/recording drain. Terminate
-      // the worker BEFORE dropping the gate.
-      scope.defer(() => {
-        worker?.terminate();
-        worker = null;
-        for (const id of pipeIds) broker.disconnect(id);
-        taps.dispose();
-      });
       // Awaited async drain: an in-flight capture must finish (raw pipes release)
       // before the worker + pipes tear down, then stop the capture node's worker.
       scope.defer(async () => {
@@ -881,9 +892,6 @@ export default function manualControlSession(
         view(view) {
           syncCompositeMode(coerceView(view));
         },
-        baseline() {
-          pushParams(voltParams());
-        },
         // Trigger-sync INTENT (spec §trigger-sync): on → engage now if
         // preconditions permit (else `trigger_blocked` + the retry tick);
         // off → back to free-run.
@@ -908,7 +916,7 @@ export default function manualControlSession(
           return queries.map(({ value, distance_mm, shift_deg }) => {
             const A = inverseTriangulate(
               value,
-              s.state.baseline,
+              baseline,
               distance_mm ?? baseDistance(),
               radians(shift_deg ?? baseShiftDeg()),
             );

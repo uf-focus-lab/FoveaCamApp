@@ -6,6 +6,9 @@
 
 import { onScopeDispose, ref, watch, type ShallowRef } from "vue";
 
+/** Reactive border-box size of an element, as `getBoundingClientRect` reports it.
+ *  A ResizeObserver refreshes it; `notify()` refreshes every instance after a
+ *  change the observer cannot see (e.g. a CSS transform). */
 export default class ElementSize {
   #width = ref(0);
   get width() {
@@ -17,38 +20,31 @@ export default class ElementSize {
     return this.#height.value;
   }
 
+  readonly #observer = new ResizeObserver(() => this.update());
+
   constructor(private el: Readonly<ShallowRef<Element | null>>) {
-    watch(el, () => this.update(), { immediate: true });
-    ElementSize.subscribe(this);
+    watch(el, (next, previous) => {
+      if (previous) this.#observer.unobserve(previous);
+      if (next) this.#observer.observe(next);
+      this.update();
+    }, { immediate: true });
+    ElementSize.instances.add(this);
     onScopeDispose(() => {
-      ElementSize.unsubscribe(this);
+      this.#observer.disconnect();
+      ElementSize.instances.delete(this);
     });
   }
 
   update() {
     if (this.el.value === null) return;
-    this.#width.value = this.el.value.getBoundingClientRect().width;
-    this.#height.value = this.el.value.getBoundingClientRect().height;
+    const { width, height } = this.el.value.getBoundingClientRect();
+    this.#width.value = width;
+    this.#height.value = height;
   }
 
   private static readonly instances = new Set<ElementSize>();
-
-  private static subscribe(instance: ElementSize) {
-    ElementSize.instances.add(instance);
-  }
-
-  private static unsubscribe(instance: ElementSize) {
-    ElementSize.instances.delete(instance);
-  }
 
   static notify() {
     for (const instance of ElementSize.instances) instance.update();
   }
 }
-
-(async () => {
-  while (true) {
-    await new Promise((r) => requestAnimationFrame(r));
-    ElementSize.notify();
-  }
-})();

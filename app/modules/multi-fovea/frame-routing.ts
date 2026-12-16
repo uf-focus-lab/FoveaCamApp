@@ -4,7 +4,7 @@ import { EXPOSURE_TOLERANCE_US, type GainObservation, type RawFoveaPreview, type
 
 type Eye = "L" | "R";
 type Image = { eye: Eye; timeUs: number; payload: StreamPayload; raw?: RawFoveaPreview };
-type DecodeRaw = (eye: Eye, input: Omit<RawFoveaPreview, "pipeId"> & { data: ArrayBuffer; digitalGainDb: number },
+type DecodeRaw = (eye: Eye, id: string, input: Omit<RawFoveaPreview, "pipeId"> & { data: ArrayBuffer; digitalGainDb: number },
                   done: (rgba: ArrayBuffer, luma: number) => void) => void;
 type View = { eye: Eye; payload: StreamPayload; exposure: TargetExposure };
 type Stereo = (id: string, revision: number, left: StreamPayload, right: StreamPayload,
@@ -119,7 +119,7 @@ export class TargetFrames {
     if (raw && this.decodeRaw) {
       const { width, height, blackLevelPct } = raw;
       const epoch = this.epoch;
-      this.decodeRaw(eye, { width, height, blackLevelPct, data: owned.data!,
+      this.decodeRaw(eye, exposure.id, { width, height, blackLevelPct, data: owned.data!,
         digitalGainDb: exposure.gain?.[eye]?.digitalGainDb ?? 0 }, (data, luma) => {
         if (epoch !== this.epoch) return;
         this.deliver(eye, exposure, { data, shape: [height, width], channels: 4,

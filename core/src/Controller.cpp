@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
+#include <thread>
 #include <limits>
 #include <map>
 #include <optional>
@@ -256,8 +259,8 @@ static FN(Uint32Packet) {
   return inject(info, Number::New(env, value), value);
 }
 
-// uint64 payloads decode/encode as JS BigInt (a Number or BigInt is accepted
-// on input — convert<uint64_t> handles both). Used by System::Timestamp: the
+// uint64 payloads decode/encode as JS BigInt (input: a BigInt or a
+// safe-integer Number; convert<uint64_t> rejects anything else). Used by System::Timestamp: the
 // MCU's µs clock is a wire uint64 that must round-trip losslessly, like
 // FrameResult's t_trigger/t_exposure.
 static FN(Uint64Packet) {
@@ -609,8 +612,8 @@ inline Napi::Object frameResultToObject(
 }
 
 // CMD_SCHEDULE: one timestamped keyframe on an existing stream. Single-phase
-// (the ACK echoes the same shape). `t_apply` is MCU µs — pass a BigInt (a
-// Number is truncated to 32 bits by convert<uint64_t>).
+// (the ACK echoes the same shape). `t_apply` is MCU µs — a BigInt or a
+// safe-integer Number.
 static FN(SchedulePacket) {
   EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Schedule>");
   using Packet::Command::Schedule;
@@ -1112,7 +1115,10 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
   const SerialDescriptor fd;
   std::mutex mtx;
   std::atomic<bool> open{true};
-  COBS::TX tx; // sink-side encoder (guarded by mtx; Device keeps its own)
+  COBS::TX tx; // guarded by mtx
+  // Every packet that reached the wire (requests, fire-and-forget, sinks).
+  std::atomic<uint64_t> txBytes{0};
+  std::atomic<uint64_t> txPackets{0};
 
   // ---- Part 1 pressure instrumentation (serial-rate-governor.md) ----------
   // EAGAIN / short-write events on the O_NONBLOCK fd — each is a discrete
@@ -1234,7 +1240,7 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
   // The fd is O_NONBLOCK: a PARTIAL ::write would leave a truncated COBS
   // frame on the wire — the next frame's bytes then concatenate into it and
   // BOTH are lost to the checksum (silent 2-packet corruption). Every writer
-  // goes through writeBytes(): a short write saves the unwritten REMAINDER in
+  // goes through send(): a short write saves the unwritten REMAINDER in
   // the TX tail, and every later write attempt flushes that tail FIRST — the
   // in-flight frame always COMPLETES (framing integrity) before any new frame
   // starts. Every EAGAIN/short-write bumps `txSoftFail`. Never blocks: a
@@ -1274,11 +1280,7 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
 #endif
     while (tailHead_ < tail_.size()) {
       const std::ptrdiff_t n =
-#ifdef _WIN32
           SerialWrite(fd, tail_.data() + tailHead_, tail_.size() - tailHead_);
-#else
-          ::write(fd, tail_.data() + tailHead_, tail_.size() - tailHead_);
-#endif
       if (n <= 0) {
         tailHardError_ = n < 0 && !transient(errno);
         publishTailLocked();
@@ -1293,17 +1295,28 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
     return true;
   }
 
-  enum class WriteResult { Written, Queued, Dropped, Closed };
+  enum class WriteResult { Written, Queued, Dropped, Closed, Unencodable };
 
-  /** Write one complete COBS frame. `Written` = fully on the wire; `Queued` =
-   *  (partially) tailed — WILL complete, framing intact; `Dropped` = frame
-   *  never started (no corruption; a Reliable frame only drops on a hard fd
-   *  error or past kTailCap). (mtx taken here.) */
-  WriteResult writeBytes(const uint8_t *data, size_t len,
-                         Policy policy = Policy::LatestWins) {
+  /** Encode, write and count one packet under one lock. `Written` = fully on
+   *  the wire; `Queued` = (partially) tailed — WILL complete, framing intact;
+   *  `Dropped` = frame never started (no corruption; a Reliable frame only
+   *  drops on a hard fd error or past kTailCap). */
+  WriteResult send(Protocol::RawPacket &packet, Policy policy) {
     std::scoped_lock lk(mtx);
     if (!open.load(std::memory_order_acquire))
       return WriteResult::Closed;
+    if (!tx.encode(packet.finalize()))
+      return WriteResult::Unencodable;
+    const auto r = writeLocked(tx.data(), tx.size(), policy);
+    if (r == WriteResult::Written || r == WriteResult::Queued) {
+      txBytes.fetch_add(tx.size(), std::memory_order_relaxed);
+      txPackets.fetch_add(1, std::memory_order_relaxed);
+    }
+    return r;
+  }
+
+  /** Write one complete COBS frame (mtx held). */
+  WriteResult writeLocked(const uint8_t *data, size_t len, Policy policy) {
     auto enqueue = [&](size_t from) {
       tail_.insert(tail_.end(), data + from, data + len);
       publishTailLocked();
@@ -1316,11 +1329,7 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
         return enqueue(0); // FIFO behind the stuck tail
       return WriteResult::Dropped; // old frame still stuck — coalesce this one
     }
-#ifdef _WIN32
     const std::ptrdiff_t n = SerialWrite(fd, data, len);
-#else
-    const std::ptrdiff_t n = ::write(fd, data, len);
-#endif
     if (n == static_cast<std::ptrdiff_t>(len)) return WriteResult::Written;
     if (n <= 0) {
       txSoftFail.fetch_add(1, std::memory_order_relaxed);
@@ -1341,8 +1350,8 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
       (void)flushTailLocked();
   }
 
-  // Encode + write one CMD_STREAM UPDATE (seq 0, fire-and-forget). Returns
-  // false when the seam is closed or the frame was dropped (counted).
+  // One CMD_STREAM UPDATE (seq 0, fire-and-forget). Returns false when the
+  // seam is closed or the frame was dropped (counted).
   bool writeMirrorUpdate(uint8_t id, const uint16_t chL[4],
                          const uint16_t chR[4]) {
     ::Packet::Command::MirrorStream cmd{};
@@ -1354,17 +1363,38 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
     }
     Protocol::RawPacket packet(Method::SET, Property::CMD_STREAM, 0);
     packet.setData(reinterpret_cast<const uint8_t *>(&cmd), sizeof(cmd));
-    std::vector<uint8_t> frame;
-    {
-      std::scoped_lock lk(mtx);
-      if (!open.load(std::memory_order_acquire))
-        return false;
-      if (!tx.encode(packet.finalize()))
-        return false;
-      frame.assign(tx.data(), tx.data() + tx.size());
-    }
-    const WriteResult r = writeBytes(frame.data(), frame.size());
+    const WriteResult r = send(packet, Policy::LatestWins);
     return r == WriteResult::Written || r == WriteResult::Queued;
+  }
+
+  /** Last write before the fd closes (mtx held, seam already closed): finish
+   *  or abandon the queued tail, then write `packet` and drain, all bounded.
+   *  An abandoned partial frame is terminated first so `packet` survives. */
+  bool writeFinalLocked(Protocol::RawPacket &packet) {
+    using clock = std::chrono::steady_clock;
+    const auto flushDeadline = clock::now() + std::chrono::milliseconds(50);
+    while (!flushTailLocked() && !tailHardError_ && clock::now() < flushDeadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::vector<uint8_t> frame;
+    if (tailHead_ < tail_.size())
+      frame.push_back(0);
+    if (!tx.encode(packet.finalize()))
+      return false;
+    frame.insert(frame.end(), tx.data(), tx.data() + tx.size());
+    const auto deadline = clock::now() + std::chrono::milliseconds(100);
+    size_t written = 0;
+    do {
+      const std::ptrdiff_t n =
+          SerialWrite(fd, frame.data() + written, frame.size() - written);
+      if (n > 0) {
+        written += static_cast<size_t>(n);
+        continue;
+      }
+      if (n < 0 && !transient(errno))
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (written < frame.size() && clock::now() < deadline);
+    return written == frame.size() && SerialDrain(fd, 50);
   }
 
   void close() { open.store(false, std::memory_order_release); }
@@ -1383,6 +1413,7 @@ public:
                            INSTANCE_METHOD(DeviceObject, fireAndForget), //
                            INSTANCE_METHOD(DeviceObject, verifyVersion), //
                            INSTANCE_METHOD(DeviceObject, onPush),        //
+                           INSTANCE_METHOD(DeviceObject, onClosed),      //
                            INSTANCE_METHOD(DeviceObject, __testPressure), //
                            INSTANCE_METHOD(DeviceObject, release),       //
                        });
@@ -1390,7 +1421,7 @@ public:
 
   DeviceObject(const CallbackInfo &info)
       : ObjectWrap<DeviceObject>(info), env(info.Env()), fd(SerialOpen(info)),
-        seam_(SerialWriteSeam::create(fd)), tx(), rx(),
+        seam_(SerialWriteSeam::create(fd)), rx(),
         rx_thread(&DeviceObject::rxLoop, this) {}
 
   /** The shared write seam (fd + write mutex) native mirror sinks attach to. */
@@ -1431,39 +1462,18 @@ public:
     if (flag_term)
       return;
     // Close the write seam FIRST: any native mirror sink still piped in stops
-    // writing before the fd goes away (native-compose-controller.md — the
-    // quiesce/disconnect invariant). Holding the mutex for our own disable
-    // write below serializes against an in-flight sink write.
+    // writing before the fd goes away (the quiesce/disconnect invariant).
+    // Holding the mutex for our own disable write serializes against an
+    // in-flight sink write.
     seam_->close();
     if (fd >= 0) {
-      // Write disable command
       Protocol::RawPacket packet(Method::SET, Property::SYS_ENABLE, 0);
       uint8_t enable = 0;
       packet.setData(&enable, sizeof(enable));
       std::scoped_lock lk(seam_->mtx);
-      tx.encode(packet.finalize());
-#ifdef _WIN32
-      // Finish accepted FIFO bytes before disable; shutdown alone may wait,
-      // with a fixed deadline even when a device is unplugged/backpressured.
-      const auto deadline =
-          std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
-      while (!seam_->flushTailLocked() &&
-             std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      std::ptrdiff_t accepted;
-      do {
-        accepted = SerialWrite(fd, tx.data(), tx.size());
-        if (accepted >= 0 || !SerialWriteSeam::transient(errno)) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      } while (std::chrono::steady_clock::now() < deadline);
-      if (accepted < 0 || !SerialDrain(fd, 50))
+      if (!seam_->writeFinalLocked(packet))
         WARN("Serial disable command did not drain before the shutdown "
              "deadline");
-#else
-      ::write(fd, tx.data(), tx.size());
-#endif
-      // Wait a moment for the device to respond
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     flag_term = true;
 #ifdef _WIN32
@@ -1475,6 +1485,7 @@ public:
     // requests after previously enqueued ACKs. Never enter JS from an env
     // cleanup hook or a Device finalizer.
     push_->handlers.clear();
+    push_->closed.Reset();
     Map<uint16_t, PendingRequest::Ptr> abandoned;
     pending.ref()->swap(abandoned);
     notePendingChanged();
@@ -1504,9 +1515,10 @@ private:
   Cleanup::UID cleanup_hook =
       Cleanup::add(env, [this] { this->destroy(true); }, "DeviceObject");
   std::atomic<bool> flag_term{false};
+  // The link dropped under us (unplug, hangup, read error).
+  std::atomic<bool> lost_{false};
   const SerialDescriptor fd;
   const SerialWriteSeam::Ptr seam_; // shared write mutex (native sinks attach)
-  COBS::TX tx;
   COBS::RX rx;
   Threading::Guard<Map<uint16_t, PendingRequest::Ptr>> pending;
   // v2.2.0: JS callbacks for non-LOG SYN pushes (e.g. CMD_TRAJECTORY
@@ -1520,12 +1532,11 @@ private:
       Napi::Reference<Napi::Function> callback;
     };
     std::map<uint8_t, Handler> handlers;
+    Napi::Reference<Napi::Function> closed;
   };
   const PushRegistry::Ptr push_ = PushRegistry::create();
   struct {
-    std::atomic<uint64_t> txBytes = 0;
     std::atomic<uint64_t> rxBytes = 0;
-    std::atomic<uint64_t> txPackets = 0;
     std::atomic<uint64_t> rxPackets = 0;
   } counters;
   // Napi::FunctionReference __tx__;
@@ -1555,13 +1566,13 @@ private:
   // hang forever awaiting a FIN the firmware never sends.
   bool v2_capable = false;
 
-  GET(connected) { return Napi::Boolean::New(env, !flag_term); }
+  GET(connected) { return Napi::Boolean::New(env, !flag_term && !lost_); }
   GET(v2Capable) { return Napi::Boolean::New(env, v2_capable); }
   GET(stats) {
     auto obj = Napi::Object::New(env);
-    obj.Set("txBytes", Napi::Number::New(env, counters.txBytes.load()));
+    obj.Set("txBytes", Napi::Number::New(env, seam_->txBytes.load()));
     obj.Set("rxBytes", Napi::Number::New(env, counters.rxBytes.load()));
-    obj.Set("txPackets", Napi::Number::New(env, counters.txPackets.load()));
+    obj.Set("txPackets", Napi::Number::New(env, seam_->txPackets.load()));
     obj.Set("rxPackets", Napi::Number::New(env, counters.rxPackets.load()));
     // ---- Part 1 pressure block (serial-rate-governor.md; poll-on-read at
     // the caller's stats cadence — the controller session's probe) ----------
@@ -1629,11 +1640,30 @@ private:
     JS_EXCEPT(env.Undefined())
   }
 
-  void recordTx(std::ptrdiff_t bytes) {
-    if (bytes <= 0)
-      return;
-    counters.txBytes.fetch_add(static_cast<uint64_t>(bytes));
-    counters.txPackets.fetch_add(1);
+  /** The link dropped under us: writers stop, every pending request fails
+   *  and JS hears it once. The rx thread exits after this. */
+  void hangUp(const std::string &reason) {
+    lost_.store(true);
+    seam_->close();
+    Map<uint16_t, PendingRequest::Ptr> abandoned;
+    pending.ref()->swap(abandoned);
+    notePendingChanged();
+    WARN("Serial link lost: %s", reason.c_str());
+    Dispatcher::dispatch(env, [requests = std::move(abandoned),
+                               registry = push_, reason](Napi::Env env) {
+      auto error = Napi::Error::New(env, "serial port closed: " + reason).Value();
+      for (const auto &[_, request] : requests)
+        request->Reject(error);
+      if (registry->closed.IsEmpty())
+        return;
+      auto callback = registry->closed.Value();
+      registry->closed.Reset();
+      try {
+        callback.Call({Napi::String::New(env, reason)});
+      } catch (const Napi::Error &e) {
+        ERROR("onClosed handler failed: %s", e.Message().c_str());
+      }
+    });
   }
 
   inline void handleRawPacket(Protocol::RawPacket &&packet) noexcept {
@@ -1872,28 +1902,25 @@ private:
       if (ready < 0) {
         if (errno == EINTR)
           continue;
-        ERROR("poll on serial port failed: %s", std::strerror(errno));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        continue;
+        return hangUp(std::strerror(errno));
       }
+      if (pfd.revents & POLLNVAL)
+        return hangUp("serial descriptor invalid");
       if (pfd.revents & POLLOUT)
         seam_->drainTail();
       if (!(pfd.revents & (POLLIN | POLLERR | POLLHUP)))
         continue; // writable-only wake
-      // POLLERR/POLLHUP with an empty queue: the read below reports the
-      // error and paces the retry (a queued tail is retried, never spun on:
-      // POLLOUT is only requested while bytes are queued).
       auto count = ::read(fd, bytes.data(), bytes.size());
 #endif
       if (count < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
           continue; // raced the poll wake — just poll again
-        ERROR("Failed to read from serial port: %s", std::strerror(errno));
-        // Persistent error (EIO on unplug, …): don't spin/spam — the poll
-        // above returns immediately on POLLERR/POLLHUP, so pace the retries.
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        continue;
+        return hangUp(std::strerror(errno));
       } else if (count == 0) {
+#ifndef _WIN32
+        if (pfd.revents & (POLLHUP | POLLERR))
+          return hangUp("device hung up");
+#endif
         std::this_thread::yield();
         continue;
       }
@@ -1920,81 +1947,69 @@ private:
       JS_THROW(Error, "No free request sequence (65535 requests in flight)",
                env.Null());
     try {
-      if (tx.encode(packet.finalize())) {
-        // CMD_FRAME's ACK (FrameAccepted) and FIN (FrameResult) payloads
-        // differ in shape from each other and from the request `factory`
-        // (Command::Frame) — substitute the dedicated decoders cached by
-        // Command::Init. Every other property's ACK/FIN (if any) echoes the
-        // request shape, so `factory` decodes both.
-        auto ackFactory = factory;
-        auto finFactory = factory;
-        if (property == Property::CMD_FRAME) {
-          ackFactory = frameAcceptedFactory.get(env).Value();
-          finFactory = frameResultFactory.get(env).Value();
-        }
-        // Register the pending request before writing. V2 firmware can ACK+FIN
-        // a zero-settle ACTUATE quickly enough that a write-first order drops
-        // the response as "unmatched" on the rx thread.
-        bool two_phase = isTwoPhase(property) && v2_capable;
-        auto pr = PendingRequest::create(env, sequence, property, two_phase,
-                                         ackFactory, finFactory);
-        auto completed = pr->CompletedPromise();
-        if (pr->two_phase) {
-          auto accepted = pr->AcceptedPromise();
-          // Attach a no-op catch so an app that only awaits the returned
-          // (completed) promise — never touching `.accepted` — doesn't
-          // trigger an unhandled-rejection warning if the request REJects
-          // at the ACK phase (both promises reject in that case, see
-          // PendingRequest::Reject). The caller can still attach its own
-          // handler(s) to the same `.accepted` promise independently.
-          auto noop = Napi::Function::New(
-              env, [](const Napi::CallbackInfo &) { return; });
-          accepted.Get("catch").As<Napi::Function>().Call(accepted, {noop});
-          completed.Set("accepted", accepted);
-        }
-        pr->sentNs = seamSteadyNs(); // ACK-RTT sample start (Part 1)
-        pending.ref()->set(sequence, pr);
-        notePendingChanged(); // fairness reserve bookkeeping (Part 2)
-        VERBOSE("trace tx seq=%u %s:%s two_phase=%d v2_capable=%d bytes=%u",
-                sequence,
-                convert<std::string>(Protocol::method(packet.header().header))
-                    .c_str(),
-                convert<std::string>(property).c_str(), two_phase ? 1 : 0,
-                v2_capable ? 1 : 0, tx.size());
-        VERBOSE("send %u bytes: %s", tx.size(),
-                hexFormat(tx.data(), tx.size()).c_str());
-        // Framing-safe seam write, RELIABLE policy: a full kernel queue
-        // QUEUES the frame in the seam tail (drained by the rx thread on
-        // POLLOUT) instead of failing the request — a pipelined burst never
-        // turns EAGAIN into a failed request. Only a hard fd error / closed
-        // seam / tail overflow drops → the returned promise REJECTS. No wait
-        // here: the caller's wait is the returned per-request promise.
-        const auto wr = seam_->writeBytes(tx.data(), tx.size(),
-                                          SerialWriteSeam::Policy::Reliable);
-        if (wr == SerialWriteSeam::WriteResult::Dropped ||
-            wr == SerialWriteSeam::WriteResult::Closed) {
-          const int err = errno;
-          pending.ref()->erase(sequence);
-          notePendingChanged();
-          // Preserve the per-request promise even on a synchronous write failure.
-          const std::string reason =
-              wr == SerialWriteSeam::WriteResult::Closed
-                  ? std::string("serial port closed")
-              : seam_->tailBytes.load(std::memory_order_acquire) > 0
-                  ? "TX queue full (" +
-                        std::to_string(seam_->tailBytes.load()) +
-                        " bytes queued)"
-                  : std::string(std::strerror(err));
-          pr->Reject(Napi::Error::New(env, "Failed to write to serial port: " +
-                                               reason)
-                         .Value());
-          return completed;
-        }
-        recordTx(static_cast<std::ptrdiff_t>(tx.size()));
-        return completed;
-      } else {
-        throw JS::Error(env, "Failed to encode packet");
+      // CMD_FRAME's ACK (FrameAccepted) and FIN (FrameResult) payloads
+      // differ in shape from each other and from the request `factory`
+      // (Command::Frame) — substitute the dedicated decoders cached by
+      // Command::Init. Every other property's ACK/FIN (if any) echoes the
+      // request shape, so `factory` decodes both.
+      auto ackFactory = factory;
+      auto finFactory = factory;
+      if (property == Property::CMD_FRAME) {
+        ackFactory = frameAcceptedFactory.get(env).Value();
+        finFactory = frameResultFactory.get(env).Value();
       }
+      // Register the pending request before writing. V2 firmware can ACK+FIN
+      // a zero-settle ACTUATE quickly enough that a write-first order drops
+      // the response as "unmatched" on the rx thread.
+      bool two_phase = isTwoPhase(property) && v2_capable;
+      auto pr = PendingRequest::create(env, sequence, property, two_phase,
+                                       ackFactory, finFactory);
+      auto completed = pr->CompletedPromise();
+      if (pr->two_phase) {
+        auto accepted = pr->AcceptedPromise();
+        // Attach a no-op catch so an app that only awaits the returned
+        // (completed) promise — never touching `.accepted` — doesn't
+        // trigger an unhandled-rejection warning if the request REJects
+        // at the ACK phase (both promises reject in that case, see
+        // PendingRequest::Reject). The caller can still attach its own
+        // handler(s) to the same `.accepted` promise independently.
+        auto noop = Napi::Function::New(
+            env, [](const Napi::CallbackInfo &) { return; });
+        accepted.Get("catch").As<Napi::Function>().Call(accepted, {noop});
+        completed.Set("accepted", accepted);
+      }
+      pr->sentNs = seamSteadyNs(); // ACK-RTT sample start (Part 1)
+      pending.ref()->set(sequence, pr);
+      notePendingChanged(); // fairness reserve bookkeeping (Part 2)
+      VERBOSE("trace tx seq=%u %s:%s two_phase=%d v2_capable=%d", sequence,
+              convert<std::string>(Protocol::method(packet.header().header))
+                  .c_str(),
+              convert<std::string>(property).c_str(), two_phase ? 1 : 0,
+              v2_capable ? 1 : 0);
+      // RELIABLE policy: a full kernel queue QUEUES the frame in the seam
+      // tail (drained by the rx thread on POLLOUT) instead of failing the
+      // request. Only a hard fd error / closed seam / tail overflow drops →
+      // the returned promise REJECTS. No wait here: the caller's wait is the
+      // returned per-request promise.
+      const auto wr =
+          seam_->send(packet, SerialWriteSeam::Policy::Reliable);
+      if (wr == SerialWriteSeam::WriteResult::Written ||
+          wr == SerialWriteSeam::WriteResult::Queued)
+        return completed;
+      const int err = errno;
+      pending.ref()->erase(sequence);
+      notePendingChanged();
+      const std::string reason =
+          wr == SerialWriteSeam::WriteResult::Closed ? std::string("serial port closed")
+          : wr == SerialWriteSeam::WriteResult::Unencodable ? std::string("packet does not encode")
+          : seam_->tailBytes.load(std::memory_order_acquire) > 0
+              ? "TX queue full (" + std::to_string(seam_->tailBytes.load()) +
+                    " bytes queued)"
+              : std::string(std::strerror(err));
+      pr->Reject(
+          Napi::Error::New(env, "Failed to write to serial port: " + reason)
+              .Value());
+      return completed;
     }
     JS_EXCEPT(env.Null())
   }
@@ -2065,23 +2080,21 @@ private:
       packet.setData(bufferView(buffer));
     }
     try {
-      if (!tx.encode(packet.finalize()))
+      VERBOSE("trace tx seq=0 SET:%s two_phase=0 v2_capable=%d",
+              convert<std::string>(property).c_str(), v2_capable ? 1 : 0);
+      // LATEST-WINS policy: Dropped = the frame never started (framing
+      // intact) → throws; Queued = tailed, completes on the next write /
+      // rx-thread POLLOUT drain (fire-and-forget: success).
+      const auto wr =
+          seam_->send(packet, SerialWriteSeam::Policy::LatestWins);
+      if (wr == SerialWriteSeam::WriteResult::Unencodable)
         throw JS::Error(env, "Failed to encode packet");
-      VERBOSE("trace tx seq=0 SET:%s two_phase=0 v2_capable=%d bytes=%u",
-              convert<std::string>(property).c_str(), v2_capable ? 1 : 0,
-              tx.size());
-      // Framing-safe seam write, LATEST-WINS policy: Dropped = the frame
-      // never started (framing intact) → throws; Queued = tailed, completes
-      // on the next write / rx-thread POLLOUT drain (fire-and-forget: success).
-      const auto wr = seam_->writeBytes(tx.data(), tx.size(),
-                                        SerialWriteSeam::Policy::LatestWins);
       if (wr == SerialWriteSeam::WriteResult::Dropped ||
           wr == SerialWriteSeam::WriteResult::Closed)
         JS_THROW(Error,
                  "Failed to write to serial port: " +
                      std::string(std::strerror(errno)),
                  env.Undefined());
-      recordTx(static_cast<std::ptrdiff_t>(tx.size()));
     }
     JS_EXCEPT(env.Undefined())
     return env.Undefined();
@@ -2168,6 +2181,21 @@ private:
     return env.Undefined();
   }
 
+  // onClosed(callback | null): `callback(reason)` runs once on the JS thread
+  // if the link drops under us; never after release().
+  FN(onClosed) {
+    auto env = info.Env();
+    if (info.Length() < 1 || info[0].IsNull() || info[0].IsUndefined()) {
+      push_->closed.Reset();
+      return env.Undefined();
+    }
+    if (!info[0].IsFunction())
+      JS_THROW(TypeError, "Device::onClosed expects (callback | null)",
+               env.Undefined());
+    push_->closed = Napi::Persistent(info[0].As<Napi::Function>());
+    return env.Undefined();
+  }
+
   FN(release) {
     destroy();
     return env.Undefined();
@@ -2201,7 +2229,7 @@ namespace MirrorSinkMath {
 // (JS `|0` truncates toward zero; inputs are clamped non-negative first).
 inline uint16_t volt2dac(double volt) {
   double d = 65535.0 * volt / 200.0;
-  if (d < 0)
+  if (!(d > 0))
     d = 0;
   if (d > 65535)
     d = 65535;
@@ -2379,6 +2407,11 @@ struct MirrorSink : Shared<MirrorSink> {
     if (!v)
       return;
     received.fetch_add(1, std::memory_order_relaxed);
+    if (!std::isfinite(v->lx) || !std::isfinite(v->ly) ||
+        !std::isfinite(v->rx) || !std::isfinite(v->ry)) {
+      errors.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
     const int64_t now = sinkSteadyNs();
     // FAIRNESS RESERVE (Part 2, OFF by default — see GovernorParams::
     // fairnessMs): while ANY request has been pending longer than
@@ -2798,6 +2831,9 @@ static FN(createMirrorSink) {
       sink->bias = o.Get("bias").As<Napi::Number>().DoubleValue();
     if (o.Has("dv") && o.Get("dv").IsNumber())
       sink->dv = o.Get("dv").As<Napi::Number>().DoubleValue();
+    if (!std::isfinite(sink->bias) || !std::isfinite(sink->dv))
+      throw std::invalid_argument(
+          "createMirrorSink: `bias` and `dv` must be finite");
     sink->nodeId = o.Has("nodeId") && o.Get("nodeId").IsString()
                        ? o.Get("nodeId").As<Napi::String>().Utf8Value()
                        : "controller";

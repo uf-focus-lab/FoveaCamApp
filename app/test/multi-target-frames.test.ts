@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { idleRolling, type RollingTelemetry, type TargetExposure } from "@modules/multi-fovea/contract";
 import { TargetFrames } from "@modules/multi-fovea/frame-routing";
-import { rigTargets } from "@modules/multi-fovea/planner/rig";
+import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 
 function image(us: number, value: number) {
   return { data: new Uint8Array([value, 0, 0, 255]).buffer, shape: [1, 1], channels: 4,
@@ -187,7 +187,7 @@ it("uses the gain and luma of the matched raw frame and drops a decoder result a
   const preview = { pipeId: "raw", width: 2, height: 2, blackLevelPct: 1 };
   const gain = { requestedGainDb: 12, physicalGainDb: 0, digitalGainDb: 12, auto: true as const };
   const deliveries: ((data: ArrayBuffer, level: number) => void)[] = [];
-  const decode = vi.fn((_eye, _input, deliver) => { deliveries.push(deliver); });
+  const decode = vi.fn((_eye, _id, _input, deliver) => { deliveries.push(deliver); });
   const observe = vi.fn();
   const frames = new TargetFrames(new Map(), undefined, undefined, undefined, observe, decode);
   const secondMarker = { ...first, gain: { L: gain }, marker: 1, endUs: 120_000 };
@@ -195,8 +195,9 @@ it("uses the gain and luma of the matched raw frame and drops a decoder result a
   frames.sync(status);
   frames.receive("L", source, preview);
   const output = new ArrayBuffer(16);
-  expect(decode.mock.calls[0][1]).toMatchObject({ width: 2, height: 2, blackLevelPct: 1, digitalGainDb: 12 });
-  expect(decode.mock.calls[0][1].data).not.toBe(source.data);
+  expect(decode.mock.calls[0][1]).toBe("A");
+  expect(decode.mock.calls[0][2]).toMatchObject({ width: 2, height: 2, blackLevelPct: 1, digitalGainDb: 12 });
+  expect(decode.mock.calls[0][2].data).not.toBe(source.data);
   expect(frames.frame("A", "L")).toBeNull();
   deliveries[0](output, 0.125);
   expect(observe).toHaveBeenCalledExactlyOnceWith({ id: "A", revision: 1, run: 7, visit: 1, marker: 0,

@@ -7,7 +7,7 @@ import "@src/ui/native-controls.css";
 import Recording from "@src/record";
 import RollingPanel from "./RollingPanel.vue";
 import { multiFovea } from "./contract";
-import { rigTargets } from "./planner/rig";
+import { rigTargets } from "./planner/defaults";
 
 const session = useSession(multiFovea, "multi-fovea");
 const { state, telemetry } = session;

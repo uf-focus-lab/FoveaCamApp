@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { ScanProfile } from './contract';
 import { FOURIER_PERIOD_US_RANGE } from './periodic';
-import { invertOffset, normalizeAxisDeg, normalizeScanHz, normalizeScanPhase, SCAN_HZ_DIGITS, SCAN_HZ_RANGE, sweepUs } from './scan';
+import { invertOffset, normalizeAxisDeg, normalizeScanHz, SCAN_HZ_DIGITS, SCAN_HZ_RANGE, sweepUs } from './scan';
 import type { ScopePatch } from './scope-interaction';
 
 const FOURIER_HZ_RANGE = {
@@ -97,7 +97,3 @@ export function reverseScanPatch(profile: ScanProfile): ScopePatch {
   };
 }
 
-/** Clockwise from twelve o'clock. Pointer angles wrap on the same circle as the schedule. */
-export function phaseDialAngle(x: number, y: number): number {
-  return normalizeScanPhase(Math.atan2(x, -y));
-}

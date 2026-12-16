@@ -10,10 +10,19 @@ Source: `app/orchestrator/janitor.ts`
 
 The single hardware-safety codebase, run in two modes. Its whole job is the
 hardware-safety invariant: the MEMS controller must never stay energized and no camera
-may stay streaming/locked after the process that armed them is gone. Deliberately
-minimal and forgiving — every step is best-effort with its own try/catch, the process
-always exits 0 (main only logs the outcome), and a global deadline guards against a
-wedged serial port or camera enumeration.
+may stay streaming/locked after the process that armed them is gone. Its pieces
+(`disableMems`, `readState`, `runWatchdog`) are injectable and only self-run when
+`FOVEA_JANITOR_MODE` is set.
+
+- **MEMS.** Every serial port matching the default controller ids plus every recorded
+  port (`FOVEA_JANITOR_SERIAL`, or the watchdog state's `serialPaths`) is disarmed in
+  parallel. Enable=false is sent even on a version mismatch or a failed version check
+  (capped at 1 s). Each disable attempt is bounded at about 1 s; a lapse counts as a
+  failed attempt, the port is released and retried, 3 attempts per port.
+- **Cameras.** Cameras are listed alongside the MEMS step; their acquisition stops once
+  that step settles or after 2 s, since each stop is a synchronous native call.
+- **Exit.** 0 only when every port was disarmed; 1 on any failure or on the 8 s global
+  deadline. Main counts only exit 0 within 10 s as a confirmed release.
 
 ### Mode 1 — one-shot (default)
 
@@ -27,11 +36,15 @@ OS).
 
 A detached process main spawns early (via `ELECTRON_RUN_AS_NODE` so it outlives main) to
 cover main's OWN hard crash — the one path mode 1 cannot, since its spawner would be dead.
-It polls main's liveness against a per-main-pid state file (`FOVEA_WATCHDOG_STATE`). Clean
-shutdown ⇒ main deletes the file first (stand-down). Main gone with the file still present
-⇒ crash: wait for the orphaned orchestrator to be reaped (kill it if it lingers so its
+It polls main's liveness against a per-main-pid state file (`FOVEA_WATCHDOG_STATE`).
+`readState` returns `absent | unreadable | present`: only an absent file (main deleted it
+after a confirmed release) stands the watchdog down, and an unreadable read keeps it
+polling with the last readable state. Main gone with the file still present ⇒ crash: wait for the orphaned orchestrator to be reaped (kill it if it lingers so its
 device claims free), then run the same quiescence as mode 1. See main.ts's "Main-crash
-watchdog" header for the process tree.
+watchdog" header for the process tree. A failed quiescence leaves
+`hardware-unreleased.json` in the data directory for the next launch to report. The
+watchdog ignores SIGTERM, SIGINT and SIGHUP: a dev restart signals every child of main,
+including a detached one.
 
 ## Resource-scoped session lifecycle {#resource-session}
 
@@ -49,9 +62,36 @@ Each activation gets a `ResourceScope` that owns the cleanups registered during
    acquires from then on is released immediately instead of leaking, and a re-activation
    serializes behind the prior drain so two activations never hold the leases at once.
 
+3. Cancellation: `scope.signal` aborts on idle. Activations pass it to waits that can
+   outlast a close (`acquireTriple(s, scope.signal)`, `retryUntil`), and a cancelled
+   activation's failure is not surfaced. `drained()` also awaits the in-flight
+   activation, so everything it acquired is released before it resolves. A cleanup that
+   throws is reported under the session name and the rest still run; a cleanup deferred
+   after cancellation is awaited before `drained()` resolves.
+
+`ServerSession.releaseResources()` forces the session idle and clears its active
+interest and frame cache; Agent and passive observers stay subscribed. `dispose()` is the
+process-end form: it also reverts Agent patches and drops subscribers. A `setState` of a
+key absent from the contract state is ignored and reported, and each watcher runs
+guarded, so the peer echo always happens. Each channel-closed hook and session detach on
+a port close runs guarded, so one throw does not stop the rest; a request after
+`Channel.close()` rejects at once.
+
 Built on the `session-resources` primitives (DisposerBag/releaseLeases still used
 inside `activate`); this adds the generation/drain machinery around them. Additive:
 `defineResourceSession` sits alongside `defineSession`, so sessions migrate one at a time.
+
+## Camera registry {#registry}
+
+Source: `app/orchestrator/registry.ts`
+
+One discovery queue serializes camera opens. `acquire` and `acquireMany` re-check the
+shared set, then the hardware gate, pending closes and `Camera.list`, register the wanted
+cameras, and on failure release the rest and close the entries they opened. A camera is
+registered only after its stored config applied and its pipe advertised. `releaseAll()`
+closes the open cameras, waits for the discovery queue, then closes whatever that pass
+opened. `closeRegistry()` latches the registry closed (later opens refuse) and releases
+everything; the orchestrator calls it on shutdown.
 
 ## Window/app catalog {#windows}
 

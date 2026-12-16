@@ -15,6 +15,9 @@ pipe — nothing app-specific inside.
   (e.g. disparity's `foveaTileSize` / `matchMagnification`) and retunes the scalers.
 - Each haystack arrival drives one match tick (the needle is retained across ticks,
   refreshed whenever its pipe produces).
+- A featureless needle (standard deviation below one source unit in every channel)
+  scores 0 everywhere instead of an undefined CCOEFF_NORMED value
+  (`Vision::matchNormalized`); the hybrid tracker refuses to arm on such a ROI.
 - Output is haystack-local: `rect` (matched needle footprint in the haystack frame's
   pixels) + `score` (CCOEFF_NORMED peak) + `origin` (the haystack frame's frame-bound
   crop origin, forwarded by the slice/scale chain in the v4 slot header).
@@ -32,16 +35,15 @@ does this tile sit in that stream".
 
 ## IMM motion predictor {#imm-predictor}
 
-Source: `app/lib/imm-predictor.ts`
+Source: `core/src/ImmPredictor.cpp`
 
-An Interacting Multiple Model (IMM) Kalman motion predictor chained after the
+An Interacting Multiple Model (IMM) Kalman motion predictor brick chained after the
 disparity-scope tracker. The tracker emits target centers stamped with a trusted device
-timestamp; by the time the PID/mirrors act on a result the target has moved. This module
-wraps each `TrackResult`: it estimates the target's dynamics from the timestamped centers,
-then outputs the target's estimated position at `t_result + delayMs` — positive ms
-predicts INTO THE FUTURE (lead), negative RETRODICTS into the past (lag). `delayMs === 0`
-is an exact passthrough (the same object flows through — zero behavior change until
-configured). Pure per-result scalar math (types-only core imports); unit-tested.
+timestamp; by the time the PID/mirrors act on a result the target has moved. The brick
+estimates the target's dynamics from the timestamped centers and emits the target's
+estimated position at `t_result + delayMs` on its own free-running clock — positive ms
+predicts INTO THE FUTURE (lead), negative RETRODICTS into the past (lag). The shared
+vectors in `docs/schema/codec/imm-vectors.json` pin its math.
 
 ### Model set
 
@@ -63,6 +65,14 @@ coupling, so decoupling keeps every matrix at most 3×3 and explicit; a 2D maneu
 captured because each axis detects its own acceleration. The innovation GATE (teleport /
 re-arm reset) is evaluated JOINTLY across both axes so a discontinuity in either resets both
 — a target teleport moves both filters together.
+
+## Core Vision surface {#core-vision}
+
+`core/Vision` keeps only in-memory operations: no image load or save (`load`, `loadSync`
+and `saveSync` are gone) and, of the geometry helpers, only `area`. `Vision.heatmap`
+accepts single-channel 8U, 16U, 16F, 32F and 64F matrices and throws "Unsupported matrix
+type" for anything else, including 16S. `MarkerDetector.type` reports the
+dictionary the detector was built with.
 
 ## Vision worker (host + entry + protocol) {#vision-worker}
 

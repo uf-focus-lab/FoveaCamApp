@@ -32,7 +32,6 @@ app/windows/*.html
 
 # Temporary files
 *.tmp
-*.txt
 .DS_Store
 
 # Symlink

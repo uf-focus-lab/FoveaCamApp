@@ -1,28 +1,30 @@
 import { describe, it, expect, vi } from "vitest";
-import { AgentInstanceRequests, AgentMainExecution, isTrustedAgentURL, agentCliOptions, agentCliStartup, withoutAgentCliOptions } from "../electron/agent-integration";
+import { AgentInstanceRequests, AgentMainExecution, isTrustedAgentURL, agentCliStartup, withoutAgentCliOptions } from "../electron/agent-integration";
 import type { InstanceView } from "../electron/orchestrator-instances";
+
+const agentOptions = (argv: string[]) => agentCliStartup(argv)?.agent ?? null;
 
 function fixture(timeout = 100) {
   const postMessage = vi.fn();
-  const instances = new Map<string, InstanceView>([["hw-1", { id: "hw-1", sessionName: "app", phase: "live", hardwareCleared: true, proc: { postMessage, kill() {} } }]]);
+  const instances = new Map<string, InstanceView>([["hw-1", { id: "hw-1", sessionName: "app", phase: "live", hardwareCleared: true, proc: { postMessage } }]]);
   const rpc = new AgentInstanceRequests(id => instances.get(id) ?? null, timeout);
   return { rpc, instances, postMessage };
 }
 describe("explicit launch opt-in", () => {
   it("defaults off, including a restored window launch", () => {
-    expect(agentCliOptions(["electron", "app", "--restore-windows"])).toBeNull();
-    expect(agentCliOptions(["app", "--agent-api"])).toEqual({ lan: false, port: 0, allowedOrigins: [] });
+    expect(agentOptions(["electron", "app", "--restore-windows"])).toBeNull();
+    expect(agentOptions(["app", "--agent-api"])).toEqual({ lan: false, port: 0, allowedOrigins: [] });
   });
   it("requires explicit enable and explicit LAN address", () => {
-    expect(() => agentCliOptions(["--agent-api-port=1234"])).toThrow();
-    expect(() => agentCliOptions(["--agent-api", "--agent-api-host=example.com"])).toThrow();
-    expect(() => agentCliOptions(["--agent-api", "--agent-api-port=-1"])).toThrow();
-    expect(agentCliOptions(["--agent-api", "--agent-api-host=0.0.0.0", "--agent-api-port=1234", "--agent-api-origin=http://localhost:3000"])).toEqual({ lan: true, port: 1234, allowedOrigins: ["http://localhost:3000"] });
+    expect(() => agentOptions(["--agent-api-port=1234"])).toThrow();
+    expect(() => agentOptions(["--agent-api", "--agent-api-host=example.com"])).toThrow();
+    expect(() => agentOptions(["--agent-api", "--agent-api-port=-1"])).toThrow();
+    expect(agentOptions(["--agent-api", "--agent-api-host=0.0.0.0", "--agent-api-port=1234", "--agent-api-origin=http://localhost:3000"])).toEqual({ lan: true, port: 1234, allowedOrigins: ["http://localhost:3000"] });
   });
   it("removes opt-in from relaunch arguments", () => {
     const args = withoutAgentCliOptions(["app", "--agent-api", "--agent-api-host=0.0.0.0", "--agent-api-port=1234", "file.fcap"]);
     expect(args).toEqual(["app", "file.fcap"]);
-    expect(agentCliOptions(args)).toBeNull();
+    expect(agentOptions(args)).toBeNull();
   });
   it("only overrides listener settings named in validated CLI flags", () => {
     expect(agentCliStartup(["app", "--agent-api"])?.listener).toEqual({});

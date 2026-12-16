@@ -56,8 +56,9 @@
   }
 
   :deep(button) {
-    width: 2em;
+    min-width: 2em;
     height: 2em;
+    white-space: nowrap;
     background: none;
     border: 1px solid transparent;
     color: var(--text-dim);
