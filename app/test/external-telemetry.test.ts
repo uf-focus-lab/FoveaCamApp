@@ -9,6 +9,8 @@ import {
 } from "../lib/telemetry/instance.js";
 import { BLINKCODE_STRIP_TOPICS, blinkCodeStripPattern } from "../lib/telemetry/blinkcode.js";
 import { captureTelemetryResource, startRecordingTelemetry } from "../orchestrator/external-telemetry.js";
+import { buildCaptureWorker } from "./capture-worker-build";
+import { createCaptureNode } from "../orchestrator/capture-node";
 import { createCaptureHelper } from "../orchestrator/capture-helper.js";
 import { snapshotPreviewCapture } from "../lib/capture-preview.js";
 
@@ -226,7 +228,9 @@ describe("app telemetry IPC and bundles", () => {
     const { store, client, dispose } = connection();
     const dir = await mkdtemp(join(tmpdir(), "external-telemetry-capture-"));
     let selected = true;
+    const workerFile = await buildCaptureWorker();
     const helper = createCaptureHelper({
+      createNode: options => createCaptureNode({ ...options, workerFile }),
       id: "capture/telemetry-test", broker: {} as never, rawPipes: {} as never,
       graphInputs: { single: "preview-only" }, camera: () => null, snapshot: () => null,
       recordingActive: () => false, telemetry: () => {},

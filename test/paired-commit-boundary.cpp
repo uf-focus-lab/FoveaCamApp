@@ -1,8 +1,8 @@
-// Actual GPIO bitbang + Streams applied-state publication. Simulate a pending
+// Actual GPIO bitbang + Dac applied-state publication. Simulate a pending
 // strobe at IRQ restore immediately after both final APPLY falling edges.
 #include "../firmware/include/Board.h"
 #include "../firmware/include/MEMS.h"
-#include "../firmware/include/Streams.h"
+#include "../firmware/include/Dac.h"
 #include "fw-sim/sim.h"
 #include <Arduino.h>
 #include <cassert>
@@ -12,8 +12,8 @@
 namespace {
 using Packet::Command::MirrorPosition;
 MirrorPosition oldLeft{{20000, 20000, 20000, 20000}}, oldRight = oldLeft;
-MirrorPosition newLeft{{1000, 2000, 3000, 4000}},
-    newRight{{5000, 6000, 7000, 8000}};
+MirrorPosition newLeft{{1000, 39000, 3000, 37000}},
+    newRight{{5000, 35000, 7000, 33000}};
 unsigned bits[2] = {};
 uint32_t shifted[2] = {};
 bool applied[2] = {};
@@ -23,7 +23,7 @@ bool same(const MirrorPosition &a, const MirrorPosition &b) {
 }
 void pendingStrobe() {
   MirrorPosition left, right;
-  Streams::snapshot(left, right);
+  Dac::committed(left, right);
   if (applied[0] && applied[1]) {
     assert(same(left, newLeft) && same(right, newRight));
     // The first pending ISR runs before the subsequent SYNC-high edge.
@@ -71,9 +71,9 @@ int main() {
   Global::log_level = Packet::Config::Log::OFF;
   Global::bias_voltage = 20000;
   Board::init();
-  Streams::claim();
+  Dac::claim(Dac::Owner::PERIODIC);
   Sim::observeIrqRestore(pendingStrobe);
-  Streams::drive(newLeft, newRight);
+  Dac::drive(newLeft, newRight);
   Sim::observeIrqRestore(nullptr);
   assert(ordinaryChecks > 100 && boundaryChecks >= 2 && frames[0] == 4 &&
          frames[1] == 4);

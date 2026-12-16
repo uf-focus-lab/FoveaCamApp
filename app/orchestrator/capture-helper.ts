@@ -15,19 +15,17 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   createCaptureNode,
+  planOf,
   type CaptureNodeHandle,
   type CaptureNodeOptions,
   type CaptureShot,
   type CaptureSingleShot,
   type CaptureStreamInit,
+  type CaptureStreams,
 } from "@orchestrator/capture-node";
 import { leasePipe, type PipeBroker, type PipeLease } from "@orchestrator/pipe-session";
-import {
-  rawPipeSpec,
-  type RawPipeRegistry,
-  type RawPipeAcquisition,
-  type RawGeometrySource,
-} from "@orchestrator/raw-pipe";
+import type { RawPipeRegistry, RawGeometrySource } from "@orchestrator/raw-pipe";
+import { acquireRawPipes } from "@orchestrator/raw-recording";
 import { significantBits } from "@lib/util/dtype";
 import type { PixelFormat } from "core/Aravis";
 import type { FramePayload, Serializable } from "@lib/orchestrator/protocol";
@@ -50,10 +48,7 @@ export interface CaptureCenterPipe {
 
 /** The two raw camera leases capture stacks (L/R). Matches the lease camera
  *  object (satisfies both the raw geometry spec and the native attach handle). */
-export interface CaptureLeases {
-  left: RawGeometrySource;
-  right: RawGeometrySource;
-}
+export type CaptureLeases = Record<"left" | "right", RawGeometrySource>;
 
 /** A short capture-burst ring depth for the per-shot advertise. Exported so a
  *  session can PRE-ACQUIRE the same raw pipes at activation: the per-shot
@@ -322,87 +317,39 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
   }
   const createNode = deps.createNode ?? createCaptureNode;
 
-  /** ON-DEMAND per-shot connect (capture-node `AcquireStreams`): advertise+attach
-   *  the raw L/R producers (refcounted), connect all three streams, and return
-   *  a `release` that disconnects then releases them. A throw mid-sequence
-   *  unwinds what already succeeded in REVERSE order (else the orphaned
-   *  refcount/connection never unadvertises — camera-exclusivity hazard). */
-  function acquireCaptureStreams() {
-    const cams = deps.cameras?.() ?? null;
-    const center = deps.centerPipe?.() ?? null;
-    if (!cams || !center) throw new Error("capture: session not active");
-    const { left, right } = cams;
-    const acquired: Array<RawPipeAcquisition | PipeLease> = [];
-    const unwind = () => {
-      for (const a of acquired.reverse()) a.release();
-    };
-    try {
-      const aL = deps.rawPipes.acquire({
-        kind: "raw",
-        camera: left,
-        pipeId: `camera/${left.serial}/raw`,
-        spec: rawPipeSpec(left, `camera/${left.serial}/raw`, CAPTURE_RING_DEPTH),
-      });
-      acquired.push(aL);
-      const aR = deps.rawPipes.acquire({
-        kind: "raw",
-        camera: right,
-        pipeId: `camera/${right.serial}/raw`,
-        spec: rawPipeSpec(right, `camera/${right.serial}/raw`, CAPTURE_RING_DEPTH),
-      });
-      acquired.push(aR);
-      const cL = leasePipe(deps.broker, aL.pipeId);
-      acquired.push(cL);
-      const cR = leasePipe(deps.broker, aR.pipeId);
-      acquired.push(cR);
-      return {
-        streams: {
-          left: streamInitFrom(cL.handle),
-          right: streamInitFrom(cR.handle),
-          center: {
-            shmName: center.shmName,
-            maxBytes: center.maxBytes,
-            channels: center.channels,
-          },
-        },
-        release: unwind,
-      };
-    } catch (err) {
-      unwind();
-      throw err;
+  /** Per-shot connect: acquire the raw producers (shared with recording), lease
+   *  them, add the session's center pipe; a throw unwinds in reverse. */
+  function acquireStreams() {
+    let cameras: Record<string, RawGeometrySource> | null;
+    let center: CaptureCenterPipe | null = null;
+    if (deps.camera) {
+      const camera = deps.camera();
+      if (!camera) throw new Error("capture: no camera selected");
+      cameras = { single: camera };
+    } else {
+      cameras = deps.cameras?.() ?? null;
+      center = deps.centerPipe?.() ?? null;
+      if (!cameras || !center) throw new Error("capture: session not active");
     }
-  }
-
-  /** ON-DEMAND per-shot connect for the DEGENERATE single-stream mode: advertise
-   *  + attach the ONE selected camera's raw producer (refcounted, reusing the
-   *  session's lease — never a fresh camera acquire), connect it, and return a
-   *  `release` that disconnects then releases it. Same reverse-unwind discipline
-   *  as the triple acquire (a throw never orphans a refcount). Refuses cleanly
-   *  when no camera is selected. */
-  function acquireSingleStream() {
-    const cam = deps.camera?.() ?? null;
-    if (!cam) throw new Error("capture: no camera selected");
-    const pipeId = `camera/${cam.serial}/raw`;
-    const raw = deps.rawPipes.acquire({
-      kind: "raw",
-      camera: cam,
-      pipeId,
-      spec: rawPipeSpec(cam, pipeId, CAPTURE_RING_DEPTH),
-    });
-    let lease: PipeLease;
-    try {
-      lease = leasePipe(deps.broker, raw.pipeId);
-    } catch (err) {
+    const raw = acquireRawPipes(deps.rawPipes, { ...cameras }, CAPTURE_RING_DEPTH);
+    const leases: PipeLease[] = [];
+    const release = () => {
+      for (const lease of leases.splice(0).reverse()) lease.release();
       raw.release();
+    };
+    try {
+      const streams: CaptureStreams = {};
+      for (const [name, acq] of Object.entries(raw.pipes)) {
+        const lease = leasePipe(deps.broker, acq.pipeId);
+        leases.push(lease);
+        streams[name] = streamInitFrom(lease.handle);
+      }
+      if (center) streams.center = { shmName: center.shmName, maxBytes: center.maxBytes, channels: center.channels };
+      return { streams, release };
+    } catch (err) {
+      release();
       throw err;
     }
-    return {
-      streams: { single: streamInitFrom(lease.handle) },
-      release: () => {
-        lease.release();
-        raw.release();
-      },
-    };
   }
 
   return {
@@ -421,7 +368,7 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
       node = createNode({
         id: deps.id,
         graphInputs: deps.graphInputs,
-        acquireStreams: deps.camera ? acquireSingleStream : acquireCaptureStreams,
+        acquireStreams,
       });
     },
 
@@ -442,7 +389,7 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
       if (!shot) throw new Error("Capture not ready");
       const external = captureTelemetryResource(telemetrySelection, "shot", tag);
       const currentNode = node;
-      await stage(currentNode, () => currentNode.capture(shot, true), reset, undefined, external);
+      await stage(currentNode, () => currentNode.capture(planOf(shot), true), reset, undefined, external);
     },
 
     async quickCapture(path: string, preview?: PreviewCapture): Promise<string> {
@@ -464,13 +411,13 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
         const quick = createNode({
           id: `${deps.id}/quick`,
           graphInputs: deps.graphInputs,
-          acquireStreams: deps.camera ? acquireSingleStream : acquireCaptureStreams,
+          acquireStreams,
         });
         try {
           attachment = await captureWithAttachments(() =>
             external
-              ? (preview ? quick.stagePreview(preview, true) : quick.capture(shot!, true))
-              : (preview ? quick.stagePreview(preview) : quick.capture(shot!)));
+              ? (preview ? quick.stagePreview(preview, true) : quick.capture(planOf(shot!), true))
+              : (preview ? quick.stagePreview(preview) : quick.capture(planOf(shot!))));
           const telemetry = await external;
           if (telemetry) await quick.publishPending(png16 || attachment?.png16 || undefined, telemetry);
           saved = await reserveCaptureDirectory(path);

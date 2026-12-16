@@ -13,6 +13,7 @@
 
 import type { Rect } from "core/Geometry";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { createBrick, frameSpec, type Brick } from "./brick.js";
 
 /** The seam this helper drives — `advertise`/`unadvertise` MUST be the pipe
  *  session handle's (discovery-mutating); `attach`/`steer`/`detach` wrap the
@@ -35,18 +36,12 @@ export interface SlicePipeOptions {
   maxHeight: number;
 }
 
-export interface SliceHandle {
-  readonly pipeId: string;
+export interface SliceHandle extends Brick {
   /** Live-steer the crop (applied on the next frame; clamped to the frame
    *  domain + the ring's max footprint). */
   steer(rect: Rect): void;
-  /** Detach the producer + un-advertise (consumers see CLOSED). */
-  retire(): void;
 }
 
-/** Advertise the max-footprint pipe + attach the crop brick chained on
- *  `sourcePipeId` (an undistort/convert pipe). Advertise BEFORE attach — the
- *  producer must find its pipe. */
 export function createSlicePipe(
   seam: SlicePipeSeam,
   sourcePipeId: string,
@@ -54,28 +49,11 @@ export function createSlicePipe(
   opts: SlicePipeOptions,
 ): SliceHandle {
   const { rect, maxWidth, maxHeight } = opts;
-  const channels = 4;
-  seam.advertise({
-    id: pipeId,
-    pixelFormat: "RGBA8",
-    dtype: "U8",
-    width: Math.round(rect.width),
-    height: Math.round(rect.height),
-    channels,
-    stride: Math.round(rect.width) * channels,
-    bytesPerFrame: Math.round(rect.width) * Math.round(rect.height) * channels,
-    ringDepth: 4,
-    maxWidth,
-    maxHeight,
-    maxBytes: maxWidth * maxHeight * channels,
-  });
-  seam.attach(sourcePipeId, pipeId, { rect });
-  return {
-    pipeId,
-    steer: (r) => seam.steer(pipeId, r),
-    retire: () => {
-      seam.detach(pipeId);
-      seam.unadvertise(pipeId);
-    },
-  };
+  const brick = createBrick(
+    seam,
+    frameSpec(pipeId, rect.width, rect.height, { max: { width: maxWidth, height: maxHeight } }),
+    () => seam.attach(sourcePipeId, pipeId, { rect }),
+    () => seam.detach(pipeId),
+  );
+  return { ...brick, steer: (r) => seam.steer(pipeId, r) };
 }

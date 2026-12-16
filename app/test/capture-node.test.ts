@@ -4,11 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Unit tests for the capture-node PURE parts (capture-recorder-nodes Phase 3):
-// the burst-grab seq loop, the indexed-resource accumulation state machine, the
-// manifest shape, the center rect clamp, and the downconvert selection. These
-// are the exact functions the worker embeds via `.toString()`, so covering them
-// here covers the production worker's logic without loading native core.
+// The capture worker's pure parts (burst grab, accumulation, manifest, rect
+// clamp) and the shot → plan mapping, without native core.
 
 import { describe, it, expect } from "vitest";
 import {
@@ -16,9 +13,10 @@ import {
   accumulate,
   manifestOf,
   clampRect,
-  needsDownconvert,
+  planPorts,
   type BurstCfg,
-} from "@orchestrator/capture-node";
+} from "@orchestrator/capture-worker";
+import { planOf } from "@orchestrator/capture-node";
 import type { SeqRead } from "@orchestrator/recorder-node";
 
 const nextTick = () => Promise.resolve();
@@ -220,9 +218,31 @@ describe("clampRect", () => {
   });
 });
 
-describe("needsDownconvert", () => {
-  it("passes 8-bit through, downconverts full-depth (mirrors publishFrame)", () => {
-    expect(needsDownconvert(1)).toBe(false); // sliced center (Uint8Array)
-    expect(needsDownconvert(2)).toBe(true); // 16-bit fovea / diff
+describe("planOf", () => {
+  const H = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  it("maps a triple shot to center, warped L/R stacks and their diff", () => {
+    const plan = planOf({
+      reset: true, indexed: false, stackCount: 5, H_L: H, H_R: H,
+      rect: { x: 1, y: 2, width: 3, height: 4 },
+      meta: { wide: { w: 1 }, fovea: { f: 1 }, left: { l: 1 }, right: { r: 1 } },
+    });
+    expect(plan).toEqual({
+      reset: true, indexed: false, stackCount: 5, burstTimeoutMs: undefined, wide: { w: 1 },
+      metaOnly: { fovea: { f: 1 } },
+      center: { stream: "center", rect: { x: 1, y: 2, width: 3, height: 4 } },
+      stacks: [
+        { stream: "left", resource: "left", H, meta: { l: 1 } },
+        { stream: "right", resource: "right", H, meta: { r: 1 } },
+      ],
+      diff: ["left", "right"],
+    });
+    expect(planPorts(plan)).toEqual(["center", "left", "right"]);
+  });
+
+  it("maps a single shot to one unwarped stack", () => {
+    const plan = planOf({ reset: false, indexed: true, stackCount: 3, resource: "sensor", meta: { single: { s: 1 } } });
+    expect(plan.stacks).toEqual([{ stream: "single", resource: "sensor", meta: { s: 1 } }]);
+    expect(plan.center).toBeUndefined();
+    expect(planPorts(plan)).toEqual(["single"]);
   });
 });

@@ -23,17 +23,14 @@ consumer gate fires → the capture-thread subscriber is created; see
 parks → subscriber destructs → zero capture-thread cost). The center view rides the
 session's already-connected `undistort:<serial>` pipe (a fresh latest-wins read).
 
-### Pure/tested parts vs worker embed
+### Capture worker entry
 
-The pure parts (`grabBurst`, `accumulate`, `manifestOf`, `clampRect`,
-`needsDownconvert`) are exported and unit-tested with fakes; the worker embeds them
-verbatim via `.toString()` (zero drift), exactly like `recorder-node.ts`'s
-`runStreamConsumer`. The eval'd CJS worker source exists because the orchestrator
-bundles to a single file, so a sibling worker file would not exist at runtime; the
-`core/Vision` + reader-addon entry paths are resolved by the parent and handed in
-`workerData`. The image math (stack/makeRGBA/wrapPerspective/diff/slice) runs against
-the worker's required `core/Vision` with the same call sequence as the pure exported
-helpers, so the saved bytes match byte-for-byte at full depth.
+The orchestrator starts `capture-worker.js` alongside its own bundle. The
+entry is registered in `app/electron/node-entries.json` and checked by
+packaging verification. The parent passes the native module locations via
+`workerData`. Capture tests bundle the same TypeScript entry for a real
+worker thread. The golden capture test checks preview, manifest and output
+file hashes, including full-depth PNGs.
 
 ### grabBurst loss contract {#grabburst}
 
@@ -198,37 +195,6 @@ connect loop, raw recording and the capture helper release what they connected (
 reverse order) when a later step throws. Acquiring a live raw ring with a different
 geometry or format throws.
 
-## Recorder sink facade {#recorder-sink}
-
-Source: `app/orchestrator/recorder/*`
-
-Writes a single `.fovea` container (standard MCAP inside) through one worker_threads
-writer per topology key (`singleFileTopology` today: exactly one worker, one file). This
-MCAP sink is the only backend.
-
-Live manual-control recording flows through the recorder NODE (`recorder-node.ts`, native
-brick), not this sink. This sink + `McapWriterWorker` remain
-as the container-writing surface the recorder bench + tests drive directly.
-
-### Container layout
-
-- One channel per recorded stream, `messageEncoding: "x-fovea-raw"` — message bytes are
-  the frame exactly as captured (12p stays packed); channel metadata carries the static
-  decode props (dtype/shape/pixelFormat/significantBits/channels), taken from the
-  stream's first frame.
-- One `telemetry` channel (JSON): per-frame extras (volt/angle/homography, the
-  sidecar `x` payload) sent only for frames that have extras, correlated by
-  stream+seq (or logTime).
-- MCAP metadata records `fovea:session` (ISO timestamp) and `fovea:finalize`
-  (durationSec).
-
-### Timestamps
-
-logTime/publishTime are nanoseconds on the same clock
-(`performance.now()/1000` seconds) — relative to process start, monotonic across every
-channel of a session; the absolute wall-clock anchor is the `fovea:session` metadata
-record.
-
 ## Capture helper (composable facility) {#capture-helper}
 
 Source: `app/orchestrator/capture-helper.ts`
@@ -270,41 +236,6 @@ every acquired resource in reverse (bricks-before-raw). The facility owns exactl
 throw path: if the native recorder-node build throws after a successful acquire (worker
 spawn / broker connect), it releases via that closure and rethrows — never leaving an
 orphaned refcount (camera-exclusivity hazard) with the controller idle.
-
-## Recorder sink writer {#recorder-writer}
-
-Source: `app/orchestrator/recorder/writer.ts`
-
-Main-thread host for one recorder worker (one McapWriter, one container file): a
-worker_threads worker fed by transferred ArrayBuffers, bounded queue, fail-fast on worker
-error, multiplexing N channels into a single file, fully metered. (The live
-recording path is the recorder NODE; this sink writer remains the container surface the
-recorder bench + `test/recorder.test.ts` container-contract tests drive directly.)
-
-Backpressure contract: the orchestrator loop must never block on
-the recorder. `writeFrame` is synchronous and never awaits — when a channel's in-flight
-window is full the frame is REFUSED (returns false) and accounted as a drop; the payload
-thunk is not even invoked, so no copy is wasted on a frame that won't ship. Drops are data,
-not silent: they land in the workload meter (`byReason` backpressure/failed) and the
-caller's per-stream stats. The class is deliberately core-free (bytes in, bytes out) —
-Mat/PixelFormat handling lives in the sink layer (`index.ts`).
-
-## Recorder worker source {#recorder-worker-source}
-
-Source: `app/orchestrator/recorder/worker-source.ts`
-
-Source string for the recorder sink's worker_threads worker — eval'd CJS (the orchestrator
-bundles to a single file, so a separate worker source file would not exist at runtime).
-`@mcap/core` cannot be require()d by bare name from an eval worker (its `require` resolves
-against the process cwd, not the app dir in packaged builds) — the parent resolves the real
-entry via `createRequire(import.meta.url)` and passes it in `workerData`.
-
-One McapWriter per worker, multiplexing every registered channel into one file. McapWriter
-is documented non-reentrant ("wait on any method call to complete before calling another"),
-so every operation (init, channel registration, frame/meta writes, finalize) is serialized
-through a single promise chain (`chain = chain.then(...)`). Message order on the port is
-preserved, so a "channel" registration posted before that channel's first "frame" runs
-first. Protocol: see `types.ts` (RecorderWorkerIn / RecorderWorkerOut).
 
 ## Raw-recording helper {#raw-recording}
 

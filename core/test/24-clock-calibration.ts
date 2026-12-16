@@ -29,7 +29,7 @@
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/24-clock-calibration.ts
 
 import assert from "node:assert/strict";
-import { Aravis, steadyNowNs } from "core";
+import { Testing, Aravis, steadyNowNs } from "core";
 
 const A = Aravis as any;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -51,19 +51,19 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 }
 
 // --- 2: min-filter estimator port (native self-test) --------------------------
-assert.equal(A.__clockCalSelfTest(), true, "min-filter self-test");
+assert.equal(Testing.__clockCalSelfTest(), true, "min-filter self-test");
 console.log("24-clock-calibration: min-filter estimator self-test OK.");
 
 // --- 3: CallbackSlot gating (cross-thread fire → main-thread delivery) --------
 {
   const rows: any[] = [];
   // Disarmed: the producer thread sees armed=false and MUST NOT dispatch.
-  assert.equal(A.__fireClockMetricsTest("cam-A"), false, "fire reports disarmed");
+  assert.equal(Testing.__fireClockMetricsTest("cam-A"), false, "fire reports disarmed");
   await sleep(50);
   assert.equal(rows.length, 0, "disarmed fire delivered nothing");
 
   A.onClockMetrics((row: any) => rows.push(row));
-  assert.equal(A.__fireClockMetricsTest("cam-B"), true, "fire reports armed");
+  assert.equal(Testing.__fireClockMetricsTest("cam-B"), true, "fire reports armed");
   await sleep(100);
   assert.equal(rows.length, 1, "armed fire delivered exactly one row");
   const row = rows[0];
@@ -76,7 +76,7 @@ console.log("24-clock-calibration: min-filter estimator self-test OK.");
   assert.equal(typeof row.driftPpm, "number", "driftPpm present on this synthetic row");
 
   A.onClockMetrics(null); // disarm
-  assert.equal(A.__fireClockMetricsTest("cam-C"), false, "fire reports disarmed again");
+  assert.equal(Testing.__fireClockMetricsTest("cam-C"), false, "fire reports disarmed again");
   await sleep(50);
   assert.equal(rows.length, 1, "disarm-then-fire delivered nothing");
   console.log("24-clock-calibration: CallbackSlot armed/disarmed gating OK (cross-thread fire).");
@@ -84,7 +84,7 @@ console.log("24-clock-calibration: min-filter estimator self-test OK.");
 
 // --- 4: latch-unsupported lifecycle on the fake camera -------------------------
 {
-  A.enableFakeCamera();
+  Testing.enableFakeCamera();
   const camera = (await A.Camera.list())[0];
   const serial = String(camera.serial ?? "0");
   await sleep(150); // let the owner thread's init pass fail (it exits after)
@@ -93,7 +93,6 @@ console.log("24-clock-calibration: min-filter estimator self-test OK.");
   assert.equal(A.clockStabilityAll()[serial], undefined, "absent from the bulk stability map");
   assert.throws(() => camera.calibrateClock(2), /TimestampLatch/, "manual retry throws on latch-unsupported");
   assert.equal(camera.clockCalibration, null, "failed retry stores nothing");
-  assert.equal(A.setClockOffset(serial, 1000n), 0, "setClockOffset deprecated no-op returns 0");
 
   // dt = 0 (uncalibrated): frames carry the RAW device counter — grab two and
   // check they advance plausibly (an owner-applied garbage offset would throw

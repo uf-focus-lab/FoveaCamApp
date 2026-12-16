@@ -29,7 +29,7 @@
 import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, __origin__ } from "core";
+import { Testing, Aravis, Pipe, __origin__ } from "core";
 
 const prefix = basename(__origin__, ".node");
 const readerPath = join(dirname(__origin__), `${prefix}-shm-reader.node`);
@@ -39,7 +39,7 @@ const P = Pipe as any, A = Aravis as any;
 const N = 5; // frames the worker must read off the live pipe
 
 // --- main: fake camera → converter pipe → broker the consumer gate -----------
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 assert(camera, "fake camera enumerated");
 const probe = await camera.grab(2_000_000);
@@ -53,7 +53,7 @@ const bytes = width * height * channels;
 const px = width * height;
 
 P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels, stride: width * channels, bytesPerFrame: bytes, ringDepth: 4 });
-assert.equal(A.attachCameraPipe(camera, id), true, "attachCameraPipe (converter thread runs)");
+assert.equal(A.attachBrick("convert", id, { camera }), true, "attachCameraPipe (converter thread runs)");
 const { shmName } = P.connect(id); // main brokers → drives the consumer gate → converter produces
 assert(typeof shmName === "string" && shmName.length > 0, "broker returned a shm segment name");
 
@@ -105,7 +105,7 @@ console.log(`13-worker-pipe: worker read ${result.got} live BGRA frames + ran co
 // --- ORDERLY teardown (the test-15 converter-subset release order) -----
 await w.terminate(); // worker env torn down — reader + core.node must survive it
 P.disconnect(id);
-A.detachCameraPipe(id); // drops the ConverterStream (join) + its Arv::Stream ref
+A.detachBrick(id); // drops the ConverterStream (join) + its Arv::Stream ref
 P.close(id);
 P.drop(id);
 camera.release(); // drops the Camera/Stream CoreObject; last Arv::Stream ref → destroyed

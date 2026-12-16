@@ -1,24 +1,16 @@
-// ------------------------------------------------------
-// Copyright (c) 2025 Yuxuan Zhang, dev@z-yx.cc
-// This source code is licensed under the MIT license.
-// You may find the full license in project root directory.
-// -------------------------------------------------------
-//
-// calibrate-drift session — measures + persists the small angular offset between
-// where the extrinsic regression predicts the wide camera should see each
-// marker and where it actually does. Three MarkerTrackers + a background
-// visual-servo keeping the mirrors on the markers. Continuous, no wizard steps.
+// calibrate-drift session: measures and stores the angular offset between where
+// the extrinsic regression predicts the wide camera sees each marker and where it
+// does. Three marker trackers and a centring servo keep the mirrors on the markers.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
+import type { CalibratedTriple } from "@orchestrator/calibration";
 import { read, update } from "@orchestrator/store-hub";
 import { useCoordinateConversions } from "@lib/coordinate-conversions";
 import { activeController } from "@orchestrator/controller";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
-import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
+import { DisposerBag } from "@orchestrator/session-resources";
 import {
   bindDetections,
   createTrackerTriple,
@@ -28,23 +20,14 @@ import {
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
 import type { PipeBroker } from "@orchestrator/pipe-session";
-import { createRawRecording } from "@orchestrator/raw-recording";
-import {
-  createCaptureHelper,
-  rawTripleShot,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
-import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
+import { captureAndRecord, openTriple, wait } from "@orchestrator/triple-app";
 import { calibrateDrift } from "./contract";
 import { gateOnLock } from "./drift-gate";
 
-// Mirror position is owned by the shared controller holder, not this session
-// (its `pos` stays live under the streaming transport).
 function activeControllerPos(): { left: Point2d; right: Point2d } | null {
-  const c = activeController();
-  return c ? c.pos : null;
+  return activeController()?.pos ?? null;
 }
 
 type Role = "L" | "C" | "R";
@@ -57,34 +40,13 @@ export default function calibrateDriftSession(
 ): ServerSession<typeof calibrateDrift> {
   return defineResourceSession("calibrate-drift", calibrateDrift, (s) => {
     let triple: CalibratedTriple | null = null;
-    // Drift is measured against the raw fovea angle, so this app's conversions
-    // carry no stored drift.
+    // Drift is measured against the raw fovea angle: these conversions carry no stored drift.
     let raw: ReturnType<typeof useCoordinateConversions> | null = null;
-    // Capture: degraded raw-stack over the leased triple.
-    let captureHelper: CaptureHelper | null = null;
-    let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let servo: Servo | null = null;
     let saved: DriftPair = { L: null, R: null };
-
-    // Recording — the raw L/C/R sensor streams (advert-verbatim).
-    const recording = createRawRecording({
-      id: "recorder/calibrate-drift",
-      broker,
-      rawPipes,
-      compress,
-      streams: () =>
-        triple
-          ? {
-              "left-fovea": triple.leases.L.camera,
-              center: triple.leases.C.camera,
-              "right-fovea": triple.leases.R.camera,
-            }
-          : null,
-      finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
-      telemetry: (patch) => s.telemetry(patch),
-    });
+    const media = captureAndRecord("calibrate-drift", s, { broker, rawPipes, compress },
+      "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)");
 
     function angularFromCenter(): Point2d | null {
       if (!triple?.undistort || !trackers) return null;
@@ -143,10 +105,8 @@ export default function calibrateDriftSession(
       s.setState("pidOverrideR", { engaged: restoredR, value: restoredR ? prevR : null });
     }
 
-    // Drawer gain retune (extrinsic's pattern): the servo's gain is fixed at
-    // construction, so a LIVE retune restarts it. Debounced — a slider drag
-    // writes state per tick, and each restart churns the MCU stream. The
-    // activation defers a timer clear so a fire can't land mid-drain.
+    // The servo's gain is fixed at construction, so a retune restarts it, debounced
+    // because a slider drag writes state on every tick.
     let servoRetuneTimer: ReturnType<typeof setTimeout> | null = null;
     function retuneServo(): void {
       if (servoRetuneTimer) clearTimeout(servoRetuneTimer);
@@ -157,10 +117,7 @@ export default function calibrateDriftSession(
       }, 200);
     }
 
-    // Resource-scoped activation: cleanups drain LIFO on idle; leases release
-    // LAST (via scope.use), after the servo/trackers/taps that read them stop.
     async function activateSession(scope: ResourceScope): Promise<void> {
-      // The progress monitor freezes at the step an early-return died on.
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
         { id: "config", label: "Loading drift config" },
@@ -168,32 +125,18 @@ export default function calibrateDriftSession(
         { id: "servo", label: "Starting servo" },
       ]);
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
-      if (!t) return; // no cameras (acquireTriple published fail) or superseded
+      const t = await openTriple(scope, s);
+      if (!t) return;
       monitor.done("lease");
+      media.attach(scope, t);
       triple = t;
       raw = useCoordinateConversions({ ...t.inputs, config: {} });
-      // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
-      scope.defer(
-        registerGraphWiring({
-          roles: {
-            [t.leases.L.camera.serial]: "L",
-            [t.leases.C.camera.serial]: "C",
-            [t.leases.R.camera.serial]: "R",
-          },
-          nodes: [],
-          edges: [],
-        }),
-      );
-      // Finalize an in-flight recording while cameras are still leased (LIFO).
-      scope.defer(async () => void (await recording.stop()));
       scope.defer(() => {
         triple = null;
         raw = null;
       });
       monitor.start("config");
-      const doc = await read<{ drift_l?: Point2d; drift_r?: Point2d }>(t.configPath, {});
-      if (scope.cancelled) return; // frozen at "Loading drift config" (scope cancel)
+      const doc = await wait(scope, read<{ drift_l?: Point2d; drift_r?: Point2d }>(t.configPath, {}));
       saved = { L: doc.drift_l ?? null, R: doc.drift_r ?? null };
       s.telemetry({ saved });
       monitor.done("config");
@@ -207,8 +150,6 @@ export default function calibrateDriftSession(
       });
       const taps = new DisposerBag();
       bindDetections(trackers, taps, publishDetections);
-      // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeFrame).
-      publishSerials(t.leases, taps, s);
       // Publish the triple's config path so the renderer opens the per-triple doc
       // for live marker spacing.
       s.setState("configPath", t.configPath);
@@ -223,49 +164,6 @@ export default function calibrateDriftSession(
         servo = null;
       });
       monitor.done("servo");
-
-      // --- capture -----------------------------------------------------------
-      const capCenterId = nodeId.convert(t.leases.C.camera.serial);
-      const capCenter = broker.connect(capCenterId);
-      scope.defer(() => void broker.disconnect(capCenterId));
-      captureCenter = {
-        shmName: capCenter.shmName,
-        maxBytes: capCenter.spec.maxBytes ?? capCenter.spec.bytesPerFrame,
-        channels: capCenter.spec.channels,
-      };
-      scope.defer(() => {
-        captureCenter = null;
-      });
-      captureHelper = createCaptureHelper({
-        id: nodeId.win("calibrate-drift", "capture"),
-        broker,
-        rawPipes,
-        graphInputs: {
-          left: `camera/${t.leases.L.camera.serial}/raw`,
-          right: `camera/${t.leases.R.camera.serial}/raw`,
-          center: capCenterId,
-        },
-        cameras: () =>
-          triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        centerPipe: () => captureCenter,
-        snapshot: (reset, indexed) =>
-          triple
-            ? rawTripleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                note: "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-      scope.defer(async () => {
-        await captureHelper?.activeCapture;
-        await captureHelper?.stop();
-        captureHelper = null;
-      });
 
       s.telemetry({ ready: true });
 
@@ -284,14 +182,12 @@ export default function calibrateDriftSession(
       }, 200);
       scope.defer(() => clearInterval(timer));
 
-      // LAST defer = FIRST in the LIFO drain: kill a pending gain retune before
-      // anything else — the capture defer awaits mid-drain, and a timer firing
-      // in that window would restart the servo on a session being torn down.
+      // Runs first on drain, so a pending retune cannot restart the servo during teardown.
       scope.defer(() => {
         if (servoRetuneTimer) clearTimeout(servoRetuneTimer);
         servoRetuneTimer = null;
       });
-      monitor.complete(); // spin-up finished — clear the overlay
+      monitor.complete();
     }
 
     return {
@@ -334,43 +230,14 @@ export default function calibrateDriftSession(
           await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
           s.telemetry({ saved });
         },
-        // Capture — forward to the shared helper.
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
-        async startRecording({ path }) {
-          if (captureHelper?.capturing) return false; // exclusivity
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
-        },
+        ...media.commands,
       },
       watch: {
         servoGain() {
-          retuneServo(); // debounced live restart (extrinsic's drawer pattern)
+          retuneServo();
         },
       },
-      busy() {
-        // Drain refusal: don't force-drain mid-record/capture.
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
-      },
+      busy: media.busy,
     };
   });
 }

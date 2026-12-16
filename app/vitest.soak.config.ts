@@ -31,10 +31,10 @@ export default defineConfig({
   test: {
     include: ["test/**/*-soak.ts"],
     environment: "node",
-    // Native core + a real worker + a long recording: keep everything on ONE
-    // process (no pool isolation shenanigans around the .node addon / Worker).
+    // A native soak can call core.cleanup() at the end of its file. Give
+    // each file a fresh process, with one worker to keep resource use stable.
     pool: "forks",
-    poolOptions: { forks: { singleFork: true } },
+    maxWorkers: 1,
     testTimeout: 120_000,
     hookTimeout: 120_000,
   },

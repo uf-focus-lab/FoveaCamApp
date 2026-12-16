@@ -110,7 +110,7 @@ const EVAL = { evalMs: 20 };
 // --- setup --------------------------------------------------------------------
 const pty = C.__serialTestPty();
 const dev = new C.Device(pty.path);
-const sink = C.createMirrorSink(dev, { streamId: 2, bias: 90, dv: 170, nodeId: "controller" });
+const sink = C.createMirrorSink(dev, { bias: 90, dv: 170, nodeId: "controller" });
 const compose = T.createComposeStream({
   name: "win/46/compose",
   initial: { l: { x: 0, y: 0 }, r: { x: 0, y: 0 } },
@@ -336,8 +336,8 @@ const drainTimer = setInterval(drainPty, 10); // keep the pty buffer empty
       if (i > start) {
         const f = cobsDecode(all.subarray(start, i));
         frames++;
-        // header(4) + payload(18) = 22 decoded bytes; op byte at [-18] == 1.
-        if (f.length !== 22 || f[f.length - 18] !== 1) bad++;
+        // Pose: 4 header bytes followed by 8 uint16 channels.
+        if (f.length !== 20) bad++;
       }
       start = i + 1;
     }

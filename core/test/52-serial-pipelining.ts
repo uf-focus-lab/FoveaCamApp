@@ -31,82 +31,9 @@
 // Run UNSANDBOXED: node core/test/52-serial-pipelining.ts
 
 import assert from "node:assert/strict";
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { type AnalogChannels, Device, Protocol } from "core/Controller";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout;
-  return Promise.race([
-    p.finally(() => clearTimeout(timer)),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
-      timer.unref();
-    }),
-  ]);
-}
-
-// --- Sim process wrapper (test 47's, trimmed) ----------------------------------
-
-class Sim {
-  readonly proc: ChildProcessWithoutNullStreams;
-  readonly lines: string[] = [];
-  private waiters: {
-    pred: (line: string) => boolean;
-    resolve: (hit: { line: string; index: number }) => void;
-  }[] = [];
-
-  constructor(binary: string) {
-    this.proc = spawn(binary, ["--loop-us", "50"], { stdio: ["pipe", "pipe", "inherit"] });
-    createInterface({ input: this.proc.stdout }).on("line", (line) => {
-      const index = this.lines.push(line) - 1;
-      this.waiters = this.waiters.filter((w) => {
-        if (!w.pred(line)) return true;
-        w.resolve({ line, index });
-        return false;
-      });
-    });
-  }
-
-  mark(): number {
-    return this.lines.length;
-  }
-
-  waitLine(
-    pred: (line: string) => boolean,
-    from = 0,
-    timeoutMs = 5000,
-    label = "sim line",
-  ): Promise<{ line: string; index: number }> {
-    for (let i = from; i < this.lines.length; i++)
-      if (pred(this.lines[i])) return Promise.resolve({ line: this.lines[i], index: i });
-    return withTimeout(
-      new Promise((resolve) => this.waiters.push({ pred, resolve })),
-      timeoutMs,
-      label,
-    );
-  }
-
-  async ctl(cmd: string): Promise<void> {
-    const from = this.mark();
-    this.proc.stdin.write(cmd + "\n");
-    await this.waitLine((l) => l === `ok ${cmd}`, from, 5000, `ctl(${cmd})`);
-  }
-
-  /** Freeze / thaw the whole simulated MCU (nothing is read or answered while
-   *  stopped — the host's writes pile up in the pty). */
-  freeze(): void {
-    assert(this.proc.kill("SIGSTOP"), "SIGSTOP sim");
-  }
-  thaw(): void {
-    assert(this.proc.kill("SIGCONT"), "SIGCONT sim");
-  }
-}
+import { Sim, sleep, withTimeout, type Cam } from "./support/sim.ts";
 
 /** Format-agnostic left-DAC match: the dual-bus shim may change the word's
  *  command nibble / cs split, but a left word still ends in its 16-bit value. */
@@ -114,13 +41,7 @@ const leftDacEndsWith = (hex4: string) => (l: string) =>
   l.startsWith("dac cs=L") && l.endsWith(hex4);
 const hex4 = (v: number) => v.toString(16).toUpperCase().padStart(4, "0");
 
-const simBinary = fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
-if (!existsSync(simBinary)) {
-  console.error(`fovea-fw-sim not built at ${simBinary} — run: cd test && make build`);
-  process.exit(1);
-}
-
-const sim = new Sim(simBinary);
+const sim = new Sim();
 let device: InstanceType<typeof Device> | null = null;
 let frozen = false;
 
@@ -129,7 +50,7 @@ try {
   device = new Device(ptyLine.line.slice(4));
   const dev = device;
   const version = await withTimeout(dev.verifyVersion(), 5000, "verifyVersion");
-  assert.equal(version.compatible, true, "v2-compatible firmware");
+  assert.equal(version.major, 3);
   const mcuNow = async () =>
     ((await dev.get<BigInt>(Protocol.System.Timestamp)).valueOf() as bigint);
 
@@ -185,8 +106,9 @@ try {
   // --- 2: fire-and-forget never waits behind an awaited request --------------
   {
     await dev.set(Protocol.System.Enable, true);
-    const Z: AnalogChannels = [0x1111, 0x2222, 0x3333, 0x4444];
-    await dev.set(Protocol.Command.MirrorStream, { op: "CREATE", id: 1, left: Z, right: Z });
+    const bias = Protocol.Limits.NEUTRAL_BIAS;
+    const Z: AnalogChannels = [bias, bias, bias, bias];
+    await dev.set(Protocol.Command.Pose, { left: Z, right: Z });
 
     // (a) A GET stuck unanswered (device frozen) does not hold back a seq-0
     // UPDATE: fireAndForget returns synchronously and the frame is on the
@@ -199,10 +121,7 @@ try {
     const get = dev.get(Protocol.System.Info).then(() => (getDone = true));
     const tx0 = dev.stats.txPackets;
     const V = 0x6a6a;
-    dev.fireAndForget(Protocol.Command.MirrorStream, {
-      op: "UPDATE",
-      id: 1,
-      left: [V, 0x2222, 0x3333, 0x4444],
+    dev.fireAndForget(Protocol.Command.Pose, { left: [V, 2 * bias - V, bias, bias],
       right: Z,
     });
     assert.equal(dev.stats.txPackets, tx0 + 1, "seq-0 UPDATE written immediately");
@@ -218,11 +137,10 @@ try {
     // FIN.
     await sim.ctl("strobe L 500 60000");
     await sim.ctl("strobe R 700 60000");
-    const frame = dev.get(Protocol.Command.Frame, {
-      stream: 1,
+    const frame = dev.set(Protocol.Command.Capture, {
       cameras: ["L", "R"],
-      pulse: 58000,
-      settle_time: 0,
+      pulseUs: 58000,
+      settleUs: 0,
     });
     let finDone = false;
     void frame.then(() => (finDone = true));
@@ -230,10 +148,7 @@ try {
     const m2 = sim.mark();
     const train = [0x7a01, 0x7a02, 0x7a03, 0x7a04, 0x7a05];
     for (const v of train) {
-      dev.fireAndForget(Protocol.Command.MirrorStream, {
-        op: "UPDATE",
-        id: 1,
-        left: [v, 0x2222, 0x3333, 0x4444],
+      dev.fireAndForget(Protocol.Command.Pose, { left: [v, 2 * bias - v, bias, bias],
         right: Z,
       });
       await sleep(3);
@@ -259,14 +174,8 @@ try {
     const order: number[] = [];
     let queuedPeak = 0;
     for (let i = 0; i < 20000 && queuedPeak === 0; i++) {
-      const v = (i % 4000) + 1;
       const r = dev
-        .set(Protocol.Command.MirrorStream, {
-          op: "UPDATE",
-          id: 1,
-          left: [v, v, v, v],
-          right: [v, v, v, v],
-        })
+         .get(Protocol.System.Timestamp)
         .then(() => order.push(i));
       reqs.push(r);
       if (i % 64 === 63) queuedPeak = dev.stats.txQueuedBytes;
@@ -299,11 +208,11 @@ try {
     const order: number[] = [];
     const reqs: Promise<unknown>[] = [];
     for (let i = 0; i < N; i++) {
-      const r = dev.set(Protocol.Command.MirrorStream, {
-        op: "UPDATE",
-        id: 1,
-        left: [i & 0xffff, 1, 2, 3],
-        right: [3, 2, 1, 0],
+      const bias = Protocol.Limits.NEUTRAL_BIAS;
+      const v = i % bias;
+      const r = dev.set(Protocol.Command.Pose, {
+        left: [v, 2 * bias - v, bias, bias],
+        right: [bias, bias, bias, bias],
       });
       assert.equal(typeof (r as Promise<unknown>)?.then, "function", `request ${i} returned a promise`);
       reqs.push(r.then(() => order.push(i)));

@@ -50,25 +50,21 @@ public:
   inline void write(uint8_t val) const {
     static_assert(Mode == OUTPUT || Mode == OUTPUT_OPENDRAIN,
                   "Pin::write: Pin not configured as output");
-    VERB("digitalWrite(%u, %u)", number, val);
     digitalWrite(number, val);
   }
   inline void freq(float freq) const {
     static_assert(Mode == OUTPUT || Mode == OUTPUT_OPENDRAIN,
                   "Pin::freq: Pin not configured as output");
-    VERB("analogWriteFrequency(%u, %f)", number, freq * 60.0f);
     analogWriteFrequency(number, freq * 60.0f); // Teensy uses 60x frequency
   }
   inline void tone(uint8_t duty_cycle = 128) const {
     static_assert(Mode == OUTPUT || Mode == OUTPUT_OPENDRAIN,
                   "Pin::tone: Pin not configured as output");
-    VERB("analogWrite(%u, %u)", number, duty_cycle);
     analogWrite(number, duty_cycle);
   }
   inline void noTone() const {
     static_assert(Mode == OUTPUT || Mode == OUTPUT_OPENDRAIN,
                   "Pin::noTone: Pin not configured as output");
-    VERB("analogWrite(%u, %u)", number, 0);
     analogWrite(number, 0);
   }
 };

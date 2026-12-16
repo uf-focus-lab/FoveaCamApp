@@ -4,11 +4,10 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// TeleCanvas shared contract. Pure data — Vue-free AND Node-free — so every consumer can
-// load it (renderer, the typed IPC bridge, the main-side host manager). Two modes
-// (config tele_canvas_mode): `client` (default — PUT the merged projection SVG to a remote
-// TeleCanvas server URL) and `host` (spin up the published `telecanvas` package server in a
-// utilityProcess; the push path just targets 127.0.0.1:<port>).
+// TeleCanvas shared contract, Vue-free and Node-free. Two modes (config
+// tele_canvas_mode): `client` (default) PUTs the merged projection SVG to a remote
+// TeleCanvas server URL; `host` runs the `telecanvas` package server in a utilityProcess
+// and the push targets 127.0.0.1:<port>.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#telecanvas
 
 export type TeleCanvasMode = "client" | "host";
@@ -43,14 +42,8 @@ export const IDLE_TELECANVAS_STATUS: TeleCanvasStatus = {
   error: null,
 };
 
-/** The full PUSH-TARGET config an app window's `Pusher` needs to know WHERE to
- *  PUT its merged projection SVG — the {mode, url, port} triple. This is
- *  broadcast by MAIN (the single always-alive process) to EVERY window on every
- *  change, so an app window learns a settings edit made in a DIFFERENT
- *  orchestrator instance (disposable-orchestrator: each app + the settings
- *  window run their own instance, so the per-instance `["config"]` store-hub
- *  broadcast does NOT cross instances — main is the cross-instance authority,
- *  exactly as it already is for the host process lifecycle + status). */
+/** Where an app window's `Pusher` PUTs the merged projection SVG. MAIN derives it
+ *  from the config document and broadcasts it to every window. */
 export interface TeleCanvasTarget {
   mode: TeleCanvasMode;
   /** The client-mode remote server URL (empty = disabled). */
@@ -59,12 +52,25 @@ export interface TeleCanvasTarget {
   port: number;
 }
 
-/** The pre-nudge default push target (client mode, disabled). */
+/** The default push target (client mode, disabled). */
 export const IDLE_TELECANVAS_TARGET: TeleCanvasTarget = {
   mode: "client",
   url: "",
   port: DEFAULT_TELECANVAS_PORT,
 };
+
+/** The push target a config document selects. */
+export function teleCanvasTargetOf(config: {
+  tele_canvas_mode?: TeleCanvasMode;
+  tele_canvas_url?: string;
+  tele_canvas_port?: number;
+} | undefined): TeleCanvasTarget {
+  return {
+    mode: config?.tele_canvas_mode === "host" ? "host" : "client",
+    url: typeof config?.tele_canvas_url === "string" ? config.tele_canvas_url : "",
+    port: Number(config?.tele_canvas_port) || DEFAULT_TELECANVAS_PORT,
+  };
+}
 
 /** Resolve the active PUT target URL for a push-target config, or `""` when
  *  disabled (client mode with no URL). Pure + shared so the app-window `Pusher`

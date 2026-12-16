@@ -12,6 +12,7 @@
 // spec: docs/spec/orchestration/pipes.md#heatmap-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { createBrick, frameSpec, type Brick } from "./brick.js";
 
 /** Reactive normalization bounds — an absent field auto-normalizes from that
  *  frame's own min/max. */
@@ -35,16 +36,11 @@ export interface HeatmapPipeOptions {
   maxHeight: number;
 }
 
-export interface HeatmapHandle {
-  readonly pipeId: string;
+export interface HeatmapHandle extends Brick {
   /** Reactively retune the normalization (applied on the next frame). */
   retune(params: HeatmapParams): void;
-  /** Detach the producer + un-advertise (consumers see CLOSED). */
-  retire(): void;
 }
 
-/** Advertise the RGBA8 pipe + attach the heatmap brick chained on
- *  `sourcePipeId`. Advertise BEFORE attach. */
 export function createHeatmapPipe(
   seam: HeatmapPipeSeam,
   sourcePipeId: string,
@@ -52,28 +48,11 @@ export function createHeatmapPipe(
   opts: HeatmapPipeOptions,
 ): HeatmapHandle {
   const { maxWidth, maxHeight } = opts;
-  const channels = 4;
-  seam.advertise({
-    id: pipeId,
-    pixelFormat: "RGBA8",
-    dtype: "U8",
-    width: maxWidth,
-    height: maxHeight,
-    channels,
-    stride: maxWidth * channels,
-    bytesPerFrame: maxWidth * maxHeight * channels,
-    ringDepth: 4,
-    maxWidth,
-    maxHeight,
-    maxBytes: maxWidth * maxHeight * channels,
-  });
-  seam.attach(sourcePipeId, pipeId, opts.params ?? {});
-  return {
-    pipeId,
-    retune: (p) => seam.retune(pipeId, p),
-    retire: () => {
-      seam.detach(pipeId);
-      seam.unadvertise(pipeId);
-    },
-  };
+  const brick = createBrick(
+    seam,
+    frameSpec(pipeId, maxWidth, maxHeight, { max: { width: maxWidth, height: maxHeight } }),
+    () => seam.attach(sourcePipeId, pipeId, opts.params ?? {}),
+    () => seam.detach(pipeId),
+  );
+  return { ...brick, retune: (p) => seam.retune(pipeId, p) };
 }

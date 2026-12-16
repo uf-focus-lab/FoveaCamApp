@@ -547,7 +547,7 @@ export default function mirrorLinkSession(
         const aim = { target_angle: { ...targetAngle }, held_dof: structuredClone(heldDof()),
             baseline_mm: s.state.baseline, eye_trim_rad: structuredClone(eyeTrim) };
         const waveformKey = JSON.stringify([eyeScanWaveformKey(profile), aim,
-            c?.uniformTrajectoryCapable ?? false, c?.terminalTrajectoryCapable ?? false, c?.trajectoryBiasVolts, c?.trajectoryVoltageLimit ?? c?.dv ?? DEFAULT_DV]);
+            c != null, c?.trajectoryBiasVolts, c?.trajectoryVoltageLimit ?? c?.dv ?? DEFAULT_DV]);
         const key = JSON.stringify([waveformKey, profile, pulse]);
         const cached = compiledScans[side];
         if (cached?.key === key) return cached.built;
@@ -555,7 +555,7 @@ export default function mirrorLinkSession(
         if (!waveform) {
             waveform = compileEyeScanWaveform(side, profile, offset => {
                 const v = voltsFor(anglesAt(offset)); return { left: v.l, right: v.r };
-            }, { uniform: c?.uniformTrajectoryCapable, terminalEndpoint: c?.terminalTrajectoryCapable, voltageLimit: c?.trajectoryVoltageLimit ?? c?.dv ?? DEFAULT_DV });
+            }, { uniform: c != null, terminalEndpoint: c != null, voltageLimit: c?.trajectoryVoltageLimit ?? c?.dv ?? DEFAULT_DV });
             compiledWaveforms[side] = { key: waveformKey, waveform };
         }
         const built = assembleEyeScan(side, profile, waveform, pulse);
@@ -569,7 +569,7 @@ export default function mirrorLinkSession(
      *  inside its slope (clamped), so the drawn windows are the APPLIED ones. */
     function appliedWindowPx(px: (o: Point2d) => Point2d): Point2d[][] {
         const markers = scanMarkers().markers;
-        return profileWindowPaths(s.state.scan_profiles.L, markers, SCAN_PATH_SAMPLES, appliedScans.L?.compilation.resetDurationUs ?? (activeController()?.terminalTrajectoryCapable ? 0 : 1)).map((seg) => seg.map((o) => px(invertOffset(o, s.state.scan_invert))));
+        return profileWindowPaths(s.state.scan_profiles.L, markers, SCAN_PATH_SAMPLES, appliedScans.L?.compilation.resetDurationUs ?? (activeController()?.connected ? 0 : 1)).map((seg) => seg.map((o) => px(invertOffset(o, s.state.scan_invert))));
     }
 
     /** The applied Timed exposure moved (arm, retime, disarm) without a
@@ -655,7 +655,7 @@ export default function mirrorLinkSession(
         overrun: boolean;
     } {
         const p = s.state.scan_profiles.L;
-        const resetDurationUs = appliedScans.L?.compilation.resetDurationUs ?? (activeController()?.terminalTrajectoryCapable ? 0 : 1);
+        const resetDurationUs = appliedScans.L?.compilation.resetDurationUs ?? (activeController()?.connected ? 0 : 1);
         const d = scanDefinition(p, resetDurationUs);
         const raw = profileWindowMarkers(p, resetDurationUs);
         const timing = splitTiming.L;
@@ -1171,10 +1171,6 @@ export default function mirrorLinkSession(
         }
         if (!c) {
             publishScanBlocked("no controller connected", "refused");
-            return false;
-        }
-        if (!c.v23Capable) {
-            publishScanBlocked("controller firmware >= 2.3.0 required", "refused");
             return false;
         }
         if (!c.clockCalibrated) {
@@ -2975,7 +2971,7 @@ export default function mirrorLinkSession(
     // --- actuation (spec §actuation) ---------------------------------------
 
     let lastVoltEmit = 0;
-    let lastActuateMs = 0;
+    const lastActuateMs = 0;
     const actuateMsStats = new RollingStats(0.9, 2, "ms");
     /** Pacer tick INTERVAL: the 1 ms loop slews the idle pose, so any stall on
      *  the orchestrator loop (an allocation, a synchronous native call) is an
@@ -3288,9 +3284,6 @@ export default function mirrorLinkSession(
       // edge would synthesize a phantom placeholder in the profiler.
       posInput = controllerNode().openPosition("mirror-link", {
         initial: { left: { ...volts.L }, right: { ...volts.R } },
-        onApplied: (_v, actuateMs) => {
-          lastActuateMs = actuateMs;
-        },
       });
       scope.defer(() => {
         // (3) After both below: nothing reads the triple any more.

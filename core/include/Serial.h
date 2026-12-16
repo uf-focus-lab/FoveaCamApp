@@ -25,5 +25,5 @@ std::ptrdiff_t SerialRead(SerialDescriptor fd, void *data, size_t bytes,
 void SerialProgress(SerialDescriptor fd);
 int SerialOutq(SerialDescriptor fd);
 void SerialCancel(SerialDescriptor fd);
-void SerialClose(SerialDescriptor fd);
 #endif
+void SerialClose(SerialDescriptor fd);

@@ -12,7 +12,7 @@
 // Drives THREE consumers at once on one fake camera:
 //   - the ConverterStream (camera → BGRA pipe, read via the reader addon),
 //   - the marker `detector.stream` (native detection stream), and
-//   - the KcfTrackerStream (createTracker).
+//   - the KcfTrackerStream (createChainedTracker).
 // Then tears down IN ORDER — stop the loops → detach the converter → release the
 // tracker/detector/camera CoreObjects — which drops every Arv::Stream/Camera
 // RefCount reference and joins every thread, so the process EXITS NATURALLY
@@ -24,7 +24,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, Vision, Tracker, __origin__ } from "core";
+import { Testing, Aravis, Pipe, Vision, Tracker, __origin__ } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -36,7 +36,7 @@ const reader = require(join(dirname(__origin__), `${prefix}-shm-reader.node`)) a
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P = Pipe as any, A = Aravis as any, V = Vision as any, T = Tracker as any;
 
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 const [height, width] = (await camera.grab(2_000_000)).raw.shape as [number, number];
 
@@ -46,7 +46,7 @@ let stop = false, converterFrames = 0, detectorTicks = 0, kcfResults = 0;
 const pipeId = "fan:pipe";
 const bytes = width * height * 4;
 P.advertise({ id: pipeId, pixelFormat: "BGRA8", dtype: "U8", width, height, channels: 4, stride: width * 4, bytesPerFrame: bytes, ringDepth: 4 });
-A.attachCameraPipe(camera, pipeId);
+A.attachBrick("convert", pipeId, { camera });
 const rh = reader.open(P.connect(pipeId).shmName);
 const dest = new ArrayBuffer(bytes);
 const converterLoop = (async () => {
@@ -68,7 +68,7 @@ const detectorLoop = (async () => {
 })();
 
 // --- consumer 3: KCF tracker thread ----------------------------------
-const tracker = T.createTracker(camera);
+const tracker = T.createChainedTracker(pipeId);
 tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 const kcfLoop = (async () => {
   for await (const _r of tracker as AsyncIterable<unknown>) {
@@ -89,7 +89,7 @@ stop = true;
 await Promise.race([Promise.allSettled([converterLoop, detectorLoop, kcfLoop]), sleep(3000)]);
 reader.close(rh);
 P.disconnect(pipeId);
-A.detachCameraPipe(pipeId); // drops the ConverterStream (join) + its Arv::Stream ref
+A.detachBrick(pipeId); // drops the ConverterStream (join) + its Arv::Stream ref
 P.close(pipeId);
 P.drop(pipeId);
 tracker.release(); // drops KcfTrackerStream (join) + its Arv::Stream ref

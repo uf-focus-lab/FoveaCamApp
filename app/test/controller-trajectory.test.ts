@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Mutated per test BEFORE constructing the Controller (vitest allowlists the
 // `mock` prefix inside the hoisted factory).
-const mockFirmware = { major: 2, minor: 2, patch: 0 };
+const mockFirmware = { major: 3, minor: 0, patch: 0 };
 const mockCalls: Array<{ kind: "set" | "ff"; prop: string; arg: any }> = [];
 const mockPush: { cb: ((f: unknown) => void) | null; binds: number } = {
   cb: null,
@@ -26,21 +26,23 @@ const mockOps: {
   delayMs: Record<string, number>;
 } = { reject: [], delayMs: {} };
 
-vi.mock("core/Controller", () => {
+vi.mock("core/Controller", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("core/Controller")>();
   class FakeDevice {
     connected = true;
-    v2Capable = true;
     stats = {};
     constructor(_path: string) {
       void _path;
     }
     verifyVersion = vi.fn(async () => ({ ...mockFirmware, compatible: true }));
+    onClosed = vi.fn();
     release = vi.fn();
-    get = vi.fn(async () => undefined);
+    get = vi.fn(async () => ({ enabled: false, owner: 0, run: 0, lastDisarm: 0 }));
     fireAndForget = vi.fn((prop: string, arg: unknown) => {
       mockCalls.push({ kind: "ff", prop, arg });
     });
     onPush = vi.fn((prop: string, cb: (f: unknown) => void) => {
+      if (prop === "State") return;
       expect(prop).toBe("TrajectoryFrame");
       mockPush.cb = cb;
       mockPush.binds++;
@@ -78,7 +80,9 @@ vi.mock("core/Controller", () => {
     });
   }
   const Protocol = {
+    ...actual.Protocol,
     System: {
+      State: "State",
       Enable: "Enable",
       Info: "Info",
       Version: "Version",
@@ -87,7 +91,7 @@ vi.mock("core/Controller", () => {
     },
     Config: { Log: "Log", LPF: "LPF", Bias: "Bias" },
     Command: {
-      Actuate: "Actuate",
+      Pose: "Pose",
       Trigger: "Trigger",
       MirrorStream: "MirrorStream",
       Schedule: "Schedule",
@@ -120,7 +124,7 @@ const DV = 170;
 const P0 = { x: 0, y: 0 };
 
 async function makeController(
-  fw = { major: 2, minor: 2, patch: 0 },
+  fw = { major: 3, minor: 0, patch: 0 },
 ): Promise<Controller> {
   Object.assign(mockFirmware, fw);
   const ctrl = new Controller({ path: "/dev/fake-controller" } as never);
@@ -132,6 +136,7 @@ async function makeController(
 function spec(n: number, periodUs = 20_000): TrajectorySpec {
   return {
     periodUs,
+    leftOnly: true,
     samples: Array.from({ length: n }, (_, i) => ({
       tOffsetUs: i * Math.floor(periodUs / n),
       left: { x: i, y: -i },
@@ -204,10 +209,11 @@ describe("v2.2.0 pure helpers", () => {
       /periodUs/,
     );
     expect(() =>
-      validateTrajectorySpec({ periodUs: 100, samples: [] }),
+      validateTrajectorySpec({ periodUs: 100, samples: [], leftOnly: true }),
     ).toThrow(/at least one/);
     expect(() =>
       validateTrajectorySpec({
+        leftOnly: true,
         periodUs: 100,
         samples: [
           { tOffsetUs: 10, left: P0, right: P0 },
@@ -217,6 +223,7 @@ describe("v2.2.0 pure helpers", () => {
     ).toThrow(/strictly increasing/);
     expect(() =>
       validateTrajectorySpec({
+        leftOnly: true,
         periodUs: 100,
         samples: [{ tOffsetUs: 101, left: P0, right: P0 }],
       }),
@@ -249,15 +256,13 @@ describe("StreamHandle.update", () => {
 
   it("update() reports whether it reached the wire; force bypasses the gate", async () => {
     ctrl = await makeController();
-    const stream = await ctrl.createStream({ left: P0, right: P0 });
+    await ctrl.enable();
     mockCalls.length = 0;
     const pos = { left: { x: 1, y: 1 }, right: P0 };
-    // The gate's min-interval is anchored at CREATE: pace past it.
-    await new Promise((r) => setTimeout(r, 2));
-    expect(stream.update(pos)).toBe(true);
-    expect(stream.update(pos)).toBe(false); // deduped
-    expect(stream.update(pos, { force: true })).toBe(true); // re-asserted anyway
-    expect(mockCalls.filter((c) => c.prop === "MirrorStream")).toHaveLength(2);
+    expect(ctrl.updatePose(pos, true)).toBe(true);
+    expect(ctrl.updatePose(pos)).toBe(false);
+    expect(ctrl.updatePose(pos, true)).toBe(true);
+    expect(mockCalls.filter((c) => c.prop === "Pose")).toHaveLength(2);
   });
 });
 
@@ -278,19 +283,11 @@ describe("Controller.uploadTrajectory (CMD_TRAJECTORY)", () => {
     setHostClock(() => process.hrtime.bigint());
   });
 
-  it("gates independent lanes on firmware 2.3 while synchronized uploads stay compatible", async () => {
-    ctrl = await makeController();
-    expect(ctrl.v23Capable).toBe(false);
-    await expect(ctrl.uploadTrajectory({...spec(2), leftOnly: true})).rejects.toThrow(/firmware >= 2\.3\.0/);
-    expect(trajectoryOps()).toEqual([]);
-    await ctrl.uploadTrajectory(spec(2));
-    expect(trajectoryOps()).toContain("COMMIT");
-  });
+
 
   it("serializes per-eye BEGIN lane flags on firmware 2.3", async () => {
-    ctrl = await makeController({major: 2, minor: 3, patch: 0});
-    expect(ctrl.v23Capable).toBe(true);
-    await ctrl.uploadTrajectory({...spec(2), rightOnly: true});
+    ctrl = await makeController();
+    await ctrl.uploadTrajectory({...spec(2), leftOnly: false, rightOnly: true});
     const begin = mockCalls.find(c => c.prop === "Trajectory" && c.arg.op === "BEGIN");
     expect(begin?.arg).toMatchObject({right_only: true});
     await expect(ctrl.uploadTrajectory({...spec(2), leftOnly: true, rightOnly: true})).rejects.toThrow(/exactly one/);
@@ -314,6 +311,7 @@ describe("Controller.uploadTrajectory (CMD_TRAJECTORY)", () => {
       op: "BEGIN",
       id: 0,
       sample_count: 25,
+      left_only: true,
       period: 20_000,
       step: false,
     });
@@ -498,11 +496,21 @@ describe("Controller.uploadTrajectory (CMD_TRAJECTORY)", () => {
       ctrl.uploadTrajectory({ periodUs: 10, samples: [] }),
     ).rejects.toThrow();
     expect(mockCalls).toHaveLength(0);
-    ctrl.release();
 
-    ctrl = await makeController({ major: 2, minor: 1, patch: 9 });
-    await expect(ctrl.uploadTrajectory(spec(2))).rejects.toThrow(/2\.2\.0/);
-    expect(mockCalls).toHaveLength(0);
+  });
+
+  it("clears ids after disarm and prevents a retiring handle from deleting a replacement", async () => {
+    ctrl = await makeController();
+    const old = await ctrl.uploadTrajectory(spec(2));
+    await ctrl.disable();
+    const current = await ctrl.uploadTrajectory(spec(2));
+    expect(current.id).toBe(old.id);
+    await expect(old.start()).rejects.toThrow(/disarmed/);
+    mockCalls.length = 0;
+    await old.dispose();
+    expect(trajectoryOps()).toEqual([]);
+    await current.start();
+    expect(trajectoryOps()).toEqual(["START"]);
   });
 
   it("DELETEs a partial table and frees the id when a chunk is REJected", async () => {
@@ -611,14 +619,13 @@ describe("compact uniform per-eye trajectories (2.4)", () => {
   it("validates rounded odd-period grid and bounded compact capacity", () => {
     expect(() => validateTrajectorySpec(uniform(2048))).not.toThrow();
     expect(() => validateTrajectorySpec(uniform(2049))).toThrow(/2048/);
-    expect(() => validateTrajectorySpec({...uniform(), leftOnly: false})).toThrow(/one eye/);
+    expect(() => validateTrajectorySpec({...uniform(), leftOnly: false})).toThrow(/exactly one/);
     const wrong = uniform(); wrong.samples[1].tOffsetUs++;
     expect(() => validateTrajectorySpec(wrong)).toThrow(/round/);
     expect(() => validateTrajectorySpec({...uniform(), periodUs: 30})).toThrow(/unique/);
   });
   it("uploads one-eye8-byte samples in30-point chunks and preserves markers", async () => {
     const ctrl = await makeController({major: 2, minor: 4, patch: 0});
-    expect(ctrl.uniformTrajectoryCapable).toBe(true);
     const h = await ctrl.uploadTrajectory(uniform());
     expect(trajectoryOps()).toEqual(["BEGIN_UNIFORM", "DATA_UNIFORM", "DATA_UNIFORM", "MARK", "COMMIT"]);
     const data = mockCalls.filter(c => c.arg.op === "DATA_UNIFORM");
@@ -627,12 +634,7 @@ describe("compact uniform per-eye trajectories (2.4)", () => {
     expect(mockCalls.find(c => c.arg.op === "MARK")?.arg.pulse).toBe(10000);
     await h.dispose();
   });
-  it("refuses compact format on old firmware before writing BEGIN", async () => {
-    const ctrl = await makeController({major: 2, minor: 3, patch: 0});
-    expect(ctrl.uniformTrajectoryCapable).toBe(false);
-    await expect(ctrl.uploadTrajectory(uniform())).rejects.toThrow(/2.4.0/);
-    expect(trajectoryOps()).toEqual([]);
-  });
+
 });
 
 describe("one-sided terminal trajectory endpoints (2.5)", () => {
@@ -651,15 +653,9 @@ describe("one-sided terminal trajectory endpoints (2.5)", () => {
     expect(() => validateTrajectorySpec(interior)).toThrow(/final timestamped/);
     expect(() => validateTrajectorySpec({...terminal(),uniform:true})).toThrow(/round/);
   });
-  it("gates upload before any table packets on older firmware", async () => {
-    const ctrl = await makeController({major:2,minor:4,patch:0});
-    expect(ctrl.terminalTrajectoryCapable).toBe(false);
-    await expect(ctrl.uploadTrajectory(terminal())).rejects.toThrow(/2.5.0/);
-    expect(trajectoryOps()).toEqual([]);
-  });
+
   it("keeps the wire layout and final timestamp on capable firmware", async () => {
-    const ctrl = await makeController({major:2,minor:5,patch:0});
-    expect(ctrl.terminalTrajectoryCapable).toBe(true);
+    const ctrl = await makeController();
     const h=await ctrl.uploadTrajectory(terminal());
     expect(trajectoryOps()).toEqual(["BEGIN","DATA","MARK","COMMIT"]);
     const data=mockCalls.find(c=>c.arg.op==="DATA")!.arg;

@@ -30,11 +30,12 @@
 //      natural exit 0.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/32-compress-pipe.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { inflateSync } from "node:zlib";
-import { Aravis, Pipe, Topology, __origin__, cleanup } from "core";
+import { Testing, Aravis, Pipe, Topology, __origin__, cleanup } from "core";
 
 type ReaderHandle = object;
 type Meta = { deviceTimestamp?: bigint; systemTimestamp?: bigint };
@@ -69,33 +70,7 @@ const P = Pipe as unknown as {
   drop(id: string): void;
   list(): Array<{ id: string; spec: { pixelFormat: string } }>;
 };
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachRaw12pPipe(camera: unknown, pipeId: string): boolean;
-  detachRaw12pPipe(pipeId: string): boolean;
-  attachCompressPipe(
-    sourcePipeId: string,
-    pipeId: string,
-    options?: { level?: number },
-  ): boolean;
-  detachCompressPipe(pipeId: string): boolean;
-  compressProbeAll(): Record<
-    string,
-    { name: string; inputs: { frame: { count: number } } }
-  >;
-  Camera: {
-    list(): Promise<
-      Array<{
-        serial?: string;
-        grab(t: number): Promise<{
-          raw: { shape: number[]; channels?: number; BYTES_PER_ELEMENT: number };
-          release?(): void;
-        }>;
-        release?(): void;
-      }>
-    >;
-  };
-};
+const A = Aravis;
 const T = Topology as unknown as {
   report(): Array<{
     id: string;
@@ -112,10 +87,15 @@ const isGone = (r: SeqResult): r is Gone =>
   typeof r === "object" && r !== null && (r as Gone).gone === true;
 
 // --- fake-camera raw12p geometry (probe one frame) ---------------------------
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const cams = await A.Camera.list();
 assert(cams.length > 0, "fake camera enumerated");
 const camera = cams[0]!;
+const unpacked = process.env.FOVEA_TEST_UNPACKED_RAW === "1";
+if (unpacked) camera.pixel_format = "Mono16";
+const kind = unpacked ? "raw" : "raw12p";
+const pixelFormat = unpacked ? "Mono16" : "Mono8";
+const dtype = unpacked ? "U16" : "U8";
 const probe = await camera.grab(2_000_000);
 const [H, W] = probe.raw.shape as [number, number];
 const CH = probe.raw.channels ?? (probe.raw.shape.length === 3 ? probe.raw.shape[2]! : 1);
@@ -126,31 +106,32 @@ const rowBytes = W * CH * BPE;
 const rows = H;
 
 // --- pipes: a raw12p SOURCE (packed tap) + a `/zlib` COMPRESS output ----------
-const SRC = "test/compress/raw12p";
+const SRC = `test/compress/${kind}`;
 const OUT = "test/compress/out";
 // Worst-case compressed size ≈ srcLen + srcLen/1000 + tens of bytes; generous so
 // a near-incompressible frame never trips offer()'s cap.
 const OUT_MAX = bytesPerFrame + Math.ceil(bytesPerFrame / 1000) + 128;
 const N = 5;
 
-P.advertise({
+const sourceSpec = {
   id: SRC,
-  pixelFormat: "Mono8", // opaque label (fake wire format); packing is byte-copy
-  dtype: "U8",
+  pixelFormat,
+  dtype,
   width: W,
   height: H,
   channels: 1,
   stride: rowBytes,
   bytesPerFrame,
-  maxWidth: rowBytes,
+  maxWidth: unpacked ? W : rowBytes,
   maxHeight: rows,
   maxBytes: bytesPerFrame,
   ringDepth: 16,
-});
+};
+P.advertise(sourceSpec);
 P.advertise({
   id: OUT,
-  pixelFormat: "Mono8/zlib",
-  dtype: "U8",
+  pixelFormat: `${pixelFormat}/zlib`,
+  dtype,
   width: W,
   height: H,
   channels: 1,
@@ -158,20 +139,36 @@ P.advertise({
   bytesPerFrame,
   // Compress forwards the SOURCE packed dims (width=rowBytes, height=rows), so
   // the output slot must admit that footprint (offer() guards width>maxWidth).
-  maxWidth: rowBytes,
+  maxWidth: unpacked ? W : rowBytes,
   maxHeight: rows,
   maxBytes: OUT_MAX,
   ringDepth: 16,
 });
 
-assert.equal(A.attachRaw12pPipe(camera, SRC), true, "attachRaw12pPipe succeeds");
-assert.equal(A.attachCompressPipe(SRC, OUT, { level: -1 }), true,
+assert.equal(A.attachBrick(kind, SRC, { camera }), true, "attachRaw12pPipe succeeds");
+assert.equal(A.attachBrick("compress", OUT, { inputs: [SRC], params: { level: -1 } }), true,
   "attachCompressPipe succeeds");
+
+// A second camera subscriber must not make this disconnected brick look live.
+const ACTIVE = "test/compress/active-camera";
+P.advertise({ ...sourceSpec, id: ACTIVE });
+A.attachBrick(kind, ACTIVE, { camera });
+P.connect(ACTIVE);
+try {
+  const until = Date.now() + 3000;
+  while ((brickStats(ACTIVE)?.outputs.shm.count ?? 0) === 0) {
+    assert.ok(Date.now() < until, "other camera subscriber published");
+    await sleep(10);
+  }
+  assert.equal(Topology.report().find((p) => p.id === SRC)?.state, "parked");
+} finally {
+  P.drop(ACTIVE);
+}
 
 // --- 1: consumer-gated — source + runner idle until the OUTPUT is connected ---
 {
   await sleep(200); // a live tap/runner would ingest many frames here
-  const probe = A.compressProbeAll()[OUT];
+  const probe = brickStats(OUT);
   assert(probe, "compress pipe present in compressProbeAll while attached");
   assert.equal(probe.inputs.frame.count, 0, "runner parked → 0 frames ingested");
   console.log("32-compress: consumer-gated (parked → 0 frames) OK.");
@@ -209,7 +206,7 @@ const readOut = async (want: number): Promise<Ok> => {
 {
   // Collect raw12p source frames by deviceTimestamp as they arrive (FIFO), so we
   // can byte-verify each compressed output against its exact source bytes.
-  const srcByTs = new Map<string, Buffer>();
+  const srcByTs = new Map<string, { bytes: Buffer; systemTimestamp?: bigint }>();
   let srcWant = 1;
   const drainSrc = () => {
     for (let i = 0; i < 64; i++) {
@@ -217,8 +214,14 @@ const readOut = async (want: number): Promise<Ok> => {
       if (isGone(r)) { srcWant = Number(r.oldestSeq); continue; }
       if (!isOk(r)) break;
       const ts = r.meta.deviceTimestamp;
-      if (typeof ts === "bigint")
-        srcByTs.set(ts.toString(), Buffer.from(outByteCopy(srcDst, r.width * r.height)));
+      if (typeof ts === "bigint") {
+        const activeBytes = r.width * r.height * (unpacked ? CH * BPE : 1);
+        assert.equal(activeBytes, bytesPerFrame, "source active byte count");
+        srcByTs.set(ts.toString(), {
+          bytes: Buffer.from(new Uint8Array(srcDst, 0, activeBytes)),
+          systemTimestamp: r.meta.systemTimestamp,
+        });
+      }
       srcWant += 1;
     }
   };
@@ -226,7 +229,7 @@ const readOut = async (want: number): Promise<Ok> => {
   let matched = 0;
   for (let want = 1; want <= N; want++) {
     const r = await readOut(want);
-    assert.equal(r.width, rowBytes, "forwarded source width (packed row bytes)");
+    assert.equal(r.width, unpacked ? W : rowBytes, "forwarded source width");
     assert.equal(r.height, rows, "forwarded source height (packed rows)");
     assert(typeof r.bytes === "number" && r.bytes > 0, "okResult.bytes = blob length");
     const blob = Buffer.from(outDst, 0, r.bytes!);
@@ -237,28 +240,23 @@ const readOut = async (want: number): Promise<Ok> => {
     drainSrc();
     const ts = r.meta.deviceTimestamp;
     if (typeof ts === "bigint") {
-      const srcBytes = srcByTs.get(ts.toString());
-      if (srcBytes) {
-        assert(plain.equals(srcBytes),
-          `frame ${want} byte-identical to the raw12p source frame`);
+      const source = srcByTs.get(ts.toString());
+      if (source) {
+        assert(plain.equals(source.bytes), `frame ${want} matches the source bytes`);
+        assert.equal(r.meta.systemTimestamp, source.systemTimestamp, "forwarded source system time");
         matched++;
       }
     }
   }
-  assert(matched >= 1, `at least one output frame byte-verified vs the raw12p ring (matched=${matched})`);
-  console.log(`32-compress: round-trip byte-identity over ${N} frames via the raw12p tap (${matched} byte-verified) OK.`);
-}
-
-// A tight copy of the first `len` bytes of an ArrayBuffer (raw12p active bytes).
-function outByteCopy(buf: ArrayBuffer, len: number): Uint8Array {
-  return new Uint8Array(buf.slice(0, len));
+  assert(matched >= 1, `at least one output frame byte-verified vs the raw ring (matched=${matched})`);
+  console.log(`32-compress: round-trip byte-identity over ${N} frames via the ${kind} tap (${matched} byte-verified) OK.`);
 }
 
 // --- 3: /zlib advert suffix + topology row + meter probe ----------------------
 {
   const outEntry = P.list().find((e) => e.id === OUT);
   assert(outEntry, "output pipe listed");
-  assert.equal(outEntry!.spec.pixelFormat, "Mono8/zlib",
+  assert.equal(outEntry!.spec.pixelFormat, `${pixelFormat}/zlib`,
     "output advert pixelFormat carries the /zlib suffix");
 
   const row = T.report().find((n) => n.id === OUT);
@@ -271,7 +269,7 @@ function outByteCopy(buf: ArrayBuffer, len: number): Uint8Array {
     "topology output format carries /zlib",
   );
 
-  const probe = A.compressProbeAll()[OUT];
+  const probe = brickStats(OUT);
   assert(probe && probe.inputs.frame.count >= N,
     `meter probe reports sane ingest count (>= ${N})`);
   console.log("32-compress: /zlib advert + compress topology row + meter probe OK.");
@@ -331,7 +329,7 @@ function outByteCopy(buf: ArrayBuffer, len: number): Uint8Array {
   for (let i = 0; i < 10; i++) { drainSrc(); await sleep(20); }
 
   // Bracket the window on the meter.
-  const m0 = A.compressProbeAll()[OUT]!;
+  const m0 = brickStats(OUT)!;
   const e0 = m0.inputs.frame.count;                 // emit==ingest; use as seq base
   const d0 = (m0 as unknown as { dropTotal: number }).dropTotal;
 
@@ -350,7 +348,7 @@ function outByteCopy(buf: ArrayBuffer, len: number): Uint8Array {
     srcSeqs.push(s!);
   }
   drainSrc();
-  const m1 = A.compressProbeAll()[OUT]!;
+  const m1 = brickStats(OUT)!;
   const d1 = (m1 as unknown as { dropTotal: number }).dropTotal;
 
   // Ordering preserved: source seqs strictly increasing across delivered frames.
@@ -378,13 +376,29 @@ function outByteCopy(buf: ArrayBuffer, len: number): Uint8Array {
   console.log(`32-compress: drop-path accounting balanced — delivered=${WINDOW} drops=${meteredDrops} span=${publishedSpan} (published == delivered + drops; overload dormant, see comment) OK.`);
 }
 
+// Replacing an active packed source closes the old tap. The compressor reports
+// the lost source and requires reattachment instead of waiting on an orphan.
+assert.equal(A.attachBrick(kind, SRC, { camera }), true);
+{
+  const deadline = Date.now() + 3000;
+  for (;;) {
+    const report = Topology.report().find((row) => row.id === OUT);
+    if (report?.state === "failed") {
+      assert.match(report.error ?? "", /source .* detached/);
+      break;
+    }
+    assert.ok(Date.now() < deadline, "compressor reports detached source");
+    await sleep(10);
+  }
+}
+
 // --- 4: detach tears down cleanly → natural exit ------------------------------
 reader.close(orh);
 reader.close(srh);
-assert.equal(A.detachCompressPipe(OUT), true, "detach removes the binding");
-assert.equal(A.detachCompressPipe(OUT), false, "detach is idempotent");
-assert.equal(A.compressProbeAll()[OUT], undefined, "detached id absent from registry");
-A.detachRaw12pPipe(SRC);
+assert.equal(A.detachBrick(OUT), true, "detach removes the binding");
+assert.equal(A.detachBrick(OUT), false, "detach is idempotent");
+assert.equal(brickStats(OUT), undefined, "detached id absent from registry");
+A.detachBrick(SRC);
 P.disconnect(OUT);
 P.close(OUT);
 P.drop(OUT);

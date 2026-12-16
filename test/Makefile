@@ -1,14 +1,11 @@
 build: configure
-	@cd build && cmake .. && make -j
-	@./build/conversions
+	@cmake --build build -j
+	@cd build && ctest --output-on-failure
 
 configure:
-	@mkdir -p build
-	@cd build && cmake ..
-	@cd .. && npm run compiledb
-
+	@cmake -S . -B build
 
 clean:
-	@rm -rf .cache
+	@rm -rf build .cache
 
 .PHONY: build configure clean

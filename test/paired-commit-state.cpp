@@ -1,8 +1,8 @@
-// Exercise actual Streams::drive against a blocking DAC seam. An exposure
+// Exercise actual Dac::drive against a blocking DAC seam. An exposure
 // snapshot during apply must see the previous physical pair until completion.
 #include "../firmware/include/Global.h"
 #include "../firmware/include/MEMS.h"
-#include "../firmware/include/Streams.h"
+#include "../firmware/include/Dac.h"
 #include <Arduino.h>
 #include <cassert>
 #include <iostream>
@@ -29,7 +29,7 @@ MirrorPosition physicalLeft{{30000, 30000, 30000, 30000}},
     physicalRight = physicalLeft;
 MirrorPosition staged[2];
 unsigned commits = 0;
-bool same(const MirrorPosition &a, const MirrorPosition &b) {
+bool samePosition(const MirrorPosition &a, const MirrorPosition &b) {
   return std::memcmp(&a, &b, sizeof(a)) == 0;
 }
 } // namespace
@@ -42,8 +42,8 @@ void set(Device device, const MirrorPosition &p) {
 }
 void apply(AppliedHook applied, void *context) {
   MirrorPosition l, r;
-  Streams::snapshot(l, r); // ISR arriving before physical final APPLY
-  assert(same(l, physicalLeft) && same(r, physicalRight));
+  Dac::committed(l, r); // ISR arriving before physical final APPLY
+  assert(samePosition(l, physicalLeft) && samePosition(r, physicalRight));
   physicalLeft = staged[0];
   physicalRight = staged[1];
   ++commits;
@@ -51,29 +51,31 @@ void apply(AppliedHook applied, void *context) {
     applied(context);
 }
 } // namespace MEMS
-#include "../firmware/src/Streams.cpp"
+#include "../firmware/src/Dac.cpp"
 
 int main() {
-  using namespace Streams;
-  claim();
-  const MirrorPosition l{{1000, 2000, 3000, 4000}}, r{{5000, 6000, 7000, 8000}};
+  using namespace Dac;
+  claim(Dac::Owner::PERIODIC);
+  const MirrorPosition l{{1000, 59000, 3000, 57000}}, r{{5000, 55000, 7000, 53000}};
   drive(l, r);
   MirrorPosition actualLeft, actualRight;
-  snapshot(actualLeft, actualRight);
-  assert(same(actualLeft, l) && same(actualRight, r) && commits == 1);
+  committed(actualLeft, actualRight);
+  assert(samePosition(actualLeft, l) && samePosition(actualRight, r) && commits == 1);
   drive(l, r);
   assert(commits == 1); // unchanged pair is coalesced
-  touch();
+  physicalLeft = physicalRight = {{30000, 30000, 30000, 30000}};
+  reinit();
   tick();
   assert(commits == 1); // running refresh waits for paired drive
   drive(l, r);
   assert(commits == 2);
   release();
-  snapshot(actualLeft, actualRight);
-  assert(same(actualLeft, l) && same(actualRight, r));
-  claim();
+  committed(actualLeft, actualRight);
+  assert(samePosition(actualLeft, l) && samePosition(actualRight, r));
+  claim(Dac::Owner::PERIODIC);
   release();
-  touch();
+  physicalLeft = physicalRight = {{30000, 30000, 30000, 30000}};
+  reinit();
   tick();
   assert(commits == 3); // STOP before first drive
   std::cout << "paired commit applied-state publication/refresh/hold: OK\n";

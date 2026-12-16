@@ -16,18 +16,20 @@ const mockSetCalls: Array<{ prop: string; arg: unknown }> = [];
 // When set, the fake device.set REJects System::Reset with this error.
 let mockResetReject: Error | null = null;
 
-vi.mock("core/Controller", () => {
+vi.mock("core/Controller", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("core/Controller")>();
   class FakeDevice {
     connected = true;
-    v2Capable = true;
     stats = {};
     constructor(_path: string) {
       void _path;
     }
     verifyVersion = vi.fn(async () => ({ ...mockFirmware, compatible: true }));
+    onPush = vi.fn();
+    onClosed = vi.fn();
     release = vi.fn();
     fireAndForget = vi.fn();
-    get = vi.fn(async () => undefined);
+    get = vi.fn(async () => ({ enabled: false, owner: 0, run: 0, lastDisarm: 0 }));
     set = vi.fn(async (prop: string, arg: unknown) => {
       mockSetCalls.push({ prop, arg });
       if (prop === "Reset" && mockResetReject) throw mockResetReject;
@@ -37,7 +39,9 @@ vi.mock("core/Controller", () => {
     });
   }
   const Protocol = {
+    ...actual.Protocol,
     System: {
+      State: "State",
       Enable: "Enable",
       Info: "Info",
       Version: "Version",
@@ -45,7 +49,7 @@ vi.mock("core/Controller", () => {
       Timestamp: "Timestamp",
     },
     Config: { Log: "Log", LPF: "LPF", Bias: "Bias" },
-    Command: { Actuate: "Actuate", Trigger: "Trigger" },
+    Command: { Pose: "Pose", Trigger: "Trigger" },
   };
   return { Device: FakeDevice, Protocol };
 });
@@ -75,9 +79,8 @@ describe("Controller.recoverMems (right-dac-freeze M2)", () => {
     mockResetReject = null;
   });
 
-  it("sends System::Reset with the MEMS enum on firmware >= 2.1.0", async () => {
+  it("sends System::Reset with the MEMS enum", async () => {
     ctrl = await makeController({ major: 2, minor: 1, patch: 0 });
-    expect(ctrl.v21Capable).toBe(true);
     mockSetCalls.length = 0; // ignore the init config writes
 
     await ctrl.recoverMems();
@@ -89,27 +92,9 @@ describe("Controller.recoverMems (right-dac-freeze M2)", () => {
     expect(reset[0].arg).toBe("MEMS");
   });
 
-  it("is gated below 2.1.0 — rejects and sends nothing", async () => {
-    ctrl = await makeController({ major: 2, minor: 0, patch: 0 });
-    expect(ctrl.v21Capable).toBe(false);
-    mockSetCalls.length = 0;
 
-    await expect(ctrl.recoverMems()).rejects.toThrow(/2\.1\.0/);
-    expect(mockSetCalls.some((c) => c.prop === "Reset")).toBe(false);
-  });
 
-  it("gates a newer minor/major up (2.2.0, 3.0.0) but not 2.0.9", async () => {
-    ctrl = await makeController({ major: 2, minor: 2, patch: 0 });
-    expect(ctrl.v21Capable).toBe(true);
-    ctrl.release();
 
-    ctrl = await makeController({ major: 3, minor: 0, patch: 0 });
-    expect(ctrl.v21Capable).toBe(true);
-    ctrl.release();
-
-    ctrl = await makeController({ major: 2, minor: 0, patch: 9 });
-    expect(ctrl.v21Capable).toBe(false);
-  });
 
   it("propagates a firmware REJ to the caller", async () => {
     ctrl = await makeController({ major: 2, minor: 1, patch: 0 });

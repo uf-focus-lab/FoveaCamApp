@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, __origin__ } from "core";
+import { Testing, Aravis, Pipe, __origin__ } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -43,7 +43,7 @@ function makePipe(id: string, fill: number) {
   const w = 4, h = 4, bytes = w * h * 4;
   P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: w, height: h, channels: 4, stride: w * 4, bytesPerFrame: bytes, ringDepth: 4 });
   const handle = P.connect(id);
-  A.feedTestFrame(id, "Mono8", fill);
+  Testing.feedFrame(id, "Mono8", fill);
   return { shmName: handle.shmName, bytes };
 }
 

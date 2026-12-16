@@ -1,0 +1,40 @@
+<script setup lang="ts">
+import { ref, useTemplateRef } from "vue";
+import UiIcon from "./UiIcon.vue";
+import UiPopover from "./UiPopover.vue";
+
+defineProps<{
+  /** Trigger icon. */
+  icon: string;
+  /** The action, as the trigger tooltip and the confirm button label. */
+  action: string;
+  danger?: boolean;
+  disabled?: boolean;
+}>();
+const emit = defineEmits<{ confirm: [] }>();
+const open = ref(false);
+const trigger = useTemplateRef<HTMLButtonElement>("trigger");
+
+function confirm() {
+  open.value = false;
+  emit("confirm");
+}
+</script>
+
+<template>
+  <button ref="trigger" type="button" class="ui-control ui-button ui-button--quiet confirm-trigger"
+    :class="{ 'is-danger': danger }" :title="action" :aria-label="action" :disabled="disabled">
+    <UiIcon :name="icon" />
+  </button>
+  <UiPopover v-model:open="open" :anchor="trigger" :label="action">
+    <button type="button" class="ui-control ui-button confirm-action"
+      :class="danger ? 'is-danger' : 'ui-button--primary'" autofocus @click="confirm">{{ action }}</button>
+  </UiPopover>
+</template>
+
+<style scoped>
+.confirm-trigger { inline-size: var(--ui-control-height, 24px); padding: 0; }
+.confirm-trigger.is-danger:not(:disabled):hover { color: var(--ui-danger, var(--danger-text)); }
+.confirm-action.is-danger { background: var(--danger); border-color: transparent; color: white; }
+.confirm-action.is-danger:hover { background: color-mix(in srgb, var(--danger), white 12%); }
+</style>

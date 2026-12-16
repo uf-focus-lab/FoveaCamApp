@@ -26,9 +26,10 @@ function runRenderer(window: ReplayWindow) {
   const merge = createDecoderEyeMerger();
   let latest: DecoderEyes = { L: null, R: null };
   const report: RendererSummary = { L: { steady: 0, jump: 0, seq: 0 }, R: { steady: 0, jump: 0, seq: 0 } };
-  channel.on(topic.decoder("mirror-link"), ({ id, eyes }: { id: number; eyes: DecoderEyePatch }) => {
-    latest = merge(latest, eyes);
-    channel.emit(topic.decoderAck("mirror-link"), { id });
+  const stream = topic.stream("mirror-link", "ring");
+  channel.on(stream, ({ id, wire }: { id: number; wire: DecoderEyePatch }) => {
+    latest = merge(latest, wire);
+    channel.emit(topic.streamAck("mirror-link", "ring"), { id });
     for (const role of roles) {
       const seq = latest[role]?.source?.seq;
       const stats = report[role];
@@ -40,6 +41,7 @@ function runRenderer(window: ReplayWindow) {
     if (roles.every(role => report[role].seq === window.lastSequence))
       channel.emit(summaryTopic, report);
   });
+  channel.declareFrameInterest(stream);
 }
 
 /** Exercise actual session telemetry and renderer credit over a copy-based

@@ -206,6 +206,7 @@ private:
 };
 
 struct PipeEntry {
+  napi_env env = nullptr;
   PipeSpec spec;
   std::unique_ptr<Publisher> publisher;
   std::unique_ptr<SyntheticProducer> producer;
@@ -221,7 +222,8 @@ public:
    *  a different spec throws. A first advertise, or one after `drop`, bumps a
    *  per-id epoch → a NEW segment name, so stale consumers on the old segment
    *  see CLOSED. spec: docs/spec/orchestration/core-pipe.md#epoch */
-  uint32_t advertise(const PipeSpec &spec);
+  uint32_t advertise(napi_env env, const PipeSpec &spec);
+  void shutdown(napi_env env);
   /** Release one consumer of `id`. Returns the remaining count; 0 and no
    *  effect for an unknown id or an epoch that is no longer live. */
   uint32_t disconnect(const std::string &id, std::optional<uint32_t> epoch);
@@ -233,10 +235,6 @@ public:
   void attachSynthetic(const std::string &id, double fps, uint8_t seed);
   void injectStall(const std::string &id, double ms);
   void drop(const std::string &id);
-  /** Probe EVERY live pipe's meter → keyed snapshots. Dropped pipes are gone
-   *  from the result (no stale workload rows under churn). */
-  std::vector<std::pair<std::string, Meter::Snapshot>> probeAll();
-
   /** One advertised pipe's identity/liveness row (topology discovery WITHOUT
    *  connecting). */
   struct ListEntry {

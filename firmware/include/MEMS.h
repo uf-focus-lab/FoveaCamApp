@@ -28,7 +28,7 @@ using Packet::Command::MirrorPosition;
 // channels. "Broadcast" = the same word on both buses, in lockstep.
 void enable();
 // Park both mirrors at V_BIAS (all channels). Does NOT touch Board::enable or
-// FCLK — the caller sequences those (Protocol.cpp System::Enable).
+// FCLK — Safety::disarm sequences those.
 void disable();
 // STAGE a position for one or both mirrors; nothing goes on the wire until
 // apply(). Restaging before apply() overwrites (latest wins).

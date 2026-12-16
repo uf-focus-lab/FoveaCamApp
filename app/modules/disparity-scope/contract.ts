@@ -106,8 +106,7 @@ export const disparity = defineContract({
     /** Wide (center) frame size (renderer clamps overlays to it). */
     size: { width: 0, height: 0 },
     /** Predicted actuator voltages for the current command — the controller
-     *  node's synchronous `update()` return (not a hardware readback; the v1
-     *  `onApplied` readback feeds only the actuate-latency stat). */
+     *  node's synchronous `update()` return. */
     volt: { L: ZERO, R: ZERO } as { L: Point2d; R: Point2d },
     /** Horizontal toe-in angle (rad) from the realized poses. */
     vergence: 0,

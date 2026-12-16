@@ -421,20 +421,18 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
         await restoreFreeRun(e);
       }
       // HARDWARE leg: one real MCU pulse on camera Line3, only if a controller
-      // is up (CMD_TRIGGER pulses every camera's trigger line, C included).
+      // is up and this camera has a controller role.
       // A dead probe means neither leg can observe frames — same verdict.
       const controller = activeController();
       if (verdict.sw === "unavailable") verdict.hw = "unavailable";
-      else if (controller?.connected) {
+      else if (controller?.connected && (e.role === "C" || e.role === "L" || e.role === "R")) {
+        const role = e.role;
         try {
           await enableHardwareTrigger(e.lease); // Line3 in / Line2 ExposureActive
-          // CMD_TRIGGER duration is MICROSECONDS on the wire (verified: firmware
-          // `Trigger.duration` is Microseconds; `Controller.trigger` forwards it
-          // verbatim — NEVER ×1000). Cover the exposure, 5 ms floor for a clean
-          // rising edge.
+          // Cover the exposure with a 5 ms floor for a clean rising edge.
           const pulseUs = Math.round(Math.max(exposureUs, 5000));
           verdict.hw = await awaitTriggeredFrame(e.serial, exposureUs, () =>
-            controller.trigger(pulseUs),
+            controller.capture({ cameras: [role], pulseUs }),
           );
         } catch (err) {
           report(

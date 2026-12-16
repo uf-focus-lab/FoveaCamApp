@@ -141,11 +141,22 @@ export function cmd(): Command<unknown, unknown> {
  * seeds and server defaults); `frames` lists channel names; `commands` is types
  * only via {@link cmd}.
  */
+/** A telemetry key delivered under renderer credit: one message in flight per
+ *  channel, later patches merged meanwhile, encoded per channel. */
+export type CreditedStream<V extends object = any, W = any> = {
+  /** Per-channel encoder; a fresh one starts from a full value. */
+  packer(): (patch: Partial<V>) => W;
+  /** Per-channel decoder; throws when the patch needs a full value. */
+  merger(): (previous: V, wire: W) => V;
+};
+
 export type Contract = {
   state: Record<string, Serializable>;
   telemetry: Record<string, Serializable>;
   frames: readonly string[];
   commands: Record<string, Command<any, any>>;
+  /** Telemetry keys delivered as credited streams, read only by views that open them. */
+  streams?: Record<string, CreditedStream>;
 };
 
 export function defineContract<C extends Contract>(contract: C): C {
@@ -166,13 +177,10 @@ type Frame = { k: "frame"; t: string; f: FramePayload };
 // Frame acknowledgement — the receiver returns one per delivered frame so the
 // sender can keep at most one frame in flight per topic (latest-wins drop).
 type Fack = { k: "fack"; t: string };
-// Frame-interest declaration: a client declares interest in a frame topic once,
-// when it first opens that topic's ref — the sender only calls `sendFrame` for
-// channels that declared interest, instead of broadcasting every frame topic to
-// every session subscriber regardless of whether that window ever reads it.
-// Never "undeclared" (bounded by each session's small fixed `frames` list — see
-// `Channel.declareFrameInterest`).
-type FrameInterest = { k: "finterest"; t: string };
+// Frame interest: the receiver holds a topic open while any of its views reads
+// it (`on` false once the last one unmounts); the sender only sends frames to
+// channels that hold the topic.
+type FrameInterest = { k: "finterest"; t: string; on: boolean };
 type Wire = Req | Res | Evt | Frame | Fack | FrameInterest;
 
 export type SessionSubscription = {
@@ -223,23 +231,31 @@ export class Channel {
   >();
   private readonly frameTiming = new Map<string, { convertMs: RollingStats }>();
   private readonly statsStartedAt = Date.now();
-  // Topics this channel's *peer* has declared interest in (frames sent
-  // by this Channel are gated on it; frames received don't consult it).
+  // Topics the peer holds open; frames sent by this channel are gated on it.
   private readonly frameInterest = new Set<string>();
-  // Fired whenever a peer declares interest in a topic — `ServerSession.attach()`
-  // uses this to replay a cached last-payload for one-shot frame resources (e.g.
-  // a capture preview) to a channel that opens its ref *after* the frame was
-  // already published. Plain listener set, same shape as `.on()`/`.onFrame()`.
-  private readonly frameInterestListeners = new Set<(t: string) => void>();
+  private readonly frameInterestListeners = new Set<(t: string, interested: boolean) => void>();
+  // Local readers per topic this side holds open on the peer.
+  private readonly frameReaders = new Map<string, number>();
 
   constructor(private readonly endpoint: Endpoint) {
     endpoint.onMessage((msg) => this.dispatch(msg));
   }
 
-  /** Declare interest in a frame topic — call once, when first opening that
-   *  topic's ref (see `client.ts`'s `frame()`). Idempotent. */
-  declareFrameInterest(topic: string): void {
-    this.endpoint.post({ k: "finterest", t: topic });
+  /** Hold a frame topic open on the peer; the returned release drops this
+   *  reader, and the last release withdraws the interest. */
+  declareFrameInterest(topic: string): () => void {
+    const readers = this.frameReaders.get(topic) ?? 0;
+    this.frameReaders.set(topic, readers + 1);
+    if (readers === 0) this.endpoint.post({ k: "finterest", t: topic, on: true });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.frameReaders.get(topic) ?? 1) - 1;
+      if (left > 0) return void this.frameReaders.set(topic, left);
+      this.frameReaders.delete(topic);
+      if (!this.closed) this.endpoint.post({ k: "finterest", t: topic, on: false });
+    };
   }
 
   /** Whether the peer has declared interest in this frame topic. A
@@ -250,10 +266,8 @@ export class Channel {
     return this.frameInterest.has(topic);
   }
 
-  /** Subscribe to every `finterest` declaration this channel receives, for
-   *  any topic — callers filter by their own topic prefix. Returns an
-   *  unsubscribe. */
-  onFrameInterest(fn: (topic: string) => void): () => void {
+  /** Every interest change the peer makes, for any topic. Returns an unsubscribe. */
+  onFrameInterest(fn: (topic: string, interested: boolean) => void): () => void {
     this.frameInterestListeners.add(fn);
     return () => this.frameInterestListeners.delete(fn);
   }
@@ -457,8 +471,10 @@ export class Channel {
         return;
       }
       case "finterest": {
-        this.frameInterest.add(msg.t);
-        for (const fn of this.frameInterestListeners) fn(msg.t);
+        if (msg.on === this.frameInterest.has(msg.t)) return;
+        if (msg.on) this.frameInterest.add(msg.t);
+        else this.frameInterest.delete(msg.t);
+        for (const fn of this.frameInterestListeners) fn(msg.t, msg.on);
         return;
       }
     }
@@ -480,9 +496,9 @@ export type SessionStatus = {
 export const topic = {
   state: (session: string) => `st:${session}`,
   telemetry: (session: string) => `tel:${session}`,
-  decoder: (session: string) => `dec:${session}`,
-  decoderAck: (session: string) => `dack:${session}`,
-  decoderReset: (session: string) => `dreset:${session}`,
+  stream: (session: string, key: string) => `cs:${session}:${key}`,
+  streamAck: (session: string, key: string) => `csack:${session}:${key}`,
+  streamReset: (session: string, key: string) => `csreset:${session}:${key}`,
   // Per-session status: the current user-visible failure, if any.
   // Seeded to every new subscriber like state/telemetry, so an activation
   // failure that happened before a window opened is still shown. Payload is a

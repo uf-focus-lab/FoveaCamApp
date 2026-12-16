@@ -15,11 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 
 // The firmware-limit validator lives in the controller module, which imports
 // the native addon at load — stub the addon (only the validator is used).
-vi.mock("core/Controller", () => ({
-  createMirrorSink: () => null,
-  Protocol: {},
-  Device: class {},
-}));
+
 vi.mock("serialport", () => ({ SerialPort: { list: async () => [] } }));
 import {
   activeWindows,

@@ -1,13 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. MIT license.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { firmwareSimulator } from "./helpers/simulator";
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
 import { TargetPredictor } from "@modules/multi-fovea/planner/prediction";
 import { runVisitPasses } from "@modules/multi-fovea/planner/rolling";
@@ -19,9 +18,9 @@ import { Controller } from "@orchestrator/controller";
 import { LoopMonitor } from "@modules/multi-fovea/planner/paths";
 import { decodeVisitEvent, probeVisits } from "@orchestrator/visit-controller";
 
-const simulator = process.env.FOVEA_VISIT_SIM ?? fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
+const simulator = firmwareSimulator();
 
-it.skipIf(!existsSync(simulator)).each([2, 4])("rolls two passes with a %i ms right object exposure and live ring reassignment", async rightMs => {
+it.each([2, 4])("rolls two passes with a %i ms right object exposure and live ring reassignment", async rightMs => {
   const dir = await mkdtemp(join(tmpdir(), "visit-rolling-"));
   const file = join(dir, "events.jsonl");
   const sim = spawn(simulator, ["--loop-us", "20"], { stdio: ["pipe", "pipe", "inherit"] });

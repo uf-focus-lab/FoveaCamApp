@@ -12,6 +12,7 @@
 // spec: docs/spec/orchestration/pipes.md#composite-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { createBrick, frameSpec, type Brick } from "./brick.js";
 import type { AnaglyphStyle } from "../../docs/schema/anaglyph.js";
 
 /** Reactive composite params — `mode` = `anaglyph` (left/right split by color)
@@ -43,16 +44,11 @@ export interface CompositePipeOptions {
   maxHeight: number;
 }
 
-export interface CompositeHandle {
-  readonly pipeId: string;
+export interface CompositeHandle extends Brick {
   /** Reactively retune the composite mode (applied on the next tick). */
   retune(params: CompositeParams): void;
-  /** Detach the producer + un-advertise (consumers see CLOSED). */
-  retire(): void;
 }
 
-/** Advertise the RGBA8 composite pipe + attach the composite brick chained on
- *  the two source pipes. Advertise BEFORE attach. */
 export function createCompositePipe(
   seam: CompositePipeSeam,
   leftPipeId: string,
@@ -61,28 +57,11 @@ export function createCompositePipe(
   opts: CompositePipeOptions,
 ): CompositeHandle {
   const { maxWidth, maxHeight } = opts;
-  const channels = 4;
-  seam.advertise({
-    id: pipeId,
-    pixelFormat: "RGBA8",
-    dtype: "U8",
-    width: maxWidth,
-    height: maxHeight,
-    channels,
-    stride: maxWidth * channels,
-    bytesPerFrame: maxWidth * maxHeight * channels,
-    ringDepth: 4,
-    maxWidth,
-    maxHeight,
-    maxBytes: maxWidth * maxHeight * channels,
-  });
-  seam.attach(leftPipeId, rightPipeId, pipeId, opts.params ?? {});
-  return {
-    pipeId,
-    retune: (p) => seam.retune(pipeId, p),
-    retire: () => {
-      seam.detach(pipeId);
-      seam.unadvertise(pipeId);
-    },
-  };
+  const brick = createBrick(
+    seam,
+    frameSpec(pipeId, maxWidth, maxHeight, { max: { width: maxWidth, height: maxHeight } }),
+    () => seam.attach(leftPipeId, rightPipeId, pipeId, opts.params ?? {}),
+    () => seam.detach(pipeId),
+  );
+  return { ...brick, retune: (p) => seam.retune(pipeId, p) };
 }

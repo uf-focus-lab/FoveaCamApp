@@ -22,6 +22,7 @@ import type { ExternalTelemetrySelection } from "./external-telemetry.js";
 import {
   rawPipeSpec,
   DEFAULT_RAW_RING_DEPTH,
+  type RawGeometrySource,
   type RawPipeRegistry,
   type RawPipeAcquisition,
 } from "@orchestrator/raw-pipe";
@@ -35,13 +36,6 @@ import {
   type RecordCompression,
 } from "@orchestrator/record-compression";
 
-/** A camera the recording taps: the native handle + the geometry the raw spec
- *  needs (serial / pixel_format / dims). Matches the leased `camera` object. */
-export interface RawRecordingCamera {
-  serial: string;
-  pixel_format: string;
-  getFeatureInt(n: string): number;
-}
 
 export interface RawRecordingDeps {
   /** Graph node id — `recorder/<session>`. */
@@ -53,7 +47,7 @@ export interface RawRecordingDeps {
   rawPipes: RawPipeRegistry;
   /** The default recordable streams (channel name → leased camera), or null when
    *  the session is not active. The map ORDER is the container channel order. */
-  streams(): Record<string, RawRecordingCamera> | null;
+  streams(): Record<string, RawGeometrySource> | null;
   /** Notify main a recording finished so the viewer window auto-opens it. */
   finished(foveaPath: string): void;
   /** Publish the recording telemetry patch (session `s.telemetry`). */
@@ -78,6 +72,32 @@ type RecordingServiceConfigCreateNode = NonNullable<
   Parameters<typeof createRecordingService>[0]["createNode"]
 >;
 
+/** Advertise + attach each camera's `camera/<serial>/raw` producer (shared,
+ *  refcounted). A throw unwinds what succeeded; `release` unwinds in reverse. */
+export function acquireRawPipes(
+  rawPipes: RawPipeRegistry,
+  cameras: Record<string, RawGeometrySource>,
+  ringDepth: number,
+): { pipes: Record<string, RawPipeAcquisition>; release(): void } {
+  const acquired: RawPipeAcquisition[] = [];
+  const release = () => {
+    for (const a of acquired.splice(0).reverse()) a.release();
+  };
+  const pipes: Record<string, RawPipeAcquisition> = {};
+  try {
+    for (const [name, camera] of Object.entries(cameras)) {
+      const pipeId = `camera/${camera.serial}/raw`;
+      const acq = rawPipes.acquire({ kind: "raw", camera, pipeId, spec: rawPipeSpec(camera, pipeId, ringDepth) });
+      acquired.push(acq);
+      pipes[name] = acq;
+    }
+  } catch (err) {
+    release();
+    throw err;
+  }
+  return { pipes, release };
+}
+
 /** Build a recording controller that writes the app's raw camera streams. */
 export function createRawRecording(deps: RawRecordingDeps): RecordingService {
   const readMethod = deps.readMethod ?? readRecordCompression;
@@ -98,7 +118,6 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
     },
     acquire() {
       const cams = deps.streams()!; // `ready()` guaranteed non-null
-      const entries = Object.entries(cams);
 
       // Route ALL recorded raw streams through the zlib CompressStream brick when
       // the app-level method is "zlib" (the recorder consumes the `/zlib` sibling
@@ -106,26 +125,17 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
       // unchanged). Absent brick seam → degrade to raw (vitest without core).
       const useCompress = method === "zlib" && !!deps.compress;
 
-      const acquisitions: RawPipeAcquisition[] = [];
+      const raw = acquireRawPipes(deps.rawPipes, cams, DEFAULT_RAW_RING_DEPTH);
       const streams: Record<string, { pipeId: string }> = {};
       const significantBitsOf = new Map<string, number>();
       const compressed: CompressHandle[] = [];
-      // Retire compress bricks first (they consume the raw pipes), then release
-      // the acquisitions in reverse (last release retires + unadvertises).
+      // Compress bricks consume the raw pipes: retire them first.
       const release = () => {
         for (const c of compressed) c.retire();
-        for (const a of [...acquisitions].reverse()) a.release();
+        raw.release();
       };
       try {
-        for (const [name, camera] of entries) {
-          const pipeId = `camera/${camera.serial}/raw`;
-          const acq = deps.rawPipes.acquire({
-            kind: "raw",
-            camera,
-            pipeId,
-            spec: rawPipeSpec(camera, pipeId, DEFAULT_RAW_RING_DEPTH),
-          });
-          acquisitions.push(acq);
+        for (const [name, acq] of Object.entries(raw.pipes)) {
           significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
           if (useCompress) {
             const handle = createCompressPipe(deps.compress!, acq.spec);

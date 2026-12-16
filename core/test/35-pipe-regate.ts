@@ -18,10 +18,11 @@
 //       model of the rig path the NAPI surface allows.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/35-pipe-regate.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
-import { Aravis, Pipe, __origin__, cleanup } from "core";
+import { Aravis, Testing, Pipe, __origin__, cleanup } from "core";
 
 type ReaderHandle = object;
 type Ok = { seq: bigint; width: number; height: number };
@@ -118,7 +119,7 @@ const isClosed = (r: SeqResult): r is Closed =>
 
 
 // (B) Raw pipe: RECORDING then CAPTURE reuse of camera/<serial>/raw.
-(Aravis as typeof Aravis & { enableFakeCamera(): void }).enableFakeCamera();
+Testing.enableFakeCamera();
 const cams = await Aravis.Camera.list();
 assert(cams.length > 0, "fake camera enumerated");
 const camera = cams[0]!;
@@ -141,10 +142,10 @@ const rawSpec = {
 // recorder's exact `readSeqInto` consumption loop. Returns the epoch used.
 const session = async (label: string): Promise<number> => {
   const epoch = Pipe.advertise(rawSpec);
-  assert.equal(Aravis.attachRawPipe(camera, ID), true, `${label}: attach`);
+  assert.equal(Aravis.attachBrick("raw", ID, { camera }), true, `${label}: attach`);
   await sleep(120);
   assert.equal(
-    Aravis.rawProbeAll()[ID]?.inputs.frame.count, 0,
+    brickStats(ID)?.inputs.frame.count, 0,
     `${label}: parked before connect (consumer gate holds producer off)`,
   );
   const { shmName } = Pipe.connect(ID);
@@ -173,7 +174,7 @@ const session = async (label: string): Promise<number> => {
   // Pipe.drop). No explicit close — the app never calls it.
   reader.close(rh);
   Pipe.disconnect(ID);
-  assert.equal(Aravis.detachRawPipe(ID), true, `${label}: detach`);
+  assert.equal(Aravis.detachBrick(ID), true, `${label}: detach`);
   Pipe.drop(ID);
   console.log(`35-pipe-regate (B) ${label}: delivered ${WANT} @ epoch ${epoch}.`);
   return epoch;
@@ -217,7 +218,7 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
   // Correct branch: re-advertise AND re-attach → gate re-armed → connect wakes
   // the producer → reads drain. This is what the shipped app does.
   const eFix = Pipe.advertise(rawSpec);
-  assert.equal(Aravis.attachRawPipe(camera, ID), true, "root: re-attach re-arms the gate");
+  assert.equal(Aravis.attachBrick("raw", ID, { camera }), true, "root: re-attach re-arms the gate");
   const fixed = Pipe.connect(ID);
   const rhFix = reader.open(fixed.shmName);
   assert(
@@ -226,7 +227,7 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
   );
   reader.close(rhFix);
   Pipe.disconnect(ID);
-  Aravis.detachRawPipe(ID);
+  Aravis.detachBrick(ID);
   Pipe.drop(ID);
   console.log("35-pipe-regate (B') root-cause pin: gate re-arm (attach) restarts the producer.");
 }

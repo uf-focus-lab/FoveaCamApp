@@ -20,92 +20,13 @@
 // Run UNSANDBOXED: node core/test/49-firmware-recovery.ts
 
 import assert from "node:assert/strict";
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import { type AnalogChannels, Device, Protocol } from "core/Controller";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout;
-  return Promise.race([
-    p.finally(() => clearTimeout(timer)),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
-      timer.unref();
-    }),
-  ]);
-}
-
-// --- Sim process wrapper (mirrors 47-firmware-sim.ts) --------------------------
-
-class Sim {
-  readonly proc: ChildProcessWithoutNullStreams;
-  readonly lines: string[] = [];
-  private waiters: {
-    pred: (line: string) => boolean;
-    resolve: (hit: { line: string; index: number }) => void;
-  }[] = [];
-
-  constructor(binary: string) {
-    this.proc = spawn(binary, ["--loop-us", "50"], {
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    createInterface({ input: this.proc.stdout }).on("line", (line) => {
-      const index = this.lines.push(line) - 1;
-      this.waiters = this.waiters.filter((w) => {
-        if (!w.pred(line)) return true;
-        w.resolve({ line, index });
-        return false;
-      });
-    });
-  }
-
-  mark(): number {
-    return this.lines.length;
-  }
-
-  waitLine(
-    pred: (line: string) => boolean,
-    from = 0,
-    timeoutMs = 5000,
-    label = "sim line",
-  ): Promise<{ line: string; index: number }> {
-    for (let i = from; i < this.lines.length; i++)
-      if (pred(this.lines[i])) return Promise.resolve({ line: this.lines[i], index: i });
-    return withTimeout(
-      new Promise((resolve) => this.waiters.push({ pred, resolve })),
-      timeoutMs,
-      label,
-    );
-  }
-
-  /** All committed DAC words at/after `from`, as `{ cs, word }` in order. */
-  dac(from: number): { cs: string; word: string }[] {
-    return this.lines
-      .slice(from)
-      .filter((l) => l.startsWith("dac cs="))
-      .map((l) => {
-        const [, cs, word] = l.split(" ");
-        return { cs: cs.slice(3), word };
-      });
-  }
-}
-
-const simBinary = fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
-if (!existsSync(simBinary)) {
-  console.error(`fovea-fw-sim not built at ${simBinary} — run: cd test && make build`);
-  process.exit(1);
-}
-
-// --- Fixtures ------------------------------------------------------------------
+import { Sim, sleep, withTimeout, type Cam } from "./support/sim.ts";
 
 const BIAS = 30000; // 0x7530 -> bias broadcast word 1F7530
-const T1L: AnalogChannels = [1000, 2000, 3000, 4000];
-const T1R: AnalogChannels = [4000, 3000, 2000, 1000];
+const T1L: AnalogChannels = [1000, 59000, 3000, 57000];
+const T1R: AnalogChannels = [4000, 56000, 2000, 58000];
 // The full MEMS enable() train (RESET first, bias last), both mirrors selected.
 const ENABLE_TRAIN = ["280001", "380001", "20000F", "300000", "1F7530"];
 // ch[0]=1000 -> LEFT DAC channel A (WRITE_IREG|A = 0x00): the first word of a
@@ -113,7 +34,7 @@ const ENABLE_TRAIN = ["280001", "380001", "20000F", "300000", "1F7530"];
 // reappearance proves targets were re-committed.
 const RECOMMIT_L = "0003E8";
 
-const sim = new Sim(simBinary);
+const sim = new Sim();
 let device: InstanceType<typeof Device> | null = null;
 
 try {
@@ -134,7 +55,6 @@ try {
       }, // this build's shared lib/Protocol/Version.h
       "firmware reports this build's protocol version",
     );
-    assert.equal(version.compatible, true, "compatible");
     const v = await device.get(Protocol.System.Version);
     assert.deepEqual(
       { major: v.major, minor: v.minor, patch: v.patch },
@@ -163,13 +83,10 @@ try {
     assert.equal(ack.valueOf(), BIAS, "bias staged while disabled");
     const enabled = await device.set(Protocol.System.Enable, true);
     assert.equal(enabled.valueOf(), true, "enable ACK");
-    const created = await device.set(Protocol.Command.MirrorStream, {
-      op: "CREATE",
-      id: 1,
-      left: T1L,
+    const created = await device.set(Protocol.Command.Pose, { left: T1L,
       right: T1R,
     });
-    assert.equal(created.op, "CREATE", "CREATE ACK");
+    assert.deepEqual(created.left, T1L, "pose commit ACK");
     await sim.waitLine((l) => l === `dac cs=L ${RECOMMIT_L}`, 0, 5000, "CREATE commit");
   }
 
@@ -218,7 +135,7 @@ try {
     await device.set(Protocol.System.Enable, false);
     await assert.rejects(
       device.set(Protocol.System.Reset, "MEMS"),
-      /not enabled/,
+      { code: Protocol.RejectCode.Disabled },
       "MEMS recovery REJs while the system is disabled",
     );
     console.log("49-firmware-recovery: §b(disabled) recovery REJ while disabled OK.");

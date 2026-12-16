@@ -13,12 +13,10 @@
 import {
   appById,
   entryFor,
-  PROFILER_INSTANCE_PARAM,
-  PROFILER_SESSION_PARAM,
   WINDOW_ID_PARAM,
   WINDOWS,
-  type ProjectionParams,
   type WindowClass,
+  type WindowParams,
 } from "@lib/windows";
 import type { ManifestWindow, WindowBounds, WindowManifest } from "./window-manifest.js";
 
@@ -43,15 +41,11 @@ export interface WindowDescriptor {
   /** Full landing URL to restore (overrides `entry` when given — carries the
    *  state params). */
   url?: string;
-  /** Viewer windows: the opened `.fovea` path — the one-window-per-file
-   *  dedupe key. */
-  fileKey?: string;
   /** The parent window this one belongs to (a sub-window of an app).
    *  When the owner closes, this window's class `onOwnerClose` policy decides
    *  whether it cascades closed or survives. Undefined for top-level windows. */
   owner?: ManagedWindow;
-  /** Dedupe key for the `toggle` primitive — the generalized form of
-   *  `fileKey`'s open-or-focus dedupe, plus a close path. */
+  /** Open-or-focus identity (`WindowManager.open`). */
   key?: string;
   /** Stable per-instance id: minted by the manager at spawn
    *  (`<appId|class>-<n>`, unique among LIVE windows) and threaded into the
@@ -67,11 +61,9 @@ export interface WindowDescriptor {
 export interface ManagedWindow {
   readonly class: WindowClass;
   readonly appId?: string;
-  /** Mirror of `WindowDescriptor.fileKey` (viewer windows only). */
-  readonly fileKey?: string;
   /** Mirror of `WindowDescriptor.owner` (sub-windows only). */
   readonly owner?: ManagedWindow;
-  /** Mirror of `WindowDescriptor.key` (toggle-managed windows). */
+  /** Mirror of `WindowDescriptor.key`. */
   readonly key?: string;
   /** Mirror of `WindowDescriptor.windowId` — every spawned window has
    *  one (optional only for fakes/tests). */
@@ -116,6 +108,25 @@ function searchOf(url: string | undefined): string | undefined {
   }
 }
 
+function paramsOf(url: string | undefined): WindowParams {
+  return Object.fromEntries(new URLSearchParams(searchOf(url)));
+}
+
+/** undefined = no identity (always spawn); null = required params missing. */
+function keyFor(cls: WindowClass, params: WindowParams): string | undefined | null {
+  const spec = WINDOWS[cls];
+  if (spec.key) return spec.key(params) ?? null;
+  return spec.singleton ? cls : undefined;
+}
+
+export interface OpenOptions {
+  owner?: ManagedWindow;
+  bounds?: WindowBounds;
+  url?: string;
+  fullscreen?: boolean;
+  maximized?: boolean;
+}
+
 /** The `?win=` id carried by a (possibly absent) URL or search string — how a
  *  manifest-restored window keeps its pre-restart identity. */
 export function windowIdOf(urlOrSearch: string | undefined): string | undefined {
@@ -136,7 +147,7 @@ export interface WindowManagerDeps {
 }
 
 export class WindowManager {
-  private readonly windows = new Set<ManagedWindow>();
+  private readonly tracked = new Set<ManagedWindow>();
   // Serializes switches: a second openApp while one is mid-drain queues
   // behind it instead of racing the drain/spawn sequence.
   private switching: Promise<void> = Promise.resolve();
@@ -146,14 +157,14 @@ export class WindowManager {
   constructor(private readonly deps: WindowManagerDeps) {}
 
   /** All open (non-destroyed) windows, pruning any that died silently. */
-  open(): ManagedWindow[] {
-    for (const w of [...this.windows])
-      if (w.isDestroyed()) this.windows.delete(w);
-    return [...this.windows];
+  windows(): ManagedWindow[] {
+    for (const w of [...this.tracked])
+      if (w.isDestroyed()) this.tracked.delete(w);
+    return [...this.tracked];
   }
 
   private byClass(cls: WindowClass): ManagedWindow[] {
-    return this.open().filter((w) => w.class === cls);
+    return this.windows().filter((w) => w.class === cls);
   }
 
   appWindow(): ManagedWindow | null {
@@ -166,12 +177,12 @@ export class WindowManager {
 
   /** Open sub-windows owned by `win`. */
   childrenOf(win: ManagedWindow): ManagedWindow[] {
-    return this.open().filter((w) => w.owner === win);
+    return this.windows().filter((w) => w.owner === win);
   }
 
   /** Main.ts must call this from the BrowserWindow "closed" event. */
   onWindowClosed(win: ManagedWindow): void {
-    this.windows.delete(win);
+    this.tracked.delete(win);
     // Cascade-close owned children whose CLASS opts into it. A
     // `survive` child (projection/viewer default) stays open with its frozen
     // last frame; a `cascade` child closes with its owner.
@@ -189,7 +200,7 @@ export class WindowManager {
     // Switch inheritance (app→welcome direction): the respawned welcome lands
     // where the closed app window was. The BrowserWindow is destroyed by now —
     // main.ts's adapter answers these from its last-known snapshot.
-    if (this.appWindow() === null) this.ensureWelcome(displayStateOf(win));
+    if (this.appWindow() === null) this.open("welcome", {}, displayStateOf(win));
   }
 
   /** App is quitting — stop enforcing the welcome rule and refuse new windows. */
@@ -204,7 +215,7 @@ export class WindowManager {
    *  `markQuitting()` must already have suspended the welcome rule so no
    *  respawn races this. Idempotent; safe to call once from `before-quit`. */
   closeAll(): void {
-    const all = this.open();
+    const all = this.windows();
     const owned = all.filter((w) => w.owner);
     const rest = all.filter((w) => !w.owner);
     for (const w of owned) if (!w.isDestroyed()) w.close();
@@ -212,7 +223,7 @@ export class WindowManager {
   }
 
   private track(win: ManagedWindow): ManagedWindow {
-    this.windows.add(win);
+    this.tracked.add(win);
     return win;
   }
 
@@ -232,7 +243,7 @@ export class WindowManager {
     let windowId = desc.windowId ?? windowIdOf(desc.url) ?? windowIdOf(desc.search);
     if (!windowId) {
       const base = desc.appId ?? desc.class;
-      const live = new Set(this.open().map((w) => w.windowId));
+      const live = new Set(this.windows().map((w) => w.windowId));
       do {
         windowId = `${base}-${++this.idCounter}`;
       } while (live.has(windowId));
@@ -249,223 +260,29 @@ export class WindowManager {
     );
   }
 
-  ensureWelcome(
-    opts: {
-      bounds?: WindowBounds;
-      fullscreen?: boolean;
-      maximized?: boolean;
-      url?: string;
-    } = {},
-  ): ManagedWindow | null {
-    const existing = this.byClass("welcome")[0];
+  /** Open-or-focus a non-app window. The class row decides its identity: a
+   *  singleton class keys by class, others by `WINDOWS[cls].key(params)`; with
+   *  neither, every call spawns. Params ride the URL. Null when the key's
+   *  required params are missing or the app is quitting. */
+  open(cls: Exclude<WindowClass, "app">, params: WindowParams = {}, opts: OpenOptions = {}): ManagedWindow | null {
+    const key = keyFor(cls, params);
+    if (key === null) return null;
+    const existing = key === undefined ? undefined : this.windows().find((w) => w.class === cls && w.key === key);
     if (existing) {
       existing.focus();
       return existing;
     }
-    return this.spawn({ class: "welcome", entry: entryFor("welcome"), ...opts });
+    const query = new URLSearchParams(params).toString();
+    return this.spawn({ class: cls, entry: entryFor(cls), key, search: query ? `?${query}` : undefined, ...opts });
   }
 
-  /**
-   * Open (or focus) the app-wide Settings window (Cmd+, / "Settings…" menu).
-   * SINGLETON — a second open focuses the existing one (like `ensureWelcome`).
-   */
-  openConfig(): ManagedWindow | null {
-    const existing = this.byClass("config")[0];
-    if (existing) {
-      existing.focus();
-      return existing;
-    }
-    return this.spawn({ class: "config", entry: entryFor("config") });
-  }
-
-  /**
-   * Open (or focus) the TeleCanvas window (title-bar TV icon). SINGLETON like
-   * the config window — a second open focuses the existing one.
-   */
-  openTeleCanvas(): ManagedWindow | null {
-    const existing = this.byClass("telecanvas")[0];
-    if (existing) {
-      existing.focus();
-      return existing;
-    }
-    return this.spawn({ class: "telecanvas", entry: entryFor("telecanvas") });
-  }
-
-  openTelemetry(opts: { bounds?: WindowBounds; url?: string } = {}): ManagedWindow | null {
-    const existing = this.byClass("telemetry")[0];
-    if (existing) {
-      existing.focus();
-      return existing;
-    }
-    return this.spawn({ class: "telemetry", entry: entryFor("telemetry"), ...opts });
-  }
-
-  /**
-   * Open (or focus) a profiler window pinned to ONE orchestrator instance. Not
-   * a singleton: it keys by `instanceId` so re-clicking the chart icon
-   * for the SAME live instance re-focuses its existing profiler, while a NEW
-   * app (a new instance) opens a SECOND profiler — the two coexist, each pinned
-   * (possibly to a dead instance) and each titled with its own session. The
-   * binding rides the URL (`instance` + `session` params) so it survives
-   * reload/restore and the connect broker can route fail-closed to it.
-   *
-   * With no live instance (opened from the status-only Welcome) `instanceId` is
-   * omitted — the window opens unbound and shows "no active session".
-   */
-  openProfiler(
-    opts: {
-      instanceId?: string;
-      sessionName?: string;
-      bounds?: WindowBounds;
-      url?: string;
-    } = {},
-  ): ManagedWindow | null {
-    const { instanceId, sessionName } = opts;
-    // Per-instance dedupe key (unbound profilers share the plain key).
-    const key = instanceId ? `profiler:${instanceId}` : "profiler";
-    const existing = this.open().find((w) => w.class === "profiler" && w.key === key);
-    if (existing) {
-      existing.focus();
-      return existing;
-    }
-    const params = new URLSearchParams();
-    if (instanceId) params.set(PROFILER_INSTANCE_PARAM, instanceId);
-    if (sessionName) params.set(PROFILER_SESSION_PARAM, sessionName);
-    const search = params.toString() ? "?" + params.toString() : undefined;
-    return this.spawn({
-      class: "profiler",
-      entry: entryFor("profiler"),
-      key,
-      search,
-      bounds: opts.bounds,
-      url: opts.url,
-    });
-  }
-
-  /**
-   * Open a recorder viewer window for one `.fovea` file.
-   * 0..N across files but ONE PER FILE — a
-   * second open of the same path focuses the existing window. Never counted
-   * for the welcome rule, never exclusive, never drained.
-   */
-  openViewer(
-    path: string,
-    opts: { bounds?: WindowBounds; url?: string } = {},
-  ): ManagedWindow | null {
-    const existing = this.byClass("viewer").find((w) => w.fileKey === path);
-    if (existing) {
-      existing.focus();
-      return existing;
-    }
-    const search = "?" + new URLSearchParams({ path }).toString();
-    return this.spawn({
-      class: "viewer",
-      entry: entryFor("viewer"),
-      search,
-      fileKey: path,
-      ...opts,
-    });
-  }
-
-  /**
-   * Keyed toggle primitive — the reusable substrate for the debug drawer.
-   * The generalized form of `openViewer`'s dedupe, plus a close path:
-   * if a window with `key` is already open, close it (toggle off) and return
-   * null; otherwise spawn it (toggle on) and return the new window. The caller
-   * supplies the full descriptor (class, entry, `owner`, …); `key` is stamped
-   * on for the dedupe and cascade lifecycle.
-   */
-  toggle(key: string, desc: Omit<WindowDescriptor, "key">): ManagedWindow | null {
-    const existing = this.open().find((w) => w.key === key);
-    if (existing) {
-      existing.close();
-      return null;
-    }
-    return this.spawn({ ...desc, key });
-  }
-
-  /**
-   * Toggle a module's `debug`-class sub-window — an `owner`-setting caller of
-   * `toggle`. Owner-bound (`debug` is the sole `onOwnerClose: cascade` class):
-   * it tears
-   * down when the opener app window closes or is switched away. The `session`
-   * name + `kind` ride the URL (the mounted module component resolves its own
-   * contract/pipes from them).
-   *
-   * `kind` (default `debugger`) selects WHICH module component the `debug`
-   * host mounts (`debug-registry`), and — because it is part of the dedupe key
-   * `debug:<session>:<kind>` — lets ONE session own more than one such window
-   * at a time (its debugger AND its capture-preview). Same session + same kind
-   * still dedupes to one window.
-   */
-  toggleDebug(
-    session: string,
-    owner: ManagedWindow | null,
-    kind: string = "debugger",
-  ): ManagedWindow | null {
-    const search = "?" + new URLSearchParams({ session, kind }).toString();
-    return this.toggle(`debug:${session}:${kind}`, {
-      class: "debug",
-      entry: entryFor("debug"),
-      search,
-      owner: owner ?? undefined,
-    });
-  }
-
-  /**
-   * OPEN-OR-FOCUS a module's `debug`-class sub-window (never closes) — the
-   * idempotent sibling of `toggleDebug` for callers that must ENSURE the window
-   * is up (the capture / raster
-   * buttons open the preview window after a shot without a second click
-   * toggling it back shut). Same dedupe key + owner cascade as `toggleDebug`.
-   */
-  openDebug(
-    session: string,
-    owner: ManagedWindow | null,
-    kind: string = "debugger",
-  ): ManagedWindow | null {
-    const key = `debug:${session}:${kind}`;
-    const existing = this.open().find((w) => w.key === key);
-    if (existing) {
-      existing.focus();
-      return existing;
-    }
-    const search = "?" + new URLSearchParams({ session, kind }).toString();
-    return this.spawn({
-      key,
-      class: "debug",
-      entry: entryFor("debug"),
-      search,
-      owner: owner ?? undefined,
-    });
-  }
-
-  /**
-   * Open a projection window for one stream.
-   * 0..N instances — never a singleton, never exclusive, never counted for
-   * the welcome rule, never drained (passive subscriber), and deliberately
-   * left open when its source app closes (frozen last
-   * frame; the stream resumes if the topic comes back).
-   */
-  openProjection(
-    seed: ProjectionParams | { pane: string },
-    opts: { bounds?: WindowBounds; url?: string } = {},
-  ): ManagedWindow | null {
-    // Two seed shapes: the split-view path passes a serialized pane descriptor
-    // (`?pane=…`); the single-stream path
-    // passes `{session, frame}` (`?session=…&frame=…`). The window reads either
-    // and then serializes its live split tree into `?layout=…` itself.
-    const query: Record<string, string> =
-      "pane" in seed
-        ? { pane: seed.pane }
-        : { session: seed.session, frame: seed.frame };
-    const search = "?" + new URLSearchParams(query).toString();
-    return this.spawn({
-      class: "projection",
-      entry: entryFor("projection"),
-      search,
-      ...opts,
-    });
+  /** Close the keyed window if it is open, otherwise open it. */
+  toggle(cls: Exclude<WindowClass, "app">, params: WindowParams, opts: OpenOptions = {}): ManagedWindow | null {
+    const key = keyFor(cls, params);
+    const existing = key ? this.windows().find((w) => w.class === cls && w.key === key) : undefined;
+    if (!existing) return this.open(cls, params, opts);
+    existing.close();
+    return null;
   }
 
   /**
@@ -576,7 +393,7 @@ export class WindowManager {
   collectManifest(): WindowManifest {
     return {
       version: 1,
-      windows: this.open().map((w) => ({
+      windows: this.windows().map((w) => ({
         class: w.class,
         appId: w.appId,
         url: w.getURL(),
@@ -589,55 +406,8 @@ export class WindowManager {
   async restore(plan: ManifestWindow[]): Promise<void> {
     for (const w of plan) {
       const opts = { bounds: w.bounds, url: w.url };
-      switch (w.class) {
-        case "welcome":
-          this.ensureWelcome(opts);
-          break;
-        case "telemetry":
-          this.openTelemetry(opts);
-          break;
-        case "profiler": {
-          // Recover the per-instance binding from the persisted URL so a
-          // restored profiler keeps its pin + dedupe key. The instance itself is
-          // gone after a restart, so it opens straight into the frozen "session
-          // ended" state — correct (it must never re-attach).
-          const search = searchOf(w.url);
-          const q = search ? new URLSearchParams(search.slice(1)) : null;
-          this.openProfiler({
-            instanceId: q?.get(PROFILER_INSTANCE_PARAM) ?? undefined,
-            sessionName: q?.get(PROFILER_SESSION_PARAM) ?? undefined,
-            ...opts,
-          });
-          break;
-        }
-        case "app":
-          if (w.appId) await this.openApp(w.appId, opts);
-          break;
-        case "projection": {
-          // The stream address rides the persisted URL's query string —
-          // re-derive `search` so the spawn works even where the full URL
-          // isn't honored (entryURL only trusts same-origin dev URLs).
-          this.spawn({
-            class: "projection",
-            entry: entryFor("projection"),
-            search: searchOf(w.url),
-            bounds: w.bounds,
-            url: w.url,
-          });
-          break;
-        }
-        case "viewer": {
-          // Same re-derivation; the `path` param doubles as the per-file
-          // dedupe key, routed through openViewer so restore can't produce
-          // two windows for one file.
-          const search = searchOf(w.url);
-          const path = search
-            ? new URLSearchParams(search.slice(1)).get("path")
-            : null;
-          if (path) this.openViewer(path, { bounds: w.bounds, url: w.url });
-          break;
-        }
-      }
+      if (w.class !== "app") this.open(w.class, paramsOf(w.url), opts);
+      else if (w.appId) await this.openApp(w.appId, opts);
     }
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createDecoderEyeMerger, createDecoderResultPacker, createDecoderResultUnpacker, packDecoderReadout, unpackDecoderReadout, mergeDecoderEyes, type DecoderEyePatch, type DecoderEyes } from "../lib/decoder-transport";
+import { createDecoderEyeMerger, createDecoderResultPacker, createDecoderResultUnpacker, packDecoderReadout, unpackDecoderReadout, createDecoderEyePacker, type DecoderEyePatch, type DecoderEyes } from "../lib/decoder-transport";
 import { cameraOrientedGrid, measureCameraGrid } from "../lib/chip-grid-orientation";
 import { snapshotDecoderArtifacts } from "../lib/decoder-export";
 import { DecoderEpoch } from "../lib/decoder-epoch";
@@ -10,7 +10,7 @@ import { AgentRuntime } from "../orchestrator/agent-runtime";
 import { Channel, topic } from "../lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 import { summarizeAgentEvent } from "../orchestrator/agent-event-summary";
-import { DecoderDelivery } from "../orchestrator/decoder-delivery";
+import { CreditedDelivery, changedFields } from "../orchestrator/credited-stream";
 
 function readout(role = "L", revision = 7): RingReadout {
   const path = Array.from({ length: 640 }, (_, i) => ({ x: i / 7, y: Math.sin(i / 3) }));
@@ -83,24 +83,24 @@ describe("decoder transport boundaries", () => {
     const newer = { ...original, grid: fit(1) };
     const measured = { ...newer, grid: measureCameraGrid(newer.grid, [{ confidences: [.8, .2], quality: .9 }]) };
     const sent = new Map<string, { id: number; eyes: DecoderEyePatch }>();
-    const delivery = new DecoderDelivery<string>((peer, id, eyes) => sent.set(peer, { id, eyes: structuredClone(eyes) }));
+    const delivery = new CreditedDelivery<string>(mirrorLink.streams!.ring, (peer, id, eyes) => sent.set(peer, { id, eyes: structuredClone(eyes as DecoderEyePatch) }), message => { throw new Error(message); });
     const empty = { L: null, R: null };
     const mergeSlow = createDecoderEyeMerger(), mergeFast = createDecoderEyeMerger();
     delivery.subscribe("slow", { L: first, R: null });
     delivery.subscribe("fast", { L: first, R: null });
     const slowSeed = sent.get("slow")!, fastSeed = sent.get("fast")!;
     const slowInitial = mergeSlow(empty, slowSeed.eyes), fastInitial = mergeFast(empty, fastSeed.eyes);
-    delivery.acknowledge("fast", fastSeed.id);
+    delivery.acknowledge("fast", fastSeed.id, false);
     delivery.offer("slow", { L: newer });
     delivery.offer("fast", { L: newer });
     const fastFit = sent.get("fast")!;
     const fastNewer = mergeFast(fastInitial, fastFit.eyes);
-    delivery.acknowledge("fast", fastFit.id);
+    delivery.acknowledge("fast", fastFit.id, false);
     delivery.offer("slow", { L: measured });
     delivery.offer("fast", { L: measured });
     expect(sent.get("fast")!.eyes.L).toMatchObject({ $decoderMeasurement: 1 });
     expect(mergeFast(fastNewer, sent.get("fast")!.eyes)).toEqual({ L: measured, R: null });
-    delivery.acknowledge("slow", slowSeed.id);
+    delivery.acknowledge("slow", slowSeed.id, false);
     expect(sent.get("slow")!.eyes.L).toMatchObject({ $decoder: 1 });
     expect(mergeSlow(slowInitial, sent.get("slow")!.eyes)).toEqual({ L: measured, R: null });
     delivery.unsubscribe("slow");
@@ -111,10 +111,10 @@ describe("decoder transport boundaries", () => {
   it("retries with a full peer seed after a renderer send fails before the ACK", () => {
     const received: DecoderEyePatch[] = [];
     let failed = false;
-    const delivery = new DecoderDelivery<string>((_peer, _id, eyes) => {
+    const delivery = new CreditedDelivery<string>(mirrorLink.streams!.ring, (_peer, _id, eyes) => {
       if (!failed) { failed = true; throw new Error("test port failure"); }
-      received.push(structuredClone(eyes));
-    });
+      received.push(structuredClone(eyes as DecoderEyePatch));
+    }, message => expect(message).toContain("test port failure"));
     const L = readout("L"), R = readout("R");
     delivery.subscribe("renderer", { L, R: null });
     delivery.offer("renderer", { R });
@@ -123,9 +123,9 @@ describe("decoder transport boundaries", () => {
   });
 
   it("merges independent eyes, seeds late subscribers and clears old epochs explicitly", () => {
-    const packDecoderEyes = (eyes: DecoderEyes, previous?: DecoderEyes) => ({ $decoderEyes: 1 as const,
-      ...Object.fromEntries((["L", "R"] as const).filter(side => !previous || eyes[side] !== previous[side])
-        .map(side => [side, eyes[side] ? packDecoderReadout(eyes[side]) : null])) });
+    const mergeDecoderEyes = createDecoderEyeMerger();
+    const pack = createDecoderEyePacker();
+    const packDecoderEyes = (eyes: DecoderEyes, previous?: DecoderEyes) => pack(changedFields(previous, eyes));
     const initial: DecoderEyes = { L: readout(), R: readout("R") };
     let displayed = mergeDecoderEyes({ L: null, R: null }, structuredClone(packDecoderEyes(initial)));
     const next: DecoderEyes = { L: readout("L", 8), R: initial.R };
@@ -155,19 +155,22 @@ describe("decoder transport boundaries", () => {
     session.attach(server); const patches: any[] = [];
     const decoderPatches: any[] = [];
     client.on(topic.telemetry(session.name), patch => patches.push(patch));
-    client.on(topic.decoder(session.name), patch => {
+    client.declareFrameInterest(topic.stream(session.name, "ring"));
+    client.on(topic.stream(session.name, "ring"), patch => {
       decoderPatches.push(patch);
-      client.emit(topic.decoderAck(session.name), { id: patch.id });
+      client.emit(topic.streamAck(session.name, "ring"), { id: patch.id });
     });
     session.subscribe(server, { passive: true });
     await flush();
-    expect(decoderPatches[0].eyes).toEqual({ $decoderEyes: 1, L: null, R: null });
+    expect(decoderPatches[0].wire).toEqual({ $decoderEyes: 1, L: null, R: null });
     const eyes = { L: readout(), R: readout("R") };
     let raw: any; const stop = session.observeAgent(event => { raw = event; });
     session.telemetry({ ring: eyes });
+    await flush();
+    await flush();
     session.telemetry({ ring: { L: readout("L", 8), R: eyes.R } });
     for (let i = 0; i < 4; i++) await flush();
-    expect("R" in decoderPatches.at(-1).eyes).toBe(false);
+    expect("R" in decoderPatches.at(-1).wire).toBe(false);
     expect(raw.patch.ring.R).toBe(eyes.R);
     expect((session.agentSnapshot() as any).telemetry.ring.R).toEqual(eyes.R);
     const events = await runtime.request({ kind: "events" }) as any;
@@ -181,7 +184,8 @@ describe("decoder transport boundaries", () => {
     const [a, b] = createEndpointPair(); const client = new Channel(a); const server = new Channel(b);
     session.attach(server);
     const delivered: any[] = [], telemetry: any[] = [], status: any[] = [];
-    client.on(topic.decoder(session.name), message => delivered.push(message));
+    client.declareFrameInterest(topic.stream(session.name, "ring"));
+    client.on(topic.stream(session.name, "ring"), message => delivered.push(message));
     client.on(topic.telemetry(session.name), patch => telemetry.push(patch));
     client.on(topic.status(session.name), patch => status.push(patch));
     session.subscribe(server, { passive: true }); await flush();
@@ -203,16 +207,17 @@ describe("decoder transport boundaries", () => {
     const [lateA, lateB] = createEndpointPair(); const lateClient = new Channel(lateA); const lateServer = new Channel(lateB);
     session.attach(lateServer);
     const late: any[] = [];
-    lateClient.on(topic.decoder(session.name), message => {
+    lateClient.declareFrameInterest(topic.stream(session.name, "ring"));
+    lateClient.on(topic.stream(session.name, "ring"), message => {
       late.push(message);
-      lateClient.emit(topic.decoderAck(session.name), { id: message.id });
+      lateClient.emit(topic.streamAck(session.name, "ring"), { id: message.id });
     });
     session.subscribe(lateServer, { passive: true }); await flush();
-    expect(mergeDecoderEyes({ L: null, R: null }, late[0].eyes)).toEqual(current);
-    client.emit(topic.decoderAck(session.name), { id: seed.id });
+    expect(createDecoderEyeMerger()({ L: null, R: null }, late[0].wire)).toEqual(current);
+    client.emit(topic.streamAck(session.name, "ring"), { id: seed.id });
     for (let i = 0; i < 3; i++) await flush();
     expect(delivered).toHaveLength(2);
-    const latest = mergeDecoderEyes({ L: null, R: null }, delivered[1].eyes);
+    const latest = createDecoderEyeMerger()({ L: null, R: null }, delivered[1].wire);
     expect(latest.L?.source?.profileRevision).toBe(79);
     expect(latest.R).toBeNull();
     expect(snapshotDecoderArtifacts(latest)).toEqual(snapshotDecoderArtifacts(current));
@@ -220,23 +225,23 @@ describe("decoder transport boundaries", () => {
     // is still in flight, and a duplicate old ACK must not release it.
     current = { ...current, R: readout("R", 81) };
     session.telemetry({ ring: current });
-    client.emit(topic.decoderAck(session.name), { id: seed.id });
+    client.emit(topic.streamAck(session.name, "ring"), { id: seed.id });
     for (let i = 0; i < 3; i++) await flush();
     expect(delivered).toHaveLength(2);
-    expect(late.at(-1).eyes.R.readout.source.profileRevision).toBe(81);
+    expect(late.at(-1).wire.R.readout.source.profileRevision).toBe(81);
     session.unsubscribe(server, { passive: true });
     session.subscribe(server, { passive: true }); await flush();
     expect(delivered).toHaveLength(3);
-    expect(mergeDecoderEyes({ L: null, R: null }, delivered[2].eyes)).toEqual(current);
+    expect(createDecoderEyeMerger()({ L: null, R: null }, delivered[2].wire)).toEqual(current);
     current = { L: null, R: current.R };
     session.telemetry({ ring: current });
-    client.emit(topic.decoderAck(session.name), { id: delivered[1].id });
+    client.emit(topic.streamAck(session.name, "ring"), { id: delivered[1].id });
     for (let i = 0; i < 3; i++) await flush();
     expect(delivered).toHaveLength(3);
-    client.emit(topic.decoderAck(session.name), { id: delivered[2].id });
+    client.emit(topic.streamAck(session.name, "ring"), { id: delivered[2].id });
     for (let i = 0; i < 3; i++) await flush();
     expect(delivered).toHaveLength(4);
-    expect(delivered[3].eyes).toEqual({ $decoderEyes: 1, L: null });
+    expect(delivered[3].wire).toEqual({ $decoderEyes: 1, L: null });
     session.detach(server); session.detach(lateServer);
     client.close(); server.close(); lateClient.close(); lateServer.close();
   });

@@ -34,104 +34,18 @@
 // Run UNSANDBOXED: node core/test/50-strobe-polarity.ts
 
 import assert from "node:assert/strict";
-import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { createInterface } from "node:readline";
-import type { Readable, Writable } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { type AnalogChannels, Device, Protocol } from "core/Controller";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout;
-  return Promise.race([
-    p.finally(() => clearTimeout(timer)),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
-      timer.unref();
-    }),
-  ]);
-}
-
-type Cam = "C" | "L" | "R";
-
-class Sim {
-  readonly proc: ChildProcessByStdio<Writable, Readable, null>;
-  readonly lines: string[] = [];
-  private waiters: {
-    pred: (line: string) => boolean;
-    resolve: (hit: { line: string; index: number }) => void;
-  }[] = [];
-
-  constructor(binary: string) {
-    this.proc = spawn(binary, ["--loop-us", "50"], {
-      stdio: ["pipe", "pipe", "inherit"],
-    });
-    createInterface({ input: this.proc.stdout }).on("line", (line) => {
-      const index = this.lines.push(line) - 1;
-      this.waiters = this.waiters.filter((w) => {
-        if (!w.pred(line)) return true;
-        w.resolve({ line, index });
-        return false;
-      });
-    });
-  }
-
-  mark(): number {
-    return this.lines.length;
-  }
-
-  waitLine(
-    pred: (line: string) => boolean,
-    from = 0,
-    timeoutMs = 5000,
-    label = "sim line",
-  ): Promise<{ line: string; index: number }> {
-    for (let i = from; i < this.lines.length; i++)
-      if (pred(this.lines[i])) return Promise.resolve({ line: this.lines[i], index: i });
-    return withTimeout(
-      new Promise((resolve) => this.waiters.push({ pred, resolve })),
-      timeoutMs,
-      label,
-    );
-  }
-
-  async ctl(cmd: string): Promise<void> {
-    const from = this.mark();
-    this.proc.stdin.write(cmd + "\n");
-    await this.waitLine((l) => l === `ok ${cmd}`, from, 5000, `ctl(${cmd})`);
-  }
-
-  /** Live level of a camera's strobe pin, as the firmware's ISR would read it. */
-  async strobeLevel(cam: Cam): Promise<number> {
-    const from = this.mark();
-    this.proc.stdin.write(`read ${cam}\n`);
-    const hit = await this.waitLine(
-      (l) => l.startsWith(`level ${cam} `),
-      from,
-      5000,
-      `read ${cam}`,
-    );
-    return Number(hit.line.split(" ")[2]);
-  }
-}
-
-const simBinary = fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
-if (!existsSync(simBinary)) {
-  console.error(`fovea-fw-sim not built at ${simBinary} — run: cd test && make build`);
-  process.exit(1);
-}
+import { Sim, sleep, withTimeout, type Cam } from "./support/sim.ts";
 
 const BIAS = 30000;
-const TL: AnalogChannels = [1000, 2000, 3000, 4000];
-const TR: AnalogChannels = [4000, 3000, 2000, 1000];
+const TL: AnalogChannels = [1000, 59000, 3000, 57000];
+const TR: AnalogChannels = [4000, 56000, 2000, 58000];
 // Injected strobe schedule per camera: assert at +rise, release at +fall (µs
 // after that camera's trigger rise).
 const SCHEDULE: Record<Cam, string> = { C: "300 2000", L: "500 2500", R: "700 2500" };
 
-const sim = new Sim(simBinary);
+const sim = new Sim();
 let device: InstanceType<typeof Device> | null = null;
 
 try {
@@ -161,33 +75,29 @@ try {
 
   await device.set(Protocol.Config.Bias, BIAS);
   await device.set(Protocol.System.Enable, true);
-  await device.set(Protocol.Command.MirrorStream, {
-    op: "CREATE",
-    id: 1,
-    left: TL,
+  await device.set(Protocol.Command.Pose, { left: TL,
     right: TR,
   });
 
   /** Arm `cams` at `polarity`, run one CMD_FRAME for them, and report whether
    *  it reached a FIN (`true`) or was REJected (the REJ message). */
-  async function capture(cams: Cam[], polarity: "low" | "high"): Promise<true | string> {
+  async function capture(cams: Cam[], polarity: "low" | "high"): Promise<true | { code?: number; message: string }> {
     for (const cam of cams) {
       await sim.ctl(`polarity ${cam} ${polarity}`);
       await sim.ctl(`strobe ${cam} ${SCHEDULE[cam]}`);
     }
     const label = `${cams.join("")} ${polarity}`;
-    const frame = device!.get(Protocol.Command.Frame, {
-      stream: 1,
+    const frame = device!.set(Protocol.Command.Capture, {
       cameras: cams,
-      pulse: 2000,
-      settle_time: 0,
+      pulseUs: 2000,
+      settleUs: 0,
     });
     await withTimeout(frame.accepted, 5000, `${label} frame ACK`);
     let fin;
     try {
       fin = await withTimeout(frame, 5000, `${label} frame FIN`);
     } catch (err) {
-      return String((err as Error)?.message ?? err);
+      return err as { code?: number; message: string };
     }
     assert(fin.t_exposure > fin.t_trigger, `${label}: exposure latches after the trigger edge`);
     assert(fin.t_exposure - fin.t_trigger < 50_000n, `${label}: strobe asserts within 50 ms`);
@@ -223,10 +133,10 @@ try {
         "active-LOW firmware — Capture.cpp is reading the line without " +
         "Board::STROBE_ACTIVE_LEVEL.",
     );
-    assert.match(String(inverted), /Strobe timeout/, "inverted polarity REJs as a strobe timeout");
+    assert.equal(inverted.code, Protocol.RejectCode.Timeout, "inverted polarity rejects with Timeout");
     assert.match(
-      String(inverted),
-      /stuck at active level/,
+      inverted.message,
+      /stuck at (the )?active level/,
       "the timeout names the line stuck at the active level (bench diagnosis)",
     );
 

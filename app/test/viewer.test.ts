@@ -12,7 +12,20 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mat } from "core/Vision";
-import { createFoveaSink, FOVEA_EXTENSION } from "@orchestrator/recorder";
+import { McapWriter } from "@mcap/core";
+import {
+  FOVEA_EXTENSION,
+  FOVEA_PROFILE,
+  RAW_FRAME_MESSAGE_ENCODING,
+  RAW_FRAME_SCHEMA_NAME,
+  RAW_FRAME_SCHEMA_DATA,
+  TELEMETRY_TOPIC,
+  TELEMETRY_MESSAGE_ENCODING,
+  TELEMETRY_SCHEMA_NAME,
+  TELEMETRY_SCHEMA_DATA,
+  JSON_SCHEMA_ENCODING,
+  FINALIZE_METADATA_NAME,
+} from "@orchestrator/recorder/schema";
 import {
   createPlayer,
   type Player,
@@ -34,17 +47,87 @@ function frame16(values: number[]): Mat {
   return Object.assign(new Uint16Array(values), { shape: [2, 2], channels: 1 }) as never;
 }
 
+async function fixtureWriter(dir: string) {
+  const file = await open(join(dir, `recording${FOVEA_EXTENSION}`), "w");
+  let position = 0n;
+  const writer = new McapWriter({
+    chunkSize: 1,
+    writable: {
+      async write(data) {
+        await file.writeFile(data);
+        position += BigInt(data.byteLength);
+      },
+      position: () => position,
+    },
+  });
+  const encoder = new TextEncoder();
+  await writer.start({ profile: FOVEA_PROFILE, library: "viewer test" });
+  const raw = await writer.registerSchema({
+    name: RAW_FRAME_SCHEMA_NAME,
+    encoding: JSON_SCHEMA_ENCODING,
+    data: encoder.encode(RAW_FRAME_SCHEMA_DATA),
+  });
+  const telemetry = await writer.registerSchema({
+    name: TELEMETRY_SCHEMA_NAME,
+    encoding: JSON_SCHEMA_ENCODING,
+    data: encoder.encode(TELEMETRY_SCHEMA_DATA),
+  });
+  const channels = new Map<string, { id: number; sequence: number }>();
+
+  async function append(
+    topic: string, schemaId: number, messageEncoding: string, metadata: Map<string, string>,
+    time: bigint, data: Uint8Array,
+  ): Promise<void> {
+    let channel = channels.get(topic);
+    if (!channel) {
+      const id = await writer.registerChannel({ topic, schemaId, messageEncoding, metadata });
+      channel = { id, sequence: 0 };
+      channels.set(topic, channel);
+    }
+    await writer.addMessage({
+      channelId: channel.id, sequence: channel.sequence++,
+      logTime: time, publishTime: time, data,
+    });
+  }
+
+  return {
+    async write(stream: string, frame: Mat, pixelFormat: "Mono12p" | "Mono16",
+      t: number, extras: Record<string, unknown> = {}) {
+      const time = BigInt(Math.round(t * 1e9));
+      const sequence = channels.get(stream)?.sequence ?? 0;
+      await append(stream, raw, RAW_FRAME_MESSAGE_ENCODING, new Map([
+        ["dtype", "U16"], ["pixelFormat", pixelFormat],
+        ["shape", JSON.stringify(frame.shape)], ["channels", String(frame.channels)],
+        ["significantBits", pixelFormat === "Mono12p" ? "12" : "16"],
+      ]), time, new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength));
+      if (Object.keys(extras).length) {
+        await append(TELEMETRY_TOPIC, telemetry, TELEMETRY_MESSAGE_ENCODING, new Map(),
+          time, encoder.encode(JSON.stringify({ stream, seq: sequence, t, ...extras })));
+      }
+    },
+    async finalize(durationSec: number) {
+      try {
+        await writer.addMetadata({
+          name: FINALIZE_METADATA_NAME,
+          metadata: new Map([["durationSec", String(durationSec)]]),
+        });
+        await writer.end();
+      } finally {
+        await file.close();
+      }
+    },
+  };
+}
+
 /** 6 frames on `cam` at t = 0.1s..0.6s (100 ms apart), extras (→ telemetry
  *  docs) on the first two, plus one frame on a second channel `aux`. */
 async function writeFixture(dir: string): Promise<string> {
-  const sink = await createFoveaSink(dir, "2026-07-06T00:00:00.000Z", {
-    writer: { chunkBytes: 1 },
-  });
+  const sink = await fixtureWriter(dir);
   for (let i = 0; i < 6; i++) {
     const extras = i < 2 ? { volt: { p: i, t: -i } } : {};
-    sink.write("cam", frame16([i, i + 1, i + 2, i + 3]), "Mono12p", 0.1 * (i + 1), extras);
+    await sink.write("cam", frame16([i, i + 1, i + 2, i + 3]), "Mono12p", 0.1 * (i + 1), extras);
   }
-  sink.write("aux", frame16([9, 9, 9, 9]), "Mono16", 0.35);
+  await sink.write("aux", frame16([9, 9, 9, 9]), "Mono16", 0.35);
   await sink.finalize(0.6);
   return join(dir, `recording${FOVEA_EXTENSION}`);
 }
@@ -278,15 +361,13 @@ describe("standalone viewer player (over a real container)", () => {
     // byte layout — a 60% cut then provably lands mid-message-stream (the
     // tiny shared fixture is mostly header/summary, and a prefix of it keeps
     // every message).
-    const sink = await createFoveaSink(dir, "2026-07-06T00:00:00.000Z", {
-      writer: { chunkBytes: 1 },
-    });
+    const sink = await fixtureWriter(dir);
     for (let i = 0; i < 6; i++) {
       const big = Object.assign(new Uint16Array(1024).fill(i), {
         shape: [32, 32],
         channels: 1,
       }) as never;
-      sink.write("cam", big, "Mono12p", 0.1 * (i + 1), {});
+      await sink.write("cam", big, "Mono12p", 0.1 * (i + 1), {});
     }
     await sink.finalize(0.6);
     const file = join(dir, `recording${FOVEA_EXTENSION}`);
@@ -351,9 +432,9 @@ describe("openFovea source layer", () => {
 
   it("indexed latestBefore finds a sparse topic behind many messages of another", async () => {
     const dir = await tempRoot();
-    const sink = await createFoveaSink(dir, "2026-07-06T00:00:00.000Z", { writer: { maxQueuedFrames: 4096 } });
-    sink.write("aux", frame16([9, 9, 9, 9]), "Mono16", 0.001);
-    for (let i = 0; i < 1500; i++) sink.write("cam", frame16([i, i, i, i]), "Mono16", 0.01 + i * 0.001);
+    const sink = await fixtureWriter(dir);
+    await sink.write("aux", frame16([9, 9, 9, 9]), "Mono16", 0.001);
+    for (let i = 0; i < 1500; i++) await sink.write("cam", frame16([i, i, i, i]), "Mono16", 0.01 + i * 0.001);
     await sink.finalize(1.6);
     const source = await openFovea(join(dir, `recording${FOVEA_EXTENSION}`));
     const latest = await source.latestBefore(2_000_000_000n, ["cam", "aux", "absent"]);
@@ -370,15 +451,13 @@ describe("openFovea source layer", () => {
     // a truncated container must complete without throwing and yield every
     // message that was flushed before the cut (0 < n < total).
     const dir = await tempRoot();
-    const sink = await createFoveaSink(dir, "2026-07-06T00:00:00.000Z", {
-      writer: { chunkBytes: 1 },
-    });
+    const sink = await fixtureWriter(dir);
     for (let i = 0; i < 6; i++) {
       const big = Object.assign(new Uint16Array(1024).fill(i), {
         shape: [32, 32],
         channels: 1,
       }) as never;
-      sink.write("cam", big, "Mono12p", 0.1 * (i + 1), {});
+      await sink.write("cam", big, "Mono12p", 0.1 * (i + 1), {});
     }
     await sink.finalize(0.6);
     const file = join(dir, `recording${FOVEA_EXTENSION}`);
@@ -397,9 +476,7 @@ describe("openFovea source layer", () => {
 
   it("streaming fallback yields progressively — first message needs far fewer reads than a full scan (C-P7 bounded memory)", async () => {
     const dir = await tempRoot();
-    const sink = await createFoveaSink(dir, "2026-07-06T00:00:00.000Z", {
-      writer: { chunkBytes: 1 },
-    });
+    const sink = await fixtureWriter(dir);
     // ~2.4 MB of frame bytes so the recovered body spans several 512 KB read
     // chunks — then "first message" provably reads less of the file than "all".
     const FRAMES = 60;
@@ -408,7 +485,7 @@ describe("openFovea source layer", () => {
         shape: [200, 100],
         channels: 1,
       }) as never;
-      sink.write("cam", big, "Mono16", 0.01 * (i + 1), {});
+      await sink.write("cam", big, "Mono16", 0.01 * (i + 1), {});
     }
     await sink.finalize(1.0);
     const file = join(dir, `recording${FOVEA_EXTENSION}`);

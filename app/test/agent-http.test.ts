@@ -24,6 +24,16 @@ async function request(server: AgentHttpServer, path = "/agent/v1", headers: Rec
   });
 }
 describe("trusted local Agent HTTP boundary", () => {
+  it("serves contract discovery without launching an app", async () => {
+    const { server, calls } = await setup();
+    await server.enable();
+    const catalog = await request(server);
+    const result = await request(server, catalog.body.contracts);
+    expect(result.status).toBe(200);
+    expect(result.body["calibrate-dynamics"].commands.prepare.argument.type).toBe("object");
+    expect(calls).toEqual([]);
+  });
+
   it("is off by default, enables loopback only and rotates private tokens", async () => {
     const {server} = await setup(); expect(server.status().enabled).toBe(false);expect(server.connection()).toBeNull();
     await server.enable(); expect(server.status().host).toBe("127.0.0.1");expect(server.status().lan).toBe(false);

@@ -37,15 +37,9 @@ stereo/composite                    two-input composite join (CompositeStream
                                     root rule as stereo/<name>)
 <sourceId>/heatmap/<name>           colormap pipe (HeatmapStream brick; F32/U8
                                     1-channel → BGRA8; nests under its source)
-camera/<serial>/kcf                 native KCF track stream (raw source)
 camera/<serial>/kcf-multi           native multi-target KCF track stream
 camera/<serial>/undistort/kcf       chained KCF on the undistort brick (§3.5)
 camera/<serial>/detect              native marker detector stream
-pair/<stage>                        L/R exposure-pair join (PairStream; a root,
-                                    like stereo — <stage>-L/<stage>-R + a
-                                    controller `anchor` edge; root|exact modes)
-controller/anchors                  FIN enrichment node (volts→V2A angle→H,
-                                    stage-independent anchors fanned to pairs)
 win/<windowId>/...                  window-composed nodes (kernels, …)
 ```
 
@@ -99,7 +93,6 @@ never per-frame allocation.
 | stereo (SGBM) | `StereoStream` — the first TWO-input chained brick: SGBM over a left/right tap pair (latest-wins; ticks on left arrivals), F32 disparity out in left-frame coords; parked unless demanded (the on-demand SGBM view) | `stereo/<name>` pipe (F32) |
 | heatmap | `HeatmapStream` — ChainedStream colormap (TURBO) of a 1-channel F32/U8 source to BGRA8; reactive `{min,max}` (absent = per-frame auto-normalize) | `<sourceId>/heatmap/<name>` pipe |
 | composite | `CompositeStream` — two-input BGRA8 color join (StereoStream skeleton, no SGBM): reactive `{mode: anaglyph\|difference}`; anaglyph = LEFT's R + RIGHT's G/B (red = left eye), difference = per-channel `absdiff`; left-paced, latest-wins right; alpha 255 | `stereo/<name>` pipe (BGRA8) |
-| pair | `PairStream` — per-stage L/R join on its own thread; two in-process FIFO `TapChannel` inputs (`OwnedFrame::Ptr` — pins references, no pixel copy); anchors pushed via NAPI at FIN rate; `root` tolerance-matches raw arrivals to the FIN, `exact` joins on carried deviceTimestamps; batched record iterator + meter; always-running with the trigger topology | pair records (async generator + meter) |
 | compress | `CompressRunner`/`CompressBinding` (`CompressStream.cpp` — no class named `CompressStream`) — taps any frame brick (`OwnedFrame` FIFO), republishes each frame as an INDEPENDENT zlib blob (seekable) into a `/zlib` sibling pipe; ring-v5 `payloadBytes` carries the variable length. Driven by the app-level `record_compression` setting: under `"zlib"` the generic recording facility (`raw-recording`) routes ALL its raw streams here; multi-fovea keeps per-stream toggles that gate WHICH streams use it | `<sourceId>/zlib` pipe |
 | KCF tracker | native thread, latest-frame-wins; a CHAINED variant (`camera/<serial>/undistort/kcf`, controller-node §3.5) tracks the undistorted view on its own thread | track results (async generator + meter) |
 | marker detector | `detector.stream` (native) | detection sets |

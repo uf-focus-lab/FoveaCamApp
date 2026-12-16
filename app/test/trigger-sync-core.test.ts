@@ -30,12 +30,11 @@ import { pairTriggerBudget } from "@lib/camera-config";
 describe("frameRequestFromBudget (engage-site scheduler target)", () => {
   it("sends the pulse in WIRE µs and an explicit L|R mask", () => {
     const budget = pairTriggerBudget({ exposureUsL: 16700, exposureUsR: 16700 });
-    const target = frameRequestFromBudget(budget, 7, 1500);
+    const target = frameRequestFromBudget(budget, 1500);
     // The pulse rides the wire verbatim as µs — a ×1000 would be 16.7 s.
-    expect(target.pulse).toBe(Math.round(16700));
-    expect(target.pulse).toBe(budget.pulseUs);
-    expect(target.stream).toBe(7);
-    expect(target.settle_time).toBe(1500);
+    expect(target.pulseUs).toBe(Math.round(16700));
+    expect(target.pulseUs).toBe(budget.pulseUs);
+    expect(target.settleUs).toBe(1500);
     expect(target.minIntervalMs).toBe(budget.minIntervalMs);
     // Explicit mask (an absent mask NAPI-encodes to 0, not CAM_L|CAM_R).
     expect(target.cameras).toEqual(["L", "R"]);
@@ -44,7 +43,7 @@ describe("frameRequestFromBudget (engage-site scheduler target)", () => {
   it("takes an explicit mask including the center camera (V0.1 board cables CAM_C)", () => {
     const budget = pairTriggerBudget({ exposureUsL: 10000, exposureUsR: 10000 });
     const cameras = ["C", "L", "R"] as const;
-    const target = frameRequestFromBudget(budget, 2, 0, cameras);
+    const target = frameRequestFromBudget(budget, 0, cameras);
     expect(target.cameras).toEqual(["C", "L", "R"]);
     // A copy: the scheduler target never aliases the caller's array.
     expect(target.cameras).not.toBe(cameras);
@@ -53,8 +52,8 @@ describe("frameRequestFromBudget (engage-site scheduler target)", () => {
 
 const READY = {
   tripleLeased: true,
-  controller: { v2Capable: true },
-  streamId: 3,
+  controller: { connected: true, enabled: true },
+  poseReady: true,
 };
 
 describe("triggerBlockReason (engage preconditions)", () => {
@@ -70,10 +69,10 @@ describe("triggerBlockReason (engage preconditions)", () => {
       "no controller connected",
     );
     expect(
-      triggerBlockReason({ ...READY, controller: { v2Capable: false } }),
-    ).toBe("controller firmware is not v2-capable (CMD_FRAME unavailable)");
-    expect(triggerBlockReason({ ...READY, streamId: null })).toBe(
-      "native mirror stream not attached yet",
+      triggerBlockReason({ ...READY, controller: { connected: true, enabled: false } }),
+    ).toBe("mirror output is disabled");
+    expect(triggerBlockReason({ ...READY, poseReady: false })).toBe(
+      "mirror pose input is not ready",
     );
   });
 });

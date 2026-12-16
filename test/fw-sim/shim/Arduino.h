@@ -64,8 +64,7 @@ void attachInterrupt(unsigned pin, void (*isr)(), int mode);
 void noInterrupts();
 void interrupts();
 
-// Teensy reboot hook (HARD reset path, and the SOFT path under
-// FOVEA_HOST_SIM). The sim reports and exits — a reboot ends the session.
+// The sim reports the Teensy reboot and exits.
 [[noreturn]] void _reboot_Teensyduino_();
 
 // lib/crash.h only declares crash() when exceptions are OFF. This host build

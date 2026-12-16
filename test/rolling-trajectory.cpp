@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. MIT license.
 #include "../firmware/include/Board.h"
+#include "../firmware/include/Safety.h"
 #include "../firmware/include/Capture.h"
-#include "../firmware/include/Streams.h"
+#include "../firmware/include/Dac.h"
 #include "../firmware/include/Trajectory.h"
 #include "../firmware/include/Visit.h"
 #include "fw-sim/sim.h"
@@ -24,7 +25,7 @@ std::vector<unsigned> triggers;
 void step(uint64_t t) {
   Sim::setManualClock(t);
   Global::time.update();
-  Streams::tick();
+  Dac::tick();
   Trajectory::tick();
   Capture::tick();
 }
@@ -69,9 +70,15 @@ V::Status probe() {
   return status;
 }
 void stop(uint32_t run) {
-  assert(send(V::Key{V::STOP, run, 0}, nullptr, 5));
+  assert(send(V::RunKey{V::STOP, run}));
 }
-C::MirrorPosition pos(uint16_t n) { return {{n,n,n,n}}; }
+constexpr uint16_t BIAS = 30000;
+constexpr uint16_t OFFSET = BIAS - 1000;
+C::MirrorPosition pos(uint16_t n) {
+  const auto a = uint16_t(n + OFFSET), b = uint16_t(2 * BIAS - a);
+  return {{a, b, a, b}};
+}
+uint16_t value(const C::MirrorPosition &p) { return p.ch[0] - OFFSET; }
 
 V::Seal prepareSamples(uint32_t run, uint32_t id, uint32_t prev, uint64_t t,
                        std::initializer_list<C::TrajectorySample> samples, uint8_t eyes,
@@ -133,17 +140,17 @@ int main() {
   Sim::serialFd = pipeEnds[1];
   Global::log_level = Packet::Config::Log::OFF;
   Global::system_enabled = true;
-  Global::bias_voltage = 1000;
+  Global::bias_voltage = BIAS;
   Sim::setManualClock(epoch - 60'000);
   Global::time.reset(epoch - 60'000);
   Board::init();
   Capture::init();
-  assert(probe().flags == (V::CLOSED | V::SPLICE | V::MIRROR_LEAD | V::SAMPLE_CACHE));
+  assert(probe().flags == (V::CLOSED));
   assert(!send(prepare(1, 1, 0, epoch - 40'000, 1010, 1020, L)));
   assert(!send(V::Key{V::DISCARD, 1, 2}));
   assert(send(V::Key{V::DISCARD, 1, 1}));
   step(epoch - 1000); // skip one phase slot before staging the next target
-  assert(probe().flags == (V::SPLICE | V::MIRROR_LEAD | V::SAMPLE_CACHE) && !status.staged && !status.accepted && triggers.empty());
+  assert(probe().flags == 0 && !status.staged && !status.accepted && triggers.empty());
   const auto source = prepare(1, 1, 0, epoch, 1000, 1100, L);
   assert(send(V::Key{V::DISCARD, 1, 1}));
   uint32_t hash = 0x811c9dc5;
@@ -155,7 +162,7 @@ int main() {
   assert(send(V::Seal{{V::SEAL, 1, 1}, hash}));
   const V::Seal first{{V::QUEUE_NEXT, 1, 1}, hash};
   assert(send(first) && send(first)); // lost ACK retry
-  assert(Trajectory::begin(0, 2, 80, 0));
+  assert(Trajectory::begin(0, 2, 80, C::Trajectory::LEFT_ONLY));
   assert(!send(V::Begin{{V::BEGIN, 1, 2}, 0, epoch + 100, 100, 10, 2, 1}));
   assert(!send(prepare(1, 2, 1, epoch + 100, 1099, 1200, L)));
   const auto second = prepare(1, 2, 1, epoch + 100, 1100, 1200, L, 137);
@@ -163,10 +170,10 @@ int main() {
   assert(!send(V::Begin{{V::BEGIN, 1, 3}, 2, epoch + 300, 100, 10, 2, 1}));
   assert(probe().active == 1 && status.queued == 2 && !status.staged);
   play(epoch, L|R);
-  assert(probe().active == 2 && status.finished == 1 && status.left.ch[0] == 1100);
+  assert(probe().active == 2 && status.finished == 1 && value(status.left) == 1100);
   play(epoch + 100, L, 137);
   step(epoch + 500);
-  assert(probe().finished == 2 && !status.active && status.left.ch[0] == 1200);
+  assert(probe().finished == 2 && !status.active && value(status.left) == 1200);
   assert(send(second) && !send(first));
   assert(send(prepare(1, 5, 2, epoch + 600, 1200, 1250, R)));
   play(epoch + 600, R);
@@ -179,7 +186,7 @@ int main() {
   assert(m.eyes[1].rise == epoch + 28 && m.eyes[1].fall == epoch + 47);
   assert(events.back().kind == V::FINISHED && events.back().visit == 5);
   stop(1);
-  assert(!V::reserved() && Streams::owner() == Streams::Owner::HOLD);
+  assert(!V::reserved() && Dac::owner() == Dac::Owner::POSE);
   assert(!send(second));
 
   const auto missed = prepare(2, 1, 0, epoch + 800, 1250, 1300, L);
@@ -189,7 +196,7 @@ int main() {
   assert(send(prepare(3, 1, 0, epoch + 900, 1250, 1300, L)));
   assert(send(prepare(3, 2, 1, epoch + 1000, 1300, 1350, R)));
   step(epoch + 920); // late dispatch cannot replay missed triggers
-  assert(probe().fault == V::LATE && !status.queued && status.left.ch[0] == 1250);
+  assert(probe().fault == V::LATE && !status.queued && value(status.left) == 1250);
   const auto late = drain();
   assert(late.size() == 2 && late[0].kind == V::FAULT && late[1].kind == V::CANCELLED);
   stop(3);
@@ -199,7 +206,7 @@ int main() {
   play(epoch + 1100, L); // no right strobe
   assert(probe().fault == V::INCOMPLETE && !status.queued && !Capture::idle());
   stop(4);
-  assert(probe().flags == (V::STOPPING | V::SPLICE | V::MIRROR_LEAD | V::SAMPLE_CACHE));
+  assert(probe().flags == (V::STOPPING));
   step(epoch + 6300);
   step(epoch + 6301);
   assert(!V::reserved() && !Trajectory::running() && triggers.size() == 6);
@@ -209,21 +216,22 @@ int main() {
   step(epoch + 6400);
   stop(5);
   play(epoch + 6400, 0);
-  assert(probe().flags == (V::CLOSED | V::SPLICE | V::MIRROR_LEAD | V::SAMPLE_CACHE) && status.left.ch[0] == 1400 && triggers.size() == 6);
+  assert(probe().flags == (V::CLOSED) && value(status.left) == 1400 && triggers.size() == 6);
   drain();
   assert(send(prepare(6, 1, 0, epoch + 6600, 1400, 1500, L)));
   for (uint64_t t = epoch + 6600; t <= epoch + 6626; ++t) step(t);
   assert(Sim::pinLevel(Board::camera[1].trigger.number) == HIGH);
-  Packet::System::Timestamp::Prototype::SET(0, {});
+  Packet::System::Enable::Prototype::SET(0, {});
   assert(!V::reserved() && Capture::idle());
   const auto cancelled = drain();
   assert(cancelled.size() == 3 && cancelled[1].kind == V::MARKER && cancelled[1].status == V::DISABLED);
   assert(cancelled[2].kind == V::CANCELLED && cancelled[2].status == V::DISABLED);
   assert(Sim::pinLevel(Board::camera[1].trigger.number) == LOW);
   assert(!send(V::Begin{{V::BEGIN, 6, 1}, 0, epoch + 6700, 100, 10, 2, 1}));
-  const auto held = probe().left.ch[0];
-  assert(send(prepare(7, 1, 0, 100, held, 1500, R)));
-  for (uint64_t t = 100; t <= 126; ++t) step(epoch + 6626 + t);
+  Packet::System::Enable::Prototype::SET(0, {.enable = 1});
+  const auto held = value(probe().left);
+  assert(send(prepare(7, 1, 0, epoch + 6726, held, 1500, R)));
+  for (uint64_t t = 0; t <= 26; ++t) step(epoch + 6726 + t);
   assert(Sim::pinLevel(Board::camera[2].trigger.number) == HIGH);
   Packet::System::Enable::Prototype::SET(0, {});
   assert(!Global::system_enabled && !V::reserved() && Capture::idle());
@@ -239,7 +247,7 @@ int main() {
 
   const auto spliceStart = probe().now + 150;
   const auto rawOffset = Sim::nowUs() - status.now;
-  const auto base = status.left.ch[0];
+  const auto base = value(status.left);
   assert(send(prepareSplice(9, spliceStart, base)));
   assert(!send(V::Begin{{V::BEGIN, 9, 2}, 1, spliceStart + 40, 100, 12, 2, 1}));
   assert(!send(V::Begin{{V::BEGIN, 9, 2}, 1, spliceStart + 46, 100, 12, 2, 1}));
@@ -251,13 +259,13 @@ int main() {
     if (i == 27) strobe(1, true);
   }
   assert(probe().active == 1 && status.queued == 2 && !Capture::idle());
-  assert(!status.fault && status.left.ch[0] == base + 46 && status.right.ch[0] == base + 46);
+  assert(!status.fault && value(status.left) == base + 46 && value(status.right) == base + 46);
   assert(Sim::pinLevel(Board::camera[1].trigger.number) == LOW);
   assert(triggers.size() == beforeSplice + 1);
   step(rawOffset + spliceStart + 47);
   strobe(1, false);
   step(rawOffset + spliceStart + 48);
-  assert(probe().active == 2 && !status.queued && status.finished == 1 && status.left.ch[0] == base + 48);
+  assert(probe().active == 2 && !status.queued && status.finished == 1 && value(status.left) == base + 48);
   for (unsigned i = 49; i <= 145; ++i) {
     step(rawOffset + spliceStart + i);
     if (i == 73 || i == 92) strobe(2, i == 73);
@@ -276,9 +284,9 @@ int main() {
   assert(send(prepareSplice(10, fallbackStart, base + 145)));
   const auto overdue = prepare(10, 2, 1, fallbackStart + 45, base + 190, base + 290, R);
   play(rawOffset + fallbackStart, L);
-  assert(probe().finished == 1 && status.left.ch[0] == base + 215);
+  assert(probe().finished == 1 && value(status.left) == base + 215);
   const auto *error = V::handle({reinterpret_cast<const uint8_t *>(&overdue), sizeof(overdue)}, status);
-  assert(error && !std::strcmp(error, "Missed visit queue deadline"));
+  assert(error && error->code == Protocol::RejectCode::Late);
   stop(10);
   drain();
 
@@ -295,7 +303,7 @@ int main() {
   strobe(1, false);
   for (unsigned i = 48; i <= 145; ++i) step(rawOffset + stoppingStart + i);
   assert(!V::reserved() && triggers.size() == beforeStop);
-  assert(!probe().fault && status.left.ch[0] == base + 360);
+  assert(!probe().fault && value(status.left) == base + 360);
   const auto stopped = drain();
   assert(stopped.size() == 5 && stopped[1].kind == V::MARKER && stopped[1].visit == 1);
   assert(stopped.back().kind == V::CANCELLED && stopped.back().visit == 2);
@@ -318,8 +326,7 @@ int main() {
   assert(busy.size() == 4 && busy.back().kind == V::MARKER && busy.back().visit == 1);
 
   const auto leadStart = probe().now + 100;
-  assert(status.flags & V::MIRROR_LEAD);
-  const auto p = status.left.ch[0];
+  const auto p = value(status.left);
   assert(send(prepareSamples(13, 1, 0, leadStart, {{0, pos(p), pos(p)}, {4675, pos(p), pos(p)},
     {11000, pos(p), pos(p)}}, L, 25, 10000)));
   const auto join = leadStart + 4675;
@@ -329,7 +336,7 @@ int main() {
     step(rawOffset + leadStart + i);
     if (i == 27 || i == 10020) strobe(1, i == 27);
     if (i == 10021) assert(Sim::pinLevel(Board::camera[1].trigger.number) == HIGH);
-    if (i == 6000) assert(probe().active == 1 && status.queued == 2 && status.left.ch[0] > p);
+    if (i == 6000) assert(probe().active == 1 && status.queued == 2 && value(status.left) > p);
     if (i == 12178 || i == 12197) strobe(2, i == 12178);
   }
   const auto lead = drain();
@@ -349,7 +356,7 @@ int main() {
   assert(shortExposure[1].release == early + 45);
   stop(14);
 
-  assert(!Trajectory::begin(0, 2, 80, 0));
+  assert(!Trajectory::begin(0, 2, 80, C::Trajectory::LEFT_ONLY));
   close(replies);
   close(pipeEnds[1]);
   std::cout << "Rolling visits, reservations, µs wrap, independent strobes, splice, drain, hold and faults: OK\n";

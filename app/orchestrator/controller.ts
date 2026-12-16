@@ -16,68 +16,38 @@ import {
 } from "core/Controller";
 import type {
   CameraName,
+  ControllerState,
   FirmwareVersion,
-  FrameArg,
+  CaptureArg,
   MirrorSink,
 } from "core/Controller";
 import type { TrajectoryFrame, TrajectoryStatus } from "core/Controller"; // v2.2.0
 import { SerialPort } from "serialport";
 import { isVisitEvent, type VisitTransport } from "./visit-controller.js";
 import {
-  BASELINE_LPF_HZ,
-  channels,
-  dac2volt,
   origin,
-  volt2dac,
   type Pos,
 } from "@lib/controller-codec";
 import { registerWorkload, type WorkloadHandle } from "./metering.js";
 import { hostNowNs } from "./time-align.js";
+import { pipeline } from "./upload-pipeline.js";
+import { report } from "./diagnostics.js";
+import { REPLY_TIMEOUT_MS } from "./actuation.js";
 import { trajectoryGraceUs } from "./trajectory-grace.js";
 
 type PortInfo = Awaited<ReturnType<typeof SerialPort.list>>[number];
 
-// Streams::CAPACITY, firmware/include/Streams.h — fixed-size table on the MCU.
-export const STREAM_CAPACITY = 64;
-/** Default host-side floor between two CMD_STREAM UPDATEs on one stream (ms)
- *  — the JS `StreamUpdateGate` and, via `createNativeMirrorSink`, the native
- *  MirrorSink's `minIntervalUs`. Tunable per controller
- *  (`Controller.streamMinIntervalMs`); this is only the default.
- *
- *  Derivation (docs/spec/controller/serial-protocol.md#rate-limits): the old 1 ms was
- *  sized for the 2 MHz shared DAC bus (~150 µs per committed position). The
- *  V0.1 board's two concurrent 10–20 MHz buses commit one in ~10 µs; with
- *  ~3–5 µs of firmware COBS decode + handler per 24-byte UPDATE the MCU
- *  sustains ~65 kHz of DAC-committed updates. 0.2 ms (5 kHz) keeps the MCU
- *  loop ≤ ~8 % busy with updates — half of the old 1 kHz × 150 µs — and the
- *  firmware coalesces anything faster (latest wins per loop iteration), so
- *  the device loop stays protected; the serial governor still backs off on
- *  USB/tty pressure. */
+const { channels, encode: volt2dac, decode: dac2volt } = Protocol.Volt;
+const BASELINE_LPF_HZ = Protocol.Limits.LPF_HZ;
 export const STREAM_MIN_UPDATE_INTERVAL_MS = 0.2;
+export const TRAJECTORY_CHUNK_SAMPLES = Protocol.Limits.CHUNK_SAMPLES;
+export const TRAJECTORY_MAX_TABLES = Protocol.Limits.TABLES;
+export const TRAJECTORY_MAX_SAMPLES = Protocol.Limits.TABLE_SAMPLES;
+export const TRAJECTORY_MAX_UNIFORM_SAMPLES = Protocol.Limits.UNIFORM_SAMPLES;
+export const TRAJECTORY_UNIFORM_CHUNK_SAMPLES = Protocol.Limits.UNIFORM_CHUNK_SAMPLES;
+export const TRAJECTORY_MAX_MARKERS = Protocol.Limits.MARKERS;
+const LEASE_INTERVAL_MS = Protocol.Limits.LEASE_US / 4000;
 
-// Minimum firmware/protocol version exposing the targeted MEMS-recovery reset
-// (System::Reset MEMS type). Older firmware REJects the unknown enum, so
-// `recoverMems()`/`v21Capable` gate on this — the v2Capable major-only version
-// gate taken one level finer (major.minor.patch).
-export const RECOVER_MEMS_MIN_VERSION = {
-  major: 2,
-  minor: 1,
-  patch: 0,
-} as const;
-
-// Minimum firmware/protocol version for CMD_TRAJECTORY (`uploadTrajectory`).
-export const TRAJECTORY_MIN_VERSION = { major: 2, minor: 2, patch: 0 } as const;
-
-// Firmware limits (lib/Protocol/Packet.h Trajectory::CHUNK_SAMPLES,
-// firmware/include/Trajectory.h). Checked host-side so
-// a bad spec fails before anything goes on the wire; the firmware REJects past
-// them anyway.
-export const TRAJECTORY_CHUNK_SAMPLES = 12;
-export const TRAJECTORY_MAX_TABLES = 4;
-export const TRAJECTORY_MAX_SAMPLES = 4096;
-export const TRAJECTORY_MAX_UNIFORM_SAMPLES = 2048;
-export const TRAJECTORY_UNIFORM_CHUNK_SAMPLES = 30;
-export const TRAJECTORY_MAX_MARKERS = 8;
 // DATA chunks kept in flight during an upload (ACK-backed, pipelined).
 const TRAJECTORY_UPLOAD_WINDOW = 8;
 // The retired-table grace rule (pure, shared with the controller node).
@@ -114,16 +84,6 @@ export function chunkTrajectorySamples<T>(
   return out;
 }
 
-/** `a >= b` over (major, minor, patch) firmware versions. */
-function versionAtLeast(
-  a: FirmwareVersion,
-  b: { major: number; minor: number; patch: number },
-): boolean {
-  if (a.major !== b.major) return a.major > b.major;
-  if (a.minor !== b.minor) return a.minor > b.minor;
-  return a.patch >= b.patch;
-}
-
 function samePos(a: Pos, b: Pos): boolean {
   return a.x === b.x && a.y === b.y;
 }
@@ -139,26 +99,6 @@ function clonePos(pos: Pos): Pos {
  *  byte-for-byte the same math as the awaited readback. */
 function decodeChannels(chan: readonly number[]): Pos {
   return { x: dac2volt(chan[0] - chan[1]), y: dac2volt(chan[2] - chan[3]) };
-}
-
-export class StreamIdPool {
-  private readonly inUse = new Set<number>();
-
-  constructor(readonly capacity = STREAM_CAPACITY) {}
-
-  allocate(): number {
-    for (let candidate = 0; candidate < this.capacity; candidate++) {
-      if (!this.inUse.has(candidate)) {
-        this.inUse.add(candidate);
-        return candidate;
-      }
-    }
-    throw new Error(`Stream capacity (${this.capacity}) exceeded`);
-  }
-
-  release(id: number): void {
-    this.inUse.delete(id);
-  }
 }
 
 export class StreamUpdateGate {
@@ -212,24 +152,6 @@ export class StreamUpdateGate {
     this.lastLeft = { x: NaN, y: NaN };
     this.lastRight = { x: NaN, y: NaN };
   }
-}
-
-/** A CMD_STREAM handle: a named,
- *  continuously-updatable mirror-position target. `update()` is fire-and-
- *  forget (seq=0, multi-kHz-safe — see STREAM_MIN_UPDATE_INTERVAL_MS) — it
- *  never resolves/rejects, matching the protocol's design (the firmware
- *  sends no response for it at all), and is written immediately: it never
- *  waits behind an awaited request. */
-export interface StreamHandle {
-  readonly id: number;
-  /** Returns true when the UPDATE was written to the wire, false when the
-   *  gate deduped/paced it or a latest-wins drop discarded it. `force`
-   *  bypasses the gate's dedupe + min-interval (one-off re-assertions — the
-   *  controller node uses it to take the DAC back after an uploaded
-   *  trajectory STOPs, when the pose may equal the last one sent); never use
-   *  it per tick. */
-  update(pos: { left: Pos; right: Pos }, opts?: { force?: boolean }): boolean;
-  close(): Promise<void>;
 }
 
 /** One sample of an uploaded trajectory: the mirror target `tOffsetUs` into
@@ -309,7 +231,7 @@ export class TrajectoryCapacityError extends Error {
  *  throws a descriptive Error, so a bad spec never reaches the wire. */
 export function validateTrajectorySpec(spec: TrajectorySpec): void {
   const { samples, periodUs, markers = [] } = spec;
-  if (spec.leftOnly && spec.rightOnly) throw new Error("Choose exactly one trajectory eye");
+  if (!!spec.leftOnly === !!spec.rightOnly) throw new Error("Choose exactly one trajectory eye");
   if (!Number.isInteger(periodUs) || periodUs <= 0 || periodUs > 0xffffffff)
     throw new Error("periodUs must be a positive integer (µs)");
   if (samples.length === 0)
@@ -319,7 +241,6 @@ export function validateTrajectorySpec(spec: TrajectorySpec): void {
       `a trajectory holds at most ${TRAJECTORY_MAX_SAMPLES} samples`,
     );
   if (spec.uniform) {
-    if (!spec.leftOnly && !spec.rightOnly) throw new Error("Uniform trajectory requires exactly one eye lane");
     if (samples.length > TRAJECTORY_MAX_UNIFORM_SAMPLES) throw new Error("Uniform trajectory holds at most 2048 samples per eye");
     if (periodUs < samples.length) throw new Error("Uniform grid timestamps must be unique (period >= count)");
   }
@@ -358,15 +279,9 @@ export function validateTrajectorySpec(spec: TrajectorySpec): void {
   });
 }
 
-/** A native mirror sink bound to a live MCU stream (native-compose-
- *  controller.md): `sink` exposes `pos_in` + the native history queries;
- *  `close()` releases the sink then TERMINATEs the stream (idempotent). */
 export interface NativeMirrorSinkHandle {
   readonly sink: MirrorSink;
-  /** The bound MCU stream's id — the CMD_FRAME target for trigger-sync capture
-   *  on this sink's stream (spec disparity-scope §trigger-sync). */
-  readonly streamId: number;
-  close(): Promise<void>;
+  close(): void;
 }
 
 /** `Controller.frame()`'s decoded result — DAC channels converted to volts,
@@ -377,7 +292,6 @@ export interface FrameOutcome {
    *  outcome to the exact camera frame it produced, for downstream recorder
    *  metadata. */
   frameId: number;
-  stream: number;
   /** OWNER-APPLIED TRUSTED TIME (unified-time): host-steady-domain
    *  NANOSECONDS — the raw MCU µs ×1000 plus the controller's calibrated dt
    *  (0 until `setClockOffsetNs`, i.e. raw µs-resolution ns). Downstream
@@ -454,21 +368,17 @@ export class Controller {
    *  `StreamUpdateGate` reads it live on every update; native sinks take it
    *  as `minIntervalUs` at creation. Default STREAM_MIN_UPDATE_INTERVAL_MS. */
   streamMinIntervalMs = STREAM_MIN_UPDATE_INTERVAL_MS;
-  // Firmware version resolved by verifyVersion() during `ready` — retained so
-  // version-gated surfaces finer than v2Capable (e.g. recoverMems, >= 2.1.0)
-  // can compare minor/patch. null until `ready` resolves, or if verifyVersion
-  // yields nothing (a v1 device / a test fake).
   private firmwareVersion: FirmwareVersion | null = null;
   private _pos: { left: Pos; right: Pos } = origin;
-  private readonly streamIds = new StreamIdPool();
-  // Live-stream telemetry: `count` accumulates between `streamSnapshot()`
-  // calls, which reset it — the caller's sampling interval turns the raw
-  // count into a rolling Hz. `left`/`right` are the last-sent target, for the
-  // profiler's per-stream XY position pad.
-  private readonly streamStats = new Map<
-    number,
-    { count: number; left: Pos; right: Pos }
-  >();
+  private readonly poseGate = new StreamUpdateGate(origin, () => this.streamMinIntervalMs);
+  private poseWrites = 0;
+  private hasPose = false;
+  private leaseTimer: ReturnType<typeof setTimeout> | null = null;
+  private _state: ControllerState | null = null;
+  private onSafetyStop?: () => void;
+  private onLinkClosed?: (reason: string) => void;
+  private released = false;
+  private leaseInhibited = false;
   /** Observe-only serial WRITE meter. One `packets` output is emitted on
    *  every packet pushed to the wire — the awaited `set`/`actuate`/stream
    *  create+terminate + `frame` paths AND the fire-and-forget stream `update`
@@ -495,24 +405,22 @@ export class Controller {
     this.device = new Device(info.path);
     const device = this.device;
     this.ready = (async () => {
-      // Must run before anything two-phase-sensitive (createStream/frame,
-      // and actuate/trigger's `.accepted`). Never throws on a version
-      // *mismatch* (only on a transport failure): old firmware just keeps
-      // device.v2Capable false (v1-compat).
-      // Retain the resolved version for the finer-grained recover gate
-      // (v21Capable). `?? null` tolerates a device/fake that resolves nothing.
-      this.firmwareVersion = (await device.verifyVersion()) ?? null;
-      // Pipelined: requests are matched by seq and the firmware handles them
-      // in wire order, so the disable → bias → LPF → log-level sequence is
-      // written back-to-back (one round trip, not four). Each call writes
-      // synchronously, so the wire order is the call order (Bias is REJected
-      // while enabled — Enable(false) still lands first).
-      await Promise.all([
-        this.disable(),
+      this.firmwareVersion = await this.withReplyDeadline(device.verifyVersion());
+      this._state = await this.readState();
+      this._enabled = this._state.enabled;
+      device.onPush(Protocol.System.State, state => this.applyState(state, true));
+      device.onClosed(reason => {
+        this.stopLease();
+        this.onLinkClosed?.(reason);
+      });
+      // A surviving MCU can still be enabled within its lease. Confirm the
+      // disable before changing its voltage envelope or LPF.
+      await this.withReplyDeadline(this.disable());
+      await this.withReplyDeadline(Promise.all([
         this.setBias(bias),
         this.setLPF(lpf),
         this.setLogLevel(log_level),
-      ]);
+      ]));
     })();
   }
 
@@ -521,7 +429,7 @@ export class Controller {
   }
   /** `cb` runs once if the serial link drops (unplug, hangup, read error). */
   onClosed(cb: (reason: string) => void): void {
-    this.device.onClosed(cb);
+    this.onLinkClosed = cb;
   }
   get enabled() {
     return this._enabled;
@@ -536,49 +444,9 @@ export class Controller {
     return Math.max(0, Math.min(this.dv, 2 * this.bias, 2 * (200 - this.bias)));
   }
   get trajectoryBiasVolts(): number { return this.bias; }
-  /** See `ready` — set once `verifyVersion()` resolves. CMD_STREAM/CMD_FRAME
-   *  (createStream/frame below) don't exist at all on v1 firmware, unlike
-   *  actuate/trigger's v1-compat fallback — so they hard-require this. */
-  get v2Capable() {
-    return this.device.v2Capable;
-  }
-  /** True once `ready` has confirmed firmware >= 2.1.0 — the version that adds
-   *  the System::Reset MEMS recovery type. Finer-grained
-   *  sibling of `v2Capable` (which gates on the major number only); gates
-   *  `recoverMems()` and the renderer's "Recover mirror" affordance. */
-  get v21Capable() {
-    return (
-      this.firmwareVersion != null &&
-      versionAtLeast(this.firmwareVersion, RECOVER_MEMS_MIN_VERSION)
-    );
-  }
-  /** True once `ready` has confirmed firmware >= 2.2.0 — CMD_TRAJECTORY
-   *  (`uploadTrajectory`). */
-  get v22Capable() {
-    return (
-      this.firmwareVersion != null &&
-      versionAtLeast(this.firmwareVersion, TRAJECTORY_MIN_VERSION)
-    );
-  }
-  /** One-sided timestamped terminal endpoints (protocol 2.5.0). */
-  get terminalTrajectoryCapable() {
-    return this.firmwareVersion != null && versionAtLeast(this.firmwareVersion, {major: 2, minor: 5, patch: 0});
-  }
-  get rollingVisitCapable() {
-    return this.v2Capable && this.firmwareVersion != null &&
-      versionAtLeast(this.firmwareVersion, { major: 2, minor: 6, patch: 0 });
-  }
   async visitSettings() {
     const lpf = Number(await this.get<number>(Protocol.Config.LPF));
     return { firmware: this.firmwareVersion, bias: this.bias, dv: this.dv, lpf };
-  }
-  /** Compact uniform per-eye table upload support (protocol 2.4.0). */
-  get uniformTrajectoryCapable() {
-    return this.firmwareVersion != null && versionAtLeast(this.firmwareVersion, {major: 2, minor: 4, patch: 0});
-  }
-  /** Independent per-eye playback support (protocol 2.3.0). */
-  get v23Capable() {
-    return this.firmwareVersion != null && versionAtLeast(this.firmwareVersion, {major: 2, minor: 3, patch: 0});
   }
   /** Cumulative serial byte/packet counters — the caller derives rates by
    *  diffing successive samples, same pattern as `streamSnapshot()`'s Hz. */
@@ -586,21 +454,87 @@ export class Controller {
     return this.device.stats;
   }
 
-  /** Live per-stream `{id, hz, left, right}` snapshot, resetting each
-   *  stream's call counter — call at a fixed interval (`intervalSec`) so
-   *  `hz` is meaningful. */
-  streamSnapshot(
-    intervalSec: number,
-  ): Array<{ id: number; hz: number; left: Pos; right: Pos }> {
-    const out: Array<{ id: number; hz: number; left: Pos; right: Pos }> = [];
-    for (const [id, s] of this.streamStats) {
-      out.push({ id, hz: s.count / intervalSec, left: s.left, right: s.right });
-      s.count = 0;
-    }
-    return out;
+  /** Serial profiler row for the single host pose. */
+  streamSnapshot(intervalSec: number) {
+    const result = this.hasPose ? [{ id: 0, hz: this.poseWrites / intervalSec, ...this._pos }] : [];
+    this.poseWrites = 0;
+    return result;
   }
 
-  release() {
+  get state(): ControllerState | null {
+    return this._state;
+  }
+
+  onDisarmed(cb: () => void): void {
+    this.onSafetyStop = cb;
+  }
+
+  private applyState(state: ControllerState, autonomous = false): void {
+    this._state = state;
+    if (!state.enabled && this._enabled && (autonomous || !this.leaseInhibited)) {
+      this._enabled = false;
+      this.clearPose();
+      this.clearTrajectories();
+      this.stopLease();
+      this.leaseInhibited = true;
+      this.onSafetyStop?.();
+    }
+  }
+
+  private clearPose(): void {
+    this._pos = origin;
+    this.poseGate.forgetLast();
+    this.hasPose = false;
+    this.poseWrites = 0;
+  }
+
+  private readState(): Promise<ControllerState> {
+    return this.withReplyDeadline(this.get<ControllerState>(Protocol.System.State));
+  }
+
+  private async withReplyDeadline<T>(request: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        request,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Controller did not respond")), REPLY_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private stopLease(): void {
+    if (this.leaseTimer !== null) clearTimeout(this.leaseTimer);
+    this.leaseTimer = null;
+  }
+
+  private scheduleLease(): void {
+    this.stopLease();
+    if (this.released || !this._enabled || !this.connected || this.leaseInhibited) return;
+    const generation = this.enableGeneration;
+    this.leaseTimer = setTimeout(() => {
+      this.leaseTimer = null;
+      void Promise.resolve().then(() => this.readState()).then(state => {
+        if (this.released || generation !== this.enableGeneration) return;
+        this.applyState(state);
+        this.scheduleLease();
+      }).catch(error => {
+        if (this.released || generation !== this.enableGeneration) return;
+        this.leaseInhibited = true;
+        report("controller", `Mirror lease renewal failed: ${String(error)}`);
+        if (this.onSafetyStop) this.onSafetyStop();
+        else void this.disable().catch(() => {});
+      });
+    }, LEASE_INTERVAL_MS);
+    this.leaseTimer.unref?.();
+  }
+
+  release(): void {
+    this.released = true;
+    this.stopLease();
     this.serialMeter.dispose();
     this.device.release();
   }
@@ -634,38 +568,32 @@ export class Controller {
   /** Output counts as possibly on from the moment ENABLE is sent until a
    *  DISABLE is acknowledged, whatever happens to the ENABLE's reply. */
   async enable() {
+    this.stopLease();
     const sent = this.set(Protocol.System.Enable, true);
     this._enabled = true;
     this.enableGeneration++;
+    const generation = this.enableGeneration;
     await sent;
+    if (this._enabled && generation === this.enableGeneration) {
+      this.leaseInhibited = false;
+      this.scheduleLease();
+    }
   }
   /** A late DISABLE reply leaves output possibly on when an ENABLE was sent
    *  after that DISABLE. */
   async disable() {
+    this.leaseInhibited = true;
+    this.stopLease();
     const generation = this.enableGeneration;
     await this.set(Protocol.System.Enable, false);
     if (generation !== this.enableGeneration) return;
     this._enabled = false;
-    this._pos = origin;
+    if (this._state) this._state = { ...this._state, enabled: false, owner: 0, run: 0 };
+    this.clearPose();
+    this.clearTrajectories();
   }
 
-  /** Re-initialize the MEMS DACs WITHOUT dropping the session.
-   *  Sends System::Reset(MEMS = 2), which runs the MEMS::enable() re-init
-   *  (AD5664R software reset + reference/DAC power-on + neutral bias) WITHOUT
-   *  cycling the driver rail or clearing the stream table — the app-side
-   *  "recover mirror" action. Single-phase:
-   *  resolves on ACK, propagates the firmware REJ as a rejection (the firmware
-   *  REJs when the system is disabled). Requires firmware >= 2.1.0 (older
-   *  firmware REJects the unknown enum), guarded locally like createStream()'s
-   *  v2 gate. `"MEMS"` is the EnumPacket name the firmware maps to wire value
-   *  2 (Reset::Type::MEMS). Deliberately does NOT touch `_pos`/`_enabled`: the
-   *  session stays enabled and its target unchanged across the recovery. */
   async recoverMems(): Promise<void> {
-    if (!this.device.connected) throw new Error("Controller not connected");
-    if (!this.v21Capable)
-      throw new Error(
-        "recoverMems requires firmware >= 2.1.0 (System::Reset MEMS type unavailable)",
-      );
     await this.set(Protocol.System.Reset, "MEMS");
   }
 
@@ -696,227 +624,91 @@ export class Controller {
     return this.bias;
   }
 
-  async actuate(pos: { left?: Pos; right?: Pos }, settleTime = 0) {
-    // `settle_time`/`complete_time` are the NATIVE core `Device.set` protocol
-    // field names — they stay snake_case at this boundary; only the
-    // wire-facing param/return are camelCased.
+  async actuate(pos: { left?: Pos; right?: Pos }) {
+    if (!this.enabled || this.leaseInhibited) throw new Error("Mirror output is disabled");
+    const generation = this.enableGeneration;
     this.serialMeter.emit("packets");
-    // `measure` times the actuate round-trip as busy while running the send
-    // unchanged (span stays open until the awaited set settles).
-    const { left, right, complete_time } = await this.serialMeter.measure(() =>
-      this.device.set(Protocol.Command.Actuate, {
-        left: channels(pos.left ?? this._pos.left, this.bias, this.dv),
-        right: channels(pos.right ?? this._pos.right, this.bias, this.dv),
-        settle_time: settleTime,
-      }),
+    const { left, right } = await this.serialMeter.measure(() =>
+      this.device.set(Protocol.Command.Pose, this.encodePose(pos)),
     );
-    const new_pos = {
-      left: decodeChannels(left),
-      right: decodeChannels(right),
-    };
-    this._pos = new_pos;
-    return { ...new_pos, completeTime: complete_time ?? 0 };
+    const applied = { left: decodeChannels(left), right: decodeChannels(right) };
+    if (this.enabled && generation === this.enableGeneration) this._pos = applied;
+    return applied;
   }
 
-  /**
-   * Locally predict the actuated volts for `pos` WITHOUT a serial round-trip:
-   * the exact `channels()`→`dac2volt` math `actuate()` applies to the ACK
-   * readback, assuming the firmware echoes the commanded channels (verify the
-   * prediction against a sampled real readback on hardware). This lets the fire-
-   * and-forget streaming actuation path (the controller thread node,
-   * `controller-node.ts`) publish telemetry /
-   * fovea-wrap volts without paying the awaited readback the streaming protocol
-   * has no response for anyway. Pure: reads only `pos`, `_pos` (fallback for an
-   * unspecified axis), `bias`, and `dv` — no serial I/O, no mutation.
-   */
+  private encodePose(pos: { left?: Pos; right?: Pos }) {
+    return {
+      left: channels(pos.left ?? this._pos.left, this.bias, this.dv),
+      right: channels(pos.right ?? this._pos.right, this.bias, this.dv),
+    };
+  }
+
   predictVolts(pos: { left?: Pos; right?: Pos }): { left: Pos; right: Pos } {
-    return {
-      left: decodeChannels(
-        channels(pos.left ?? this._pos.left, this.bias, this.dv),
-      ),
-      right: decodeChannels(
-        channels(pos.right ?? this._pos.right, this.bias, this.dv),
-      ),
-    };
+    const encoded = this.encodePose(pos);
+    return { left: decodeChannels(encoded.left), right: decodeChannels(encoded.right) };
   }
 
-  /** Mirror a STREAMED target into the local `pos` (v2 fire-and-forget has no
-   *  readback). The controller node feeds the predicted volts it just applied so
-   *  `pos` stays live for readers that expect the awaited-actuate invariant —
-   *  calibrate voltage capture, drift derivation. LOCAL only: sends nothing to
-   *  the wire (the CMD_STREAM update already carries the command). */
-  applyStreamedPos(pos: { left: Pos; right: Pos }): void {
-    this._pos = { left: clonePos(pos.left), right: clonePos(pos.right) };
-  }
-
-  trigger(duration_ns: number) {
-    return this.set(Protocol.Command.Trigger, duration_ns);
-  }
-
-  // --- Protocol v2: streams + synced-frame requests -----------------------
-  // Deliberately independent of `this._pos`/`actuate()` — mixing Actuate
-  // writes with an active stream leaves `Streams::snapshot()` reporting the
-  // stream's target rather than the DAC's actual (Actuate-set) state; callers
-  // should pick one.
-
-  /** Creates a CMD_STREAM (id auto-allocated, 0..63 — Streams::CAPACITY).
-   *  ACK-backed (protocol-level single-phase: ACK/REJ, no FIN). */
-  async createStream(pos: { left: Pos; right: Pos }): Promise<StreamHandle> {
-    if (!this.device.connected) throw new Error("Controller not connected");
-    if (!this.device.v2Capable)
-      throw new Error(
-        "createStream requires v2-capable firmware (verifyVersion() has not confirmed compatibility)",
-      );
-    const id = this.streamIds.allocate();
+  /** Send a high-rate pose with sequence zero, subject to the serial gate. */
+  updatePose(pos: { left: Pos; right: Pos }, force = false): boolean {
+    if (!this.enabled || !this.connected || this.leaseInhibited) return false;
+    if (force) this.poseGate.force(pos);
+    else if (!this.poseGate.accept(pos)) return false;
     try {
-      this.serialMeter.emit("packets");
-      await this.device.set(Protocol.Command.MirrorStream, {
-        op: "CREATE",
-        id,
-        left: channels(pos.left, this.bias, this.dv),
-        right: channels(pos.right, this.bias, this.dv),
-      });
-    } catch (error) {
-      this.streamIds.release(id);
-      throw error;
+      const encoded = this.encodePose(pos);
+      this.device.fireAndForget(Protocol.Command.Pose, encoded);
+      this._pos = { left: decodeChannels(encoded.left), right: decodeChannels(encoded.right) };
+      this.poseWrites++;
+      this.hasPose = true;
+    } catch {
+      this.poseGate.forgetLast();
+      return false;
     }
-    this.streamStats.set(id, { count: 0, left: pos.left, right: pos.right });
-    const gate = new StreamUpdateGate(pos, () => this.streamMinIntervalMs);
-    let closed = false;
-    return {
-      id,
-      update: (next, opts) => {
-        if (closed) throw new Error(`Stream ${id} is closed`);
-        if (opts?.force) gate.force(next);
-        else if (!gate.accept(next)) return false;
-        try {
-          this.device.fireAndForget(Protocol.Command.MirrorStream, {
-            op: "UPDATE",
-            id,
-            left: channels(next.left, this.bias, this.dv),
-            right: channels(next.right, this.bias, this.dv),
-          });
-        } catch {
-          // Latest-wins drop (full kernel queue / requests queued ahead —
-          // counted natively in txSoftFail, the governor's signal). Never
-          // throw into the caller's hot path (native-sink parity); re-arm the
-          // dedupe so a resting target is re-sent on the next push.
-          gate.forgetLast();
-          return false;
-        }
-        // The ~kHz-capable stream hot path — `emit` is an O(1) counter bump,
-        // never a gate on the fire-and-forget write.
-        this.serialMeter.emit("packets");
-        const stats = this.streamStats.get(id);
-        if (stats) {
-          stats.count++;
-          stats.left = next.left;
-          stats.right = next.right;
-        }
-        return true;
-      },
-      close: async () => {
-        if (closed) return;
-        closed = true;
-        try {
-          this.serialMeter.emit("packets");
-          await this.device.set(Protocol.Command.MirrorStream, {
-            op: "TERMINATE",
-            id,
-          });
-        } finally {
-          this.streamIds.release(id);
-          this.streamStats.delete(id);
-        }
-      },
-    };
+    this.serialMeter.emit("packets");
+    return true;
   }
 
-  /**
-   * native-compose-controller.md: create the MCU stream (ACK-backed, same
-   * guards as {@link createStream}) and attach a NATIVE pos_in sink to the
-   * device's write seam — the UPDATE path (gate + channels() + fire-and-
-   * forget + history) then runs entirely native off a port link's delivery
-   * thread. JS KEEPS stream lifecycle ownership: `close()` releases the sink
-   * (writes stop) and TERMINATEs the stream (quiesce unchanged).
-   */
   async createNativeMirrorSink(
     pos: { left: Pos; right: Pos },
     nodeId = "controller",
   ): Promise<NativeMirrorSinkHandle> {
-    const stream = await this.createStream(pos);
-    const sink = createMirrorSink(this.device, {
-      streamId: stream.id,
-      bias: this.bias,
-      dv: this.dv,
-      nodeId,
-    });
-    // One tunable for both update paths: the native gate's emission floor.
-    sink.setGovernor?.({
+    await this.actuate(pos);
+    const sink = createMirrorSink(this.device, { bias: this.bias, dv: this.dv, nodeId });
+    sink.setGovernor({
       minIntervalUs: Math.round(this.streamMinIntervalMs * 1000),
     });
-    let closed = false;
-    return {
-      sink,
-      streamId: stream.id,
-      close: async () => {
-        if (closed) return;
-        closed = true;
-        sink.release(); // stop native writes FIRST
-        await stream.close(); // then TERMINATE (best-effort on a dead device)
-      },
-    };
+    return { sink, close: () => sink.release() };
   }
 
-  /** Issues a CMD_FRAME triggered-capture request on `stream`.
-   *  Two-phase: `.accepted` resolves on ACK (queue position; rejects on
-   *  REJ) independently of the returned promise, which resolves on FIN with
-   *  the exposure-AVERAGED mirror voltage (converted to volts like
-   *  `actuate()`) plus the FIN `frameId` and the MCU trigger/exposure
-   *  timestamps for L/R pairing; `frameId` binds the voltage to the
-   *  recorded frame. */
-  frame(opts: {
-    stream: number;
-    cameras?: CameraName[] | number;
-    pulse?: number;
-    /** v2.0 trigger settle HOLD (µs) — the firmware holds the trigger this
-     *  long after a stream SWITCH (mirror moved to this stream's target), then
-     *  runs the normal exposure. Independent of `pulse` (NOT subtracted from
-     *  exposure). Omitted/0 = fire immediately (pre-v2.0 behavior). */
-    settle_time?: number;
-  }): Promise<FrameOutcome> & { accepted: Promise<unknown> } {
+  capture(opts: CaptureArg): Promise<FrameOutcome> & { accepted: Promise<unknown> } {
     if (!this.device.connected) throw new Error("Controller not connected");
-    if (!this.device.v2Capable)
-      throw new Error(
-        "frame requires v2-capable firmware (verifyVersion() has not confirmed compatibility)",
-      );
     this.serialMeter.emit("packets");
-    const req = this.device.get(Protocol.Command.Frame, opts as FrameArg);
-    const accepted = req.accepted;
-    const completed = (async (): Promise<FrameOutcome> => {
-      const result = await req;
-      return {
-        frameId: result.frame_id,
-        stream: result.stream,
-        // Owner-applied trusted time (unified-time): raw MCU µs →
-        // host-steady ns at THE decode boundary. No downstream correction.
-        tTrigger: result.t_trigger * 1000n + this._clockOffsetNs,
-        tExposure: result.t_exposure * 1000n + this._clockOffsetNs,
-        left: {
-          x: dac2volt(result.left[0] - result.left[1]),
-          y: dac2volt(result.left[2] - result.left[3]),
-        },
-        right: {
-          x: dac2volt(result.right[0] - result.right[1]),
-          y: dac2volt(result.right[2] - result.right[3]),
-        },
-      };
-    })();
-    return Object.assign(completed, { accepted });
+    const req = this.device.set(Protocol.Command.Capture, opts);
+    const completed = req.then(result => ({
+      frameId: result.frame_id,
+      tTrigger: mcuUsToHostNs(result.t_trigger, this._clockOffsetNs),
+      tExposure: mcuUsToHostNs(result.t_exposure, this._clockOffsetNs),
+      left: decodeChannels(result.left),
+      right: decodeChannels(result.right),
+    }));
+    return Object.assign(completed, { accepted: req.accepted });
   }
 
   // --- Protocol v2.2.0: uploaded trajectories (MirrorLink) -----------------
   // spec: docs/spec/controller/serial-protocol.md#trajectory
+
+  private trajectoryEpoch = 0;
+
+  private clearTrajectories(): void {
+    this.trajectoryEpoch++;
+    this.trajectoryIds.clear();
+    this.trajectoryListeners.clear();
+    this.trajectoryGrace.clear();
+  }
+
+  private requireTrajectoryEpoch(epoch: number): void {
+    if (epoch !== this.trajectoryEpoch)
+      throw new Error("Controller disarmed and cleared the trajectory table");
+  }
 
   private readonly trajectoryIds = new Set<number>();
   private readonly trajectoryListeners = new Map<
@@ -933,8 +725,6 @@ export class Controller {
 
   visitTransport(): VisitTransport {
     const command = Protocol.Command.Visit;
-    if (!command || !this.terminalTrajectoryCapable)
-      throw new Error("Rolling visits require the visit transport and a compatible controller");
     this.bindTrajectoryPush();
     return {
       bias: this.trajectoryBiasVolts,
@@ -1031,8 +821,9 @@ export class Controller {
    *  grace. When every id is taken but some are only in grace, wait for the
    *  earliest grace to run out (real time, so a frozen test clock cannot
    *  wedge it); throws at capacity otherwise. */
-  private async allocTrajectoryId(): Promise<number> {
+  private async allocTrajectoryId(epoch: number): Promise<number> {
     for (;;) {
+      this.requireTrajectoryEpoch(epoch);
       this.sweepTrajectoryGrace();
       for (let candidate = 0; candidate < TRAJECTORY_MAX_TABLES; candidate++)
         if (
@@ -1051,6 +842,7 @@ export class Controller {
         Math.ceil(Number(earliest! - hostNowNs()) / 1e6),
       );
       await new Promise((r) => setTimeout(r, waitMs));
+      this.requireTrajectoryEpoch(epoch);
       this.sweepTrajectoryGrace(earliest!);
     }
   }
@@ -1065,23 +857,16 @@ export class Controller {
     }
   }
 
-  private requireTerminalCapability(spec: TrajectorySpec): void {
-    if (spec.samples.at(-1)?.tOffsetUs === spec.periodUs && !this.terminalTrajectoryCapable)
-      throw new Error("Terminal trajectory endpoint requires firmware >= 2.5.0");
-  }
-
   /** BEGIN → DATA chunks (pipelined) → MARK → COMMIT of `spec` into the
    *  reserved table `id`. A failure DELETEs the partial table
    *  (best-effort) and rethrows; releasing the id is the caller's. */
-  private async uploadTable(id: number, spec: TrajectorySpec): Promise<void> {
-    const Trajectory = Protocol.Command.Trajectory;
-    if ((spec.leftOnly || spec.rightOnly) && !this.v23Capable)
-      throw new Error("Independent eye scanning requires firmware >= 2.3.0. Update the controller firmware to use separate scans.");
-    if (spec.uniform && !this.uniformTrajectoryCapable)
-      throw new Error("Uniform trajectory requires firmware >= 2.4.0");
-    this.requireTerminalCapability(spec);
+  private async uploadTable(id: number, spec: TrajectorySpec, epoch: number): Promise<void> {
+    const send = (arg: Record<string, unknown>) => {
+      this.requireTrajectoryEpoch(epoch);
+      return this.sendTrajectory(arg);
+    };
     try {
-      await this.set(Trajectory, {
+      await send({
         op: spec.uniform ? "BEGIN_UNIFORM" : "BEGIN",
         id,
         sample_count: spec.samples.length,
@@ -1091,10 +876,10 @@ export class Controller {
         ...(spec.rightOnly ? {right_only: true} : {}),
       });
       const chunks = chunkTrajectorySamples(spec.samples, spec.uniform ? TRAJECTORY_UNIFORM_CHUNK_SAMPLES : TRAJECTORY_CHUNK_SAMPLES);
-      await pipelined(
+      await pipeline(
         chunks.map(
           (chunk) => () =>
-            this.set(Trajectory, {
+            send({
               op: spec.uniform ? "DATA_UNIFORM" : "DATA",
               id,
               first_index: chunk.firstIndex,
@@ -1106,9 +891,10 @@ export class Controller {
             }),
         ),
         TRAJECTORY_UPLOAD_WINDOW,
+        task => task(),
       );
       for (const [marker, m] of (spec.markers ?? []).entries())
-        await this.set(Trajectory, {
+        await send({
           op: "MARK",
           id,
           marker,
@@ -1116,10 +902,10 @@ export class Controller {
           cameras: m.cameras ?? ["L", "R"],
           pulse: m.pulseUs,
         });
-      await this.set(Trajectory, { op: "COMMIT", id });
+      await send({ op: "COMMIT", id });
     } catch (error) {
       try {
-        await this.sendTrajectory({ op: "DELETE", id });
+        await send({ op: "DELETE", id });
       } catch {
         // best-effort cleanup on a dead/REJecting device
       }
@@ -1138,18 +924,15 @@ export class Controller {
    */
   async uploadTrajectory(spec: TrajectorySpec): Promise<TrajectoryHandle> {
     if (!this.device.connected) throw new Error("Controller not connected");
-    if (!this.v22Capable)
-      throw new Error(
-        "uploadTrajectory requires firmware >= 2.2.0 (CMD_TRAJECTORY unavailable)",
-      );
     validateTrajectorySpec(spec);
-    this.requireTerminalCapability(spec);
-    const id = await this.allocTrajectoryId();
+    const epoch = this.trajectoryEpoch;
+    const id = await this.allocTrajectoryId(epoch);
     this.bindTrajectoryPush();
     try {
-      await this.uploadTable(id, spec);
+      await this.uploadTable(id, spec, epoch);
+      this.requireTrajectoryEpoch(epoch);
     } catch (error) {
-      this.trajectoryIds.delete(id);
+      if (epoch === this.trajectoryEpoch) this.trajectoryIds.delete(id);
       throw error;
     }
 
@@ -1167,6 +950,7 @@ export class Controller {
       return p;
     };
     const live = (what: string) => {
+      this.requireTrajectoryEpoch(epoch);
       if (disposed) throw new Error(`Trajectory ${id} is disposed (${what})`);
     };
 
@@ -1202,6 +986,7 @@ export class Controller {
         disposed = true;
         await serialize(async () => {
           listeners.clear();
+          if (epoch !== this.trajectoryEpoch) return;
           // A capture in flight at the DELETE still pushes with this id, and
           // must not reach the id's next owner.
           this.graceTrajectoryId(id, listeners, played ? trajectoryGraceUs(spec) : 0);
@@ -1209,7 +994,7 @@ export class Controller {
             if (this.device.connected)
               await this.set(Protocol.Command.Trajectory, { op: "DELETE", id });
           } finally {
-            this.trajectoryIds.delete(id);
+            if (epoch === this.trajectoryEpoch) this.trajectoryIds.delete(id);
           }
         });
       },
@@ -1222,33 +1007,6 @@ export class Controller {
       },
     };
   }
-}
-
-/** Runs `tasks` with at most `window` in flight (issue order preserved — each
- *  task's serial write happens when it starts); rejects with the first error
- *  once the in-flight tasks settle, starting no new ones after it. */
-async function pipelined(
-  tasks: ReadonlyArray<() => Promise<unknown>>,
-  window: number,
-): Promise<void> {
-  let next = 0;
-  let failed = false;
-  let firstError: unknown;
-  const worker = async () => {
-    while (!failed && next < tasks.length) {
-      const task = tasks[next++];
-      try {
-        await task();
-      } catch (error) {
-        if (!failed) firstError = error;
-        failed = true;
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(window, tasks.length) }, worker),
-  );
-  if (failed) throw firstError;
 }
 
 // --- Shared device handle ------------------------------------------------

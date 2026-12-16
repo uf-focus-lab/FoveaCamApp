@@ -19,6 +19,7 @@ import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js
 import { timeSpan } from "./diagnostics.js";
 import { read } from "./store-hub.js";
 import { awaitHardwareClear } from "./hardware-gate.js";
+import { createBrick, frameSpec } from "./brick.js";
 
 // The SHM PREVIEW write runs on the native per-camera converter thread
 // (`ConverterStream`, via `Aravis.attachCameraPipe`), published through
@@ -44,47 +45,33 @@ export function setRegistryPipeSeam(seam: RegistryPipeSeam | null): void {
 export function cameraPipeSpec(
   camera: Pick<Camera, "serial" | "getFeatureInt">,
 ): PipeSpec {
-  // Width/Height are integer GenICam nodes — `getFeature` (arv_camera_get_string)
-  // throws "Not a ArvGcString" on them; use the integer accessor.
-  const width = camera.getFeatureInt("Width");
-  const height = camera.getFeatureInt("Height");
-  const channels = 4;
-  return {
-    // Path-like node id.
-    id: nodeId.convert(camera.serial),
-    pixelFormat: "RGBA8",
-    dtype: "U8",
-    width,
-    height,
-    channels,
-    stride: width * channels,
-    bytesPerFrame: width * height * channels,
-    ringDepth: 4,
-  };
+  // Width/Height are integer GenICam nodes: the string accessor throws on them.
+  return frameSpec(
+    nodeId.convert(camera.serial),
+    camera.getFeatureInt("Width"),
+    camera.getFeatureInt("Height"),
+  );
 }
 
-/** Advertise a shared camera's `camera:<serial>` RGBA8 pipe + attach B's native
- *  producer. Pure over the seam so it unit-tests without the native
- *  acquire chain. */
 export function advertiseCameraPipe(
   seam: RegistryPipeSeam,
   camera: Pick<Camera, "serial" | "getFeatureInt">,
 ): string {
   const spec = cameraPipeSpec(camera);
-  seam.advertise(spec);
-  try {
-    seam.attach(camera as Camera, spec.id);
-  } catch (e) {
-    seam.unadvertise(spec.id);
-    throw e;
-  }
-  return spec.id;
+  return createBrick(
+    seam,
+    spec,
+    () => seam.attach(camera as Camera, spec.id),
+    () => seam.detach(spec.id),
+  ).pipeId;
 }
 
-/** Detach B's producer + un-advertise (renderer consumers see CLOSED). */
 export function retireCameraPipe(seam: RegistryPipeSeam, pipeId: string): void {
-  seam.detach(pipeId);
-  seam.unadvertise(pipeId);
+  try {
+    seam.detach(pipeId);
+  } finally {
+    seam.unadvertise(pipeId);
+  }
 }
 
 interface Shared {

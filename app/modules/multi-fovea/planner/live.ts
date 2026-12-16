@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { Protocol } from "core/Controller";
 import { EventEmitter, once } from "node:events";
 import { BASELINE_LPF_HZ, origin } from "@lib/controller-codec";
 import { mirrorBaseline, type MirrorDynamicsDecision } from "@lib/mirror-dynamics";
@@ -190,8 +191,8 @@ export class RollingSession {
     const busy = this.deps.busy();
     if (busy) return failure(busy, "warning");
     const controller = this.deps.controller();
-    if (!controller?.connected || !controller.rollingVisitCapable)
-      return failure("Connect a controller with rolling visit support", "warning");
+    if (!controller?.connected)
+      return failure("Connect the controller", "warning");
     let roster: TargetRoster;
     try {
       roster = liveRoster(targets, this.deps.wide, this.deps.gains);
@@ -418,7 +419,7 @@ export class RollingSession {
       }
       await primeVisitCameras(deps.leases, signal);
       signal.throwIfAborted();
-      if (deps.controller() !== controller || controller.streamSnapshot(1).length)
+      if (deps.controller() !== controller || controllerNode().hasPositionInput)
         throw new Error("Controller changed or streams still active");
       const limits = await probeVisits(link);
       if (!limits.closed || limits.run !== probe.run) throw new Error("Visit ownership changed");
@@ -468,7 +469,7 @@ export class RollingSession {
       const calibratedTriggerDelayUs = timing?.triggerDelayUs;
       rig.triggerDelayUs = exposureOffset(deps.exposureOffsetUs?.() ?? null) ?? calibratedTriggerDelayUs ?? 0;
       rig.responseDelayUs = timing?.responseDelayUs;
-      if (limits.mirrorLead && timing) rig.motion.handoffAdvanceUs = Math.min(5350, timing.responseDelayUs);
+      if (timing) rig.motion.handoffAdvanceUs = Math.min(Protocol.Limits.MIRROR_LEAD_US, timing.responseDelayUs);
       rig.kinetics = timing?.kinetics;
       rig.V2A = deps.V2A;
       rig.autoReorder = deps.autoReorder ?? (() => true);

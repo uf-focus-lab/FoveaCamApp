@@ -36,7 +36,7 @@ export interface SerialPortInfo {
 }
 
 export interface MemsDevice {
-  verifyVersion(): Promise<{ compatible: boolean }>;
+  verifyVersion(): Promise<unknown>;
   disable(): Promise<void>;
   release(): void;
 }
@@ -74,7 +74,7 @@ async function disablePort(deps: MemsDeps, path: string, wait: (ms: number) => P
     try {
       device = deps.open(path);
       await within(device.verifyVersion(), VERSION_CHECK_MS, wait).then(
-        (v) => { if (!v.compatible) log(`${path}: firmware version mismatch — disabling anyway`); },
+        () => {},
         (e) => warn(`${path}: version check failed — disabling anyway`, e),
       );
       await within(device.disable(), DISABLE_TIMEOUT_MS, wait);

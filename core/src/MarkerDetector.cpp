@@ -23,6 +23,7 @@
 #include <opencv2/objdetect/aruco_dictionary.hpp>
 #endif
 
+#include <Aravis/ClockCalibration.h>
 #include <Aravis/Frame.h>
 #include <Aravis/PixelFormat.h>
 #include <Aravis/Stream.h>
@@ -223,11 +224,6 @@ inline Result::Ptr detect(const Arv::Frame::Ptr &frame,
   return results;
 }
 
-static int64_t nowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
 
 class MarkerStream : public TransformStream<Arv::Frame::Ptr, Result::Ptr>,
                      public Shared<MarkerStream> {
@@ -240,12 +236,12 @@ public:
                const cv::Ptr<aruco::Dictionary> &dict, double scale,
                std::string name = "detector")
       : stream(upstream), dict(dict), scale(scale),
-        meter_(std::move(name), {"frame"}, {"detect"}, nowMs()) {}
+        meter_(std::move(name), {"frame"}, {"detect"}, Arv::steadyNowMs()) {}
   ~MarkerStream() { shutdown(); }
-  Meter::Snapshot probe() const { return meter_.probe(nowMs()); }
+  Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
   Stream<Arv::Frame::Ptr> *upstream() override { return stream.get(); }
   Result::Ptr transform(const Arv::Frame::Ptr &input) override {
-    const int64_t t = nowMs();
+    const int64_t t = Arv::steadyNowMs();
     const uint64_t d = upstreamDrops();
     if (d > lastDrops_) { // camera outran detection (latest-wins overwrote)
       meter_.drop(d - lastDrops_);
@@ -256,9 +252,9 @@ public:
     VERBOSE("MarkerStream::transform(%s) start", name.c_str());
     meter_.begin(t);
     auto result = detect(input, dict, scale);
-    meter_.end(nowMs());
+    meter_.end(Arv::steadyNowMs());
     VERBOSE("MarkerStream::transform(%s) done", name.c_str());
-    meter_.emit("detect", nowMs());
+    meter_.emit("detect", Arv::steadyNowMs());
     return result;
   }
 

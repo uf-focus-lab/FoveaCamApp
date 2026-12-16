@@ -7,22 +7,24 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("core/Controller", () => {
+vi.mock("core/Controller", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("core/Controller")>();
   class FakeDevice {
     connected = true;
-    v2Capable = true;
     stats = {};
     constructor(_path: string) {
       void _path;
     }
     verifyVersion = vi.fn(async () => {});
+    onPush = vi.fn();
+    onClosed = vi.fn();
     release = vi.fn();
     fireAndForget = vi.fn();
-    get = vi.fn();
+    get = vi.fn(async () => ({ enabled: false, owner: 0, run: 0, lastDisarm: 0 }));
     // Echoes the commanded channels back, so the
     // readback decode and `predictVolts` must agree.
     set = vi.fn(async (prop: string, arg: { left?: number[]; right?: number[] }) => {
-      if (prop === "Actuate")
+      if (prop === "Pose")
         return { left: arg.left, right: arg.right, complete_time: 0 };
       if (prop === "Bias") return 200;
       if (prop === "LPF") return 120;
@@ -30,10 +32,12 @@ vi.mock("core/Controller", () => {
     });
   }
   const Protocol = {
-    System: { Enable: "Enable", Info: "Info", Version: "Version" },
+    ...actual.Protocol,
+    System: {
+      State: "State", Enable: "Enable", Info: "Info", Version: "Version" },
     Config: { Log: "Log", LPF: "LPF", Bias: "Bias" },
     Command: {
-      Actuate: "Actuate",
+      Pose: "Pose",
       Trigger: "Trigger",
       MirrorStream: "MirrorStream",
       Frame: "Frame",
@@ -50,6 +54,7 @@ describe("Controller.predictVolts", () => {
   it("equals the awaited actuate() readback decode (firmware echoes channels)", async () => {
     const ctrl = new Controller({ path: "/dev/predict" } as never);
     await ctrl.ready;
+    await ctrl.enable();
     const pos = { left: { x: 1.5, y: -2.3 }, right: { x: 0.7, y: 4.1 } };
 
     const readback = await ctrl.actuate(pos);
@@ -60,15 +65,16 @@ describe("Controller.predictVolts", () => {
     ctrl.release();
   });
 
-  it("applyStreamedPos mirrors the streamed target into `pos` (local only)", async () => {
+  it("a silent pose write records the predicted position", async () => {
     const ctrl = new Controller({ path: "/dev/predict" } as never);
     await ctrl.ready;
-    const predicted = ctrl.predictVolts({
+    await ctrl.enable();
+    const pose = {
       left: { x: 3, y: -1 },
       right: { x: -2, y: 4 },
-    });
-
-    ctrl.applyStreamedPos(predicted);
+    };
+    const predicted = ctrl.predictVolts(pose);
+    ctrl.updatePose(pose, true);
     expect(ctrl.pos.left).toEqual(predicted.left);
     expect(ctrl.pos.right).toEqual(predicted.right);
     ctrl.release();

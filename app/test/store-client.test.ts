@@ -177,6 +177,18 @@ describe("renderer Store client", () => {
     expect(patchCalls).toEqual([{ path: ["c-reject"], ops: [{ key: "a", value: 3 }] }]);
   });
 
+  it("clear() empties the open document without patching it back", async () => {
+    const doc = await Store.open<Record<string, unknown>>(["c-clear"], {} as any);
+    (doc as any).a = 1;
+    await flush();
+    patchCalls.length = 0;
+    await Store.clear(doc);
+    await flush();
+    expect({ ...doc }).toEqual({});
+    expect(patchCalls).toEqual([]);
+    expect(fs.disk.has("c-clear")).toBe(false);
+  });
+
   it("adopts the merged document main returns", async () => {
     const doc = await Store.open<Record<string, unknown>>(["c-merge"], {} as any);
     // A change the window never saw: main's broadcast to it was lost.

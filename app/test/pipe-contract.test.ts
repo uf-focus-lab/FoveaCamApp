@@ -8,11 +8,8 @@ import { pipes, type PipeSpec, type PipeHandle } from "@lib/orchestrator/pipe-co
 describe("pipe contract", () => {
   it("advertises pipes as a keyed discovery Record + connect/disconnect broker", () => {
     expect(pipes.state.pipes).toEqual({}); // keyed Record, seeded + diffed
-    expect(pipes.state.nodes).toEqual({}); // composed-node discovery
     expect(Object.keys(pipes.commands).sort()).toEqual([
-      "compose", // step 3
       "connectPipe",
-      "decompose",
       "disconnectPipe",
     ]);
   });

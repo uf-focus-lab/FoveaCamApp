@@ -26,7 +26,7 @@ export function useControllerClient() {
   const { telemetry } = session;
   const connected = toRef(telemetry, "connected");
   const enabled = toRef(telemetry, "enabled");
-  const canRecoverMems = toRef(telemetry, "canRecoverMems");
+  const lastDisarm = toRef(telemetry, "lastDisarm");
   const pending = toRef(telemetry, "pending");
   const dv = toRef(telemetry, "dv");
   const pos = toRef(telemetry, "pos");
@@ -52,7 +52,7 @@ export function useControllerClient() {
     controller: facade,
     connected,
     enabled,
-    canRecoverMems,
+    lastDisarm,
     pending,
     vendorId: toRef(session.state, "vendorId"),
     productId: toRef(session.state, "productId"),

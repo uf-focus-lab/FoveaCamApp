@@ -14,10 +14,10 @@
 // engaged staleness scale) live in disparity-scope's own trigger-sync.ts.
 
 import type { PairTriggerBudget } from "@lib/camera-config";
-import type { ScheduledFrameTarget } from "@orchestrator/scheduler";
+import type { CameraName } from "core/Controller";
 
-/** A CMD_FRAME camera mask in name form (`"C" | "L" | "R"`). */
-export type FrameCameras = Extract<NonNullable<ScheduledFrameTarget["cameras"]>, unknown[]>;
+/** Camera lines selected for a capture. */
+export type FrameCameras = CameraName[];
 
 /** The fovea pair — what both trigger-sync engage sites trigger today. The V0.1
  *  board cables the center camera too (`CAM_C`), but adding C to a session's
@@ -25,22 +25,16 @@ export type FrameCameras = Extract<NonNullable<ScheduledFrameTarget["cameras"]>,
  *  exposure; that is a per-session product decision, not a wiring limit. */
 export const PAIR_CAMERAS: readonly ["L", "R"] = ["L", "R"];
 
-/** The ONE scheduler target both trigger-sync engage sites push: the budget's
- *  pulse rides the wire in MICROSECONDS (`FrameArg.pulse`), so it is `pulseUs`
- *  verbatim — no scaling. `cameras` is always an explicit mask, `[L,R]` unless
- *  the caller names one (an absent mask is NAPI-encoded as 0, not the
- *  documented CAM_L|CAM_R default). */
+/** Pair capture settings using the firmware wire units. */
 export function frameRequestFromBudget(
   budget: PairTriggerBudget,
-  streamId: number,
   settleUs: number,
   cameras: Readonly<FrameCameras> = PAIR_CAMERAS,
-): ScheduledFrameTarget {
+) {
   return {
-    stream: streamId,
     cameras: [...cameras],
-    pulse: budget.pulseUs,
-    settle_time: settleUs,
+    pulseUs: budget.pulseUs,
+    settleUs,
     minIntervalMs: budget.minIntervalMs,
   };
 }
@@ -48,10 +42,8 @@ export function frameRequestFromBudget(
 /** Everything engagement waits on, snapshot-shaped for the retry tick. */
 export interface TriggerPreconditions {
   tripleLeased: boolean;
-  /** The active controller's `v2Capable`, or null while none is connected. */
-  controller: { v2Capable: boolean } | null;
-  /** `nativePos.streamId` — null until the lazy/async native sink attach lands. */
-  streamId: number | null;
+  controller: { connected: boolean; enabled: boolean } | null;
+  poseReady: boolean;
 }
 
 /** The `trigger_blocked` reason engagement is waiting on, or null = go.
@@ -59,10 +51,9 @@ export interface TriggerPreconditions {
  *  missing piece, not a downstream symptom. */
 export function triggerBlockReason(p: TriggerPreconditions): string | null {
   if (!p.tripleLeased) return "no camera triple leased";
-  if (!p.controller) return "no controller connected";
-  if (!p.controller.v2Capable)
-    return "controller firmware is not v2-capable (CMD_FRAME unavailable)";
-  if (p.streamId === null) return "native mirror stream not attached yet";
+  if (!p.controller?.connected) return "no controller connected";
+  if (!p.controller.enabled) return "mirror output is disabled";
+  if (!p.poseReady) return "mirror pose input is not ready";
   return null;
 }
 
@@ -191,7 +182,7 @@ export const TRIGGER_FAULT_STREAK = 10;
  *  once and does not flap. Pure (trigger-sync-core.test.ts). */
 export class TriggerFaultDetector {
   private streak = 0;
-  private reason: string | null = null;
+  private key: string | null = null;
   private tripped = false;
 
   constructor(private readonly threshold = TRIGGER_FAULT_STREAK) {}
@@ -199,23 +190,23 @@ export class TriggerFaultDetector {
   /** New engage — drop any streak. */
   reset(): void {
     this.streak = 0;
-    this.reason = null;
+    this.key = null;
     this.tripped = false;
   }
 
   /** A FIN arrived: frames flow, no fault. */
   onFin(): void {
     this.streak = 0;
-    this.reason = null;
+    this.key = null;
     this.tripped = false;
   }
 
   /** A reject/timeout carrying `reason`. Returns the reason the FIRST time the
    *  streak reaches the threshold, else null (including every failure past the
    *  trip — the session acts once). */
-  onFailure(reason: string): string | null {
-    if (reason !== this.reason) {
-      this.reason = reason;
+  onFailure(reason: string, key = reason): string | null {
+    if (key !== this.key) {
+      this.key = key;
       this.streak = 1;
       this.tripped = false;
     } else {
@@ -235,7 +226,7 @@ export class TriggerFaultDetector {
  *  carries the short form; this carries the detail. */
 export function triggerFaultMessage(reason: string): string {
   return (
-    `hardware trigger fault: every frame rejected ("${reason}") — ` +
+    `hardware trigger fault: every capture failed ("${reason}") — ` +
     `no camera exposures; check trigger wiring. Restoring free-run.`
   );
 }

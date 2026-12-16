@@ -76,6 +76,8 @@ export type NodeReport = {
   owner?: string;
   /** Reuse-safe identity generation. */
   epoch?: number;
+  state?: "parked" | "running" | "failed";
+  error?: string;
   /** Pipe-transport extras: the live consumer refcount (aggregate consumer
    *  sinks render until the compose protocol brings consumer identity) and the
    *  EXACT `bytesTotal` accumulator (diffed across snapshots for MB/s). Only
@@ -117,6 +119,8 @@ export type GraphNode = {
   /** Reuse-safe identity generation: a re-created node with the same id
    *  bumps epoch — treat (id, epoch) as the stable layout key. */
   epoch?: number;
+  state?: "parked" | "running" | "failed";
+  error?: string;
   stats?: NodeStats;
   /** Pipe-transport extras mirrored from `NodeReport.pipe` — the live SHM
    *  consumer refcount is the POSITIVE "no downstream demand" signal the

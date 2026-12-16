@@ -23,7 +23,6 @@ type LinearResult = {
   measurements: Float64Array;
 };
 export type DecoderEyes = { L: RingReadout | null; R: RingReadout | null };
-type PackedEyes = { $decoderEyes: 1; L?: PackedReadout | null; R?: PackedReadout | null };
 export type DecoderEyePatch = { $decoderEyes: 1; L?: PackedReadout | LinearResult | null; R?: PackedReadout | LinearResult | null };
 const sides = ["L", "R"] as const;
 const packedGrids = new WeakMap<ChipGridReadout, PackedGrid>();
@@ -195,11 +194,4 @@ export function createDecoderEyeMerger() {
     const { $decoderEyes: _mark, ...patch } = value;
     return { ...previous, ...unpack(patch) };
   };
-}
-
-export function mergeDecoderEyes(previous: DecoderEyes, value: DecoderEyes | PackedEyes): DecoderEyes {
-  if (!("$decoderEyes" in value)) return value;
-  const eyes = { ...previous };
-  for (const side of sides) if (side in value) eyes[side] = value[side] ? unpackDecoderReadout(value[side]) : null;
-  return eyes;
 }

@@ -963,7 +963,7 @@ instant the Blackfly S stamps a frame with (exposure start or end) is not docume
 the brick matches either.
 
 **Matching.** The brick flips a frame iff the anchor with an EDGE nearest its timestamp,
-within `toleranceNs`, is marked `flip` (PairStream's rule over `tStart`/`tEnd`; owner-applied
+within `toleranceNs`, is marked `flip` (matching against `tStart`/`tEnd`; owner-applied
 trusted host-ns on both sides), and reports the matched frames' mean signed (frame stamp −
 matched edge) per probe as `matchedSkewNs` → `perf.trajectory.skew_us` per eye (kept from
 the last probe that matched anything). Near 0: the camera stamps the edge it matched; near
@@ -1082,7 +1082,7 @@ falling-sweep frame is stored as the camera saw it (rows NOT reversed), and the 
 for the raw recording. `scripts/ring-debug.py <image>` reads both.
 
 OBSERVE-ONLY — no camera write, no allocation on the shot path. Nothing in a shot calls
-`lease.reconfigure` or any camera setter (the native `attachRawPipe` subscribes to the
+`lease.reconfigure` or any camera setter (the native raw brick subscribes to the
 camera's EXISTING `Arv::Stream`), so the exposure override is untouched. The raw L/R pipes
 are PRE-ACQUIRED at activation with `CAPTURE_RING_DEPTH`: `rawPipes.acquire` on a 0→1
 transition advertises the pipe — allocating a depth × full-depth-frame SHM ring — and runs

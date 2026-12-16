@@ -12,7 +12,7 @@
 // spec: docs/spec/orchestration/vision.md#vision-worker
 
 import { pumpLatestFrames } from "./vision-pump.js";
-import { createDecoderResultPacker, packDecoderValues } from "@lib/decoder-transport.js";
+import { kernelTransport, type KernelTransport } from "./vision-kernels.js";
 import { parentPort, workerData } from "node:worker_threads";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -31,25 +31,21 @@ import type {
 import { createTemplateMatchKernel } from "./template-match-kernel.js";
 import { createDisplayKernel } from "./display-kernel.js";
 import { createRingKernel } from "./ring-kernel.js";
-import { createDistortionKernel } from "@modules/calibrate-distortion/vision";
 import { createCheckerKernel } from "@modules/calibrate-intrinsic/vision";
 import { CheckerFrameBuffer } from "./checker-frame-buffer.js";
 import { createCheckerKernel as createMirrorCheckerKernel } from "./checker-kernel.js";
-import { DecoderPsfObserver, runDecoderPsfObserver } from "./decoder-psf-observer.js";
 import { pixelLeaseCapacity, runPixelIngress, type PixelIngressInit } from "./pixel-ingress.js";
 import { startPixelPump } from "./pixel-pump.js";
 import type { VisionShmReader } from "./vision-shm-reader.js";
 
 /** Kernel registry — keyed by `params.kind`. `template-match` is the generic
  *  needle-into-haystack correlator (disparity-scope spawns two); `display`
- *  serves manual-control; `distortion`/`checker`
- *  serve the calibrate apps; `ring` reads mirror-link's optical ring code
- *  (mirror-link spawns two `template-match` workers of its own for the shared
- *  vergence loop). */
+ *  serves manual-control; `checker` serves intrinsic calibration; `ring` reads
+ *  mirror-link's optical ring code (mirror-link spawns two `template-match`
+ *  workers of its own for the shared vergence loop). */
 const KERNELS: Record<string, KernelFactory> = {
   "template-match": createTemplateMatchKernel,
   display: createDisplayKernel,
-  distortion: createDistortionKernel,
   checker: createCheckerKernel,
   ring: createRingKernel,
   "mirror-checker": createMirrorCheckerKernel,
@@ -75,13 +71,11 @@ if (!port) throw new Error("vision-worker must run as a worker_thread");
 let running = false;
 const resultSentAt: number[] = [];
 let pixelPump: ReturnType<typeof startPixelPump> | undefined;
-let packPixelResults: ReturnType<typeof createDecoderResultPacker> | undefined;
+let packResults: ((values: Record<string, unknown>, transfer?: ArrayBuffer[]) => Record<string, unknown>) | undefined;
 let pixelStatsTimer: NodeJS.Timeout | undefined;
 const resultCredit = () => resultSentAt.length < (pixelPump ? 2 : 1);
 let kernel: VisionKernel | null = null;
-let decoderPsf: DecoderPsfObserver | undefined;
-let kind = "";
-const useResultCredit = () => kind === "ring" || kind === "mirror-checker";
+let transport: KernelTransport = {};
 let checkerParams: Partial<CheckerDecoderParams> = {};
 
 function updateCheckerParams(params: Record<string, unknown>): void {
@@ -184,25 +178,22 @@ function fail(message: string): void {
 }
 
 function start(init: VisionInit): void {
-  kind = String((init.params as { kind?: unknown }).kind ?? "");
+  const kind = String((init.params as { kind?: unknown }).kind ?? "");
   const factory = KERNELS[kind];
   if (!factory) {
     fail(`unknown vision kernel: ${kind}`);
     return;
   }
   kernel = factory(init.params);
-  if (kind === "mirror-checker") {
-    decoderPsf = new DecoderPsfObserver(fileURLToPath(import.meta.url));
-    decoderPsf.setParams(init.params);
-  }
+  transport = kernelTransport(kind);
+  packResults = transport.codec?.packer();
   meterName = init.meterName ?? null;
   meter.startedAt = meter.lastReportAt = Date.now();
   running = true;
   const input = init.pipes.length === 1 ? init.pipes[0] : undefined;
-  if (kind === "ring" && input && pixelLeaseCapacity(Math.floor(input.bytesPerFrame / input.channels))) {
+  if (transport.pump === "ordered" && input && pixelLeaseCapacity(Math.floor(input.bytesPerFrame / input.channels))) {
     const { role } = input;
     try {
-      packPixelResults = createDecoderResultPacker();
       pixelPump = startPixelPump(init, fileURLToPath(import.meta.url), {
         ready: resultCredit,
         process: async (frame, ingress, queueMs) => {
@@ -244,11 +235,11 @@ function start(init: VisionInit): void {
       input,
       handle: addon!.open(input.shmName),
       buffer,
-      checker: kind === "mirror-checker" ? new CheckerFrameBuffer(buffer) : undefined,
+      checker: transport.retainFrames ? new CheckerFrameBuffer(buffer) : undefined,
       lastSeq: 0n,
     };
   });
-  if (kind === "mirror-checker") updateCheckerParams(init.params);
+  if (transport.retainFrames) updateCheckerParams(init.params);
   void pump();
 }
 
@@ -322,8 +313,7 @@ function postResult(values: Record<string, unknown>, mats: { name: string; mat: 
     kind: "result",
     seq: typeof values.seq === "number" ? values.seq : undefined,
     deviceTimestamp: typeof values.deviceTimestamp === "number" ? values.deviceTimestamp : undefined,
-    values: packPixelResults ? packPixelResults(values, transfer) :
-      kind === "ring" ? packDecoderValues(values, transfer) : values,
+    values: packResults ? packResults(values, transfer) : values,
     frames: derived,
     ...(pixelPump && meterName && { timeHostService: true as const }),
   };
@@ -331,12 +321,12 @@ function postResult(values: Record<string, unknown>, mats: { name: string; mat: 
   try {
     port!.postMessage(msg, transfer);
   } catch (error) {
-    // The host never saw this message. Next time send a full layout.
-    if (packPixelResults) packPixelResults = createDecoderResultPacker();
+    // The host never saw this message: start the next from a full value.
+    packResults = transport.codec?.packer();
     throw error;
   }
   // Message callbacks cannot deliver the ACK until this turn has returned.
-  if (useResultCredit()) resultSentAt.push(sentAt);
+  if (transport.credited) resultSentAt.push(sentAt);
 }
 
 async function processFrames(read: FrameSet): Promise<void> {
@@ -348,7 +338,7 @@ async function processFrames(read: FrameSet): Promise<void> {
     meter.busyMs += kernelMs;
     if (pixelPump && meterName) phases.kernelMs.push(kernelMs);
     if (!out) return;
-    if (kind === "mirror-checker") {
+    if (transport.retainFrames) {
       for (const [role, readout] of Object.entries(out.values as CheckerValues)) {
         const frame = read[role];
         const pipe = pipes.find(pipe => pipe.input.role === role);
@@ -356,7 +346,6 @@ async function processFrames(read: FrameSet): Promise<void> {
       }
     }
     const start = performance.now();
-    decoderPsf?.observe(read, out.values);
     postResult(out.values, out.frames);
     if (pixelPump && meterName) phases.packAndPostMs.push(performance.now() - start);
     const now = Date.now();
@@ -395,9 +384,7 @@ function cleanup(): void {
   pixelStatsTimer = undefined;
   pixelPump?.close();
   pixelPump = undefined;
-  packPixelResults = undefined;
-  decoderPsf?.close();
-  decoderPsf = undefined;
+  packResults = undefined;
   resultSentAt.length = 0;
   kernel?.dispose();
   kernel = null;
@@ -406,13 +393,8 @@ function cleanup(): void {
   pipes = [];
 }
 
-const { pixelIngress, decoderPsfObserver } = (workerData ?? {}) as {
-  pixelIngress?: PixelIngressInit;
-  decoderPsfObserver?: boolean;
-};
-if (decoderPsfObserver) {
-  runDecoderPsfObserver(port);
-} else if (pixelIngress) {
+const { pixelIngress } = (workerData ?? {}) as { pixelIngress?: PixelIngressInit };
+if (pixelIngress) {
   void runPixelIngress(port, pixelIngress).catch(error => fail(`Pixels ingress failed: ${String(error)}`));
 } else port.on("message", (msg: VisionWorkerIn) => {
   switch (msg.kind) {
@@ -421,7 +403,7 @@ if (decoderPsfObserver) {
       break;
     case "result-ack": {
       const sentAt = resultSentAt.shift();
-      if (pixelPump && msg.requestFullLayout) packPixelResults = createDecoderResultPacker();
+      if (msg.requestFullLayout) packResults = transport.codec?.packer();
       if (pixelPump && meterName && sentAt !== undefined) {
         phases.ackRoundTripMs.push(performance.now() - sentAt);
         if (msg.hostServiceMs !== undefined) phases.hostServiceMs.push(msg.hostServiceMs);
@@ -430,8 +412,7 @@ if (decoderPsfObserver) {
       break;
     }
     case "params":
-      if (kind === "mirror-checker") updateCheckerParams(msg.params);
-      decoderPsf?.setParams(msg.params);
+      if (transport.retainFrames) updateCheckerParams(msg.params);
       kernel?.setParams(msg.params);
       pixelPump?.update(msg.params);
       break;

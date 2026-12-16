@@ -1,0 +1,7 @@
+t=20 pin C 1
+t=20 pin L 1
+t=20 pin R 1
+t=420 pin C 0
+t=420 pin L 0
+t=420 pin R 0
+t=420 capture frame=8 trigger=20 exposure=120 L=[29490,29490,29490,29490] R=[29490,29490,29490,29490]

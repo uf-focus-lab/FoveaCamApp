@@ -17,9 +17,8 @@ import { describe, expect, it } from "vitest";
 import {
   createRawRecording,
   type RawRecordingDeps,
-  type RawRecordingCamera,
 } from "@orchestrator/raw-recording";
-import { createRawPipeRegistry, type RawPipeSeam } from "@orchestrator/raw-pipe";
+import { createRawPipeRegistry, type RawGeometrySource, type RawPipeSeam } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import type { RecordCompression } from "@orchestrator/record-compression";
 import type { PipeBroker, PipeHandle } from "@orchestrator/pipe-session";
@@ -96,7 +95,7 @@ function fakeNodeFactory() {
 }
 
 // A 12p camera → the unpacked raw pipe is U16 with significantBits 12.
-const camera = (serial: string): RawRecordingCamera => ({
+const camera = (serial: string): RawGeometrySource => ({
   serial,
   pixel_format: "BayerRG12p",
   getFeatureInt: (n: string) => (n === "Width" ? 640 : 480),

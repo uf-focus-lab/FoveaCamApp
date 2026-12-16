@@ -6,7 +6,7 @@ import { McapIndexedReader } from "@mcap/core";
 import { Aravis, Pipe } from "core";
 import type { Camera } from "core/Aravis";
 import { openFovea } from "@src/viewer/source";
-import { asBroker } from "@orchestrator/pipe-session";
+import { asBroker, leasePipe } from "@orchestrator/pipe-session";
 import { createRawPipeRegistry } from "@orchestrator/raw-pipe";
 import { createMultiFoveaRecording } from "@modules/multi-fovea/recording";
 import { mcapReadable, visitAttachments } from "@modules/multi-fovea/visit-attachment";
@@ -26,8 +26,8 @@ export function createRigRecording(cams: Record<"L" | "C" | "R", Camera>, journa
   const broker = asBroker(Pipe);
   const rawPipes = createRawPipeRegistry({
     advertise: spec => broker.advertise(spec),
-    attach: (_, camera, id) => void Aravis.attachRaw12pPipe(camera, id),
-    detach: (_, id) => void Aravis.detachRaw12pPipe(id),
+    attach: (kind, camera, id) => void Aravis.attachBrick(kind, id, { camera }),
+    detach: (_, id) => void Aravis.detachBrick(id),
     unadvertise: id => broker.drop(id),
   });
   const wrap = (camera: Camera) => ({ source: camera, camera });
@@ -37,8 +37,8 @@ export function createRigRecording(cams: Record<"L" | "C" | "R", Camera>, journa
     rawPipes,
     journal,
     connect: id => {
-      const h = broker.connect(id);
-      return { shmName: h.shmName, spec: h.spec, release: () => void broker.disconnect(id) };
+      const lease = leasePipe(broker, id);
+      return { shmName: lease.handle.shmName, spec: lease.handle.spec, release: lease.release };
     },
     compressStreams: () => ({ left: false, center: false, right: false }),
     readMethod: async () => "none",

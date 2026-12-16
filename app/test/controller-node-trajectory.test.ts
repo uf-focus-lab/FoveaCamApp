@@ -47,6 +47,7 @@ const advance = (ns: bigint) => {
 };
 
 const SPEC: TrajectorySpec = {
+  leftOnly: true,
   periodUs: 10_000,
   samples: [
     { tOffsetUs: 0, left: P(0, 0), right: P(0, 0) },
@@ -95,19 +96,11 @@ function makeTrajectoryHandle(id = 0) {
 }
 
 function makeController(
-  opts: { v22?: boolean; v23?: boolean; enabled?: boolean; port?: string } = {},
+  opts: { enabled?: boolean; port?: string } = {},
 ) {
-  const streams: Array<{
-    id: number;
-    update: ReturnType<typeof vi.fn>;
-    close: ReturnType<typeof vi.fn>;
-  }> = [];
   const trajectories: Array<ReturnType<typeof makeTrajectoryHandle>> = [];
   const c = {
     port: opts.port ?? "/dev/v22",
-    v2Capable: true,
-    v22Capable: opts.v22 ?? true,
-    v23Capable: opts.v23 ?? true,
     connected: true,
     enabled: opts.enabled ?? false,
     clockOffsetNs: 0n,
@@ -118,22 +111,12 @@ function makeController(
       c.enabled = false;
     }),
     predictVolts: vi.fn((p: Pair) => PAIR({ ...p.left }, { ...p.right })),
-    applyStreamedPos: vi.fn(),
-    createStream: vi.fn(async (_initial: Pair) => {
-      const h = {
-        id: streams.length,
-        update: vi.fn((_p: Pair, _o?: { force?: boolean }) => true),
-        close: vi.fn(async () => {}),
-      };
-      streams.push(h);
-      return h;
-    }),
+    updatePose: vi.fn((_p: Pair, _force?: boolean) => true),
     uploadTrajectory: vi.fn(async (_spec: TrajectorySpec) => {
       const h = makeTrajectoryHandle(trajectories.length);
       trajectories.push(h);
       return h;
     }),
-    streams,
     trajectories,
   };
   return c;
@@ -164,7 +147,7 @@ async function withStream(c = makeController()) {
   const input = node.openPosition("servo", { initial: ORIGIN });
   input.update(PAIR(P(1, 1), P(1, 1)));
   await tick(); // lazy CREATE lands
-  expect(c.streams.length).toBe(1);
+  expect(c.updatePose).toHaveBeenCalledTimes(1);
   return { c, input, n: node };
 }
 
@@ -178,17 +161,7 @@ describe("openTrajectory — gating and exclusivity", () => {
     );
   });
 
-  it("requires firmware >= 2.2.0 (v2.1 rejected before anything is uploaded)", async () => {
-    node = new ControllerNode();
-    const c = makeController({ v22: false });
-    node.bindController(c as never);
-    await expect(node.openTrajectory(SPEC, { name: "ml" })).rejects.toThrow(
-      /2\.2\.0/,
-    );
-    expect(c.uploadTrajectory).not.toHaveBeenCalled();
-    expect(c.enable).not.toHaveBeenCalled();
-    expect(node.trajectorySnapshot()).toBeNull();
-  });
+
 
   it("refuses a second open — also while the first is still uploading", async () => {
     node = new ControllerNode();
@@ -293,18 +266,17 @@ describe("openTrajectory — enable lifecycle", () => {
 describe("position inputs while a trajectory runs", () => {
   it("holds pushes (nothing sent or recorded) and re-asserts the latest on stop", async () => {
     const { c, input, n } = await withStream();
-    const stream = c.streams[0]!;
     const t = await n.openTrajectory(SPEC, { name: "ml" });
     await t.start(undefined, 0);
     expect(c.trajectories[0]!.start).toHaveBeenCalledWith(undefined, 0);
     expect(t.state).toBe("running");
 
     const record = vi.spyOn(mirrorHistory, "record");
-    stream.update.mockClear();
+    c.updatePose.mockClear();
     const out = input.update(PAIR(P(5, 5), P(6, 6)));
     input.update(PAIR(P(7, 7), P(8, 8)));
     expect(out).toEqual(PAIR(P(1, 1), P(1, 1))); // last predicted — mirror not ours
-    expect(stream.update).not.toHaveBeenCalled();
+    expect(c.updatePose).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
     expect(n.trajectorySnapshot()!.heldPushes).toBe(2);
 
@@ -313,45 +285,37 @@ describe("position inputs while a trajectory runs", () => {
     expect(t.state).toBe("ready");
     // The latest held pose, FORCED past the gate (the firmware HOLDs the
     // trajectory's last position until the next stream write).
-    expect(stream.update).toHaveBeenCalledTimes(1);
-    expect(stream.update).toHaveBeenCalledWith(PAIR(P(7, 7), P(8, 8)), {
-      force: true,
-    });
+    expect(c.updatePose).toHaveBeenCalledTimes(1);
+    expect(c.updatePose).toHaveBeenCalledWith(PAIR(P(7, 7), P(8, 8)), true);
     expect(record).toHaveBeenCalledWith(nowNs, P(7, 7), P(8, 8));
 
     // Normal streaming afterwards.
     input.update(PAIR(P(9, 9), P(9, 9)));
-    expect(stream.update).toHaveBeenLastCalledWith(PAIR(P(9, 9), P(9, 9)));
+    expect(c.updatePose).toHaveBeenLastCalledWith(PAIR(P(9, 9), P(9, 9)), false);
     await t.close();
     await input.close();
   });
 
   it("re-takes the DAC even with no push during the run (pre-run target)", async () => {
     const { c, n } = await withStream();
-    const stream = c.streams[0]!;
     const t = await n.openTrajectory(SPEC, { name: "ml" });
     await t.start();
-    stream.update.mockClear();
+    c.updatePose.mockClear();
     await t.stop();
-    expect(stream.update).toHaveBeenCalledWith(PAIR(P(1, 1), P(1, 1)), {
-      force: true,
-    });
+    expect(c.updatePose).toHaveBeenCalledWith(PAIR(P(1, 1), P(1, 1)), true);
     await t.close();
   });
 
   it("an ENDED run-level push ends the run and resumes the inputs", async () => {
     const { c, input, n } = await withStream();
-    const stream = c.streams[0]!;
     const t = await n.openTrajectory(SPEC, { name: "ml" });
     await t.start(undefined, 3);
     input.update(PAIR(P(2, 2), P(2, 2))); // held
-    stream.update.mockClear();
+    c.updatePose.mockClear();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     c.trajectories[0]!.push({ marker: null, cycle: 3, status: "ENDED" });
     expect(t.state).toBe("ready");
-    expect(stream.update).toHaveBeenCalledWith(PAIR(P(2, 2), P(2, 2)), {
-      force: true,
-    });
+    expect(c.updatePose).toHaveBeenCalledWith(PAIR(P(2, 2), P(2, 2)), true);
     expect(warn).toHaveBeenCalledTimes(1);
     await t.close();
   });
@@ -364,9 +328,9 @@ describe("position inputs while a trajectory runs", () => {
     );
     await expect(t.start()).rejects.toThrow(/not enabled/);
     expect(t.state).toBe("ready");
-    c.streams[0]!.update.mockClear();
+    c.updatePose.mockClear();
     input.update(PAIR(P(3, 3), P(3, 3)));
-    expect(c.streams[0]!.update).toHaveBeenCalledWith(PAIR(P(3, 3), P(3, 3)));
+    expect(c.updatePose).toHaveBeenCalledWith(PAIR(P(3, 3), P(3, 3)), false);
     await t.close();
   });
 
@@ -490,6 +454,25 @@ describe("trajectory push routing", () => {
 // --- (5) unbind / rebind --------------------------------------------------------
 
 describe("trajectory across controller unbind / rebind", () => {
+  it("a confirmed operator disable invalidates ready and running table handles", async () => {
+    node = new ControllerNode();
+    const c = makeController();
+    node.bindController(c as never);
+    const ready = await node.openTrajectory(SPEC, { name: "left" });
+    const running = await node.openTrajectory({ ...SPEC, leftOnly: false, rightOnly: true }, { name: "right" });
+    await running.start();
+    await node.operator(false);
+    expect(ready.state).toBe("detached");
+    expect(running.state).toBe("detached");
+    await node.operator(true);
+    await ready.reupload();
+    await running.reupload();
+    expect(ready.state).toBe("ready");
+    expect(running.state).toBe("ready");
+    await ready.close();
+    await running.close();
+  });
+
   it("unbind → detached, onFrame stops, rebind reported, reupload is manual", async () => {
     node = new ControllerNode();
     const c1 = makeController();
@@ -539,7 +522,7 @@ describe("trajectory across controller unbind / rebind", () => {
     expect(t.state).toBe("detached");
     input.update(PAIR(P(4, 4), P(4, 4)));
     await tick();
-    expect(c2.createStream).toHaveBeenCalledTimes(1); // streaming on the new device
+    expect(c2.updatePose).toHaveBeenCalledTimes(1); // streaming on the new device
     await t.close();
     await input.close();
   });
@@ -611,7 +594,7 @@ describe("RateLimitedLog", () => {
 
 describe("independent trajectory lanes",()=>{
   const left:TrajectorySpec={...SPEC,leftOnly:true,markers:SPEC.markers!.map(m=>({...m,cameras:["L"]}))};
-  const right:TrajectorySpec={...SPEC,rightOnly:true,periodUs:20000,markers:SPEC.markers!.map(m=>({...m,cameras:["R"]}))};
+  const right:TrajectorySpec={...SPEC,leftOnly:false,rightOnly:true,periodUs:20000,markers:SPEC.markers!.map(m=>({...m,cameras:["R"]}))};
   it("admits disjoint lanes and refuses overlapping or full-mask owners",async()=>{
     node=new ControllerNode();const c=makeController();node.bindController(c as never);
     const l=await node.openTrajectory(left,{name:"left"});
@@ -619,36 +602,32 @@ describe("independent trajectory lanes",()=>{
     expect(c.uploadTrajectory).toHaveBeenCalledTimes(2);
     expect(node.statsSnapshot().trajectories).toHaveLength(2);
     await expect(node.openTrajectory(left,{name:"left-again"})).rejects.toThrow(/already open/);
-    await expect(node.openTrajectory(SPEC,{name:"both"})).rejects.toThrow(/already open/);
+    await expect(node.openTrajectory({...SPEC, leftOnly:false},{name:"both"})).rejects.toThrow(/exactly one/);
     await l.close();expect(c.disable).not.toHaveBeenCalled();
     await r.close();expect(c.disable).toHaveBeenCalledTimes(1);
   });
   it("keeps inputs held after stopping one lane and resumes after the final lane",async()=>{
-    const {c,input,n}=await withStream();const stream=c.streams[0]!;
+    const {c,input,n}=await withStream();
     const l=await n.openTrajectory(left,{name:"left"});
     const r=await n.openTrajectory(right,{name:"right"});
     await l.start(nowNs+1000000n);await r.start(nowNs+2000000n);
-    stream.update.mockClear();input.update(PAIR(P(3,4),P(5,6)));
-    expect(stream.update).not.toHaveBeenCalled();
+    c.updatePose.mockClear();input.update(PAIR(P(3,4),P(5,6)));
+    expect(c.updatePose).not.toHaveBeenCalled();
     await l.stop();expect(r.state).toBe("running");
-    expect(stream.update).not.toHaveBeenCalled();
-    await l.close();expect(stream.update).not.toHaveBeenCalled();
-    await r.stop();expect(stream.update).toHaveBeenCalledWith(PAIR(P(3,4),P(5,6)),{force:true});
+    expect(c.updatePose).not.toHaveBeenCalled();
+    await l.close();expect(c.updatePose).not.toHaveBeenCalled();
+    await r.stop();expect(c.updatePose).toHaveBeenCalledWith(PAIR(P(3,4),P(5,6)),true);
     await r.close();await input.close();
   });
   it("holds idle inputs through a stopped lane's exposure drain until close",async()=>{
-    const {c,input,n}=await withStream();const stream=c.streams[0]!;
-    const l=await n.openTrajectory(left,{name:"left"});await l.start();stream.update.mockClear();
+    const {c,input,n}=await withStream();
+    const l=await n.openTrajectory(left,{name:"left"});await l.start();c.updatePose.mockClear();
     await l.stop(true);input.update(PAIR(P(3,4),P(5,6)));
-    expect(stream.update).not.toHaveBeenCalled();
-    await l.close();expect(stream.update).toHaveBeenCalledWith(PAIR(P(3,4),P(5,6)),{force:true});
+    expect(c.updatePose).not.toHaveBeenCalled();
+    await l.close();expect(c.updatePose).toHaveBeenCalledWith(PAIR(P(3,4),P(5,6)),true);
     await input.close();
   });
-  it("requires the independent-clock firmware capability before uploading",async()=>{
-    node=new ControllerNode();const c=makeController({v23:false});node.bindController(c as never);
-    await expect(node.openTrajectory(left,{name:"left"})).rejects.toThrow(/2.3.0/);
-    expect(c.uploadTrajectory).not.toHaveBeenCalled();
-  });
+
   it("detaches both lanes on disconnect",async()=>{
     node=new ControllerNode();const c=makeController();node.bindController(c as never);
     const l=await node.openTrajectory(left,{name:"left"});const r=await node.openTrajectory(right,{name:"right"});

@@ -1,3 +1,4 @@
+import { cameraConverter } from "./support/bricks.ts";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -70,9 +71,9 @@ if (!IS_CHILD) {
 
 async function runStress(): Promise<void> {
   const assert = (await import("node:assert/strict")).default;
-  const { Aravis, Tracker, cleanup } = (await import("core")) as any;
+  const { Aravis, Tracker, Testing, cleanup } = (await import("core")) as any;
 
-  Aravis.enableFakeCamera();
+  Testing.enableFakeCamera();
   const cams = await Aravis.Camera.list();
   assert(cams.length > 0, "fake camera enumerated");
   // The fake camera is the one we can grab from; pick the first that grabs.
@@ -105,7 +106,9 @@ async function runStress(): Promise<void> {
   // Frames), so many idle subscribers do NOT pin the Aravis buffer pool and the
   // producer keeps running at full rate — the property the raw camera stream
   // lacks. Its fan-out is the publisher side of the race.
-  const tracker = Tracker.createTracker(camera);
+  const source = "test/tracker/teardown";
+  const retire = cameraConverter(camera, source, width, height);
+  const tracker = Tracker.createChainedTracker(source);
   tracker.arm({
     x: Math.floor(width / 3),
     y: Math.floor(height / 3),
@@ -113,11 +116,11 @@ async function runStress(): Promise<void> {
     height: 96,
   });
 
-  // Background subscribers widen the fan-out's stream-mutex hold: each frame the
-  // publisher iterates (and pushes to) ALL of them under the stream mutex. We
+  // Background subscribers increase fan-out work: each frame the
+  // publisher pushes to every subscriber before advancing. We
   // PUMP them — each keeps an outstanding next() (a pending future), which
   // forces Queue::push down the heavier dispatch() path, so a single fan-out
-  // frame holds the stream mutex across dozens of dispatches. That turns the
+  // frame drives dozens of dispatches. That turns the
   // pre-fix race from vanishingly rare into near-certain: a concurrent close()
   // almost always catches the stream mutex held with its own state guard still
   // unreached. (Output is plain-data Result::Ptr → no camera-buffer pinning.)
@@ -198,6 +201,7 @@ async function runStress(): Promise<void> {
   await Promise.allSettled(pumps);
   console.error("  [phase] pumps settled — releasing tracker");
   tracker.release();
+  retire();
   console.error("  [phase] tracker released — releasing camera");
   camera.release?.();
   console.error("  [phase] camera released — cleanup");

@@ -28,10 +28,11 @@
 //
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/30-raw12p-pipe.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
-import { Aravis, Pipe, __origin__, cleanup } from "core";
+import { Testing, Aravis, Pipe, __origin__, cleanup } from "core";
 
 type ReaderHandle = object;
 type Meta = { deviceTimestamp?: bigint; systemTimestamp?: bigint };
@@ -65,30 +66,10 @@ const P = Pipe as unknown as {
   close(id: string): void;
   drop(id: string): void;
 };
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachRaw12pPipe(camera: unknown, pipeId: string): boolean;
-  detachRaw12pPipe(pipeId: string): boolean;
-  raw12pProbeAll(): Record<
-    string,
-    { name: string; inputs: { frame: { count: number } } }
-  >;
-  Camera: {
-    list(): Promise<
-      Array<{
-        serial?: string;
-        grab(t: number): Promise<{
-          raw: { shape: number[]; channels?: number; BYTES_PER_ELEMENT: number };
-          release?(): void;
-        }>;
-        release?(): void;
-      }>
-    >;
-  };
-};
+const A = Aravis;
 
 // --- fake camera geometry (probe one frame) ----------------------------------
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const cams = await A.Camera.list();
 assert(cams.length > 0, "fake camera enumerated");
 const camera = cams[0]!;
@@ -126,10 +107,10 @@ P.advertise({
 });
 
 // --- 1: consumer-gated — attached but not connected → parked (no frames) ------
-assert.equal(A.attachRaw12pPipe(camera, ID), true, "attachRaw12pPipe succeeds");
+assert.equal(A.attachBrick("raw12p", ID, { camera }), true, "attachRaw12pPipe succeeds");
 await sleep(250); // if the tap were running it would ingest many frames
 {
-  const p = A.raw12pProbeAll()[ID];
+  const p = brickStats(ID);
   assert(p, "raw12p pipe appears in raw12pProbeAll while attached");
   assert.equal(p.name, ID, "raw12p meter name == pipeId (node id)");
   assert.equal(
@@ -190,13 +171,13 @@ let sawDeviceTs = false;
       `= ${rowBytes}x${rows}, deviceTimestamp carried, ${drops} drop-accounted).`,
   );
 
-  const p = A.raw12pProbeAll()[ID];
+  const p = brickStats(ID);
   assert(p && p.inputs.frame.count > 0, "tap ingested frames once connected");
   console.log("30-raw12p: packed byte-length + producer metered after connect OK.");
 }
 
 // --- 4: detach STOPS publishing + idempotency + orderly teardown -------------
-assert.equal(A.detachRaw12pPipe(ID), true, "detach removes the binding");
+assert.equal(A.detachBrick(ID), true, "detach removes the binding");
 const seqAfterDetach = (() => {
   // Drain to the current latest, then confirm no NEW frame lands post-detach.
   let last = 0;
@@ -216,8 +197,8 @@ await sleep(250); // a live tap would publish several frames in this window
   );
   console.log("30-raw12p: detach stops publishing OK.");
 }
-assert.equal(A.detachRaw12pPipe(ID), false, "detach is idempotent");
-assert.equal(A.raw12pProbeAll()[ID], undefined, "detached id absent from registry");
+assert.equal(A.detachBrick(ID), false, "detach is idempotent");
+assert.equal(brickStats(ID), undefined, "detached id absent from registry");
 
 reader.close(rh);
 P.disconnect(ID);

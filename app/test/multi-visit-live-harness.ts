@@ -28,8 +28,8 @@ export async function runLiveHarness(
   const broker = asBroker(Pipe);
   const preview: RegistryPipeSeam = {
     advertise: spec => broker.advertise(spec),
-    attach: (camera, id) => void Aravis.attachCameraPipe(camera, id),
-    detach: id => void Aravis.detachCameraPipe(id),
+    attach: (camera, id) => void Aravis.attachBrick("convert", id, { camera }),
+    detach: id => void Aravis.detachBrick(id),
     unadvertise: id => broker.drop(id),
   };
   const pipes: string[] = [];

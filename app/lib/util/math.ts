@@ -46,14 +46,25 @@ export function diff(values: Vector) {
   return max(values) - min(values);
 }
 
-// Vue-free home for `clamp` (moved here from `lib/util/index.ts`, which pulls
-// in `vue` for several unrelated exports — importing `clamp` from there
-// broke the orchestrator's Vue-free bundle once, see `lib/pid.ts`'s history;
-// this file has no imports at all, so it can't repeat that mistake).
+// Import-free so the orchestrator and workers can use it.
 export function clamp(val: number, [lo, hi]: [number, number]) {
   if (val < lo) return lo;
   if (val > hi) return hi;
   return val;
+}
+
+/** Upper middle value of an even-length list; detector thresholds depend on this rule. */
+export function medianUpper(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  return [...values].sort((a, b) => a - b)[values.length >> 1]!;
+}
+
+/** Mean of the two middle values of an even-length list. */
+export function medianMean(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((a, b) => a - b);
+  const mid = s.length >> 1;
+  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
 export function rad(deg: number) {

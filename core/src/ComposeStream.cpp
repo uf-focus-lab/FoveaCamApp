@@ -41,6 +41,7 @@
 #include <Threading/Ring.h>
 
 #include "CoreObject.h"
+#include "Aravis/ClockCalibration.h"
 #include "ImmResult.h"
 #include "Iterator.h" // Sub::Queue / Sub::Iterator (JS fallback consumer)
 #include "PortPipe.h"
@@ -57,16 +58,6 @@ namespace Arv {
 Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 }
 
-static int64_t composeNowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
-static int64_t composeNowNs() {
-  using namespace std::chrono;
-  return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
 
 // The rebase linearization (guarded — NAPI thread writes, brick thread reads).
 struct ComposeRebase {
@@ -112,7 +103,7 @@ public:
                 double staleAfterMs = kDefaultStaleAfterMs,
                 double maxDeltaV = kDefaultMaxDeltaV)
       : name_(name),
-        meter_(std::move(name), {"pred", "rebase"}, {"volt"}, composeNowMs()),
+        meter_(std::move(name), {"pred", "rebase"}, {"volt"}, Arv::steadyNowMs()),
         staleAfterNs_(static_cast<int64_t>(staleAfterMs * 1e6)),
         maxDeltaV_(maxDeltaV) {
     ComposeRebase r;
@@ -137,7 +128,6 @@ public:
       *ref = r;
       ref->warm = true;
     }
-    meter_.ingest("rebase", composeNowMs());
     events_.write(nullptr); // nullptr = floor tick
   }
 
@@ -145,11 +135,10 @@ public:
   void ingestPrediction(const ImmResult::Ptr &p) {
     if (!p)
       return;
-    meter_.ingest("pred", composeNowMs());
     events_.write(p);
   }
 
-  Meter::Snapshot probe() const { return meter_.probe(composeNowMs()); }
+  Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
 
 protected:
   void start() override { set_thread_name("compose"); }
@@ -159,6 +148,12 @@ protected:
     ImmResult::Ptr ev;
     if (!events_.read(ev))
       throw StopIteration(); // ring closed — teardown
+    const int64_t now = Arv::steadyNowMs();
+    meter_.ingest(ev ? "pred" : "rebase", now);
+    if (const uint64_t shed = events_.drops(); shed > shedSeen_) {
+      meter_.drop(shed - shedSeen_);
+      shedSeen_ = shed;
+    }
     // Cache the newest prediction on the brick thread; a FLOOR tick reuses it
     // against the NEW linearization, so a rebase no longer rescinds the
     // feed-forward lead (emitting the raw vPid floor instead would produce a
@@ -188,7 +183,7 @@ protected:
       out->rx += clampDelta(r.jR[0] * dx + r.jR[1] * dy);
       out->ry += clampDelta(r.jR[2] * dx + r.jR[3] * dy);
     }
-    meter_.emit("volt", composeNowMs());
+    meter_.emit("volt", now);
     return out;
   }
 
@@ -201,7 +196,7 @@ private:
     if (staleAfterNs_ <= 0)
       return true;
     return p->measuredAtNs > 0 &&
-           composeNowNs() - p->measuredAtNs <= staleAfterNs_;
+           Arv::steadyNowNs() - p->measuredAtNs <= staleAfterNs_;
   }
   double clampDelta(double d) const {
     if (maxDeltaV_ <= 0)
@@ -210,7 +205,8 @@ private:
   }
 
   const std::string name_;
-  Meter::ThreadMeter meter_; // writer threads serialize per side (counters)
+  Meter::ThreadMeter meter_; // single writer: the brick thread
+  uint64_t shedSeen_ = 0;    // brick thread only
   Threading::Guard<ComposeRebase> rebase_ = {ComposeRebase{}};
   // Event ring: predictions + floor ticks. Drop-oldest, non-blocking producer
   // (a stalled emit path degrades the compose rate, never the link/NAPI).
@@ -372,13 +368,7 @@ public:
   FN(asyncIterator) {
     auto env = info.Env();
     try {
-      auto stream = core().get();
-      auto queue = Sub::Queue<VoltPair::Ptr>::create(stream);
-      Napi::Value it =
-          Sub::Iterator<Sub::Queue<VoltPair::Ptr>>::Create(env, queue);
-      if (it.IsObject())
-        it.As<Napi::Object>().Set("upstream", info.This());
-      return it;
+      return streamIterator(info, core().get());
     }
     JS_EXCEPT(env.Undefined())
   }
@@ -506,7 +496,7 @@ public:
       // Freshness stamp: default = NOW (a live prediction, like the real imm
       // brick's ingest anchor). Tests drive the compose staleness gate with
       // `ageMs` (result measured that long AGO — positive = past).
-      p->measuredAtNs = composeNowNs();
+      p->measuredAtNs = Arv::steadyNowNs();
       if (o.Has("ageMs") && o.Get("ageMs").IsNumber())
         p->measuredAtNs -= static_cast<int64_t>(
             o.Get("ageMs").ToNumber().DoubleValue() * 1e6);

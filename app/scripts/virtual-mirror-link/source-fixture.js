@@ -1,5 +1,7 @@
 import { createSaveRun } from "@lib/save-run";
 import { applyOps } from '@lib/store-patch';
+import { APP_CONFIG_PATH } from '@lib/config-schema';
+import { IDLE_TELECANVAS_STATUS, IDLE_TELECANVAS_TARGET, teleCanvasTargetOf } from '@lib/telecanvas';
 import { wireDecode, wireEncode } from '@lib/store-codec';
 import { Channel, topic } from '@lib/orchestrator/protocol';
 import { controller, system } from '@lib/orchestrator/contracts';
@@ -388,8 +390,27 @@ function connectOrchestrator() {
   window.postMessage('orchestrator:port', '*', [port2]);
 }
 
-let teleCanvasStatus = { listening: false, port: null, urls: [], error: null };
-const teleCanvasListeners = new Set();
+let teleCanvasStatus = IDLE_TELECANVAS_STATUS;
+let teleCanvasTarget = IDLE_TELECANVAS_TARGET;
+const teleCanvasStatusListeners = new Set();
+const teleCanvasTargetListeners = new Set();
+
+function updateTeleCanvasFromDoc(path, wire) {
+  if (path.length !== APP_CONFIG_PATH.length || !path.every((key, i) => key === APP_CONFIG_PATH[i])) return;
+  const next = teleCanvasTargetOf(wire === undefined ? undefined : wireDecode(wire));
+  const previous = teleCanvasTarget;
+  teleCanvasTarget = next;
+
+  if (next.mode !== previous.mode || (next.mode === 'host' && next.port !== previous.port)) {
+    teleCanvasStatus = next.mode === 'host'
+      ? { mode: 'host', listening: true, port: next.port, urls: [`http://localhost:${next.port}/`], error: null }
+      : IDLE_TELECANVAS_STATUS;
+    teleCanvasStatusListeners.forEach(listener => listener(teleCanvasStatus));
+  }
+  if (next.mode !== previous.mode || next.port !== previous.port || next.url !== previous.url) {
+    teleCanvasTargetListeners.forEach(listener => listener(next));
+  }
+}
 window.foveaBridge = new Proxy({
   getAgentStatus: async () => ({ enabled: false }),
   onProbeCameras: watcher => {
@@ -404,7 +425,9 @@ window.foveaBridge = new Proxy({
   onWindowState: listen,
   patchStore: async (path, encodedOps) => {
     const key = path.join('/');
-    store.set(key, wireEncode(applyOps(wireDecode(store.get(key)), wireDecode(encodedOps))));
+    const next = wireEncode(applyOps(wireDecode(store.get(key)), wireDecode(encodedOps)));
+    store.set(key, next);
+    updateTeleCanvasFromDoc(path, next);
   },
   openAppWindow: openScene,
   openConfigWindow: () => openScene('config'),
@@ -414,15 +437,16 @@ window.foveaBridge = new Proxy({
   openDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug'),
   toggleDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug', true),
   openProjectionWindow: pane => send('open-scene', { scene: 'projection', pane, fixtureApp: appId }),
-  getTeleCanvasTarget: async () => ({ mode: 'client', url: '' }),
-  getTeleCanvasStatus: async () => teleCanvasStatus,
-  onTeleCanvasStatus: listener => { teleCanvasListeners.add(listener); return () => teleCanvasListeners.delete(listener); },
-  applyTeleCanvas: async (mode, port) => {
-    teleCanvasStatus = { listening: mode === 'host', port, urls: mode === 'host' ? [`http://127.0.0.1:${port}/`] : [], error: null };
-    teleCanvasListeners.forEach(listener => listener(teleCanvasStatus));
+  getTeleCanvasTarget: async () => teleCanvasTarget,
+  onTeleCanvasTarget: listener => {
+    teleCanvasTargetListeners.add(listener);
+    return () => teleCanvasTargetListeners.delete(listener);
   },
-  spawnViewerEngine: path => openSampleViewer(path, frames),
-  getAppSessionActive: async () => false,
+  getTeleCanvasStatus: async () => teleCanvasStatus,
+  onTeleCanvasStatus: listener => {
+    teleCanvasStatusListeners.add(listener);
+    return () => teleCanvasStatusListeners.delete(listener);
+  },
   validateWritablePath: async path => Boolean(path),
   pathExists: async () => false,
   ...createSaveRun(appId, () => '~/Downloads'),
@@ -457,7 +481,7 @@ if (windowType === 'welcome') {
   bootWindow(DebugWindow, { session: metadata.session, kind: windowType === 'capture' ? 'capture' : 'debugger' }, { demoChrome: 'content' });
 } else if (windowType === 'config') {
   const install = import.meta.glob('./settings-fixtures.ts')['./settings-fixtures.ts'];
-  if (install) await (await install()).installSettingsFixture(window.foveaBridge);
+  if (install) await (await install()).installSettingsFixture(window.foveaBridge, updateTeleCanvasFromDoc);
   const { default: ConfigWindow } = await import('@src/windows/ConfigWindow.vue');
   bootWindow(ConfigWindow, {}, { demoChrome: 'content' });
 } else if (windowType === 'frames') {
@@ -465,6 +489,11 @@ if (windowType === 'welcome') {
   if (!load) throw new Error('Frame specimens are unavailable');
   const { default: FrameSamples } = await load();
   bootWindow(FrameSamples, {}, { demoChrome: 'content' });
+} else if (windowType === 'ui-kit') {
+  const load = import.meta.glob('./UiKitSamples.vue')['./UiKitSamples.vue'];
+  if (!load) throw new Error('UI kit specimens are unavailable');
+  const { default: UiKitSamples } = await load();
+  bootWindow(UiKitSamples, {}, { demoChrome: 'content' });
 } else if (metadata && (contract || appId === 'playground')) {
   const { default: AppWindow } = await import('@src/windows/AppWindow.vue');
   bootWindow(AppWindow, { appId }, { demoChrome: 'toolbar' });

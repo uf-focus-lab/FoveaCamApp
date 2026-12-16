@@ -33,10 +33,11 @@ vi.mock("core/Controller", async (importOriginal) => {
   const original = await importOriginal<typeof import("core/Controller")>();
   class StallingDevice {
     connected = true;
-    v2Capable = true;
-    verifyVersion = async () => ({ major: 2, minor: 2, patch: 0, compatible: true });
+    verifyVersion = async () => ({ major: 3, minor: 0, patch: 0 });
     release() {}
     onClosed() {}
+    onPush() {}
+    async get() { return { enabled: false, owner: 0, run: 0, lastDisarm: 0 }; }
     set(prop: unknown, arg: unknown) {
       if (prop === original.Protocol.System.Enable) mockLink.enables.push(arg as boolean);
       return new Promise<unknown>((resolve) => {
@@ -177,35 +178,20 @@ describe("ControllerNode actuation", () => {
     expect(c.enable).toHaveBeenCalledTimes(1);
   });
 
-  it("unbind disables before the streams are terminated", async () => {
+  it("unbind disables before the native sink is detached", async () => {
     const c = makeFakeDevice();
     node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
     const order: string[] = [];
+    const input = node.openNativePosition("n", {
+      initial: ORIGIN, onAttach() {}, onDetach() { order.push("detach"); },
+    });
+    await settle();
     c.disable.mockImplementation(async () => {
       order.push("disable");
       c.enabled = false;
     });
-    c.streams[0]!.close.mockImplementation(async () => {
-      order.push("terminate");
-    });
     expect(await node.unbindController()).toBe(true);
-    expect(order).toEqual(["disable", "terminate"]);
-    await input.close();
-  });
-
-  it("unbind does not wait on an unanswered TERMINATE", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    c.streams[0]!.close.mockImplementation(() => new Promise<void>(() => {}));
-    const started = performance.now();
-    await node.unbindController();
-    expect(performance.now() - started).toBeLessThan(2000);
+    expect(order).toEqual(["disable", "detach"]);
     await input.close();
   });
 
@@ -228,28 +214,27 @@ describe("ControllerNode actuation", () => {
     const input = node.openPosition("a", { initial: ORIGIN });
     input.update(POSE);
     await settle();
-    expect(c.createStream).not.toHaveBeenCalled();
+    expect(c.updatePose).not.toHaveBeenCalled();
     input.update(ORIGIN);
     await settle();
     expect(c.enable).toHaveBeenCalledTimes(2);
-    expect(c.createStream).toHaveBeenCalledTimes(1);
+    expect(c.updatePose).toHaveBeenCalledTimes(1);
     await input.close();
   });
 
-  it("an operator off and on re-creates the streams the firmware dropped", async () => {
+  it("an operator off and on resumes the shared pose", async () => {
     const c = makeFakeDevice();
     node.bindController(c as never);
     const input = node.openPosition("a", { initial: ORIGIN });
     input.update(POSE);
     await settle();
     await node.operator(false);
-    expect(c.streams[0]!.live).toBe(false);
-    expect(c.streams[0]!.close).toHaveBeenCalled();
+    expect(c.enabled).toBe(false);
+    input.update(ORIGIN);
+    expect(c.updatePose).toHaveBeenCalledTimes(1);
     await node.operator(true);
     input.update(ORIGIN);
-    await settle();
-    expect(c.createStream).toHaveBeenCalledTimes(2);
-    expect(c.streams[1]!.live).toBe(true);
+    expect(c.updatePose).toHaveBeenCalledTimes(2);
     await input.close();
   });
 
@@ -269,17 +254,8 @@ describe("ControllerNode actuation", () => {
 
   it("a held pose keeps its place in the mirror history up to the next step", async () => {
     const c = makeFakeDevice();
-    c.createStream.mockImplementation(async (initial) => {
-      const gate = new StreamUpdateGate(initial);
-      const h = {
-        id: c.streams.length,
-        live: true,
-        update: vi.fn((p: typeof POSE, o?: { force?: boolean }) => (o?.force ? (gate.force(p), true) : gate.accept(p))),
-        close: vi.fn(async () => {}),
-      };
-      c.streams.push(h);
-      return h;
-    });
+    const gate = new StreamUpdateGate(ORIGIN);
+    c.updatePose.mockImplementation((p, force) => force ? (gate.force(p), true) : gate.accept(p));
     node.bindController(c as never);
     const hold = { left: { x: 10, y: 0 }, right: { x: 10, y: 0 } };
     const step = { left: { x: 50, y: 0 }, right: { x: 50, y: 0 } };

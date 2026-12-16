@@ -12,17 +12,10 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { read, subscribe } from "@orchestrator/store-hub";
+import { read } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
 import { report, span, timeSpan } from "@orchestrator/diagnostics";
-import { RoundRobinFrameScheduler } from "@orchestrator/scheduler";
-import {
-  disableHardwareTrigger,
-  enableHardwareTrigger,
-  readTriggerConfig,
-} from "@orchestrator/camera-trigger";
-import { cameraConfigPath } from "@orchestrator/camera";
-import { pairTriggerBudget, type PairTriggerBudget } from "@lib/camera-config";
+import { createTriggerSync } from "@orchestrator/trigger-sync";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
 import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { resolveBaseline } from "@lib/calibration-data";
@@ -111,18 +104,6 @@ import {
 } from "./tracker-feed";
 import { matchPartnerStale } from "@lib/vergence/match-join";
 import { matchStaleMsFor, pairEpochGateTrips } from "./trigger-sync";
-import {
-  createTriggerOpChain,
-  engageFailureReason,
-  firstErrorLine,
-  frameRequestFromBudget,
-  triggerBlockReason,
-  triggerFaultBlocked,
-  triggerFaultMessage,
-  TriggerFaultDetector,
-  TriggerRateWindow,
-  TriggerSpanSampler,
-} from "@lib/trigger-sync";
 import {
   AutotuneRun,
   type AutotuneStage,
@@ -242,8 +223,8 @@ export default function disparityScopeSession(
     const disposers = new DisposerBag();
     /** Controller node position input (push-model transport) — activate..idle. */
     let posInput: PositionInput | null = null;
-    /** v1 awaited-actuate round-trip ms (node `onApplied`); ~0 on v2 streaming. */
-    let lastActuateMs = 0;
+    /** Latency telemetry for the silent pose path. */
+    const lastActuateMs = 0;
     /** The two per-side template-match workers. */
     const workers: { L: VisionWorkerHandle | null; R: VisionWorkerHandle | null } = {
       L: null,
@@ -1066,8 +1047,8 @@ export default function disparityScopeSession(
       // (not engaged) never consults epochs.
       if (
         pairEpochGateTrips(
-          triggerEngaged,
-          triggerBudget?.minIntervalMs ?? null,
+          triggerSync.engaged,
+          triggerSync.minIntervalMs,
           m.epoch,
           other.epoch,
         )
@@ -1080,7 +1061,7 @@ export default function disparityScopeSession(
       if (
         matchPartnerStale(
           { ageMs: now() - other.at, seqGap: m.seq - other.seq },
-          matchStaleMsFor(triggerEngaged, triggerBudget?.minIntervalMs ?? null),
+          matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
         )
       ) {
         status = "match stale";
@@ -1321,312 +1302,14 @@ export default function disparityScopeSession(
       actuateMsStats.resetMax();
     }
 
-    // --- trigger-sync capture (spec §trigger-sync) --------------------------
-    // Intent (`state.trigger_sync`) latches; ENGAGEMENT is a live state machine:
-    // hardware-trigger both foveas, then round-robin CMD_FRAME on the native
-    // mirror sink's stream. Every engaged-only behavior gates on
-    // `triggerEngaged` — free-run stays byte-identical while disengaged.
-
-    let triggerEngaged = false;
-    /** False from idle start until the next activate: the retry tick keeps
-     *  firing while teardown awaits, and a re-engage there would strand the
-     *  cameras in trigger mode past `releaseLeases`. */
-    let triggerEngageAllowed = false;
-    /** Bumped on every disengage — an engage that awaited across it reverts. */
-    let triggerEpochCounter = 0;
-    let triggerBudget: PairTriggerBudget | null = null;
-    let triggerScheduler: RoundRobinFrameScheduler | null = null;
-    const triggerUnsubs: (() => void)[] = [];
-    let triggerFrames = 0;
-    let triggerRejects = 0;
-    let triggerTimeouts = 0;
-    /** Achieved-hz maturity window (≥1 s rolls; held between; null till first). */
-    const triggerRate = new TriggerRateWindow();
-    /** Caps outcome spans reaching the diagnostics ring; reset per engage. */
-    const triggerSpanSampler = new TriggerSpanSampler();
-    /** Passive fault gate: a streak of identical-reason failures with zero
-     *  FINs (spec §trigger-sync fault gate) trips it. Reset per engage. */
-    const triggerFault = new TriggerFaultDetector();
-    /** A tripped fault gate latches trigger-sync OUT until intent off→on or a
-     *  re-activation — a faulted engage must not flap the retry tick. */
-    let triggerFaultLatched = false;
-    /** Reject/timeout reasons already surfaced to the tray this engage. */
-    const reportedTriggerReasons = new Set<string>();
-    let lastTriggerBlocked: string | null = null;
-
-    /** Warn the tray ONCE per distinct reject/timeout reason per engage — the
-     *  scope coalesces, so the firmware's words surface live without flooding. */
-    function reportDistinctTriggerReason(reason: string): void {
-      if (reportedTriggerReasons.has(reason)) return;
-      reportedTriggerReasons.add(reason);
-      report("trigger-sync", reason, "warning");
-    }
-    /** FIFO mutex over the lease trigger config: an engage always awaits any
-     *  in-flight disengage (and vice versa) before touching leases. */
-    const queueTriggerOp = createTriggerOpChain((e) =>
-      console.error("[disparity-scope] trigger-sync op failed:", e),
-    );
-
-    /** `trigger_blocked` on TRANSITIONS only (the retry tick re-evaluates
-     *  every interval; the UI needs edges, not spam). Each new reason ALSO
-     *  lands in the title-bar tray as a WARNING — the drawer keeps only the
-     *  warn-tinted mode select, the tray carries the detail. */
-    function publishTriggerBlocked(reason: string | null, warn = true): void {
-      if (reason === lastTriggerBlocked) return;
-      lastTriggerBlocked = reason;
-      s.telemetry({ trigger_blocked: reason });
-      // The fault path reports its own ERROR-level line (`warn=false`) — a
-      // second warning of the compact reason would triple-surface it.
-      if (reason !== null && warn) report("trigger-sync", reason, "warning");
-    }
-
-    /** Passive fault gate tripped (spec §trigger-sync fault gate): the firmware
-     *  rejected every frame with one reason and no FIN ever landed — the pulse
-     *  is not reaching the cameras. Surface the ERROR (interpretation + the
-     *  reason), latch trigger-sync OUT so the retry tick can't re-engage, and
-     *  disengage back to free-run (cameras restored, the views recover). The
-     *  intent stays latched; the latch clears on intent off→on / re-activation. */
-    function handleTriggerFault(reason: string): void {
-      if (triggerFaultLatched) return;
-      triggerFaultLatched = true;
-      report("trigger-sync", triggerFaultMessage(reason), "error");
-      void disengageTrigger(triggerFaultBlocked(reason), false);
-    }
-
-    /** Exposure-authoritative budget over both fovea config docs (multi-fovea's
-     *  `deriveBudget` shape; the flip point stays inside `pairTriggerBudget`).
-     *  Settle hold comes from the leased triple. */
-    function deriveTriggerBudget(): PairTriggerBudget | null {
-      if (!triple) return null;
-      const safe = <T,>(fn: () => T, fallback: T): T => {
-        try {
-          return fn();
-        } catch {
-          return fallback;
-        }
-      };
-      const camL = triple.leases.L.camera;
-      const camR = triple.leases.R.camera;
-      return pairTriggerBudget({
-        exposureUsL: safe(() => camL.exposure, 0),
-        exposureUsR: safe(() => camR.exposure, 0),
-        settleUs: triple.settleTimeUs,
-        maxRateHzL: safe(() => camL.frame_rate_range.max, 0),
-        maxRateHzR: safe(() => camR.frame_rate_range.max, 0),
-      });
-    }
-
-    /** (Re-)push the ONE scheduler target from the live budget. */
-    function applyTriggerTarget(streamId: number): void {
-      if (!triggerScheduler || !triggerBudget || !triple) return;
-      triggerScheduler.setTargets([
-        frameRequestFromBudget(triggerBudget, streamId, triple.settleTimeUs),
-      ]);
-    }
-
-    function publishTriggerTelemetry(): void {
-      if (!triggerEngaged || !triggerBudget) return;
-      s.telemetry({
-        trigger: {
-          // hz rolls on ≥1 s maturity windows, held between rolls, null until
-          // the first matures (TriggerRateWindow) — a per-publish 33 ms window
-          // quantized it to 0 or ~30 and flapped the status line.
-          hz: triggerRate.sample(now()),
-          pulseMs: triggerBudget.pulseUs / 1000,
-          frames: triggerFrames,
-          rejects: triggerRejects,
-          timeouts: triggerTimeouts,
-        },
-      });
-    }
-
-    /** Serialized via `queueTriggerOp` — see {@link engageTrigger}. */
-    async function engageTriggerNow(): Promise<void> {
-      if (triggerEngaged || !s.state.trigger_sync) return;
-      if (!triggerEngageAllowed) {
-        // An ON-flip while idle/tearing-down: name the wait instead of
-        // leaving the UI on its generic fallback forever.
-        publishTriggerBlocked("session is not active");
-        return;
-      }
-      // Preconditions re-checked HERE, after any queued disengage completed —
-      // the pre-queue world may be gone.
-      const reason = triggerBlockReason({
-        tripleLeased: triple !== null,
-        controller: activeController(),
-        streamId: nativePos?.streamId ?? null,
-      });
-      if (reason) {
-        publishTriggerBlocked(reason);
-        return;
-      }
-      const t = triple!;
-      const streamId = nativePos!.streamId!;
-      const epoch = triggerEpochCounter;
-      const revert = async (): Promise<void> => {
-        for (const side of ["L", "R"] as const)
-          try {
-            await disableHardwareTrigger(t.leases[side]);
-          } catch {
-            // best-effort — the lease may already be releasing
-          }
-      };
-      const budget = deriveTriggerBudget();
-      // FIN budget follows the pulse-derived interval — a long exposure must
-      // not FIN-time-out under a fixed 1 s and wedge (spec §trigger-sync).
-      const completionTimeoutMs = Math.max(1000, (budget?.minIntervalMs ?? 0) * 3);
-      const engageMeta: Record<string, unknown> = {
-        streamId,
-        budget: budget && {
-          pulseUs: budget.pulseUs,
-          minIntervalMs: budget.minIntervalMs,
-          maxRateHz: budget.maxRateHz,
-        },
-        settleUs: t.settleTimeUs,
-        completionTimeoutMs,
-      };
-      try {
-        await timeSpan(
-          "trigger-sync.engage",
-          async () => {
-            await enableHardwareTrigger(t.leases.L);
-            await enableHardwareTrigger(t.leases.R);
-            engageMeta.L = readTriggerConfig(t.leases.L);
-            engageMeta.R = readTriggerConfig(t.leases.R);
-          },
-          engageMeta,
-        );
-      } catch (e) {
-        await revert();
-        publishTriggerBlocked(engageFailureReason(e));
-        return;
-      }
-      // Disengaged / idled / re-leased while awaiting — undo, stay out.
-      if (
-        epoch !== triggerEpochCounter ||
-        !triggerEngageAllowed ||
-        !s.state.trigger_sync ||
-        triple !== t
-      ) {
-        await revert();
-        return;
-      }
-      triggerBudget = budget;
-      triggerFrames = triggerRejects = triggerTimeouts = 0;
-      triggerRate.reset(now());
-      triggerSpanSampler.reset();
-      triggerFault.reset();
-      reportedTriggerReasons.clear();
-      let acksThisEngage = 0;
-      triggerScheduler = new RoundRobinFrameScheduler({
-        completionTimeoutMs,
-        requester: {
-          frame(request) {
-            const controller = activeController();
-            if (!controller) throw new Error("No controller connected");
-            return controller.frame(request);
-          },
-        },
-        onAccepted() {
-          acksThisEngage++;
-        },
-        onFrame(frame) {
-          triggerFrames++;
-          triggerRate.onFin();
-          triggerFault.onFin();
-          if (triggerSpanSampler.shouldLog("fin"))
-            span("trigger-sync.fin", 0, {
-              stream: frame.stream,
-              frameId: frame.frameId,
-              exposureMs: Number(frame.tExposure - frame.tTrigger) / 1e6,
-              acksSoFar: acksThisEngage,
-            });
-        },
-        onReject(failure) {
-          triggerRejects++;
-          const reason = firstErrorLine(failure.error, 120);
-          if (triggerSpanSampler.shouldLog("rej", reason))
-            span("trigger-sync.rej", 0, { reason, acksSoFar: acksThisEngage });
-          reportDistinctTriggerReason(reason);
-          const fault = triggerFault.onFailure(reason);
-          if (fault) handleTriggerFault(fault);
-        },
-        onTimeout(failure) {
-          triggerTimeouts++;
-          const reason = firstErrorLine(failure.error, 120);
-          if (triggerSpanSampler.shouldLog("timeout", reason))
-            span("trigger-sync.timeout", 0, { reason, acksSoFar: acksThisEngage });
-          reportDistinctTriggerReason(reason);
-          const fault = triggerFault.onFailure(reason);
-          if (fault) handleTriggerFault(fault);
-        },
-      });
-      applyTriggerTarget(streamId);
-      triggerScheduler.start();
-      // Live budget re-derivation on either fovea's config-doc change
-      // (multi-fovea's subscription shape) — new exposure, new pacing.
-      for (const side of ["L", "R"] as const)
-        triggerUnsubs.push(
-          subscribe(cameraConfigPath(t.leases[side].camera), () => {
-            triggerBudget = deriveTriggerBudget();
-            applyTriggerTarget(streamId);
-          }),
-        );
-      triggerEngaged = true;
-      publishTriggerBlocked(null);
-      publishTriggerTelemetry(); // announce engagement (trigger non-null)
-    }
-
-    /** Serialized via `queueTriggerOp` — see {@link engageTrigger}. */
-    async function disengageTriggerNow(
-      blockedReason: string | null,
-      warn: boolean,
-    ): Promise<void> {
-      await timeSpan(
-        "trigger-sync.disengage",
-        async () => {
-          triggerEpochCounter++; // any in-flight engage reverts itself
-          const wasEngaged = triggerEngaged;
-          triggerEngaged = false;
-          triggerScheduler?.stop();
-          triggerScheduler = null;
-          for (const u of triggerUnsubs.splice(0)) u();
-          triggerBudget = null;
-          if (wasEngaged && triple) {
-            for (const side of ["L", "R"] as const)
-              try {
-                await disableHardwareTrigger(triple.leases[side]);
-              } catch {
-                // best-effort — the lease may already be releasing
-              }
-          }
-          if (wasEngaged) s.telemetry({ trigger: null });
-          publishTriggerBlocked(s.state.trigger_sync ? blockedReason : null, warn);
-        },
-        { reason: blockedReason },
-      );
-    }
-
-    /** Engage/disengage BOTH ride the FIFO op chain: a fast OFF→ON toggle
-     *  otherwise interleaved enables with in-flight disables (a disable
-     *  landing last leaves a camera untriggered while the session reports
-     *  engaged — permanent 0 Hz + climbing timeouts). */
-    function engageTrigger(): Promise<void> {
-      return queueTriggerOp(engageTriggerNow);
-    }
-
-    /** Disengage (intent off / controller detach / idle). MUST run while the
-     *  leases are live — `disableHardwareTrigger` rides `lease.reconfigure`
-     *  (spec §trigger-sync teardown invariant); the idle path awaits this
-     *  BEFORE `releaseLeases`, which also drains any queued engage ahead of
-     *  it on the chain. `blockedReason` publishes only while the intent stays
-     *  latched (detach path). */
-    function disengageTrigger(
-      blockedReason: string | null = null,
-      warn = true,
-    ): Promise<void> {
-      return queueTriggerOp(() => disengageTriggerNow(blockedReason, warn));
-    }
+    const triggerSync = createTriggerSync({
+      triple: () => triple,
+      controller: activeController,
+      poseReady: () => nativePos?.sink != null,
+      intent: () => s.state.trigger_sync,
+      now,
+      publish: patch => s.telemetry(patch),
+    });
 
     // --- lifecycle --------------------------------------------------------
 
@@ -1655,8 +1338,8 @@ export default function disparityScopeSession(
       windowStart = now();
       lastStep = now();
       lastSteppedSeq = -1;
-      triggerEngageAllowed = true; // latched intent re-engages via the retry tick
-      triggerFaultLatched = false; // a fresh activation clears any prior fault latch
+      triggerSync.setActive(true);
+
       dragSlew.reset();
       // Seed the capture-epoch ring so frames captured before the first target
       // write still resolve to the target in effect at activation.
@@ -2169,9 +1852,6 @@ export default function disparityScopeSession(
       // carries nothing once a v2 controller streams natively.
       posInput = controllerNode().openPosition("disparity-scope", {
         initial: { left: commandedVolts.l, right: commandedVolts.r },
-        onApplied: (_v, actuateMs) => {
-          lastActuateMs = actuateMs;
-        },
       });
       // The NATIVE position input: attaches a mirror sink whenever a v2
       // controller binds; the session then pipes compose.volt_out ══ sink.pos_in.
@@ -2191,10 +1871,9 @@ export default function disparityScopeSession(
           voltLink?.release();
           voltLink = null;
           nativeSink = null;
-          // Trigger-sync loses its CMD_FRAME stream with the sink: disengage
-          // (cameras back to free-run) but keep the INTENT latched — the retry
-          // tick re-engages when a v2 controller re-attaches (spec §trigger-sync).
-          if (triggerEngaged) void disengageTrigger("controller detached");
+          // Return the cameras to free-run when the pose sink detaches. Intent
+          // stays latched so the retry tick can engage again after reconnecting.
+          if (triggerSync.engaged) void triggerSync.stop("controller detached");
         },
       });
       disposers.add(() => {
@@ -2250,9 +1929,7 @@ export default function disparityScopeSession(
           // engagement on this tick (preconditions are lazy/async — the native
           // sink attach, a controller reconnect); once engaged, the achieved-
           // rate readout publishes at the same throttle.
-          if (s.state.trigger_sync && !triggerEngaged && !triggerFaultLatched)
-            void engageTrigger();
-          else if (triggerEngaged) publishTriggerTelemetry();
+          triggerSync.tick();
           if (!nativeSink) {
             // No controller → fixed behavior; the estimate resets so a stale
             // link's RTTs never leak into a fresh connection.
@@ -2357,8 +2034,8 @@ export default function disparityScopeSession(
       // (spec §trigger-sync). Intent stays latched for the next activation;
       // the engage gate closes so the still-armed retry timer can't re-engage
       // mid-teardown.
-      triggerEngageAllowed = false;
-      await disengageTrigger();
+      triggerSync.setActive(false);
+      await triggerSync.stop();
       // Finalize an in-flight recording next, while the cameras are still leased
       // (spec §teardown); covers the forced dispose busy() refuses.
       await recording.stop();
@@ -2399,7 +2076,7 @@ export default function disparityScopeSession(
       commandedVolts = { l: ORIGIN_POS, r: ORIGIN_POS };
       // The transition latches must reset with the telemetry, or an identical
       // value after re-activation would be suppressed forever.
-      lastTriggerBlocked = null;
+
       lastPausedTele = false;
       s.resetTelemetry([
         "ready",
@@ -2637,10 +2314,7 @@ export default function disparityScopeSession(
         // preconditions permit (else `trigger_blocked` + the retry tick);
         // off → back to free-run.
         trigger_sync(on) {
-          if (on) {
-            triggerFaultLatched = false; // intent off→on clears the fault latch
-            void engageTrigger();
-          } else void disengageTrigger();
+          void triggerSync.setIntent(on);
         },
         tracker_type(type) {
           if (!trackerSrc.pipe) return; // idle — activate will read state

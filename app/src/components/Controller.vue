@@ -49,7 +49,7 @@ const {
   productId,
   connect,
   disconnect,
-  canRecoverMems,
+  lastDisarm,
   recoverMems,
 } = client;
 const enabled = computed(() => client.controller.value?.enabled ?? false);
@@ -60,7 +60,6 @@ const enabled = computed(() => client.controller.value?.enabled ?? false);
 const recoverState = ref<"idle" | "busy" | "ok">("idle");
 const recoverDisabledReason = computed(() => {
   if (!enabled.value) return "Enable the controller first";
-  if (!canRecoverMems.value) return "Requires controller firmware ≥ 2.1.0";
   return "";
 });
 async function onRecoverMirror() {
@@ -88,6 +87,15 @@ const icon_style = computed(() => {
   return { "--color": "black", backgroundColor: "cyan" };
 });
 
+const disarmReason = computed(() => {
+  switch (lastDisarm.value) {
+    case 2: return "Controller disarmed after it stopped receiving host requests";
+    case 3: return "Controller disarmed before reboot";
+    case 4: return "Controller disarmed because a target exceeded its voltage limits";
+    case 5: return "Controller disarmed after a firmware crash";
+    default: return "";
+  }
+});
 const indicator = useTemplateRef<HTMLDivElement>("indicator");
 const size = new ElementSize(indicator);
 
@@ -95,7 +103,7 @@ onMounted(connect);
 </script>
 
 <template>
-    <div class="indicator" ref="indicator" :style="icon_style">
+    <div class="indicator" ref="indicator" :style="icon_style" :title="disarmReason">
         <svg viewBox="0 0 24 24" class="icon">
             <rect
                 class="body"

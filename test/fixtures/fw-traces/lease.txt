@@ -1,0 +1,8 @@
+t=10 enable on
+t=210 dac L=[30890,28090,27790,31190] R=[30890,28090,27790,31190]
+t=240 pin L 1
+t=3000350 pin L 0
+t=3000350 enable off
+t=3000350 dac L=[29490,29490,29490,29490] R=[29490,29490,29490,29490]
+t=3000350 reject CMD_CAPTURE System disabled
+t=3000350 disarm reason=2 enabled=0 owner=0 run=0

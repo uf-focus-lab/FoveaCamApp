@@ -43,15 +43,10 @@ async function pack(input: ReturnType<typeof recordedPeriodicInput>, solution: R
       }
       if (op === 12) pulses.push([data.getUint8(10), data.getUint32(11, true), data.getUint32(15, true)]);
       if (op !== 9 && op !== 13) return packet.slice(0, 9);
-      const reply = new DataView(new ArrayBuffer(64));
+      const reply = new DataView(new ArrayBuffer(56));
       reply.setUint8(0, op);
-      reply.setUint8(1, 1);
-      reply.setUint8(2, 16);
       reply.setUint32(4, 1, true);
       reply.setUint32(16, staged, true);
-      reply.setUint16(40, 2048, true);
-      reply.setUint8(42, 8);
-      reply.setUint32(44, 10_000_000, true);
       return reply.buffer;
     },
   }, 1, () => {});

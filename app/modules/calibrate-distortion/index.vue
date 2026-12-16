@@ -13,7 +13,7 @@ import { computed, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
-import { useController, useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useController, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { formatNumber, type FormatNumberOptions } from "@lib/util";
 import { createMat } from "@lib/mat";
@@ -36,9 +36,14 @@ const { state, telemetry } = session;
 new Recording(session, "calibrate-distortion");
 new Capture(session, "calibrate-distortion");
 
-// Raw L/C/R previews ride their native camera:<serial> pipe; only the
-// worker-derived homography overlays (proj_*) stay on session.frame.
-const { proj_L: frameProjL, proj_R: frameProjR } = useFrames(session, ["proj_L", "proj_R"]);
+// The native brick passes frames through until its first fit. Bind the
+// projection previews once a fit is available for the corresponding eye.
+const frameProjL = usePipeFrame(() =>
+  telemetry.projection.L && state.serials?.L ? nodeId.undistort(state.serials.L) : null,
+);
+const frameProjR = usePipeFrame(() =>
+  telemetry.projection.R && state.serials?.R ? nodeId.undistort(state.serials.R) : null,
+);
 const frameL = usePipeFrame(() =>
   state.serials?.L ? nodeId.convert(state.serials.L) : null,
 );
@@ -87,7 +92,7 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" width="8ch" />
-      <StreamView class="stream" title="Homography Projection" :payload="frameProjL.payload.value" :theme="THEME.L">
+      <StreamView class="stream" title="Homography Projection" :payload="frameProjL" :theme="THEME.L">
         <circle
           v-for="(p, i) in telemetry.projection.L?.points ?? []"
           :key="i"
@@ -137,7 +142,7 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" width="8ch" />
-      <StreamView class="stream" title="Homography Projection" :payload="frameProjR.payload.value" :theme="THEME.R">
+      <StreamView class="stream" title="Homography Projection" :payload="frameProjR" :theme="THEME.R">
         <circle
           v-for="(p, i) in telemetry.projection.R?.points ?? []"
           :key="i"

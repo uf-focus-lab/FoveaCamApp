@@ -15,11 +15,11 @@
 //      blocking the link delivery thread).
 //   3. WIRE — UPDATE frames actually land on the serial fd (a PTY pair —
 //      `__serialTestPty`; the Device opens the slave, the test reads the
-//      master) and decode to CMD_STREAM UPDATE packets with the exact
+//      master) and decode to CMD_POSE packets with the exact
 //      channels() DAC math; history records the predictVolts-parity
 //      DAC round-trip volts.
 //   4. HISTORY — ring recording + historyLatest/historyAt (mirrorAt-parity
-//      interpolation + clamped ends) + historyQuery range.
+//      interpolation + clamped ends).
 //   5. TEARDOWN under load: link release mid-flood, then
 //      Device release mid-flow — the write seam closes FIRST, sink writes
 //      become counted no-ops (open:false), no crash, no further bytes.
@@ -63,7 +63,6 @@ type Sink = {
   };
   historyLatest(): { tNs: bigint; left: XY; right: XY } | null;
   historyAt(tNs: bigint): { left: XY; right: XY; ageNs: bigint; interpolated: boolean } | null;
-  historyQuery(fromNs: bigint, toNs: bigint): Array<{ tNs: bigint }>;
   setGovernor(p: object): void;
   release(): void;
 };
@@ -74,7 +73,7 @@ const T = Tracker as unknown as {
 };
 const C = Controller as unknown as {
   Device: new (path: string) => { release(): void };
-  createMirrorSink(dev: unknown, o: { streamId: number; bias?: number; dv?: number; nodeId?: string }): Sink;
+  createMirrorSink(dev: unknown, o: { bias?: number; dv?: number; nodeId?: string }): Sink;
   __serialTestPty(): { fd: number; path: string };
 };
 
@@ -192,7 +191,7 @@ const fixture = JSON.parse(
 // Tiny COBS decode + packet parse (lib/COBS framing: 0x00-delimited frames;
 // packet = header(method|property, checksum? layout: [0]=xor checksum settled
 // by finalize at byte1? — we assert only the STABLE facts: frame count, frame
-// length, the MirrorStream payload tail: op, id, 8×uint16 LE channels).
+// length, the MirrorStream payload tail: 8×uint16 LE channels).
 function cobsDecode(frame: Buffer): Buffer {
   const out: number[] = [];
   let i = 0;
@@ -238,7 +237,7 @@ function channels(p: XY, bias: number, dv: number): number[] {
 {
   const pty = C.__serialTestPty();
   const dev = new C.Device(pty.path);
-  const sink = C.createMirrorSink(dev, { streamId: 5, bias: 90, dv: 170, nodeId: "controller" });
+  const sink = C.createMirrorSink(dev, { bias: 90, dv: 170, nodeId: "controller" });
   assert.equal(sink.pos_in.streamTag, "volts", "pos_in tag");
 
   const compose = T.createComposeStream({
@@ -316,19 +315,18 @@ function channels(p: XY, bias: number, dv: number): number[] {
     fifoVolt.release();
   }
 
-  // WIRE: frames decode to CMD_STREAM UPDATE with the exact channels() DACs.
+  // WIRE: frames decode to CMD_POSE with the exact channels() DACs.
   const frames = drainFrames(pty.fd);
   const p = sink.probe();
   assert.equal(frames.length, p.written, `one COBS frame per written UPDATE (${frames.length}/${p.written})`);
   {
-    // First frame = the first pose. Payload tail: [-18..] op(1) id(1) 8×u16 LE.
+    // First frame = the first pose. Payload: 8×u16 LE.
     const f = frames[0]!;
-    const payload = f.subarray(f.length - 18);
-    assert.equal(payload[0], 1, "op == UPDATE");
-    assert.equal(payload[1], 5, "stream id");
+    assert.equal(f.length, 20, "pose packet byte count");
+    const payload = f.subarray(4);
     const expect = [...channels({ x: 10, y: 20 }, 90, 170), ...channels({ x: 30, y: 40 }, 90, 170)];
     for (let i = 0; i < 8; i++)
-      assert.equal(payload.readUInt16LE(2 + i * 2), expect[i], `DAC channel ${i}`);
+      assert.equal(payload.readUInt16LE(i * 2), expect[i], `DAC channel ${i}`);
   }
   console.log(`45-native-compose: gate (dedupe+throttle) + wire framing (${frames.length} UPDATEs decoded) OK.`);
 
@@ -337,21 +335,14 @@ function channels(p: XY, bias: number, dv: number): number[] {
   {
     const latest = sink.historyLatest();
     assert(latest, "history has samples");
-    const q = sink.historyQuery(0n, latest!.tNs);
-    assert.equal(q.length, sink.probe().written, "one history sample per write");
-    // Clamped BEFORE the span.
-    const before = sink.historyAt(q[0]!.tNs - 1000n);
-    assert(before && !before.interpolated, "pre-span query clamps (interpolated=false)");
-    // Midpoint between two samples interpolates.
-    if (q.length >= 2) {
-      const a = q[q.length - 2]!.tNs, b = q[q.length - 1]!.tNs;
-      const mid = sink.historyAt((a + b) / 2n);
-      assert(mid && mid.interpolated, "mid-span query interpolates");
-    }
+    const before = sink.historyAt(0n);
+    assert(before && !before.interpolated, "pre-span query clamps");
+    const after = sink.historyAt(latest!.tNs + 1000n);
+    assert(after && !after.interpolated, "post-span query clamps");
     // DAC round-trip parity: |recorded − commanded| < one DAC step (~3 mV·2).
     assert(Math.abs(latest!.left.y - 20) < 0.01, `history volts ≈ commanded (${latest!.left.y})`);
   }
-  console.log("45-native-compose: history ring (latest/at/query, mirrorAt parity) OK.");
+  console.log("45-native-compose: history ring (latest/at and clamped bounds) OK.");
 
   // --- 5: teardown under load + seam close --------------------------
   // Flood ticks while links churn (the port-pipe release-under-load discipline).

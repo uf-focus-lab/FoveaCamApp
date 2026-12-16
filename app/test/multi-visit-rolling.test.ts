@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { Protocol } from "core/Controller";
 import { expect, it, vi } from "vitest";
 import { volt2dac } from "@lib/controller-codec";
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
@@ -21,19 +22,15 @@ function example() {
 }
 
 function status(op: number, run: number, staged: number, accepted: number, now = 0) {
-  const data = new DataView(new ArrayBuffer(64));
+  const data = new DataView(new ArrayBuffer(56));
   data.setUint8(0, op);
-  data.setUint8(1, 1);
-  data.setUint8(2, Number(!run || op === 15));
+  data.setUint8(1, Number(!run || op === 15));
   data.setUint32(4, run, true);
   data.setUint32(16, staged, true);
   data.setUint32(20, accepted, true);
   data.setUint32(24, accepted, true);
   data.setBigUint64(32, BigInt(now), true);
-  data.setUint16(40, 2048, true);
-  data.setUint8(42, 8);
-  data.setUint32(44, 10_000_000, true);
-  for (let i = 48; i < 64; i += 2) data.setUint16(i, volt2dac(90), true);
+  for (let i = 40; i < 56; i += 2) data.setUint16(i, volt2dac(90), true);
   return data.buffer;
 }
 
@@ -87,7 +84,7 @@ it.each([false, true])("changes shared gain at a drained boundary (edit during s
         run = req.getUint32(1, true);
         staged = req.getUint32(5, true);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 13 && duringStage && staged === 1) editGain();
       if (op === 16) {
         discards.push(staged);
@@ -157,7 +154,7 @@ it.each(["edit", "during-rearm", "unsupported"] as const)("switches drained came
         run = req.getUint32(1, true);
         staged = req.getUint32(5, true);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -227,7 +224,7 @@ it.each([false, true])("parks between rosters and checks the retained endpoint b
         }
         endpoint = sample(request.getUint8(11) - 1);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         held = endpoint;
         accepted = staged;
@@ -235,7 +232,7 @@ it.each([false, true])("parks between rosters and checks the retained endpoint b
         if (accepted === 1) roster.sync([]);
       }
       const reply = new DataView(status(op, run, staged, accepted, now));
-      held.forEach((v, i) => reply.setUint16(48 + i * 2, v, true));
+      held.forEach((v, i) => reply.setUint16(40 + i * 2, v, true));
       return reply.buffer;
     },
   };
@@ -287,7 +284,7 @@ it("opens the free bank on STARTED without another status round trip", async () 
         staged = request.getUint32(5, true);
         startUs = Number(request.getBigUint64(13, true));
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -333,7 +330,7 @@ it.each([
         run = request.getUint32(1, true);
         staged = request.getUint32(5, true);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -369,11 +366,11 @@ it.each([false, true])("recovers the measured upload budget four timely queues a
         staged = request.getUint32(5, true);
         startUs = Number(request.getBigUint64(13, true));
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         if (staged === 5 || (repeated && staged === 6)) {
           nowUs = startUs + (staged === 5 ? 26_000 : 27_000);
-          throw new Error("Missed visit queue deadline");
+          throw Object.assign(new Error("Missed visit queue deadline"), { code: Protocol.RejectCode.Late });
         }
         nowUs += 1_000;
         // Keep the longest of the first four recovered uploads, even though
@@ -419,7 +416,7 @@ it("plans from a fresh STATUS after a lost poll and checks the run before retryi
         starts.push(startUs);
         endUs = startUs + request.getUint32(21, true);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -450,6 +447,50 @@ it("plans from a fresh STATUS after a lost poll and checks the run before retryi
   expect(ops.filter(op => op === 9 || op >= 14)).toEqual([9, 9, 14, 14, 9, 9, 14, 15, 9, 15]);
 });
 
+it("replans a fixed path when steering changes while its bank is busy", async () => {
+  const options = example();
+  const turns = vi.spyOn(options.journal, "turn");
+  const begins: number[] = [];
+  const aim = { x: 0.012, y: -0.005 };
+  let steering: typeof aim | undefined;
+  const rig = { ...options.rig, cacheFixedMotion: true,
+    steering: (target: { id: string }) => target.id === "C" ? steering : undefined };
+  let run = 0, staged = 0, accepted = 0, now = 0, endUs = 0, startUs = 0;
+  const link: VisitTransport = {
+    bias: 90, dv: 170, subscribe: () => () => {},
+    async send(packet) {
+      const request = new DataView(packet), op = request.getUint8(0);
+      if (op === 10) {
+        run = request.getUint32(1, true);
+        staged = request.getUint32(5, true);
+        begins.push(staged);
+        startUs = Number(request.getBigUint64(13, true));
+        endUs = startUs + request.getUint32(21, true);
+      }
+      if ((op >= 10 && op <= 12) || op === 17) return packet.slice(0, 9);
+      if (op === 14) {
+        accepted = staged;
+        staged = 0;
+        now = accepted === 2 ? startUs - 1000 : endUs;
+      }
+      if (op === 9 && accepted === 2) {
+        if (!steering) {
+          steering = aim;
+          now = startUs;
+        } else {
+          now += 1000;
+        }
+      }
+      const reply = status(op, run, staged, accepted, now);
+      if (op === 14 && accepted === 2) new DataView(reply).setUint32(12, 2, true);
+      return reply;
+    },
+  };
+  await expect(runVisitPasses({ ...options, rig, link })).resolves.toMatchObject({ planned: 3, skipped: 0 });
+  expect(begins).toEqual([1, 2, 4]);
+  expect(turns.mock.calls.at(-1)?.[0]).toMatchObject({ target: { id: "C" }, steering: aim });
+});
+
 it.each(["late header", "late seal", "late queue", "late queue after edit", "edited", "new exposure offset"])(
   "preserves the active endpoint after a future visit is rejected (%s)", async reason => {
   const options = example();
@@ -469,7 +510,7 @@ it.each(["late header", "late seal", "late queue", "late queue after edit", "edi
         if (reason === "late header" && staged === 2) {
           now = startUs;
           staged = 0;
-          throw new Error("Invalid visit start");
+          throw Object.assign(new Error("Invalid visit start"), { code: Protocol.RejectCode.Late });
         }
         if (reason === "edited" && staged === 2) {
           for (const id of ["A", "B"])
@@ -477,16 +518,16 @@ it.each(["late header", "late seal", "late queue", "late queue after edit", "edi
         }
         if (reason === "new exposure offset" && staged === 2) options.rig.triggerDelayUs = 1250;
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 13 && reason === "late seal" && staged === 2) now = startUs;
       if (op === 14) {
         now = startUs;
         if (reason === "late queue after edit" && staged === 2) {
           const other = options.roster.get("A")!;
           options.roster.update(other.id, other.revision, { label: "Edited during QUEUE" });
-          throw new Error("Missed visit queue deadline");
+          throw Object.assign(new Error("Missed visit queue deadline"), { code: Protocol.RejectCode.Late });
         }
-        if (reason === "late queue" && staged === 2) throw new Error("Missed visit queue deadline");
+        if (reason === "late queue" && staged === 2) throw Object.assign(new Error("Missed visit queue deadline"), { code: Protocol.RejectCode.Late });
         accepted = staged;
         staged = 0;
       }
@@ -542,7 +583,7 @@ it.each([false, true])("revalidates a staged aim against new motion (moved: %s)"
         staged = request.getUint32(5, true);
         observe(1_000, moved ? 0.006 : 0.0001);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -581,12 +622,12 @@ it.each([false, true])("recovers a tracking visit when its learned upload budget
         staged = request.getUint32(5, true);
         startUs = Number(request.getBigUint64(13, true));
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         if (staged === 1) {
           nowUs = startUs + 35_000;
           observe(nowUs);
-          throw new Error("Missed visit queue deadline");
+          throw Object.assign(new Error("Missed visit queue deadline"), { code: Protocol.RejectCode.Late });
         }
         nowUs = startUs;
         accepted = staged;
@@ -640,7 +681,7 @@ it("retains a learned upload lead below the initial budget when a track expires"
         startUs = Number(request.getBigUint64(13, true));
         leadsUs.push(startUs - nowUs);
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -695,7 +736,7 @@ it("replans one staged visit when a previously unserved track moves during uploa
         staged = request.getUint32(5, true);
         startUs = Number(request.getBigUint64(13, true));
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 13 && staged === 1) {
         nowUs = 20_000;
         observe(nowUs, .006);
@@ -739,11 +780,11 @@ it.each([
         predecessors.push(request.getUint32(9, true));
         startUs = Number(request.getBigUint64(13, true));
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         if (staged <= 4) {
           nowUs = startUs + 1_000;
-          throw new Error("Missed visit queue deadline");
+          throw Object.assign(new Error("Missed visit queue deadline"), { code: Protocol.RejectCode.Late });
         }
         nowUs = startUs + (decay ? -10_000 : 1_000);
         accepted = staged;
@@ -796,9 +837,9 @@ it.each([11, 12, 13, 14, 16])("renews a first run that expires before visit op %
         staged = 0;
         now = startUs;
         closed = true;
-        throw new Error("Visit run unavailable");
+        throw Object.assign(new Error("Visit run unavailable"), { code: Protocol.RejectCode.Closed });
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -809,7 +850,7 @@ it.each([11, 12, 13, 14, 16])("renews a first run that expires before visit op %
         closed = true;
       }
       const reply = new DataView(status(op, run, staged, accepted, now));
-      reply.setUint8(2, Number(closed));
+      reply.setUint8(1, Number(closed));
       return reply.buffer;
     },
   };
@@ -860,7 +901,7 @@ it("uses the controller time after auto-ordering to schedule the first reservati
         staged = request.getUint32(5, true);
         starts.push(Number(request.getBigUint64(13, true)));
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       if (op === 14) {
         accepted = staged;
         staged = 0;
@@ -891,7 +932,7 @@ it.each([11, 14])("acknowledges STOP while visit op %i is pending", async opPend
         sent.resolve(op === 14 ? reply(op) : packet.slice(0, 9));
         return reservation.promise;
       }
-      if (op >= 10 && op <= 12) return packet.slice(0, 9);
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
       return reply(op);
     },
   };

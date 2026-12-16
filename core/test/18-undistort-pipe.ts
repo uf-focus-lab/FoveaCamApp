@@ -22,14 +22,14 @@
 //      (pipe's own connectPipe refcount via setConsumerGate); reconnecting
 //      resumes production (fresh frames flow).
 //   4. undistortProbeAll() exposes per-pipe ThreadMeter snapshots + the v2
-//      {variant, calibratedClock} surface.
 //   5. ORDERLY teardown → natural exit 0, zero leak warns.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/18-undistort-pipe.ts
 
+import { allBrickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, __origin__ } from "core";
+import { Testing, Aravis, Pipe, __origin__ } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -48,7 +48,7 @@ const P = Pipe as any, A = Aravis as any;
 const mat = (nums: number[], shape: number[]) =>
   Object.assign(new Float64Array(nums), { shape, channels: 1 });
 
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 const probe0 = await camera.grab(2_000_000);
 const [height, width] = probe0.raw.shape as [number, number];
@@ -76,11 +76,11 @@ const idnId = `undistort:${serial}`; // zero-distortion (identity maps)
 const dstId = `undistort:${serial}@barrel`; // strong barrel k1 (the @-suffix convention)
 advertise(rawId); advertise(idnId); advertise(dstId);
 
-assert.equal(A.attachCameraPipe(camera, rawId), true, "raw converter attaches");
+assert.equal(A.attachBrick("convert", rawId, { camera }), true, "raw converter attaches");
 // v2 form: chained on the CONVERT brick by pipeId ({cal} = intrinsic variant).
-assert.equal(A.attachUndistortPipe(rawId, idnId, { cal: calibration(0) }), true, "identity undistort attaches (chained on convert pipe)");
+assert.equal(A.attachBrick("undistort", idnId, { inputs: [rawId], params: { cal: calibration(0) } }), true, "identity undistort attaches (chained on convert pipe)");
 // Legacy form: Camera + positional calibration (private #convert chain).
-assert.equal(A.attachUndistortPipe(camera, dstId, calibration(-0.4)), true, "barrel undistort attaches (legacy camera arg)");
+assert.equal(A.attachBrick("undistort", dstId, { inputs: [rawId], params: { cal: calibration(-0.4) } }), true, "barrel undistort attaches (legacy camera arg)");
 
 // Connect all three (main brokers; connect drives each pipe's consumer gate).
 const open = (id: string) => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(bytes), lastSeq: 0n });
@@ -138,13 +138,11 @@ assert.equal(idnCmp.equal, idnCmp.checked, `identity maps pass bytes through (${
 assert.equal(dstCmp.different, dstCmp.checked, `barrel maps displace pixels (${dstCmp.different}/${dstCmp.checked})`);
 
 // 4. per-pipe ThreadMeter snapshots via undistortProbeAll (+ v2 variant surface).
-const probes = A.undistortProbeAll();
+const probes = allBrickStats();
 for (const id of [idnId, dstId]) {
   assert(probes[id], `probe has ${id}`);
   assert(probes[id].outputs.undistorted.count >= 3, `${id} metered ${probes[id].outputs.undistorted.count} outputs`);
   assert(probes[id].name.startsWith("undistort:"), "meter name");
-  assert.equal(probes[id].variant, "intrinsic", `${id} intrinsic variant`);
-  assert.equal(probes[id].calibratedClock, false, `${id} clock not calibrated`);
 }
 console.log(`18-undistort-pipe: identity=${idnCmp.equal}/${idnCmp.checked} passthrough, barrel=${dstCmp.different}/${dstCmp.checked} displaced, probes OK.`);
 
@@ -167,10 +165,10 @@ console.log("18-undistort-pipe: gate park+resume OK.");
 // --- 5. ORDERLY teardown --------------------------------------
 reader.close(raw.rh); reader.close(dst.rh); reader.close(re.rh);
 P.disconnect(rawId); P.disconnect(dstId); P.disconnect(idnId);
-assert.equal(A.detachUndistortPipe(idnId), true, "detach identity");
-assert.equal(A.detachUndistortPipe(dstId), true, "detach barrel");
-assert.equal(A.detachUndistortPipe(dstId), false, "detach is idempotent");
-A.detachCameraPipe(rawId);
+assert.equal(A.detachBrick(idnId), true, "detach identity");
+assert.equal(A.detachBrick(dstId), true, "detach barrel");
+assert.equal(A.detachBrick(dstId), false, "detach is idempotent");
+A.detachBrick(rawId);
 for (const id of [rawId, idnId, dstId]) { P.close(id); P.drop(id); }
 camera.release(); // last Arv ref -> destroyed; event loop empties
 

@@ -17,8 +17,8 @@
 #include <Aravis/Frame.h> // convertFrame (B-25 cal-mode source prep)
 #include <Aravis/Stream.h>
 
-#include "Aravis/ConverterStream.h" // OwnedFrame, ChainedStreamOf, findConverter
-#include "Aravis/UndistortStream.h" // findUndistort (chained-tracker source)
+#include "Aravis/Brick.h"
+#include "Aravis/Chain.h"
 #include "AsyncTask.h"
 #include "PortPipe.h"   // track_out port (native-port-pipe.md)
 #include "TrackResult.h" // shared payload (crosses to the imm brick on a link)
@@ -35,15 +35,6 @@ using namespace cv;
 // Always qualify `Napi::Object` in this TU: including the Aravis headers (via
 // Iterator.h) pulls the global `Object` template into scope alongside
 // `using namespace Napi` (same discipline as Camera.cpp).
-
-// =====================================================================
-// TrackerKCF CoreObject
-// =====================================================================
-
-struct TrackerUpdateResult {
-  bool ok;
-  cv::Rect bbox;
-};
 
 // KCF feature-set: GRAY on BOTH desc slots with compressed_size=1 — the ONLY
 // config that survives OpenCV 4.13.0 (default CN goes degenerate on our mono
@@ -80,108 +71,6 @@ static const cv::Mat &asColor8(const cv::Mat &src, cv::Mat &buf) {
   default:
     return src; // already 3-channel
   }
-}
-
-template <>
-Napi::Value convert(Napi::Env env,
-                    const TrackerUpdateResult &result) {
-  if (!result.ok)
-    return env.Null();
-  return convert(env, result.bbox);
-}
-
-template <>
-Napi::Value convert(Napi::Env env, const Napi::Value &,
-                    const TrackerUpdateResult &result) {
-  return convert(env, result);
-}
-
-class TrackerKCFObject
-    : public CoreObject<TrackerKCFObject, cv::Ptr<cv::TrackerKCF>> {
-public:
-  static inline const std::string name = "KCF";
-
-  static std::string describe(const TrackerKCFObject *) { return "KCF"; }
-
-  static Core ConstructFromJS(const Napi::CallbackInfo &info) {
-    return makeKcf();
-  }
-
-  static Napi::Function Init(Napi::Env env) {
-    return DefineClass(env, name.c_str(),
-                       {
-                           CORE_OBJECT_REGISTER(TrackerKCFObject, env),
-                           INSTANCE_METHOD(TrackerKCFObject, init),
-                           INSTANCE_METHOD(TrackerKCFObject, update),
-                           INSTANCE_METHOD(TrackerKCFObject, updateAsync),
-                       });
-  }
-
-  CORE_OBJECT_DECL(TrackerKCFObject)
-
-  TrackerKCFObject(const Napi::CallbackInfo &info) : CoreObject(info) {}
-
-  FN(init) {
-    auto env = info.Env();
-    try {
-      auto frame = convert<cv::Mat>(info[0]);
-      auto roi = convert<cv::Rect>(info[1]);
-      core()->init(frame, roi);
-      return env.Undefined();
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  FN(update) {
-    auto env = info.Env();
-    try {
-      auto frame = convert<cv::Mat>(info[0]);
-      cv::Rect bbox;
-      bool ok = core()->update(frame, bbox);
-      if (!ok)
-        return env.Null();
-      return convert(env, bbox);
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  FN(updateAsync) {
-    auto env = info.Env();
-    try {
-      auto tracker = core();
-      auto frame = convert<cv::Mat>(info[0]);
-      return AsyncTask<TrackerUpdateResult>::run(
-          env,
-          [tracker, frame]() {
-            cv::Rect bbox;
-            bool ok = tracker->update(frame, bbox);
-            return TrackerUpdateResult{ok, bbox};
-          },
-          "KCF.updateAsync");
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-};
-
-CORE_OBJECT(TrackerKCFObject)
-
-// =====================================================================
-// WS1 1d — KCF tracker on its own free-running C++ thread (the milestone's
-// second thread). A `TransformStream` whose base `Stream<TrackResult::Ptr>`
-// thread pulls the LATEST center-camera frame (built-in `Sub::Latest`,
-// latest-wins/drop-stale) and runs full-frame KCF OFF the JS event loop;
-// results stream back to JS via the standard async-generator seam
-// (`StreamObject`-style `Sub::Queue` iterator). Instrumented by C's
-// `Meter::ThreadMeter` (single writer = the transform thread), probed
-// out-of-loop. v1 = full-frame `update` — the JS search-window crop is a perf
-// follow-up (port into `transform`), and v1 tracking cost/behavior wants rig
-// confirmation (part of the milestone pass).
-// =====================================================================
-
-static int64_t nowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-      .count();
 }
 
 // TrackResult now lives in core/include/TrackResult.h (native-port-pipe.md):
@@ -287,20 +176,20 @@ public:
                                           : cv::Rect();
       result->seq = ++produced_;
       result->deviceTimestamp = deviceTimestamp;
-      meter.emit("track", nowMs());
+      meter.emit("track", Arv::steadyNowMs());
       return result;
     }
 
     if (!armed_)
       return nullptr; // idle until armed
 
-    const int64_t t = nowMs();
+    const int64_t t = Arv::steadyNowMs();
     meter.begin(t);
     const EngineResult er = engineUpdate(src);
     if (stallMs > 0)
       std::this_thread::sleep_for(
           std::chrono::duration<double, std::milli>(stallMs));
-    meter.end(nowMs());
+    meter.end(Arv::steadyNowMs());
 
     auto result = TrackResult::create();
     result->found = er.found;
@@ -310,7 +199,7 @@ public:
       result->center = er.center;
     result->seq = ++produced_;
     result->deviceTimestamp = deviceTimestamp;
-    meter.emit("track", nowMs());
+    meter.emit("track", Arv::steadyNowMs());
     return result;
   }
 
@@ -388,114 +277,43 @@ struct TrackerHandle {
   virtual const std::string &name() const = 0;
 };
 
-class KcfTrackerStream
-    : public TransformStream<Arv::Frame::Ptr, TrackResult::Ptr>,
-      public TrackerHandle {
-public:
-  using Ptr = std::shared_ptr<KcfTrackerStream>;
-  // Optional `name` = the graph node id (B-24: meter names ARE node ids);
-  // default keeps the legacy name (C-24 shims it).
-  static Ptr create(Arv::Stream::Ptr upstream,
-                    std::string name = "tracker:center") {
-    return std::make_shared<KcfTrackerStream>(std::move(upstream),
-                                              std::move(name));
-  }
-  explicit KcfTrackerStream(Arv::Stream::Ptr upstream,
-                            std::string name = "tracker:center")
-      : upstream_(std::move(upstream)),
-        name_(name),
-        meter_(std::move(name), {"frame"}, {"track"}, nowMs()) {}
-  // Stream requires shutdown() before the base is destroyed (joins the thread
-  // before the derived vtable/core_ go away).
-  ~KcfTrackerStream() override { shutdown(); }
-
-  // TrackerHandle surface (delegates the state machine to KcfCore).
-  void arm(const cv::Rect &roi) override { core_.arm(roi); }
-  void overrideCenter(const cv::Point2d &c) override { core_.overrideCenter(c); }
-  void releaseOverride() override { core_.releaseOverride(); }
-  Meter::Snapshot probe() const override { return meter_.probe(nowMs()); }
-  // Test hook: add `ms` of artificial per-frame work so the camera outruns the
-  // transform, exercising the latest-wins drop counter / meter.drop path.
-  void stall(double ms) override { stallMs_.store(ms, std::memory_order_release); }
-  Stream<TrackResult::Ptr> *stream() override { return this; }
-  const std::string &name() const override { return name_; }
-
-protected:
-  Stream<Arv::Frame::Ptr> *upstream() override { return upstream_.get(); }
-
-  TrackResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
-    const int64_t t = nowMs();
-    // Meter frames the camera outran us (latest-wins overwrote them) — the
-    // "KCF can't keep up" signal.
-    const uint64_t drops = upstreamDrops();
-    if (drops > lastDrops_) {
-      meter_.drop(drops - lastDrops_);
-      lastDrops_ = drops;
-    }
-    meter_.ingest("frame", t);
-    // Center camera is Mono8; KcfCore channel-normalizes it for
-    // cv::TrackerKCF (see makeKcf/asColor8 for the 4.13 constraints).
-    return core_.step(frame->raw, frame->device_timestamp, meter_,
-                      stallMs_.load(std::memory_order_acquire));
-  }
-
-private:
-  Arv::Stream::Ptr upstream_;
-  std::string name_;         // graph node id (declared BEFORE meter_ — init order)
-  Meter::ThreadMeter meter_; // single writer = transform thread
-  KcfCore core_;             // tracking + override state machine
-  std::atomic<double> stallMs_{0}; // test-only induced slowness
-  uint64_t lastDrops_ = 0;   // transform-thread only
-};
-
-// CHAINED KCF variant: tracks another
-// brick's OwnedFrame tap (the convert/undistort C view the disparity kernel
-// sees) instead of the raw camera stream. Input channel = Leaky (latest-wins
-// is right for a tracker — track the freshest frame; skips meter as drops).
-// Reuses the exact same `KcfCore` loop; converts the BGRA/undistorted tap mat
-// to gray as cv::TrackerKCF needs a single channel.
-class ChainedKcfTrackerStream : public Arv::ChainedStreamOf<TrackResult::Ptr>,
+class TrackerStream : public Arv::ChainedStreamOf<TrackResult::Ptr>,
                                 public TrackerHandle {
 public:
-  using Ptr = std::shared_ptr<ChainedKcfTrackerStream>;
-  static Ptr create(Source source, std::string name) {
-    return std::make_shared<ChainedKcfTrackerStream>(std::move(source),
-                                                     std::move(name));
-  }
-  ChainedKcfTrackerStream(Source source, std::string name)
-      : Arv::ChainedStreamOf<TrackResult::Ptr>(std::move(source)), // Leaky
-        name_(name),
-        meter_(std::move(name), {"frame"}, {"track"}, nowMs()) {}
-  ~ChainedKcfTrackerStream() override {
-    closeChain(); // wake a blocked tap read (ChainedStream contract)
+  TrackerStream(Source source, std::string name, std::unique_ptr<TrackerCore> core)
+      : Arv::ChainedStreamOf<TrackResult::Ptr>(std::move(source)),
+        name_(name), meter_(std::move(name), {"frame"}, {"track"}, Arv::steadyNowMs()),
+        core_(std::move(core)) {}
+  ~TrackerStream() override {
+    interrupt();
     shutdown();
   }
 
-  void arm(const cv::Rect &roi) override { core_.arm(roi); }
-  void overrideCenter(const cv::Point2d &c) override { core_.overrideCenter(c); }
-  void releaseOverride() override { core_.releaseOverride(); }
-  Meter::Snapshot probe() const override { return meter_.probe(nowMs()); }
+  void arm(const cv::Rect &roi) override { core_->arm(roi); }
+  void overrideCenter(const cv::Point2d &c) override { core_->overrideCenter(c); }
+  void releaseOverride() override { core_->releaseOverride(); }
+  Meter::Snapshot probe() const override { return meter_.probe(Arv::steadyNowMs()); }
   void stall(double ms) override { stallMs_.store(ms, std::memory_order_release); }
   Stream<TrackResult::Ptr> *stream() override { return this; }
   const std::string &name() const override { return name_; }
 
 protected:
   TrackResult::Ptr process(const Arv::OwnedFrame::Ptr &in) override {
-    const int64_t t = nowMs();
-    if (const uint64_t gap = seqGap(in)) // tap outran us (latest-wins)
+    const int64_t t = Arv::steadyNowMs();
+    if (const uint64_t gap = input_.seqGap(in)) // tap outran us (latest-wins)
       meter_.drop(gap);
     meter_.ingest("frame", t);
     // The tap carries honest RGBA8 (converted) or undistorted RGBA; KcfCore
     // channel-normalizes it for cv::TrackerKCF — its gray extractor mishandles
     // 4-channel input (see makeKcf/asColor8 for the 4.13 constraints).
-    return core_.step(in->mat, in->deviceTimestamp, meter_,
+    return core_->step(in->mat, in->deviceTimestamp, meter_,
                       stallMs_.load(std::memory_order_acquire));
   }
 
 private:
   std::string name_;         // graph node id (declared BEFORE meter_ — init order)
   Meter::ThreadMeter meter_; // single writer = this brick's thread
-  KcfCore core_;             // tracking + override state machine (owns color buf)
+  std::unique_ptr<TrackerCore> core_;
   std::atomic<double> stallMs_{0}; // test-only induced slowness
 };
 
@@ -712,104 +530,6 @@ private:
   cv::Mat grayBuf_, mapAd_, mapAnc_, mapRec_, pyr_, anchorHalf_;
 };
 
-// Raw HYBRID tracker on a camera's shared Arv::Stream — the drop-in twin of
-// KcfTrackerStream (latest-wins Sub::Latest, same meter schema {frame}/{track},
-// same TrackerHandle surface). Only the engine differs (HybridCore).
-class HybridTrackerStream
-    : public TransformStream<Arv::Frame::Ptr, TrackResult::Ptr>,
-      public TrackerHandle {
-public:
-  using Ptr = std::shared_ptr<HybridTrackerStream>;
-  static Ptr create(Arv::Stream::Ptr upstream,
-                    std::string name = "tracker:center") {
-    return std::make_shared<HybridTrackerStream>(std::move(upstream),
-                                                 std::move(name));
-  }
-  explicit HybridTrackerStream(Arv::Stream::Ptr upstream,
-                               std::string name = "tracker:center")
-      : upstream_(std::move(upstream)),
-        name_(name),
-        meter_(std::move(name), {"frame"}, {"track"}, nowMs()) {}
-  ~HybridTrackerStream() override { shutdown(); }
-
-  void arm(const cv::Rect &roi) override { core_.arm(roi); }
-  void overrideCenter(const cv::Point2d &c) override { core_.overrideCenter(c); }
-  void releaseOverride() override { core_.releaseOverride(); }
-  Meter::Snapshot probe() const override { return meter_.probe(nowMs()); }
-  void stall(double ms) override { stallMs_.store(ms, std::memory_order_release); }
-  Stream<TrackResult::Ptr> *stream() override { return this; }
-  const std::string &name() const override { return name_; }
-
-protected:
-  Stream<Arv::Frame::Ptr> *upstream() override { return upstream_.get(); }
-
-  TrackResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
-    const int64_t t = nowMs();
-    const uint64_t drops = upstreamDrops();
-    if (drops > lastDrops_) {
-      meter_.drop(drops - lastDrops_);
-      lastDrops_ = drops;
-    }
-    meter_.ingest("frame", t);
-    return core_.step(frame->raw, frame->device_timestamp, meter_,
-                      stallMs_.load(std::memory_order_acquire));
-  }
-
-private:
-  Arv::Stream::Ptr upstream_;
-  std::string name_;         // graph node id (declared BEFORE meter_ — init order)
-  Meter::ThreadMeter meter_; // single writer = transform thread
-  HybridCore core_;          // NCC tracking + override state machine
-  std::atomic<double> stallMs_{0}; // test-only induced slowness
-  uint64_t lastDrops_ = 0;   // transform-thread only
-};
-
-// CHAINED HYBRID tracker on another brick's OwnedFrame tap — the drop-in twin
-// of ChainedKcfTrackerStream. Teardown shape copied EXACTLY (closeChain() then
-// shutdown() in the dtor; Leaky latest-wins input) — tests 36/38 guard it.
-class ChainedHybridTrackerStream
-    : public Arv::ChainedStreamOf<TrackResult::Ptr>,
-      public TrackerHandle {
-public:
-  using Ptr = std::shared_ptr<ChainedHybridTrackerStream>;
-  static Ptr create(Source source, std::string name) {
-    return std::make_shared<ChainedHybridTrackerStream>(std::move(source),
-                                                        std::move(name));
-  }
-  ChainedHybridTrackerStream(Source source, std::string name)
-      : Arv::ChainedStreamOf<TrackResult::Ptr>(std::move(source)), // Leaky
-        name_(name),
-        meter_(std::move(name), {"frame"}, {"track"}, nowMs()) {}
-  ~ChainedHybridTrackerStream() override {
-    closeChain(); // wake a blocked tap read (ChainedStream contract)
-    shutdown();
-  }
-
-  void arm(const cv::Rect &roi) override { core_.arm(roi); }
-  void overrideCenter(const cv::Point2d &c) override { core_.overrideCenter(c); }
-  void releaseOverride() override { core_.releaseOverride(); }
-  Meter::Snapshot probe() const override { return meter_.probe(nowMs()); }
-  void stall(double ms) override { stallMs_.store(ms, std::memory_order_release); }
-  Stream<TrackResult::Ptr> *stream() override { return this; }
-  const std::string &name() const override { return name_; }
-
-protected:
-  TrackResult::Ptr process(const Arv::OwnedFrame::Ptr &in) override {
-    const int64_t t = nowMs();
-    if (const uint64_t gap = seqGap(in)) // tap outran us (latest-wins)
-      meter_.drop(gap);
-    meter_.ingest("frame", t);
-    return core_.step(in->mat, in->deviceTimestamp, meter_,
-                      stallMs_.load(std::memory_order_acquire));
-  }
-
-private:
-  std::string name_;         // graph node id (declared BEFORE meter_ — init order)
-  Meter::ThreadMeter meter_; // single writer = this brick's thread
-  HybridCore core_;          // NCC tracking + override state machine
-  std::atomic<double> stallMs_{0}; // test-only induced slowness
-};
-
 // Shared full-schema serializer (window + drops + flat back-compat fields) —
 // defined in core/lib/Aravis/ConverterStream.cpp; forward-declared like
 // MarkerDetector.cpp does to avoid pulling the pipe headers into this TU. Must
@@ -821,11 +541,7 @@ static Napi::Value snapshotToJs(Napi::Env env, const Meter::Snapshot &s) {
   return Arv::meterSnapshotToJs(env, s);
 }
 
-// CoreObject over a TrackerHandle (raw OR chained variant): `arm(roi)`,
-// `override({x,y})` / `releaseOverride()`, `[Symbol.asyncIterator]` (a
-// Sub::Queue on the tracker stream, exactly like StreamObject), and an
-// out-of-loop `probe()` of the native meter. Create-only (via `createTracker`
-// / `createChainedTracker`).
+// JS handle for either chained tracking engine, with a typed result port.
 class KcfTrackerObject
     : public CoreObject<KcfTrackerObject, TrackerHandle::Ptr> {
 public:
@@ -912,13 +628,7 @@ public:
   FN(asyncIterator) {
     auto env = info.Env();
     try {
-      auto stream = core()->stream();
-      auto queue = Sub::Queue<TrackResult::Ptr>::create(stream);
-      Napi::Value it =
-          Sub::Iterator<Sub::Queue<TrackResult::Ptr>>::Create(env, queue);
-      if (it.IsObject())
-        it.As<Napi::Object>().Set("upstream", info.This());
-      return it;
+      return streamIterator(info, core()->stream());
     }
     JS_EXCEPT(env.Undefined())
   }
@@ -947,102 +657,18 @@ private:
 
 CORE_OBJECT(KcfTrackerObject)
 
-// Factory: create a KCF tracker thread on a camera's shared Arv::Stream (the
-// tracker's Sub::Latest is a co-subscriber alongside preview/vision — one pop,
-// fan-out; Aravis exclusivity honored via the shared Stream::get).
-static FN(createTracker) {
-  auto env = info.Env();
-  try {
-    auto camera = convert<Arv::Camera::Ptr>(info[0]);
-    // Optional info[1]: the graph node id — becomes the meter/probe name
-    // (defaults to "tracker:center").
-    auto stream = info.Length() >= 2 && info[1].IsString()
-                      ? KcfTrackerStream::create(
-                            Arv::Stream::get(camera),
-                            info[1].As<Napi::String>().Utf8Value())
-                      : KcfTrackerStream::create(Arv::Stream::get(camera));
-    TrackerHandle::Ptr handle = std::move(stream);
-    return KcfTrackerObject::Create(env, handle);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-// Factory: `createChainedTracker(sourcePipeId, name?)` — a KCF tracker on
-// another brick's OwnedFrame tap, so it
-// tracks EXACTLY the convert/undistort view the kernel sees. `sourcePipeId`
-// resolves to a live convert brick (findConverter) or undistort brick
-// (findUndistort); the tracker holds it by shared_ptr (survives a later
-// detach). `name` = the graph node id / meter name (default `<src>/kcf`).
-// Mirrors createTracker's object surface (arm/override/probe/stall/iterate).
-static FN(createChainedTracker) {
+template <class Core> static FN(createChainedTrackerWith) {
   auto env = info.Env();
   try {
     const auto srcId = info[0].As<Napi::String>().Utf8Value();
-    ChainedKcfTrackerStream::Source source;
-    if (auto conv = Arv::findConverter(srcId))
-      source = conv;
-    else if (auto und = Arv::findUndistort(srcId))
-      source = und;
+    auto source = Arv::Bricks::frameSource(srcId);
     JS_ASSERT(source != nullptr, Error,
-              "createChainedTracker: no convert/undistort brick attached to "
-              "pipe " +
-                  srcId,
-              env.Undefined());
-    std::string name = info.Length() >= 2 && info[1].IsString()
-                           ? info[1].As<Napi::String>().Utf8Value()
-                           : srcId + "/kcf";
-    auto stream = ChainedKcfTrackerStream::create(std::move(source),
-                                                  std::move(name));
-    TrackerHandle::Ptr handle = std::move(stream);
-    return KcfTrackerObject::Create(env, handle);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-// Factory: `createHybridTracker(camera, name?)` — the higher-fps hybrid NCC
-// tracker on a camera's shared Arv::Stream. Byte-for-byte the same object
-// surface / meter schema / async-iterated TrackResult as createTracker (it
-// wraps the SAME KcfTrackerObject over the SAME TrackerHandle) — a pure
-// drop-in; only the engine differs. `name` = the graph node id / meter name
-// (default legacy-safe "tracker:center", so it replaces the same node).
-static FN(createHybridTracker) {
-  auto env = info.Env();
-  try {
-    auto camera = convert<Arv::Camera::Ptr>(info[0]);
-    auto stream = info.Length() >= 2 && info[1].IsString()
-                      ? HybridTrackerStream::create(
-                            Arv::Stream::get(camera),
-                            info[1].As<Napi::String>().Utf8Value())
-                      : HybridTrackerStream::create(Arv::Stream::get(camera));
-    TrackerHandle::Ptr handle = std::move(stream);
-    return KcfTrackerObject::Create(env, handle);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-// Factory: `createChainedHybridTracker(sourcePipeId, name?)` — the hybrid NCC
-// twin of createChainedTracker (tracks a convert/undistort brick's OwnedFrame
-// tap). Same object surface; `name` defaults to `<src>/hybrid`.
-static FN(createChainedHybridTracker) {
-  auto env = info.Env();
-  try {
-    const auto srcId = info[0].As<Napi::String>().Utf8Value();
-    ChainedHybridTrackerStream::Source source;
-    if (auto conv = Arv::findConverter(srcId))
-      source = conv;
-    else if (auto und = Arv::findUndistort(srcId))
-      source = und;
-    JS_ASSERT(source != nullptr, Error,
-              "createChainedHybridTracker: no convert/undistort brick attached "
-              "to pipe " +
-                  srcId,
-              env.Undefined());
-    std::string name = info.Length() >= 2 && info[1].IsString()
-                           ? info[1].As<Napi::String>().Utf8Value()
-                           : srcId + "/hybrid";
-    auto stream = ChainedHybridTrackerStream::create(std::move(source),
-                                                     std::move(name));
-    TrackerHandle::Ptr handle = std::move(stream);
+              "tracker: no frame producer on " + srcId, env.Undefined());
+    const auto suffix = std::is_same_v<Core, KcfCore> ? "/kcf" : "/hybrid";
+    auto name = info.Length() >= 2 && info[1].IsString()
+                    ? info[1].As<Napi::String>().Utf8Value() : srcId + suffix;
+    TrackerHandle::Ptr handle = std::make_shared<TrackerStream>(
+        std::move(source), std::move(name), std::make_unique<Core>());
     return KcfTrackerObject::Create(env, handle);
   }
   JS_EXCEPT(env.Undefined())
@@ -1133,7 +759,7 @@ public:
   MultiKcfStream(Arv::Stream::Ptr upstream, std::string name,
                  const CameraCalibration::Ptr &cal)
       : upstream_(std::move(upstream)),
-        meter_(std::move(name), {"frame"}, {"track"}, nowMs()) {
+        meter_(std::move(name), {"frame"}, {"track"}, Arv::steadyNowMs()) {
     if (cal) { // sync map build at create
       const auto &mtx = cal->camera_matrix;
       cv::initUndistortRectifyMap(mtx, cal->dist_coeffs, {}, mtx,
@@ -1154,7 +780,7 @@ public:
     hasPending_.store(true, std::memory_order_release);
   }
 
-  Meter::Snapshot probe() const { return meter_.probe(nowMs()); }
+  Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
   std::vector<TargetStatus> targetStatus() { return *status_.ref(); }
   bool undistorted() const { return !map1_.empty(); }
   // Test hook (same as KcfTrackerStream): induced per-frame slowness so the
@@ -1165,7 +791,7 @@ protected:
   Stream<Arv::Frame::Ptr> *upstream() override { return upstream_.get(); }
 
   MultiTrackResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
-    const int64_t t = nowMs();
+    const int64_t t = Arv::steadyNowMs();
     const uint64_t drops = upstreamDrops();
     if (drops > lastDrops_) {
       meter_.drop(drops - lastDrops_);
@@ -1207,7 +833,7 @@ protected:
     meter_.begin(t);
     StripFrame source{frame->raw, map1_, map2_, {}};
     if (undistorted() && source.raw.size() != map1_.size()) {
-      meter_.end(nowMs());
+      meter_.end(Arv::steadyNowMs());
       return nullptr;
     }
     if (frame->format != Arv::Mono8) {
@@ -1286,7 +912,7 @@ protected:
     if (const double sl = stallMs_.load(std::memory_order_acquire); sl > 0)
       std::this_thread::sleep_for(
           std::chrono::duration<double, std::milli>(sl));
-    meter_.end(nowMs());
+    meter_.end(Arv::steadyNowMs());
 
     { // per-target probe surface (small copy under the guard, once per frame)
       auto st = status_.ref();
@@ -1297,7 +923,7 @@ protected:
     }
     result->seq = ++produced_;
     result->deviceTimestamp = frame->device_timestamp;
-    meter_.emit("track", nowMs());
+    meter_.emit("track", Arv::steadyNowMs());
     return result; // a batch EVERY frame while ≥1 target armed
   }
 
@@ -1395,7 +1021,7 @@ public:
       auto o = snapshotToJs(env, core()->probe()).As<Napi::Object>();
       const auto st = core()->targetStatus();
       auto arr = Napi::Array::New(env, st.size());
-      const int64_t now = nowMs();
+      const int64_t now = Arv::steadyNowMs();
       for (size_t i = 0; i < st.size(); i++) {
         auto to = Napi::Object::New(env);
         to.Set("id", Napi::String::New(env, st[i].id));
@@ -1424,13 +1050,7 @@ public:
   FN(asyncIterator) {
     auto env = info.Env();
     try {
-      auto stream = core().get();
-      auto queue = Sub::Queue<MultiTrackResult::Ptr>::create(stream);
-      Napi::Value it =
-          Sub::Iterator<Sub::Queue<MultiTrackResult::Ptr>>::Create(env, queue);
-      if (it.IsObject())
-        it.As<Napi::Object>().Set("upstream", info.This());
-      return it;
+      return streamIterator(info, core().get());
     }
     JS_EXCEPT(env.Undefined())
   }
@@ -1472,13 +1092,10 @@ void exportComposeNamespace(Napi::Env env, Napi::Object &exports);
 
 #define EXPORT(OBJ, F) OBJ.Set(#F, Function::New<F>(env, #F));
 void exportTrackerNamespace(Napi::Env env, Napi::Object &exports) {
-  TrackerKCFObject::Export(env, exports);
   KcfTrackerObject::Export(env, exports); // register the class for Create()
   MultiKcfObject::Export(env, exports);   // register the class for Create()
-  EXPORT(exports, createTracker);
-  EXPORT(exports, createChainedTracker);
-  EXPORT(exports, createHybridTracker);
-  EXPORT(exports, createChainedHybridTracker);
+  exports.Set("createChainedTracker", Function::New<createChainedTrackerWith<KcfCore>>(env, "createChainedTracker"));
+  exports.Set("createChainedHybridTracker", Function::New<createChainedTrackerWith<HybridCore>>(env, "createChainedHybridTracker"));
   EXPORT(exports, createMultiTracker);
   exportImmNamespace(env, exports); // createImmPredictor + ImmPredictor class
   exportComposeNamespace(env, exports); // createComposeStream + Compose class

@@ -18,10 +18,7 @@ for (const [field, bit] of [["left_only", 2], ["right_only", 4]] as const) {
   assert.equal(decoded[field], true);
   assert.equal(decoded.flags, bit);
 }
-const synced = Protocol.Command.Trajectory({op: "BEGIN", id: 0, sample_count: 1, period: 100});
-assert.equal(synced.flags, 0);
-assert.equal(synced.left_only, false);
-assert.equal(synced.right_only, false);
+assert.throws(() => Protocol.Command.Trajectory({op: "BEGIN", id: 0, sample_count: 1, period: 100}), /exactly one/);
 assert.throws(() => Protocol.Command.Trajectory({op: "BEGIN", id: 0, sample_count: 1, period: 100, left_only: true, right_only: true}), /exactly one/);
 console.log("independent trajectory native codec: OK");
 
@@ -47,3 +44,15 @@ const terminalData = Protocol.Command.Trajectory({op:"DATA",id:0,first_index:0,
            {t_offset:0xffffffff,left:[100,101,102,103],right:[104,105,106,107]}]});
 assert.equal((terminalData.samples?.[1] as {t_offset:number}).t_offset,0xffffffff);
 console.log("terminal endpoint native uint32 codec: OK");
+
+const visit = Protocol.Visit;
+const status = new Uint8Array(56);
+status[0] = 9;
+assert.equal(visit.parseStatus(status.buffer, 9).closed, false);
+status[1] = 4;
+assert.throws(() => visit.parseStatus(status.buffer, 9), /Incompatible visit/);
+assert.throws(() => visit.parseStatus(new ArrayBuffer(64), 9), /reply length/);
+assert.throws(() => visit.data(1, 1, 0, new Uint32Array(8)), /visit chunk/);
+const sample = new Uint32Array(9);
+sample[8] = 65536;
+assert.throws(() => visit.data(1, 1, 0, sample), /DAC code/);

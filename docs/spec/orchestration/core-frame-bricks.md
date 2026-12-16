@@ -39,15 +39,10 @@ overwritten unconsumed).
 
 ## raw-pipe {#raw-pipe}
 
-`RawPipe` (`core/lib/Aravis/RawPipe.cpp`) applies
-the `PipeOfferSubscriber` pattern to the camera SOURCE stream instead of a
-converted-frame producer — the recorder/capture nodes need full-bit-depth sensor
-bytes, NOT the 8-bit down-scaled BGRA8 preview pipes.
-
-- `attachRawPipe(camera, pipeId)` — subscribe a gated raw producer to the camera's
-  `Arv::Stream`; offer `frame->raw`.
-- `detachRawPipe(pipeId)` — idempotent (unregister gate + drop binding).
-- `rawProbeAll()` — per-pipe ingest/offer meter rows.
+The recorder and capture nodes subscribe to full-depth sensor data through
+`Aravis.attachBrick("raw", pipeId, { camera })`. Use `"raw12p"` for the original
+packed bytes. `Aravis.detachBrick(pipeId)` removes the binding. The brick row
+in `Topology.report()` carries its ingest and offer counts.
 
 **extract-before-release:** the subscriber runs on the camera CAPTURE thread, in
 the Stream base's synchronous fan-out; it extracts `frame->raw` and copies it into
@@ -69,27 +64,10 @@ payload.
 
 ## stereo {#stereo}
 
-`StereoStream` (`core/lib/Aravis/StereoStream.h`) is the FIRST two-input chained
-brick. It has TWO input modes, chosen at CONSTRUCTION (session recompose on trigger
-start/stop), never a runtime switch. Output advert + timestamps (the LEFT frame's,
-never re-stamped) are identical in both modes.
-
-**latest-wins mode**: both inputs are
-OwnedFrame taps (Leaky/latest-wins) on any frame brick (undistort / convert /
-fovea / scale). The brick opens TWO TapPublishers in `start()` (closed in `stop()`)
-so demand propagates to BOTH sources; either source terminating ends the brick.
-Pairing: tick on every LEFT arrival, matched with the LATEST RIGHT frame (no seq
-comparison — different owner clocks pace them). `iterate()` BLOCKS on the left
-channel, then drains the right non-blocking keeping only the newest, retaining the
-last-seen right across ticks. No right frame yet → skip. Output timestamps/origin =
-the LEFT frame's; active out dims = left.
-
-**paired mode**: the SGBM join over
-EXPOSURE PAIRS. Instead of two latest-wins taps, it chains on the always-running
-`PairStream` brick with ONE record tap, running SGBM per `PairRecord` — L/R matched
-by construction (anchored on the FIN), no in-brick anchor matching (tolerance-once).
-On-demand like the latest-wins brick (parks with no consumers → the record
-tap unsubscribes; the pair brick's keep-alive is unaffected).
+`StereoStream` (`core/lib/Aravis/StereoStream.h`) matches each left frame
+with the newest available right frame. Once a right frame arrives, it can be
+reused across left ticks. The left input supplies the output timestamp and
+origin. Both taps follow downstream demand.
 
 **compute**: BGRA→GRAY both sides, then a
 SWAPPABLE matcher — `cv::StereoSGBM` (mode SGBM / 3WAY / HH) or `cv::StereoBM` —
@@ -100,5 +78,4 @@ multiplies back by matchScale); map DIMENSIONS are emitted at match scale (adver
 reader carry actual dims — consumers must not assume full-res). Input dims must
 match (unequal → drop + `meter_.drop`, the transient during steer/retune). Reactive
 params (validated NAPI-side, applied on the brick thread): the matcher is rebuilt
-when a pending param lands. The `process(left,right)` path, reactive params, F32
-left-coords output, and meter surface are SHARED (REUSED) across both input modes.
+when a pending parameter changes.

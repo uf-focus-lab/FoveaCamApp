@@ -73,6 +73,8 @@ class FakeClockController {
     this.enabled = false;
   });
   closed: ((reason: string) => void) | null = null;
+  onDisarmed() {}
+
   onClosed(cb: (reason: string) => void): void {
     this.closed = cb;
   }

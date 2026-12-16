@@ -14,6 +14,8 @@
 // segment (reader addon), never per-frame JS.
 
 #include "Pipe.h"
+#include "Topology.h"
+#include "Aravis/ClockCalibration.h"
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +23,10 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+
+namespace Arv::Bricks {
+bool remove(const std::string &id);
+}
 
 namespace Pipe {
 namespace {
@@ -69,11 +75,6 @@ PipeSpec withCapacityDefaults(PipeSpec spec) {
   return spec;
 }
 
-int64_t nowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
 
 } // namespace
 
@@ -81,7 +82,7 @@ int64_t nowMs() {
 
 Publisher::Publisher(PipeSpec spec, uint32_t epoch)
     : spec_(withCapacityDefaults(std::move(spec))),
-      meter_(std::string("pipe:") + spec_.id, {"frame"}, {"shm"}, nowMs()) {
+      meter_(std::string("pipe:") + spec_.id, {"frame"}, {"shm"}, Arv::steadyNowMs()) {
   if (spec_.bytesPerFrame == 0)
     throw std::runtime_error("pipe bytesPerFrame must be positive");
   shmName_ = pipeSegmentName(spec_.id, epoch);
@@ -96,7 +97,7 @@ Publisher::Publisher(PipeSpec spec, uint32_t epoch)
 
 void Publisher::offer(const void *data, const FrameInfo &info,
                       const ShmRing::FrameMeta &meta) {
-  const int64_t now = nowMs();
+  const int64_t now = Arv::steadyNowMs();
   // The producer thread is the meter's SOLE writer: record the arrival. (Convert
   // cost lives in B's converter meter now — C-21; attributing it here too would
   // double-count. This meter's busy = the SHM WRITE below.)
@@ -186,8 +187,14 @@ void Publisher::removeRecordTap(uintptr_t token) {
 
 uint32_t Publisher::connect() {
   const uint32_t n = refcount_.fetch_add(1, std::memory_order_acq_rel) + 1;
-  if (n == 1 && gate_)
-    gate_(true); // 0→1 edge: wake the converter
+  if (n == 1 && gate_) {
+    try {
+      gate_(true);
+    } catch (...) {
+      refcount_.fetch_sub(1, std::memory_order_acq_rel);
+      throw;
+    }
+  }
   return n;
 }
 
@@ -226,7 +233,7 @@ void Publisher::quiesceConsumers() {
     gate_(false);
 }
 
-Meter::Snapshot Publisher::probe() const { return meter_.probe(nowMs()); }
+Meter::Snapshot Publisher::probe() const { return meter_.probe(Arv::steadyNowMs()); }
 
 // ---- SyntheticProducer (test driver — offers on its own thread) -----------
 
@@ -268,11 +275,12 @@ void SyntheticProducer::stop() {
 // ---- Broker (PipeHub) -----------------------------------------------------
 
 PipeHub &PipeHub::instance() {
-  static PipeHub hub;
-  return hub;
+  // Cleanup is ordered by the environment hook. Fast process exits skip it.
+  static auto *hub = new PipeHub;
+  return *hub;
 }
 
-uint32_t PipeHub::advertise(const PipeSpec &spec) {
+uint32_t PipeHub::advertise(napi_env env, const PipeSpec &spec) {
   std::lock_guard<std::mutex> lock(m_);
   if (auto it = pipes_.find(spec.id); it != pipes_.end()) {
     if (withCapacityDefaults(it->second.spec) != withCapacityDefaults(spec))
@@ -285,18 +293,23 @@ uint32_t PipeHub::advertise(const PipeSpec &spec) {
   // reused id). `epochs_` persists across drop.
   const uint32_t epoch = ++epochs_[spec.id];
   PipeEntry entry;
+  entry.env = env;
   entry.spec = spec;
   entry.publisher = std::make_unique<Publisher>(spec, epoch);
   pipes_.emplace(spec.id, std::move(entry));
   return epoch;
 }
 
-std::vector<std::pair<std::string, Meter::Snapshot>> PipeHub::probeAll() {
-  std::lock_guard<std::mutex> lock(m_);
-  std::vector<std::pair<std::string, Meter::Snapshot>> out;
-  for (auto &kv : pipes_)
-    out.push_back({kv.first, kv.second.publisher->probe()});
-  return out;
+void PipeHub::shutdown(napi_env env) {
+  std::vector<std::string> ids;
+  {
+    std::scoped_lock lock(m_);
+    for (const auto &[id, entry] : pipes_)
+      if (entry.env == env)
+        ids.push_back(id);
+  }
+  for (const auto &id : ids)
+    drop(id);
 }
 
 std::vector<PipeHub::ListEntry> PipeHub::list() {
@@ -375,6 +388,7 @@ void PipeHub::injectStall(const std::string &id, double ms) {
 }
 
 void PipeHub::drop(const std::string &id) {
+  Arv::Bricks::remove(id);
   std::unique_ptr<PipeEntry> entry;
   {
     std::lock_guard<std::mutex> lock(m_);
@@ -466,47 +480,11 @@ Object specToObject(Env env, const PipeSpec &s) {
 // Native meter snapshot → the JS `WorkloadSnapshot` shape (C-18) so the
 // orchestrator folds a native producer stream into `perfSnapshot.workloads`
 // and the profiler renders it identically to a JS workload.
-Object streamStatObject(Env env, const Meter::StreamStat &s) {
-  auto o = Object::New(env);
-  o.Set("count", Number::New(env, static_cast<double>(s.count)));
-  o.Set("ratePerSec", Number::New(env, s.ratePerSec));
-  o.Set("maxIntervalMs", Number::New(env, s.maxIntervalMs));
-  return o;
-}
-
-Object snapshotToObject(Env env, const Meter::Snapshot &s) {
-  auto o = Object::New(env);
-  o.Set("name", String::New(env, s.name));
-  auto window = Object::New(env);
-  window.Set("startedAt", Number::New(env, static_cast<double>(s.startedAtMs)));
-  window.Set("snapshotAt", Number::New(env, static_cast<double>(s.snapshotAtMs)));
-  window.Set("uptimeMs", Number::New(env, static_cast<double>(s.uptimeMs)));
-  o.Set("window", window);
-  o.Set("utilization", Number::New(env, s.utilization));
-  o.Set("busyMs", Number::New(env, s.busyMs));
-  auto inputs = Object::New(env);
-  for (const auto &[name, st] : s.inputs)
-    inputs.Set(name, streamStatObject(env, st));
-  o.Set("inputs", inputs);
-  auto outputs = Object::New(env);
-  for (const auto &[name, st] : s.outputs)
-    outputs.Set(name, streamStatObject(env, st));
-  o.Set("outputs", outputs);
-  auto drops = Object::New(env);
-  const double uptimeSec = static_cast<double>(s.uptimeMs) / 1000.0;
-  drops.Set("total", Number::New(env, static_cast<double>(s.dropTotal)));
-  drops.Set("ratePerSec",
-            Number::New(env, static_cast<double>(s.dropTotal) / uptimeSec));
-  drops.Set("byReason", Object::New(env));
-  o.Set("drops", drops);
-  return o;
-}
-
 Value advertise(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     return Number::New(env,
-                       PipeHub::instance().advertise(specFromValue(info[0])));
+                       PipeHub::instance().advertise(env, specFromValue(info[0])));
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();
@@ -602,7 +580,7 @@ Value probe(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     const auto id = info[0].As<String>().Utf8Value();
-    return snapshotToObject(env, PipeHub::instance().publisher(id).probe());
+    return Arv::meterSnapshotToJs(env, PipeHub::instance().publisher(id).probe());
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();
@@ -720,19 +698,6 @@ Value list(const CallbackInfo &info) {
 // Probe EVERY live pipe → {[pipeId]: WorkloadSnapshot}. Dropped pipes are
 // absent (no stale workload rows under churn) — the orchestrator folds this
 // straight into `perfSnapshot.workloads`.
-Value probeAll(const CallbackInfo &info) {
-  auto env = info.Env();
-  try {
-    auto out = Object::New(env);
-    for (const auto &[id, snap] : PipeHub::instance().probeAll())
-      out.Set(id, snapshotToObject(env, snap));
-    return out;
-  } catch (const std::exception &e) {
-    Error::New(env, e.what()).ThrowAsJavaScriptException();
-    return env.Undefined();
-  }
-}
-
 } // namespace
 
 void exportPipeNamespace(Napi::Env env, Napi::Object &exports) {
@@ -745,7 +710,6 @@ void exportPipeNamespace(Napi::Env env, Napi::Object &exports) {
               Function::New(env, attachSynthetic, "attachSynthetic"));
   exports.Set("injectStall", Function::New(env, injectStall, "injectStall"));
   exports.Set("probe", Function::New(env, probe, "probe"));
-  exports.Set("probeAll", Function::New(env, probeAll, "probeAll"));
   exports.Set("list", Function::New(env, list, "list"));
   exports.Set("offerFrame", Function::New(env, offerFrame, "offerFrame"));
   exports.Set("installTestGate",

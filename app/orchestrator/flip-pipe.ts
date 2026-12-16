@@ -14,6 +14,7 @@
 // at runtime) so a session unit-tests without the native addon.
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { createBrick, type Brick } from "./brick.js";
 
 /** One trigger the brick may match a frame to. `tStart`/`tEnd` are the
  *  exposure's start (the marker push's `tExposure`, the strobe-rise latch)
@@ -73,20 +74,14 @@ export interface FlipPipeSeam {
   detach(pipeId: string): void;
 }
 
-export interface FlipHandle {
-  readonly pipeId: string;
+export interface FlipHandle extends Brick {
   /** Feed one marker push (OK status only — a failed trigger exposed no
    *  frame). Cheap; FIN-rate. */
   pushAnchor(anchor: FlipAnchor): void;
   probe(): FlipProbe | null;
-  /** Detach the producer + un-advertise (consumers see CLOSED). */
-  retire(): void;
 }
 
-/** Advertise `pipeId` with the SOURCE pipe's own spec (same format, dims and
- *  ring footprint — a flip changes no bytes-per-frame) and attach the brick
- *  chained on `sourcePipeId` (a convert pipe). Advertise BEFORE attach — the
- *  producer must find its pipe. */
+/** Same spec as the source: a flip changes no bytes per frame. */
 export function createFlipPipe(
   seam: FlipPipeSeam,
   sourcePipeId: string,
@@ -94,20 +89,15 @@ export function createFlipPipe(
   pipeId: string,
   opts: FlipPipeOptions,
 ): FlipHandle {
-  seam.advertise({ ...sourceSpec, id: pipeId });
-  try {
-    seam.attach(sourcePipeId, pipeId, opts);
-  } catch (e) {
-    seam.unadvertise(pipeId); // never leave an advertised pipe with no producer
-    throw e;
-  }
+  const brick = createBrick(
+    seam,
+    { ...sourceSpec, id: pipeId },
+    () => seam.attach(sourcePipeId, pipeId, opts),
+    () => seam.detach(pipeId),
+  );
   return {
-    pipeId,
+    ...brick,
     pushAnchor: (a) => seam.pushAnchor(pipeId, a),
     probe: () => seam.probe(pipeId),
-    retire: () => {
-      seam.detach(pipeId);
-      seam.unadvertise(pipeId);
-    },
   };
 }

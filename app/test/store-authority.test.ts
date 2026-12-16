@@ -1,11 +1,11 @@
-// The MAIN config-store authority core: the
-// cache + per-doc serialized queue + notify-except-origin engine.
-// Covers read/write/update/clear/echo-skip/serialization semantics
-// exercised against the authority directly with an in-memory fs, PLUS the
-// key-level `patch` (two writers to DIFFERENT keys both survive).
+// The MAIN config-store authority core: the cache, per-document serialized queue
+// and notify-except-origin engine, driven directly with an in-memory fs.
 
 import { describe, expect, it, vi } from "vitest";
-import { createStoreAuthority, type StoreFsBackend } from "@lib/store-authority";
+import { createStoreAuthority, type StoreAuthority, type StoreFsBackend, type StoreListener } from "@lib/store-authority";
+
+const replace = (a: StoreAuthority, path: string[], value: unknown, except?: StoreListener) =>
+  a.patch(path, [{ replace: value }], except);
 
 class Deferred<T> {
   promise: Promise<T>;
@@ -47,10 +47,10 @@ describe("store authority", () => {
     };
     const authority = createStoreAuthority(fs);
     const path = ["mirror-link", "legacy"];
-    const queued = authority.write(path, { stale: true });
+    const queued = replace(authority, path, { stale: true });
     await started.promise;
     const clearing = authority.clearNamespace(["mirror-link"]);
-    await expect(authority.update(path, { stale: true })).rejects.toThrow("being reset");
+    await expect(authority.patch(path, [{ key: "stale", value: true }])).rejects.toThrow("being reset");
     release.resolve();
     await queued;
     await clearing;
@@ -65,27 +65,20 @@ describe("store authority", () => {
 
   it("read() returns the persisted value once written", async () => {
     const a = createStoreAuthority(memFs());
-    await a.write(["cfg"], { x: 2 });
+    await replace(a, ["cfg"], { x: 2 });
     expect(await a.read(["cfg"], { x: 0 })).toEqual({ x: 2 });
-  });
-
-  it("update() merges a patch (read-modify-write)", async () => {
-    const a = createStoreAuthority(memFs());
-    await a.write(["cfg"], { x: 1, y: 1 });
-    await a.update(["cfg"], { y: 2 });
-    expect(await a.read(["cfg"], {})).toEqual({ x: 1, y: 2 });
   });
 
   it("patch() sets and deletes top-level keys", async () => {
     const a = createStoreAuthority(memFs());
-    await a.write(["cfg"], { x: 1, drop: true });
+    await replace(a, ["cfg"], { x: 1, drop: true });
     await a.patch(["cfg"], [{ key: "y", value: 2 }, { key: "drop", remove: true }]);
     expect(await a.read(["cfg"], {})).toEqual({ x: 1, y: 2 });
   });
 
   it("clear() removes the value; a later read falls back again", async () => {
     const a = createStoreAuthority(memFs());
-    await a.write(["cfg"], { x: 1 });
+    await replace(a, ["cfg"], { x: 1 });
     await a.clear(["cfg"]);
     expect(await a.read(["cfg"], { fallback: true })).toEqual({ fallback: true });
   });
@@ -98,7 +91,7 @@ describe("store authority", () => {
     const lisB = (v: unknown) => seenB.push(v);
     a.subscribe(["cfg"], lisA);
     a.subscribe(["cfg"], lisB);
-    await a.write(["cfg"], { x: 42 }, lisA); // A is the origin
+    await replace(a, ["cfg"], { x: 42 }, lisA); // A is the origin
     expect(seenB).toEqual([{ x: 42 }]);
     expect(seenA).toEqual([]);
   });
@@ -148,8 +141,8 @@ describe("store authority", () => {
     const seen: unknown[] = [];
     a.subscribe(["cfg"], (v) => seen.push(v));
 
-    const w1 = a.write(["cfg"], { n: 1 });
-    const w2 = a.write(["cfg"], { n: 2 });
+    const w1 = replace(a, ["cfg"], { n: 1 });
+    const w2 = replace(a, ["cfg"], { n: 2 });
     await Promise.resolve();
     expect(seen).toEqual([]); // nothing committed while the first write is gated
 
@@ -159,21 +152,13 @@ describe("store authority", () => {
     expect(fs.disk.get("cfg")).toEqual({ n: 2 });
   });
 
-  it("counts() accumulates write/update/clear activity", async () => {
-    const a = createStoreAuthority(memFs());
-    await a.write(["cfg"], {});
-    await a.update(["cfg"], { a: 1 });
-    await a.clear(["cfg"]);
-    expect(a.counts()).toEqual({ writes: 1, updates: 1, clears: 1 });
-  });
-
   it("a failed write leaves the cache on the committed value", async () => {
     const fs = memFs();
     const a = createStoreAuthority(fs);
-    await a.write(["config"], { x: 1 });
+    await replace(a, ["config"], { x: 1 });
     fs.write = async () => { throw new Error("disk full"); };
     await expect(a.patch(["config"], [{ key: "x", value: 2 }])).rejects.toThrow("disk full");
-    await expect(a.write(["config"], { x: 3 })).rejects.toThrow("disk full");
+    await expect(replace(a, ["config"], { x: 3 })).rejects.toThrow("disk full");
     expect(await a.read(["config"], {})).toEqual({ x: 1 });
   });
 });

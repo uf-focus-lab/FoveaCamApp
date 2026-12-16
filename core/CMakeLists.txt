@@ -110,7 +110,7 @@ link_directories(
 )
 
 # Project Local Library
-file(GLOB LIB_SRCS ${PROJECT_HOME}/lib/**/*.cpp)
+file(GLOB LIB_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/lib/**/*.cpp)
 file(GLOB SHARED_LIB_SRCS ${PROJECT_HOME}/../lib/**/*.cpp)
 
 # Build Targets

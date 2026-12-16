@@ -25,16 +25,13 @@
 
 #include <Iterator.h> // TransformStream, Subscriber
 
+#include "ClockCalibration.h"
 #include "Frame.h"  // Arv::Frame, convertFrame, PixelFormat
 #include "Stream.h" // Arv::Stream
 
 namespace Arv {
 
-inline int64_t converterNowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
+
 
 // Post-convert product of a ConverterStream. `mat` IS the ConverterStream's
 // REUSED buffer, valid ONLY during synchronous dispatch — a buffering consumer
@@ -182,6 +179,8 @@ public:
       : channel_(std::move(channel)) {}
 
 protected:
+  void interruptPush() noexcept override { channel_->close(); }
+
   void onClose(const TracedError::Ptr &) noexcept override {
     if (channel_)
       channel_->close(); // downstream `poll()` throws EOS -> orderly stop
@@ -212,134 +211,7 @@ private:
   uint64_t seq_ = 0; // producer-thread only
 };
 
-// Base of the CHAINED bricks (undistort v2, fovea v2, chained KCF tracker): a
-// producer thread whose INPUT is another brick's OwnedFrame tap instead of the
-// raw Arv::Stream. Templated on the OUTPUT payload (ConvertedFrame for the
-// vision bricks, TrackResult for the chained tracker) — the input tap type is
-// always OwnedFrame. Demand propagates through the existing park machinery with
-// no extra state:
-//   - this brick runs iff it has ≥1 subscriber (SHM PipeOfferSubscriber via
-//     the consumer gate, a downstream brick's TapPublisher, or a JS Sub::Queue);
-//   - start() (fired by the Stream base on the parked→active edge) opens the
-//     tap on the source — subscribing wakes the source brick;
-//   - stop() (active→parked) closes it — the source parks when nothing else
-//     demands it. Parked ⇔ no demand, across BOTH transports.
-// The source is held by shared_ptr: a chained brick keeps its upstream brick
-// alive even if the upstream's NAPI binding detaches first (no dangling
-// Subscriber back-pointers). If the source stream TERMINATED, this brick
-// crashes (subscribers ejected) rather than spinning on a dead tap.
-template <SmartPtrLike Out> class ChainedStreamOf : public ::Stream<Out> {
-public:
-  using Source = std::shared_ptr<::Stream<ConvertedFrame::Ptr>>;
-
-public:
-  virtual ~ChainedStreamOf() { this->assert_shutdown_called(); }
-
-protected:
-  explicit ChainedStreamOf(Source source, ChannelKind kind = {})
-      : source_(std::move(source)), kind_(kind) {}
-  // Derived destructors MUST call closeChain() then shutdown(): closing the
-  // channel wakes a `poll(wait)`-blocked thread (EOS -> StopIteration) so the
-  // join in shutdown() can never hang on a stalled upstream.
-  void closeChain() {
-    TapChannel::Ptr ch;
-    {
-      auto ref = channel_.ref();
-      ch = *ref;
-    }
-    if (ch)
-      ch->close();
-  }
-
-  void start() override {
-    auto ch = kind_.make();
-    {
-      auto ref = channel_.ref();
-      *ref = ch;
-    }
-    pub_ = subscribeTo<TapPublisher>(source_.get(), ch);
-    // A terminated source refuses the subscription (state closed immediately).
-    if (!pub_->wasAccepted())
-      throw std::runtime_error("chain source stream already terminated");
-  }
-
-  void stop() override {
-    // Close the channel FIRST: a FIFO channel may have the source blocked in a
-    // full-queue push (backpressure) while holding the source's dispatch mutex.
-    // Closing wakes it (EOS -> Unsubscribe) so the source releases that mutex
-    // before we unsubscribe (which also needs it) — otherwise deadlock.
-    // Harmless for Leaky (its write never blocks).
-    {
-      auto ref = channel_.ref();
-      if (*ref)
-        (*ref)->close();
-    }
-    pub_.reset(); // unsubscribe — the source parks if we were its last demand
-    {
-      auto ref = channel_.ref();
-      *ref = nullptr;
-    }
-  }
-
-  Out iterate() override {
-    TapChannel::Ptr ch;
-    {
-      auto ref = channel_.ref();
-      ch = *ref;
-    }
-    if (!ch)
-      throw StopIteration();
-    OwnedFrame::Ptr in;
-    try {
-      if (!ch->poll(in, /*wait=*/true))
-        return nullptr;
-    } catch (Threading::EOS &) {
-      // Channel closed: by our own teardown (destructor/stop) OR by the source
-      // crashing/terminating (TapPublisher::close). Either way this activation
-      // is over; the base re-enters start() if demand persists, which throws
-      // (-> crash, subscribers ejected) when the source is truly gone.
-      throw StopIteration();
-    }
-    if (!in)
-      return nullptr;
-    // FIFO input metering: sample the peak occupancy observed since the last
-    // read (Leaky channels report unmetered — hook is a no-op there).
-    if (ch->metered())
-      onQueueSample(ch->takeHighWater(), ch->capacity());
-    return process(in);
-  }
-
-  // Per-frame work, on this brick's thread, input OWNED (retainable).
-  virtual Out process(const OwnedFrame::Ptr &input) = 0;
-  // Called (FIFO chains only) right after a frame is dequeued, before process:
-  // `highWater` = peak occupancy since the last read, `capacity` = FIFO bound.
-  // Bricks record it into their ThreadMeter (single-writer rule preserved).
-  virtual void onQueueSample(uint32_t /*highWater*/, uint32_t /*capacity*/) {}
-
-  // Latest-wins drops on the tap since the last call (seq-gap accounting). On a
-  // FIFO chain this is structurally 0; a nonzero value is a bug telltale.
-  uint64_t seqGap(const OwnedFrame::Ptr &in) {
-    const uint64_t gap =
-        (lastSeq_ && in->seq > lastSeq_ + 1) ? in->seq - lastSeq_ - 1 : 0;
-    lastSeq_ = in->seq;
-    return gap;
-  }
-
-  const Source source_; // shared: keeps the upstream brick alive
-
-private:
-  ChannelKind kind_;
-  Threading::Guard<TapChannel::Ptr> channel_{nullptr};
-  Subscription<TapPublisher> pub_; // exists only while active (start..stop)
-  uint64_t lastSeq_ = 0;              // this thread only (start() epoch-safe:
-                                      // a fresh tap restarts seq at 1; gaps
-                                      // only ever shrink to 0 across restarts)
-};
-
-// The vision-brick chained base (undistort v2, fovea v2): produces
-// ConvertedFrames. The chained KCF tracker instantiates ChainedStreamOf with
-// TrackResult directly.
-using ChainedStream = ChainedStreamOf<ConvertedFrame::Ptr>;
+using FrameSource = std::shared_ptr<::Stream<ConvertedFrame::Ptr>>;
 
 // A converter thread bound to one camera stream + one target PixelFormat (the
 // target IS the selector). TransformStream: its base thread pulls the LATEST
@@ -359,7 +231,7 @@ public:
   ConverterStream(Arv::Stream::Ptr upstream, PixelFormat target,
                   std::string name)
       : upstream_(std::move(upstream)), target_(target), name_(name),
-        meter_(std::move(name), {"frame"}, {"converted"}, converterNowMs()) {
+        meter_(std::move(name), {"frame"}, {"converted"}, steadyNowMs()) {
     // Topology facts, captured at attach (NAPI thread): the physical input
     // edge (camera node id, graph-contract spelling) + its raw wire format.
     try {
@@ -376,7 +248,7 @@ public:
   }
   ~ConverterStream() override { shutdown(); }
 
-  Meter::Snapshot probe() const { return meter_.probe(converterNowMs()); }
+  Meter::Snapshot probe() const { return meter_.probe(steadyNowMs()); }
   PixelFormat target() const { return target_; }
   const std::string &name() const { return name_; }
   // Topology.report(): the ACTUAL input edge (camera/<serial>) + raw format.
@@ -397,7 +269,7 @@ protected:
   }
 
   ConvertedFrame::Ptr transform(const Frame::Ptr &frame) override {
-    const int64_t t = converterNowMs();
+    const int64_t t = steadyNowMs();
     const uint64_t d = upstreamDrops();
     if (d > lastDrops_) { // camera outran the converter (latest-wins overwrote)
       meter_.drop(d - lastDrops_);
@@ -412,7 +284,7 @@ protected:
         std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - c0)
             .count();
-    meter_.end(converterNowMs());
+    meter_.end(steadyNowMs());
 
     auto cf = ConvertedFrame::create();
     cf->mat = buf_; // header over the reused buffer (see ConvertedFrame doc)
@@ -420,7 +292,7 @@ protected:
     cf->deviceTimestamp = frame->device_timestamp;
     cf->systemTimestamp = frame->system_timestamp;
     cf->convertMs = convertMs;
-    meter_.emit("converted", converterNowMs());
+    meter_.emit("converted", steadyNowMs());
     return cf;
   }
 
@@ -435,27 +307,11 @@ private:
   uint64_t lastDrops_ = 0;  // transform-thread only
 };
 
-// Cross-brick lookup (UndistortStream/FoveaStream attach by convert pipeId):
-// the live converter bound to `pipeId`, or nullptr. Defined in
-// ConverterStream.cpp (owns the registry); NAPI-thread only.
-ConverterStream::Ptr findConverter(const std::string &pipeId);
-
-// A test source registered by `attachTestSource`: the same picture every tick,
-// so every brick downstream sees identical frames. nullptr when none.
-ChainedStream::Source findTestSource(const std::string &pipeId);
-
 // The container dtype tag of a pixel format (graph-contract `Dtype`): >8
 // significant bits live in a 16-bit container.
 inline const char *dtypeOf(PixelFormat f) {
   return significantBits(f) > 8 ? "U16" : "U8";
 }
-
-// One convert-brick NodeReport row (Topology.report). Shared with the
-// undistort/fovea appenders, which report their PRIVATE (legacy camera-arg)
-// converters through the same shape. Defined in ConverterStream.cpp.
-void appendConvertNodeRow(Napi::Env env, Napi::Array &rows,
-                          const std::string &id,
-                          const std::shared_ptr<ConverterStream> &c);
 
 // The pipe producer: a DIRECT synchronous-consume Subscriber on any
 // ConvertedFrame producer (ConverterStream, UndistortStream). `push`
@@ -502,7 +358,7 @@ protected:
     info.originX = cf->originX;
     info.originY = cf->originY;
     ShmRing::FrameMeta meta;
-    meta.tCapture = static_cast<double>(converterNowMs());
+    meta.tCapture = static_cast<double>(steadyNowMs());
     meta.convertMs = cf->convertMs;
     meta.deviceTimestamp = cf->deviceTimestamp;
     meta.systemTimestamp = cf->systemTimestamp;
@@ -516,24 +372,7 @@ private:
   const bool maxBound_;
 };
 
-// Meter::Snapshot → JS object (defined in ConverterStream.cpp; shared by
-// converterProbeAll + undistortProbeAll).
+// Meter::Snapshot → JS object, the WorkloadSnapshot schema.
 Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
-
-// ---- raw12p in-process OwnedFrame tap ---------------------------------------
-// The packed raw12p producer (RawPipe.cpp) exposes its VERBATIM wire payload as
-// an in-process OwnedFrame tap so brick→brick consumers (CompressStream) read it
-// WITHOUT a SHM ring (rings = IPC/JS-worker boundaries ONLY).
-// The tap fans out on the CAPTURE thread, so the channel MUST be latest-wins
-// (LeakyTapChannel) — a blocking FIFO would stall capture. Drops are metered
-// downstream via OwnedFrame.seq gaps. The raw12p RING output is unchanged (it
-// stays the lossless path for DIRECT/uncompressed recording). Defined in
-// RawPipe.cpp (owns the raw12p registry).
-//   openRaw12pTap  — register `channel` in the pipe's fanout; false if unknown.
-//                    The caller must ALSO drive the pipe's consumer gate (a
-//                    connect()) so the gated tap actually exists + produces.
-//   closeRaw12pTap — unregister + close `channel` (wakes a blocked poll); idem.
-bool openRaw12pTap(const std::string &pipeId, const TapChannel::Ptr &channel);
-void closeRaw12pTap(const std::string &pipeId, const TapChannel::Ptr &channel);
 
 } // namespace Arv

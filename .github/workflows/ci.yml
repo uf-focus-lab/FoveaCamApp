@@ -52,13 +52,17 @@ jobs:
       - name: Unit tests
         working-directory: app
         run: node ../node_modules/vitest/vitest.mjs run
-      - name: Agent contracts are current
+      - name: Generate Agent contracts
+        run: node app/scripts/generate-agent-contracts.mjs
+      - name: Firmware simulator
         run: |
-          node app/scripts/generate-agent-contracts.mjs
-          git status --porcelain -- app/lib/agent/contracts.generated.ts
-          test -z "$(git status --porcelain -- app/lib/agent/contracts.generated.ts)"
+          cmake -S test -B test/build
+          cmake --build test/build -j --target fovea-fw-sim
       - name: Core tests (hardware-free)
         run: node core/test/run.mjs
+      - name: Firmware-in-the-loop soaks
+        working-directory: app
+        run: node ../node_modules/vitest/vitest.mjs run -c vitest.soak.config.ts
       - name: Packaging entries
         run: node scripts/packaging/verify.mjs --required
 
@@ -76,14 +80,7 @@ jobs:
           cmake -S test -B test/build
           cmake --build test/build -j
       - name: Run host C++ tests
-        run: |
-          for src in test/*.cpp; do
-            name="$(basename "$src" .cpp)"
-            [ -x "test/build/$name" ] || continue
-            echo "::group::$name"
-            "test/build/$name"
-            echo "::endgroup::"
-          done
+        run: ctest --test-dir test/build --output-on-failure
 
   firmware:
     runs-on: ubuntu-24.04

@@ -7,7 +7,7 @@
 // The MEMS controller thread node: one long-lived singleton ("controller") created
 // at orchestrator startup, binding/unbinding the active serial Controller as the
 // controller session connects/disconnects. Position inputs push poses to the
-// MCU (CMD_STREAM on v2, a paced loop on v1); uploaded trajectories own the DAC
+// MCU; uploaded trajectories own the DAC
 // while they run. Every input holds an actuation lease: the arbiter alone
 // decides whether the drivers are energized.
 // Native-free by construction
@@ -18,7 +18,6 @@ import type { Pos } from "@lib/controller-codec";
 import type {
   Controller,
   NativeMirrorSinkHandle,
-  StreamHandle,
   TrajectoryFrameOutcome,
   TrajectoryHandle,
   TrajectorySpec,
@@ -50,22 +49,14 @@ export interface OpenPositionOptions {
   initial: PositionPair;
   /** Stream type of the registered edge (default analysis/"pid"). */
   type?: StreamType;
-  /** v1 awaited path only: the actuate readback + round-trip ms, per tick. On
-   *  v2 (streaming) there is no round-trip, so this never fires and the caller
-   *  uses `update()`'s synchronous return with a ~0 actuateMs. */
-  onApplied?(volts: { L: Pos; R: Pos }, actuateMs: number): void;
 }
 
 export interface PositionInput {
-  /** The input's MCU stream id (v2 controller), or null until the first
-   *  update creates it (and while a native input owns the wire / on v1). The
-   *  CMD_FRAME target for trigger-sync capture on this input. */
-  readonly streamId: number | null;
   /** Push a target pose and return its predicted volts. A pose enters the
    *  mirror history only once it is on the wire. While an uploaded trajectory
    *  runs the push is held and re-asserted when the run ends. */
   update(pos: PositionPair): PositionPair;
-  /** Terminate the MCU stream, retire the graph edge and end the lease. */
+  /** Retire the graph edge and end the lease. */
   close(): Promise<void>;
 }
 
@@ -132,16 +123,10 @@ export interface OpenNativePositionOptions {
 export interface NativePositionInput {
   /** The live native sink (null while no v2 controller is bound). */
   readonly sink: NativeMirrorSinkHandle["sink"] | null;
-  /** The attached sink's MCU stream id (null until the lazy/async native
-   *  attach lands) — the CMD_FRAME target for trigger-sync capture. */
-  readonly streamId: number | null;
-  /** Detach + TERMINATE + retire + end the lease. */
+  /** Detach the sink and end the lease. */
   close(): Promise<void>;
 }
 
-const V1_INTERVAL_MS = 1;
-/** A TERMINATE after a disable is best-effort: the drivers are already off. */
-const TERMINATE_MS = 250;
 /** Non-OK trajectory pushes log at most once per status per this window. */
 const TRAJECTORY_LOG_INTERVAL_MS = 1000;
 /** Shared graph node id for uploaded-trajectory inputs (edges use their names). */
@@ -196,15 +181,9 @@ export class ControllerNode {
   private controller: Controller | null = null;
   private readonly arbiter = new ActuationArbiter();
 
-  // Position inputs, and the node-level "latest pose / last input" the v1 loop
-  // actuates (single-input assumption — app exclusivity).
   private readonly inputs = new Set<PositionInputImpl>();
   private readonly nativeInputs = new Set<NativePositionInputImpl>();
-  private latestPose: PositionPair;
   private lastInput: PositionInputImpl | null = null;
-
-  // v1 paced loop.
-  private v1Running = false;
 
   // Shared trajectories are exclusive. v2.3 independently clocked eye lanes
   // may coexist only when their eye masks are disjoint.
@@ -229,18 +208,14 @@ export class ControllerNode {
   };
   private readonly unregisterWiring: () => void;
 
-  constructor(
-    initial: PositionPair = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } },
-  ) {
-    this.latestPose = clonePair(initial);
+  constructor() {
     this.unregisterWiring = registerGraphWiring(this.wiring);
   }
 
   // --- controller binding (sessions/controller on connect/disconnect) --------
 
   /** Bind the freshly-connected serial device and fold its `controller:<port>`
-   *  serial meter into the node's stats. Streams recreate lazily on the next
-   *  update; the v1 loop (re)starts if inputs are open. */
+   *  serial meter into the node's stats. Inputs resume on their next update. */
   bindController(c: Controller): void {
     // A swap without an unbind still strands the trajectory on the old device.
     for (const t of this.trajectories) if (t.owner && t.owner !== c) t.detach();
@@ -248,8 +223,7 @@ export class ControllerNode {
     this.arbiter.bind(c);
     this.wiringNode.statsKey = `controller:${c.port}`;
     // Report (never auto-reupload) that a detached trajectory could come back.
-    for (const t of this.trajectories) if (t.state === "detached") t.notifyRebind(!!c.v22Capable);
-    if (this.inputs.size > 0 && !c.v2Capable) this.ensureV1Loop();
+    for (const t of this.trajectories) if (t.state === "detached") t.notifyRebind(true);
     for (const input of this.nativeInputs) input.sync();
   }
 
@@ -260,22 +234,20 @@ export class ControllerNode {
     const gone = this.controller;
     this.controller = null;
     delete this.wiringNode.statsKey;
-    this.v1Running = false;
     for (const t of this.trajectories) t.detach();
     const off = await this.arbiter.unbind();
-    if (gone) await this.dropStreams();
+    if (gone) await this.dropNativeInputs();
     return off;
   }
 
-  /** The firmware forgets every stream on disable: let go of ours too. */
-  private dropStreams(): Promise<unknown> {
-    return bounded(
-      Promise.allSettled([
-        ...[...this.inputs].map((input) => input.dropStream()),
-        ...[...this.nativeInputs].map((input) => input.drop()),
-      ]),
-      TERMINATE_MS,
-    );
+  private async dropNativeInputs(): Promise<void> {
+    await Promise.allSettled([...this.nativeInputs].map(input => input.drop()));
+  }
+
+  async disarmed(c: Controller): Promise<void> {
+    if (this.controller !== c) return;
+    for (const t of this.trajectories) t.detach();
+    await this.operator(false);
   }
 
   get connected(): boolean {
@@ -290,8 +262,9 @@ export class ControllerNode {
     if (!on) {
       try {
         await this.arbiter.operator(false);
+        for (const t of this.trajectories) t.detach();
       } finally {
-        await this.dropStreams();
+        await this.dropNativeInputs();
       }
       return;
     }
@@ -302,8 +275,10 @@ export class ControllerNode {
   /** Latch the drivers off for the rest of the process and disable them.
    *  True only when the disable was acknowledged. */
   quiesce(): Promise<boolean> {
-    this.v1Running = false;
-    return this.arbiter.quiesce();
+    return this.arbiter.quiesce().then(disarmed => {
+      if (disarmed) for (const t of this.trajectories) t.detach();
+      return disarmed;
+    });
   }
 
   /** @internal */ get actuationPermitted(): boolean {
@@ -333,8 +308,6 @@ export class ControllerNode {
   openPosition(name: string, opts: OpenPositionOptions): PositionInput {
     const input = new PositionInputImpl(this, name, opts, this.lease("pose"));
     this.inputs.add(input);
-    this.latestPose = clonePair(opts.initial);
-    this.lastInput = input;
     if (opts.from !== undefined)
       this.wiring.edges.push({
         from: opts.from,
@@ -342,8 +315,6 @@ export class ControllerNode {
         port: name,
         type: opts.type ?? PID_STREAM,
       });
-    const c = this.controller;
-    if (c && !c.v2Capable) this.ensureV1Loop();
     return input;
   }
 
@@ -358,19 +329,14 @@ export class ControllerNode {
     spec: TrajectorySpec,
     opts: OpenTrajectoryOptions,
   ): Promise<NodeTrajectory> {
-    const mask = spec.leftOnly ? 1 : spec.rightOnly ? 2 : 3;
-    if (spec.leftOnly && spec.rightOnly) throw new Error("A trajectory must select at most one eye lane");
+    if (!!spec.leftOnly === !!spec.rightOnly) throw new Error("Choose exactly one trajectory eye");
+    const mask = spec.leftOnly ? 1 : 2;
     for (const existing of this.trajectories) {
       if ((existing.eyeMask & mask) !== 0)
         throw new Error(`A trajectory ("${existing.name}") is already open on the controller node for this eye — close it first`);
     }
     const c = this.controller;
     if (!c) throw new Error("openTrajectory requires a bound controller");
-    if (!c.v22Capable)
-      throw new Error(
-        "openTrajectory requires firmware >= 2.2.0 (CMD_TRAJECTORY unavailable)",
-      );
-    if (mask !== 3 && !c.v23Capable) throw new Error("Independent trajectories require firmware >= 2.3.0");
     // Reserve the slot SYNCHRONOUSLY so a concurrent open is refused too.
     const t = new NodeTrajectoryImpl(this, opts.name, spec, this.lease("trajectory"));
     this.trajectories.add(t);
@@ -424,7 +390,7 @@ export class ControllerNode {
    *  every position input re-takes the DAC with its latest pose. */
   resumeInputs(): void {
     if (this.controller && this.trajectoryOwnsDac(this.controller)) return;
-    for (const input of this.inputs) input.resume();
+    this.lastInput?.resume();
   }
 
   /** @internal — release the trajectory slot + graph input. */
@@ -444,10 +410,17 @@ export class ControllerNode {
     return this.controller;
   }
 
-  /** @internal — remember the freshest pose + which input drove it (v1 loop). */
-  noteUpdate(input: PositionInputImpl, pose: PositionPair): void {
-    this.latestPose = pose;
+  /** @internal — only the latest JS input may resume a held pose. */
+  noteUpdate(input: PositionInputImpl): void {
     this.lastInput = input;
+  }
+
+  isLatest(input: PositionInputImpl): boolean {
+    return this.lastInput === input;
+  }
+
+  get hasPositionInput(): boolean {
+    return this.lastInput?.active === true || this.nativeEngaged();
   }
 
   /** @internal — remove a closed input and its graph edge. */
@@ -463,21 +436,10 @@ export class ControllerNode {
     if (idx >= 0) this.wiring.edges.splice(idx, 1);
   }
 
-  /** @internal — TRUE while any native input is attached OR attaching: the JS
-   *  inputs must not create/hold their own CMD_STREAM in that window — the
-   *  firmware DAC is first-CREATE-wins and never re-arbitrates, so a second
-   *  stream either parks the mirrors dead or leaves an orphan stream.
-   *  `creating` is set SYNCHRONOUSLY in sync(), so the suppression is active
-   *  from `openNativePosition()`'s return — before the fallback's first update. */
+  /** @internal — native attach and delivery take priority over the JS fallback. */
   nativeEngaged(): boolean {
     for (const n of this.nativeInputs) if (n.engagedOrPending) return true;
     return false;
-  }
-
-  /** @internal — the fallback→native HANDOFF: TERMINATE any stream a JS input
-   *  still holds, before the session pipes volts into the native sink. */
-  async handoffToNative(): Promise<void> {
-    for (const input of this.inputs) await input.dropStream();
   }
 
   /** @internal */
@@ -485,34 +447,8 @@ export class ControllerNode {
     this.nativeInputs.delete(input);
   }
 
-  /** @internal — start the ONE v1 paced loop if a v1 controller + inputs exist. */
-  ensureV1Loop(): void {
-    if (this.v1Running) return;
-    this.v1Running = true;
-    void (async () => {
-      while (this.v1Running) {
-        const c = this.controller;
-        const input = this.lastInput ?? this.inputs.values().next().value;
-        if (!c || c.v2Capable || !input) break;
-        try {
-          await input.energize();
-          const t0 = performance.now();
-          const { left, right } = await c.actuate(this.latestPose);
-          mirrorHistory.record(hostNowNs(), left, right);
-          input.opts.onApplied?.({ L: left, R: right }, performance.now() - t0);
-        } catch {
-          // Transient v1 failure (a dropped packet, a mid-swap actuate, the
-          // operator latch) — retry next tick.
-        }
-        await new Promise((r) => setTimeout(r, V1_INTERVAL_MS));
-      }
-      this.v1Running = false;
-    })();
-  }
-
   /** Retire the node entirely (test/teardown). */
   dispose(): void {
-    this.v1Running = false;
     for (const t of this.trajectories) t.detach();
     this.trajectories.clear();
     this.unregisterWiring();
@@ -523,9 +459,8 @@ export class ControllerNode {
 const PID_STREAM: StreamType = { kind: "analysis", schema: "pid" };
 
 class PositionInputImpl implements PositionInput {
-  private stream: StreamHandle | null = null;
-  private streamOwner: Controller | null = null;
-  private creating = false;
+  private starting = false;
+  active = false;
   private closed = false;
   private lastPredicted: PositionPair;
   private latest: PositionPair;
@@ -547,19 +482,11 @@ class PositionInputImpl implements PositionInput {
     return this.opts.from;
   }
 
-  get streamId(): number | null {
-    return this.stream?.id ?? null;
-  }
-
-  /** @internal — the v1 loop's enable. */
-  energize(): Promise<void> {
-    return this.lease.energize();
-  }
-
   update(pos: PositionPair): PositionPair {
     if (this.closed || !finitePair(pos)) return this.lastPredicted;
-    this.latest = pos;
-    this.node.noteUpdate(this, pos);
+    this.latest = clonePair(pos);
+    this.active = true;
+    this.node.noteUpdate(this);
 
     const c = this.node.liveController;
     if (!c) return this.lastPredicted; // no device — mirror holds, nothing recorded
@@ -575,111 +502,53 @@ class PositionInputImpl implements PositionInput {
 
     if (!this.node.actuationPermitted) return this.lastPredicted;
     const predicted = c.predictVolts({ left: pos.left, right: pos.right });
-    if (!c.v2Capable) {
-      this.lastPredicted = predicted;
-      this.node.ensureV1Loop();
-      return predicted;
-    }
-    // While a native input is attached or attaching, it owns the wire.
-    if (this.node.nativeEngaged()) {
-      if (this.stream) void this.dropStream();
-      return predicted;
-    }
-    if (this.streamOwner && this.streamOwner !== c) void this.dropStream();
-    if (this.stream && this.streamOwner === c) {
-      if (this.stream.update(pos) !== false) this.sent(c, predicted);
-      else this.recordHold();
-    } else this.ensureStream(c);
+    if (!this.node.nativeEngaged()) this.send(c);
     return predicted;
   }
 
-  /** @internal — the trajectory run ended: re-take the DAC with the latest
-   *  pose, FORCED past the stream gate (the firmware holds the trajectory's
-   *  last position until the next stream write). */
   resume(): void {
-    const wasHeld = this.held;
-    this.held = false;
-    if (this.closed) return;
     const c = this.node.liveController;
-    if (!c || (!wasHeld && !this.stream) || !c.v2Capable) return;
-    if (this.node.nativeEngaged()) return;
-    if (this.streamOwner && this.streamOwner !== c) void this.dropStream();
-    if (this.stream && this.streamOwner === c) {
-      if (this.stream.update(this.latest, { force: true }) !== false)
-        this.sent(c, c.predictVolts(this.latest));
-    } else this.ensureStream(c);
+    this.held = false;
+    if (c && !this.closed && !this.node.nativeEngaged() && this.node.actuationPermitted)
+      this.send(c, true);
   }
 
-  /** A pose reached the wire: it is now the mirror's commanded position. */
-  private sent(c: Controller, predicted: PositionPair): void {
-    this.lastPredicted = predicted;
-    c.applyStreamedPos?.(predicted);
-    mirrorHistory.record(hostNowNs(), predicted.left, predicted.right);
+  private send(c: Controller, force = false): void {
+    if (c.enabled && this.leaseOwner === c) {
+      if (c.updatePose(this.latest, force)) this.lastPredicted = c.predictVolts(this.latest);
+      mirrorHistory.record(hostNowNs(), this.lastPredicted.left, this.lastPredicted.right);
+      return;
+    }
+    if (this.starting) return;
+    this.starting = true;
+    void this.lease.energize().then(() => {
+      this.leaseOwner = c;
+      if (this.closed || this.node.liveController !== c || !this.node.isLatest(this) ||
+          !this.node.actuationPermitted || this.node.nativeEngaged() || this.node.trajectoryOwnsDac(c))
+        return;
+      if (c.updatePose(this.latest, true)) {
+        this.lastPredicted = c.predictVolts(this.latest);
+        mirrorHistory.record(hostNowNs(), this.lastPredicted.left, this.lastPredicted.right);
+      }
+    }).catch(() => {}).finally(() => {
+      this.starting = false;
+    });
   }
 
-  /** A pose was not sent (duplicate, paced or dropped): the mirror still
-   *  holds the last one that was. */
-  private recordHold(): void {
-    mirrorHistory.record(hostNowNs(), this.lastPredicted.left, this.lastPredicted.right);
-  }
+  private leaseOwner: Controller | null = null;
 
-  /** @internal — stats row (ControllerNode.statsSnapshot). */
   stats() {
     return {
       name: this.name,
-      streamId: this.streamId,
+      active: this.active,
       held: this.held,
       heldPushes: this.heldPushes,
     };
   }
 
-  /** Lazily CREATE the MCU stream (guarded against concurrent creates). The
-   *  CREATE carries the pose; one that changed meanwhile follows at once. */
-  private ensureStream(c: Controller): void {
-    if (this.creating || !this.node.actuationPermitted) return;
-    this.creating = true;
-    void (async () => {
-      try {
-        await this.lease.energize();
-        const created = this.latest;
-        const s = await c.createStream(created);
-        if (
-          this.closed ||
-          this.node.liveController !== c ||
-          this.node.nativeEngaged()
-        ) {
-          await safeClose(s);
-          return;
-        }
-        this.stream = s;
-        this.streamOwner = c;
-        this.sent(c, c.predictVolts(created));
-        const latest = this.latest;
-        if (!samePair(latest, created) && !this.node.trajectoryOwnsDac(c))
-          if (s.update(latest, { force: true }) !== false)
-            this.sent(c, c.predictVolts(latest));
-      } catch {
-        // enable / create failed — drop so the next good update retries
-        this.stream = null;
-        this.streamOwner = null;
-      } finally {
-        this.creating = false;
-      }
-    })();
-  }
-
-  /** @internal — TERMINATE the MCU stream (controller swap / disconnect). */
-  async dropStream(): Promise<void> {
-    const s = this.stream;
-    this.stream = null;
-    this.streamOwner = null;
-    if (s) await safeClose(s);
-  }
-
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    await this.dropStream();
     this.node.retireInput(this);
     await this.lease.release().catch(() => {});
   }
@@ -704,22 +573,16 @@ class NativePositionInputImpl implements NativePositionInput {
     return this.handle?.sink ?? null;
   }
 
-  get streamId(): number | null {
-    return this.handle?.streamId ?? null;
-  }
-
   /** @internal — attached OR attach in flight (the JS-stream suppression
    *  window; see ControllerNode.nativeEngaged). */
   get engagedOrPending(): boolean {
     return !this.closed && (this.creating || this.handle !== null);
   }
 
-  /** @internal — attach against the current controller if possible (open +
-   *  bindController). v1 / unbound controllers simply never attach; the
-   *  session's fallback path owns those. */
+  /** @internal — attach to the current controller when actuation is permitted. */
   sync(): void {
     const c = this.node.liveController;
-    if (this.closed || this.handle || this.creating || !c || !c.v2Capable || !this.node.actuationPermitted)
+    if (this.closed || this.handle || this.creating || !c || !this.node.actuationPermitted)
       return;
     this.creating = true;
     void (async () => {
@@ -729,16 +592,11 @@ class NativePositionInputImpl implements NativePositionInput {
           this.opts.initial,
           this.opts.nodeId ?? nodeId.controller(),
         );
-        if (this.closed || this.node.liveController !== c) {
-          try {
-            await h.close();
-          } catch {
-            // best-effort — the device may already be gone
-          }
+        if (this.closed || this.node.liveController !== c || !this.node.actuationPermitted) {
+          h.close();
           return;
         }
         this.handle = h;
-        await this.node.handoffToNative();
         try {
           this.opts.onAttach(h.sink);
         } catch {
@@ -763,7 +621,7 @@ class NativePositionInputImpl implements NativePositionInput {
       // session detach fault — keep tearing down
     }
     try {
-      await h.close();
+      h.close();
     } catch {
       // best-effort — the device may already be gone
     }
@@ -1008,10 +866,6 @@ class NodeTrajectoryImpl implements NodeTrajectory {
       );
     const c = this.node.liveController;
     if (!c) throw new Error("reupload requires a bound controller");
-    if (!c.v22Capable)
-      throw new Error(
-        "reupload requires firmware >= 2.2.0 (CMD_TRAJECTORY unavailable)",
-      );
     try {
       await this.upload(c);
     } catch (error) {
@@ -1112,29 +966,8 @@ class NodeTrajectoryImpl implements NodeTrajectory {
   }
 }
 
-async function safeClose(s: StreamHandle): Promise<void> {
-  try {
-    await s.close();
-  } catch {
-    // best-effort TERMINATE — a dropped controller may already be gone
-  }
-}
-
-function bounded(p: Promise<unknown>, ms: number): Promise<unknown> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    p,
-    new Promise((r) => {
-      timer = setTimeout(r, ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
-
 function clonePair(p: PositionPair): PositionPair {
-  return {
-    left: { x: p.left.x, y: p.left.y },
-    right: { x: p.right.x, y: p.right.y },
-  };
+  return { left: { ...p.left }, right: { ...p.right } };
 }
 
 function finitePair(p: PositionPair): boolean {
@@ -1146,14 +979,7 @@ function finitePair(p: PositionPair): boolean {
   );
 }
 
-function samePair(a: PositionPair, b: PositionPair): boolean {
-  return (
-    a.left.x === b.left.x &&
-    a.left.y === b.left.y &&
-    a.right.x === b.right.x &&
-    a.right.y === b.right.y
-  );
-}
+
 
 // --- module singleton (obtained like `activeController`) ---------------------
 // ONE node per orchestrator process. `controllerNode()` lazily creates it (and

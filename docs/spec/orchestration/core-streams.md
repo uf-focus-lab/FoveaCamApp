@@ -155,7 +155,7 @@ frames matched to an anchor marked `flip`.
   (`anchorCap`, drop-oldest; evictions counted as `anchorDrops`).
 - **Matching rule (two edges).** Which instant the camera stamps a frame with — exposure
   start or end — is not documented for the Blackfly S here, so the brick does not assume
-  it. PairStream's root rule (`matchesFrame`, no side delta) runs over BOTH edges of every
+  it. The brick compares the frame timestamp with both edges of every
   pooled anchor, narrowed to the nearest: an edge is a candidate iff
   `|int64(frame.deviceTimestamp) − edge| <= toleranceNs` (two-sided, inclusive; the
   difference is computed in unsigned arithmetic, so no input can overflow it); the

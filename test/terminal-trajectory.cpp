@@ -2,7 +2,7 @@
 // reliably by scheduling a desktop process one microsecond before a boundary.
 #include "../firmware/include/Board.h"
 #include "../firmware/include/Capture.h"
-#include "../firmware/include/Streams.h"
+#include "../firmware/include/Dac.h"
 #include "../firmware/include/Trajectory.h"
 #include "fw-sim/sim.h"
 #include <cassert>
@@ -24,12 +24,12 @@ struct Trigger {
 };
 std::vector<Trigger> triggers;
 int responseRead = -1;
-MirrorPosition pos(uint16_t n) { return {{n, n, n, n}}; }
+MirrorPosition pos(uint16_t n) { return {{n, uint16_t(65535 - n), n, uint16_t(65535 - n)}}; }
 MirrorPosition leftPose(), rightPose();
 void step(uint64_t t) {
   Sim::setManualClock(t);
   Global::time.update();
-  Streams::tick();
+  Dac::tick();
   Trajectory::tick();
   Capture::tick();
 }
@@ -43,12 +43,12 @@ void strobe(uint64_t t, bool exposing) {
 }
 MirrorPosition leftPose() {
   MirrorPosition l, r;
-  Streams::snapshot(l, r);
+  Dac::committed(l, r);
   return l;
 }
 MirrorPosition rightPose() {
   MirrorPosition l, r;
-  Streams::snapshot(l, r);
+  Dac::committed(l, r);
   return r;
 }
 std::vector<Cmd::TrajectoryFrame> pushes() {
@@ -84,7 +84,7 @@ void onDacWord(uint8_t, const uint8_t *, size_t) {}
 void onPinWrite(unsigned pin, uint8_t value) {
   if (pin == Board::camera[1].trigger.number && value == HIGH) {
     MirrorPosition l, r;
-    Streams::snapshot(l, r);
+    Dac::committed(l, r);
     triggers.push_back({Global::time.now(), l, r});
   }
 }
@@ -93,6 +93,7 @@ int main() {
   namespace T = Trajectory;
   Global::log_level = Packet::Config::Log::OFF;
   Global::system_enabled = true;
+  Global::bias_voltage = 32768;
   Sim::setManualClock(EPOCH - 10);
   Global::time.reset(EPOCH - 10);
   Board::init();
@@ -143,40 +144,41 @@ int main() {
   assert(leftPose().ch[0] == 1000);
   assert(rightPose().ch[0] > 3000 &&
          rightPose().ch[0] < 3100); // independent right phase
-  // Same-period replacement retains phase and marker crossing state. The
-  // capture crossing reset still completes under the original table identity.
+  // A second table cannot replace an active eye, even at the same
+  // period and epoch. The original marker completes across the seam.
   upload(2, ramp(9000, 50000), Cmd::Trajectory::LEFT_ONLY);
   assert(!T::mark(2, 0, P - 1, Cmd::CAM_L, 3));
   assert(!T::commit(2));
-  assert(!T::start(2, EPOCH, 0));
+  const auto refused = T::start(2, EPOCH, 0);
+  assert(refused && refused->code == Protocol::RejectCode::Owned);
   step(EPOCH + P + 1);
-  assert(leftPose().ch[0] == 9406);
+  assert(leftPose().ch[0] == 1584);
   strobe(EPOCH + P + 2, false);
   const auto old = pushes();
   assert(old.size() == 1 && old[0].id == 0 && old[0].cycle == 0 &&
          old[0].marker == 0 && old[0].status == Cmd::TrajectoryFrame::OK);
   assert(old[0].result.t_trigger == EPOCH + 100 &&
          old[0].result.t_exposure == EPOCH + 100);
-  assert(triggers.size() ==
-         1); // replacement did not refire the consumed marker
-  strobe(EPOCH + 2 * P - 1, true);
-  assert(leftPose().ch[0] == 49594 && triggers.size() == 2 &&
-         triggers[1].at == EPOCH + 201);
+  assert(triggers.size() == 1);
+  assert(!T::stop(0));
+  assert(!T::start(2, EPOCH + 2 * P, 0));
   step(EPOCH + 2 * P);
   assert(leftPose().ch[0] == 9000);
-  strobe(EPOCH + 2 * P + 1, false);
+  strobe(EPOCH + 3 * P - 1, true);
+  assert(leftPose().ch[0] == 49594 && triggers.size() == 2);
+  strobe(EPOCH + 3 * P + 2, false);
   const auto next = pushes();
-  assert(next.size() == 1 && next[0].id == 2 && next[0].cycle == 1 &&
+  assert(next.size() == 1 && next[0].id == 2 && next[0].cycle == 0 &&
          next[0].marker == 0 && next[0].status == Cmd::TrajectoryFrame::OK);
-  assert(next[0].result.t_trigger == EPOCH + 201);
+  assert(next[0].result.t_trigger == EPOCH + 3 * P - 1);
   assert(!T::stop(2));
   const auto held = leftPose();
-  step(EPOCH + 3 * P);
+  step(EPOCH + 4 * P);
   assert(leftPose().ch[0] == held.ch[0]);
   assert(T::running());
   assert(!T::stop(1));
   close(responseRead);
   close(pipeEnds[1]);
   std::cout << "terminal trajectory P-1/P, micros wrap, paired markers, "
-               "cross-reset capture and hot retune: OK\n";
+               "cross-reset capture and explicit restart: OK\n";
 }

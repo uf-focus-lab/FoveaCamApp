@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { report } from "./diagnostics.js";
 import { registerNativeProbe } from "./native-probes.js";
-import { createDecoderResultUnpacker } from "@lib/decoder-transport.js";
+import { kernelTransport } from "./vision-kernels.js";
 import type { CheckerCapture } from "@lib/checker-decoder.js";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import type {
@@ -94,8 +94,8 @@ export function createVisionWorker(
   const worker = (opts.spawn ?? (() => new Worker(workerPath()) as unknown as WorkerLike))();
   const readerPath = opts.readerPath ?? readerAddonPath();
   let alive = true;
-  const mirrorChecker = init.params.kind === "mirror-checker";
-  const unpackPixelResults = init.params.kind === "ring" ? createDecoderResultUnpacker() : undefined;
+  const transport = kernelTransport(init.params.kind);
+  const unpackResults = transport.codec?.unpacker();
   let requestId = 0;
   let pendingCapture: {
     id: number;
@@ -132,17 +132,17 @@ export function createVisionWorker(
       let requestFullLayout = false;
       try {
         let result = msg;
-        if (unpackPixelResults) {
-          try { result = { ...msg, values: unpackPixelResults(msg.values) }; }
+        if (unpackResults) {
+          try { result = { ...msg, values: unpackResults(msg.values) }; }
           catch (error) {
             requestFullLayout = true;
-            report("vision-worker", `Pixels result decode failed: ${String(error)}`);
+            report("vision-worker", `result decode failed: ${String(error)}`);
             return;
           }
         }
         onResult(result);
       } finally {
-        if (alive && (init.params.kind === "ring" || mirrorChecker))
+        if (alive && transport.credited)
           worker.postMessage({ kind: "result-ack",
             ...(received !== undefined && { hostServiceMs: performance.now() - received }),
             ...(requestFullLayout && { requestFullLayout: true }),
@@ -175,7 +175,7 @@ export function createVisionWorker(
       post({ kind: "params", params });
     },
     captureCheckerFrame(role, contextId, seqExact) {
-      if (!alive || !mirrorChecker || pendingCapture) return Promise.resolve(null);
+      if (!alive || !transport.retainFrames || pendingCapture) return Promise.resolve(null);
       return new Promise(resolve => {
         const id = ++requestId;
         pendingCapture = { id, resolve, timeout: setTimeout(() => finishCapture(null), 1000) };

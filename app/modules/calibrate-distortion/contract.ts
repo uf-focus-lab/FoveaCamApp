@@ -16,7 +16,7 @@ import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetr
 export type DetectionView = { points: Point2d[] } | null;
 /** Live homography-warped preview + its target footprint — `H` is a flat
  *  row-major 3×3 (telemetry carries only serializable data; the warped image
- *  rides frames). */
+ *  rides the native undistort pipe). */
 export type ProjectionView = { H: number[]; points: Point2d[] } | null;
 
 export const calibrateDistortion = defineContract({
@@ -35,9 +35,7 @@ export const calibrateDistortion = defineContract({
     ...captureTelemetry(),
     ...recordingTelemetry(),
   },
-  // Raw fovea previews ride `camera:<serial>` via usePipeFrame; only the warped
-  // homography overlays remain session frames.
-  frames: ["proj_L", "proj_R"] as const,
+  frames: [] as const,
   commands: {
     setTargetId: cmd<{ role: "L" | "C" | "R"; id: number }>(),
     ...captureCommands(),

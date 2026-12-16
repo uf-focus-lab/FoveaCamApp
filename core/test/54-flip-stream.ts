@@ -41,10 +41,11 @@
 //      idempotency + orderly teardown → natural exit 0.
 // Run UNSANDBOXED: node core/test/54-flip-stream.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, Topology, __origin__ } from "core";
+import { Testing, Aravis, Pipe, Topology, __origin__ } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -75,19 +76,7 @@ type FlipProbe = {
   name: string;
   outputs: Record<string, { count: number }>;
 };
-const A = Aravis as unknown as {
-  createPairTestSource(id: string): boolean;
-  pushPairTestFrame(
-    id: string,
-    f: { deviceTimestamp: bigint; width: number; height: number; originX?: number; originY?: number; buffer?: Uint8Array },
-  ): boolean;
-  releasePairTestSource(id: string): boolean;
-  attachFlipPipe(src: string, id: string, opts: unknown): boolean;
-  pushFlipAnchor(id: string, anchor: unknown): boolean;
-  flipProbe(id: string): FlipProbe | null;
-  flipProbeAll(): Record<string, FlipProbe>;
-  detachFlipPipe(id: string): boolean;
-};
+const A = Aravis;
 const T = Topology as unknown as {
   report(): Array<{ id: string; kind: string; inputs: Array<{ from: string; port: string; type?: { kind: string } }> }>;
 };
@@ -126,48 +115,48 @@ function frameBuffer(k: number): Uint8Array {
 const anchor = (tStart: bigint, flip: boolean, tEnd = tStart + PULSE) => ({ tStart, tEnd, flip });
 const NUMBER_FIELDS = ["frames", "flipped", "unmatched", "anchorPoolSize", "anchorDrops", "toleranceNs", "matchedSkewNs"] as const;
 
-assert.equal(A.createPairTestSource(srcId), true, "test source created");
+assert.equal(Testing.createSource(srcId), true, "test source created");
 P.advertise({ id: pipeId, ...SPEC });
 P.advertise({ id: pipe2, ...SPEC });
 
 // --- 1: attach guards --------------------------------------------------------
-assert.throws(() => A.attachFlipPipe(srcId, "test/flip/none", { toleranceNs: TOL }), /unknown pipe/, "unknown target pipe throws");
-assert.throws(() => A.attachFlipPipe("test/flip/nosrc", pipeId, { toleranceNs: TOL }), /no convert\/undistort\/fovea\/scale/, "unknown source throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, {}), /toleranceNs/, "missing toleranceNs throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: 1.5 }), /safe integer/, "fractional toleranceNs throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: -1n }), /toleranceNs/, "negative toleranceNs throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: 1.5 }), /anchorCap/, "fractional anchorCap throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: "8" }), /anchorCap/, "string anchorCap throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: Infinity }), /anchorCap/, "infinite anchorCap throws");
-assert.throws(() => A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorFrom: 5 }), /anchorFrom/, "non-string anchorFrom throws");
+assert.throws(() => A.attachBrick("flip", "test/flip/none", { inputs: [srcId], params: { toleranceNs: TOL } }), /unknown pipe/, "unknown target pipe throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: ["test/flip/nosrc"], params: { toleranceNs: TOL } }), /no frame producer/, "unknown source throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: {} }), /toleranceNs/, "missing toleranceNs throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: 1.5 } }), /safe integer/, "fractional toleranceNs throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: -1n } }), /toleranceNs/, "negative toleranceNs throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: 1.5 } }), /anchorCap/, "fractional anchorCap throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: "8" } }), /anchorCap/, "string anchorCap throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: Infinity } }), /anchorCap/, "infinite anchorCap throws");
+assert.throws(() => A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: TOL, anchorFrom: 5 } }), /anchorFrom/, "non-string anchorFrom throws");
 assert.throws(() => A.flipProbe(5 as unknown as string), /pipeId/, "flipProbe: non-string id throws");
-assert.throws(() => A.detachFlipPipe(5 as unknown as string), /pipeId/, "detachFlipPipe: non-string id throws");
+assert.throws(() => A.detachBrick(5 as unknown as string), /pipeId/, "detachFlipPipe: non-string id throws");
 assert.equal(A.pushFlipAnchor(pipeId, anchor(T0, true)), false, "pushFlipAnchor before attach → false");
 assert.equal(A.flipProbe(pipeId), null, "flipProbe before attach → null");
 
 // anchorCap clamps to [1, 1024] (on a second, consumer-less pipe: the brick is
 // PARKED, so nothing prunes and anchorDrops climbs — harmlessly).
 {
-  assert.equal(A.attachFlipPipe(srcId, pipe2, { toleranceNs: TOL, anchorCap: 0 }), true, "anchorCap 0 attaches (clamped)");
+  assert.equal(A.attachBrick("flip", pipe2, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: 0 } }), true, "anchorCap 0 attaches (clamped)");
   for (let i = 0; i < 3; i++) A.pushFlipAnchor(pipe2, anchor(T0 + BigInt(i) * PERIOD, false));
   let p = A.flipProbe(pipe2)!;
   assert.equal(p.anchorPoolSize, 1, "anchorCap 0 → clamped to 1");
   assert.equal(p.anchorDrops, 2, "parked brick: drops climb, nothing else happens");
   assert.equal(p.frames, 0, "parked brick processed nothing");
   // Re-attach the same id with no consumer (replaces the brick; fresh counters).
-  assert.equal(A.attachFlipPipe(srcId, pipe2, { toleranceNs: TOL, anchorCap: 5000 }), true, "anchorCap 5000 attaches (clamped)");
+  assert.equal(A.attachBrick("flip", pipe2, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: 5000 } }), true, "anchorCap 5000 attaches (clamped)");
   for (let i = 0; i < 1030; i++) A.pushFlipAnchor(pipe2, anchor(T0 + BigInt(i) * PERIOD, false));
   p = A.flipProbe(pipe2)!;
   assert.equal(p.anchorPoolSize, 1024, "anchorCap 5000 → clamped to 1024");
   assert.equal(p.anchorDrops, 6, "re-attached brick counts from 0");
-  assert.equal(A.detachFlipPipe(pipe2), true, "detach the clamp-test brick");
+  assert.equal(A.detachBrick(pipe2), true, "detach the clamp-test brick");
   P.close(pipe2);
   P.drop(pipe2);
 }
 
 const CAP = 8;
 assert.equal(
-  A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: CAP, anchorFrom: ANCHOR_FROM }),
+  A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: CAP, anchorFrom: ANCHOR_FROM } }),
   true,
   "flip attaches on the test source",
 );
@@ -185,10 +174,7 @@ assert.throws(() => A.pushFlipAnchor(pipeId, { tExposure: T0, flip: true }), /tS
   assert.equal(p.frames, 0, "no frames yet");
   assert.equal(p.anchorPoolSize, 0, "empty anchor pool");
   assert.equal(p.matchedSkewNs, 0, "no skew before any match");
-  const all = A.flipProbeAll();
-  assert(all[pipeId], "flipProbeAll lists the pipe");
-  for (const k of NUMBER_FIELDS) assert.equal(typeof all[pipeId]![k], "number", `probeAll.${k} is a Number`);
-  assert.doesNotThrow(() => JSON.stringify(all), "flipProbeAll rows JSON-stringify (perf snapshot)");
+  assert(brickStats(pipeId), "topology reports the flip brick");
 }
 console.log("54-flip-stream: attach guards + clamps OK.");
 
@@ -267,7 +253,7 @@ for (let k = 0; k < steps.length; k++) {
   };
   if (!step.late) push();
   assert.equal(
-    A.pushPairTestFrame(srcId, { deviceTimestamp: ts, width: W, height: H, ...ORIGIN, buffer: frameBuffer(k) }),
+    Testing.pushFrame(srcId, { deviceTimestamp: ts, width: W, height: H, ...ORIGIN, buffer: frameBuffer(k) }),
     true,
     "frame pushed",
   );
@@ -294,9 +280,8 @@ for (let k = 0; k < steps.length; k++) {
   // The skew of THIS frame (the loop's flipProbe resets the window each step;
   // the flipProbeAll peek before it must not).
   const expSkew = step.skew === undefined ? 0 : Number(step.skew);
-  assert.equal(A.flipProbeAll()[pipeId]!.matchedSkewNs, expSkew, `frame ${k}: peeked skew`);
   const p = A.flipProbe(pipeId)!;
-  assert.equal(p.matchedSkewNs, expSkew, `frame ${k}: matchedSkewNs (peek did not reset)`);
+  assert.equal(p.matchedSkewNs, expSkew, `frame ${k}: matchedSkewNs`);
   assert.equal(A.flipProbe(pipeId)!.matchedSkewNs, 0, `frame ${k}: flipProbe reset the skew window`);
   assert(p.anchorPoolSize <= 2, `frame ${k}: anchor pool pruned per frame (size ${p.anchorPoolSize})`);
 }
@@ -312,12 +297,12 @@ for (let k = 0; k < steps.length; k++) {
 {
   const base = T0 + 500n * PERIOD;
   A.pushFlipAnchor(pipeId, anchor(base - 300_000n, false)); // skew +0.3 ms
-  A.pushPairTestFrame(srcId, { deviceTimestamp: base, width: W, height: H, buffer: frameBuffer(50) });
+  Testing.pushFrame(srcId, { deviceTimestamp: base, width: W, height: H, buffer: frameBuffer(50) });
   await readFrame(base);
   A.pushFlipAnchor(pipeId, anchor(base + PERIOD + 100_000n, false)); // skew −0.1 ms
-  A.pushPairTestFrame(srcId, { deviceTimestamp: base + PERIOD, width: W, height: H, buffer: frameBuffer(51) });
+  Testing.pushFrame(srcId, { deviceTimestamp: base + PERIOD, width: W, height: H, buffer: frameBuffer(51) });
   await readFrame(base + PERIOD);
-  A.pushPairTestFrame(srcId, { deviceTimestamp: base + 2n * PERIOD, width: W, height: H, buffer: frameBuffer(52) });
+  Testing.pushFrame(srcId, { deviceTimestamp: base + 2n * PERIOD, width: W, height: H, buffer: frameBuffer(52) });
   await readFrame(base + 2n * PERIOD); // unmatched: not in the mean
   assert.equal(A.flipProbe(pipeId)!.matchedSkewNs, 100_000, "mean skew over the matched frames only");
 }
@@ -336,7 +321,7 @@ console.log(`54-flip-stream: matching (${expFlipped} flipped, ${expUnmatched} un
   // would be gone and the frame would pass through unmatched.
   const iLast = CAP + 4;
   const ts = far + BigInt(iLast) * PERIOD;
-  A.pushPairTestFrame(srcId, { deviceTimestamp: ts, width: W, height: H, buffer: frameBuffer(99) });
+  Testing.pushFrame(srcId, { deviceTimestamp: ts, width: W, height: H, buffer: frameBuffer(99) });
   await readFrame(ts);
   const px = new Uint8Array(dest, 0, BYTES);
   assert.equal(iLast % 2, 0, "fixture: the newest anchor is a flip anchor");
@@ -348,7 +333,7 @@ console.log("54-flip-stream: anchorCap drop-oldest + prune OK.");
 // --- 7: re-attach a LIVE id: one producer on the ring afterwards -------------
 {
   assert.equal(
-    A.attachFlipPipe(srcId, pipeId, { toleranceNs: TOL, anchorCap: CAP, anchorFrom: ANCHOR_FROM }),
+    A.attachBrick("flip", pipeId, { inputs: [srcId], params: { toleranceNs: TOL, anchorCap: CAP, anchorFrom: ANCHOR_FROM } }),
     true,
     "re-attach the live flip pipe",
   );
@@ -356,7 +341,7 @@ console.log("54-flip-stream: anchorCap drop-oldest + prune OK.");
   await sleep(100); // the gate fired at once (consumer present); let the tap open
   const ts = T0 + 2_000n * PERIOD;
   A.pushFlipAnchor(pipeId, anchor(ts, true));
-  A.pushPairTestFrame(srcId, { deviceTimestamp: ts, width: W, height: H, buffer: frameBuffer(7) });
+  Testing.pushFrame(srcId, { deviceTimestamp: ts, width: W, height: H, buffer: frameBuffer(7) });
   await readFrame(ts);
   assert.equal(new Uint8Array(dest, 0, BYTES)[0], H - 1, "the replacement brick flipped the frame");
   await sleep(150);
@@ -376,7 +361,7 @@ await sleep(200);
   // leaves, so ONE in-flight frame can drain before it parks (34's rule).
   const parked = A.flipProbe(pipeId)!.frames;
   for (let i = 0; i < 4; i++) {
-    A.pushPairTestFrame(srcId, { deviceTimestamp: T0 + (5_000n + BigInt(i)) * PERIOD, width: W, height: H });
+    Testing.pushFrame(srcId, { deviceTimestamp: T0 + (5_000n + BigInt(i)) * PERIOD, width: W, height: H });
     await sleep(50);
   }
   await sleep(300);
@@ -399,14 +384,14 @@ console.log("54-flip-stream: park on disconnect OK.");
 console.log("54-flip-stream: topology OK.");
 
 // --- 8c: detach idempotency + orderly teardown --------------------------------
-assert.equal(A.detachFlipPipe(pipeId), true, "detach flip");
-assert.equal(A.detachFlipPipe(pipeId), false, "detach idempotent");
+assert.equal(A.detachBrick(pipeId), true, "detach flip");
+assert.equal(A.detachBrick(pipeId), false, "detach idempotent");
 assert.equal(A.flipProbe(pipeId), null, "detached id → null probe");
-assert.equal(A.flipProbeAll()[pipeId], undefined, "detached id absent from flipProbeAll");
+assert.equal(brickStats(pipeId), undefined, "detached id absent from topology");
 assert.equal(A.pushFlipAnchor(pipeId, anchor(T0, true)), false, "pushFlipAnchor after detach → false");
 P.close(pipeId);
 P.drop(pipeId);
-assert.equal(A.releasePairTestSource(srcId), true, "release test source");
+assert.equal(Testing.releaseSource(srcId), true, "release test source");
 
 await sleep(100);
 console.log("54-flip-stream: orderly teardown complete — exiting naturally.");

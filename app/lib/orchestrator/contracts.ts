@@ -264,10 +264,7 @@ export const controller = defineContract({
     /** The drivers may be energized: from the moment ENABLE is sent until a
      *  DISABLE is acknowledged. */
     enabled: false as boolean,
-    // Firmware exposes the System::Reset MEMS recovery type (>= 2.1.0) —
-    // gates the title-bar "Recover mirror" button. False while disconnected
-    // or on older firmware.
-    canRecoverMems: false as boolean,
+    lastDisarm: 0 as number,
     // The MCU↔host clock offset is calibrated: true once the first
     // System.Timestamp ping landed (re-pinged every 30 s), false again after
     // two consecutive missed pings. MirrorLink refuses to scan while false.

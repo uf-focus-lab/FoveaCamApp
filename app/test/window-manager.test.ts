@@ -24,9 +24,6 @@ class FakeWindow implements ManagedWindow {
   get appId() {
     return this.desc.appId;
   }
-  get fileKey() {
-    return this.desc.fileKey;
-  }
   get owner() {
     return this.desc.owner;
   }
@@ -89,9 +86,9 @@ function harness(drainResult: DrainResult | (() => Promise<DrainResult>) = { ok:
 describe("WindowManager", () => {
   it("keeps one telemetry utility when the active app switches and closes", async () => {
     const { manager, spawned, drain } = harness();
-    manager.ensureWelcome();
-    const telemetry = manager.openTelemetry() as FakeWindow;
-    expect(manager.openTelemetry()).toBe(telemetry);
+    manager.open("welcome");
+    const telemetry = manager.open("telemetry") as FakeWindow;
+    expect(manager.open("telemetry")).toBe(telemetry);
     expect(telemetry.focused).toBe(1);
     expect(drain).not.toHaveBeenCalled();
     expect(WINDOWS.telemetry.sandbox).toBe(true);
@@ -100,7 +97,7 @@ describe("WindowManager", () => {
     await manager.openApp("manual-control");
     manager.appWindow()!.close();
     expect(telemetry.destroyed).toBe(false);
-    expect(manager.open().map(window => window.class)).toEqual(["telemetry", "welcome"]);
+    expect(manager.windows().map(window => window.class)).toEqual(["telemetry", "welcome"]);
     expect(spawned.filter(window => window.class === "telemetry")).toEqual([telemetry]);
   });
 
@@ -109,7 +106,7 @@ describe("WindowManager", () => {
     const bounds = { x: 40, y: 60, width: 950, height: 660 };
     const url = "test://windows/telemetry.html?win=monitor-4";
     await manager.restore([{ class: "telemetry", bounds, url }]);
-    expect(manager.openTelemetry()).toBe(spawned[0]);
+    expect(manager.open("telemetry")).toBe(spawned[0]);
     expect(spawned[0].desc).toMatchObject({ class: "telemetry", bounds, url, windowId: "monitor-4" });
   });
 
@@ -117,10 +114,10 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("mirror-link");
     const owner = manager.appWindow()!;
-    const left = manager.openDebug("mirror-link", owner, "decoder-left") as FakeWindow;
-    const right = manager.openDebug("mirror-link", owner, "decoder-right") as FakeWindow;
+    const left = manager.open("debug", { session: "mirror-link", kind: "decoder-left" }, { owner: owner }) as FakeWindow;
+    const right = manager.open("debug", { session: "mirror-link", kind: "decoder-right" }, { owner: owner }) as FakeWindow;
     expect(left).not.toBe(right);
-    expect(manager.openDebug("mirror-link", owner, "decoder-left")).toBe(left);
+    expect(manager.open("debug", { session: "mirror-link", kind: "decoder-left" }, { owner: owner })).toBe(left);
     expect(left.focused).toBe(1);
     owner.close();
     expect(left.isDestroyed()).toBe(true);
@@ -131,9 +128,9 @@ describe("WindowManager", () => {
     const { manager, drain } = harness();
     await manager.openApp("multi-fovea");
     const owner = manager.appWindow() as FakeWindow;
-    const gallery = manager.openDebug("multi-fovea", owner, "gallery") as FakeWindow;
+    const gallery = manager.open("debug", { session: "multi-fovea", kind: "gallery" }, { owner: owner }) as FakeWindow;
     expect(new URLSearchParams(gallery.desc.search).get("owner")).toBe(owner.windowId);
-    expect(manager.openDebug("multi-fovea", owner, "gallery")).toBe(gallery);
+    expect(manager.open("debug", { session: "multi-fovea", kind: "gallery" }, { owner: owner })).toBe(gallery);
     expect(gallery.focused).toBe(1);
     await manager.openApp("multi-fovea");
     expect(owner.focused).toBe(1);
@@ -147,8 +144,8 @@ describe("WindowManager", () => {
     await manager.openApp("manual-control");
     const old = spawned[0];
     old.maximized = true;
-    const debug = manager.openDebug("manual-control", old, "capture");
-    const viewer = manager.openViewer("/saved.fcap");
+    const debug = manager.open("debug", { session: "manual-control", kind: "capture" }, { owner: old });
+    const viewer = manager.open("viewer", { path: "/saved.fcap" });
     await manager.replaceApp(old, async (writers) => {
       expect(drain).toHaveBeenCalledOnce();
       expect(writers).toEqual([old, debug]);
@@ -179,8 +176,8 @@ describe("WindowManager", () => {
 
   it("boots to welcome and focuses (not respawns) an existing welcome", () => {
     const { manager, spawned } = harness();
-    const first = manager.ensureWelcome();
-    const second = manager.ensureWelcome();
+    const first = manager.open("welcome");
+    const second = manager.open("welcome");
     expect(spawned.length).toBe(1);
     expect(first).toBe(second);
     expect((second as FakeWindow).focused).toBe(1);
@@ -188,7 +185,7 @@ describe("WindowManager", () => {
 
   it("opening an app from welcome drains, closes welcome, then spawns the app", async () => {
     const { manager, spawned, drain } = harness();
-    const welcome = manager.ensureWelcome() as FakeWindow;
+    const welcome = manager.open("welcome") as FakeWindow;
     await manager.openApp("manage-cameras");
     expect(drain).toHaveBeenCalledTimes(1); // welcome holds cameras (live previews)
     expect(welcome.destroyed).toBe(true); // adopted default 1: welcome closes on app open
@@ -244,7 +241,7 @@ describe("WindowManager", () => {
     const { manager, spawned } = harness();
     await manager.openApp("manage-cameras");
     (spawned[0] as FakeWindow).close(); // user closes the app window
-    const welcome = manager.open().find((w) => w.class === "welcome");
+    const welcome = manager.windows().find((w) => w.class === "welcome");
     expect(welcome).toBeDefined();
   });
 
@@ -254,7 +251,7 @@ describe("WindowManager", () => {
   // answered from the adapter's last-known snapshot post-destroy).
   it("welcome→app switch inherits bounds + fullscreen from the welcome window", async () => {
     const { manager, spawned } = harness();
-    const welcome = manager.ensureWelcome() as FakeWindow;
+    const welcome = manager.open("welcome") as FakeWindow;
     welcome.fullscreen = true;
     await manager.openApp("manage-cameras");
     const app = spawned.find((w) => w.class === "app")!;
@@ -275,9 +272,9 @@ describe("WindowManager", () => {
 
   it("closing the welcome window itself does not respawn it", () => {
     const { manager, spawned } = harness();
-    manager.ensureWelcome();
+    manager.open("welcome");
     (spawned[0] as FakeWindow).close();
-    expect(manager.open().length).toBe(0);
+    expect(manager.windows().length).toBe(0);
     expect(spawned.length).toBe(1);
   });
 
@@ -285,7 +282,7 @@ describe("WindowManager", () => {
     const { manager, spawned } = harness();
     await manager.openApp("manage-cameras");
     await manager.openApp("disparity-scope"); // closes A mid-switch
-    const classes = manager.open().map((w) => w.class);
+    const classes = manager.windows().map((w) => w.class);
     expect(classes).toEqual(["app"]); // no welcome sneaked in during the gap
     expect(spawned.filter((w) => w.class === "welcome").length).toBe(0);
   });
@@ -293,13 +290,13 @@ describe("WindowManager", () => {
   it("profiler pins per instance and does not count toward the welcome rule", async () => {
     const { manager, spawned, drain } = harness();
     // Same instance → re-focuses the existing profiler (one per instance).
-    const first = manager.openProfiler({ instanceId: "hw-1", sessionName: "manual-control" });
-    const again = manager.openProfiler({ instanceId: "hw-1", sessionName: "manual-control" });
+    const first = manager.open("profiler", { instance: "hw-1", session: "manual-control" });
+    const again = manager.open("profiler", { instance: "hw-1", session: "manual-control" });
     expect(again).toBe(first);
     expect((first as FakeWindow).focused).toBe(1);
     expect(spawned.filter((w) => w.class === "profiler").length).toBe(1);
     // A NEW instance opens a SECOND profiler — the two coexist, each pinned.
-    manager.openProfiler({ instanceId: "hw-2", sessionName: "disparity-scope" });
+    manager.open("profiler", { instance: "hw-2", session: "disparity-scope" });
     expect(spawned.filter((w) => w.class === "profiler").length).toBe(2);
     // The binding + session ride the URL query (title bar + connect broker).
     expect(first.getURL()).toContain("instance=hw-1");
@@ -310,7 +307,7 @@ describe("WindowManager", () => {
     expect(drain).not.toHaveBeenCalled();
     // Closing the app respawns welcome even though the profilers stay open.
     manager.appWindow()!.close();
-    expect(manager.open().map((w) => w.class).sort()).toEqual([
+    expect(manager.windows().map((w) => w.class).sort()).toEqual([
       "profiler",
       "profiler",
       "welcome",
@@ -319,8 +316,8 @@ describe("WindowManager", () => {
 
   it("unbound profilers (opened with no live instance) share one window", () => {
     const { manager, spawned } = harness();
-    manager.openProfiler();
-    manager.openProfiler();
+    manager.open("profiler");
+    manager.open("profiler");
     expect(spawned.filter((w) => w.class === "profiler").length).toBe(1);
     expect(spawned[0].getURL()).not.toContain("instance=");
   });
@@ -330,12 +327,12 @@ describe("WindowManager", () => {
     await manager.openApp("manage-cameras");
     manager.markQuitting();
     (spawned[0] as FakeWindow).close();
-    expect(manager.open().length).toBe(0);
+    expect(manager.windows().length).toBe(0);
   });
 
   it("collects a manifest snapshot of every open window", async () => {
     const { manager } = harness();
-    manager.openProfiler();
+    manager.open("profiler");
     await manager.openApp("manage-cameras");
     const manifest = manager.collectManifest();
     expect(manifest.version).toBe(1);
@@ -370,9 +367,9 @@ describe("WindowManager", () => {
 
   it("allows multiple projection windows (0..N, never a singleton)", () => {
     const { manager, spawned } = harness();
-    manager.openProjection({ session: "tracking", frame: "C" });
-    manager.openProjection({ session: "tracking", frame: "C" }); // same stream twice is fine
-    manager.openProjection({ session: "manual-control", frame: "L" });
+    manager.open("projection", { session: "tracking", frame: "C" });
+    manager.open("projection", { session: "tracking", frame: "C" }); // same stream twice is fine
+    manager.open("projection", { session: "manual-control", frame: "L" });
     expect(spawned.filter((w) => w.class === "projection").length).toBe(3);
     expect(spawned[0].desc.search).toBe("?session=tracking&frame=C&win=projection-1");
     expect(spawned[2].desc.search).toBe("?session=manual-control&frame=L&win=projection-3");
@@ -381,10 +378,10 @@ describe("WindowManager", () => {
   it("projections don't count for the welcome rule and survive app close", async () => {
     const { manager, spawned } = harness();
     await manager.openApp("manual-control");
-    const projection = manager.openProjection({ session: "tracking", frame: "C" }) as FakeWindow;
+    const projection = manager.open("projection", { session: "tracking", frame: "C" }) as FakeWindow;
     // Closing the app respawns welcome even though a projection stays open…
     manager.appWindow()!.close();
-    expect(manager.open().map((w) => w.class).sort()).toEqual(["projection", "welcome"]);
+    expect(manager.windows().map((w) => w.class).sort()).toEqual(["projection", "welcome"]);
     expect(projection.destroyed).toBe(false); // survives its source app's close
     // …and closing the projection itself never conjures anything.
     const before = spawned.length;
@@ -395,7 +392,7 @@ describe("WindowManager", () => {
   it("app switching neither drains nor closes projections", async () => {
     const { manager, spawned, drain } = harness();
     await manager.openApp("manual-control");
-    const projection = manager.openProjection({ session: "tracking", frame: "C" }) as FakeWindow;
+    const projection = manager.open("projection", { session: "tracking", frame: "C" }) as FakeWindow;
     drain.mockClear();
     await manager.openApp("disparity-scope");
     expect(drain).toHaveBeenCalledTimes(1); // the app drained…
@@ -405,8 +402,8 @@ describe("WindowManager", () => {
 
   it("manifest round-trips projections including their URL params", () => {
     const { manager } = harness();
-    manager.openProjection({ session: "tracking", frame: "C" });
-    manager.openProjection({ session: "manual-control", frame: "center" });
+    manager.open("projection", { session: "tracking", frame: "C" });
+    manager.open("projection", { session: "manual-control", frame: "center" });
     const manifest = manager.collectManifest();
     const projections = manifest.windows.filter((w) => w.class === "projection");
     expect(projections.map((w) => w.url)).toEqual([
@@ -433,22 +430,22 @@ describe("WindowManager", () => {
 
   it("viewer windows: 0..N across files but exactly one per file", () => {
     const { manager, spawned } = harness();
-    const first = manager.openViewer("/tmp/a.fovea") as FakeWindow;
-    const again = manager.openViewer("/tmp/a.fovea") as FakeWindow; // same file → focus
-    const other = manager.openViewer("/tmp/b.fovea") as FakeWindow;
+    const first = manager.open("viewer", { path: "/tmp/a.fovea" }) as FakeWindow;
+    const again = manager.open("viewer", { path: "/tmp/a.fovea" }) as FakeWindow; // same file → focus
+    const other = manager.open("viewer", { path: "/tmp/b.fovea" }) as FakeWindow;
     expect(spawned.filter((w) => w.class === "viewer").length).toBe(2);
     expect(again).toBe(first);
     expect(first.focused).toBe(1);
     expect(other).not.toBe(first);
     expect(first.desc.search).toBe("?path=%2Ftmp%2Fa.fovea&win=viewer-1");
-    expect(first.desc.fileKey).toBe("/tmp/a.fovea");
+    expect(first.desc.key).toBe("/tmp/a.fovea");
   });
 
   it("closing a viewed file's window allows re-opening it fresh", () => {
     const { manager, spawned } = harness();
-    const first = manager.openViewer("/tmp/a.fovea") as FakeWindow;
+    const first = manager.open("viewer", { path: "/tmp/a.fovea" }) as FakeWindow;
     first.close();
-    const second = manager.openViewer("/tmp/a.fovea") as FakeWindow;
+    const second = manager.open("viewer", { path: "/tmp/a.fovea" }) as FakeWindow;
     expect(second).not.toBe(first);
     expect(spawned.length).toBe(2);
   });
@@ -456,12 +453,12 @@ describe("WindowManager", () => {
   it("viewers don't count for the welcome rule and survive app switching", async () => {
     const { manager, spawned, drain } = harness();
     await manager.openApp("manual-control");
-    const v = manager.openViewer("/tmp/a.fovea") as FakeWindow;
+    const v = manager.open("viewer", { path: "/tmp/a.fovea" }) as FakeWindow;
     await manager.openApp("disparity-scope"); // drain + switch
     expect(drain).toHaveBeenCalledTimes(1);
     expect(v.destroyed).toBe(false); // untouched by exclusivity
     manager.appWindow()!.close();
-    expect(manager.open().map((w) => w.class).sort()).toEqual(["viewer", "welcome"]);
+    expect(manager.windows().map((w) => w.class).sort()).toEqual(["viewer", "welcome"]);
     // Closing the viewer itself conjures nothing.
     const before = spawned.length;
     v.close();
@@ -470,7 +467,7 @@ describe("WindowManager", () => {
 
   it("manifest round-trips viewers; restore routes through the per-file dedupe", async () => {
     const { manager } = harness();
-    manager.openViewer("/tmp/a.fovea");
+    manager.open("viewer", { path: "/tmp/a.fovea" });
     const manifest = manager.collectManifest();
     expect(manifest.windows[0]).toMatchObject({
       class: "viewer",
@@ -484,23 +481,11 @@ describe("WindowManager", () => {
       { class: "viewer", url: "test://windows/viewer.html?path=%2Ftmp%2Fa.fovea" },
     ]);
     expect(fresh.spawned.filter((w) => w.class === "viewer").length).toBe(1);
-    expect(fresh.spawned[0].desc.fileKey).toBe("/tmp/a.fovea");
+    expect(fresh.spawned[0].desc.key).toBe("/tmp/a.fovea");
   });
 
-  // --- window-ownership foundation (WS2 2a) -------------------------------
-  // No owner-setter ships until 2b, so these drive owned sub-windows through
-  // the `toggle` opener (which accepts an `owner` in its descriptor).
-
-  const child = (
-    manager: WindowManager,
-    key: string,
-    owner: ManagedWindow,
-  ): FakeWindow =>
-    manager.toggle(key, {
-      class: "projection",
-      entry: "windows/projection.html",
-      owner,
-    }) as FakeWindow;
+  const child = (manager: WindowManager, pane: string, owner: ManagedWindow) =>
+    manager.open("projection", { pane }, { owner }) as FakeWindow;
 
   it("childrenOf walks the windows owned by a parent", async () => {
     const { manager } = harness();
@@ -541,18 +526,18 @@ describe("WindowManager", () => {
 
   it("toggle opens on first call and closes on the second (same key)", () => {
     const { manager, spawned } = harness();
-    const w = manager.toggle("k", { class: "projection", entry: "e" }) as FakeWindow;
+    const w = manager.toggle("debug", { session: "k" }) as FakeWindow;
     expect(w).not.toBeNull();
     expect(spawned.length).toBe(1);
-    expect(manager.toggle("k", { class: "projection", entry: "e" })).toBeNull();
+    expect(manager.toggle("debug", { session: "k" })).toBeNull();
     expect(w.destroyed).toBe(true);
   });
 
   it("toggle re-opens a fresh window after being toggled closed", () => {
     const { manager, spawned } = harness();
-    manager.toggle("k", { class: "projection", entry: "e" });
-    manager.toggle("k", { class: "projection", entry: "e" }); // close
-    const again = manager.toggle("k", { class: "projection", entry: "e" });
+    manager.toggle("debug", { session: "k" });
+    manager.toggle("debug", { session: "k" }); // close
+    const again = manager.toggle("debug", { session: "k" });
     expect(again).not.toBeNull();
     expect(spawned.length).toBe(2); // dedupe held while open; two distinct spawns
   });
@@ -563,7 +548,7 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
-    const dbg = manager.toggleDebug("tracking", app) as FakeWindow;
+    const dbg = manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app }) as FakeWindow;
     expect(dbg).not.toBeNull();
     expect(dbg.class).toBe("debug");
     expect(dbg.owner).toBe(app);
@@ -581,8 +566,8 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
-    const debugger_ = manager.toggleDebug("manual-control", app, "debugger") as FakeWindow;
-    const capture = manager.toggleDebug("manual-control", app, "capture") as FakeWindow;
+    const debugger_ = manager.toggle("debug", { session: "manual-control", kind: "debugger" }, { owner: app }) as FakeWindow;
+    const capture = manager.toggle("debug", { session: "manual-control", kind: "capture" }, { owner: app }) as FakeWindow;
     expect(debugger_).not.toBe(capture); // distinct kinds ⇒ two windows
     expect(debugger_.key).toBe("debug:manual-control:debugger");
     expect(capture.key).toBe("debug:manual-control:capture");
@@ -598,10 +583,10 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
-    const debugger_ = manager.toggleDebug("manual-control", app, "debugger") as FakeWindow;
-    const capture = manager.toggleDebug("manual-control", app, "capture") as FakeWindow;
+    const debugger_ = manager.toggle("debug", { session: "manual-control", kind: "debugger" }, { owner: app }) as FakeWindow;
+    const capture = manager.toggle("debug", { session: "manual-control", kind: "capture" }, { owner: app }) as FakeWindow;
     // Toggling the capture window off closes ONLY it — the debugger stays.
-    expect(manager.toggleDebug("manual-control", app, "capture")).toBeNull();
+    expect(manager.toggle("debug", { session: "manual-control", kind: "capture" }, { owner: app })).toBeNull();
     expect(capture.destroyed).toBe(true);
     expect(debugger_.destroyed).toBe(false);
     expect(manager.childrenOf(app)).toEqual([debugger_]);
@@ -611,8 +596,8 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()!;
-    const dbg = manager.toggleDebug("tracking", app) as FakeWindow;
-    expect(manager.toggleDebug("tracking", app)).toBeNull();
+    const dbg = manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app }) as FakeWindow;
+    expect(manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app })).toBeNull();
     expect(dbg.destroyed).toBe(true);
   });
 
@@ -620,7 +605,7 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
-    const dbg = manager.toggleDebug("tracking", app) as FakeWindow;
+    const dbg = manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app }) as FakeWindow;
     app.close();
     expect(dbg.destroyed).toBe(true); // debug is the cascade class
   });
@@ -629,7 +614,7 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
-    const dbg = manager.toggleDebug("tracking", app) as FakeWindow;
+    const dbg = manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app }) as FakeWindow;
     await manager.openApp("disparity-scope"); // drains + closes the open app
     expect(dbg.destroyed).toBe(true);
     expect(manager.appWindow()?.appId).toBe("disparity-scope");
@@ -639,8 +624,8 @@ describe("WindowManager", () => {
     const { manager } = harness();
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
-    const d1 = manager.toggleDebug("tracking", app) as FakeWindow;
-    const d2 = manager.toggleDebug("manual-control", app) as FakeWindow;
+    const d1 = manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app }) as FakeWindow;
+    const d2 = manager.toggle("debug", { session: "manual-control", kind: "debugger" }, { owner: app }) as FakeWindow;
     expect(d1).not.toBe(d2); // distinct keys ⇒ two windows
     expect(d1.key).toBe("debug:tracking:debugger");
     expect(d2.key).toBe("debug:manual-control:debugger");
@@ -653,7 +638,7 @@ describe("WindowManager", () => {
   it("toggleDebug with no app window spawns an ownerless (non-cascading) debug window", () => {
     // Defensive: no owner ⇒ nothing cascades it (it just lives until closed).
     const { manager } = harness();
-    const dbg = manager.toggleDebug("tracking", null) as FakeWindow;
+    const dbg = manager.toggle("debug", { session: "tracking", kind: "debugger" }) as FakeWindow;
     expect(dbg).not.toBeNull();
     expect(dbg.owner).toBeUndefined();
   });
@@ -668,7 +653,7 @@ afterEach(() => {
 describe("stable window identity", () => {
   it("mints unique <appId|class>-<n> ids and stamps ?win= into the spawn search", async () => {
     const { manager, spawned } = harness();
-    manager.ensureWelcome();
+    manager.open("welcome");
     await manager.openApp("manage-cameras");
     const [welcome, app] = spawned;
     expect(welcome.windowId).toBe("welcome-1");
@@ -680,7 +665,7 @@ describe("stable window identity", () => {
 
   it("keeps existing state-in-URL params when stamping the id", () => {
     const { manager, spawned } = harness();
-    manager.openProjection({ session: "tracking", frame: "C" });
+    manager.open("projection", { session: "tracking", frame: "C" });
     const params = new URLSearchParams(spawned[0].desc.search);
     expect(params.get("session")).toBe("tracking");
     expect(params.get("frame")).toBe("C");
@@ -690,23 +675,23 @@ describe("stable window identity", () => {
   it("recovers a restored URL's id instead of re-minting, and dodges live collisions", () => {
     const { manager, spawned } = harness();
     // Manifest restore: the persisted URL carries the pre-restart id.
-    manager.openProjection(
+    manager.open("projection",
       { session: "tracking", frame: "C" },
       { url: "test://windows/projection.html?session=tracking&frame=C&win=projection-7" },
     );
     expect(spawned[0].windowId).toBe("projection-7");
     // Restored windows keep their ids; fresh mints must not collide with them.
-    const fresh = manager.openProjection({ session: "t2", frame: "L" });
+    const fresh = manager.open("projection", { session: "t2", frame: "L" });
     expect(fresh.windowId).not.toBe("projection-7");
-    expect(new Set(manager.open().map((w) => w.windowId)).size).toBe(2);
+    expect(new Set(manager.windows().map((w) => w.windowId)).size).toBe(2);
   });
 
   it("distinct live windows never share an id", () => {
     const { manager } = harness();
-    manager.openProjection({ session: "a", frame: "C" });
-    manager.openProjection({ session: "b", frame: "C" });
-    manager.openViewer("/tmp/x.fovea");
-    const ids = manager.open().map((w) => w.windowId);
+    manager.open("projection", { session: "a", frame: "C" });
+    manager.open("projection", { session: "b", frame: "C" });
+    manager.open("viewer", { path: "/tmp/x.fovea" });
+    const ids = manager.windows().map((w) => w.windowId);
     expect(new Set(ids).size).toBe(ids.length);
   });
 });
@@ -727,8 +712,8 @@ describe("WindowManager — quit and restart", () => {
   it("refuses every new window once quitting", async () => {
     const { manager, spawned } = harness();
     manager.markQuitting();
-    expect(manager.openViewer("/done.fcap")).toBeNull();
-    expect(manager.ensureWelcome()).toBeNull();
+    expect(manager.open("viewer", { path: "/done.fcap" })).toBeNull();
+    expect(manager.open("welcome")).toBeNull();
     await manager.openApp("manual-control");
     expect(spawned).toEqual([]);
   });

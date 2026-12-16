@@ -258,6 +258,8 @@ export function buildTopologyFromReports(
       transport: r.transport ?? "native",
       ...(r.owner !== undefined ? { owner: r.owner } : {}),
       ...(r.epoch !== undefined ? { epoch: r.epoch } : {}),
+      ...(r.state !== undefined ? { state: r.state } : {}),
+      ...(r.error !== undefined ? { error: r.error } : {}),
       // Mirror the pipe's live consumer refcount onto the node — the profiler's
       // positive "no downstream demand" (idle) signal for a parked pipe that
       // emits no consumer edge at 0 consumers.

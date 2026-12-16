@@ -8,29 +8,16 @@
 
 import { SerialPort } from "serialport";
 import {
-  type ActuateArg,
-  type AnalogChannels,
   Device,
   Protocol,
 } from "core/Controller";
 
 type PortInfo = Awaited<ReturnType<typeof SerialPort.list>>[number];
-type Pos = { x: number; y: number };
-type MaybeTwoPhase<T, A = T> = Promise<T> & { accepted?: Promise<A> };
-type PromiseOutcome<T> = {
-  phase: string;
-  status: "fulfilled" | "rejected";
-  elapsedMs: number;
-  value?: T;
-  error?: unknown;
-};
-
 const biasVolt = 90;
 const motionDurationMs = 2_000;
 const motionIntervalMs = 1;
 const commandTimeoutMs = 100;
 const amplitude = 170;
-const streamId = 0;
 
 class CommandTimeout extends Error {
   elapsedMs: number;
@@ -55,23 +42,6 @@ async function getPort(match: Partial<PortInfo>) {
 
 function clamp(val: number, min: number, max: number) {
   return val < min ? min : val > max ? max : val;
-}
-
-function volt2dac(volt: number) {
-  return clamp((65535 * volt) / 200, 0, 65535) | 0;
-}
-
-function dac2volt(dac: number) {
-  return (200 * dac) / 65535;
-}
-
-function channelPair(volt: number, bias = biasVolt, maxDelta = amplitude / 2) {
-  const v = clamp(volt / 2, -maxDelta, maxDelta);
-  return [volt2dac(bias + v), volt2dac(bias - v)] as const;
-}
-
-function channels(pos: Pos): AnalogChannels {
-  return [...channelPair(pos.x), ...channelPair(pos.y)];
 }
 
 function positionAt(dt: number) {
@@ -115,49 +85,9 @@ function withTimeout<T>(
   });
 }
 
-function observePromise<T>(
-  phase: string,
-  promise: Promise<T>,
-  started: number,
-): Promise<PromiseOutcome<T>> {
-  return promise.then(
-    (value) => {
-      const outcome: PromiseOutcome<T> = {
-        phase,
-        status: "fulfilled",
-        elapsedMs: performance.now() - started,
-        value,
-      };
-      console.log("Motion promise settled:", {
-        phase: outcome.phase,
-        status: outcome.status,
-        elapsed_ms: outcome.elapsedMs,
-      });
-      return outcome;
-    },
-    (error) => {
-      const outcome: PromiseOutcome<T> = {
-        phase,
-        status: "rejected",
-        elapsedMs: performance.now() - started,
-        error,
-      };
-      console.log("Motion promise settled:", {
-        phase: outcome.phase,
-        status: outcome.status,
-        elapsed_ms: outcome.elapsedMs,
-        error,
-      });
-      return outcome;
-    },
-  );
-}
-
 const stats = {
-  commandAcceptedLatencyMs: [] as number[],
-  commandCompletionLatencyMs: [] as number[],
+  commitLatencyMs: [] as number[],
   iterationGapMs: [] as number[],
-  commandCompleteTimeUs: [] as number[],
   commandedPosition: [] as number[],
 };
 
@@ -166,134 +96,24 @@ function reportStats(elapsedMs: number, updates: number) {
     duration_ms: elapsedMs,
     updates,
     update_rate_hz: updates / (elapsedMs / 1_000),
-    command_accepted_latency_ms: summarize(stats.commandAcceptedLatencyMs),
-    command_completion_latency_ms: summarize(stats.commandCompletionLatencyMs),
+    commit_latency_ms: summarize(stats.commitLatencyMs),
     iteration_gap_ms: summarize(stats.iterationGapMs),
-    command_complete_time_us: summarize(stats.commandCompleteTimeUs),
     commanded_position: summarize(stats.commandedPosition),
   });
 }
 
-async function runMotion(
-  device: Device,
-  v: number,
-  settle_time = 10_000,
-  timeoutMs = commandTimeoutMs,
-) {
-  const left = channels({ x: v, y: v });
-  const right = channels({ x: -v, y: v });
+async function runMotion(device: Device, v: number, timeoutMs = commandTimeoutMs) {
   const started = performance.now();
-  const request = device.set(Protocol.Command.Actuate, {
-    left,
-    right,
-    settle_time,
-  }) as MaybeTwoPhase<ActuateArg>;
-  const acceptedType = typeof request.accepted;
-  console.log("Motion request promises:", { accepted_type: acceptedType });
-  if (device.v2Capable && acceptedType !== "object")
-    throw new Error("v2 ACTUATE promise is missing .accepted");
-
-  const completed = observePromise("completed", request, started);
-  const accepted = request.accepted
-    ? observePromise("accepted", request.accepted, started)
-    : null;
-  const first = await withTimeout(
-    Promise.race(accepted ? [accepted, completed] : [completed]),
+  await withTimeout(
+    device.set(Protocol.Command.Pose, {
+      left: Protocol.Volt.channels({ x: v, y: v }, biasVolt, amplitude),
+      right: Protocol.Volt.channels({ x: -v, y: v }, biasVolt, amplitude),
+    }),
     timeoutMs,
-    "ACTUATE first settlement",
+    "POSE commit ACK",
   );
-  console.log("Motion first promise settled:", {
-    phase: first.phase,
-    status: first.status,
-    elapsed_ms: first.elapsedMs,
-  });
-  if (first.status === "rejected") throw first.error;
-
-  const completedOutcome =
-    first.phase === "completed"
-      ? (first as PromiseOutcome<ActuateArg>)
-      : await withTimeout(completed, timeoutMs, "ACTUATE FIN");
-  if (completedOutcome.status === "rejected") throw completedOutcome.error;
-  const response = completedOutcome.value;
-  if (!response) throw new Error("ACTUATE completed without a value");
-
-  return {
-    left: [
-      dac2volt(response.left[0] - response.left[1]),
-      dac2volt(response.left[2] - response.left[3]),
-    ],
-    right: [
-      dac2volt(response.right[0] - response.right[1]),
-      dac2volt(response.right[2] - response.right[3]),
-    ],
-    accepted_ms:
-      accepted && first.phase === "accepted" ? first.elapsedMs : null,
-    completed_ms: completedOutcome.elapsedMs,
-    complete_time: response.complete_time,
-  };
+  return performance.now() - started;
 }
-
-async function smokeV2StreamApi(device: Device) {
-  if (!device.v2Capable) {
-    console.log(
-      "Skipping v2 stream API smoke test: firmware is not v2-capable.",
-    );
-    return;
-  }
-
-  const zero = channels({ x: 0, y: 0 });
-  let created = false;
-  await device.set(Protocol.Command.MirrorStream, {
-    op: "CREATE",
-    id: streamId,
-    left: zero,
-    right: zero,
-  });
-  created = true;
-  try {
-    device.fireAndForget(Protocol.Command.MirrorStream, {
-      op: "UPDATE",
-      id: streamId,
-      left: channels({ x: 10, y: 0 }),
-      right: channels({ x: -10, y: 0 }),
-    });
-  } finally {
-    if (created)
-      await device.set(Protocol.Command.MirrorStream, {
-        op: "TERMINATE",
-        id: streamId,
-      });
-  }
-
-  console.log("v2 stream API smoke test passed.");
-}
-
-// v2.0 CMD_FRAME settle_time (µs) — pure encode round-trip, NO hardware: the
-// packet factory both serializes the struct and echoes the decoded fields, so
-// a value that survives confirms the new field is read+echoed. Tolerant of an
-// un-rebuilt core binary (logs + skips) so this file runs green pre-rebuild;
-// strict (throws on mismatch) once core ships v2.0. Firmware behavior itself is
-// rig-gated.
-function checkFrameSettleEncoding() {
-  const probe = 2500;
-  const encoded = Protocol.Command.Frame({
-    stream: 0,
-    pulse: 500,
-    settle_time: probe,
-  }) as { settle_time?: number };
-  if (encoded.settle_time === undefined) {
-    console.warn(
-      "CMD_FRAME settle_time absent from this core build — rebuild core for protocol v2.0 (rig-gated).",
-    );
-    return;
-  }
-  if (encoded.settle_time !== probe)
-    throw new Error(
-      `CMD_FRAME settle_time round-trip mismatch: ${encoded.settle_time} != ${probe}`,
-    );
-  console.log("CMD_FRAME settle_time round-trips:", encoded.settle_time);
-}
-checkFrameSettleEncoding();
 
 const info = await getPort({ vendorId: "16c0", productId: "0483" });
 if (!info) {
@@ -305,19 +125,18 @@ console.log("Device found:", info);
 const device = new Device(info.path);
 
 try {
-  await device.set(Protocol.System.Enable, false);
   const version = await device.verifyVersion();
+  await device.set(Protocol.System.Enable, false);
   console.log("Controller:", {
     info: await device.get(Protocol.System.Info),
     version,
-    v2Capable: device.v2Capable,
   });
   console.log(await device.set(Protocol.Config.Log, "INFO"));
-  console.log(await device.set(Protocol.Config.Bias, volt2dac(biasVolt)));
+  console.log(await device.set(Protocol.Config.Bias, Protocol.Volt.encode(biasVolt)));
   console.log(await device.set(Protocol.Config.LPF, 120));
 
   console.log(await device.set(Protocol.System.Enable, true));
-  await smokeV2StreamApi(device);
+
   let updates = 0;
   let lastIterationStart: number | null = null;
   const motionStart = performance.now();
@@ -340,7 +159,7 @@ try {
 
     let response: Awaited<ReturnType<typeof runMotion>>;
     try {
-      response = await runMotion(device, position, 0);
+      response = await runMotion(device, position);
     } catch (error) {
       if (error instanceof CommandTimeout) {
         console.log("Motion command timed out; stopping loop early.", {
@@ -353,18 +172,14 @@ try {
       }
       throw error;
     }
-    if (response.accepted_ms !== null)
-      stats.commandAcceptedLatencyMs.push(response.accepted_ms);
-    stats.commandCompletionLatencyMs.push(response.completed_ms);
-    if (response.complete_time !== undefined)
-      stats.commandCompleteTimeUs.push(response.complete_time);
+    stats.commitLatencyMs.push(response);
     updates++;
     nextTick += motionIntervalMs;
   }
 
   const motionEnd = performance.now();
   try {
-    await runMotion(device, 0, 0, 500);
+    await runMotion(device, 0, 500);
   } catch (error) {
     console.log("Failed to return mirrors to origin:", error);
   }

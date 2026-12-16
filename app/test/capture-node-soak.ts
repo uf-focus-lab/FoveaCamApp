@@ -22,27 +22,12 @@ import { describe, it, expect } from "vitest";
 import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Aravis, Pipe, cleanup } from "core";
+import { Aravis, Pipe, Testing, cleanup } from "core";
 import { convertType, cvtColor, wrapPerspective, diff } from "core/Vision";
-import { createCaptureNode, type CaptureShot } from "@orchestrator/capture-node";
+import { createCaptureNode, planOf, type CaptureShot } from "@orchestrator/capture-node";
+import { buildCaptureWorker } from "./capture-worker-build";
 
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachRawPipe(camera: unknown, pipeId: string): boolean;
-  detachRawPipe(pipeId: string): boolean;
-  Camera: {
-    list(): Promise<
-      Array<{
-        serial?: string;
-        grab(t: number): Promise<{
-          raw: { shape: number[]; channels?: number; BYTES_PER_ELEMENT: number };
-          release?(): void;
-        }>;
-        release?(): void;
-      }>
-    >;
-  };
-};
+const A = Aravis;
 const P = Pipe as unknown as {
   advertise(spec: Record<string, unknown>): number;
   connect(id: string): { shmName: string };
@@ -55,7 +40,7 @@ const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
 describe("capture node soak (real worker + native raw pipes + core/Vision)", () => {
   it("runs a 3-shot raster, previews the held data, saves + discards", async () => {
-    A.enableFakeCamera();
+    Testing.enableFakeCamera();
     const cams = await A.Camera.list();
     expect(cams.length).toBeGreaterThan(0);
     const camera = cams[0]!;
@@ -84,7 +69,7 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
       };
       specById.set(id, spec);
       P.advertise(spec);
-      expect(A.attachRawPipe(camera, id), `attach ${id}`).toBe(true);
+      expect(A.attachBrick("raw", id, { camera }), `attach ${id}`).toBe(true);
       attached.push(id);
     }
 
@@ -121,6 +106,7 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
       id: "capture/soak",
       graphInputs: { left: pipeId("left"), right: pipeId("right"), center: pipeId("center") },
       acquireStreams,
+      workerFile: await buildCaptureWorker(),
     });
 
     const shot = (i: number): CaptureShot => ({
@@ -140,7 +126,7 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
 
     // --- 3-shot raster -----------------------------------------------------
     let manifest: Record<string, unknown> = {};
-    for (let i = 0; i < 3; i++) manifest = await node.capture(shot(i));
+    for (let i = 0; i < 3; i++) manifest = await node.capture(planOf(shot(i)));
 
     // (a) manifest: wide once (unindexed), the rest per-shot arrays of length 3
     expect(manifest.wide).toEqual({ sensor_size: { width: Ww, height: Hh } });
@@ -170,8 +156,8 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
     // default index → latest entry
     const leftLatest = await node.getPreview("left");
     expect(leftLatest!.shape).toEqual([Hh, Ww]);
-    // meta-only resources have no image
-    expect(await node.getPreview("wide")).toBeNull();
+    // wide holds the full center frame; fovea is meta-only
+    expect((await node.getPreview("wide"))!.shape).toEqual([Hh, Ww]);
     expect(await node.getPreview("fovea", 0)).toBeNull();
 
     // (c) save writes files in-worker
@@ -186,7 +172,7 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
     expect(await node.getPreview("left", 0)).toBeNull();
 
     // (d) discard clears
-    await node.capture(shot(0)); // reset single accumulation
+    await node.capture(planOf(shot(0))); // reset single accumulation
     expect(await node.getPreview("left", 0)).toBeTruthy();
     await node.discard();
     expect(await node.getPreview("left", 0)).toBeNull();
@@ -194,7 +180,7 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
     // --- teardown ----------------------------------------------------------
     await node.stop();
     for (const id of attached) {
-      A.detachRawPipe(id);
+      A.detachBrick(id);
       P.close(id);
       P.drop(id);
     }

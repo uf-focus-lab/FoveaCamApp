@@ -109,7 +109,7 @@ Frame::Ptr Stream::iterate() {
     if ((n & (n - 1)) == 0)
       WARN("camera stream %p skipped %llu incomplete buffers (last: %s)",
            static_cast<void *>(this), static_cast<unsigned long long>(n),
-           status(arv_buffer_get_status(buffer)).c_str());
+           Arv::status(arv_buffer_get_status(buffer)).c_str());
     return nullptr;
   }
   return Frame::create(buffer, clockOffsetNs);

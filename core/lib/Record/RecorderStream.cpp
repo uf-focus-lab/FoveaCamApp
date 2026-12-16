@@ -26,13 +26,12 @@
 namespace Record {
 
 namespace {
-inline int64_t nowMs() { return Arv::steadyNowNs() / 1000000; }
 } // namespace
 
 RecorderStream::RecorderStream(RecorderConfig cfg)
     : cfg_(std::move(cfg)), writer_(cfg_.chunkBytes),
       meter_(cfg_.id.empty() ? "recorder" : cfg_.id, {"frame"}, {"written"},
-             nowMs()) {
+             Arv::steadyNowMs()) {
   // Pre-spawn container setup on the constructing (NAPI) thread — the writer
   // thread does not exist yet, so this is the only writer_ touch off-thread.
   writer_.open(cfg_.filePath, cfg_.profile, cfg_.library);
@@ -347,15 +346,15 @@ void RecorderStream::writeItem(Item &item) {
     if (!s.registered)
       registerFrameChannel(s);
     const uint32_t seq = s.writeSeq++;
-    const int64_t t = nowMs();
+    const int64_t t = Arv::steadyNowMs();
     meter_.ingest("frame", t);
     meter_.begin(t);
     writer_.addMessage(s.channelId, seq,
                        static_cast<uint64_t>(item.logTimeNs),
                        static_cast<uint64_t>(item.logTimeNs),
                        item.payload.data(), item.payload.size());
-    meter_.end(nowMs());
-    meter_.emit("written", nowMs());
+    meter_.end(Arv::steadyNowMs());
+    meter_.emit("written", Arv::steadyNowMs());
     s.written.fetch_add(1, std::memory_order_relaxed);
     s.bytes.fetch_add(item.payload.size(), std::memory_order_relaxed);
     if (s.wantsExtras) {
@@ -573,6 +572,6 @@ std::map<std::string, StreamCounters> RecorderStream::stats() const {
   return out;
 }
 
-Meter::Snapshot RecorderStream::probe() const { return meter_.probe(nowMs()); }
+Meter::Snapshot RecorderStream::probe() const { return meter_.probe(Arv::steadyNowMs()); }
 
 } // namespace Record

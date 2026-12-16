@@ -49,6 +49,8 @@ declare module "core/Topology" {
     output: StreamType | null;
     /** Reuse-safe identity generation; pipe-backed rows only. */
     epoch?: number;
+    state?: "parked" | "running" | "failed";
+    error?: string;
     /** Full meter snapshot (the converged WorkloadSnapshot schema). */
     stats?: ProbeSnapshot;
     /** Pipe-transport extras (`transport === "pipe"` rows only). */

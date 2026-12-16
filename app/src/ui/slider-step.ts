@@ -1,3 +1,4 @@
+import { parseDecimal } from "./angle-units";
 /** Shared, zero-anchored slider grid. Modifiers retain their existing 0.1 scale. */
 export function modifierScale(e: { ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): number {
   return 10 ** -[e.ctrlKey, e.metaKey, e.altKey, e.shiftKey].filter(Boolean).length;
@@ -61,4 +62,21 @@ export function sliderTicks(min: number, max: number, step: number, width: numbe
     marks.push({ value: clean(index * step), major: index % majorStride === 0 });
   }
   return marks;
+}
+
+export function stepDigits(step: number): number {
+  return decimals(clean(Math.abs(step)));
+}
+
+/** Typed entry → model value on the readout's precision, inside the bounds. Null when unparsable. */
+export function parseSliderEntry(text: string, min: number, max: number, digits: number, bounded = true): number | null {
+  const value = parseDecimal(text);
+  if (value === undefined) return null;
+  const rounded = Number(value.toFixed(digits));
+  return bounded ? Math.min(Math.max(min, max), Math.max(Math.min(min, max), rounded)) : rounded;
+}
+
+/** Characters the readout needs for any value in range, so editing never reflows. */
+export function readoutWidth(min: number, max: number, digits: number): number {
+  return Math.max(min.toFixed(digits).length, max.toFixed(digits).length);
 }

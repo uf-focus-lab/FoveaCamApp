@@ -28,12 +28,11 @@ import {
   onHardwareWaitChange,
 } from "./hardware-gate.js";
 import { closeRegistry, releaseAll, setRegistryPipeSeam } from "./registry.js";
-import { pipeSession, asBroker, createFoveaMaterializer } from "./pipe-session.js";
+import { pipeSession, asBroker } from "./pipe-session.js";
 import { createRawPipeRegistry } from "./raw-pipe.js";
 import type { UndistortPipeSeam } from "./undistort-pipe.js";
 import { buildTopology } from "./graph-topology.js";
-import { registerNativeProbe, registerNodeReports, nodeReports } from "./native-probes.js";
-import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
+import { registerNodeReports, nodeReports } from "./native-probes.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
 import { controllerSession, quiesceController } from "./sessions/controller.js";
@@ -96,77 +95,26 @@ onReport((scope, message, level) => hub.reportError(scope, message, level));
 // future profiler window can render a timeline without polling.
 onSpan((s) => hub.reportSpan(s));
 
-// --- pipe broker: advertises `camera:<serial>` SHM pipes ------------------
-// The pipe session + broker; the registry (un)advertises a pipe per shared
-// camera and attaches the native `CaptureSink` (the SHM preview write is
-// native, off the JS loop).
-// The fovea crop brick (fused map-ROI FoveaStream). The materializer advertises
-// the max-footprint pipe, loads the PLAIN persisted calibration
-// (undistorted-coordinate crops when calibrated), and attaches the native
-// producer; teardown detaches + drops. Camera source = the LEASED handle only
-// (a fovea is composable only while its camera lives — unleased compose fails
-// loudly, never acquires). `pipeBroker` is referenced lazily (materialize runs
-// long after module init — no TDZ).
-const aravisFovea: Pick<
-  typeof Aravis,
-  "attachFoveaPipe" | "setFoveaRect" | "detachFoveaPipe"
-> = Aravis;
-// Unified-topology: fovea slots CHAIN on the camera's shared undistort
-// brick (else the shared converter — uncalibrated degrade). No per-fovea cal
-// loading: undistortion happens ONCE upstream.
-const foveaMaterializer = createFoveaMaterializer({
-  pipes: () => pipeBroker, // lazy — materialize runs long after init
-  brick: {
-    attach: (src, id, opts) => aravisFovea.attachFoveaPipe(src, id, opts),
-    detach: (id) => aravisFovea.detachFoveaPipe(id),
-  },
-});
-
 const pipeBroker = pipeSession({
   broker: asBroker(Pipe),
-  // Compose protocol: authoritative caller identity + destroy signal from
-  // window tagging.
-  windowIdOf: (ch) => hub.windowIdOf(ch),
-  onWindowClosed: (fn) => hub.onWindowClosed(fn),
-  // Reconcile leaked raw connect refcounts when a renderer port closes.
   onChannelClosed: (fn) => hub.onChannelClosed(fn),
-  materializers: { fovea: foveaMaterializer },
 });
 hub.add(pipeBroker.session);
-setRegistryPipeSeam({
+
+const brickPipes = {
   advertise: pipeBroker.advertise,
   unadvertise: pipeBroker.unadvertise,
-  attach: (camera, pipeId) => void Aravis.attachCameraPipe(camera, pipeId),
-  detach: (pipeId) => void Aravis.detachCameraPipe(pipeId),
+  detach: (id: string) => void Aravis.detachBrick(id),
+};
+setRegistryPipeSeam({
+  ...brickPipes,
+  attach: (camera, id) => void Aravis.attachBrick("convert", id, { camera }),
 });
 const undistortSeam: UndistortPipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (sourcePipeId, pipeId, options) =>
-    void Aravis.attachUndistortPipe(sourcePipeId, pipeId, options),
-  detach: (pipeId) => void Aravis.detachUndistortPipe(pipeId),
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("undistort", id, { inputs: [source], params }),
 };
-// Fold every live SHM pipe producer's native meter into
-// `perfSnapshot.workloads` (probed out-of-loop; `ProbeSnapshot` === the JS
-// `WorkloadSnapshot` shape). The KCF tracker registers its own probe from
-// the tracking session.
-registerNativeProbe(
-  () => Pipe.probeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-// The per-camera BGRA converter threads — a sibling probe, one
-// `converter:<target>` row per active converter (absent when parked/detached).
-registerNativeProbe(
-  () => Aravis.converterProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-// The per-camera undistort threads — same sibling-probe shape,
-// one `undistort:<format>` row per active undistort pipe (absent when parked).
-registerNativeProbe(
-  () => Aravis.undistortProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-// Unified-topology REAL-REPORT layer: every live native brick self-reports
-// its NodeReport (convert ← camera, undistort ← convert, fovea ← undistort —
-// ACTUAL chain inputs). These rows REPLACE the fold's adapter synthesis by id,
-// so the graph shows real wiring wherever a brick reports.
 registerNodeReports(
   () => Topology.report() as unknown as import("@lib/orchestrator/graph-contract.js").NodeReport[],
 );
@@ -185,145 +133,46 @@ const manageCameras = hub.add(manageCamerasSession());
 controllerNode();
 hub.add(controllerSession());
 
-// The full-bit-depth `camera/<serial>/raw` pipes the recorder node
-// FIFO-consumes (Aravis.attachRawPipe publishes `frame->raw` verbatim;
-// consumer-gated like every pipe). Seam types the camera as `unknown` so the
-// session/recorder unit-test without native core.
-// Real d.ts types (both attach fns already type `camera` as `unknown` there,
-// so the seam's opaque camera survives) — a `typeof Aravis` Pick, not a
-// hand-mirrored shadow interface.
-const aravisRaw: Pick<
-  typeof Aravis,
-  "attachRawPipe" | "detachRawPipe" | "attachRaw12pPipe" | "detachRaw12pPipe"
-> = Aravis;
-// Kind-routed seam: `"raw"` → the UNPACKED 16-bit container; `"raw12p"` → the
-// VERBATIM packed wire payload.
-const rawSeam: import("./raw-pipe.js").RawPipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (kind, camera, pipeId) =>
-    void (kind === "raw12p"
-      ? aravisRaw.attachRaw12pPipe(camera, pipeId)
-      : aravisRaw.attachRawPipe(camera, pipeId)),
-  detach: (kind, pipeId) =>
-    void (kind === "raw12p"
-      ? aravisRaw.detachRaw12pPipe(pipeId)
-      : aravisRaw.detachRawPipe(pipeId)),
-};
-// ONE process-wide refcounted registry: shared by manual-control + multi-fovea
-// so a live raw pipe id is advertised ONCE and shared, never clobbered by a
-// second advertise.
-const rawPipes = createRawPipeRegistry(rawSeam);
-
-// --- manual-control: manual steering + capture + recording ----------------
-// Constructed AFTER the stereo/heatmap/composite seams (below) so it can build
-// its center-tile native views (disparity/anaglyph/sgbm; spec §views) — see its
-// `hub.add` after the stereo seams are defined.
-
-const aravisCompress = Aravis as unknown as {
-  attachCompressPipe(
-    sourcePipeId: string,
-    pipeId: string,
-    options?: { level?: number },
-  ): boolean;
-  detachCompressPipe(pipeId: string): boolean;
-  compressProbeAll(): Record<string, unknown>;
-};
+const rawPipes = createRawPipeRegistry({
+  ...brickPipes,
+  attach: (kind, camera, id) => void Aravis.attachBrick(kind, id, { camera }),
+  detach: (_kind, id) => brickPipes.detach(id),
+});
 const compressSeam: import("./compress-pipe.js").CompressPipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (src, id, opts) => void aravisCompress.attachCompressPipe(src, id, opts),
-  detach: (id) => void aravisCompress.detachCompressPipe(id),
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("compress", id, { inputs: [source], params }),
 };
-// Compression brick meters — same sibling-probe shape as the other bricks.
-registerNativeProbe(
-  () => aravisCompress.compressProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-// --- disparity-scope: auto-vergence control loop (split-node topology) -----
-// The session composes GENERAL-PURPOSE bricks: slice (the fovea crop brick
-// under session-owned ids) + scale (the ScaleStream brick) + template-match
-// workers. Seams injected so the session unit-tests without native core.
-// Real d.ts types (`ScaleParams` matches the seam's own union) via a `typeof
-// Aravis` Pick — no hand-mirrored shadow interface.
-const aravisScale: Pick<
-  typeof Aravis,
-  "attachScalePipe" | "setScaleParams" | "detachScalePipe" | "scaleProbeAll"
-> = Aravis;
 const sliceSeam: import("./slice-pipe.js").SlicePipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (src, id, opts) => aravisFovea.attachFoveaPipe(src, id, opts),
-  steer: (id, rect) => void aravisFovea.setFoveaRect(id, rect),
-  detach: (id) => aravisFovea.detachFoveaPipe(id),
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("fovea", id, { inputs: [source], params }),
+  steer: (id, rect) => void Aravis.setBrickParams(id, { rect }),
 };
 const scaleSeam: import("./scale-pipe.js").ScalePipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (src, id, params) => aravisScale.attachScalePipe(src, id, params),
-  retune: (id, params) => void aravisScale.setScaleParams(id, params),
-  detach: (id) => aravisScale.detachScalePipe(id),
-};
-// The scale bricks' meters — same sibling-probe shape as converter/undistort/
-// fovea (keys = node ids, folded onto the graph badges).
-registerNativeProbe(
-  () => aravisScale.scaleProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-// Stereo SGBM + heatmap bricks (stereo-disparity-and-heatmap-nodes): the
-// center view's on-demand disparity chain. Same cast/seam/probe pattern.
-const aravisStereo = Aravis as unknown as {
-  attachStereoPipe(
-    leftPipeId: string,
-    rightPipeId: string,
-    pipeId: string,
-    params: unknown,
-  ): void;
-  setStereoParams(pipeId: string, params: unknown): boolean;
-  detachStereoPipe(pipeId: string): void;
-  stereoProbeAll(): Record<string, unknown>;
-  attachHeatmapPipe(sourcePipeId: string, pipeId: string, params: unknown): void;
-  setHeatmapParams(pipeId: string, params: unknown): boolean;
-  detachHeatmapPipe(pipeId: string): void;
-  heatmapProbeAll(): Record<string, unknown>;
-  attachCompositePipe(
-    leftPipeId: string,
-    rightPipeId: string,
-    pipeId: string,
-    params: unknown,
-  ): void;
-  setCompositeParams(pipeId: string, params: unknown): boolean;
-  detachCompositePipe(pipeId: string): void;
-  compositeProbeAll(): Record<string, unknown>;
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("scale", id, { inputs: [source], params }),
+  retune: (id, params) => void Aravis.setBrickParams(id, params),
 };
 const stereoSeam: import("./stereo-pipe.js").StereoPipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (l, r, id, params) => aravisStereo.attachStereoPipe(l, r, id, params),
-  retune: (id, params) => void aravisStereo.setStereoParams(id, params),
-  detach: (id) => aravisStereo.detachStereoPipe(id),
+  ...brickPipes,
+  attach: (left, right, id, params) =>
+    void Aravis.attachBrick("stereo", id, { inputs: [left, right], params }),
+  retune: (id, params) => void Aravis.setBrickParams(id, params),
 };
 const heatmapSeam: import("./heatmap-pipe.js").HeatmapPipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (src, id, params) => aravisStereo.attachHeatmapPipe(src, id, params),
-  retune: (id, params) => void aravisStereo.setHeatmapParams(id, params),
-  detach: (id) => aravisStereo.detachHeatmapPipe(id),
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("heatmap", id, { inputs: [source], params }),
+  retune: (id, params) => void Aravis.setBrickParams(id, params),
 };
 const compositeSeam: import("./composite-pipe.js").CompositePipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (l, r, id, params) => aravisStereo.attachCompositePipe(l, r, id, params),
-  retune: (id, params) => void aravisStereo.setCompositeParams(id, params),
-  detach: (id) => aravisStereo.detachCompositePipe(id),
+  ...brickPipes,
+  attach: (left, right, id, params) =>
+    void Aravis.attachBrick("composite", id, { inputs: [left, right], params }),
+  retune: (id, params) => void Aravis.setBrickParams(id, params),
 };
-registerNativeProbe(
-  () => aravisStereo.stereoProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-registerNativeProbe(
-  () => aravisStereo.heatmapProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
-registerNativeProbe(
-  () => aravisStereo.compositeProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
 
 // --- manual-control: manual steering + capture + recording ----------------
 // Center-tile native views (spec §views) share the disparity-scope seams.
@@ -344,27 +193,13 @@ const manualControl = hub.add(
 // registry / compress seam its template receives. The scan itself runs on the
 // controller (an uploaded CMD_TRAJECTORY whose markers trigger the foveas), so
 // no host-side pose generator is injected (docs/spec/application/mirror-link.md#actuation).
-// The triangle scan's per-frame VERTICAL FLIP brick (FlipStream,
-// docs/spec/orchestration/core-streams.md#flip-stream): chained on a fovea convert pipe, it
-// flips the frames matched to a falling-sweep marker anchor. Same seam shape as
-// slice/scale — advertise/unadvertise from the pipe session handle, the rest
-// from `Aravis.*` (real d.ts types via a `typeof Aravis` Pick).
-const aravisFlip: Pick<
-  typeof Aravis,
-  "attachFlipPipe" | "pushFlipAnchor" | "flipProbe" | "detachFlipPipe" | "flipProbeAll"
-> = Aravis;
 const flipSeam: import("./flip-pipe.js").FlipPipeSeam = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  attach: (src, id, opts) => void aravisFlip.attachFlipPipe(src, id, opts),
-  pushAnchor: (id, anchor) => void aravisFlip.pushFlipAnchor(id, anchor),
-  probe: (id) => aravisFlip.flipProbe(id),
-  detach: (id) => void aravisFlip.detachFlipPipe(id),
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("flip", id, { inputs: [source], params }),
+  pushAnchor: (id, anchor) => void Aravis.pushFlipAnchor(id, anchor),
+  probe: (id) => Aravis.flipProbe(id),
 };
-// The flip bricks' meters — same sibling-probe shape as the scale bricks.
-registerNativeProbe(
-  () => aravisFlip.flipProbeAll() as unknown as Record<string, WorkloadSnapshot>,
-);
 const mirrorLink = mirrorLinkSession(
   asBroker(Pipe),
   undistortSeam,
@@ -427,7 +262,7 @@ const calibrateDrift = hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, c
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
 const calibrateDistortion = hub.add(
-  calibrateDistortionSession(asBroker(Pipe), rawPipes, compressSeam),
+  calibrateDistortionSession(asBroker(Pipe), rawPipes, undistortSeam, Aravis.pushHomography, compressSeam),
 );
 
 // --- calibrate-extrinsic: extrinsic calibration wizard --------------------

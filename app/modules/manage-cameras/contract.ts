@@ -60,7 +60,7 @@ void _controlsConform;
  *  — the pair panel's readout row. Settle hold is NOT included here (it is
  *  per-triple and added by the tracking apps that drive the trigger). */
 export type PairBudgetView = {
-  /** Trigger pulse width (µs, the wire unit — `FrameArg.pulse`). */
+  /** Trigger pulse width (µs, the wire unit — `CaptureArg.pulseUs`). */
   pulseUs: number;
   maxRateHz: number;
   minIntervalMs: number;
@@ -96,7 +96,7 @@ export type TriggerTestVerdict = {
 /** Latest fovea-pair trigger self-test result, or null (never run / reset on
  *  idle). `at` = completion epoch ms. `C` is present when exactly one camera
  *  holds the Wide Angle role: the V0.1 board cables the center camera's
- *  trigger too, and CMD_TRIGGER pulses every camera's trigger line, so the
+ *  trigger too, and CMD_CAPTURE pulses the selected camera's trigger line, so the
  *  same test checks its wiring. */
 export type TriggerTestResult = {
   at: number;

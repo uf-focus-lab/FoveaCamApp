@@ -9,14 +9,6 @@ import type { Point2d, Rect } from "core/Geometry";
 import type { Camera } from "core/Aravis";
 
 declare module "core/Tracker" {
-  export class KCF extends CoreObject<KCF> {
-    constructor();
-    init(frame: Mat, roi: Rect): void;
-    update(frame: Mat): Rect | null;
-    updateAsync(frame: Mat): Promise<Rect | null>;
-  }
-
-  /** One KCF result off the tracker thread. */
   export interface TrackResult {
     found: boolean;
     /** Tracked box in frame pixels, or null when tracking is lost. On an
@@ -80,37 +72,14 @@ declare module "core/Tracker" {
     readonly track_out: OutPort<TrackResult>;
   }
 
-  /** Create a KCF tracker thread bound to `camera`'s shared stream.
-   *  Optional `name` = the graph node id (becomes the meter/probe name;
-   *  defaults to the legacy `"tracker:center"`). */
-  export function createTracker(camera: Camera, name?: string): KcfTracker;
-
-  /** Create a CHAINED KCF tracker on another brick's in-process OwnedFrame tap:
-   *  `sourcePipeId` is a live convert or
-   *  undistort pipe id, so the tracker tracks EXACTLY that brick's view (e.g.
-   *  the undistorted C frame the disparity kernel sees). Input transport is
-   *  latest-wins (track the freshest frame). Same object surface as
-   *  `createTracker`. `name` = the graph node id / meter name (default
-   *  `"<sourcePipeId>/kcf"`). Throws if no brick is attached to the pipe. */
+  /** Track frames from an attached producer. The name defaults to <source>/kcf. */
   export function createChainedTracker(
     sourcePipeId: string,
     name?: string,
   ): KcfTracker;
 
-  /** Create a higher-fps HYBRID tracker thread bound to `camera`'s shared
-   *  stream — a DROP-IN replacement for {@link createTracker}. Engine =
-   *  windowed NCC (matchTemplate CCOEFF_NORMED) + dual anchor/adaptive template
-   *  + expanding-window ANCHOR re-detection; holds lock on mono needle/blob +
-   *  low-texture scenes where GRAY-KCF collapses, and re-acquires after
-   *  occlusion/fast motion (KCF is silent-forever-lost). Same object surface /
-   *  {@link TrackResult} schema / meter schema as `createTracker`. Optional
-   *  `name` = the graph node id (default `"tracker:center"`). */
-  export function createHybridTracker(camera: Camera, name?: string): KcfTracker;
-
-  /** Create a CHAINED HYBRID tracker on another brick's OwnedFrame tap — the
-   *  hybrid twin of {@link createChainedTracker} (same object surface). `name` =
-   *  the graph node id / meter name (default `"<sourcePipeId>/hybrid"`). Throws
-   *  if no convert/undistort brick is attached to the pipe. */
+  /** Track frames with the Hybrid NCC engine. It uses anchor and adaptive
+   *  templates to re-acquire after occlusion. The name defaults to <source>/hybrid. */
   export function createChainedHybridTracker(
     sourcePipeId: string,
     name?: string,

@@ -15,7 +15,8 @@ import type {
 } from "@lib/checker-decoder.js";
 import { intensityAt, type CheckerImage as Image } from "@lib/checker-detail.js";
 import { findCheckerBands, type CheckerBands } from "./checker-bands.js";
-import type { VisionKernel } from "./vision-kernel.js";
+import { prepareDecoderPsf, samePsfSelection, type DecoderPsf, type DecoderPsfFocus } from "@lib/decoder-psf.js";
+import type { KernelFrame, VisionKernel } from "./vision-kernel.js";
 
 const { maxChannelRaster } = nativeVision;
 
@@ -591,18 +592,65 @@ export function createCheckerReader() {
   };
 }
 
+const PSF_INTERVAL_MS = 125;
+
+/** The hovered cell's PSF, measured in this thread at most every 125 ms per eye
+ *  and reused until the layout or the hover changes. */
+export function createCheckerPsf(now: () => number = () => performance.now()) {
+  type Eye = { context: string; focus: DecoderPsfFocus; sample?: DecoderPsf; nextAt: number };
+  const eyes = new Map<string, Eye>();
+  let requested = false;
+  let focusBy: NonNullable<CheckerDecoderParams["psfFocus"]> = {};
+  const sameFocus = (a: DecoderPsfFocus, b: DecoderPsfFocus | null | undefined) =>
+    !!b && a.requestId === b.requestId && samePsfSelection(a.selectedCell, b.selectedCell);
+  return {
+    setParams(params: Partial<CheckerDecoderParams>, active: (role: string) => boolean): void {
+      if (params.psfFocus !== undefined) focusBy = params.psfFocus;
+      if (params.psf !== undefined) requested = params.psf;
+      for (const [role, eye] of eyes)
+        if (!requested || !active(role) || !sameFocus(eye.focus, focusBy[role])) eyes.delete(role);
+    },
+    attach(role: string, frame: KernelFrame, readout: CheckerReadout): void {
+      const focus = focusBy[role];
+      if (!requested || !focus || !readout.ok || !readout.cells.some(cell => samePsfSelection(cell, focus.selectedCell))) {
+        eyes.delete(role);
+        return;
+      }
+      const context = `${readout.source.contextId}#${readout.source.layoutId}`;
+      let eye = eyes.get(role);
+      if (eye?.context !== context || !sameFocus(eye.focus, focus)) eyes.set(role, eye = { context, focus, nextAt: 0 });
+      const t = now();
+      if (t >= eye.nextAt) {
+        eye.nextAt = t + PSF_INTERVAL_MS;
+        try {
+          const { mat, seq, seqExact } = frame;
+          const image = { data: mat, width: mat.shape[1] ?? 0, height: mat.shape[0] ?? 0, channels: mat.channels };
+          const measured = prepareDecoderPsf(image, readout.cells)(focus.selectedCell);
+          eye.sample = measured && { seq, seqExact, ...focus, tile: measured.tile };
+        } catch (error) {
+          eye.sample = undefined;
+          eye.nextAt = t + 1000;
+          console.warn(`Checker PSF: ${String(error)}`);
+        }
+      }
+      if (eye.sample) readout.psf = eye.sample;
+    },
+  };
+}
+
 export function createCheckerKernel(initial: Record<string, unknown>): VisionKernel {
   let enabled = false;
   let roles: CheckerDecoderParams["roles"];
   const readers = new Map<string, ReturnType<typeof createCheckerReader>>();
+  const psf = createCheckerPsf();
+  const active = (role: string) => enabled && !!roles?.[role] && roles[role]?.enabled !== false;
   const kernel: VisionKernel = {
     setParams(params) {
-      const next = params as CheckerDecoderParams;
+      const next = params as Partial<CheckerDecoderParams>;
       if (next.enabled !== undefined) enabled = next.enabled;
       if (next.roles !== undefined) roles = next.roles;
-      for (const role of readers.keys()) {
-        if (!enabled || !roles?.[role] || roles[role]?.enabled === false) readers.delete(role);
-      }
+      for (const role of readers.keys()) if (!active(role)) readers.delete(role);
+      psf.setParams(next, active);
     },
     process(frames) {
       if (!enabled) return null;
@@ -612,7 +660,7 @@ export function createCheckerKernel(initial: Record<string, unknown>): VisionKer
         if (!frame || !options || options.enabled === false) continue;
         let reader = readers.get(role);
         if (!reader) readers.set(role, reader = createCheckerReader());
-        values[role] = reader.read({
+        const readout = reader.read({
           data: frame.mat,
           width: frame.mat.shape[1] ?? 0,
           height: frame.mat.shape[0] ?? 0,
@@ -622,6 +670,8 @@ export function createCheckerKernel(initial: Record<string, unknown>): VisionKer
           originX: frame.originX ?? 0, originY: frame.originY ?? 0,
           deviceTimestamp: frame.deviceTimestamp, deviceTimestampExact: frame.deviceTimestampExact,
         });
+        psf.attach(role, frame, readout);
+        values[role] = readout;
       }
       return Object.keys(values).length ? { values, frames: [] } : null;
     },

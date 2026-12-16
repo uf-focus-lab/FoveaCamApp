@@ -34,6 +34,7 @@ import {
   topic,
   type CommandsOf,
   type Contract,
+  type CreditedStream,
   type Endpoint,
   type FramePayload,
   type FrameOf,
@@ -51,7 +52,6 @@ import {
 } from "./pipe-consumer.js";
 import { formatCounterRate, formatSampleStats } from "./stats.js";
 import { controller } from "./contracts.js";
-import { createDecoderEyeMerger, mergeDecoderEyes, type DecoderEyePatch, type DecoderEyes } from "../decoder-transport.js";
 import type { Span } from "./contracts.js";
 import {
   PID_OVERRIDE_KEYS,
@@ -192,9 +192,6 @@ export function connect(): Promise<Channel> {
       const port = e.ports[0];
       port.start();
       const ch = new Channel(domEndpoint(port));
-      // The app shell may subscribe to MirrorLink status before its module
-      // loads. Install the decoder stream before any scope can receive a seed.
-      decoderStream(ch);
       // Process-wide diagnostics (e.g. a camera-registry sink throw with no
       // single owning session, a recorder finalize truncation, capture-worker
       // death) — surface to the console AND the dismissible error tray so the
@@ -572,51 +569,61 @@ export type UseSessionOptions = {
   passive?: boolean;
 };
 
-type DecoderListener = (eyes: DecoderEyes) => void;
-const decoderStreams = new WeakMap<Channel, { latest: DecoderEyes; listeners: Set<DecoderListener> }>();
+type StreamListener = (value: any) => void;
+type OpenStream = { latest: any; listeners: Set<StreamListener>; close(): void };
+const openStreams = new WeakMap<Channel, Map<string, OpenStream>>();
 
-function decoderStream(channel: Channel) {
-  const existing = decoderStreams.get(channel);
-  if (existing) return existing;
-  const current = { latest: { L: null, R: null } as DecoderEyes, listeners: new Set<DecoderListener>() };
-  let merge = createDecoderEyeMerger();
-  const notifyListeners = () => {
-    for (const notify of current.listeners) {
-      try { notify(current.latest); }
-      catch (error) { reportToTray("mirror-link", `Pixels listener failed: ${errMessage(error)}`); }
-    }
-  };
-  channel.on(topic.decoderReset("mirror-link"), () => {
-    current.latest = { L: null, R: null };
-    merge = createDecoderEyeMerger();
-    notifyListeners();
-  });
-  channel.on(topic.decoder("mirror-link"), ({ id, eyes }: { id: number; eyes: DecoderEyePatch }) => {
-    let requestFullLayout = false;
-    try {
-      try { current.latest = merge(current.latest, eyes); }
-      catch (error) {
-        requestFullLayout = true;
-        reportToTray("mirror-link", `Pixels result decode failed: ${errMessage(error)}`);
-        return;
+/** Hold a credited telemetry stream open on `channel` while any view listens. */
+function observeStream(
+  channel: Channel, session: string, key: string, codec: CreditedStream, empty: object, listener: StreamListener,
+): () => void {
+  let streams = openStreams.get(channel);
+  if (!streams) openStreams.set(channel, streams = new Map());
+  const t = topic.stream(session, key);
+  let stream = streams.get(t);
+  if (!stream) {
+    let merge = codec.merger();
+    const current: OpenStream = { latest: empty, listeners: new Set(), close: () => {} };
+    const notify = () => {
+      for (const fn of current.listeners) {
+        try { fn(current.latest); }
+        catch (error) { reportToTray(session, `${key} listener failed: ${errMessage(error)}`); }
       }
-      notifyListeners();
-    } finally {
-      // Ack after Vue flushes all effects for this update.
-      void nextTick(() => channel.emit(topic.decoderAck("mirror-link"), {
-        id, ...(requestFullLayout && { requestFullLayout: true }),
-      }));
-    }
-  });
-  decoderStreams.set(channel, current);
-  return current;
-}
-
-function observeDecoder(channel: Channel, listener: DecoderListener): () => void {
-  const current = decoderStream(channel);
-  listener(current.latest);
-  current.listeners.add(listener);
-  return () => { current.listeners.delete(listener); };
+    };
+    const offReset = channel.on(topic.streamReset(session, key), () => {
+      current.latest = empty;
+      merge = codec.merger();
+      notify();
+    });
+    const offData = channel.on(t, ({ id, wire }: { id: number; wire: unknown }) => {
+      let reseed = false;
+      try {
+        current.latest = merge(current.latest, wire);
+        notify();
+      } catch (error) {
+        reseed = true;
+        reportToTray(session, `${key} decode failed: ${errMessage(error)}`);
+      } finally {
+        // Ack after Vue flushes this update's effects.
+        void nextTick(() => channel.emit(topic.streamAck(session, key), { id, ...(reseed && { reseed: true }) }));
+      }
+    });
+    const release = channel.declareFrameInterest(t);
+    current.close = () => {
+      release();
+      offData();
+      offReset();
+      streams!.delete(t);
+    };
+    streams.set(t, stream = current);
+  }
+  const open = stream;
+  listener(open.latest);
+  open.listeners.add(listener);
+  return () => {
+    open.listeners.delete(listener);
+    if (!open.listeners.size) open.close();
+  };
 }
 
 let nextSessionScope = 0;
@@ -695,14 +702,12 @@ export function useSession<C extends Contract>(
   for (const k of Object.keys(contract.telemetry)) {
     const r = shallowRef((contract.telemetry as any)[k]);
     telemetryRefs[k] = r;
-    track(ch => ch.on(topic.telemetry(name), (patch: Record<string, any>) => {
-      if (k in patch) r.value = name === "mirror-link" && k === "ring"
-        ? mergeDecoderEyes(r.value as DecoderEyes, patch[k]) : patch[k];
-    }));
+    const codec = contract.streams?.[k];
+    track(ch => codec
+      ? observeStream(ch, name, k, codec, (contract.telemetry as any)[k], value => { r.value = value; })
+      : ch.on(topic.telemetry(name), (patch: Record<string, any>) => { if (k in patch) r.value = patch[k]; }));
   }
   const telemetry = readonly(reactive(telemetryRefs)) as Readonly<TelemetryOf<C>>;
-  if (name === "mirror-link" && telemetryRefs.ring)
-    track(ch => observeDecoder(ch, eyes => { telemetryRefs.ring.value = eyes; }));
 
   // Status: one reactive object carrying the current failure AND the in-flight
   // activation progress list, seeded on subscribe and updated live via the
@@ -766,10 +771,8 @@ export function useSession<C extends Contract>(
         });
       };
       track(ch => {
-          // Tell the orchestrator this topic is actually read, once, the
-          // first time this ref is created — see `ServerSession.frame()`.
-          ch.declareFrameInterest(frameTopic);
-          return ch.onFrame(frameTopic, (payload) => {
+          const release = ch.declareFrameInterest(frameTopic);
+          const unlisten = ch.onFrame(frameTopic, (payload) => {
             if (payload.meta) {
               payload.meta.tReceive = Date.now();
               if (payload.meta.tPublish !== undefined)
@@ -785,6 +788,10 @@ export function useSession<C extends Contract>(
               rafId = requestAnimationFrame(flush);
             }
           });
+          return () => {
+            unlisten();
+            release();
+          };
       });
       // On scope dispose, RELEASE the last displayed shm buffer back to the
       // pool and CANCEL any pending flush — otherwise the final materialized

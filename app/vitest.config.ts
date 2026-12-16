@@ -20,6 +20,7 @@ const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..");
 export default defineConfig({
   resolve: {
     alias: {
+      "@lib/agent/contracts": resolve(PROJECT_ROOT, "test/helpers/agent-contracts.ts"),
       "@": resolve(PROJECT_ROOT, "src"),
       "@lib": resolve(PROJECT_ROOT, "lib"),
       "@src": resolve(PROJECT_ROOT, "src"),

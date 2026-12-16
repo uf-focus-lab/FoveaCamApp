@@ -79,6 +79,27 @@ declare module "core" {
         };
     }
 
+    export namespace Testing {
+        function enableFakeCamera(): void;
+        function createSource(id: string, image?: import("core/Vision").Mat, fps?: number): boolean;
+        function releaseSource(id: string): boolean;
+        function pushFrame(id: string, frame: {
+            deviceTimestamp: bigint;
+            width?: number;
+            height?: number;
+            texture?: boolean;
+            shift?: number;
+            buffer?: Uint8Array;
+            originX?: number;
+            originY?: number;
+        }): boolean;
+        function feedFrame(id: string, sourceFormat: string, fill: number): boolean;
+        function undistortStall(id: string, ms: number): boolean;
+        function __paramRingSelfTest(): boolean;
+        function __clockCalSelfTest(): unknown;
+        function __fireClockMetricsTest(serial: string): unknown;
+    }
+
     export namespace Recorder {
         /** Cumulative per-stream counters (recorder-node StreamCounters shape:
          *  written + dropped == ingested; droppedQueue + droppedRing == dropped). */

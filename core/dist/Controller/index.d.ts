@@ -24,92 +24,27 @@ declare module "core/Controller" {
     readonly [bufferAccessor]: null;
   };
 
-  export type ActuateArg = {
-    left: AnalogChannels;
-    right: AnalogChannels;
-    settle_time?: number; // in microseconds
-    complete_time?: number; // in microseconds
-  };
-
+  export type PoseArg = { left: AnalogChannels; right: AnalogChannels };
   export type CameraName = "C" | "L" | "R";
-
-  export type MirrorStreamOp = "CREATE" | "UPDATE" | "TERMINATE";
-  export type MirrorStreamArg = {
-    op: MirrorStreamOp;
-    id: number; // host-chosen stream id, 0..N-1 (CAPACITY = 64)
-    left?: AnalogChannels; // ignored by TERMINATE
-    right?: AnalogChannels;
+  export type CaptureArg = {
+    cameras: CameraName[] | number;
+    pulseUs: number;
+    settleUs?: number;
   };
-  export type MirrorStreamDecoded = {
-    op: MirrorStreamOp;
-    id: number;
-    left: AnalogChannels;
-    right: AnalogChannels;
-  };
-
-  export type FrameArg = {
-    stream: number;
-    // Bitmask (CameraName[] or a raw number); omitted/undefined means
-    // the firmware default (CAM_L | CAM_R). "C" (center) is triggerable on
-    // the V0.1 controller board — request it explicitly.
-    cameras?: CameraName[] | number;
-    pulse?: number; // trigger pulse width, in microseconds
-    // v2.0 trigger settle HOLD (µs) — held only when this request SWITCHES the
-    // active stream (mirror moved). Omitted/0 = fire immediately (pre-v2.0).
-    settle_time?: number;
-  };
-  export type FrameDecoded = {
-    stream: number;
-    cameras: CameraName[];
-    pulse: number;
-    settle_time: number;
-  };
-  /** CMD_FRAME ACK payload: position in the per-stream FIFO (0 = next). */
-  export type FrameAccepted = { queue_position: number };
-  /** CMD_FRAME FIN payload, latched at exposure start (strobe line
-   *  asserted — rising edge of the non-isolated ExposureActive line). Timestamps are MCU microseconds, as `bigint` (uint64,
-   *  matching firmware's Global::time). */
-  export type FrameResult = {
-    stream: number;
-    /** Firmware-monotonic capture id (1-based; 0 = none). Stable frame
-     *  identity bound to the camera frame via t_exposure/timestamp; distinct
-     *  from the request `seq`. Consumed downstream by the recorder/UI. */
+  export type CaptureDecoded = { cameras: CameraName[]; pulseUs: number; settleUs: number };
+  export type CaptureAccepted = { queue_position: number };
+  export type CaptureResult = {
     frame_id: number;
     t_trigger: bigint;
     t_exposure: bigint;
-    /** Exposure-AVERAGED mirror position (per-channel round-half-up mean of the
-     *  strobe-rise and strobe-fall DAC targets) — replaces the former
-     *  start-only latched value. */
     left: AnalogChannels;
     right: AnalogChannels;
   };
-
-  // ---- v2.2.0: CMD_SCHEDULE / CMD_TRAJECTORY --------------------------------
-  // All times are MCU-clock MICROSECONDS (the SYS_TIMESTAMP / FrameResult
-  // domain). uint64 fields are `bigint` — a `number` would be truncated to 32
-  // bits by the native encoder.
-
-  /** CMD_SCHEDULE SET: one timestamped keyframe on an EXISTING stream. The
-   *  stream target becomes left/right once the MCU clock reaches `t_apply`;
-   *  with `interpolate` it ramps linearly from the previous keyframe. Late
-   *  keyframes apply at once; ones older than the last applied are dropped.
-   *  CMD_STREAM UPDATE clears the schedule. Single-phase (ACK echoes). */
-  export type ScheduleArg = {
-    stream: number;
-    t_apply: bigint;
-    interpolate?: boolean;
-    /** Raw flag bits (OR-ed with `interpolate`); 1 = INTERPOLATE. */
-    flags?: number;
-    left: AnalogChannels;
-    right: AnalogChannels;
-  };
-  export type ScheduleDecoded = {
-    stream: number;
-    flags: number;
-    interpolate: boolean;
-    t_apply: bigint;
-    left: AnalogChannels;
-    right: AnalogChannels;
+  export type ControllerState = {
+    enabled: boolean;
+    owner: number;
+    run: number;
+    lastDisarm: number;
   };
 
   export type TrajectoryOp =
@@ -198,48 +133,94 @@ declare module "core/Controller" {
    *  TrajectoryFrame, cb)`): one per marker firing, plus a run-level push
    *  (`marker: null`) with status ENDED (finite run done; cycle = cycles) or
    *  CANCELLED (system disabled). `result` is only meaningful for status OK
-   *  (`result.stream` = trajectory id, `frame_id` shared with CMD_FRAME);
+   *  (`frame_id` shared across captures);
    *  BUSY carries the missed marker's scheduled time in `result.t_trigger`. */
   export type TrajectoryFrame = {
     id: number;
     marker: number | null;
     cycle: number;
     status: TrajectoryStatus;
-    result: FrameResult;
+    result: CaptureResult;
   };
 
-  /**
-   * Protocol v2 two-phase request:
-   * `accepted` resolves on ACK (queued/applied; rejects on REJ) independently
-   * of the returned promise itself, which only resolves on FIN (or rejects on
-   * a REJ at either phase).
-   *
-   * `accepted` is only attached once the connection has confirmed v2
-   * firmware (`Device.v2Capable`, set by `verifyVersion()`) — against
-   * unconfirmed or v1 firmware, `get`/`set` fall back to resolving on ACK
-   * alone (no `accepted` property at all), matching v1's blocking behavior.
-   * Feature-detect with `"accepted" in result` if you must support both.
-   */
+  /** Capture ACK resolves accepted. FIN resolves the returned promise. */
   export type TwoPhase<Completed, Accepted = Completed> = Promise<
     PacketInstance<Completed>
   > & {
     accepted: Promise<PacketInstance<Accepted>>;
   };
 
+  export interface VisitStatus {
+    run: number;
+    active: number;
+    queued: number;
+    staged: number;
+    finished: number;
+    accepted: number;
+    fault: number;
+    nowUs: number;
+    maxSamples: number;
+    maxMarkers: number;
+    maxDurationUs: number;
+    events: number;
+    pose: number[];
+    closed: boolean;
+    stopping: boolean;
+  }
+
+  export interface VisitEvent {
+    kind: "started" | "finished" | "cancelled" | "fault" | "marker";
+    run: number;
+    visit: number;
+    marker: number | null;
+    atUs: number;
+    status: number;
+    frameId: number;
+    triggerUs: number;
+    triggerEndUs: number;
+    edges: Partial<Record<"L" | "R", { riseUs: number; fallUs: number }>>;
+    pose: number[];
+    invalidReason?: string;
+  }
+
   export const Protocol: {
     readonly Log: PacketFactory<String>;
+    readonly RejectCode: Readonly<Record<
+      "Malformed" | "Unknown" | "Disabled" | "Busy" | "Owned" | "Range" |
+      "Late" | "Full" | "Timeout" | "Stale" | "Closed", number>>;
+    readonly Limits: Readonly<Record<
+      "LEASE_US" | "LPF_HZ" | "NEUTRAL_BIAS" | "COMMON_MODE_TOLERANCE" |
+      "CAPTURE_QUEUE" | "STROBE_MARGIN_US" | "TABLES" | "TABLE_SAMPLES" |
+      "UNIFORM_SAMPLES" | "MARKERS" | "CHUNK_SAMPLES" | "UNIFORM_CHUNK_SAMPLES" |
+      "VISIT_SAMPLES" | "VISIT_CHUNK_SAMPLES" | "VISIT_MAX_DURATION_US" |
+      "VISIT_MAX_TOLERANCE_US" | "VISIT_CACHE_SAMPLES" | "VISIT_CACHE_SLOTS" |
+      "MIRROR_LEAD_US" | "VISIT_TRIGGER_GAP_US", number>>;
+    readonly Volt: {
+      readonly encode: (volt: number) => number;
+      readonly decode: (code: number) => number;
+      readonly channels: (pos: { x: number; y: number }, bias: number, dv: number) => AnalogChannels;
+    };
+    readonly Visit: {
+      readonly keyBytes: number;
+      readonly sealBytes: number;
+      control(op: number, run?: number, visit?: number, digest?: number): ArrayBuffer;
+      begin(run: number, visit: number, predecessor: number, startUs: number, duration: number,
+            tolerance: number, count: number, markers: number): ArrayBuffer;
+      data(run: number, visit: number, first: number, rows: Uint32Array): ArrayBuffer;
+      reuse(run: number, visit: number, source: number, digest: number): ArrayBuffer;
+      mark(run: number, visit: number, index: number, cameras: number, offset: number, pulse: number): ArrayBuffer;
+      digest(packets: ArrayBuffer[]): number;
+      isEvent(packet: ArrayBuffer): boolean;
+      parseEvent(packet: ArrayBuffer): VisitEvent;
+      parseStatus(packet: ArrayBuffer, op: number): VisitStatus;
+    };
     readonly System: {
       readonly Info: PacketFactory<String>;
       readonly Version: PacketFactory<FirmwareVersion> &
         Readonly<FirmwareVersion>;
       readonly Reset: PacketFactory<ResetType>;
       readonly Enable: PacketFactory<Boolean>;
-      /** Clock calibration. GET → the
-       *  MCU's uint64 MICROSECOND clock as `bigint`, stamped firmware-side
-       *  at packet parse time (same Global::time clock/units as
-       *  `FrameResult.t_trigger`/`t_exposure`). SET (arg = new counter
-       *  value, normally `0n`) resets the counter; the ACK echoes the fresh
-       *  clock. Single-phase (ACK/REJ, no FIN). Requires firmware >= v1.1. */
+      readonly State: PacketFactory<never, ControllerState>;
       readonly Timestamp: PacketFactory<BigInt>;
     };
     readonly Config: {
@@ -248,18 +229,10 @@ declare module "core/Controller" {
       readonly Bias: PacketFactory<Number>;
     };
     readonly Command: {
-      readonly Actuate: PacketFactory<ActuateArg>;
-      readonly Trigger: PacketFactory<Number>;
-      readonly MirrorStream: PacketFactory<
-        MirrorStreamArg,
-        MirrorStreamDecoded
-      >;
-      readonly Frame: PacketFactory<FrameArg, FrameDecoded>;
-      readonly FrameAccepted: PacketFactory<FrameAccepted>;
-      readonly FrameResult: PacketFactory<FrameResult>;
-      /** v2.2.0 timestamped keyframe (CMD_SCHEDULE). */
-      readonly Schedule: PacketFactory<ScheduleArg, ScheduleDecoded>;
-      /** v2.2.0 uploaded trajectory ops (CMD_TRAJECTORY SET). */
+      readonly Pose: PacketFactory<PoseArg>;
+      readonly Capture: PacketFactory<CaptureArg, CaptureDecoded>;
+      readonly CaptureAccepted: PacketFactory<CaptureAccepted>;
+      readonly CaptureResult: PacketFactory<CaptureResult>;
       readonly Trajectory: PacketFactory<TrajectoryArg, TrajectoryDecoded>;
       readonly Visit: ((packet: ArrayBuffer) => ArrayBuffer) & { readonly [propNameAccessor]: string };
       /** v2.2.0 SYN CMD_TRAJECTORY push decoder (buffer only) — pass to
@@ -272,8 +245,6 @@ declare module "core/Controller" {
     // Properties
     /** False after release() or once the link dropped (unplug, hangup). */
     readonly connected: boolean;
-    /** See verifyVersion() and TwoPhase above. Starts false. */
-    readonly v2Capable: boolean;
     /** Cumulative serial counters for the lifetime of this Device. */
     readonly stats: {
       txBytes: number;
@@ -310,36 +281,17 @@ declare module "core/Controller" {
       governor: { effectiveRateHz: number; ceilingHz: number; state: "off" | "steady" | "seeking" | "backoff" };
     };
 
-    // Two-phase overloads — see TwoPhase above. Must precede the
-    // generic fallback overloads below (TS resolves overloads in
-    // declaration order).
     set(
-      fn: typeof Protocol.Command.Actuate,
-      arg: ActuateArg | BufferLike,
-    ): TwoPhase<ActuateArg>;
-    set(
-      fn: typeof Protocol.Command.Trigger,
-      arg: number | BufferLike,
-    ): TwoPhase<number>;
-    get(
-      fn: typeof Protocol.Command.Frame,
-      arg: FrameArg | BufferLike,
-    ): TwoPhase<FrameResult, FrameAccepted>;
-
-    // v2.2.0 single-phase SETs whose decoded shape differs from the argument.
-    set(
-      fn: typeof Protocol.Command.Schedule,
-      arg: ScheduleArg | BufferLike,
-    ): Promise<PacketInstance<ScheduleDecoded>>;
+      fn: typeof Protocol.Command.Capture,
+      arg: CaptureArg | BufferLike,
+    ): TwoPhase<CaptureResult, CaptureAccepted>;
     set(
       fn: typeof Protocol.Command.Trajectory,
       arg: TrajectoryArg | BufferLike,
     ): Promise<PacketInstance<TrajectoryDecoded>>;
     set(fn: typeof Protocol.Command.Visit, arg: ArrayBuffer): Promise<ArrayBuffer>;
 
-    // Single-phase (default): resolves on ACK alone, no `.accepted` —
-    // exactly today's (pre-v2) behavior.
-    get<T>(fn: PacketFactory<T>): Promise<PacketInstance<T>>;
+    get<I, O>(fn: PacketFactory<I, O>): Promise<PacketInstance<I, O>>;
     set<T>(
       fn: PacketFactory<T>,
       arg: T | BufferLike,
@@ -349,16 +301,12 @@ declare module "core/Controller" {
      * Sequence == 0 fire-and-forget: the firmware performs the SET but sends
      * no ACK/FIN/REJ at
      * all — no promise, no pending-map entry. Intended for high-rate
-     * stream position updates (CMD_STREAM UPDATE, multi-kHz); written at
+     * pose updates (CMD_POSE, multi-kHz); written at
      * once, never behind an unanswered request. Latest-wins under
      * backpressure: a frame that cannot start on a full kernel queue is
      * dropped (counted in txSoftFail) and throws synchronously, like any
      * transport/encode failure.
      */
-    fireAndForget(
-      fn: typeof Protocol.Command.Schedule,
-      arg: ScheduleArg | BufferLike,
-    ): void;
     fireAndForget<T>(fn: PacketFactory<T>, arg: T | BufferLike): void;
 
     /**
@@ -371,6 +319,7 @@ declare module "core/Controller" {
       fn: typeof Protocol.Command.TrajectoryFrame,
       cb: ((frame: PacketInstance<never, TrajectoryFrame>) => void) | null,
     ): void;
+    onPush(fn: typeof Protocol.System.State, cb: ((state: ControllerState) => void) | null): void;
     onPush(fn: typeof Protocol.Command.Visit, cb: ((packet: ArrayBuffer) => void) | null): void;
 
     /** `cb(reason)` runs once on the JS thread if the link drops under us
@@ -383,15 +332,8 @@ declare module "core/Controller" {
      *  ACK-RTT samples, bump the soft-fail counter. */
     __testPressure(p: { outq?: number; rttMs?: number; rttCount?: number; softFail?: number }): void;
 
-    /**
-     * Fetches System.Version and sets v2Capable = (firmware.major >=
-     * this build's Protocol.System.Version.major). Never rejects on a
-     * version *mismatch* — only on a transport/REJ failure — so old
-     * firmware simply keeps v2Capable false (v1-compat: every property
-     * resolves on ACK, matching pre-v2 behavior) rather than refusing
-     * to operate.
-     */
-    verifyVersion(): Promise<FirmwareVersion & { compatible: boolean }>;
+    /** Reads and verifies the exact firmware version. */
+    verifyVersion(): Promise<FirmwareVersion>;
     release(): void;
     // Construction
     constructor(
@@ -405,7 +347,7 @@ declare module "core/Controller" {
     minor: number;
     patch: number;
   };
-  export type ResetType = "SOFT" | "HARD" | "MEMS";
+  export type ResetType = "REBOOT" | "MEMS";
   export type LogLevel = "OFF" | "ERR" | "WARN" | "INFO" | "VERB";
   export type AnalogChannels = [number, number, number, number];
   // ---- Native mirror position sink ----------
@@ -427,20 +369,8 @@ declare module "core/Controller" {
     interpolated: boolean;
   }
 
-  /**
-   * The controller's NATIVE position in-port: accepts FINAL volts off a port
-   * link's delivery
-   * thread and natively replicates the JS StreamHandle.update path — the
-   * stream-update GATE (min interval — `minIntervalUs`, default 200 µs — +
-   * dedupe), the channels() volt→DAC
-   * conversion, and the CMD_STREAM UPDATE fire-and-forget write through the
-   * device's shared write seam (one mutex — never interleaves with NAPI
-   * writes; the seam closes BEFORE the fd on device release, so post-
-   * disconnect writes are counted no-ops). Each accepted write records into
-   * a fixed 16384-sample native history ring (the mirror-history authority
-   * for NATIVELY-driven inputs). Stream lifecycle stays JS: create/TERMINATE
-   * ride `Controller.createStream` (quiesce ownership unchanged).
-   */
+  /** Native position input. Produces silent CMD_POSE writes and records
+   *  each accepted write in the native history ring. */
   export interface MirrorSink extends CoreObject<MirrorSink> {
     /** Typed volts IN port — runtime tag `"volts"`. */
     readonly pos_in: InPort<MirrorVolts>;
@@ -493,16 +423,12 @@ declare module "core/Controller" {
     }): void;
     historyLatest(): MirrorHistorySample | null;
     historyAt(tNs: bigint): MirrorHistoryAt | null;
-    historyQuery(fromNs: bigint, toNs: bigint): MirrorHistorySample[];
   }
 
-  /** Attach a native pos_in sink to a live Device's write seam. The MCU
-   *  stream (`streamId`) must already exist (JS `createStream`, ACK-backed)
-   *  and is TERMINATED by JS on close — the sink only fires UPDATEs. */
+  /** Attach a native producer to the device’s shared pose target. */
   export function createMirrorSink(
     device: Device,
     options: {
-      streamId: number;
       bias?: number;
       dv?: number;
       /** Graph node id for the link edge (default "controller"). */

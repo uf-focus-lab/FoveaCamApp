@@ -10,7 +10,7 @@ describe("authoritative passive agent runtime",()=>{
   it("discovers actual typed metadata and acknowledges validated state revisions",async()=>{
     const hub=new Hub();const s=hub.add(new ServerSession("manual-control",manualControl));let activations=0;
     s.onActivate(()=>activations++);const runtime=new AgentRuntime(hub);
-    await runtime.request({kind:"sessions"});await runtime.request({kind:"snapshot",session:s.name});expect(activations).toBe(0);
+    await runtime.request({kind:"sessions"});expect(await runtime.request({kind:"snapshot",session:s.name})).not.toHaveProperty("metadata");expect(activations).toBe(0);
     const result=await runtime.request({kind:"patch-state",session:s.name,patch:{zoom:12},revision:0}) as any;
     expect(result.state.zoom).toBe(12);expect(result.revision).toBe(1);
     await expect(runtime.request({kind:"patch-state",session:s.name,patch:{zoom:"wrong"}})).rejects.toMatchObject({code:"invalid_state"});

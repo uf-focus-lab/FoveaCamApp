@@ -9,7 +9,7 @@ vi.mock("@lib/save-path", () => ({
   SavePath: class { constructor(public namespace: string) {} },
 }));
 
-// Run the actual capture worker source with fake native image, file and reader calls.
+// Run the actual capture worker in-thread with fake native image, file and reader calls.
 const native = vi.hoisted(() => ({
   reader: {
     open: vi.fn((): object => { throw new Error("must not acquire a camera frame"); }),
@@ -26,27 +26,28 @@ const native = vi.hoisted(() => ({
   convertType: vi.fn((image: unknown, _depth: string) => image),
 }));
 
+vi.mock("node:fs", () => ({ mkdirSync: () => {} }));
+vi.mock("node:fs/promises", async (original) => ({ ...(await original()), writeFile: native.writeFile }));
 vi.mock("node:worker_threads", () => ({
+  isMainThread: true,
+  parentPort: null,
+  workerData: null,
   Worker: class {
     private handler?: (message: unknown) => void;
     private receive?: (message: unknown) => void;
-    constructor(source: string, options: { workerData: { visionEntry: string; readerPath: string } }) {
+    private readonly ready: Promise<void>;
+    constructor() {
       const port = {
         on: (_name: string, callback: (message: unknown) => void) => { this.receive = callback; },
         postMessage: (message: unknown) => queueMicrotask(() => this.handler?.(message)),
       };
-      const require = (name: string): unknown => {
-        if (name === "node:worker_threads") return { parentPort: port, workerData: options.workerData };
-        if (name === "node:fs") return { mkdirSync: () => {} };
-        if (name === "node:fs/promises") return { writeFile: native.writeFile };
-        if (name === "node:path") return { resolve: (...parts: string[]) => parts.join("/") };
-        if (name === options.workerData.visionEntry) return native;
-        if (name === options.workerData.readerPath) return native.reader;
-        throw new Error(`Unexpected worker dependency ${name}`);
-      };
-      new Function("require", source)(require);
+      this.ready = import("@orchestrator/capture-worker").then(({ runCaptureWorker }) =>
+        runCaptureWorker(port, { vision: native as never, reader: native.reader as never }));
     }
-    postMessage(message: unknown) { this.receive?.(structuredClone(message)); }
+    postMessage(message: unknown) {
+      const copy = structuredClone(message);
+      void this.ready.then(() => this.receive?.(copy));
+    }
     on(name: string, handler: (message: unknown) => void) { if (name === "message") this.handler = handler; }
     async terminate() { return 0; }
   },
@@ -227,7 +228,7 @@ describe("displayed-preview capture", () => {
     });
     const shot = (index: number) => ({
       reset: index === 0, indexed: true, stackCount: 1,
-      resource: "sensor", meta: { single: { index } },
+      stacks: [{ stream: "single", resource: "sensor", meta: { index } }],
     });
     try {
       await node.capture(shot(0), true);

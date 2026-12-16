@@ -31,6 +31,7 @@ vi.mock("@orchestrator/controller", () => ({
     stats = { txBytes: 0, rxBytes: 0, txPackets: 0, rxPackets: 0 };
     streamSnapshot = vi.fn(() => []);
     onClosed() {}
+    onDisarmed() {}
     disable = async () => {};
   },
 }));

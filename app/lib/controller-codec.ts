@@ -31,7 +31,8 @@ export function dac2volt(dac: number): number {
 
 function ch(volt: number, bias: number, dv: number): [number, number] {
   if (!Number.isFinite(volt)) throw new RangeError(`Mirror voltage must be finite (got ${volt})`);
-  const v = clamp(volt / 2, -dv, dv);
+  const rail = Math.min(dv, bias, 200 - bias);
+  const v = clamp(volt / 2, -rail, rail);
   return [volt2dac(bias + v), volt2dac(bias - v)];
 }
 
@@ -40,6 +41,8 @@ export function channels(
   bias: number,
   dv: number,
 ): [number, number, number, number] {
+  if (!Number.isFinite(bias) || bias < 0 || bias > 200 || !Number.isFinite(dv) || dv < 0)
+    throw new RangeError("Invalid mirror voltage envelope");
   const { x, y } = pos;
   return [...ch(x, bias, dv / 2), ...ch(y, bias, dv / 2)];
 }

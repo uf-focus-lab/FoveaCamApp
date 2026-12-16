@@ -27,6 +27,7 @@ import { armVisitCamera, restoreVisitCamera, snapshotVisitCamera } from "@module
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
 import { calibratedMirrorTiming, type Eye } from "@modules/multi-fovea/planner/rig";
 import { ROLLING_LIMITS } from "@modules/multi-fovea/planner/defaults";
+import { staticTourLanes } from "./helpers/static-tour-lanes";
 import { compileRigProof, joinRigFrames } from "./helpers/multi-rig-proof";
 import { earliestTrigger, type PreviousExposure } from "@modules/multi-fovea/planner/schedule";
 
@@ -45,8 +46,6 @@ async function probePort() {
   const device = new Device(port.path);
   try {
     const firmware = await device.verifyVersion();
-    if (!firmware.compatible || firmware.major !== 2 || firmware.minor < (rolling ? 6 : 5))
-      throw new Error("Incompatible controller firmware for this tour");
     if ((await device.get(Protocol.System.Enable)).valueOf()) throw new Error("Controller in use");
     const bias = Number(await device.get(Protocol.Config.Bias));
     const lpf = Number(await device.get(Protocol.Config.LPF));
@@ -178,16 +177,30 @@ function checkHandoffs(plans: PlannedVisit[], events: VisitEvent[], link: VisitT
   return joins;
 }
 
+class RigSoakJournal extends VisitJournal {
+  onReservation?: (queued: number, predecessor: number, run: number) => void;
+  readonly plans = new Map<number, PlannedVisit>();
+
+  override turn(turn: Parameters<VisitJournal["turn"]>[0]) {
+    super.turn(turn);
+    if (this.onReservation && turn.kind === "planned") this.plans.set(turn.visit, turn);
+  }
+
+  override event<T extends Parameters<VisitJournal["event"]>[0]>(event: T) {
+    super.event(event);
+    if (event.kind === "reserved" && "queued" in event && "predecessor" in event &&
+        typeof event.queued === "number" && typeof event.predecessor === "number" && event.run !== undefined)
+      this.onReservation?.(event.queued, event.predecessor, event.run);
+  }
+}
+
 async function cancelQueuedHandoff(controller: Controller, proof: ReturnType<typeof compileRigProof>,
-                                    journal: VisitJournal, rig: ReturnType<typeof compileRigProof>["rig"],
+                                    journal: RigSoakJournal, rig: ReturnType<typeof compileRigProof>["rig"],
                                     toleranceUs: number) {
   const link = controller.visitTransport();
   const stop = new AbortController();
-  const beginOpcode = 10;
-  const queueOpcode = 14;
   const events: VisitEvent[] = [];
   const plans: PlannedVisit[] = [];
-  const intervals = new Map<number, { startUs: number; endUs: number }>();
   let reservation: { active: number; queued: number; run: number } | undefined;
   function abortWhenMoving() {
     if (!reservation || !plans.some(p => p.visit === reservation!.active)) return;
@@ -196,30 +209,15 @@ async function cancelQueuedHandoff(controller: Controller, proof: ReturnType<typ
   }
   const unsubscribe = link.subscribe(packet => events.push(decodeVisitEvent(packet)));
   try {
-    const captureQueue: VisitTransport = {
-      ...link,
-      async send(request) {
-        const result = await link.send(request);
-        const requestView = new DataView(request);
-        const op = requestView.getUint8(0);
-        if (op === beginOpcode) {
-          const startUs = Number(requestView.getBigUint64(13, true));
-          intervals.set(requestView.getUint32(5, true), { startUs, endUs: startUs + requestView.getUint32(21, true) });
-        }
-        if (op === queueOpcode) {
-          // A positive queue reservation proves STOP was sent with an actual successor pending.
-          const status = new DataView(result);
-          const pending = status.getUint32(12, true);
-          const running = status.getUint32(8, true);
-          if (pending && intervals.get(pending)!.startUs < intervals.get(running)!.endUs) {
-            reservation = { active: running, queued: pending, run: status.getUint32(4, true) };
-            abortWhenMoving();
-          }
-        }
-        return result;
-      },
+    journal.onReservation = (queued, predecessor, run) => {
+      const next = journal.plans.get(queued);
+      const active = journal.plans.get(predecessor);
+      if (next && active && next.schedule.startUs < active.schedule.endUs) {
+        reservation = { active: predecessor, queued, run };
+        abortWhenMoving();
+      }
     };
-    await expect(runVisitPasses({ link: captureQueue, roster: proof.roster, predictor: new TargetPredictor(), journal,
+    await expect(runVisitPasses({ link, roster: proof.roster, predictor: new TargetPredictor(), journal,
       rig, passes: 2, toleranceUs, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(3_000)]),
       onStarted: turn => {
         plans.push(turn);
@@ -239,18 +237,19 @@ async function cancelQueuedHandoff(controller: Controller, proof: ReturnType<typ
     await sleep(120);
     console.log("Cancelled queued visit and ramped from its predecessor's held pose", { queued, released, events });
   } finally {
+    journal.onReservation = undefined;
+    journal.plans.clear();
     unsubscribe();
   }
 }
 
 async function runRolling(
-  controller: Controller, proof: ReturnType<typeof compileRigProof>, journal: VisitJournal,
+  controller: Controller, proof: ReturnType<typeof compileRigProof>, journal: RigSoakJournal,
   cams: Triple, dir: string, calibration: { kind: string },
 ) {
   const link = controller.visitTransport();
   const initial = await probeVisits(link);
   if (!initial.closed || initial.stopping) throw new Error("Controller visit engine in use");
-  if (handoff) expect(initial.directHandoff).toBe(true);
   const clock = await syncClock(controller, cams);
   const toleranceUs = 500;
   const capture = mode === "rolling-record" ? await import("./helpers/visit-recording") : null;
@@ -376,16 +375,21 @@ async function run(
   cams: Record<Eye, Camera>, dir: string,
 ) {
   const { spec, labels } = proof.tour;
-  const result: TrajectoryFrameOutcome[] = [];
+  const result: Array<TrajectoryFrameOutcome & { eye: Eye }> = [];
   const images: Evidence[] = [];
   const readers: ReturnType<typeof collect>[] = [];
   const clock = await syncClock(controller, cams);
   journal.event({ kind: "clock", clock });
-  const table = await controller.uploadTrajectory(spec);
-  table.onFrame(f => {
-    result.push(f);
-    journal.event({ kind: "trigger", ...f, hostNs: steadyNowNs() });
-  });
+  const tables = await Promise.all(staticTourLanes(spec).map(async lane => {
+    const table = await controller.uploadTrajectory(lane.spec);
+    table.onFrame(frame => {
+      const row = { ...frame, eye: lane.eye,
+        marker: frame.marker === null ? null : lane.originalMarkers[frame.marker] };
+      result.push(row);
+      journal.event({ kind: "trigger", ...row, hostNs: steadyNowNs() });
+    });
+    return table;
+  }));
   let startNs = 0n;
   try {
     for (const eye of eyes) readers.push(collect(eye, cams[eye], images));
@@ -396,16 +400,16 @@ async function run(
     await ramp(controller, origin, spec.samples[0], proof.rig);
     await sleep(40);
     startNs = steadyNowNs() + 50_000_000n;
-    journal.event({ kind: "start", trajectoryId: table.id, startNs, cycles });
-    await table.start(startNs, cycles);
+    for (const table of tables) journal.event({ kind: "start", trajectoryId: table.id, startNs, cycles });
+    await Promise.all(tables.map(table => table.start(startNs, cycles)));
     const deadline = startNs + BigInt(cycles * spec.periodUs + 600_000) * 1000n;
-    while (steadyNowNs() < deadline && !result.some(f => f.marker === null)) await sleep(5);
-    if (!result.some(f => f.status === "ENDED")) throw new Error("Missing finite end");
+    while (steadyNowNs() < deadline && result.filter(f => f.marker === null).length < 2) await sleep(5);
+    if (result.filter(f => f.status === "ENDED").length !== 2) throw new Error("Missing finite end");
     await ramp(controller, spec.samples[0], origin, proof.rig);
     await sleep(120);
   } finally {
     try {
-      await table.dispose();
+      await Promise.all(tables.map(table => table.dispose()));
     } finally {
       try { await controller.disable(); }
       finally { await Promise.all(readers.map(reader => reader.stop())); }
@@ -415,7 +419,7 @@ async function run(
   const expected = markers.flatMap(f => {
     const m = spec.markers![f.marker!];
     const dueNs = startNs + BigInt(f.cycle * spec.periodUs + m.tOffsetUs) * 1000n;
-    return f.status !== "OK" ? [] : (m.cameras as Eye[]).map(eye => ({
+    return f.status !== "OK" ? [] : [f.eye].map(eye => ({
       eye, cycle: f.cycle, marker: f.marker!, target: labels[f.marker!].targetId,
       atNs: f.tTrigger, pulseUs: m.pulseUs, lateUs: Number(f.tTrigger - dueNs) / 1000,
       strobeUs: Number(f.tExposure - f.tTrigger) / 1000,
@@ -435,8 +439,9 @@ async function run(
     lateUs: expected.map(e => e.lateUs), strobeUs: expected.map(e => e.strobeUs),
     residualUs: joins.map(j => j.association?.residualUs) });
   expect(result.at(-1)).toMatchObject({ status: "ENDED", cycle: cycles });
-  expect(markers.map(f => [f.cycle, f.marker, f.status])).toEqual(
-    Array.from({length: cycles}, (_, c) => labels.map((_, i) => [c, i, "OK"])).flat());
+  for (const lane of staticTourLanes(spec))
+    expect(markers.filter(f => f.eye === lane.eye).map(f => [f.cycle, f.marker, f.status])).toEqual(
+      Array.from({length: cycles}, (_, c) => lane.originalMarkers.map(i => [c, i, "OK"])).flat());
   expect(expected.every(e => e.lateUs >= -1 && e.lateUs < 500 && e.strobeUs >= 0 && e.strobeUs < 500)).toBe(true);
   expect(images.length).toBe(cycles * 4);
   expect(joins.every(j => j.association)).toBe(true);
@@ -452,8 +457,8 @@ it.skipIf(!serial || !mode)("validates an explicitly selected three-target rig",
   const snapshots = new Map<Camera, ReturnType<typeof snapshotVisitCamera>>();
   const dir = mkdtempSync(join(tmpdir(), "multi-tour-"));
   console.log("Private tour folder", dir);
-  const journal = new VisitJournal({ source: rolling ? "rolling" : "rig",
-    metadata: { initial, mode, strobe: rolling ? "per-eye" : "aggregate" } });
+  const journal = new RigSoakJournal({ source: rolling ? "rolling" : "rig",
+    metadata: { initial, mode, strobe: "per-eye" } });
   if (mode !== "rolling-record" && mode !== "live") journal.start(join(dir, "visits.jsonl"));
   let success = false;
   try {
@@ -477,7 +482,7 @@ it.skipIf(!serial || !mode)("validates an explicitly selected three-target rig",
     if (mode === "rolling-record" || mode === "live") snapshots.set(C, snapshotVisitCamera(C));
     const left = await arm(L), right = await arm(R);
     const proof = compileRigProof(A2V, baseline, { L: left.budget, R: right.budget }, mode === "width" ? 8_000 : 2_000);
-    validateTrajectorySpec(proof.tour.spec);
+    for (const lane of staticTourLanes(proof.tour.spec)) validateTrajectorySpec(lane.spec);
     const { labels, spec } = proof.tour;
     const budget = { peakVolts: proof.peakVolts, peakSlew: proof.peakSlew, samples: spec.samples.length,
       periodUs: spec.periodUs, markers: spec.markers, targets: labels.map(l => l.targetId) };
@@ -492,7 +497,7 @@ it.skipIf(!serial || !mode)("validates an explicitly selected three-target rig",
       const controller = new Controller(initial.port);
       try {
         await controller.ready;
-        if (!controller.terminalTrajectoryCapable || controller.trajectoryVoltageLimit < proof.peakVolts)
+        if (controller.trajectoryVoltageLimit < proof.peakVolts)
           throw new Error("Controller incompatible with calibrated tour");
         if (mode === "live") {
           for (const [cam, snap] of snapshots) {

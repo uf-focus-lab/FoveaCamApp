@@ -1,3 +1,4 @@
+import { cameraConverter } from "./support/bricks.ts";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -29,7 +30,7 @@
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/21-multi-kcf.ts
 
 import assert from "node:assert/strict";
-import { Aravis, Tracker, __origin__ } from "core";
+import { Testing, Aravis, Tracker, __origin__ } from "core";
 
 void __origin__;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -52,7 +53,7 @@ const A = Aravis as any, T = Tracker as any;
 const mat = (nums: number[], shape: number[]) =>
   Object.assign(new Float64Array(nums), { shape, channels: 1 });
 
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 assert.equal(camera?.physical_id, "Fake_1");
 const probe0 = await camera.grab(2_000_000);
@@ -178,7 +179,9 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
   const rawMulti = T.createMultiTracker(camera); // no opts: raw mode, default name
   assert.equal((rawMulti.probe() as Snapshot).name, "tracker:multi", "default name (legacy-safe)");
   assert.equal((rawMulti.probe() as Snapshot).undistorted, false, "raw mode flagged");
-  const single = T.createTracker(camera);
+  const rawSource = "test/multi/convert";
+  const retire = cameraConverter(camera, rawSource, W, H);
+  const single = T.createChainedTracker(rawSource);
   const R3 = roiAt(0.4, 0.4);
   rawMulti.arm("p", R3);
   single.arm(R3);
@@ -222,6 +225,7 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
 
   rawMulti.release();
   single.release();
+  retire();
 }
 
 {

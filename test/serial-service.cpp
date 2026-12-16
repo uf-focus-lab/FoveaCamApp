@@ -65,7 +65,7 @@ int main() {
   for(auto property:{Protocol::SYS_INFO,Protocol::SYS_VERSION,Protocol::SYS_ENABLE,Protocol::SYS_TIMESTAMP,Protocol::CFG_LOG,Protocol::CFG_LPF,Protocol::CFG_BIAS}){
     Protocol::RawPacket query(Protocol::GET,property,1);query.finalize();assert(SerialService::passiveQuery(query));
   }
-  Protocol::RawPacket capture(Protocol::GET,Protocol::CMD_FRAME,1);capture.finalize();assert(!SerialService::passiveQuery(capture));
+  Protocol::RawPacket capture(Protocol::SET,Protocol::CMD_CAPTURE,1);capture.finalize();assert(!SerialService::passiveQuery(capture));
   Protocol::RawPacket mutation(Protocol::SET,Protocol::SYS_ENABLE,1);mutation.finalize();assert(!SerialService::passiveQuery(mutation));
   std::cout<<"bounded RX partial/max frames, one handler, baseline and malformed recovery: OK\n";
 }

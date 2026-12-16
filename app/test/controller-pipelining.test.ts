@@ -16,18 +16,20 @@ const h = vi.hoisted(() => {
   const parked: Array<() => void> = [];
   const sinkGovernor: unknown[] = [];
   const ff = { failNext: false };
-  return { calls, parked, sinkGovernor, ff, lpfAck: 120 };
+  return { calls, parked, sinkGovernor, ff, lpfAck: 120, enabledAtConnect: false };
 });
 
-vi.mock("core/Controller", () => {
+vi.mock("core/Controller", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("core/Controller")>();
   class FakeDevice {
     connected = true;
-    v2Capable = true;
     stats = {};
     constructor(_path: string) {
       void _path;
     }
-    verifyVersion = vi.fn(async () => ({ major: 2, minor: 2, patch: 0, compatible: true }));
+    verifyVersion = vi.fn(async () => ({ major: 3, minor: 0, patch: 0, compatible: true }));
+    onPush = vi.fn();
+    onClosed = vi.fn();
     release = vi.fn();
     fireAndForget = vi.fn((prop: string, arg: unknown) => {
       if (h.ff.failNext) {
@@ -37,6 +39,7 @@ vi.mock("core/Controller", () => {
       h.calls.push({ method: "fireAndForget", prop, arg });
     });
     get = vi.fn((prop: string) => {
+      if (prop === "State") return Promise.resolve({ enabled: h.enabledAtConnect, owner: 0, run: 0, lastDisarm: 0 });
       h.calls.push({ method: "get", prop });
       return new Promise((resolve) => h.parked.push(() => resolve(Object(1n))));
     });
@@ -50,9 +53,11 @@ vi.mock("core/Controller", () => {
     });
   }
   const Protocol = {
-    System: { Enable: "Enable", Info: "Info", Version: "Version", Timestamp: "Timestamp" },
+    ...actual.Protocol,
+    System: {
+      State: "State", Enable: "Enable", Info: "Info", Version: "Version", Timestamp: "Timestamp" },
     Config: { Log: "Log", LPF: "LPF", Bias: "Bias" },
-    Command: { Actuate: "Actuate", Trigger: "Trigger", MirrorStream: "MirrorStream", Frame: "Frame" },
+    Command: { Pose: "Pose", Trigger: "Trigger", MirrorStream: "MirrorStream", Frame: "Frame" },
   };
   const createMirrorSink = vi.fn(() => ({
     setGovernor: (p: unknown) => h.sinkGovernor.push(p),
@@ -70,25 +75,36 @@ import {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const releaseAll = async () => {
-  while (h.parked.length) h.parked.shift()!();
-  await flush();
+  do {
+    while (h.parked.length) h.parked.shift()!();
+    await flush();
+  } while (h.parked.length);
 };
 const pose = (x: number) => ({ left: { x, y: 0 }, right: { x: 0, y: 0 } });
 
 describe("Controller request pipelining", () => {
-  it("writes the connect-time config sequence back-to-back, in wire order", async () => {
+  it("disarms an already-enabled MCU before writing configuration in one burst", async () => {
     h.calls.length = 0;
+    h.enabledAtConnect = true;
     const ctrl = new Controller({ path: "/dev/fake-pipelining" } as never);
-    await flush(); // verifyVersion resolves; the config requests go out
-    const cfg = h.calls.filter((c) => c.method === "set").map((c) => c.prop);
-    // All four are on the wire while NONE has been answered.
-    expect(cfg).toEqual(["Enable", "Bias", "LPF", "Log"]);
-    expect(h.calls[2].arg).toBe(120);
-    expect(h.parked.length).toBe(4);
-    await releaseAll();
-    await ctrl.ready;
-    expect(ctrl.enabled).toBe(false);
-    ctrl.release();
+    try {
+      await flush();
+      const sent = () => h.calls.filter(c => c.method === "set").map(c => c.prop);
+      expect(ctrl.enabled).toBe(true);
+      expect(sent()).toEqual(["Enable"]);
+      expect(h.parked).toHaveLength(1);
+      h.parked.shift()!();
+      await flush();
+      expect(sent()).toEqual(["Enable", "Bias", "LPF", "Log"]);
+      expect(h.calls.find(c => c.prop === "LPF")?.arg).toBe(120);
+      expect(h.parked).toHaveLength(3);
+      await releaseAll();
+      await ctrl.ready;
+      expect(ctrl.enabled).toBe(false);
+    } finally {
+      ctrl.release();
+      h.enabledAtConnect = false;
+    }
   });
 
   it("fails startup on an LPF acknowledgement mismatch", async () => {
@@ -124,15 +140,15 @@ describe("Controller request pipelining", () => {
     await releaseAll();
     await ctrl.ready;
     ctrl.streamMinIntervalMs = 0; // no interval gating for this probe
-    const created = ctrl.createStream(pose(0));
-    await releaseAll(); // CREATE ACK
-    const stream = await created;
+    const on = ctrl.enable();
+    await releaseAll();
+    await on;
     h.calls.length = 0;
     // Two awaited requests left PENDING (no ACK yet)...
     const pendingA = ctrl.readTimestamp();
     const pendingB = ctrl.setLogLevel("INFO");
     // ...and the stream update still goes straight out.
-    stream.update(pose(1));
+    ctrl.updatePose(pose(1));
     expect(h.calls.map((c) => c.method)).toEqual(["get", "set", "fireAndForget"]);
     await releaseAll();
     await Promise.all([pendingA, pendingB]);
@@ -145,17 +161,17 @@ describe("Controller request pipelining", () => {
     await releaseAll();
     await ctrl.ready;
     ctrl.streamMinIntervalMs = 0;
-    const created = ctrl.createStream(pose(0));
+    const on = ctrl.enable();
     await releaseAll();
-    const stream = await created;
+    await on;
     h.calls.length = 0;
     h.ff.failNext = true; // the kernel queue is full for this one write
-    expect(() => stream.update(pose(7))).not.toThrow();
+    expect(() => ctrl.updatePose(pose(7))).not.toThrow();
     expect(h.calls).toEqual([]);
     // The SAME resting pose is re-sent on the next push (dedupe re-armed).
-    stream.update(pose(7));
+    ctrl.updatePose(pose(7));
     expect(h.calls.map((c) => c.method)).toEqual(["fireAndForget"]);
-    stream.update(pose(7)); // ...and dedupes normally once it landed
+    ctrl.updatePose(pose(7)); // ...and dedupes normally once it landed
     expect(h.calls.length).toBe(1);
     ctrl.release();
   });
@@ -174,6 +190,9 @@ describe("Controller request pipelining", () => {
     await ctrl.ready;
     ctrl.streamMinIntervalMs = 0.5;
     h.sinkGovernor.length = 0;
+    const on = ctrl.enable();
+    await releaseAll();
+    await on;
     const handle = ctrl.createNativeMirrorSink(pose(0));
     await releaseAll();
     await handle;

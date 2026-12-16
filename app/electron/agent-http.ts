@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { agentContracts } from "@lib/agent/contracts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { AgentError, type AgentAdapter, type AgentConnection, type AgentEnableOptions, type AgentOperation, type AgentStatus } from "../lib/agent/types";
 import { exactHttpOrigin, type UtilityBinding, utilityHostAllowed, utilityPeerIsLoopback } from "./utility-http-access";
@@ -128,8 +129,9 @@ export class AgentHttpServer {
         }
         const parts = url.pathname.slice("/agent".length).split("/").filter(Boolean).map(decodeURIComponent);
         const method = req.method ?? "GET";
-        if (method === "GET" && parts.length === 1) return this.reply(res, 200, { version: AGENT_API_VERSION, apps: "/agent/v1/apps", instances: "/agent/v1/instances", openapi: "/agent/v1/openapi.json", executionContexts: ["main", "orchestrator"], authentication: "Authorization: Bearer <private token>", activation: "Discovery, snapshots, events and contracts are passive; launching apps and commands may acquire hardware", limits: { bodyBytes: MAX_BODY, resultBytes: MAX_RESULT, pending: 16, sse: MAX_EVENTS, deadlineMs: 10000 } });
+        if (method === "GET" && parts.length === 1) return this.reply(res, 200, { version: AGENT_API_VERSION, apps: "/agent/v1/apps", contracts: "/agent/v1/contracts", instances: "/agent/v1/instances", openapi: "/agent/v1/openapi.json", executionContexts: ["main", "orchestrator"], authentication: "Authorization: Bearer <private token>", activation: "Discovery, snapshots, events and contracts are passive; launching apps and commands may acquire hardware", limits: { bodyBytes: MAX_BODY, resultBytes: MAX_RESULT, pending: 16, sse: MAX_EVENTS, deadlineMs: 10000 } });
         if (method === "GET" && parts[1] === "openapi.json") return this.reply(res, 200, agentOpenApi);
+        if (method === "GET" && parts[1] === "contracts" && parts.length === 2) return this.reply(res, 200, agentContracts());
         if (method === "GET" && parts[1] === "apps" && parts.length === 2) return this.reply(res, 200, this.adapter.apps());
         if (method === "GET" && parts[1] === "instances" && parts.length === 2) return this.reply(res, 200, this.adapter.instances());
         if (method === "POST" && parts[1] === "apps" && parts[3] === "launch" && parts.length === 4) {
@@ -220,9 +222,10 @@ export const agentOpenApi = {
   security: [{ bearerAuth: [] }], components: { securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } }, schemas: { Operation: operationSchema } },
   paths: Object.fromEntries([
     ["/agent/v1", "get", "Discovery"], ["/agent/v1/openapi.json", "get", "OpenAPI document"],
+    ["/agent/v1/contracts", "get", "Session schemas keyed by name"],
     ["/agent/v1/apps", "get", "App catalog (passive)"], ["/agent/v1/instances", "get", "Live immutable instance ids"],
     ["/agent/v1/apps/{appId}/launch", "post", "Explicitly launch app through WindowManager"],
-    ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots and generated JSON schemas"],
+    ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}", "get", "Passive authoritative snapshot"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Validated state patch with revision acknowledgement"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with argument"],

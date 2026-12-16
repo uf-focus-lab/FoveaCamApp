@@ -4,14 +4,10 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// fovea-fw-sim: a host binary running the REAL firmware translation units — firmware/src/{Protocol,
-// Streams,Trajectory,Capture,Global,MEMS}.cpp — behind the thin HAL shim (hal.cpp /
+// fovea-fw-sim: the real firmware (every firmware/src translation unit,
+// setup() and the Firmware:: loop pieces) behind the thin HAL shim (hal.cpp /
 // shim/*.h). Owns a pty pair (prints `pty <slave-path>` on stdout; core's
-// Device opens the slave), and its main loop mirrors Firmware.cpp's exactly:
-// time.update → Streams::tick → Trajectory::tick → Capture::tick →
-// Protocol::tick → drain COBS
-// rx → handle(). The dispatch switch below is a verbatim copy of
-// Firmware.cpp's handle() (the one piece the sim replaces, per the proposal).
+// Device opens the slave).
 //
 // Control channel (stdin, line-oriented; every accepted line is ACKed with
 // `ok <line>` on stdout so a driver can sequence against it). <cam> is one of
@@ -82,10 +78,8 @@
 #include <Protocol/Protocol.h>
 
 #include "Board.h"
-#include "Capture.h"
+#include "Firmware.h"
 #include "Global.h"
-#include "Streams.h"
-#include "Trajectory.h"
 #include "Visit.h"
 #include "SerialService.h"
 
@@ -337,91 +331,20 @@ void Sim::onDacWord(uint8_t csMask, const uint8_t *bytes, size_t len) {
   Sim::emit("dac cs=%s %s", CS[csMask & 3], hex);
 }
 
-// ============================================================================
-// Firmware pump — setup() + loop() + handle(), mirroring Firmware.cpp
-// ============================================================================
-
-void handle(const Protocol::RawPacket &&packet);
-namespace Protocol {
-void tick(); // Non-blocking Actuate/Trigger completion (Protocol.cpp)
+// Sim-only observability: the MCU time a visit BEGIN or QUEUE_NEXT reached
+// the firmware, for deadline tests in fixed-tick mode.
+static void traceVisitWire(const Protocol::RawPacket &packet) {
+  if (!fixedTickUs ||
+      packet.validate() !=
+          Protocol::header(Protocol::SET, Protocol::CMD_TRAJECTORY) ||
+      packet.dataSize() < sizeof(Visit::Key))
+    return;
+  Visit::Key key;
+  std::memcpy(&key, packet.data(), sizeof(key));
+  if (key.op == Visit::BEGIN || key.op == Visit::QUEUE_NEXT)
+    Sim::emit("visit-wire %u %u %llu", unsigned(key.op), unsigned(key.visit),
+              static_cast<unsigned long long>(Global::time.now()));
 }
-
-// Verbatim from firmware/src/Firmware.cpp (the sim replaces only the pump
-// around it — keep the dispatch table an exact mirror).
-
-#define HEADER(M, P)                                                           \
-  (Protocol::header(Protocol::Method::M, Protocol::Property::P))
-
-#define CASE_GET(P)                                                            \
-  case Protocol::header(Protocol::Method::GET, Packet::P::PROPERTY):           \
-    Packet::P::GET(seq);                                                       \
-    break;
-
-// Payload-carrying GET (CMD_FRAME) — validate + inflate like CASE_SET, but
-// dispatch to the two-argument Prototype::GET overload.
-#define CASE_GET_PAYLOAD(P)                                                    \
-  case Protocol::header(Protocol::Method::GET, Packet::P::PROPERTY): {         \
-    if (Packet::P::validate(packet))                                          \
-      Packet::P::GET(seq, Packet::P::inflate(packet));                        \
-    else                                                                      \
-      Packet::P::reject(seq, "Invalid packet");                               \
-    break;                                                                    \
-  }
-
-#define CASE_SET(P)                                                            \
-  case Protocol::header(Protocol::Method::SET, Packet::P::PROPERTY): {         \
-    if (Packet::P::validate(packet))                                           \
-      Packet::P::SET(seq, Packet::P::inflate(packet));                         \
-    else                                                                       \
-      Packet::P::reject(seq, "Invalid packet");                                \
-    break;                                                                     \
-  }
-
-void handle(const Protocol::RawPacket &&packet) {
-  const auto header = packet.validate();
-  const auto &seq = packet.header().sequence;
-  if (fixedTickUs && header == HEADER(SET, CMD_TRAJECTORY) &&
-      packet.dataSize() >= sizeof(Visit::Key)) {
-    Visit::Key key;
-    std::memcpy(&key, packet.data(), sizeof(key));
-    if (key.op == Visit::BEGIN || key.op == Visit::QUEUE_NEXT)
-      Sim::emit("visit-wire %u %u %llu", unsigned(key.op), unsigned(key.visit),
-                static_cast<unsigned long long>(Global::time.now()));
-  }
-  switch (header) {
-    CASE_GET(System::Info);
-    CASE_GET(System::Version);
-    CASE_SET(System::Reset);
-    CASE_GET(System::Enable);
-    CASE_SET(System::Enable);
-    CASE_GET(System::Timestamp);
-    CASE_SET(System::Timestamp);
-    CASE_GET(Config::Log);
-    CASE_SET(Config::Log);
-    CASE_GET(Config::LPF);
-    CASE_SET(Config::LPF);
-    CASE_GET(Config::Bias);
-    CASE_SET(Config::Bias);
-    CASE_SET(Command::MirrorStream);
-    CASE_GET_PAYLOAD(Command::Frame);
-    CASE_SET(Command::Actuate);
-    CASE_SET(Command::Trigger);
-    CASE_SET(Command::Schedule);   // v2.2.0
-    CASE_SET(Command::Trajectory); // v2.2.0 (op-tagged, variable size)
-  case Protocol::INVALID: {
-    auto packet = Packet::reject("Bad packet");
-    if (COBS::tx.encode(packet))
-      TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
-    break;
-  }
-  default: {
-    auto packet = Packet::reject("Unknown packet type");
-    if (COBS::tx.encode(packet))
-      TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
-    break;
-  }
-  }
-};
 
 int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
@@ -459,22 +382,16 @@ int main(int argc, char **argv) {
 
   Sim::emit("pty %s", path);
 
-  // --- setup(): mirrors Firmware.cpp::setup() --------------------------------
   if (fixedTickUs) Sim::setManualClock(1);
-  Serial.begin(115200);
-  Board::init();
-  Board::fclk.freq(Global::lpf_frequency);
-  Capture::init();
+  setup();
   // The modelled cameras drive their strobe lines from power-up: move each
   // to its polarity's released level (HIGH = the pull-up by default).
   for (unsigned i = 0; i < CAMS; i++)
     driveIdle(i);
 
-  // --- loop(): the 5-step core mirrors Firmware.cpp::loop() verbatim; the
-  // control/strobe pumps in front are the sim's stand-in for the MCU's
-  // asynchronous surfaces (host serial ISR = stdin, pin-change ISR = injected
-  // edges). `--loop-us` throttles the whole service loop (device-saturation
-  // emulation, the serial-rate governor's future sparring partner).
+  // loop() in its Firmware pieces, with the sim's asynchronous surfaces in
+  // front (host serial = stdin, pin-change ISR = injected edges). `--loop-us`
+  // throttles the whole service loop to emulate device saturation.
   using Clock = std::chrono::steady_clock;
   const auto epoch = Clock::now();
   uint64_t lastPass = 0; // Sim::nowUs() at the previous iteration's start
@@ -493,22 +410,18 @@ int main(int argc, char **argv) {
                 static_cast<unsigned long long>(Global::time.now()));
     lastPass = pass;
     passWords[0] = passWords[1] = 0;
-    Streams::tick();
-    Trajectory::tick(); // v2.2.0: DAC playback + marker triggers
-    Capture::tick();
-    Protocol::tick();
+    Firmware::tick();
     // Catch up missed MCU ticks before accepting host packets at wall-clock time.
     const auto next = epoch + std::chrono::microseconds(pass + fixedTickUs);
-    if (!paced || Clock::now() < next) {
-      SerialService::receive(Serial, COBS::rx, [](auto packet) {
-        const uint32_t began = TrajectoryTiming::cycles();
-        Protocol::RawPacket raw(std::move(packet));
-        const bool passive = SerialService::passiveQuery(raw);
-        handle(std::move(raw));
-        TrajectoryTiming::packetHandled(began);
-        return passive || Visit::reserved();
-      }, SerialService::BOUNDED && (Trajectory::running() || !Capture::idle()));
-    }
+    if (!paced || Clock::now() < next)
+      SerialService::receive(
+          Serial, COBS::rx,
+          [](auto bytes) {
+            Protocol::RawPacket packet(std::move(bytes));
+            traceVisitWire(packet);
+            return Firmware::receive(std::move(packet));
+          },
+          SerialService::BOUNDED && Firmware::busy());
     TrajectoryTiming::serviceReport();
 
     if (countBuses && (passWords[0] || passWords[1])) {

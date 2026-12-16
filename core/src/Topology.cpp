@@ -11,6 +11,8 @@
 
 #include <Topology.h>
 
+#include "Aravis/Brick.h"
+
 #include <Pipe.h>
 #include <napi-helper.h>
 
@@ -18,9 +20,9 @@ using namespace Napi;
 
 namespace Topology {
 
-Object node(Env env, const std::string &id, const std::string &kind,
+Napi::Object node(Env env, const std::string &id, const std::string &kind,
             const std::string &transport) {
-  auto o = Object::New(env);
+  auto o = Napi::Object::New(env);
   o.Set("id", String::New(env, id));
   o.Set("kind", String::New(env, kind));
   o.Set("transport", String::New(env, transport));
@@ -29,19 +31,19 @@ Object node(Env env, const std::string &id, const std::string &kind,
   return o;
 }
 
-Object frameType(Env env, const std::string &pixelFormat,
+Napi::Object frameType(Env env, const std::string &pixelFormat,
                  const std::string &dtype) {
-  auto t = Object::New(env);
+  auto t = Napi::Object::New(env);
   t.Set("kind", String::New(env, "frame"));
   t.Set("pixelFormat", String::New(env, pixelFormat));
   t.Set("dtype", String::New(env, dtype));
   return t;
 }
 
-void addInput(Env env, Object &node, const std::string &from,
-              const std::string &port, Object type, int lossy) {
+void addInput(Env env, Napi::Object &node, const std::string &from,
+              const std::string &port, Napi::Object type, int lossy) {
   auto inputs = node.Get("inputs").As<Array>();
-  auto edge = Object::New(env);
+  auto edge = Napi::Object::New(env);
   edge.Set("from", String::New(env, from));
   edge.Set("port", String::New(env, port));
   edge.Set("type", type);
@@ -50,7 +52,7 @@ void addInput(Env env, Object &node, const std::string &from,
   inputs.Set(inputs.Length(), edge);
 }
 
-bool decoratePipe(Env env, Object &node, const std::string &pipeId) {
+bool decoratePipe(Env env, Napi::Object &node, const std::string &pipeId) {
   auto &hub = Pipe::PipeHub::instance();
   if (hub.sink(pipeId) == nullptr)
     return false;
@@ -59,7 +61,7 @@ bool decoratePipe(Env env, Object &node, const std::string &pipeId) {
   node.Set("transport", String::New(env, "pipe"));
   node.Set("epoch", Number::New(env, static_cast<double>(pub.epoch())));
   node.Set("output", frameType(env, spec.pixelFormat, spec.dtype));
-  auto pipe = Object::New(env);
+  auto pipe = Napi::Object::New(env);
   pipe.Set("consumers", Number::New(env, static_cast<double>(pub.consumers())));
   pipe.Set("bytesTotal",
            Number::New(env, static_cast<double>(pub.bytesTotal())));
@@ -76,31 +78,16 @@ Value report(const CallbackInfo &info) {
   try {
     auto rows = Array::New(env);
     std::set<std::string> seen;
-    Arv::appendConverterReports(env, rows, seen);
-    Arv::appendUndistortReports(env, rows, seen);
-    Arv::appendFoveaReports(env, rows, seen);
-    Arv::appendScaleReports(env, rows, seen);
-    Arv::appendFlipReports(env, rows, seen);
-    Arv::appendStereoReports(env, rows, seen);
-    Arv::appendHeatmapReports(env, rows, seen);
-    Arv::appendCompositeReports(env, rows, seen);
-    Arv::appendRawReports(env, rows, seen);
-    Arv::appendRaw12pReports(env, rows, seen);
-    Arv::appendCompressReports(env, rows, seen);
-    Arv::appendPairReports(env, rows, seen);
+    Arv::Bricks::appendReports(env, rows, seen);
     PortPipe::appendLinkReports(env, rows); // native port links (edges-only)
     auto &hub = Pipe::PipeHub::instance();
-    auto probes = hub.probeAll(); // publisher (offer-side) meters, keyed by id
     for (const auto &entry : hub.list()) {
       if (seen.count(entry.id))
         continue;
       auto row = node(env, entry.id, "pipe", "pipe");
       decoratePipe(env, row, entry.id);
-      for (const auto &[id, snapshot] : probes)
-        if (id == entry.id) {
-          row.Set("stats", Arv::meterSnapshotToJs(env, snapshot));
-          break;
-        }
+      const auto &pub = hub.publisher(entry.id);
+      row.Set("stats", Arv::meterSnapshotToJs(env, pub.probe()));
       rows.Set(rows.Length(), row);
     }
     return rows;

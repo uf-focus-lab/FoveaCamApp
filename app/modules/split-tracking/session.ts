@@ -122,7 +122,7 @@ export default function splitTrackingSession(
   return defineResourceSession("split-tracking", splitTracking, (s) => {
     let triple: CalibratedTriple | null = null;
     let posInput: PositionInput | null = null;
-    let lastActuateMs = 0;
+    const lastActuateMs = 0;
 
     // Capture + recording over the leased triple (calibrate-extrinsic port).
     let captureHelper: CaptureHelper | null = null;
@@ -478,9 +478,6 @@ export default function splitTrackingSession(
       // pushes on each accepted result, the ticker holds + publishes telemetry.
       posInput = controllerNode().openPosition("split-tracking", {
         initial: { left: { ...volt.L }, right: { ...volt.R } },
-        onApplied: (_v, actuateMs) => {
-          lastActuateMs = actuateMs;
-        },
       });
       scope.defer(() => {
         void posInput?.close(); // terminate the MCU stream + disable-iff-we-enabled

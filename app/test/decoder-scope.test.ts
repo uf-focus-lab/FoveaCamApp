@@ -2,13 +2,14 @@ import { setImmediate as turn } from "node:timers/promises";
 import { effectScope } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { defineContract } from "@lib/orchestrator/protocol";
-import type { DecoderEyes } from "@lib/decoder-transport";
+import { createDecoderEyePacker, createDecoderEyeMerger, type DecoderEyes } from "@lib/decoder-transport";
 import type { RingReadout } from "@lib/ring-code";
 import { Hub, ServerSession } from "@orchestrator/runtime";
 
 const name = "mirror-link";
 const empty: DecoderEyes = { L: null, R: null };
 const contract = defineContract({
+  streams: { ring: { packer: createDecoderEyePacker, merger: createDecoderEyeMerger } },
   state: {}, telemetry: { ready: false, ring: empty }, frames: [] as const, commands: {},
 });
 const partial = defineContract({

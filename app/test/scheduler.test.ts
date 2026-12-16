@@ -1,156 +1,105 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  RoundRobinFrameScheduler,
-  type FrameRequest,
-  type FrameRequestPromise,
-} from "@orchestrator/scheduler";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Protocol, type CaptureArg } from "core/Controller";
+import { CaptureScheduler } from "@orchestrator/scheduler";
 import type { FrameOutcome } from "@orchestrator/controller";
 
-class Deferred<T> {
-  promise: Promise<T>;
-  resolve!: (value: T) => void;
-  reject!: (error: unknown) => void;
-
-  constructor() {
-    this.promise = new Promise<T>((resolve, reject) => {
-      this.resolve = resolve;
-      this.reject = reject;
-    });
-  }
-}
-
-class FakeRequester {
-  calls: Array<{
-    request: FrameRequest;
-    accepted: Deferred<unknown>;
-    finished: Deferred<FrameOutcome>;
+function requester() {
+  const requests: Array<{
+    input: CaptureArg;
+    ack(): void;
+    fin(): void;
+    reject(error: unknown): void;
   }> = [];
-
-  frame(request: FrameRequest): FrameRequestPromise {
-    const accepted = new Deferred<unknown>();
-    const finished = new Deferred<FrameOutcome>();
-    this.calls.push({ request, accepted, finished });
-    return Object.assign(finished.promise, { accepted: accepted.promise });
+  function capture(input: CaptureArg) {
+    let ack!: () => void;
+    let fin!: (value: FrameOutcome) => void;
+    let reject!: (error: unknown) => void;
+    const accepted = new Promise<void>(resolve => { ack = resolve; });
+    const completed = new Promise<FrameOutcome>((resolve, fail) => { fin = resolve; reject = fail; });
+    requests.push({
+      input, ack, reject,
+      fin: () => fin({
+        frameId: requests.length,
+        tTrigger: 1n, tExposure: 2n,
+        left: { x: 0, y: 0 }, right: { x: 0, y: 0 },
+      }),
+    });
+    return Object.assign(completed, { accepted });
   }
+  return { capture, requests };
 }
 
-const outcome = (stream: number): FrameOutcome => ({
-  stream,
-  tTrigger: 1n,
-  tExposure: 2n,
-  left: { x: stream, y: 0 },
-  right: { x: stream, y: 0 },
-});
+describe("CaptureScheduler", () => {
+  afterEach(() => vi.useRealTimers());
 
-async function flush(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
-describe("RoundRobinFrameScheduler", () => {
-  it("keeps at most K requests in flight and rotates fairly", async () => {
-    const requester = new FakeRequester();
-    const scheduler = new RoundRobinFrameScheduler({
-      requester,
-      targets: [0, 1, 2, 3].map((stream) => ({ stream })),
-      maxInFlight: 2,
-      acceptedTimeoutMs: 0,
-      completionTimeoutMs: 0,
-    });
-
+  it("keeps one capture in flight through FIN and uses the newest target for the next capture", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { capture, requests } = requester();
+    const scheduler = new CaptureScheduler({ capture });
+    scheduler.setTarget({ cameras: ["L", "R"], pulseUs: 2000, settleUs: 1000, minIntervalMs: 10 });
     scheduler.start();
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([0, 1]);
-    expect(scheduler.activeRequestCount).toBe(2);
-
-    requester.calls[0].finished.resolve(outcome(0));
-    await flush();
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([0, 1, 2]);
-
-    requester.calls[1].finished.resolve(outcome(1));
-    await flush();
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([0, 1, 2, 3]);
-    expect(scheduler.activeRequestCount).toBe(2);
+    expect(requests).toHaveLength(1);
+    requests[0].ack();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(requests).toHaveLength(1);
+    scheduler.setTarget({ cameras: ["C"], pulseUs: 1000, minIntervalMs: 5 });
+    requests[0].fin();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].input).toEqual({ cameras: ["C"], pulseUs: 1000, settleUs: undefined });
+    scheduler.stop();
   });
 
-  it("honors per-stream pacing without starving other streams", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    const requester = new FakeRequester();
-    const scheduler = new RoundRobinFrameScheduler({
-      requester,
-      targets: [0, 1, 2].map((stream) => ({ stream })),
-      maxInFlight: 1,
-      defaultMinIntervalMs: 10,
-      acceptedTimeoutMs: 0,
-      completionTimeoutMs: 0,
-      now: () => Date.now(),
-    });
-
-    scheduler.start();
-    for (let i = 0; i < 3; i++) {
-      requester.calls[i].finished.resolve(outcome(requester.calls[i].request.stream));
-      await flush();
-    }
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([0, 1, 2]);
-
-    await vi.advanceTimersByTimeAsync(9);
-    expect(requester.calls).toHaveLength(3);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([0, 1, 2, 0]);
-    vi.useRealTimers();
-  });
-
-  it("tolerates duplicate REJ storms and requeues instead of surfacing an error", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    const requester = new FakeRequester();
-    const onError = vi.fn();
-    const onReject = vi.fn();
-    const scheduler = new RoundRobinFrameScheduler({
-      requester,
-      targets: [{ stream: 7 }],
-      maxInFlight: 1,
-      retryDelayMs: 5,
-      acceptedTimeoutMs: 0,
-      completionTimeoutMs: 0,
-      now: () => Date.now(),
-      onReject,
-      onError,
-    });
-
-    scheduler.start();
-    requester.calls[0].accepted.reject(new Error("duplicate stream pending"));
-    await flush();
-    expect(onReject).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(5);
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([7, 7]);
-    vi.useRealTimers();
-  });
-
-  it("times out slow FINs and requeues the stream", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    const requester = new FakeRequester();
+  it("treats a firmware Timeout code as a timeout independently of its message", async () => {
+    const { capture, requests } = requester();
     const onTimeout = vi.fn();
-    const scheduler = new RoundRobinFrameScheduler({
-      requester,
-      targets: [{ stream: 2 }],
-      maxInFlight: 1,
-      retryDelayMs: 1,
-      acceptedTimeoutMs: 0,
-      completionTimeoutMs: 10,
-      now: () => Date.now(),
-      onTimeout,
-    });
-
+    const onReject = vi.fn();
+    const scheduler = new CaptureScheduler({ capture, onTimeout, onReject });
+    scheduler.setTarget({ cameras: ["R"], pulseUs: 20, minIntervalMs: 1 });
     scheduler.start();
-    requester.calls[0].accepted.resolve(undefined);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(onTimeout).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(requester.calls.map((c) => c.request.stream)).toEqual([2, 2]);
-    vi.useRealTimers();
+    requests[0].ack();
+    requests[0].reject(Object.assign(new Error("alternate wording"), { code: Protocol.RejectCode.Timeout }));
+    await Promise.resolve();
+    expect(onTimeout).toHaveBeenCalledOnce();
+    expect(onReject).not.toHaveBeenCalled();
+    scheduler.stop();
+  });
+
+  it("reports a late FIN without retrying or restoring cameras before the old capture drains", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { capture, requests } = requester();
+    const onTimeout = vi.fn();
+    const scheduler = new CaptureScheduler({ capture, onTimeout, completionTimeoutMs: 20 });
+    scheduler.setTarget({ cameras: ["L"], pulseUs: 2000, settleUs: 1000, minIntervalMs: 1 });
+    scheduler.start();
+    requests[0].ack();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onTimeout).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+
+    const restored = vi.fn();
+    const drained = scheduler.stop().then(restored);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(restored).not.toHaveBeenCalled();
+    requests[0].fin();
+    await drained;
+    expect(restored).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("ignores late replies after stopping", async () => {
+    const { capture, requests } = requester();
+    const onAccepted = vi.fn();
+    const onFrame = vi.fn();
+    const scheduler = new CaptureScheduler({ capture, onFrame, onAccepted });
+    scheduler.setTarget({ cameras: ["L"], pulseUs: 50, minIntervalMs: 1 });
+    scheduler.start();
+    const stop = scheduler.stop();
+    requests[0].ack();
+    requests[0].fin();
+    await stop;
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(onFrame).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
   });
 });

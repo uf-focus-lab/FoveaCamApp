@@ -9,18 +9,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Defined INSIDE the factory: `vi.mock` is hoisted above the file body, so it
 // cannot close over top-level declarations.
-vi.mock("core/Controller", () => {
+vi.mock("core/Controller", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("core/Controller")>();
   class FakeDevice {
     connected = true;
-    v2Capable = true;
     stats = {};
     constructor(_path: string) {
       void _path;
     }
     verifyVersion = vi.fn(async () => {});
+    onPush = vi.fn();
+    onClosed = vi.fn();
     release = vi.fn();
     fireAndForget = vi.fn();
     get = vi.fn(async (prop: string) => {
+      if (prop === "State") return Promise.resolve({ enabled: false, owner: 0, run: 0, lastDisarm: 0 });
       // System.Timestamp decodes to a frozen BigInt wrapper object (the
       // native PacketInstance shape) — readTimestamp() unwraps it via
       // .valueOf() into the primitive µs bigint.
@@ -28,7 +31,7 @@ vi.mock("core/Controller", () => {
       return undefined;
     });
     set = vi.fn(async (prop: string) => {
-      if (prop === "Actuate")
+      if (prop === "Pose")
         return { left: [0, 0, 0, 0], right: [0, 0, 0, 0], complete_time: 0 };
       if (prop === "Bias") return 200; // setBias reads a numeric DAC value back
       if (prop === "LPF") return 120;
@@ -37,7 +40,9 @@ vi.mock("core/Controller", () => {
     });
   }
   const Protocol = {
+    ...actual.Protocol,
     System: {
+      State: "State",
       Enable: "Enable",
       Info: "Info",
       Version: "Version",
@@ -45,7 +50,7 @@ vi.mock("core/Controller", () => {
     },
     Config: { Log: "Log", LPF: "LPF", Bias: "Bias" },
     Command: {
-      Actuate: "Actuate",
+      Pose: "Pose",
       Trigger: "Trigger",
       MirrorStream: "MirrorStream",
       Frame: "Frame",
@@ -87,23 +92,17 @@ describe("Controller serial WRITE meter", () => {
     const afterInit = packets();
     expect(afterInit).toBeGreaterThan(0); // the init config writes were counted
 
-    await ctrl.actuate({ left: { x: 1, y: 1 }, right: { x: 2, y: 2 } });
     await ctrl.enable();
+    await ctrl.actuate({ left: { x: 1, y: 1 }, right: { x: 2, y: 2 } });
     expect(packets()).toBe(afterInit + 2); // one actuate packet + one enable packet
   });
 
   it("counts the fire-and-forget stream update hot path", async () => {
     ctrl = new Controller({ path: PORT } as never);
     await ctrl.ready;
-    const stream = await ctrl.createStream({
-      left: { x: 0, y: 0 },
-      right: { x: 0, y: 0 },
-    });
-    const before = packets(); // includes the CREATE packet
-    // Real 2 ms delay clears the 1 ms per-stream min-interval gate so the
-    // update actually sends (gate suppression is covered separately).
-    await new Promise((r) => setTimeout(r, 2));
-    stream.update({ left: { x: 3, y: 3 }, right: { x: 4, y: 4 } });
+    await ctrl.enable();
+    const before = packets();
+    ctrl.updatePose({ left: { x: 3, y: 3 }, right: { x: 4, y: 4 } });
     expect(packets()).toBe(before + 1);
   });
 

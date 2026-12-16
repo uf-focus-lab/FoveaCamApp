@@ -59,9 +59,7 @@ using SymbolRegistry = Isolated<Napi::Reference<Napi::Symbol>>;
 
 static SymbolRegistry bufferAccessor;
 static SymbolRegistry propNameAccessor;
-// Cached decoders for CMD_FRAME's asymmetric ACK/FIN payloads (FrameAccepted
-// / FrameResult), set once in Command::Init and used by DeviceObject::send
-// to override the request-encoder factory when decoding responses.
+// Capture responses have distinct ACK and FIN payloads.
 static Isolated<Napi::Reference<Napi::Function>> frameAcceptedFactory;
 static Isolated<Napi::Reference<Napi::Function>> frameResultFactory;
 
@@ -238,31 +236,10 @@ static FN(Uint16Packet) {
   return inject(info, Number::New(env, value), value);
 }
 
-// uint32 payloads — Command::Trigger's wire shape is `Microseconds duration`
-// (uint32, lib/Protocol/Packet.h:94/110). It MUST be registered through
-// Uint32Packet, not Uint16: the firmware's exact-size FixedSizePacket::inflate
-// REJects a mismatched-width payload, so a 2-byte encoding never actuates.
-static FN(Uint32Packet) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Uint32>");
-  uint32_t value;
-  if (arg.IsNumber()) {
-    const auto v = arg.As<Napi::Number>().DoubleValue();
-    JS_ASSERT(v >= 0 && v <= 0xFFFFFFFF && v == std::floor(v), RangeError,
-              "Number out of range for uint32 value", env.Undefined());
-    value = static_cast<uint32_t>(v);
-  } else if (isBufferLike(arg)) {
-    bufferView(arg) >> value;
-  } else {
-    JS_THROW(TypeError, "Argument must be a number or buffer like",
-             env.Undefined());
-  }
-  return inject(info, Number::New(env, value), value);
-}
-
 // uint64 payloads decode/encode as JS BigInt (input: a BigInt or a
 // safe-integer Number; convert<uint64_t> rejects anything else). Used by System::Timestamp: the
 // MCU's µs clock is a wire uint64 that must round-trip losslessly, like
-// FrameResult's t_trigger/t_exposure.
+// CaptureResult's t_trigger/t_exposure.
 static FN(Uint64Packet) {
   EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Uint64>");
   uint64_t value;
@@ -312,6 +289,21 @@ static FN(VersionPacket) {
   return inject(info, object, version);
 }
 
+static FN(StatePacket) {
+  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<State>");
+  Packet::System::State state{};
+  try {
+    bufferView(arg) >> state;
+  }
+  JS_EXCEPT(env.Undefined())
+  auto object = Napi::Object::New(env);
+  object.Set("enabled", Boolean::New(env, state.enabled != 0));
+  object.Set("owner", Number::New(env, state.owner));
+  object.Set("run", Number::New(env, state.run));
+  object.Set("lastDisarm", Number::New(env, state.lastDisarm));
+  return inject(info, object, state);
+}
+
 static void VersionPacketStaticProps(Napi::Function &fn) {
   fn.Set("major", Number::New(fn.Env(), Protocol::Version::Major));
   fn.Set("minor", Number::New(fn.Env(), Protocol::Version::Minor));
@@ -329,11 +321,7 @@ static Napi::Object Init(Napi::Env env) {
               env, "System::Reset"));
   obj.Set("Enable",
           factory<Property::SYS_ENABLE, BooleanPacket>(env, "System::Enable"));
-  // Clock-calibration property (unified-time proposal, Rulings 4): GET reads
-  // the MCU's parse-time-stamped uint64 µs clock as a BigInt; SET resets the
-  // counter (payload = new counter value, normally 0n) and the ACK echoes the
-  // fresh clock. Single-phase — request shape == response shape, so this one
-  // factory decodes both directions.
+  obj.Set("State", factory<Property::SYS_STATE, StatePacket>(env, "System::State"));
   obj.Set("Timestamp", factory<Property::SYS_TIMESTAMP, Uint64Packet>(
                            env, "System::Timestamp"));
   obj.Freeze();
@@ -423,22 +411,19 @@ inline Napi::Array cameraMaskToArray(Napi::Env env, uint8_t mask) {
   return arr;
 }
 
-static FN(ActuatePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Actuate>");
-  Packet::Command::Actuate command = {.settle_time = 0};
+static FN(PosePacket) {
+  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Pose>");
+  Packet::Command::Pose command{};
   if (isBufferLike(arg)) {
-    bufferView(arg) >> command;
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
     try {
+      bufferView(arg) >> command;
+    }
+    JS_EXCEPT(env.Undefined())
+  } else if (arg.IsObject() && !arg.IsNull()) {
+    try {
+      const auto &obj = arg.As<Napi::Object>();
       assignMirrorPosition(obj.Get("left"), command.left);
       assignMirrorPosition(obj.Get("right"), command.right);
-      if (obj.Has("settle_time"))
-        command.settle_time =
-            convert<Packet::Command::Microseconds>(obj.Get("settle_time"));
-      if (obj.Has("complete_time"))
-        command.complete_time =
-            convert<Packet::Command::Microseconds>(obj.Get("complete_time"));
     }
     JS_EXCEPT(env.Undefined())
   } else {
@@ -448,68 +433,28 @@ static FN(ActuatePacket) {
   auto object = Napi::Object::New(env);
   object.Set("left", mirrorPositionToArray(env, command.left));
   object.Set("right", mirrorPositionToArray(env, command.right));
-  object.Set("settle_time", Number::New(env, command.settle_time));
-  object.Set("complete_time", Number::New(env, command.complete_time));
   return inject(info, object, command);
 }
 
-// CMD_STREAM: create/update/terminate a named mirror-position target.
-// Single-phase (ACK echoes the same shape back, no FIN).
-static FN(MirrorStreamPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<MirrorStream>");
-  Packet::Command::MirrorStream command{};
-  if (isBufferLike(arg)) {
-    bufferView(arg) >> command;
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      std::string op_name;
-      propertyMap(obj, "op", op_name, false);
-      command.op = convert<Packet::Command::MirrorStream::Op>(op_name);
-      propertyMap(obj, "id", command.id, false);
-      if (obj.Has("left"))
-        assignMirrorPosition(obj.Get("left"), command.left);
-      if (obj.Has("right"))
-        assignMirrorPosition(obj.Get("right"), command.right);
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
-  }
-  auto object = Napi::Object::New(env);
-  object.Set("op", String::New(env, convert<std::string>(command.op)));
-  object.Set("id", Number::New(env, command.id));
-  object.Set("left", mirrorPositionToArray(env, command.left));
-  object.Set("right", mirrorPositionToArray(env, command.right));
-  return inject(info, object, command);
-}
-
-// CMD_FRAME GET request payload (stream/cameras/pulse). Two-phase: ACK
-// carries FrameAccepted, FIN carries FrameResult (both decoded via their own
+// CMD_CAPTURE SET: ACK
+// carries CaptureAccepted, FIN carries CaptureResult (both decoded via their own
 // factories below, NOT this one — see DeviceObject::send).
-static FN(FramePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Frame>");
-  Packet::Command::Frame command{};
+static FN(CapturePacket) {
+  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Capture>");
+  Packet::Command::Capture command{};
   if (isBufferLike(arg)) {
-    bufferView(arg) >> command;
+    try {
+      bufferView(arg) >> command;
+    }
+    JS_EXCEPT(env.Undefined())
   } else if (arg.IsObject() && !arg.IsNull()) {
     const auto &obj = arg.As<Napi::Object>();
     try {
-      propertyMap(obj, "stream", command.stream, false);
-      command.cameras =
-          obj.Has("cameras") ? parseCameraMask(obj.Get("cameras")) : 0;
-      command.pulse =
-          obj.Has("pulse")
-              ? convert<Packet::Command::Microseconds>(obj.Get("pulse"))
-              : 0;
-      // v2.0 trigger settle hold (µs) — held only on a stream switch, MCU
-      // side (Capture.cpp). Absent/0 reproduces the pre-v2.0 wire byte-for-
-      // byte once both ends are rebuilt (mirrors ActuatePacket's settle_time).
-      command.settle_time =
-          obj.Has("settle_time")
-              ? convert<Packet::Command::Microseconds>(obj.Get("settle_time"))
-              : 0;
+      command.cameras = parseCameraMask(obj.Get("cameras"));
+      if (command.cameras == 0 || command.cameras > 7)
+        throw JS::RangeError(env, "Capture cameras must select C, L or R");
+      command.pulse = convert<uint32_t>(obj.Get("pulseUs"));
+      if (obj.Has("settleUs")) command.settle = convert<uint32_t>(obj.Get("settleUs"));
     }
     JS_EXCEPT(env.Undefined())
   } else {
@@ -517,19 +462,21 @@ static FN(FramePacket) {
              env.Undefined());
   }
   auto object = Napi::Object::New(env);
-  object.Set("stream", Number::New(env, command.stream));
   object.Set("cameras", cameraMaskToArray(env, command.cameras));
-  object.Set("pulse", Number::New(env, command.pulse));
-  object.Set("settle_time", Number::New(env, command.settle_time));
+  object.Set("pulseUs", Number::New(env, command.pulse));
+  object.Set("settleUs", Number::New(env, command.settle));
   return inject(info, object, command);
 }
 
-// CMD_FRAME ACK payload: queue position (0 = about to start now).
-static FN(FrameAcceptedPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<FrameAccepted>");
-  Packet::Command::FrameAccepted result{};
+// CMD_CAPTURE ACK payload: queue position (0 = about to start now).
+static FN(CaptureAcceptedPacket) {
+  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<CaptureAccepted>");
+  Packet::Command::CaptureAccepted result{};
   if (isBufferLike(arg)) {
-    bufferView(arg) >> result;
+    try {
+      bufferView(arg) >> result;
+    }
+    JS_EXCEPT(env.Undefined())
   } else if (arg.IsObject() && !arg.IsNull()) {
     const auto &obj = arg.As<Napi::Object>();
     try {
@@ -545,18 +492,20 @@ static FN(FrameAcceptedPacket) {
   return inject(info, object, result);
 }
 
-// CMD_FRAME FIN payload: latched at exposure start. Timestamps are BigInt
+// CMD_CAPTURE FIN payload: latched at exposure start. Timestamps are BigInt
 // (uint64 µs, matching Global::time on the firmware side).
-static FN(FrameResultPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<FrameResult>");
-  Packet::Command::FrameResult result{};
+static FN(CaptureResultPacket) {
+  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<CaptureResult>");
+  Packet::Command::CaptureResult result{};
   if (isBufferLike(arg)) {
-    bufferView(arg) >> result;
+    try {
+      bufferView(arg) >> result;
+    }
+    JS_EXCEPT(env.Undefined())
   } else if (arg.IsObject() && !arg.IsNull()) {
     const auto &obj = arg.As<Napi::Object>();
     try {
-      propertyMap(obj, "stream", result.stream, false);
-      propertyMap(obj, "frame_id", result.frame_id);
+      if (obj.Has("frame_id")) result.frame_id = convert<uint32_t>(obj.Get("frame_id"));
       if (obj.Has("t_trigger"))
         result.t_trigger =
             convert<Packet::Command::Timestamp>(obj.Get("t_trigger"));
@@ -574,7 +523,6 @@ static FN(FrameResultPacket) {
              env.Undefined());
   }
   auto object = Napi::Object::New(env);
-  object.Set("stream", Number::New(env, result.stream));
   object.Set("frame_id", Number::New(env, result.frame_id));
   object.Set("t_trigger", convert(env, result.t_trigger));
   object.Set("t_exposure", convert(env, result.t_exposure));
@@ -582,9 +530,6 @@ static FN(FrameResultPacket) {
   object.Set("right", mirrorPositionToArray(env, result.right));
   return inject(info, object, result);
 }
-
-// ---- v2.2.0: CMD_SCHEDULE / CMD_TRAJECTORY ---------------------------------
-// spec: docs/spec/controller/serial-protocol.md#schedule, #trajectory
 
 // Reads `key` off `obj` by value (never a reference into a packed wire
 // struct). Missing/undefined -> `fallback`, or a TypeError when required.
@@ -600,52 +545,14 @@ inline T readField(const Napi::Object &obj, const char *key,
 }
 
 inline Napi::Object frameResultToObject(
-    Napi::Env env, const Packet::Command::FrameResult &result) {
+    Napi::Env env, const Packet::Command::CaptureResult &result) {
   auto object = Napi::Object::New(env);
-  object.Set("stream", Number::New(env, result.stream));
   object.Set("frame_id", Number::New(env, result.frame_id));
   object.Set("t_trigger", convert(env, result.t_trigger));
   object.Set("t_exposure", convert(env, result.t_exposure));
   object.Set("left", mirrorPositionToArray(env, result.left));
   object.Set("right", mirrorPositionToArray(env, result.right));
   return object;
-}
-
-// CMD_SCHEDULE: one timestamped keyframe on an existing stream. Single-phase
-// (the ACK echoes the same shape). `t_apply` is MCU µs — a BigInt or a
-// safe-integer Number.
-static FN(SchedulePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Schedule>");
-  using Packet::Command::Schedule;
-  Schedule command{};
-  if (isBufferLike(arg)) {
-    bufferView(arg) >> command;
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      command.stream = readField<uint8_t>(obj, "stream");
-      command.t_apply = readField<Packet::Command::Timestamp>(obj, "t_apply");
-      uint8_t flags = readField<uint8_t>(obj, "flags", uint8_t(0));
-      if (readField<bool>(obj, "interpolate", false))
-        flags |= Schedule::INTERPOLATE;
-      command.flags = flags;
-      assignMirrorPosition(obj.Get("left"), command.left);
-      assignMirrorPosition(obj.Get("right"), command.right);
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
-  }
-  auto object = Napi::Object::New(env);
-  object.Set("stream", Number::New(env, command.stream));
-  object.Set("flags", Number::New(env, command.flags));
-  object.Set("interpolate", Napi::Boolean::New(
-                                env, command.flags & Schedule::INTERPOLATE));
-  object.Set("t_apply", convert(env, command.t_apply));
-  object.Set("left", mirrorPositionToArray(env, command.left));
-  object.Set("right", mirrorPositionToArray(env, command.right));
-  return inject(info, object, command);
 }
 
 using TrajectoryOp = Packet::Command::Trajectory::Op;
@@ -725,7 +632,8 @@ static FN(TrajectoryPacket) {
           flags |= C::Trajectory::STEP;
         if (readField<bool>(obj, "left_only", false)) flags |= C::Trajectory::LEFT_ONLY;
         if (readField<bool>(obj, "right_only", false)) flags |= C::Trajectory::RIGHT_ONLY;
-        if ((flags & C::Trajectory::LEFT_ONLY) && (flags & C::Trajectory::RIGHT_ONLY))
+        const auto eye = flags & (C::Trajectory::LEFT_ONLY | C::Trajectory::RIGHT_ONLY);
+        if (eye != C::Trajectory::LEFT_ONLY && eye != C::Trajectory::RIGHT_ONLY)
           throw JS::TypeError(env, "Choose exactly one trajectory eye");
         b.flags = flags;
         appendBytes(bytes, b);
@@ -931,25 +839,14 @@ static FN(VisitPacket) {
 
 static Napi::Object Init(Napi::Env env) {
   auto obj = Napi::Object::New(env);
-  obj.Set("Actuate", factory<Property::CMD_ACTUATE, ActuatePacket>(
-                         env, "Command::Actuate"));
-  obj.Set("Trigger", factory<Property::CMD_TRIGGER, Uint32Packet>(
-                         env, "Command::Trigger"));
-  obj.Set("MirrorStream", factory<Property::CMD_STREAM, MirrorStreamPacket>(
-                              env, "Command::MirrorStream"));
-  auto frame =
-      factory<Property::CMD_FRAME, FramePacket>(env, "Command::Frame");
-  auto frameAccepted = factory<Property::CMD_FRAME, FrameAcceptedPacket>(
-      env, "Command::FrameAccepted");
-  auto frameResult = factory<Property::CMD_FRAME, FrameResultPacket>(
-      env, "Command::FrameResult");
-  obj.Set("Frame", frame);
-  obj.Set("FrameAccepted", frameAccepted);
-  obj.Set("FrameResult", frameResult);
-  // v2.2.0 (single-phase SETs; TrajectoryFrame is the SYN push decoder for
-  // Device.onPush).
-  obj.Set("Schedule", factory<Property::CMD_SCHEDULE, SchedulePacket>(
-                          env, "Command::Schedule"));
+  obj.Set("Pose", factory<Property::CMD_POSE, PosePacket>(env, "Command::Pose"));
+  obj.Set("Capture", factory<Property::CMD_CAPTURE, CapturePacket>(env, "Command::Capture"));
+  auto frameAccepted = factory<Property::CMD_CAPTURE, CaptureAcceptedPacket>(
+      env, "Command::CaptureAccepted");
+  auto frameResult = factory<Property::CMD_CAPTURE, CaptureResultPacket>(
+      env, "Command::CaptureResult");
+  obj.Set("CaptureAccepted", frameAccepted);
+  obj.Set("CaptureResult", frameResult);
   obj.Set("Trajectory", factory<Property::CMD_TRAJECTORY, TrajectoryPacket>(
                             env, "Command::Trajectory"));
   obj.Set("Visit", factory<Property::CMD_TRAJECTORY, VisitPacket>(
@@ -957,8 +854,8 @@ static Napi::Object Init(Napi::Env env) {
   obj.Set("TrajectoryFrame",
           factory<Property::CMD_TRAJECTORY, TrajectoryFramePacket>(
               env, "Command::TrajectoryFrame"));
-  // DeviceObject::send substitutes these for CMD_FRAME's ACK/FIN decode,
-  // since (unlike Actuate/Trigger/MirrorStream) its response shapes differ
+  // DeviceObject::send substitutes these for CMD_CAPTURE's ACK/FIN decode,
+  // because its response shapes differ
   // from the request shape.
   frameAcceptedFactory.get(env) = Napi::Persistent(frameAccepted);
   frameResultFactory.get(env) = Napi::Persistent(frameResult);
@@ -967,18 +864,10 @@ static Napi::Object Init(Napi::Env env) {
 };
 }; // namespace Command
 
-// Protocol v2 two-phase properties: ACK resolves `.accepted`, FIN resolves
-// the terminal value. Deliberately narrower than a blanket "everything
-// but CMD_*" — CMD_STREAM is protocol-level single-phase (ACK/REJ only, no
-// FIN ever sent); treating it as
-// two-phase here would leave every CMD_STREAM request's pending-map entry
-// stuck until the connection closes, since no FIN would ever arrive to erase
-// it. Gated additionally per-device by `DeviceObject::v2_capable` —
-// this only says which properties *could* be two-phase on v2 firmware, not
-// whether *this* connection has confirmed it's talking to v2 firmware.
-static inline bool isTwoPhase(Property p) {
-  return p == Property::CMD_ACTUATE || p == Property::CMD_TRIGGER ||
-        p == Property::CMD_FRAME;
+#include "VisitCodec.h"
+
+static bool isTwoPhase(Property property) {
+  return property == Property::CMD_CAPTURE;
 }
 
 class PendingRequest : public Shared<PendingRequest> {
@@ -1003,10 +892,10 @@ public:
   // a first-response latch (rx thread only — single reader thread).
   int64_t sentNs = 0;
   bool rttRecorded = false;
-  // Decodes the ACK payload; for everything except CMD_FRAME this is the
+  // Decodes the ACK payload; for everything except CMD_CAPTURE this is the
   // same function as fin_factory (the request shape IS the response shape —
-  // see Command::ActuatePacket/MirrorStreamPacket). CMD_FRAME's ACK
-  // (FrameAccepted) and FIN (FrameResult) shapes differ, so DeviceObject::
+  // see Command::ActuatePacket/MirrorStreamPacket). CMD_CAPTURE's ACK
+  // (CaptureAccepted) and FIN (CaptureResult) shapes differ, so DeviceObject::
   // send supplies two distinct factories for it.
   Napi::Reference<Napi::Function> ack_factory;
   Napi::Reference<Napi::Function> fin_factory;
@@ -1350,18 +1239,16 @@ struct SerialWriteSeam : Shared<SerialWriteSeam> {
       (void)flushTailLocked();
   }
 
-  // One CMD_STREAM UPDATE (seq 0, fire-and-forget). Returns false when the
+  // One CMD_POSE (seq 0, fire-and-forget). Returns false when the
   // seam is closed or the frame was dropped (counted).
-  bool writeMirrorUpdate(uint8_t id, const uint16_t chL[4],
+  bool writePose(const uint16_t chL[4],
                          const uint16_t chR[4]) {
-    ::Packet::Command::MirrorStream cmd{};
-    cmd.op = ::Packet::Command::MirrorStream::UPDATE;
-    cmd.id = id;
+    ::Packet::Command::Pose cmd{};
     for (int i = 0; i < 4; i++) {
       cmd.left.ch[i] = chL[i];
       cmd.right.ch[i] = chR[i];
     }
-    Protocol::RawPacket packet(Method::SET, Property::CMD_STREAM, 0);
+    Protocol::RawPacket packet(Method::SET, Property::CMD_POSE, 0);
     packet.setData(reinterpret_cast<const uint8_t *>(&cmd), sizeof(cmd));
     const WriteResult r = send(packet, Policy::LatestWins);
     return r == WriteResult::Written || r == WriteResult::Queued;
@@ -1406,7 +1293,6 @@ public:
     return DefineClass(env, "Protocol",
                        {
                            INSTANCE_GETTER(DeviceObject, connected),     //
-                           INSTANCE_GETTER(DeviceObject, v2Capable),     //
                            INSTANCE_GETTER(DeviceObject, stats),         //
                            INSTANCE_METHOD(DeviceObject, get),           //
                            INSTANCE_METHOD(DeviceObject, set),           //
@@ -1497,16 +1383,8 @@ public:
       });
     }
     if (fd >= 0) {
-      // Release exclusive access before closing (macOS/BSD)
-#ifdef TIOCNXCL
-      ioctl(fd, TIOCNXCL);
-#endif
-#ifdef _WIN32
       std::scoped_lock lk(seam_->mtx);
       SerialClose(fd);
-#else
-      ::close(fd);
-#endif
     }
   }
 
@@ -1558,16 +1436,7 @@ private:
     return 0;
   }
 
-  // Safe-by-default: stays
-  // false — meaning every property, including CMD_ACTUATE/TRIGGER/FRAME,
-  // resolves on ACK exactly like v1 firmware always behaved — until
-  // verifyVersion() confirms firmware major >= Protocol::Version::Major.
-  // Without this, a rebuilt (v2) host talking to old (v1) firmware would
-  // hang forever awaiting a FIN the firmware never sends.
-  bool v2_capable = false;
-
   GET(connected) { return Napi::Boolean::New(env, !flag_term && !lost_); }
-  GET(v2Capable) { return Napi::Boolean::New(env, v2_capable); }
   GET(stats) {
     auto obj = Napi::Object::New(env);
     obj.Set("txBytes", Napi::Number::New(env, seam_->txBytes.load()));
@@ -1733,11 +1602,17 @@ private:
               pr->ResolveAck(payload);
             } else if (method == Method::FIN && property == pr->property) {
               pr->ResolveFin(payload);
-            } else if (method == Method::REJ) {
-              // REJ packets always have a string payload
-              auto reason =
-                  std::string((char *)payload.Data(), payload.ByteLength());
-              pr->Reject(Napi::Error::New(pr->env, reason).Value());
+            } else if (method == Method::REJ && property == pr->property) {
+              const auto *bytes = packet.data();
+              if (packet.dataSize() < 1) {
+                pr->Reject(Napi::Error::New(env, "Malformed controller rejection").Value());
+              } else {
+                const std::string reason(reinterpret_cast<const char *>(bytes + 1),
+                                         packet.dataSize() - 1);
+                auto error = Napi::Error::New(env, reason).Value();
+                error.Set("code", Number::New(env, bytes[0]));
+                pr->Reject(error);
+              }
             } else {
               pr->Reject(
                   Napi::Error::New(pr->env,
@@ -1947,21 +1822,19 @@ private:
       JS_THROW(Error, "No free request sequence (65535 requests in flight)",
                env.Null());
     try {
-      // CMD_FRAME's ACK (FrameAccepted) and FIN (FrameResult) payloads
+      // CMD_CAPTURE's ACK (CaptureAccepted) and FIN (CaptureResult) payloads
       // differ in shape from each other and from the request `factory`
       // (Command::Frame) — substitute the dedicated decoders cached by
       // Command::Init. Every other property's ACK/FIN (if any) echoes the
       // request shape, so `factory` decodes both.
       auto ackFactory = factory;
       auto finFactory = factory;
-      if (property == Property::CMD_FRAME) {
+      if (property == Property::CMD_CAPTURE) {
         ackFactory = frameAcceptedFactory.get(env).Value();
         finFactory = frameResultFactory.get(env).Value();
       }
-      // Register the pending request before writing. V2 firmware can ACK+FIN
-      // a zero-settle ACTUATE quickly enough that a write-first order drops
-      // the response as "unmatched" on the rx thread.
-      bool two_phase = isTwoPhase(property) && v2_capable;
+      // Register before writing so a fast response can find the request.
+      bool two_phase = isTwoPhase(property);
       auto pr = PendingRequest::create(env, sequence, property, two_phase,
                                        ackFactory, finFactory);
       auto completed = pr->CompletedPromise();
@@ -1981,11 +1854,9 @@ private:
       pr->sentNs = seamSteadyNs(); // ACK-RTT sample start (Part 1)
       pending.ref()->set(sequence, pr);
       notePendingChanged(); // fairness reserve bookkeeping (Part 2)
-      VERBOSE("trace tx seq=%u %s:%s two_phase=%d v2_capable=%d", sequence,
-              convert<std::string>(Protocol::method(packet.header().header))
-                  .c_str(),
-              convert<std::string>(property).c_str(), two_phase ? 1 : 0,
-              v2_capable ? 1 : 0);
+      VERBOSE("trace tx seq=%u %s:%s two_phase=%d", sequence,
+              convert<std::string>(Protocol::method(packet.header().header)).c_str(),
+              convert<std::string>(property).c_str(), two_phase ? 1 : 0);
       // RELIABLE policy: a full kernel queue QUEUES the frame in the seam
       // tail (drained by the rx thread on POLLOUT) instead of failing the
       // request. Only a hard fd error / closed seam / tail overflow drops →
@@ -2016,24 +1887,12 @@ private:
 
   FN(get) {
     auto env = info.Env();
-    if (info.Length() < 1)
-      JS_THROW(TypeError, "Device::get expects at least one argument",
-               env.Undefined());
+    if (info.Length() != 1)
+      JS_THROW(TypeError, "Device::get expects one factory", env.Undefined());
     const auto &factory = info[0].As<Napi::Function>();
     const auto property = getProperty(factory);
     const auto sequence = this->sequence();
     Protocol::RawPacket packet(Method::GET, property, sequence);
-    if (info.Length() > 1) {
-      // Most GETs are payload-less reads; CMD_FRAME's GET is a request
-      // carrying {stream, cameras, pulse} — same optional-payload shape as
-      // set() below.
-      auto buffer = getBuffer(factory.Call({info[1]}));
-      if (!isBufferLike(buffer))
-        JS_THROW(TypeError,
-                 "Packet factory must return an array buffer like object",
-                 env.Undefined());
-      packet.setData(bufferView(buffer));
-    }
     return send(sequence, property, factory, packet);
   }
 
@@ -2059,7 +1918,7 @@ private:
 
   // Protocol::Sequence == 0 fire-and-forget: the firmware performs the SET but
   // sends no ACK/FIN/REJ at all —
-  // used for high-rate stream position updates (CMD_STREAM UPDATE, multi-kHz
+  // used for high-rate stream position updates (CMD_POSE, multi-kHz
   // — see STREAM_MIN_UPDATE_INTERVAL_MS). No pending-map entry, no promise,
   // and nothing to wait for: it is written immediately, never behind an
   // unanswered request. A write failure throws synchronously.
@@ -2080,8 +1939,7 @@ private:
       packet.setData(bufferView(buffer));
     }
     try {
-      VERBOSE("trace tx seq=0 SET:%s two_phase=0 v2_capable=%d",
-              convert<std::string>(property).c_str(), v2_capable ? 1 : 0);
+      VERBOSE("trace tx seq=0 SET:%s", convert<std::string>(property).c_str());
       // LATEST-WINS policy: Dropped = the frame never started (framing
       // intact) → throws; Queued = tailed, completes on the next write /
       // rx-thread POLLOUT drain (fire-and-forget: success).
@@ -2100,51 +1958,37 @@ private:
     return env.Undefined();
   }
 
-  // Fetches SYS_VERSION and
-  // sets v2_capable = (firmware.major >= Protocol::Version::Major). Until
-  // this resolves (or if it's never called), v2_capable stays false and
-  // every property behaves single-phase — safe against v1 firmware, just
-  // not two-phase-accurate against v2 firmware. Returns the decoded version
-  // plus the `compatible` verdict; never rejects on a *version mismatch*
-  // (only on a transport/REJ failure), a "recommended"-style fallback over an
-  // outright refusal.
   FN(verifyVersion) {
     auto env = info.Env();
     const auto sequence = this->sequence();
     Protocol::RawPacket packet(Method::GET, Property::SYS_VERSION, sequence);
-    // Identity decoder: read the raw ACK payload as Packet::System::Version
-    // directly below, no need to round-trip through the JS-facing
-    // Protocol.System.Version factory for an internal-only check.
-    auto identity = Napi::Function::New(
+    auto decode = Napi::Function::New(
         env, [](const Napi::CallbackInfo &info) -> Napi::Value {
-          return info[0];
-        });
-    auto value = send(sequence, Property::SYS_VERSION, identity, packet);
-    if (!value.IsPromise())
-      return value; // send() already threw/returned null on failure
-    // The version promise can outlive the caller's last Device reference.
-    // Keep its wrapper alive through the fulfillment callback.
-    auto onFulfilled = Napi::Function::New(
-        env, [device = Napi::Persistent(info.This().As<Napi::Object>())](
-                 const Napi::CallbackInfo &info) -> Napi::Value {
           auto env = info.Env();
-          auto buffer = info[0].As<Napi::ArrayBuffer>();
-          if (buffer.ByteLength() < sizeof(Packet::System::Version))
-            throw JS::Error(env, "Malformed System::Version response");
-          auto version = *reinterpret_cast<const Packet::System::Version *>(
-              buffer.Data());
-          bool compatible = version.major >= Protocol::Version::Major;
-          DeviceObject::Unwrap(device.Value())->v2_capable = compatible;
-          auto result = Napi::Object::New(env);
-          result.Set("major", Napi::Number::New(env, version.major));
-          result.Set("minor", Napi::Number::New(env, version.minor));
-          result.Set("patch", Napi::Number::New(env, version.patch));
-          result.Set("compatible", Napi::Boolean::New(env, compatible));
-          return result;
+          try {
+            Packet::System::Version version{};
+            bufferView(info[0]) >> version;
+            if (version.major != Protocol::Version::Major ||
+                version.minor != Protocol::Version::Minor ||
+                version.patch != Protocol::Version::Patch) {
+              throw JS::Error(env, "Controller firmware " +
+                  std::to_string(version.major) + "." +
+                  std::to_string(version.minor) + "." +
+                  std::to_string(version.patch) +
+                  " is incompatible. Flash firmware " +
+                  std::to_string(Protocol::Version::Major) + "." +
+                  std::to_string(Protocol::Version::Minor) + "." +
+                  std::to_string(Protocol::Version::Patch) + ".");
+            }
+            auto result = Napi::Object::New(env);
+            result.Set("major", version.major);
+            result.Set("minor", version.minor);
+            result.Set("patch", version.patch);
+            return result;
+          }
+          JS_EXCEPT(env.Undefined())
         });
-    auto promise = value.As<Napi::Promise>();
-    return promise.Get("then").As<Napi::Function>().Call(promise,
-                                                          {onFulfilled});
+    return send(sequence, Property::SYS_VERSION, decode, packet);
   }
 
   // v2.2.0: onPush(factory, callback | null) — subscribe to the MCU's
@@ -2209,19 +2053,9 @@ private:
 // delivery thread and performs, natively, exactly what the JS
 // StreamHandle.update path did: the stream-update GATE (min interval —
 // GovernorParams::minIntervalUs, JS STREAM_MIN_UPDATE_INTERVAL_MS parity — +
-// dedupe on the input volts), volt→DAC conversion (the @lib/controller-codec
-// `channels()` math, ported verbatim), and the CMD_STREAM UPDATE
-// fire-and-forget write through the shared SerialWriteSeam. Each ACCEPTED
-// write also records the PREDICTED volts (the same DAC round-trip
-// `predictVolts` applies) into a fixed-size history ring — the native
-// mirror-history for natively-driven inputs, with `mirrorAt`-parity
-// interpolation (historyAt) + latest/range queries for JS consumers
-// (homography feeder, volt telemetry).
-//
-// Stream lifecycle stays JS: the session/controller-node CREATEs the MCU
-// stream (ACK-backed) and TERMINATEs it on close/unbind — this sink only
-// fires UPDATEs, so the quiesce order holds identically. A closed
-// seam (device destroyed / disconnected) turns writes into counted no-ops.
+// dedupe on the input volts), shared volt→DAC conversion, and a silent
+// CMD_POSE write through the serial seam. Accepted writes are recorded in
+// the native history ring for voltage telemetry and homography lookup.
 // =====================================================================
 
 namespace MirrorSinkMath {
@@ -2237,11 +2071,8 @@ inline uint16_t volt2dac(double volt) {
 }
 inline double dac2volt(double dac) { return 200.0 * dac / 65535.0; }
 inline void chPair(double volt, double bias, double dv, uint16_t out[2]) {
-  double v = volt / 2.0;
-  if (v < -dv)
-    v = -dv;
-  if (v > dv)
-    v = dv;
+  const double rail = std::min({dv, bias, 200.0 - bias});
+  const double v = std::clamp(volt / 2.0, -rail, rail);
   out[0] = volt2dac(bias + v);
   out[1] = volt2dac(bias - v);
 }
@@ -2252,6 +2083,38 @@ inline void channels(double x, double y, double bias, double dv,
   chPair(y, bias, dv / 2.0, out + 2);
 }
 } // namespace MirrorSinkMath
+
+static Napi::Object voltCodec(Napi::Env env) {
+  auto codec = Napi::Object::New(env);
+  codec.Set("encode", Napi::Function::New(env, [](const Napi::CallbackInfo &info) {
+    const double volts = info[0].ToNumber().DoubleValue();
+    if (!std::isfinite(volts))
+      throw Napi::RangeError::New(info.Env(), "Mirror voltage must be finite");
+    return Number::New(info.Env(), MirrorSinkMath::volt2dac(volts));
+  }));
+  codec.Set("decode", Napi::Function::New(env, [](const Napi::CallbackInfo &info) {
+    return Number::New(info.Env(), MirrorSinkMath::dac2volt(info[0].ToNumber().DoubleValue()));
+  }));
+  codec.Set("channels", Napi::Function::New(env, [](const Napi::CallbackInfo &info) {
+    auto env = info.Env();
+    const auto pos = info[0].As<Napi::Object>();
+    const double x = pos.Get("x").ToNumber().DoubleValue();
+    const double y = pos.Get("y").ToNumber().DoubleValue();
+    const double bias = info[1].ToNumber().DoubleValue();
+    const double dv = info[2].ToNumber().DoubleValue();
+    if (!std::isfinite(x) || !std::isfinite(y) ||
+        !std::isfinite(bias) || bias < 0 || bias > 200 ||
+        !std::isfinite(dv) || dv < 0)
+      throw Napi::RangeError::New(env, "Invalid mirror position or voltage envelope");
+    Packet::Command::MirrorPosition result{};
+    uint16_t channels[4];
+    MirrorSinkMath::channels(x, y, bias, dv, channels);
+    std::memcpy(&result, channels, sizeof(result));
+    return Command::mirrorPositionToArray(env, result);
+  }));
+  codec.Freeze();
+  return codec;
+}
 
 static int64_t sinkSteadyNs() {
   using namespace std::chrono;
@@ -2289,7 +2152,7 @@ struct GovernorParams {
   // every later frame) when it becomes "pending", so UPDATEs written after
   // it cannot delay it or its response (full-duplex) — while
   // deferring them froze the mirror for up to maxDeferMs behind every
-  // two-phase CMD_FRAME awaiting its FIN (trigger-sync capture keeps one in
+  // two-phase CMD_CAPTURE awaiting its FIN (trigger-sync capture keeps one in
   // flight almost continuously). Kept settable for bench A/B comparison.
   int64_t fairnessMs = 0;
   int64_t maxDeferMs = 100;  // deferral cap (a timed-out request can't starve)
@@ -2303,7 +2166,6 @@ struct MirrorSink : Shared<MirrorSink> {
   static constexpr size_t kHistoryCapacity = 16384;
 
   SerialWriteSeam::Ptr seam;
-  uint8_t streamId = 0;
   double bias = 90.0, dv = 170.0;
   std::string nodeId;
   PortPipe::InPort::Ptr port; // pos_in (created lazily by the NAPI accessor)
@@ -2396,6 +2258,7 @@ struct MirrorSink : Shared<MirrorSink> {
 
   // Gate + history state (one mutex — held for a few compares per push).
   std::mutex mtx;
+  bool stopped = false;
   bool hasLast = false;
   double lastLx = 0, lastLy = 0, lastRx = 0, lastRy = 0; // input volts (dedupe)
   int64_t lastSentNs = 0;
@@ -2441,43 +2304,41 @@ struct MirrorSink : Shared<MirrorSink> {
       }
     }
     uint16_t chL[4], chR[4];
-    {
-      std::scoped_lock lk(mtx);
-      evalGovernor(now); // lazy AIMD evaluation at the stats cadence
-      if (hasLast && v->lx == lastLx && v->ly == lastLy && v->rx == lastRx &&
-          v->ry == lastRy) {
-        deduped.fetch_add(1, std::memory_order_relaxed);
-        return;
-      }
-      // Effective emission interval: the minIntervalUs floor, opened up to
-      // the governor's discovered rate (governor off = exactly the fixed gate).
-      const int64_t floorNs = gov.minIntervalUs * 1'000;
-      const int64_t minIntervalNs =
-          gov.enabled
-              ? std::max(floorNs,
-                         static_cast<int64_t>(1e9 / std::max(1.0, effRateHz_)))
-              : floorNs;
-      if (hasLast && now - lastSentNs < minIntervalNs) {
-        throttled.fetch_add(1, std::memory_order_relaxed);
-        return;
-      }
-      lastLx = v->lx;
-      lastLy = v->ly;
-      lastRx = v->rx;
-      lastRy = v->ry;
-      lastSentNs = now;
-      hasLast = true;
+    std::scoped_lock lk(mtx);
+    if (stopped) return;
+    evalGovernor(now); // lazy AIMD evaluation at the stats cadence
+    if (hasLast && v->lx == lastLx && v->ly == lastLy && v->rx == lastRx &&
+        v->ry == lastRy) {
+      deduped.fetch_add(1, std::memory_order_relaxed);
+      return;
     }
+    // Effective emission interval: the minIntervalUs floor, opened up to
+    // the governor's discovered rate (governor off = exactly the fixed gate).
+    const int64_t floorNs = gov.minIntervalUs * 1'000;
+    const int64_t minIntervalNs =
+        gov.enabled
+            ? std::max(floorNs,
+                       static_cast<int64_t>(1e9 / std::max(1.0, effRateHz_)))
+            : floorNs;
+    if (hasLast && now - lastSentNs < minIntervalNs) {
+      throttled.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    lastLx = v->lx;
+    lastLy = v->ly;
+    lastRx = v->rx;
+    lastRy = v->ry;
+    lastSentNs = now;
+    hasLast = true;
     MirrorSinkMath::channels(v->lx, v->ly, bias, dv, chL);
     MirrorSinkMath::channels(v->rx, v->ry, bias, dv, chR);
-    // The serial write happens OUTSIDE the gate mutex (only the seam mutex
-    // serializes the fd) — a slow write never blocks a probe.
-    if (!seam->writeMirrorUpdate(streamId, chL, chR)) {
+    // Keep the gate locked until the nonblocking write returns so sink release
+    // cannot race with a queued pose.
+    if (!seam->writePose(chL, chR)) {
       errors.fetch_add(1, std::memory_order_relaxed);
       // The pose never reached the wire (latest-wins drop): forget it for
       // DEDUPE (NaN never compares equal) so a resting target is re-sent on
       // the next push; lastSentNs stays, so the min-interval paces the retry.
-      std::scoped_lock lk(mtx);
       lastLx = lastLy = lastRx = lastRy = std::numeric_limits<double>::quiet_NaN();
       return;
     }
@@ -2489,7 +2350,6 @@ struct MirrorSink : Shared<MirrorSink> {
     smp.ly = MirrorSinkMath::dac2volt(static_cast<double>(chL[2]) - chL[3]);
     smp.rx = MirrorSinkMath::dac2volt(static_cast<double>(chR[0]) - chR[1]);
     smp.ry = MirrorSinkMath::dac2volt(static_cast<double>(chR[2]) - chR[3]);
-    std::scoped_lock lk(mtx);
     ring[head] = smp;
     head = (head + 1) % kHistoryCapacity;
     if (count < kHistoryCapacity)
@@ -2563,16 +2423,6 @@ struct MirrorSink : Shared<MirrorSink> {
     return true;
   }
 
-  std::vector<Sample> historyQuery(int64_t fromNs, int64_t toNs) {
-    std::scoped_lock lk(mtx);
-    std::vector<Sample> out;
-    for (size_t i = 0; i < count; i++) {
-      const Sample &smp = at(i);
-      if (smp.tNs >= fromNs && smp.tNs <= toNs)
-        out.push_back(smp);
-    }
-    return out;
-  }
 };
 
 static Napi::Object sampleToJs(Napi::Env env, const MirrorSink::Sample &s) {
@@ -2603,7 +2453,6 @@ public:
             INSTANCE_METHOD(MirrorSinkObject, setGovernor),
             INSTANCE_METHOD(MirrorSinkObject, historyLatest),
             INSTANCE_METHOD(MirrorSinkObject, historyAt),
-            INSTANCE_METHOD(MirrorSinkObject, historyQuery),
             Napi::InstanceWrap<MirrorSinkObject>::template InstanceAccessor<
                 &MirrorSinkObject::get_pos_in>("pos_in", napi_enumerable),
         });
@@ -2618,6 +2467,9 @@ public:
     // effective rate after the sink is gone.
     try {
       const auto &c = self->core();
+      std::scoped_lock lk(c->mtx);
+      c->stopped = true;
+      c->port.reset();
       c->seam->govState.store(-1, std::memory_order_release);
       c->seam->govEffectiveRateHz.store(0, std::memory_order_release);
     } catch (...) {
@@ -2765,20 +2617,6 @@ public:
     JS_EXCEPT(env.Undefined())
   }
 
-  FN(historyQuery) {
-    auto env = info.Env();
-    try {
-      const int64_t from = convert<int64_t>(info[0]);
-      const int64_t to = convert<int64_t>(info[1]);
-      const auto rows = core()->historyQuery(from, to);
-      auto arr = Napi::Array::New(env, rows.size());
-      for (size_t i = 0; i < rows.size(); i++)
-        arr.Set(static_cast<uint32_t>(i), sampleToJs(env, rows[i]));
-      return arr;
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
   GET(pos_in) {
     auto env = info.Env();
     try {
@@ -2822,16 +2660,12 @@ static FN(createMirrorSink) {
     auto o = info[1].As<Napi::Object>();
     auto sink = MirrorSink::create();
     sink->seam = dev->writeSeam();
-    const double sid = o.Get("streamId").ToNumber().DoubleValue();
-    if (!(sid >= 0 && sid < 256) || sid != std::floor(sid))
-      throw std::invalid_argument(
-          "createMirrorSink: `streamId` must be an integer 0..255");
-    sink->streamId = static_cast<uint8_t>(sid);
     if (o.Has("bias") && o.Get("bias").IsNumber())
       sink->bias = o.Get("bias").As<Napi::Number>().DoubleValue();
     if (o.Has("dv") && o.Get("dv").IsNumber())
       sink->dv = o.Get("dv").As<Napi::Number>().DoubleValue();
-    if (!std::isfinite(sink->bias) || !std::isfinite(sink->dv))
+    if (!std::isfinite(sink->bias) || sink->bias < 0 || sink->bias > 200 ||
+        !std::isfinite(sink->dv) || sink->dv < 0)
       throw std::invalid_argument(
           "createMirrorSink: `bias` and `dv` must be finite");
     sink->nodeId = o.Has("nodeId") && o.Get("nodeId").IsString()
@@ -2885,6 +2719,45 @@ void exportControllerModule(Napi::Env env, Napi::Object &exports) {
   Protocol.Set("System", System::Init(env));
   Protocol.Set("Config", Config::Init(env));
   Protocol.Set("Command", Command::Init(env));
+  Protocol.Set("Volt", voltCodec(env));
+  Protocol.Set("Visit", visitCodec(env));
+  auto limits = Napi::Object::New(env);
+  limits.Set("LEASE_US", ::Protocol::Limits::LEASE_US);
+  limits.Set("LPF_HZ", ::Protocol::Limits::LPF_HZ);
+  limits.Set("NEUTRAL_BIAS", ::Protocol::Limits::NEUTRAL_BIAS);
+  limits.Set("COMMON_MODE_TOLERANCE", ::Protocol::Limits::COMMON_MODE_TOLERANCE);
+  limits.Set("CAPTURE_QUEUE", ::Protocol::Limits::CAPTURE_QUEUE);
+  limits.Set("STROBE_MARGIN_US", ::Protocol::Limits::STROBE_MARGIN_US);
+  limits.Set("TABLES", ::Protocol::Limits::TABLES);
+  limits.Set("TABLE_SAMPLES", ::Protocol::Limits::TABLE_SAMPLES);
+  limits.Set("UNIFORM_SAMPLES", ::Protocol::Limits::UNIFORM_SAMPLES);
+  limits.Set("MARKERS", ::Protocol::Limits::MARKERS);
+  limits.Set("CHUNK_SAMPLES", ::Protocol::Limits::CHUNK_SAMPLES);
+  limits.Set("UNIFORM_CHUNK_SAMPLES", ::Protocol::Limits::UNIFORM_CHUNK_SAMPLES);
+  limits.Set("VISIT_SAMPLES", ::Protocol::Limits::VISIT_SAMPLES);
+  limits.Set("VISIT_CHUNK_SAMPLES", ::Protocol::Limits::VISIT_CHUNK_SAMPLES);
+  limits.Set("VISIT_MAX_DURATION_US", ::Protocol::Limits::VISIT_MAX_DURATION_US);
+  limits.Set("VISIT_MAX_TOLERANCE_US", ::Protocol::Limits::VISIT_MAX_TOLERANCE_US);
+  limits.Set("VISIT_CACHE_SAMPLES", ::Protocol::Limits::VISIT_CACHE_SAMPLES);
+  limits.Set("VISIT_CACHE_SLOTS", ::Protocol::Limits::VISIT_CACHE_SLOTS);
+  limits.Set("MIRROR_LEAD_US", ::Protocol::Limits::MIRROR_LEAD_US);
+  limits.Set("VISIT_TRIGGER_GAP_US", ::Protocol::Limits::VISIT_TRIGGER_GAP_US);
+  limits.Freeze();
+  Protocol.Set("Limits", limits);
+  auto rejects = Napi::Object::New(env);
+  rejects.Set("Malformed", static_cast<uint8_t>(::Protocol::RejectCode::Malformed));
+  rejects.Set("Unknown", static_cast<uint8_t>(::Protocol::RejectCode::Unknown));
+  rejects.Set("Disabled", static_cast<uint8_t>(::Protocol::RejectCode::Disabled));
+  rejects.Set("Busy", static_cast<uint8_t>(::Protocol::RejectCode::Busy));
+  rejects.Set("Owned", static_cast<uint8_t>(::Protocol::RejectCode::Owned));
+  rejects.Set("Range", static_cast<uint8_t>(::Protocol::RejectCode::Range));
+  rejects.Set("Late", static_cast<uint8_t>(::Protocol::RejectCode::Late));
+  rejects.Set("Full", static_cast<uint8_t>(::Protocol::RejectCode::Full));
+  rejects.Set("Timeout", static_cast<uint8_t>(::Protocol::RejectCode::Timeout));
+  rejects.Set("Stale", static_cast<uint8_t>(::Protocol::RejectCode::Stale));
+  rejects.Set("Closed", static_cast<uint8_t>(::Protocol::RejectCode::Closed));
+  rejects.Freeze();
+  Protocol.Set("RejectCode", rejects);
   Protocol.Freeze();
   exports.Set("Protocol", Protocol);
   // Native mirror position sink (native-compose-controller.md).

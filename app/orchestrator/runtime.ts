@@ -38,11 +38,10 @@ import type {
   SessionFrameSource,
 } from "./frame-transport.js";
 
-import { agentContracts } from "../lib/agent/contracts.generated.js";
+import { agentContracts } from "@lib/agent/contracts";
 import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
-import type { DecoderEyes } from "../lib/decoder-transport.js";
-import { DecoderDelivery } from "./decoder-delivery.js";
+import { CreditedDelivery, changedFields } from "./credited-stream.js";
 
 function mainEndpoint(port: MessagePortMain): Endpoint {
   return {
@@ -85,9 +84,8 @@ export function setFrameTransportFactory(factory: FrameTransportFactory): void {
 }
 
 export class ServerSession<C extends Contract> {
-  private readonly decoderDelivery = new DecoderDelivery<Channel>((ch, id, eyes) =>
-    ch.emit(topic.decoder(this.name), { id, eyes }));
-  readonly metadata: AgentContractMetadata | null;
+  private readonly streams = new Map<string, CreditedDelivery<Channel>>();
+  get metadata(): AgentContractMetadata | null { return agentContracts()[this.name] ?? null; }
   private revision = 0;
   private readonly agentObservers = new Set<(event: unknown) => void>();
   private readonly originalCommands = new Map<string, (arg: any, ctx?: { channel: Channel }) => any>();
@@ -141,10 +139,13 @@ export class ServerSession<C extends Contract> {
     readonly name: string,
     contract: C,
   ) {
-    this.metadata = agentContracts.find(m => m.session === name) ?? null;
     this.state = { ...contract.state } as StateOf<C>;
     this.telemetryDefaults = cloneDefault(contract.telemetry);
     this.telemetrySnapshot = cloneDefault(this.telemetryDefaults);
+    for (const [key, codec] of Object.entries(contract.streams ?? {}))
+      this.streams.set(key, new CreditedDelivery<Channel>(codec,
+        (ch, id, wire) => ch.emit(topic.stream(name, key), { id, wire }),
+        (message) => report(name, `${key}: ${message}`)));
   }
 
   /** Register a command handler (called when a client invokes it). The
@@ -222,20 +223,30 @@ export class ServerSession<C extends Contract> {
   }
 
   telemetry(patch: Partial<TelemetryOf<C>>): void {
-    const previousRing = this.telemetrySnapshot.ring;
+    const plain: Record<string, unknown> = { ...patch };
+    for (const [key, delivery] of this.streams) {
+      if (!(key in plain)) continue;
+      delivery.publish(changedFields(this.telemetrySnapshot[key], plain[key] as Record<string, unknown>));
+      delete plain[key];
+    }
     Object.assign(this.telemetrySnapshot, patch);
     this.agentEmit({ kind: "telemetry", patch });
-    if (!this.subscribers.size) return;
-    if (this.name === "mirror-link" && "ring" in patch) {
-      const { ring, ...other } = patch as Record<string, any>;
-      const changed: Partial<DecoderEyes> = {};
-      for (const side of ["L", "R"] as const)
-        if (ring[side] !== previousRing?.[side]) changed[side] = ring[side];
-      for (const ch of this.subscribers) {
-        if (Object.keys(other).length) ch.emit(topic.telemetry(this.name), other);
-        this.decoderDelivery.offer(ch, changed);
-      }
-    } else for (const ch of this.subscribers) ch.emit(topic.telemetry(this.name), patch);
+    if (!Object.keys(plain).length) return;
+    for (const ch of this.subscribers) ch.emit(topic.telemetry(this.name), plain);
+  }
+
+  /** Deliver each credited stream to a subscriber that holds it open. */
+  private syncStreams(ch: Channel): void {
+    for (const [key, delivery] of this.streams) {
+      const wanted = this.subscribers.has(ch) && ch.hasFrameInterest(topic.stream(this.name, key));
+      if (wanted && !delivery.has(ch)) delivery.subscribe(ch, this.telemetrySnapshot[key]);
+      else if (!wanted && delivery.unsubscribe(ch)) this.resetStream(ch, key);
+    }
+  }
+
+  private resetStream(ch: Channel, key: string): void {
+    try { ch.emit(topic.streamReset(this.name, key), null); }
+    catch { /* detached port */ }
   }
 
   /** Republish telemetry defaults declared on the contract. With `keys`, only
@@ -364,7 +375,7 @@ export class ServerSession<C extends Contract> {
   agentSnapshot(): unknown {
     return cloneDefault({ name: this.name, revision: this.revision, state: this.state,
       telemetry: this.telemetrySnapshot, status: this.statusSnapshot,
-      active: this.activeSubscribers.size > 0, metadata: this.metadata,
+      active: this.activeSubscribers.size > 0,
       commands: [...this.commands.keys()], frames: [...this.frameCache.keys()] });
   }
 
@@ -428,8 +439,9 @@ export class ServerSession<C extends Contract> {
   /** Wire one client connection to this session (commands + state writes). */
   attach(ch: Channel): void {
     this.channels.add(ch);
-    ch.on(topic.decoderAck(this.name), ({ id, requestFullLayout }: { id: number; requestFullLayout?: true }) =>
-      this.decoderDelivery.acknowledge(ch, id, requestFullLayout ? this.telemetrySnapshot.ring as DecoderEyes : undefined));
+    for (const [key, delivery] of this.streams)
+      ch.on(topic.streamAck(this.name, key), ({ id, reseed }: { id: number; reseed?: true }) =>
+        delivery.acknowledge(ch, id, !!reseed));
     for (const cname of this.commands.keys())
       ch.handle(topic.command(this.name, cname), (arg: unknown) =>
         this.invokeCommand(cname, arg, { channel: ch }),
@@ -438,9 +450,10 @@ export class ServerSession<C extends Contract> {
     // in a frame topic *after* it was already published — see `frame()`.
     // Every session attached to `ch` gets this callback; a lookup miss for a
     // topic another session owns is just a harmless no-op.
-    ch.onFrameInterest((t) => {
-      const cached = this.frameCache.get(t);
+    ch.onFrameInterest((t, interested) => {
+      const cached = interested && this.frameCache.get(t);
       if (cached) ch.sendFrame(t, cached);
+      if (this.streams.size) this.syncStreams(ch);
       this.notifyFrameInterestChange(); // demand-gated producers re-derive
     });
     // setState is a fire-and-forget event from the client (the value echoes
@@ -480,11 +493,10 @@ export class ServerSession<C extends Contract> {
       // published before this subscriber arrived would never reach it.
       for (const key of Object.keys(this.state))
         ch.emit(topic.state(this.name), { key, value: (this.state as any)[key] });
-      if (this.name === "mirror-link") {
-        const { ring, ...other } = this.telemetrySnapshot;
-        ch.emit(topic.telemetry(this.name), other);
-        this.decoderDelivery.subscribe(ch, ring as DecoderEyes);
-      } else ch.emit(topic.telemetry(this.name), this.telemetrySnapshot);
+      const seed = { ...this.telemetrySnapshot };
+      for (const key of this.streams.keys()) delete seed[key];
+      ch.emit(topic.telemetry(this.name), seed);
+      this.syncStreams(ch);
       ch.emit(topic.status(this.name), { ...this.statusSnapshot }); // A-P13: seed error state
     }
     if (options.passive || this.activeSubscribers.has(ch)) return;
@@ -517,19 +529,12 @@ export class ServerSession<C extends Contract> {
     }
   }
 
-  private clearDecoder(ch: Channel): void {
-    this.decoderDelivery.unsubscribe(ch);
-    if (this.name !== "mirror-link") return;
-    try { ch.emit(topic.decoderReset(this.name), null); }
-    catch { /* detached port */ }
-  }
-
   /** A renderer stopped observing; release resources when active interest ends. */
   unsubscribe(ch: Channel, options: { passive?: boolean; keepPassive?: boolean } = {}): void {
     if (options.passive && this.activeSubscribers.has(ch)) return;
     const wasActive = this.activeSubscribers.delete(ch);
     const wasSubscriber = !options.keepPassive && this.subscribers.delete(ch);
-    if (wasSubscriber) this.clearDecoder(ch);
+    if (wasSubscriber) this.syncStreams(ch);
     if (wasSubscriber) this.notifyFrameInterestChange(); // interest may have shrunk
     if (wasActive && this.activeSubscribers.size === 0) {
       this.runIdle();
@@ -563,10 +568,9 @@ export class ServerSession<C extends Contract> {
   dispose(): void {
     this.agentCleanup();
     this.releaseResources();
-    for (const channel of this.subscribers) this.clearDecoder(channel);
     this.subscribers.clear();
+    for (const channel of this.channels) this.syncStreams(channel);
     this.wireScopes.clear();
-    this.decoderDelivery.clear();
   }
 }
 

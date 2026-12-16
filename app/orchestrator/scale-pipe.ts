@@ -12,6 +12,7 @@
 // spec: docs/spec/orchestration/pipes.md#scale-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { createBrick, frameSpec, type Brick } from "./brick.js";
 
 /** Exactly one sizing mode (the native brick rejects ambiguous params). */
 export type ScaleParams =
@@ -40,16 +41,11 @@ export interface ScalePipeOptions {
   height?: number;
 }
 
-export interface ScaleHandle {
-  readonly pipeId: string;
+export interface ScaleHandle extends Brick {
   /** Reactively retune the sizing (applied on the next frame). */
   retune(params: ScaleParams): void;
-  /** Detach the producer + un-advertise (consumers see CLOSED). */
-  retire(): void;
 }
 
-/** Advertise the max-footprint pipe + attach the scale brick chained on
- *  `sourcePipeId`. Advertise BEFORE attach. */
 export function createScalePipe(
   seam: ScalePipeSeam,
   sourcePipeId: string,
@@ -57,30 +53,13 @@ export function createScalePipe(
   opts: ScalePipeOptions,
 ): ScaleHandle {
   const { params, maxWidth, maxHeight } = opts;
-  const width = Math.round(opts.width ?? maxWidth);
-  const height = Math.round(opts.height ?? maxHeight);
-  const channels = 4;
-  seam.advertise({
-    id: pipeId,
-    pixelFormat: "RGBA8",
-    dtype: "U8",
-    width,
-    height,
-    channels,
-    stride: width * channels,
-    bytesPerFrame: width * height * channels,
-    ringDepth: 4,
-    maxWidth,
-    maxHeight,
-    maxBytes: maxWidth * maxHeight * channels,
-  });
-  seam.attach(sourcePipeId, pipeId, params);
-  return {
-    pipeId,
-    retune: (p) => seam.retune(pipeId, p),
-    retire: () => {
-      seam.detach(pipeId);
-      seam.unadvertise(pipeId);
-    },
-  };
+  const brick = createBrick(
+    seam,
+    frameSpec(pipeId, opts.width ?? maxWidth, opts.height ?? maxHeight, {
+      max: { width: maxWidth, height: maxHeight },
+    }),
+    () => seam.attach(sourcePipeId, pipeId, params),
+    () => seam.detach(pipeId),
+  );
+  return { ...brick, retune: (p) => seam.retune(pipeId, p) };
 }

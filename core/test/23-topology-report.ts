@@ -15,17 +15,11 @@
 //      bytesTotal}} for pipe-backed bricks.
 //   3. BRICK-LESS PIPES — a synthetic pipe reports as {kind:"pipe",
 //      transport:"pipe", inputs:[]} (no brick claims it).
-//   4. LEGACY PRIVATE CHAINS — a Camera-attached undistort reports its
-//      private `<pipeId>#convert` node (transport "native", input
-//      camera/<serial>) and chains on it.
-//   5. COMPAT SURFACES INTACT — Pipe.list()/Pipe.probeAll()/converterProbeAll
-//      keep working unchanged next to Topology.report().
-//   6. LIVENESS — detached bricks/dropped pipes vanish from the report.
-//      ORDERLY teardown → natural exit 0.
+//   4. Detaching producers and dropping publishers removes their rows.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/23-topology-report.ts
 
 import assert from "node:assert/strict";
-import { Aravis, Pipe, Topology } from "core";
+import { Testing, Aravis, Pipe, Topology } from "core";
 
 const P = Pipe as any, A = Aravis as any, T = Topology as any;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -33,7 +27,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mat = (nums: number[], shape: number[]) =>
   Object.assign(new Float64Array(nums), { shape, channels: 1 });
 
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 const probe0 = await camera.grab(2_000_000);
 const [H, W] = probe0.raw.shape as [number, number];
@@ -58,18 +52,16 @@ const cnvId = `camera/${serial}/convert`;
 const undId = `camera/${serial}/undistort`;
 const fovId = `camera/${serial}/undistort/fovea/0`;
 const synId = `synthetic/topology-demo`;
-const legId = `undistort:${serial}@legacy`;
+advertise(cnvId); advertise(undId);
 
-advertise(cnvId); advertise(undId); advertise(legId);
 const R0 = { x: 16, y: 16, width: 64, height: 64 };
 P.advertise({ id: fovId, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4 });
 P.advertise({ id: synId, pixelFormat: "Mono8", dtype: "U8", width: 32, height: 32, channels: 1, stride: 32, bytesPerFrame: 1024, ringDepth: 4 });
 P.attachSynthetic(synId, 30, 7);
 
-assert.equal(A.attachCameraPipe(camera, cnvId), true);
-assert.equal(A.attachUndistortPipe(cnvId, undId, { cal }), true);
-assert.equal(A.attachFoveaPipe(undId, fovId, { rect: R0 }), true);
-assert.equal(A.attachUndistortPipe(camera, legId, cal), true, "legacy camera-arg undistort");
+assert.equal(A.attachBrick("convert", cnvId, { camera }), true);
+assert.equal(A.attachBrick("undistort", undId, { inputs: [cnvId], params: { cal } }), true);
+assert.equal(A.attachBrick("fovea", fovId, { inputs: [undId], params: { rect: R0 } }), true);
 
 // Make the fovea chain live so stats flow (one consumer at the chain's tail).
 const fovHandle = P.connect(fovId);
@@ -136,44 +128,16 @@ const byId = new Map(rows.map((r) => [r.id, r]));
   console.log("23-topology-report: brick-less pipe row OK.");
 }
 
-// --- 4: legacy private chain ---------------------------------------------------
-{
-  const leg = byId.get(legId)!;
-  assert(leg, "legacy undistort row present");
-  assert.equal(leg.inputs[0].from, `${legId}#convert`, "legacy undistort ← private converter");
-  const priv = byId.get(`${legId}#convert`)!;
-  assert(priv, "private converter row present");
-  assert.equal(priv.kind, "convert");
-  assert.equal(priv.transport, "native", "private brick has no pipe");
-  assert.equal(priv.inputs[0].from, `camera/${serial}`);
-  assert.equal(priv.output?.pixelFormat, "BGRA8");
-  console.log("23-topology-report: legacy private-chain rows OK.");
-}
-
-// --- 5: compat surfaces intact --------------------------------------------------
-{
-  const list = P.list() as { id: string }[];
-  const ids = new Set(list.map((e) => e.id));
-  for (const id of [cnvId, undId, fovId, synId, legId]) assert(ids.has(id), `Pipe.list has ${id}`);
-  const probes = P.probeAll();
-  assert(probes[fovId], "Pipe.probeAll intact");
-  assert(A.converterProbeAll()[cnvId], "converterProbeAll intact");
-  assert(A.undistortProbeAll()[undId], "undistortProbeAll intact");
-  assert(A.foveaProbeAll()[fovId], "foveaProbeAll intact");
-  console.log("23-topology-report: compat probe surfaces intact.");
-}
-
 // --- 6: liveness — teardown removes rows; natural exit --------------------------
 P.disconnect(fovId);
-assert.equal(A.detachFoveaPipe(fovId), true);
+assert.equal(A.detachBrick(fovId), true);
 P.close(fovId); P.drop(fovId);
-assert.equal(A.detachUndistortPipe(undId), true);
-assert.equal(A.detachUndistortPipe(legId), true);
-A.detachCameraPipe(cnvId);
-for (const id of [undId, legId, cnvId, synId]) { P.close(id); P.drop(id); }
+assert.equal(A.detachBrick(undId), true);
+A.detachBrick(cnvId);
+for (const id of [undId, cnvId, synId]) { P.close(id); P.drop(id); }
 {
   const after = new Map((T.report() as Row[]).map((r) => [r.id, r]));
-  for (const id of [cnvId, undId, fovId, synId, legId, `${legId}#convert`])
+  for (const id of [cnvId, undId, fovId, synId])
     assert(!after.has(id), `${id} gone after teardown`);
   console.log("23-topology-report: teardown removes rows OK.");
 }

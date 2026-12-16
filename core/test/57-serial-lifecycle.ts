@@ -35,35 +35,42 @@ function reply(header: number, seq: number, payload: number[]): Buffer {
 
 const pty = __serialTestPty();
 const device = new Device(pty.path);
-const triggerAck = (seq: number, value: number) => reply(0x3b, seq, [value, 0, 0, 0]);
-const triggerFin = (seq: number, value: number) => reply(0x5b, seq, [value, 0, 0, 0]);
+const ack = (seq: number, queue: number) => reply(0x39, seq, [queue]);
+const fin = (seq: number, frameId: number) => reply(0x59, seq, [frameId, ...Array(35).fill(0)]);
+const capture = () => device.set(Protocol.Command.Capture, { cameras: ["L"], pulseUs: 100 });
 try {
+  const incompatible = device.verifyVersion();
+  writeSync(pty.fd, reply(0x32, 1, [3, 0, 1]));
+  await assert.rejects(incompatible, /Flash firmware 3.0.0/);
+
   const version = device.verifyVersion();
   // Truncated block before a valid reply must leave the receiver usable.
   const truncated = Buffer.from([4, 1, 0]);
-  writeSync(pty.fd, Buffer.concat([truncated, reply(0x32, 1, [Protocol.System.Version.major, 0, 0])]));
-  assert.equal((await version).compatible, true);
+  writeSync(pty.fd, Buffer.concat([truncated, reply(0x32, 2, [3, 0, 0])]));
+  assert.deepEqual(await version, { major: 3, minor: 0, patch: 0 });
 
-  const trigger = device.set(Protocol.Command.Trigger, 10);
-  writeSync(pty.fd, Buffer.concat([triggerAck(2, 10), triggerAck(2, 11), triggerFin(2, 12)]));
-  assert.equal((await trigger.accepted).valueOf(), 10);
-  assert.equal((await trigger).valueOf(), 12);
+  const request = capture();
+  writeSync(pty.fd, Buffer.concat([ack(3, 1), ack(3, 2), fin(3, 12)]));
+  assert.equal((await request.accepted).queue_position, 1);
+  assert.equal((await request).frame_id, 12);
 
-  // If ACK decoding rejects both promises, FIN must leave them alone.
-  const badDecoder = new Proxy(Protocol.Command.Trigger, {
-    apply(target, receiver, args) {
-      if (args[0] instanceof ArrayBuffer) throw new Error("bad ACK");
-      return Reflect.apply(target, receiver, args);
-    },
-  });
-  const bad = device.set(badDecoder, 20);
-  writeSync(pty.fd, Buffer.concat([triggerAck(3, 20), triggerFin(3, 21)]));
-  await Promise.all([assert.rejects(bad.accepted, /bad ACK/), assert.rejects(bad, /bad ACK/)]);
+  // A malformed ACK rejects both phases. Its FIN cannot settle them again.
+  const bad = capture();
+  writeSync(pty.fd, Buffer.concat([reply(0x39, 4, []), fin(4, 21)]));
+  await Promise.all([assert.rejects(bad.accepted), assert.rejects(bad)]);
 
-  const missingAck = device.set(Protocol.Command.Trigger, 30);
-  writeSync(pty.fd, triggerFin(4, 31));
-  assert.equal((await missingAck).valueOf(), 31);
-  await assert.rejects(missingAck.accepted, /timeout/);
+  const missingAck = capture();
+  const accepted = assert.rejects(missingAck.accepted, /timeout/);
+  writeSync(pty.fd, fin(5, 31));
+  assert.equal((await missingAck).frame_id, 31);
+  await accepted;
+
+  const refused = capture();
+  const expectedReject = { code: Protocol.RejectCode.Owned, message: "Arbitrary wording" };
+  const rejected = Promise.all([assert.rejects(refused.accepted, expectedReject),
+    assert.rejects(refused, expectedReject)]);
+  writeSync(pty.fd, reply(0x49, 6, [Protocol.RejectCode.Owned, ...Buffer.from("Arbitrary wording")]));
+  await rejected;
 
   // Keep JS on this stack until release joins RX. The queued ACK still wins,
   // the queued SYN loses its subscription, and unfinished phases reject.
@@ -71,10 +78,10 @@ try {
   device.onPush(Protocol.Command.Visit, () => pushes++);
   // This ACK has checksum 0x16 (VLNEXT on macOS). Binary tty input must
   // preserve it even with the default flags inherited from openpty.
-  const partial = device.set(Protocol.Command.Trigger, 40);
+  const partial = capture();
   const unanswered = device.get(Protocol.System.Info);
   const before = device.stats.rxPackets;
-  writeSync(pty.fd, Buffer.concat([triggerAck(5, 40), reply(0xfe, 0, [2])]));
+  writeSync(pty.fd, Buffer.concat([ack(7, 0x28), reply(0xfe, 0, [2])]));
   const until = performance.now() + 2000;
   while (device.stats.rxPackets < before + 2)
     assert(performance.now() < until, "receiver did not read replies");
@@ -82,7 +89,7 @@ try {
   device.release();
   assert.equal(device.stats.inFlight, 0);
   await Promise.all([
-    partial.accepted.then((ack) => assert.equal(ack.valueOf(), 40)),
+    partial.accepted.then((ack) => assert.equal(ack.queue_position, 40)),
     assert.rejects(partial, /closed/),
     assert.rejects(unanswered, /closed/),
   ]);

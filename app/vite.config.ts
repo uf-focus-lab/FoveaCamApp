@@ -1,5 +1,5 @@
 import { resolve, dirname } from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import fs from "node:fs";
 import { defineConfig, type Plugin, type PluginOption } from "vite";
 import vue from "@vitejs/plugin-vue";
@@ -201,6 +201,15 @@ export default defineConfig(({ command }) => {
                     entry: nodeEntries.main,
                     vite: {
                         resolve: { alias },
+                        plugins: [{
+                            name: "agent-contracts",
+                            async generateBundle() {
+                                const source = resolve(PROJECT_ROOT, "scripts/generate-agent-contracts.mjs");
+                                this.addWatchFile(source);
+                                const { generateAgentContracts } = await import(pathToFileURL(source).href);
+                                this.emitFile({ type: "asset", fileName: "agent-contracts.json", source: JSON.stringify(generateAgentContracts()) });
+                            },
+                        }],
                         build: {
                             sourcemap,
                             minify: isBuild,

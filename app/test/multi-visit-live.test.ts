@@ -2,7 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { report } from "@orchestrator/diagnostics";
 import type { Controller } from "@orchestrator/controller";
-import { controllerNode } from "@orchestrator/controller-node";
+import { controllerNode, resetControllerNodeForTest } from "@orchestrator/controller-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { probeVisits, type VisitEvent } from "@orchestrator/visit-controller";
 import { autoScanAmplitude } from "@modules/multi-fovea/auto-selector";
@@ -28,6 +28,7 @@ vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
 vi.mock("@modules/multi-fovea/planner/rolling", () => ({ runVisitPasses: vi.fn() }));
 
 beforeEach(() => {
+  resetControllerNodeForTest();
   vi.resetAllMocks();
   vi.mocked(probeVisits).mockResolvedValue({
     closed: true, run: 1, pose: Array(8).fill(32768), maxMarkers: 8, maxDurationUs: 1e6, maxSamples: 2048,
@@ -44,10 +45,10 @@ beforeEach(() => {
 function setup(wide?: WideSource, exposureOffsetUs?: () => number | null,
                dynamics?: ConstructorParameters<typeof RollingSession>[0]["dynamics"]) {
   const controller = {
-    connected: true, rollingVisitCapable: true,
+    connected: true,
     serialNumber: undefined as string | undefined,
     visitTransport: () => ({ dv: 90 }),
-    visitSettings: async () => ({ firmware: { major: 2, minor: 6, patch: 0 }, bias: 90, dv: 90, lpf: 120 }),
+    visitSettings: async () => ({ firmware: { major: 3, minor: 0, patch: 0 }, bias: 90, dv: 90, lpf: 120 }),
     streamSnapshot: () => [],
     readTimestamp: async () => process.hrtime.bigint() / 1_000n,
     clockCalibrated: true, clockOffsetNs: 0n, setClockOffsetNs() {},
@@ -80,10 +81,10 @@ it("rejects unavailable starts before changing camera settings", async () => {
   const { session, controller, busy, acquirePreviews } = setup();
   busy.mockReturnValueOnce("recording in progress");
   expect(await session.start(rigTargets())).toEqual({ ok: false, reason: "recording in progress" });
-  controller.rollingVisitCapable = false;
+  controller.connected = false;
   expect((await session.start(rigTargets())).ok).toBe(false);
   expect(probeVisits).not.toHaveBeenCalled();
-  controller.rollingVisitCapable = true;
+  controller.connected = true;
   vi.mocked(probeVisits).mockRejectedValueOnce(new Error("unsupported visit protocol"));
   expect(await session.start(rigTargets())).toEqual({ ok: false, reason: "Error: unsupported visit protocol" });
   expect(acquirePreviews).not.toHaveBeenCalled();

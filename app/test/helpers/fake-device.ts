@@ -30,24 +30,17 @@ function deferred(): Deferred & { promise: Promise<void> } {
   return { promise, resolve, reject };
 }
 
-export function makeFakeDevice(opts: { v2?: boolean; port?: string } = {}) {
+export function makeFakeDevice(opts: { port?: string } = {}) {
   const parkedEnables: Array<Deferred & { promise: Promise<void> }> = [];
   const parkedDisables: Array<Deferred & { promise: Promise<void> }> = [];
   let holdNextEnable = false;
   let holdNextDisable = false;
   let enableFailures = 0;
   let disableFailures = 0;
-  const streams: Array<{
-    id: number;
-    live: boolean;
-    update: ReturnType<typeof vi.fn>;
-    close: ReturnType<typeof vi.fn>;
-  }> = [];
-  const sinks: Array<{ sink: { released: boolean }; streamId: number; close: ReturnType<typeof vi.fn> }> = [];
+  const sinks: Array<{ sink: { released: boolean }; close: ReturnType<typeof vi.fn> }> = [];
 
   const c = {
     port: opts.port ?? "/dev/fake",
-    v2Capable: opts.v2 ?? true,
     connected: true,
     enabled: false,
     pos: { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } } as Pair,
@@ -76,21 +69,17 @@ export function makeFakeDevice(opts: { v2?: boolean; port?: string } = {}) {
         throw new Error("Request timeout");
       }
       c.enabled = false;
-      for (const s of streams) s.live = false;
     }),
     predictVolts: vi.fn((p: Pair): Pair => ({ left: { ...p.left }, right: { ...p.right } })),
-    applyStreamedPos: vi.fn(),
-    createStream: vi.fn(async (_initial: Pair) => {
-      const h = { id: streams.length, live: true, update: vi.fn(() => true), close: vi.fn(async () => {}) };
-      streams.push(h);
-      return h;
+    updatePose: vi.fn((pose: Pair, _force?: boolean) => {
+      c.pos = pose;
+      return true;
     }),
     createNativeMirrorSink: vi.fn(async (_initial: Pair, _nodeId?: string) => {
       const sink = { released: false };
       const h = {
         sink,
-        streamId: 7,
-        close: vi.fn(async () => {
+        close: vi.fn(() => {
           sink.released = true;
         }),
       };
@@ -98,7 +87,6 @@ export function makeFakeDevice(opts: { v2?: boolean; port?: string } = {}) {
       return h;
     }),
     actuate: vi.fn(async (p: Pair) => ({ ...p, completeTime: 0 })),
-    streams,
     sinks,
     /** Park the next `enable()` after ENABLE is "sent"; resolve via `enables`. */
     holdEnable() {

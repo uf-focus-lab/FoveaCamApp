@@ -145,6 +145,12 @@ bool SerialDrain(SerialDescriptor fd, int timeoutMs) {
   return false;
 }
 
+void SerialClose(SerialDescriptor fd) {
+#ifdef TIOCNXCL
+  ioctl(fd, TIOCNXCL);
+#endif
+  ::close(fd);
+}
 #endif
 
 #ifdef _WIN32

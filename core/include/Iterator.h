@@ -290,6 +290,16 @@ private:
 
 } // namespace Sub
 
+// Retain the upstream JS wrapper for the lifetime of the async iterator.
+template <SmartPtrLike T>
+Napi::Value streamIterator(const Napi::CallbackInfo &info, Stream<T> *stream) {
+  auto queue = Sub::Queue<T>::create(stream);
+  auto iterator = Sub::Iterator<Sub::Queue<T>>::Create(info.Env(), queue);
+  if (iterator.IsObject())
+    iterator.template As<Napi::Object>().Set("upstream", info.This());
+  return iterator;
+}
+
 template <SmartPtrLike I, SmartPtrLike O>
 class TransformStream : public Stream<O> {
 public:
@@ -391,17 +401,7 @@ public:
   FN(async_iterator) {
     auto env = info.Env();
     try {
-      using namespace Arv;
-      using namespace Sub;
-      auto stream = StreamObject::core().get();
-      auto queue = Queue<Payload>::create(stream);
-      VERBOSE("Created Queue Iterator for Stream<%s> @ %p",
-              type_name<Payload>().c_str(),
-              CoreObject<StreamObject<S, P>, P>::core().get());
-      Napi::Value iterator = Iterator<Queue<Payload>>::Create(env, queue);
-      if (iterator.IsObject())
-        iterator.As<Napi::Object>().Set("upstream", info.This());
-      return iterator;
+      return streamIterator(info, StreamObject::core().get());
     }
     JS_EXCEPT(env.Undefined())
   }

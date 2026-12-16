@@ -89,23 +89,16 @@ Quarter-segment probes at integer microseconds estimate the maximum per-axis
 voltage interpolation error. The default target is `0.003 V`; compilation fails
 if the target cannot be met within the backend's sample budget.
 
-Firmware 2.4.0+ receives compact per-eye uniform tables where supported:
-`TrajectorySpec.uniform:true`, exactly one eye flag, and
-`tOffsetUs = round(k*periodUs/N)`. Offsets are evaluated at each rounded time's
-phase, matching firmware interpolation. The compact maximum is 2048 samples per
-eye, with four fixed banks totaling 64 KiB for active and replacement tables.
-Known older supported firmware uses timestamped tables, bounded to 1024 samples
-per eye so both eyes and replacement banks fit the shared 4096-point pool.
-Upload errors do not trigger a speculative backend retry.
+Protocol 3.0.0 uses compact per-eye uniform tables for smooth paths.
+The compiler evaluates each sample at its rounded grid phase to match the MCU
+interpolator. Each of four table IDs can hold a compact table of up to 2048
+samples. Timestamped tables share a separate 4096-point pool. Retuning stops
+the previous table before starting the new one.
 
-Triangle commands remain exact piecewise angular ramps; the host calibrates
-their interiors instead of interpolating only calibrated endpoints. Sawtooth
-uses a distinct terminal endpoint at `t = P` on firmware 2.5+, for an
-instantaneous commanded reset (`compilation.resetDurationUs=0`). Older supported
-firmware retains the `P-1 µs` endpoint and one-tick commanded return
-(`resetDurationUs=1`). Both use timestamped tables and are never silently
-replaced by a truncated Fourier series or a longer return. The physical return still follows
-the controller's low-pass response.
+Triangle commands are piecewise angular ramps with calibrated interiors.
+Sawtooth uses a distinct timestamped terminal endpoint at the period. The
+commanded target resets immediately at the period boundary. The physical
+return follows the controller's low-pass response.
 
 Custom paths reject voltages outside the controller envelope, including DAC
 electrode rails: the effective differential-axis limit is
@@ -149,8 +142,7 @@ pose: `clamp(voltsFor(anglesAt({x:0,y:0})))`. Zero preset amplitude therefore dr
 zero on both axes. Authored DC remains visible as an offset from that neutral.
 
 The plot retains every compiled sample timestamp (up to 2048) plus exposure edges
-and the sawtooth's terminal `P` endpoint on firmware 2.5+ (the `P-1`
-return knot on older firmware). It therefore preserves voltage harmonics
+and the sawtooth's terminal endpoint. It therefore preserves voltage harmonics
 introduced by nonlinear calibration rather than aliasing them onto a smaller
 display grid. `compilation.sampleCount` reports the executable density. Idle previews use the
 same compiler; active scopes use the committed table and its neutral snapshot.

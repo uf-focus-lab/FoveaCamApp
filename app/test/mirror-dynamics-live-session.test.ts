@@ -45,7 +45,7 @@ vi.mock("@orchestrator/controller", () => {
   const controller = {
     get connected() { return rig.connected; },
     get enabled() { return rig.enabled; },
-    rollingVisitCapable: true,
+    connected: true,
     serialNumber: "test-controller",
     streamSnapshot: () => [],
     visitTransport: () => ({ bias: 90, dv: 170 }),

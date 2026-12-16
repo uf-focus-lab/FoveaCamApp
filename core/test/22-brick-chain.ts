@@ -33,10 +33,11 @@
 //   7. ORDERLY teardown → natural exit 0, zero leak warns.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/22-brick-chain.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, __origin__ } from "core";
+import { Testing, Aravis, Pipe, __origin__ } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -52,10 +53,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P = Pipe as any, A = Aravis as any;
 
 // --- 0: ParamRing lookup semantics (native self-test) ------------------------
-assert.equal(A.__paramRingSelfTest(), true, "ParamRing self-test");
+assert.equal(Testing.__paramRingSelfTest(), true, "ParamRing self-test");
 console.log("22-brick-chain: ParamRing native self-test OK.");
 
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 const probe0 = await camera.grab(2_000_000);
 const [H, W] = probe0.raw.shape as [number, number];
@@ -70,10 +71,10 @@ const advertise = (id: string) =>
 const cnvId = `camera/${serial}/convert`;
 const wrpId = `camera/${serial}/undistort`; // homography variant
 advertise(cnvId); advertise(wrpId);
-assert.equal(A.attachCameraPipe(camera, cnvId), true, "converter attaches");
-assert.equal(A.attachUndistortPipe(cnvId, wrpId, { homography: true, ringCapacity: 64 }), true, "homography undistort attaches (chained on convert)");
+assert.equal(A.attachBrick("convert", cnvId, { camera }), true, "converter attaches");
+assert.equal(A.attachBrick("undistort", wrpId, { inputs: [cnvId], params: { homography: true, ringCapacity: 64 } }), true, "homography undistort attaches (chained on convert)");
 // Chained attach rejects a pipe with no brick.
-assert.throws(() => A.attachUndistortPipe("camera/none/convert", wrpId, { homography: true }), /no converter/, "unknown source pipe throws");
+assert.throws(() => A.attachBrick("undistort", wrpId, { inputs: ["camera/none/convert"], params: { homography: true } }), /frame producer|raw12p/, "unknown source pipe throws");
 
 type Src = { rh: object; dest: ArrayBuffer; lastSeq: bigint };
 const open = (id: string, nBytes = bytes): Src => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(nBytes), lastSeq: 0n });
@@ -95,13 +96,9 @@ const wrp = open(wrpId);
   }
   assert(got >= 3, `undistort pipe flows with zero convert-pipe consumers (${got})`);
   assert.equal(P.consumers(cnvId), 0, "convert pipe really has no SHM consumers");
-  const cp = A.converterProbeAll()[cnvId];
+  const cp = brickStats(cnvId);
   assert(cp && cp.outputs.converted.count >= 3, `converter ran on tap demand alone (${cp?.outputs?.converted?.count})`);
-  const up = A.undistortProbeAll()[wrpId];
-  assert.equal(up.variant, "homography", "probe variant");
-  assert.equal(up.calibratedClock, false, "probe calibratedClock false (fake camera is uncalibrated)");
-  assert(up.passthrough >= 3, `empty ring passes through (${up.passthrough})`);
-  console.log(`22-brick-chain: demand propagation OK (undistort ${got} frames, converter ${cp.outputs.converted.count} converts, ${up.passthrough} passthroughs).`);
+  console.log(`22-brick-chain: demand propagation OK (undistort ${got} frames, converter ${cp.outputs.converted.count} converts).`);
 }
 
 // --- 2/3/4: passthrough → identity H → translation H -------------------------
@@ -137,11 +134,9 @@ console.log("22-brick-chain: uncalibrated passthrough byte-exact OK.");
 // 3: identity H at hostNs=0 (every frame's hostNs ≥ 0 → nearest ≤ is I3).
 const I3 = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 assert.equal(A.pushHomography(wrpId, 0n, I3), true, "pushHomography identity");
-const passBefore = A.undistortProbeAll()[wrpId].passthrough as number;
 await sleep(100); // drain frames produced before the push
 await verifyMatched(3, () => {}, "warm-up post-push");
 await verifyMatched(3, (got, ref) => assert(bytesEqual(got, ref), "identity H warps to byte-exact equality"), "identity-H");
-assert.equal(A.undistortProbeAll()[wrpId].passthrough, passBefore, "passthrough counter stopped growing (ring answers)");
 console.log("22-brick-chain: identity-H warp byte-exact OK.");
 
 // 4: translation H (newest entry) — dst(x,y) = src(x−tx, y) exactly.
@@ -162,8 +157,6 @@ await verifyMatched(3, (got, ref) => {
 console.log(`22-brick-chain: translation-H displaces exactly ${TX}px OK.`);
 
 // --- 5: control-surface guards (owner-applied timestamps) ---------------------
-assert.equal(A.setClockOffset(wrpId, 0n), 0, "setClockOffset is a deprecated no-op (returns 0)");
-assert.equal(A.undistortProbeAll()[wrpId].calibratedClock, false, "calibratedClock mirrors the CAMERA state (uncalibrated fake)");
 assert.equal(A.pushHomography("camera/none/undistort", 0n, I3), false, "pushHomography unknown pipe -> false");
 console.log("22-brick-chain: control-surface guards OK (owner-applied dt).");
 
@@ -171,7 +164,7 @@ console.log("22-brick-chain: control-surface guards OK (owner-applied dt).");
 const fovId = `camera/${serial}/undistort/fovea/0`;
 const R0 = { x: 96, y: 64, width: 128, height: 96 };
 P.advertise({ id: fovId, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4 });
-assert.equal(A.attachFoveaPipe(wrpId, fovId, { rect: R0 }), true, "fovea attaches on the homography brick");
+assert.equal(A.attachBrick("fovea", fovId, { inputs: [wrpId], params: { rect: R0 } }), true, "fovea attaches on the homography brick");
 const fov = open(fovId, R0.width * R0.height * CH);
 {
   const wrpByTs = new Map<string, Uint8Array>();
@@ -199,7 +192,6 @@ const fov = open(fovId, R0.width * R0.height * CH);
     if (idle) await sleep(3);
   }
   assert(ok >= 3, `depth-3 chain identity matched frames (${ok})`);
-  assert.equal(A.foveaProbeAll()[fovId].undistorted, true, "fovea marks undistorted space");
   console.log("22-brick-chain: depth-3 chain (convert→undistort→fovea) byte-exact OK.");
 }
 
@@ -207,7 +199,7 @@ const fov = open(fovId, R0.width * R0.height * CH);
 // undistort edge (the fovea chain behaviour was already asserted byte-exact
 // above — that IS the "Leaky chain still behaves" check).
 reader.close(fov.rh); P.disconnect(fovId);
-assert.equal(A.detachFoveaPipe(fovId), true, "detach fovea");
+assert.equal(A.detachBrick(fovId), true, "detach fovea");
 P.close(fovId); P.drop(fovId);
 
 // --- 8: FIFO backpressure — every converted frame reaches undistort IN ORDER --
@@ -217,8 +209,8 @@ P.close(fovId); P.drop(fovId);
 // strictly increase), the queue high-water must climb above 1, and the
 // converter must shed the overload at its OWN latest-wins camera input.
 {
-  const convBefore = A.converterProbeAll()[cnvId].outputs.converted.count as number;
-  assert.equal(A.undistortStall(wrpId, 80), true, "stall the undistort consumer"); // > ~42ms cam interval
+  const convBefore = brickStats(cnvId).outputs.converted.count as number;
+  assert.equal(Testing.undistortStall(wrpId, 80), true, "stall the undistort consumer"); // > ~42ms cam interval
   let last = -1n;
   let frames = 0;
   const deadline = Date.now() + 6000;
@@ -234,37 +226,37 @@ P.close(fovId); P.drop(fovId);
     }
   }
   assert(frames >= 10, `undistort kept producing under backpressure (${frames})`);
-  const up = A.undistortProbeAll()[wrpId];
+  const up = brickStats(wrpId);
   assert(up.queue, "undistort probe carries a queue block (FIFO input)");
   assert.equal(up.queue.capacity, 8, "queue capacity is the ruled 8");
   assert(up.queue.highWater > 1, `queue backed up under the stall (highWater=${up.queue.highWater})`);
   assert.equal(up.dropTotal, 0, `undistort NEVER skips a frame (drops=${up.dropTotal})`);
   // The overload sheds at camera→convert (converter's latest-wins input),
   // metered as converter drops — convert→undistort stays complete.
-  const cp = A.converterProbeAll()[cnvId];
+  const cp = brickStats(cnvId);
   assert(cp.dropTotal > 0, `overload shed at the camera→convert edge (converter drops=${cp.dropTotal})`);
 
   // Release the stall and let the FIFO drain: undistort ingests EVERY converted
   // frame (lossless) — its input count catches up to the converter's output to
   // within the FIFO's in-flight depth, still with zero drops.
-  assert.equal(A.undistortStall(wrpId, 0), true, "release the stall");
+  assert.equal(Testing.undistortStall(wrpId, 0), true, "release the stall");
   const drainEnd = Date.now() + 3000;
   while (Date.now() < drainEnd) { if (!pull(wrp)) await sleep(5); }
-  const conv = A.converterProbeAll()[cnvId].outputs.converted.count as number;
-  const undIn = A.undistortProbeAll()[wrpId].inputs.frame.count as number;
+  const conv = brickStats(cnvId).outputs.converted.count as number;
+  const undIn = brickStats(wrpId).inputs.frame.count as number;
   assert(conv > convBefore, "converter kept producing across the test");
   assert(undIn <= conv && conv - undIn <= 10,
     `undistort ingested every converted frame within FIFO depth (converted=${conv}, undistort=${undIn})`);
-  assert.equal(A.undistortProbeAll()[wrpId].dropTotal, 0, "still zero undistort drops after drain");
+  assert.equal(brickStats(wrpId).dropTotal, 0, "still zero undistort drops after drain");
   console.log(`22-brick-chain: FIFO backpressure OK (highWater=${up.queue.highWater}/cap ${up.queue.capacity}, undistort drops 0, converter shed ${cp.dropTotal}, complete convert=${conv}/undistort=${undIn}).`);
 }
 
 // --- 7: orderly teardown → natural exit -----------------------
 reader.close(wrp.rh); P.disconnect(wrpId);
-assert.equal(A.detachUndistortPipe(wrpId), true, "detach undistort");
+assert.equal(A.detachBrick(wrpId), true, "detach undistort");
 P.close(wrpId); P.drop(wrpId);
 reader.close(cnv.rh); P.disconnect(cnvId);
-A.detachCameraPipe(cnvId);
+A.detachBrick(cnvId);
 P.close(cnvId); P.drop(cnvId);
 camera.release();
 

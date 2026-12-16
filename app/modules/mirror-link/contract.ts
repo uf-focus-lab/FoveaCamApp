@@ -18,6 +18,7 @@ import type { Pos } from "@lib/controller-codec";
 import type { Stat } from "@lib/orchestrator/contracts";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import type { RingReadout } from "@lib/ring-code";
+import { createDecoderEyeMerger, createDecoderEyePacker } from "@lib/decoder-transport";
 import { DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import type { PreviewCapture } from "@lib/capture-preview";
 import type { FourierScan } from "./periodic";
@@ -413,6 +414,7 @@ export const mirrorLink = defineContract({
   // The only session frames: the per-eye ring debug strips (spec §ring-views);
   // every other view binds a native pipe directly.
   frames: ["ring-L", "ring-R"] as const,
+  streams: { ring: { packer: createDecoderEyePacker, merger: createDecoderEyeMerger } },
   commands: {
     inspectDecoder: cmd<{ requests: Partial<Record<"L" | "R", DecoderInspectionRequest>> }, Partial<Record<"L" | "R", number>>>(),
     getDecoderInspection: cmd<{ side: "L" | "R"; id: number }, DecoderInspection | null>(),

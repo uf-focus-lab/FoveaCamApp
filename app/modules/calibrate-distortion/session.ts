@@ -7,8 +7,7 @@
 // calibrate-distortion session — projector-alignment/homography validation.
 // Three MarkerTrackers; the center's observed angle points both mirrors (pushed
 // to the controller node per detection tick). Per-fovea projection: main
-// computes a 4-point homography per detection and ships it to the `distortion`
-// vision worker, which does the heavy `wrapPerspective` off the JS loop.
+// computes a homography per detection and feeds the native projection pipes.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
@@ -20,7 +19,12 @@ import { area, type Point2d } from "core/Geometry";
 import { type MarkerTracker } from "@orchestrator/marker-tracker";
 import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
 import { detectionViews, retarget } from "@orchestrator/marker-calibration";
-import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
+import {
+  advertiseHomographyUndistortPipe,
+  retireUndistortPipe,
+  type UndistortPipeSeam,
+} from "@orchestrator/undistort-pipe";
+import type { PushHomography } from "@orchestrator/homography-feeder";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import { createRawRecording } from "@orchestrator/raw-recording";
@@ -31,14 +35,12 @@ import {
 } from "@orchestrator/capture-helper";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
-import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
 import {
   bilinearInterpolate,
   CORNER_OBJ_POINTS,
   relativeToAbsolute,
   transformPoints,
 } from "@lib/marker";
-import { makeMat } from "@lib/mat";
 import { createTrackerTriple, stopTriple } from "@orchestrator/marker-calibration";
 import type { Pos } from "@lib/controller-codec";
 import { calibrateDistortion, type ProjectionView } from "./contract";
@@ -49,6 +51,8 @@ const ORIGIN: Pos = { x: 0, y: 0 };
 export default function calibrateDistortionSession(
   broker: PipeBroker,
   rawPipes: RawPipeRegistry,
+  undistort: UndistortPipeSeam,
+  pushHomography: PushHomography,
   compress?: CompressPipeSeam,
 ): ServerSession<typeof calibrateDistortion> {
   return defineResourceSession("calibrate-distortion", calibrateDistortion, (s) => {
@@ -58,9 +62,7 @@ export default function calibrateDistortionSession(
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let posInput: PositionInput | null = null;
-    let worker: VisionWorkerHandle | null = null;
     let centerAngle: Point2d | null = null;
-    const projBusy: Record<"L" | "R", boolean> = { L: false, R: false };
 
     // Recording — the raw L/C/R sensor streams (advert-verbatim).
     const recording = createRawRecording({
@@ -86,10 +88,6 @@ export default function calibrateDistortionSession(
       s.telemetry({ detection: detectionViews(trackers) });
     }
 
-    // Local mirror (telemetry is publish-only) so one role's update doesn't
-    // clobber the other's.
-    let projection: Record<"L" | "R", ProjectionView> = { L: null, R: null };
-
     function onCenterDetection(): void {
       if (!triple?.undistort || !trackers) return;
       const c = trackers.C.centerAbsolute;
@@ -110,56 +108,13 @@ export default function calibrateDistortionSession(
       );
     }
 
-    // Compute one fovea's projection homography (per detection tick) and ship it
-    // to the worker, which does the heavy `wrapPerspective`.
-    async function computeProjection(role: "L" | "R"): Promise<void> {
-      if (!trackers || projBusy[role]) return;
-      const target = trackers[role].target;
-      const c = trackers[role].centerAbsolute;
-      if (!target || !c || !centerAngle) return;
-      projBusy[role] = true;
-      try {
-        const scale = Math.sqrt(area(target));
-        const dst_corners = relativeToAbsolute(
-          transformPoints(CORNER_OBJ_POINTS, centerAngle, 1000),
-          c,
-          scale,
-        );
-        const dst_img_pts = bilinearInterpolate(dst_corners, target.obj_pts);
-        const H = await findHomography(target.img_pts, dst_img_pts);
-        const Hnums = Array.from(H as unknown as ArrayLike<number>);
-        worker?.sendParams({ [`homography${role}`]: Hnums });
-        projection = { ...projection, [role]: { H: Hnums, points: dst_img_pts } };
-        s.telemetry({ projection });
-      } catch (e) {
-        console.error(`[calibrate-distortion] projection ${role}:`, e);
-      } finally {
-        projBusy[role] = false;
-      }
-    }
-
-    // The worker posts only the warped overlays ("proj_L"/"proj_R").
-    function onResult(r: VisionResult): void {
-      for (const f of r.frames) {
-        s.frame(f.name, makeMat(new Uint8Array(f.buffer), [f.height, f.width], f.channels));
-      }
-    }
-
-    function connectPipe(role: "L" | "R", serial: string, ids: string[]): PipeInput {
-      const pipeId = nodeId.convert(serial);
-      const handle = broker.connect(pipeId);
-      ids.push(pipeId);
-      const { width, height, channels, bytesPerFrame, maxBytes } = handle.spec;
-      return { role, shmName: handle.shmName, width, height, channels, bytesPerFrame: maxBytes ?? bytesPerFrame };
-    }
-
     // Resource-scoped activation: cleanups drain LIFO on idle; leases release LAST.
     async function activateSession(scope: ResourceScope): Promise<void> {
       // The progress monitor freezes at the step an early-return died on.
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
         { id: "trackers", label: "Starting trackers" },
-        { id: "worker", label: "Starting vision worker" },
+        { id: "projection", label: "Starting projection pipes" },
         { id: "controller", label: "Wiring controller" },
       ]);
       monitor.start("lease");
@@ -194,31 +149,56 @@ export default function calibrateDistortionSession(
       });
       monitor.done("trackers");
 
-      monitor.start("worker");
-      const pipeIds: string[] = [];
-      const pipes: PipeInput[] = [
-        connectPipe("L", t.leases.L.camera.serial, pipeIds),
-        connectPipe("R", t.leases.R.camera.serial, pipeIds),
-      ];
-      worker = createVisionWorker(
-        {
-          pipes,
-          params: { kind: "distortion" },
-          meterName: nodeId.win("calibrate-distortion", "distortion"), // kernel self-meter
-        },
-        onResult,
-      );
-      scope.defer(() => {
-        worker?.terminate();
-        worker = null;
-        for (const id of pipeIds) broker.disconnect(id);
-      });
-      monitor.done("worker");
+      monitor.start("projection");
+      const projectionPipe = (role: "L" | "R"): string => {
+        const id = advertiseHomographyUndistortPipe(undistort, t.leases[role].camera, {
+          ringCapacity: 2,
+          transparentBorder: true,
+        });
+        scope.defer(() => retireUndistortPipe(undistort, id));
+        return id;
+      };
+      const projectionPipes = { L: projectionPipe("L"), R: projectionPipe("R") };
+      monitor.done("projection");
+
+      let projection: Record<"L" | "R", ProjectionView> = { L: null, R: null };
+      const projBusy = { L: false, R: false };
+
+      async function computeProjection(role: "L" | "R"): Promise<void> {
+        if (scope.cancelled || !trackers || projBusy[role]) return;
+        const target = trackers[role].target;
+        const c = trackers[role].centerAbsolute;
+        if (!target || !c || !centerAngle) return;
+        projBusy[role] = true;
+        try {
+          const scale = Math.sqrt(area(target));
+          const dst_corners = relativeToAbsolute(
+            transformPoints(CORNER_OBJ_POINTS, centerAngle, 1000),
+            c,
+            scale,
+          );
+          const dst_img_pts = bilinearInterpolate(dst_corners, target.obj_pts);
+          const H = await findHomography(target.img_pts, dst_img_pts);
+          if (scope.cancelled || H.length !== 9) return;
+          // All fits share one timestamp so the ring holds the latest fit for
+          // every frame, matching the old preview's sample-and-hold behavior.
+          if (!pushHomography(projectionPipes[role], 0n, H)) {
+            throw new Error("Projection pipe is unavailable");
+          }
+          projection = { ...projection, [role]: { H: Array.from(H), points: dst_img_pts } };
+          s.telemetry({ projection });
+        } catch (e) {
+          if (!scope.cancelled) console.error(`[calibrate-distortion] projection ${role}:`, e);
+        } finally {
+          projBusy[role] = false;
+        }
+      }
 
       monitor.start("controller");
       // Detection subscriptions — each fovea recomputes+ships its projection on
       // its own detection; the center recomputes both (it moves `centerAngle`).
       const taps = new DisposerBag();
+      scope.defer(() => taps.dispose());
       taps.push(
         trackers.L.onDetection(() => {
           publishDetections();
@@ -243,7 +223,6 @@ export default function calibrateDistortionSession(
       // for live marker spacing.
       s.setState("configPath", t.configPath);
       scope.defer(() => s.setState("configPath", []));
-      scope.defer(() => taps.dispose());
 
       // Controller-node position input: park at origin until the first center
       // detection retargets the mirrors.
@@ -312,7 +291,6 @@ export default function calibrateDistortionSession(
       activate: (scope) => activateSession(scope),
       idle() {
         centerAngle = null;
-        projection = { L: null, R: null };
         s.resetTelemetry(["ready", "detection", "projection"]);
       },
       commands: {

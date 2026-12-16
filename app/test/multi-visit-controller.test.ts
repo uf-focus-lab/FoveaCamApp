@@ -20,16 +20,12 @@ function lostAck(loseStatus: boolean) {
       if (op === 14) queued++;
       if (op === 14 || op === 9 && queued && loseStatus) return new Promise(() => {});
       if (op >= 10 && op <= 12) return packet.slice(0, 9);
-      const reply = new DataView(new ArrayBuffer(64));
+      const reply = new DataView(new ArrayBuffer(56));
       reply.setUint8(0, op);
-      reply.setUint8(1, 1);
-      reply.setUint8(2, Number(op === 15));
+      reply.setUint8(1, Number(op === 15));
       reply.setUint32(4, 1, true);
       reply.setUint32(16, 1, true);
       reply.setUint32(24, queued, true);
-      reply.setUint16(40, 2048, true);
-      reply.setUint8(42, 8);
-      reply.setUint32(44, 10_000_000, true);
       return reply.buffer;
     },
   };
@@ -53,14 +49,10 @@ it("sends SEAL behind the final MARK without waiting for its acknowledgement", a
         return mark.promise;
       }
       if (op >= 10 && op <= 11) return packet.slice(0, 9);
-      const reply = new DataView(new ArrayBuffer(64));
+      const reply = new DataView(new ArrayBuffer(56));
       reply.setUint8(0, op);
-      reply.setUint8(1, 1);
       reply.setUint32(4, 1, true);
       reply.setUint32(16, 1, true);
-      reply.setUint16(40, 2048, true);
-      reply.setUint8(42, 8);
-      reply.setUint32(44, 10_000_000, true);
       if (op === 13) seal.resolve();
       return reply.buffer;
     },
@@ -93,17 +85,13 @@ it("leaves the predecessor running after STATUS confirms that a timed-out QUEUE 
       operations.push(op);
       if (op >= 10 && op <= 12) return packet.slice(0, 9);
       if (op === 14) return new Promise(() => {});
-      const reply = new DataView(new ArrayBuffer(64));
+      const reply = new DataView(new ArrayBuffer(56));
       reply.setUint8(0, op);
-      reply.setUint8(1, 1);
       reply.setUint32(4, 1, true);
       reply.setUint32(8, 1, true);
       reply.setUint32(16, op === 16 ? 0 : 2, true);
       reply.setUint32(24, 1, true);
       if (operations.includes(14)) reply.setBigUint64(32, 10_001n, true);
-      reply.setUint16(40, 2048, true);
-      reply.setUint8(42, 8);
-      reply.setUint32(44, 10_000_000, true);
       return reply.buffer;
     },
   }, 1, () => {});
@@ -156,10 +144,9 @@ it.each([
         expect(request.getUint32(1, true)).toBe(1);
         return new Promise(() => {});
       }
-      const reply = new DataView(new ArrayBuffer(64));
+      const reply = new DataView(new ArrayBuffer(56));
       reply.setUint8(0, op);
-      reply.setUint8(1, 1);
-      reply.setUint8(2, flags[poll++]);
+      reply.setUint8(1, flags[poll++]);
       reply.setUint32(4, run, true);
       return reply.buffer;
     },
@@ -182,16 +169,12 @@ it.each([false, true])("reconciles a lost BEGIN only for the unqueued visit (alr
       const op = new Uint8Array(packet)[0];
       ops.push(op);
       if (op === 10) return new Promise<ArrayBuffer>(() => {});
-      const state = new DataView(new ArrayBuffer(64));
+      const state = new DataView(new ArrayBuffer(56));
       state.setUint8(0, op);
-      state.setUint8(1, 1);
       state.setUint32(4, 1, true);
       state.setUint32(8, 1, true);
       state.setUint32(24, 1, true);
       if (op === 9 && ops.length > 1) state.setUint32(queued ? 12 : 16, 2, true);
-      state.setUint16(40, 2048, true);
-      state.setUint8(42, 8);
-      state.setUint32(44, 1_000_000, true);
       return state.buffer;
     },
   }, 1, () => {});
@@ -212,15 +195,10 @@ it("references identical sealed paths with fresh triggers and reuploads changed 
       packets.push(p);
       const op = p.getUint8(0);
       if ([10, 11, 12, 17].includes(op)) return packet.slice(0, 9);
-      const reply = new DataView(new ArrayBuffer(64));
+      const reply = new DataView(new ArrayBuffer(56));
       reply.setUint8(0, op);
-      reply.setUint8(1, 1);
-      reply.setUint8(2, 16);
       reply.setUint32(4, 1, true);
       if (op === 13) reply.setUint32(16, p.getUint32(5, true), true);
-      reply.setUint16(40, 2048, true);
-      reply.setUint8(42, 8);
-      reply.setUint32(44, 10_000_000, true);
       return reply.buffer;
     },
   }, 1, () => {});

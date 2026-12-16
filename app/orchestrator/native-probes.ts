@@ -4,12 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Native instrumentation seam: the free-running C++ threads (SHM pipe producers via
-// Pipe.probeAll(), the KCF tracker via tk.probe()) expose native meters in the
-// WorkloadSnapshot shape, probed OUT-OF-LOOP. This tiny registry folds them into
-// system.perfSnapshot.workloads WITHOUT system.ts touching core (index injects
-// Pipe.probeAll, the tracking session injects its tracker's probe, system.ts merges) —
-// keeping the snapshot builder native-free and rendering native streams like JS ones.
+// Native pipe workloads come from the topology reports. Non-pipe native
+// handles and workers can register independent workload probes.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#native-probes
 
 import type { NodeReport } from "@lib/orchestrator/graph-contract.js";
@@ -126,6 +122,8 @@ export function nodeReports(): NodeReport[] {
  *  snapshot. */
 export function nativeProbes(): Record<string, WorkloadSnapshot> {
   const out: Record<string, WorkloadSnapshot> = {};
+  for (const report of nodeReports())
+    if (report.stats) out[report.id] = report.stats;
   for (const source of sources) {
     try {
       for (const [name, row] of Object.entries(source()))

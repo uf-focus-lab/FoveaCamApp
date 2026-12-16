@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
-import { Aravis, Pipe, __origin__, cleanup } from "core";
+import { Testing, Aravis, Pipe, __origin__, cleanup } from "core";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -45,17 +45,7 @@ const P = Pipe as unknown as {
   close(id: string): void;
   drop(id: string): void;
 };
-const A = Aravis as unknown as {
-  feedTestFrame(pipeId: string, srcFormat: string, fill: number): boolean;
-  attachCameraPipe(camera: unknown, pipeId: string): boolean;
-  detachCameraPipe(pipeId: string): boolean;
-  enableFakeCamera(): void;
-  Camera: {
-    list(): Promise<
-      Array<{ grab(t: number): Promise<{ raw: { shape: number[] } }>; release?(): void }>
-    >;
-  };
-};
+const A = Aravis;
 
 {
   const id = "capture:bgra8";
@@ -84,7 +74,7 @@ const A = Aravis as unknown as {
   let lastSeq = 0n;
   for (const fill of [40, 137, 255]) {
     // Convert a uniform Mono8 frame (value `fill`) → BGRA8 and write the ring.
-    const offered = A.feedTestFrame(id, "Mono8", fill);
+    const offered = Testing.feedFrame(id, "Mono8", fill);
     assert.equal(offered, true, `feedTestFrame offered (fill=${fill})`);
 
     const r = reader.readInto(rh, dest, lastSeq);
@@ -105,7 +95,7 @@ const A = Aravis as unknown as {
   }
 
   // Size-guard: a mismatched source is DROPPED (not offered), never crashes.
-  const mismatched = A.feedTestFrame(id, "Mono8", 10); // same size → offered
+  const mismatched = Testing.feedFrame(id, "Mono8", 10); // same size → offered
   assert.equal(mismatched, true);
 
   P.close(id);
@@ -143,7 +133,7 @@ const A = Aravis as unknown as {
   const SIGNIFICANT_MAX = (1 << 12) - 1; // Mono12p: 12 significant bits
   for (const fill of [40, 137, 255]) {
     // Mono12p `raw` is CV_16UC1 (unpacked domain 0..4095) filled with `fill`.
-    const offered = A.feedTestFrame(id, "Mono12p", fill);
+    const offered = Testing.feedFrame(id, "Mono12p", fill);
     assert.equal(offered, true, `Mono12p offered (fill=${fill})`);
 
     const r = reader.readInto(rh, dest, lastSeq);
@@ -176,7 +166,7 @@ const A = Aravis as unknown as {
 // converted to BGRA8 and offered to the pipe — proving the cut-over seam A
 // calls, end-to-end, camera-free.
 {
-  A.enableFakeCamera();
+  Testing.enableFakeCamera();
   const cams = await A.Camera.list();
   assert(cams.length > 0, "fake camera enumerated");
   const camera = cams[0]!;
@@ -206,7 +196,7 @@ const A = Aravis as unknown as {
   const rh = reader.open(handle.shmName);
   const dest = new ArrayBuffer(bytesPerFrame);
 
-  assert.equal(A.attachCameraPipe(camera, id), true, "attach succeeds");
+  assert.equal(A.attachBrick("convert", id, { camera }), true, "attach succeeds");
 
   // Read a few converted frames off the fake camera stream.
   let lastSeq = 0n;
@@ -232,8 +222,8 @@ const A = Aravis as unknown as {
   assert(got >= 3, `attached capture delivered frames (got ${got})`);
 
   // Detach drops the CaptureSink (unsubscribes); idempotent.
-  assert.equal(A.detachCameraPipe(id), true, "detach removes the binding");
-  assert.equal(A.detachCameraPipe(id), false, "detach is idempotent");
+  assert.equal(A.detachBrick(id), true, "detach removes the binding");
+  assert.equal(A.detachBrick(id), false, "detach is idempotent");
 
   reader.close(rh);
   P.close(id);

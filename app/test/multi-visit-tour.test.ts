@@ -6,9 +6,9 @@ import { DEFAULT_VISIT_SCAN } from "@modules/multi-fovea/planner/scan";
 import { demoRig, demoTargets } from "@modules/multi-fovea/planner/simulation";
 import { TargetRoster } from "@modules/multi-fovea/planner/targets";
 import { compileStaticTour } from "@modules/multi-fovea/planner/tour";
+import { staticTourLanes } from "./helpers/static-tour-lanes";
 import { validateTrajectorySpec } from "@orchestrator/controller";
 
-vi.mock("core/Controller", () => ({}));
 vi.mock("serialport", () => ({}));
 
 const rig = { ...demoRig(), runOriginUs: 123_456, preparationUs: 25_000 };
@@ -20,11 +20,11 @@ function mixedPass() {
   return roster;
 }
 
-describe("firmware 2.5 static proof", () => {
+describe("static tour proof", () => {
   it("closes the paired path, preserves the eye masks and binds markers to frozen visits", () => {
     const roster = mixedPass();
     const { spec, labels, visits } = compileStaticTour(roster, rig);
-    validateTrajectorySpec(spec);
+    for (const lane of staticTourLanes(spec)) validateTrajectorySpec(lane.spec);
     expect(spec.periodUs).toBe(100_000);
     expect(spec.samples[0].tOffsetUs).toBe(0);
     expect(spec.samples.at(-1)).toEqual({ ...spec.samples[0], tOffsetUs: spec.periodUs });

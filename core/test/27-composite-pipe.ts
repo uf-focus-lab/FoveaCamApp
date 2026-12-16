@@ -27,10 +27,11 @@
 //   6. PARK on disconnect; detach idempotency + orderly teardown → natural exit.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/27-composite-pipe.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, __origin__ } from "core";
+import { Testing, Aravis, Pipe, __origin__ } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -83,20 +84,20 @@ const rgbaOut = (id: string) =>
 rgbaOut(cmpDiffId);
 rgbaOut(cmpAnaId);
 
-A.attachTestSource(rawId, image, 60);
-assert.equal(A.attachFoveaPipe(rawId, slcLId, { rect: RL }), true, "left slice attaches");
-assert.equal(A.attachFoveaPipe(rawId, slcR0Id, { rect: RR0 }), true, "zero-offset right slice attaches");
-assert.equal(A.attachFoveaPipe(rawId, slcRDId, { rect: RRD }), true, "shifted right slice attaches");
+Testing.createSource(rawId, image, 60);
+assert.equal(A.attachBrick("fovea", slcLId, { inputs: [rawId], params: { rect: RL } }), true, "left slice attaches");
+assert.equal(A.attachBrick("fovea", slcR0Id, { inputs: [rawId], params: { rect: RR0 } }), true, "zero-offset right slice attaches");
+assert.equal(A.attachBrick("fovea", slcRDId, { inputs: [rawId], params: { rect: RRD } }), true, "shifted right slice attaches");
 
 // --- 1: attach guards --------------------------------------------------------
-assert.throws(() => A.attachCompositePipe(slcLId, slcR0Id, "stereo/none", { mode: "difference" }), /unknown pipe/, "unknown target pipe throws");
-assert.throws(() => A.attachCompositePipe("test/none", slcR0Id, cmpDiffId, { mode: "difference" }), /LEFT/, "unknown LEFT source throws (named)");
-assert.throws(() => A.attachCompositePipe(slcLId, "test/none", cmpDiffId, { mode: "difference" }), /RIGHT/, "unknown RIGHT source throws (named)");
-assert.throws(() => A.attachCompositePipe(slcLId, slcR0Id, cmpDiffId, { mode: "bogus" }), /mode/, "bad mode throws");
-assert.throws(() => A.attachCompositePipe(slcLId, slcR0Id, cmpDiffId, { mode: "anaglyph", style: "XX" }), /style/, "bad anaglyph style throws (named)");
+assert.throws(() => A.attachBrick("composite", "stereo/none", { inputs: [slcLId, slcR0Id], params: { mode: "difference" } }), /unknown pipe/, "unknown target pipe throws");
+assert.throws(() => A.attachBrick("composite", cmpDiffId, { inputs: ["test/none", slcR0Id], params: { mode: "difference" } }), /frame producer|raw12p/, "unknown LEFT source throws (named)");
+assert.throws(() => A.attachBrick("composite", cmpDiffId, { inputs: [slcLId, "test/none"], params: { mode: "difference" } }), /frame producer|raw12p/, "unknown RIGHT source throws (named)");
+assert.throws(() => A.attachBrick("composite", cmpDiffId, { inputs: [slcLId, slcR0Id], params: { mode: "bogus" } }), /mode/, "bad mode throws");
+assert.throws(() => A.attachBrick("composite", cmpDiffId, { inputs: [slcLId, slcR0Id], params: { mode: "anaglyph", style: "XX" } }), /style/, "bad anaglyph style throws (named)");
 
-assert.equal(A.attachCompositePipe(slcLId, slcR0Id, cmpDiffId, { mode: "difference" }), true, "difference composite attaches (zero-offset pair)");
-assert.equal(A.attachCompositePipe(slcLId, slcRDId, cmpAnaId, { mode: "anaglyph" }), true, "anaglyph composite attaches (shifted pair)");
+assert.equal(A.attachBrick("composite", cmpDiffId, { inputs: [slcLId, slcR0Id], params: { mode: "difference" } }), true, "difference composite attaches (zero-offset pair)");
+assert.equal(A.attachBrick("composite", cmpAnaId, { inputs: [slcLId, slcRDId], params: { mode: "anaglyph" } }), true, "anaglyph composite attaches (shifted pair)");
 
 type Src = { rh: object; dest: ArrayBuffer; lastSeq: bigint };
 const open = (id: string, bytes: number): Src => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(bytes), lastSeq: 0n });
@@ -110,7 +111,7 @@ const pull = (s: Src) => {
 // --- 2a: parked with no consumer anywhere ------------------------------------
 await sleep(400);
 {
-  const p = A.compositeProbeAll()[cmpDiffId];
+  const p = brickStats(cmpDiffId);
   assert.equal(p.name, cmpDiffId, "composite meter name == pipeId (node id)");
   assert.equal(p.outputs.composite.count, 0, "composite brick PARKED before any consumer (no subscriber → no compute)");
 }
@@ -141,7 +142,7 @@ const diff = open(cmpDiffId, SW * SH * CH);
     } else await sleep(5);
   }
   assert(ok >= 3, `difference frames flowed (${ok}) — demand propagated composite → slices → source`);
-  const p = A.compositeProbeAll()[cmpDiffId];
+  const p = brickStats(cmpDiffId);
   assert(p.outputs.composite.count >= 3, "composite brick WOKE on the consumer");
   assert(p.inputs.left.count >= 3 && p.inputs.right.count >= 1, "both composite inputs metered");
   console.log("27-composite: on-demand wake + zero-offset difference == 0 (alpha 255) OK.");
@@ -191,7 +192,7 @@ const srcR = open(slcRDId, SW * SH * CH);
 // left-eye BLUE (ch2 ← LEFT), right-eye RED (ch0 ← RIGHT), green forced 0. The
 // map is applied live via setCompositeParams — no re-attach — proving the style
 // enum retunes like `mode` does.
-assert.equal(A.setCompositeParams(cmpAnaId, { mode: "anaglyph", style: "BR" }), true, "retune to BR style accepted");
+assert.equal(A.setBrickParams(cmpAnaId, { mode: "anaglyph", style: "BR" }), true, "retune to BR style accepted");
 {
   let proven = false;
   const deadline = Date.now() + 15_000;
@@ -227,9 +228,9 @@ reader.close(srcR.rh); P.disconnect(slcRDId);
 
 // --- 5: reactive mode retune -------------------------------------------------
 {
-  assert.equal(A.setCompositeParams("stereo/none", { mode: "anaglyph" }), false, "unknown composite pipe → false");
-  assert.throws(() => A.setCompositeParams(cmpDiffId, { mode: "bogus" }), /mode/, "invalid retune throws");
-  assert.equal(A.setCompositeParams(cmpDiffId, { mode: "anaglyph" }), true, "composite retune accepted");
+  assert.equal(A.setBrickParams("stereo/none", { mode: "anaglyph" }), false, "unknown composite pipe → false");
+  assert.throws(() => A.setBrickParams(cmpDiffId, { mode: "bogus" }), /mode/, "invalid retune throws");
+  assert.equal(A.setBrickParams(cmpDiffId, { mode: "anaglyph" }), true, "composite retune accepted");
   let ok = 0;
   const deadline = Date.now() + 10_000;
   while (ok < 2 && Date.now() < deadline) {
@@ -248,27 +249,27 @@ reader.close(srcR.rh); P.disconnect(slcRDId);
 reader.close(ana.rh); P.disconnect(cmpAnaId);
 reader.close(diff.rh); P.disconnect(cmpDiffId);
 await sleep(300); // let the in-flight tick drain
-const parkedCount = A.compositeProbeAll()[cmpDiffId].outputs.composite.count as number;
+const parkedCount = brickStats(cmpDiffId).outputs.composite.count as number;
 await sleep(500);
 {
-  const again = A.compositeProbeAll()[cmpDiffId].outputs.composite.count as number;
+  const again = brickStats(cmpDiffId).outputs.composite.count as number;
   assert(again - parkedCount <= 1, `composite brick parked after the consumer left (Δ=${again - parkedCount})`);
   console.log("27-composite: park on disconnect OK.");
 }
 
 // --- 6: detach idempotency + orderly reverse teardown ------------------------
-assert.equal(A.detachCompositePipe(cmpAnaId), true, "detach anaglyph composite");
-assert.equal(A.detachCompositePipe(cmpAnaId), false, "anaglyph detach idempotent");
-assert.equal(A.compositeProbeAll()[cmpAnaId], undefined, "anaglyph gone from the registry");
+assert.equal(A.detachBrick(cmpAnaId), true, "detach anaglyph composite");
+assert.equal(A.detachBrick(cmpAnaId), false, "anaglyph detach idempotent");
+assert.equal(brickStats(cmpAnaId), undefined, "anaglyph gone from the registry");
 P.close(cmpAnaId); P.drop(cmpAnaId);
-assert.equal(A.detachCompositePipe(cmpDiffId), true, "detach difference composite");
-assert.equal(A.detachCompositePipe(cmpDiffId), false, "difference detach idempotent");
-assert.equal(A.compositeProbeAll()[cmpDiffId], undefined, "difference gone from the registry");
+assert.equal(A.detachBrick(cmpDiffId), true, "detach difference composite");
+assert.equal(A.detachBrick(cmpDiffId), false, "difference detach idempotent");
+assert.equal(brickStats(cmpDiffId), undefined, "difference gone from the registry");
 P.close(cmpDiffId); P.drop(cmpDiffId);
-assert.equal(A.detachFoveaPipe(slcLId), true, "detach left slice");
-assert.equal(A.detachFoveaPipe(slcR0Id), true, "detach zero-offset right slice");
-assert.equal(A.detachFoveaPipe(slcRDId), true, "detach shifted right slice");
-assert.equal(A.detachTestSource(rawId), true, "detach the static source");
+assert.equal(A.detachBrick(slcLId), true, "detach left slice");
+assert.equal(A.detachBrick(slcR0Id), true, "detach zero-offset right slice");
+assert.equal(A.detachBrick(slcRDId), true, "detach shifted right slice");
+assert.equal(Testing.releaseSource(rawId), true, "detach the static source");
 for (const id of [slcLId, slcR0Id, slcRDId]) { P.close(id); P.drop(id); }
 
 console.log("27-composite: orderly teardown complete — exiting naturally.");

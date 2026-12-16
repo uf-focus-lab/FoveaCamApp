@@ -73,6 +73,8 @@ inline int64_t steadyNowNs() {
       .count();
 }
 
+inline int64_t steadyNowMs() { return steadyNowNs() / 1000000; }
+
 /** One calibration result (mirror of the JS `ClockCalibration`, method
  *  "latch"). `hostNs = rawDeviceNs + offsetNs`, both in steadyNowNs domain. */
 struct ClockCal {

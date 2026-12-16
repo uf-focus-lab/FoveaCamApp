@@ -7,7 +7,7 @@
 // MirrorLink session over fake seams (spec docs/spec/application/mirror-link.md
 // §scan-patterns, §lifecycle, §actuation, §exposure-windows, §triangle-flip):
 //   - spec building for both patterns through the EXACT chain,
-//   - start refuses without a v2.2 controller (and touches no camera),
+//   - start refuses without a controller (and touches no camera),
 //   - camera programming + restore around a run,
 //   - live geometry → throttled, latest-wins restart,
 //   - a period change restarts the run (cameras kept),
@@ -35,7 +35,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import type { Point2d } from "core/Geometry";
 import { createEndpointPair, flush } from "./fake-endpoint";
-import { mergeDecoderEyes } from "../lib/decoder-transport";
+import { createDecoderEyeMerger } from "../lib/decoder-transport";
 
 // --- controllable seams (hoisted for the vi.mock factories) -----------------
 
@@ -50,12 +50,9 @@ const ctl = vi.hoisted(() => ({
   preferences: {} as Record<string, unknown>,
   intrinsicFov: {} as Record<string, number>,
   controller: null as null | {
-    v22Capable: boolean;
-    v23Capable?: boolean;
     dv: number;
     clockCalibrated?: boolean;
     clockOffsetNs?: bigint;
-    terminalTrajectoryCapable?: boolean;
   },
   /** `activeController()` reads — every sample's volt clamp reads it once, so
    *  the delta counts spec builds. */
@@ -589,7 +586,7 @@ async function harness(
     rawAcquireError?: Error;
   } = {},
 ) {
-  ctl.controller = { v22Capable: true, v23Capable: true, dv: 170, clockCalibrated: true };
+  ctl.controller = { dv: 170, clockCalibrated: true };
   ctl.hostNs = 1_000_000_000n;
   ctl.trajectories.length = 0;
   ctl.openError = null;
@@ -682,14 +679,13 @@ async function harness(
   session.attach(server);
   const tele: Record<string, any> = {};
   const state: Record<string, any> = {};
-  client.on(topic.telemetry("mirror-link"), (patch: Record<string, unknown>) => {
-    const ring = "ring" in patch ? mergeDecoderEyes(tele.ring ?? { L: null, R: null }, patch.ring as any) : undefined;
-    Object.assign(tele, patch);
-    if (ring) tele.ring = ring;
-  });
-  client.on(topic.decoder("mirror-link"), ({ id, eyes }) => {
-    tele.ring = mergeDecoderEyes(tele.ring ?? { L: null, R: null }, eyes);
-    client.emit(topic.decoderAck("mirror-link"), { id });
+  client.on(topic.telemetry("mirror-link"), patch => Object.assign(tele, patch));
+  const merge = createDecoderEyeMerger();
+  const stream = topic.stream("mirror-link", "ring");
+  client.declareFrameInterest(stream);
+  client.on(stream, ({ id, wire }) => {
+    tele.ring = merge(tele.ring ?? { L: null, R: null }, wire);
+    client.emit(topic.streamAck("mirror-link", "ring"), { id });
   });
   client.on(
     topic.state("mirror-link"),
@@ -921,18 +917,14 @@ describe("spec building", () => {
 });
 
 describe("start / stop", () => {
-  it("refuses without a v2.2 controller and touches no camera", async () => {
+  it("refuses without a controller and touches no camera", async () => {
     const h = await harness();
-    ctl.controller = { v22Capable: false, dv: 170 };
-    expect(await h.call("startScan")).toBe(false);
-    await settle();
-    expect(h.tele.scan_blocked).toBe("controller firmware >= 2.3.0 required");
-    expect(ctl.trajectories).toHaveLength(0);
-    expect(ctl.triggerOn).toEqual([]);
     ctl.controller = null;
     expect(await h.call("startScan")).toBe(false);
     await settle();
     expect(h.tele.scan_blocked).toBe("no controller connected");
+    expect(ctl.trajectories).toHaveLength(0);
+    expect(ctl.triggerOn).toEqual([]);
   });
 
   it("programs both cameras (trigger + TriggerWidth/LevelHigh) and restores them verbatim", async () => {
@@ -2203,9 +2195,9 @@ describe("sawtooth + schedule phase", () => {
     expect(spec.step).toBe(false);
     expect(spec.samples.length).toBeGreaterThan(2);
     expect(spec.samples[0]!.tOffsetUs).toBe(0);
-    expect(spec.samples.at(-1)!.tOffsetUs).toBe(99_999);
+    expect(spec.samples.at(-1)!.tOffsetUs).toBe(100_000);
     expect(spec.markers).toEqual([
-      { tOffsetUs: 5_000, pulseUs: 89_999, cameras: LR },
+      { tOffsetUs: 5_000, pulseUs: 90_000, cameras: LR },
     ]);
     expect(h.flipSeam.attached).toHaveLength(0);
     expect(h.session.state.flipPipes).toEqual({ L: null, R: null });
@@ -2223,7 +2215,7 @@ describe("sawtooth + schedule phase", () => {
     await vi.advanceTimersByTimeAsync(0);
     await settle();
     expect(h.traj().spec.markers).toEqual([
-      { tOffsetUs: 50_000, pulseUs: 44_999, cameras: LR },
+      { tOffsetUs: 50_000, pulseUs: 45_000, cameras: LR },
     ]);
     // A triangle window edit does not move the sawtooth's.
     await h.setState("tri_window_rise", [0.2, 0.3]);
@@ -3032,14 +3024,6 @@ describe("independent scan profiles", () => {
     expect(ctl.trajectories[0]!.spec.markers![0]!.pulseUs).toBe(20000);
     expect(ctl.trajectories[1]!.spec.markers![0]!.pulseUs).toBe(20000);
   });
-  it("refuses split scans on older firmware before touching cameras", async () => {
-    const h=await harness();
-    ctl.controller!.v23Capable=false;
-    await h.setState("scan_synced",false);
-    expect(await h.call("startScan")).toBe(false);
-    expect(ctl.triggerOn).toEqual([]);
-    expect(h.tele.scan_blocked).toContain("2.3.0");
-  });
 });
 
 
@@ -3468,12 +3452,8 @@ describe("asymmetric triangle triggers", () => {
     await h.setState("scan_profiles", { L: invalid, R: invalid });
     expect(h.session.state.scan_profiles.L.tri_trigger_rise || h.session.state.scan_profiles.L.tri_trigger_fall).toBe(true);
   });
-  it("refuses exact zero-time reset on older firmware before arming cameras", async () => {
+  it("executes a one-sided triangle through its exact endpoint", async () => {
     const h = await harness({ state: { scan_mode: "triangle", tri_rise_share: 0 } });
-    expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toContain("firmware 2.5");
-    expect(ctl.triggerOn).toEqual([]);
-    ctl.controller!.terminalTrajectoryCapable = true;
     expect(await h.call("startScan")).toBe(true);
     expect(h.traj().spec.samples.at(-1)!.tOffsetUs).toBe(200000);
     expect(h.tele.scan.windows).toHaveLength(1);

@@ -1,0 +1,33 @@
+t=10 enable on
+t=10 dac L=[29490,29490,29490,29490] R=[29490,29490,29490,29490]
+t=210 dac L=[30490,28490,27490,31490] R=[27990,30990,29990,28990]
+t=420 pin L 1
+t=420 pin R 1
+t=1320 pin L 0
+t=1320 pin R 0
+t=1320 capture frame=1 trigger=420 exposure=620 L=[30490,28490,27490,31490] R=[27990,30990,29990,28990]
+t=2420 pin L 1
+t=2420 pin R 1
+t=2920 dac L=[32490,26490,30490,28490] R=[28990,29990,26990,31990]
+t=3320 pin L 0
+t=3320 pin R 0
+t=3320 capture frame=2 trigger=2420 exposure=2620 L=[31490,27490,28990,29990] R=[28490,30490,28490,30490]
+t=4920 pin C 1
+t=4920 pin L 1
+t=4920 pin R 1
+t=5720 pin C 0
+t=5720 pin L 0
+t=5720 pin R 0
+t=5820 capture frame=3 trigger=4920 exposure=5020 L=[32490,26490,30490,28490] R=[28990,29990,26990,31990]
+t=6920 pin L 1
+t=6920 pin R 1
+t=7920 pin L 0
+t=7920 pin R 0
+t=12930 reject CMD_CAPTURE Strobe timeout
+t=14920 pin L 1
+t=14920 pin R 1
+t=15210 pin L 0
+t=15210 pin R 0
+t=15210 enable off
+t=15210 dac L=[29490,29490,29490,29490] R=[29490,29490,29490,29490]
+t=15210 reject CMD_CAPTURE System disabled

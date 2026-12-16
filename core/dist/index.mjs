@@ -37,6 +37,7 @@ export const {
     Pipe,
     Topology,
     Recorder,
+    Testing,
     steadyNowNs,
     installCrashHandler,
     cleanup,

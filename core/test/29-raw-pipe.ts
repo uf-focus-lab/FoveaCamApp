@@ -18,10 +18,11 @@
 //   4. detach idempotency + orderly teardown → natural exit 0.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/29-raw-pipe.ts
 
+import { brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
-import { Aravis, Pipe, __origin__, cleanup } from "core";
+import { Testing, Aravis, Pipe, __origin__, cleanup } from "core";
 
 type ReaderHandle = object;
 type Ok = { seq: bigint; width: number; height: number };
@@ -54,31 +55,10 @@ const P = Pipe as unknown as {
   close(id: string): void;
   drop(id: string): void;
 };
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachRawPipe(camera: unknown, pipeId: string): boolean;
-  detachRawPipe(pipeId: string): boolean;
-  rawProbeAll(): Record<
-    string,
-    { name: string; inputs: { frame: { count: number } } }
-  >;
-  Camera: {
-    list(): Promise<
-      Array<{
-        raw?: unknown;
-        serial?: string;
-        grab(t: number): Promise<{
-          raw: { shape: number[]; channels?: number; BYTES_PER_ELEMENT: number };
-          release?(): void;
-        }>;
-        release?(): void;
-      }>
-    >;
-  };
-};
+const A = Aravis;
 
 // --- fake camera geometry (probe one frame) ----------------------------------
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const cams = await A.Camera.list();
 assert(cams.length > 0, "fake camera enumerated");
 const camera = cams[0]!;
@@ -107,10 +87,10 @@ P.advertise({
 });
 
 // --- 1: consumer-gated — attached but not connected → parked (no frames) ------
-assert.equal(A.attachRawPipe(camera, ID), true, "attachRawPipe succeeds");
+assert.equal(A.attachBrick("raw", ID, { camera }), true, "attachRawPipe succeeds");
 await sleep(250); // if the producer were running it would ingest many frames
 {
-  const p = A.rawProbeAll()[ID];
+  const p = brickStats(ID);
   assert(p, "raw pipe appears in rawProbeAll while attached");
   assert.equal(p.name, ID, "raw meter name == pipeId (node id)");
   assert.equal(
@@ -158,7 +138,7 @@ const dst = new ArrayBuffer(bytesPerFrame);
     `29-raw-pipe: FIFO end-to-end OK (${WANT} frames, ${W}x${H}x${CH} @ ${BPE}B, ${drops} drop-accounted).`,
   );
 
-  const p = A.rawProbeAll()[ID];
+  const p = brickStats(ID);
   assert(p && p.inputs.frame.count > 0, "producer ingested frames once connected");
   console.log("29-raw-pipe: bytes/dims match + producer metered after connect OK.");
 }
@@ -166,9 +146,9 @@ const dst = new ArrayBuffer(bytesPerFrame);
 // --- 4: detach idempotency + orderly teardown → natural exit -----------------
 reader.close(rh);
 P.disconnect(ID);
-assert.equal(A.detachRawPipe(ID), true, "detach removes the binding");
-assert.equal(A.detachRawPipe(ID), false, "detach is idempotent");
-assert.equal(A.rawProbeAll()[ID], undefined, "detached id absent from the registry");
+assert.equal(A.detachBrick(ID), true, "detach removes the binding");
+assert.equal(A.detachBrick(ID), false, "detach is idempotent");
+assert.equal(brickStats(ID), undefined, "detached id absent from the registry");
 P.close(ID);
 P.drop(ID);
 camera.release?.();

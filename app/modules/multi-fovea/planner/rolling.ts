@@ -12,6 +12,7 @@ import type { Target, TargetRoster } from "./targets";
 import type { RollingGains } from "./gains";
 import type { Eye } from "./rig";
 import { programTiming, type PreviousExposure } from "./schedule";
+import { ROLLING_LIMITS } from "./defaults";
 
 interface RollingOptions {
   link: VisitTransport;
@@ -66,11 +67,14 @@ export async function runVisitPasses(options: RollingOptions) {
   let timedSupported = !!options.rearmCameras;
   let lastExposures: Partial<Record<Eye, PreviousExposure>> = {};
   const lastStrobeUs: Partial<Record<Eye, number>> = {};
-  const rig = { ...options.rig, runOriginUs: initial.nowUs, directHandoff: !!initial.directHandoff,
+  const rig = { ...options.rig, runOriginUs: initial.nowUs, directHandoff: true,
     bankPollAllowanceUs, strobeToleranceUs: toleranceUs,
     uploadPreparationUs: (target: Target) => {
       const budget = uploadBudgets.get(target.id);
-      return budget?.target === target ? budget.preparationUs : baseBudgetUs;
+      const preparationUs = budget?.target === target ? budget.preparationUs : baseBudgetUs;
+      // The first fixed path has no predecessor window for its cold fit.
+      return !predecessor && rig.cacheFixedMotion && target.location.kind === "fixed"
+        ? Math.max(preparationUs, ROLLING_LIMITS.preparationUs) : preparationUs;
     },
     get triggerDelayUs() { return options.rig.triggerDelayUs; },
     get orderMetrics() { return options.rig.orderMetrics; } };
@@ -338,7 +342,12 @@ export async function runVisitPasses(options: RollingOptions) {
         state = await device.status();
         check(state);
       }
-      if (predecessor) state = await waitUntil(state, s => !s.queued, lastStartUs, 20_000, true);
+      syncRoster();
+      const compileAhead = rig.cacheFixedMotion && roster.list().every(target =>
+        !target.enabled || (target.location.kind === "fixed" && !rig.steering?.(target) && !target.autoVergence &&
+        !(target.program.kind === "strip" && target.program.autoAxis)));
+      if (predecessor && !compileAhead)
+        state = await waitUntil(state, s => !s.queued, lastStartUs, 20_000, true);
       await reconcileCameraSettings();
       syncRoster();
       const turn = await loop.prepareRolling(nowUs(state), async planAtUs => {
@@ -399,6 +408,21 @@ export async function runVisitPasses(options: RollingOptions) {
         continue;
       }
       const { schedule, visit, target } = turn;
+      // Fixed geometry can be compiled while both banks are reserved. Only
+      // the transfer needs to wait, and the target and camera timing must
+      // still match when the bank actually opens.
+      if (predecessor && state.queued) {
+        state = await waitUntil(state, s => !s.queued, lastStartUs, 20_000, true);
+        syncRoster();
+        const steering = rig.steering?.(target);
+        if (roster.get(target.id) !== target || requestedTiming() !== timedUs || gainChanged() ||
+            schedule.triggerDelayUs !== (rig.triggerDelayUs ?? 0) ||
+            steering?.x !== turn.steering?.x || steering?.y !== turn.steering?.y ||
+            nowUs(state) >= schedule.startUs) {
+          loop.retryPreparation();
+          continue;
+        }
+      }
       const uploadRevision = roster.revision;
       check(state);
       if (schedule.endUs - schedule.startUs > initial.maxDurationUs ||

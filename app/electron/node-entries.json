@@ -2,6 +2,7 @@
   "main": {
     "main": "electron/main.ts",
     "orchestrator": "orchestrator/index.ts",
+    "capture-worker": "orchestrator/capture-worker.ts",
     "vision-worker": "orchestrator/vision-worker.ts",
     "mirror-dynamics-worker": "modules/multi-fovea/planner/dynamics/worker.ts",
     "viewer-worker": "src/viewer/worker.ts",

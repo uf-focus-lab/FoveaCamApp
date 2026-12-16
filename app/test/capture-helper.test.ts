@@ -21,8 +21,8 @@ import {
 import type {
   CaptureNodeHandle,
   CaptureNodeOptions,
+  CapturePlan,
   CaptureShot,
-  CaptureSingleShot,
   AcquireStreams,
 } from "@orchestrator/capture-node";
 import type { Serializable } from "@lib/orchestrator/protocol";
@@ -51,14 +51,14 @@ const CAMERAS = {
  *  simulate the F1 burst timeout). Records the acquireStreams the helper wired
  *  so a test can drive the extracted on-demand connect/release logic. */
 function fakeNode(opts: {
-  capture?: (shot: CaptureShot) => Promise<Record<string, Serializable>>;
+  capture?: (plan: CapturePlan) => Promise<Record<string, Serializable>>;
 }) {
-  const shots: CaptureShot[] = [];
+  const shots: CapturePlan[] = [];
   let acquireStreams: AcquireStreams | null = null;
   let manifest: Record<string, Serializable> = {};
   const handle: CaptureNodeHandle = {
     id: "capture/test",
-    capture: vi.fn(async (shot: CaptureShot) => {
+    capture: vi.fn(async (shot: CapturePlan) => {
       shots.push(shot);
       manifest = opts.capture
         ? await opts.capture(shot)
@@ -355,11 +355,11 @@ describe("single-stream capture", () => {
     helper.build();
     await helper.captureShot(); // fresh (unindexed)
     expect(node.shots).toHaveLength(1);
-    expect(node.shots[0]).toMatchObject({ reset: true, indexed: false, resource: "sensor" });
-    // The forwarded shot is the DEGENERATE single shape (no H_L/H_R/rect).
-    const shot = node.shots[0] as CaptureSingleShot;
-    expect(shot.meta.single).toBeDefined();
-    expect("H_L" in shot).toBe(false);
+    expect(node.shots[0]).toMatchObject({ reset: true, indexed: false, stacks: [{ stream: "single", resource: "sensor" }] });
+    const plan = node.shots[0];
+    expect(plan.stacks[0].meta).toBeDefined();
+    expect(plan.stacks[0].H).toBeUndefined();
+    expect(plan.center).toBeUndefined();
     expect(helper.capturing).toBe(false);
     expect(telemetry).toHaveBeenCalledWith({ captureBusy: true });
     expect(telemetry).toHaveBeenCalledWith({ captureBusy: false });
@@ -397,7 +397,7 @@ describe("single-stream capture", () => {
     expect(connect).toHaveBeenCalledTimes(1);
     expect(connect).toHaveBeenCalledWith("camera/L1/raw");
     expect("single" in acq.streams).toBe(true);
-    const streams = acq.streams as { single: { shmName: string; channels: number } };
+    const streams = acq.streams;
     expect(streams.single.shmName).toBe("camera/L1/raw-shm");
     expect(streams.single.channels).toBe(1);
     // release disconnects then releases the one acquisition.

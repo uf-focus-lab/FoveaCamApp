@@ -44,9 +44,11 @@ describe("WINDOWS taxonomy table", () => {
       );
   });
 
-  it("dedupes only the viewer, by fileKey", () => {
-    for (const cls of CLASSES)
-      expect(WINDOWS[cls].dedupe).toBe(cls === "viewer" ? "fileKey" : undefined);
+  it("requires a viewer path and debug session before assigning a key", () => {
+    expect(WINDOWS.viewer.key?.({})).toBeUndefined();
+    expect(WINDOWS.debug.key?.({})).toBeUndefined();
+    expect(WINDOWS.viewer.key?.({ path: "/a.fcap" })).toBe("/a.fcap");
+    expect(WINDOWS.debug.key?.({ session: "tracking" })).toBe("debug:tracking:debugger");
   });
 
   it("only the debug class cascades on owner close; the rest survive", () => {

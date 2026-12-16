@@ -30,7 +30,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { Aravis, Pipe, cleanup } from "core";
+import { Aravis, Pipe, Testing, cleanup } from "core";
 import { McapIndexedReader } from "@mcap/core";
 import {
   createRecorderNode,
@@ -41,23 +41,7 @@ import { readerAddonPath } from "@orchestrator/vision-worker-host";
 const SOAK_MS = Number(process.env.SOAK_MS ?? 12_000);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachRawPipe(camera: unknown, pipeId: string): boolean;
-  detachRawPipe(pipeId: string): boolean;
-  Camera: {
-    list(): Promise<
-      Array<{
-        serial?: string;
-        grab(t: number): Promise<{
-          raw: { shape: number[]; channels?: number; BYTES_PER_ELEMENT: number };
-          release?(): void;
-        }>;
-        release?(): void;
-      }>
-    >;
-  };
-};
+const A = Aravis;
 const P = Pipe as unknown as {
   advertise(spec: Record<string, unknown>): number;
   connect(id: string): { shmName: string };
@@ -73,7 +57,7 @@ interface McapReadable {
 
 describe("recorder node churn soak (dynamic streams + descriptors + camera matrix)", () => {
   it(`records ~${SOAK_MS}ms churning streams+descriptors, then decodes with exact accounting`, async () => {
-    A.enableFakeCamera();
+    Testing.enableFakeCamera();
     const cams = await A.Camera.list();
     expect(cams.length).toBeGreaterThan(0);
     const camera = cams[0]!;
@@ -115,7 +99,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       };
       specById.set(id, spec);
       P.advertise(spec);
-      const ok = A.attachRawPipe(camera, id);
+      const ok = A.attachBrick("raw", id, { camera });
       expect(ok, `attachRawPipe(${id})`).toBe(true);
       attached.push(id);
     }
@@ -257,7 +241,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
 
     // Retire producers (consumers already released inside node.stop()).
     for (const id of attached) {
-      A.detachRawPipe(id);
+      A.detachBrick(id);
       P.close(id);
       P.drop(id);
     }

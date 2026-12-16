@@ -18,6 +18,8 @@
 // and-drain in Stream::shutdown + the closes_in_flight_ gate) it runs clean.
 
 #include <atomic>
+#include <cstddef>
+#include <semaphore>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -63,6 +65,74 @@ struct RaceSub : Subscriber<Payload> {
   bool closed = false;
 };
 
+struct DispatchStream : ::Stream<Payload> {
+  ~DispatchStream() { shutdown(); }
+  void start() override { ready.acquire(); }
+  void stop() override {}
+  Payload iterate() override {
+    return published++ == 0 ? first : later;
+  }
+  std::binary_semaphore ready{0};
+  const Payload first = std::make_shared<int>(1);
+  const Payload later = std::make_shared<int>(2);
+  uint64_t published = 0;
+};
+
+struct DispatchProbe {
+  std::binary_semaphore entered{0};
+  std::binary_semaphore resume{0};
+  std::binary_semaphore received{0};
+  int blockedIndex = -1;
+  int replacementFirstItem = 0;
+};
+
+struct RecycledSub : Subscriber<Payload> {
+  // Use fixed storage so reattachment always reuses the exact address.
+  static inline thread_local void *storage = nullptr;
+  static void *operator new(size_t) { return storage; }
+  static void operator delete(void *) noexcept {}
+
+  RecycledSub(DispatchProbe &probe, int index)
+      : probe(probe), index(index) {}
+
+  void push(const Payload &value) override {
+    if (index == -1) {
+      if (probe.replacementFirstItem == 0) {
+        probe.replacementFirstItem = *value;
+        probe.received.release();
+      }
+    } else if (probe.blockedIndex == -1) {
+      probe.blockedIndex = index;
+      probe.entered.release();
+      probe.resume.acquire();
+    }
+  }
+
+  DispatchProbe &probe;
+  const int index;
+};
+
+void checkRecycledSubscriber() {
+  DispatchProbe probe;
+  alignas(RecycledSub) std::byte storage[2][sizeof(RecycledSub)];
+  DispatchStream stream;
+  Subscription<RecycledSub> subscriptions[2];
+  for (int i = 0; i < 2; ++i) {
+    RecycledSub::storage = storage[i];
+    subscriptions[i] = subscribeTo<RecycledSub>(&stream, probe, i);
+  }
+  stream.ready.release();
+  probe.entered.acquire();
+  const int replace = 1 - probe.blockedIndex;
+  subscriptions[replace].reset();
+  RecycledSub::storage = storage[replace];
+  subscriptions[replace] = subscribeTo<RecycledSub>(&stream, probe, -1);
+  probe.resume.release();
+  probe.received.acquire();
+  if (probe.replacementFirstItem != 2)
+    throw std::runtime_error("Recycled subscriber received an in-flight frame");
+}
+
 void checkStartupFailure() {
   StartFailureStream stream;
   auto sub = subscribeTo<RaceSub>(&stream);
@@ -96,6 +166,7 @@ Napi::Value streamTeardownRaceSelfTest(const Napi::CallbackInfo &info) {
                                ? info[1].As<Napi::Number>().Uint32Value()
                                : 6;
   checkStartupFailure();
+  checkRecycledSubscriber();
   for (uint32_t i = 0; i < iterations; i++) {
     auto *s = new RaceStream();
     std::vector<Subscription<RaceSub>> subs;

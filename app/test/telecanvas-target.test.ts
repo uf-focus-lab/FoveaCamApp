@@ -1,18 +1,26 @@
-// TeleCanvas push-target resolver (standalone dual-mode module). `teleCanvasTarget`
-// is the pure, SHARED WHERE-to-PUT logic the app-window `Pusher` uses — it must
-// agree exactly with the reference so a host-mode push lands on this machine's
-// own server and a client-mode push lands on the configured remote URL.
-//
-// This is the cross-instance fix's contract: main broadcasts the {mode, url,
-// port} target to every window (the per-instance `["config"]` store-hub does not
-// cross orchestrator instances), and the Pusher resolves it through THIS helper.
+// TeleCanvas push target: main derives it from the config document and broadcasts
+// it to every window; the Pusher resolves it to the URL it PUTs to.
 
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TELECANVAS_PORT,
   IDLE_TELECANVAS_TARGET,
   teleCanvasTarget,
+  teleCanvasTargetOf,
 } from "@lib/telecanvas";
+
+describe("teleCanvasTargetOf", () => {
+  it("reads mode, url and port from the config document", () => {
+    expect(teleCanvasTargetOf({ tele_canvas_mode: "host", tele_canvas_port: 9000, tele_canvas_url: "http://tv/" }))
+      .toEqual({ mode: "host", port: 9000, url: "http://tv/" });
+  });
+
+  it("defaults a missing or unknown document to a disabled client target", () => {
+    expect(teleCanvasTargetOf(undefined)).toEqual(IDLE_TELECANVAS_TARGET);
+    expect(teleCanvasTargetOf({ tele_canvas_mode: "other" as never, tele_canvas_port: 0 }))
+      .toEqual({ mode: "client", port: DEFAULT_TELECANVAS_PORT, url: "" });
+  });
+});
 
 describe("teleCanvasTarget", () => {
   it("host mode targets this machine's own server on the configured port", () => {

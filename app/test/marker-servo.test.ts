@@ -51,7 +51,6 @@ import {
 
 class FakeController {
   port = "/dev/fake";
-  v2Capable = false; // v1: the node's paced loop awaits actuate(), updating pos
   connected = true;
   enabled = true;
   pos: { left: Pos; right: Pos } = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
@@ -62,12 +61,11 @@ class FakeController {
   async disable() {
     this.enabled = false;
   }
-  // The node's v1 loop pushes the full latest pose here.
-  async actuate(p: { left: Pos; right: Pos }) {
+  updatePose(p: { left: Pos; right: Pos }) {
     this.actuated.push({ left: { ...p.left }, right: { ...p.right } });
     this.pos.left = { ...p.left };
     this.pos.right = { ...p.right };
-    return { ...this.pos };
+    return true;
   }
   // Identity prediction — the servo re-bases on this return; it equals
   // the actuate readback (here trivially so).

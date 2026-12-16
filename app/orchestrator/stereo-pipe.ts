@@ -12,6 +12,7 @@
 // spec: docs/spec/orchestration/pipes.md#stereo-pipe
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { createBrick, frameSpec, type Brick } from "./brick.js";
 
 /** Reactive matcher tuning (all optional — native defaults: 128/5/0 + the
  *  stereo-throughput.md bench winner for the strategy params; the brick rounds
@@ -83,19 +84,11 @@ export interface StereoPipeOptions {
   maxHeight: number;
 }
 
-export interface StereoHandle {
-  readonly pipeId: string;
+export interface StereoHandle extends Brick {
   /** Reactively retune the SGBM params (applied on the next tick). */
   retune(params: StereoParams): void;
-  /** Detach the producer + un-advertise (consumers see CLOSED). */
-  retire(): void;
 }
 
-const F32_BYTES = 4;
-
-/** Advertise the F32 disparity pipe (left-sized) + attach the LATEST-WINS
- *  stereo brick chained on the two source pipes (free-run). Advertise BEFORE
- *  attach. */
 export function createStereoPipe(
   seam: StereoPipeSeam,
   leftPipeId: string,
@@ -104,27 +97,17 @@ export function createStereoPipe(
   opts: StereoPipeOptions,
 ): StereoHandle {
   const { maxWidth, maxHeight } = opts;
-  seam.advertise({
-    id: pipeId,
-    pixelFormat: "Disparity32F",
-    dtype: "F32",
-    width: maxWidth,
-    height: maxHeight,
-    channels: 1,
-    stride: maxWidth * F32_BYTES,
-    bytesPerFrame: maxWidth * maxHeight * F32_BYTES,
-    ringDepth: 4,
-    maxWidth,
-    maxHeight,
-    maxBytes: maxWidth * maxHeight * F32_BYTES,
-  });
-  seam.attach(leftPipeId, rightPipeId, pipeId, opts.params ?? {});
-  return {
-    pipeId,
-    retune: (p) => seam.retune(pipeId, p),
-    retire: () => {
-      seam.detach(pipeId);
-      seam.unadvertise(pipeId);
-    },
-  };
+  const brick = createBrick(
+    seam,
+    frameSpec(pipeId, maxWidth, maxHeight, {
+      pixelFormat: "Disparity32F",
+      dtype: "F32",
+      channels: 1,
+      bytesPerElement: 4,
+      max: { width: maxWidth, height: maxHeight },
+    }),
+    () => seam.attach(leftPipeId, rightPipeId, pipeId, opts.params ?? {}),
+    () => seam.detach(pipeId),
+  );
+  return { ...brick, retune: (p) => seam.retune(pipeId, p) };
 }

@@ -36,21 +36,15 @@ export function delay(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-export function clamp(val: number, [min, max]: [number, number]) {
-  if (val < min) {
-    return min;
-  } else if (val > max) {
-    return max;
+export { clamp, rad as radians, deg as degrees } from "./math";
+
+/** Freezes a plain data tree in place. */
+export function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
   }
-  return val;
-}
-
-export function radians(deg: number) {
-  return (deg * Math.PI) / 180.0;
-}
-
-export function degrees(rad: number) {
-  return (rad * 180.0) / Math.PI;
+  return value;
 }
 
 export default function linspace(

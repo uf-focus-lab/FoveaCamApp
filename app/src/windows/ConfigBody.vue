@@ -18,7 +18,6 @@ import { getCameraKey } from "@lib/camera-config";
 import { useConfigRef } from "@lib/config";
 import { anaglyphCards, type AnaglyphStyle } from "../../../docs/schema/anaglyph";
 import {
-  DEFAULT_TELECANVAS_PORT,
   IDLE_TELECANVAS_STATUS,
   type TeleCanvasStatus,
 } from "@lib/telecanvas";
@@ -153,20 +152,6 @@ async function copyTeleUrl(u: string) {
     /* clipboard unavailable */
   }
 }
-// Nudge main with the full push target on any mode/port/url change (+ once on
-// open). Main reconciles the host process AND re-broadcasts {mode, url, port} to
-// every window so app-window pushers in OTHER orchestrator instances follow.
-watch(
-  () =>
-    [
-      tele_canvas_mode.value ?? "client",
-      tele_canvas_port.value ?? DEFAULT_TELECANVAS_PORT,
-      tele_canvas_url.value ?? "",
-    ] as const,
-  ([m, p, u]) => window.foveaBridge.applyTeleCanvas(m, p, u),
-  { immediate: true },
-);
-
 // Live writability check for the save dir (empty = auto, always OK).
 const saveDirValid = ref(true);
 async function checkSaveDir() {

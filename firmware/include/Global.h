@@ -35,7 +35,6 @@ extern Time<micros, uint64_t> time;
 
 extern bool system_enabled;
 extern Packet::Config::Log::Level log_level;
-constexpr uint16_t lpf_frequency = 120; // Hz, FCLK = 60x
 extern uint16_t bias_voltage;
 
 } // namespace Global
@@ -46,10 +45,8 @@ extern char log_buffer[COBS::MaxPacketSize];
     auto ret = snprintf(log_buffer, sizeof(log_buffer),                        \
                         "[" #LV "] " TP __VA_OPT__(, __VA_ARGS__));            \
     if (ret > 0) {                                                             \
-      auto packet = ::Packet::Log::create(std::string(log_buffer, ret));       \
-      if (COBS::tx.encode(packet.finalize())) {                                \
-        ::TrajectoryTiming::write(::COBS::tx.data(), ::COBS::tx.size());                    \
-      }                                                                        \
+      auto packet = ::Packet::Log::create(std::string(log_buffer));       \
+      ::Protocol::push(packet);                                                      \
     }                                                                          \
   }
 

@@ -34,7 +34,7 @@ function guard(controller: Controller, signal: AbortSignal) {
   if (activeController() !== controller || !controller.connected)
     throw new Error("Controller disconnected");
   const { trajectories } = controllerNode().statsSnapshot();
-  if (controller.streamSnapshot(1).length || trajectories.some(trajectory => trajectory.state !== "closed"))
+  if (controllerNode().hasPositionInput || trajectories.some(trajectory => trajectory.state !== "closed"))
     throw new Error("Release other mirror streams and scans before calibration");
 }
 
@@ -76,8 +76,8 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       s.telemetry({ blocks });
       try {
         const controller = activeController();
-        if (!controller?.rollingVisitCapable || !controller.serialNumber)
-          throw new Error("Connect a controller with firmware 2.6 or later");
+        if (!controller?.connected || !controller.serialNumber)
+          throw new Error("Connect the controller");
         const link = controller.visitTransport();
         guard(controller, signal);
         const previous = await probeVisits(link);

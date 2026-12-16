@@ -1,3 +1,4 @@
+import { cameraConverter } from "./support/bricks.ts";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -19,7 +20,7 @@
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/41-hybrid-tracker.ts
 
 import assert from "node:assert/strict";
-import { Aravis, __origin__, cleanup } from "core";
+import { Testing, Aravis, __origin__, cleanup } from "core";
 
 void __origin__;
 
@@ -40,12 +41,7 @@ type Snapshot = {
   outputs: Record<string, StreamStat>;
 };
 
-const A = Aravis as unknown as {
-  enableFakeCamera(): void;
-  attachCameraPipe(camera: unknown, id: string): boolean;
-  detachCameraPipe(id: string): boolean;
-  Camera: { list(): Promise<Array<{ grab(t: number): Promise<{ raw: { shape: number[] } }>; serial?: string; release?(): void }>> };
-};
+const A = Aravis;
 type Tracker = {
   arm(roi: { x: number; y: number; width: number; height: number }): void;
   override(center: { x: number; y: number }): void;
@@ -56,7 +52,6 @@ type Tracker = {
   [Symbol.asyncIterator](): AsyncIterator<Result>;
 };
 const T = (await import("core")).Tracker as unknown as {
-  createHybridTracker(camera: unknown, name?: string): Tracker;
   createChainedHybridTracker(sourcePipeId: string, name?: string): Tracker;
 };
 const P = (await import("core")).Pipe as any;
@@ -72,16 +67,19 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   return out;
 }
 
-// --- RAW hybrid tracker on the camera stream --------------------------------
+// --- Hybrid tracker on the camera converter --------------------------------
 {
-  A.enableFakeCamera();
+  Testing.enableFakeCamera();
   const cams = await A.Camera.list();
   assert(cams.length > 0, "fake camera enumerated");
   const camera = cams[0]!;
   const probe = await camera.grab(2_000_000);
   const [height, width] = probe.raw.shape as [number, number];
 
-  const tracker = T.createHybridTracker(camera);
+  probe.release();
+  const source = "test/tracker/convert";
+  const retire = cameraConverter(camera, source, width, height);
+  const tracker = T.createChainedHybridTracker(source, "tracker:center");
   tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 
   const results: Result[] = [];
@@ -156,6 +154,8 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   }
   console.log(`41-hybrid-tracker: raw override emits ${flagged.length} flagged results at the override center.`);
   tracker.release();
+  retire();
+  camera.release();
 }
 
 // --- CHAINED hybrid tracker on a convert brick + override/release re-arm -----
@@ -171,7 +171,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
     id: cnvId, pixelFormat: "BGRA8", dtype: "U8", width, height,
     channels: 4, stride: width * 4, bytesPerFrame: width * height * 4, ringDepth: 4,
   });
-  assert.equal(A.attachCameraPipe(camera, cnvId), true, "converter attaches");
+  assert.equal(A.attachBrick("convert", cnvId, { camera }), true, "converter attaches");
 
   const chained = T.createChainedHybridTracker(cnvId);
   assert.equal(P.consumers(cnvId), 0, "convert pipe has no SHM consumers (tap-only demand)");
@@ -213,7 +213,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   console.log(`41-hybrid-tracker: chained override→release re-armed (${resumed.length}/${after.length} resumed).`);
 
   chained.release();
-  assert.equal(A.detachCameraPipe(cnvId), true, "detach converter");
+  assert.equal(A.detachBrick(cnvId), true, "detach converter");
   P.close(cnvId); P.drop(cnvId);
   camera.release?.();
 }

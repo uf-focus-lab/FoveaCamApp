@@ -22,10 +22,8 @@ export type WindowClass =
   | "telecanvas"
   | "telemetry";
 
-/** URL state params addressing a projection window's stream: the orchestrator
- *  session name and the frame-channel name within it (e.g. session=tracking,
- *  frame=C). */
-export type ProjectionParams = { session: string; frame: string };
+/** A window's URL query params. */
+export type WindowParams = Record<string, string>;
 
 /** Query-string key carrying a window's stable instance id:
  *  minted by the window manager at spawn (`<appId|class>-<n>`, unique among
@@ -47,38 +45,6 @@ export type DecoderInspectorLayout = {
   height: number;
   minimumHeight: number;
 };
-
-export function isDecoderInspectorLayout(layout: DecoderInspectorLayout | null | undefined): layout is DecoderInspectorLayout {
-  return !!layout && Number.isSafeInteger(layout.snapshotId) && layout.snapshotId > 0 &&
-    [layout.preferredWidth, layout.viewportWidth, layout.height, layout.minimumHeight].every(n => Number.isFinite(n) && n > 0) &&
-    layout.minimumHeight <= layout.height;
-}
-
-type WindowSize = { width: number; height: number };
-export type DecoderInspectorFit = {
-  snapshotId: number;
-  minimumHeight: number;
-  maximumHeight: number;
-};
-
-/** Fit the instrument row using the measurement for the resulting width. */
-export function resolveDecoderInspectorSize(
-  layout: DecoderInspectorLayout, current: WindowSize, available: WindowSize, frame: WindowSize,
-  previous?: DecoderInspectorFit, seedWidth = false,
-) {
-  const minimumWidth = Math.min(available.width, Math.ceil(layout.preferredWidth) + frame.width);
-  const width = seedWidth ? minimumWidth : Math.max(minimumWidth, Math.min(available.width, current.width));
-  // A width adjustment produces another ResizeObserver measurement. Until it
-  // arrives, the old row height does not describe the new viewport.
-  if (Math.abs(width - frame.width - layout.viewportWidth) > 1)
-    return { width, height: Math.min(current.height, available.height), minimumWidth, fit: undefined };
-
-  const maximumHeight = Math.min(available.height, Math.ceil(layout.height) + frame.height);
-  const minimumHeight = Math.min(maximumHeight, Math.ceil(layout.minimumHeight) + frame.height);
-  const shortened = previous?.snapshotId === layout.snapshotId && current.height < Math.min(previous.maximumHeight, available.height);
-  const height = shortened ? Math.max(minimumHeight, Math.min(maximumHeight, current.height)) : maximumHeight;
-  return { width, height, minimumWidth, fit: { snapshotId: layout.snapshotId, minimumHeight, maximumHeight } };
-}
 
 /** URL query keys pinning a profiler window to ONE orchestrator instance:
  *  the instance id it profiles into (`instance`) and that instance's human
@@ -246,9 +212,9 @@ export interface WindowSpec {
   /** Participates in the welcome rule — welcome shows whenever zero of these
    *  are open (app only; utilities/projections/viewers don't count). */
   countsForWelcome: boolean;
-  /** `WindowDescriptor` field that dedupes instances (viewer → one per file);
-   *  omitted for 0..N classes with no dedupe. */
-  dedupe?: "fileKey";
+  /** Open-or-focus identity from the window's params (undefined = required
+   *  params missing). Without it a singleton keys by class and others always spawn. */
+  key?(params: WindowParams): string | undefined;
   /** What happens to a window of this class when its `owner` window closes:
    *  `cascade` = close with the owner (the debug drawer); `survive` = stay
    *  open (projection/viewer keep their frozen last frame). Ownerless windows
@@ -300,6 +266,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     // open with its accumulated graphs/meters/logs frozen and inspectable, and
     // is NEVER re-attached to a newer instance.
     onOwnerClose: "survive",
+    key: (p) => (p[PROFILER_INSTANCE_PARAM] ? `profiler:${p[PROFILER_INSTANCE_PARAM]}` : "profiler"),
     entry: "windows/profiler.html",
     // Sandboxed, bridge-only — no shm reader (stats over the bridge).
     preload: "profiler",
@@ -323,7 +290,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     exclusive: false,
     countsForWelcome: false,
     onOwnerClose: "survive",
-    dedupe: "fileKey",
+    key: (p) => p.path || undefined,
     entry: "windows/viewer.html",
     // Standalone playback: the dedicated viewer preload spawns the
     // in-window worker (MCAP read + decode) — no shm reader, no orchestrator.
@@ -343,6 +310,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     exclusive: false,
     countsForWelcome: false,
     onOwnerClose: "cascade",
+    key: (p) => (p.session ? `debug:${p.session}:${p.kind ?? "debugger"}` : undefined),
     entry: "windows/debug.html",
     preload: "renderer",
     sandbox: false,

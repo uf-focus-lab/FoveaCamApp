@@ -69,9 +69,6 @@ declare module "core/Pipe" {
   /** Out-of-loop probe of a pipe's native producer meter. Read at ~1 Hz;
    *  never per-frame — the free-running producer thread records lock-free. */
   export function probe(id: string): ProbeSnapshot;
-  /** Probe EVERY live pipe → `{[pipeId]: ProbeSnapshot}`. Dropped pipes
-   *  are absent — no stale workload rows under churn. */
-  export function probeAll(): Record<string, ProbeSnapshot>;
   /** One advertised pipe's identity/liveness row. `bytesTotal`
    *  counts ACTIVE ring-written bytes since advertise (exact under
    *  variable-size fovea frames) — diff snapshots for per-edge MB/s. */

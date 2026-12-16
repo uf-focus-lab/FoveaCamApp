@@ -59,47 +59,6 @@ namespace Arv {
 // Meter::Snapshot → the shared JS WorkloadSnapshot shape (ConverterStream.cpp).
 Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 
-// Per-family row appenders (each defined next to its registry). They add every
-// pipe id they cover to `seen` so Topology.cpp's pipe sweep skips them.
-void appendConverterReports(Napi::Env env, Napi::Array &rows,
-                            std::set<std::string> &seen);
-void appendUndistortReports(Napi::Env env, Napi::Array &rows,
-                            std::set<std::string> &seen);
-void appendFoveaReports(Napi::Env env, Napi::Array &rows,
-                        std::set<std::string> &seen);
-void appendScaleReports(Napi::Env env, Napi::Array &rows,
-                        std::set<std::string> &seen);
-// The marker-keyed vertical FLIP brick (kind "flip", source-pipe input edge,
-// same frame type out).
-void appendFlipReports(Napi::Env env, Napi::Array &rows,
-                       std::set<std::string> &seen);
-// The two-input SGBM brick (kind "stereo", left/right input edges) + the
-// colormap brick (kind "heatmap").
-void appendStereoReports(Napi::Env env, Napi::Array &rows,
-                         std::set<std::string> &seen);
-void appendHeatmapReports(Napi::Env env, Napi::Array &rows,
-                          std::set<std::string> &seen);
-// The two-input composite brick (kind "composite", left/right BGRA8 input
-// edges, BGRA8 output).
-void appendCompositeReports(Napi::Env env, Napi::Array &rows,
-                            std::set<std::string> &seen);
-// The RAW camera-source pipe (kind "raw", camera/<serial> input edge,
-// full-bit-depth sensor-format output).
-void appendRawReports(Napi::Env env, Napi::Array &rows,
-                      std::set<std::string> &seen);
-// The PACKED raw-12p camera-source pipe (kind "raw12p", camera/<serial> input
-// edge, verbatim wire-format payload output).
-void appendRaw12pReports(Napi::Env env, Napi::Array &rows,
-                         std::set<std::string> &seen);
-// The intra-frame COMPRESSION pipe (kind "compress", source-pipe input edge,
-// `<sourceFormat>/zlib` opaque output).
-void appendCompressReports(Napi::Env env, Napi::Array &rows,
-                           std::set<std::string> &seen);
-// The per-stage L/R PAIRING brick (kind "pair", THREE input edges
-// left/right/anchor, record output). Always-running, weak-ref registry.
-void appendPairReports(Napi::Env env, Napi::Array &rows,
-                       std::set<std::string> &seen);
-
 } // namespace Arv
 
 namespace PortPipe {

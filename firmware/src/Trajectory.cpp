@@ -11,13 +11,13 @@
 #include <Protocol/Protocol.h>
 
 #include "Capture.h"
+#include "Dac.h"
 #include "Global.h"
-#include "Streams.h"
 #include "Trajectory.h"
 #include "UniformTrajectory.h"
 #include "Visit.h"
 
-// See Streams.cpp: RAM2 on Teensy 4, plain storage on the host sim. Not
+// RAM2 on Teensy 4, plain storage on the host sim. Not
 // zero-initialized on the MCU — sample validity is the `present` bitmap.
 #ifndef DMAMEM
 #define DMAMEM
@@ -58,9 +58,9 @@ struct Table {
 };
 
 DMAMEM TrajectorySample pool[MAX_SAMPLES];
-// Two fixed slots per eye: active + replacement = 64 KiB total.
+// One compact slot per table id.
 DMAMEM MirrorPosition uniformPool[MAX_TABLES][MAX_UNIFORM_SAMPLES];
-static_assert(sizeof(uniformPool) == 65536, "compact active + replacement storage = 64 KiB");
+static_assert(sizeof(uniformPool) == 65536, "compact table storage = 64 KiB");
 uint32_t uniformPresent[MAX_TABLES][MAX_UNIFORM_SAMPLES / 32];
 uint32_t present[MAX_SAMPLES / 32]; // bit per pool index: DATA received
 Table tables[MAX_TABLES];
@@ -74,29 +74,11 @@ struct Playback {
   // prev < m <= elapsed (first: 0 <= m <= elapsed).
   bool first = true;
   uint64_t prev = 0;
-  // Per marker INDEX: the first cycle not yet fired (or BUSY-pushed). Only
-  // ever binding across an atomic swap (v2.2.1), where table b's marker m may
-  // sit later in the cycle than table a's marker m that already fired: the
-  // window alone would fire it a second time in the same cycle.
-  uint64_t nextCycle[MAX_MARKERS] = {};
 };
 
-Playback plays[3]; // 0 synced (legacy), 1 left, 2 right
-Playback *current = &plays[0];
-#define play (*current)
-uint8_t lane(uint8_t flags) {
-  return flags & Flag::LEFT_ONLY ? 1 : flags & Flag::RIGHT_ONLY ? 2 : 0;
-}
-bool anyRunning() {
-  return plays[0].active || plays[1].active || plays[2].active;
-}
-// Merge a lane target into the pair evaluated for this single clock sample.
-void compose(const Table &t, const MirrorPosition &left,
-             const MirrorPosition &right, MirrorPosition &outLeft,
-             MirrorPosition &outRight) {
-  if (lane(t.flags) != 2) outLeft = left;
-  if (lane(t.flags) != 1) outRight = right;
-}
+Playback plays[2];
+uint8_t lane(uint8_t flags) { return flags & Flag::RIGHT_ONLY ? 1 : 0; }
+bool anyRunning() { return plays[0].active || plays[1].active; }
 
 inline bool isPresent(uint16_t i) { return present[i >> 5] & (1u << (i & 31)); }
 inline void setPresent(uint16_t i) { present[i >> 5] |= 1u << (i & 31); }
@@ -104,8 +86,7 @@ inline void clearPresent(uint16_t i) { present[i >> 5] &= ~(1u << (i & 31)); }
 
 bool isRunning(uint8_t id) {
   for (const auto &p : plays)
-    if (p.active && p.id == id)
-      return true;
+    if (p.active && p.id == id) return true;
   return false;
 }
 
@@ -114,13 +95,11 @@ bool isRunning(uint8_t id) {
 bool allocate(uint16_t count, uint8_t except, uint16_t &base) {
   uint16_t candidate = 0;
   for (;;) {
-    if (uint32_t(candidate) + count > MAX_SAMPLES)
-      return false;
+    if (uint32_t(candidate) + count > MAX_SAMPLES) return false;
     bool overlap = false;
     for (uint8_t i = 0; i < MAX_TABLES; i++) {
       const Table &t = tables[i];
-      if (i == except || t.state == State::FREE || t.uniform)
-        continue;
+      if (i == except || t.state == State::FREE || t.uniform) continue;
       if (candidate < t.base + t.count && t.base < candidate + count) {
         candidate = t.base + t.count; // jump past the blocker, retry
         overlap = true;
@@ -154,7 +133,8 @@ void positionAt(const Table &t, uint32_t phase, MirrorPosition &left,
     const auto segment = UniformTrajectory::segment(t.grid, phase);
     MirrorPosition a, value;
     std::memcpy(&a, &uniformPool[t.slot][segment.a], sizeof(a));
-    if (t.flags & Flag::STEP) value = a;
+    if (t.flags & Flag::STEP)
+      value = a;
     else {
       MirrorPosition b;
       std::memcpy(&b, &uniformPool[t.slot][segment.b], sizeof(b));
@@ -202,17 +182,16 @@ void positionAt(const Table &t, uint32_t phase, MirrorPosition &left,
   }
 }
 
-void halt() {
+void halt(Playback &play) {
   play.active = false;
   if (!anyRunning()) {
-    Streams::release(); // release after the final lane
+    Dac::release(); // release after the final lane
     TrajectoryTiming::freeze();
   }
 }
 
-FrameResult emptyResult(uint8_t id, Timestamp t) {
-  FrameResult r{};
-  r.stream = id;
+CaptureResult emptyResult(Timestamp t) {
+  CaptureResult r{};
   r.t_trigger = t;
   return r;
 }
@@ -226,21 +205,16 @@ struct Crossing {
 // Fires every marker whose phase time lies in the crossing window ending at
 // `elapsed`, in time order. Only the latest crossing of each marker counts
 // (a stalled loop never bursts a backlog of triggers).
-void fireMarkers(const Table &t, uint64_t elapsed) {
+void fireMarkers(const Table &t, const Playback &play, uint64_t elapsed) {
   Crossing due[MAX_MARKERS];
   uint8_t n = 0;
   for (uint8_t m = 0; m < MAX_MARKERS; m++) {
     const Marker &mk = t.markers[m];
-    if (!mk.valid || elapsed < mk.offset)
-      continue;
+    if (!mk.valid || elapsed < mk.offset) continue;
     uint64_t k = (elapsed - mk.offset) / t.period;
-    if (play.cycles && k >= play.cycles)
-      k = play.cycles - 1;
+    if (play.cycles && k >= play.cycles) k = play.cycles - 1;
     const uint64_t at = k * t.period + mk.offset;
-    if (at > elapsed || (!play.first && at <= play.prev) ||
-        k < play.nextCycle[m])
-      continue;
-    play.nextCycle[m] = k + 1; // consumed whether it fires or pushes BUSY
+    if (at > elapsed || (!play.first && at <= play.prev)) continue;
     // Insertion sort by time (n <= MAX_MARKERS).
     uint8_t pos = n++;
     while (pos > 0 && due[pos - 1].at > at) {
@@ -251,167 +225,155 @@ void fireMarkers(const Table &t, uint64_t elapsed) {
   }
   for (uint8_t i = 0; i < n; i++) {
     const Marker &mk = t.markers[due[i].marker];
-    const Capture::MarkerOrigin origin{play.id, due[i].marker, due[i].cycle};
-    if (!Capture::enqueueMarker(origin, mk.cameras, mk.pulse))
+    const Capture::Marker origin{play.id, due[i].marker, due[i].cycle};
+    if (!Capture::start(Capture::Origin::PERIODIC, origin, mk.cameras,
+                        mk.pulse))
       push(play.id, due[i].marker, due[i].cycle, TrajectoryFrame::BUSY,
-           emptyResult(play.id, play.tStart + due[i].at));
+           emptyResult(play.tStart + due[i].at));
   }
 }
 
 } // namespace
 
-// ---- SET ops
-// ------------------------------------------------------------------
-
-const char *begin(uint8_t id, uint16_t sampleCount, Microseconds period,
-                  uint8_t flags, bool uniform) {
-  if (Visit::reserved()) return "Visit run owns trajectory banks";
+Outcome begin(uint8_t id, uint16_t sampleCount, Microseconds period,
+              uint8_t flags, bool uniform) {
+  if (Visit::reserved())
+    return REFUSE(Owned, "Visit run owns trajectory banks");
   if (id >= MAX_TABLES)
-    return "Trajectory id out of range (max 4 tables)";
+    return REFUSE(Range, "Trajectory id out of range (max 4 tables)");
   if (isRunning(id))
-    return "Trajectory is running (STOP it first)";
+    return REFUSE(Owned, "Trajectory is running (STOP it first)");
   if (sampleCount == 0)
-    return "Trajectory needs at least one sample";
+    return REFUSE(Range, "Trajectory needs at least one sample");
   if (sampleCount > MAX_SAMPLES)
-    return "Trajectory too long (max 4096 samples total)";
-  if (period == 0)
-    return "Trajectory period must be > 0";
+    return REFUSE(Range, "Trajectory too long (max 4096 samples total)");
+  if (period == 0) return REFUSE(Range, "Trajectory period must be > 0");
+  const uint8_t eye = flags & (Flag::LEFT_ONLY | Flag::RIGHT_ONLY);
   if ((flags & ~(Flag::STEP | Flag::LEFT_ONLY | Flag::RIGHT_ONLY)) ||
-      (flags & Flag::LEFT_ONLY && flags & Flag::RIGHT_ONLY))
-    return "Unknown trajectory flags";
+      (eye != Flag::LEFT_ONLY && eye != Flag::RIGHT_ONLY))
+    return REFUSE(Range, "Exactly one trajectory eye is required");
   uint16_t base = 0;
-  uint8_t slot = 0;
-  if (uniform) {
-    if (lane(flags) == 0) return "Uniform trajectory requires exactly one eye lane";
-    if (sampleCount > MAX_UNIFORM_SAMPLES) return "Uniform trajectory exceeds 2048 samples per eye";
-    if (period < sampleCount) return "Uniform grid timestamps must be unique (period >= count)";
-    const uint8_t first = lane(flags) == 1 ? 0 : 2;
-    for (slot = first; slot < first + 2; ++slot) {
-      bool used = false;
-      for (uint8_t other = 0; other < MAX_TABLES; ++other)
-        if (other != id && tables[other].state != State::FREE && tables[other].uniform && tables[other].slot == slot) used = true;
-      if (!used) break;
-    }
-    if (slot == first + 2) return "Uniform eye slots full (active + replacement)";
-  }
+  if (uniform && (sampleCount > MAX_UNIFORM_SAMPLES || period < sampleCount))
+    return REFUSE(Range, "Invalid uniform grid size or period");
   if (!uniform && !allocate(sampleCount, id, base))
-    return "Trajectory pool full (max 4096 samples total; DELETE a table)";
+    return REFUSE(
+        Full, "Trajectory pool full (max 4096 samples total; DELETE a table)");
   Table &t = tables[id];
   t = Table{};
   t.state = State::LOADING;
   t.base = base;
   t.uniform = uniform;
-  t.slot = slot;
+  t.slot = id;
   t.grid = UniformTrajectory::Grid(period, sampleCount);
 
   t.count = sampleCount;
   t.period = period;
   t.flags = flags;
-  if (uniform) std::memset(uniformPresent[slot], 0, sizeof(uniformPresent[slot]));
-  else for (uint16_t i = 0; i < sampleCount; i++) clearPresent(base + i);
+  if (uniform)
+    std::memset(uniformPresent[id], 0, sizeof(uniformPresent[id]));
+  else
+    for (uint16_t i = 0; i < sampleCount; i++) clearPresent(base + i);
   return nullptr;
 }
 
-const char *data(uint8_t id, uint16_t firstIndex, uint8_t count,
-                 const uint8_t *samples, bool uniform) {
+Outcome data(uint8_t id, uint16_t firstIndex, uint8_t count,
+             const uint8_t *samples, bool uniform) {
   if (id >= MAX_TABLES || tables[id].state == State::FREE)
-    return "Unknown trajectory id (BEGIN first)";
+    return REFUSE(Unknown, "Unknown trajectory id (BEGIN first)");
   Table &t = tables[id];
   if (t.state != State::LOADING)
-    return "Trajectory already committed (BEGIN again to reload)";
-  if (t.uniform != uniform) return "DATA format does not match BEGIN format";
-  if (count == 0 || count > (uniform ? Packet::Command::Trajectory::UNIFORM_CHUNK_SAMPLES : CHUNK_SAMPLES))
-    return uniform ? "DATA_UNIFORM chunk must carry 1..30 samples" : "DATA chunk must carry 1..12 samples";
+    return REFUSE(Closed,
+                  "Trajectory already committed (BEGIN again to reload)");
+  if (t.uniform != uniform)
+    return REFUSE(Malformed, "DATA format does not match BEGIN format");
+  const auto limit = uniform ? Protocol::Limits::UNIFORM_CHUNK_SAMPLES
+                             : Protocol::Limits::CHUNK_SAMPLES;
+  if (count == 0 || count > limit)
+    return REFUSE(Range, "Invalid trajectory chunk size");
   if (uint32_t(firstIndex) + count > t.count)
-    return "DATA chunk past the end of the table";
+    return REFUSE(Range, "DATA chunk past the end of the table");
   if (uniform) {
-    std::memcpy(&uniformPool[t.slot][firstIndex], samples, size_t(count) * sizeof(MirrorPosition));
+    std::memcpy(&uniformPool[t.slot][firstIndex], samples,
+                size_t(count) * sizeof(MirrorPosition));
     for (uint16_t i = firstIndex; i < firstIndex + count; ++i)
       uniformPresent[t.slot][i >> 5] |= 1u << (i & 31);
     return nullptr;
   }
   std::memcpy(&pool[t.base + firstIndex], samples,
               size_t(count) * sizeof(TrajectorySample));
-  for (uint16_t i = 0; i < count; i++)
-    setPresent(t.base + firstIndex + i);
+  for (uint16_t i = 0; i < count; i++) setPresent(t.base + firstIndex + i);
   return nullptr;
 }
 
-const char *mark(uint8_t id, uint8_t marker, Microseconds offset,
-                 uint8_t cameras, Microseconds pulse) {
+Outcome mark(uint8_t id, uint8_t marker, Microseconds offset, uint8_t cameras,
+             Microseconds pulse) {
   if (id >= MAX_TABLES || tables[id].state == State::FREE)
-    return "Unknown trajectory id (BEGIN first)";
+    return REFUSE(Unknown, "Unknown trajectory id (BEGIN first)");
   if (isRunning(id))
-    return "Trajectory is running (STOP it first)";
+    return REFUSE(Owned, "Trajectory is running (STOP it first)");
   if (marker >= MAX_MARKERS)
-    return "Marker index out of range (max 8 markers per table)";
+    return REFUSE(Range, "Marker index out of range (max 8 markers per table)");
   Table &t = tables[id];
   if (cameras == 0) { // clear
     t.markers[marker] = Marker{};
     return nullptr;
   }
   if (offset >= t.period)
-    return "Marker offset must be < period";
-  if (pulse == 0)
-    return "Marker pulse must be > 0";
+    return REFUSE(Range, "Marker offset must be < period");
+  if (pulse == 0) return REFUSE(Range, "Marker pulse must be > 0");
   if (!Capture::camerasSupported(cameras))
-    return "Unsupported camera mask for a marker";
+    return REFUSE(Range, "Unsupported camera mask for a marker");
   t.markers[marker] = Marker{true, offset, cameras, pulse};
   return nullptr;
 }
 
-const char *commit(uint8_t id) {
+Outcome commit(uint8_t id) {
   if (id >= MAX_TABLES || tables[id].state == State::FREE)
-    return "Unknown trajectory id (BEGIN first)";
+    return REFUSE(Unknown, "Unknown trajectory id (BEGIN first)");
   Table &t = tables[id];
   if (t.state == State::SEALED)
-    return "Trajectory already committed";
+    return REFUSE(Closed, "Trajectory already committed");
   for (uint16_t i = 0; i < t.count; i++)
-    if (t.uniform ? !(uniformPresent[t.slot][i >> 5] & (1u << (i & 31))) : !isPresent(t.base + i))
-      return "Trajectory incomplete: every sample index must be uploaded";
-  for (uint16_t i = 0; !t.uniform && i < t.count; i++) {
-    const Microseconds off = sample(t, i).t_offset;
+    if (t.uniform ? !(uniformPresent[t.slot][i >> 5] & (1u << (i & 31)))
+                  : !isPresent(t.base + i))
+      return REFUSE(
+          Stale, "Trajectory incomplete: every sample index must be uploaded");
+  for (uint16_t i = 0; i < t.count; i++) {
+    if (t.uniform) {
+      if (!Dac::inEnvelope(uniformPool[t.slot][i]))
+        return REFUSE(Range, "Uniform sample outside the voltage envelope");
+      continue;
+    }
+    const auto value = sample(t, i);
+    if (!Dac::inEnvelope(lane(t.flags) == 0 ? value.left : value.right))
+      return REFUSE(Range, "Trajectory sample outside the voltage envelope");
+    const auto off = value.t_offset;
     if (off > t.period || (off == t.period && i + 1 != t.count))
-      return "Sample offset must be < period except the final terminal endpoint";
+      return REFUSE(
+          Range,
+          "Sample offset must be < period except the final terminal endpoint");
     if (off == t.period && (t.count < 2 || sample(t, 0).t_offset != 0))
-      return "Terminal endpoint requires phase-zero sample and at least two samples";
+      return REFUSE(Range, "Terminal endpoint requires phase-zero sample and "
+                           "at least two samples");
     if (i > 0 && off <= sample(t, i - 1).t_offset)
-      return "Sample offsets must be strictly increasing";
+      return REFUSE(Range, "Sample offsets must be strictly increasing");
   }
   t.state = State::SEALED;
   return nullptr;
 }
 
-const char *start(uint8_t id, Timestamp tStart, uint32_t cycles) {
+Outcome start(uint8_t id, Timestamp tStart, uint32_t cycles) {
   if (id >= MAX_TABLES || tables[id].state == State::FREE)
-    return "Unknown trajectory id (BEGIN first)";
+    return REFUSE(Unknown, "Unknown trajectory id (BEGIN first)");
   if (tables[id].state != State::SEALED)
-    return "Trajectory not committed (COMMIT first)";
-  const uint8_t targetLane = lane(tables[id].flags);
-  if ((targetLane == 0 && (plays[1].active || plays[2].active)) ||
-      (targetLane != 0 && plays[0].active))
-    return "A trajectory is already running (incompatible lane)";
-  current = &plays[targetLane];
-  if (play.active) {
-    // v2.2.1 ATOMIC SWAP: START {b, t_start, cycles} while table a plays is
-    // accepted iff b != a is committed (checked above), b.period == a.period
-    // and t_start == a's recorded t_start (exact µs; 0 = "now" never
-    // matches). The playing table becomes b IN PLACE: the phase clock
-    // (tStart / first / prev) and every marker's crossing state (by index)
-    // carry over — no HOLD, no pre-position, no Streams::claim, no push. The
-    // next tick drives b's position at the same phase (an ARMED run keeps
-    // pre-positioning, now at b's phase 0). `cycles` replaces the
-    // budget (still counted from t_start). Table a stays committed (the host
-    // DELETEs it); a capture a's marker already started completes and pushes
-    // with a's id. Any other START while running keeps the REJ below.
-    if (id != play.id && tables[id].period == tables[play.id].period &&
-        tStart == play.tStart) {
-      play.id = id;
-      play.cycles = cycles;
-      return nullptr;
-    }
-    return "A trajectory is already running (STOP it first)";
-  }
+    return REFUSE(Stale, "Trajectory not committed (COMMIT first)");
+  if (!Global::system_enabled)
+    return REFUSE(Disabled, "Mirror drivers are disabled");
+  if (Visit::reserved()) return REFUSE(Owned, "A visit owns the DAC");
+  if (!anyRunning() && !Capture::idle())
+    return REFUSE(Busy, "Capture in progress");
+  auto &play = plays[lane(tables[id].flags)];
+  if (play.active) return REFUSE(Owned, "A trajectory already owns this eye");
   const Timestamp now = Global::time.now();
   if (!anyRunning()) TrajectoryTiming::start();
   play = Playback{};
@@ -424,27 +386,24 @@ const char *start(uint8_t id, Timestamp tStart, uint32_t cycles) {
     play.first = false;
     play.prev = now - play.tStart;
   }
-  if (Streams::owner() != Streams::Owner::TRAJECTORY)
-    Streams::claim();
+  if (Dac::owner() != Dac::Owner::PERIODIC) Dac::claim(Dac::Owner::PERIODIC);
   return nullptr;
 }
 
-const char *stop(uint8_t id) {
+Outcome stop(uint8_t id) {
   if (id >= MAX_TABLES || tables[id].state == State::FREE)
-    return "Unknown trajectory id";
+    return REFUSE(Unknown, "Unknown trajectory id");
   if (isRunning(id)) {
-    current = &plays[lane(tables[id].flags)];
-    halt();
+    halt(plays[lane(tables[id].flags)]);
   }
   return nullptr; // not running: idempotent
 }
 
-const char *remove(uint8_t id) {
+Outcome remove(uint8_t id) {
   if (id >= MAX_TABLES)
-    return "Trajectory id out of range (max 4 tables)";
+    return REFUSE(Range, "Trajectory id out of range (max 4 tables)");
   if (isRunning(id)) {
-    current = &plays[lane(tables[id].flags)];
-    halt();
+    halt(plays[lane(tables[id].flags)]);
   }
   tables[id] = Table{};
   return nullptr;
@@ -464,7 +423,8 @@ TrajectorySample *visitPool(uint8_t bank) {
 }
 
 void interpolateVisit(uint8_t bank, uint16_t count, Microseconds period,
-                      Microseconds elapsed, MirrorPosition &left, MirrorPosition &right) {
+                      Microseconds elapsed, MirrorPosition &left,
+                      MirrorPosition &right) {
   Table t;
   t.base = bank * Visit::MAX_SAMPLES;
   t.count = count;
@@ -483,13 +443,13 @@ struct PendingTick {
 
 // Evaluate every active lane first. No marker can observe a half-composed
 // pair, and both eyes use the same sampled time even when the bus blocks.
-void evaluateLane(Timestamp now, MirrorPosition &outLeft,
+void evaluateLane(Playback &play, Timestamp now, MirrorPosition &outLeft,
                   MirrorPosition &outRight, PendingTick &pending) {
   if (!play.active) return;
-  if (!Global::system_enabled || Streams::owner() != Streams::Owner::TRAJECTORY) {
+  if (!Global::system_enabled || Dac::owner() != Dac::Owner::PERIODIC) {
     play.active = false;
     push(play.id, TrajectoryFrame::NO_MARKER, 0, TrajectoryFrame::CANCELLED,
-         emptyResult(play.id, now));
+         emptyResult(now));
     return;
   }
   const Table &t = tables[play.id];
@@ -505,26 +465,29 @@ void evaluateLane(Timestamp now, MirrorPosition &outLeft,
   // Armed runs pre-position at phase zero. A finite run's last tick retains
   // its previous phase-zero-at-end convention before releasing to HOLD.
   positionAt(t, static_cast<uint32_t>(pending.elapsed % t.period), left, right);
-  compose(t, left, right, outLeft, outRight);
+  if (lane(t.flags) == 0)
+    outLeft = left;
+  else
+    outRight = right;
 }
 
-void completeLane(const PendingTick &pending) {
+void completeLane(Playback &play, const PendingTick &pending) {
   if (!pending.playing) return;
   const Table &t = tables[play.id];
-  fireMarkers(t, pending.elapsed);
+  fireMarkers(t, play, pending.elapsed);
   play.first = false;
   play.prev = pending.elapsed;
   if (pending.ended) {
     const uint8_t id = play.id;
     const uint32_t cycles = play.cycles;
-    halt();
+    halt(play);
     push(id, TrajectoryFrame::NO_MARKER, cycles, TrajectoryFrame::ENDED,
-         emptyResult(id, play.tStart + pending.total));
+         emptyResult(play.tStart + pending.total));
   }
 }
 } // namespace
 
-void cancelAll() {
+void clear() {
   Visit::reset();
   TrajectoryTiming::freeze();
   const Timestamp now = Global::time.now();
@@ -532,9 +495,10 @@ void cancelAll() {
     if (!p.active) continue;
     p.active = false;
     push(p.id, TrajectoryFrame::NO_MARKER, 0, TrajectoryFrame::CANCELLED,
-         emptyResult(p.id, now));
+         emptyResult(now));
   }
-  Streams::release();
+  Dac::release();
+  for (auto &table : tables) table = Table{};
 }
 
 void tick() {
@@ -546,27 +510,24 @@ void tick() {
   for (const auto &p : plays) playing |= p.active && now >= p.tStart;
   TrajectoryTiming::beginEvaluation(playing, sampledAt);
   MirrorPosition left, right;
-  Streams::snapshot(left, right);
-  PendingTick pending[3];
+  Dac::committed(left, right);
+  PendingTick pending[2];
   bool evaluated = false;
-  for (uint8_t i = 0; i < 3; ++i) {
-    current = &plays[i];
-    evaluateLane(now, left, right, pending[i]);
+  for (uint8_t i = 0; i < 2; ++i) {
+    evaluateLane(plays[i], now, left, right, pending[i]);
     evaluated |= pending[i].evaluated;
   }
   // drive() publishes this pair inside its final APPLY-edge IRQ window and
   // returns after the synchronous transfer. Only then may markers trigger.
-  if (evaluated) Streams::drive(left, right);
+  if (evaluated) Dac::drive(left, right);
   TrajectoryTiming::endEvaluation();
-  for (uint8_t i = 0; i < 3; ++i) {
-    current = &plays[i];
-    completeLane(pending[i]);
-  }
+  if (Dac::refusedWrite()) return;
+  for (uint8_t i = 0; i < 2; ++i) completeLane(plays[i], pending[i]);
   if (!anyRunning()) TrajectoryTiming::freeze();
 }
 
 void push(uint8_t id, uint8_t marker, uint32_t cycle, uint8_t status,
-          const FrameResult &result) {
+          const CaptureResult &result) {
   TrajectoryFrame frame{};
   frame.id = id;
   frame.marker = marker;
@@ -575,10 +536,7 @@ void push(uint8_t id, uint8_t marker, uint32_t cycle, uint8_t status,
   frame.result = result;
   auto packet = Packet::Command::Trajectory::Create::SYN(0);
   packet.setData(&frame, sizeof(frame));
-  // SYN pushes always go out (Protocol::send would swallow seq 0) — same
-  // direct write as the LOG macro.
-  if (COBS::tx.encode(packet.finalize()))
-    TrajectoryTiming::write(COBS::tx.data(), COBS::tx.size());
+  Protocol::push(packet);
 }
 
 } // namespace Trajectory

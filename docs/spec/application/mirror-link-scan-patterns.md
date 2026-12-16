@@ -156,8 +156,8 @@ consumer sees it. A native chained brick on each fovea convert pipe,
 `camera/<serial>/convert/flip` (`nodeId.convert(serial) + "/flip"`), copies
 frames through and flips those whose timestamp matches an anchor marked
 `flip`. Anchors are the OK marker pushes: `{ tExposure, flip: marker === 1 }`,
-pushed at FIN rate by the session through `FlipHandle.pushAnchor`. Matching is
-PairStream's rule: nearest anchor within `toleranceNs` (the session passes
+pushed at FIN rate by the session through `FlipHandle.pushAnchor`. The brick uses
+the nearest anchor within `toleranceNs` (the session passes
 `0.4 · T`), else pass through unflipped and count `unmatched`. Timestamps are
 in the owner-applied trusted host-ns domain on both sides, like every other
 pairing in the app.

@@ -15,43 +15,35 @@ before the device connects stay stable.
 Native-free by construction: it takes type-only `Controller` imports, so sessions and
 vitest never pull the addon (same idiom as `UndistortPipeSeam`).
 
-### Push actuation model (absorbs `startActuationLoop`)
+### Push actuation model
 
-`openPosition(name, { from, initial })` opens a position-stream input. Sessions push a
-pose at their own natural cadence (kernel result / pointer / servo tick / paced timer);
-the node transports it to the device:
+The host requires an exact [controller protocol](../controller/serial-protocol.md)
+match. It reads the device state and confirms disable before configuring the 120 Hz
+filter. While enabled it requests state at a quarter of the three-second lease
+interval. Accepted sequence-zero poses cannot renew the lease on their own.
+An autonomous disarm invalidates the pose cache and all uploaded table handles.
 
-- v2 firmware — each input maps 1:1 to an MCU `CMD_STREAM` (created lazily on first
-  update against a live controller, `StreamUpdateGate`-gated fire-and-forget updates,
-  terminated on close, recreated on a controller swap). Free-run DAC-follow is
-  firmware-defined (CREATE drives).
-- v1 firmware — ONE node-level paced loop awaits `actuate()` over the most-recent
-  pushed pose (single-input assumption holds via app exclusivity today).
+`openPosition(name, { from, initial })` provides a logical input. The controller
+owns one pose target for both eyes. The node retains the most recent target
+while waiting for enable or for a running trajectory to finish. It checks
+ownership again when enable resolves. A native position sink takes precedence
+over JS pose delivery.
 
-`update()` runs `predictVolts` and returns the predicted volts synchronously — sessions
-use the return for telemetry / homography feeders. A pose enters the mirror history only
-once the stream write was accepted (`StreamHandle.update()` did not return false). When
-the gate dedupes, paces or drops a write, the input records the last pose actually sent
-at the current time, so a held pose stays a hold in the history instead of becoming a
-ramp to the next step. The first push records the CREATE pose once CREATE resolves; a
-pose that changed during CREATE is force-updated at once and recorded. Optional
-`onApplied(volts, actuateMs)` delivers the v1 awaited readback. When no controller is
-bound, while the operator switch is off, or for a non-finite pose, the last predicted
-value is returned and nothing is sent or recorded.
+The send gate limits duplicate and closely spaced updates. Mirror history
+records the last transmitted prediction on a skipped write so interpolation
+represents a hold. Invalid input, no device, or an operator inhibit prevents
+transmission.
 
-### Trajectory ownership (v2.2.0 CMD_TRAJECTORY, MirrorLink) {#trajectory-ownership}
+### Trajectory ownership in MirrorLink {#trajectory-ownership}
 
 `node.openTrajectory(spec, { name })` uploads `spec` (`Controller.uploadTrajectory`) and
 resolves to the node's handle
 `{ name, id, state, start(atHostNs?, cycles?), stop(), close(), onFrame(cb),
 onStateChange(cb), reupload() }`.
 
-- **Gate.** It requires a bound `v22Capable` controller (firmware 2.2+) and rejects
-  otherwise. Shared two-eye trajectories remain exclusive. Firmware 2.3+
-  (`v23Capable`) also supports `leftOnly` and `rightOnly` trajectories, which may
-  coexist on disjoint eye lanes. An `openTrajectory` that overlaps an existing
-  trajectory's eyes is refused even while that trajectory is uploading, never
-  queued. Firmware 2.2 supports only the single shared two-eye trajectory.
+- **Ownership.** A shared trajectory owns both eyes. Independent `leftOnly` and
+  `rightOnly` trajectories can coexist. An overlapping request is refused,
+  including while its predecessor is uploading.
 - **Enable lifecycle.** The trajectory holds an actuation lease from open to close
   ([actuation arbiter](#actuation-arbiter)). A failed upload frees the slot.
 - **States.**
@@ -59,17 +51,9 @@ onStateChange(cb), reupload() }`.
   - `start()` enters `running` before START goes out. The run ends on a STOP ack, on
     the run-level `ENDED` push, or on `CANCELLED` (system disabled).
   - `start()` refuses while running, uploading, detached or closed.
-- **Input holding.** While the trajectory is `running`, every position-input push
-  is held locally. Nothing is sent (the firmware would REJ it:
-  a running trajectory refuses stream UPDATEs, keyframes, `Actuate` and the legacy
-  `Trigger` — `serial-protocol.md#trajectory`) and nothing is recorded. The input
-  returns its last predicted value.
-  - When the run ends, each input re-takes the DAC with its latest pose: the held one,
-    or its pre-run target. The node sends it as a FORCED UPDATE that bypasses the
-    gate's dedupe, because the firmware HOLDs the trajectory's last position until the
-    next stream write, even an identical one. The pose is recorded at send time.
-  - Native inputs are not held. Their seq-0 UPDATEs are silently ignored by the
-    firmware while the trajectory runs.
+- **Input holding.** The node retains the latest JS target while a trajectory
+  owns the DAC. When the run ends the node forces a fresh pose even if the send
+  gate previously accepted the same target.
 - **Reconnect.** On `unbindController`, or a `bindController` swap to another device,
   the handle goes `detached`. `onFrame` stops, `id` is null, and no wire traffic is
   sent (the table went with the device).
@@ -153,16 +137,13 @@ is not quiescing, and at least one lease has asked to energize.
   failure is reported (`Mirror disable failed: …`) and retried on the next reconcile.
 - **Operator switch.** The controller session's `enable`/`disable` commands call
   `node.operator(on)`. Off sends DISABLE to a connected device whatever `enabled`
-  reads, drops every MCU stream and native sink (the
-  firmware forgets them on disable), latches every later enable off, and rejects when
-  the disable is not acknowledged. Only operator on clears the latch; inputs then
-  re-create their streams and native inputs re-attach. `enable` permits energizing; the
-  drivers come on when a lease asks for them.
-- **Quiesce.** `node.quiesce()` latches every enable off for good and disables. It
-  returns true only for an acknowledged disable, or when nothing could be energized.
-- **Unbind.** `unbindController()` disables first, then drops streams and native sinks
-  (TERMINATE best-effort, bounded at 250 ms). It returns whether the disable was
-  acknowledged. A device unplugged while possibly energized leaves quiesce unconfirmed.
+  reads, detaches native sinks and trajectories, and inhibits later enables.
+  A failed acknowledgement is reported. Operator on permits enable when a
+  lease asks for it. Reusing a trajectory requires an explicit upload.
+- **Quiesce.** `node.quiesce()` inhibits enable and confirms disable or that the
+  device could never have been energized.
+- **Unbind.** `unbindController()` disables first and returns whether the disable
+  was acknowledged. Losing a possibly energized device leaves quiesce unconfirmed.
 
 ### Link loss and reconnect {#link-loss}
 
@@ -188,13 +169,10 @@ Source: `app/orchestrator/sessions/controller.ts`, `core/src/Controller.cpp`
 
 ### Native position input {#native-position-input}
 
-A session pipes a native volts
-producer (the compose brick's `volt_out`) into the sink's `pos_in` whenever one
-attaches. Attach requires a bound v2 controller — the node creates the MCU stream
-(ACK-backed) + native sink lazily on open or on a later `bindController`, and detaches
-(sink released + stream TERMINATEd best-effort) on unbind/close. Enable/disable
-lifecycle matches the JS inputs: each native input holds an actuation lease. The native
-`MirrorSink` counts and drops non-finite volts before the gate.
+A native position input holds an actuation lease. The node connects the
+producer’s `volt_out` to `MirrorSink.pos_in` while attached to a controller.
+The sink rejects non-finite voltages and sends sequence-zero pose updates.
+Unbind and close release the sink.
 
 ## PID node {#pid-node}
 
@@ -273,8 +251,8 @@ mirror position AT THE FRAME'S (past) exposure time — commands are issued up t
 frames arrive at ~60 fps, so the orchestrator keeps a small ring of `{hostNs, left, right}`
 and answers `mirrorAt(hostNs)` with linear interpolation between the two neighbors. Writers
 (controller-node.ts — the ONE trajectory place): every accepted position update records its
-`predictVolts` result, and a deduped or dropped one records the last sent pose as a hold;
-the v1 awaited `actuate()` path records the readback; a running uploaded trajectory's
+`predictVolts` result, and a deduped or dropped one records the last sent pose as a hold.
+A running uploaded trajectory's
 OK pushes record their exposure-averaged position at `tExposure`
 (see [trajectory ownership](#trajectory-ownership)). Honesty note:
 these are command positions. FIN gives the exposure-averaged command when present.
@@ -308,9 +286,7 @@ the sync on connect and stops it on disconnect:
 
 - One round at once, then one every `CLOCK_REPING_INTERVAL_MS` = 30 s, the cameras'
   re-latch cadence. Rounds never overlap.
-- Each round is RACED against `CLOCK_PING_TIMEOUT_MS` = 3 s. Pre-v1.1 firmware REJects
-  the unknown property with seq 0, which is dropped, so the read would otherwise hang
-  until Device teardown.
+- Each round has a three-second deadline (`CLOCK_PING_TIMEOUT_MS`) to bound retries after a lost reply.
 - A landed round writes the `controller` calibration row (drift ppm vs the previous
   one) and swaps the offset in with `setClockOffsetNs`. The swap is atomic for outcomes
   decoded after it; FIN and push timestamps already surfaced keep the offset they were

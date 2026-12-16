@@ -6,7 +6,7 @@
 
 // Bound passive query traffic between playback/capture service passes. Once
 // a state-changing packet is handled, drain the ORIGINAL availability snapshot
-// so a queued UPDATE/START/STOP suffix retains legacy motion coalescing. The
+// so a queued motion command suffix retains pose coalescing. The
 // decoder keeps partial COBS state. Idle query throughput stays unchanged when
 // timingActive is false. No handler/TX execution-time bound is implied.
 namespace SerialService {
@@ -18,14 +18,15 @@ constexpr bool BOUNDED = true;
 #endif
 struct Work { size_t bytes = 0, packets = 0; };
 
-// Explicit empty-payload reads only. GET CMD_FRAME starts capture and is NOT
-// passive; unknown/invalid packets also conservatively retain full draining.
+// Explicit empty-payload reads only. Unknown and invalid packets are mutations
+// for the purpose of bounding a serial pass.
 inline bool passiveQuery(const Protocol::RawPacket &packet) {
   if (packet.size() != sizeof(Protocol::Header)) return false;
   switch (packet.validate()) {
   case Protocol::header(Protocol::GET, Protocol::SYS_INFO):
   case Protocol::header(Protocol::GET, Protocol::SYS_VERSION):
   case Protocol::header(Protocol::GET, Protocol::SYS_ENABLE):
+  case Protocol::header(Protocol::GET, Protocol::SYS_STATE):
   case Protocol::header(Protocol::GET, Protocol::SYS_TIMESTAMP):
   case Protocol::header(Protocol::GET, Protocol::CFG_LOG):
   case Protocol::header(Protocol::GET, Protocol::CFG_LPF):

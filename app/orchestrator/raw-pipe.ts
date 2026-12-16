@@ -13,16 +13,11 @@
 
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import { pixelFormatSpec } from "../../docs/schema/pixel-formats.js";
+import { createBrick, type Brick } from "./brick.js";
 
-/** The camera the raw pipe subscribes to. Opaque to this wrapper (the native
- *  `Aravis.attach*Pipe` unwraps it) — kept `unknown` so the file stays
- *  core-free like the rest of `@orchestrator`. */
 export type RawCamera = unknown;
 
-/** Which native producer backs the pipe:
- *  - `"raw"`    — `attachRawPipe`: the UNPACKED 16-bit `frame->raw` container.
- *  - `"raw12p"` — `attachRaw12pPipe`: the VERBATIM packed wire payload (packed
- *    Bayer/Mono 12p when the sensor runs 12p readout, else whole-byte). */
+/** raw exposes the sensor container. raw12p preserves the original wire bytes. */
 export type RawPayloadKind = "raw" | "raw12p";
 
 /** A raw pipe's advertise spec + the `significantBits` the native PipeSpec does
@@ -87,6 +82,7 @@ interface Entry {
   kind: RawPayloadKind;
   spec: RawPipeAdvertSpec;
   refs: number;
+  brick: Brick;
 }
 
 function sameGeometry(a: RawPipeAdvertSpec, b: RawPipeAdvertSpec): boolean {
@@ -117,16 +113,13 @@ export function createRawPipeRegistry(seam: RawPipeSeam): RawPipeRegistry {
         throw new Error(`raw-pipe "${pipeId}" is live with a different geometry`);
       entry.refs += 1;
     } else {
-      // 0→1: advertise (ONCE) then attach the native producer (consumer-gated —
-      // parks with no downstream consumer, zero capture-thread cost while idle).
-      seam.advertise(req.spec);
-      try {
-        seam.attach(kind, req.camera, pipeId);
-      } catch (err) {
-        seam.unadvertise(pipeId);
-        throw err;
-      }
-      entry = { kind, spec: req.spec, refs: 1 };
+      const brick = createBrick(
+        seam,
+        req.spec,
+        () => seam.attach(kind, req.camera, pipeId),
+        () => seam.detach(kind, pipeId),
+      );
+      entry = { kind, spec: req.spec, refs: 1, brick };
       entries.set(pipeId, entry);
     }
     const active = entry;
@@ -140,11 +133,8 @@ export function createRawPipeRegistry(seam: RawPipeSeam): RawPipeRegistry {
         released = true;
         active.refs -= 1;
         if (active.refs > 0) return;
-        // →0: retire fully (detach BEFORE unadvertise, mirroring create order in
-        // reverse). The id is now free to re-advertise with fresh geometry.
         entries.delete(pipeId);
-        seam.detach(kind, pipeId);
-        seam.unadvertise(pipeId);
+        active.brick.retire();
       },
     };
   }
@@ -198,8 +188,8 @@ export function rawPipeSpec(
   };
 }
 
-/** The PACKED `camera/<serial>/raw12p` spec: the VERBATIM wire payload (matches
- *  `attachRaw12pPipe` d.ts). Advertise TRUE image `width`/`height` +
+/** The PACKED `camera/<serial>/raw12p` spec: the original wire payload.
+ *  Advertise TRUE image `width`/`height` +
  *  `channels`=1 + `dtype`="U8" (opaque byte stream), `stride`=packed bytes/row,
  *  `significantBits` from the format (12 for 12p) so the viewer can unpack, and
  *  `maxBytes`/`bytesPerFrame` = the packed footprint. A whole-byte format packs

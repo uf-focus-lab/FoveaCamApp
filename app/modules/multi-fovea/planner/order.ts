@@ -331,8 +331,17 @@ function searchTour(input: TourOrderInput, { seed, extend, indices }: ReturnType
   return { best, candidates, exhaustive };
 }
 
-function liveOrder(input: TourOrderInput, { seed, extend, indices }: ReturnType<typeof simulator>) {
+function liveOrder(input: TourOrderInput, { seed, extend, indices, stops }: ReturnType<typeof simulator>) {
   const compare = comparator(input);
+  const fixedCycle = !input.previous && input.rig.cacheFixedMotion &&
+    metricsFor(input)[0] === "durationUs" &&
+    stops.every(({ target }) => target?.location.kind === "fixed" && !target.autoVergence &&
+      !input.rig.steering?.(target));
+  const phaseLocked = fixedCycle ? indices.filter(i => {
+    const program = stops[i].target?.program;
+    return program?.kind === "strip" && program.profile.scan_mode === "linear";
+  }) : [];
+  const anchor = phaseLocked.length === 1 ? phaseLocked[0] : undefined;
   let best: Route | undefined;
   function score(route: Route) {
     // A live pass can hand off again when the next pass opens.
@@ -347,8 +356,20 @@ function liveOrder(input: TourOrderInput, { seed, extend, indices }: ReturnType<
     }
   }
   try {
-    score(indices.reduce(extend, seed));
-    search(seed, indices);
+    if (anchor === undefined) {
+      score(indices.reduce(extend, seed));
+      search(seed, indices);
+    } else {
+      // Start the fixed cycle on its only phase-locked visit. An
+      // unphased first trigger could otherwise stretch its first revisit
+      // interval while waiting for the following strip's initial phase.
+      const remaining = indices.filter(i => i !== anchor);
+      const first = extend(seed, anchor);
+      score(remaining.reduce(extend, first));
+      search(first, remaining);
+      // If no anchored route can visit every target, permit other starts.
+      if (best && best.skipped) search(seed, indices);
+    }
   } catch (error) {
     if (error !== expired) throw error;
   }

@@ -179,9 +179,7 @@ export function controllerSession(): ServerSession<typeof controller> {
       s.telemetry({
         connected: !!c?.connected,
         enabled: !!c?.enabled,
-        // Fixed at connect (firmware version) — republished here so the
-        // renderer can gate the "Recover mirror" button; false when idle.
-        canRecoverMems: !!c?.v21Capable,
+        lastDisarm: c?.state?.lastDisarm ?? 0,
         // MirrorLink gates its scan on this (activeController()?.clockCalibrated).
         clockCalibrated: !!c?.clockCalibrated,
         dv: c?.dv ?? 0,
@@ -245,15 +243,12 @@ export function controllerSession(): ServerSession<typeof controller> {
         s.telemetry({
           connected: !!c.connected,
           enabled: !!c.enabled,
+          lastDisarm: c.state?.lastDisarm ?? 0,
           serialRate,
           serialPressure,
           streams: c.streamSnapshot(dtSec),
           trajectory: controllerNode().trajectorySnapshot(),
         });
-        // PROBE PING: keep ackRttMs live even when no user traffic flows — the
-        // device-loop-saturation proxy. A SYS_TIMESTAMP GET is NOT Actuate, so
-        // it coexists with an active stream.
-        void c.readTimestamp?.().catch(() => {});
       }, PROBE_INTERVAL_MS);
     }
 
@@ -305,6 +300,12 @@ export function controllerSession(): ServerSession<typeof controller> {
                 setActiveController(c);
                 announcePort(c.port);
                 controllerNode().bindController(c);
+                c.onDisarmed(() => {
+                  publish();
+                  void controllerNode().disarmed(c).catch(error =>
+                    report("controller", `Mirror safety stop: ${String(error)}`),
+                  );
+                });
                 c.onClosed(() =>
                   void serialized(async () => {
                     if (ctrl() !== c) return;

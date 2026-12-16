@@ -63,12 +63,17 @@ using namespace Napi;
 namespace Rec {
 
 static std::mutex g_mutex;
-static std::map<int, std::unique_ptr<Record::McapWriter>> g_writers;
+template <typename T> struct Owned {
+  napi_env env;
+  T value;
+};
+
+static auto &g_writers = *new std::map<int, Owned<std::unique_ptr<Record::McapWriter>>>();
 static int g_nextHandle = 1;
 
 static Record::McapWriter *lookup(int handle) {
   auto it = g_writers.find(handle);
-  return it == g_writers.end() ? nullptr : it->second.get();
+  return it == g_writers.end() ? nullptr : it->second.value.get();
 }
 
 // Read a JS object as ordered key/value string pairs (object property order).
@@ -102,7 +107,7 @@ Napi::Value __mcapOpen(const Napi::CallbackInfo &info) {
     writer->open(path, profile, library);
     std::scoped_lock lock(g_mutex);
     int handle = g_nextHandle++;
-    g_writers[handle] = std::move(writer);
+    g_writers.emplace(handle, Owned{static_cast<napi_env>(env), std::move(writer)});
     return Napi::Number::New(env, handle);
   }
   JS_EXCEPT(env.Undefined())
@@ -192,7 +197,7 @@ Napi::Value __mcapEnd(const Napi::CallbackInfo &info) {
       auto it = g_writers.find(info[0].As<Napi::Number>().Int32Value());
       JS_ASSERT(it != g_writers.end(), Error, "__mcapEnd: bad handle",
                 env.Undefined());
-      w = std::move(it->second);
+      w = std::move(it->second.value);
       g_writers.erase(it);
     }
     auto stats = w->end();
@@ -215,7 +220,7 @@ Napi::Value __mcapAbort(const Napi::CallbackInfo &info) {
       std::scoped_lock lock(g_mutex);
       auto it = g_writers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != g_writers.end()) {
-        w = std::move(it->second);
+        w = std::move(it->second.value);
         g_writers.erase(it);
       }
     }
@@ -236,12 +241,12 @@ Napi::Value __mcapAbort(const Napi::CallbackInfo &info) {
 // ============================================================================
 
 static std::mutex g_recMutex;
-static std::map<int, std::shared_ptr<Record::RecorderStream>> g_recorders;
+static auto &g_recorders = *new std::map<int, Owned<std::shared_ptr<Record::RecorderStream>>>();
 static int g_nextRecorder = 1;
 
 static Record::RecorderStream *recLookup(int handle) {
   auto it = g_recorders.find(handle);
-  return it == g_recorders.end() ? nullptr : it->second.get();
+  return it == g_recorders.end() ? nullptr : it->second.value.get();
 }
 
 static std::string strField(const Napi::Object &o, const char *k) {
@@ -291,7 +296,7 @@ Napi::Value recorderCreate(const Napi::CallbackInfo &info) {
     auto rec = std::make_shared<Record::RecorderStream>(std::move(cfg));
     std::scoped_lock lock(g_recMutex);
     const int handle = g_nextRecorder++;
-    g_recorders[handle] = std::move(rec);
+    g_recorders.emplace(handle, Owned{static_cast<napi_env>(env), std::move(rec)});
     return Napi::Number::New(env, handle);
   }
   JS_EXCEPT(env.Undefined())
@@ -478,7 +483,7 @@ Napi::Value recorderFinalize(const Napi::CallbackInfo &info) {
       std::scoped_lock lock(g_recMutex);
       auto it = g_recorders.find(info[0].As<Napi::Number>().Int32Value());
       if (it != g_recorders.end())
-        rec = it->second;
+        rec = it->second.value;
     }
     JS_ASSERT(rec != nullptr, Error, "Recorder.finalize: bad handle",
               env.Undefined());
@@ -527,7 +532,7 @@ Napi::Value recorderDestroy(const Napi::CallbackInfo &info) {
       std::scoped_lock lock(g_recMutex);
       auto it = g_recorders.find(info[0].As<Napi::Number>().Int32Value());
       if (it != g_recorders.end()) {
-        rec = std::move(it->second);
+        rec = std::move(it->second.value);
         g_recorders.erase(it);
       }
     }
@@ -542,6 +547,30 @@ Napi::Value recorderDestroy(const Napi::CallbackInfo &info) {
 }
 
 // Registers the `core.Recorder` namespace onto the root exports.
+void shutdown(napi_env env) {
+  std::vector<std::shared_ptr<Record::RecorderStream>> recorders;
+  {
+    std::scoped_lock lock(g_recMutex);
+    for (auto it = g_recorders.begin(); it != g_recorders.end();) {
+      if (it->second.env == env) {
+        recorders.push_back(std::move(it->second.value));
+        it = g_recorders.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  for (auto &rec : recorders) {
+    rec->abort(); // synchronously remove publisher taps
+    if (!rec->writerDone())
+      std::thread([pending = std::move(rec)]() mutable { pending.reset(); }).detach();
+  }
+  std::scoped_lock lock(g_mutex);
+  std::erase_if(g_writers, [env](const auto &entry) {
+    return entry.second.env == env;
+  });
+}
+
 void exportRecorderNamespace(Napi::Env env, Napi::Object &exports) {
   auto ns = Napi::Object::New(env);
   ns.Set("create", Function::New<recorderCreate>(env, "create"));

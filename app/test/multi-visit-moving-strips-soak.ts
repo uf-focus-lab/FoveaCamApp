@@ -8,24 +8,26 @@
 // counts, and BEGIN→QUEUE times in both host and firmware clock domains.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { Protocol } from "core/Controller";
+import { firmwareSimulator } from "./helpers/simulator";
 import { VisitJournal } from "@modules/multi-fovea/planner/journal";
 import { runVisitPasses } from "@modules/multi-fovea/planner/rolling";
 import { Controller } from "@orchestrator/controller";
+import { pingControllerOffset } from "@orchestrator/time-align";
 import { decodeVisitEvent } from "@orchestrator/visit-controller";
 import { capturedStripScene, fixedTwentyHertzScene, movingStripRig, syntheticStripScene } from "./helpers/moving-strip-scenes";
 import { stripReplay } from "./helpers/moving-strip-replay";
 
 const long = process.env.FOVEA_STRIP_LONG === "1";
-const simulator = process.env.FOVEA_VISIT_SIM ?? fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
+const simulator = firmwareSimulator();
 const trace = process.env.FOVEA_STRIP_TRACE;
 
-it.skipIf(!existsSync(simulator)).each(["straight", "rotation", "reversal", "fast", "recorded", "fixed", "fixed-cold"] as const)(
+it.each(["straight", "rotation", "reversal", "fast", "recorded", "fixed", "fixed-cold"] as const)(
   "runs the %s two-eye wide-driven tour through production rolling and native firmware",
   async mode => {
     const fixed = mode === "fixed" || mode === "fixed-cold";
@@ -55,8 +57,11 @@ it.skipIf(!existsSync(simulator)).each(["straight", "rotation", "reversal", "fas
       });
       await controller.ready;
       await controller.enable();
+      if (paced) {
+        const clock = await pingControllerOffset(() => controller!.readTimestamp());
+        controller.setClockOffsetNs(clock.offsetNs);
+      }
       const originUs = Number(await controller.readTimestamp());
-      const originMs = performance.now();
       const device = controller.visitTransport();
       const { roster, predictor, feed } = stripReplay(scene, originUs);
       const pulseUs = mode === "fast" || fixed ? 10_000 : 20_000;
@@ -103,9 +108,8 @@ it.skipIf(!existsSync(simulator)).each(["straight", "rotation", "reversal", "fas
               if (upload) upload.reused = true;
             }
             const response = await device.send(packet);
-            // Only 64-byte status replies carry the controller timestamp.
-            if (response.byteLength === 64) {
-              const now = Number(new DataView(response).getBigUint64(32, true));
+            if (op === 9 || (op >= 13 && op <= 16)) {
+              const { nowUs: now } = Protocol.Visit.parseStatus(response, op);
               feed(now);
               estimatedUs = Math.max(estimatedUs, now);
               const upload = uploads.get(visit);
@@ -119,10 +123,10 @@ it.skipIf(!existsSync(simulator)).each(["straight", "rotation", "reversal", "fas
             return response;
           },
           estimatedNowUs: paced ? () => {
-            const now = Math.max(estimatedUs, originUs + Math.floor((performance.now() - originMs) * 1000));
+            const now = Math.max(estimatedUs, device.estimatedNowUs?.() ?? estimatedUs);
             feed(now);
             return now;
-          } : cold ? () => estimatedUs : undefined,
+          } : fixed ? () => estimatedUs : undefined,
           subscribe(listener) {
             return device.subscribe(packet => {
               const { atUs } = decodeVisitEvent(packet);

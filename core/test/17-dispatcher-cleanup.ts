@@ -23,7 +23,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { Aravis, Pipe, Tracker, __origin__, cleanup } from "core";
+import { Testing, Aravis, Pipe, Tracker, __origin__, cleanup } from "core";
 
 const require = createRequire(import.meta.url);
 const prefix = basename(__origin__, ".node");
@@ -35,7 +35,7 @@ const reader = require(join(dirname(__origin__), `${prefix}-shm-reader.node`)) a
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P = Pipe as any, A = Aravis as any, T = Tracker as any;
 
-A.enableFakeCamera();
+Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];
 assert.equal(camera?.physical_id, "Fake_1");
 const [height, width] = (await camera.grab(2_000_000)).raw.shape as [number, number];
@@ -44,7 +44,7 @@ const bytes = width * height * 4;
 // --- a converter thread (the hang scenario) ---------------------------------
 const id = "disp:pipe";
 P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels: 4, stride: width * 4, bytesPerFrame: bytes, ringDepth: 4 });
-A.attachCameraPipe(camera, id);
+A.attachBrick("convert", id, { camera });
 const rh = reader.open(P.connect(id).shmName);
 const dest = new ArrayBuffer(bytes);
 let got = 0, lastSeq = 0n;
@@ -58,7 +58,7 @@ assert(got >= 3, `converter produced frames (${got})`);
 // --- BONUS: a KCF `for await` left OPEN → a Dispatcher with a PENDING FUTURE --
 // (the `~Context` "destroyed with active references" path). Deliberately not
 // awaited/released; cleanup() must still not hang on the pending future.
-const tracker = T.createTracker(camera);
+const tracker = T.createChainedTracker(id);
 tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 let kcf = 0;
 const kcfLoop = (async () => {
@@ -76,7 +76,7 @@ await sleep(600); // let KCF produce + leave a next() Future pending
 // won't be freed by cleanup(); leaving it attached would leak its Arv ref).
 reader.close(rh);
 P.disconnect(id);
-A.detachCameraPipe(id);
+A.detachBrick(id);
 P.close(id);
 P.drop(id);
 

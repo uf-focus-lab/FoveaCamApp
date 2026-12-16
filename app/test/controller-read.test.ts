@@ -37,7 +37,7 @@ it("discovers and dispatches MirrorLink stopScan as a supported void command", a
   const session = new ServerSession("mirror-link", mirrorLink);
   const stop = vi.fn(async () => {});
   session.command("stopScan", stop);
-  const metadata = (session.agentSnapshot() as any).metadata.commands.stopScan;
+  const metadata = session.metadata!.commands.stopScan;
   expect(metadata.argument).toEqual({ type: "null" });
   expect(metadata.result).toEqual({ type: "null" });
   await session.agentCommand("stopScan", undefined);
@@ -47,7 +47,7 @@ it("discovers and dispatches MirrorLink stopScan as a supported void command", a
 describe("read-only controller getInfo command", () => {
   it("advertises a supported void argument and string result", () => {
     const session = controllerSession();
-    const metadata = (session.agentSnapshot() as any).metadata.commands.getInfo;
+    const metadata = session.metadata!.commands.getInfo;
     expect(metadata.argument).toEqual({ type: "null" });
     expect(metadata.result).toEqual({ type: "string" });
     expect((session.agentSnapshot() as any).active).toBe(false);

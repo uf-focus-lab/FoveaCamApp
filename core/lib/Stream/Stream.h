@@ -9,6 +9,7 @@
 #include "utils/error.h"
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <mutex>
 #include <thread>
@@ -29,6 +30,24 @@ public:
 };
 
 class StopIteration : public std::exception {};
+
+enum class StreamState { Parked, Running, Failed };
+
+struct StreamStatus {
+  StreamState state = StreamState::Parked;
+  std::string reason; // why a Failed stream stopped for good
+};
+
+inline const char *stateName(StreamState s) {
+  switch (s) {
+  case StreamState::Running:
+    return "running";
+  case StreamState::Failed:
+    return "failed";
+  default:
+    return "parked";
+  }
+}
 
 template <SmartPtrLike T> class Stream;
 template <SmartPtrLike T> class Subscriber;
@@ -61,12 +80,26 @@ private:
   std::atomic<bool> flag_terminate{false};
   std::mutex mutex;
   std::condition_variable unfreeze;
-  Set<Subscriber<T> *> subscribers;
+  Map<Subscriber<T> *, uint64_t> subscribers;
+  uint64_t next_generation_ = 0;
   std::thread thread;
+  std::thread::id producer_id_; // guarded by mutex; join may mutate thread
+  // The subscriber the loop is pushing to outside `mutex`; unsubscribe waits
+  // until it moves on, so a closed subscriber is never touched after delete.
+  Subscriber<T> *dispatching_ = nullptr;
+  std::condition_variable dispatched_;
+  std::atomic<StreamState> state_{StreamState::Parked};
+  std::string failure_; // guarded by `mutex`
   // Teardown gate: close()s holding a provably-live stream pointer, in flight
   // toward unsubscribe(). shutdown() drains this to 0 before ~Stream frees
   // `mutex`. spec: docs/spec/orchestration/core-streams.md#lifetime-order
   std::atomic<int> closes_in_flight_{0};
+
+public:
+  StreamStatus status() {
+    std::scoped_lock lock(mutex);
+    return {state_.load(), failure_};
+  }
 
 protected:
   Stream() = default;
@@ -92,6 +125,8 @@ protected:
     {
       std::scoped_lock lock(mutex);
       flag_terminate = true;
+      if (dispatching_)
+        dispatching_->interruptPush();
     }
     unfreeze.notify_all();
     if (thread.joinable())
@@ -119,10 +154,12 @@ protected:
       return false;
     }
     auto state = subscriber->state.ref();
-    subscribers.insert(subscriber);
+    subscribers.emplace(subscriber, ++next_generation_);
     try {
-      if (!thread.joinable())
+      if (!thread.joinable()) {
         thread = std::thread(&Stream::thread_main, this);
+        producer_id_ = thread.get_id();
+      }
     } catch (...) {
       subscribers.erase(subscriber);
       throw;
@@ -134,8 +171,10 @@ protected:
   };
 
   void unsubscribe(Subscriber<T> *subscriber) {
-    std::scoped_lock lock(mutex);
+    std::unique_lock lock(mutex);
     subscribers.erase(subscriber);
+    if (std::this_thread::get_id() != producer_id_)
+      dispatched_.wait(lock, [&] { return dispatching_ != subscriber; });
   };
 
   // Called by Stream thread
@@ -146,6 +185,7 @@ protected:
   void loop() noexcept {
     try {
       start();
+      state_ = StreamState::Running;
     } catch (const std::exception &e) {
       crash(NAME + "::start crashed: " + e.what());
       return;
@@ -163,30 +203,8 @@ protected:
           std::this_thread::yield();
           continue;
         }
-        std::scoped_lock lock(mutex);
-        if (subscribers.empty())
+        if (!dispatch(item))
           break;
-        std::vector<Subscriber<T> *> to_remove;
-        for (auto sub : subscribers) {
-          try {
-            auto ref = sub->state.ref();
-            if (ref->isActive())
-              sub->push(item);
-          } catch (Subscriber<T>::Unsubscribe) {
-            sub->close_from_stream();
-            to_remove.push_back(sub);
-          } catch (const std::exception &e) {
-            sub->close_from_stream(TracedError::create(e));
-            to_remove.push_back(sub);
-          } catch (...) {
-            sub->close_from_stream(TracedError::create(
-                "Unknown exception when pushing item"));
-            to_remove.push_back(sub);
-          }
-        }
-        for (auto sub : to_remove) {
-          subscribers.erase(sub);
-        }
       }
     } catch (StopIteration &) {
       // Normal termination
@@ -204,12 +222,64 @@ protected:
       crash("Unknown exception at " + NAME + "::stop");
       return;
     }
+    if (state_ == StreamState::Running)
+      state_ = StreamState::Parked;
+  }
+
+  // Push one item to every subscriber, each outside `mutex`, so a subscriber
+  // blocked on backpressure never stalls an unrelated (un)subscribe. Returns
+  // false once no subscriber is left.
+  bool dispatch(const T &item) {
+    std::vector<std::pair<Subscriber<T> *, uint64_t>> targets;
+    {
+      std::scoped_lock lock(mutex);
+      if (subscribers.empty())
+        return false;
+      targets.assign(subscribers.begin(), subscribers.end());
+    }
+    for (const auto &[sub, generation] : targets) {
+      {
+        std::scoped_lock lock(mutex);
+        if (flag_terminate)
+          return false;
+        // A new subscriber at a recycled address is not in this snapshot.
+        const auto live = subscribers.find(sub);
+        if (live == subscribers.end() || live->second != generation)
+          continue;
+        dispatching_ = sub;
+      }
+      bool eject = false;
+      TracedError::Ptr error;
+      try {
+        auto ref = sub->state.ref();
+        if (ref->isActive())
+          sub->push(item);
+      } catch (typename Subscriber<T>::Unsubscribe) {
+        eject = true;
+      } catch (const std::exception &e) {
+        eject = true;
+        error = TracedError::create(e);
+      } catch (...) {
+        eject = true;
+        error = TracedError::create("Unknown exception when pushing item");
+      }
+      {
+        std::scoped_lock lock(mutex);
+        dispatching_ = nullptr;
+        if (eject && subscribers.erase(sub))
+          sub->close_from_stream(error);
+      }
+      dispatched_.notify_all();
+    }
+    return true;
   }
 
   void crash(std::string error_message) {
     auto error = TracedError::create(error_message);
     std::scoped_lock lock(mutex);
     flag_terminate = true;
+    state_ = StreamState::Failed;
+    failure_ = error_message;
     clear_subscribers(error);
   }
 
@@ -240,7 +310,7 @@ protected:
   }
 
   void clear_subscribers(const TracedError::Ptr &error = nullptr) {
-    for (Subscriber<T> *sub : subscribers)
+    for (const auto &[sub, generation] : subscribers)
       sub->close_from_stream(error);
     subscribers.clear();
   }
@@ -292,6 +362,10 @@ protected:
   // The stream calls push only while the subscriber is active.
   virtual void push(const T &item) = 0;
 
+  // Wake a potentially blocking push before close waits for the state guard.
+  // Implementations must be idempotent and thread-safe.
+  virtual void interruptPush() noexcept {}
+
   // Called during native teardown as well as explicit close. It must not call
   // into this subscriber's state, the stream or JS, or throw.
   virtual void onClose(const TracedError::Ptr &) noexcept {}
@@ -305,6 +379,7 @@ public:
   // taking the stream mutex to match the lock order of push and shutdown.
   // spec: docs/spec/orchestration/core-streams.md#lifetime-order
   void close() {
+    interruptPush();
     Stream<T> *stream;
     {
       auto ref = state.ref();

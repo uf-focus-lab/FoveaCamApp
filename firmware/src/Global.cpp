@@ -7,6 +7,7 @@
 
 #include "Board.h"
 #include "Global.h"
+#include "Safety.h"
 
 namespace COBS {
 
@@ -30,16 +31,16 @@ bool system_enabled = false;
 using Packet::Config::Log;
 Log::Level log_level = Log::INFO;
 
-uint16_t bias_voltage = 0;
+uint16_t bias_voltage = Protocol::Limits::NEUTRAL_BIAS;
 
 } // namespace Global
 
 char log_buffer[COBS::MaxPacketSize];
 
+// Unrecoverable: cut the driver rail and the trigger lines, then repeat the
+// message. No LED: pin 13 is a camera line on the V0.1 board.
 void crash(std::string err) {
-  // Unrecoverable: park the drivers (enable LOW) and repeat the message. No
-  // LED blink — pin 13 is a camera line on the V0.1 board (Board.h).
-  Board::enable.write(Board::DISABLE);
+  Safety::disarm(Safety::Reason::CRASH);
   while (true) {
     Serial.println(err.c_str());
     delay(1000);

@@ -1,0 +1,242 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`capture worker golden bytes > produces identical previews, manifests and saved files 1`] = `
+{
+  "png16Files": {
+    "center/00.json": "4c04e80293d98c5a",
+    "center/00.png": "a472d8fdac95a82f",
+    "diff/00.json": "47d2b618de91c71f",
+    "diff/00.png": "c4c6e986b5cdfa1a",
+    "fovea/00.json": "0515a51e25546595",
+    "left/00.json": "11e34f11610d61d5",
+    "left/00.png": "a92ca70f4ba2c149",
+    "right/00.json": "11e34f11610d61d5",
+    "right/00.png": "336d9e12819cef6f",
+    "wide.json": "3e40e9a0078a80e2",
+    "wide.png": "ea9d442be5ce4898",
+  },
+  "png16Manifest": {
+    "center": [
+      {
+        "channels": 4,
+        "png_bit_depth": 16,
+        "sample_scale": 257,
+        "source_bit_depth": 8,
+      },
+    ],
+    "diff": [
+      {
+        "channels": 4,
+        "png_bit_depth": 16,
+        "sample_scale": 1,
+        "source_bit_depth": 16,
+      },
+    ],
+    "fovea": [
+      {
+        "Q": [
+          1,
+          0,
+          0,
+          1,
+        ],
+        "baseline": 200,
+      },
+    ],
+    "left": [
+      {
+        "channels": 4,
+        "png_bit_depth": 16,
+        "sample_scale": 1,
+        "sensor_bit_depth": 12,
+        "source_bit_depth": 16,
+        "volt": {
+          "x": 0,
+          "y": -0,
+        },
+        "volt.unit": "volt",
+      },
+    ],
+    "right": [
+      {
+        "channels": 4,
+        "png_bit_depth": 16,
+        "sample_scale": 1,
+        "sensor_bit_depth": 12,
+        "source_bit_depth": 16,
+        "volt": {
+          "x": -0,
+          "y": 0,
+        },
+        "volt.unit": "volt",
+      },
+    ],
+    "wide": {
+      "channels": 4,
+      "png_bit_depth": 16,
+      "sample_scale": 257,
+      "sensor_size": {
+        "height": 60,
+        "width": 80,
+      },
+      "source_bit_depth": 8,
+    },
+  },
+  "png16Order": [
+    "wide",
+    "fovea",
+    "center",
+    "left",
+    "right",
+    "diff",
+  ],
+  "previewFiles": {
+    "center.json": "5eebbb94d5b598b6",
+    "center.png": "1142668138d40a1c",
+    "left.json": "61864a0ca308e05a",
+    "left.png": "9130f1373b3fb1aa",
+    "notes.txt": "dd56de4137951d9c",
+    "right.json": "aed6fe908f941ce3",
+    "right.png": "ac8ba205cf33c52c",
+  },
+  "previewManifest": {
+    "center": {
+      "name": "center",
+    },
+    "left": {
+      "name": "left",
+    },
+    "right": {
+      "name": "right",
+    },
+  },
+  "rasterFiles": {
+    "center/00.png": "ae60288ffcbc47c7",
+    "center/01.png": "ae60288ffcbc47c7",
+    "diff/00.png": "6ac6b433dbcaaad4",
+    "diff/01.png": "6ac6b433dbcaaad4",
+    "fovea/00.json": "0515a51e25546595",
+    "fovea/01.json": "0515a51e25546595",
+    "left/00.json": "1b34a1602a040a96",
+    "left/00.png": "db099f0af75e8bc4",
+    "left/01.json": "fb9c333b4d3d2ebc",
+    "left/01.png": "db099f0af75e8bc4",
+    "right/00.json": "1b34a1602a040a96",
+    "right/00.png": "f3b6b2ea827ab323",
+    "right/01.json": "c0d24c169dd48330",
+    "right/01.png": "f3b6b2ea827ab323",
+    "wide.json": "3f1ba123215390a8",
+    "wide.png": "8e9d28bb21256e85",
+  },
+  "rasterManifest": {
+    "center": [
+      null,
+      null,
+    ],
+    "diff": [
+      null,
+      null,
+    ],
+    "fovea": [
+      {
+        "Q": [
+          1,
+          0,
+          0,
+          1,
+        ],
+        "baseline": 200,
+      },
+      {
+        "Q": [
+          1,
+          0,
+          0,
+          1,
+        ],
+        "baseline": 200,
+      },
+    ],
+    "left": [
+      {
+        "volt": {
+          "x": 0,
+          "y": -0,
+        },
+        "volt.unit": "volt",
+      },
+      {
+        "volt": {
+          "x": 1,
+          "y": -1,
+        },
+        "volt.unit": "volt",
+      },
+    ],
+    "right": [
+      {
+        "volt": {
+          "x": -0,
+          "y": 0,
+        },
+        "volt.unit": "volt",
+      },
+      {
+        "volt": {
+          "x": -1,
+          "y": 1,
+        },
+        "volt.unit": "volt",
+      },
+    ],
+    "wide": {
+      "sensor_size": {
+        "height": 60,
+        "width": 80,
+      },
+    },
+  },
+  "rasterOrder": [
+    "wide",
+    "fovea",
+    "center",
+    "left",
+    "right",
+    "diff",
+  ],
+  "rasterPreviews": {
+    "center[0]": "20x30x4:6701fbd338665ef6",
+    "center[1]": "20x30x4:6701fbd338665ef6",
+    "diff[0]": "48x64x4:d325741ad3102a2d",
+    "diff[1]": "48x64x4:d325741ad3102a2d",
+    "fovea[0]": null,
+    "fovea[1]": null,
+    "left[0]": "48x64x4:59e9dd3bf96509a9",
+    "left[1]": "48x64x4:59e9dd3bf96509a9",
+    "right[0]": "48x64x4:76c0568dd8c5cb89",
+    "right[1]": "48x64x4:76c0568dd8c5cb89",
+    "wide[0]": "60x80x4:75ee9a4fdeb1f52e",
+  },
+  "singleFiles": {
+    "sensor.json": "8ef65b7ce940e5fa",
+    "sensor.tiff": "a21052c20267ed09",
+    "wide.json": "8ef65b7ce940e5fa",
+  },
+  "singleManifest": {
+    "sensor": {
+      "capture": "raw-stack",
+    },
+    "wide": {
+      "capture": "raw-stack",
+    },
+  },
+  "singleOrder": [
+    "wide",
+    "sensor",
+  ],
+  "singlePreviews": {
+    "sensor[0]": "30x40x4:808df527fbd7303d",
+    "wide[0]": null,
+  },
+}
+`;

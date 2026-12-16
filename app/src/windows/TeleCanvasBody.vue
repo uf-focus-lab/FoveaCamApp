@@ -15,9 +15,8 @@ You may find the full license in project root directory.
       it renders exactly what an external display renders).
 
   mode/url/port bind to the shared `["config"]` document via `useConfigRef`, so
-  edits apply live across windows (the push watchers pick up the new target). On
-  a mode/port change this window also nudges main (`applyTeleCanvas`) so the
-  main-owned host process reconciles.
+  edits apply live across windows. Main watches the document and updates the
+  host process and push target.
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
@@ -57,22 +56,11 @@ function setMode(next: "client" | "host") {
   mode.value = next;
 }
 
-// The port input commits lazily (change/blur) and is normalized before it
-// reaches main — a half-typed or cleared field must never respawn the host on
-// a bogus port (declared before the immediate watcher below — TDZ).
+// Use the configured port as a preview fallback until main reports the host port.
 const normalizedPort = computed(() => {
   const p = Number(port.value);
   return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : DEFAULT_TELECANVAS_PORT;
 });
-
-// Nudge main with the full push target on any mode/port/url change (+ once on
-// open). Main reconciles the host process AND re-broadcasts {mode, url, port} to
-// every window so app-window pushers in OTHER orchestrator instances follow.
-watch(
-  () => [mode.value ?? "client", normalizedPort.value, url.value ?? ""] as const,
-  ([m, p, u]) => window.foveaBridge.applyTeleCanvas(m, p, u),
-  { immediate: true },
-);
 
 // ---- Host status from main -------------------------------------------------
 const status = ref<TeleCanvasStatus>(IDLE_TELECANVAS_STATUS);

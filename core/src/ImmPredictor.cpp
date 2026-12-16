@@ -45,6 +45,7 @@
 #include <opencv2/core.hpp> // cv::Point2d / cv::Rect (measurement shapes)
 
 #include "CoreObject.h"
+#include "Aravis/ClockCalibration.h"
 #include "Iterator.h"    // TransformStream seam: Sub::Queue / Sub::Iterator
 #include "ImmResult.h"   // shared prediction payload (imm -> compose link)
 #include "PortPipe.h"    // measure_in / predict_out ports (native-port-pipe.md)
@@ -67,16 +68,6 @@ Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 // like-named helpers in Tracker.cpp across TUs — the same discipline that file
 // uses (`static FN`, `static nowMs`). Type names below are unique to this TU.
 
-static int64_t nowMs() {
-  using namespace std::chrono;
-  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
-static int64_t nowNs() {
-  using namespace std::chrono;
-  return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
 
 constexpr double NS_PER_SEC = 1e9;
 
@@ -413,7 +404,7 @@ public:
   // the coasting anchor and returns the reference-equivalent (zero-coast)
   // prediction so the conformance test can compare directly to the TS filter.
   ImmResult::Ptr ingest(const ImmMeasurement &m) {
-    lastMeasWallNs_ = nowNs();
+    lastMeasWallNs_ = Arv::steadyNowNs();
 
     // OVERRIDDEN (drag) → passthrough + RESET (a drag teleports the target).
     if (m.overridden) {
@@ -615,7 +606,7 @@ public:
   }
   ImmStream(const Tuning &t, double delaySec, double rateHz, std::string name)
       : core_(t, delaySec), name_(name),
-        meter_(std::move(name), {"measure"}, {"predict"}, nowMs()) {
+        meter_(std::move(name), {"measure"}, {"predict"}, Arv::steadyNowMs()) {
     setPeriodNs(rateHz);
   }
   ~ImmStream() { shutdown(); }
@@ -629,7 +620,7 @@ public:
   // delivery thread (measure_in) — both serialize on `mutex_`.
   ImmResult::Ptr ingest(const ImmMeasurement &m) {
     std::scoped_lock lock(mutex_);
-    meter_.ingest("measure", nowMs());
+    meter_.ingest("measure", Arv::steadyNowMs());
     auto out = core_.ingest(m);
     lastIngest_ = out;
     return out;
@@ -676,7 +667,7 @@ public:
     if (hasDelay) core_.setDelaySec(delayMs / 1000.0);
   }
 
-  Meter::Snapshot probe() const { return meter_.probe(nowMs()); }
+  Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
 
 protected:
   // Stream producer hooks (predict thread).
@@ -692,11 +683,11 @@ protected:
     ImmResult::Ptr r;
     {
       std::scoped_lock lock(mutex_);
-      const int64_t t = nowMs();
+      const int64_t t = Arv::steadyNowMs();
       meter_.begin(t);
-      r = core_.predictAt(nowNs());
-      meter_.end(nowMs());
-      if (r) meter_.emit("predict", nowMs());
+      r = core_.predictAt(Arv::steadyNowNs());
+      meter_.end(Arv::steadyNowMs());
+      if (r) meter_.emit("predict", Arv::steadyNowMs());
     }
     return r; // nullptr while cold → the base loop yields (already period-paced)
   }
@@ -916,13 +907,7 @@ public:
   FN(asyncIterator) {
     auto env = info.Env();
     try {
-      auto stream = core().get();
-      auto queue = Sub::Queue<ImmResult::Ptr>::create(stream);
-      Napi::Value it =
-          Sub::Iterator<Sub::Queue<ImmResult::Ptr>>::Create(env, queue);
-      if (it.IsObject())
-        it.As<Napi::Object>().Set("upstream", info.This());
-      return it;
+      return streamIterator(info, core().get());
     }
     JS_EXCEPT(env.Undefined())
   }
