@@ -31,6 +31,7 @@ export class VisitJournal {
   private seq = 0;
   private targets: readonly TargetDefinition[] = [];
   private recent: PlannedVisit[] = [];
+  private activeVisit?: number;
   private dynamics?: Record<string, unknown>;
 
   setDynamics(snapshot: Record<string, unknown>) {
@@ -109,8 +110,10 @@ export class VisitJournal {
 
   turn(turn: VisitTurn) {
     if (turn.kind === "planned") {
-      // One running and one pending reservation can cross the start boundary.
-      this.recent = [...this.recent.slice(-1), turn];
+      // Queue retries can produce multiple plans while the same visit is exposing.
+      // Keep its plan until the firmware delivers the terminal event.
+      const latest = this.recent.at(-1);
+      this.recent = [...this.recent.filter(plan => plan === latest || plan.visit === this.activeVisit), turn];
       this.evidence = this.evidence.filter(e => this.recent.some(p => p.visit === e.visit));
     }
     this.event(turn);
@@ -128,6 +131,7 @@ export class VisitJournal {
       this.rolling = structuredClone({ ...event, seq: this.seq + 1, receivedNs });
       this.table = undefined;
       this.recent = [];
+      this.activeVisit = undefined;
       this.evidence = [];
     } else if (this.rolling && event.run === this.rolling.run && event.kind === "camera-timing") {
       const { cameras, cameraMode, timedUs } = event as Event & CameraTiming;
@@ -135,7 +139,10 @@ export class VisitJournal {
     } else if (this.rolling && event.run === this.rolling.run &&
         this.recent.some(plan => plan.visit === event.visit) &&
         ["reserved", "started", "marker", "finished", "cancelled", "fault"].includes(event.kind)) {
-      // Two reservations, each with up to eight markers and lifecycle events.
+      if (event.kind === "started") this.activeVisit = event.visit;
+      if (event.visit === this.activeVisit && ["finished", "cancelled", "fault"].includes(event.kind))
+        this.activeVisit = undefined;
+      // Bound the evidence retained for a recording checkpoint.
       this.evidence.push(structuredClone({ ...event, seq: this.seq + 1, receivedNs,
         ...(event.kind === "marker" && { rollingClock: this.clock, markerCameras: this.rolling.cameras }) }));
       if (this.evidence.length > 24) this.evidence.shift();

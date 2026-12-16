@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. MIT license.
 import { pairTriggerBudget, type PairTriggerBudget } from "@lib/camera-config";
+import { readTimingLimits } from "@modules/mirror-link/exposure";
 import {
   createTriggerOpChain,
   engageFailureReason,
@@ -15,7 +16,13 @@ import {
 } from "@lib/trigger-sync";
 import type { CalibratedTriple } from "./calibration.js";
 import { cameraConfigPath } from "./camera.js";
-import { disableHardwareTrigger, enableHardwareTrigger, readTriggerConfig } from "./camera-trigger.js";
+import {
+  disableHardwareTrigger,
+  enableHardwareTrigger,
+  FOVEA_READOUT_US,
+  hasMeasuredFoveaReadout,
+  readTriggerConfig,
+} from "./camera-trigger.js";
 import type { Controller } from "./controller.js";
 import { report, span, timeSpan } from "./diagnostics.js";
 import { CaptureScheduler } from "./scheduler.js";
@@ -33,20 +40,39 @@ interface TriggerSyncOptions {
 }
 
 function budgetFor(triple: CalibratedTriple): PairTriggerBudget {
-  const read = (get: () => number) => {
+  const read = <T,>(get: () => T, fallback: T): T => {
     try {
       return get();
     } catch {
-      return 0;
+      return fallback;
     }
   };
-  const { L, R } = triple.leases;
+  const timing = ({ camera }: CalibratedTriple["leases"]["L"]) => {
+    const limits = readTimingLimits(camera);
+    const rateCapHz = read(() => camera.frame_rate_enable ? camera.frame_rate : 0, 0);
+    const measured = read(() => hasMeasuredFoveaReadout(camera), false);
+    return {
+      exposureUs: read(() => camera.exposure, 0),
+      readoutUs: Math.max(limits.readout_us ?? 0, measured ? FOVEA_READOUT_US : 0),
+      maxRateHz: limits.frame_rate_max,
+      rateCapHz,
+      overlap: read(() => camera.getFeature("TriggerOverlap"), "") === "ReadOut",
+    };
+  };
+  const L = timing(triple.leases.L);
+  const R = timing(triple.leases.R);
   return pairTriggerBudget({
-    exposureUsL: read(() => L.camera.exposure),
-    exposureUsR: read(() => R.camera.exposure),
+    exposureUsL: L.exposureUs,
+    exposureUsR: R.exposureUs,
+    readoutUsL: L.readoutUs,
+    readoutUsR: R.readoutUs,
+    overlapL: L.overlap,
+    overlapR: R.overlap,
     settleUs: triple.settleTimeUs,
-    maxRateHzL: read(() => L.camera.frame_rate_range.max),
-    maxRateHzR: read(() => R.camera.frame_rate_range.max),
+    maxRateHzL: L.maxRateHz,
+    maxRateHzR: R.maxRateHz,
+    rateCapHzL: L.rateCapHz,
+    rateCapHzR: R.rateCapHz,
   });
 }
 
@@ -133,14 +159,17 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     const reason = triggerBlockReason({ tripleLeased: triple !== null, controller, poseReady: opts.poseReady() });
     if (!triple || !controller || reason) return publishBlocked(reason);
     const attempt = generation;
-    const budget = budgetFor(triple);
-    const meta: Record<string, unknown> = { budget, settleUs: triple.settleTimeUs };
+    let budget: PairTriggerBudget;
+    const meta: Record<string, unknown> = { settleUs: triple.settleTimeUs };
     try {
-      await timeSpan("trigger-sync.engage", async () => {
+      budget = await timeSpan("trigger-sync.engage", async () => {
         for (const eye of eyes) {
           await enableHardwareTrigger(triple.leases[eye]);
           meta[eye] = readTriggerConfig(triple.leases[eye]);
         }
+        const armedBudget = budgetFor(triple);
+        meta.budget = armedBudget;
+        return armedBudget;
       }, meta);
     } catch (error) {
       await restore(triple);
@@ -206,7 +235,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       frames: 0, rejects: 0, timeouts: 0,
       unsubs: eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh)),
     };
-    refresh();
+    scheduler.setTarget(frameRequestFromBudget(budget, triple.settleTimeUs));
     scheduler.start();
     publishBlocked(null);
     publishTelemetry();

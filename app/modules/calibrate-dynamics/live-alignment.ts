@@ -64,16 +64,29 @@ export function findWideLed(frames: readonly DynamicsRaster[]): WideLed {
     // A small source should be localized relative to surrounding pixels. Use
     // the same active core for each frame so sensor color and ambient cancel.
     const core: number[] = [];
-    let surround = 0;
-    for (let v = -6; v <= 6; v++) {
-      for (let u = -6; u <= 6; u++) {
+    const halo: number[] = [];
+    let near = 0, surround = 0, boundary = false;
+    const radius = Math.min(10, x, y, width - 1 - x, height - 1 - y);
+    for (let v = -radius; v <= radius; v++) {
+      for (let u = -radius; u <= radius; u++) {
         const index = (y + v) * width + x + u;
         if (delta[index] < threshold) continue;
-        if (Math.max(Math.abs(u), Math.abs(v)) <= 3) core.push(index);
-        else surround++;
+        const distance = Math.max(Math.abs(u), Math.abs(v));
+        if (distance <= 3) core.push(index);
+        else if (distance <= 7) {
+          halo.push(index);
+          if (distance <= 6) near++;
+        } else surround++;
+        if (distance === radius) boundary = true;
       }
     }
-    if (core.length < 3 || surround > core.length * 0.5) continue;
+    if (core.length < 3) continue;
+    if (near > core.length * 0.5) {
+      // A defocused LED can have a wider core. Require a quiet outer
+      // boundary and a sparse surround before accepting that footprint.
+      if (radius < 10 || boundary || surround > (core.length + halo.length) * 0.25) continue;
+      core.push(...halo);
+    }
 
     const levels = rasters.map(pixels => core.reduce((sum, i) => sum + pixels[i], 0) / core.length)
       .sort((a, b) => a - b);

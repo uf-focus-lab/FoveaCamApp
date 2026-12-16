@@ -36,6 +36,7 @@ export function frameRequestFromBudget(
     pulseUs: budget.pulseUs,
     settleUs,
     minIntervalMs: budget.minIntervalMs,
+    postExposureMs: budget.postExposureMs,
   };
 }
 

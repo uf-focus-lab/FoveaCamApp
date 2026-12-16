@@ -97,3 +97,23 @@ it("estimates scene variation across Bayer phases before searching the full wide
   });
   expect(findWideLed(sequence)).toMatchObject({ x: 623, y: 550, peak: max });
 });
+
+it("locates a defocused LED while rejecting extended and competing flashes", () => {
+  function flash(radiusX: number, radiusY: number, extra = false) {
+    return frames([[], [], [], [], []].map((_, i) => extra && i % 2 === 0 ? [{ ...led, x: 17, y: 23 }] : []))
+      .map((frame, i) => {
+        for (let v = -radiusY; v <= radiusY; v++)
+          for (let u = -radiusX; u <= radiusX; u++)
+            if ((u / radiusX) ** 2 + (v / radiusY) ** 2 <= 1)
+              frame.pixels[(led.y + v) * width + led.x + u] += [140, 10, 160, 30, 145][i];
+        return frame;
+      });
+  }
+
+  const spot = findWideLed(flash(5, 6));
+  expect(spot.x).toBeCloseTo(led.x, 1);
+  expect(spot.y).toBeCloseTo(led.y, 1);
+  expect(() => findWideLed(flash(12, 13))).toThrow(/could not isolate/);
+  expect(() => findWideLed(flash(14, 2))).toThrow(/could not isolate/);
+  expect(() => findWideLed(flash(5, 6, true))).toThrow(/Several flashing/);
+});

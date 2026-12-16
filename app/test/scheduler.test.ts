@@ -50,6 +50,27 @@ describe("CaptureScheduler", () => {
     scheduler.stop();
   });
 
+  it("waits for camera readout after FIN even if a mirror settle used up the launch interval", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { capture, requests } = requester();
+    const scheduler = new CaptureScheduler({ capture });
+    scheduler.setTarget({
+      cameras: ["L", "R"], pulseUs: 33031, settleUs: 2000,
+      minIntervalMs: 41.781, postExposureMs: 8.75,
+    });
+    scheduler.start();
+    requests[0].ack();
+    await vi.advanceTimersByTimeAsync(50);
+    requests[0].fin();
+    await vi.advanceTimersByTimeAsync(7);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3);
+    expect(requests).toHaveLength(2);
+    requests[1].ack();
+    requests[1].fin();
+    await scheduler.stop();
+  });
+
   it("treats a firmware Timeout code as a timeout independently of its message", async () => {
     const { capture, requests } = requester();
     const onTimeout = vi.fn();

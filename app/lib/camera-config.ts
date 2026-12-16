@@ -195,51 +195,64 @@ export function pairDivergence(left: PairSideView, right: PairSideView): string[
 // invert exactly this function (take `pulseUs` as the input and return the
 // exposure to program into both cameras).
 
-/** Fixed per-frame overhead margin (µs). A stated MARGIN, not a measured
- *  number: it stands in for trigger dispatch latency plus whatever readout/
- *  transfer tail the camera does not report (the only queryable readout bound
- *  is `frame_rate_range.max`, folded in separately below). */
+/** Allow for trigger dispatch and the unreported camera timing tail. */
 export const TRIGGER_FRAME_MARGIN_US = 500;
 
 export type PairTriggerBudgetInput = {
   exposureUsL: number;
   exposureUsR: number;
-  /** Trigger settle hold (µs), budgeted on EVERY frame — worst case, since the
-   *  round-robin switches streams (mirror moves) on nearly every frame. */
   settleUs?: number;
-  /** Camera-reported max acquisition rate (Hz) at the current config
-   *  (`frame_rate_range.max`) — the only readout/transfer bound the camera
-   *  exposes. Absent/0 → the fixed margin alone stands in for readout. */
+  /** Maximum acquisition rate at the current settings. */
   maxRateHzL?: number;
   maxRateHzR?: number;
+  /** Enabled acquisition rate cap, if any. */
+  rateCapHzL?: number;
+  rateCapHzR?: number;
+  /** Sensor readout, if known. Otherwise use the reported frame period. */
+  readoutUsL?: number;
+  readoutUsR?: number;
+  /** True only when FrameStart readback confirms TriggerOverlap = ReadOut. */
+  overlapL?: boolean;
+  overlapR?: boolean;
 };
 
 export type PairTriggerBudget = {
-  /** CMD_FRAME trigger pulse width (µs), matching the wire (`FrameArg.pulse` is
-   *  microseconds): covers max(exposureL, exposureR). */
+  /** CMD_CAPTURE pulse width in µs. */
   pulseUs: number;
-  /** Floor between CMD_FRAMEs to one L+R pair (ms): settle + the slower
-   *  camera's frame floor (max of exposure and its reported readout period,
-   *  which overlap on-sensor — never their sum) + `TRIGGER_FRAME_MARGIN_US`. */
+  /** Minimum interval between capture requests, including mirror settle. */
   minIntervalMs: number;
-  /** 1000 / `minIntervalMs` — the achievable trigger rate. */
+  /** Readout hold after FIN, when both camera exposures have ended. */
+  postExposureMs: number;
   maxRateHz: number;
 };
 
 export function pairTriggerBudget(input: PairTriggerBudgetInput): PairTriggerBudget {
-  const pos = (v: number | undefined) =>
+  const positive = (v: number | undefined) =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
-  const cameraFloorUs = (exposureUs: number, maxRateHz: number | undefined) =>
-    Math.max(exposureUs, pos(maxRateHz) > 0 ? 1e6 / pos(maxRateHz) : 0);
-  const exposureUs = Math.max(pos(input.exposureUsL), pos(input.exposureUsR));
+  const periodUs = (rate: number | undefined) => {
+    const hz = positive(rate);
+    return hz > 0 ? 1e6 / hz : 0;
+  };
+  const periodL = periodUs(input.maxRateHzL);
+  const periodR = periodUs(input.maxRateHzR);
+  const readoutL = positive(input.readoutUsL) || periodL;
+  const readoutR = positive(input.readoutUsR) || periodR;
+  const readoutHoldUs = Math.max(input.overlapL ? 0 : readoutL, input.overlapR ? 0 : readoutR);
+  const exposureUs = Math.max(positive(input.exposureUsL), positive(input.exposureUsR));
   const frameUs = Math.max(
-    cameraFloorUs(pos(input.exposureUsL), input.maxRateHzL),
-    cameraFloorUs(pos(input.exposureUsR), input.maxRateHzR),
+    exposureUs + readoutHoldUs,
+    readoutL,
+    readoutR,
+    periodL,
+    periodR,
+    periodUs(input.rateCapHzL),
+    periodUs(input.rateCapHzR),
   );
-  const intervalUs = pos(input.settleUs) + frameUs + TRIGGER_FRAME_MARGIN_US;
+  const intervalUs = positive(input.settleUs) + frameUs + TRIGGER_FRAME_MARGIN_US;
   return {
     pulseUs: Math.round(exposureUs),
     minIntervalMs: intervalUs / 1000,
+    postExposureMs: readoutHoldUs > 0 ? (readoutHoldUs + TRIGGER_FRAME_MARGIN_US) / 1000 : 0,
     maxRateHz: 1e6 / intervalUs,
   };
 }

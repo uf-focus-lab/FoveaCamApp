@@ -174,6 +174,33 @@ it("joins each calibrated TriggerWidth edge to a unique saved frame through cuto
   expect(rows.find(e => e.kind === "stereo")).toMatchObject({ paired: true, skewUs: 3 });
 });
 
+it("joins the active visit after its successor is replanned", async () => {
+  const journal = new VisitJournal({ source: "rolling" });
+  const clock = new SimulationClock(demoRig(), demoTargets(true));
+  const offsetNs = 1_000_000n;
+  journal.setRollingClock({ offsetNs, toleranceUs: 500, maxSkewUs: 100 });
+  journal.event({ kind: "rolling", run: 8, cameras: demoRig().cameras });
+  const path = await filename();
+  journal.start(path);
+  journal.turn(clock.next()!);
+  journal.event({ kind: "started", run: 8, visit: 1 });
+  journal.turn(clock.next()!);
+  journal.event({ kind: "upload-retry", run: 8, visit: 2 });
+  journal.turn(clock.next()!);
+  journal.event({ kind: "marker", status: 0, run: 8, visit: 1, marker: 0,
+    triggerUs: 12_000, triggerEndUs: 14_000,
+    edges: { L: { riseUs: 12_040, fallUs: 14_050 }, R: { riseUs: 12_043, fallUs: 14_048 } } });
+  journal.recorded("left", 91, 15_000_000n, 20_000_000n);
+  journal.recorded("right", 12, 15_000_000n, 21_000_000n);
+  await journal.stop();
+  const rows = await read(path);
+  expect(rows.filter(row => row.kind === "association")).toMatchObject([
+    { visit: 1, stream: "left", frameSeq: 91 },
+    { visit: 1, stream: "right", frameSeq: 12 },
+  ]);
+  expect(rows.find(row => row.kind === "stereo")).toMatchObject({ visit: 1, paired: true });
+});
+
 it("joins a full stereo recorder backlog plus one poll interval during final drain", async () => {
   const journal = new VisitJournal({ source: "rolling" });
   const rig = demoRig();

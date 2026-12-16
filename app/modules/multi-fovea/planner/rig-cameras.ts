@@ -2,7 +2,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Camera } from "core/Aravis";
-import { enableHardwareTrigger } from "@orchestrator/camera-trigger";
+import { enableHardwareTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "@orchestrator/camera-trigger";
 import type { CameraLease } from "@orchestrator/registry";
 import {
   applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, restoreTiming, snapshotTiming,
@@ -12,13 +12,6 @@ import type { EyeBudget } from "./schedule";
 
 const eyeNames = ["L", "R"] as const;
 const measuredTimedUs = 10_000;
-
-function measuredReadoutCamera(camera: Camera) {
-  return camera.model === "Blackfly S BFS-U3-16S2C" &&
-    (camera.serial === "24044020" || camera.serial === "24155467") &&
-    camera.pixel_format === "BayerRG12p" &&
-    camera.getFeatureInt("Width") === 1440 && camera.getFeatureInt("Height") === 1080;
-}
 
 function readOverlap(camera: Camera): string | null {
   try { return camera.getFeature("TriggerOverlap"); }
@@ -32,7 +25,7 @@ function requestReadOut(camera: Camera) {
 
 function applyVisitTiming(camera: Camera, timedUs?: number) {
   const variable = timedUs === undefined;
-  const measured = measuredReadoutCamera(camera);
+  const measured = hasMeasuredFoveaReadout(camera);
   // Program overlap while Timed, before TriggerWidth may lock the node.
   if (measured && variable) requestReadOut(camera);
   const timing = applyTriggeredTiming(camera, {
@@ -57,7 +50,7 @@ function visitCameraBudget(range: Camera["exposure_range"],
   // A verified 8.25 ms gap between a shutter close and the next trigger
   // preserved mixed 2/5/10/20 ms TriggerWidth pulses. Timed + ReadOut
   // preserved 10 ms exposures at 14 ms trigger spacing.
-  const readoutUs = Math.max(measured ? 8_250 : 12_000, Math.ceil(readoutSpacingUs(limits)));
+  const readoutUs = Math.max(measured ? FOVEA_READOUT_US : 12_000, Math.ceil(readoutSpacingUs(limits)));
   return { minPulseUs: range.min, maxPulseUs: range.max, readoutUs, maxFps: limits.frame_rate_max,
     guardUs: timedUs !== undefined ? 4_500 : measured ? 750 : 2_000, overlap: timedUs !== undefined, timedUs };
 }
@@ -179,7 +172,7 @@ export async function rearmVisitCameras(leases: Record<Eye, CameraLease>, timedU
     if (camera.getFeature("TriggerSelector") !== "FrameStart" || camera.getFeature("TriggerMode") !== "On")
       throw new Error(eye + " camera is not armed");
     const old = snapshotTiming(camera);
-    if (!measuredReadoutCamera(camera) || old.trigger_overlap !== "ReadOut" || !(old.frame_rate >= 120))
+    if (!hasMeasuredFoveaReadout(camera) || old.trigger_overlap !== "ReadOut" || !(old.frame_rate >= 120))
       throw new Error(eye + " camera has no calibrated readout timing");
     return { eye, old, range: camera.exposure_range };
   });

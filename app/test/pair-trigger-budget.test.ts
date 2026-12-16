@@ -31,18 +31,61 @@ describe("pairTriggerBudget", () => {
       exposureUsR: 1000,
       maxRateHzL: 100,
       maxRateHzR: 250,
+      overlapL: true,
+      overlapR: true,
     });
     expect(b.minIntervalMs).toBeCloseTo((10000 + TRIGGER_FRAME_MARGIN_US) / 1000, 9);
   });
 
-  it("exposure and readout floor take the max, never the sum (they overlap)", () => {
+  it("allows exposure to overlap readout when both cameras report ReadOut", () => {
     const b = pairTriggerBudget({
       exposureUsL: 20000,
       exposureUsR: 20000,
       maxRateHzL: 100, // 10 ms readout period < 20 ms exposure
       maxRateHzR: 100,
+      overlapL: true,
+      overlapR: true,
     });
     expect(b.minIntervalMs).toBeCloseTo((20000 + TRIGGER_FRAME_MARGIN_US) / 1000, 9);
+  });
+
+  it("paces the rig pair after the 33.031 ms exposure when FrameStart overlap is off", () => {
+    const b = pairTriggerBudget({
+      exposureUsL: 33031,
+      exposureUsR: 33031,
+      readoutUsL: 8250,
+      readoutUsR: 8250,
+      maxRateHzL: 162.88,
+      maxRateHzR: 162.88,
+    });
+    expect(b.pulseUs).toBe(33031);
+    expect(b.minIntervalMs).toBe(41.781);
+    expect(b.postExposureMs).toBe(8.75);
+  });
+
+  it("holds for the non-overlapping eye even when the other eye allows ReadOut", () => {
+    const b = pairTriggerBudget({
+      exposureUsL: 4000,
+      exposureUsR: 6000,
+      readoutUsL: 7000,
+      readoutUsR: 9000,
+      overlapL: false,
+      overlapR: true,
+    });
+    expect(b.minIntervalMs).toBe(13.5);
+    expect(b.postExposureMs).toBe(7.5);
+  });
+
+  it("uses the sensor's fallback readout period while enforcing a slower configured rate cap", () => {
+    const b = pairTriggerBudget({
+      exposureUsL: 10000,
+      exposureUsR: 10000,
+      maxRateHzL: 100,
+      maxRateHzR: 100,
+      rateCapHzL: 20,
+    });
+    expect(b.minIntervalMs).toBe(50.5);
+    expect(b.postExposureMs).toBe(10.5);
   });
 
   it("the slower camera paces the pair", () => {
@@ -51,6 +94,8 @@ describe("pairTriggerBudget", () => {
       exposureUsR: 1000,
       maxRateHzL: 500, // 2 ms
       maxRateHzR: 50, // 20 ms — binds
+      overlapL: true,
+      overlapR: true,
     });
     expect(b.minIntervalMs).toBeCloseTo((20000 + TRIGGER_FRAME_MARGIN_US) / 1000, 9);
   });

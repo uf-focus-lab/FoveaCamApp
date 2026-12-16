@@ -8,6 +8,7 @@ import type { FrameOutcome } from "./controller.js";
 
 export type ScheduledFrameTarget = CaptureArg & {
   minIntervalMs: number;
+  postExposureMs?: number;
 };
 
 export type FrameRequestPromise = Promise<FrameOutcome> & {
@@ -102,6 +103,10 @@ export class CaptureScheduler {
             this.opts.onAccepted?.();
         }, () => {});
         const frame = await capture;
+        // FIN follows the last strobe fall. A late trigger can use up the
+        // send-based interval while the sensor still has to read out.
+        const postExposureMs = Math.max(target.postExposureMs ?? 0, this.target?.postExposureMs ?? 0);
+        this.nextAt = Math.max(this.nextAt, performance.now() + postExposureMs);
         if (this.running) this.opts.onFrame?.(frame);
       } catch (error) {
         failed(error);

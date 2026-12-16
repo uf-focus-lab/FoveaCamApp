@@ -11,6 +11,16 @@
 
 import type { CameraLease } from "./registry.js";
 
+/** Measured readout allowance for the calibrated rig's fovea sensor mode. */
+export const FOVEA_READOUT_US = 8_250;
+
+export function hasMeasuredFoveaReadout(camera: CameraLease["camera"]): boolean {
+  return camera.model === "Blackfly S BFS-U3-16S2C" &&
+    (camera.serial === "24044020" || camera.serial === "24155467") &&
+    camera.pixel_format === "BayerRG12p" &&
+    camera.getFeatureInt("Width") === 1440 && camera.getFeatureInt("Height") === 1080;
+}
+
 /** GenICam names for a lease's trigger input + strobe output — camera-model
  *  specific. Defaults follow the FLIR Blackfly S line map AND the V0.1
  *  controller board (docs/spec/controller/rig.md §Cameras, `firmware/include/Board.h`),
@@ -174,6 +184,7 @@ const TRIGGER_CONFIG_FEATURES = [
   "TriggerSelector",
   "TriggerSource",
   "TriggerActivation",
+  "TriggerOverlap",
   "LineSelector",
   "LineMode",
   "LineSource",
