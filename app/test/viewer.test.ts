@@ -477,6 +477,10 @@ describe("openFovea source layer", () => {
     expect(recovered.length).toBeLessThan(6); // …up to (not past) the cut
     // and in file order = log-time order for a single-channel writer
     expect([...recovered].sort((a, b) => Number(a - b))).toEqual(recovered);
+    const timeline = await source.channelTimeline!();
+    expect([...timeline.get("cam")!.frameTimesNs!]).toEqual(
+      recovered.map(time => Number(time - source.startNs)),
+    );
     await source.close();
   });
 
@@ -580,6 +584,11 @@ it("keeps raw access and seeks grouped stereo atomically across the two raw log 
   try {
     const topics = ["fovea/A/left", "fovea/A/right"];
     expect(grouped.channels.map(channel => channel.topic)).toEqual(["center", ...topics]);
+    const timeline = await grouped.channelTimeline!();
+    expect([...timeline.get("center")!.frameTimesNs!]).toEqual([0]);
+    expect([...timeline.get(topics[0]!)!.frameTimesNs!]).toEqual([100_000_000, 200_000_000]);
+    expect([...timeline.get(topics[1]!)!.frameTimesNs!]).toEqual([110_000_000, 210_000_000]);
+
     const betweenEyes = 205_000_000n;
     const previous = await grouped.latestBefore(betweenEyes, topics);
     expect([...previous.values()].map(frame => frame.logTime)).toEqual([110_000_000n, 110_000_000n]);
@@ -587,5 +596,53 @@ it("keeps raw access and seeks grouped stereo atomically across the two raw log 
     for await (const message of grouped.messages({ startNs: betweenEyes, topics })) played.push(message);
     expect(played.map(frame => frame.logTime)).toEqual([210_000_000n, 210_000_000n]);
     expect(new Set(played.map(frame => frame.channelId)).size).toBe(2);
+  } finally { await grouped.close(); }
+});
+
+
+it("uses roster lifetimes for each eye and suppresses stale frames across a target gap", async () => {
+  const dir = await tempRoot();
+  const sink = await fixtureWriter(dir);
+  const frame = frame16([0, 1, 2, 3]);
+  await sink.write("center", frame, "Mono16", 0);
+  await sink.write("left", frame, "Mono16", 0.1);
+  await sink.write("right", frame, "Mono16", 0.11);
+  await sink.write("left", frame, "Mono16", 0.7);
+  await sink.write("center", frame, "Mono16", 1);
+  const A = { id: "A", label: "Object", eyes: "stereo", enabled: true };
+  const evidence = (frameSeq: number, stream: string, logTimeNs: string, visit: number) => [
+    { kind: "recorded", frameSeq, stream, logTimeNs },
+    { kind: "association", run: 1, visit, marker: 0, targetId: "A", revision: visit,
+      eye: stream === "left" ? "L" : "R", frameSeq, stream, logTimeNs },
+  ];
+  await sink.addJournal([
+    { kind: "checkpoint", schema: "fovea.visits/v1", targets: [A], logTimeNs: "0" },
+    ...evidence(0, "left", "100000000", 1),
+    ...evidence(0, "right", "110000000", 2),
+    { kind: "roster", targets: [{ ...A, enabled: false }], logTimeNs: "200000000" },
+    { kind: "roster", targets: [], removed: ["A"], logTimeNs: "300000000" },
+    { kind: "roster", targets: [{ ...A, eyes: "L" }], logTimeNs: "600000000" },
+    ...evidence(1, "left", "700000000", 3),
+    { kind: "roster", targets: [], removed: ["A"], logTimeNs: "1000000000" },
+  ]);
+  await sink.finalize(1);
+  const grouped = await openFovea(join(dir, `recording${FOVEA_EXTENSION}`), { groupVisits: true });
+  try {
+    const left = "fovea/A/left";
+    const right = "fovea/A/right";
+    const timeline = await grouped.channelTimeline!();
+    expect(timeline.get(left)!.intervals).toEqual([
+      { startNs: 0, endNs: 200_000_000, disabled: false },
+      { startNs: 200_000_000, endNs: 300_000_000, disabled: true },
+      { startNs: 600_000_000, endNs: 1_000_000_000, disabled: false, endExclusive: true },
+    ]);
+    expect(timeline.get(right)!.intervals?.at(-1)).toEqual(
+      { startNs: 600_000_000, endNs: 1_000_000_000, disabled: true, endExclusive: true },
+    );
+    for (const time of [200_000_000n, 400_000_000n, 650_000_000n]) {
+      expect((await grouped.latestBefore(time, [left, right])).size).toBe(0);
+    }
+    expect([...(await grouped.latestBefore(999_999_999n, [left, right])).keys()]).toEqual([left]);
+    expect((await grouped.latestBefore(1_000_000_000n, [left, right])).size).toBe(0);
   } finally { await grouped.close(); }
 });

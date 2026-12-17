@@ -7,6 +7,7 @@ import type { PlannedVisit, VisitRig, VisitTurn } from "./loop";
 import type { TargetDefinition } from "./targets";
 import type { compileStaticTour } from "./tour";
 import type { VisitEvent } from "@orchestrator/visit-controller";
+import { hostNowNs } from "@orchestrator/time-align";
 import { VisitAssociations, type RollingClock } from "./associations";
 
 type Source = "rig" | "rolling" | "simulation";
@@ -95,7 +96,7 @@ export class VisitJournal {
     this.drained = finished(out).catch(error => { this.error = error; });
     const identity = { schema: "fovea.visits/v1", recordingId: randomUUID(), runId: this.runId };
     this.write({
-      kind: "checkpoint", ...identity, source: this.options.source,
+      kind: "checkpoint", ...identity, source: this.options.source, logTimeNs: hostNowNs(),
       wallTime: new Date().toISOString(), watermark: this.seq,
       metadata: this.options.metadata, mirrorDynamics: this.dynamics, context, targets: this.targets, recentPlans: this.recent,
       tour: this.table, rolling: this.rolling, rollingClock: this.clock, recentEvents: this.evidence,
@@ -107,9 +108,10 @@ export class VisitJournal {
 
   roster(targets: readonly TargetDefinition[]) {
     const ids = new Set(targets.map(t => t.id));
+    const logTimeNs = hostNowNs();
     const removed = this.targets.filter(t => !ids.has(t.id)).map(t => t.id);
     this.targets = structuredClone(targets);
-    this.event({ kind: "roster", targets: this.targets, removed });
+    this.event({ kind: "roster", targets: this.targets, removed, logTimeNs });
   }
 
   turn(turn: VisitTurn) {

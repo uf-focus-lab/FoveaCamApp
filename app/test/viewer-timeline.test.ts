@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 import {
   autoPack,
+  channelIntervalAt,
   composeTileSlots,
   decodeSet,
   detectMaster,
@@ -26,6 +27,7 @@ import {
   sideOf,
   trackColor,
   trackRole,
+  visibleFrameMarks,
   type ChannelBlock,
   type ChannelPair,
   type ThreeDMode,
@@ -400,5 +402,41 @@ describe("reconcileTileOrder", () => {
   it("appends missing indices in natural order", () => {
     expect(reconcileTileOrder([2, 0], 3)).toEqual([2, 0, 1]);
     expect(reconcileTileOrder([], 3)).toEqual([0, 1, 2]);
+  });
+});
+
+describe("recorded channel intervals", () => {
+  const intervals = [
+    { startNs: 10, endNs: 20 },
+    { startNs: 20, endNs: 30, disabled: true },
+    { startNs: 40, endNs: 60 },
+  ];
+  const block = { ...b("target", 10, 60), intervals };
+
+  it("uses the new state at a shared boundary and hides removed targets", () => {
+    const slots = (timeNs: number) =>
+      composeTileSlots([["target"]], [block], timeNs, new Set(["target"]), new Map(), 60);
+    expect(slots(9)[0]).toMatchObject({ reason: "no-frame" });
+    expect(slots(10)[0]).toMatchObject({ kind: "tile" });
+    expect(slots(20)[0]).toMatchObject({ reason: "disabled" });
+    expect(slots(30)[0]).toMatchObject({ reason: "no-frame" });
+    expect(slots(40)[0]).toMatchObject({ kind: "tile" });
+    expect(channelIntervalAt(intervals, 60, 60)).toBe(intervals[2]);
+  });
+
+  it("allows another track block to occupy a gap in coverage", () => {
+    expect(dropCollides([["target"], ["other"]], [block, b("other", 32, 38)], "other", 0)).toBe(false);
+  });
+});
+
+describe("individual frame marks", () => {
+  const times = new Float64Array([0, 11, 21, 35, 42, 55]);
+
+  it("uses irregular recorded timestamps within the visible range", () => {
+    expect(visibleFrameMarks(times, 10, 45, 1)).toEqual([1, 11, 25, 32]);
+  });
+
+  it("omits marks when the visible frames are too dense", () => {
+    expect(visibleFrameMarks(times, 0, 55, 0.3)).toEqual([]);
   });
 });

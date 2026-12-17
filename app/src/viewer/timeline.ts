@@ -16,6 +16,60 @@ export interface ChannelBlock {
   channel: string;
   startNs: number;
   lastNs: number;
+  intervals?: readonly ChannelInterval[];
+}
+
+export interface ChannelInterval {
+  startNs: number;
+  endNs: number;
+  disabled?: boolean;
+  endExclusive?: boolean;
+}
+
+/** When adjacent intervals share a boundary, the newer state applies there. */
+export function channelIntervalAt(
+  intervals: readonly ChannelInterval[],
+  timeNs: number,
+  durationNs?: number,
+): ChannelInterval | undefined {
+  return intervals.findLast(interval =>
+    timeNs >= interval.startNs &&
+    (timeNs < interval.endNs || (timeNs === durationNs && timeNs === interval.endNs && !interval.endExclusive)),
+  );
+}
+
+/** Sorted frame offsets within the visible span, at a scale that separates
+ * neighboring frames. Search the index without walking off-screen frames. */
+export function visibleFrameMarks(
+  times: Float64Array,
+  startNs: number,
+  endNs: number,
+  pxPerNs: number,
+): number[] {
+  if (pxPerNs <= 0 || endNs < startNs) return [];
+  const bound = (target: number, inclusive: boolean): number => {
+    let lo = 0;
+    let hi = times.length;
+    while (lo < hi) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      const time = times[mid]!;
+      if (time < target || (inclusive && time === target)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const first = bound(startNs, false);
+  const end = bound(endNs, true);
+  const count = end - first;
+  const minSpacingPx = 5;
+  if (!count || count > Math.max(1, ((endNs - startNs) * pxPerNs) / minSpacingPx + 1))
+    return [];
+  const marks: number[] = [];
+  for (let i = first; i < end; i++) {
+    const x = (times[i]! - startNs) * pxPerNs;
+    if (!marks.length || x - marks[marks.length - 1]! >= minSpacingPx) marks.push(x);
+  }
+  return marks;
 }
 
 // ---- master detection -----------------------------------------------------
@@ -117,7 +171,9 @@ export function detectPairs(channels: readonly string[]): ChannelPair[] {
 
 function overlaps(a: ChannelBlock, b: ChannelBlock): boolean {
   // Strict overlap: blocks that merely touch at a point may share a row.
-  return a.startNs < b.lastNs && b.startNs < a.lastNs;
+  const segments = (block: ChannelBlock) =>
+    block.intervals ?? [{ startNs: block.startNs, endNs: block.lastNs }];
+  return segments(a).some(x => segments(b).some(y => x.startNs < y.endNs && y.startNs < x.endNs));
 }
 
 /** Greedy min-track interval packing: start-sorted, first-fit onto
@@ -171,7 +227,10 @@ export function dropCollides(
   if (!b) return false;
   const row = rows[targetRow];
   if (!row) return false; // a brand-new bottom row never collides
-  return row.some((c) => c !== channel && overlaps(byName.get(c)!, b));
+  return row.some(c => {
+    const existing = byName.get(c);
+    return c !== channel && !!existing && overlaps(existing, b);
+  });
 }
 
 /** Move `channel`'s block to `targetRow`, mutating the stored layout directly
@@ -415,17 +474,24 @@ export function composeTileSlots(
   playheadNs: number,
   enabled: ReadonlySet<string>,
   pairModeOf: ReadonlyMap<string, { pair: ChannelPair; mode: ThreeDMode }>,
+  durationNs?: number,
+  lifetimePositionNs = playheadNs,
 ): TileSlot[] {
-  const byName = new Map(blocks.map((b) => [b.channel, b]));
-  const spans = (ch: string): boolean => {
-    const b = byName.get(ch);
-    return !!b && playheadNs >= b.startNs && playheadNs <= b.lastNs;
-  };
+  const spansByChannel = new Map<string, ChannelInterval>();
+  for (const b of blocks) {
+    const span = b.intervals
+      ? channelIntervalAt(b.intervals, lifetimePositionNs, durationNs)
+      : playheadNs >= b.startNs && playheadNs <= b.lastNs
+        ? { startNs: b.startNs, endNs: b.lastNs }
+        : undefined;
+    if (span) spansByChannel.set(b.channel, span);
+  }
+  const spans = (ch: string): boolean => spansByChannel.has(ch);
   // Per-row spanning channel (regardless of enabled) — at most one (rows never
   // overlap) — and the first active (spanning + enabled) channel.
   const spanCh: (string | null)[] = rows.map((row) => row.find(spans) ?? null);
   const activeCh: (string | null)[] = rows.map(
-    (row) => row.find((ch) => enabled.has(ch) && spans(ch)) ?? null,
+    (row) => row.find((ch) => enabled.has(ch) && spans(ch) && !spansByChannel.get(ch)?.disabled) ?? null,
   );
   // Active tracks per non-disabled pair (base → ascending row indices). The
   // topmost hosts the pair tile; the rest collapse.

@@ -1,4 +1,5 @@
 import { VisitReconstruction } from "./visit-reconstruction.js";
+import { VisitLifetime, type VisitInterval } from "./visit-lifetime.js";
 import type { FoveaChannel } from "./source.js";
 
 type Row = Record<string, unknown>;
@@ -8,6 +9,7 @@ export type VisitTrack = {
   channel: FoveaChannel;
   raw: FoveaChannel;
   frames: FrameRef[];
+  intervals?: VisitInterval[];
 };
 
 export const visitAttachment = /^visits(?:\.\d+)?\.jsonl$/;
@@ -17,6 +19,7 @@ const markerKey = (row: Row) => key(row.run, row.visit, row.marker);
 
 export class VisitTrackResolver {
   private valid = false;
+  private readonly lifetime = new VisitLifetime();
   private readonly reconstruction = new VisitReconstruction();
   private readonly recorded = new Set<string>();
   private readonly stereo = new Map<string, Row>();
@@ -34,12 +37,17 @@ export class VisitTrackResolver {
       switch (row.kind) {
         case "checkpoint":
           this.valid = row.schema === "fovea.visits/v1";
-          if (this.valid) this.addLabels(row.targets);
+          if (this.valid) {
+            this.addLabels(row.targets);
+            this.lifetime.add(row);
+          }
           break;
         case "roster":
+          if (this.valid) this.lifetime.add(row);
           this.addLabels(row.targets);
           break;
         case "recorded":
+          if (this.valid) this.lifetime.add(row);
           this.recorded.add(frameKey(row));
           break;
         case "stereo":
@@ -61,6 +69,13 @@ export class VisitTrackResolver {
     for (const target of targets as Row[]) {
       if (typeof target.id === "string" && typeof target.label === "string")
         this.labels.set(target.id, target.label);
+    }
+  }
+
+  applyBounds(tracks: readonly VisitTrack[], start: bigint, end: bigint): void {
+    for (const track of tracks) {
+      const { targetId, eye } = track.channel.metadata;
+      track.intervals = this.lifetime.intervals(targetId!, eye!, start, end);
     }
   }
 

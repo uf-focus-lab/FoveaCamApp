@@ -35,6 +35,7 @@ import {
 } from "../viewer/stats";
 import StatsPopover, { type StatsEntry } from "../viewer/StatsPopover.vue";
 import {
+  channelIntervalAt,
   composeTileSlots,
   decodeSet,
   detectMaster,
@@ -50,7 +51,9 @@ import {
   sideOf,
   trackColor,
   THREE_D_MODES,
+  visibleFrameMarks,
   type ChannelBlock,
+  type ChannelInterval,
   type ThreeDMode,
   type Tile,
   type TileSlot,
@@ -146,6 +149,7 @@ const telemetry = ref<Record<string, PlaybackDoc>>({});
 /** Latest decoded Mat per frame channel — plain Map + a tick (frames arrive at
  *  playback rate; the tiles that actually changed re-render off the tick). */
 const mats = new Map<string, Mat<Uint8Array>>();
+const frameTimes = new WeakMap<Mat<Uint8Array>, number>();
 const frameTick = ref(0);
 const visitSamples = new Map<string, { at: bigint; stereo: boolean }>();
 let seekRequestId: number | undefined;
@@ -201,6 +205,7 @@ function onEngineEvent(ev: ViewerEvent): void {
         channels: ev.channels,
       }) as Mat<Uint8Array>;
       mats.set(ev.channel, mat);
+      if (ev.frameTimeNs !== undefined) frameTimes.set(mat, ev.frameTimeNs);
       frameTick.value++;
       break;
     }
@@ -377,11 +382,14 @@ function openFolder(): void {
 const isVisual = (c: ViewerChannelInfo) => c.metadata.messageEncoding !== "json";
 const frameChannelInfos = computed(() => (file.value?.channels ?? []).filter(isVisual));
 const frameChannels = computed(() => frameChannelInfos.value.map((c) => c.name));
-/** Blocks for frame channels that actually carried a message (a span). */
+/** Channel envelopes drive layout; each lifetime interval draws its own block. */
 const blocks = computed<ChannelBlock[]>(() =>
-  frameChannelInfos.value
-    .filter((c) => c.startNs !== undefined && c.lastNs !== undefined)
-    .map((c) => ({ channel: c.name, startNs: c.startNs!, lastNs: c.lastNs! })),
+  frameChannelInfos.value.flatMap(c => {
+    const startNs = c.intervals?.[0]?.startNs ?? c.startNs;
+    const lastNs = c.intervals?.at(-1)?.endNs ?? c.lastNs;
+    if (startNs === undefined || lastNs === undefined || c.intervals?.length === 0) return [];
+    return [{ channel: c.name, startNs, lastNs, intervals: c.intervals }];
+  }),
 );
 const blockByChannel = computed(() => new Map(blocks.value.map((b) => [b.channel, b])));
 const master = computed(() => detectMaster(frameChannels.value));
@@ -407,7 +415,15 @@ const previewBlocks = computed(() => groupedVisits.value
 function defaultTracks(): string[][] {
   if (!groupedVisits.value) return initialLayout(blocks.value, master.value.channel);
   const wide = master.value.channel;
-  return [...(wide ? [wide] : []), ...blocks.value.map(b => b.channel).filter(c => c !== wide)].map(c => [c]);
+  const order = new Set([...(wide ? [wide] : []), ...blocks.value.map(b => b.channel)]);
+  const partner = new Map(pairs.value.flatMap(pair => [[pair.left, pair.right], [pair.right, pair.left]]));
+  const rows: string[][] = [];
+  for (const channel of order) {
+    rows.push([channel]);
+    const paired = partner.get(channel);
+    if (paired && order.delete(paired)) rows.push([paired]);
+  }
+  return rows;
 }
 
 // --- persisted UI state (sidecar-backed, window-local) ----------------------
@@ -487,14 +503,24 @@ function initializeLayout(persistIt: boolean): void {
   if (persistIt) persist();
 }
 
-/** Seek to the initial playhead: a persisted position wins; otherwise
- *  the earliest block start (`firstMeaningfulNs`) so at least one tile shows on
- *  open, instead of a blank t=0. A 0 target (no blocks) is a harmless no-op. */
+/** Restore a saved position, or bring the opening roster onto screen together. */
 function seekInitial(persistedNs: number): void {
-  const first = groupedVisits.value && blocks.value.length
-    ? Math.max(...blocks.value.map(block => block.startNs))
-    : firstMeaningfulNs(blocks.value);
-  sendSeek(persistedNs > 0 ? persistedNs : first);
+  if (persistedNs > 0) {
+    sendSeek(persistedNs);
+    return;
+  }
+  let openingNs: number | undefined;
+  let earliestFrameNs = Infinity;
+  for (const channel of frameChannelInfos.value) {
+    if (disabled.value.has(channel.name) || channel.startNs === undefined) continue;
+    earliestFrameNs = Math.min(earliestFrameNs, channel.startNs);
+    const openingInterval = channel.intervals?.[0];
+    const initiallyActive = openingInterval?.startNs === 0 &&
+      !openingInterval.disabled && !!channelIntervalAt([openingInterval], channel.startNs, durationNs.value);
+    if (initiallyActive || (groupedVisits.value && isMasterChannel(channel.name)))
+      openingNs = Math.max(openingNs ?? 0, channel.startNs);
+  }
+  sendSeek(openingNs ?? (Number.isFinite(earliestFrameNs) ? earliestFrameNs : firstMeaningfulNs(blocks.value)));
 }
 
 function applySidecar(load: SidecarLoad): void {
@@ -596,7 +622,7 @@ function fracAtClientX(clientX: number, r: DOMRect): number {
 // While PLAYING, a rAF loop extrapolates the last worker position by wall-clock
 // · rate so the visual playhead line glides between the (coarser) worker
 // `position` events; each event RE-ANCHORS it, and pause/seek SNAP. Only the
-// playhead line + its % use this — tiles/overlays keep the raw worker position.
+// playhead line and recorded lifetime boundaries use this clock.
 const displayNs = ref(0);
 let lastPosWall = 0; // performance.now() at the last worker position event
 let playheadRaf: number | null = null;
@@ -637,7 +663,14 @@ function togglePlay(): void {
   if (playing.value) {
     send({ type: "pause" });
     persist(); // capture the paused playhead
-  } else send({ type: "play", rate: rate.value });
+  } else {
+    if (positionNs.value >= durationNs.value) {
+      clearFrameCaches();
+      descriptors.value = {};
+      telemetry.value = {};
+    }
+    send({ type: "play", rate: rate.value });
+  }
 }
 function setRate(event: Event): void {
   rate.value = Number((event.target as HTMLSelectElement).value);
@@ -651,12 +684,15 @@ function seekTo(tNs: number): void {
   telemetry.value = {}; // reset-on-seek: no future footprint left on screen
   sendSeek(clamped);
 }
-function sendSeek(tNs: number): void {
-  seekRequestId = (seekRequestId ?? 0) + 1;
+function clearFrameCaches(): void {
   mats.clear();
   visitSamples.clear();
   composedTiles.clear();
   frameTick.value++;
+}
+function sendSeek(tNs: number): void {
+  seekRequestId = (seekRequestId ?? 0) + 1;
+  clearFrameCaches();
   send({ type: "seek", tNs, requestId: seekRequestId });
 }
 /** Click-to-seek on a timeline track lane (snap). Maps pointer x → time through
@@ -696,11 +732,22 @@ function onPlayheadUp(): void {
 
 // --- preview tiles ----------------------------------------------------------
 
-// ONE tile slot per track — a real tile or a placeholder (no-frame /
-// disabled / pair-collapsed). Derived on the RAW worker position (not the smooth
-// playhead) so tiles don't re-derive every animation frame during playback.
+// Keep the recorded lifetime state in step with the smooth playhead during
+// sparse playback. Its value only changes at a lifetime boundary.
+const lifetimeBoundaries = computed(() =>
+  [...new Set(blocks.value.flatMap(b => b.intervals?.flatMap(
+    interval => [interval.startNs, interval.endNs],
+  ) ?? []))].sort((a, b) => a - b),
+);
+const lifetimePositionNs = computed(() =>
+  lifetimeBoundaries.value.findLast(boundary => boundary <= smoothPositionNs.value) ?? 0,
+);
+
 const tileSlotsRaw = computed<TileSlot[]>(() =>
-  composeTileSlots(tracks.value, previewBlocks.value, positionNs.value, enabledSet.value, pairModeOf.value),
+  composeTileSlots(
+    tracks.value, previewBlocks.value, positionNs.value, enabledSet.value,
+    pairModeOf.value, durationNs.value, lifetimePositionNs.value,
+  ),
 );
 /** The persisted order reconciled to the current track count (drop stale, append
  *  missing). Identity when they already agree. */
@@ -709,6 +756,32 @@ const effectiveOrder = computed(() => reconcileTileOrder(tileOrder.value, tracks
 const enlargedTile = ref<string | null>(null);
 const orderedSlots = computed<TileSlot[]>(() => {
   const byTrack = new Map(tileSlotsRaw.value.map((s) => [s.track, s]));
+  if (groupedVisits.value && threeD.value !== "disabled") {
+    const dedicatedRows = new Map(tracks.value.flatMap((row, i) =>
+      row.length === 1 ? [[row[0]!, i] as const] : [],
+    ));
+    for (const pair of pairs.value) {
+      const left = dedicatedRows.get(pair.left);
+      const right = dedicatedRows.get(pair.right);
+      if (left === undefined || right === undefined) continue;
+      const host = Math.min(left, right);
+      const partner = Math.max(left, right);
+      const pairSlots = [byTrack.get(host), byTrack.get(partner)];
+      const tileSlot = pairSlots.find(slot => slot?.kind === "tile");
+      if (tileSlot) {
+        byTrack.set(host, { ...tileSlot, track: host });
+      } else {
+        byTrack.set(host, {
+          kind: "placeholder",
+          track: host,
+          reason: pairSlots.some(slot => slot?.kind === "placeholder" && slot.reason === "disabled")
+            ? "disabled" : "no-frame",
+          label: channelInfoByName.value.get(pair.left)?.metadata.targetLabel ?? pair.base,
+        });
+      }
+      byTrack.delete(partner);
+    }
+  }
   return effectiveOrder.value
     .map((ti) => byTrack.get(ti))
     .filter((s): s is TileSlot => s !== undefined && !(groupedVisits.value && s.kind === "placeholder" && s.reason === "pair-collapsed"));
@@ -857,12 +930,22 @@ function sideBySide(left: Mat<Uint8Array>, right: Mat<Uint8Array>): Mat<Uint8Arr
   }
   return Object.assign(bytes, { shape: [height, width, 3], channels: 3 }) as Mat<Uint8Array>;
 }
+function frameInCurrentInterval(channel: string, mat = mats.get(channel)): Mat<Uint8Array> | undefined {
+  if (!mat) return undefined;
+  const intervals = blockByChannel.value.get(channel)?.intervals;
+  const at = frameTimes.get(mat);
+  if (!intervals || at === undefined) return mat;
+  const interval = channelIntervalAt(intervals, lifetimePositionNs.value, durationNs.value);
+  return interval && !interval.disabled && interval === channelIntervalAt(intervals, at, durationNs.value)
+    ? mat : undefined;
+}
+
 function tileMat(tile: Tile): Mat<Uint8Array> | null {
   void frameTick.value;
-  if (tile.kind === "single") return mats.get(tile.channel) ?? null;
+  if (tile.kind === "single") return frameInCurrentInterval(tile.channel) ?? null;
   const { pair, mode } = tile;
-  const l = tile.channels.includes(pair.left) ? mats.get(pair.left) : undefined;
-  const r = tile.channels.includes(pair.right) ? mats.get(pair.right) : undefined;
+  const l = tile.channels.includes(pair.left) ? frameInCurrentInterval(pair.left) : undefined;
+  const r = tile.channels.includes(pair.right) ? frameInCurrentInterval(pair.right) : undefined;
   if (mode === "left-only") return l ?? null;
   if (mode === "right-only") return r ?? null;
   const a = visitSamples.get(pair.left);
@@ -872,7 +955,10 @@ function tileMat(tile: Tile): Mat<Uint8Array> | null {
   if (a && b && a.at !== b.at) {
     const newest = a.at > b.at ? a : b;
     if (!newest.stereo) return newest === a ? l : r;
-    return previous?.mode === mode ? previous.output : null;
+    return previous?.mode === mode &&
+      frameInCurrentInterval(pair.left, previous.left) &&
+      frameInCurrentInterval(pair.right, previous.right)
+      ? previous.output : null;
   }
   const style = anaglyphStyle.value;
   if (previous?.left === l && previous.right === r && previous.mode === mode && previous.style === style)
@@ -892,12 +978,14 @@ const tileKeyOf = tileKey;
 function shortTargetId(id: string): string {
   return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id.slice(0, 8) : id;
 }
-function channelLabel(channel: string): string {
+function channelLabel(channel: string, timeline = false): string {
   const meta = channelInfoByName.value.get(channel)?.metadata;
   if (meta?.targetLabel) {
     const id = shortTargetId(meta.targetId ?? meta.targetLabel);
+    const eye = meta.eye === "left" ? "L" : "R";
+    if (timeline) return id === meta.targetLabel ? `${id} · ${eye}` : `${id} · ${eye} · ${meta.targetLabel}`;
     const title = id === meta.targetLabel ? id : `${meta.targetLabel} · ${id}`;
-    return `${title} · ${meta.eye === "left" ? "L" : "R"}`;
+    return `${title} · ${eye}`;
   }
   return groupedVisits.value && isMasterChannel(channel) ? "Wide" : channel;
 }
@@ -1212,16 +1300,44 @@ const footprintStroke = computed(() => Math.max(1.5, footprintFontSize.value * 0
 
 // --- timeline geometry (viewport-aware) ---------------------------
 
-/** A block's on-screen x/width, mapped through the viewport (`fracOf`). Blocks
- *  outside the window land off-screen (clipped by the lane's overflow). */
-function blockStyle(channel: string): Record<string, string> {
-  const b = blockByChannel.value.get(channel);
-  if (!b || durationNs.value <= 0) return { display: "none" };
-  const left = fracOf(b.startNs, viewport.value) * 100;
-  const right = fracOf(b.lastNs, viewport.value) * 100;
-  const width = Math.max(0.4, right - left);
-  return { left: `${left}%`, width: `${width}%` };
+function intervalsFor(channel: string): readonly ChannelInterval[] {
+  const block = blockByChannel.value.get(channel);
+  return block?.intervals ?? (block ? [{ startNs: block.startNs, endNs: block.lastNs }] : []);
 }
+
+function blockGeometry(channel: string, interval: ChannelInterval, color: string) {
+  const { t0, t1 } = viewport.value;
+  if (t1 <= t0 || interval.endNs < t0 || interval.startNs > t1)
+    return { style: { display: "none" }, marksPath: "" };
+  const start = Math.max(interval.startNs, t0);
+  const end = Math.min(interval.endNs, t1);
+  const left = fracOf(start, viewport.value);
+  const width = fracOf(end, viewport.value) - left;
+  const style = { left: `${left * 100}%`, width: `${width * 100}%`, "--block-color": color };
+  const times = channelInfoByName.value.get(channel)?.frameTimesNs;
+  if (!times?.length) return { style, marksPath: "" };
+
+  const pxPerNs = tracksWidth.value / (t1 - t0);
+  const blockLeftPx = left * tracksWidth.value;
+  const marksPath = visibleFrameMarks(times, start, end, pxPerNs).map(offset => {
+    // Snap each stroke to a pixel center on the timeline, including blocks
+    // whose left edge is positioned at a fractional pixel.
+    const pixel = Math.max(Math.ceil(blockLeftPx - 0.5), Math.floor(blockLeftPx + offset));
+    return `M${(pixel + 0.5 - blockLeftPx).toFixed(3)} 0v4`;
+  }).join(" ");
+  return { style, marksPath };
+}
+const timelineRows = computed(() =>
+  tracks.value.map((row, index) => row.flatMap(channel =>
+    intervalsFor(channel).map((interval, intervalIndex) => ({
+      channel,
+      interval,
+      key: `${channel}:${intervalIndex}`,
+      ...blockGeometry(channel, interval, blockColor(channel, index)),
+    })),
+  )),
+);
+
 /** Viewport fraction (0..1) of a file-relative ns, as a `%` string — the shared
  *  mapping for the playhead, ruler ticks, and bleed strips. */
 function fracPct(ns: number): string {
@@ -1331,11 +1447,27 @@ watch(tracksEl, (el) => {
 });
 
 const isMasterChannel = (channel: string) => channel === master.value.channel;
-/** Track hue for a lane: a CSS custom property the lane + its blocks
- *  tint against (border/accent only — not a loud fill). */
+const pairByChannel = computed(() => new Map(
+  pairs.value.flatMap(pair => [[pair.left, pair] as const, [pair.right, pair] as const]),
+));
+
+function pairedLane(index: number, neighbor: number): boolean {
+  const row = tracks.value[index];
+  const next = tracks.value[neighbor];
+  return row?.length === 1 && next?.length === 1 &&
+    pairByChannel.value.get(row[0]!)?.base !== undefined &&
+    pairByChannel.value.get(row[0]!) === pairByChannel.value.get(next[0]!);
+}
+
+function blockColor(channel: string, index: number): string {
+  const target = channelInfoByName.value.get(channel)?.metadata.targetId;
+  if (target) return targetColors.value.get(target) ?? trackColor([channel], index);
+  if (pairByChannel.value.has(channel)) return "#8a97ce";
+  return trackColor([channel], index);
+}
+
 function laneColor(row: readonly string[], index: number): string {
-  const target = row.length && channelInfoByName.value.get(row[0]!)?.metadata.targetId;
-  return (target && targetColors.value.get(target)) || trackColor(row, index);
+  return row.length === 1 ? blockColor(row[0]!, index) : trackColor(row, index);
 }
 
 // --- preview tile reordering -------------------------------------
@@ -2099,26 +2231,30 @@ function onPanelResizeUp(): void {
             <div v-if="drag && drag.insertBefore === ri" class="lane-insert" />
             <div
               class="lane"
-              :class="{ 'drop-ok': drag && drag.targetRow === ri && !drag.colliding, 'drop-bad': drag && drag.targetRow === ri && drag.colliding }"
+              :class="{
+                'drop-ok': drag && drag.targetRow === ri && !drag.colliding,
+                'drop-bad': drag && drag.targetRow === ri && drag.colliding,
+                'pair-top': pairedLane(ri, ri + 1),
+                'pair-bottom': pairedLane(ri, ri - 1),
+              }"
               :style="{ '--track-color': laneColor(row, ri) }"
               :ref="(el) => registerLane(el as Element | null, ri)"
               @pointerdown="(e) => seekFromClientX(e.clientX, e.currentTarget as HTMLElement)"
             >
               <span v-if="!groupedVisits" class="lane-tag">{{ trackTag(ri) }}</span>
               <div
-                v-for="channel in row"
-                :key="channel"
+                v-for="{ channel, interval, key, style, marksPath } in timelineRows[ri]"
+                :key="key"
                 class="block"
                 :class="{
                   focused: focused === channel,
                   highlight: blockHighlighted(channel),
-                  disabled: disabled.has(channel),
-                  master: isMasterChannel(channel),
+                  disabled: disabled.has(channel) || interval.disabled,
                   dragging: drag && drag.channel === channel,
                 }"
-                :style="blockStyle(channel)"
+                :style="style"
                 tabindex="0"
-                :title="`${channel}${disabled.has(channel) ? ' (disabled)' : ''} · drag to reorder · right-click for stats · V toggles when focused`"
+                :title="`${channel}${disabled.has(channel) || interval.disabled ? ' (disabled)' : ''} · drag to reorder · right-click for stats · V toggles when focused`"
                 @pointerdown.stop="(e) => onBlockPointerDown(e, channel)"
                 @pointerenter="setHover([channel])"
                 @pointerleave="clearHover"
@@ -2126,7 +2262,10 @@ function onPanelResizeUp(): void {
                 @click.stop="focusBlock(channel)"
                 @contextmenu="onBlockContextMenu($event, channel)"
               >
-                <span class="block-name">{{ channelLabel(channel) }}</span>
+                <span class="block-name">{{ channelLabel(channel, true) }}</span>
+                <svg v-if="marksPath" aria-hidden="true" class="frame-marks">
+                  <path :d="marksPath" />
+                </svg>
               </div>
             </div>
           </template>
@@ -2879,91 +3018,90 @@ function onPanelResizeUp(): void {
       }
     }
 
-    &[data-visit-tracks] {
-      .lane { height: 1.3em; margin-block: 0.13em; }
-      .block { top: 0.1em; bottom: 0.1em; }
+    &[data-visit-tracks] .lane {
+      height: 1.35em;
     }
+
     .lane {
       position: relative;
-      height: 2.6em;
-      margin: 0.25em 0.6em;
-      border: 1px dashed var(--tint-1);
-      // Track hue: a subtle left accent bar, NOT a loud fill.
-      border-left: 3px solid var(--track-color, var(--tint-1));
-      border-radius: 4px;
+      height: 2.4em;
+      margin: 0.3em 0;
       background: #ffffff06;
-      overflow: hidden; // clip blocks panned/zoomed outside the viewport
-      // SNAP: instant drop-target feedback, no eased transition.
-      &.drop-ok {
-        border-color: var(--accent-bright);
-        background: #0af2;
-      }
-      &.drop-bad {
-        border-color: #f55;
-        background: #f552;
-      }
+      overflow: hidden;
+
+      &.pair-top { margin-bottom: 1px; }
+      &.pair-bottom { margin-top: 0; }
+
+      &.drop-ok { background: #0af2; }
+      &.drop-bad { background: #f552; }
       &.new-row {
         height: 1.8em;
+        border: 1px dashed var(--tint-1);
+        border-radius: 4px;
         opacity: 0.6;
-        border-left-color: var(--tint-1);
       }
       .lane-tag {
         position: absolute;
-        left: 0.5ch;
+        left: 0.6ch;
         top: 0.2em;
         font-size: 0.68em;
-        // Tinted by the track hue; still legible.
         color: var(--track-color, var(--text-disabled));
         pointer-events: none;
-        z-index: 1;
       }
     }
 
     .block {
       position: absolute;
-      top: 0.25em;
-      bottom: 0.25em;
-      display: flex;
-      align-items: center;
-      gap: 0.6ch;
-      padding: 0 0.6ch;
-      background: #2a3a4a;
-      // Track hue: the block edge picks up its lane's color; still a
-      // tint, not a loud fill.
-      border: 1px solid var(--track-color, #4a6a8a);
-      border-radius: 3px;
-      color: #dfe8f0;
+      inset-block: 0;
+      min-width: 2px;
+      border-radius: 4px;
+      background-color: color-mix(in srgb, var(--block-color) 48%, #1c2740);
+      color: #fff;
       font-size: 0.8em;
+      opacity: 0.68;
       overflow: hidden;
       cursor: grab;
       touch-action: none;
-      // Instant hover/focus cues (no transition on the control path).
-      &:hover {
-        border-color: var(--accent-bright);
+      display: flex;
+      align-items: center;
+
+      .pair-top & { border-radius: 4px 4px 1px 1px; }
+      .pair-bottom & { border-radius: 1px 1px 4px 4px; }
+
+      .frame-marks {
+        position: absolute;
+        inset: auto 0 0;
+        width: 100%;
+        height: 4px;
+        fill: none;
+        stroke: #ffffff80;
+        stroke-width: 1px;
+        shape-rendering: crispEdges;
+        pointer-events: none;
       }
-      &.master {
-        background: #23405a;
-        border-color: var(--accent-bright);
+      &:hover, &.highlight {
+        filter: brightness(1.16);
       }
       &.focused {
-        outline: 2px solid var(--accent);
-        outline-offset: 0;
+        opacity: 1;
+        z-index: 1;
       }
-      // Cross-highlight: box-shadow ring — instant, no reflow.
-      &.highlight {
-        box-shadow: 0 0 0 2px var(--accent-bright);
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
       }
       &.disabled {
         opacity: 0.4;
-        background: var(--border);
-        border-color: var(--border-muted);
+        background-image: repeating-linear-gradient(
+          -45deg, transparent 0 4px, #ffffff36 4px 5px, transparent 5px 8px
+        );
       }
       &.dragging {
         cursor: grabbing;
-        opacity: 0.85;
         z-index: 6;
       }
       .block-name {
+        margin-inline: 0.65ch;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;

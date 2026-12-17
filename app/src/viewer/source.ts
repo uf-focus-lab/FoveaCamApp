@@ -11,6 +11,7 @@
 import { open, type FileHandle } from "node:fs/promises";
 import {
   McapIndexedReader,
+  Opcode,
   McapStreamReader,
   type IReadable,
   type McapTypes,
@@ -25,12 +26,16 @@ export interface FoveaChannel {
   metadata: Record<string, string>;
 }
 
+type ChannelTimeline = Pick<import("./protocol.js").ViewerChannelInfo, "intervals" | "frameTimesNs">;
+
 export interface FoveaMessage {
   channelId: number;
   /** Absolute session log time. For a verified stereo sample both eyes
    *  become available at the later eye's recorded log time. */
   logTime: bigint;
   data: Uint8Array;
+  /** Physical sample time for a stereo frame whose playback time is later. */
+  frameTimeNs?: bigint;
   visitSample?: { at: bigint; stereo: boolean };
 }
 
@@ -62,6 +67,7 @@ export interface FoveaSource {
    *  absent. Computed once at open (cheap seeks on the indexed path; one extra
    *  scan on the truncated path — the crash-recovery edge case). */
   channelSpans(): Promise<Map<string, { startNs: bigint; endNs: bigint }>>;
+  channelTimeline?(): Promise<Map<string, ChannelTimeline>>;
   /** The `fovea:wide-camera` metadata record's string→string map (intrinsics +
    *  distortion for the wide/center camera), or
    *  null when the container carries no such record. The values are JSON-encoded
@@ -128,6 +134,7 @@ class IndexedSource implements FoveaSource {
     private readonly handle: FileHandle,
     private readonly reader: McapIndexedReader,
     tracks: readonly VisitTrack[],
+    resolver?: VisitTrackResolver,
   ) {
     this.visitByTopic = new Map(tracks.map(track => [track.channel.topic, track]));
     this.rawIdByTopic = new Map([...reader.channelsById.values()].map(channel => [channel.topic, channel.id]));
@@ -167,6 +174,7 @@ class IndexedSource implements FoveaSource {
       this.startNs = 0n;
       this.endNs = 0n;
     }
+    resolver?.applyBounds(tracks, this.startNs, this.endNs);
   }
 
   async *messages(opts: {
@@ -199,7 +207,7 @@ class IndexedSource implements FoveaSource {
       const logTime = sample?.at ?? m.logTime;
       if ((opts.startNs !== undefined && logTime < opts.startNs) ||
           (opts.endNs !== undefined && logTime > opts.endNs)) continue;
-      const frame = { channelId, logTime, data: m.data, visitSample: sample };
+      const frame = { channelId, logTime, data: m.data, frameTimeNs: m.logTime, visitSample: sample };
       if (logTime === m.logTime) yield frame;
       else {
         deferred.push(frame);
@@ -222,6 +230,11 @@ class IndexedSource implements FoveaSource {
       if (!track && this.reader.statistics && !this.reader.statistics.channelMessageCounts.get(this.rawIdByTopic.get(topic)!))
         continue;
       if (track && !ref) continue;
+      if (track?.intervals && ref) {
+        const active = track.intervals.find(span => span.startNs <= tNs &&
+          tNs < span.endNs);
+        if (!active || active.disabled || ref.logTime < active.startNs) continue;
+      }
       for await (const m of this.reader.readMessages({
         startTime: ref?.logTime,
         endTime: ref?.logTime ?? tNs,
@@ -232,7 +245,7 @@ class IndexedSource implements FoveaSource {
         if (ref && m.sequence !== ref.sequence) continue;
         out.set(topic, {
           channelId: track?.channel.id ?? m.channelId, logTime: ref?.availableAt ?? m.logTime, data: m.data,
-          visitSample: ref && { at: ref.availableAt, stereo: ref.stereo },
+          frameTimeNs: m.logTime, visitSample: ref && { at: ref.availableAt, stereo: ref.stereo },
         });
         break;
       }
@@ -263,6 +276,52 @@ class IndexedSource implements FoveaSource {
         break;
       }
       out.set(c.topic, { startNs: first, endNs: last ?? first });
+    }
+    return out;
+  }
+
+  async channelTimeline(): Promise<Map<string, ChannelTimeline>> {
+    const out = new Map<string, ChannelTimeline>();
+    const raw = new Map<number, number[]>();
+    for (const channel of this.channels) {
+      const track = this.visitByTopic.get(channel.topic);
+      if (!track) {
+        if (channel.messageEncoding !== "json") raw.set(channel.id, []);
+        continue;
+      }
+      out.set(channel.topic, {
+        frameTimesNs: Float64Array.from(track.frames, frame => Number(frame.logTime - this.startNs)).sort(),
+        intervals: track.intervals?.map(span => ({
+          startNs: Number(span.startNs - this.startNs),
+          endNs: Number((span.endNs > this.endNs ? this.endNs : span.endNs) - this.startNs),
+          disabled: span.disabled,
+          ...(span.endNs === this.endNs && { endExclusive: true }),
+        })),
+      });
+    }
+    const readable = new HandleReadable(this.handle);
+    // Message Index records sit just after the chunk payload. Batch adjacent
+    // channel indexes in one read per relevant chunk without loading frames.
+    for (const chunk of this.reader.chunkIndexes) {
+      if (![...chunk.messageIndexOffsets.keys()].some(id => raw.has(id))) continue;
+      const data = await readable.read(chunk.chunkStartOffset + chunk.chunkLength, chunk.messageIndexLength);
+      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      for (let offset = 0; offset + 9 <= view.byteLength;) {
+        const end = offset + 9 + Number(view.getBigUint64(offset + 1, true));
+        if (end > view.byteLength) throw new Error("Invalid MCAP Message Index length");
+        if (view.getUint8(offset) === Opcode.MESSAGE_INDEX && end >= offset + 15) {
+          const times = raw.get(view.getUint16(offset + 9, true));
+          const size = view.getUint32(offset + 11, true);
+          if (size % 16 || offset + 15 + size !== end) throw new Error("Invalid MCAP Message Index entries");
+          if (times) for (let pos = offset + 15; pos < end; pos += 16)
+            times.push(Number(view.getBigUint64(pos, true) - this.startNs));
+        }
+        offset = end;
+      }
+    }
+    for (const channel of this.channels) {
+      const times = raw.get(channel.id);
+      if (times?.length) out.set(channel.topic, { frameTimesNs: Float64Array.from(times).sort() });
     }
     return out;
   }
@@ -339,20 +398,26 @@ class TruncatedSource implements FoveaSource {
     readonly endNs: bigint,
     readonly wideCameraDeclared: boolean,
     private readonly wideMeta: Record<string, string> | null,
+    private readonly frameTimes: ReadonlyMap<number, bigint[]>,
   ) {}
 
   static async open(handle: FileHandle): Promise<TruncatedSource> {
     const channels: FoveaChannel[] = [];
     let startNs: bigint | null = null;
     let endNs: bigint | null = null;
+    const frameTimes = new Map<number, bigint[]>();
     let wideCamera = false;
     let wideMeta: Record<string, string> | null = null;
     // The initial index pass must see the whole recovered stream (it needs
-    // full time bounds), but retains only channels + min/max — not messages.
+    // full time bounds), retaining timestamps but no frame data.
     for await (const record of scanRecords(handle)) {
       if (record.type === "Channel") {
-        if (!channels.some((c) => c.id === record.id)) channels.push(toChannel(record));
+        if (!channels.some((c) => c.id === record.id)) {
+          channels.push(toChannel(record));
+          if (record.messageEncoding !== "json") frameTimes.set(record.id, []);
+        }
       } else if (record.type === "Message") {
+        frameTimes.get(record.channelId)?.push(record.logTime);
         if (startNs === null || record.logTime < startNs) startNs = record.logTime;
         if (endNs === null || record.logTime > endNs) endNs = record.logTime;
       } else if (record.type === "Metadata" && record.name === WIDE_CAMERA_METADATA_NAME) {
@@ -360,7 +425,18 @@ class TruncatedSource implements FoveaSource {
         wideMeta = Object.fromEntries(record.metadata);
       }
     }
-    return new TruncatedSource(handle, channels, startNs ?? 0n, endNs ?? 0n, wideCamera, wideMeta);
+    return new TruncatedSource(handle, channels, startNs ?? 0n, endNs ?? 0n, wideCamera, wideMeta, frameTimes);
+  }
+
+  async channelTimeline(): Promise<Map<string, ChannelTimeline>> {
+    const out = new Map<string, ChannelTimeline>();
+    for (const channel of this.channels) {
+      const times = this.frameTimes.get(channel.id);
+      if (times?.length) out.set(channel.topic, {
+        frameTimesNs: Float64Array.from(times, time => Number(time - this.startNs)).sort(),
+      });
+    }
+    return out;
   }
 
   async wideCameraMeta(): Promise<Record<string, string> | null> {
@@ -476,8 +552,9 @@ export async function openFovea(path: string, opts: { groupVisits?: boolean } = 
     return await TruncatedSource.open(handle);
   }
   let tracks: VisitTrack[] = [];
+  let resolver: VisitTrackResolver | undefined;
   if (opts.groupVisits && reader.attachmentIndexes.some(index => visitAttachment.test(index.name))) {
-    const resolver = new VisitTrackResolver();
+    resolver = new VisitTrackResolver();
     try {
       const names = [...new Set(reader.attachmentIndexes.map(index => index.name).filter(name => visitAttachment.test(name)))].sort(
         (a, b) => a === "visits.jsonl" ? -1 : b === "visits.jsonl" ? 1 : a.localeCompare(b),
@@ -490,5 +567,5 @@ export async function openFovea(path: string, opts: { groupVisits?: boolean } = 
       console.warn("[viewer] could not read embedded visit evidence:", error);
     }
   }
-  return new IndexedSource(handle, reader, tracks);
+  return new IndexedSource(handle, reader, tracks, resolver);
 }

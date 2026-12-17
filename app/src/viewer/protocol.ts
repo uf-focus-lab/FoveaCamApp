@@ -19,11 +19,16 @@ export type ViewerChannelInfo = {
   name: string;
   metadata: Record<string, string>;
   /** File-relative ns [startNs,lastNs] of this channel's FIRST and LAST
-   *  message — the timeline block span. Absent when
+   *  message. Absent when
    *  the channel carried no message (registered but never written, or nothing
    *  recovered from a truncated tail): such a channel gets no block. */
   startNs?: number;
   lastNs?: number;
+  /** File-relative target roster lifetime, partitioned by eye availability.
+   *  An interval ending at EOF is inclusive unless explicitly ended there. */
+  intervals?: { startNs: number; endNs: number; disabled?: boolean; endExclusive?: boolean }[];
+  /** Sorted file-relative timestamps of individual recorded frames. */
+  frameTimesNs?: Float64Array;
   /** Total messages on this channel over the file — the STATIC stat feeding the
    *  right-click stats popover (message count + average fps). Shipped in the
    *  `opened` payload so the popover's static half needs no engine round-trip.
@@ -140,6 +145,7 @@ export type ViewerFrameEvent = {
   convertMs: number;
   seekRequestId?: number;
   visitSample?: { at: bigint; stereo: boolean };
+  frameTimeNs?: number;
 };
 
 /** Worker → renderer events. */

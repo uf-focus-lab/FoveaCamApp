@@ -47,7 +47,7 @@ function post(event: ViewerEvent): void {
  *  the ENTIRE backing chunk, not just this frame. A Mat that owns its buffer
  *  outright posts as-is. */
 let seekRequestId: number | undefined;
-function postFrame(channel: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }): void {
+function postFrame(channel: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }, frameTimeNs?: bigint): void {
   const owns = mat.byteOffset === 0 && mat.byteLength === mat.buffer.byteLength;
   const bytes = owns ? mat : mat.slice();
   post({
@@ -61,6 +61,7 @@ function postFrame(channel: string, mat: Mat<Uint8Array>, convertMs: number, vis
     convertMs,
     seekRequestId,
     visitSample,
+    frameTimeNs: source && frameTimeNs !== undefined ? Number(frameTimeNs - source.startNs) : undefined,
   });
 }
 
@@ -130,10 +131,14 @@ async function open(path: string): Promise<void> {
           post({ type: "position", positionNs, playing }),
       },
     );
-    const [spans, counts, wideMeta] = await Promise.all([
+    const [spans, counts, wideMeta, timeline] = await Promise.all([
       s.channelSpans(),
       s.messageCounts(),
       s.wideCameraMeta(),
+      s.channelTimeline?.().catch(error => {
+        console.warn("[viewer] could not read timeline frame indexes:", error);
+        return undefined;
+      }),
     ]);
     // Export deps: resolve calibration once (the wide/center undistort maps),
     // and stand up the runner sharing the player's decoder factory.
@@ -150,14 +155,16 @@ async function open(path: string): Promise<void> {
       info: {
         path,
         channels: s.channels.map((c) => {
+          const track = timeline?.get(c.topic);
           const span = spans.get(c.topic);
           const count = counts.get(c.topic);
           return {
             name: c.topic,
             metadata: c.metadata,
             // File-relative ns: absolute span minus the file's first message.
-            startNs: span ? Number(span.startNs - s.startNs) : undefined,
-            lastNs: span ? Number(span.endNs - s.startNs) : undefined,
+            startNs: track?.frameTimesNs?.[0] ?? (span ? Number(span.startNs - s.startNs) : undefined),
+            lastNs: track?.frameTimesNs?.at(-1) ?? (span ? Number(span.endNs - s.startNs) : undefined),
+            ...track,
             messageCount: count,
           };
         }),

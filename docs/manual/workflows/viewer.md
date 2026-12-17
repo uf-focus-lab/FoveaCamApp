@@ -54,7 +54,7 @@ There is **one tile slot per track**. A slot with no view right now — an empty
 - **Rearrange tiles** by dragging a tile's **header** left or right; a drop line shows where it will land. The order is saved in the layout sidecar. (Because there is one slot per track, this reorders the previews without touching the tracks themselves.)
 - **Project a tile to its own window.** Each stream tile has the **project-to-window** button (top-right of the tile, the same one every live view has) — click it to open a projection window that **mirrors** that tile, or drag it onto an existing projection window. The projection follows the tile exactly — its playhead, its 3D mode, everything — because it shows the very frame the tile is showing. Close the tile's recording (or the tile stops having a frame) and the projection freezes, then reports the source has closed.
 
-When you open a recording, the playhead starts on the **first recorded frame** (the earliest block), not at time zero — so you always see content immediately instead of a blank panel. If you had a saved playhead position from last time, that is restored instead.
+The viewer restores your last playhead position. On first open, it starts near the first available frames. Targets added later appear when you reach them.
 
 ### Master / wide stream
 
@@ -117,9 +117,9 @@ If you close a Viewer window while exports are still running, it asks you to con
 
 ## The timeline panel (bottom)
 
-The lower panel is a read-only editor of **tracks** (rows) and **blocks** (the time span each stream covers). Row 0 is labelled **master**; the rest are numbered. A draggable **playhead** marks the current time. A **time ruler** runs along the top of the panel with labelled tick marks.
+Each row is a **track**. The blocks show when its stream was present. In Multi Tracking, the two eyes of a stereo target sit together and share the preview tile’s color. Removing a target leaves a gap. Adding it again starts another block. If an older recording lacks usable target history, the viewer uses the available frames to estimate coverage.
 
-Each track carries a **color**: left/right/center streams take the standard **L / C / R** role colors (cyan / orange / greenyellow), and other tracks get a distinct muted color. The color tints the track's label and its block edges, and matches the color chip on that track's preview tile — so a track, its block, and its tile are easy to connect at a glance.
+The focused stream has a solid fill. Other active streams have a softer fill. Dimmed diagonal hatching marks a disabled stream or an interval when the camera was disabled for that target. Zoom in to see individual frame marks along the bottom of each block. Their spacing follows the recorded timestamps.
 
 ### Zooming and panning the timeline
 
@@ -156,7 +156,7 @@ To restack the **previews**, drag the tiles directly (see [The preview panel](#t
 
 ### Focusing and disabling a stream
 
-Click a block to focus it (it gets an outline). With a block focused, press **`v`** to disable that stream: it is hidden from the previews and dimmed in the timeline. Press **`v`** again to re-enable it. Disabling streams you are not reviewing keeps the preview panel uncluttered and reduces decode work.
+Click a block to focus its stream. Press **`v`** to hide it from the preview and reduce decoding work. Press **`v`** again to show it. This changes your view only. It cannot enable a camera that was disabled during recording.
 
 ### Descriptor overlays
 

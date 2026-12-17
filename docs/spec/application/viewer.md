@@ -128,9 +128,17 @@ refresh independently.
 
 `timeline.ts` — PURE multi-track geometry (Vue/Node/core-free, unit-tested).
 
-- **Blocks**: a `ChannelBlock` is one frame channel's span `[startNs,lastNs]` in
-  file-relative log time. Telemetry/descriptor (json) channels are NOT blocks —
-  they bind to frame streams as overlays.
+- **Blocks** use file-relative nanoseconds. Physical channels span their first
+  through last message. Multi Tracking partitions each target’s lifetime by
+  eye availability using the checkpoint and subsequent roster snapshots.
+  Removing a target ends its block. Reusing its ID starts a new block on the
+  same row. A disabled eye remains visible as a dimmed, hatched segment.
+  Telemetry and descriptor channels feed overlays.
+- **Timing** uses the recorder clock for new roster timestamps. For older
+  files, estimate the clock offset from the smallest observed delay between
+  logging a frame and receiving its write notice. Fall back to frame coverage
+  when the target history is unavailable. An individual tick represents one
+  physical frame at its log time. Stereo playback waits for the later eye.
 - **Master detection**: the wide/center channel. `fovea:wide-camera` is
   a container-level metadata record (intrinsics only, no channel pointer), so the
   master CHANNEL is chosen by recorder naming: manual-control names its wide stream
@@ -163,8 +171,8 @@ uses a single-eye tile. Target eyes share a color across their timeline rows and
 tile. The tile header shows the target label and a short ID when distinct from
 the label. Double-click a tile or use its enlarge button to focus it. The separate
 projection control mirrors the displayed tile. The timeline shows one compact
-row per eye. A saved playhead takes precedence on open, otherwise the viewer
-starts when every visible feed has its first sample. Legacy raw-eye layouts are
+row per eye. A saved playhead takes precedence on open. Targets added later
+do not delay initial playback. Legacy raw-eye layouts are
 migrated to grouped defaults when verified visit tracks become available.
 
 For the ordinary single-row viewer layout:
@@ -180,7 +188,7 @@ For the ordinary single-row viewer layout:
   live track count) that the user pointer-drags to rearrange; placeholders are
   drop targets only. `trackRole`/`trackColor` give each track a theme hue (L/C/R
   role colors via `sideOf`/wide names, else a deterministic muted cycle) applied
-  as a lane + block tint, the tile-slot header chip, AND a borderless-at-rest tile
+  as the block fill, the tile-slot header chip, and a borderless-at-rest tile
   outline that raises to the track hue on highlight/focus plus the projected pane's
   `theme` (below).
 - **Tile split layout**: the tiles row is a

@@ -61,7 +61,7 @@ const telemetryDecoder = new TextDecoder();
 
 export interface PlayerHooks {
   /** Publish one decoded display frame for a channel topic. */
-  publishFrame(topic: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }): void;
+  publishFrame(topic: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }, frameTimeNs?: bigint): void;
   /** Latest replayed telemetry-channel document (parsed JSON). */
   emitTelemetry?: (doc: PlaybackDoc) => void;
   /** Latest replayed DESCRIPTOR document for a non-telemetry json channel
@@ -223,7 +223,7 @@ export function createPlayer(
       workload.measure(() => {
         const t0 = clock.now();
         const mat = decode(msg.data);
-        hooks.publishFrame(channel.topic, mat, clock.now() - t0, msg.visitSample);
+        hooks.publishFrame(channel.topic, mat, clock.now() - t0, msg.visitSample, msg.frameTimeNs ?? msg.logTime);
       });
       noteDecode(channel.topic, Number(msg.logTime - source.startNs));
       workload.emit("frames");
