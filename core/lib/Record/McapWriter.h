@@ -148,9 +148,12 @@ private:
   uint64_t position_ = 0;
   const uint64_t chunkSize_;
   bool closed_ = false;
+#ifdef __APPLE__
+  bool triedNoCache_ = false;
+#endif
 
   Bytes buf_;   // scratch for one top-level record (mirrors recordWriter.buffer)
-  Bytes chunk_; // the open chunk's uncompressed inner records
+  Bytes chunk_; // reserved header prefix followed by uncompressed records
 
   // Registry (id -> record). std::map keeps ids sorted == registration order
   // (ids are monotonic), which is the summary-repeat order @mcap/core uses.

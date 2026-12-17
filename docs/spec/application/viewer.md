@@ -67,6 +67,24 @@ the code.
   rescans (O(file), acceptable for the recovery edge). Sources opened this way
   report `truncated: true`.
 
+### Multi Tracking visit tracks {#visit-tracks}
+
+For indexed recordings with a usable [embedded visit journal](./multi-fovea.md#visit-journal),
+the viewer worker resolves virtual target tracks over the interleaved raw eye streams.
+The reader verifies a frame's raw topic, sequence and MCAP log timestamp. It
+reconstructs matches from recorded timestamps, executed marker and strobe
+evidence, and the clock calibration in effect for that marker. Where raw
+provenance is incomplete, corroborated recorded associations can supply the
+match. Ambiguous claims are excluded. If grouping yields no verified target
+tracks, the viewer uses the raw channels. General callers of `openFovea`
+receive the raw channels unless they opt into grouping.
+
+Each target eye has a timestamp-sorted index of frame references. Paused seeks
+binary-search it and read the exact MCAP messages. A verified stereo sample
+becomes available at the later eye's log timestamp. A playback range starting
+between the two raw timestamps still delivers both eyes together. The wide
+stream plays independently.
+
 ## Decode {#decode}
 
 `decode.ts` — `x-fovea-raw` → displayable Mat, driven entirely by the container's
@@ -98,13 +116,13 @@ The player is transport-agnostic — it takes `publishFrame`/`emitTelemetry`/
 `emitPosition` hooks + a `PlayerMeter` (no-op default), so it is unit-tested in
 isolation.
 
-Paused-scrub coalescing is LATEST-WINS: a scrub-drag fires one seek per
-pointermove; `pendingSeekNs` holds the newest target, a single refresh loop
-consumes the latest and drops the rest, and `republishAt` aborts as soon as a
-newer target lands — the decode node follows the latest seek, never trails the
-backlog. On a paused scrub each frame channel republishes its latest-before frame;
-telemetry (one multiplexed channel) recovers only the single most-recent doc;
-descriptor tracks refresh independently.
+Seeks use a single latest-wins refresh loop. A new request cancels the
+in-flight query and replaces any pending target. At the winning position the
+viewer publishes the latest available frame on each enabled track. If playback
+was active, timestamp pacing resumes from that position. Frame messages carry
+the seek request ID so the renderer can discard frames from superseded requests.
+Telemetry refreshes the latest multiplexed document and descriptor tracks
+refresh independently.
 
 ## Timeline model {#timeline}
 
@@ -138,6 +156,18 @@ descriptor tracks refresh independently.
   Side tokens match a WHOLE segment; single-letter `l`/`r` pair only as a standalone
   segment leaving a non-empty shared base.
 ### Tiles {#tiles}
+
+Multi Tracking visit tracks appear in a two-column grid with a leading wide view
+and one side-by-side tile per verified stereo target by default. Each mono target
+uses a single-eye tile. Target eyes share a color across their timeline rows and
+tile. The tile header shows the target label and a short ID when distinct from
+the label. Double-click a tile or use its enlarge button to focus it. The separate
+projection control mirrors the displayed tile. The timeline shows one compact
+row per eye. A saved playhead takes precedence on open, otherwise the viewer
+starts when every visible feed has its first sample. Legacy raw-eye layouts are
+migrated to grouped defaults when verified visit tracks become available.
+
+For the ordinary single-row viewer layout:
 
 - **Tile order**: Z order = master row first, then top→bottom; a
   non-`disabled` 3D pair collapses to ONE tile at its higher (earlier) row.

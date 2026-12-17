@@ -230,3 +230,16 @@ it("drops an interrupted pass and plots one full loop after an edit", () => {
   expect(loop.samples.every(({ t }, i) => !i || t > loop.samples[i - 1].t)).toBe(true);
   expect(loop.exposures).toEqual([]);
 });
+
+it("times a bank boundary and its internal splices on the same clock", () => {
+  const monitor = new LoopMonitor();
+  const turns = runSimulation(demoRig(), rigTargets(), 4).filter(t => t.kind === "planned");
+  const starts = [turns[0], turns[3], turns[6], turns[9]];
+  monitor.start(starts[0], starts[0].schedule.startUs + 5_350, true, true);
+  monitor.start(starts[1], starts[1].schedule.startUs, true, true);
+  expect(monitor.rateHz).toBe(1e6 / (starts[1].schedule.startUs - starts[0].schedule.startUs));
+  monitor.start(starts[2], starts[2].schedule.startUs + 5_350);
+  expect(monitor.rateHz).toBe(1e6 / (starts[2].schedule.startUs - starts[1].schedule.startUs));
+  monitor.start(starts[3], starts[3].schedule.startUs + 300);
+  expect(monitor.rateHz).toBe(1e6 / (starts[3].schedule.startUs - starts[2].schedule.startUs - 5_050));
+});

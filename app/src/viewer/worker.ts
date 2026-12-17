@@ -46,7 +46,8 @@ function post(event: ViewerEvent): void {
  *  chunk buffer) via `slice()` first — otherwise structured clone would copy
  *  the ENTIRE backing chunk, not just this frame. A Mat that owns its buffer
  *  outright posts as-is. */
-function postFrame(channel: string, mat: Mat<Uint8Array>, convertMs: number): void {
+let seekRequestId: number | undefined;
+function postFrame(channel: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }): void {
   const owns = mat.byteOffset === 0 && mat.byteLength === mat.buffer.byteLength;
   const bytes = owns ? mat : mat.slice();
   post({
@@ -58,6 +59,8 @@ function postFrame(channel: string, mat: Mat<Uint8Array>, convertMs: number): vo
     shape: [...mat.shape],
     channels: mat.channels,
     convertMs,
+    seekRequestId,
+    visitSample,
   });
 }
 
@@ -112,7 +115,7 @@ async function open(path: string): Promise<void> {
   if (opening || source) return; // one container per worker; re-open is a no-op
   opening = true;
   try {
-    const [s, sidecar] = await Promise.all([openFovea(path), readSidecar(path)]);
+    const [s, sidecar] = await Promise.all([openFovea(path, { groupVisits: true }), readSidecar(path)]);
     source = s;
     openedPath = path;
     player = createPlayer(
@@ -227,6 +230,7 @@ function handleCommand(msg: ViewerCommand): void {
         player?.pause();
         break;
       case "seek":
+        seekRequestId = msg.requestId;
         void player?.seek(msg.tNs).catch((error) => {
           post({ type: "error", message: String(error) });
         });

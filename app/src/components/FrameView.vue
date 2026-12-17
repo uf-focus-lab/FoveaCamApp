@@ -74,6 +74,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  flush: {
+    type: Boolean,
+    default: false,
+  },
   theme: {
     type: String,
     required: false,
@@ -316,11 +320,10 @@ const overlayEntries = computed(() => {
 
 const style = computed<StyleValue>(() => {
   const ret: StyleValue = {
-    marginTop: "1.6em",
+    marginTop: props.flush ? 0 : "1.6em",
     fontSize: `min(1.2em, ${size.width / 20}px)`,
     "--theme": props.theme,
   };
-  if (props.title !== null) ret.marginTop = "1.6em";
   if (props.footnote !== null) ret.marginBottom = "1.6em";
   if (props.width !== null || props.height !== null) {
     if (props.width !== null && props.height !== null) {

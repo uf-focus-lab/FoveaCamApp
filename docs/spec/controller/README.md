@@ -4,7 +4,7 @@ The host sends mirror actuation and capture commands over USB serial. The Teensy
 
 | Topic | Reference |
 | --- | --- |
-| Protocol and safety | [Controller protocol 3.0.0](./serial-protocol.md) covers wire framing, motion, capture, clock synchronization, the host lease and recovery. |
+| Protocol and safety | [Controller protocol 3.0.1](./serial-protocol.md) covers wire framing, motion, capture, clock synchronization, the host lease and recovery. |
 | Timed actuation | [Periodic scan authoring and compilation](./periodic-scans.md) and the [execution benchmark](./periodic-benchmark.md) |
 | Hardware integration | [Camera and controller wiring](./rig.md), [V0.1 board migration](./board-v0.1-migration.md), and [MirrorLink bench checklist](./mirror-link-bench.md) |
 

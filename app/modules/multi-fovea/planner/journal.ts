@@ -18,9 +18,13 @@ type JournalOptions = {
   metadata?: Record<string, unknown>;
 };
 type Event = { kind: string; run?: number; visit?: number };
+type RollingEvidence = { banked?: boolean };
 type CameraTiming = { cameras?: VisitRig["cameras"]; cameraMode?: "TriggerWidth" | "Timed"; timedUs?: number };
 type Stamped = Event & { seq: number; receivedNs: bigint; rollingClock?: RollingClock; markerCameras?: VisitRig["cameras"] };
 
+// Two eight-marker banks plus evidence from the previously active visit.
+const BANKED_RECENT_PLANS = 16;
+const BANKED_RECENT_EVENTS = 224;
 const MAX_PENDING_BYTES = 4 * 1024 * 1024;
 const serialize = (_: string, value: unknown) => typeof value === "bigint" ? value.toString() : value;
 
@@ -38,7 +42,7 @@ export class VisitJournal {
     this.dynamics = snapshot;
     this.event({ kind: "mirror-dynamics", ...snapshot });
   }
-  private rolling?: Stamped & CameraTiming;
+  private rolling?: Stamped & CameraTiming & RollingEvidence;
   private clock?: RollingClock;
   private associations?: VisitAssociations;
   private evidence: Stamped[] = [];
@@ -112,8 +116,10 @@ export class VisitJournal {
     if (turn.kind === "planned") {
       // Queue retries can produce multiple plans while the same visit is exposing.
       // Keep its plan until the firmware delivers the terminal event.
-      const latest = this.recent.at(-1);
-      this.recent = [...this.recent.filter(plan => plan === latest || plan.visit === this.activeVisit), turn];
+      const priorCount = this.rolling?.banked ? BANKED_RECENT_PLANS - 1 : 1;
+      const cutoff = this.recent.length - priorCount;
+      this.recent = [...this.recent.filter((plan, index) =>
+        index >= cutoff || plan.visit === this.activeVisit), turn];
       this.evidence = this.evidence.filter(e => this.recent.some(p => p.visit === e.visit));
     }
     this.event(turn);
@@ -145,7 +151,7 @@ export class VisitJournal {
       // Bound the evidence retained for a recording checkpoint.
       this.evidence.push(structuredClone({ ...event, seq: this.seq + 1, receivedNs,
         ...(event.kind === "marker" && { rollingClock: this.clock, markerCameras: this.rolling.cameras }) }));
-      if (this.evidence.length > 24) this.evidence.shift();
+      if (this.evidence.length > (this.rolling.banked ? BANKED_RECENT_EVENTS : 24)) this.evidence.shift();
     }
     if (this.active) {
       this.write(event, receivedNs);

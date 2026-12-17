@@ -16,7 +16,7 @@ const capture = (settleUs = 0) => device.set(Protocol.Command.Capture, {
   cameras: ["L", "R"], pulseUs: 2000, settleUs,
 });
 try {
-  assert.deepEqual(await device.verifyVersion(), { major: 3, minor: 0, patch: 0 });
+  assert.deepEqual(await device.verifyVersion(), { major: 3, minor: 0, patch: 1 });
   assert.equal((await device.get(Protocol.System.State)).enabled, false);
   assert.equal((await device.get(Protocol.Config.LPF)).valueOf(), Protocol.Limits.LPF_HZ);
   assert((await device.get(Protocol.System.Timestamp)).valueOf() > 0n);

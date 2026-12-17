@@ -147,6 +147,8 @@ const telemetry = ref<Record<string, PlaybackDoc>>({});
  *  playback rate; the tiles that actually changed re-render off the tick). */
 const mats = new Map<string, Mat<Uint8Array>>();
 const frameTick = ref(0);
+const visitSamples = new Map<string, { at: bigint; stereo: boolean }>();
+let seekRequestId: number | undefined;
 
 let port: MessagePort | null = null;
 function send(cmd: ViewerCommand): void {
@@ -192,6 +194,8 @@ function onEngineEvent(ev: ViewerEvent): void {
         panelLiveStats.value = { ...panelLiveStats.value, ...ev.live };
       break;
     case "frame": {
+      if (ev.seekRequestId !== seekRequestId) break;
+      if (ev.visitSample) visitSamples.set(ev.channel, ev.visitSample);
       const mat = Object.assign(new Uint8Array(ev.buffer, ev.byteOffset, ev.length), {
         shape: ev.shape,
         channels: ev.channels,
@@ -364,9 +368,6 @@ onUnmounted(() => {
 });
 
 const basename = computed(() => props.path.split(/[/\\]/).pop() ?? props.path);
-const compactPath = computed(() =>
-  props.path.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)/, "~"),
-);
 function openFolder(): void {
   void window.foveaBridge?.revealRecording?.(props.path);
 }
@@ -384,7 +385,30 @@ const blocks = computed<ChannelBlock[]>(() =>
 );
 const blockByChannel = computed(() => new Map(blocks.value.map((b) => [b.channel, b])));
 const master = computed(() => detectMaster(frameChannels.value));
-const pairs = computed(() => detectPairs(frameChannels.value));
+const visitTracks = computed(() => frameChannelInfos.value.filter(c => c.metadata.targetId));
+const groupedVisits = computed(() => visitTracks.value.length > 0);
+const targetColors = computed(() => {
+  const ids = [...new Set(visitTracks.value.map(c => c.metadata.targetId!))];
+  return new Map(ids.map((id, i) => [id, `hsl(${(255 + i * 137.508) % 360} 72% 64%)`]));
+});
+const pairs = computed(() => {
+  const ordinary = detectPairs(frameChannelInfos.value.filter(c => !c.metadata.targetId).map(c => c.name));
+  const targets = Map.groupBy(visitTracks.value, c => c.metadata.targetId!);
+  for (const [target, tracks] of targets) {
+    const left = tracks.find(c => c.metadata.eye === "left");
+    const right = tracks.find(c => c.metadata.eye === "right");
+    if (left && right) ordinary.push({ base: `fovea/${encodeURIComponent(target)}`, left: left.name, right: right.name });
+  }
+  return ordinary;
+});
+const previewBlocks = computed(() => groupedVisits.value
+  ? blocks.value.map(block => ({ ...block, lastNs: file.value!.durationNs }))
+  : blocks.value);
+function defaultTracks(): string[][] {
+  if (!groupedVisits.value) return initialLayout(blocks.value, master.value.channel);
+  const wide = master.value.channel;
+  return [...(wide ? [wide] : []), ...blocks.value.map(b => b.channel).filter(c => c !== wide)].map(c => [c]);
+}
 
 // --- persisted UI state (sidecar-backed, window-local) ----------------------
 
@@ -450,12 +474,12 @@ function persist(): void {
 
 /** Seed a fresh layout + defaults (greedy fit runs ONLY here). */
 function initializeLayout(persistIt: boolean): void {
-  tracks.value = initialLayout(blocks.value, master.value.channel);
+  tracks.value = defaultTracks();
   disabled.value = new Set();
   tileOrder.value = []; // natural track order until the user drags tiles
   tileSizes.value = []; // equal fractions until the user drags a divider
-  threeD.value = "disabled";
-  split.value = DEFAULT_SPLIT;
+  threeD.value = groupedVisits.value ? "side-by-side" : "disabled";
+  split.value = groupedVisits.value ? 0.65 : DEFAULT_SPLIT;
   panelOpen.value = false;
   panelWidth.value = DEFAULT_PANEL_WIDTH;
   initialized.value = true;
@@ -467,8 +491,10 @@ function initializeLayout(persistIt: boolean): void {
  *  the earliest block start (`firstMeaningfulNs`) so at least one tile shows on
  *  open, instead of a blank t=0. A 0 target (no blocks) is a harmless no-op. */
 function seekInitial(persistedNs: number): void {
-  const target = persistedNs > 0 ? persistedNs : firstMeaningfulNs(blocks.value);
-  if (target > 0) send({ type: "seek", tNs: target });
+  const first = groupedVisits.value && blocks.value.length
+    ? Math.max(...blocks.value.map(block => block.startNs))
+    : firstMeaningfulNs(blocks.value);
+  sendSeek(persistedNs > 0 ? persistedNs : first);
 }
 
 function applySidecar(load: SidecarLoad): void {
@@ -492,7 +518,15 @@ function applySidecar(load: SidecarLoad): void {
   split.value = st.split;
   panelOpen.value = st.panelOpen;
   panelWidth.value = st.panelWidth;
-  if (layoutMismatch(st.tracks, frameChannels.value)) {
+  const migratedVisits = groupedVisits.value && st.tracks.flat().some(c => c === "left" || c === "right")
+    && !st.tracks.flat().some(c => c.startsWith("fovea/"));
+  if (migratedVisits) {
+    tracks.value = defaultTracks();
+    threeD.value = "side-by-side";
+    tileOrder.value = [];
+    tileSizes.value = [];
+    split.value = 0.65;
+  } else if (layoutMismatch(st.tracks, frameChannels.value)) {
     // Channels changed since last view: reconcile in-memory (don't discard),
     // and ask before overwriting.
     tracks.value = reconcileLayout(st.tracks, frameChannels.value);
@@ -615,7 +649,15 @@ function seekTo(tNs: number): void {
   scrubNs.value = clamped;
   descriptors.value = {}; // reset-on-seek: no future bbox left on screen
   telemetry.value = {}; // reset-on-seek: no future footprint left on screen
-  send({ type: "seek", tNs: clamped });
+  sendSeek(clamped);
+}
+function sendSeek(tNs: number): void {
+  seekRequestId = (seekRequestId ?? 0) + 1;
+  mats.clear();
+  visitSamples.clear();
+  composedTiles.clear();
+  frameTick.value++;
+  send({ type: "seek", tNs, requestId: seekRequestId });
 }
 /** Click-to-seek on a timeline track lane (snap). Maps pointer x → time through
  *  the VIEWPORT (`nsAtX`) so it matches the ruler + draggable playhead;
@@ -658,18 +700,28 @@ function onPlayheadUp(): void {
 // disabled / pair-collapsed). Derived on the RAW worker position (not the smooth
 // playhead) so tiles don't re-derive every animation frame during playback.
 const tileSlotsRaw = computed<TileSlot[]>(() =>
-  composeTileSlots(tracks.value, blocks.value, positionNs.value, enabledSet.value, pairModeOf.value),
+  composeTileSlots(tracks.value, previewBlocks.value, positionNs.value, enabledSet.value, pairModeOf.value),
 );
 /** The persisted order reconciled to the current track count (drop stale, append
  *  missing). Identity when they already agree. */
 const effectiveOrder = computed(() => reconcileTileOrder(tileOrder.value, tracks.value.length));
 /** Slots in the persisted left→right order (slot i ↔ track i, remapped). */
+const enlargedTile = ref<string | null>(null);
 const orderedSlots = computed<TileSlot[]>(() => {
   const byTrack = new Map(tileSlotsRaw.value.map((s) => [s.track, s]));
   return effectiveOrder.value
     .map((ti) => byTrack.get(ti))
-    .filter((s): s is TileSlot => s !== undefined);
+    .filter((s): s is TileSlot => s !== undefined && !(groupedVisits.value && s.kind === "placeholder" && s.reason === "pair-collapsed"));
 });
+const visibleSlots = computed(() => {
+  if (!enlargedTile.value) return orderedSlots.value;
+  const selected = orderedSlots.value.find(slot => slot.kind === "tile" && tileKey(slot.tile) === enlargedTile.value);
+  return selected ? [selected] : orderedSlots.value;
+});
+function toggleEnlarged(tile: Tile): void {
+  const key = tileKey(tile);
+  enlargedTile.value = enlargedTile.value === key ? null : key;
+}
 /** How many slots actually render a view (placeholders excluded) — the header
  *  count keeps its "N views" meaning. */
 const tileViewCount = computed(() => orderedSlots.value.filter((s) => s.kind === "tile").length);
@@ -692,7 +744,7 @@ function slotKey(slot: TileSlot): string {
 /** The track hue for a slot's header chip — same hue as its lane. */
 function slotColor(slot: TileSlot): string {
   const row = tracks.value[slot.track];
-  return row ? trackColor(row, slot.track) : "transparent";
+  return row ? laneColor(row, slot.track) : "transparent";
 }
 /** The lane tag for a track index (0 = master), shared by tiles + lanes. */
 function trackTag(track: number): string {
@@ -775,16 +827,59 @@ function anaglyph(
 
 /** The Mat a tile renders (reads `frameTick` so tiles re-render on new frames).
  *  null → the block spans the playhead but no frame decoded yet: placeholder. */
+const composedTiles = new Map<string, {
+  left: Mat<Uint8Array>; right: Mat<Uint8Array>; mode: ThreeDMode;
+  style: typeof anaglyphStyle.value; output: Mat<Uint8Array>;
+}>();
+function sideBySide(left: Mat<Uint8Array>, right: Mat<Uint8Array>): Mat<Uint8Array> {
+  const height = Math.min(left.shape[0]!, right.shape[0]!);
+  const width = left.shape[1]! + right.shape[1]!;
+  const bytes = new Uint8Array(height * width * 3);
+  let column = 0;
+  for (const image of [left, right]) {
+    const imageWidth = image.shape[1]!;
+    for (let y = 0; y < height; y++) {
+      const dest = (y * width + column) * 3;
+      const start = y * imageWidth * image.channels;
+      if (image.channels === 3) {
+        bytes.set(image.subarray(start, start + imageWidth * 3), dest);
+        continue;
+      }
+      for (let x = 0; x < imageWidth; x++) {
+        const i = dest + x * 3;
+        const sample = start + x * image.channels;
+        bytes[i] = image[sample]!;
+        bytes[i + 1] = image[sample + (image.channels >= 3 ? 1 : 0)]!;
+        bytes[i + 2] = image[sample + (image.channels >= 3 ? 2 : 0)]!;
+      }
+    }
+    column += imageWidth;
+  }
+  return Object.assign(bytes, { shape: [height, width, 3], channels: 3 }) as Mat<Uint8Array>;
+}
 function tileMat(tile: Tile): Mat<Uint8Array> | null {
   void frameTick.value;
   if (tile.kind === "single") return mats.get(tile.channel) ?? null;
   const { pair, mode } = tile;
-  if (mode === "left-only") return mats.get(pair.left) ?? null;
-  if (mode === "right-only") return mats.get(pair.right) ?? null;
-  const l = mats.get(pair.left);
-  const r = mats.get(pair.right);
-  if (!l || !r) return l ?? r ?? null; // one side missing → show what we have
-  return anaglyph(l, r, anaglyphStyle.value); // .value tracked → recompose on style change
+  const l = tile.channels.includes(pair.left) ? mats.get(pair.left) : undefined;
+  const r = tile.channels.includes(pair.right) ? mats.get(pair.right) : undefined;
+  if (mode === "left-only") return l ?? null;
+  if (mode === "right-only") return r ?? null;
+  const a = visitSamples.get(pair.left);
+  const b = visitSamples.get(pair.right);
+  const previous = composedTiles.get(pair.base);
+  if (!l || !r) return l ?? r ?? null;
+  if (a && b && a.at !== b.at) {
+    const newest = a.at > b.at ? a : b;
+    if (!newest.stereo) return newest === a ? l : r;
+    return previous?.mode === mode ? previous.output : null;
+  }
+  const style = anaglyphStyle.value;
+  if (previous?.left === l && previous.right === r && previous.mode === mode && previous.style === style)
+    return previous.output;
+  const output = mode === "side-by-side" ? sideBySide(l, r) : anaglyph(l, r, style);
+  composedTiles.set(pair.base, { left: l, right: r, mode, style, output });
+  return output;
 }
 function tileKey(tile: Tile): string {
   return tile.kind === "single" ? tile.channel : `pair:${tile.pair.base}`;
@@ -794,10 +889,24 @@ function tileKey(tile: Tile): string {
  *  `tileKey` and the frame-bridge broadcast key so a projection subscribes to
  *  the exact tile it mirrors. */
 const tileKeyOf = tileKey;
+function shortTargetId(id: string): string {
+  return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) ? id.slice(0, 8) : id;
+}
+function channelLabel(channel: string): string {
+  const meta = channelInfoByName.value.get(channel)?.metadata;
+  if (meta?.targetLabel) {
+    const id = shortTargetId(meta.targetId ?? meta.targetLabel);
+    const title = id === meta.targetLabel ? id : `${meta.targetLabel} · ${id}`;
+    return `${title} · ${meta.eye === "left" ? "L" : "R"}`;
+  }
+  return groupedVisits.value && isMasterChannel(channel) ? "Wide" : channel;
+}
 function tileLabel(tile: Tile): string {
-  if (tile.kind === "single") return tile.channel;
-  const m = tile.mode === "anaglyph" ? "3D" : tile.mode === "left-only" ? "L" : "R";
-  return `${tile.pair.base} (${m})`;
+  if (tile.kind === "single") return channelLabel(tile.channel);
+  const label = channelInfoByName.value.get(tile.pair.left)?.metadata.targetLabel ?? tile.pair.base;
+  const mode = tile.mode === "side-by-side" ? "L / R" : tile.mode === "anaglyph" ? "3D" : tile.mode === "left-only" ? "L" : "R";
+  const target = channelInfoByName.value.get(tile.pair.left)?.metadata.targetId;
+  return target && target !== label ? `${label} · ${shortTargetId(target)} · ${mode}` : `${label} · ${mode}`;
 }
 
 // --- projectable tiles -------------------------------------------
@@ -1225,7 +1334,8 @@ const isMasterChannel = (channel: string) => channel === master.value.channel;
 /** Track hue for a lane: a CSS custom property the lane + its blocks
  *  tint against (border/accent only — not a loud fill). */
 function laneColor(row: readonly string[], index: number): string {
-  return trackColor(row, index);
+  const target = row.length && channelInfoByName.value.get(row[0]!)?.metadata.targetId;
+  return (target && targetColors.value.get(target)) || trackColor(row, index);
 }
 
 // --- preview tile reordering -------------------------------------
@@ -1250,7 +1360,7 @@ function tileInsertAtX(clientX: number): number {
   return n;
 }
 function onTileDragDown(e: PointerEvent, idx: number): void {
-  if (e.button !== 0) return;
+  if (groupedVisits.value || e.button !== 0) return;
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   tileDrag.value = { fromIndex: idx, pointerId: e.pointerId, overIndex: idx, moved: false };
 }
@@ -1269,7 +1379,7 @@ function onTileDragUp(e: PointerEvent): void {
 /** Move the slot at `from` (visual index) to an INSERTION point, rewriting the
  *  persisted track-index order. */
 function reorderTiles(from: number, insertBefore: number): void {
-  const order = [...effectiveOrder.value];
+  const order = orderedSlots.value.map(slot => slot.track);
   if (from < 0 || from >= order.length) return;
   let target = insertBefore > from ? insertBefore - 1 : insertBefore; // account for removal
   target = Math.max(0, Math.min(order.length - 1, target));
@@ -1500,7 +1610,7 @@ function collapseTimeline(): void {
   persist();
 }
 function expandTimeline(): void {
-  split.value = DEFAULT_SPLIT;
+  split.value = groupedVisits.value ? 0.65 : DEFAULT_SPLIT;
   persist();
 }
 /** The transport bar's collapse/expand chevron — the bar
@@ -1684,12 +1794,12 @@ function onPanelResizeUp(): void {
         <div
           ref="tilesEl"
           class="tiles"
-          :class="{ reordering: tileDrag && tileDrag.moved }"
+          :class="{ reordering: tileDrag && tileDrag.moved, 'visit-grid': groupedVisits, enlarged: visibleSlots.length === 1 }"
           @pointermove="onTileDragMove"
           @pointerup="onTileDragUp"
           @pointercancel="onTileDragUp"
         >
-          <template v-for="(slot, si) in orderedSlots" :key="slotKey(slot)">
+          <template v-for="(slot, si) in visibleSlots" :key="slotKey(slot)">
             <!-- Drop indicator BEFORE the slot the drag currently targets. -->
             <div v-if="tileDrag && tileDrag.moved && tileDrag.overIndex === si" class="tile-drop-indicator" />
 
@@ -1697,7 +1807,7 @@ function onPanelResizeUp(): void {
                  pair. Faint at rest (borderless idiom), accent on hover; inert
                  during a reorder so it never clashes with the drop indicator. -->
             <div
-              v-if="si > 0"
+              v-if="si > 0 && !groupedVisits"
               class="tile-divider"
               title="Drag to resize"
               @pointerdown="onTileDividerDown($event, si - 1)"
@@ -1723,23 +1833,35 @@ function onPanelResizeUp(): void {
               @pointerleave="clearHover"
               @focus="focusTile(slot.tile)"
               @click="focusTile(slot.tile)"
+              @dblclick="groupedVisits && toggleEnlarged(slot.tile)"
               @contextmenu="onTileContextMenu($event, slot.tile)"
             >
               <div
-                class="tile-head drag-handle"
+                class="tile-head"
+                :class="{ 'drag-handle': !groupedVisits }"
                 :style="{ '--track-color': slotColor(slot) }"
-                title="Drag to reorder tiles"
+                :title="groupedVisits ? undefined : 'Drag to reorder tiles'"
                 @pointerdown="onTileDragDown($event, si)"
               >
                 <span class="chip" />
                 <span class="tile-name" :class="{ master: slot.tile.kind === 'single' && isMasterChannel(slot.tile.channel) }">
                   {{ tileLabel(slot.tile) }}
                 </span>
+                <button
+                  v-if="groupedVisits"
+                  class="expand-tile"
+                  :title="enlargedTile ? 'Show all views' : 'Enlarge view'"
+                  :aria-label="enlargedTile ? 'Show all views' : `Enlarge ${tileLabel(slot.tile)}`"
+                  @click.stop="toggleEnlarged(slot.tile)"
+                  @dblclick.stop
+                >{{ enlargedTile ? '↙' : '↗' }}</button>
               </div>
               <div class="tile-body">
                 <FrameView
                   v-if="tileMat(slot.tile)"
                   :mat="tileMat(slot.tile)!"
+                  :flush="groupedVisits"
+                  :fullscreen="!groupedVisits"
                   width="100%"
                   height="100%"
                   :theme="slotColor(slot)"
@@ -1925,6 +2047,7 @@ function onPanelResizeUp(): void {
         <div
           ref="tracksEl"
           class="tracks"
+          :data-visit-tracks="groupedVisits || undefined"
           @pointermove="onBlockPointerMove"
           @pointerup="onBlockPointerUp"
           @pointercancel="onBlockPointerUp"
@@ -1981,7 +2104,7 @@ function onPanelResizeUp(): void {
               :ref="(el) => registerLane(el as Element | null, ri)"
               @pointerdown="(e) => seekFromClientX(e.clientX, e.currentTarget as HTMLElement)"
             >
-              <span class="lane-tag">{{ trackTag(ri) }}</span>
+              <span v-if="!groupedVisits" class="lane-tag">{{ trackTag(ri) }}</span>
               <div
                 v-for="channel in row"
                 :key="channel"
@@ -2003,7 +2126,7 @@ function onPanelResizeUp(): void {
                 @click.stop="focusBlock(channel)"
                 @contextmenu="onBlockContextMenu($event, channel)"
               >
-                <span class="block-name">{{ channel }}</span>
+                <span class="block-name">{{ channelLabel(channel) }}</span>
               </div>
             </div>
           </template>
@@ -2011,6 +2134,7 @@ function onPanelResizeUp(): void {
           <div v-if="drag && drag.insertBefore === tracks.length" class="lane-insert" />
           <!-- New-row drop zone (drag to the bottom to create a track). -->
           <div
+            v-if="!groupedVisits || drag"
             class="lane new-row"
             :class="{ 'drop-ok': drag && drag.targetRow >= tracks.length && !drag.colliding }"
             :ref="(el) => registerLane(el as Element | null, tracks.length)"
@@ -2055,7 +2179,7 @@ function onPanelResizeUp(): void {
     </div>
   </div>
 
-  <TitleBar title="Viewer" :subtitle="compactPath" @height="(h) => (titleBarHeight = h)">
+  <TitleBar title="Viewer" :subtitle="basename" @height="(h) => (titleBarHeight = h)">
     <ExportTray
       :overview="exportOverview"
       :session-active="bannerState.active"
@@ -2065,7 +2189,7 @@ function onPanelResizeUp(): void {
     <button v-if="file" class="icon-button" title="Reset UI state (re-run auto layout)" @click="resetUiState">
       <Icon :icon="faArrowsRotate" />
     </button>
-    <button v-if="file" class="icon-button" title="Reveal in Finder/Explorer" @click="openFolder">
+    <button v-if="file" class="icon-button"  :title="`Reveal in Finder · ${props.path}`" @click="openFolder">
       <Icon :icon="faFolderOpen" />
     </button>
   </TitleBar>
@@ -2248,6 +2372,15 @@ function onPanelResizeUp(): void {
     // flex-grow fractions, dividers carve the pairs.
     overflow: hidden;
     min-height: 0;
+    &.visit-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: minmax(0, 1fr);
+      gap: 0.5em;
+      &.enlarged { grid-template-columns: minmax(0, 1fr); }
+      .tile-head { padding-right: 3ch; }
+      :deep(.title) { font-size: 0.72em; }
+    }
     // While a tile reorder is in progress, the grabbed header reads as grabbing.
     &.reordering .tile.dragging {
       opacity: 0.55;
@@ -2256,6 +2389,17 @@ function onPanelResizeUp(): void {
     &.reordering .tile-divider {
       pointer-events: none;
     }
+  }
+
+  .expand-tile {
+    margin-left: 0.25ch;
+    padding: 0 0.35em;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    &:hover, &:focus-visible { background: var(--tint-2); color: var(--text-bright); }
   }
 
   // Divider handle between two adjacent tiles: a few px, faint at
@@ -2735,6 +2879,10 @@ function onPanelResizeUp(): void {
       }
     }
 
+    &[data-visit-tracks] {
+      .lane { height: 1.3em; margin-block: 0.13em; }
+      .block { top: 0.1em; bottom: 0.1em; }
+    }
     .lane {
       position: relative;
       height: 2.6em;

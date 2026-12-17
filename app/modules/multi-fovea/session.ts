@@ -72,6 +72,20 @@ export default function multiFoveaSession(
     let recording: ReturnType<typeof createMultiFoveaRecording> | undefined;
     let journal: VisitJournal | undefined;
 
+    function recordAction<Payload, Result>(action: string, input: Payload, apply: () => Result,
+                                          kind = "operator-action"): Result {
+      const source = journal?.active ? journal : undefined;
+      const startedNs = process.hrtime.bigint();
+      try {
+        const result = apply();
+        source?.event({ kind, action, input, startedNs, result });
+        return result;
+      } catch (error) {
+        source?.event({ kind, action, input, startedNs, error: String(error) });
+        throw error;
+      }
+    }
+
     function wideCameraMeta(): Record<string, unknown> | null {
       const und = triple?.undistort;
       if (!und) return null;
@@ -416,24 +430,29 @@ export default function multiFoveaSession(
       commands: {
         mirrorLoop: () => rolling?.mirrorLoop() ?? null,
         mirrorPaths: () => projectPaths(rolling?.startedVisits ?? []),
-        setWideControl({ key, value }) {
+        setWideControl: input => recordAction("setWideControl", input, () => {
+          const { key, value } = input;
           const result = wideControls?.set(key, value) ?? { ok: false, reason: "Wide camera is unavailable" } as const;
           if (!result.ok) report("multi-fovea/wide", result.reason);
           const snapshot = wideControls?.snapshot();
           if (snapshot) s.telemetry({ wideControls: snapshot });
           if (journal?.active) journal.event({ kind: "wide-controls", key, value, result, snapshot });
           return result;
-        },
+        }),
         startRolling: ({ targets }) => {
           if (trackingFailure) return { ok: false, reason: trackingFailure };
           return ready && rolling ? rolling.start(targets) : unavailable;
         },
-        observeGain: observation => rolling?.observeGain(observation) ?? unavailable,
-        observeStereo: observation => rolling?.observeStereo(observation) ?? unavailable,
-        observeFixedStripAxis: observation => rolling?.observeFixedStripAxis(observation) ?? unavailable,
+        observeGain: input => recordAction("observeGain", input, () =>
+          rolling?.observeGain(input) ?? unavailable, "renderer-observation"),
+        observeStereo: input => recordAction("observeStereo", input, () =>
+          rolling?.observeStereo(input) ?? unavailable, "renderer-observation"),
+        observeFixedStripAxis: input => recordAction("observeFixedStripAxis", input, () =>
+          rolling?.observeFixedStripAxis(input) ?? unavailable, "renderer-observation"),
         scanAmplitudeLimit: input => rolling?.scanAmplitudeLimit(input) ?? null,
-        updateRolling: ({ targets }) => rolling?.update(targets) ?? unavailable,
-        setExposureOffset: ({ offsetUs }) => {
+        updateRolling: input => recordAction("updateRolling", input, () => rolling?.update(input.targets) ?? unavailable),
+        setExposureOffset: input => recordAction("setExposureOffset", input, () => {
+          const { offsetUs } = input;
           const result = rolling?.setExposureOffset(offsetUs) ?? unavailable;
           if (result.ok) {
             s.setState("exposure_offset_us", offsetUs);
@@ -442,16 +461,21 @@ export default function multiFoveaSession(
               report("multi-fovea", `Could not save exposure offset (${String(error)})`, "warning"));
           }
           return result;
+        }),
+        setOrderMetrics: input => recordAction("setOrderMetrics", input, () =>
+          rolling?.setOrderMetrics(input.metrics) ?? unavailable),
+        steerRolling: input => recordAction("steerRolling", input, () => rolling?.steer(input) ?? unavailable),
+        reseedRolling: input => recordAction("reseedRolling", input, () => rolling?.reseed(input.id) ?? unavailable),
+        stopRolling: () => {
+          journal?.event({ kind: "operator-action", action: "stopRolling" });
+          return rolling?.stop() ?? unavailable;
         },
-        setOrderMetrics: ({ metrics }) => rolling?.setOrderMetrics(metrics) ?? unavailable,
-        steerRolling: input => rolling?.steer(input) ?? unavailable,
-        reseedRolling: ({ id }) => rolling?.reseed(id) ?? unavailable,
-        stopRolling: () => rolling?.stop() ?? unavailable,
         async startRecording({ path }) {
           if (!ready || rolling?.phase !== "running" || !recording) return false;
           return recording.start(path);
         },
         async stopRecording() {
+          journal?.event({ kind: "operator-action", action: "stopRecording" });
           await recording?.stop();
         },
       },

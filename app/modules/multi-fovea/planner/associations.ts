@@ -51,6 +51,12 @@ export function previewExposure(event: VisitEvent, turn: PlannedVisit, offsetNs:
     pulseUs: planned.pulseUs, gain: turn.gain, ...(turn.steering && { steered: true }), ...(turn.forecast && { forecast: turn.forecast }) };
 }
 
+export type ExposurePlan = {
+  target: Pick<PlannedVisit["target"], "id" | "revision">;
+  gain?: PlannedVisit["gain"];
+  schedule: Pick<PlannedVisit["schedule"], "markers">;
+};
+
 export class VisitAssociations {
   private readonly frames: Frame[] = [];
   private readonly exposures: Exposure[] = [];
@@ -60,7 +66,7 @@ export class VisitAssociations {
     [key: string]: unknown;
   }) => void) {}
 
-  marker(event: VisitEvent, plan: PlannedVisit, clock: RollingClock, receivedNs: bigint, cameras?: VisitRig["cameras"]) {
+  marker(event: VisitEvent, plan: ExposurePlan, clock: RollingClock, receivedNs: bigint, cameras?: VisitRig["cameras"]) {
     if (event.marker === null || !Number.isSafeInteger(event.triggerEndUs)) return;
     const marker = plan.schedule.markers[event.marker];
     if (!marker) return;

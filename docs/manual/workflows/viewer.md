@@ -25,9 +25,23 @@ The title bar shows the file name and a compact path (your home folder shown as 
 
 ---
 
+## Reviewing Multi Tracking recordings
+
+When the embedded visit journal provides verified frame assignments, the Viewer
+shows the wide feed alongside one tile per target. Stereo targets show left and
+right together by default. A mono target shows its recorded eye. The matching
+timeline rows share the target tile's color. Use the enlarge button or
+double-click a tile to inspect it at a larger size. Use the separate projection
+button to mirror the tile in another window.
+
+Drag the playhead or click the ruler to review frames while paused. The viewer
+holds the latest available sample for each target, so neighboring tiles may show
+different capture times. A stereo view waits for both eyes of the same sample.
+The wide feed follows its own timestamps.
+
 ## The preview panel (top)
 
-The upper panel shows one **tile** per enabled stream whose block spans the current playhead time. Tiles are drawn in **Z-order** — the master track first, then top-to-bottom through the timeline tracks — so the arrangement of your tracks controls which view sits where.
+In the ordinary stream layout, the upper panel shows one **tile** per enabled stream whose block spans the current playhead time. Tiles are drawn in **Z-order** — the master track first, then top-to-bottom through the timeline tracks — so the arrangement of your tracks controls which view sits where.
 
 The panel header shows the number of views and an optional **no wide designation** warning (see below). (The **3D View** control now lives on the transport bar — see [Playback controls](#playback-controls).)
 
@@ -48,13 +62,14 @@ If the recorder marked a wide/center stream, it becomes the **master** and its t
 
 ### Tile widths
 
-The tiles always fill the width of the panel in one row — they never scroll sideways. To make one tile wider (and its neighbor narrower), **drag the thin divider** between them; the pair resizes and the rest stay put. Each tile keeps a minimum width so nothing collapses to nothing. Your sizes are saved in the layout sidecar.
+In the ordinary stream layout, tiles fill the width of the panel in one row — they never scroll sideways. To make one tile wider (and its neighbor narrower), **drag the thin divider** between them; the pair resizes and the rest stay put. Each tile keeps a minimum width so nothing collapses to nothing. Your sizes are saved in the layout sidecar.
 
 ### 3D View (stereo pairs)
 
 When the recording contains a left/right pair, a **3D View** dropdown appears on the transport bar and applies to **every** left/right pair at once. Choose:
 
 - **disabled** — show left and right as two separate tiles.
+- **side-by-side** — show both eyes together in one tile. This is the default for verified Multi Tracking stereo targets.
 - **left-only** / **right-only** — collapse the pair to a single eye.
 - **anaglyph** — merge the pair into one colored 3D tile (view through anaglyph glasses). The left/right colors follow the **Anaglyph style** in **Settings → Application** (default red = left, cyan = right); changing it recomposes the open tile. It is a view-time choice — the recording is never altered.
 

@@ -460,6 +460,9 @@ an empty roster while the wide camera continues recording.
 
 ### Visit journal
 
+The [standalone viewer](./viewer.md#visit-tracks) uses this journal to resolve
+per-target mono and stereo tracks from the interleaved raw camera streams.
+
 The finalized `.fcap` contains the complete visit journal as standard MCAP
 attachments of type `application/x-ndjson`. Read `visits.jsonl` first, then
 `visits.000002.jsonl`, `visits.000003.jsonl` and so on in attachment order.

@@ -105,6 +105,12 @@ async function fixtureWriter(dir: string) {
           time, encoder.encode(JSON.stringify({ stream, seq: sequence, t, ...extras })));
       }
     },
+    async addJournal(rows: unknown[]) {
+      await writer.addAttachment({
+        name: "visits.jsonl", mediaType: "application/x-ndjson", logTime: 1n, createTime: 1n,
+        data: encoder.encode(rows.map(row => JSON.stringify(row)).join("\n")),
+      });
+    },
     async finalize(durationSec: number) {
       try {
         await writer.addMetadata({
@@ -536,4 +542,50 @@ describe("openFovea source layer", () => {
     await source.close();
     expect(await readFile(bogus, "utf8")).toBe("definitely not mcap"); // untouched
   });
+});
+
+
+it("keeps raw access and seeks grouped stereo atomically across the two raw log times", async () => {
+  const dir = await tempRoot();
+  const sink = await fixtureWriter(dir);
+  const frame = frame16([0, 1, 2, 3]);
+  await sink.write("center", frame, "Mono16", 0);
+  await sink.write("left", frame, "Mono16", 0.1);
+  await sink.write("right", frame, "Mono16", 0.11);
+  await sink.write("left", frame, "Mono16", 0.2);
+  await sink.write("right", frame, "Mono16", 0.21);
+  await sink.addJournal([
+    { kind: "checkpoint", schema: "fovea.visits/v1", targets: [{ id: "A", label: "Object" }] },
+    ...[0, 1].flatMap(frameSeq => {
+      const id = { run: 1, visit: frameSeq, marker: 0, targetId: "A", revision: 1 };
+      return [
+        ...["left", "right"].flatMap((stream, eyeIndex) => {
+          const logTimeNs = String((frameSeq + 1) * 100_000_000 + eyeIndex * 10_000_000);
+          return [
+            { kind: "recorded", frameSeq, stream, logTimeNs },
+            { kind: "association", ...id, eye: eyeIndex === 0 ? "L" : "R", frameSeq, stream, logTimeNs },
+          ];
+        }),
+        { kind: "stereo", ...id, paired: true },
+      ];
+    }),
+  ]);
+  await sink.finalize(0.21);
+  const path = join(dir, `recording${FOVEA_EXTENSION}`);
+  const raw = await openFovea(path);
+  try {
+    expect(raw.channels.map(channel => channel.topic)).toEqual(["center", "left", "right"]);
+  } finally { await raw.close(); }
+  const grouped = await openFovea(path, { groupVisits: true });
+  try {
+    const topics = ["fovea/A/left", "fovea/A/right"];
+    expect(grouped.channels.map(channel => channel.topic)).toEqual(["center", ...topics]);
+    const betweenEyes = 205_000_000n;
+    const previous = await grouped.latestBefore(betweenEyes, topics);
+    expect([...previous.values()].map(frame => frame.logTime)).toEqual([110_000_000n, 110_000_000n]);
+    const played = [];
+    for await (const message of grouped.messages({ startNs: betweenEyes, topics })) played.push(message);
+    expect(played.map(frame => frame.logTime)).toEqual([210_000_000n, 210_000_000n]);
+    expect(new Set(played.map(frame => frame.channelId)).size).toBe(2);
+  } finally { await grouped.close(); }
 });

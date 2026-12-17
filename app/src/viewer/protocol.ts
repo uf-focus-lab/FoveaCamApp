@@ -94,7 +94,7 @@ export type StreamLiveStats = {
 export type ViewerCommand =
   | { type: "play"; rate: number }
   | { type: "pause" }
-  | { type: "seek"; tNs: number }
+  | { type: "seek"; tNs: number; requestId?: number }
   /** The set of frame channels the worker should DECODE: only ENABLED,
    *  displayed streams. The worker skips
    *  decode for channels absent here (still ingested + accounted as dropped);
@@ -138,6 +138,8 @@ export type ViewerFrameEvent = {
   shape: number[];
   channels: number;
   convertMs: number;
+  seekRequestId?: number;
+  visitSample?: { at: bigint; stereo: boolean };
 };
 
 /** Worker → renderer events. */

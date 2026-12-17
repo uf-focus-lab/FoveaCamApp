@@ -61,7 +61,7 @@ const telemetryDecoder = new TextDecoder();
 
 export interface PlayerHooks {
   /** Publish one decoded display frame for a channel topic. */
-  publishFrame(topic: string, mat: Mat<Uint8Array>, convertMs: number): void;
+  publishFrame(topic: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }): void;
   /** Latest replayed telemetry-channel document (parsed JSON). */
   emitTelemetry?: (doc: PlaybackDoc) => void;
   /** Latest replayed DESCRIPTOR document for a non-telemetry json channel
@@ -142,6 +142,7 @@ export function createPlayer(
   // rest, and `republishAt` aborts as soon as a newer target lands — so the
   // decode node follows the latest seek instead of trailing the backlog.
   let pendingSeekNs: number | null = null;
+  let activeSeek: AbortController | null = null;
   let seekRefreshing = false;
   // Enabled frame-channel gate: null = decode every frame channel;
   // a Set restricts decode to those topics (others ingest + drop). json
@@ -180,7 +181,7 @@ export function createPlayer(
     hooks.emitPosition(positionNs, playing);
   }
 
-  async function handleMessage(msg: FoveaMessage, lateMs: number): Promise<void> {
+  async function handleMessage(msg: FoveaMessage, lateMs: number, myGeneration: number): Promise<void> {
     const channel = channelById.get(msg.channelId);
     if (!channel) return;
     workload.ingest(channel.topic);
@@ -213,17 +214,22 @@ export function createPlayer(
       return;
     }
     const decode = await decoder(channel);
+    if (myGeneration !== generation) return;
     if (!decode) {
       workload.drop("undecodable");
       return;
     }
-    workload.measure(() => {
-      const t0 = clock.now();
-      const mat = decode(msg.data);
-      hooks.publishFrame(channel.topic, mat, clock.now() - t0);
-    });
-    noteDecode(channel.topic, Number(msg.logTime - source.startNs));
-    workload.emit("frames");
+    try {
+      workload.measure(() => {
+        const t0 = clock.now();
+        const mat = decode(msg.data);
+        hooks.publishFrame(channel.topic, mat, clock.now() - t0, msg.visitSample);
+      });
+      noteDecode(channel.topic, Number(msg.logTime - source.startNs));
+      workload.emit("frames");
+    } catch {
+      workload.drop("undecodable");
+    }
   }
 
   async function runLoop(myGeneration: number, rate: number): Promise<void> {
@@ -239,7 +245,7 @@ export function createPlayer(
         const wait = dueMs - (clock.now() - anchorMs);
         if (wait > 1) await clock.sleep(wait);
         if (myGeneration !== generation) return;
-        await handleMessage(msg, Math.max(0, -wait));
+        await handleMessage(msg, Math.max(0, -wait), myGeneration);
         if (myGeneration !== generation) return;
         positionNs = relNs;
         pushUpdate(false);
@@ -257,43 +263,17 @@ export function createPlayer(
     }
   }
 
-  /** Paused-scrub redraw: latest frame at-or-before the position, per frame
-   *  channel (channels with nothing before the position stay as they were) +
-   *  the latest descriptor doc per descriptor track (nearest-sample overlay).
-   *  A channel with nothing at-or-before the position (mid-file appearance,
-   *  seek before its first message) is simply absent — no frame, not a crash. */
-  async function republishAt(tNs: number): Promise<void> {
-    // Telemetry is ONE multiplexed channel, so `latestBefore` recovers only the
-    // single most-recent doc (one stream's footprint) on a scrub — full per-
-    // stream footprints repopulate as playback resumes; descriptors (one channel
-    // per target) each refresh independently.
-    const topics = [...frameTopics, ...descriptorTopics, ...telemetryTopics];
+  async function republishAt(tNs: number, signal: AbortSignal): Promise<void> {
+    const myGeneration = generation;
+    const topics = [...frameTopics.filter(topic => !enabled || enabled.has(topic)),
+      ...descriptorTopics, ...telemetryTopics];
     if (topics.length === 0) return;
     const at = source.startNs + BigInt(Math.round(tNs));
-    const latest = await source.latestBefore(at, topics);
-    // Overtaken while the (async) query ran: a newer scrub target landed, or
-    // playback/close took over. Drop this pass — the coalescing loop will run
-    // the newest target — so we never decode a stale scrub position.
-    if (pendingSeekNs !== null || closed || playing) return;
+    const latest = await source.latestBefore(at, topics, signal);
     for (const msg of latest.values()) {
-      await handleMessage(msg, 0);
-      // Abort mid-refresh too: a many-topic redraw shouldn't finish decoding
-      // channels for a position the user has already scrubbed past.
-      if (pendingSeekNs !== null || closed || playing) return;
+      if (signal.aborted || myGeneration !== generation) return;
+      await handleMessage(msg, 0, myGeneration);
     }
-  }
-
-  /** Republish the latest-before frame for a specific set of frame topics at
-   *  the current position — the seek-refresh a channel gets when it is newly
-   *  enabled while paused, so it repaints without a full re-seek. */
-  async function refreshTopics(topics: readonly string[]): Promise<void> {
-    const wanted = topics.filter((t) => frameTopicSet.has(t));
-    if (wanted.length === 0) return;
-    const myGeneration = generation;
-    const at = source.startNs + BigInt(Math.round(positionNs));
-    const latest = await source.latestBefore(at, wanted);
-    if (myGeneration !== generation) return;
-    for (const msg of latest.values()) await handleMessage(msg, 0);
   }
 
   return {
@@ -308,7 +288,8 @@ export function createPlayer(
       if (closed) return;
       if (!(newRate > 0)) throw new Error(`invalid playback rate ${newRate}`);
       rate = newRate;
-      pendingSeekNs = null; // a scrub-then-play cancels any pending paused refresh
+      pendingSeekNs = null;
+      activeSeek?.abort();
       const myGeneration = ++generation; // re-pace: replaces any running loop
       if (positionNs >= durationNs) positionNs = 0; // replay from the top
       playing = true;
@@ -318,43 +299,39 @@ export function createPlayer(
 
     pause(): void {
       if (closed) return;
-      generation++;
-      pendingSeekNs = null; // drop any queued scrub refresh
       if (!playing) return;
+      generation++;
+      activeSeek?.abort();
       playing = false;
+      if (seekRefreshing) void this.seek(positionNs);
       pushUpdate(true);
     },
 
     async seek(tNs: number): Promise<void> {
       if (closed) return;
-      const wasPlaying = playing;
-      const myGeneration = ++generation; // stops any in-flight loop
+      ++generation;
+      activeSeek?.abort();
       positionNs = Math.min(Math.max(0, tNs), durationNs);
-      pushUpdate(true);
-      if (wasPlaying) {
-        // Playing: resume from the new position at the current rate. (The
-        // running loop re-paces off the generation bump; nothing to coalesce —
-        // and a scrub-then-play must not leave a paused refresh queued.)
-        pendingSeekNs = null;
-        startLoop(myGeneration);
-        return;
-      }
-      // Paused scrub: LATEST-WINS. Stamp the newest target; if a refresh is
-      // already running it will consume this one (or `republishAt` aborts the
-      // in-flight pass early), so a drag's backlog collapses to the last seek.
       pendingSeekNs = positionNs;
+      pushUpdate(true);
       if (seekRefreshing) return;
       seekRefreshing = true;
       try {
-        while (pendingSeekNs !== null && !closed && !playing) {
+        while (pendingSeekNs !== null && !closed) {
           const target = pendingSeekNs;
           pendingSeekNs = null;
-          await republishAt(target);
+          const controller = new AbortController();
+          activeSeek = controller;
+          await republishAt(target, controller.signal);
+        }
+        if (!closed && !activeSeek?.signal.aborted) {
+          pushUpdate(true);
+          if (playing) startLoop(generation);
         }
       } finally {
+        activeSeek = null;
         seekRefreshing = false;
       }
-      if (!closed) pushUpdate(true);
     },
 
     setEnabled(channels: readonly string[] | null): void {
@@ -369,7 +346,7 @@ export function createPlayer(
         (t) => frameTopicSet.has(t) && !(prev ? prev.has(t) : true),
       );
       if (added.length === 0) return;
-      void refreshTopics(added).catch((error) => {
+      void this.seek(positionNs).catch((error) => {
         workload.drop("error");
         console.error("[viewer] enable-refresh failed:", error);
       });
@@ -389,6 +366,7 @@ export function createPlayer(
     async close(): Promise<void> {
       if (closed) return;
       closed = true;
+      activeSeek?.abort();
       generation++;
       playing = false;
       await source.close();

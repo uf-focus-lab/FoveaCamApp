@@ -15,6 +15,7 @@ import {
   type IReadable,
   type McapTypes,
 } from "@mcap/core";
+import { VisitTrackResolver, latestVisitFrame, visitFrameAfter, visitAttachment, type VisitTrack } from "./visit-tracks.js";
 import { WIDE_CAMERA_METADATA_NAME } from "../../../docs/schema/fovea.js";
 
 export interface FoveaChannel {
@@ -26,9 +27,11 @@ export interface FoveaChannel {
 
 export interface FoveaMessage {
   channelId: number;
-  /** Absolute log time (ns) as recorded — the monotonic session clock. */
+  /** Absolute session log time. For a verified stereo sample both eyes
+   *  become available at the later eye's recorded log time. */
   logTime: bigint;
   data: Uint8Array;
+  visitSample?: { at: bigint; stereo: boolean };
 }
 
 export interface FoveaSource {
@@ -53,7 +56,7 @@ export interface FoveaSource {
   /** Latest message at-or-before `tNs` (absolute) per requested topic —
    *  the paused-scrub redraw query. Topics with no message ≤ tNs are absent
    *  from the result. */
-  latestBefore(tNs: bigint, topics: readonly string[]): Promise<Map<string, FoveaMessage>>;
+  latestBefore(tNs: bigint, topics: readonly string[], signal?: AbortSignal): Promise<Map<string, FoveaMessage>>;
   /** First/last message ABSOLUTE log-time per channel topic — the timeline
    *  block spans. Channels with no message are
    *  absent. Computed once at open (cheap seeks on the indexed path; one extra
@@ -117,12 +120,30 @@ class IndexedSource implements FoveaSource {
   readonly startNs: bigint;
   readonly endNs: bigint;
   readonly wideCameraDeclared: boolean;
+  private readonly visitByTopic: Map<string, VisitTrack>;
+  private readonly rawIdByTopic: Map<string, number>;
+  private readonly visitByFrame = new Map<number, Map<bigint, Map<number, { id: number; at: bigint; stereo: boolean }>>>();
 
   constructor(
     private readonly handle: FileHandle,
     private readonly reader: McapIndexedReader,
+    tracks: readonly VisitTrack[],
   ) {
-    this.channels = [...reader.channelsById.values()].map(toChannel);
+    this.visitByTopic = new Map(tracks.map(track => [track.channel.topic, track]));
+    this.rawIdByTopic = new Map([...reader.channelsById.values()].map(channel => [channel.topic, channel.id]));
+    for (const track of tracks) {
+      let frames = this.visitByFrame.get(track.raw.id);
+      if (!frames) this.visitByFrame.set(track.raw.id, frames = new Map());
+      for (const frame of track.frames) {
+        let bySequence = frames.get(frame.logTime);
+        if (!bySequence) frames.set(frame.logTime, bySequence = new Map());
+        bySequence.set(frame.sequence, { id: track.channel.id, at: frame.availableAt, stereo: frame.stereo });
+      }
+    }
+    this.channels = [
+      ...[...reader.channelsById.values()].map(toChannel).filter(c => !this.visitByFrame.has(c.id)),
+      ...tracks.map(track => track.channel),
+    ];
     // Metadata INDEX carries record names in the summary — no body read needed.
     this.wideCameraDeclared = reader.metadataIndexes.some(
       (m) => m.name === WIDE_CAMERA_METADATA_NAME,
@@ -153,23 +174,66 @@ class IndexedSource implements FoveaSource {
     endNs?: bigint;
     topics?: readonly string[];
   } = {}): AsyncGenerator<FoveaMessage, void, void> {
-    for await (const m of this.reader.readMessages({
-      startTime: opts.startNs,
-      endTime: opts.endNs,
-      topics: opts.topics,
-    })) {
-      yield { channelId: m.channelId, logTime: m.logTime, data: m.data };
+    const topics = opts.topics && [...new Set(opts.topics.map(t => this.visitByTopic.get(t)?.raw.topic ?? t))];
+    const wanted = opts.topics && new Set(opts.topics);
+    const channelById = wanted && new Map(this.channels.map(channel => [channel.id, channel.topic]));
+    let rawStart = opts.startNs;
+    if (rawStart !== undefined) {
+      for (const [topic, track] of this.visitByTopic) {
+        if (wanted && !wanted.has(topic)) continue;
+        const first = visitFrameAfter(track, opts.startNs!);
+        if (first && first.logTime < rawStart) rawStart = first.logTime;
+      }
     }
+    const deferred: FoveaMessage[] = [];
+    for await (const m of this.reader.readMessages({
+      startTime: rawStart,
+      endTime: opts.endNs,
+      topics,
+    })) {
+      while (deferred.length && deferred[0]!.logTime <= m.logTime) yield deferred.shift()!;
+      const routed = this.visitByFrame.get(m.channelId);
+      const sample = routed?.get(m.logTime)?.get(m.sequence);
+      const channelId = routed ? sample?.id : m.channelId;
+      if (channelId === undefined || (wanted && !wanted.has(channelById!.get(channelId)!))) continue;
+      const logTime = sample?.at ?? m.logTime;
+      if ((opts.startNs !== undefined && logTime < opts.startNs) ||
+          (opts.endNs !== undefined && logTime > opts.endNs)) continue;
+      const frame = { channelId, logTime, data: m.data, visitSample: sample };
+      if (logTime === m.logTime) yield frame;
+      else {
+        deferred.push(frame);
+        deferred.sort((a, b) => a.logTime < b.logTime ? -1 : a.logTime > b.logTime ? 1 : 0);
+      }
+    }
+    yield* deferred;
   }
 
   async latestBefore(
     tNs: bigint,
     topics: readonly string[],
+    signal?: AbortSignal,
   ): Promise<Map<string, FoveaMessage>> {
     const out = new Map<string, FoveaMessage>();
     for (const topic of new Set(topics)) {
-      for await (const m of this.reader.readMessages({ endTime: tNs, topics: [topic], reverse: true })) {
-        out.set(topic, { channelId: m.channelId, logTime: m.logTime, data: m.data });
+      if (signal?.aborted) break;
+      const track = this.visitByTopic.get(topic);
+      const ref = track && latestVisitFrame(track, tNs);
+      if (!track && this.reader.statistics && !this.reader.statistics.channelMessageCounts.get(this.rawIdByTopic.get(topic)!))
+        continue;
+      if (track && !ref) continue;
+      for await (const m of this.reader.readMessages({
+        startTime: ref?.logTime,
+        endTime: ref?.logTime ?? tNs,
+        topics: [track?.raw.topic ?? topic],
+        reverse: true,
+      })) {
+        if (signal?.aborted) break;
+        if (ref && m.sequence !== ref.sequence) continue;
+        out.set(topic, {
+          channelId: track?.channel.id ?? m.channelId, logTime: ref?.availableAt ?? m.logTime, data: m.data,
+          visitSample: ref && { at: ref.availableAt, stereo: ref.stereo },
+        });
         break;
       }
     }
@@ -179,6 +243,12 @@ class IndexedSource implements FoveaSource {
   async channelSpans(): Promise<Map<string, { startNs: bigint; endNs: bigint }>> {
     const out = new Map<string, { startNs: bigint; endNs: bigint }>();
     for (const c of this.channels) {
+      const track = this.visitByTopic.get(c.topic);
+      if (track) {
+        out.set(c.topic, { startNs: track.frames[0]!.availableAt, endNs: track.frames.at(-1)!.availableAt });
+        continue;
+      }
+      if (this.reader.statistics && !this.reader.statistics.channelMessageCounts.get(c.id)) continue;
       // The chunk index serves both the first (forward) and last (reverse)
       // message of a topic with a single record pulled from each direction.
       let first: bigint | undefined;
@@ -209,7 +279,8 @@ class IndexedSource implements FoveaSource {
     // Per-channel counts ride the statistics summary (id-keyed) — no body read.
     const counts = this.reader.statistics?.channelMessageCounts;
     const out = new Map<string, number>();
-    if (!counts) return out; // no statistics summary → counts omitted (UI: "—")
+    for (const [topic, track] of this.visitByTopic) out.set(topic, track.frames.length);
+    if (!counts) return out;
     const topicById = new Map(this.channels.map((c) => [c.id, c.topic]));
     for (const [id, n] of counts) {
       const topic = topicById.get(id);
@@ -321,6 +392,7 @@ class TruncatedSource implements FoveaSource {
   async latestBefore(
     tNs: bigint,
     topics: readonly string[],
+    signal?: AbortSignal,
   ): Promise<Map<string, FoveaMessage>> {
     const ids = this.topicIds(topics)!;
     const topicById = new Map(
@@ -328,6 +400,7 @@ class TruncatedSource implements FoveaSource {
     );
     const out = new Map<string, FoveaMessage>();
     for await (const record of scanRecords(this.handle)) {
+      if (signal?.aborted) break;
       if (record.type !== "Message" || record.logTime > tNs || !ids.has(record.channelId))
         continue;
       // Sequential pass, keep-last: the final survivor per topic is the
@@ -393,15 +466,29 @@ class TruncatedSource implements FoveaSource {
 
 /** Open a `.fovea` container: indexed when the footer/summary is intact,
  *  streaming re-index fallback otherwise. */
-export async function openFovea(path: string): Promise<FoveaSource> {
+export async function openFovea(path: string, opts: { groupVisits?: boolean } = {}): Promise<FoveaSource> {
   const handle = await open(path, "r");
+  let reader: McapIndexedReader;
   try {
-    const reader = await McapIndexedReader.Initialize({
-      readable: new HandleReadable(handle),
-    });
-    return new IndexedSource(handle, reader);
+    reader = await McapIndexedReader.Initialize({ readable: new HandleReadable(handle) });
   } catch {
     // No/invalid footer or summary section — crash-truncated recording.
     return await TruncatedSource.open(handle);
   }
+  let tracks: VisitTrack[] = [];
+  if (opts.groupVisits && reader.attachmentIndexes.some(index => visitAttachment.test(index.name))) {
+    const resolver = new VisitTrackResolver();
+    try {
+      const names = [...new Set(reader.attachmentIndexes.map(index => index.name).filter(name => visitAttachment.test(name)))].sort(
+        (a, b) => a === "visits.jsonl" ? -1 : b === "visits.jsonl" ? 1 : a.localeCompare(b),
+      );
+      for (const name of names) {
+        for await (const attachment of reader.readAttachments({ name })) resolver.addPart(attachment.data);
+      }
+      tracks = resolver.resolve([...reader.channelsById.values()].map(toChannel));
+    } catch (error) {
+      console.warn("[viewer] could not read embedded visit evidence:", error);
+    }
+  }
+  return new IndexedSource(handle, reader, tracks);
 }

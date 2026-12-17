@@ -94,7 +94,7 @@ export class VisitLoop {
   private acceptedOrder?: PassOrder;
   private passOrder?: PassOrder;
   private acceptedInPass = 0;
-  private readonly lastServed = new Map<string, { enabledSince: number; pass: number }>();
+  private lastServed = new Map<string, { enabledSince: number; pass: number }>();
   private lastAcceptedId?: string;
   private autoReorder = false;
   private readonly fixedMotions = new Map<string, { target: Target; variants: CachedMotion[] }>();
@@ -133,6 +133,31 @@ export class VisitLoop {
     if (turn?.kind === "planned") this.accept(turn);
     return turn;
   }
+
+  /** Speculatively extend a prepared fixed visit without changing the committed loop. */
+  fork() {
+    const fork = Object.assign(new VisitLoop(this.roster, this.predictor, this.rig), this);
+    fork.lastServed = new Map(this.lastServed);
+    return fork;
+  }
+
+  nextInBank(nowUs: number) {
+    this.openPass(nowUs, true);
+    const step = this.plan(nowUs, false, true).next();
+    if (!step.done) throw new Error("A banked visit requested a fresh observation");
+    if (step.value?.kind === "planned") this.accept(step.value);
+    return step.value;
+  }
+
+  setBankReleasedUs(bankReleasedUs: number) {
+    if (!this.predecessor) throw new Error("Missing bank endpoint");
+    this.predecessor.bankReleasedUs = bankReleasedUs;
+  }
+
+  get bankReleasedUs() { return this.predecessor?.bankReleasedUs; }
+
+  /** IDs written to the journal cannot belong to a subsequent retry. */
+  reserveVisitIds(draft: VisitLoop) { this.visit = draft.visit; }
 
   accept(turn: PlannedVisit) {
     if (this.pending !== turn) throw new Error("Superseded visit");
@@ -264,7 +289,7 @@ export class VisitLoop {
     return motion;
   }
 
-  private *plan(nowUs: number, refresh: boolean): Generator<number, VisitTurn | null, number> {
+  private *plan(nowUs: number, refresh: boolean, inBank = false): Generator<number, VisitTurn | null, number> {
     if (!this.entries.length) return null;
     const entry = this.entries[this.index++];
     const pass = this.pass, visit = ++this.visit;
@@ -280,8 +305,8 @@ export class VisitLoop {
       let retryWithFreshAim: (() => boolean) | undefined;
       try {
         const input = {
-          ...this.rig, eyes: target.eyes, program: target.program, entryUs, bankFreeUs,
-          preparationUs: this.rig.uploadPreparationUs?.(target) ?? this.rig.preparationUs,
+          ...this.rig, eyes: target.eyes, program: target.program, entryUs, bankFreeUs: inBank ? nowUs : bankFreeUs,
+          preparationUs: inBank ? 0 : this.rig.uploadPreparationUs?.(target) ?? this.rig.preparationUs,
           stationaryObject: target.location.kind === "fixed",
           shortObjectSettleUs: shortObjectSettle(this.rig, target, entryUs, handoffUs === undefined ? undefined : previous?.handoff),
           previousEndUs: previous?.endUs ?? this.rig.runOriginUs,

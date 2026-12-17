@@ -239,10 +239,11 @@ export function layoutMismatch(
 /** 3D view mode for an L/R pair. EXTENSIBLE: a future `dlp` (or
  *  other 3D tech) is one more case here + a decode/render branch, never a
  *  rewrite. `disabled` = two independent tiles; the rest collapse to one. */
-export type ThreeDMode = "disabled" | "left-only" | "right-only" | "anaglyph";
+export type ThreeDMode = "disabled" | "side-by-side" | "left-only" | "right-only" | "anaglyph";
 
 export const THREE_D_MODES: readonly ThreeDMode[] = [
   "disabled",
+  "side-by-side",
   "left-only",
   "right-only",
   "anaglyph",
@@ -458,7 +459,7 @@ export function composeTileSlots(
             kind: "pair",
             pair: info.pair,
             mode: info.mode as Exclude<ThreeDMode, "disabled">,
-            channels: pairDecodeChannels(info.pair, info.mode),
+            channels: pairDecodeChannels(info.pair, info.mode).filter(channel => activeCh.includes(channel)),
           },
         };
       }

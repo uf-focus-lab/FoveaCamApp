@@ -70,7 +70,7 @@ export class LoopMonitor {
   private complete?: Pass & { periodUs: number };
   private interruptedPass = 0;
 
-  private firstStart?: { pass: number; atUs: number };
+  private firstStart?: { pass: number; atUs: number; scheduledUs: number; banked: boolean };
   private elapsedUs = 0;
   private skippedPass = 0;
 
@@ -95,12 +95,18 @@ export class LoopMonitor {
     this.elapsedUs = 0;
   }
 
-  start(visit: PlannedVisit, atUs = visit.schedule.startUs, plot = true) {
+  start(visit: PlannedVisit, atUs = visit.schedule.startUs, plot = true, banked = false) {
     const { pass } = visit;
     const last = this.firstStart;
     if (pass > this.skippedPass && pass !== last?.pass) {
-      this.elapsedUs = last && pass === last.pass + 1 ? atUs - last.atUs : 0;
-      this.firstStart = { pass, atUs };
+      // A bank reports STARTED after retirement of the previous bank. Its
+      // internal splices have only controller-scheduled start timestamps.
+      const scheduledUs = visit.schedule.startUs;
+      this.elapsedUs = 0;
+      if (last && pass === last.pass + 1) {
+        this.elapsedUs = banked || last.banked ? scheduledUs - last.scheduledUs : atUs - last.atUs;
+      }
+      this.firstStart = { pass, atUs, scheduledUs, banked };
     }
     if (!plot) this.resetPlot(pass);
     if (pass === this.interruptedPass) return;

@@ -6,6 +6,7 @@ import { VisitJournal } from "@modules/multi-fovea/planner/journal";
 import { TargetPredictor } from "@modules/multi-fovea/planner/prediction";
 import { runVisitPasses } from "@modules/multi-fovea/planner/rolling";
 import { demoRig, demoTargets } from "@modules/multi-fovea/planner/simulation";
+import { rigTargets, ROLLING_LIMITS } from "@modules/multi-fovea/planner/defaults";
 import { TargetRoster } from "@modules/multi-fovea/planner/targets";
 import { steeringField } from "@modules/multi-fovea/planner/field";
 import { foveaGains, RollingGains } from "@modules/multi-fovea/planner/gains";
@@ -33,6 +34,160 @@ function status(op: number, run: number, staged: number, accepted: number, now =
   for (let i = 40; i < 56; i += 2) data.setUint16(i, volt2dac(90), true);
   return data.buffer;
 }
+
+it.each([
+  { toleranceVolts: 0.001, markersPerBank: 6 },
+  { toleranceVolts: 0.00035, markersPerBank: 3 },
+])("keeps the fixed tour on its 50ms grid through a delayed upload ($markersPerBank markers)", async ({ toleranceVolts, markersPerBank }) => {
+  const options = example();
+  const targets = rigTargets(10_000).map(target => ({ ...target, eyes: "stereo" as const,
+    program: target.program.kind === "object" ? target.program : {
+      ...target.program, autoAxis: false,
+      profile: { ...target.program.profile, scan_hz: 100, scan_amp: 0.4, scan_window: [0, 1] as [number, number] },
+    } }));
+  options.roster.sync(targets);
+  const ledger = vi.spyOn(options.journal, "event");
+  const epoch = performance.now();
+  const now = () => Math.floor((performance.now() - epoch) * 1_000);
+  const scheduled: { atUs: number; fn: () => void }[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function wake() {
+    if (timer) clearTimeout(timer);
+    if (!scheduled.length) return;
+    timer = setTimeout(() => {
+      while (scheduled[0]?.atUs <= now()) scheduled.shift()!.fn();
+      wake();
+    }, Math.max(1, Math.ceil((scheduled[0].atUs - now()) / 1_000)));
+  }
+  const dispatch = (atUs: number, fn: () => void) => {
+    scheduled.push({ atUs, fn });
+    scheduled.sort((a, b) => a.atUs - b.atUs);
+    wake();
+  };
+  type Bank = { id: number; atUs: number; endUs: number; count: number; samples: Map<number, ArrayBuffer>;
+    marks: { triggerUs: number; endUs: number }[] };
+  const cache = new Map<number, Bank["samples"]>();
+  let run = 0, accepted = 0, finished = 0, eventCount = 0, banks = 0, reused = 0, frame = 0;
+  let active: Bank | undefined, queued: Bank | undefined, staged: Bank | undefined;
+  let listener: (packet: ArrayBuffer) => void;
+  function event(bank: Bank, kind: number, atUs: number, marker = 255, triggerUs = 0, endUs = 0) {
+    const data = new DataView(new ArrayBuffer(88));
+    data.setUint8(0, 0xf0);
+    data.setUint8(1, kind);
+    data.setUint8(3, marker);
+    data.setUint32(4, run, true);
+    data.setUint32(8, bank.id, true);
+    data.setUint32(12, marker === 255 ? 0 : ++frame, true);
+    [atUs, triggerUs, endUs, triggerUs + 12, endUs, triggerUs + 13, endUs].forEach((value, i) => {
+      data.setBigUint64(16 + 8 * i, BigInt(value), true);
+    });
+    eventCount++;
+    listener(data.buffer);
+  }
+  function finish(bank: Bank, atUs: number) {
+    finished = bank.id;
+    active = queued;
+    queued = undefined;
+    event(bank, 1, atUs);
+  }
+  const link: VisitTransport = {
+    bias: 90, dv: 170, estimatedNowUs: now,
+    subscribe: callback => { listener = callback; return () => {}; },
+    async send(packet) {
+      const request = new DataView(packet), op = request.getUint8(0);
+      if (op === 10) {
+        expect(queued).toBeUndefined();
+        if (++banks === 4) await new Promise(resolve => setTimeout(resolve, 30));
+        run = request.getUint32(1, true);
+        expect(request.getUint32(9, true)).toBe(accepted);
+        const id = request.getUint32(5, true), atUs = Number(request.getBigUint64(13, true));
+        staged = { id, atUs, endUs: request.getUint32(21, true) + atUs,
+          count: request.getUint16(27, true), samples: new Map(), marks: [] };
+        expect(request.getUint8(29)).toBe(markersPerBank);
+        expect(staged.count).toBeGreaterThan(512);
+        expect(staged.count).toBeLessThanOrEqual(1024);
+        expect(staged.endUs - staged.atUs).toBeLessThanOrEqual(115_000);
+      }
+      if (op === 11) {
+        for (let i = 0; i < request.getUint8(11); i++) {
+          const start = 12 + i * 20;
+          staged!.samples.set(request.getUint32(start, true), packet.slice(start + 4, start + 20));
+        }
+      }
+      if (op === 12) {
+        const triggerUs = staged!.atUs + request.getUint32(11, true);
+        staged!.marks.push({ triggerUs, endUs: triggerUs + request.getUint32(15, true) });
+      }
+      if (op === 17) {
+        reused++;
+        const source = cache.get(request.getUint32(9, true));
+        expect(source).toBeDefined();
+        staged!.samples = source!;
+      }
+      if (op === 13) {
+        const bank = staged!;
+        expect(bank.samples.size).toBe(bank.count);
+        if (active) {
+          const spliceUs = Math.min(bank.atUs, active.endUs) - active.atUs;
+          const pose = active.samples.get(spliceUs);
+          expect(pose).toBeDefined();
+          expect(pose).toEqual(bank.samples.get(0));
+          const last = active.marks.at(-1)!;
+          expect(bank.atUs).toBeGreaterThanOrEqual(last.endUs - Protocol.Limits.MIRROR_LEAD_US);
+          expect(bank.atUs).toBeGreaterThanOrEqual(last.triggerUs + options.toleranceUs);
+        }
+        if (!Array.from(cache.values()).includes(bank.samples)) {
+          cache.set(bank.id, bank.samples);
+          if (cache.size > Protocol.Limits.VISIT_CACHE_SLOTS) cache.delete(cache.keys().next().value!);
+        }
+      }
+      if (op >= 10 && op <= 12 || op === 17) return packet.slice(0, 9);
+      if (op === 14) {
+        const bank = staged!;
+        expect(now()).toBeLessThan(bank.atUs);
+        accepted = bank.id;
+        staged = undefined;
+        const previous = active;
+        if (previous) queued = bank;
+        else active = bank;
+        const startAt = Math.max(bank.atUs, previous?.marks.at(-1)?.endUs ?? 0);
+        dispatch(startAt, () => {
+          if (previous && active === previous) finish(previous, startAt);
+          event(bank, 0, startAt);
+        });
+        bank.marks.forEach(({ triggerUs, endUs }, index) => dispatch(endUs, () => event(bank, 4, endUs, index, triggerUs, endUs)));
+        dispatch(bank.endUs, () => { if (active === bank) finish(bank, bank.endUs); });
+      }
+      const data = new DataView(status(op, run, staged?.id ?? 0, accepted, now()));
+      data.setUint32(8, active?.id ?? 0, true);
+      data.setUint32(12, queued?.id ?? 0, true);
+      data.setUint32(20, finished, true);
+      data.setUint32(28, eventCount, true);
+      return data.buffer;
+    },
+  };
+  const rig = { ...options.rig, ...ROLLING_LIMITS, entryUs: 4_000, shortObjectSettleUs: 3_000,
+    cacheFixedMotion: true, autoReorder: () => true, triggerDelayUs: 5_350,
+    responseDelayUs: 5_350, kinetics: { ringLeadUs: 3_000 },
+    motion: { ...options.rig.motion, toleranceVolts, maxSlewVoltsPerMs: 8, handoffAdvanceUs: 5_350, transferRampUs: 3_000 } };
+  try {
+    await expect(runVisitPasses({ ...options, rig, bankFixedVisits: true, passes: 12, link }))
+      .resolves.toMatchObject({ planned: 36, skipped: 0 });
+    expect(banks).toBe(36 / markersPerBank);
+    expect(reused).toBeGreaterThanOrEqual(banks - 2);
+    const events = ledger.mock.calls.map(([event]) => event);
+    const ids = new Map(events.flatMap(event => event.kind === "planned"
+      ? [[event.visit, (event as unknown as { target: { id: string } }).target.id]] : []));
+    for (const target of targets) {
+      const triggers = events.filter(event => event.kind === "marker" && ids.get(event.visit) === target.id)
+        .map(event => Number(event.triggerUs));
+      expect(triggers).toHaveLength(12);
+      expect(triggers.slice(2).map((time, i) => time - triggers[i + 1])).toEqual(Array(10).fill(50_000));
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+});
 
 it("does not write any commands after a rejected capability probe", async () => {
   const ops: number[] = [];
@@ -350,10 +505,15 @@ it.each([
   }
 });
 
-it.each([false, true])("recovers the measured upload budget four timely queues after a stall (repeated %s)", async repeated => {
+it.each([
+  { repeated: false, cacheFixedMotion: false },
+  { repeated: true, cacheFixedMotion: false },
+  { repeated: false, cacheFixedMotion: true },
+])("recovers from an upload stall ($repeated, fixed cache $cacheFixedMotion)", async ({ repeated, cacheFixedMotion }) => {
   const options = example();
   options.roster.sync([demoTargets(true)[0]]);
   const ledger = vi.spyOn(options.journal, "event");
+  const planned = vi.spyOn(options.journal, "turn");
   let cpuNowMs = 0;
   const cpuClock = vi.spyOn(performance, "now").mockImplementation(() => cpuNowMs);
   let run = 0, staged = 0, accepted = 0, nowUs = 0, startUs = 0;
@@ -384,9 +544,21 @@ it.each([false, true])("recovers the measured upload budget four timely queues a
     },
   };
   try {
-    await expect(runVisitPasses({ ...options, link, passes: 14, rig: { ...options.rig, preparationUs: 20_000 } }))
+    await expect(runVisitPasses({ ...options, link, passes: 14,
+      rig: { ...options.rig, preparationUs: 20_000, cacheFixedMotion } }))
       .resolves.toMatchObject({ planned: repeated ? 13 : 14, skipped: repeated ? 1 : 0 });
     const changes = ledger.mock.calls.map(([event]) => event).filter(event => event.kind === "upload-budget");
+    if (cacheFixedMotion) {
+      expect(changes).toMatchObject([
+        { visit: 4, preparationUs: 8_000 },
+        { visit: 5, preparationUs: 40_000 },
+      ]);
+      const afterRecovery = planned.mock.calls.map(([turn]) => turn).find(turn => turn.visit === 7);
+      expect(afterRecovery).toMatchObject({ kind: "planned" });
+      if (afterRecovery?.kind === "planned")
+        expect(afterRecovery.schedule.startUs - afterRecovery.schedule.planAtUs).toBe(8_000);
+      return;
+    }
     expect(changes).toMatchObject([
       { visit: 4, preparationUs: 8_000 },
       { visit: 5, preparationUs: 40_000 },

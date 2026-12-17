@@ -60,6 +60,12 @@ enum Opcode : uint8_t {
 
 using Bytes = std::vector<uint8_t>;
 
+// Record framing plus the fields preceding an uncompressed chunk's records.
+constexpr size_t kChunkHeaderSize = 9 + 8 + 8 + 8 + 4 + 4 + 8;
+#ifdef __APPLE__
+constexpr size_t kUncachedChunkMinBytes = 1024 * 1024;
+#endif
+
 inline void putU8(Bytes &v, uint8_t x) { v.push_back(x); }
 inline void putU16(Bytes &v, uint16_t x) {
   v.push_back(static_cast<uint8_t>(x));
@@ -112,8 +118,14 @@ inline uint32_t crcInit() {
   return static_cast<uint32_t>(::crc32(0L, Z_NULL, 0));
 }
 inline uint32_t crcUpdate(uint32_t crc, const uint8_t *d, size_t n) {
-  return static_cast<uint32_t>(
-      ::crc32(crc, reinterpret_cast<const Bytef *>(d), static_cast<uInt>(n)));
+  while (n > 0) {
+    const auto length = static_cast<uInt>(std::min<size_t>(n, UINT_MAX));
+    crc = static_cast<uint32_t>(
+        ::crc32(crc, reinterpret_cast<const Bytef *>(d), length));
+    d += length;
+    n -= length;
+  }
+  return crc;
 }
 
 // Append one full Schema record — shared by chunk-inline and summary-repeat
@@ -131,7 +143,8 @@ void writeSchemaRecord(Bytes &v, uint16_t id, const std::string &name,
 
 } // namespace
 
-McapWriter::McapWriter(uint64_t chunkSize) : chunkSize_(chunkSize) {}
+McapWriter::McapWriter(uint64_t chunkSize)
+    : chunkSize_(chunkSize), chunk_(kChunkHeaderSize) {}
 
 McapWriter::~McapWriter() {
   if (fd_ >= 0) closeFile(fd_);
@@ -185,6 +198,9 @@ void McapWriter::open(const std::string &path, const std::string &profile,
   if (fd_ < 0)
     throw std::runtime_error(std::string("McapWriter: open failed: ") +
                              std::strerror(errno));
+#ifdef __APPLE__
+  triedNoCache_ = false;
+#endif
   dataSectionCrc_ = crcInit();
   // Leading magic + Header, written as the first data-section bytes.
   putBytes(buf_, kMagic, sizeof(kMagic));
@@ -281,7 +297,7 @@ void McapWriter::addMessage(uint16_t channelId, uint32_t sequence,
   // (i.e. before writing it), which includes any preceding schema/channel
   // records + prior messages.
   chunkChannelIndex(channelId).records.push_back(
-      {logTime, static_cast<uint64_t>(chunk_.size())});
+      {logTime, static_cast<uint64_t>(chunk_.size() - kChunkHeaderSize)});
   ++chunkNumMsgs_;
 
   // ---- message record ----
@@ -293,7 +309,7 @@ void McapWriter::addMessage(uint16_t channelId, uint32_t sequence,
   putBytes(chunk_, data, len);
   endRecord(chunk_, lp);
 
-  if (chunk_.size() > chunkSize_)
+  if (chunk_.size() - kChunkHeaderSize > chunkSize_)
     finalizeChunk();
 }
 
@@ -302,13 +318,13 @@ void McapWriter::finalizeChunk() {
     return;
   ++chunkCount_;
 
-  const uint64_t uncompressedSize = static_cast<uint64_t>(chunk_.size());
-  const uint32_t uncompressedCrc = crcUpdate(crcInit(), chunk_.data(), chunk_.size());
+  const size_t uncompressedSize = chunk_.size() - kChunkHeaderSize;
+  const uint32_t uncompressedCrc = crcUpdate(
+      crcInit(), chunk_.data() + kChunkHeaderSize, uncompressedSize);
   const uint64_t chunkStartOffset = position_;
 
-  // Chunk record: header into buf_ (flushed), then the payload emitted directly
-  // (avoids a second full copy of the chunk through buf_). On disk the two
-  // segments are contiguous and form one record; chunkLength counts both.
+  // Fill the reserved prefix so the header and records can be written together
+  // without copying the payload into a separate buffer.
   const uint64_t bodyLen =
       8 /*msgStart*/ + 8 /*msgEnd*/ + 8 /*uncompressedSize*/ +
       4 /*uncompressedCrc*/ + 4 /*compression string len (empty)*/ +
@@ -321,14 +337,12 @@ void McapWriter::finalizeChunk() {
   putU32(buf_, uncompressedCrc);
   putStr(buf_, ""); // compression = "" (none)
   putU64(buf_, uncompressedSize); // records byte length (== uncompressed, no compression)
-  flush(&dataSectionCrc_);
-  emit(chunk_.data(), chunk_.size(), &dataSectionCrc_);
-  const uint64_t chunkLength = 1 + 8 + bodyLen;
+  std::copy(buf_.begin(), buf_.end(), chunk_.begin());
+  buf_.clear();
+  const uint64_t chunkLength = chunk_.size();
 
-  // Message index records, one per channel present in the chunk (insertion
-  // order), all accumulated into buf_ then flushed once. Each channel's index
-  // offset (absolute file offset) is recorded for the chunk index.
-  const uint64_t messageIndexStart = position_;
+  // Append message indexes in insertion order and record their file offsets.
+  const uint64_t messageIndexStart = chunkStartOffset + chunkLength;
   ChunkIndexRec ci;
   ci.messageStartTime = chunkMsgStart_;
   ci.messageEndTime = chunkMsgEnd_;
@@ -351,11 +365,25 @@ void McapWriter::finalizeChunk() {
     endRecord(buf_, lp);
   }
   ci.messageIndexLength = static_cast<uint64_t>(buf_.size());
-  flush(&dataSectionCrc_);
+  putBytes(chunk_, buf_.data(), buf_.size());
+  buf_.clear();
+#ifdef __APPLE__
+  // Large sequential recording chunks can displace unrelated cached data.
+  // Try once per file when a bulk chunk arrives. Unsupported filesystems
+  // continue using the normal buffered write path.
+  if (!triedNoCache_ && uncompressedSize >= kUncachedChunkMinBytes) {
+    int result;
+    do {
+      result = ::fcntl(fd_, F_NOCACHE, 1);
+    } while (result == -1 && errno == EINTR);
+    triedNoCache_ = true;
+  }
+#endif
+  emit(chunk_.data(), chunk_.size(), &dataSectionCrc_);
   chunkIndices_.push_back(std::move(ci));
 
   // Reset open-chunk state.
-  chunk_.clear();
+  chunk_.resize(kChunkHeaderSize);
   chunkIndex_.clear();
   chunkIndexLookup_.clear();
   chunkNumMsgs_ = 0;

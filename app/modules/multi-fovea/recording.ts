@@ -159,10 +159,16 @@ export function createMultiFoveaRecording(
             const missing = Object.fromEntries(Object.keys(options.streams).map(name =>
               [name, streams[name] ? streams[name].frames - (notices[name] ?? 0) : null]));
             const incomplete = Object.values(missing).some(n => n !== 0);
+            const rawDropped = Object.fromEntries(Object.keys(options.streams).map(name =>
+              [name, streams[name]?.dropped ?? null]));
+            const retention = Object.values(rawDropped).some(n => n === null) ? "unknown"
+              : Object.values(rawDropped).some(n => n !== null && n > 0) ? "drops-observed" : "no-recorder-drops";
             if (incomplete) failed("missing frame identities");
+            if (retention === "drops-observed")
+              report(options.id, `Raw recording dropped frames: ${JSON.stringify(rawDropped)}`, "warning");
             try {
               await journal.stop(!result || result.truncated || incomplete ? "failed" : "complete", {
-                container: result, streams, notices, missing,
+                container: result, streams, notices, missing, rawRetention: { status: retention, dropped: rawDropped },
               });
               if (result && !result.truncated) {
                 result.bytes = await embedVisitJournal(container, path);
@@ -200,7 +206,6 @@ export function createMultiFoveaRecording(
         ["center", cams.C],
         ["right", cams.R],
       ];
-      const acquisitions = order.map(([, cam]) => acquire(cam));
 
       // Optional per-stream compression (spec §recording): route flagged streams
       // through the CompressStream brick, record the `/zlib` sibling instead.
@@ -209,18 +214,30 @@ export function createMultiFoveaRecording(
       const streams: Record<string, { pipeId: string }> = {};
       const significantBitsOf = new Map<string, number>();
       const compressed: CompressHandle[] = [];
-      order.forEach(([name], i) => {
-        const acq = acquisitions[i]!;
-        significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
-        if (methodOn && compressCfg[name] && deps.compress) {
-          const handle = createCompressPipe(deps.compress, acq.spec);
-          compressed.push(handle);
-          significantBitsOf.set(handle.pipeId, handle.spec.significantBits);
-          streams[name] = { pipeId: handle.pipeId };
-        } else {
-          streams[name] = { pipeId: acq.pipeId };
+      const acquisitions: RawPipeAcquisition[] = [];
+      // Retire consumers before releasing the shared producers.
+      const release = () => {
+        for (const c of compressed.reverse()) c.retire();
+        for (const a of acquisitions.reverse()) a.release();
+      };
+      try {
+        for (const [name, cam] of order) {
+          const acq = acquire(cam);
+          acquisitions.push(acq);
+          significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
+          if (methodOn && compressCfg[name] && deps.compress) {
+            const handle = createCompressPipe(deps.compress, acq.spec);
+            compressed.push(handle);
+            significantBitsOf.set(handle.pipeId, handle.spec.significantBits);
+            streams[name] = { pipeId: handle.pipeId };
+          } else {
+            streams[name] = { pipeId: acq.pipeId };
+          }
         }
-      });
+      } catch (error) {
+        release();
+        throw error;
+      }
 
       // Inject the JS-side significantBits the native spec drops (raw + compressed).
       const connect: RecorderConnect = (pipeId) => {
@@ -240,12 +257,7 @@ export function createMultiFoveaRecording(
           // Wide camera singleton metadata (omitted uncalibrated; spec §recording).
           cameraMatrix: deps.wideCamera() ?? undefined,
         },
-        // Retire compress bricks first (they consume the raw pipes), then release
-        // acquisitions in reverse (last release unadvertises).
-        release: () => {
-          for (const c of compressed) c.retire();
-          for (const a of [...acquisitions].reverse()) a.release();
-        },
+        release,
       };
     },
   });

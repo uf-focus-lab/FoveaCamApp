@@ -13,6 +13,7 @@ import type { RollingGains } from "./gains";
 import type { Eye } from "./rig";
 import { programTiming, type PreviousExposure } from "./schedule";
 import { ROLLING_LIMITS } from "./defaults";
+import { fixedVisitBank } from "./bank";
 
 interface RollingOptions {
   link: VisitTransport;
@@ -24,9 +25,10 @@ interface RollingOptions {
   passes: number;
   toleranceUs: number;
   signal?: AbortSignal;
+  bankFixedVisits?: boolean;
   /** Rearm the drained camera pair and return the verified timing budget. */
   rearmCameras?(timedUs?: number): Promise<VisitRig["cameras"]>;
-  onStarted?(turn: PlannedVisit, atUs: number): void;
+  onStarted?(turn: PlannedVisit, atUs: number, banked?: boolean): void;
   onMarker?(event: VisitEvent, turn: PlannedVisit): void;
   onSkipped?(turn: SkippedVisit): void;
   onIdle?(): void;
@@ -62,6 +64,7 @@ export async function runVisitPasses(options: RollingOptions) {
   const uploadBudgets = new Map<string, {
     target: Target; preparationUs: number; timelyQueues: number; measuredBudgetUs?: number;
   }>();
+  let retryBudget: { target: Target; preparationUs: number } | undefined;
   const baseBudgetUs = options.rig.preparationUs;
   let timedUs: number | undefined;
   let timedSupported = !!options.rearmCameras;
@@ -70,6 +73,7 @@ export async function runVisitPasses(options: RollingOptions) {
   const rig = { ...options.rig, runOriginUs: initial.nowUs, directHandoff: true,
     bankPollAllowanceUs, strobeToleranceUs: toleranceUs,
     uploadPreparationUs: (target: Target) => {
+      if (retryBudget?.target === target) return retryBudget.preparationUs;
       const budget = uploadBudgets.get(target.id);
       const preparationUs = budget?.target === target ? budget.preparationUs : baseBudgetUs;
       // The first fixed path has no predecessor window for its cold fit.
@@ -82,12 +86,15 @@ export async function runVisitPasses(options: RollingOptions) {
   if (startPose.some((v, i) => v !== initial.pose[i]))
     throw new Error(`Initial pose differs from held DAC channels [${initial.pose}]`);
   let endpoint = startPose;
-  const loop = new VisitLoop(roster, predictor, rig);
+  let loop = new VisitLoop(roster, predictor, rig);
   let received = 0, planned = 0, skipped = 0, predecessor = 0, revision = -1;
   let attempted = false;
   let stop: Promise<VisitStatus> | undefined;
   let failure: unknown;
-  const pending = new Map<number, PlannedVisit>();
+  let lastLogicalVisit = 0;
+  const pending = new Map<number, {
+    visits: readonly PlannedVisit[]; owner: readonly PlannedVisit[]; marker: number; faulted?: boolean;
+  }>();
   let started: VisitEvent | undefined;
   let startNotice = Promise.withResolvers<void>();
   function bind() {
@@ -95,32 +102,63 @@ export async function runVisitPasses(options: RollingOptions) {
     journal.event({ kind: "rolling", run, initial, toleranceUs, bias: link.bias, dv: link.dv,
       runOriginUs: rig.runOriginUs, preparationUs: rig.preparationUs, cameras: rig.cameras,
       cameraMode: rig.cameras.L.timedUs === undefined ? "TriggerWidth" : "Timed", timedUs: rig.cameras.L.timedUs,
+      ...(options.bankFixedVisits && { banked: true }),
       directHandoff: rig.directHandoff });
     return new VisitController(link, run, event => {
       received++;
-      const turn = pending.get(event.visit);
+      const bank = pending.get(event.visit);
+      if (bank && bank.visits.length > 1) journal.event({ kind: "bank-event", run, bank: event.visit, event });
       if (event.kind === "marker" && (options.rearmCameras || gains)) {
         for (const eye of eyes) {
           const fallUs = event.edges[eye]?.fallUs;
           if (fallUs !== undefined) lastStrobeUs[eye] = Math.max(lastStrobeUs[eye] ?? 0, fallUs);
         }
       }
-      journal.event(event);
       if (event.kind === "started") {
         started = event;
         startNotice.resolve();
         startNotice = Promise.withResolvers<void>();
-        if (turn) options.onStarted?.(turn, event.atUs);
+        journal.event(event);
+        if (bank) options.onStarted?.(bank.visits[0], event.atUs, bank.visits.length > 1);
       } else if (event.kind === "marker") {
-        if (turn && !event.invalidReason) options.onMarker?.(event, turn);
+        const turn = bank?.owner[event.marker ?? -1];
+        if (!bank || !turn || bank.visits.length === 1) {
+          journal.event(event);
+          if (turn && !event.invalidReason) options.onMarker?.(event, turn);
+          return;
+        }
+        const index = event.marker!;
+        const previous = bank.owner[index - 1];
+        if (!bank.faulted && previous && previous !== turn) {
+          journal.event({ kind: "finished", run, visit: previous.visit, bank: event.visit,
+            atUs: turn.schedule.startUs, scheduled: true });
+          journal.event({ kind: "started", run, visit: turn.visit, bank: event.visit,
+            atUs: turn.schedule.startUs, scheduled: true });
+          options.onStarted?.(turn, turn.schedule.startUs, true);
+        }
+        const logical = { ...event, visit: turn.visit, marker: index - bank.owner.indexOf(turn),
+          bank: event.visit, bankMarker: index };
+        bank.marker = index;
+        journal.event(logical);
+        if (!event.invalidReason) options.onMarker?.(logical, turn);
       } else {
-        pending.delete(event.visit);
+        if (event.kind === "fault" && bank) bank.faulted = true;
+        else pending.delete(event.visit);
+        if (!bank || bank.visits.length === 1) journal.event(event);
+        else {
+          const current = bank.owner[Math.max(0, bank.marker)];
+          const index = bank.visits.indexOf(current);
+          for (const turn of bank.visits.slice(index)) {
+            journal.event({ ...event, visit: turn.visit, bank: event.visit });
+          }
+        }
       }
     });
   }
   let device = bind();
   let lastPass = 0;
   function skip(turn: SkippedVisit) {
+    if (retryBudget?.target.id === turn.targetId) retryBudget = undefined;
     journal.turn(turn);
     const budget = uploadBudgets.get(turn.targetId);
     if (budget) {
@@ -160,6 +198,9 @@ export async function runVisitPasses(options: RollingOptions) {
       throw new Error(`Unexpected visit state (run ${state.run}, fault ${state.fault})`);
   };
   const nowUs = (state: VisitStatus) => Math.max(state.nowUs, link.estimatedNowUs?.() ?? state.nowUs);
+  const canCompileAhead = () => rig.cacheFixedMotion && roster.list().every(target =>
+    !target.enabled || (target.location.kind === "fixed" && !rig.steering?.(target) && !target.autoVergence &&
+    !(target.program.kind === "strip" && target.program.autoAxis)));
   async function waitUntil(state: VisitStatus, ready: (state: VisitStatus) => boolean, deadlineUs: number,
                            intervalUs = 20_000, waitForBank = false) {
     const expires = performance.now() + Math.max(0, deadlineUs - nowUs(state)) / 1000 + 250;
@@ -182,13 +223,14 @@ export async function runVisitPasses(options: RollingOptions) {
   }
 
   let lastStartUs = initial.nowUs, lastEndUs = initial.nowUs;
-  function increaseUploadBudget(turn: PlannedVisit, state: VisitStatus) {
+  function increaseUploadBudget(turn: PlannedVisit, state: VisitStatus, retryOnly: boolean) {
     const budget = rig.uploadPreparationUs(turn.target);
     const lateUs = Math.max(0, state.nowUs - turn.schedule.startUs);
     const next = Math.min(Math.max(baseBudgetUs, 250_000),
       Math.ceil((budget + lateUs + uploadBudgetStepUs) / uploadBudgetStepUs) * uploadBudgetStepUs);
     if (next > budget) {
-      uploadBudgets.set(turn.target.id, { target: turn.target, preparationUs: next, timelyQueues: 0 });
+      if (retryOnly) retryBudget = { target: turn.target, preparationUs: next };
+      else uploadBudgets.set(turn.target.id, { target: turn.target, preparationUs: next, timelyQueues: 0 });
       journal.event({ kind: "upload-budget", run, visit: turn.visit, targetId: turn.target.id, preparationUs: next });
       return true;
     }
@@ -311,15 +353,22 @@ export async function runVisitPasses(options: RollingOptions) {
     }
     let retriedUpload: { pass: number; targetId: string } | undefined;
     async function recoverDeadline(turn: PlannedVisit, error: MissedVisitDeadline, uploadRevision: number) {
-      if (increaseUploadBudget(turn, error.status)) missesAtLimit = 0;
-      else if (++missesAtLimit >= 3) throw error;
       const { pass, visit, target } = turn;
       const alreadyRetried = retriedUpload?.pass === pass && retriedUpload.targetId === target.id;
       // The expired reservation must be reconciled before reusing its bank.
       // Replan with a fresh visit ID and retain the accepted predecessor.
-      if (!alreadyRetried && !state.staged && !state.queued && state.accepted === predecessor &&
+      const canRetry = !alreadyRetried && !state.staged && !state.queued && state.accepted === predecessor &&
           (!state.active || state.active === predecessor) && roster.revision === uploadRevision &&
-          roster.get(target.id) === target && turn.schedule.triggerDelayUs === (rig.triggerDelayUs ?? 0)) {
+          roster.get(target.id) === target && turn.schedule.triggerDelayUs === (rig.triggerDelayUs ?? 0);
+      const learned = uploadBudgets.get(target.id);
+      // A warmed fixed path normally reuses its controller upload. Give this
+      // retry time for a full upload after a stall without moving the next
+      // pass off its splice. A failed retry still raises the normal budget.
+      const retryOnly = canRetry && rig.cacheFixedMotion === true && target.location.kind === "fixed" &&
+        learned?.target === target && learned.preparationUs < baseBudgetUs;
+      if (increaseUploadBudget(turn, error.status, retryOnly)) missesAtLimit = 0;
+      else if (++missesAtLimit >= 3) throw error;
+      if (canRetry) {
         retriedUpload = { pass, targetId: target.id };
         journal.event({ kind: "upload-retry", run, pass, visit, targetId: target.id, atUs: state.nowUs,
           startUs: turn.schedule.startUs, reason: error.message });
@@ -343,9 +392,7 @@ export async function runVisitPasses(options: RollingOptions) {
         check(state);
       }
       syncRoster();
-      const compileAhead = rig.cacheFixedMotion && roster.list().every(target =>
-        !target.enabled || (target.location.kind === "fixed" && !rig.steering?.(target) && !target.autoVergence &&
-        !(target.program.kind === "strip" && target.program.autoAxis)));
+      const compileAhead = canCompileAhead();
       if (predecessor && !compileAhead)
         state = await waitUntil(state, s => !s.queued, lastStartUs, 20_000, true);
       await reconcileCameraSettings();
@@ -408,6 +455,15 @@ export async function runVisitPasses(options: RollingOptions) {
         continue;
       }
       const { schedule, visit, target } = turn;
+      const bankTargets = options.bankFixedVisits && canCompileAhead() && roster.get(target.id) === target
+        ? roster.list().filter(target => target.enabled).length : 0;
+      const batch = bankTargets > 1
+        ? fixedVisitBank(loop, turn, nowUs(state), passes, bankTargets, initial, link.bias, link.dv) : undefined;
+      const program = batch?.program ?? turn;
+      const visits = batch?.visits ?? [turn];
+      const last = batch?.last ?? turn;
+      const batchChanged = () => batch && (!canCompileAhead() ||
+        visits.some(({ target }) => roster.get(target.id) !== target));
       // Fixed geometry can be compiled while both banks are reserved. Only
       // the transfer needs to wait, and the target and camera timing must
       // still match when the bank actually opens.
@@ -415,7 +471,7 @@ export async function runVisitPasses(options: RollingOptions) {
         state = await waitUntil(state, s => !s.queued, lastStartUs, 20_000, true);
         syncRoster();
         const steering = rig.steering?.(target);
-        if (roster.get(target.id) !== target || requestedTiming() !== timedUs || gainChanged() ||
+        if (batchChanged() || roster.get(target.id) !== target || requestedTiming() !== timedUs || gainChanged() ||
             schedule.triggerDelayUs !== (rig.triggerDelayUs ?? 0) ||
             steering?.x !== turn.steering?.x || steering?.y !== turn.steering?.y ||
             nowUs(state) >= schedule.startUs) {
@@ -436,7 +492,7 @@ export async function runVisitPasses(options: RollingOptions) {
         throw new Error("Controller reservation changed before upload");
       const uploadStartedAt = performance.now();
       try {
-        state = await device.stage(turn, predecessor, schedule.startUs, toleranceUs, () => {
+        state = await device.stage(program, predecessor, schedule.startUs, toleranceUs, () => {
           signal?.throwIfAborted();
           attempted = true;
         });
@@ -461,7 +517,7 @@ export async function runVisitPasses(options: RollingOptions) {
       }
       syncRoster();
       // A different target can change shared settings while this bank is uploading.
-      if (gainChanged() || requestedTiming() !== timedUs) {
+      if (batchChanged() || gainChanged() || requestedTiming() !== timedUs) {
         state = await device.discard(visit);
         check(state);
         if (state.staged || state.queued || (attempted && state.accepted !== predecessor))
@@ -507,7 +563,7 @@ export async function runVisitPasses(options: RollingOptions) {
         }
       }
       const timingChanged = schedule.triggerDelayUs !== (rig.triggerDelayUs ?? 0);
-      if (roster.get(target.id) !== target || invalid || moved || timingChanged) {
+      if (visits.some(({ target }) => roster.get(target.id) !== target) || invalid || moved || timingChanged) {
         state = await device.discard(visit);
         if (moved && !invalid && !timingChanged && roster.get(target.id) === target &&
             loop.isUnderserved(turn) && retriedUpload?.pass !== turn.pass) {
@@ -524,11 +580,14 @@ export async function runVisitPasses(options: RollingOptions) {
           reason: timingChanged ? "Exposure offset changed during upload" : moved ? "Target aim moved during upload" : "Target changed or lost during upload" });
         continue;
       }
-      if (gains) turn.gain = gains.forVisit(turn.target);
-      journal.turn(turn);
-      if (options.onStarted || options.onMarker) {
+      if (batch) loop.reserveVisitIds(batch.loop);
+      for (const logical of visits) {
+        if (gains) logical.gain = gains.forVisit(logical.target);
+        journal.turn(logical);
+      }
+      if (batch || options.onStarted || options.onMarker) {
         if (pending.size >= 2) throw new Error("Missing visit completion acknowledgement");
-        pending.set(visit, turn);
+        pending.set(visit, { visits, owner: batch?.owner ?? schedule.markers.map(() => turn), marker: -1 });
       }
       try {
         state = await device.queue(visit);
@@ -546,18 +605,25 @@ export async function runVisitPasses(options: RollingOptions) {
       check(state);
       consecutiveMisses = missesAtLimit = 0;
       const uploadElapsedUs = Math.ceil((performance.now() - uploadStartedAt) * 1000);
-      learnUploadBudget(turn, state, uploadElapsedUs);
-      loop.accept(turn);
-      const { left, right } = turn.motion.samples.at(-1)!;
+      if (retryBudget?.target === target) retryBudget = undefined;
+      else learnUploadBudget(turn, state, uploadElapsedUs);
+      if (batch) loop = batch.loop;
+      else loop.accept(turn);
+      const { left, right } = last.motion.samples.at(-1)!;
       endpoint = [left, right].flatMap(p => channels(p, link.bias, link.dv));
-      journal.event({ kind: "reserved", run, visit, predecessor, atUs: state.nowUs, queued: state.queued,
-        upload: device.lastUpload, reservationElapsedUs: uploadElapsedUs, queueLeadUs: schedule.startUs - state.nowUs });
+      for (const logical of visits) {
+        journal.event({ kind: "reserved", run, visit: logical.visit, predecessor: lastLogicalVisit,
+          atUs: state.nowUs, queued: state.queued, upload: device.lastUpload,
+          ...(batch && { bank: visit }), reservationElapsedUs: uploadElapsedUs,
+          queueLeadUs: logical.schedule.startUs - state.nowUs });
+        lastLogicalVisit = logical.visit;
+      }
       predecessor = visit;
-      lastPass = turn.pass;
+      lastPass = last.pass;
       lastStartUs = schedule.startUs;
-      lastEndUs = schedule.endUs;
-      lastExposures = schedule.nextPrevious;
-      planned++;
+      lastEndUs = last.schedule.endUs;
+      lastExposures = last.schedule.nextPrevious;
+      planned += visits.length;
     }
     await finishAccepted(state);
     return { run, planned, skipped, received };

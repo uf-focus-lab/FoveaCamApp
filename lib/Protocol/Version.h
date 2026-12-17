@@ -11,5 +11,5 @@
 namespace Protocol::Version {
 constexpr uint8_t Major = 3;
 constexpr uint8_t Minor = 0;
-constexpr uint8_t Patch = 0;
+constexpr uint8_t Patch = 1;
 } // namespace Protocol::Version

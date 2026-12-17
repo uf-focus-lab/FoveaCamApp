@@ -6,6 +6,7 @@
 #include "../firmware/include/Trajectory.h"
 #include "../firmware/include/Visit.h"
 #include "fw-sim/sim.h"
+#include <Protocol/Limits.h>
 #include <algorithm>
 #include <cassert>
 #include <fcntl.h>
@@ -355,6 +356,46 @@ int main() {
   assert(probe().fault == V::STROBE && shortExposure[1].status == V::STROBE);
   assert(shortExposure[1].release == early + 45);
   stop(14);
+
+  constexpr uint16_t count = 1024;
+  constexpr uint32_t duration = count - 1;
+  constexpr uint8_t chunkLimit = Protocol::Limits::VISIT_CHUNK_SAMPLES;
+  constexpr uint32_t cacheRun = 15;
+  const auto cacheStart = probe().now + 100;
+  const auto initial = status.left;
+  const auto final = pos(value(initial) + 1);
+  uint32_t firstDigest = 0;
+  for (uint32_t id = 1; id <= 6; ++id) {
+    uint32_t digest = V::DIGEST_SEED;
+    assert(send(V::Begin{{V::BEGIN, cacheRun, id}, 0, cacheStart, duration, 12, count, 1}, &digest));
+    for (uint16_t first = 0; first < count; first += chunkLimit) {
+      const auto size = static_cast<uint8_t>(std::min<unsigned>(chunkLimit, count - first));
+      struct Chunk {
+        V::Data header;
+        C::TrajectorySample samples[chunkLimit];
+      } chunk{{{V::DATA, cacheRun, id}, first, size}, {}};
+      for (uint8_t i = 0; i < size; ++i) {
+        const uint32_t offset = first + i;
+        const auto &pose = offset == duration ? final : initial;
+        chunk.samples[i] = {offset, pose, pose};
+      }
+      assert(send(chunk, &digest, sizeof(V::Data) + size * sizeof(C::TrajectorySample)));
+    }
+    assert(send(V::Mark{{V::MARK, cacheRun, id}, 0, L, 25, 20}, &digest));
+    assert(send(V::Seal{{V::SEAL, cacheRun, id}, digest}));
+    assert(send(V::Key{V::DISCARD, cacheRun, id}));
+    if (id == 1) firstDigest = digest;
+  }
+  constexpr uint32_t reused = 7;
+  uint32_t digest = V::DIGEST_SEED;
+  assert(send(V::Begin{{V::BEGIN, cacheRun, reused}, 0, cacheStart, duration, 12, count, 1}, &digest));
+  assert(send(V::Reuse{{V::REUSE, cacheRun, reused}, 1, firstDigest}, &digest));
+  assert(send(V::Mark{{V::MARK, cacheRun, reused}, 0, L, 25, 20}, &digest));
+  assert(send(V::Seal{{V::SEAL, cacheRun, reused}, digest}));
+  assert(send(V::Seal{{V::QUEUE_NEXT, cacheRun, reused}, digest}));
+  play(rawOffset + cacheStart, L, duration);
+  assert(probe().finished == reused && !status.fault && value(status.left) == value(final));
+  stop(cacheRun);
 
   assert(!Trajectory::begin(0, 2, 80, C::Trajectory::LEFT_ONLY));
   close(replies);

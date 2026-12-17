@@ -35,7 +35,7 @@ constexpr uint16_t VISIT_SAMPLES = 2048;
 constexpr uint8_t VISIT_CHUNK_SAMPLES = 11;
 constexpr uint32_t VISIT_MAX_DURATION_US = 10'000'000;
 constexpr uint16_t VISIT_MAX_TOLERANCE_US = 5000;
-constexpr uint16_t VISIT_CACHE_SAMPLES = 512;
+constexpr uint16_t VISIT_CACHE_SAMPLES = 1024;
 constexpr uint8_t VISIT_CACHE_SLOTS = 6;
 // The successor may move the mirrors this long before the predecessor's
 // last shutter closes.

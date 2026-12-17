@@ -70,6 +70,10 @@ export class RollingTracks {
       const fitStripAxis = program.kind === "strip";
       this.wide.arm(key, location.roi, location.kernel ?? "auto", fitStripAxis);
       this.slots.set(id, { key, generation, fitStripAxis, bbox: null, reason: null });
+      if (this.journal.active) this.journal.event({
+        kind: "wide-track-arm", id, generation, key, roi: location.roi,
+        kernel: location.kernel ?? "auto", fitStripAxis,
+      });
     }
   }
 
@@ -77,6 +81,9 @@ export class RollingTracks {
     this.wide.disarm(slot.key);
     this.predictor.remove(id);
     this.slots.delete(id);
+    if (this.journal.active) this.journal.event({
+      kind: "wide-track-disarm", id, generation: slot.generation, key: slot.key,
+    });
   }
 
   dispose() {
@@ -85,10 +92,16 @@ export class RollingTracks {
 
   observe(batch: MultiTrackResult, stamp: WideTrackStamp | null, clockIssue?: string | null) {
     const wideNs = batch.deviceTimestamp;
+    const slots = this.journal.active
+      ? Array.from(this.slots, ([id, { key, generation }]) => ({ id, key, generation }))
+      : undefined;
     // An unstamped frame cannot update the model. A single missing timestamp
     // can leave the last measured state usable until its existing age limit.
     if (clockIssue === "Wide frame timestamp missing") {
-      if (this.journal.active) this.journal.event({ kind: "wide-clock-unavailable", wideSeq: batch.seq, reason: clockIssue });
+      if (slots) this.journal.event({
+        kind: "wide-clock-unavailable", wideSeq: batch.seq, wideNs, reason: clockIssue,
+        sourceRows: batch.targets, slots,
+      });
       return;
     }
     const observations = [];
@@ -139,8 +152,9 @@ export class RollingTracks {
         kernel: row.kernel, updateMs: row.updateMs, reason: slot.reason, estimate: this.predictor.snapshot(target),
       });
     }
-    if (observations.length) this.journal.event({
-      kind: "wide-track", wideSeq: batch.seq, wideNs, stamp, observations,
+    if (slots) this.journal.event({
+      kind: "wide-track", wideSeq: batch.seq, wideNs, stamp, clockIssue,
+      sourceRows: batch.targets, slots, observations,
     });
   }
 

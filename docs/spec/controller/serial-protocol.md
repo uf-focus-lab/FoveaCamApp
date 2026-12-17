@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 3.0.0
+# FoveaCam controller protocol 3.0.1
 
-The host requires exactly 3.0.0 before enabling the mirror drivers. The Teensy
+The host accepts firmware 3.0.0 and 3.0.1 before enabling the mirror drivers. The Teensy
 owns the timing of mirror updates and camera edges. The packed little-endian
 layouts and shared limits are defined in [Packet.h](../../../lib/Protocol/Packet.h)
 and [Limits.h](../../../lib/Protocol/Limits.h). Times and durations use microseconds.
@@ -202,7 +202,8 @@ uint32 values follow: run, active, queued, staged, finished, accepted and
 event count. Finally come the uint64 MCU time and the left and right committed
 MirrorPosition. Zero identifiers indicate an empty slot.
 
-The run caches six sealed paths of up to 512 samples in FIFO order.
+The run caches six sealed paths in FIFO order. Each path can hold up to 1024
+samples on firmware 3.0.1 or 512 samples on firmware 3.0.0.
 Discard keeps a sealed sample array available for reuse. A new run clears
 the cache. Maximum duration and start lead are each ten seconds. Explicit
 lateness tolerance is 1–5000 µs.

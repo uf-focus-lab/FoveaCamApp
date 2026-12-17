@@ -89,7 +89,7 @@ Quarter-segment probes at integer microseconds estimate the maximum per-axis
 voltage interpolation error. The default target is `0.003 V`; compilation fails
 if the target cannot be met within the backend's sample budget.
 
-Protocol 3.0.0 uses compact per-eye uniform tables for smooth paths.
+Protocol 3.0 uses compact per-eye uniform tables for smooth paths.
 The compiler evaluates each sample at its rounded grid phase to match the MCU
 interpolator. Each of four table IDs can hold a compact table of up to 2048
 samples. Timestamped tables share a separate 4096-point pool. Retuning stops

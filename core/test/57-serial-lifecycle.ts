@@ -40,14 +40,14 @@ const fin = (seq: number, frameId: number) => reply(0x59, seq, [frameId, ...Arra
 const capture = () => device.set(Protocol.Command.Capture, { cameras: ["L"], pulseUs: 100 });
 try {
   const incompatible = device.verifyVersion();
-  writeSync(pty.fd, reply(0x32, 1, [3, 0, 1]));
-  await assert.rejects(incompatible, /Flash firmware 3.0.0/);
+  writeSync(pty.fd, reply(0x32, 1, [3, 0, 0]));
+  await assert.rejects(incompatible, /Flash firmware 3\.0\.1/);
 
   const version = device.verifyVersion();
   // Truncated block before a valid reply must leave the receiver usable.
   const truncated = Buffer.from([4, 1, 0]);
-  writeSync(pty.fd, Buffer.concat([truncated, reply(0x32, 2, [3, 0, 0])]));
-  assert.deepEqual(await version, { major: 3, minor: 0, patch: 0 });
+  writeSync(pty.fd, Buffer.concat([truncated, reply(0x32, 2, [3, 0, 1])]));
+  assert.deepEqual(await version, { major: 3, minor: 0, patch: 1 });
 
   const request = capture();
   writeSync(pty.fd, Buffer.concat([ack(3, 1), ack(3, 2), fin(3, 12)]));

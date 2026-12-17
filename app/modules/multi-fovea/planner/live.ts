@@ -540,11 +540,12 @@ export class RollingSession {
       const skipReasons = new WeakMap<Target, string>();
       await runVisitPasses({
         link, rig, roster, journal, signal, toleranceUs, gains: rollingGains,
+        bankFixedVisits: true,
         rearmCameras: timing && L.timedSupported && R.timedSupported
           ? timedUs => rearmVisitCameras(deps.leases, timedUs) : undefined,
         predictor, passes: 0xffffffff,
         waitForEdit: () => once(this.edits, "roster", { signal }),
-        onStarted: (turn, atUs) => {
+        onStarted: (turn, atUs, banked) => {
           if (signal.aborted) return;
           const current = controller.clockCalibrated ? controller.clockOffsetNs : null;
           if (offsetNs !== current) {
@@ -564,7 +565,7 @@ export class RollingSession {
             }
           }
           if (targetId) this.latest.set(targetId, turn);
-          this.loop.start(turn, atUs, targetId !== null);
+          this.loop.start(turn, atUs, targetId !== null, banked);
           const lastSkip = this.state.lastSkip?.targetId === turn.target.id ? null : this.state.lastSkip;
           this.publish({ phase: "running", targetId, tracks: this.tracks(), activeOrderMetrics: turn.orderMetrics?.slice(),
             visits: this.state.visits + 1, passes: turn.pass, lastSkip });
