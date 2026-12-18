@@ -1,0 +1,135 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// Controller protocol 4.0.0 framing for tests that play the controller side
+// of a pty: XOR checksum, 4-byte header, COBS with a zero delimiter.
+
+export const Method = { GET: 0x10, SET: 0x20, ACK: 0x30, REJ: 0x40, SYN: 0xf0 } as const;
+export const Prop = {
+  VERSION: 0x01,
+  STATE: 0x02,
+  ENABLE: 0x03,
+  BIAS: 0x04,
+  LOG_LEVEL: 0x05,
+  SEGMENTS: 0x06,
+  TRIGGERS: 0x07,
+  HALT: 0x08,
+  EXPOSURE: 0x09,
+  FAULT: 0x0a,
+  STORE: 0x0b,
+  BIND: 0x0c,
+  LOG: 0x0f,
+} as const;
+
+export interface Packet {
+  method: number;
+  prop: number;
+  seq: number;
+  payload: Buffer;
+}
+
+export function cobs(bytes: Uint8Array): Buffer {
+  const out = [1];
+  let block = 0;
+  for (const byte of bytes) {
+    if (byte === 0) {
+      block = out.length;
+      out.push(1);
+    } else {
+      out[block]++;
+      out.push(byte);
+    }
+  }
+  out.push(0);
+  return Buffer.from(out);
+}
+
+export function uncobs(frame: Uint8Array): Buffer | null {
+  const out: number[] = [];
+  let i = 0;
+  while (i < frame.length) {
+    const code = frame[i++];
+    if (code === 0) return null;
+    for (let j = 1; j < code; j++) {
+      if (i >= frame.length) return null;
+      out.push(frame[i++]);
+    }
+    if (code < 0xff && i < frame.length) out.push(0);
+  }
+  return Buffer.from(out);
+}
+
+export function frame(method: number, prop: number, seq: number, payload: Uint8Array = Buffer.alloc(0)): Buffer {
+  const body = Buffer.concat([Buffer.from([method | prop, seq & 0xff, seq >> 8]), Buffer.from(payload)]);
+  const checksum = body.reduce((sum, byte) => sum ^ byte, 0);
+  return cobs(Buffer.concat([Buffer.from([checksum]), body]));
+}
+
+export function parse(decoded: Buffer): Packet | null {
+  if (decoded.length < 4 || decoded.reduce((sum, byte) => sum ^ byte, 0) !== 0) return null;
+  return {
+    method: decoded[1] & 0xf0,
+    prop: decoded[1] & 0x0f,
+    seq: decoded.readUInt16LE(2),
+    payload: decoded.subarray(4),
+  };
+}
+
+/** Splits a byte stream into packets; returns the unconsumed tail. */
+export function split(stream: Buffer): { packets: Packet[]; rest: Buffer } {
+  const packets: Packet[] = [];
+  let start = 0;
+  for (let i = 0; i < stream.length; i++) {
+    if (stream[i] !== 0) continue;
+    const decoded = uncobs(stream.subarray(start, i));
+    const packet = decoded && parse(decoded);
+    if (packet) packets.push(packet);
+    start = i + 1;
+  }
+  return { packets, rest: stream.subarray(start) };
+}
+
+export interface StateFields {
+  enabled?: boolean;
+  disarm?: number;
+  bias?: number;
+  now?: bigint;
+  profile?: number;
+  grant?: number;
+  lanes?: [number, number, number, number][];
+  triggersFree?: number;
+  counters?: [number, number, number, number];
+  storeRevision?: number;
+  manifestDigest?: number;
+  safeMode?: boolean;
+  storeIgnored?: boolean;
+  watchdogResets?: number;
+}
+
+export function state(s: StateFields): Buffer {
+  const b = Buffer.alloc(65);
+  b[0] = s.enabled ? 1 : 0;
+  b[1] = s.disarm ?? 0;
+  b[2] = s.safeMode ? 1 : 0;
+  b[3] = s.storeIgnored ? 1 : 0;
+  b[4] = s.watchdogResets ?? 0;
+  b.writeUInt16LE(s.bias ?? 29490, 5);
+  b.writeBigUInt64LE(s.now ?? 0n, 7);
+  b[15] = s.profile ?? 0;
+  b[16] = s.grant ?? 0;
+  (s.lanes ?? [[0, 0, 4096, 0], [0, 0, 4096, 0]]).forEach(([playing, tail, free, flags], i) => {
+    const o = 17 + i * 11;
+    b.writeUInt32LE(playing, o);
+    b.writeUInt32LE(tail, o + 4);
+    b.writeUInt16LE(free, o + 8);
+    b[o + 10] = flags;
+  });
+  b.writeUInt16LE(s.triggersFree ?? 256, 39);
+  (s.counters ?? [0, 0, 0, 0]).forEach((v, i) => b.writeUInt32LE(v, 41 + i * 4));
+  b.writeUInt32LE(s.storeRevision ?? 0, 57);
+  b.writeUInt32LE(s.manifestDigest ?? 0, 61);
+  return b;
+}

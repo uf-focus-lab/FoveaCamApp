@@ -3,7 +3,7 @@
 // See the project root for the full license.
 //
 // Opt-in Electron regression for RX-thread deletion of N-API references.
-// Keep 16 Visit status requests outstanding with async hooks and frequent GC.
+// Keep 16 STATE requests outstanding with async hooks and frequent GC.
 // See core/test/README.md for invocation and build requirements.
 "use strict";
 const assert = require("node:assert/strict");
@@ -16,7 +16,7 @@ const { createInterface } = require("node:readline");
 assert(process.versions.electron, "Run with ELECTRON_RUN_AS_NODE=1 and Electron");
 assert.equal(typeof global.gc, "function", "Pass --expose-gc to Electron");
 const core = require(process.env.FOVEA_SERIAL_TEST_ADDON || "core");
-const { Device, Protocol } = core.Controller;
+const { Device } = core.Controller;
 const total = 1_000_000;
 const depth = 16;
 const context = new AsyncLocalStorage();
@@ -43,11 +43,11 @@ async function main() {
     ]);
     assert.match(line, /^pty \/dev\//);
     device = new Device(line.slice(4));
-    assert.deepEqual(await device.verifyVersion(), { major: 3, minor: 4, patch: 0 });
+    assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 0, patch: 0 });
 
     async function request(i) {
-      const reply = await device.set(Protocol.Command.Visit, Uint8Array.of(9, 1).buffer);
-      assert(Protocol.Visit.parseStatus(reply, 9).closed);
+      const state = await device.state();
+      assert.equal(typeof state.now, "bigint");
       assert.equal(context.getStore(), i);
       done++;
     }
@@ -69,7 +69,7 @@ async function main() {
   } finally {
     clearTimeout(watchdog);
     try {
-      device?.release();
+      device?.close();
     } finally {
       sim.kill();
     }

@@ -3,2803 +3,967 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-#include <cstddef>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cmath>
+#include <functional>
+#include <mutex>
+#include <stdexcept>
 #include <thread>
-#include <limits>
-#include <map>
-#include <optional>
+#include <vector>
 
 #include <napi.h>
 #ifndef _WIN32
-#include <poll.h>
-#include <stdexcept>
-#include <sys/fcntl.h>
-#include <sys/ioctl.h>
-#include <termios.h>
+#include <fcntl.h>
 #include <unistd.h>
 #endif
-#include "Serial.h"
-#include <vector>
 #if defined(__APPLE__)
-#include <util.h> // openpty (test-only __serialTestPty)
+#include <util.h>
 #elif !defined(_WIN32)
 #include <pty.h>
 #endif
 
-#include <Aravis/Camera.h>
-#include <Aravis/Frame.h>
-#include <Aravis/Stream.h>
-#include <COBS/RX.h>
-#include <COBS/TX.h>
-#include <Protocol/Packet.h>
-#include <Threading/Guard.h>
+#include <Protocol/Version.h>
 #include <convert.h>
-#include <pointer.h>
 
 #include "Cleanup.h"
-#include "CoreObject.h" // MirrorSink CoreObject (native pos_in)
+#include "ControllerLink.h"
 #include "Dispatcher.h"
-#include "PortPipe.h"  // native pos_in sink
-#include "VoltPair.h"  // the compose -> pos_in payload
-#include "Protocol/Protocol.h"
-#include "Protocol/Version.h"
+#include "Serial.h"
 #include "napi-helper.h"
 #include "utils/debug.h"
 
 using namespace Napi;
-
-using SymbolRegistry = Isolated<Napi::Reference<Napi::Symbol>>;
-
-static SymbolRegistry bufferAccessor;
-static SymbolRegistry propNameAccessor;
-// Capture responses have distinct ACK and FIN payloads.
-static Isolated<Napi::Reference<Napi::Function>> frameAcceptedFactory;
-static Isolated<Napi::Reference<Napi::Function>> frameResultFactory;
-
-inline std::string hexFormat(const void *data, size_t size) {
-  std::stringstream ss;
-  const uint8_t *ptr = static_cast<const uint8_t *>(data);
-  for (size_t i = 0; i < size; i++) {
-    if (i != 0)
-      ss << " ";
-    ss << std::hex << std::uppercase << std::setfill('0') << std::setw(2)
-       << static_cast<unsigned>(ptr[i]);
-  }
-  return ss.str();
-}
-
-inline std::string hexPreview(const void *data, size_t size,
-                              size_t limit = 8) {
-  return hexFormat(data, std::min(size, limit));
-}
-
-template <typename PendingMap>
-inline std::string pendingSequences(const PendingMap &pending) {
-  std::stringstream ss;
-  ss << "[";
-  bool first = true;
-  for (const auto &[seq, _] : pending) {
-    if (!first)
-      ss << ",";
-    first = false;
-    ss << seq;
-  }
-  ss << "]";
-  return ss.str();
-}
-
-static bool access(SymbolRegistry &registry, Napi::Value &value) {
-  auto env = value.Env();
-  auto accessor = registry.get(env).Value();
-  if (value.IsObject() && value.As<Napi::Object>().Has(accessor)) {
-    value = value.As<Napi::Object>().Get(accessor);
-    return true;
-  } else {
-    return false;
-  }
-}
-
+using Controller::Failure;
+using Controller::Response;
 using Protocol::Method;
 using Protocol::Property;
 
-static Napi::Value getBuffer(Napi::Value value) {
-  auto env = value.Env();
-  auto accessor = bufferAccessor.get(env).Value();
-  std::ignore = access(bufferAccessor, value);
-  return value;
+namespace {
+
+template <size_t N>
+const char *nameOf(const std::array<const char *, N> &names, unsigned value) {
+  return value < N ? names[value] : "unknown";
 }
 
-static Property getProperty(Napi::Value value) {
-  auto env = value.Env();
-  if (!access(propNameAccessor, value))
-    throw JS::TypeError(env, "Packet missing [[PropertyName]] attribute");
-  if (!value.IsString())
-    throw JS::TypeError(env, "Attribute [[PropertyName]] must be a string");
-  return convert<Property>(value.As<Napi::String>().Utf8Value());
+constexpr std::array<const char *, 6> DISARM = {
+    "none", "host", "lease", "crash", "watchdog", "fault"};
+constexpr std::array<const char *, 2> PROFILE = {"baseline", "lifted"};
+constexpr std::array<const char *, 7> GRANT = {
+    "granted",      "notRequested", "noMirrorRecord", "noBind",
+    "bindMismatch", "storeIgnored", "unsupported"};
+constexpr std::array<const char *, 19> STATUS = {
+    "Ok",       "Malformed", "Unknown",   "Disabled",     "Busy",
+    "Range",    "Late",      "Full",      "Timeout",      "Stale",
+    "Slew",     "Acceleration", "Join",   "Gap",          "Cancelled",
+    "Throttled", "SafeMode", "Storage",   "Overlap"};
+constexpr std::array<const char *, 8> FAULT = {
+    "unknown",  "underrun", "lateSplice",  "refusedWrite",
+    "lateTick", "guard",    "storeRecord", "txDropped"};
+constexpr std::array<const char *, 7> STORE_OP = {
+    "list", "read", "write", "commit", "delete", "format", "reload"};
+constexpr std::array<const char *, 4> RECORD_STATUS = {
+    "ok", "badCrc", "unknownSchema", "badLength"};
+constexpr std::array<const char *, 3> BIND_RESULT = {"match", "mismatch",
+                                                      "absent"};
+constexpr std::array<const char *, 6> RECORD_KIND = {
+    "none", "mirror", "steering", "camera", "rig", "binding"};
+constexpr std::array<const char *, 4> SUBJECT = {"L", "R", "C", "rig"};
+
+template <size_t N>
+unsigned indexOf(const std::array<const char *, N> &names,
+                 const std::string &name, const char *what) {
+  for (unsigned i = 0; i < N; i++)
+    if (name == names[i])
+      return i;
+  throw std::invalid_argument(std::string("Unknown ") + what + ": " + name);
 }
 
-template <Property P, FN(cb)>
-Function factory(Napi::Env env, std::string name,
-                 void cfg(Napi::Function &) = nullptr) {
-  auto fn = Function::New(env, cb, "Packet[" + name + "]");
-  if (cfg)
-    cfg(fn);
-  // Inject [[PropertyName]] property
-  {
-    auto symbol = propNameAccessor.get(env).Value();
-    fn.DefineProperty(PropertyDescriptor::Value(
-        symbol, String::New(env, convert<std::string>(P))));
-  }
-  fn.Freeze();
-  return fn;
+Napi::Value big(Napi::Env env, uint64_t value) {
+  return BigInt::New(env, value);
 }
 
-static inline Napi::Object inject(const Napi::CallbackInfo &info,
-                                  Napi::Value value, const void *data,
-                                  size_t size) {
-  auto env = value.Env();
-  napi_value obj;
-  if (value.IsObject() && !value.IsNull()) {
-    obj = value.As<Napi::Object>();
-  } else {
-    napi_coerce_to_object(env, value, &obj);
-  }
-  auto ret = Napi::Object(env, obj);
-  auto buffer = Napi::ArrayBuffer::New(ret.Env(), size);
-  std::memcpy(buffer.Data(), data, size);
-  {
-    // Inject [[Buffer]] property
-    auto symbol = bufferAccessor.get(env).Value();
-    ret.DefineProperty(PropertyDescriptor::Value(symbol, buffer));
-  }
-  ret.Freeze();
-  return ret;
+Napi::Value nameOrNumber(Napi::Env env, const char *name, unsigned value) {
+  if (std::strcmp(name, "unknown") == 0)
+    return Number::New(env, value);
+  return String::New(env, name);
 }
 
-template <typename S>
-inline Napi::Object inject(const Napi::CallbackInfo &info, Napi::Value value,
-                           const S &data) {
-  return inject(info, value, &data, sizeof(S));
-}
-
-#define EXPECT_EXACTLY_ONE_ARGUMENT(NAME)                                      \
-  auto env = info.Env();                                                       \
-  if (info.Length() != 1)                                                      \
-    JS_THROW(TypeError, NAME " expects exactly one argument",                  \
-             env.Undefined());                                                 \
-  auto &arg = info[0];
-
-static FN(BooleanPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Boolean>");
-  uint8_t boolean;
-  if (isBufferLike(arg)) {
-    bufferView(arg) >> boolean;
-  } else {
-    boolean = arg.ToBoolean().Value() ? 1 : 0;
-  }
-  return inject(info, Boolean::New(env, boolean), boolean);
-}
-
-static FN(StringPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<String>");
-  std::string str;
-  if (arg.IsString()) {
-    str = arg.As<Napi::String>().Utf8Value();
-  } else if (isBufferLike(arg)) {
-    auto buffer = bufferView<char>(arg);
-    str = std::string(buffer.data, buffer.size);
-  } else {
-    JS_THROW(TypeError, "Argument must be a string or buffer like",
-             env.Undefined());
-  }
-  return inject(info, String::New(env, str), str.data(), str.size());
-}
-
-template <typename E> static FN(EnumPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Enum>");
-  E opt_value;
-  std::string opt_name;
-  if (arg.IsString()) {
-    opt_name = arg.As<Napi::String>().Utf8Value();
-    opt_value = convert<E>(opt_name);
-  } else if (isBufferLike(arg)) {
-    bufferView(arg) >> opt_value;
-    opt_name = convert<std::string>(opt_value);
-  } else {
-    JS_THROW(TypeError, "Argument must be a string or buffer like",
-             env.Undefined());
-  }
-  return inject(info, String::New(env, opt_name), opt_value);
-}
-
-static FN(Uint16Packet) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Uint16>");
-  uint16_t value;
-  if (arg.IsNumber()) {
-    auto v = arg.As<Napi::Number>().Uint32Value();
-    JS_ASSERT(v <= 0xFFFF, RangeError, "Number out of range for uint16 value",
-              env.Undefined());
-    value = static_cast<uint16_t>(v);
-  } else if (isBufferLike(arg)) {
-    bufferView(arg) >> value;
-  } else {
-    JS_THROW(TypeError, "Argument must be a string or buffer like",
-             env.Undefined());
-  }
-  return inject(info, Number::New(env, value), value);
-}
-
-// uint64 payloads decode/encode as JS BigInt (input: a BigInt or a
-// safe-integer Number; convert<uint64_t> rejects anything else). Used by System::Timestamp: the
-// MCU's µs clock is a wire uint64 that must round-trip losslessly, like
-// CaptureResult's t_trigger/t_exposure.
-static FN(Uint64Packet) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Uint64>");
-  uint64_t value;
-  if (isBufferLike(arg)) {
-    bufferView(arg) >> value;
-  } else {
-    try {
-      value = convert<uint64_t>(arg);
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-  return inject(info, convert(env, value), value);
-}
-
-template <typename T>
-inline void propertyMap(Napi::Object const &obj, std::string key, T &val,
-                        bool optional = true) {
-  if (obj.Has(key)) {
-    val = convert<T>(obj.Get(key));
-  } else if (!optional) {
-    throw JS::TypeError(obj.Env(), "Missing required property: " + key);
-  }
-}
-
-namespace System {
-static FN(VersionPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Version>");
-  Packet::System::Version version;
-  if (isBufferLike(arg)) {
-    bufferView(arg) >> version;
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      propertyMap(obj, "major", version.major, false);
-      propertyMap(obj, "minor", version.minor, false);
-      propertyMap(obj, "patch", version.patch, false);
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
-  }
-  auto object = Napi::Object::New(env);
-  object.Set("major", Number::New(env, version.major));
-  object.Set("minor", Number::New(env, version.minor));
-  object.Set("patch", Number::New(env, version.patch));
-  return inject(info, object, version);
-}
-
-static FN(StatePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<State>");
-  Packet::System::State state{};
-  try {
-    bufferView(arg) >> state;
-  }
-  JS_EXCEPT(env.Undefined())
-  auto object = Napi::Object::New(env);
-  object.Set("enabled", Boolean::New(env, state.enabled != 0));
-  object.Set("owner", Number::New(env, state.owner));
-  object.Set("run", Number::New(env, state.run));
-  object.Set("lastDisarm", Number::New(env, state.lastDisarm));
-  return inject(info, object, state);
-}
-
-static void VersionPacketStaticProps(Napi::Function &fn) {
-  fn.Set("major", Number::New(fn.Env(), Protocol::Version::Major));
-  fn.Set("minor", Number::New(fn.Env(), Protocol::Version::Minor));
-  fn.Set("patch", Number::New(fn.Env(), Protocol::Version::Patch));
-}
-
-static Napi::Object Init(Napi::Env env) {
-  auto obj = Napi::Object::New(env);
-  obj.Set("Info",
-          factory<Property::SYS_INFO, StringPacket>(env, "System::Info"));
-  obj.Set("Version", factory<Property::SYS_VERSION, VersionPacket>(
-                         env, "System::Version", VersionPacketStaticProps));
-  obj.Set("Reset",
-          factory<Property::SYS_RESET, EnumPacket<Packet::System::Reset::Type>>(
-              env, "System::Reset"));
-  obj.Set("Enable",
-          factory<Property::SYS_ENABLE, BooleanPacket>(env, "System::Enable"));
-  obj.Set("State", factory<Property::SYS_STATE, StatePacket>(env, "System::State"));
-  obj.Set("Timestamp", factory<Property::SYS_TIMESTAMP, Uint64Packet>(
-                           env, "System::Timestamp"));
-  obj.Freeze();
-  return obj;
-};
-}; // namespace System
-
-namespace Config {
-static Napi::Object Init(Napi::Env env) {
-  auto obj = Napi::Object::New(env);
-  obj.Set("Log",
-          factory<Property::CFG_LOG, EnumPacket<Packet::Config::Log::Level>>(
-              env, "Config::Log"));
-  obj.Set("LPF", factory<Property::CFG_LPF, Uint16Packet>(env, "Config::LPF"));
-  obj.Set("Bias",
-          factory<Property::CFG_BIAS, Uint16Packet>(env, "Config::Bias"));
-  obj.Freeze();
-  return obj;
-};
-}; // namespace Config
-
-namespace Command {
-
-inline void assignMirrorPosition(Napi::Value const &val,
-                                 Packet::Command::MirrorPosition &pos) {
-  if (isBufferLike(val))
-    bufferView(val) >> pos;
-  else if (val.IsArray() && val.As<Napi::Array>().Length() <= 4) {
-    const auto &arr = val.As<Napi::Array>();
-    for (unsigned i = 0; i < 4; i++) {
-      auto v = arr.Get(i);
-      pos.ch[i] = convert<uint16_t>(v);
-    }
-  } else {
-    throw JS::TypeError(
-        val.Env(),
-        "MirrorPosition must be an array of integers or buffer like");
-  }
-}
-
-inline Napi::Array mirrorPositionToArray(
-    Napi::Env env, const Packet::Command::MirrorPosition &pos) {
-  auto arr = Napi::Array::New(env, 4);
-  for (unsigned i = 0; i < 4; i++)
-    arr.Set(i, Number::New(env, pos.ch[i]));
-  return arr;
-}
-
-// CameraMask <-> JS: a number (raw bitmask) or an array of camera-name
-// strings ("C"/"L"/"R"); undefined/omitted means "firmware default"
-// (CAM_L | CAM_R; C is captured only when asked for — it is cabled on the
-// V0.1 board).
-inline uint8_t parseCameraMask(Napi::Value const &val) {
-  if (val.IsUndefined() || val.IsNull())
-    return 0;
-  if (val.IsNumber())
-    return convert<uint8_t>(val);
-  if (val.IsArray()) {
-    uint8_t mask = 0;
-    const auto &arr = val.As<Napi::Array>();
-    for (uint32_t i = 0; i < arr.Length(); i++) {
-      auto name = arr.Get(i).ToString().Utf8Value();
-      if (name == "C")
-        mask |= Packet::Command::CAM_C;
-      else if (name == "L")
-        mask |= Packet::Command::CAM_L;
-      else if (name == "R")
-        mask |= Packet::Command::CAM_R;
-      else
-        throw JS::TypeError(val.Env(), "Unknown camera name: " + name);
-    }
-    return mask;
-  }
-  throw JS::TypeError(val.Env(),
-                      "cameras must be a number or array of camera names");
-}
-
-inline Napi::Array cameraMaskToArray(Napi::Env env, uint8_t mask) {
-  auto arr = Napi::Array::New(env);
+Napi::Array cameras(Napi::Env env, uint8_t mask) {
+  auto out = Array::New(env);
   uint32_t i = 0;
-  if (mask & Packet::Command::CAM_C)
-    arr.Set(i++, String::New(env, "C"));
-  if (mask & Packet::Command::CAM_L)
-    arr.Set(i++, String::New(env, "L"));
-  if (mask & Packet::Command::CAM_R)
-    arr.Set(i++, String::New(env, "R"));
-  return arr;
+  if (mask & Packet::CAM_C)
+    out.Set(i++, String::New(env, "C"));
+  if (mask & Packet::CAM_L)
+    out.Set(i++, String::New(env, "L"));
+  if (mask & Packet::CAM_R)
+    out.Set(i++, String::New(env, "R"));
+  return out;
 }
 
-static FN(PosePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Pose>");
-  Packet::Command::Pose command{};
-  if (isBufferLike(arg)) {
-    try {
-      bufferView(arg) >> command;
-    }
-    JS_EXCEPT(env.Undefined())
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    try {
-      const auto &obj = arg.As<Napi::Object>();
-      assignMirrorPosition(obj.Get("left"), command.left);
-      assignMirrorPosition(obj.Get("right"), command.right);
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
+Napi::Object point(Napi::Env env, int16_t x, int16_t y) {
+  auto out = Object::New(env);
+  out.Set("x", Number::New(env, x));
+  out.Set("y", Number::New(env, y));
+  return out;
+}
+
+std::string hex(const uint8_t *bytes, size_t size) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out;
+  for (size_t i = 0; i < size; i++) {
+    out.push_back(digits[bytes[i] >> 4]);
+    out.push_back(digits[bytes[i] & 15]);
   }
-  auto object = Napi::Object::New(env);
-  object.Set("left", mirrorPositionToArray(env, command.left));
-  object.Set("right", mirrorPositionToArray(env, command.right));
-  return inject(info, object, command);
+  return out;
 }
 
-// CMD_CAPTURE SET: ACK
-// carries CaptureAccepted, FIN carries CaptureResult (both decoded via their own
-// factories below, NOT this one — see DeviceObject::send).
-static FN(CapturePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Capture>");
-  Packet::Command::Capture command{};
-  if (isBufferLike(arg)) {
-    try {
-      bufferView(arg) >> command;
-    }
-    JS_EXCEPT(env.Undefined())
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      command.cameras = parseCameraMask(obj.Get("cameras"));
-      if (command.cameras == 0 || command.cameras > 7)
-        throw JS::RangeError(env, "Capture cameras must select C, L or R");
-      command.pulse = convert<uint32_t>(obj.Get("pulseUs"));
-      if (obj.Has("settleUs")) command.settle = convert<uint32_t>(obj.Get("settleUs"));
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
+template <typename T> T payloadAs(const Response &response, const char *what) {
+  T out;
+  if (response.payload.size() != sizeof(T))
+    throw std::runtime_error(
+        std::string("Malformed ") + what + " reply: " +
+        std::to_string(response.payload.size()) + " bytes, expected " +
+        std::to_string(sizeof(T)));
+  std::memcpy(&out, response.payload.data(), sizeof(T));
+  return out;
+}
+
+template <typename T> T prefixAs(const Response &response, const char *what) {
+  T out;
+  if (response.payload.size() < sizeof(T))
+    throw std::runtime_error(std::string("Malformed ") + what + " reply");
+  std::memcpy(&out, response.payload.data(), sizeof(T));
+  return out;
+}
+
+// ---- decoders ---------------------------------------------------------------
+
+Napi::Object decodeVersion(Napi::Env env, const Packet::Version &v) {
+  auto out = Object::New(env);
+  out.Set("major", Number::New(env, v.major));
+  out.Set("minor", Number::New(env, v.minor));
+  out.Set("patch", Number::New(env, v.patch));
+  return out;
+}
+
+Napi::Object decodeState(Napi::Env env, const Packet::State &s) {
+  auto out = Object::New(env);
+  out.Set("enabled", Boolean::New(env, s.enabled != 0));
+  out.Set("disarm", String::New(env, nameOf(DISARM, s.disarm)));
+  out.Set("safeMode", Boolean::New(env, s.safe_mode != 0));
+  out.Set("storeIgnored", Boolean::New(env, s.store_ignored != 0));
+  out.Set("watchdogResets", Number::New(env, s.watchdog_resets));
+  out.Set("bias", Number::New(env, s.bias));
+  out.Set("now", big(env, s.now));
+  out.Set("profile", String::New(env, nameOf(PROFILE, s.profile)));
+  out.Set("grant", String::New(env, nameOf(GRANT, s.grant)));
+  auto lanes = Array::New(env, Packet::LANES);
+  for (uint32_t i = 0; i < Packet::LANES; i++) {
+    const Packet::LaneStatus lane = s.lanes[i];
+    auto o = Object::New(env);
+    o.Set("playingSeq", Number::New(env, lane.playing_seq));
+    o.Set("tailSeq", Number::New(env, lane.tail_seq));
+    o.Set("free", Number::New(env, lane.free));
+    o.Set("moving", Boolean::New(env, lane.flags & Packet::LANE_MOVING));
+    o.Set("braking", Boolean::New(env, lane.flags & Packet::LANE_BRAKING));
+    lanes.Set(i, o);
   }
-  auto object = Napi::Object::New(env);
-  object.Set("cameras", cameraMaskToArray(env, command.cameras));
-  object.Set("pulseUs", Number::New(env, command.pulse));
-  object.Set("settleUs", Number::New(env, command.settle));
-  return inject(info, object, command);
+  out.Set("lanes", lanes);
+  out.Set("triggersFree", Number::New(env, s.triggers_free));
+  out.Set("maxLoopGapUs", Number::New(env, s.max_loop_gap_us));
+  out.Set("tickJitterUs", Number::New(env, s.tick_jitter_us));
+  out.Set("maxLateWriteUs", Number::New(env, s.max_late_write_us));
+  out.Set("txDropped", Number::New(env, s.tx_dropped));
+  out.Set("storeRevision", Number::New(env, s.store_revision));
+  out.Set("manifestDigest", Number::New(env, s.manifest_digest));
+  return out;
 }
 
-// CMD_CAPTURE ACK payload: queue position (0 = about to start now).
-static FN(CaptureAcceptedPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<CaptureAccepted>");
-  Packet::Command::CaptureAccepted result{};
-  if (isBufferLike(arg)) {
-    try {
-      bufferView(arg) >> result;
-    }
-    JS_EXCEPT(env.Undefined())
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      propertyMap(obj, "queue_position", result.queue_position, false);
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
-  }
-  auto object = Napi::Object::New(env);
-  object.Set("queue_position", Number::New(env, result.queue_position));
-  return inject(info, object, result);
+Napi::Object decodeEnableReply(Napi::Env env, const Packet::EnableReply &r) {
+  auto out = Object::New(env);
+  out.Set("enabled", Boolean::New(env, r.enabled != 0));
+  out.Set("profile", String::New(env, nameOf(PROFILE, r.profile)));
+  out.Set("grant", String::New(env, nameOf(GRANT, r.grant)));
+  return out;
 }
 
-// CMD_CAPTURE FIN payload: latched at exposure start. Timestamps are BigInt
-// (uint64 µs, matching Global::time on the firmware side).
-static FN(CaptureResultPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<CaptureResult>");
-  Packet::Command::CaptureResult result{};
-  if (isBufferLike(arg)) {
-    try {
-      bufferView(arg) >> result;
-    }
-    JS_EXCEPT(env.Undefined())
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      if (obj.Has("frame_id")) result.frame_id = convert<uint32_t>(obj.Get("frame_id"));
-      if (obj.Has("t_trigger"))
-        result.t_trigger =
-            convert<Packet::Command::Timestamp>(obj.Get("t_trigger"));
-      if (obj.Has("t_exposure"))
-        result.t_exposure =
-            convert<Packet::Command::Timestamp>(obj.Get("t_exposure"));
-      if (obj.Has("left"))
-        assignMirrorPosition(obj.Get("left"), result.left);
-      if (obj.Has("right"))
-        assignMirrorPosition(obj.Get("right"), result.right);
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
-  }
-  auto object = Napi::Object::New(env);
-  object.Set("frame_id", Number::New(env, result.frame_id));
-  object.Set("t_trigger", convert(env, result.t_trigger));
-  object.Set("t_exposure", convert(env, result.t_exposure));
-  object.Set("left", mirrorPositionToArray(env, result.left));
-  object.Set("right", mirrorPositionToArray(env, result.right));
-  return inject(info, object, result);
+Napi::Object decodeEye(Napi::Env env, const Packet::EyeStrobe &e) {
+  auto out = Object::New(env);
+  out.Set("strobeRise", big(env, e.strobe_rise));
+  out.Set("strobeFall", big(env, e.strobe_fall));
+  out.Set("seqAtRise", Number::New(env, e.seq_at_rise));
+  out.Set("seqAtFall", Number::New(env, e.seq_at_fall));
+  out.Set("rise", point(env, e.x_rise, e.y_rise));
+  out.Set("fall", point(env, e.x_fall, e.y_fall));
+  return out;
 }
 
-// Reads `key` off `obj` by value (never a reference into a packed wire
-// struct). Missing/undefined -> `fallback`, or a TypeError when required.
-template <typename T>
-inline T readField(const Napi::Object &obj, const char *key,
-                   std::optional<T> fallback = std::nullopt) {
-  if (obj.Has(key) && !obj.Get(key).IsUndefined())
-    return convert<T>(obj.Get(key));
-  if (fallback)
-    return *fallback;
-  throw JS::TypeError(obj.Env(),
-                      std::string("Missing required property: ") + key);
+Napi::Object decodeExposure(Napi::Env env, const Packet::Exposure &x) {
+  auto out = Object::New(env);
+  out.Set("id", Number::New(env, x.id));
+  out.Set("frameId", Number::New(env, x.frame_id));
+  out.Set("cameras", cameras(env, x.cameras));
+  out.Set("status", String::New(env, nameOf(STATUS, x.status)));
+  out.Set("tTrigger", big(env, x.t_trigger));
+  out.Set("tRelease", big(env, x.t_release));
+  const Packet::EyeStrobe left = x.eyes[Packet::LANE_L];
+  const Packet::EyeStrobe right = x.eyes[Packet::LANE_R];
+  out.Set("left", decodeEye(env, left));
+  out.Set("right", decodeEye(env, right));
+  out.Set("maxLateWriteUs", Number::New(env, x.max_late_write_us));
+  return out;
 }
 
-inline Napi::Object frameResultToObject(
-    Napi::Env env, const Packet::Command::CaptureResult &result) {
-  auto object = Napi::Object::New(env);
-  object.Set("frame_id", Number::New(env, result.frame_id));
-  object.Set("t_trigger", convert(env, result.t_trigger));
-  object.Set("t_exposure", convert(env, result.t_exposure));
-  object.Set("left", mirrorPositionToArray(env, result.left));
-  object.Set("right", mirrorPositionToArray(env, result.right));
-  return object;
+Napi::Value lane(Napi::Env env, uint8_t lane) {
+  if (lane == Packet::LANE_L)
+    return String::New(env, "L");
+  if (lane == Packet::LANE_R)
+    return String::New(env, "R");
+  return env.Null();
 }
 
-using TrajectoryOp = Packet::Command::Trajectory::Op;
+Napi::Object decodeFault(Napi::Env env, const Packet::Fault &f) {
+  auto out = Object::New(env);
+  out.Set("kind", String::New(env, nameOf(FAULT, f.kind)));
+  out.Set("lane", lane(env, f.lane));
+  out.Set("count", Number::New(env, f.count));
+  out.Set("at", big(env, f.at));
+  out.Set("seq", Number::New(env, f.seq));
+  out.Set("value", Number::New(env, f.value));
+  return out;
+}
 
-inline const char *trajectoryOpName(uint8_t op) {
+Napi::Object decodeRecordHeader(Napi::Env env, const Calibration::Header &h) {
+  auto out = Object::New(env);
+  out.Set("kind", nameOrNumber(env, nameOf(RECORD_KIND, h.kind), h.kind));
+  out.Set("schema", Number::New(env, h.schema));
+  out.Set("subject",
+          nameOrNumber(env, nameOf(SUBJECT, h.subject), h.subject));
+  out.Set("length", Number::New(env, h.length));
+  out.Set("id", String::New(env, hex(h.id, sizeof(h.id))));
+  out.Set("cameraSerial", Number::New(env, h.camera_serial));
+  out.Set("crc32", Number::New(env, h.crc32));
+  return out;
+}
+
+Napi::Object decodeStore(Napi::Env env, Packet::StoreOp op,
+                         const Response &response) {
+  using Packet::StoreOp;
+  const auto *bytes = response.payload.data();
+  const size_t size = response.payload.size();
+  auto out = Object::New(env);
+  out.Set("op", String::New(env, nameOf(STORE_OP, unsigned(op))));
+  if (size < 1 || bytes[0] != uint8_t(op))
+    throw std::runtime_error("STORE reply does not echo its operation");
   switch (op) {
-  case TrajectoryOp::BEGIN:
-    return "BEGIN";
-  case TrajectoryOp::BEGIN_UNIFORM:
-    return "BEGIN_UNIFORM";
-  case TrajectoryOp::DATA_UNIFORM:
-    return "DATA_UNIFORM";
-  case TrajectoryOp::DATA:
-    return "DATA";
-  case TrajectoryOp::MARK:
-    return "MARK";
-  case TrajectoryOp::COMMIT:
-    return "COMMIT";
-  case TrajectoryOp::TRIM:
-    return "TRIM";
-  case TrajectoryOp::START:
-    return "START";
-  case TrajectoryOp::STOP:
-    return "STOP";
-  case TrajectoryOp::DELETE:
-    return "DELETE";
-  default:
-    return nullptr;
-  }
-}
-
-inline uint8_t parseTrajectoryOp(Napi::Env env, const std::string &name) {
-  for (uint8_t op = TrajectoryOp::BEGIN; op <= TrajectoryOp::TRIM; op++)
-    if (const auto *label = trajectoryOpName(op); label && name == label)
-      return op;
-  throw JS::TypeError(env, "Unknown trajectory op: " + name);
-}
-
-template <typename T> inline void appendBytes(std::vector<uint8_t> &out,
-                                              const T &value) {
-  const auto *p = reinterpret_cast<const uint8_t *>(&value);
-  out.insert(out.end(), p, p + sizeof(T));
-}
-
-// CMD_TRAJECTORY SET: op-tagged, variable size (see Packet.h). Encodes
-//   {op:"BEGIN", id, sample_count, period, step?, cubic?, left_only?, right_only?}
-//   {op:"DATA", id, first_index, samples:[{t_offset, left, right}]}  (<= 12)
-//   {op:"MARK", id, marker, t_offset, cameras?, pulse}  (no cameras = clear)
-//   {op:"START", id, t_start? (BigInt MCU µs, 0n = now), cycles? (0 = forever)}
-//   {op:"COMMIT"|"STOP"|"DELETE", id}
-// and decodes the ACK echo (the op's fixed header; DATA without samples).
-static FN(TrajectoryPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Trajectory>");
-  namespace C = Packet::Command;
-  std::vector<uint8_t> bytes;
-  if (isBufferLike(arg)) {
-    const auto view = bufferView(arg);
-    bytes.assign(view.data, view.data + view.size);
-    if (bytes.size() < sizeof(C::TrajectoryRef) ||
-        C::Trajectory::headerSize(bytes[0]) == 0 ||
-        bytes.size() < C::Trajectory::headerSize(bytes[0]))
-      JS_THROW(TypeError, "Malformed Trajectory payload", env.Undefined());
-  } else if (arg.IsObject() && !arg.IsNull()) {
-    const auto &obj = arg.As<Napi::Object>();
-    try {
-      const uint8_t op =
-          parseTrajectoryOp(env, readField<std::string>(obj, "op"));
-      const uint8_t id = readField<uint8_t>(obj, "id");
-      switch (op) {
-      case TrajectoryOp::BEGIN:
-      case TrajectoryOp::BEGIN_UNIFORM: {
-        C::TrajectoryBegin b{};
-        b.op = op;
-        b.id = id;
-        b.sample_count = readField<uint16_t>(obj, "sample_count");
-        b.period = readField<uint32_t>(obj, "period");
-        uint8_t flags = readField<uint8_t>(obj, "flags", uint8_t(0));
-        if (readField<bool>(obj, "step", false))
-          flags |= C::Trajectory::STEP;
-        if (readField<bool>(obj, "cubic", false))
-          flags |= C::Trajectory::CUBIC;
-        if (readField<bool>(obj, "left_only", false)) flags |= C::Trajectory::LEFT_ONLY;
-        if (readField<bool>(obj, "right_only", false)) flags |= C::Trajectory::RIGHT_ONLY;
-        const auto eye = flags & (C::Trajectory::LEFT_ONLY | C::Trajectory::RIGHT_ONLY);
-        if (eye != C::Trajectory::LEFT_ONLY && eye != C::Trajectory::RIGHT_ONLY)
-          throw JS::TypeError(env, "Choose exactly one trajectory eye");
-        if (flags & C::Trajectory::CUBIC) {
-          if (op != TrajectoryOp::BEGIN || (flags & C::Trajectory::STEP))
-            throw JS::TypeError(env, "Cubic trajectories require timestamped, non-step playback");
-          if (b.sample_count < 2 || b.sample_count % 2 ||
-              b.sample_count > ::Protocol::Limits::CUBIC_SAMPLES || !b.period)
-            throw JS::TypeError(env, "Invalid cubic trajectory record count or period");
-        }
-        b.flags = flags;
-        appendBytes(bytes, b);
-        break;
-      }
-      case TrajectoryOp::DATA:
-      case TrajectoryOp::DATA_UNIFORM: {
-        if (!obj.Has("samples") || !obj.Get("samples").IsArray())
-          throw JS::TypeError(env, "DATA requires a samples array");
-        const auto arr = obj.Get("samples").As<Napi::Array>();
-        if (arr.Length() == 0 || arr.Length() > (op == TrajectoryOp::DATA_UNIFORM ? C::Trajectory::UNIFORM_CHUNK_SAMPLES : C::Trajectory::CHUNK_SAMPLES))
-          throw JS::TypeError(env, "DATA chunk exceeds the format sample limit");
-        C::TrajectoryData d{};
-        d.op = op;
-        d.id = id;
-        d.first_index = readField<uint16_t>(obj, "first_index");
-        d.count = static_cast<uint8_t>(arr.Length());
-        appendBytes(bytes, d);
-        for (uint32_t i = 0; i < arr.Length(); i++) {
-          const auto s = arr.Get(i);
-          if (!s.IsObject())
-            throw JS::TypeError(env, "DATA samples must be objects");
-          const auto so = s.As<Napi::Object>();
-          if (op == TrajectoryOp::DATA_UNIFORM) {
-            C::MirrorPosition channels{};
-            assignMirrorPosition(so.Get("channels"), channels);
-            appendBytes(bytes, channels);
-            continue;
-          }
-          C::TrajectorySample sample{};
-          sample.t_offset = readField<uint32_t>(so, "t_offset");
-          assignMirrorPosition(so.Get("left"), sample.left);
-          assignMirrorPosition(so.Get("right"), sample.right);
-          appendBytes(bytes, sample);
-        }
-        break;
-      }
-      case TrajectoryOp::MARK: {
-        C::TrajectoryMark m{};
-        m.op = op;
-        m.id = id;
-        m.marker = readField<uint8_t>(obj, "marker");
-        m.t_offset = readField<uint32_t>(obj, "t_offset", uint32_t(0));
-        m.cameras =
-            obj.Has("cameras") ? parseCameraMask(obj.Get("cameras")) : 0;
-        m.pulse = readField<uint32_t>(obj, "pulse", uint32_t(0));
-        appendBytes(bytes, m);
-        break;
-      }
-      case TrajectoryOp::TRIM: {
-        C::TrajectoryTrim tr{};
-        tr.op = op;
-        tr.id = id;
-        tr.cycle = readField<uint32_t>(obj, "cycle");
-        tr.delay_ns = readField<int32_t>(obj, "delay_ns");
-        appendBytes(bytes, tr);
-        break;
-      }
-      case TrajectoryOp::START: {
-        C::TrajectoryStart st{};
-        st.op = op;
-        st.id = id;
-        st.t_start = readField<C::Timestamp>(obj, "t_start", C::Timestamp(0));
-        st.cycles = readField<uint32_t>(obj, "cycles", uint32_t(0));
-        appendBytes(bytes, st);
-        break;
-      }
-      default: { // COMMIT / STOP / DELETE
-        C::TrajectoryRef r{};
-        r.op = op;
-        r.id = id;
-        appendBytes(bytes, r);
-        break;
-      }
-      }
+  case StoreOp::List: {
+    const auto head = prefixAs<Packet::StoreListReply>(response, "STORE list");
+    if (size != sizeof(head) + head.count * sizeof(Packet::StoreEntry))
+      throw std::runtime_error("Malformed STORE list reply");
+    out.Set("revision", Number::New(env, head.revision));
+    out.Set("digest", Number::New(env, head.digest));
+    out.Set("total", Number::New(env, head.total));
+    out.Set("first", Number::New(env, head.first));
+    auto entries = Array::New(env, head.count);
+    for (uint32_t i = 0; i < head.count; i++) {
+      Packet::StoreEntry entry;
+      std::memcpy(&entry, bytes + sizeof(head) + i * sizeof(entry),
+                  sizeof(entry));
+      auto o = decodeRecordHeader(env, entry.header);
+      o.Set("status", String::New(env, nameOf(RECORD_STATUS, entry.status)));
+      entries.Set(i, o);
     }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "Argument must be an object or buffer like",
-             env.Undefined());
-  }
-  // Decode `bytes` back into the JS shape (both directions share it).
-  auto object = Napi::Object::New(env);
-  const uint8_t op = bytes[0];
-  object.Set("op", String::New(env, trajectoryOpName(op)));
-  object.Set("id", Number::New(env, bytes[1]));
-  auto read = [&](auto &out) {
-    std::memcpy(&out, bytes.data(), sizeof(out));
-  };
-  switch (op) {
-  case TrajectoryOp::BEGIN:
-  case TrajectoryOp::BEGIN_UNIFORM: {
-    C::TrajectoryBegin b;
-    read(b);
-    object.Set("sample_count", Number::New(env, b.sample_count));
-    object.Set("period", Number::New(env, b.period));
-    object.Set("flags", Number::New(env, b.flags));
-    object.Set("left_only", Napi::Boolean::New(env, b.flags & C::Trajectory::LEFT_ONLY));
-    object.Set("right_only", Napi::Boolean::New(env, b.flags & C::Trajectory::RIGHT_ONLY));
-    object.Set("step",
-               Napi::Boolean::New(env, b.flags & C::Trajectory::STEP));
-    object.Set("cubic",
-               Napi::Boolean::New(env, b.flags & C::Trajectory::CUBIC));
-    break;
-  }
-  case TrajectoryOp::DATA:
-  case TrajectoryOp::DATA_UNIFORM: {
-    C::TrajectoryData d;
-    read(d);
-    object.Set("first_index", Number::New(env, d.first_index));
-    auto samples = Napi::Array::New(env);
-    const bool uniform = op == TrajectoryOp::DATA_UNIFORM;
-    const size_t stride = uniform ? sizeof(C::MirrorPosition) : sizeof(C::TrajectorySample);
-    const size_t have = (bytes.size() - sizeof(d)) / stride;
-    // ACKs echo only the header; uploads must have the exact declared body.
-    if (bytes.size() != sizeof(d) && bytes.size() != sizeof(d) + size_t(d.count) * stride)
-      JS_THROW(TypeError, "Malformed Trajectory DATA length", env.Undefined());
-    for (size_t i = 0; i < have && i < d.count; i++) {
-      if (uniform) {
-        C::MirrorPosition position;
-        std::memcpy(&position, bytes.data() + sizeof(d) + i * stride, stride);
-        auto so = Napi::Object::New(env);
-        so.Set("channels", mirrorPositionToArray(env, position));
-        samples.Set(static_cast<uint32_t>(i), so);
-        continue;
-      }
-      C::TrajectorySample s;
-      std::memcpy(&s, bytes.data() + sizeof(d) + i * sizeof(s), sizeof(s));
-      auto so = Napi::Object::New(env);
-      so.Set("t_offset", Number::New(env, s.t_offset));
-      so.Set("left", mirrorPositionToArray(env, s.left));
-      so.Set("right", mirrorPositionToArray(env, s.right));
-      samples.Set(static_cast<uint32_t>(i), so);
-    }
-    object.Set("count", Number::New(env, d.count));
-    object.Set("samples", samples);
-    break;
-  }
-  case TrajectoryOp::MARK: {
-    C::TrajectoryMark m;
-    read(m);
-    object.Set("marker", Number::New(env, m.marker));
-    object.Set("t_offset", Number::New(env, m.t_offset));
-    object.Set("cameras", cameraMaskToArray(env, m.cameras));
-    object.Set("pulse", Number::New(env, m.pulse));
-    break;
-  }
-  case TrajectoryOp::TRIM: {
-    C::TrajectoryTrim tr;
-    read(tr);
-    object.Set("cycle", Number::New(env, tr.cycle));
-    object.Set("delay_ns", Number::New(env, tr.delay_ns));
-    break;
-  }
-  case TrajectoryOp::START: {
-    C::TrajectoryStart st;
-    read(st);
-    object.Set("t_start", convert(env, st.t_start));
-    object.Set("cycles", Number::New(env, st.cycles));
-    break;
-  }
-  default:
-    break;
-  }
-  return inject(info, object, bytes.data(), bytes.size());
-}
-
-inline const char *trajectoryStatusName(uint8_t status) {
-  using S = Packet::Command::TrajectoryFrame;
-  switch (status) {
-  case S::OK:
-    return "OK";
-  case S::STROBE_TIMEOUT:
-    return "STROBE_TIMEOUT";
-  case S::BUSY:
-    return "BUSY";
-  case S::CANCELLED:
-    return "CANCELLED";
-  case S::ENDED:
-    return "ENDED";
-  default:
-    return "UNKNOWN";
-  }
-}
-
-// SYN CMD_TRAJECTORY push payload (decode-only; register with
-// Device.onPush(Protocol.Command.TrajectoryFrame, cb)). Timestamps are BigInt
-// MCU µs; `marker` is null for the run-level ENDED / CANCELLED pushes.
-static FN(TrajectoryFramePacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<TrajectoryFrame>");
-  Packet::Command::TrajectoryFrame frame{};
-  if (isBufferLike(arg)) {
-    try {
-      bufferView(arg) >> frame;
-    }
-    JS_EXCEPT(env.Undefined())
-  } else {
-    JS_THROW(TypeError, "TrajectoryFrame decodes a buffer like payload only",
-             env.Undefined());
-  }
-  auto object = Napi::Object::New(env);
-  object.Set("id", Number::New(env, frame.id));
-  if (frame.marker == Packet::Command::TrajectoryFrame::NO_MARKER)
-    object.Set("marker", env.Null());
-  else
-    object.Set("marker", Number::New(env, frame.marker));
-  object.Set("cycle", Number::New(env, frame.cycle));
-  object.Set("status", String::New(env, trajectoryStatusName(frame.status)));
-  object.Set("result", frameResultToObject(env, frame.result));
-  return inject(info, object, frame);
-}
-
-// Visit commands, acknowledgements and events share the trajectory property.
-// The host codec owns the packed layout and checksums.
-static FN(VisitPacket) {
-  EXPECT_EXACTLY_ONE_ARGUMENT("Packet<Visit>");
-  if (!arg.IsArrayBuffer() || !arg.As<Napi::ArrayBuffer>().ByteLength())
-    JS_THROW(TypeError, "Visit requires a nonempty ArrayBuffer", env.Undefined());
-  return arg;
-}
-
-static Napi::Object Init(Napi::Env env) {
-  auto obj = Napi::Object::New(env);
-  obj.Set("Pose", factory<Property::CMD_POSE, PosePacket>(env, "Command::Pose"));
-  obj.Set("Capture", factory<Property::CMD_CAPTURE, CapturePacket>(env, "Command::Capture"));
-  auto frameAccepted = factory<Property::CMD_CAPTURE, CaptureAcceptedPacket>(
-      env, "Command::CaptureAccepted");
-  auto frameResult = factory<Property::CMD_CAPTURE, CaptureResultPacket>(
-      env, "Command::CaptureResult");
-  obj.Set("CaptureAccepted", frameAccepted);
-  obj.Set("CaptureResult", frameResult);
-  obj.Set("Trajectory", factory<Property::CMD_TRAJECTORY, TrajectoryPacket>(
-                            env, "Command::Trajectory"));
-  obj.Set("Visit", factory<Property::CMD_TRAJECTORY, VisitPacket>(
-                       env, "Command::Visit"));
-  obj.Set("TrajectoryFrame",
-          factory<Property::CMD_TRAJECTORY, TrajectoryFramePacket>(
-              env, "Command::TrajectoryFrame"));
-  // DeviceObject::send substitutes these for CMD_CAPTURE's ACK/FIN decode,
-  // because its response shapes differ
-  // from the request shape.
-  frameAcceptedFactory.get(env) = Napi::Persistent(frameAccepted);
-  frameResultFactory.get(env) = Napi::Persistent(frameResult);
-  obj.Freeze();
-  return obj;
-};
-}; // namespace Command
-
-#include "VisitCodec.h"
-
-static bool isTwoPhase(Property property) {
-  return property == Property::CMD_CAPTURE;
-}
-
-class PendingRequest : public Shared<PendingRequest> {
-public:
-  const Napi::Env env;
-
-private:
-  bool accepted_settled = false;
-  bool completed_settled = false;
-  Dispatcher::Future completed_future = {env};
-  // Only constructed for two-phase requests (see isTwoPhase) — never
-  // resolving/rejecting an unused Future avoids both the extra uv uv_async
-  // ref-count churn and (more importantly) an unhandled-rejection warning
-  // for single-phase requests, which have no use for it.
-  std::optional<Dispatcher::Future> accepted_future;
-
-public:
-  const uint16_t sequence;
-  const Property property;
-  const bool two_phase;
-  // ACK-RTT sample (serial-rate-governor.md Part 1): send time (steady ns) +
-  // a first-response latch (rx thread only — single reader thread).
-  int64_t sentNs = 0;
-  bool rttRecorded = false;
-  // Decodes the ACK payload; for everything except CMD_CAPTURE this is the
-  // same function as fin_factory (the request shape IS the response shape —
-  // see Command::ActuatePacket/MirrorStreamPacket). CMD_CAPTURE's ACK
-  // (CaptureAccepted) and FIN (CaptureResult) shapes differ, so DeviceObject::
-  // send supplies two distinct factories for it.
-  Napi::Reference<Napi::Function> ack_factory;
-  Napi::Reference<Napi::Function> fin_factory;
-
-  PendingRequest(Napi::Env env, uint16_t sequence, Property property,
-                 bool two_phase,
-                 Napi::Function ackFn, Napi::Function finFn)
-      : env(env), sequence(sequence), property(property), two_phase(two_phase),
-        ack_factory(Napi::Persistent(ackFn)),
-        fin_factory(Napi::Persistent(finFn)) {
-    if (two_phase)
-      accepted_future.emplace(env);
-  }
-
-  // No JS calls from the destructor. Env cleanup can drop queued tasks
-  // without a handle scope. The live response, timeout and close paths settle
-  // the promises explicitly. Mark a deferred consumed BEFORE entering N-API:
-  // even a failed resolve can consume it, so never retry it as a rejection.
-  // ACK: for single-phase properties this IS the terminal resolution
-  // (matches the pre-v2 behavior exactly); for two-phase properties it only
-  // resolves `.accepted` — the entry stays pending for FIN.
-  inline void ResolveAck(Napi::Value value) {
-    bool &settled = two_phase ? accepted_settled : completed_settled;
-    if (settled)
-      return; // duplicate ACK while waiting for FIN
-    const char *phase = two_phase ? "accepted" : "completed";
-    try {
-      auto decoded =
-          ack_factory.IsEmpty() ? value : ack_factory.Value().Call({value});
-      settled = true;
-      (two_phase ? *accepted_future : completed_future).Resolve(decoded);
-      VERBOSE("trace resolve seq=%u phase=%s ok", sequence, phase);
-    } catch (const Napi::Error &e) {
-      ERROR("trace resolve seq=%u phase=%s FAILED: %s", sequence, phase,
-            e.Message().c_str());
-      Reject(e.Value());
-    } catch (const std::exception &e) {
-      ERROR("trace resolve seq=%u phase=%s FAILED: %s", sequence, phase,
-            e.what());
-      Reject(Napi::Error::New(env, e.what()).Value());
-    } catch (...) {
-      ERROR("trace resolve seq=%u phase=%s FAILED: unknown error", sequence,
-            phase);
-      Reject(Napi::Error::New(env, "Unknown response decode/resolve error")
-                 .Value());
-    }
-  }
-  // FIN: only ever sent for two-phase properties.
-  inline void ResolveFin(Napi::Value value) {
-    if (completed_settled)
-      return; // e.g. ACK decoding already rejected both phases
-    try {
-      auto decoded =
-          fin_factory.IsEmpty() ? value : fin_factory.Value().Call({value});
-      completed_settled = true;
-      completed_future.Resolve(decoded);
-      // A missing ACK used to time out when the retired request was dropped.
-      if (two_phase && !accepted_settled)
-        Reject(Napi::Error::New(env, "Request timeout").Value());
-      VERBOSE("trace resolve seq=%u phase=completed ok", sequence);
-    } catch (const Napi::Error &e) {
-      ERROR("trace resolve seq=%u phase=completed FAILED: %s", sequence,
-            e.Message().c_str());
-      Reject(e.Value());
-    } catch (const std::exception &e) {
-      ERROR("trace resolve seq=%u phase=completed FAILED: %s", sequence,
-            e.what());
-      Reject(Napi::Error::New(env, e.what()).Value());
-    } catch (...) {
-      ERROR("trace resolve seq=%u phase=completed FAILED: unknown error",
-            sequence);
-      Reject(Napi::Error::New(env, "Unknown response decode/resolve error")
-                 .Value());
-    }
-  }
-  // Rejects whichever phase(s) are still outstanding (REJ is terminal at
-  // either phase).
-  inline void Reject(Napi::Value reason) {
-    if (two_phase && !accepted_settled) {
-      accepted_settled = true;
-      accepted_future->Reject(reason);
-    }
-    if (!completed_settled) {
-      completed_settled = true;
-      completed_future.Reject(reason);
-    }
-  }
-  inline Napi::Promise CompletedPromise() { return completed_future.Promise(); }
-  inline Napi::Promise AcceptedPromise() { return accepted_future->Promise(); }
-};
-
-// Shared serial WRITE seam (native-compose-controller.md): the fd + ONE write
-// mutex shared between the DeviceObject (NAPI thread: send / fireAndForget /
-// destroy) and native mirror sinks (port-link delivery threads). Every
-// ::write on the fd holds `mtx`, so frames from the two writers can never
-// interleave. `open` flips false in DeviceObject::destroy BEFORE the fd
-// closes — a sink write after disconnect is a counted no-op, never a race.
-//
-// PIPELINING (spec: docs/spec/controller/serial-protocol.md#pipelining): `mtx` is held
-// for ONE non-blocking ::write (plus any tail flush) and NEVER across a wait
-// for a response. A request's wait is its own PendingRequest future, matched
-// by seq on the rx thread — any number of requests may be in flight, and a
-// seq-0 stream UPDATE never queues behind an unanswered request.
-struct SerialWriteSeam : Shared<SerialWriteSeam> {
-  explicit SerialWriteSeam(SerialDescriptor fd) : fd(fd) {}
-  const SerialDescriptor fd;
-  std::mutex mtx;
-  std::atomic<bool> open{true};
-  COBS::TX tx; // guarded by mtx
-  // Every packet that reached the wire (requests, fire-and-forget, sinks).
-  std::atomic<uint64_t> txBytes{0};
-  std::atomic<uint64_t> txPackets{0};
-
-  // ---- Part 1 pressure instrumentation (serial-rate-governor.md) ----------
-  // EAGAIN / short-write events on the O_NONBLOCK fd — each is a discrete
-  // overflow event (the governor's hard backoff signal).
-  std::atomic<uint64_t> txSoftFail{0};
-  std::atomic<uint32_t> outqHighWater{0};
-  std::atomic<bool> outqSupported{true};
-  // Fairness reserve: send times (steady ns) of the OLDEST and NEWEST pending
-  // requests (0 = none) + count — maintained by DeviceObject's send/rx paths.
-  // BOTH ends are tracked so a zombie entry (a request that never resolved —
-  // the pending map is only swept on resolution) outside the defer window
-  // can't mask a FRESH request inside it, and vice versa.
-  std::atomic<int64_t> oldestPendingNs{0};
-  std::atomic<int64_t> newestPendingNs{0};
-  std::atomic<uint32_t> pendingCount{0};
-  // Governor mirror (written by the active MirrorSink's evaluation, read by
-  // Device.stats → controller telemetry → the profiler "Serial pressure"
-  // block — every new stat here surfaces in the profiler).
-  std::atomic<double> govEffectiveRateHz{0};
-  std::atomic<double> govCeilingHz{0};
-  std::atomic<int> govState{-1}; // -1 none/off, 0 steady, 1 seeking, 2 backoff
-
-  // TEST overrides (core/test/46 — deterministic pressure scripting).
-  std::atomic<int32_t> testOutqOverride{-1}; // <0 = disabled
-
-  // ACK-RTT rolling window (rx thread writes; probes copy) + the connect-time
-  // baseline (median of the first samples) the inflation gate compares against.
-  static constexpr size_t kRttWindow = 128;
-  static constexpr size_t kRttBaselineSamples = 8;
-  std::mutex rttMtx;
-  double rttRing[kRttWindow] = {};
-  size_t rttHead = 0, rttCount = 0;
-  double rttBaselineP50 = 0;
-  std::vector<double> rttFirst;
-
-  void recordRtt(double ms) {
-    std::scoped_lock lk(rttMtx);
-    rttRing[rttHead] = ms;
-    rttHead = (rttHead + 1) % kRttWindow;
-    if (rttCount < kRttWindow)
-      rttCount++;
-    if (rttBaselineP50 <= 0) {
-      rttFirst.push_back(ms);
-      if (rttFirst.size() >= kRttBaselineSamples) {
-        auto v = rttFirst;
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        rttBaselineP50 = v[v.size() / 2];
-        rttFirst.clear();
-        rttFirst.shrink_to_fit();
-      }
-    }
-  }
-
-  struct RttStats {
-    double p50 = 0, p95 = 0, max = 0, baselineP50 = 0;
-    uint64_t count = 0;
-  };
-  RttStats rttStats() {
-    RttStats out;
-    std::vector<double> v;
-    {
-      std::scoped_lock lk(rttMtx);
-      out.count = rttCount;
-      out.baselineP50 = rttBaselineP50;
-      if (rttCount == 0)
-        return out;
-      v.assign(rttRing, rttRing + rttCount);
-    }
-    std::sort(v.begin(), v.end());
-    out.p50 = v[v.size() / 2];
-    out.p95 = v[std::min(v.size() - 1, (v.size() * 95) / 100)];
-    out.max = v.back();
+    out.Set("entries", entries);
     return out;
   }
-
-  /** Kernel tty output-queue depth (TIOCOUTQ — where CDC-ACM NAK
-   *  backpressure materializes). Platform-guarded; degrades to 0 with
-   *  `outqSupported=false` rather than failing. Test override wins. */
-  int readOutq() {
-    const int32_t t = testOutqOverride.load(std::memory_order_acquire);
-    if (t >= 0) {
-      noteOutq(static_cast<uint32_t>(t));
-      return t;
-    }
-#ifdef _WIN32
-    // A native sink can retain the seam after Device.destroy released the
-    // transport. Serialize probes with teardown and never touch retired state.
-    std::scoped_lock lk(mtx);
-    if (!open.load(std::memory_order_acquire)) {
-      outqSupported.store(false, std::memory_order_release);
-      return 0;
-    }
-    const int q = SerialOutq(fd);
-    if (q >= 0) {
-      noteOutq(static_cast<uint32_t>(q));
-      return q;
-    }
-    outqSupported.store(false, std::memory_order_release);
-#elif defined(TIOCOUTQ)
-    int q = 0;
-    if (::ioctl(fd, TIOCOUTQ, &q) == 0) {
-      noteOutq(static_cast<uint32_t>(q < 0 ? 0 : q));
-      return q < 0 ? 0 : q;
-    }
-    outqSupported.store(false, std::memory_order_release);
-#else
-    outqSupported.store(false, std::memory_order_release);
-#endif
-    return 0;
+  case StoreOp::Read: {
+    const auto head = prefixAs<Packet::StoreReadReply>(response, "STORE read");
+    if (size != sizeof(head) + head.count)
+      throw std::runtime_error("Malformed STORE read reply");
+    out.Set("revision", Number::New(env, head.revision));
+    out.Set("index", Number::New(env, head.index));
+    out.Set("offset", Number::New(env, head.offset));
+    out.Set("total", Number::New(env, head.total));
+    auto data = ArrayBuffer::New(env, head.count);
+    if (head.count)
+      std::memcpy(data.Data(), bytes + sizeof(head), head.count);
+    out.Set("bytes", data);
+    return out;
   }
-  void noteOutq(uint32_t q) {
-    uint32_t hw = outqHighWater.load(std::memory_order_relaxed);
-    while (q > hw &&
-           !outqHighWater.compare_exchange_weak(hw, q, std::memory_order_relaxed))
-      ;
+  case StoreOp::Write: {
+    const auto head = prefixAs<Packet::StoreWrite>(response, "STORE write");
+    if (size != sizeof(head))
+      throw std::runtime_error("Malformed STORE write reply");
+    out.Set("offset", Number::New(env, head.offset));
+    out.Set("count", Number::New(env, head.count));
+    return out;
   }
-
-  // ---- framing-safe writes --------------------------------------------------
-  // The fd is O_NONBLOCK: a PARTIAL ::write would leave a truncated COBS
-  // frame on the wire — the next frame's bytes then concatenate into it and
-  // BOTH are lost to the checksum (silent 2-packet corruption). Every writer
-  // goes through send(): a short write saves the unwritten REMAINDER in
-  // the TX tail, and every later write attempt flushes that tail FIRST — the
-  // in-flight frame always COMPLETES (framing integrity) before any new frame
-  // starts. Every EAGAIN/short-write bumps `txSoftFail`. Never blocks: a
-  // caller (JS thread, link delivery thread) never waits for the fd to drain.
-  //
-  // Two policies decide what happens when the kernel queue is full:
-  //   - LatestWins (seq-0 fire-and-forget, stream UPDATEs): a frame that
-  //     cannot even start is DROPPED whole — the next tick carries a fresher
-  //     pose, and the drop is the governor's backoff signal.
-  //   - Reliable (ACK-backed requests): the WHOLE frame is appended to the
-  //     tail (bounded by kTailCap) instead of failing the request. The rx
-  //     thread polls POLLOUT while the tail is non-empty and drains it, so a
-  //     queued request completes even if nothing else is ever written (before
-  //     this, a tailed remainder only flushed on the NEXT write attempt — a
-  //     lone request could sit half-written until its 30 s sweep). Wire order
-  //     stays FIFO: a LatestWins frame never overtakes a queued request.
-  enum class Policy { LatestWins, Reliable };
-  static constexpr size_t kTailCap = 256 * 1024; // bytes of queued requests
-  std::vector<uint8_t> tail_; // unwritten bytes, whole frames after the first (mtx)
-  size_t tailHead_ = 0;       // flushed prefix of tail_ (mtx)
-  bool tailHardError_ = false; // last flush failed with a non-EAGAIN errno (mtx)
-  // Unflushed tail bytes — read lock-free by the rx thread's POLLOUT decision
-  // and Device.stats (`txQueuedBytes`).
-  std::atomic<size_t> tailBytes{0};
-
-  static bool transient(int err) {
-    return err == EAGAIN || err == EWOULDBLOCK || err == EINTR;
+  default: {
+    const auto ack = prefixAs<Packet::StoreAck>(response, "STORE");
+    if (size != sizeof(ack))
+      throw std::runtime_error("Malformed STORE reply");
+    out.Set("revision", Number::New(env, ack.revision));
+    out.Set("digest", Number::New(env, ack.digest));
+    return out;
   }
-  void publishTailLocked() {
-    tailBytes.store(tail_.size() - tailHead_, std::memory_order_release);
   }
+}
 
-  /** Flush the pending tail (mtx held). True = tail empty. */
-  bool flushTailLocked() {
-#ifdef _WIN32
-    SerialProgress(fd);
-#endif
-    while (tailHead_ < tail_.size()) {
-      const std::ptrdiff_t n =
-          SerialWrite(fd, tail_.data() + tailHead_, tail_.size() - tailHead_);
-      if (n <= 0) {
-        tailHardError_ = n < 0 && !transient(errno);
-        publishTailLocked();
-        return false; // EAGAIN / error — retry on the next attempt / POLLOUT
-      }
-      tailHead_ += static_cast<size_t>(n);
-    }
-    tail_.clear();
-    tailHead_ = 0;
-    tailHardError_ = false;
-    publishTailLocked();
-    return true;
+Napi::Object decodeBindReply(Napi::Env env, const Packet::BindReply &r) {
+  auto out = Object::New(env);
+  auto results = Array::New(env, Calibration::ROLES);
+  for (uint32_t i = 0; i < Calibration::ROLES; i++)
+    results.Set(i, String::New(env, nameOf(BIND_RESULT, r.results[i])));
+  out.Set("results", results);
+  out.Set("reassigned", Number::New(env, r.reassigned));
+  out.Set("revision", Number::New(env, r.revision));
+  return out;
+}
+
+Napi::Value errorOf(Napi::Env env, const Response &response) {
+  if (response.failure != Failure::Rejected)
+    return Napi::Error::New(env, response.reason).Value();
+  const auto code = static_cast<unsigned>(response.status);
+  auto error = Napi::Error::New(
+                   env, response.reason.empty() ? nameOf(STATUS, code)
+                                                : response.reason)
+                   .Value();
+  error.Set("code", Number::New(env, code));
+  error.Set("status", String::New(env, nameOf(STATUS, code)));
+  return error;
+}
+
+// ---- JS bridge --------------------------------------------------------------
+
+using Decoder = std::function<Napi::Value(Napi::Env, const Response &)>;
+
+// JS-side state shared with link callbacks. The references are touched on
+// the JS thread only. After env cleanup starts (`live` false), completions
+// park their futures for destroy() instead of dispatching.
+struct Bridge : Shared<Bridge> {
+  explicit Bridge(Napi::Env env) : env(env) {}
+  const Napi::Env env;
+  std::mutex mtx;
+  bool live = true;
+  std::vector<Dispatcher::Future::Ptr> orphans;
+  Napi::FunctionReference onState, onExposure, onFault, onLog, onClosed;
+
+  void reset() {
+    onState.Reset();
+    onExposure.Reset();
+    onFault.Reset();
+    onLog.Reset();
+    onClosed.Reset();
   }
-
-  enum class WriteResult { Written, Queued, Dropped, Closed, Unencodable };
-
-  /** Encode, write and count one packet under one lock. `Written` = fully on
-   *  the wire; `Queued` = (partially) tailed — WILL complete, framing intact;
-   *  `Dropped` = frame never started (no corruption; a Reliable frame only
-   *  drops on a hard fd error or past kTailCap). */
-  WriteResult send(Protocol::RawPacket &packet, Policy policy) {
-    std::scoped_lock lk(mtx);
-    if (!open.load(std::memory_order_acquire))
-      return WriteResult::Closed;
-    if (!tx.encode(packet.finalize()))
-      return WriteResult::Unencodable;
-    const auto r = writeLocked(tx.data(), tx.size(), policy);
-    if (r == WriteResult::Written || r == WriteResult::Queued) {
-      txBytes.fetch_add(tx.size(), std::memory_order_relaxed);
-      txPackets.fetch_add(1, std::memory_order_relaxed);
-    }
-    return r;
-  }
-
-  /** Write one complete COBS frame (mtx held). */
-  WriteResult writeLocked(const uint8_t *data, size_t len, Policy policy) {
-    auto enqueue = [&](size_t from) {
-      tail_.insert(tail_.end(), data + from, data + len);
-      publishTailLocked();
-      return WriteResult::Queued;
-    };
-    if (!flushTailLocked()) {
-      txSoftFail.fetch_add(1, std::memory_order_relaxed);
-      if (policy == Policy::Reliable && !tailHardError_ &&
-          (tail_.size() - tailHead_) + len <= kTailCap)
-        return enqueue(0); // FIFO behind the stuck tail
-      return WriteResult::Dropped; // old frame still stuck — coalesce this one
-    }
-    const std::ptrdiff_t n = SerialWrite(fd, data, len);
-    if (n == static_cast<std::ptrdiff_t>(len)) return WriteResult::Written;
-    if (n <= 0) {
-      txSoftFail.fetch_add(1, std::memory_order_relaxed);
-      if (policy == Policy::Reliable && (n == 0 || transient(errno)) &&
-          len <= kTailCap)
-        return enqueue(0);
-      return WriteResult::Dropped; // frame never started — framing intact
-    }
-    // Partial: tail the remainder so the frame completes (next write / POLLOUT).
-    txSoftFail.fetch_add(1, std::memory_order_relaxed);
-    return enqueue(static_cast<size_t>(n));
-  }
-
-  /** rx-thread drain hook: flush the tail once poll() reports POLLOUT. */
-  void drainTail() {
-    std::scoped_lock lk(mtx);
-    if (open.load(std::memory_order_acquire))
-      (void)flushTailLocked();
-  }
-
-  // One CMD_POSE (seq 0, fire-and-forget). Returns false when the
-  // seam is closed or the frame was dropped (counted).
-  bool writePose(const uint16_t chL[4],
-                         const uint16_t chR[4]) {
-    ::Packet::Command::Pose cmd{};
-    for (int i = 0; i < 4; i++) {
-      cmd.left.ch[i] = chL[i];
-      cmd.right.ch[i] = chR[i];
-    }
-    Protocol::RawPacket packet(Method::SET, Property::CMD_POSE, 0);
-    packet.setData(reinterpret_cast<const uint8_t *>(&cmd), sizeof(cmd));
-    const WriteResult r = send(packet, Policy::LatestWins);
-    return r == WriteResult::Written || r == WriteResult::Queued;
-  }
-
-  /** Last write before the fd closes (mtx held, seam already closed): finish
-   *  or abandon the queued tail, then write `packet` and drain, all bounded.
-   *  An abandoned partial frame is terminated first so `packet` survives. */
-  bool writeFinalLocked(Protocol::RawPacket &packet) {
-    using clock = std::chrono::steady_clock;
-    const auto flushDeadline = clock::now() + std::chrono::milliseconds(50);
-    while (!flushTailLocked() && !tailHardError_ && clock::now() < flushDeadline)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    std::vector<uint8_t> frame;
-    if (tailHead_ < tail_.size())
-      frame.push_back(0);
-    if (!tx.encode(packet.finalize()))
-      return false;
-    frame.insert(frame.end(), tx.data(), tx.data() + tx.size());
-    const auto deadline = clock::now() + std::chrono::milliseconds(100);
-    size_t written = 0;
-    do {
-      const std::ptrdiff_t n =
-          SerialWrite(fd, frame.data() + written, frame.size() - written);
-      if (n > 0) {
-        written += static_cast<size_t>(n);
-        continue;
-      }
-      if (n < 0 && !transient(errno))
-        return false;
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    } while (written < frame.size() && clock::now() < deadline);
-    return written == frame.size() && SerialDrain(fd, 50);
-  }
-
-  void close() { open.store(false, std::memory_order_release); }
 };
+
+void settle(Napi::Env env, Dispatcher::Future &future, const Decoder &decode,
+            const Response &response) {
+  bool ok = response.ok();
+  Napi::Value value;
+  try {
+    value = ok ? decode(env, response) : errorOf(env, response);
+  } catch (const Napi::Error &e) {
+    ok = false;
+    value = e.Value();
+  } catch (const std::exception &e) {
+    ok = false;
+    value = Napi::Error::New(env, e.what()).Value();
+  }
+  try {
+    if (ok)
+      future.Resolve(value);
+    else
+      future.Reject(value);
+  } catch (const std::exception &e) {
+    ERROR("Controller request settle failed: %s", e.what());
+  }
+}
+
+Controller::Completion completion(Bridge::Ptr bridge,
+                                  Dispatcher::Future::Ptr future,
+                                  Decoder decode) {
+  return [bridge = std::move(bridge), future = std::move(future),
+          decode = std::move(decode)](Response &&response) mutable {
+    auto pending = std::move(future);
+    {
+      std::scoped_lock lk(bridge->mtx);
+      if (!bridge->live) {
+        bridge->orphans.push_back(std::move(pending));
+        return;
+      }
+    }
+    Dispatcher::tryDispatch(
+        bridge->env, [pending = std::move(pending), decode = std::move(decode),
+                      response = std::move(response)](Napi::Env env) {
+          settle(env, *pending, decode, response);
+        });
+  };
+}
+
+template <typename Make>
+void forward(const Bridge::Ptr &bridge, Napi::FunctionReference Bridge::*slot,
+             Make make, bool once = false) {
+  {
+    std::scoped_lock lk(bridge->mtx);
+    if (!bridge->live)
+      return;
+  }
+  Dispatcher::tryDispatch(bridge->env, [bridge, slot, once,
+                                        make = std::move(make)](
+                                           Napi::Env env) {
+    auto &ref = (*bridge).*slot;
+    if (ref.IsEmpty())
+      return;
+    try {
+      auto callback = ref.Value();
+      if (once)
+        ref.Reset();
+      callback.Call({make(env)});
+    } catch (const Napi::Error &e) {
+      ERROR("Controller push handler failed: %s", e.Message().c_str());
+    } catch (const std::exception &e) {
+      ERROR("Controller push handler failed: %s", e.what());
+    }
+  });
+}
+
+uint32_t u32(const Napi::Value &value, const char *what) {
+  if (!value.IsNumber())
+    throw std::invalid_argument(std::string(what) + " must be a number");
+  const double v = value.As<Number>().DoubleValue();
+  if (!(v >= 0 && v <= 0xFFFFFFFFu) || v != std::floor(v))
+    throw std::invalid_argument(std::string(what) +
+                                " must be an integer in 0..2^32-1");
+  return static_cast<uint32_t>(v);
+}
+
+Isolated<Napi::FunctionReference> deviceConstructor;
+
+} // namespace
 
 class DeviceObject : public ObjectWrap<DeviceObject> {
 public:
   static Function Init(Napi::Env env) {
-    return DefineClass(env, "Protocol",
-                       {
-                           INSTANCE_GETTER(DeviceObject, connected),     //
-                           INSTANCE_GETTER(DeviceObject, stats),         //
-                           INSTANCE_METHOD(DeviceObject, get),           //
-                           INSTANCE_METHOD(DeviceObject, set),           //
-                           INSTANCE_METHOD(DeviceObject, fireAndForget), //
-                           INSTANCE_METHOD(DeviceObject, verifyVersion), //
-                           INSTANCE_METHOD(DeviceObject, onPush),        //
-                           INSTANCE_METHOD(DeviceObject, onClosed),      //
-                           INSTANCE_METHOD(DeviceObject, __testPressure), //
-                           INSTANCE_METHOD(DeviceObject, release),       //
-                       });
+    auto cls = DefineClass(env, "Device",
+                           {
+                               INSTANCE_GETTER(DeviceObject, connected),
+                               INSTANCE_GETTER(DeviceObject, stats),
+                               INSTANCE_METHOD(DeviceObject, verifyVersion),
+                               INSTANCE_METHOD(DeviceObject, state),
+                               INSTANCE_METHOD(DeviceObject, enable),
+                               INSTANCE_METHOD(DeviceObject, disable),
+                               INSTANCE_METHOD(DeviceObject, setBias),
+                               INSTANCE_METHOD(DeviceObject, setLogLevel),
+                               INSTANCE_METHOD(DeviceObject, store),
+                               INSTANCE_METHOD(DeviceObject, bind),
+                               INSTANCE_METHOD(DeviceObject, onState),
+                               INSTANCE_METHOD(DeviceObject, onExposure),
+                               INSTANCE_METHOD(DeviceObject, onFault),
+                               INSTANCE_METHOD(DeviceObject, onLog),
+                               INSTANCE_METHOD(DeviceObject, onClosed),
+                               INSTANCE_METHOD(DeviceObject, close),
+                           });
+    deviceConstructor.get(env) = Napi::Persistent(cls);
+    return cls;
   }
 
   DeviceObject(const CallbackInfo &info)
-      : ObjectWrap<DeviceObject>(info), env(info.Env()), fd(SerialOpen(info)),
-        seam_(SerialWriteSeam::create(fd)), rx(),
-        rx_thread(&DeviceObject::rxLoop, this) {}
-
-  /** The shared write seam (fd + write mutex) native mirror sinks attach to. */
-  SerialWriteSeam::Ptr writeSeam() const { return seam_; }
-
-  static int64_t seamSteadyNs() {
-    using namespace std::chrono;
-    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
-        .count();
-  }
-
-  /** Recompute the fairness-reserve view of the pending map (oldest send time
-   *  + count) into the seam atomics. Called after every pending add/retire —
-   *  the map is tiny (in-flight requests), the scan is O(n). */
-  void notePendingChanged() {
-    auto p = pending.ref();
-    int64_t oldest = 0, newest = 0;
-    uint32_t n = 0;
-    for (const auto &[seq, pr] : *p) {
-      (void)seq;
-      n++;
-      if (pr->sentNs > 0 && (oldest == 0 || pr->sentNs < oldest))
-        oldest = pr->sentNs;
-      if (pr->sentNs > newest)
-        newest = pr->sentNs;
-    }
-    seam_->pendingCount.store(n, std::memory_order_release);
-    seam_->oldestPendingNs.store(oldest, std::memory_order_release);
-    seam_->newestPendingNs.store(newest, std::memory_order_release);
-  }
-
-  ~DeviceObject() {
-    Cleanup::remove(env, cleanup_hook);
-    destroy();
-  }
-
-  void destroy(bool cleanup = false) noexcept {
-    if (flag_term)
+      : ObjectWrap<DeviceObject>(info), env_(info.Env()),
+        bridge_(Bridge::create(info.Env())) {
+    const auto fd = SerialOpen(info);
+    if (fd < 0)
       return;
-    // Close the write seam FIRST: any native mirror sink still piped in stops
-    // writing before the fd goes away (the quiesce/disconnect invariant).
-    // Holding the mutex for our own disable write serializes against an
-    // in-flight sink write.
-    seam_->close();
-    if (fd >= 0) {
-      Protocol::RawPacket packet(Method::SET, Property::SYS_ENABLE, 0);
-      uint8_t enable = 0;
-      packet.setData(&enable, sizeof(enable));
-      std::scoped_lock lk(seam_->mtx);
-      if (!seam_->writeFinalLocked(packet))
-        WARN("Serial disable command did not drain before the shutdown "
-             "deadline");
-    }
-    flag_term = true;
-#ifdef _WIN32
-    if (fd >= 0) SerialCancel(fd);
-#endif
-    if (rx_thread.joinable())
-      rx_thread.join();
-    // No more producers. Suppress queued pushes, and retire unanswered
-    // requests after previously enqueued ACKs. Never enter JS from an env
-    // cleanup hook or a Device finalizer.
-    push_->handlers.clear();
-    push_->closed.Reset();
-    Map<uint16_t, PendingRequest::Ptr> abandoned;
-    pending.ref()->swap(abandoned);
-    notePendingChanged();
-    if (!cleanup && !abandoned.empty()) {
-      Dispatcher::dispatch(env, [requests = std::move(abandoned)](Napi::Env env) {
-        auto reason = Napi::Error::New(env, "serial port closed").Value();
-        for (const auto &[_, request] : requests)
-          request->Reject(reason);
+    link_ = Controller::Link::create(fd);
+    auto bridge = bridge_;
+    stateSub_ = link_->onState([bridge](const Packet::State &s) {
+      forward(bridge, &Bridge::onState,
+              [s](Napi::Env env) { return decodeState(env, s); });
+    });
+    exposureSub_ = link_->onExposure([bridge](const Packet::Exposure &x) {
+      forward(bridge, &Bridge::onExposure,
+              [x](Napi::Env env) { return decodeExposure(env, x); });
+    });
+    faultSub_ = link_->onFault([bridge](const Packet::Fault &f) {
+      forward(bridge, &Bridge::onFault,
+              [f](Napi::Env env) { return decodeFault(env, f); });
+    });
+    logSub_ = link_->onLog([bridge](const std::string &text) {
+      forward(bridge, &Bridge::onLog, [text](Napi::Env env) {
+        return String::New(env, text);
       });
-    }
-    if (fd >= 0) {
-      std::scoped_lock lk(seam_->mtx);
-      SerialClose(fd);
-    }
-  }
-
-private:
-  const Napi::Env env;
-  Cleanup::UID cleanup_hook =
-      Cleanup::add(env, [this] { this->destroy(true); }, "DeviceObject");
-  std::atomic<bool> flag_term{false};
-  // The link dropped under us (unplug, hangup, read error).
-  std::atomic<bool> lost_{false};
-  const SerialDescriptor fd;
-  const SerialWriteSeam::Ptr seam_; // shared write mutex (native sinks attach)
-  COBS::RX rx;
-  Threading::Guard<Map<uint16_t, PendingRequest::Ptr>> pending;
-  // v2.2.0: JS callbacks for non-LOG SYN pushes (e.g. CMD_TRAJECTORY
-  // TrajectoryFrame), keyed by property and registered with onPush(). The
-  // handler map is touched ONLY on the JS thread (onPush + the dispatched
-  // delivery task); the rx thread only copies the shared pointer. Declared
-  // before rx_thread so it exists before the first packet can arrive.
-  struct PushRegistry : Shared<PushRegistry> {
-    struct Handler {
-      Napi::Reference<Napi::Function> decode;
-      Napi::Reference<Napi::Function> callback;
-    };
-    std::map<uint8_t, Handler> handlers;
-    Napi::Reference<Napi::Function> closed;
-  };
-  const PushRegistry::Ptr push_ = PushRegistry::create();
-  struct {
-    std::atomic<uint64_t> rxBytes = 0;
-    std::atomic<uint64_t> rxPackets = 0;
-  } counters;
-  // Napi::FunctionReference __tx__;
-  uint16_t __sequence__ = 0;
-  /** Next free request sequence (1..65535; 0 is fire-and-forget). With many
-   *  requests in flight the 16-bit counter can wrap onto an entry that is
-   *  still pending (a parked two-phase request, or a zombie awaiting the
-   *  30 s sweep) — reusing it would overwrite that entry and hand ITS late
-   *  response to the new request. Skip in-use values; 0 = all 65535 busy
-   *  (the caller throws). JS thread only. */
-  inline uint16_t sequence() {
-    auto p = pending.ref();
-    for (uint32_t tries = 0; tries < 0xFFFF; tries++) {
-      if (++__sequence__ == 0)
-        __sequence__ = 1;
-      if (!p->has(__sequence__))
-        return __sequence__;
-    }
-    return 0;
-  }
-
-  GET(connected) { return Napi::Boolean::New(env, !flag_term && !lost_); }
-  GET(stats) {
-    auto obj = Napi::Object::New(env);
-    obj.Set("txBytes", Napi::Number::New(env, seam_->txBytes.load()));
-    obj.Set("rxBytes", Napi::Number::New(env, counters.rxBytes.load()));
-    obj.Set("txPackets", Napi::Number::New(env, seam_->txPackets.load()));
-    obj.Set("rxPackets", Napi::Number::New(env, counters.rxPackets.load()));
-    // ---- Part 1 pressure block (serial-rate-governor.md; poll-on-read at
-    // the caller's stats cadence — the controller session's probe) ----------
-    obj.Set("outqBytes", Napi::Number::New(env, seam_->readOutq()));
-    obj.Set("outqHighWater",
-            Napi::Number::New(env, seam_->outqHighWater.load()));
-    obj.Set("outqSupported",
-            Napi::Boolean::New(env, seam_->outqSupported.load()));
-    obj.Set("txSoftFail",
-            Napi::Number::New(
-                env, static_cast<double>(seam_->txSoftFail.load())));
-    // Pipelining view: requests awaiting their ACK/FIN right now, and request
-    // bytes queued in the seam tail behind a full kernel queue.
-    obj.Set("inFlight", Napi::Number::New(env, seam_->pendingCount.load()));
-    obj.Set("txQueuedBytes",
-            Napi::Number::New(
-                env, static_cast<double>(seam_->tailBytes.load())));
-    const auto rtt = seam_->rttStats();
-    auto r = Napi::Object::New(env);
-    r.Set("p50", Napi::Number::New(env, rtt.p50));
-    r.Set("p95", Napi::Number::New(env, rtt.p95));
-    r.Set("max", Napi::Number::New(env, rtt.max));
-    r.Set("count", Napi::Number::New(env, static_cast<double>(rtt.count)));
-    r.Set("baselineP50", Napi::Number::New(env, rtt.baselineP50));
-    obj.Set("ackRttMs", r);
-    // Governor mirror (the active MirrorSink evaluation publishes these —
-    // state "off" = no governed sink attached / governor disabled).
-    const int gs = seam_->govState.load(std::memory_order_acquire);
-    auto g = Napi::Object::New(env);
-    g.Set("effectiveRateHz",
-          Napi::Number::New(env, seam_->govEffectiveRateHz.load()));
-    g.Set("ceilingHz", Napi::Number::New(env, seam_->govCeilingHz.load()));
-    g.Set("state", Napi::String::New(env, gs == 0   ? "steady"
-                                          : gs == 1 ? "seeking"
-                                          : gs == 2 ? "backoff"
-                                                    : "off"));
-    obj.Set("governor", g);
-    return obj;
-  }
-
-  // TEST-ONLY (core/test/46): deterministic pressure scripting — force the
-  // outq gauge, inject synthetic RTT samples, bump the soft-fail counter.
-  FN(__testPressure) {
-    try {
-      auto o = info[0].As<Napi::Object>();
-      if (o.Has("outq") && o.Get("outq").IsNumber())
-        seam_->testOutqOverride.store(
-            o.Get("outq").As<Napi::Number>().Int32Value(),
-            std::memory_order_release);
-      if (o.Has("rttMs") && o.Get("rttMs").IsNumber()) {
-        const double ms = o.Get("rttMs").As<Napi::Number>().DoubleValue();
-        const int n = o.Has("rttCount") && o.Get("rttCount").IsNumber()
-                          ? o.Get("rttCount").As<Napi::Number>().Int32Value()
-                          : 1;
-        for (int i = 0; i < n; i++)
-          seam_->recordRtt(ms);
-      }
-      if (o.Has("softFail") && o.Get("softFail").IsNumber())
-        seam_->txSoftFail.fetch_add(
-            static_cast<uint64_t>(
-                o.Get("softFail").As<Napi::Number>().DoubleValue()),
-            std::memory_order_relaxed);
-      return env.Undefined();
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  /** The link dropped under us: writers stop, every pending request fails
-   *  and JS hears it once. The rx thread exits after this. */
-  void hangUp(const std::string &reason) {
-    lost_.store(true);
-    seam_->close();
-    Map<uint16_t, PendingRequest::Ptr> abandoned;
-    pending.ref()->swap(abandoned);
-    notePendingChanged();
-    WARN("Serial link lost: %s", reason.c_str());
-    Dispatcher::dispatch(env, [requests = std::move(abandoned),
-                               registry = push_, reason](Napi::Env env) {
-      auto error = Napi::Error::New(env, "serial port closed: " + reason).Value();
-      for (const auto &[_, request] : requests)
-        request->Reject(error);
-      if (registry->closed.IsEmpty())
-        return;
-      auto callback = registry->closed.Value();
-      registry->closed.Reset();
-      try {
-        callback.Call({Napi::String::New(env, reason)});
-      } catch (const Napi::Error &e) {
-        ERROR("onClosed handler failed: %s", e.Message().c_str());
-      }
+    });
+    closedSub_ = link_->onClosed([bridge](const std::string &reason) {
+      forward(
+          bridge, &Bridge::onClosed,
+          [reason](Napi::Env env) { return String::New(env, reason); }, true);
+    });
+    std::weak_ptr<Controller::Link> weak = link_;
+    link_->setHostProbe([weak, env = env_] {
+      Dispatcher::tryDispatch(env, [weak](Napi::Env) {
+        if (auto link = weak.lock())
+          link->hostAlive();
+      });
     });
   }
 
-  inline void handleRawPacket(Protocol::RawPacket &&packet) noexcept {
-    try {
-      auto header = packet.validate();
-      if (header == Protocol::INVALID)
-        throw std::invalid_argument("Corrupted packet");
-      counters.rxPackets.fetch_add(1);
-      const auto method = Protocol::method(header);
-      const auto property = Protocol::property(header);
-      const auto &sequence = packet.header().sequence;
-      VERBOSE("recv %s:%s (seq=%u) payload %zu bytes",
-              convert<std::string>(method).c_str(),
-              convert<std::string>(property).c_str(), sequence,
-              packet.dataSize());
-      auto p = pending.ref();
-      if (p->has(sequence)) {
-        auto pr = p->at(sequence);
-        // Two-phase requests keep their pending-map entry across the ACK —
-        // only FIN/REJ retire it (see PendingRequest::two_phase).
-        bool retire = !(pr->two_phase && method == Method::ACK &&
-                        property == pr->property);
-        // ACK-RTT sample: the FIRST response for this request —
-        // queue pressure inflates this before anything drops. rx thread only.
-        if (!pr->rttRecorded && pr->sentNs > 0) {
-          pr->rttRecorded = true;
-          seam_->recordRtt(
-              static_cast<double>(seamSteadyNs() - pr->sentNs) / 1e6);
-        }
-        VERBOSE("trace rx seq=%u %s:%s matched=1 retire=%d pending=%s",
-                sequence, convert<std::string>(method).c_str(),
-                convert<std::string>(property).c_str(), retire ? 1 : 0,
-                pendingSequences(*p).c_str());
-        if (retire) {
-          // Retire BEFORE dispatching the settle task (the task holds its own
-          // `pr` ref), so by the time JS observes the promise settle the
-          // pending view — stats.inFlight, the fairness atomics — no longer
-          // counts it.
-          p->erase(sequence);
-          // Release the pending guard BEFORE the bookkeeping —
-          // notePendingChanged() re-acquires the same non-recursive mutex;
-          // calling it under `p` self-deadlocked the rx thread after the
-          // first retired response (caught by the fw-sim harness, test 47:
-          // every subsequent get()/set() then blocked the JS main thread).
-          p.release();
-          notePendingChanged(); // fairness reserve bookkeeping (Part 2)
-        }
-        // A fast loop may finish the task before dispatch returns. Transfer
-        // our reference so RX cannot become the last owner of JS references.
-        Dispatcher::dispatch(env, [pr = std::move(pr), method, property, sequence,
-                                   packet = std::move(packet)](napi_env env) {
-          const char *branch =
-              method == Method::ACK && property == pr->property
-                  ? "ack"
-                  : method == Method::FIN && property == pr->property
-                        ? "fin"
-                        : method == Method::REJ ? "rej" : "unexpected";
-          VERBOSE(
-              "trace task seq=%u branch=%s two_phase=%d payload=%zu first8=%s",
-              sequence, branch, pr->two_phase ? 1 : 0, packet.dataSize(),
-              hexPreview(packet.data(), packet.dataSize()).c_str());
-          try {
-            auto payload = ArrayBuffer::New(env, packet.dataSize());
-            if (packet.dataSize())
-              std::memcpy(payload.Data(), packet.data(), packet.dataSize());
-            if (method == Method::ACK && property == pr->property) {
-              pr->ResolveAck(payload);
-            } else if (method == Method::FIN && property == pr->property) {
-              pr->ResolveFin(payload);
-            } else if (method == Method::REJ && property == pr->property) {
-              const auto *bytes = packet.data();
-              if (packet.dataSize() < 1) {
-                pr->Reject(Napi::Error::New(env, "Malformed controller rejection").Value());
-              } else {
-                const std::string reason(reinterpret_cast<const char *>(bytes + 1),
-                                         packet.dataSize() - 1);
-                auto error = Napi::Error::New(env, reason).Value();
-                error.Set("code", Number::New(env, bytes[0]));
-                pr->Reject(error);
-              }
-            } else {
-              pr->Reject(
-                  Napi::Error::New(pr->env,
-                                   "Unexpected response " +
-                                       convert<std::string>(method) + ":" +
-                                       convert<std::string>(property))
-                      .Value());
-            }
-          } catch (const Napi::Error &e) {
-            ERROR("trace task seq=%u branch=%s FAILED: %s", sequence, branch,
-                  e.Message().c_str());
-            pr->Reject(e.Value());
-          } catch (const std::exception &e) {
-            ERROR("trace task seq=%u branch=%s FAILED: %s", sequence, branch,
-                  e.what());
-            pr->Reject(Napi::Error::New(pr->env, e.what()).Value());
-          } catch (...) {
-            ERROR("trace task seq=%u branch=%s FAILED: unknown error",
-                  sequence, branch);
-            pr->Reject(Napi::Error::New(pr->env, "Unknown response error")
-                           .Value());
-          }
-        });
-      } else if (method == Method::SYN && property == Property::LOG) {
-        // Unsolicited log packet
-        std::string log_msg((char *)packet.data(), packet.dataSize());
-        __LOG__("%s", "PORT ", GREEN, "Device", log_msg.c_str());
-      } else if (method == Method::SYN) {
-        // v2.2.0: every other push (CMD_TRAJECTORY TrajectoryFrame, ...) is
-        // delivered to the JS callback registered with onPush(factory, cb),
-        // decoded by that factory on the JS thread. Unregistered pushes are
-        // dropped (VERBOSE). The LOG branch above is unchanged.
-        Dispatcher::dispatch(env, [registry = push_, property,
-                                   packet = std::move(packet)](napi_env env) {
-          auto it = registry->handlers.find(static_cast<uint8_t>(property));
-          if (it == registry->handlers.end() ||
-              it->second.callback.IsEmpty()) {
-            VERBOSE("drop unhandled push SYN:%s (%zu bytes)",
-                    convert<std::string>(property).c_str(),
-                    packet.dataSize());
-            return;
-          }
-          try {
-            auto payload = ArrayBuffer::New(env, packet.dataSize());
-            std::memcpy(payload.Data(), packet.data(), packet.dataSize());
-            // Decode can re-enter JS and unsubscribe or release the device.
-            auto callback = it->second.callback.Value();
-            auto decoded = it->second.decode.IsEmpty()
-                               ? Napi::Value(payload)
-                               : it->second.decode.Value().Call({payload});
-            callback.Call({decoded});
-          } catch (const Napi::Error &e) {
-            ERROR("push SYN:%s handler failed: %s",
-                  convert<std::string>(property).c_str(),
-                  e.Message().c_str());
-          } catch (const std::exception &e) {
-            ERROR("push SYN:%s handler failed: %s",
-                  convert<std::string>(property).c_str(), e.what());
-          }
-        });
-      } else if (sequence != 0) {
-        VERBOSE("trace rx seq=%u %s:%s matched=0 retire=0 pending=%s",
-                sequence, convert<std::string>(method).c_str(),
-                convert<std::string>(property).c_str(),
-                pendingSequences(*p).c_str());
-        WARN("Unmatched packet %s:%s (seq=%u) %s",
-             convert<std::string>(method).c_str(),
-             convert<std::string>(property).c_str(), sequence,
-             hexFormat(packet.data(), packet.dataSize()).c_str());
-      }
-    } catch (std::invalid_argument &e) {
-      WARN("Bad rx data: %s", e.what());
-    }
+  ~DeviceObject() {
+    Cleanup::remove(env_, cleanupHook_);
+    destroy(false);
   }
 
-  // rx poll cadence: bounds shutdown latency (destroy() joins within one
-  // timeout) and paces the idle-tick work below. The fd is O_NONBLOCK — the
-  // old read→EAGAIN→continue loop burned ~100% of a core whenever a
-  // controller was connected.
-  static constexpr int RX_POLL_TIMEOUT_MS = 50;
-  // Pending-map sweep: entries whose response never came (device wedged /
-  // unplugged mid-request) would otherwise pin their PendingRequest (+ JS
-  // refs) forever. Every JS-side timeout (scheduler accepted/completion
-  // timers, session guards) fires far below this, so a swept promise has
-  // long been abandoned by its caller; rejecting matches the REJ path.
-  static constexpr int64_t PENDING_SWEEP_TTL_NS = 30ll * 1000 * 1000 * 1000;
-  static constexpr int64_t PENDING_SWEEP_PERIOD_NS = 1ll * 1000 * 1000 * 1000;
-  int64_t lastSweepNs_ = 0; // rx thread only
-  // Start only after every field read by rxLoop has been initialized.
-  std::thread rx_thread;
-
-  /** Reject + erase pending entries older than the TTL. Runs on the rx
-   *  thread's idle (poll-timeout) tick, at most once per sweep period. The
-   *  guard is NEVER held across notePendingChanged()/Dispatcher (the b5b1f30
-   *  retire-deadlock rule); rejection is dispatched to the JS thread so the
-   *  PendingRequest's futures (and destructor) only ever settle there. */
-  void sweepPending() {
-    const int64_t now = seamSteadyNs();
-    if (now - lastSweepNs_ < PENDING_SWEEP_PERIOD_NS)
-      return;
-    lastSweepNs_ = now;
-    std::vector<PendingRequest::Ptr> expired;
-    {
-      auto p = pending.ref();
-      for (auto it = p->begin(); it != p->end();) {
-        const auto &pr = it->second;
-        if (pr->sentNs > 0 && now - pr->sentNs > PENDING_SWEEP_TTL_NS) {
-          expired.push_back(pr);
-          it = p->erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
-    if (expired.empty())
-      return;
-    notePendingChanged();
-    for (auto &pr : expired) {
-      WARN("Sweeping pending request seq=%u (%s) — no response in 30 s",
-           pr->sequence, convert<std::string>(pr->property).c_str());
-      Dispatcher::dispatch(env, [pr = std::move(pr)](napi_env) {
-        pr->Reject(
-            Napi::Error::New(pr->env, "Request timeout (no device response)")
-                .Value());
-      });
-    }
-  }
-
-  void rxLoop() {
-    if (fd < 0) return;
-    VERBOSE("Device::rxLoop started for transport %lld",
-            static_cast<long long>(fd));
-    std::array<char, 256> bytes;
-    while (!flag_term) {
-      // Sleep in poll(2) until bytes (or error/hangup) arrive — the loop no
-      // longer spins on the O_NONBLOCK fd. A timeout wake doubles as the
-      // idle tick for the pending-map sweep.
-      // While the write seam holds queued (Reliable) request bytes, also
-      // wait for POLLOUT and drain them here — the writer side never blocks
-      // or waits for the fd, so this is what completes a queued request
-      // when nothing else is written after it.
-#ifdef _WIN32
-      // Progress the owned overlapped write on every rx tick, even if the
-      // seam tail is empty (the transport can still own the accepted frame).
-      seam_->drainTail();
-      auto count =
-          SerialRead(fd, bytes.data(), bytes.size(), RX_POLL_TIMEOUT_MS);
-      if (flag_term) break;
-      sweepPending();
-#else
-      const bool wantOut =
-          seam_->tailBytes.load(std::memory_order_acquire) > 0;
-      pollfd pfd{fd, static_cast<short>(POLLIN | (wantOut ? POLLOUT : 0)), 0};
-      const int ready = ::poll(&pfd, 1, RX_POLL_TIMEOUT_MS);
-      if (flag_term)
-        break;
-      // Self-throttled (1 s period) — run on every wake, not only on idle
-      // timeouts, so sustained rx traffic can't starve the sweep.
-      sweepPending();
-      if (ready == 0)
-        continue;
-      if (ready < 0) {
-        if (errno == EINTR)
-          continue;
-        return hangUp(std::strerror(errno));
-      }
-      if (pfd.revents & POLLNVAL)
-        return hangUp("serial descriptor invalid");
-      if (pfd.revents & POLLOUT)
-        seam_->drainTail();
-      if (!(pfd.revents & (POLLIN | POLLERR | POLLHUP)))
-        continue; // writable-only wake
-      auto count = ::read(fd, bytes.data(), bytes.size());
-#endif
-      if (count < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-          continue; // raced the poll wake — just poll again
-        return hangUp(std::strerror(errno));
-      } else if (count == 0) {
-#ifndef _WIN32
-        if (pfd.revents & (POLLHUP | POLLERR))
-          return hangUp("device hung up");
-#endif
-        std::this_thread::yield();
-        continue;
-      }
-      counters.rxBytes.fetch_add(static_cast<uint64_t>(count));
-      VERBOSE("Device::recv() %u buffered bytes + chunk %zd bytes", rx.len(),
-              count);
-      for (std::ptrdiff_t i = 0; i < count; i++) {
-        const auto byte = bytes[static_cast<size_t>(i)];
-        VERBOSE("Device::recv() %u bytes + incoming 0x%s", rx.len(),
-                hexFormat(&byte, 1).c_str());
-        // recv also resets to length zero on a corrupt/truncated block.
-        // get() requires a sealed, nonempty frame.
-        if (rx.recv(byte) && rx.len() != 0)
-          handleRawPacket(Protocol::RawPacket(rx.get()));
-      }
-    }
-  }
-
-  Napi::Value send(uint16_t sequence, Property property,
-                   const Napi::Function &factory, Protocol::RawPacket &packet) {
-    // sequence() returns 0 only when all 65535 request slots are in flight;
-    // a seq-0 packet would be silently fire-and-forget — refuse instead.
-    if (sequence == 0)
-      JS_THROW(Error, "No free request sequence (65535 requests in flight)",
-               env.Null());
-    try {
-      // CMD_CAPTURE's ACK (CaptureAccepted) and FIN (CaptureResult) payloads
-      // differ in shape from each other and from the request `factory`
-      // (Command::Frame) — substitute the dedicated decoders cached by
-      // Command::Init. Every other property's ACK/FIN (if any) echoes the
-      // request shape, so `factory` decodes both.
-      auto ackFactory = factory;
-      auto finFactory = factory;
-      if (property == Property::CMD_CAPTURE) {
-        ackFactory = frameAcceptedFactory.get(env).Value();
-        finFactory = frameResultFactory.get(env).Value();
-      }
-      // Register before writing so a fast response can find the request.
-      bool two_phase = isTwoPhase(property);
-      auto pr = PendingRequest::create(env, sequence, property, two_phase,
-                                       ackFactory, finFactory);
-      auto completed = pr->CompletedPromise();
-      if (pr->two_phase) {
-        auto accepted = pr->AcceptedPromise();
-        // Attach a no-op catch so an app that only awaits the returned
-        // (completed) promise — never touching `.accepted` — doesn't
-        // trigger an unhandled-rejection warning if the request REJects
-        // at the ACK phase (both promises reject in that case, see
-        // PendingRequest::Reject). The caller can still attach its own
-        // handler(s) to the same `.accepted` promise independently.
-        auto noop = Napi::Function::New(
-            env, [](const Napi::CallbackInfo &) { return; });
-        accepted.Get("catch").As<Napi::Function>().Call(accepted, {noop});
-        completed.Set("accepted", accepted);
-      }
-      pr->sentNs = seamSteadyNs(); // ACK-RTT sample start (Part 1)
-      pending.ref()->set(sequence, pr);
-      notePendingChanged(); // fairness reserve bookkeeping (Part 2)
-      VERBOSE("trace tx seq=%u %s:%s two_phase=%d", sequence,
-              convert<std::string>(Protocol::method(packet.header().header)).c_str(),
-              convert<std::string>(property).c_str(), two_phase ? 1 : 0);
-      // RELIABLE policy: a full kernel queue QUEUES the frame in the seam
-      // tail (drained by the rx thread on POLLOUT) instead of failing the
-      // request. Only a hard fd error / closed seam / tail overflow drops →
-      // the returned promise REJECTS. No wait here: the caller's wait is the
-      // returned per-request promise.
-      const auto wr =
-          seam_->send(packet, SerialWriteSeam::Policy::Reliable);
-      if (wr == SerialWriteSeam::WriteResult::Written ||
-          wr == SerialWriteSeam::WriteResult::Queued)
-        return completed;
-      const int err = errno;
-      pending.ref()->erase(sequence);
-      notePendingChanged();
-      const std::string reason =
-          wr == SerialWriteSeam::WriteResult::Closed ? std::string("serial port closed")
-          : wr == SerialWriteSeam::WriteResult::Unencodable ? std::string("packet does not encode")
-          : seam_->tailBytes.load(std::memory_order_acquire) > 0
-              ? "TX queue full (" + std::to_string(seam_->tailBytes.load()) +
-                    " bytes queued)"
-              : std::string(std::strerror(err));
-      pr->Reject(
-          Napi::Error::New(env, "Failed to write to serial port: " + reason)
-              .Value());
-      return completed;
-    }
-    JS_EXCEPT(env.Null())
-  }
-
-  FN(get) {
-    auto env = info.Env();
-    if (info.Length() != 1)
-      JS_THROW(TypeError, "Device::get expects one factory", env.Undefined());
-    const auto &factory = info[0].As<Napi::Function>();
-    const auto property = getProperty(factory);
-    const auto sequence = this->sequence();
-    Protocol::RawPacket packet(Method::GET, property, sequence);
-    return send(sequence, property, factory, packet);
-  }
-
-  FN(set) {
-    auto env = info.Env();
-    if (info.Length() < 1)
-      JS_THROW(TypeError, "Device::set expects at least one argument",
-               env.Undefined());
-    const auto &factory = info[0].As<Napi::Function>();
-    const auto property = getProperty(factory);
-    const auto sequence = this->sequence();
-    Protocol::RawPacket packet(Method::SET, property, sequence);
-    if (info.Length() > 1) {
-      auto buffer = getBuffer(factory.Call({info[1]}));
-      if (!isBufferLike(buffer))
-        JS_THROW(TypeError,
-                 "Packet factory must return an array buffer like object",
-                 env.Undefined());
-      packet.setData(bufferView(buffer));
-    }
-    return send(sequence, property, factory, packet);
-  }
-
-  // Protocol::Sequence == 0 fire-and-forget: the firmware performs the SET but
-  // sends no ACK/FIN/REJ at all —
-  // used for high-rate stream position updates (CMD_POSE, multi-kHz
-  // — see STREAM_MIN_UPDATE_INTERVAL_MS). No pending-map entry, no promise,
-  // and nothing to wait for: it is written immediately, never behind an
-  // unanswered request. A write failure throws synchronously.
-  FN(fireAndForget) {
-    auto env = info.Env();
-    if (info.Length() < 1)
-      JS_THROW(TypeError, "Device::fireAndForget expects at least one argument",
-               env.Undefined());
-    const auto &factory = info[0].As<Napi::Function>();
-    const auto property = getProperty(factory);
-    Protocol::RawPacket packet(Method::SET, property, 0);
-    if (info.Length() > 1) {
-      auto buffer = getBuffer(factory.Call({info[1]}));
-      if (!isBufferLike(buffer))
-        JS_THROW(TypeError,
-                 "Packet factory must return an array buffer like object",
-                 env.Undefined());
-      packet.setData(bufferView(buffer));
-    }
-    try {
-      VERBOSE("trace tx seq=0 SET:%s", convert<std::string>(property).c_str());
-      // LATEST-WINS policy: Dropped = the frame never started (framing
-      // intact) → throws; Queued = tailed, completes on the next write /
-      // rx-thread POLLOUT drain (fire-and-forget: success).
-      const auto wr =
-          seam_->send(packet, SerialWriteSeam::Policy::LatestWins);
-      if (wr == SerialWriteSeam::WriteResult::Unencodable)
-        throw JS::Error(env, "Failed to encode packet");
-      if (wr == SerialWriteSeam::WriteResult::Dropped ||
-          wr == SerialWriteSeam::WriteResult::Closed)
-        JS_THROW(Error,
-                 "Failed to write to serial port: " +
-                     std::string(std::strerror(errno)),
-                 env.Undefined());
-    }
-    JS_EXCEPT(env.Undefined())
-    return env.Undefined();
-  }
-
-  FN(verifyVersion) {
-    auto env = info.Env();
-    const auto sequence = this->sequence();
-    Protocol::RawPacket packet(Method::GET, Property::SYS_VERSION, sequence);
-    auto decode = Napi::Function::New(
-        env, [](const Napi::CallbackInfo &info) -> Napi::Value {
-          auto env = info.Env();
-          try {
-            Packet::System::Version version{};
-            bufferView(info[0]) >> version;
-            if (version.major != Protocol::Version::Major ||
-                version.minor != Protocol::Version::Minor ||
-                version.patch != Protocol::Version::Patch) {
-              throw JS::Error(env, "Controller firmware " +
-                  std::to_string(version.major) + "." +
-                  std::to_string(version.minor) + "." +
-                  std::to_string(version.patch) +
-                  " is incompatible. Flash firmware " +
-                  std::to_string(Protocol::Version::Major) + "." +
-                  std::to_string(Protocol::Version::Minor) + "." +
-                  std::to_string(Protocol::Version::Patch) + ".");
-            }
-            auto result = Napi::Object::New(env);
-            result.Set("major", version.major);
-            result.Set("minor", version.minor);
-            result.Set("patch", version.patch);
-            return result;
-          }
-          JS_EXCEPT(env.Undefined())
-        });
-    return send(sequence, Property::SYS_VERSION, decode, packet);
-  }
-
-  // v2.2.0: onPush(factory, callback | null) — subscribe to the MCU's
-  // unsolicited SYN pushes for factory's property (e.g.
-  // Protocol.Command.TrajectoryFrame -> SYN CMD_TRAJECTORY). Each push's
-  // payload is decoded with `factory` and passed to `callback` on the JS
-  // thread. One callback per property (a later call replaces it); null or
-  // undefined unsubscribes. LOG stays native (logged by the rx thread).
-  FN(onPush) {
-    auto env = info.Env();
-    if (info.Length() < 1 || !info[0].IsFunction())
-      JS_THROW(TypeError, "Device::onPush expects (factory, callback | null)",
-               env.Undefined());
-    const auto factory = info[0].As<Napi::Function>();
-    Property property;
-    try {
-      property = getProperty(factory);
-    }
-    JS_EXCEPT(env.Undefined())
-    if (property == Property::LOG)
-      JS_THROW(TypeError, "LOG pushes are handled natively",
-               env.Undefined());
-    const auto key = static_cast<uint8_t>(property);
-    if (info.Length() < 2 || info[1].IsNull() || info[1].IsUndefined()) {
-      push_->handlers.erase(key);
-      return env.Undefined();
-    }
-    if (!info[1].IsFunction())
-      JS_THROW(TypeError, "Device::onPush callback must be a function or null",
-               env.Undefined());
-    auto &handler = push_->handlers[key];
-    handler.decode = Napi::Persistent(factory);
-    handler.callback = Napi::Persistent(info[1].As<Napi::Function>());
-    return env.Undefined();
-  }
-
-  // onClosed(callback | null): `callback(reason)` runs once on the JS thread
-  // if the link drops under us; never after release().
-  FN(onClosed) {
-    auto env = info.Env();
-    if (info.Length() < 1 || info[0].IsNull() || info[0].IsUndefined()) {
-      push_->closed.Reset();
-      return env.Undefined();
-    }
-    if (!info[0].IsFunction())
-      JS_THROW(TypeError, "Device::onClosed expects (callback | null)",
-               env.Undefined());
-    push_->closed = Napi::Persistent(info[0].As<Napi::Function>());
-    return env.Undefined();
-  }
-
-  FN(release) {
-    destroy();
-    return env.Undefined();
-  }
-};
-
-
-// =====================================================================
-// Native mirror POSITION SINK: the controller's `pos_in` port. Accepts FINAL
-// volts off a port link's
-// delivery thread and performs, natively, exactly what the JS
-// StreamHandle.update path did: the stream-update GATE (min interval —
-// GovernorParams::minIntervalUs, JS STREAM_MIN_UPDATE_INTERVAL_MS parity — +
-// dedupe on the input volts), shared volt→DAC conversion, and a silent
-// CMD_POSE write through the serial seam. Accepted writes are recorded in
-// the native history ring for voltage telemetry and homography lookup.
-// =====================================================================
-
-namespace MirrorSinkMath {
-// @lib/controller-codec ports — keep byte-for-byte with the JS reference
-// (JS `|0` truncates toward zero; inputs are clamped non-negative first).
-inline uint16_t volt2dac(double volt) {
-  double d = 65535.0 * volt / 200.0;
-  if (!(d > 0))
-    d = 0;
-  if (d > 65535)
-    d = 65535;
-  return static_cast<uint16_t>(d);
-}
-inline double dac2volt(double dac) { return 200.0 * dac / 65535.0; }
-inline void chPair(double volt, double bias, double dv, uint16_t out[2]) {
-  const double rail = std::min({dv, bias, 200.0 - bias});
-  const double v = std::clamp(volt / 2.0, -rail, rail);
-  out[0] = volt2dac(bias + v);
-  out[1] = volt2dac(bias - v);
-}
-// channels(pos, bias, dv) — NOTE the JS passes dv/2 into each pair.
-inline void channels(double x, double y, double bias, double dv,
-                     uint16_t out[4]) {
-  chPair(x, bias, dv / 2.0, out);
-  chPair(y, bias, dv / 2.0, out + 2);
-}
-} // namespace MirrorSinkMath
-
-static Napi::Object voltCodec(Napi::Env env) {
-  auto codec = Napi::Object::New(env);
-  codec.Set("encode", Napi::Function::New(env, [](const Napi::CallbackInfo &info) {
-    const double volts = info[0].ToNumber().DoubleValue();
-    if (!std::isfinite(volts))
-      throw Napi::RangeError::New(info.Env(), "Mirror voltage must be finite");
-    return Number::New(info.Env(), MirrorSinkMath::volt2dac(volts));
-  }));
-  codec.Set("decode", Napi::Function::New(env, [](const Napi::CallbackInfo &info) {
-    return Number::New(info.Env(), MirrorSinkMath::dac2volt(info[0].ToNumber().DoubleValue()));
-  }));
-  codec.Set("channels", Napi::Function::New(env, [](const Napi::CallbackInfo &info) {
-    auto env = info.Env();
-    const auto pos = info[0].As<Napi::Object>();
-    const double x = pos.Get("x").ToNumber().DoubleValue();
-    const double y = pos.Get("y").ToNumber().DoubleValue();
-    const double bias = info[1].ToNumber().DoubleValue();
-    const double dv = info[2].ToNumber().DoubleValue();
-    if (!std::isfinite(x) || !std::isfinite(y) ||
-        !std::isfinite(bias) || bias < 0 || bias > 200 ||
-        !std::isfinite(dv) || dv < 0)
-      throw Napi::RangeError::New(env, "Invalid mirror position or voltage envelope");
-    Packet::Command::MirrorPosition result{};
-    uint16_t channels[4];
-    MirrorSinkMath::channels(x, y, bias, dv, channels);
-    std::memcpy(&result, channels, sizeof(result));
-    return Command::mirrorPositionToArray(env, result);
-  }));
-  codec.Freeze();
-  return codec;
-}
-
-static int64_t sinkSteadyNs() {
-  using namespace std::chrono;
-  return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
-
-// AIMD governor knobs. All NAPI-settable via
-// MirrorSink.setGovernor; `enabled: false` pins the fixed-gate behavior
-// (minIntervalUs + dedupe, no pressure feedback) exactly.
-//
-// Defaults re-derived for the V0.1 board (spec:
-// docs/spec/controller/serial-protocol.md#rate-limits). The old 1 kHz ceiling / 1 ms
-// floor were sized for a 2 MHz shared SPI bus (~150 µs per committed
-// position); the dual 10–20 MHz buses commit one in ~10 µs and the firmware
-// costs ~3–5 µs to decode one 24-byte UPDATE, ~15 µs all-in per committed
-// update (~65 kHz sustained). The 200 µs floor keeps the MCU loop ≤ ~8 %
-// busy with updates — half the old 1 kHz × 150 µs duty — and the firmware
-// coalesces anything faster (Streams::tick latest-wins), so the governor's
-// job is the USB/tty queue, not the DAC.
-struct GovernorParams {
-  bool enabled = true;
-  double ceilingHz = 5000; // = 1e6 / minIntervalUs; the session lowers it to
-                           // the prediction_rate_hz REQUESTED rate
-  double floorHz = 60;
-  double stepHz = 125;      // additive climb per evaluation (halving from the
-                            // ceiling recovers in ~20 evals = 2 s, as before)
-  int64_t evalMs = 100;     // control-loop cadence (orders slower than emit)
-  uint32_t outqLow = 256;   // bytes — climb only while under this
-  uint32_t outqHigh = 1024; // bytes — backoff above this
-  double rttInflation = 2.0; // p95 gate vs the connect-time baseline
-  // Fairness reserve: defer UPDATEs while ANY request has been pending at
-  // least this long (0 = OFF, the default). OFF because the link is a FIFO:
-  // a request is already on the wire (or queued in the seam tail, ahead of
-  // every later frame) when it becomes "pending", so UPDATEs written after
-  // it cannot delay it or its response (full-duplex) — while
-  // deferring them froze the mirror for up to maxDeferMs behind every
-  // two-phase CMD_CAPTURE awaiting its FIN (trigger-sync capture keeps one in
-  // flight almost continuously). Kept settable for bench A/B comparison.
-  int64_t fairnessMs = 0;
-  int64_t maxDeferMs = 100;  // deferral cap (a timed-out request can't starve)
-  // Emission floor: no two UPDATEs closer than this (the fixed gate; the
-  // governed interval is max(this, 1/effectiveRate)). Was a hard 1 ms.
-  int64_t minIntervalUs = 200;
-};
-
-struct MirrorSink : Shared<MirrorSink> {
-  // ≈3.3 s at the 5 kHz default ceiling (≈16 s at the session's ≤1 kHz).
-  static constexpr size_t kHistoryCapacity = 16384;
-
-  SerialWriteSeam::Ptr seam;
-  double bias = 90.0, dv = 170.0;
-  std::string nodeId;
-  PortPipe::InPort::Ptr port; // pos_in (created lazily by the NAPI accessor)
-
-  // Counters (plain atomics — probed out-of-loop, never gate the write path).
-  std::atomic<uint64_t> received{0}; // items off the link
-  std::atomic<uint64_t> written{0};  // UPDATEs actually written
-  std::atomic<uint64_t> deduped{0};  // gate: same pose
-  std::atomic<uint64_t> throttled{0}; // gate: min-interval / governor rate
-  std::atomic<uint64_t> errors{0};   // seam closed / write failure
-  std::atomic<uint64_t> deferred{0}; // fairness reserve deferrals
-  std::atomic<uint64_t> backoffs{0}; // governor multiplicative decreases
-
-  // ---- AIMD governor (lives HERE, in the emission gate) ---------------------
-  // `effRateHz_` starts AT the ceiling (optimistic start): a clean link is
-  // byte-identical to the fixed-gate behavior from the first tick; the additive
-  // climb engages only after a backoff. Guarded by `mtx` (evaluated lazily on
-  // the write path at `evalMs` cadence — a lock-free-ish emission: one branch +
-  // rare O(window) percentile copy every ~100 ms).
-  GovernorParams gov;             // mtx
-  double effRateHz_ = GovernorParams{}.ceilingHz; // mtx (optimistic start)
-  int govState_ = -1;             // -1 off, 0 steady, 1 seeking, 2 backoff (mtx)
-  int64_t lastEvalNs_ = 0;        // mtx
-  uint64_t lastSoftFail_ = 0;     // mtx — delta detection per evaluation
-
-  void setGovernor(const GovernorParams &p) {
-    std::scoped_lock lk(mtx);
-    gov = p;
-    if (effRateHz_ > gov.ceilingHz)
-      effRateHz_ = gov.ceilingHz; // a lowered ceiling clamps immediately
-    if (effRateHz_ < gov.floorHz)
-      effRateHz_ = gov.floorHz;
-    publishGovernor();
-  }
-
-  /** Mirror the governor view into the seam atomics (Device.stats → the
-   *  profiler "Serial pressure" block — every new stat here surfaces). */
-  void publishGovernor() { // mtx held
-    if (!gov.enabled) {
-      govState_ = -1;
-      seam->govState.store(-1, std::memory_order_release);
-      seam->govEffectiveRateHz.store(0, std::memory_order_release);
-      seam->govCeilingHz.store(gov.ceilingHz, std::memory_order_release);
-      return;
-    }
-    seam->govState.store(govState_ < 0 ? 0 : govState_,
-                         std::memory_order_release);
-    seam->govEffectiveRateHz.store(effRateHz_, std::memory_order_release);
-    seam->govCeilingHz.store(gov.ceilingHz, std::memory_order_release);
-  }
-
-  /** One AIMD evaluation (mtx held; `evalMs` cadence). Backoff signals:
-   *  a txSoftFail delta, outq above HIGH, or p95 RTT beyond the inflation
-   *  gate vs the connect-time baseline → halve (floor-clamped). Otherwise
-   *  climb by stepHz toward the ceiling while outq stays under LOW. */
-  void evalGovernor(int64_t now) {
-    if (!gov.enabled)
-      return;
-    if (lastEvalNs_ != 0 && now - lastEvalNs_ < gov.evalMs * 1'000'000)
-      return;
-    lastEvalNs_ = now;
-    const uint64_t sf = seam->txSoftFail.load(std::memory_order_relaxed);
-    const uint64_t sfDelta = sf - lastSoftFail_;
-    lastSoftFail_ = sf;
-    const int outq = seam->readOutq();
-    const auto rtt = seam->rttStats();
-    const bool rttBad = rtt.baselineP50 > 0 && rtt.count >= 4 &&
-                        rtt.p95 > gov.rttInflation * rtt.baselineP50;
-    const bool pressure = sfDelta > 0 ||
-                          outq > static_cast<int>(gov.outqHigh) || rttBad;
-    if (pressure) {
-      effRateHz_ = std::max(gov.floorHz, effRateHz_ / 2);
-      govState_ = 2; // backoff
-      backoffs.fetch_add(1, std::memory_order_relaxed);
-    } else if (effRateHz_ < gov.ceilingHz &&
-               outq < static_cast<int>(gov.outqLow) && !rttBad) {
-      effRateHz_ = std::min(gov.ceilingHz, effRateHz_ + gov.stepHz);
-      govState_ = effRateHz_ >= gov.ceilingHz ? 0 : 1; // steady : seeking
-    } else {
-      govState_ = effRateHz_ >= gov.ceilingHz ? 0 : govState_ == 2 ? 1 : 0;
-    }
-    publishGovernor();
-  }
-
-  // One history sample: predicted volts (DAC round-trip) at a steady-ns stamp.
-  struct Sample {
-    int64_t tNs = 0;
-    double lx = 0, ly = 0, rx = 0, ry = 0;
-  };
-
-  // Gate + history state (one mutex — held for a few compares per push).
-  std::mutex mtx;
-  bool stopped = false;
-  bool hasLast = false;
-  double lastLx = 0, lastLy = 0, lastRx = 0, lastRy = 0; // input volts (dedupe)
-  int64_t lastSentNs = 0;
-  std::vector<Sample> ring{kHistoryCapacity};
-  size_t head = 0, count = 0;
-
-  // The pos_in sink body — runs on the port link's delivery thread.
-  void push(const VoltPair::Ptr &v) {
-    if (!v)
-      return;
-    received.fetch_add(1, std::memory_order_relaxed);
-    if (!std::isfinite(v->lx) || !std::isfinite(v->ly) ||
-        !std::isfinite(v->rx) || !std::isfinite(v->ry)) {
-      errors.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    const int64_t now = sinkSteadyNs();
-    // FAIRNESS RESERVE (Part 2, OFF by default — see GovernorParams::
-    // fairnessMs): while ANY request has been pending longer than
-    // fairnessMs, UPDATEs are DEFERRED (coalesced, never queued — the next
-    // tick carries a fresher pose anyway). maxDeferMs caps the deferral so a
-    // timed-out / lost request can't starve the stream.
-    {
-      const int64_t oldest =
-          seam->oldestPendingNs.load(std::memory_order_acquire);
-      const int64_t newest =
-          seam->newestPendingNs.load(std::memory_order_acquire);
-      if (oldest > 0) {
-        std::scoped_lock lk(mtx);
-        if (gov.enabled && gov.fairnessMs > 0) {
-          const int64_t lo = gov.fairnessMs * 1'000'000;
-          const int64_t hi = gov.maxDeferMs * 1'000'000;
-          const int64_t ageOld = now - oldest;
-          const int64_t ageNew = now - newest;
-          // Defer if EITHER tracked pending sits in the window — a zombie
-          // outside it must not mask a fresh request inside it (see the seam
-          // comment; realistic pending depth is <=2, both ends suffice).
-          if ((ageOld >= lo && ageOld <= hi) || (ageNew >= lo && ageNew <= hi)) {
-            deferred.fetch_add(1, std::memory_order_relaxed);
-            return;
-          }
-        }
-      }
-    }
-    uint16_t chL[4], chR[4];
-    std::scoped_lock lk(mtx);
-    if (stopped) return;
-    evalGovernor(now); // lazy AIMD evaluation at the stats cadence
-    if (hasLast && v->lx == lastLx && v->ly == lastLy && v->rx == lastRx &&
-        v->ry == lastRy) {
-      deduped.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    // Effective emission interval: the minIntervalUs floor, opened up to
-    // the governor's discovered rate (governor off = exactly the fixed gate).
-    const int64_t floorNs = gov.minIntervalUs * 1'000;
-    const int64_t minIntervalNs =
-        gov.enabled
-            ? std::max(floorNs,
-                       static_cast<int64_t>(1e9 / std::max(1.0, effRateHz_)))
-            : floorNs;
-    if (hasLast && now - lastSentNs < minIntervalNs) {
-      throttled.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    lastLx = v->lx;
-    lastLy = v->ly;
-    lastRx = v->rx;
-    lastRy = v->ry;
-    lastSentNs = now;
-    hasLast = true;
-    MirrorSinkMath::channels(v->lx, v->ly, bias, dv, chL);
-    MirrorSinkMath::channels(v->rx, v->ry, bias, dv, chR);
-    // Keep the gate locked until the nonblocking write returns so sink release
-    // cannot race with a queued pose.
-    if (!seam->writePose(chL, chR)) {
-      errors.fetch_add(1, std::memory_order_relaxed);
-      // The pose never reached the wire (latest-wins drop): forget it for
-      // DEDUPE (NaN never compares equal) so a resting target is re-sent on
-      // the next push; lastSentNs stays, so the min-interval paces the retry.
-      lastLx = lastLy = lastRx = lastRy = std::numeric_limits<double>::quiet_NaN();
-      return;
-    }
-    written.fetch_add(1, std::memory_order_relaxed);
-    // Record the PREDICTED volts (DAC round-trip — predictVolts parity).
-    Sample smp;
-    smp.tNs = now;
-    smp.lx = MirrorSinkMath::dac2volt(static_cast<double>(chL[0]) - chL[1]);
-    smp.ly = MirrorSinkMath::dac2volt(static_cast<double>(chL[2]) - chL[3]);
-    smp.rx = MirrorSinkMath::dac2volt(static_cast<double>(chR[0]) - chR[1]);
-    smp.ry = MirrorSinkMath::dac2volt(static_cast<double>(chR[2]) - chR[3]);
-    ring[head] = smp;
-    head = (head + 1) % kHistoryCapacity;
-    if (count < kHistoryCapacity)
-      count++;
-  }
-
-  // i = 0 oldest … count-1 newest (call with mtx held).
-  const Sample &at(size_t i) const {
-    const size_t start = (head + kHistoryCapacity - count) % kHistoryCapacity;
-    return ring[(start + i) % kHistoryCapacity];
-  }
-
-  // mirrorAt parity (app/orchestrator/mirror-history.ts): lerp between the
-  // bracketing samples; clamped (interpolated=false) outside the span; no
-  // sample → found=false.
-  struct At {
-    bool found = false;
-    bool interpolated = false;
-    int64_t ageNs = 0;
-    double lx = 0, ly = 0, rx = 0, ry = 0;
-  };
-  At historyAt(int64_t tNs) {
-    std::scoped_lock lk(mtx);
-    At out;
-    if (count == 0)
-      return out;
-    const Sample &oldest = at(0);
-    const Sample &newest = at(count - 1);
-    auto fill = [&](const Sample &s, int64_t age, bool interp) {
-      out.found = true;
-      out.interpolated = interp;
-      out.ageNs = age;
-      out.lx = s.lx;
-      out.ly = s.ly;
-      out.rx = s.rx;
-      out.ry = s.ry;
-    };
-    if (tNs <= oldest.tNs)
-      return fill(oldest, oldest.tNs - tNs, tNs == oldest.tNs), out;
-    if (tNs >= newest.tNs)
-      return fill(newest, tNs - newest.tNs, tNs == newest.tNs), out;
-    // Binary search for the first sample with t > tNs.
-    size_t lo = 0, hi = count - 1;
-    while (lo < hi) {
-      const size_t mid = (lo + hi) >> 1;
-      if (at(mid).tNs <= tNs)
-        lo = mid + 1;
-      else
-        hi = mid;
-    }
-    const Sample &after = at(lo);
-    const Sample &before = at(lo - 1);
-    const double span = static_cast<double>(after.tNs - before.tNs);
-    const double t = span == 0 ? 0 : static_cast<double>(tNs - before.tNs) / span;
-    Sample lerped;
-    lerped.lx = before.lx + (after.lx - before.lx) * t;
-    lerped.ly = before.ly + (after.ly - before.ly) * t;
-    lerped.rx = before.rx + (after.rx - before.rx) * t;
-    lerped.ry = before.ry + (after.ry - before.ry) * t;
-    const int64_t ageBefore = tNs - before.tNs;
-    const int64_t ageAfter = after.tNs - tNs;
-    fill(lerped, ageBefore < ageAfter ? ageBefore : ageAfter, true);
-    return out;
-  }
-
-  bool historyLatest(Sample &out) {
-    std::scoped_lock lk(mtx);
-    if (count == 0)
-      return false;
-    out = at(count - 1);
-    return true;
-  }
-
-};
-
-static Napi::Object sampleToJs(Napi::Env env, const MirrorSink::Sample &s) {
-  auto o = Napi::Object::New(env);
-  o.Set("tNs", Napi::BigInt::New(env, s.tNs));
-  auto l = Napi::Object::New(env);
-  l.Set("x", Napi::Number::New(env, s.lx));
-  l.Set("y", Napi::Number::New(env, s.ly));
-  auto r = Napi::Object::New(env);
-  r.Set("x", Napi::Number::New(env, s.rx));
-  r.Set("y", Napi::Number::New(env, s.ry));
-  o.Set("left", l);
-  o.Set("right", r);
-  return o;
-}
-
-class MirrorSinkObject : public CoreObject<MirrorSinkObject, MirrorSink::Ptr> {
-public:
-  static inline const std::string name = "MirrorSink";
-  static std::string describe(const MirrorSinkObject *) { return "MirrorSink"; }
-
-  static Napi::Function Init(Napi::Env env) {
-    return DefineClass(
-        env, name.c_str(),
-        {
-            CORE_OBJECT_REGISTER(MirrorSinkObject, env),
-            INSTANCE_METHOD(MirrorSinkObject, probe),
-            INSTANCE_METHOD(MirrorSinkObject, setGovernor),
-            INSTANCE_METHOD(MirrorSinkObject, historyLatest),
-            INSTANCE_METHOD(MirrorSinkObject, historyAt),
-            Napi::InstanceWrap<MirrorSinkObject>::template InstanceAccessor<
-                &MirrorSinkObject::get_pos_in>("pos_in", napi_enumerable),
-        });
-  }
-
-  CORE_OBJECT_DECL(MirrorSinkObject)
-
-  MirrorSinkObject(const Napi::CallbackInfo &info) : CoreObject(info) {}
-
-  static void destruct(MirrorSinkObject *self) {
-    // Retire the seam's governor mirror — the profiler must not show a stale
-    // effective rate after the sink is gone.
-    try {
-      const auto &c = self->core();
-      std::scoped_lock lk(c->mtx);
-      c->stopped = true;
-      c->port.reset();
-      c->seam->govState.store(-1, std::memory_order_release);
-      c->seam->govEffectiveRateHz.store(0, std::memory_order_release);
-    } catch (...) {
-    }
-  }
-
-  FN(probe) {
-    auto env = info.Env();
-    try {
-      const auto &c = core();
-      auto o = Napi::Object::New(env);
-      o.Set("received", Napi::Number::New(env, double(c->received.load())));
-      o.Set("written", Napi::Number::New(env, double(c->written.load())));
-      o.Set("deduped", Napi::Number::New(env, double(c->deduped.load())));
-      o.Set("throttled", Napi::Number::New(env, double(c->throttled.load())));
-      o.Set("errors", Napi::Number::New(env, double(c->errors.load())));
-      o.Set("deferred", Napi::Number::New(env, double(c->deferred.load())));
-      o.Set("backoffs", Napi::Number::New(env, double(c->backoffs.load())));
-      o.Set("open", Napi::Boolean::New(
-                        env, c->seam->open.load(std::memory_order_acquire)));
-      // Governor view (serial-rate-governor.md Part 2/3).
-      {
-        std::scoped_lock lk(c->mtx);
-        o.Set("effectiveRateHz",
-              Napi::Number::New(env, c->gov.enabled ? c->effRateHz_ : 0));
-        o.Set("ceilingHz", Napi::Number::New(env, c->gov.ceilingHz));
-        o.Set("minIntervalUs",
-              Napi::Number::New(env, static_cast<double>(c->gov.minIntervalUs)));
-        const int gs = c->gov.enabled ? (c->govState_ < 0 ? 0 : c->govState_)
-                                      : -1;
-        o.Set("governorState",
-              Napi::String::New(env, gs == 0   ? "steady"
-                                     : gs == 1 ? "seeking"
-                                     : gs == 2 ? "backoff"
-                                               : "off"));
-      }
-      // ACK-RTT view (Part 4 — the session's serial-latency estimate reads
-      // p50 here at its stats throttle).
-      const auto rtt = c->seam->rttStats();
-      o.Set("ackRttP50", Napi::Number::New(env, rtt.p50));
-      o.Set("ackRttP95", Napi::Number::New(env, rtt.p95));
-      o.Set("ackRttCount",
-            Napi::Number::New(env, static_cast<double>(rtt.count)));
-      return o;
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  // setGovernor(partial GovernorParams) — live retune; named invalid_arguments
-  // (the stereo-params precedent). `enabled: false` pins the fixed-gate
-  // behavior byte-for-byte.
-  FN(setGovernor) {
-    auto env = info.Env();
-    try {
-      JS_ASSERT(info[0].IsObject(), TypeError,
-                "setGovernor: params object required", env.Undefined());
-      auto o = info[0].As<Napi::Object>();
-      GovernorParams p;
-      {
-        std::scoped_lock lk(core()->mtx);
-        p = core()->gov; // partial update over the current params
-      }
-      auto num = [&](const char *k, double &dst, double lo, double hi) {
-        if (!o.Has(k) || o.Get(k).IsUndefined())
-          return;
-        const double v = o.Get(k).As<Napi::Number>().DoubleValue();
-        if (!std::isfinite(v) || v < lo || v > hi)
-          throw std::invalid_argument(
-              std::string("setGovernor: `") + k + "` out of range");
-        dst = v;
-      };
-      if (o.Has("enabled") && !o.Get("enabled").IsUndefined())
-        p.enabled = o.Get("enabled").ToBoolean().Value();
-      num("ceilingHz", p.ceilingHz, 1, 100000);
-      num("floorHz", p.floorHz, 1, 100000);
-      num("stepHz", p.stepHz, 1, 10000);
-      double tmp;
-      tmp = static_cast<double>(p.evalMs);
-      num("evalMs", tmp, 1, 60000);
-      p.evalMs = static_cast<int64_t>(tmp);
-      tmp = static_cast<double>(p.outqLow);
-      num("outqLow", tmp, 0, 1e9);
-      p.outqLow = static_cast<uint32_t>(tmp);
-      tmp = static_cast<double>(p.outqHigh);
-      num("outqHigh", tmp, 0, 1e9);
-      p.outqHigh = static_cast<uint32_t>(tmp);
-      num("rttInflation", p.rttInflation, 1, 1000);
-      tmp = static_cast<double>(p.fairnessMs);
-      num("fairnessMs", tmp, 0, 10000);
-      p.fairnessMs = static_cast<int64_t>(tmp);
-      tmp = static_cast<double>(p.maxDeferMs);
-      num("maxDeferMs", tmp, 1, 60000);
-      p.maxDeferMs = static_cast<int64_t>(tmp);
-      tmp = static_cast<double>(p.minIntervalUs);
-      num("minIntervalUs", tmp, 0, 1e6);
-      p.minIntervalUs = static_cast<int64_t>(tmp);
-      if (p.floorHz > p.ceilingHz)
-        throw std::invalid_argument(
-            "setGovernor: `floorHz` must be <= `ceilingHz`");
-      if (p.outqLow > p.outqHigh)
-        throw std::invalid_argument(
-            "setGovernor: `outqLow` must be <= `outqHigh`");
-      if (p.fairnessMs > p.maxDeferMs)
-        throw std::invalid_argument(
-            "setGovernor: `fairnessMs` must be <= `maxDeferMs`");
-      core()->setGovernor(p);
-      return env.Undefined();
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  FN(historyLatest) {
-    auto env = info.Env();
-    try {
-      MirrorSink::Sample s;
-      if (!core()->historyLatest(s))
-        return env.Null();
-      return sampleToJs(env, s);
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  // historyAt(tNs: bigint) → { left, right, ageNs, interpolated } | null —
-  // the JS mirrorAt shape, so the homography feeder's seam is a passthrough.
-  FN(historyAt) {
-    auto env = info.Env();
-    try {
-      const int64_t t = convert<int64_t>(info[0]);
-      const auto at = core()->historyAt(t);
-      if (!at.found)
-        return env.Null();
-      auto o = Napi::Object::New(env);
-      auto l = Napi::Object::New(env);
-      l.Set("x", Napi::Number::New(env, at.lx));
-      l.Set("y", Napi::Number::New(env, at.ly));
-      auto r = Napi::Object::New(env);
-      r.Set("x", Napi::Number::New(env, at.rx));
-      r.Set("y", Napi::Number::New(env, at.ry));
-      o.Set("left", l);
-      o.Set("right", r);
-      o.Set("ageNs", Napi::BigInt::New(env, at.ageNs));
-      o.Set("interpolated", Napi::Boolean::New(env, at.interpolated));
-      return o;
-    }
-    JS_EXCEPT(env.Undefined())
-  }
-
-  GET(pos_in) {
-    auto env = info.Env();
-    try {
-      auto c = core();
-      if (posIn_.IsEmpty()) {
-        if (!c->port) {
-          auto sink = c; // the port sink pins the MirrorSink
-          c->port = PortPipe::makeInPort<VoltPair::Ptr>(
-              c->nodeId, "pos", "volts",
-              [sink](const VoltPair::Ptr &v) { sink->push(v); });
-        }
-        auto js = PortPipe::createInPortJs(env, c->port);
-        posIn_ = Napi::Persistent(js.As<Napi::Object>());
-      }
-      return posIn_.Value();
-    }
-    JS_EXCEPT(env.Undefined())
+  Controller::Link::Ptr link() const {
+    return link_ && link_->connected() ? link_ : nullptr;
   }
 
 private:
-  Napi::ObjectReference posIn_;
+  const Napi::Env env_;
+  const Bridge::Ptr bridge_;
+  Controller::Link::Ptr link_;
+  Controller::Listeners<Packet::State>::Subscription stateSub_;
+  Controller::Listeners<Packet::Exposure>::Subscription exposureSub_;
+  Controller::Listeners<Packet::Fault>::Subscription faultSub_;
+  Controller::Listeners<std::string>::Subscription logSub_;
+  Controller::Listeners<std::string>::Subscription closedSub_;
+  bool destroyed_ = false;
+  Cleanup::UID cleanupHook_ =
+      Cleanup::add(env_, [this] { destroy(true); }, "DeviceObject");
+
+  // Never enters JS: it runs from env cleanup hooks and finalizers too.
+  void destroy(bool cleanup) noexcept {
+    if (destroyed_)
+      return;
+    destroyed_ = true;
+    bridge_->reset();
+    if (cleanup) {
+      std::scoped_lock lk(bridge_->mtx);
+      bridge_->live = false;
+    }
+    stateSub_.cancel();
+    exposureSub_.cancel();
+    faultSub_.cancel();
+    logSub_.cancel();
+    closedSub_.cancel();
+    if (link_)
+      link_->close();
+    std::vector<Dispatcher::Future::Ptr> orphans;
+    std::scoped_lock lk(bridge_->mtx);
+    orphans.swap(bridge_->orphans);
+  }
+
+  Napi::Value request(Method method, Property property, const void *payload,
+                      size_t size, Decoder decode) {
+    auto future = Dispatcher::Future::create(env_);
+    auto promise = future->Promise();
+    if (!link_) {
+      future->Reject(Napi::Error::New(env_, "serial port closed").Value());
+      return promise;
+    }
+    link_->request(method, property, payload, size,
+                   completion(bridge_, future, std::move(decode)));
+    return promise;
+  }
+
+  template <typename T>
+  Napi::Value request(Method method, const T &payload, Decoder decode) {
+    return request(method, T::PROPERTY, &payload, sizeof(T), std::move(decode));
+  }
+
+  GET(connected) {
+    return Boolean::New(info.Env(), link_ && link_->connected());
+  }
+
+  GET(stats) {
+    auto env = info.Env();
+    const auto s = link_ ? link_->stats() : Controller::Stats{};
+    auto out = Object::New(env);
+    out.Set("txBytes", Number::New(env, double(s.txBytes)));
+    out.Set("rxBytes", Number::New(env, double(s.rxBytes)));
+    out.Set("txPackets", Number::New(env, double(s.txPackets)));
+    out.Set("rxPackets", Number::New(env, double(s.rxPackets)));
+    out.Set("outqBytes", Number::New(env, s.outqBytes));
+    out.Set("outqHighWater", Number::New(env, s.outqHighWater));
+    out.Set("outqSupported", Boolean::New(env, s.outqSupported));
+    out.Set("txSoftFail", Number::New(env, double(s.txSoftFail)));
+    out.Set("inFlight", Number::New(env, s.inFlight));
+    out.Set("txQueuedBytes", Number::New(env, double(s.txQueuedBytes)));
+    out.Set("keepAlives", Number::New(env, double(s.keepAlives)));
+    auto rtt = Object::New(env);
+    rtt.Set("p50", Number::New(env, s.ackRttMs.p50));
+    rtt.Set("p95", Number::New(env, s.ackRttMs.p95));
+    rtt.Set("max", Number::New(env, s.ackRttMs.max));
+    rtt.Set("count", Number::New(env, double(s.ackRttMs.count)));
+    rtt.Set("baselineP50", Number::New(env, s.ackRttMs.baselineP50));
+    out.Set("ackRttMs", rtt);
+    return out;
+  }
+
+  FN(verifyVersion) {
+    return request(
+        Method::GET, Property::VERSION, nullptr, 0,
+        [](Napi::Env env, const Response &response) -> Napi::Value {
+          const auto v = payloadAs<Packet::Version>(response, "VERSION");
+          using namespace Protocol::Version;
+          if (v.major != Major || v.minor != Minor || v.patch != Patch)
+            throw std::runtime_error(
+                "Controller firmware " + std::to_string(v.major) + "." +
+                std::to_string(v.minor) + "." + std::to_string(v.patch) +
+                " is incompatible. Flash firmware " + std::to_string(Major) +
+                "." + std::to_string(Minor) + "." + std::to_string(Patch) +
+                ".");
+          return decodeVersion(env, v);
+        });
+  }
+
+  FN(state) {
+    return request(Method::GET, Property::STATE, nullptr, 0,
+                   [](Napi::Env env, const Response &response) -> Napi::Value {
+                     return decodeState(env,
+                                        payloadAs<Packet::State>(response, "STATE"));
+                   });
+  }
+
+  static Napi::Value enableReply(Napi::Env env, const Response &response) {
+    return decodeEnableReply(
+        env, payloadAs<Packet::EnableReply>(response, "ENABLE"));
+  }
+
+  FN(enable) {
+    auto env = info.Env();
+    try {
+      Packet::Enable payload{};
+      payload.enable = 1;
+      payload.profile = uint8_t(Packet::Profile::Baseline);
+      if (info.Length() > 0 && info[0].IsObject()) {
+        const auto options = info[0].As<Object>();
+        if (options.Has("profile") && !options.Get("profile").IsUndefined())
+          payload.profile = uint8_t(indexOf(
+              PROFILE, options.Get("profile").ToString().Utf8Value(),
+              "profile"));
+      }
+      return request(Method::SET, payload, enableReply);
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(disable) {
+    Packet::Enable payload{};
+    payload.enable = 0;
+    payload.profile = uint8_t(Packet::Profile::Baseline);
+    return request(Method::SET, payload, enableReply);
+  }
+
+  FN(setBias) {
+    auto env = info.Env();
+    try {
+      const auto code = u32(info[0], "bias");
+      if (code > Protocol::Limits::DAC_MAX)
+        throw std::invalid_argument("bias must be a DAC code in 0..65535");
+      Packet::Bias payload{};
+      payload.bias = static_cast<uint16_t>(code);
+      return request(Method::SET, payload,
+                     [](Napi::Env env, const Response &response) -> Napi::Value {
+                       return Number::New(
+                           env, payloadAs<Packet::Bias>(response, "BIAS").bias);
+                     });
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(setLogLevel) {
+    auto env = info.Env();
+    try {
+      Packet::LogLevel payload{};
+      payload.level = convert<Packet::LogLevel::Level>(
+          info[0].ToString().Utf8Value());
+      return request(Method::SET, payload,
+                     [](Napi::Env env, const Response &response) -> Napi::Value {
+                       return String::New(
+                           env, convert<std::string>(
+                                    payloadAs<Packet::LogLevel>(response, "LOG_LEVEL").level));
+                     });
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  // store(op, body?): `body` is the request after the op byte.
+  FN(store) {
+    auto env = info.Env();
+    try {
+      const auto op = static_cast<Packet::StoreOp>(
+          indexOf(STORE_OP, info[0].ToString().Utf8Value(), "STORE op"));
+      std::vector<uint8_t> payload{uint8_t(op)};
+      if (info.Length() > 1 && !info[1].IsUndefined()) {
+        if (!isBufferLike(info[1]))
+          throw std::invalid_argument("STORE body must be buffer like");
+        const auto body = bufferView(info[1]);
+        payload.insert(payload.end(), body.data, body.data + body.size);
+      }
+      const auto method =
+          op == Packet::StoreOp::List || op == Packet::StoreOp::Read
+              ? Method::GET
+              : Method::SET;
+      return request(method, Property::STORE, payload.data(), payload.size(),
+                     [op](Napi::Env env, const Response &response) {
+                       return Napi::Value(decodeStore(env, op, response));
+                     });
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(bind) {
+    auto env = info.Env();
+    try {
+      if (!info[0].IsObject())
+        throw std::invalid_argument("bind expects { serials, reassign?, role? }");
+      const auto options = info[0].As<Object>();
+      const auto serials = options.Get("serials");
+      if (!serials.IsArray() ||
+          serials.As<Array>().Length() != Calibration::ROLES)
+        throw std::invalid_argument("serials must list the L, R and C serials");
+      Packet::Bind payload{};
+      for (uint32_t i = 0; i < Calibration::ROLES; i++)
+        payload.serials[i] = u32(serials.As<Array>().Get(i), "serial");
+      payload.reassign = options.Get("reassign").ToBoolean().Value() ? 1 : 0;
+      payload.role = 0;
+      if (options.Has("role") && !options.Get("role").IsUndefined()) {
+        payload.role = uint8_t(
+            indexOf(SUBJECT, options.Get("role").ToString().Utf8Value(), "role"));
+        if (payload.role >= Calibration::ROLES)
+          throw std::invalid_argument("role must be L, R or C");
+      }
+      return request(Method::SET, payload,
+                     [](Napi::Env env, const Response &response) -> Napi::Value {
+                       return decodeBindReply(
+                           env, payloadAs<Packet::BindReply>(response, "BIND"));
+                     });
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  Napi::Value subscribe(const CallbackInfo &info,
+                        Napi::FunctionReference Bridge::*slot) {
+    auto env = info.Env();
+    auto &ref = (*bridge_).*slot;
+    if (info.Length() < 1 || info[0].IsNull() || info[0].IsUndefined()) {
+      ref.Reset();
+      return env.Undefined();
+    }
+    if (!info[0].IsFunction())
+      JS_THROW(TypeError, "expects a callback or null", env.Undefined());
+    if (destroyed_)
+      return env.Undefined();
+    ref = Napi::Persistent(info[0].As<Function>());
+    return env.Undefined();
+  }
+
+  FN(onState) { return subscribe(info, &Bridge::onState); }
+  FN(onExposure) { return subscribe(info, &Bridge::onExposure); }
+  FN(onFault) { return subscribe(info, &Bridge::onFault); }
+  FN(onLog) { return subscribe(info, &Bridge::onLog); }
+  FN(onClosed) { return subscribe(info, &Bridge::onClosed); }
+
+  FN(close) {
+    destroy(false);
+    return info.Env().Undefined();
+  }
 };
 
-CORE_OBJECT(MirrorSinkObject)
-
-// createMirrorSink(device, { streamId, bias, dv, nodeId }) — attach a native
-// pos_in sink to a live Device's write seam. The MCU stream (streamId) must
-// already exist (JS createStream, ACK-backed) and is TERMINATED by JS on
-// close — this sink only fires UPDATEs (quiesce ownership stays JS).
-static FN(createMirrorSink) {
-  auto env = info.Env();
-  try {
-    JS_ASSERT(info[0].IsObject(), TypeError,
-              "createMirrorSink: device required", env.Undefined());
-    auto *dev = Napi::ObjectWrap<DeviceObject>::Unwrap(info[0].As<Napi::Object>());
-    JS_ASSERT(dev != nullptr, TypeError,
-              "createMirrorSink: first argument must be a Device",
-              env.Undefined());
-    JS_ASSERT(info[1].IsObject(), TypeError,
-              "createMirrorSink: options object required", env.Undefined());
-    auto o = info[1].As<Napi::Object>();
-    auto sink = MirrorSink::create();
-    sink->seam = dev->writeSeam();
-    if (o.Has("bias") && o.Get("bias").IsNumber())
-      sink->bias = o.Get("bias").As<Napi::Number>().DoubleValue();
-    if (o.Has("dv") && o.Get("dv").IsNumber())
-      sink->dv = o.Get("dv").As<Napi::Number>().DoubleValue();
-    if (!std::isfinite(sink->bias) || sink->bias < 0 || sink->bias > 200 ||
-        !std::isfinite(sink->dv) || sink->dv < 0)
-      throw std::invalid_argument(
-          "createMirrorSink: `bias` and `dv` must be finite");
-    sink->nodeId = o.Has("nodeId") && o.Get("nodeId").IsString()
-                       ? o.Get("nodeId").As<Napi::String>().Utf8Value()
-                       : "controller";
-    sink->setGovernor(GovernorParams{}); // publish the baked defaults' mirror
-    return MirrorSinkObject::Create(env, sink);
-  }
-  JS_EXCEPT(env.Undefined())
+Controller::Link::Ptr Controller::linkOf(const Napi::Value &device) {
+  if (!device.IsObject())
+    return nullptr;
+  const auto env = device.Env();
+  const auto &ctor = deviceConstructor.get(env);
+  if (ctor.IsEmpty() || !device.As<Object>().InstanceOf(ctor.Value()))
+    return nullptr;
+  auto *self = ObjectWrap<DeviceObject>::Unwrap(device.As<Object>());
+  return self ? self->link() : nullptr;
 }
 
-// Test-only (__serialTestPty): openpty() → { fd: master, path: slave }. The
-// Device opens the slave by path (SerialOpen's normal tty setup works on a
-// pty); the test reads the master fd from JS (`fs.readSync(fd, ...)`) to
-// assert the exact frames a native sink wrote. Hardware-free UPDATE-write coverage.
+// Test only: openpty() -> { fd: master, path: slave }. A Device opens the
+// slave by path; the test speaks the controller side on the non-blocking
+// master.
 static FN(__serialTestPty) {
   auto env = info.Env();
 #ifdef _WIN32
-  JS_THROW(Error,
-           "__serialTestPty is unsupported on Windows; use a paired virtual "
-           "COM port fixture",
-           env.Undefined());
+  JS_THROW(Error, "__serialTestPty is unsupported on Windows", env.Undefined());
 #else
-  try {
-    int master = -1, slave = -1;
-    char path[128] = {0};
-    JS_ASSERT(openpty(&master, &slave, path, nullptr, nullptr) == 0, Error,
-              "openpty failed: " + std::string(std::strerror(errno)),
-              env.Undefined());
-    ::close(slave); // the Device re-opens the slave by path
-    // NON-BLOCKING master: tests poll it with fs.readSync — a BLOCKING read
-    // on an empty pty would freeze the whole JS thread (hit by test 46's
-    // drain timer; test 45 only ever read after writes, so it never blocked).
-    ::fcntl(master, F_SETFL, ::fcntl(master, F_GETFL) | O_NONBLOCK);
-    auto o = Napi::Object::New(env);
-    o.Set("fd", Napi::Number::New(env, master));
-    o.Set("path", Napi::String::New(env, path));
-    return o;
-  }
-  JS_EXCEPT(env.Undefined())
+  int master = -1, slave = -1;
+  char path[128] = {0};
+  JS_ASSERT(openpty(&master, &slave, path, nullptr, nullptr) == 0, Error,
+            "openpty failed: " + std::string(std::strerror(errno)),
+            env.Undefined());
+  ::close(slave);
+  ::fcntl(master, F_SETFL, ::fcntl(master, F_GETFL) | O_NONBLOCK);
+  auto out = Object::New(env);
+  out.Set("fd", Number::New(env, master));
+  out.Set("path", String::New(env, path));
+  return out;
 #endif
 }
 
+// Test only: issues HALT, SEGMENTS and TRIGGERS through the native link from
+// a foreign thread and resolves with the three decoded results.
+static FN(__linkSelfTest) {
+  auto env = info.Env();
+  auto link = Controller::linkOf(info[0]);
+  if (!link)
+    JS_THROW(TypeError, "__linkSelfTest expects an open Device",
+             env.Undefined());
+  struct Results {
+    std::mutex mtx;
+    int remaining = 3;
+    Dispatcher::Future::Ptr future;
+    Controller::Result<Packet::HaltAck> halt;
+    Controller::Result<Packet::SegmentsAck> segments;
+    Controller::Result<Packet::TriggersAck> triggers;
+  };
+  auto results = std::make_shared<Results>();
+  results->future = Dispatcher::Future::create(env);
+  auto promise = results->future->Promise();
+  auto finish = [results, env](auto assign) {
+    Dispatcher::Future::Ptr future;
+    {
+      std::scoped_lock lk(results->mtx);
+      assign(*results);
+      if (--results->remaining == 0)
+        future = std::move(results->future);
+    }
+    if (!future)
+      return;
+    Dispatcher::tryDispatch(env, [results, future](Napi::Env env) {
+      auto out = Object::New(env);
+      auto failure = [&](const Response &r) -> Napi::Value {
+        return r.ok() ? env.Null() : errorOf(env, r);
+      };
+      {
+        const auto &r = results->halt;
+        auto o = Object::New(env);
+        o.Set("error", failure(r.response));
+        o.Set("now", big(env, r.ack.now));
+        auto tails = Array::New(env, Packet::LANES);
+        for (uint32_t i = 0; i < Packet::LANES; i++)
+          tails.Set(i, Number::New(env, uint32_t(r.ack.tail_seq[i])));
+        o.Set("tailSeq", tails);
+        o.Set("tailId", Number::New(env, r.ack.tail_id));
+        out.Set("halt", o);
+      }
+      {
+        const auto &r = results->segments;
+        auto o = Object::New(env);
+        o.Set("error", failure(r.response));
+        o.Set("lane", Number::New(env, r.ack.lane));
+        o.Set("now", big(env, r.ack.now));
+        o.Set("playingSeq", Number::New(env, r.ack.playing_seq));
+        o.Set("tailSeq", Number::New(env, r.ack.tail_seq));
+        o.Set("free", Number::New(env, r.ack.free));
+        out.Set("segments", o);
+      }
+      {
+        const auto &r = results->triggers;
+        auto o = Object::New(env);
+        o.Set("error", failure(r.response));
+        o.Set("now", big(env, r.ack.now));
+        o.Set("tailId", Number::New(env, r.ack.tail_id));
+        o.Set("free", Number::New(env, r.ack.free));
+        out.Set("triggers", o);
+      }
+      future->Resolve(out);
+    });
+  };
+  std::thread sender([link, finish] {
+    link->halt([finish](auto &&r) {
+      finish([&](Results &s) { s.halt = std::move(r); });
+    });
+    Packet::SegmentsHeader head{};
+    head.lane = Packet::LANE_R;
+    head.count = 2;
+    head.first_seq = 7;
+    head.t_start = 1'000'000;
+    const Packet::Segment segments[2] = {{500, 1, 2, 3, 4, 5, 6},
+                                         {1000, -1, -2, -3, -4, -5, -6}};
+    link->segments(head, segments, [finish](auto &&r) {
+      finish([&](Results &s) { s.segments = std::move(r); });
+    });
+    Packet::TriggersHeader triggerHead{};
+    triggerHead.count = 1;
+    triggerHead.first_id = 3;
+    const Packet::Trigger trigger{2'000'000, 1500,
+                                  Packet::CAM_L | Packet::CAM_R};
+    link->triggers(triggerHead, &trigger, [finish](auto &&r) {
+      finish([&](Results &s) { s.triggers = std::move(r); });
+    });
+  });
+  sender.join();
+  return promise;
+}
+
+static Napi::Object limits(Napi::Env env) {
+  auto out = Object::New(env);
+#define LIMIT(NAME)                                                            \
+  out.Set(#NAME, Number::New(env, double(::Protocol::Limits::NAME)))
+  LIMIT(LEASE_US);
+  LIMIT(DAC_MAX);
+  LIMIT(DAC_FULL_SCALE_VOLTS);
+  LIMIT(D_PER_VOLT);
+  LIMIT(DIFFERENTIAL_VOLTS);
+  LIMIT(D_MAX);
+  LIMIT(NEUTRAL_BIAS);
+  LIMIT(BIAS_MIN);
+  LIMIT(BIAS_MAX);
+  LIMIT(SLEW_D_PER_MS);
+  LIMIT(ACCELERATION_D_PER_MS2);
+  LIMIT(TICK_HZ);
+  LIMIT(TICK_US);
+  LIMIT(TICK_TOLERANCE_US);
+  LIMIT(STEP_PER_TICK_D);
+  LIMIT(JOIN_STEP_D_PER_MS);
+  LIMIT(LANE_SEGMENTS);
+  LIMIT(SEGMENTS_PER_PACKET);
+  LIMIT(SPLICE_LEAD_US);
+  LIMIT(TRIGGER_QUEUE);
+  LIMIT(TRIGGERS_PER_PACKET);
+  LIMIT(TRIGGER_TOLERANCE_US);
+  LIMIT(STROBE_MARGIN_US);
+  LIMIT(BASELINE_FILTER_HZ);
+  LIMIT(FCLK_PER_FILTER_HZ);
+  LIMIT(LIFTED_FILTER_HZ_MAX);
+  LIMIT(LIFTED_TILT_DERATING);
+  LIMIT(ENABLE_INTERVAL_US);
+  LIMIT(BIAS_INTERVAL_US);
+  LIMIT(STORE_COMMIT_INTERVAL_US);
+  LIMIT(BIND_INTERVAL_US);
+  LIMIT(WATCHDOG_RESETS_SAFE);
+  LIMIT(STORE_RECORD_BYTES);
+  LIMIT(STORE_RECORDS);
+  LIMIT(STORE_CHUNK_BYTES);
+  LIMIT(STORE_LIST_ENTRIES);
+#undef LIMIT
+  out.Freeze();
+  return out;
+}
+
 void exportControllerModule(Napi::Env env, Napi::Object &exports) {
-  bufferAccessor.get(env) = Napi::Persistent(Napi::Symbol::New(env, "Buffer"));
-  propNameAccessor.get(env) =
-      Napi::Persistent(Napi::Symbol::New(env, "PropertyName"));
   exports.Set("Device", DeviceObject::Init(env));
-  auto Protocol = Napi::Object::New(env);
-  Protocol.Set("Log", factory<Property::LOG, StringPacket>(env, "Log"));
-  Protocol.Set("System", System::Init(env));
-  Protocol.Set("Config", Config::Init(env));
-  Protocol.Set("Command", Command::Init(env));
-  Protocol.Set("Volt", voltCodec(env));
-  Protocol.Set("Visit", visitCodec(env));
-  auto limits = Napi::Object::New(env);
-  limits.Set("LEASE_US", ::Protocol::Limits::LEASE_US);
-  limits.Set("LPF_HZ", ::Protocol::Limits::LPF_HZ);
-  limits.Set("NEUTRAL_BIAS", ::Protocol::Limits::NEUTRAL_BIAS);
-  limits.Set("COMMON_MODE_TOLERANCE", ::Protocol::Limits::COMMON_MODE_TOLERANCE);
-  limits.Set("CAPTURE_QUEUE", ::Protocol::Limits::CAPTURE_QUEUE);
-  limits.Set("STROBE_MARGIN_US", ::Protocol::Limits::STROBE_MARGIN_US);
-  limits.Set("TABLES", ::Protocol::Limits::TABLES);
-  limits.Set("TABLE_SAMPLES", ::Protocol::Limits::TABLE_SAMPLES);
-  limits.Set("UNIFORM_SAMPLES", ::Protocol::Limits::UNIFORM_SAMPLES);
-  limits.Set("CUBIC_SAMPLES", ::Protocol::Limits::CUBIC_SAMPLES);
-  limits.Set("MARKERS", ::Protocol::Limits::MARKERS);
-  limits.Set("TRIM_MAX_NS", ::Protocol::Limits::TRIM_MAX_NS);
-  limits.Set("TRIM_MIN_PERIOD_US", ::Protocol::Limits::TRIM_MIN_PERIOD_US);
-  limits.Set("TRIM_SPAN_US", ::Protocol::Limits::TRIM_SPAN_US);
-  limits.Set("TRIM_CLEAR_US", ::Protocol::Limits::TRIM_CLEAR_US);
-  limits.Set("CHUNK_SAMPLES", ::Protocol::Limits::CHUNK_SAMPLES);
-  limits.Set("UNIFORM_CHUNK_SAMPLES", ::Protocol::Limits::UNIFORM_CHUNK_SAMPLES);
-  limits.Set("VISIT_SAMPLES", ::Protocol::Limits::VISIT_SAMPLES);
-  limits.Set("VISIT_CHUNK_SAMPLES", ::Protocol::Limits::VISIT_CHUNK_SAMPLES);
-  limits.Set("VISIT_MAX_DURATION_US", ::Protocol::Limits::VISIT_MAX_DURATION_US);
-  limits.Set("VISIT_MAX_TOLERANCE_US", ::Protocol::Limits::VISIT_MAX_TOLERANCE_US);
-  limits.Set("VISIT_CACHE_SAMPLES", ::Protocol::Limits::VISIT_CACHE_SAMPLES);
-  limits.Set("VISIT_CACHE_SLOTS", ::Protocol::Limits::VISIT_CACHE_SLOTS);
-  limits.Set("MIRROR_LEAD_US", ::Protocol::Limits::MIRROR_LEAD_US);
-  limits.Set("VISIT_TRIGGER_GAP_US", ::Protocol::Limits::VISIT_TRIGGER_GAP_US);
-  limits.Freeze();
-  Protocol.Set("Limits", limits);
-  auto rejects = Napi::Object::New(env);
-  rejects.Set("Malformed", static_cast<uint8_t>(::Protocol::RejectCode::Malformed));
-  rejects.Set("Unknown", static_cast<uint8_t>(::Protocol::RejectCode::Unknown));
-  rejects.Set("Disabled", static_cast<uint8_t>(::Protocol::RejectCode::Disabled));
-  rejects.Set("Busy", static_cast<uint8_t>(::Protocol::RejectCode::Busy));
-  rejects.Set("Owned", static_cast<uint8_t>(::Protocol::RejectCode::Owned));
-  rejects.Set("Range", static_cast<uint8_t>(::Protocol::RejectCode::Range));
-  rejects.Set("Late", static_cast<uint8_t>(::Protocol::RejectCode::Late));
-  rejects.Set("Full", static_cast<uint8_t>(::Protocol::RejectCode::Full));
-  rejects.Set("Timeout", static_cast<uint8_t>(::Protocol::RejectCode::Timeout));
-  rejects.Set("Stale", static_cast<uint8_t>(::Protocol::RejectCode::Stale));
-  rejects.Set("Closed", static_cast<uint8_t>(::Protocol::RejectCode::Closed));
-  rejects.Freeze();
-  Protocol.Set("RejectCode", rejects);
-  Protocol.Freeze();
-  exports.Set("Protocol", Protocol);
-  // Native mirror position sink (native-compose-controller.md).
-  MirrorSinkObject::Export(env, exports);
-  exports.Set("createMirrorSink",
-              Napi::Function::New<createMirrorSink>(env, "createMirrorSink"));
-  // Test-only (core/test/45): a raw pty pair — Device opens the slave path,
-  // the test reads the master fd via fs.readSync (openpty precedent).
+  auto protocol = Object::New(env);
+  auto version = Object::New(env);
+  version.Set("major", Number::New(env, Protocol::Version::Major));
+  version.Set("minor", Number::New(env, Protocol::Version::Minor));
+  version.Set("patch", Number::New(env, Protocol::Version::Patch));
+  version.Freeze();
+  protocol.Set("Version", version);
+  protocol.Set("Limits", limits(env));
+  auto status = Object::New(env);
+  for (unsigned i = 0; i < STATUS.size(); i++)
+    status.Set(STATUS[i], Number::New(env, i));
+  status.Freeze();
+  protocol.Set("Status", status);
+  protocol.Freeze();
+  exports.Set("Protocol", protocol);
   exports.Set("__serialTestPty",
-              Napi::Function::New<__serialTestPty>(env, "__serialTestPty"));
+              Function::New<__serialTestPty>(env, "__serialTestPty"));
+  exports.Set("__linkSelfTest",
+              Function::New<__linkSelfTest>(env, "__linkSelfTest"));
 }

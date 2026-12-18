@@ -4,35 +4,19 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Firmware-in-the-loop coverage for the right-fovea DAC-freeze mitigations,
-// driving the REAL firmware TUs via
-// the fovea-fw-sim harness (test/build/fovea-fw-sim; build with
-// `cd test && make build`). Companion to 47-firmware-sim.ts, same DAC-word
-// capture + control plane. Proves:
-//   a. DAC quiescence — no DAC traffic at all while disabled, nor while
-//      enabled with an idle live stream (no periodic re-assertion on the V0.1
-//      board: docs/spec/controller/serial-protocol.md#mems-refresh).
-//   b. M2 targeted DAC recovery — SET System::Reset type=MEMS while enabled
-//      replays the FULL MEMS enable() word train (incl. RESET) on the wire,
-//      ACKs, and re-commits the active stream's target; while DISABLED it REJs.
-//   c. GET System::Version reports this build's protocol version.
+// Firmware-in-the-loop DAC quiescence and version, driving the real firmware
+// TUs via the fovea-fw-sim harness (test/build/fovea-fw-sim). Proves:
+//   a. no DAC traffic while disabled, nor while enabled with nothing queued;
+//   c. VERSION reports this build's protocol version.
 //
 // Run UNSANDBOXED: node core/test/49-firmware-recovery.ts
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { type AnalogChannels, Device, Protocol } from "core/Controller";
-import { Sim, sleep, withTimeout, type Cam } from "./support/sim.ts";
+import { Device, Protocol } from "core/Controller";
+import { Sim, sleep, withTimeout } from "./support/sim.ts";
 
-const BIAS = 30000; // 0x7530 -> bias broadcast word 1F7530
-const T1L: AnalogChannels = [1000, 59000, 3000, 57000];
-const T1R: AnalogChannels = [4000, 56000, 2000, 58000];
-// The full MEMS enable() train (RESET first, bias last), both mirrors selected.
-const ENABLE_TRAIN = ["280001", "380001", "20000F", "300000", "1F7530"];
-// ch[0]=1000 -> LEFT DAC channel A (WRITE_IREG|A = 0x00): the first word of a
-// stream-1 re-commit (3x WRITE_IREG + APPLY_IREG per mirror, lockstep). Its
-// reappearance proves targets were re-committed.
-const RECOMMIT_L = "0003E8";
+const BIAS = 30000;
 
 const sim = new Sim();
 let device: InstanceType<typeof Device> | null = null;
@@ -46,26 +30,8 @@ try {
   // --- c: protocol version ------------------------------------------------------
   {
     const version = await withTimeout(device.verifyVersion(), 5000, "verifyVersion");
-    assert.deepEqual(
-      { major: version.major, minor: version.minor, patch: version.patch },
-      {
-        major: Protocol.System.Version.major,
-        minor: Protocol.System.Version.minor,
-        patch: Protocol.System.Version.patch,
-      }, // this build's shared lib/Protocol/Version.h
-      "firmware reports this build's protocol version",
-    );
-    const v = await device.get(Protocol.System.Version);
-    assert.deepEqual(
-      { major: v.major, minor: v.minor, patch: v.patch },
-      {
-        major: Protocol.System.Version.major,
-        minor: Protocol.System.Version.minor,
-        patch: Protocol.System.Version.patch,
-      }, // this build's shared lib/Protocol/Version.h
-      "GET System::Version = this build's version",
-    );
-    console.log(`49-firmware-recovery: §c GET Version ${v.major}.${v.minor}.${v.patch} OK.`);
+    assert.deepEqual(version, { ...Protocol.Version }, "firmware reports this build's protocol version");
+    console.log(`49-firmware-recovery: §c VERSION ${version.major}.${version.minor}.${version.patch} OK.`);
   }
 
   // --- a1: NO DAC traffic while disabled -------------------------------------
@@ -77,73 +43,26 @@ try {
     console.log("49-firmware-recovery: §a(disabled) no DAC traffic while disabled OK.");
   }
 
-  // Enable + create a live stream (its target commits immediately).
+  // Enable with nothing queued.
   {
-    const ack = await device.set(Protocol.Config.Bias, BIAS);
-    assert.equal(ack.valueOf(), BIAS, "bias staged while disabled");
-    const enabled = await device.set(Protocol.System.Enable, true);
-    assert.equal(enabled.valueOf(), true, "enable ACK");
-    const created = await device.set(Protocol.Command.Pose, { left: T1L,
-      right: T1R,
-    });
-    assert.deepEqual(created.left, T1L, "pose commit ACK");
-    await sim.waitLine((l) => l === `dac cs=L ${RECOMMIT_L}`, 0, 5000, "CREATE commit");
+    assert.equal(await device.setBias(BIAS), BIAS, "bias staged while disabled");
+    assert.equal((await device.enable()).enabled, true, "enable ACK");
   }
 
-  // --- a2: NO DAC traffic while enabled with an idle stream -------------------
+  // --- a2: NO DAC traffic while enabled with nothing queued -----------------
   {
-    await sleep(150); // let the CREATE commit fully flush before marking
+    await sleep(150); // let the enable sequence flush before marking
     const mark = sim.mark();
     await sleep(1500);
-    assert.equal(sim.dac(mark).length, 0, "no DAC traffic while enabled and idle");
+    assert.equal(sim.dac(mark).length, 0, "no DAC traffic while enabled with nothing queued");
     console.log("49-firmware-recovery: §a(enabled) no DAC traffic while idle OK.");
   }
 
-  // --- b: SET System::Reset type=MEMS while enabled ---------------------------
-  {
-    const mark = sim.mark();
-    const ack = await withTimeout(
-      device.set(Protocol.System.Reset, "MEMS"),
-      5000,
-      "MEMS recovery ACK",
-    );
-    assert.equal(ack.valueOf(), "MEMS", "recovery ACK echoes the MEMS reset type");
-    // The full enable() train must appear on the wire (RESET included),
-    // located by its unique RESET word.
-    const words = sim.dac(mark).map((w) => w.word);
-    const resetAt = words.indexOf("280001");
-    assert(resetAt >= 0, "MEMS recovery replays the AD5664R RESET");
-    assert.deepEqual(
-      words.slice(resetAt, resetAt + 5),
-      ENABLE_TRAIN,
-      "MEMS recovery = full MEMS::enable() word train",
-    );
-    // Session survives: active stream's target re-committed after the re-init.
-    const resetLineIdx = sim.lines.indexOf("dac cs=LR 1F7530", mark);
-    const recommit = await sim.waitLine(
-      (l) => l === `dac cs=L ${RECOMMIT_L}`,
-      resetLineIdx + 1,
-      3000,
-      "post-recovery re-commit",
-    );
-    assert(recommit.index > resetLineIdx, "targets re-committed after MEMS recovery");
-    console.log("49-firmware-recovery: §b MEMS recovery train + re-commit OK.");
-  }
-
-  // --- b(disabled): SET System::Reset type=MEMS while disabled REJs -----------
-  {
-    await device.set(Protocol.System.Enable, false);
-    await assert.rejects(
-      device.set(Protocol.System.Reset, "MEMS"),
-      { code: Protocol.RejectCode.Disabled },
-      "MEMS recovery REJs while the system is disabled",
-    );
-    console.log("49-firmware-recovery: §b(disabled) recovery REJ while disabled OK.");
-  }
+  await device.disable();
 
   // --- shutdown ---------------------------------------------------------------
   {
-    device.release();
+    device.close();
     device = null;
     const exited = once(sim.proc, "exit");
     sim.proc.stdin.write("quit\n");
@@ -155,6 +74,6 @@ try {
   console.log("49-firmware-recovery: ALL OK");
   process.exit(0);
 } finally {
-  device?.release();
+  device?.close();
   if (sim.proc.exitCode === null) sim.proc.kill("SIGKILL");
 }

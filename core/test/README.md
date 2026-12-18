@@ -87,13 +87,14 @@ Everything else. Four families, all self-contained:
   IMM predictor, ring payload math, bayer channel order, mcap writer, recorder
   brick, MatView zero-copy vision (`06`–`10`, `31`, `37`, `39`, `40`, `42`–`44`,
   `48`).
-- **PTY-serial controller tests** — open a pseudo-terminal `Device` (a scripted
-  serial peer, **not** real hardware) to test the compose/sink chain, the serial
-  rate governor, and response handling on release (`45`, `46`, `57`). Tests
-  `47`, `49`, `50`, `51` and `52` drive the firmware simulator
-  (`test/build/fovea-fw-sim`, built with
-  `cd test && make build`) for the enable sequence, DAC recovery, strobe
-  polarity, schedule/trajectory commands and request pipelining.
+- **PTY-serial controller tests** — open a pseudo-terminal `Device` against a
+  scripted serial peer, **not** real hardware: reply handling, close, hang-up
+  and overflow (`57`), and a worker-thread fake controller speaking protocol
+  4.0.0 for decoding, the native link, the lease keep-alive and close (`58`).
+  Tests `47`, `49`, `50` and `52` drive the firmware simulator
+  (`test/build/fovea-fw-sim`, built with `cd test && make build`) for the
+  handshake and lease, DAC quiescence, strobe idle levels and request
+  pipelining.
 - **Worker environment lifetime tests** — reader/writer constructors survive
   other workers exiting (`14`, `16`), and pending native async Vision work
   survives forced worker termination (`56`). Test `56` uses a child process
@@ -113,10 +114,10 @@ regression, build the native addon and firmware simulator first, then run
 from the repository root on macOS.
 
 ```bash
-ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --expose-gc core/test/fixtures/visit-electron.cjs
+ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --expose-gc core/test/fixtures/serial-electron.cjs
 ```
 
-The simulator answers a million Visit status requests with 16 in flight.
+The simulator answers a million STATE requests with 16 in flight.
 The test checks the replies and their `AsyncLocalStorage` context while forcing
 GC every 512 requests. It requires a drained pending map and natural exit.
 Set `FOVEA_SERIAL_TEST_ADDON` to an absolute path to test a preserved Electron

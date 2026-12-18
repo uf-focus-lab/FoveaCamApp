@@ -2,100 +2,81 @@
 // This source code is licensed under the MIT license.
 // See the project root for the full license.
 //
-// Drive the real receiver over a PTY. Intentionally duplicate or omit replies
-// that the normal firmware simulator would send exactly once, in order.
+// Drive the receiver over a PTY with replies a real controller would never
+// send: duplicates, truncations, wrong sizes, wrong properties. Then close,
+// hang up, overflow and clean up with requests in flight.
 import assert from "node:assert/strict";
 import { closeSync, writeSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { cleanup } from "core";
-import { __serialTestPty, Device, Protocol } from "core/Controller";
+import { __serialTestPty, type ControllerState, Device, Protocol } from "core/Controller";
+import { Method, Prop, frame, state } from "./support/wire.ts";
 
 if (process.platform === "win32") {
   console.log("57-serial-lifecycle: skipped (requires openpty)");
   process.exit(0);
 }
 
-// Protocol::RawPacket XOR checksum and COBS framing for short test packets.
-function reply(header: number, seq: number, payload: number[]): Buffer {
-  const bytes = [header, seq & 255, seq >> 8, ...payload];
-  const checksum = bytes.reduce((sum, byte) => sum ^ byte, 0);
-  const encoded = [1];
-  let block = 0;
-  for (const byte of [checksum, ...bytes]) {
-    if (byte === 0) {
-      block = encoded.length;
-      encoded.push(1);
-    } else {
-      encoded[block]++;
-      encoded.push(byte);
-    }
-  }
-  return Buffer.from([...encoded, 0]);
-}
+const ack = (prop: number, seq: number, payload: Uint8Array | number[] = []) =>
+  frame(Method.ACK, prop, seq, Buffer.from(payload));
 
 const pty = __serialTestPty();
 const device = new Device(pty.path);
-const ack = (seq: number, queue: number) => reply(0x39, seq, [queue]);
-const fin = (seq: number, frameId: number) => reply(0x59, seq, [frameId, ...Array(35).fill(0)]);
-const capture = () => device.set(Protocol.Command.Capture, { cameras: ["L"], pulseUs: 100 });
 try {
   const incompatible = device.verifyVersion();
-  writeSync(pty.fd, reply(0x32, 1, [3, 1, 0]));
-  await assert.rejects(incompatible, /Flash firmware 3\.4\.0/);
+  writeSync(pty.fd, ack(Prop.VERSION, 1, [3, 4, 0]));
+  await assert.rejects(incompatible, /Flash firmware 4\.0\.0/);
 
   const version = device.verifyVersion();
-  // Truncated block before a valid reply must leave the receiver usable.
   const truncated = Buffer.from([4, 1, 0]);
-  writeSync(pty.fd, Buffer.concat([truncated, reply(0x32, 2, [3, 4, 0])]));
-  assert.deepEqual(await version, { major: 3, minor: 4, patch: 0 });
+  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, 2, [4, 0, 0])]));
+  assert.deepEqual(await version, { major: 4, minor: 0, patch: 0 });
 
-  const request = capture();
-  writeSync(pty.fd, Buffer.concat([ack(3, 1), ack(3, 2), fin(3, 12)]));
-  assert.equal((await request.accepted).queue_position, 1);
-  assert.equal((await request).frame_id, 12);
+  // A duplicate reply finds no request and changes nothing.
+  const read = device.state();
+  const reply = ack(Prop.STATE, 3, state({ enabled: true, disarm: 2, bias: 30000, now: 123n }));
+  writeSync(pty.fd, Buffer.concat([reply, reply]));
+  const s = await read;
+  assert.deepEqual([s.enabled, s.disarm, s.bias, s.now], [true, "lease", 30000, 123n]);
 
-  // A malformed ACK rejects both phases. Its FIN cannot settle them again.
-  const bad = capture();
-  writeSync(pty.fd, Buffer.concat([reply(0x39, 4, []), fin(4, 21)]));
-  await Promise.all([assert.rejects(bad.accepted), assert.rejects(bad)]);
+  await assert.rejects(
+    (() => {
+      const p = device.state();
+      writeSync(pty.fd, ack(Prop.STATE, 4, [1, 2, 3]));
+      return p;
+    })(),
+    /Malformed STATE reply/,
+  );
 
-  const missingAck = capture();
-  const accepted = assert.rejects(missingAck.accepted, /timeout/);
-  writeSync(pty.fd, fin(5, 31));
-  assert.equal((await missingAck).frame_id, 31);
-  await accepted;
+  const refused = device.setBias(30000);
+  writeSync(
+    pty.fd,
+    frame(Method.REJ, Prop.BIAS, 5, Buffer.concat([Buffer.from([Protocol.Status.Throttled]), Buffer.from("Arbitrary wording")])),
+  );
+  await assert.rejects(refused, { code: Protocol.Status.Throttled, status: "Throttled", message: "Arbitrary wording" });
 
-  const refused = capture();
-  const expectedReject = { code: Protocol.RejectCode.Owned, message: "Arbitrary wording" };
-  const rejected = Promise.all([assert.rejects(refused.accepted, expectedReject),
-    assert.rejects(refused, expectedReject)]);
-  writeSync(pty.fd, reply(0x49, 6, [Protocol.RejectCode.Owned, ...Buffer.from("Arbitrary wording")]));
-  await rejected;
+  const crossed = device.setLogLevel("WARN");
+  writeSync(pty.fd, ack(Prop.STATE, 6, state({})));
+  await assert.rejects(crossed, /Unexpected response ACK:STATE/);
 
-  // Keep JS on this stack until release joins RX. The queued ACK still wins,
-  // the queued SYN loses its subscription, and unfinished phases reject.
+  // A reply dispatched before close still settles; pending requests reject;
+  // a push already queued loses its subscription.
   let pushes = 0;
-  device.onPush(Protocol.Command.Visit, () => pushes++);
-  // This ACK has checksum 0x16 (VLNEXT on macOS). Binary tty input must
-  // preserve it even with the default flags inherited from openpty.
-  const partial = capture();
-  const unanswered = device.get(Protocol.System.Info);
+  device.onState(() => pushes++);
+  const answered = device.setLogLevel("INFO");
+  const unanswered = device.state();
   const before = device.stats.rxPackets;
-  writeSync(pty.fd, Buffer.concat([ack(7, 0x28), reply(0xfe, 0, [2])]));
+  writeSync(pty.fd, Buffer.concat([ack(Prop.LOG_LEVEL, 7, [3]), frame(Method.SYN, Prop.STATE, 0, state({}))]));
   const until = performance.now() + 2000;
-  while (device.stats.rxPackets < before + 2)
-    assert(performance.now() < until, "receiver did not read replies");
-  device.release();
-  device.release();
+  while (device.stats.rxPackets < before + 2) assert(performance.now() < until, "receiver did not read replies");
+  device.close();
+  device.close();
   assert.equal(device.stats.inFlight, 0);
-  await Promise.all([
-    partial.accepted.then((ack) => assert.equal(ack.queue_position, 40)),
-    assert.rejects(partial, /closed/),
-    assert.rejects(unanswered, /closed/),
-  ]);
+  assert.equal(await answered, "INFO");
+  await assert.rejects(unanswered, /closed/);
   assert.equal(pushes, 0);
 } finally {
-  device.release();
+  device.close();
   closeSync(pty.fd);
 }
 
@@ -107,19 +88,42 @@ try {
   const closed = new Promise<string>((resolve) => device.onClosed(resolve));
   let calls = 0;
   void closed.then(() => calls++);
-  const pending = device.get(Protocol.System.Info);
+  const pending = device.state();
   closeSync(peer.fd);
   await assert.rejects(pending, /closed/);
   assert.match(await closed, /./);
   assert.equal(device.connected, false);
-  await assert.rejects(device.get(Protocol.System.Info), /closed/);
+  await assert.rejects(device.state(), /closed/);
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(calls, 1);
-  device.release();
+  device.close();
+}
+
+// A peer that never reads: the kernel queue fills, then the transmit tail,
+// and the excess rejects at once. Every request settles exactly once.
+{
+  const peer = __serialTestPty();
+  const device = new Device(peer.path);
+  const settled: string[] = [];
+  const all: Promise<unknown>[] = [];
+  for (let i = 0; i < 64000 && !settled.some((r) => /TX queue full/.test(r)); i++) {
+    all.push(device.state().then(
+      () => settled.push("ok"),
+      (e: Error) => settled.push(e.message),
+    ));
+    if (i % 1000 === 999) await new Promise((r) => setImmediate(r));
+  }
+  assert(device.stats.txQueuedBytes > 0, "the transmit tail holds the backlog");
+  assert(settled.some((r) => /TX queue full/.test(r)), "overflow rejects with the queue-full reason");
+  device.close();
+  await Promise.all(all);
+  assert.equal(settled.length, all.length);
+  assert(settled.every((r) => /TX queue full|closed/.test(r)));
+  closeSync(peer.fd);
 }
 
 // The kernel queue stays full past the tail-flush window, then drains: the
-// abandoned tail is cut and the final DISABLE still arrives intact.
+// abandoned tail is cut and the final silent ENABLE off still arrives intact.
 {
   const peer = __serialTestPty();
   const device = new Device(peer.path);
@@ -147,31 +151,31 @@ try {
   );
   await new Promise((resolve) => reader.once("message", resolve));
   const received = new Promise<Uint8Array>((resolve) => reader.once("message", resolve));
-  for (let i = 0; i < 20000 && device.stats.txQueuedBytes === 0; i++)
-    device.get(Protocol.System.Info).catch(() => {});
-  for (let i = 0; i < 64; i++) device.get(Protocol.System.Info).catch(() => {});
+  for (let i = 0; i < 20000 && device.stats.txQueuedBytes === 0; i++) device.state().catch(() => {});
+  for (let i = 0; i < 64; i++) device.state().catch(() => {});
   assert(device.stats.txQueuedBytes > 0, "the kernel queue never filled");
   Atomics.store(gate, 0, 1);
   Atomics.notify(gate, 0);
-  device.release();
+  device.close();
   const wire = Buffer.from(await received);
   await reader.terminate();
-  const disable = reply(0x24, 0, [0]);
+  const disable = frame(Method.SET, Prop.ENABLE, 0, Buffer.from([0, 0]));
   assert.deepEqual(wire.subarray(wire.length - disable.length - 1), Buffer.concat([Buffer.from([0]), disable]));
   closeSync(peer.fd);
 }
 
-// Explicit env cleanup discards both queued and still-pending references.
-// Let Node exit naturally to catch leaked loop references.
+// Env cleanup discards queued and pending requests without entering JS.
+// Node then exits naturally, which catches leaked loop references.
 const other = __serialTestPty();
 const pending = new Device(other.path);
-void pending.get(Protocol.System.Info);
-void pending.get(Protocol.System.Info);
-writeSync(other.fd, reply(0x31, 1, [65]));
+let late: ControllerState | null = null;
+void pending.state().then((s) => (late = s));
+void pending.state();
+writeSync(other.fd, ack(Prop.STATE, 1, state({ enabled: true })));
 const deadline = performance.now() + 2000;
-while (pending.stats.inFlight !== 1)
-  assert(performance.now() < deadline, "receiver did not retire reply");
+while (pending.stats.inFlight !== 1) assert(performance.now() < deadline, "receiver did not retire reply");
 cleanup();
 assert.equal(pending.stats.inFlight, 0);
+assert.equal(late, null);
 closeSync(other.fd);
-console.log("57-serial-lifecycle: duplicate ACK, decode failure, missing ACK, release and cleanup OK");
+console.log("57-serial-lifecycle: bad replies, close, hang-up, overflow, final disable and cleanup OK");

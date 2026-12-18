@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 #pragma once
 
-// A commanded per-eye mirror pose in FINAL volts — the payload of the
-// `compose.volt_out → controller.pos_in` native link. Tag "volts".
+// A commanded per-eye mirror pose in final volts: the payload of the compose
+// brick's `volt_out` port. Tag "volts".
 
 #include <pointer.h>
 
