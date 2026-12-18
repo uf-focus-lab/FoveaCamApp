@@ -3,6 +3,7 @@ import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
 import { fitPulseClock, interiorPulse } from "./clock";
 import { fitAxis, type AxisFit, type Complex, type Tone } from "./plant";
+import { STEPS, type StepId } from "./procedure";
 
 export const LIVE_EYES = ["L", "R"] as const;
 export const LIVE_AXES = ["x", "y"] as const;
@@ -22,6 +23,9 @@ export const STUDY_HZ = {
 
 export type LiveSettings = {
   study?: "response" | "quick";
+  /** The simulated rig, optionally failing one step. */
+  source?: "rig" | "sim";
+  simFault?: StepId;
   autoAlign?: boolean;
   eye?: LiveEye | "both";
   /** LED PWM. */
@@ -42,8 +46,10 @@ export function measurementEyes(eye: LiveSettings["eye"]): readonly LiveEye[] {
   throw new Error("Select left, right or both mirrors");
 }
 
-export function validateLiveSettings({ study, eye, hz, dutyPct, thresholdPct, amplitudeV, gainDb }: LiveSettings) {
+export function validateLiveSettings({ study, source, simFault, eye, hz, dutyPct, thresholdPct, amplitudeV, gainDb }: LiveSettings) {
   measurementEyes(eye);
+  if (source !== undefined && source !== "rig" && source !== "sim") throw new Error("Unknown rig source");
+  if (simFault !== undefined && !STEPS.includes(simFault)) throw new Error("Unknown simulated fault");
   if (study !== undefined && study !== "response" && study !== "quick") throw new Error("Unknown calibration study");
   if (!(hz >= 200 && hz <= 2000 &&
       dutyPct >= 0.1 && dutyPct <= 10 && thresholdPct > 0 && thresholdPct < 100 &&

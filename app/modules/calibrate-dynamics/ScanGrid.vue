@@ -1,0 +1,70 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script setup lang="ts">
+import { computed } from "vue";
+import FrameView from "@src/components/FrameView.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import type { CellReason, ScanCell } from "./procedure";
+import { AXIS_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-frame";
+import { FLASHES_PER_BLOCK, LIVE_AXES, RINGS_PER_BLOCK, type Block, type LiveEye } from "./study";
+
+const props = defineProps<{ session: DynamicsSession; blocks: readonly Block[]; cells: readonly ScanCell[];
+  eyes: readonly LiveEye[]; canRerun: boolean }>();
+const emit = defineEmits<{ rerun: [{ eye: LiveEye; block: number }] }>();
+
+const reasons: Record<CellReason, string> = {
+  clipped: "Clipped", saturated: "Saturated", "few-flashes": "Too few flashes", "few-rings": "Too few rings",
+};
+const frequencies = computed(() => [...new Set(props.blocks.map(b => b.frequencyHz))]);
+const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis,
+  cells: frequencies.value.map(frequencyHz => {
+    const block = props.blocks.findIndex(b => b.axis === axis && b.frequencyHz === frequencyHz);
+    const cell = props.cells.find(c => c.eye === eye && c.block === block);
+    const state = cell?.state ?? "pending";
+    const title = `${frequencyHz} Hz ${axis.toUpperCase()} · ${cell?.flashes ?? 0}/${FLASHES_PER_BLOCK} flashes · ` +
+      `${cell?.rings ?? 0}/${RINGS_PER_BLOCK} rings` + (cell?.reason ? " · " + reasons[cell.reason] : "") +
+      (state !== "rejected" ? "" : props.canRerun ? " · click to re-run" : " · re-run after the step finishes");
+    return { block, state, title, reason: cell?.reason ?? null,
+      mat: state === "pending" ? null : stepFrame(props.session, "cell" + block + eye) };
+  }) }))));
+</script>
+
+<template>
+  <section class="scan" aria-label="Scan blocks">
+    <div class="grid" :style="{ gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))` }">
+      <span />
+      <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
+      <template v-for="row in rows" :key="row.eye + row.axis">
+        <span class="axis" :style="{ color: AXIS_COLOR[row.eye][row.axis] }">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}</span>
+        <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state]" :title="c.title"
+          :disabled="!(canRerun && c.state === 'rejected')" :aria-label="c.title"
+          @click="emit('rerun', { eye: row.eye, block: c.block })">
+          <FrameView class="thumb" :mat="c.mat" :fullscreen="false" :overlay="false">
+            <template #empty><span class="empty" /></template>
+          </FrameView>
+          <span v-if="c.reason" class="reason">{{ reasons[c.reason] }}</span>
+          <StateGlyph v-if="c.state === 'good' || c.state === 'running'" class="badge" :state="c.state === 'good' ? 'ok' : 'pending'" :size="11" />
+        </button>
+      </template>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.grid { display: grid; gap: 4px; align-items: center; }
+.hz { text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.axis { padding-right: 4px; }
+.cell { position: relative; padding: 0; aspect-ratio: 4 / 3; border: 0; border-radius: 3px; background: var(--bg-canvas);
+  box-shadow: inset 0 0 0 1.5px var(--border); cursor: default; overflow: hidden; }
+.cell.running { box-shadow: inset 0 0 0 1.5px var(--accent-bright); animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { to { box-shadow: inset 0 0 0 3px var(--accent-bright); } }
+@media (prefers-reduced-motion: reduce) { .cell.running { animation: none; box-shadow: inset 0 0 0 3px var(--accent-bright); } }
+.badge { position: absolute; top: 3px; right: 3px; padding: 1px; border-radius: 50%; background: var(--bg-canvas); }
+.cell.good { box-shadow: inset 0 0 0 1.5px var(--ok); }
+.cell.rejected { box-shadow: inset 0 0 0 2px var(--danger); }
+.cell:not(:disabled) { cursor: pointer; }
+.cell:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--danger), 0 0 0 2px var(--tint-4); }
+.thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none; }
+.empty { position: absolute; inset: 0; }
+.reason { position: absolute; inset: auto 0 0; padding: 1px 3px; background: var(--danger-bg); color: var(--danger-text);
+  font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>

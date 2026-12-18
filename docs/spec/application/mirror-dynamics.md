@@ -2,8 +2,8 @@
 
 **Calibration → Mirror Dynamics** opens in [live calibration](../../manual/workflows/calibrate-dynamics.md).
 It measures each mirror axis's resonance, Q, gain and delay through the
-motion planner. It writes one `Calibration::Mirror` record per mirror to
-the controller.
+motion planner, checks the result end to end, and writes one
+`Calibration::Mirror` record per mirror to the controller.
 
 ## Rig
 
@@ -11,24 +11,93 @@ The session leases the three cameras and reads the records already on the
 controller. It records the rig identity: controller serial, camera serials,
 firmware and the drive profile the controller granted. Its motion lease
 requests the baseline profile, and the run refuses to measure unless the
-grant is baseline, checked after energizing and before every block. The
-header shows the granted profile. The fit models the baseline filter, a
-5th-order Bessel with its corner at 0.6 of the 120 Hz setting.
+grant is baseline, checked after energizing and before every exposure
+batch. The header shows the granted profile. The fit models the baseline
+filter, a 5th-order Bessel with its corner at 0.6 of the 120 Hz setting.
 
 The motion lease starts from an identity calibration in volts
 (`rawMotionCalibration`), so every target and record is in differential
-drive volts. In auto alignment the wide camera finds the flashing LED. The
-session aims both mirrors at it with `follow({volts})` and waits until the
-planner reports each eye held within 0.01 V. Without auto alignment the
-mirrors stay at neutral. Cleanup halts, steers to neutral, restores the
-cameras and releases the lease on every path.
+drive volts. Cleanup halts, steers to neutral, restores the cameras and
+releases the lease on every path: Stop, a failed step, closing the window and
+the end of Verify.
 
-## Study
+The rig sits behind one interface (`rig.ts`): the hardware rig
+(`hardware-rig.ts`) and a simulated rig (`sim-rig.ts`, **Simulated** in the
+settings row). The simulator renders every frame through the same analysis. It is a
+development-build setting; a simulated result is never saved (the session
+refuses it) and its export name carries `-sim-`.
+`settings.simFault` makes it fail one step the way a rig most often does;
+the tests use it.
+
+## Procedure
+
+Live calibration is six gated steps. Each ends in one picture and a verdict
+the session decides and carries in telemetry; the renderer only draws. The
+next step stays locked until the current one passes. **Next** runs it,
+**Retry** repeats the current step and a passed step's picture stays on the
+step rail.
+
+| Step | Picture | Pass rule |
+| --- | --- | --- |
+| Aim | Each measured fovea (and the wide view under auto alignment) with a tolerance ring at the centre, the detected spot and a line from the centre to it. Readout Δx, Δy px. | The spot sits inside the ring for 3 consecutive frames with no detector rejection; under auto alignment the wide view isolated one flashing spot. |
+| Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts Hz, duty, n/N. | Measured frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, and a pulse clock fit. |
+| Axes | Rest position, an arrow per drive axis to its stepped spot and the full drive amplitude as a dashed box. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
+| Scan | A fixed grid of one thumbnail per eye, axis and frequency, outlined pending, running, good or rejected; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
+| Fit | Measured points, the fitted curve, its uncertainty band and the resonance interval per axis. Readouts f₀, Q, τ with intervals; a provisional mark. | Every measured eye has both axes fitted and a record. |
+| Verify | The three verification rings with the new record overlaid, and the same rings before it dashed. Readouts spread %, before and after. | Ring radius spread across the rates ≤ 5 %. |
+
+### Aim
+
+Rejections name the detector's reason: no spot, dim (the brightest pixel
+reaches 30 % of the threshold), saturated, several spots or touching the edge.
+The view carries the evidence: every candidate for several spots, the
+brightest pixel when dim, and the touched frame edge. Only a rejection fails
+the step; a valid spot outside the ring is still converging.
+The ring radius is 5 % of the shorter image side under auto alignment and
+30 % by hand. In auto alignment the wide camera finds the flashing LED. The
+session steps the mirrors along the wide ray in steps of disparity until each
+fovea sees the LED, then refines each mirror from its own image. Without auto
+alignment the mirrors stay at neutral and the operator moves the LED. The view
+stays live until **Next**; **Retry** aligns again.
+
+### Pattern
+
+The foveas switch to triggered exposures. Per eye the session flies, on
+repeat:
+
+- two held exposures of 1.1 PWM periods at the two ends of the sweep, which
+  give the image scale and the static spot blur;
+- one smear: an x sinusoid of the drive amplitude whose rising zero crossing
+  is exposed for 8 PWM periods, pinned to that phase by a code boundary;
+- 96 held half-period flashes for the pulse clock.
+
+The intended mirror path of the smear exposure, scaled by the baseline
+filter's magnitude at the sweep rate, maps each dot to the time the LED fired.
+The measured period is the regression of those times on pulse index. The
+comb keeps the configured period with its phase fitted to the dots; a dot
+within a quarter pitch of a tick matches. Dot length is the extra second
+moment along the sweep over the static blur, √(12 Δσ²), and duty is that
+length over the local pitch. Dots and ticks within 0.1 period of a shutter
+edge are not counted. Failures are distinct: off comb (frequency), long dots
+(duty), not flashing (one region longer than three pitches), missing dots,
+clipped, saturated, and no pulse clock.
+
+The pulse clock is fitted from the lit and dark half-period flashes as in a
+scan block. Its frequency becomes the one the scan uses.
+
+### Axes
+
+Held exposures at rest, at +½ amplitude on x and at +½ amplitude on y, three
+each; the median spot of each gives the steps. The dashed box is rest ±
+amplitude × the px/V vector of each axis. When it leaves the frame the
+picture states the largest amplitude that fits, rounded down to 0.05 V.
+
+### Scan
 
 A study is a list of blocks: one axis at one drive frequency.
 **Frequency response** covers 10–160 Hz in nine steps and **Quick** covers
 10, 40 and 80 Hz. The drive amplitude is 0.05–4 V; the planner refuses a
-list it cannot fly, and the session reports the refusal code.
+list it cannot fly, and the step fails with the refusal code.
 
 Each block runs two visit lists on repeat until enough exposures arrive
 or 20 s pass:
@@ -39,11 +108,15 @@ or 20 s pass:
 - **Rings.** One visit per eye exposing whole periods of the same sinusoid,
   at most four, within the camera's longest pulse. The goal is 3 frames.
 
-Exposure records from the lease and camera frames meet in the shared
-`ExposureJoin`. Only `Ok` records with a matched frame count. Each flash
-carries its controller strobe edges and the commanded Bézier segments.
+A block short of its goal when time runs out rejects its cell with the most
+common frame rejection: clipped, saturated, too few flashes or too few rings.
+The next block still runs. Exposure records from the lease and camera frames
+meet in the shared `ExposureJoin`. Only `Ok` records with a matched frame
+count. Each flash carries its controller strobe edges and the commanded
+Bézier segments. The thumbnail is the brightest value per pixel over the
+cell's exposures.
 
-## Fit
+### Fit
 
 Per block, a pulse clock is fit from lit and dark shutter intervals and
 clipped pulses are rejected. A flash position p is regressed on the
@@ -58,7 +131,26 @@ Each axis is fit to the kernel's plant: the filter, a second-order resonance
 solved by least squares. Flash and ring residuals each have their own
 variance, floored at 0.5 % of the gain to absorb model error. Bounds are the
 extent of cells within Δχ² = 9 of the best, widened by the finest grid step.
-A bound that reaches the search edge marks the axis provisional.
+A bound that reaches the search edge marks the axis provisional. The band
+drawn is the envelope of the model over the corners of the f₀, Q and τ
+intervals.
+
+### Verify
+
+The planner takes the candidate records for this lease only
+(`MotionLease.setCalibration` with `mirror: { records: [L, R] }`; the
+identity eye models stay). An eye measured alone pairs its record with the
+other eye's stored record, else its own. The session drives a circle of the
+drive amplitude at three rates: the lowest of 10, 20 and 30 Hz whose period
+fits the camera's longest pulse, 40 Hz, and the first of 80, 60 and 45 Hz the
+planner accepts. Each rate takes two ring exposures; the median radius
+√(σxx+σyy) counts. The same rates then run with the controller's stored
+records, or without a mirror model when none are stored, for the dashed
+"before" rings. The identity calibration returns afterwards.
+
+The spread is (max − min)/mean of the three radii. The 5 % limit sits above
+the ring metric's repeatability, about 1 %, and well below the uncompensated
+loss: the baseline filter alone shrinks an 80 Hz ring by about a third.
 
 ## Records
 
@@ -70,11 +162,13 @@ disjoint ones keep the new measurement. The tilt, voltage and slew limits
 stay as stored. A record with any interval wider than 20 % of its value
 stays provisional; repeated runs refine it.
 
-**Save records** exports the raw observations as
-`fovea.mirror-dynamics/v2` JSON and sends `{kind: "mirror", role, camera,
-record}` for each selected eye through `saveToController`. While the
-drivers are on, the controller store defers the write and the button
-shows **Queued**.
+**Save records** unlocks when Verify passes. A confirmed override writes the
+records after Fit without a passed Verify, marked provisional, so repeated
+runs can refine them.
+Each sends `{kind: "mirror", role, camera, record}` for each selected eye
+through `saveToController`. While the drivers are on, the controller store
+defers the write and the button shows **Queued**. **Export** writes the
+observations and step pictures as `fovea.mirror-dynamics/v3` JSON.
 
 **Recording and demo** retains the offline workflow for inspecting a
 [rolling tour recording](./multi-fovea.md#recording).

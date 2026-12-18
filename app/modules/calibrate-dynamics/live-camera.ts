@@ -5,16 +5,27 @@ import { pixelFormatSpec } from "../../../docs/schema/pixel-formats";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CameraLease } from "@orchestrator/registry";
-import type { ShmFrame, VisionShmReader } from "@orchestrator/vision-shm-reader";
+import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
-import { detectSpots, spread, type Spot } from "./analysis";
-import { FrameEvidence } from "./frame-evidence";
-import type { LiveSettings } from "./study";
+import { detectSpots, spread } from "./analysis";
+import type { FrameAnalysis } from "./rig";
+import type { DynamicsRaster } from "./types";
 
-/** One triggered frame: its sequence and sensor time, the LED spot of a short
- *  exposure and the lit-pixel spread of a long one. */
-export type LiveFrame = { seq: number; atNs: bigint; spot?: Spot; invalid?: string;
-  spread?: { sxx: number; syy: number; sxy: number }; ringInvalid?: string };
+/** Spots kept per frame; more regions than this is a cluttered scene. */
+const MAX_SPOTS = 16;
+
+export function analyzeFrame(raster: DynamicsRaster, thresholdPct: number): FrameAnalysis {
+  const spots = detectSpots(raster, thresholdPct).slice(0, MAX_SPOTS);
+  let brightest = 0, at = -1;
+  raster.pixels.forEach((value, i) => { if (value > brightest) { brightest = value; at = i; } });
+  const brightestAt = at < 0 ? null : { x: at % raster.width, y: Math.floor(at / raster.width) };
+  const lit = spread(raster, thresholdPct);
+  const base = { spots, brightest, brightestAt };
+  return lit.spread ? { ...base, spread: { ...lit.spread } } : { ...base, spread: null, spreadInvalid: lit.invalid };
+}
+
+/** One triggered frame: its sequence, sensor time and analysis. */
+export type LiveFrame = { seq: number; atNs: bigint; analysis: FrameAnalysis };
 
 export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry: RawPipeRegistry) {
   const { camera } = lease;
@@ -32,48 +43,28 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
       const pixels = new Uint16Array(n);
       const dst = spec.dtype === "U16" ? pixels : new Uint8Array(n);
       const max = 2 ** spec.significantBits - 1;
-      const evidence = new FrameEvidence(width, height, max);
+      const raster: DynamicsRaster = { width, height, max, pixels };
       const handle = reader.open(pipe.shmName);
-      const analyze = (frame: ShmFrame, { thresholdPct }: LiveSettings) => {
-        if (frame.width !== width || frame.height !== height)
-          throw new Error("Camera geometry changed during calibration");
+      const accept = (frame: { width: number; height: number }) => {
+        if (frame.width !== width || frame.height !== height) throw new Error("Camera geometry changed during calibration");
         if (dst !== pixels) pixels.set(dst);
-        const spots = detectSpots({ width, height, max, pixels }, thresholdPct);
-        const spot = spots.length === 1 ? spots[0] : undefined;
-        const invalid = spots.length > 1 ? "Multiple bright regions" : spot?.rejection === "edge"
-          ? "LED touches the frame edge" : spot?.rejection === "saturated" ? "LED is saturated" : undefined;
-        return { invalid, spot };
+        return raster;
       };
       let previewSeq = 0n;
-      let consecutive = 0;
       return {
+        size: { width, height, max },
         latestSeq: () => reader.latestSeq(handle),
-        alignmentFrame: () => evidence.alignmentFrame(),
-        beginSweep: () => evidence.beginSweep(),
-        scanFrame: () => evidence.scanFrame(),
-        trailFrame: () => evidence.trailFrame(),
-        resetPreview() {
-          previewSeq = reader.latestSeq(handle);
-          consecutive = 0;
-        },
-        preview(settings: LiveSettings) {
+        resetPreview() { previewSeq = reader.latestSeq(handle); },
+        /** The newest frame since the last call; the raster is reused. */
+        preview(): DynamicsRaster | undefined {
           const frame = reader.readInto(handle, dst, previewSeq);
-          if (!frame) { consecutive = 0; return; }
+          if (!frame) return;
           if ("closed" in frame) throw new Error("Calibration camera disconnected");
           previewSeq = frame.seq;
-          const { spot, invalid } = analyze(frame, settings);
-          evidence.observeAlignment(pixels);
-          const centered = spot && spot.x >= width * 0.15 && spot.x <= width * 0.85 &&
-            spot.y >= height * 0.15 && spot.y <= height * 0.85;
-          consecutive = !invalid && centered ? consecutive + 1 : 0;
-          const ready = consecutive >= 3;
-          const message = invalid ?? (!spot ? "LED not visible" : !centered
-            ? "Move the LED inward" : ready ? "LED ready" : "Checking spot");
-          return { width, height, spot, message, ready };
+          return accept(frame);
         },
-        /** Triggered frames after `after`, with both the spot and the spread. */
-        collect(after: bigint, settings: LiveSettings): LiveFrame[] {
-          evidence.beginBatch();
+        /** Triggered frames after `after`, each analysed as it is read. */
+        collect(after: bigint, thresholdPct: number, observe?: (raster: DynamicsRaster, analysis: FrameAnalysis) => void): LiveFrame[] {
           const end = reader.latestSeq(handle);
           const found: LiveFrame[] = [];
           for (let seq = after + 1n; seq <= end; seq++) {
@@ -83,13 +74,17 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
             const atNs = frame.meta.deviceTimestamp;
             // A calibrated sensor clock stamps triggered frames in host time.
             if (!atNs || atNs === frame.meta.systemTimestamp) continue;
-            const detection = analyze(frame, settings);
-            const lit = spread({ width, height, max, pixels }, settings.thresholdPct);
-            evidence.observeScan(pixels, detection.invalid ? undefined : detection.spot?.peak);
-            found.push({ seq: Number(seq), atNs, ...detection, spread: "spread" in lit ? lit.spread : undefined,
-              ringInvalid: "invalid" in lit ? lit.invalid : undefined });
+            const analysis = analyzeFrame(accept(frame), thresholdPct);
+            observe?.(raster, analysis);
+            found.push({ seq: Number(seq), atNs, analysis });
           }
           return found;
+        },
+        /** A frame still in the ring, read again; the raster is reused. */
+        reread(seq: number): DynamicsRaster | null {
+          const frame = reader.readSeqInto(handle, dst, BigInt(seq));
+          if (!frame || "closed" in frame || "gone" in frame || "notYet" in frame) return null;
+          return accept(frame);
         },
         close() {
           try { reader.close(handle); }
@@ -108,6 +103,8 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
     throw error;
   }
 }
+
+export type LiveCamera = ReturnType<typeof openLiveCamera>;
 
 // The Blackfly driver can deliver a burst of queued preview frames after
 // TriggerWidth is acknowledged. Establish a quiet boundary on both raw pipes.

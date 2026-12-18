@@ -65,6 +65,21 @@ export class FrameEvidence {
     }
   }
 
+  /** Published image pixels per sensor pixel. */
+  get scale() {
+    return 1 / this.step;
+  }
+
+  /** A sensor-resolution crop through the same display curve. */
+  crop(pixels: Uint16Array, box: { x: number; y: number; width: number; height: number }) {
+    const bytes = new Uint8Array(box.width * box.height);
+    for (let y = 0; y < box.height; y++) {
+      const row = (box.y + y) * this.width + box.x;
+      for (let x = 0; x < box.width; x++) bytes[y * box.width + x] = this.display[Math.min(this.max, pixels[row + x])];
+    }
+    return makeMat(bytes, [box.height, box.width], 1);
+  }
+
   alignmentFrame() {
     return this.hasAlignment ? this.image(this.alignment) : undefined;
   }

@@ -7,6 +7,10 @@ export type Spot = {
   y: number;
   peak: number;
   rejection?: "saturated" | "edge";
+  /** Brightness-weighted second moments about the centroid, px². */
+  sxx?: number;
+  syy?: number;
+  sxy?: number;
 };
 
 export interface Measurement {
@@ -34,7 +38,7 @@ export function detectSpots({ width, height, max, pixels }: DynamicsRaster, thre
   const spots: Spot[] = [];
   for (let seed = 0; seed < mask.length; seed++) {
     if (!mask[seed]) continue;
-    let end = 1, sum = 0, sx = 0, sy = 0, peak = 0, count = 0;
+    let end = 1, sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, peak = 0, count = 0;
     let edge = false;
     queue[0] = seed;
     mask[seed] = 0;
@@ -57,14 +61,18 @@ export function detectSpots({ width, height, max, pixels }: DynamicsRaster, thre
           const weight = value - threshold + 1;
           sx += x * weight;
           sy += y * weight;
+          sxx += x * x * weight;
+          syy += y * y * weight;
+          sxy += x * y * weight;
           sum += weight;
           count++;
         }
       }
     }
     if (count < 3) continue;
-    spots.push({ x: sx / sum, y: sy / sum, peak,
-      rejection: edge ? "edge" : peak === max ? "saturated" : undefined });
+    const mx = sx / sum, my = sy / sum;
+    spots.push({ x: mx, y: my, peak, rejection: edge ? "edge" : peak === max ? "saturated" : undefined,
+      sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my });
     if (spots.length > 512) break;
   }
   return spots;
@@ -194,22 +202,25 @@ export function measure(spots: Spot[], frame: DynamicsFrame, settings: Measureme
   return fit ? result("", fit) : result("Delay unresolved. Check timing and scale.");
 }
 
-/** Covariance of the lit pixels, weighted by brightness above threshold: a
+/** Centroid and covariance of the lit pixels, weighted by brightness above threshold: a
  *  long exposure of a sinusoid of amplitude A gives a variance of A²/2 along
  *  its direction. Null when nothing is lit or the light touches the edge. */
-export function spread({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number) {
+type Spread = { x: number; y: number; sxx: number; syy: number; sxy: number };
+
+export function spread({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number):
+  { spread: Spread; invalid?: undefined } | { spread?: undefined; invalid: string } {
   const threshold = Math.max(1, max * thresholdPct / 100);
   let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const value = pixels[y * width + x];
       if (value < threshold) continue;
-      if (!x || !y || x === width - 1 || y === height - 1) return { invalid: "Light touches the frame edge" } as const;
+      if (!x || !y || x === width - 1 || y === height - 1) return { invalid: "Light touches the frame edge" };
       const w = value - threshold + 1;
       sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
     }
   }
-  if (!sum) return { invalid: "No light in the ring exposure" } as const;
+  if (!sum) return { invalid: "No light in the ring exposure" };
   const mx = sx / sum, my = sy / sum;
-  return { spread: { sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my } } as const;
+  return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my } };
 }

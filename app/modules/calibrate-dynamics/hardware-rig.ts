@@ -1,0 +1,258 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { setTimeout as sleep } from "node:timers/promises";
+import { Protocol } from "core/Controller";
+import type { Calibration, ExposureRecord, MirrorRecord } from "core/Motion";
+import { activeController } from "@orchestrator/controller";
+import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
+import { ExposureJoin } from "@orchestrator/exposure-record";
+import { hostNowNs } from "@orchestrator/time-align";
+import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
+import type { PipeBroker } from "@orchestrator/pipe-session";
+import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
+import { leaseCalibratedTriple, rawMotionCalibration } from "@orchestrator/calibration";
+import { storedCalibrationFor } from "@orchestrator/controller-calibration";
+import { report } from "@orchestrator/diagnostics";
+import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "../multi-fovea/planner/rig-cameras";
+import { exposureMismatch } from "../mirror-link/exposure";
+import { steer } from "./aim";
+import type { RigIdentity } from "./contract";
+import { alignmentPose, locateWideLed, refineAlignment } from "./live-alignment";
+import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
+import type { Pt } from "./procedure";
+import { NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
+import { LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
+
+const STREAMS = { L: "L", R: "R" } as const;
+
+function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
+
+function sideOf(eye: NonNullable<ExposureRecord["left"]>, dPerVolt: number): ExposureSide {
+  return {
+    riseUs: Number(eye.riseUs), fallUs: Number(eye.fallUs),
+    segments: eye.segments.map(s => ({ tUs: Number(s.tUs), durationUs: s.durationUs, p0: s.p0, p1: s.p1, p2: s.p2, p3: s.p3 })),
+    mirror: eye.mirror.map(m => ({ tUs: Number(m.tUs), x: m.x / dPerVolt, y: m.y / dPerVolt })),
+  };
+}
+
+/** Leases the controller, cameras and mirrors for one calibration run.
+ *  Every lease taken is released by `close`, also when opening fails. */
+export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker, rawPipes: RawPipeRegistry,
+                                      signal: AbortSignal, onIdentity: (identity: RigIdentity) => void): Promise<Rig> {
+  const cleanups: Array<() => void | Promise<void>> = [];
+  const close = async () => {
+    const failures: string[] = [];
+    for (const undo of cleanups.splice(0).reverse()) {
+      try { await undo(); } catch (error) { failures.push(explain(error)); }
+    }
+    if (failures.length) throw new Error("Rig restoration failed. " + failures.join(", "));
+  };
+  try {
+    const controller = activeController();
+    if (!controller?.connected || !controller.serialNumber) throw new Error("Connect the controller");
+    const auto = settings.autoAlign !== false;
+    const triple = auto ? await leaseCalibratedTriple() : null;
+    if (auto && !triple) throw new Error("Auto alignment needs a calibrated camera triple");
+    const leases = triple?.leases ?? await retryUntil(matchTriple);
+    if (!leases) throw new Error("Connect the configured L/C/R camera rig");
+    cleanups.push(() => { for (const lease of Object.values(leases)) lease.release(); });
+    signal.throwIfAborted();
+    const serials = { C: leases.C.camera.serial, L: leases.L.camera.serial, R: leases.R.camera.serial };
+    const records = await storedCalibrationFor(serials).catch(error => {
+      report("calibrate-dynamics", `Could not read controller records (${explain(error)})`, "warning");
+      return null;
+    });
+    const stored = { L: records?.mirror?.[0] ?? null, R: records?.mirror?.[1] ?? null };
+
+    const readers = {} as Record<LiveEye, LiveCamera>;
+    for (const eye of LIVE_EYES) {
+      const lease = leases[eye];
+      const old = snapshotVisitCamera(lease.camera);
+      cleanups.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
+      await configurePreview(eye, lease, settings);
+      readers[eye] = openLiveCamera(lease, broker, rawPipes);
+      cleanups.push(readers[eye].close);
+      signal.throwIfAborted();
+    }
+    const wideSize = { width: leases.C.camera.getFeatureInt("Width"), height: leases.C.camera.getFeatureInt("Height"), max: 1 };
+    const firmware = controller.firmware;
+    const identity: RigIdentity = { controllerSerial: controller.serialNumber, cameraSerials: serials,
+      firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "unknown", profile: null };
+
+    const lease = motionNode().acquire("calibrate-dynamics", { profile: "baseline" });
+    cleanups.push(() => lease.release());
+    cleanups.push(async () => {
+      lease.halt();
+      await steer(lease, NEUTRAL, AbortSignal.timeout(2_000)).catch(() => {});
+    });
+    let lastFault: LeaseFault | null = null;
+    cleanups.push(lease.onFault(f => { lastFault = f; }));
+    const identityCalibration = rawMotionCalibration(controller, serials);
+    lease.setCalibration(identityCalibration);
+    await lease.energize();
+    signal.throwIfAborted();
+    const checkProfile = () => {
+      const profile = controller.grant.profile === "baseline" ? "baseline" : "lifted";
+      if (profile !== identity.profile) onIdentity({ ...identity, profile });
+      identity.profile = profile;
+      if (identity.profile !== "baseline") throw new Error(NOT_BASELINE);
+    };
+    checkProfile();
+    await steer(lease, NEUTRAL, signal);
+    const dPerVolt = Protocol.Limits.D_PER_VOLT;
+
+    const rig: Rig = {
+      identity, stored, dPerVolt, voltageLimit: Protocol.Limits.DIFFERENTIAL_VOLTS, baselineMm: triple?.baselineMm ?? 200,
+      size: { L: readers.L.size, R: readers.R.size, C: wideSize },
+      nowNs: hostNowNs,
+      steeringGain(eye, axis) {
+        if (!triple) return undefined;
+        const at = (v: number) => triple.conv.V2A[eye]({ x: axis === "x" ? v : 0, y: axis === "y" ? v : 0 })[axis];
+        return Math.abs(at(1) - at(-1)) / 2;
+      },
+      expectedSteps(eye, pose) {
+        if (!triple) return null;
+        try { return expectedSteps(triple, eye, pose); } catch { return null; }
+      },
+      async locateWide(wideSignal) {
+        try {
+          const found = await locateWideLed(leases.C, broker, rawPipes, settings, wideSignal);
+          wideSize.max = found.max;
+          return { spot: found, rejection: null, raster: found.raster, message: "" };
+        } catch (error) {
+          const message = explain(error);
+          if (wideSignal.aborted) throw error;
+          return { spot: null, rejection: /Several flashing/.test(message) ? "multiple" : "none", raster: null, message };
+        }
+      },
+      aimPose: (wide, distanceMm) => alignmentPose(triple!, wide, distanceMm, rig.voltageLimit, settings.amplitudeV),
+      refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, rig.voltageLimit, settings.amplitudeV),
+      hold: (pose, holdSignal) => steer(lease, pose, holdSignal),
+      preview: eye => readers[eye].preview(),
+      resetPreview() { for (const eye of LIVE_EYES) readers[eye].resetPreview(); },
+      async arm(armSignal) {
+        await primeVisitCameras(leases, armSignal);
+        const timing = {} as Record<LiveEye, EyeTiming>;
+        for (const eye of LIVE_EYES) {
+          const { budget } = await armVisitCamera(leases[eye], settings.gainDb);
+          timing[eye] = { readoutUs: budget.readoutUs + budget.guardUs, minPulseUs: budget.minPulseUs, maxPulseUs: budget.maxPulseUs };
+        }
+        await drainPreview(LIVE_EYES.map(eye => readers[eye]), armSignal);
+        return timing;
+      },
+      async expose(plan, take, done, exposeSignal, limitMs, observe) {
+        checkProfile();
+        const eyes = measurementEyes(settings.eye);
+        const recordsById = new Map<number, ExposureRecord>();
+        const frames: Record<LiveEye, Map<number, LiveFrame>> = { L: new Map(), R: new Map() };
+        const join = new ExposureJoin({
+          streams: STREAMS,
+          post({ exposureId, stream, sequence }) {
+            const eye: LiveEye = stream === "left" ? "L" : "R";
+            const record = recordsById.get(exposureId);
+            const frame = frames[eye].get(sequence);
+            frames[eye].delete(sequence);
+            const side = record && (eye === "L" ? record.left : record.right);
+            const role = record?.visitId != null ? plan.roles.get(record.visitId) : undefined;
+            if (!record || !side || !role || role.eye !== eye || record.status !== "Ok" || !frame) return;
+            const exposure: Exposure<typeof role> = { exposureId, role, side: sideOf(side, dPerVolt), analysis: frame.analysis,
+              raster: () => readers[eye].reread(frame.seq) };
+            take(exposure);
+          },
+        });
+        const off = lease.onExposure(record => {
+          recordsById.set(record.id, record);
+          if (recordsById.size > 512) recordsById.delete(recordsById.keys().next().value!);
+          join.addRecord(record, hostNowNs());
+        });
+        const seq = { L: readers.L.latestSeq(), R: readers.R.latestSeq() };
+        lastFault = null;
+        try {
+          try { lease.visits(plan.visits, { repeat: true }); }
+          catch (error) {
+            throw Object.assign(new Error("Drive refused · " + ((error as { code?: string }).code ?? explain(error))), { refused: true });
+          }
+          const until = performance.now() + limitMs;
+          while (!done()) {
+            await sleep(20, undefined, { signal: exposeSignal });
+            const now = hostNowNs();
+            for (const eye of eyes) {
+              for (const frame of readers[eye].collect(seq[eye], settings.thresholdPct, observe && ((r, a) => observe(eye, r, a)))) {
+                seq[eye] = BigInt(frame.seq);
+                frames[eye].set(frame.seq, frame);
+                join.addFrame({ stream: eye, seq: frame.seq, logTimeNs: frame.atNs, tNs: frame.atNs }, now);
+              }
+              while (frames[eye].size > 64) frames[eye].delete(frames[eye].keys().next().value!);
+            }
+            join.flush(now);
+            const failure = lastFault as LeaseFault | null;
+            if (failure?.source === "actuation") throw new Error("Mirror output " + failure.kind + " · " + failure.detail);
+            if (failure && failure.kind === "plan") throw new Error("Drive fault · " + failure.detail);
+            if (performance.now() > until) return false;
+          }
+          return true;
+        } finally {
+          off();
+          lease.halt();
+        }
+      },
+      useMirror(pair: [MirrorRecord, MirrorRecord] | null) {
+        const { lagUs: _lag, ...plain } = identityCalibration;
+        const calibration: Calibration = pair
+          ? { ...plain, id: "calibrate-dynamics/candidate-" + Date.now(), mirror: { records: pair } }
+          : identityCalibration;
+        lease.setCalibration(calibration);
+      },
+      checkProfile,
+      close,
+    };
+    return rig;
+  } catch (error) {
+    await close().catch(failure => report("calibrate-dynamics", explain(failure), "error"));
+    throw error;
+  }
+}
+
+/** Image displacement of a +1 V step on each axis at `pose`: the steering map
+ *  turns the step into a mirror angle and the fovea homography into pixels;
+ *  the LED image moves against the mirror. */
+function expectedSteps(triple: NonNullable<Awaited<ReturnType<typeof leaseCalibratedTriple>>>, eye: LiveEye, pose: Pt) {
+  const camera = triple.leases[eye].camera;
+  const center = { x: camera.getFeatureInt("Width") / 2, y: camera.getFeatureInt("Height") / 2 };
+  const from = triple.conv.V2A[eye](pose);
+  const h = triple.conv.A2H[eye](from);
+  const project = ({ x, y }: Pt): Pt => {
+    const w = h[6] * x + h[7] * y + h[8];
+    return { x: (h[0] * x + h[1] * y + h[2]) / w, y: (h[3] * x + h[4] * y + h[5]) / w };
+  };
+  // Jacobian of the projection at the image centre, inverted.
+  const p0 = project(center), px = project({ x: center.x + 1, y: center.y }), py = project({ x: center.x, y: center.y + 1 });
+  const j = [px.x - p0.x, py.x - p0.x, px.y - p0.y, py.y - p0.y];
+  const det = j[0] * j[3] - j[1] * j[2];
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null;
+  const step = (dv: Pt) => {
+    const to = triple.conv.V2A[eye]({ x: pose.x + dv.x, y: pose.y + dv.y });
+    const da = { x: -(Math.tan(to.x) - Math.tan(from.x)), y: -(Math.tan(to.y) - Math.tan(from.y)) };
+    const v = { x: (j[3] * da.x - j[1] * da.y) / det, y: (-j[2] * da.x + j[0] * da.y) / det };
+    const n = Math.hypot(v.x, v.y);
+    if (!(n > 0)) throw new Error("Degenerate steering step");
+    return { x: v.x / n, y: v.y / n };
+  };
+  return { x: step({ x: 0.1, y: 0 }), y: step({ x: 0, y: 0.1 }) };
+}
+
+async function configurePreview(eye: LiveEye, lease: CameraLease, settings: LiveSettings) {
+  const { camera } = lease;
+  await lease.reconfigure(() => {
+    if (camera.getExposureMode() !== "Timed" && !camera.setExposureMode("Timed"))
+      throw new Error(eye + " camera refused Timed preview");
+    if (camera.exposure_auto !== "Off") camera.exposure_auto = "Off";
+    const us = Math.round(1e6 / settings.hz);
+    camera.exposure = us;
+    if (exposureMismatch(camera.exposure, us)) throw new Error(eye + " camera refused preview exposure");
+    if (!camera.gain_available || settings.gainDb < camera.gain_range.min || settings.gainDb > camera.gain_range.max)
+      throw new Error(eye + " camera cannot set this gain");
+    if (camera.gain_auto_available) camera.gain_auto = "Off";
+    camera.gain = settings.gainDb;
+    if (Math.abs(camera.gain - settings.gainDb) > 0.6) throw new Error(eye + " camera refused preview gain");
+  });
+}

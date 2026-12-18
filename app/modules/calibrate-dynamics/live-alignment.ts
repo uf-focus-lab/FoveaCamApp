@@ -112,7 +112,7 @@ function samplingRate(hz: number, { min, max }: { min: number; max: number }) {
 }
 
 export async function locateWideLed(lease: CameraLease, broker: PipeBroker, registry: RawPipeRegistry,
-                                    settings: LiveSettings, signal: AbortSignal): Promise<WideLed> {
+                                    settings: LiveSettings, signal: AbortSignal): Promise<WideLed & { raster: DynamicsRaster; max: number }> {
   const { camera } = lease;
   signal.throwIfAborted();
   const spec = rawPipeSpec(camera, undefined, 10);
@@ -184,7 +184,7 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
       next++;
     }
     try {
-      return findWideLed(frames);
+      return { ...findWideLed(frames), raster: frames[frames.length - 1], max };
     } catch (error) {
       const fps = camera.frame_rate.toFixed(3);
       const gainDb = camera.gain_available ? ` · ${camera.gain.toFixed(1)} dB` : "";

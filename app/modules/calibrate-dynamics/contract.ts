@@ -1,20 +1,15 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { MirrorRecord } from "core/Motion";
-import type { Spot } from "./analysis";
+import {
+  lockedSteps, type AimPicture, type AxesPicture, type PatternPicture, type ScanCell, type StepId, type StepState,
+  type VerifyPicture,
+} from "./procedure";
 import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
 
 /** An interface as the plain object type telemetry carries. */
 type Plain<T> = T extends object ? { [K in keyof T]: Plain<T[K]> } : T;
 export type Record2 = Plain<MirrorRecord>;
-
-export type Sight = {
-  width: number;
-  height: number;
-  spot?: Spot;
-  ready: boolean;
-  message: string;
-};
 
 export type RigIdentity = {
   controllerSerial: string;
@@ -25,20 +20,19 @@ export type RigIdentity = {
   profile: "baseline" | "lifted" | null;
 };
 
-export type WideSpot = Spot & { width: number; height: number };
-
 /** One eye's mirror record: what the controller held, what this run
  *  measured, and the two combined. */
 export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; refined: Record2 | null; provisional: boolean };
 
 export type DynamicsResult = {
-  schema: "fovea.mirror-dynamics/v2";
+  schema: "fovea.mirror-dynamics/v3";
   status: "draft" | "rejected";
   measured: string;
   rig: RigIdentity;
   settings: LiveSettings;
+  /** The PWM frequency the pattern step measured and the scan used. */
+  measuredHz: number;
   center: VoltagePair;
-  wideSpot: WideSpot | null;
   blocks: Block[];
   tones: ToneFit[];
   channels: ChannelFit[];
@@ -47,35 +41,49 @@ export type DynamicsResult = {
   observations: { flashes: FlashObservation[]; rings: RingObservation[] };
 };
 
+export const BLOCK_FRAMES = 24;
+
 export const calibrateDynamics = defineContract({
   state: {},
   telemetry: {
-    center: null as VoltagePair | null,
-    wideSpot: null as WideSpot | null,
     preparedAt: 0 as number,
-    blocks: [] as Block[],
-    tones: [] as ToneFit[],
-    result: null as DynamicsResult | null,
+    phase: "idle" as "idle" | "preparing" | "running" | "restoring" | "fault",
+    /** Error that ended the run or the last step, verbatim. */
+    message: "" as string,
+    settings: null as LiveSettings | null,
+    rig: null as RigIdentity | null,
     /** Mirror records on the controller for the leased cameras. */
     stored: null as Partial<Record<LiveEye, Record2>> | null,
-    settings: null as LiveSettings | null,
-    phase: "idle" as "idle" | "preparing" | "aligning" | "preview" | "scanning" | "restoring" | "fault",
-    message: "" as string,
-    rig: null as RigIdentity | null,
-    sights: {} as Partial<Record<LiveEye, Sight>>,
-    progress: null as { block: number; blocks: number; kind: "flash" | "ring";
-      flashes: Record<LiveEye, number>; rings: Record<LiveEye, number>; lastRejection?: string } | null,
-    /** When the controller last took this result's records. */
+    steps: lockedSteps() as Record<StepId, StepState>,
+    /** The step the run is on. */
+    step: null as StepId | null,
+    /** The current step is measuring. */
+    busy: false as boolean,
+    aim: null as AimPicture | null,
+    pattern: null as PatternPicture | null,
+    axes: null as AxesPicture | null,
+    blocks: [] as Block[],
+    cells: [] as ScanCell[],
+    tones: [] as ToneFit[],
+    result: null as DynamicsResult | null,
+    verify: null as VerifyPicture | null,
     /** The last save: written, or deferred until the drivers are off. */
-    saved: null as { at: number; state: "saved" | "pending" } | null,
+    saved: null as { at: number; state: "saved" | "pending"; provisional: boolean } | null,
   },
-  frames: ["alignmentL", "alignmentR",
-    ...Array.from({ length: 24 }, (_, i) => [`trail${i}L`, `trail${i}R`, `scan${i}L`, `scan${i}R`] as const).flat()] as const,
+  frames: ["aimL", "aimR", "aimC", "patternL", "patternR", "axesL", "axesR", "verifyL", "verifyR",
+    ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat()] as const,
   commands: {
+    /** Leases the rig and starts Aim. */
     prepare: cmd<LiveSettings>(),
-    start: cmd(),
+    /** Runs the next step once the current one passed. */
+    advance: cmd(),
+    /** Runs the current step again. */
+    retry: cmd(),
+    /** Runs one scan cell again. */
+    rerun: cmd<{ eye: LiveEye; block: number }>(),
     stop: cmd(),
-    /** Writes the refined records of these eyes to the controller. */
-    save: cmd<{ eyes: LiveEye[] }, void>(),
+    /** Writes the refined records of these eyes to the controller: after
+     *  Verify passed, or after Fit with `provisional`. */
+    save: cmd<{ eyes: LiveEye[]; provisional?: boolean }, void>(),
   },
 });

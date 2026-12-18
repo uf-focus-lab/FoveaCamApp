@@ -1,53 +1,61 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
 import { Protocol } from "core/Controller";
-import type { ExposureRecord, MirrorRecord } from "core/Motion";
-import { activeController } from "@orchestrator/controller";
-import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
-import { ExposureJoin } from "@orchestrator/exposure-record";
-import { hostNowNs } from "@orchestrator/time-align";
+import type { MirrorRecord } from "core/Motion";
 import { defineResourceSession } from "@orchestrator/resource-session";
-import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
+import type { ServerSession } from "@orchestrator/runtime";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import { leaseCalibratedTriple, rawMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
-import { saveToController, storedCalibrationFor } from "@orchestrator/controller-calibration";
-import { report } from "@orchestrator/diagnostics";
-import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera, type EyeBudget } from "../multi-fovea/planner/rig-cameras";
-import { exposureMismatch } from "../mirror-link/exposure";
-import { aimMirrors, centered, steer } from "./aim";
-import { locateWideLed } from "./live-alignment";
-import { calibrateDynamics, type DynamicsResult, type EyeRecords, type Record2, type RigIdentity, type Sight } from "./contract";
-import { drainPreview, openLiveCamera, type LiveFrame } from "./live-camera";
-import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, provisional, refineRecord } from "./plant";
-import { blockVisits, fitChannels, flashPulseUs, FLASHES_PER_BLOCK, LIVE_EYES, measureTones, measurementEyes, NEUTRAL,
-  RINGS_PER_BLOCK, studyBlocks, validateLiveSettings, type ChannelFit, type FlashObservation, type LiveEye,
-  type LiveSettings, type RingObservation, type Segment, type VisitRole } from "./study";
+import { saveToController } from "@orchestrator/controller-calibration";
+import { aimMirrors } from "./aim";
+import type { Spot } from "./analysis";
+import { fitPulseClock } from "./clock";
+import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, type Record2 } from "./contract";
+import { FrameEvidence } from "./frame-evidence";
+import { openHardwareRig } from "./hardware-rig";
+import { analyzeFrame } from "./live-camera";
+import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, provisional, refineRecord, response } from "./plant";
+import {
+  AXES_EXPOSURES, aimPassed, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
+  judgeVerify, lockedSteps, PATTERN_GOALS, patternEndsV, patternPeriodUs, patternVisits, spreadPct, STEPS, verifyLowHz, verifyVisits,
+  VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
+  type PathSample, type PatternView, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
+} from "./procedure";
+import type { EyeTiming, Rig } from "./rig";
+import { openSimRig } from "./sim-rig";
+import {
+  blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_EYES, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
+  studyBlocks, validateLiveSettings, type Block, type ChannelFit, type FlashObservation, type LiveEye, type LiveSettings,
+  type RingObservation, type VoltagePair,
+} from "./study";
 
-const PREVIEW_LIMIT_MS = 180_000;
+const AIM_PERIOD_MS = 200;
+const AIM_LIMIT_MS = 180_000;
+const STEP_LIMIT_MS = 20_000;
 /** Longest a block may take to gather its exposures. */
 const BLOCK_LIMIT_MS = 20_000;
-const NOT_BASELINE = "The controller did not grant the baseline profile";
-const STREAMS = { L: "L", R: "R" } as const;
+
+type Intent = { kind: "advance" } | { kind: "retry" } | { kind: "rerun"; eye: LiveEye; block: number };
 
 function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
-
 const plain = (record: MirrorRecord) => record as unknown as Record2;
+const medianPoint = (points: Pt[]): Pt | null => {
+  if (!points.length) return null;
+  const mid = (k: "x" | "y") => [...points.map(p => p[k])].sort((a, b) => a - b)[Math.floor(points.length / 2)];
+  return { x: mid("x"), y: mid("y") };
+};
+const cleanSpot = (spots: Spot[]) => spots.length === 1 && !spots[0].rejection ? spots[0] : null;
 
 /** The mirror record of one eye from its fitted axes. Gain comes from the
  *  steering fit, else the stored record; limits from the stored record. */
-function measuredRecord(eye: LiveEye, channels: ChannelFit[], triple: CalibratedTriple | null,
-                        stored: MirrorRecord | null, profileHz: [number, number]): MirrorRecord | null {
+function measuredRecord(eye: LiveEye, channels: ChannelFit[], rig: Rig, profileHz: [number, number]): MirrorRecord | null {
+  const stored = rig.stored[eye];
   const x = channels.find(c => c.eye === eye && c.axis === "x"), y = channels.find(c => c.eye === eye && c.axis === "y");
   if (!x || !y) return null;
-  const steering = triple && ((axis: "x" | "y") => {
-    const at = (v: number) => triple.conv.V2A[eye]({ x: axis === "x" ? v : 0, y: axis === "y" ? v : 0 })[axis];
-    return Math.abs(at(1) - at(-1)) / 2;
-  });
-  const gain = (axis: "x" | "y") => steering?.(axis) ?? stored?.[axis].gainRadPerVolt;
+  const gain = (axis: "x" | "y") => rig.steeringGain(eye, axis) ?? stored?.[axis].gainRadPerVolt;
   const gx = gain("x"), gy = gain("y");
   if (gx === undefined || gy === undefined) return null;
-  const voltageLimit = stored?.voltageLimit ?? Protocol.Limits.DIFFERENTIAL_VOLTS;
+  const voltageLimit = stored?.voltageLimit ?? rig.voltageLimit;
   const axis = (fit: ChannelFit, g: typeof gx, a: "x" | "y") => ({
     resonanceHz: fit.resonanceHz, q: fit.q, gainRadPerVolt: g, delayUs: fit.delayUs,
     tiltLimitRad: stored?.[a].tiltLimitRad ?? (typeof g === "number" ? g : g.value) * voltageLimit,
@@ -60,292 +68,123 @@ function measuredRecord(eye: LiveEye, channels: ChannelFit[], triple: Calibrated
   };
 }
 
-const segmentsOf = (eye: NonNullable<ExposureRecord["left"]>): Segment[] => eye.segments.map(s => ({
-  tUs: Number(s.tUs), durationUs: s.durationUs, p0: s.p0, p1: s.p1, p2: s.p2, p3: s.p3 }));
+type Run = { abort: AbortController; promise: Promise<void>; intents: Intent[]; wake: (() => void) | null };
 
-export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: RawPipeRegistry) {
+export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: RawPipeRegistry,
+                                                 openSim: (settings: LiveSettings) => Promise<Rig> = settings =>
+                                                   openSimRig(settings, { fault: settings.simFault, paceMs: 2 })) {
   return defineResourceSession("calibrate-dynamics", calibrateDynamics, s => {
     let available = false;
     let fault = false;
+    let run: Run | undefined;
+    let steps = lockedSteps();
+    let step: StepId | null = null;
+    let busy = false;
     let result: DynamicsResult | null = null;
-    let job: { abort: AbortController; promise: Promise<void>; preview: boolean; start: boolean;
-      ready: boolean } | undefined;
-    const reset = () => s.resetTelemetry(["preparedAt", "blocks", "tones", "result", "stored", "phase", "center",
-      "wideSpot", "settings", "message", "rig", "sights", "progress", "saved"]);
+    const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
+      "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved"]);
 
-    async function execute(settings: LiveSettings, task: NonNullable<typeof job>) {
+    const mark = (id: StepId, state: typeof steps[StepId]) => {
+      steps = { ...steps, [id]: state };
+      s.telemetry({ steps });
+    };
+    const enter = (id: StepId) => {
+      step = id;
+      busy = true;
+      steps = { ...steps, [id]: "active" };
+      for (const later of STEPS.slice(STEPS.indexOf(id) + 1)) steps[later] = "locked";
+      s.telemetry({ step, busy, steps, message: "" });
+    };
+
+    async function nextIntent(task: Run): Promise<Intent> {
       const { signal } = task.abort;
-      const eyes = measurementEyes(settings.eye);
-      const cleanups: Array<() => void | Promise<void>> = [];
-      let message = "Calibration ended. Rig restored.";
-      const blocks = studyBlocks(settings);
-      s.telemetry({ blocks });
-      try {
-        const controller = activeController();
-        if (!controller?.connected || !controller.serialNumber) throw new Error("Connect the controller");
-        const triple = settings.autoAlign === false ? null : await leaseCalibratedTriple();
-        if (settings.autoAlign !== false && !triple) throw new Error("Auto alignment needs a calibrated camera triple");
-        const leases = triple?.leases ?? await retryUntil(matchTriple);
-        if (!leases) throw new Error("Connect the configured L/C/R camera rig");
-        cleanups.push(() => { for (const lease of Object.values(leases)) lease.release(); });
+      while (!task.intents.length) {
         signal.throwIfAborted();
-        const serials = { C: leases.C.camera.serial, L: leases.L.camera.serial, R: leases.R.camera.serial };
-        const stored = await storedCalibrationFor(serials).catch(error => {
-          report("calibrate-dynamics", `Could not read controller records (${explain(error)})`, "warning");
-          return null;
+        await new Promise<void>((resolve, reject) => {
+          task.wake = resolve;
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         });
-        const storedRecords = { L: stored?.mirror?.[0] ?? null, R: stored?.mirror?.[1] ?? null };
-        s.telemetry({ stored: stored?.mirror ? { L: plain(stored.mirror[0]), R: plain(stored.mirror[1]) } : null });
-
-        const readers = {} as Record<LiveEye, ReturnType<typeof openLiveCamera>>;
-        const sights: Partial<Record<LiveEye, Sight>> = {};
-        for (const eye of LIVE_EYES) {
-          const lease = leases[eye];
-          const old = snapshotVisitCamera(lease.camera);
-          cleanups.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
-          await configurePreview(eye, lease, settings);
-          readers[eye] = openLiveCamera(lease, broker, rawPipes);
-          cleanups.push(readers[eye].close);
-          signal.throwIfAborted();
-        }
-        const preview = (eye: LiveEye) => {
-          const sight = readers[eye].preview(settings);
-          const frame = sight && readers[eye].alignmentFrame();
-          if (frame) s.frame("alignment" + eye, frame, { tCapture: Date.now() });
-          return sight;
-        };
-        const firmware = controller.firmware;
-        const rig: RigIdentity = { controllerSerial: controller.serialNumber, cameraSerials: serials,
-          firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "unknown",
-          profile: null };
-        s.telemetry({ rig });
-        if (triple) s.telemetry({ phase: "aligning", message: "Locating the flashing LED in the wide view." });
-        const wideSpot = triple ? await locateWideLed(leases.C, broker, rawPipes, settings, signal) : null;
-        s.telemetry({ wideSpot });
-
-        const lease = motionNode().acquire("calibrate-dynamics", { profile: "baseline" });
-        cleanups.push(() => lease.release());
-        let lastFault: LeaseFault | null = null;
-        cleanups.push(lease.onFault(f => { lastFault = f; }));
-        lease.setCalibration(rawMotionCalibration(controller, serials));
-        await lease.energize();
-        signal.throwIfAborted();
-        const granted = () => {
-          rig.profile = controller.grant.profile === "baseline" ? "baseline" : "lifted";
-          s.telemetry({ rig: { ...rig } });
-          if (rig.profile !== "baseline") throw new Error(NOT_BASELINE);
-        };
-        granted();
-        await steer(lease, NEUTRAL, signal);
-
-        let center = NEUTRAL;
-        if (triple && wideSpot) {
-          center = await aimMirrors(triple, wideSpot, settings, Protocol.Limits.DIFFERENTIAL_VOLTS, async (pose, text) => {
-            s.telemetry({ phase: "aligning", message: text, center: pose });
-            await steer(lease, pose, signal);
-            await sleep(100, undefined, { signal });
-            for (const eye of LIVE_EYES) readers[eye].resetPreview();
-            for (let attempt = 0; attempt < 3; attempt++) {
-              await sleep(70, undefined, { signal });
-              for (const eye of LIVE_EYES) sights[eye] = preview(eye);
-              s.telemetry({ sights: { ...sights } });
-              if (eyes.every(eye => sights[eye]?.spot)) break;
-            }
-            return sights;
-          });
-          for (const eye of LIVE_EYES) readers[eye].resetPreview();
-        }
-        s.telemetry({ phase: "preview", center, message: triple ? "Verify the centered LED, then start calibration." : eyes.length === 2
-          ? "Position the LED in both foveas." : "Position the LED in the " + (eyes[0] === "L" ? "left" : "right") + " fovea." });
-        task.preview = true;
-        const deadline = performance.now() + PREVIEW_LIMIT_MS;
-        while (!task.start) {
-          if (!controller.connected) throw new Error("Controller disconnected");
-          if (performance.now() >= deadline) throw new Error("Preview timed out. Prepare the rig again.");
-          for (const eye of LIVE_EYES) {
-            const sight = preview(eye);
-            sights[eye] = sight ?? (sights[eye] && { ...sights[eye], ready: false, message: "Waiting for a new frame" });
-          }
-          if (triple) for (const eye of eyes) {
-            const sight = sights[eye];
-            if (sight?.ready && !centered(sight)) sights[eye] = { ...sight, ready: false, message: "Off center. Stop and align again." };
-          }
-          task.ready = eyes.every(eye => sights[eye]?.ready);
-          s.telemetry({ sights: { ...sights } });
-          await sleep(200, undefined, { signal });
-        }
-        task.preview = false;
-
-        s.telemetry({ phase: "scanning", message: "Arming hardware triggers." });
-        await primeVisitCameras(leases, signal);
-        const cameras = {} as Record<LiveEye, EyeBudget>;
-        for (const eye of LIVE_EYES) cameras[eye] = (await armVisitCamera(leases[eye], settings.gainDb)).budget;
-        const pulseUs = flashPulseUs(settings);
-        for (const eye of eyes) {
-          const { minPulseUs, maxPulseUs } = cameras[eye];
-          if (!(pulseUs >= minPulseUs && pulseUs <= maxPulseUs)) throw new Error(eye + " cannot expose for " + pulseUs + " µs. Lower the LED frequency.");
-        }
-        await drainPreview(eyes.map(eye => readers[eye]), signal);
-
-        const flashes: FlashObservation[] = [];
-        const rings: RingObservation[] = [];
-        const timing = Object.fromEntries(LIVE_EYES.map(eye =>
-          [eye, { readoutUs: cameras[eye].readoutUs + cameras[eye].guardUs, maxPulseUs: cameras[eye].maxPulseUs }])) as
-          Record<LiveEye, { readoutUs: number; maxPulseUs: number }>;
-        await acquire(lease, () => lastFault, blocks, center, timing, readers, flashes, rings, settings, signal, granted);
-
-        s.telemetry({ phase: "restoring", message: "Stopping the mirrors and restoring camera settings." });
-        lease.halt();
-        await steer(lease, NEUTRAL, signal).catch(() => {});
-        await drain();
-        if (fault) return;
-
-        const { tones, issues: toneIssues } = measureTones(blocks, flashes, rings, settings, Protocol.Limits.D_PER_VOLT);
-        const { channels, issues: fitIssues } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING);
-        const profileHz: [number, number] = [BASELINE_FILTER_HZ, storedRecords.L?.filter.profileHz[1] ?? 0];
-        const records: Partial<Record<LiveEye, EyeRecords>> = {};
-        const issues = [...toneIssues, ...fitIssues];
-        for (const eye of eyes) {
-          const measured = measuredRecord(eye, channels, triple, storedRecords[eye], profileHz);
-          if (!measured && channels.some(c => c.eye === eye)) issues.push(eye + " · Needs a steering calibration or a stored record for the gain");
-          const refined = measured && refineRecord(storedRecords[eye], measured);
-          records[eye] = { stored: storedRecords[eye] && plain(storedRecords[eye]!), measured: measured && plain(measured),
-            refined: refined && plain(refined), provisional: !!refined && provisional(refined) };
-        }
-        result = { schema: "fovea.mirror-dynamics/v2", status: eyes.every(eye => records[eye]?.refined) ? "draft" : "rejected",
-          measured: new Date().toISOString(), rig, settings, center, wideSpot, blocks, tones, channels, issues, records,
-          observations: { flashes, rings } };
-        s.telemetry({ tones });
-        message = result.status === "draft" ? "Mirror response measured. Rig restored." : "Incomplete response. " + (issues[0] ?? "");
-      } catch (error) {
-        if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = explain(error);
-      } finally {
-        task.preview = false;
-        task.ready = false;
-        if (cleanups.length) s.telemetry({ phase: "restoring", message: "Restoring the rig." });
-        await drain();
-        s.telemetry({ phase: fault ? "fault" : "idle", result: fault ? null : result, settings: null, sights: {}, message });
+        task.wake = null;
       }
-
-      async function drain() {
-        for (const undo of cleanups.splice(0).reverse()) {
-          try { await undo(); }
-          catch (error) {
-            fault = true;
-            message = "Rig restoration failed. " + explain(error);
-          }
-        }
-      }
+      return task.intents.shift()!;
     }
 
-    /** Runs each block's flash visits, then its ring visits, until every
-     *  measured eye has its exposures. Frames meet their records in the
-     *  shared exposure join. */
-    async function acquire(
-      lease: MotionLease, lastFault: () => LeaseFault | null, blocks: ReturnType<typeof studyBlocks>,
-      center: typeof NEUTRAL, timing: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>,
-      readers: Record<LiveEye, ReturnType<typeof openLiveCamera>>,
-      flashes: FlashObservation[], rings: RingObservation[], settings: LiveSettings, signal: AbortSignal,
-      granted: () => void,
-    ) {
+    async function execute(settings: LiveSettings, task: Run) {
+      const { signal } = task.abort;
       const eyes = measurementEyes(settings.eye);
-      const records = new Map<number, ExposureRecord>();
-      const frames: Record<LiveEye, Map<number, LiveFrame>> = { L: new Map(), R: new Map() };
-      let roles = new Map<number, VisitRole>();
-      const counts = { flashes: { L: 0, R: 0 }, rings: { L: 0, R: 0 }, lastRejection: "" };
-      const join = new ExposureJoin({
-        streams: STREAMS,
-        onSlip: (eye, detail) => { counts.lastRejection = eye + " · " + detail; },
-        post({ exposureId, stream, sequence }) {
-          const eye: LiveEye = stream === "left" ? "L" : "R";
-          const record = records.get(exposureId);
-          const frame = frames[eye]?.get(sequence);
-          frames[eye]?.delete(sequence);
-          const side = record && (eye === "L" ? record.left : record.right);
-          const role = record?.visitId != null ? roles.get(record.visitId) : undefined;
-          if (!record || !side || !role || role.eye !== eye) return;
-          if (record.status !== "Ok" || !frame) {
-            counts.lastRejection = eye + " · " + (frame ? record.status : "No frame for exposure " + record.id);
-            return;
-          }
-          if (role.kind === "flash") {
-            flashes.push({ eye, block: role.block, exposureId, riseUs: Number(side.riseUs), fallUs: Number(side.fallUs),
-              spot: frame.spot, invalid: frame.invalid, segments: segmentsOf(side) });
-            if (!frame.invalid) counts.flashes[eye]++;
-            else counts.lastRejection = eye + " · " + frame.invalid;
-          } else {
-            const periods = Math.round(record.pulseUs * blocks[role.block].frequencyHz / 1e6);
-            rings.push({ eye, block: role.block, exposureId, periods, spread: frame.spread ?? null, invalid: frame.ringInvalid });
-            if (!frame.ringInvalid) counts.rings[eye]++;
-            else counts.lastRejection = eye + " · " + frame.ringInvalid;
-          }
-        },
-      });
-      const off = lease.onExposure(record => {
-        records.set(record.id, record);
-        if (records.size > 512) records.delete(records.keys().next().value!);
-        join.addRecord(record, hostNowNs());
-      });
-      const seq = { L: readers.L.latestSeq(), R: readers.R.latestSeq() };
+      let rig: Rig | null = null;
+      let message = "";
       try {
-        for (const [index, block] of blocks.entries()) {
-          granted();
-          for (const eye of eyes) readers[eye].beginSweep();
-          for (const kind of ["flash", "ring"] as const) {
-            const plan = blockVisits(block, index, settings, { L: center.left, R: center.right }, timing, hostNowNs(), kind === "ring");
-            if (!plan.visits.length) continue;
-            roles = plan.roles;
-            counts.flashes = { L: 0, R: 0 };
-            counts.rings = { L: 0, R: 0 };
-            try { lease.visits(plan.visits, { repeat: true }); }
-            catch (error) {
-              throw new Error(block.frequencyHz + " Hz " + block.axis.toUpperCase() + " drive refused · " +
-                ((error as { code?: string }).code ?? explain(error)) + ". Lower the amplitude.");
-            }
-            const goal = kind === "flash" ? FLASHES_PER_BLOCK : RINGS_PER_BLOCK;
-            const target = (eye: LiveEye) => kind === "ring" && !plan.visits.some(v => v.eye === eye) ? 0 : goal;
-            const tally = kind === "flash" ? counts.flashes : counts.rings;
-            const until = performance.now() + BLOCK_LIMIT_MS;
-            while (eyes.some(eye => tally[eye] < target(eye))) {
-              await sleep(20, undefined, { signal });
-              const now = hostNowNs();
-              for (const eye of eyes) {
-                for (const frame of readers[eye].collect(seq[eye], settings)) {
-                  seq[eye] = BigInt(frame.seq);
-                  frames[eye].set(frame.seq, frame);
-                  join.addFrame({ stream: eye, seq: frame.seq, logTimeNs: frame.atNs, tNs: frame.atNs }, now);
-                }
-                while (frames[eye].size > 64) frames[eye].delete(frames[eye].keys().next().value!);
-              }
-              join.flush(now);
-              const failure = lastFault();
-              if (failure && failure.source !== "actuation" && failure.kind === "plan")
-                throw new Error("Drive fault · " + failure.detail);
-              if (failure?.source === "actuation") throw new Error("Mirror output " + failure.kind + " · " + failure.detail);
-              s.telemetry({ progress: { block: index, blocks: blocks.length, kind,
-                flashes: { ...counts.flashes }, rings: { ...counts.rings }, lastRejection: counts.lastRejection } });
-              if (performance.now() > until)
-                throw new Error(block.frequencyHz + " Hz " + block.axis.toUpperCase() + " · Only " +
-                  eyes.map(eye => eye + " " + tally[eye]).join(", ") + " of " + goal + " usable exposures. " +
-                  "Check trigger wiring, LED brightness and placement.");
-            }
+        rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, broker, rawPipes, signal,
+          identity => s.telemetry({ rig: identity }));
+        const opened = rig;
+        s.telemetry({ phase: "running", rig: { ...opened.identity },
+          stored: opened.stored.L && opened.stored.R ? { L: plain(opened.stored.L), R: plain(opened.stored.R) } : null });
+        const evidence = Object.fromEntries((["L", "R", "C"] as const).map(view =>
+          [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
+          Record<View, FrameEvidence>;
+        const procedure = new Procedure(opened, settings, eyes, evidence, signal, s);
+        let pose = await procedure.aim(task, () => {
+          if (task.intents[0]?.kind === "retry") { task.intents.shift(); return "retry"; }
+          if (task.intents[0]?.kind === "advance") { task.intents.shift(); return "advance"; }
+        }, (state, measuring) => {
+          if (busy !== measuring) s.telemetry({ busy: busy = measuring });
+          if (steps.aim !== state) mark("aim", state);
+        });
+        mark("aim", "passed");
+        busy = true;
+        s.telemetry({ busy });
+        const timing = await opened.arm(signal);
+        procedure.prepare(pose, timing);
+        let current: StepId = "pattern";
+        let only: { eye: LiveEye; block: number } | undefined;
+        for (;;) {
+          enter(current);
+          let passed = false;
+          try {
+            passed = await procedure.run(current, only);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            s.telemetry({ message: explain(error) });
           }
-          for (const eye of eyes) {
-            const scan = readers[eye].scanFrame(), trail = readers[eye].trailFrame();
-            if (scan) s.frame("scan" + index + eye, scan, { tCapture: Date.now() });
-            if (trail) s.frame("trail" + index + eye, trail, { tCapture: Date.now() });
+          result = procedure.result;
+          busy = false;
+          mark(current, passed ? "passed" : "failed");
+          s.telemetry({ busy });
+          if (current === "verify" && passed) break;
+          const intent = await nextIntent(task);
+          only = intent.kind === "rerun" ? { eye: intent.eye, block: intent.block } : undefined;
+          current = intent.kind === "advance" ? STEPS[STEPS.indexOf(current) + 1] : intent.kind === "rerun" ? "scan" : current;
+          pose = procedure.pose;
+        }
+      } catch (error) {
+        if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = explain(error);
+        if (!signal.aborted && step && steps[step] === "active") mark(step, "failed");
+      } finally {
+        busy = false;
+        if (rig) {
+          s.telemetry({ phase: "restoring", busy });
+          try { await rig.close(); }
+          catch (error) {
+            fault = true;
+            message = explain(error);
           }
         }
-      } finally {
-        off();
-        lease.halt();
+        s.telemetry({ phase: fault ? "fault" : "idle", busy, message, result });
       }
     }
 
     async function stop() {
-      const task = job;
+      const task = run;
       task?.abort.abort();
       await task?.promise;
+    }
+
+    function push(intent: Intent) {
+      if (!run) throw new Error("Prepare the rig first");
+      if (busy) throw new Error("Wait for the step to finish");
+      run.intents.push(intent);
+      run.wake?.();
     }
 
     return {
@@ -358,27 +197,41 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         });
       },
       idle: reset,
-      busy: () => job ? "mirror calibration in progress" : null,
+      busy: () => run ? "mirror calibration in progress" : null,
       commands: {
         prepare(settings) {
-          if (!available || job || fault) throw new Error("Mirror calibration is unavailable");
+          if (!available || run || fault) throw new Error("Mirror calibration is unavailable");
           validateLiveSettings(settings);
           reset();
+          steps = lockedSteps();
+          step = "aim";
           result = null;
-          s.telemetry({ preparedAt: Date.now(), phase: "preparing", settings: { ...settings }, message: "Checking controller and leasing cameras." });
-          const task = { abort: new AbortController(), promise: Promise.resolve(), start: false, preview: false, ready: false };
-          job = task;
-          task.promise = execute({ ...settings }, task).finally(() => { if (job === task) job = undefined; });
+          steps.aim = "active";
+          s.telemetry({ preparedAt: Date.now(), phase: "preparing", settings: { ...settings }, steps, step, busy: true,
+            blocks: studyBlocks(settings) });
+          const task: Run = { abort: new AbortController(), promise: Promise.resolve(), intents: [], wake: null };
+          run = task;
+          task.promise = execute({ ...settings }, task).finally(() => { if (run === task) run = undefined; });
         },
-        start() {
-          if (!job?.preview || !job.ready) throw new Error("Center one isolated LED in each selected fovea");
-          job.start = true;
+        advance() {
+          if (!step || steps[step] !== "passed" || step === "verify") throw new Error("The current step has not passed");
+          push({ kind: "advance" });
+        },
+        retry() {
+          if (!step) throw new Error("Prepare the rig first");
+          push({ kind: "retry" });
+        },
+        rerun({ eye, block }) {
+          if (step !== "scan" && step !== "fit") throw new Error("Scan cells rerun during Scan or Fit");
+          push({ kind: "rerun", eye, block });
         },
         stop,
-        async save({ eyes }) {
-          if (job) throw new Error("Finish the measurement first");
+        async save({ eyes, provisional: anyway }) {
           const current = result;
           if (!current) throw new Error("No measurement to save");
+          if (current.settings.source === "sim") throw new Error("A simulated run is not saved");
+          const verified = steps.verify === "passed";
+          if (!verified && !(anyway && steps.fit === "passed")) throw new Error("Verify the records before saving");
           const picked = eyes.flatMap(eye => {
             const record = current.records[eye]?.refined;
             return record ? [{ kind: "mirror" as const, role: eye, camera: current.rig.cameraSerials[eye],
@@ -386,26 +239,387 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           });
           if (!picked.length) throw new Error("No mirror record to save");
           const state = await saveToController(picked);
-          s.telemetry({ saved: { at: Date.now(), state } });
+          s.telemetry({ saved: { at: Date.now(), state, provisional: !verified } });
         },
       },
     };
   });
 }
 
-async function configurePreview(eye: LiveEye, lease: CameraLease, settings: LiveSettings) {
-  const { camera } = lease;
-  await lease.reconfigure(() => {
-    if (camera.getExposureMode() !== "Timed" && !camera.setExposureMode("Timed"))
-      throw new Error(eye + " camera refused Timed preview");
-    if (camera.exposure_auto !== "Off") camera.exposure_auto = "Off";
-    const us = Math.round(1e6 / settings.hz);
-    camera.exposure = us;
-    if (exposureMismatch(camera.exposure, us)) throw new Error(eye + " camera refused preview exposure");
-    if (!camera.gain_available || settings.gainDb < camera.gain_range.min || settings.gainDb > camera.gain_range.max)
-      throw new Error(eye + " camera cannot set this gain");
-    if (camera.gain_auto_available) camera.gain_auto = "Off";
-    camera.gain = settings.gainDb;
-    if (Math.abs(camera.gain - settings.gainDb) > 0.6) throw new Error(eye + " camera refused preview gain");
-  });
+type Telemetry = Pick<ServerSession<typeof calibrateDynamics>, "telemetry" | "frame">;
+
+/** The six measured steps on one leased rig. Each step publishes its
+ *  picture and returns whether it passed. */
+class Procedure {
+  pose: VoltagePair = NEUTRAL;
+  result: DynamicsResult | null = null;
+  private timing!: Record<LiveEye, EyeTiming>;
+  private hz: number;
+  private readonly blocks: Block[];
+  private cells: ScanCell[] = [];
+  private flashes: FlashObservation[] = [];
+  private rings: RingObservation[] = [];
+
+  constructor(private readonly rig: Rig, private readonly settings: LiveSettings, private readonly eyes: readonly LiveEye[],
+              private readonly evidence: Record<View, FrameEvidence>, private readonly signal: AbortSignal,
+              private readonly s: Telemetry) {
+    this.hz = settings.hz;
+    this.blocks = studyBlocks(settings);
+    if (this.blocks.length > BLOCK_FRAMES) throw new Error("Study has more blocks than thumbnails");
+  }
+
+  prepare(pose: VoltagePair, timing: Record<LiveEye, EyeTiming>) {
+    this.pose = pose;
+    this.timing = timing;
+  }
+
+  run(step: StepId, only?: { eye: LiveEye; block: number }) {
+    switch (step) {
+      case "pattern": return this.pattern();
+      case "axes": return this.axes();
+      case "scan": return this.scan(only);
+      case "fit": return Promise.resolve(this.fit());
+      case "verify": return this.verify();
+      default: throw new Error("Aim runs before the procedure");
+    }
+  }
+
+  private get center(): Record<LiveEye, Pt> {
+    return { L: this.pose.left, R: this.pose.right };
+  }
+
+  private get settle() {
+    return { L: this.timing.L.readoutUs, R: this.timing.R.readoutUs };
+  }
+
+  private scale(eye: View) {
+    return this.evidence[eye].scale;
+  }
+
+  /** Live until the operator advances: each view against its tolerance ring. */
+  async aim(task: { abort: AbortController }, intent: () => "retry" | "advance" | undefined,
+            report: (state: "active" | "passed" | "failed", measuring: boolean) => void): Promise<VoltagePair> {
+    const { rig, settings, eyes, signal, s } = this;
+    const auto = settings.autoAlign !== false;
+    const picture: AimPicture = { views: {}, pose: null };
+    const publish = () => s.telemetry({ aim: { views: { ...picture.views }, pose: picture.pose } });
+    const sample = (eye: LiveEye, fresh = false): AimView | undefined => {
+      const raster = rig.preview(eye);
+      if (!raster) return fresh ? undefined : picture.views[eye];
+      const { width, height } = rig.size[eye];
+      const analysis = analyzeFrame(raster, settings.thresholdPct);
+      const view = judgeSight(analysis, raster.max * settings.thresholdPct / 100,
+        { width, height, scale: this.scale(eye) }, aimTolerancePx(width, height, auto), fresh ? undefined : picture.views[eye]);
+      this.evidence[eye].observeAlignment(raster.pixels);
+      s.frame("aim" + eye, this.evidence[eye].alignmentFrame()!, { tCapture: Date.now() });
+      return view;
+    };
+    const align = async () => {
+      report("active", true);
+      if (!auto) {
+        await rig.hold(NEUTRAL, signal);
+        picture.pose = NEUTRAL;
+        return NEUTRAL;
+      }
+      const wide = await rig.locateWide(signal);
+      const { width, height } = rig.size.C;
+      picture.views.C = { width, height, scale: this.scale("C"), tolerancePx: null, spot: wide.spot && { x: wide.spot.x, y: wide.spot.y },
+        candidates: [], brightest: null, edge: null, rejection: wide.rejection, inside: !!wide.spot, stable: wide.spot ? 1 : 0 };
+      if (wide.raster) {
+        this.evidence.C.observeAlignment(wide.raster.pixels);
+        s.frame("aimC", this.evidence.C.alignmentFrame()!, { tCapture: Date.now() });
+      }
+      publish();
+      if (!wide.spot) {
+        s.telemetry({ message: wide.message });
+        await rig.hold(NEUTRAL, signal);
+        return NEUTRAL;
+      }
+      return aimMirrors(rig, wide.spot, settings, rig.baselineMm, async target => {
+        picture.pose = target;
+        await rig.hold(target, signal);
+        await sleep(100, undefined, { signal });
+        rig.resetPreview();
+        const views: Partial<Record<LiveEye, AimView>> = {};
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await sleep(70, undefined, { signal });
+          for (const eye of eyes) {
+            const view = sample(eye, true);
+            if (view) views[eye] = picture.views[eye] = view;
+          }
+          publish();
+          if (eyes.every(eye => views[eye]?.spot)) break;
+        }
+        return views;
+      });
+    };
+    this.pose = await align();
+    picture.pose = this.pose;
+    const deadline = performance.now() + AIM_LIMIT_MS;
+    for (;;) {
+      task.abort.signal.throwIfAborted();
+      if (performance.now() > deadline) throw new Error("Aim timed out. Prepare the rig again.");
+      for (const eye of eyes) {
+        const view = sample(eye);
+        if (view) picture.views[eye] = view;
+      }
+      const passed = aimPassed(picture, eyes, auto);
+      const failed = eyes.some(eye => picture.views[eye]?.rejection) ||
+        (auto && !picture.views.C?.spot);
+      report(passed ? "passed" : failed ? "failed" : "active", false);
+      publish();
+      const next = intent();
+      if (next === "advance" && passed) return this.pose;
+      if (next === "retry") {
+        this.pose = await align();
+        picture.pose = this.pose;
+        rig.resetPreview();
+      }
+      await sleep(AIM_PERIOD_MS, undefined, { signal });
+    }
+  }
+
+  private async pattern() {
+    const { rig, settings, eyes, signal, s } = this;
+    const plan = patternVisits(settings, this.center, this.settle, rig.nowNs());
+    type Got = { low: Pt[]; high: Pt[]; lowSpot?: Spot; highSpot?: Spot; smears: number;
+      smear: { spots: Spot[]; riseUs: number; fallUs: number; mirror: PathSample[]; pixels: Uint16Array } | null; clock: number };
+    const got = Object.fromEntries(eyes.map(eye => [eye, { low: [], high: [], smears: 0, smear: null, clock: 0 } as Got])) as Record<LiveEye, Got>;
+    const clockRows: { riseUs: number; fallUs: number; lit: boolean }[] = [];
+    await rig.expose(plan, ({ role: { eye, role }, analysis, side: exposure, raster }) => {
+      const g = got[eye];
+      if (role === "low" || role === "high") {
+        const spot = cleanSpot(analysis.spots);
+        if (spot) { g[role].push(spot); g[role === "low" ? "lowSpot" : "highSpot"] = spot; }
+      } else if (role === "smear") {
+        const frame = analysis.spots.length ? raster() : null;
+        if (!frame) return;
+        g.smears++;
+        g.smear = { spots: analysis.spots, riseUs: exposure.riseUs, fallUs: exposure.fallUs, mirror: exposure.mirror,
+          pixels: frame.pixels.slice() };
+      } else {
+        g.clock++;
+        clockRows.push({ riseUs: exposure.riseUs, fallUs: exposure.fallUs,
+          lit: analysis.spots.length > 0 && !analysis.spots.some(spot => spot.rejection) });
+      }
+    }, () => eyes.every(eye => got[eye].low.length >= PATTERN_GOALS.low && got[eye].high.length >= PATTERN_GOALS.high &&
+      got[eye].smears >= PATTERN_GOALS.smear && got[eye].clock >= PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
+    let clockHz: number | null = null;
+    try { clockHz = fitPulseClock(clockRows, settings.hz, settings.dutyPct).hz; } catch { clockHz = null; }
+    const [lo, hi] = patternEndsV(settings);
+    const sweepGain = magnitude(response({ resonanceHz: 0, q: 1, delayUs: 0,
+      filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, 1e6 / patternPeriodUs(settings.hz)));
+    const views: Partial<Record<LiveEye, PatternView>> = {};
+    for (const eye of eyes) {
+      const g = got[eye], size = rig.size[eye];
+      const low = medianPoint(g.low), high = medianPoint(g.high);
+      if (!low || !high || !g.smear || !g.lowSpot || !g.highSpot) {
+        views[eye] = { box: { x: 0, y: 0, width: size.width, height: size.height }, ticks: [], dots: [], ends: null,
+          measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict: "missing" };
+        continue;
+      }
+      const view = judgePattern({ hz: settings.hz, dutyPct: settings.dutyPct, size, sweepGain,
+        low: { spot: { ...g.lowSpot, ...low }, volts: this.center[eye].x + lo },
+        high: { spot: { ...g.highSpot, ...high }, volts: this.center[eye].x + hi },
+        smear: { spots: g.smear.spots, riseUs: g.smear.riseUs, fallUs: g.smear.fallUs, mirror: g.smear.mirror } });
+      views[eye] = view.verdict === "ok" && clockHz === null ? { ...view, verdict: "clock" } : view;
+      s.frame("pattern" + eye, this.evidence[eye].crop(g.smear.pixels, view.box), { tCapture: Date.now() });
+    }
+    const picture: PatternPicture = { eyes: views, clockHz };
+    s.telemetry({ pattern: picture });
+    const passed = eyes.every(eye => views[eye]?.verdict === "ok");
+    if (passed) this.hz = clockHz!;
+    return passed;
+  }
+
+  private async axes() {
+    const { rig, settings, eyes, signal, s } = this;
+    const { visits, roles, stepV } = axesVisits(settings, this.center, this.settle);
+    const got = Object.fromEntries(eyes.map(eye => [eye, { rest: [] as Pt[], x: [] as Pt[], y: [] as Pt[] }])) as
+      Record<LiveEye, Record<AxesRole, Pt[]>>;
+    for (const eye of eyes) this.evidence[eye].beginSweep();
+    await rig.expose({ visits, roles }, ({ role: { eye, role }, analysis }) => {
+      const spot = cleanSpot(analysis.spots);
+      if (spot) got[eye][role].push(spot);
+    }, () => eyes.every(eye => (["rest", "x", "y"] as const).every(role => got[eye][role].length >= AXES_EXPOSURES)),
+    signal, STEP_LIMIT_MS, (eye, raster, analysis) => this.evidence[eye].observeScan(raster.pixels, cleanSpot(analysis.spots)?.peak));
+    const picture: AxesPicture = { eyes: {}, stepV };
+    for (const eye of eyes) {
+      const { width, height } = rig.size[eye];
+      picture.eyes[eye] = judgeAxes({ rest: medianPoint(got[eye].rest), x: medianPoint(got[eye].x), y: medianPoint(got[eye].y),
+        stepV, amplitudeV: settings.amplitudeV, expected: rig.expectedSteps(eye, this.center[eye]),
+        size: { width, height, scale: this.scale(eye) } });
+      const frame = this.evidence[eye].trailFrame();
+      if (frame) s.frame("axes" + eye, frame, { tCapture: Date.now() });
+    }
+    s.telemetry({ axes: picture });
+    return eyes.every(eye => picture.eyes[eye]?.verdict === "ok");
+  }
+
+  private get scanSettings(): LiveSettings {
+    return { ...this.settings, hz: this.hz };
+  }
+
+  private publishCells() {
+    this.s.telemetry({ cells: this.cells.map(cell => ({ ...cell })) });
+  }
+
+  private async scan(only?: { eye: LiveEye; block: number }) {
+    const { rig, eyes, signal, s, blocks } = this;
+    const settings = this.scanSettings;
+    if (!this.cells.length) {
+      this.cells = blocks.flatMap((block, index) => eyes.map(eye => ({ eye, axis: block.axis, frequencyHz: block.frequencyHz,
+        block: index, state: "pending" as const, reason: null, flashes: 0, rings: 0 })));
+    }
+    const cellOf = (eye: LiveEye, block: number) => this.cells.find(c => c.eye === eye && c.block === block)!;
+    if (only && !blocks[only.block]) throw new Error("No such scan cell");
+    for (const [index, block] of blocks.entries()) {
+      const runEyes = only ? (only.block === index ? [only.eye] : []) : eyes.filter(eye => cellOf(eye, index).state !== "good");
+      if (!runEyes.length) continue;
+      this.flashes = this.flashes.filter(f => f.block !== index || !runEyes.includes(f.eye));
+      this.rings = this.rings.filter(r => r.block !== index || !runEyes.includes(r.eye));
+      const counts = Object.fromEntries(runEyes.map(eye => [eye, { flashes: 0, rings: 0, edge: 0, saturated: 0 }])) as
+        Record<LiveEye, { flashes: number; rings: number; edge: number; saturated: number }>;
+      for (const eye of runEyes) {
+        Object.assign(cellOf(eye, index), { state: "running", reason: null, flashes: 0, rings: 0 });
+        this.evidence[eye].beginSweep();
+      }
+      this.publishCells();
+      const scoped = { ...settings, eye: runEyes.length === 2 ? "both" as const : runEyes[0] };
+      const short = new Set<LiveEye>();
+      for (const kind of ["flash", "ring"] as const) {
+        const plan = blockVisits(block, index, scoped, this.center, this.timing, rig.nowNs(), kind === "ring");
+        const waiting = runEyes.filter(eye => !short.has(eye) && plan.visits.some(v => v.eye === eye));
+        if (!waiting.length) continue;
+        const goal = kind === "flash" ? FLASHES_PER_BLOCK : RINGS_PER_BLOCK;
+        const tally = (eye: LiveEye) => kind === "flash" ? counts[eye].flashes : counts[eye].rings;
+        const complete = await rig.expose(plan, ({ exposureId, role, side: exposure, analysis }) => {
+          if (role.kind !== kind || !counts[role.eye]) return;
+          const c = counts[role.eye];
+          const spot = analysis.spots.length === 1 ? analysis.spots[0] : undefined;
+          if (kind === "flash") {
+            const invalid = analysis.spots.length > 1 ? "Multiple bright regions" : spot?.rejection === "edge"
+              ? "LED touches the frame edge" : spot?.rejection === "saturated" ? "LED is saturated" : undefined;
+            if (spot?.rejection === "edge") c.edge++;
+            if (spot?.rejection === "saturated") c.saturated++;
+            this.flashes.push({ eye: role.eye, block: index, exposureId, riseUs: exposure.riseUs, fallUs: exposure.fallUs,
+              spot, invalid, segments: exposure.segments });
+            if (!invalid && spot) c.flashes++;
+          } else {
+            const periods = Math.round((exposure.fallUs - exposure.riseUs) * block.frequencyHz / 1e6);
+            this.rings.push({ eye: role.eye, block: index, exposureId, periods, spread: analysis.spread, invalid: analysis.spreadInvalid });
+            if (!analysis.spreadInvalid && analysis.spread) c.rings++;
+          }
+          Object.assign(cellOf(role.eye, index), { flashes: c.flashes, rings: c.rings });
+        }, () => waiting.every(eye => tally(eye) >= goal), signal, BLOCK_LIMIT_MS,
+        (eye, raster, analysis) => this.evidence[eye].observeScan(raster.pixels, cleanSpot(analysis.spots)?.peak));
+        if (!complete) for (const eye of waiting) if (tally(eye) < goal) {
+          short.add(eye);
+          Object.assign(cellOf(eye, index), { state: "rejected",
+            reason: cellReason(counts[eye], { flashes: FLASHES_PER_BLOCK, rings: RINGS_PER_BLOCK }) });
+        }
+        this.publishCells();
+      }
+      for (const eye of runEyes) {
+        if (!short.has(eye)) cellOf(eye, index).state = "good";
+        const frame = this.evidence[eye].trailFrame();
+        if (frame) s.frame("cell" + index + eye, frame, { tCapture: Date.now() });
+      }
+      this.publishCells();
+      s.telemetry({ tones: measureTones(blocks, this.flashes, this.rings, settings, rig.dPerVolt).tones });
+    }
+    return this.cells.every(cell => cell.state === "good");
+  }
+
+  private fit() {
+    const { rig, eyes, blocks, s } = this;
+    const settings = this.scanSettings;
+    const { tones, issues: toneIssues } = measureTones(blocks, this.flashes, this.rings, settings, rig.dPerVolt);
+    const { channels, issues: fitIssues } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING);
+    const profileHz: [number, number] = [BASELINE_FILTER_HZ, rig.stored.L?.filter.profileHz[1] ?? 0];
+    const records: Partial<Record<LiveEye, EyeRecords>> = {};
+    const issues = [...toneIssues, ...fitIssues];
+    for (const eye of eyes) {
+      const stored = rig.stored[eye];
+      const measured = measuredRecord(eye, channels, rig, profileHz);
+      if (!measured && channels.some(c => c.eye === eye)) issues.push(eye + " · Needs a steering calibration or a stored record for the gain");
+      const refined = measured && refineRecord(stored, measured);
+      records[eye] = { stored: stored && plain(stored), measured: measured && plain(measured),
+        refined: refined && plain(refined), provisional: !!refined && provisional(refined) };
+    }
+    this.result = { schema: "fovea.mirror-dynamics/v3", status: eyes.every(eye => records[eye]?.refined) ? "draft" : "rejected",
+      measured: new Date().toISOString(), rig: { ...rig.identity }, settings: this.settings, measuredHz: this.hz,
+      center: this.pose, blocks, tones, channels, issues, records,
+      observations: { flashes: this.flashes, rings: this.rings } };
+    s.telemetry({ tones, result: this.result });
+    return this.result.status === "draft";
+  }
+
+  private async verify() {
+    const { rig, settings, eyes, signal, s } = this;
+    const records = this.result?.records;
+    if (!records) throw new Error("Fit the records first");
+    const candidate = (eye: LiveEye) => (records[eye]?.refined ?? null) as MirrorRecord | null;
+    const pick = (eye: LiveEye, other: LiveEye) => candidate(eye) ?? rig.stored[eye] ?? candidate(other);
+    const pair = [pick("L", "R"), pick("R", "L")] as [MirrorRecord, MirrorRecord];
+    const before = rig.stored.L && rig.stored.R ? [rig.stored.L, rig.stored.R] as [MirrorRecord, MirrorRecord] : null;
+    const maxPulseUs = Math.min(...eyes.map(eye => this.timing[eye].maxPulseUs));
+    const low = verifyLowHz(maxPulseUs);
+    const highs = VERIFY_HZ.high.filter(hz => 1e6 / hz <= maxPulseUs);
+    const ringsAt = async (hz: number, model: [MirrorRecord, MirrorRecord] | null, composite: boolean) => {
+      rig.useMirror(model);
+      const plan = verifyVisits(settings, hz, this.center, this.timing, rig.nowNs());
+      const got = Object.fromEntries(eyes.map(eye => [eye, [] as VerifyRing[]])) as Record<LiveEye, VerifyRing[]>;
+      await rig.expose(plan, ({ role: { eye }, analysis }) => {
+        if (analysis.spread && !analysis.spreadInvalid) got[eye].push({ ...ellipseOf(analysis.spread), hz });
+      }, () => eyes.every(eye => got[eye].length >= VERIFY_RINGS), signal, STEP_LIMIT_MS,
+      composite ? (eye, raster) => this.evidence[eye].observeScan(raster.pixels) : undefined);
+      return Object.fromEntries(eyes.map(eye => {
+        const rings = [...got[eye]].sort((a, b) => a.radiusPx - b.radiusPx);
+        return [eye, rings[Math.floor(rings.length / 2)] ?? null];
+      })) as Record<LiveEye, VerifyRing | null>;
+    };
+    const after: Record<LiveEye, VerifyRing[]> = { L: [], R: [] }, previous: Record<LiveEye, VerifyRing[]> = { L: [], R: [] };
+    const frequencies: number[] = [];
+    let refused = false;
+    try {
+      for (const eye of eyes) this.evidence[eye].beginSweep();
+      const collect = (into: Record<LiveEye, VerifyRing[]>, rings: Record<LiveEye, VerifyRing | null>) => {
+        for (const eye of eyes) if (rings[eye]) into[eye].push(rings[eye]!);
+      };
+      for (const hz of low === null ? [VERIFY_HZ.middle[0]] : [low, VERIFY_HZ.middle[0]]) {
+        collect(after, await ringsAt(hz, pair, true));
+        frequencies.push(hz);
+      }
+      refused = true;
+      for (const hz of highs) {
+        try {
+          collect(after, await ringsAt(hz, pair, true));
+          frequencies.push(hz);
+          refused = false;
+          break;
+        } catch (error) {
+          if (!(error as { refused?: boolean }).refused) throw error;
+        }
+      }
+      for (const eye of eyes) {
+        const frame = this.evidence[eye].trailFrame();
+        if (frame) s.frame("verify" + eye, frame, { tCapture: Date.now() });
+      }
+      for (const hz of frequencies) collect(previous, await ringsAt(hz, before, false));
+    } finally {
+      rig.useMirror(null);
+    }
+    const picture: VerifyPicture = { eyes: {}, frequencies, before: before ? "stored" : "uncompensated" };
+    for (const eye of eyes) {
+      const { width, height } = rig.size[eye];
+      const view: VerifyView = { width, height, scale: this.scale(eye), after: after[eye], before: previous[eye],
+        spreadPct: spreadPct(after[eye]), beforeSpreadPct: spreadPct(previous[eye]),
+        verdict: judgeVerify(after[eye], frequencies, refused) };
+      picture.eyes[eye] = view;
+    }
+    s.telemetry({ verify: picture });
+    return eyes.every(eye => picture.eyes[eye]?.verdict === "ok");
+  }
 }
+

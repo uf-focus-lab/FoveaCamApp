@@ -2,9 +2,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import "@src/ui/native-controls.css";
-import { usePipeFrame, useSession } from "@lib/orchestrator/client";
-import { nodeId } from "@lib/orchestrator/graph-contract";
-import StreamView from "@src/components/StreamView.vue";
+import { useSession } from "@lib/orchestrator/client";
 import ProfileMark from "@src/components/ProfileMark.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { useControllerGrant } from "@src/components/controller-session";
@@ -14,83 +12,54 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import OfflineAnalysis from "./OfflineAnalysis.vue";
-import SweepImages from "./SweepImages.vue";
-import StudyPlan from "./StudyPlan.vue";
+import StepRail from "./StepRail.vue";
+import AimPicture from "./AimPicture.vue";
+import PatternPicture from "./PatternPicture.vue";
+import AxesPicture from "./AxesPicture.vue";
+import ScanGrid from "./ScanGrid.vue";
 import ResponseFigures from "./ResponseFigures.vue";
+import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
-import { FLASHES_PER_BLOCK, LIVE_EYES, MAX_AMPLITUDE_V, measurementEyes, RINGS_PER_BLOCK, type LiveEye, type LiveSettings } from "./study";
+import type { StepId } from "./procedure";
+import { MAX_AMPLITUDE_V, measurementEyes, studyBlocks, type LiveEye, type LiveSettings } from "./study";
 
 const session = useSession(calibrateDynamics, "calibrate-dynamics");
 const { telemetry } = session;
 const mode = ref<"live" | "offline">("live");
-const settings = reactive<LiveSettings>({ study: "response", autoAlign: true, hz: 1000, dutyPct: 1, thresholdPct: 12, amplitudeV: 0.5, gainDb: 0, eye: "both" });
-const eyes = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
+const settings = reactive<LiveSettings>({ study: "response", source: "rig", autoAlign: true, hz: 1000, dutyPct: 1,
+  thresholdPct: 12, amplitudeV: 0.5, gainDb: 0, eye: "both" });
+const eyeChoices = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
 const settingsFields = [
-  { key: "hz", caption: "PWM frequency", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz" },
-  { key: "dutyPct", caption: "Duty cycle", min: 0.1, max: 10, step: 0.1, digits: 2, unit: "%" },
-  { key: "thresholdPct", caption: "Threshold", min: 0.1, max: 99, step: 1, digits: 1, unit: "%" },
-  { key: "gainDb", caption: "Camera gain", min: 0, max: 30, step: 1, digits: 1, unit: "dB" },
-  { key: "amplitudeV", caption: "Drive amplitude", min: 0.05, max: MAX_AMPLITUDE_V, step: 0.05, digits: 2, unit: "V" },
+  { key: "hz", caption: "PWM", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz", title: "LED PWM frequency" },
+  { key: "dutyPct", caption: "Duty", min: 0.1, max: 10, step: 0.1, digits: 2, unit: "%", title: "LED duty cycle" },
+  { key: "thresholdPct", caption: "Threshold", min: 0.1, max: 99, step: 1, digits: 1, unit: "%", title: "Spot threshold, % of full scale" },
+  { key: "gainDb", caption: "Gain", min: 0, max: 30, step: 1, digits: 1, unit: "dB", title: "Fovea camera gain" },
+  { key: "amplitudeV", caption: "Drive", min: 0.05, max: MAX_AMPLITUDE_V, step: 0.05, digits: 2, unit: "V", title: "Drive amplitude" },
 ] as const;
+
+const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
+const shown = computed(() => running.value || !telemetry.settings ? (telemetry.settings ?? settings) : settings);
+const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
+const study = computed(() => shown.value.study ?? "response");
+const blocks = computed(() => telemetry.blocks.length ? telemetry.blocks : studyBlocks(settings));
+const auto = computed(() => shown.value.autoAlign !== false);
+const DEV = import.meta.env.DEV;
+const sim = computed(() => (telemetry.result?.settings ?? shown.value).source === "sim");
+const LOCKED = "Locked while running";
+
+const viewed = ref<StepId | null>(null);
+watch(() => telemetry.step, () => { viewed.value = null; });
+watch(() => telemetry.preparedAt, () => { viewed.value = null; });
+const viewing = computed<StepId>(() =>
+  viewed.value && telemetry.steps[viewed.value] !== "locked" ? viewed.value : telemetry.step ?? "aim");
+function view(id: StepId) {
+  viewed.value = id === telemetry.step ? null : id;
+}
+
 const pending = ref("");
 const commandError = ref("");
-const phase = computed(() => telemetry.phase);
-const active = computed(() => phase.value !== "idle" && phase.value !== "fault");
-const setup = ref(false);
-const displayedSettings = computed(() => active.value ? telemetry.settings ?? settings :
-  !setup.value && result.value ? result.value.settings : settings);
-const measurementEye = computed(() => displayedSettings.value.eye ?? "both");
-const measuredEyes = computed(() => measurementEyes(measurementEye.value));
-const result = computed(() => telemetry.result);
-const hasData = computed(() => !!telemetry.progress || !!result.value || !!telemetry.tones.length);
-const showPlots = computed(() => phase.value === "scanning" || (!setup.value && hasData.value));
-const study = computed(() => displayedSettings.value.study ?? "response");
-const block = ref(0);
-watch(() => telemetry.preparedAt, () => { block.value = 0; setup.value = false; });
-const latest = computed(() => telemetry.progress?.block ?? 0);
-const plotEyes = computed(() => result.value ? measurementEyes(result.value.settings.eye) : measuredEyes.value);
-const showViews = computed(() => phase.value === "preparing" || phase.value === "aligning" || phase.value === "preview");
-const canStart = computed(() => phase.value === "preview" && measuredEyes.value.every(eye => telemetry.sights[eye]?.ready));
-const autoAlign = computed(() => displayedSettings.value.autoAlign !== false);
-const guideInset = computed(() => autoAlign.value ? 0.45 : 0.15);
-function sightMessage(eye: LiveEye) {
-  const sight = telemetry.sights[eye];
-  if (!sight) return "Waiting for a frame";
-  if (phase.value === "aligning" && sight.spot && !sight.spot.rejection)
-    return `LED offset · ${(sight.spot.x - sight.width / 2).toFixed(1)}, ${(sight.spot.y - sight.height / 2).toFixed(1)} px`;
-  return sight.message;
-}
-const views = { L: "Left fovea", R: "Right fovea", C: "Wide camera" };
-const preview = (eye: LiveEye | "C") => usePipeFrame(() => {
-  const serial = telemetry.rig?.cameraSerials[eye];
-  return showViews.value && serial ? nodeId.convert(serial) : null;
-});
-const payloads = reactive({ C: preview("C"), L: preview("L"), R: preview("R") });
-const progress = computed(() => telemetry.progress);
-const count = computed(() => progress.value?.blocks ?? telemetry.blocks.length);
-const goal = computed(() => progress.value?.kind === "ring" ? RINGS_PER_BLOCK : FLASHES_PER_BLOCK);
-const done = (eye: LiveEye) => Math.min(goal.value, progress.value?.[progress.value.kind === "ring" ? "rings" : "flashes"][eye] ?? 0);
-const stage = computed(() => showPlots.value ? active.value ? "Scan" : "Review" :
-  phase.value === "preview" ? "Check" : "Align");
-
-const saving = ref(false);
-const saveError = ref("");
-async function save() {
-  const current = result.value;
-  if (!current) return;
-  saving.value = true;
-  saveError.value = "";
-  try {
-    await session.call("save", { eyes: [...measurementEyes(current.settings.eye)] });
-  } catch (error) {
-    saveError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    saving.value = false;
-  }
-}
-
-async function control(command: "prepare" | "start" | "stop") {
+async function control(command: "prepare" | "advance" | "retry" | "stop") {
   pending.value = command;
   commandError.value = "";
   try {
@@ -102,6 +71,50 @@ async function control(command: "prepare" | "start" | "stop") {
     pending.value = "";
   }
 }
+async function rerun(cell: { eye: LiveEye; block: number }) {
+  commandError.value = "";
+  try { await session.call("rerun", cell); }
+  catch (error) { commandError.value = error instanceof Error ? error.message : String(error); }
+}
+const current = computed(() => telemetry.step);
+const canAdvance = computed(() => running.value && !telemetry.busy && !!current.value &&
+  telemetry.steps[current.value] === "passed" && current.value !== "verify");
+const canRetry = computed(() => running.value && !telemetry.busy && !!current.value);
+const canRerun = computed(() => running.value && !telemetry.busy && (current.value === "scan" || current.value === "fit"));
+const message = computed(() => commandError.value || telemetry.message);
+const messageIsError = computed(() => !!commandError.value || telemetry.phase === "fault" ||
+  (!!telemetry.step && telemetry.steps[telemetry.step] === "failed") || (!running.value && !!telemetry.message));
+const atVerify = computed(() => current.value === "verify");
+const nextTitle = computed(() => atVerify.value ? "Verify is the last step"
+  : canAdvance.value ? "Run the next step" : telemetry.busy ? "Wait for the step to finish" : "Runs when this step passes");
+const startTitle = computed(() => telemetry.phase === "fault"
+  ? "Rig restoration failed: " + telemetry.message + " · Check the rig, then close and reopen Mirror Dynamics"
+  : "Lease the rig and start Aim");
+const STEP_VERDICT: Record<StepId, () => string | undefined> = {
+  aim: () => undefined,
+  pattern: () => Object.values(telemetry.pattern?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
+  axes: () => Object.values(telemetry.axes?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
+  scan: () => { const n = telemetry.cells.filter(c => c.state === "rejected").length; return n ? n + " rejected" : undefined; },
+  fit: () => telemetry.result?.issues[0],
+  verify: () => Object.values(telemetry.verify?.eyes ?? {}).map(v => v.spreadPct === null ? v.verdict : v.spreadPct.toFixed(1) + "% spread")[0],
+};
+const verdicts = computed(() => Object.fromEntries(Object.entries(STEP_VERDICT).map(([id, f]) => [id, f()])) as Partial<Record<StepId, string>>);
+
+const saving = ref(false);
+const saveError = ref("");
+async function save(provisional: boolean) {
+  const result = telemetry.result;
+  if (!result) return;
+  saving.value = true;
+  saveError.value = "";
+  try {
+    await session.call("save", { eyes: [...measurementEyes(result.settings.eye)], provisional });
+  } catch (error) {
+    saveError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    saving.value = false;
+  }
+}
 
 const grant = useControllerGrant();
 const BASELINE_ONLY = "Mirror Dynamics measures only under the baseline profile";
@@ -110,27 +123,18 @@ const profileRequirement = computed<{ state: Status; title: string }>(() => {
   const base = profileMarkTitle(grant.value) + " · " + BASELINE_ONLY;
   if (profile === "baseline") return { state: "ok", title: base };
   if (profile === "lifted") return { state: "warning", title: base };
-  if (active.value) return { state: "pending", title: "Baseline requested · " + BASELINE_ONLY };
+  if (running.value) return { state: "pending", title: "Baseline requested · " + BASELINE_ONLY };
   return { state: "idle", title: base };
 });
-const statusLine = computed(() => {
-  if (commandError.value || phase.value === "fault") return { text: commandError.value || telemetry.message, error: true };
-  if (result.value?.status === "rejected") return { text: telemetry.message, error: true };
-  return { text: telemetry.message, error: false };
-});
-const alignTitle = computed(() =>
-  (autoAlign.value
-    ? "The wide camera finds a single diffuse LED and the mirrors center it in the selected foveas"
-    : "Holds the mirrors at neutral; center the LED in each selected fovea")
-  + (result.value ? " · replaces the previous run" : ""));
 
 function exportDraft() {
-  const draft = result.value;
+  const draft = telemetry.result;
   if (!draft) return;
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" }));
+  link.href = URL.createObjectURL(new Blob([JSON.stringify({ ...draft, pattern: telemetry.pattern, axes: telemetry.axes,
+    verify: telemetry.verify }, null, 2)], { type: "application/json" }));
   const side = draft.settings.eye && draft.settings.eye !== "both" ? "-" + draft.settings.eye : "";
-  link.download = "mirror-dynamics-" + draft.status + "-" + draft.rig.controllerSerial + side + ".json";
+  link.download = "mirror-dynamics-" + (draft.settings.source === "sim" ? "sim-" : "") + draft.status + "-" + draft.rig.controllerSerial + side + ".json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
@@ -140,114 +144,75 @@ function exportDraft() {
   <section class="mirror-workbench native-controls ui-controls">
     <nav class="modes" aria-label="Measurement source">
       <UiButton :pressed="mode === 'live'" @click="mode = 'live'">Live calibration</UiButton>
-      <UiButton :pressed="mode === 'offline'" :disabled="active || !!pending"
-        @click="mode = 'offline'">Recording and demo</UiButton>
+      <UiButton :pressed="mode === 'offline'" :disabled="running || !!pending" @click="mode = 'offline'">Recording and demo</UiButton>
       <div v-if="mode === 'live'" class="studies" role="group" aria-label="Calibration study">
-        <UiButton :pressed="study === 'response'" :disabled="active || showPlots || !!pending"
+        <UiButton :pressed="study === 'response'" :disabled="running || !!pending" title="10–160 Hz in nine steps"
           @click="settings.study = 'response'">Frequency response</UiButton>
-        <UiButton :pressed="study === 'quick'" :disabled="active || showPlots || !!pending"
+        <UiButton :pressed="study === 'quick'" :disabled="running || !!pending" title="10, 40 and 80 Hz"
           @click="settings.study = 'quick'">Quick</UiButton>
       </div>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
         <ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
       </span>
-      <ol v-if="mode === 'live'" class="steps" aria-label="Calibration steps">
-        <li v-for="name in ['Align', 'Check', 'Scan', 'Review']" :key="name"
-          :aria-current="name === stage ? 'step' : undefined">{{ name }}</li>
-      </ol>
     </nav>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
-      <section v-if="!showPlots" class="settings" aria-label="Live calibration settings">
-        <div class="field">
-          <span>Measure</span>
-          <div class="eyes" role="group" aria-label="Foveas to measure">
-            <UiButton v-for="eye in eyes" :key="eye.id" :pressed="measurementEye === eye.id" :disabled="active || !!pending"
-              @click="settings.eye = eye.id">{{ eye.label }}</UiButton>
-          </div>
+      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts"
+        :sim="sim" @view="view" />
+      <section class="controls" aria-label="Live calibration settings">
+        <div class="eyes" role="group" aria-label="Foveas to measure">
+          <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
+            :disabled="running || !!pending" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
         </div>
-        <label v-for="field in settingsFields" :key="field.key" class="field">
+        <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
           {{ field.caption }}
-          <UiNumberField :model-value="displayedSettings[field.key]" :label="field.caption" :min="field.min"
-            :max="field.max" :step="field.step" :digits="field.digits" :unit="field.unit" :disabled="active || !!pending"
-            @update:model-value="settings[field.key] = $event" />
+          <UiNumberField :model-value="shown[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
+            :digits="field.digits" :unit="field.unit" :disabled="running || !!pending" @update:model-value="settings[field.key] = $event" />
         </label>
-        <label class="field">Auto-align
-          <UiToggle :model-value="autoAlign" label="Auto-align using the wide camera" :disabled="active || !!pending"
+        <label class="field" :title="running ? LOCKED : 'The wide camera finds the LED and the mirrors centre it'">Auto-align
+          <UiToggle :model-value="auto" label="Auto-align" :disabled="running || !!pending"
             @update:model-value="settings.autoAlign = $event" />
         </label>
-      </section>
-      <div class="actions">
-        <UiButton v-if="hasData && !active" :title="showPlots ? 'Alignment replaces this run; export it first to keep it' : undefined"
-          @click="setup = !setup">
-          {{ showPlots ? 'New setup' : 'Review last run' }}
-        </UiButton>
-        <UiButton v-if="!active && !showPlots" variant="primary" :pending="pending === 'prepare'" :disabled="phase === 'fault'"
-          :title="alignTitle" @click="control('prepare')">{{ autoAlign ? (telemetry.message && !result ? 'Retry alignment' : 'Align') : 'Open manual preview' }}</UiButton>
-        <UiButton v-if="phase === 'preview'" variant="primary" :disabled="!canStart || !!pending" :pending="pending === 'start'"
-          :title="canStart ? 'Keep the rig and LED still during the scan' : 'Waits for LED ready in every selected view'"
-          @click="control('start')">Start calibration</UiButton>
-        <UiButton v-if="active" variant="danger" :disabled="phase === 'restoring'" :pending="pending === 'stop'"
-          title="Stops the drive and restores the camera settings" @click="control('stop')">Stop and restore rig</UiButton>
-        <p :class="{ error: statusLine.error }" :role="statusLine.error ? 'alert' : 'status'">{{ statusLine.text }}</p>
-        <UiButton v-if="result" icon="file-export" @click="exportDraft">
-          {{ result.status === 'draft' ? 'Export draft and observations' : 'Export rejected observations' }}
-        </UiButton>
-      </div>
-      <MirrorRecords :stored="telemetry.stored" :result="result" :saved="telemetry.saved" :saving="saving" :error="saveError"
-        @save="save" />
-      <section v-if="showViews" class="previews" aria-label="LED alignment">
-        <article class="preview wide">
-          <header><strong>{{ views.C }}</strong><span>{{ telemetry.rig?.cameraSerials.C }}</span></header>
-          <StreamView class="preview-image" :payload="payloads.C" :projectable="false" theme="var(--role-c)">
-            <g v-if="telemetry.wideSpot" class="guide-overlay">
-              <circle :cx="telemetry.wideSpot.x" :cy="telemetry.wideSpot.y" :r="telemetry.wideSpot.width / 42" />
-            </g>
-          </StreamView>
-          <p v-if="telemetry.wideSpot" class="ready">LED located · {{ telemetry.wideSpot.x.toFixed(1) }}, {{ telemetry.wideSpot.y.toFixed(1) }} px</p>
-          <p v-else>{{ autoAlign ? 'Looking for the LED' : 'Manual alignment' }}</p>
-        </article>
-        <article v-for="eye in LIVE_EYES" :key="eye" class="preview" :aria-label="views[eye] + ' preview'">
-          <header>
-            <strong>{{ views[eye] }}</strong>
-            <span>{{ measuredEyes.includes(eye) ? telemetry.rig?.cameraSerials[eye] : 'Preview only' }}</span>
-          </header>
-          <StreamView class="preview-image" :payload="payloads[eye]" :projectable="false" :theme="eye === 'L' ? 'var(--role-l)' : 'var(--role-r)'">
-            <g v-if="telemetry.sights[eye]" class="guide-overlay">
-              <rect :x="telemetry.sights[eye]!.width * guideInset" :y="telemetry.sights[eye]!.height * guideInset"
-                :width="telemetry.sights[eye]!.width * (1 - 2 * guideInset)" :height="telemetry.sights[eye]!.height * (1 - 2 * guideInset)" />
-              <circle v-if="telemetry.sights[eye]!.spot" :cx="telemetry.sights[eye]!.spot!.x"
-                :cy="telemetry.sights[eye]!.spot!.y" :r="telemetry.sights[eye]!.width / 48" />
-            </g>
-          </StreamView>
-          <p :class="{ ready: phase === 'preview' && telemetry.sights[eye]?.ready }">{{ sightMessage(eye) }}</p>
-          <p v-if="telemetry.center" class="detail">
-            X {{ telemetry.center[eye === 'L' ? 'left' : 'right'].x.toFixed(2) }} V ·
-            Y {{ telemetry.center[eye === 'L' ? 'left' : 'right'].y.toFixed(2) }} V
-          </p>
-        </article>
-      </section>
-      <template v-else-if="showPlots">
-        <section v-if="!result" class="progress" aria-label="Acquisition progress">
-          <div class="counts">
-            <strong>{{ telemetry.blocks[latest]?.frequencyHz ?? '—' }} Hz {{ telemetry.blocks[latest]?.axis.toUpperCase() }}
-              · {{ latest + 1 }} / {{ count }}</strong>
-            <span v-for="eye in plotEyes" :key="eye" :title="progress?.kind === 'ring' ? 'Long ring exposures' : 'Timed flashes'">
-              {{ eye }} {{ progress?.kind === 'ring' ? '◯' : '•' }} {{ done(eye) }} / {{ goal }}</span>
-          </div>
-          <progress :value="latest + (plotEyes.reduce((n, eye) => n + done(eye), 0) / (goal * plotEyes.length) || 0)" :max="count"
-            aria-label="Study progress" />
-          <p class="warning" :title="progress?.lastRejection">{{ progress?.lastRejection ?? '' }}</p>
-        </section>
-        <div class="review">
-          <SweepImages :key="telemetry.preparedAt" v-model="block" :session="session" :eyes="plotEyes"
-            :scanning="phase === 'scanning'" :latest="latest" />
-          <div class="figures">
-            <ResponseFigures :eyes="plotEyes" :tones="result?.tones ?? telemetry.tones" :result="result" />
-          </div>
+        <label v-if="DEV" class="field" :title="running ? LOCKED : 'Runs the procedure on a simulated rig'">Simulated
+          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :disabled="running || !!pending"
+            @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
+        </label>
+        <div class="actions">
+          <UiButton v-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
+            :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
+          <UiButton v-else class="primary" variant="primary" icon="chevron-right" :class="{ hidden: atVerify }" :pending="pending === 'advance'"
+            :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
+          <UiButton icon="refresh" :class="{ hidden: !running }" :disabled="!canRetry" :pending="pending === 'retry'"
+            :title="canRetry ? 'Run this step again' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
+          <UiButton variant="danger" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
+            :pending="pending === 'stop'" title="Halt, steer to neutral, restore the cameras and release the rig"
+            @click="control('stop')">Stop</UiButton>
         </div>
-      </template>
-      <StudyPlan v-else :settings="settings" />
+      </section>
+      <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
+        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : 'pending'" :size="12" />{{ message }}</p>
+      <div class="stage" :class="{ sim }">
+        <AimPicture v-if="viewing === 'aim'" :session="session" :picture="telemetry.aim" :eyes="eyes" :auto="auto" />
+        <PatternPicture v-else-if="viewing === 'pattern'" :session="session" :picture="telemetry.pattern" :eyes="eyes"
+          :hz="shown.hz" :duty-pct="shown.dutyPct" />
+        <AxesPicture v-else-if="viewing === 'axes'" :session="session" :picture="telemetry.axes" :eyes="eyes" />
+        <div v-else-if="viewing === 'scan'" class="split">
+          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" @rerun="rerun" />
+          <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :result="null" />
+        </div>
+        <div v-else-if="viewing === 'fit'" class="split">
+          <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :result="telemetry.result" fit />
+          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" @rerun="rerun" />
+        </div>
+        <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" />
+      </div>
+      <footer class="records">
+        <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
+          :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
+          :sim="sim" @save="save" />
+        <UiButton icon="file-export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
+          @click="exportDraft">Export</UiButton>
+      </footer>
     </main>
   </section>
 </template>
@@ -255,52 +220,32 @@ function exportDraft() {
 <style scoped>
 .mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; --ui-control-height: 28px; }
 .offline { flex: 1; min-height: 0; overflow: auto; }
-.modes, .studies, .actions, .steps, .eyes, .counts { display: flex; align-items: center; gap: 6px; }
-.profile { display: inline-flex; align-items: center; justify-content: center; gap: 4px; inline-size: 3em; }
+.modes, .studies, .eyes, .actions { display: flex; align-items: center; gap: 6px; }
+.profile { display: inline-flex; align-items: center; justify-content: center; gap: 4px; inline-size: 3em; margin-left: auto; }
 .studies { margin-left: 10px; border-left: 1px solid var(--border-strong); padding-left: 14px; }
 .modes { font-size: 12px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--border-strong); }
-.steps { margin: 0 0 0 auto; padding: 0; list-style: none; font-size: 12px; color: var(--text-muted); }
-.steps li + li::before { content: "›"; color: var(--text-faint); margin-right: 6px; }
-.steps [aria-current] { color: var(--text); font-weight: 600; }
-.live { min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 9px; flex: 1;
+.live { min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
   color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
-.settings { display: grid; grid-template-columns: auto repeat(5, minmax(95px, 1fr)) auto; gap: 12px; }
-.field { display: grid; gap: 5px; align-content: start; color: var(--text-muted); }
+.controls { display: grid; grid-template-columns: auto repeat(5, minmax(78px, 1fr)) auto auto auto; gap: 10px; align-items: end; }
+.field { display: grid; gap: 4px; color: var(--text-muted); }
 .field > * { color: var(--text-strong); }
 .eyes { gap: 3px; }
-.actions { gap: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-strong); }
-.actions p { flex: 1; line-height: 1.45; }
-.error { color: var(--danger-text); }
-.review { min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 16px; }
-.review > * { overflow: auto; min-width: 0; }
-.figures { padding-left: 14px; border-left: 1px solid var(--border-strong); }
-.previews { display: grid; grid-template-columns: minmax(0, .7fr) repeat(2, minmax(0, 1fr)); gap: 14px; }
-.preview { min-width: 0; display: grid; align-content: start; gap: 8px; }
-.preview header, .counts { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
-.preview header span, .detail { color: var(--text-muted); }
-.preview-image { height: clamp(150px, 40vh, 500px); margin: 0 !important; }
-.ready { color: var(--ok); }
-.guide-overlay { pointer-events: none; fill: none; stroke: var(--warn); }
-.guide-overlay rect { stroke-width: 1px; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; }
-.guide-overlay circle { stroke-width: 2px; vector-effect: non-scaling-stroke; }
-.progress progress { width: 100%; height: 8px; accent-color: var(--accent-bright); }
-.counts { flex-wrap: wrap; }
-.warning { color: var(--warn); min-height: 1.25em; }
-@media (max-width: 900px), (max-height: 620px) {
-  .review { grid-template-columns: 1fr; flex: none; }
-  .figures { padding-left: 0; border: none; }
-}
-@media (max-width: 900px) {
-  .settings { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .settings .field:first-child { grid-column: span 2; }
-  .steps { display: none; }
-  .actions { flex-wrap: wrap; }
-}
-@media (max-width: 690px) {
-  .previews { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .wide { order: 1; grid-column: span 2; }
-  .studies { margin: 0; padding: 0; border: none; }
-  .settings { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.actions { justify-content: flex-end; }
+.hidden { visibility: hidden; }
+.message { display: flex; align-items: center; gap: 6px; min-height: 1.4em; color: var(--text-muted); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.message.error { color: var(--danger-text); }
+.primary { min-width: 7.5em; }
+.stage { flex: none; height: clamp(360px, 52vh, 640px); overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
+.stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
+.stage > * { height: 100%; }
+.split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; overflow: auto; }
+.records { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 8px;
+  border-top: 1px solid var(--border-strong); }
+@media (max-width: 1000px) {
+  .controls { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .controls .eyes, .controls .actions { grid-column: span 2; }
+  .split { grid-template-columns: 1fr; }
 }
 </style>

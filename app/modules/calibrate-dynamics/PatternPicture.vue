@@ -1,0 +1,98 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script setup lang="ts">
+import { computed } from "vue";
+import FrameView from "@src/components/FrameView.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import type { PatternDot, PatternPicture, PatternVerdict, Pt } from "./procedure";
+import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
+import type { LiveEye } from "./study";
+
+const props = defineProps<{ session: DynamicsSession; picture: PatternPicture | null; eyes: readonly LiveEye[];
+  hz: number; dutyPct: number }>();
+
+const verdicts: Record<PatternVerdict, string> = {
+  ok: "", clipped: "Clipped", saturated: "Saturated", continuous: "Not flashing", "off-comb": "Off comb",
+  "long-dots": "Long dots", missing: "Missing dots", clock: "No pulse clock",
+};
+const strips = computed(() => props.eyes.map(eye => {
+  const view = props.picture?.eyes[eye] ?? null;
+  const ends = view?.ends;
+  const length = ends ? Math.hypot(ends[1].x - ends[0].x, ends[1].y - ends[0].y) : 0;
+  const along: Pt = ends && length ? { x: (ends[1].x - ends[0].x) / length, y: (ends[1].y - ends[0].y) / length } : { x: 1, y: 0 };
+  // Ticks stand across the sweep, above and below the row of dots.
+  const across = { x: -along.y, y: along.x };
+  const reach = view ? Math.max(5, Math.min(10, view.box.height / 4)) : 6;
+  const tick = (p: Pt, side: number) =>
+    `M${p.x + side * across.x * 3} ${p.y + side * across.y * 3}l${side * across.x * reach} ${side * across.y * reach}`;
+  const half = (d: PatternDot) => Math.max(0, d.lengthPx / 2);
+  const capsule = (d: PatternDot) =>
+    `M${d.x - along.x * half(d)} ${d.y - along.y * half(d)}L${d.x + along.x * half(d)} ${d.y + along.y * half(d)}`;
+  const state = !view ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
+  return { eye, view, tick, capsule, state, mat: stepFrame(props.session, "pattern" + eye) };
+}));
+const clockState = computed(() => !props.picture ? "idle" as const : props.picture.clockHz ? "ok" as const : "fault" as const);
+const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
+</script>
+
+<template>
+  <section class="pattern" aria-label="Pattern">
+    <figure v-for="s in strips" :key="s.eye" :class="[s.state, s.view?.verdict]">
+      <figcaption>
+        <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
+        <span class="readouts">
+          <span class="hz" :title="`Measured from the dot pitch · set ${hz} Hz`">
+            {{ s.view?.measuredHz?.toFixed(1) ?? '—' }} Hz
+            <small>{{ hzError(s.view?.measuredHz ?? null) === null ? '—' : signed(hzError(s.view!.measuredHz)!, 1) }}%</small>
+          </span>
+          <span class="duty" :title="`Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
+          <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
+          <span class="clock" :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
+            <StateGlyph :state="clockState" :size="12" />{{ picture?.clockHz?.toFixed(1) ?? '—' }} Hz clk
+          </span>
+        </span>
+        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : verdicts[s.view.verdict]) : undefined" />
+      </figcaption>
+      <FrameView class="strip" :mat="s.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[s.eye]">
+        <g v-if="s.view" class="overlay">
+          <rect v-if="s.view.verdict === 'clipped'" class="clip-box" x="0" y="0" :width="s.view.box.width" :height="s.view.box.height" />
+          <rect v-for="(p, i) in s.view.ends ?? []" :key="'e' + i" class="end" :x="p.x - 3" :y="p.y - 3" width="6" height="6" />
+          <g v-for="(p, i) in s.view.ticks" :key="'t' + i" :class="['tick', { miss: !p.hit }]">
+            <path :d="s.tick(p, 1)" /><path :d="s.tick(p, -1)" />
+          </g>
+          <template v-for="(d, i) in s.view.dots" :key="'d' + i">
+            <path :class="['capsule', { off: !d.matched, bad: !!d.rejection }]" :d="s.capsule(d)" />
+            <circle v-if="d.rejection === 'edge'" class="clipped-end" :cx="d.x" :cy="d.y" r="7" />
+          </template>
+        </g>
+        <template #empty><span class="empty" /></template>
+      </FrameView>
+      <p class="reason">{{ s.view && s.view.verdict !== 'ok' ? verdicts[s.view.verdict] : '' }}</p>
+    </figure>
+  </section>
+</template>
+
+<style scoped>
+.pattern { display: grid; gap: 12px; align-content: start; height: 100%; }
+figure { margin: 0; display: grid; gap: 6px; }
+figcaption { display: flex; align-items: center; gap: 8px; }
+.readouts { margin-left: auto; display: flex; gap: 14px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.readouts > span { text-align: right; }
+.hz { min-width: 17ch; }
+.duty { min-width: 11ch; }
+.count { min-width: 5ch; }
+.clock { min-width: 15ch; display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--text-muted); }
+small { color: var(--text-muted); font-size: 11px; }
+.strip { height: clamp(90px, 16vh, 200px); margin: 0 !important; background: var(--bg-canvas); }
+.empty { position: absolute; inset: 0; }
+.overlay { pointer-events: none; fill: none; }
+.overlay * { vector-effect: non-scaling-stroke; }
+.tick path { stroke: var(--accent-bright); stroke-width: 1.5px; }
+.tick.miss path { stroke: var(--danger); stroke-width: 2px; }
+.capsule { stroke: var(--ok); stroke-width: 7px; stroke-linecap: round; opacity: .55; }
+.capsule.off, .capsule.bad { stroke: var(--danger); }
+.clipped-end { stroke: var(--danger); stroke-width: 2px; }
+.clip-box { stroke: var(--danger); stroke-width: 3px; }
+.fault.off-comb .tick path { stroke: var(--warn); }
+.end { stroke: var(--text-muted); stroke-width: 1px; }
+.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
+</style>

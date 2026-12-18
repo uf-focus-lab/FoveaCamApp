@@ -1,11 +1,17 @@
 # Mirror Dynamics
 
 Use **Calibration → Mirror Dynamics → Live calibration** to measure each
-mirror's resonance, Q, gain and delay, and to save them to the controller as
-mirror records. The app drives the mirrors through the motion planner and
-captures the samples directly. No FCAP is required.
+mirror's resonance, Q, gain and delay, check them, and save them to the
+controller as mirror records. The app drives the mirrors through the motion
+planner and captures the samples directly. No FCAP is required.
 
-## Set up one LED
+The calibration is six steps along the rail at the top: **Aim**,
+**Pattern**, **Axes**, **Scan**, **Fit** and **Verify**. Each step ends in
+one picture with a green or red mark. **Next** stays disabled until the
+current step passes; **Retry** runs it again. Click a passed step on the rail
+to look at its picture again.
+
+## Before you start
 
 1. Stop other scans and recordings, return the mirrors to neutral and
    connect the configured left, center and right cameras. Each fovea
@@ -13,58 +19,110 @@ captures the samples directly. No FCAP is required.
    The app asks the controller for its baseline drive profile while it
    measures; the header shows **Baseline** once granted. If it shows
    **Lifted**, the run stops.
-2. Fix the rig and one small LED in place, away from bright reflections.
-   Place it within the steerable part of the wide image. The app uses
-   the rig’s camera calibration to find the LED and aim the mirrors. Set the LED to a steady PWM signal.
-   **1,000 Hz and 1% duty** gives a 10 µs flash every millisecond.
-3. Enter the emitter frequency and duty cycle. The supported ranges are
-   200–2,000 Hz and 0.1–10%. Start with the default 0.5 V drive amplitude (0.05–4 V).
-4. Under **Measure**, select **Both** for a stereo measurement or
-   **Left** or **Right** for a single-eye diagnostic. Leave **Auto-align** on
-   and choose **Align**. Watch the wide image for the LED marker. The app
-   searches for the emitter at different distances and refines each mirror
-   position using its own image. Wait for **LED ready** in each selected view.
-5. If alignment fails, check that exactly one pulsing LED stands out against
-   a steady background. Check camera calibration, the entered frequency and
-   any reflections. Reduce gain or duty if a fovea saturates. Increase gain
-   or reduce threshold for a weak fovea signal. Stop and retry after changes.
-   To aim manually, turn **Auto-align** off and move the LED into the
-   marked area of each selected neutral fovea.
+2. Fix the rig and one small LED in place, away from bright reflections,
+   within the steerable part of the wide image. Set the LED to a steady PWM
+   signal. **1,000 Hz and 1% duty** gives a 10 µs flash every millisecond.
+3. Enter the LED frequency and duty (200–2,000 Hz, 0.1–10%). Start with the
+   default 0.5 V drive amplitude (0.05–4 V). Select **Both**, **Left** or
+   **Right**, and choose **Frequency response** or **Quick**.
+4. Choose **Start**.
 
-## Measure and review
+Development builds add a **Simulated** toggle that runs the procedure on a
+simulated rig. A simulated run is outlined in amber, marked **SIM** on the
+rail, and never saved.
 
-Choose **Start calibration** and keep the rig and LED still. Each axis of
-each mirror is driven with a small sine at every study frequency.
-**Frequency response** uses nine frequencies from 10 to 160 Hz; **Quick**
-uses 10, 40 and 80 Hz. At each step the cameras take short exposures one
-LED pulse wide, then a few long exposures over whole drive periods. The
-progress row shows the current frequency and axis with the counts per eye.
+## 1 Aim
 
-If the planner refuses the drive, the run stops with the refusal. Lower the
-amplitude and start again.
+Each view shows a ring at its centre, the LED spot and a line from the
+centre to the spot, with the offset Δx, Δy in pixels. The ring is amber
+while the spot settles and turns green once it stays inside for three
+frames. With **Auto-align** on, the wide view marks
+the LED it found and the app steers both mirrors onto it.
 
-During acquisition and review use the selector to compare each fovea's
-**Alignment**, **Single frame** and **Sweep trail**. The images are display
-previews. Measurement uses sensor-resolution data.
+A red mark names the problem and the picture shows it: **No LED** (nothing
+drawn), **Dim** (a dashed circle at the brightest pixel), **Saturated** (a
+filled spot), **Several spots** (a red × on each) or **At edge** (the touched
+frame edge in red). Fix the LED, gain, threshold or
+reflections and choose **Retry**. With **Auto-align** off, move the LED into
+the ring of each neutral fovea.
 
-The plots show the response magnitude and phase lag against frequency with
-the fitted model. The fit table lists f₀, Q, τ and the gain with their
-bounds; hover a value to see the bounds. A row marked as provisional has a
-bound at the edge of the search range. Repeat with a larger amplitude or
-more frequencies.
+## 2 Pattern
 
-**Mirror records** compares the record already on the controller with the
-new measurement and the record that will be saved. An earlier record
-narrows to the overlap with the new measurement. Values with a wide
-interval show in the warning color.
+The mirror sweeps slowly across the LED during one exposure, so the LED
+draws a row of dots. Ticks mark where the dots should fall for the
+frequency you entered. Every dot under a tick is green; a tick with no dot turns red. Dots are drawn
+as capsules as long as the LED pulse smeared them. The caption also shows
+the pulse clock fitted from separate short exposures.
 
-**Save records** exports the observations as JSON and writes one mirror
-record per measured fovea to the controller. If the drivers are on, the
-write waits until they are off and the button shows **Queued**.
+Readouts: measured frequency and its error, duty, and dots matched against
+dots expected. It passes within 3% of the frequency and 10 percentage
+points of the duty with every dot present.
 
-**Stop and restore rig** ends the run early. The app restores the cameras and
-returns the mirrors to neutral on exit. Wait for restoration to finish before
-starting a tour.
+- **Off comb**: the dots drift away from the ticks. The frequency is wrong.
+- **Long dots**: the duty is higher than entered.
+- **Not flashing**: one continuous streak. The LED is on steadily.
+- **Missing dots** (red ticks), **Clipped** (red strip outline), **Saturated**:
+  lower the gain or duty, or re-aim.
+- **No pulse clock**: the clock glyph turns red.
+
+The scan uses the frequency measured here.
+
+## 3 Axes
+
+The mirror steps along x, then along y. Arrows show each step from the
+rest spot; the dashed box shows how far the full drive amplitude reaches.
+Readouts: pixels per volt on each axis and the angle between them.
+
+It fails when a step is not seen, points the wrong way, the axes are far
+from square, or the box leaves the frame. Without a steering calibration the
+direction is not checked and its glyph stays grey. In that case the readout shows
+the largest amplitude that fits: lower **Drive** and start again.
+
+## 4 Scan
+
+A grid shows one thumbnail per eye, axis and frequency, outlined grey
+(waiting), pulsing blue (running), green with a check (good) or red
+(rejected). The response plot
+fills point by point. Keep the rig and LED still.
+
+A red cell names its reason: **Clipped**, **Saturated**, **Too few
+flashes** or **Too few rings**. Click it to measure that cell again. If the
+planner refuses the drive, the step fails with the refusal; lower the
+amplitude.
+
+## 5 Fit
+
+The plots show the measured points, the fitted curve and its uncertainty
+band, and the resonance as a dashed line. The table lists f₀, Q and τ; hover
+a value for its interval. A warning mark means the fit is **provisional**:
+an interval is wide or reaches the search edge. Repeat with a larger
+amplitude or **Frequency response** to narrow it.
+
+## 6 Verify
+
+The app applies the new records to the planner for this run only and draws
+a circle at three rates, light and thin to dark and thick, each labelled
+with its rate. The solid rings use the new records;
+the dashed rings use the records already on the controller, or none. With
+good records the solid rings lie on top of each other. The readout is the
+radius spread across the rates, with the dashed rings' spread beside it. It
+passes at 5% or less. A rate with no ring shows as a red dotted circle.
+
+## Save
+
+**Save records** unlocks when Verify passes. The warning button beside it
+saves after Fit without a passed Verify, after a confirmation; the records
+stay provisional for the next run to refine. If the drivers are on, the write waits and the button shows
+**Queued**. **Export** writes the observations and step results as JSON.
+
+**Mirror records** compares the record on the controller with the new
+measurement and the record that will be saved.
+
+**Stop** ends the run at any step. If restoring the rig fails, **Start**
+stays disabled with the reason; check the rig, then close and reopen Mirror
+Dynamics. The app halts the mirrors, steers them to
+neutral, restores the cameras and releases the rig. Wait for it to finish
+before starting a tour.
 
 For saved scans, open **Recording and demo**. See the
 [recording requirements](../../spec/application/mirror-dynamics.md#record-a-trace).

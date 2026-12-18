@@ -1,13 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
-import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import type { Sight, WideSpot } from "./contract";
-import { alignmentPose, refineAlignment } from "./live-alignment";
+import type { AimView, Pt } from "./procedure";
+import type { Rig } from "./rig";
 import { measurementEyes, NEUTRAL, type LiveEye, type LiveSettings, type VoltagePair } from "./study";
 
-type Sights = Partial<Record<LiveEye, Sight>>;
+type Views = Partial<Record<LiveEye, AimView>>;
 const side = { L: "left", R: "right" } as const;
 /** Pose agreement in volts. */
 const AT_POSE_V = 0.01;
@@ -30,46 +29,32 @@ export async function steer(lease: MotionLease, to: VoltagePair, signal: AbortSi
   }
 }
 
-export function centered(sight?: Sight) {
-  return !!sight?.spot && Math.abs(sight.spot.x / sight.width - 0.5) < 0.05 &&
-    Math.abs(sight.spot.y / sight.height - 0.5) < 0.05;
-}
-
-export async function aimMirrors(
-  triple: CalibratedTriple, wide: WideSpot, settings: LiveSettings, rail: number,
-  sample: (pose: VoltagePair, message: string) => Promise<Sights>,
-) {
+/** Steers each selected mirror onto the LED the wide view found: a search
+ *  along the wide ray in steps of disparity until each fovea sees it, then
+ *  refinement from each fovea's own image until it sits inside the ring. */
+export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, baselineMm: number,
+                                 sample: (pose: VoltagePair) => Promise<Views>) {
   const eyes = measurementEyes(settings.eye);
   const locked = new Set<LiveEye>();
-  const baseline = triple.baselineMm ?? 200;
   let target = NEUTRAL;
-  // One wide ray gives bearing only. Search in steps of angular disparity,
-  // keeping an eye on the same LED as soon as it acquires it.
   for (let i = 0; i <= 10 && locked.size < eyes.length; i++) {
-    const range = i === 0 ? null : baseline / (2 * Math.tan(0.01 * i));
-    const candidate = alignmentPose(triple, wide, range, rail, settings.amplitudeV);
+    const range = i === 0 ? null : baselineMm / (2 * Math.tan(0.01 * i));
+    const candidate = rig.aimPose(wide, range);
     target = { ...target };
     for (const eye of eyes) if (!locked.has(eye)) target[side[eye]] = candidate[side[eye]];
-    const sights = await sample(target, "Finding the LED in the foveas.");
-    for (const eye of eyes) {
-      const spot = sights[eye]?.spot;
-      if (spot && !spot.rejection) locked.add(eye);
-    }
+    const views = await sample(target);
+    for (const eye of eyes) if (views[eye]?.spot && !views[eye]!.rejection) locked.add(eye);
   }
-  if (locked.size !== eyes.length)
-    throw new Error("Could not identify the LED in each selected view. Check line of sight, brightness and calibration.");
+  if (locked.size !== eyes.length) return target;
   for (let pass = 0; pass < 6; pass++) {
-    const sights = await sample(target, "Centering the LED.");
-    if (eyes.every(eye => centered(sights[eye]) && !sights[eye]?.spot?.rejection)) return target;
+    const views = await sample(target);
+    if (eyes.every(eye => views[eye]?.inside)) return target;
     target = { ...target };
     for (const eye of eyes) {
-      const spot = sights[eye]?.spot;
-      if (!spot || spot.rejection) throw new Error(eye + " · " + (sights[eye]?.message ?? "No frame") + ". Check LED brightness.");
-      if (!centered(sights[eye])) {
-        const key = side[eye];
-        target[key] = refineAlignment(triple, eye, target[key], spot, rail, settings.amplitudeV);
-      }
+      const view = views[eye];
+      if (!view?.spot || view.rejection) return target;
+      if (!view.inside) target[side[eye]] = rig.refineAim(eye, target[side[eye]], view.spot);
     }
   }
-  throw new Error("The LED did not center. Check the camera calibration and keep the rig still.");
+  return target;
 }

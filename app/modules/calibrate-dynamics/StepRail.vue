@@ -1,0 +1,74 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script setup lang="ts">
+import StateGlyph from "@src/components/StateGlyph.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
+import type { Status } from "@src/ui/status";
+import { STEPS, type StepId, type StepState } from "./procedure";
+
+const props = defineProps<{
+  steps: Record<StepId, StepState>;
+  step: StepId | null;
+  viewing: StepId | null;
+  busy: boolean;
+  /** Each settled step's verdict, as its tooltip. */
+  verdicts: Partial<Record<StepId, string>>;
+  sim: boolean;
+}>();
+const emit = defineEmits<{ view: [StepId] }>();
+
+const names: Record<StepId, string> = { aim: "Aim", pattern: "Pattern", axes: "Axes", scan: "Scan", fit: "Fit", verify: "Verify" };
+const glyph = (id: StepId): Status => {
+  const state = props.steps[id];
+  if (state === "passed") return "ok";
+  if (state === "failed") return "fault";
+  return state === "active" ? "pending" : "idle";
+};
+const viewable = (id: StepId) => props.steps[id] !== "locked";
+const title = (id: StepId, i: number) => {
+  const state = props.steps[id];
+  if (state === "locked") return i ? `Unlocks after ${names[STEPS[i - 1]]} passes` : "Unlocks after Start";
+  if (state === "active") return props.busy && id === props.step ? names[id] + " · running" : names[id] + " · waiting";
+  return names[id] + " · " + (props.verdicts[id] ?? (state === "passed" ? "passed" : "failed"));
+};
+</script>
+
+<template>
+  <ol class="rail" :class="{ sim }" aria-label="Calibration steps">
+    <li v-for="(id, i) in STEPS" :key="id">
+      <button type="button" :class="[steps[id], { viewing: viewing === id }]" :disabled="!viewable(id)" :title="title(id, i)"
+        :aria-current="step === id ? 'step' : undefined" :aria-pressed="viewing === id" @click="emit('view', id)">
+        <span class="index">{{ i + 1 }}</span>
+        <UiIcon v-if="steps[id] === 'locked'" class="lock" name="lock" :size="12" />
+        <StateGlyph v-else-if="steps[id] !== 'active' || (busy && id === step)" :state="glyph(id)" :size="12" />
+        <span v-else class="dot" />
+        <span class="name">{{ names[id] }}</span>
+      </button>
+    </li>
+    <li class="sim-mark" :class="{ hidden: !sim }" title="Simulated rig · nothing is saved">
+      <StateGlyph state="warning" :size="12" /><span>SIM</span>
+    </li>
+  </ol>
+</template>
+
+<style scoped>
+.rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)) auto; gap: 3px; margin: 0; padding: 2px; list-style: none;
+  border: 1px solid transparent; border-radius: 4px; }
+.rail.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+button { inline-size: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: 3px;
+  background: var(--tint-1); color: var(--text-muted); font: 12px var(--font-mono); cursor: pointer;
+  box-shadow: inset 0 -2px 0 transparent, inset 0 2px 0 transparent; }
+button:not(:disabled):hover { background: var(--tint-3); }
+button:disabled { cursor: default; color: var(--text-faint); }
+button.active { color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--accent-bright); }
+button.passed { color: var(--text); box-shadow: inset 0 -2px 0 var(--ok); }
+button.failed { color: var(--danger-text); box-shadow: inset 0 -2px 0 var(--danger); }
+button.viewing { background: var(--tint-2); }
+button.viewing .name { font-weight: 700; color: var(--text-bright); }
+button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text-bright); border-radius: 3px 3px 0 0; }
+button { position: relative; }
+.index { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.lock { color: var(--text-faint); }
+.dot { inline-size: 7px; block-size: 7px; margin: 0 2.5px; border-radius: 50%; background: var(--accent-bright); flex: none; }
+.sim-mark { display: flex; align-items: center; gap: 4px; padding: 0 6px; color: var(--warn); font: 700 11px var(--font-mono); }
+.hidden { visibility: hidden; }
+</style>

@@ -8,7 +8,7 @@ const rig = vi.hoisted(() => {
   const calls: string[] = [];
   const camera = (serial: string) => ({
     camera: {
-      serial, getExposureMode: () => "Timed",
+      serial, getExposureMode: () => "Timed", getFeatureInt: () => 64,
       exposure: 30_000, exposure_auto: "Continuous", gain: 5, gain_auto: "Continuous",
       gain_available: true, gain_auto_available: true, gain_range: { min: 0, max: 30 },
     },
@@ -75,7 +75,7 @@ vi.mock("@orchestrator/controller-calibration", () => ({
   saveToController: vi.fn(async () => ({})),
 }));
 vi.mock("@modules/calibrate-dynamics/live-alignment", () => ({
-  locateWideLed: async () => { throw new Error("No flashing LED in the wide view"); },
+  locateWideLed: async () => { throw new Error("Wide camera could not isolate the PWM LED"); },
 }));
 vi.mock("@orchestrator/registry", () => ({
   matchTriple: async () => { rig.calls.push("lease"); return rig.leases; },
@@ -91,8 +91,8 @@ vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
 }));
 vi.mock("@modules/calibrate-dynamics/live-camera", () => ({
   openLiveCamera: (lease: typeof rig.leases.L) => ({
-    alignmentFrame: () => undefined,
-    preview: () => ({ message: "LED ready", ready: true }),
+    size: { width: 64, height: 48, max: 4095 },
+    preview: () => undefined,
     resetPreview() {},
     close: () => rig.calls.push("close " + lease.camera.serial),
   }),
@@ -128,23 +128,30 @@ afterEach(() => {
 });
 
 describe("Mirror Dynamics live session", () => {
-  it("restores cameras without acquiring the mirrors when wide LED acquisition fails", async () => {
+  it("fails Aim at neutral when the wide view finds no LED and restores the rig on stop", async () => {
     const harness = startHarness(true);
-    await vi.waitFor(() => expect(harness.state.message).toContain("No flashing LED"));
-    expect(harness.state.phase).toBe("idle");
-    expect(rig.calls).not.toContain("energize");
+    try {
+      await vi.waitFor(() => expect(harness.state.steps.aim).toBe("failed"));
+      expect(harness.state.aim?.views.C?.rejection).toBe("none");
+      expect(harness.state.message).toContain("could not isolate");
+      expect(harness.state.steps.pattern).toBe("locked");
+    } finally {
+      await harness.dispose();
+    }
     expect(rig.calls).toContain("release C");
-    await harness.dispose();
+    expect(rig.calls).toContain("release motion");
+    expect(harness.state.phase).toBe("idle");
   });
 
   it("holds the mirrors at neutral in raw volts and releases the lease and cameras when the app closes", async () => {
     const harness = startHarness();
     try {
-      await vi.waitFor(() => expect(harness.state.phase).toBe("preview"));
+      await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
+      await vi.waitFor(() => expect(rig.follows.length).toBeGreaterThan(2));
       expect(rig.calibration).toMatchObject({ eyeModels: ["identity", "identity"] });
       expect(rig.acquired).toEqual([{ profile: "baseline" }]);
       expect(harness.state.rig?.profile).toBe("baseline");
-      expect(rig.follows).toEqual([["L", { volts: { x: 0, y: 0 } }], ["R", { volts: { x: 0, y: 0 } }]]);
+      expect(rig.follows.every(([, target]) => (target as { volts: { x: number } }).volts.x === 0)).toBe(true);
       expect(rig.leases.L.camera.gain).toBe(1);
       expect(rig.leases.R.camera.exposure).toBe(1000);
     } finally {
@@ -152,7 +159,7 @@ describe("Mirror Dynamics live session", () => {
     }
     expect(rig.leases.L.camera.gain).toBe(5);
     expect(rig.leases.R.camera.exposure).toBe(30_000);
-    expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "release motion", "close R", "restore R",
+    expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "halt", "release motion", "close R", "restore R",
       "close L", "restore L", "release L", "release C", "release R"]);
     expect(harness.state.phase).toBe("idle");
   });
@@ -162,7 +169,7 @@ describe("Mirror Dynamics live session", () => {
     const harness = startHarness();
     await vi.waitFor(() => expect(harness.state.message).toContain("baseline profile"));
     expect(harness.state.rig?.profile).toBe("lifted");
-    expect(harness.state.phase).not.toBe("preview");
+    expect(harness.state.steps.aim).toBe("failed");
     expect(rig.calls).toContain("release motion");
     await harness.dispose();
   });
@@ -171,7 +178,7 @@ describe("Mirror Dynamics live session", () => {
     rig.stored = { mirror: [rig.storedRecord, rig.storedRecord] };
     const harness = startHarness();
     try {
-      await vi.waitFor(() => expect(harness.state.phase).toBe("preview"));
+      await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
       expect(harness.state.stored).toEqual({ L: rig.storedRecord, R: rig.storedRecord });
     } finally {
       await harness.dispose();
@@ -182,7 +189,7 @@ describe("Mirror Dynamics live session", () => {
     rig.failRestore = true;
     const harness = startHarness();
     try {
-      await vi.waitFor(() => expect(harness.state.phase).toBe("preview"));
+      await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
     } finally {
       await harness.dispose();
     }
@@ -195,7 +202,7 @@ describe("Mirror Dynamics live session", () => {
 
   it("refuses to save without a measurement", async () => {
     const harness = startHarness(true);
-    await vi.waitFor(() => expect(harness.state.phase).toBe("idle"));
+    await vi.waitFor(() => expect(harness.state.steps.aim).toBe("failed"));
     await expect(harness.def.commands.save({ eyes: ["L"] }, {} as never)).rejects.toThrow("No measurement");
     await harness.dispose();
   });
