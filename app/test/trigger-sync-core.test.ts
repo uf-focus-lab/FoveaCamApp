@@ -82,7 +82,7 @@ describe("TriggerRateWindow (hz maturity — finding 1)", () => {
     const w = new TriggerRateWindow();
     w.reset(0);
     for (let t = 33; t < 1000; t += 33) {
-      w.onFin();
+      w.onExposure();
       expect(w.sample(t)).toBeNull(); // never a quantized 0/30 flap
     }
   });
@@ -90,25 +90,25 @@ describe("TriggerRateWindow (hz maturity — finding 1)", () => {
   it("rolls at maturity with the rate over the WHOLE window", () => {
     const w = new TriggerRateWindow();
     w.reset(0);
-    for (let i = 0; i < 20; i++) w.onFin(); // 20 FINs over 1 s
+    for (let i = 0; i < 20; i++) w.onExposure(); // 20 exposures over 1 s
     expect(w.sample(1000)).toBe(20);
   });
 
   it("HOLDS the last rate between rolls (throttle publishes keep reading it)", () => {
     const w = new TriggerRateWindow();
     w.reset(0);
-    for (let i = 0; i < 20; i++) w.onFin();
+    for (let i = 0; i < 20; i++) w.onExposure();
     expect(w.sample(1000)).toBe(20);
     expect(w.sample(1033)).toBe(20); // immature next window — held
     expect(w.sample(1500)).toBe(20); // still held
-    for (let i = 0; i < 5; i++) w.onFin(); // 5 FINs over the next 1 s
+    for (let i = 0; i < 5; i++) w.onExposure(); // 5 exposures over the next 1 s
     expect(w.sample(2000)).toBe(5); // matured — recomputed
   });
 
   it("reset (re-engage) drops the held rate back to null", () => {
     const w = new TriggerRateWindow();
     w.reset(0);
-    w.onFin();
+    w.onExposure();
     expect(w.sample(1000)).toBe(1);
     w.reset(1000);
     expect(w.sample(1033)).toBeNull();
@@ -154,10 +154,10 @@ describe("TriggerFaultDetector (passive fault gate)", () => {
     expect(d.onFailure("Strobe timeout")).toBeNull();
   });
 
-  it("a FIN clears the streak (frames flowing = no fault)", () => {
+  it("an exposure clears the streak (frames flowing = no fault)", () => {
     const d = new TriggerFaultDetector();
     trip(d, "Strobe timeout", TRIGGER_FAULT_STREAK - 1); // one short
-    d.onFin();
+    d.onExposure();
     // The streak restarts from zero — one more failure is not a trip.
     expect(d.onFailure("Strobe timeout")).toBeNull();
     expect(trip(d, "Strobe timeout", TRIGGER_FAULT_STREAK - 1)).toBe("Strobe timeout");
@@ -242,39 +242,39 @@ describe("TriggerSpanSampler (outcome-span rate cap)", () => {
   it("logs the first N of a reasonless kind, then rejects until the Kth", () => {
     const sampler = new TriggerSpanSampler();
     for (let n = 1; n <= TRIGGER_SPAN_FIRST_N; n++)
-      expect(sampler.shouldLog("fin")).toBe(true);
+      expect(sampler.shouldLog("exposure")).toBe(true);
     // Past the window only absolute multiples of K log.
     for (let n = TRIGGER_SPAN_FIRST_N + 1; n < 2 * TRIGGER_SPAN_EVERY_K; n++)
-      expect(sampler.shouldLog("fin")).toBe(n % TRIGGER_SPAN_EVERY_K === 0);
+      expect(sampler.shouldLog("exposure")).toBe(n % TRIGGER_SPAN_EVERY_K === 0);
     // 2*K is the next multiple.
-    expect(sampler.shouldLog("fin")).toBe(true);
+    expect(sampler.shouldLog("exposure")).toBe(true);
   });
 
   it("a reason distinct from the previous ALWAYS logs, even mid-window", () => {
     const sampler = new TriggerSpanSampler();
     // Burn past the first-N window with one repeated reason.
-    logged(sampler, "rej", TRIGGER_SPAN_FIRST_N, "queue full");
+    logged(sampler, "reject", TRIGGER_SPAN_FIRST_N, "queue full");
     // Same reason at a non-multiple index is sampled away...
-    expect(sampler.shouldLog("rej", "queue full")).toBe(false);
+    expect(sampler.shouldLog("reject", "queue full")).toBe(false);
     // ...but a NEW reason at the very next (still non-multiple) index logs.
-    expect(sampler.shouldLog("rej", "strobe timeout")).toBe(true);
+    expect(sampler.shouldLog("reject", "strobe timeout")).toBe(true);
     // Repeating THAT one is sampled away again.
-    expect(sampler.shouldLog("rej", "strobe timeout")).toBe(false);
+    expect(sampler.shouldLog("reject", "strobe timeout")).toBe(false);
   });
 
   it("counts each kind independently", () => {
     const sampler = new TriggerSpanSampler();
-    logged(sampler, "rej", TRIGGER_SPAN_FIRST_N, "dup");
+    logged(sampler, "reject", TRIGGER_SPAN_FIRST_N, "dup");
     // rej is now past its window, but timeout starts fresh.
-    expect(sampler.shouldLog("rej", "dup")).toBe(false);
+    expect(sampler.shouldLog("reject", "dup")).toBe(false);
     expect(sampler.shouldLog("timeout", "dup")).toBe(true);
   });
 
   it("reset() restarts the first-N window", () => {
     const sampler = new TriggerSpanSampler();
-    logged(sampler, "fin", TRIGGER_SPAN_FIRST_N + 5);
-    expect(sampler.shouldLog("fin")).toBe(false); // past window
+    logged(sampler, "exposure", TRIGGER_SPAN_FIRST_N + 5);
+    expect(sampler.shouldLog("exposure")).toBe(false); // past window
     sampler.reset();
-    expect(sampler.shouldLog("fin")).toBe(true); // window fresh again
+    expect(sampler.shouldLog("exposure")).toBe(true); // window fresh again
   });
 });

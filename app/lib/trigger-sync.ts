@@ -58,7 +58,7 @@ export function triggerBlockReason(p: TriggerPreconditions): string | null {
   return null;
 }
 
-/** Live trigger-sync readout while ENGAGED (spec §trigger-sync): achieved FIN
+/** Live trigger-sync readout while ENGAGED (spec §trigger-sync): achieved exposure
  *  rate, the derived pulse width, and cumulative scheduler outcome counters
  *  for this engagement (counters update at the publish throttle).
  *
@@ -68,7 +68,7 @@ export function triggerBlockReason(p: TriggerPreconditions): string | null {
  *  an `interface` has no implicit index signature and would degrade the whole
  *  contract's inferred store types to `Serializable`. */
 export type TriggerTelemetry = {
-  /** Achieved FIN rate, computed over ≥1 s maturity windows and HELD between
+  /** Achieved exposure rate, computed over ≥1 s maturity windows and HELD between
    *  rolls (a per-publish 33 ms window would quantize the rate to 0 or ~30);
    *  null until the first window matures after (re-)engage. */
   hz: number | null;
@@ -78,13 +78,13 @@ export type TriggerTelemetry = {
   timeouts: number;
 };
 
-/** Achieved-FIN-rate window. The session samples at its 33 ms telemetry
+/** Achieved-exposure-rate window. The session samples at its 33 ms telemetry
  *  throttle, but a per-publish window that short quantizes hz to 0 or ~30 —
  *  so the window only ROLLS once it spans ≥ `minWindowMs`; between rolls the
  *  last computed rate is republished, and it reads null until the first
  *  window matures (and again after a `reset`). */
 export class TriggerRateWindow {
-  private fins = 0;
+  private exposures = 0;
   private startedAt: number | null = null;
   private lastHz: number | null = null;
 
@@ -92,13 +92,13 @@ export class TriggerRateWindow {
 
   /** New engagement: drop the held rate, start a fresh maturity window. */
   reset(now: number): void {
-    this.fins = 0;
+    this.exposures = 0;
     this.startedAt = now;
     this.lastHz = null;
   }
 
-  onFin(): void {
-    this.fins++;
+  onExposure(): void {
+    this.exposures++;
   }
 
   /** The rate to publish NOW — rolls the window iff it has matured. */
@@ -109,8 +109,8 @@ export class TriggerRateWindow {
     }
     const windowMs = now - this.startedAt;
     if (windowMs >= this.minWindowMs) {
-      this.lastHz = (this.fins * 1000) / windowMs;
-      this.fins = 0;
+      this.lastHz = (this.exposures * 1000) / windowMs;
+      this.exposures = 0;
       this.startedAt = now;
     }
     return this.lastHz;
@@ -143,7 +143,7 @@ export const TRIGGER_SPAN_EVERY_K = 25;
  *  so the interesting engage window isn't flooded out: the first
  *  {@link TRIGGER_SPAN_FIRST_N} events of each kind, then every
  *  {@link TRIGGER_SPAN_EVERY_K}th. An event whose `reason` differs from the
- *  previous one of its kind ALWAYS logs — a new firmware REJ reason is never
+ *  previous one of its kind ALWAYS logs — a new failure reason is never
  *  sampled away. `reset` per engage. Pure (trigger-sync-core.test.ts). */
 export class TriggerSpanSampler {
   private readonly counts = new Map<string, number>();
@@ -155,7 +155,7 @@ export class TriggerSpanSampler {
   }
 
   /** Log this event of `kind`? `reason` (reject/timeout only) drives the
-   *  distinct-reason bypass; omit it for reasonless kinds (fin). */
+   *  distinct-reason bypass; omit it for reasonless kinds (exposure). */
   shouldLog(kind: string, reason?: string): boolean {
     const n = (this.counts.get(kind) ?? 0) + 1;
     this.counts.set(kind, n);
@@ -167,17 +167,15 @@ export class TriggerSpanSampler {
   }
 }
 
-/** Consecutive identical-reason frame FAILURES (reject/timeout) before the
- *  passive fault gate trips. At the observed ~39 ms storm cadence this is
- *  < 0.5 s — long enough to never trip on a transient reject, short enough to
- *  restore free-run before the frozen feed reads as a hang. */
+/** Consecutive identical-reason exposure failures (reject/timeout) before the
+ *  passive fault gate trips: long enough to never trip on a transient reject,
+ *  short enough to restore free-run before the frozen feed reads as a hang. */
 export const TRIGGER_FAULT_STREAK = 10;
 
 /** PASSIVE hardware-trigger fault gate (spec disparity-scope §trigger-sync):
  *  a run of {@link TRIGGER_FAULT_STREAK} identical-reason failures with ZERO
- *  FINs in between means the MCU pulse never reaches the cameras (the rig's
- *  deterministic REJ "Strobe timeout" storm — no exposures, no frames). Any
- *  FIN clears the streak (frames ARE flowing); a reason change restarts it
+ *  exposures in between means the MCU pulse never reaches the cameras. Any
+ *  exposure clears the streak (frames ARE flowing); a reason change restarts it
  *  (a different failure is not the same fault). `trip` returns the fault
  *  reason exactly ONCE per streak so the session fires (report + disengage)
  *  once and does not flap. Pure (trigger-sync-core.test.ts). */
@@ -195,8 +193,8 @@ export class TriggerFaultDetector {
     this.tripped = false;
   }
 
-  /** A FIN arrived: frames flow, no fault. */
-  onFin(): void {
+  /** An exposure completed: frames flow, no fault. */
+  onExposure(): void {
     this.streak = 0;
     this.key = null;
     this.tripped = false;

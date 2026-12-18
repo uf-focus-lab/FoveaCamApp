@@ -194,9 +194,9 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     fault.reset();
     reported.clear();
     let exposuresSoFar = 0;
-    const failed = (kind: "rej" | "timeout", reason: string) => {
+    const failed = (kind: "reject" | "timeout", reason: string) => {
       if (!live) return;
-      if (kind === "rej") live.rejects++;
+      if (kind === "reject") live.rejects++;
       else live.timeouts++;
       if (sampler.shouldLog(kind, reason)) span(`trigger-sync.${kind}`, 0, { reason, exposuresSoFar });
       if (!reported.has(reason)) {
@@ -214,19 +214,19 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       exposuresSoFar++;
       if (record.status === "Ok") {
         live.frames++;
-        rate.onFin();
-        fault.onFin();
-        if (sampler.shouldLog("fin")) span("trigger-sync.fin", 0, {
+        rate.onExposure();
+        fault.onExposure();
+        if (sampler.shouldLog("exposure")) span("trigger-sync.exposure", 0, {
           frameId: record.frameId,
           exposureMs: record.triggerNs !== null && record.releaseNs !== null
             ? Number(record.releaseNs - record.triggerNs) / 1e6 : null,
           exposuresSoFar,
         });
-      } else failed(record.status === "Timeout" ? "timeout" : "rej", `Exposure ${record.status}`);
+      } else failed(record.status === "Timeout" ? "timeout" : "reject", `Exposure ${record.status}`);
     });
     const onFault = motion.onFault(f => {
       if (f.source === "actuation" || f.kind === "plan" || f.kind === "refused" || f.kind === "triggers")
-        failed("rej", f.detail ? `${f.kind}: ${f.detail}` : f.kind);
+        failed("reject", f.detail ? `${f.kind}: ${f.detail}` : f.kind);
     });
     const request = () => frameRequestFromBudget(live?.budget ?? budget, triple.settleTimeUs);
     const refresh = () => {
