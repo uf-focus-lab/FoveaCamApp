@@ -217,8 +217,7 @@ per tick.
 `scan_amp` to [0, `scan_amp_max`], `scan_ratio` to [0, 1], the axis to (−180, 180],
 `scan_phase` into `[0, 2π)` and every window through
 `clampWindow` (`0 ≤ w0 < w1 ≤ 1`, `w1 − w0 ≥ 0.005`). A mode outside
-`ellipse | zigzag | sawtooth` becomes `ellipse`, including retired Triangle and Fourier
-profiles.
+`ellipse | zigzag | sawtooth` becomes `ellipse`.
 
 ## Scan lifecycle {#lifecycle}
 
