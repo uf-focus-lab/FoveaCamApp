@@ -15,6 +15,7 @@ import { defineSession, type ServerSession, type SessionDefinition } from "./run
 import type { Contract } from "@lib/orchestrator/protocol";
 import type { Disposer } from "./session-resources.js";
 import { report } from "./diagnostics.js";
+import { releaseMotionLeases } from "./motion-node.js";
 
 /** One activation's resource scope — see the module header. Passed to
  *  `activate`; the session registers every cleanup on it. */
@@ -128,7 +129,8 @@ export interface ResourceSessionDefinition<C extends Contract> {
    *  Bail after any `await` where `scope.cancelled` is true. */
   activate(scope: ResourceScope, s: ServerSession<C>): void | Promise<void>;
   /** Optional work AFTER the scope has fully drained (e.g. `resetTelemetry`).
-   *  Leases/loops are already released by the time this runs. */
+   *  Leases/loops are already released by the time this runs; any motion lease
+   *  the session's name still holds is released by owner before it. */
   idle?(s: ServerSession<C>): void | Promise<void>;
   busy?(): string | null;
   commands: SessionDefinition<C>["commands"];
@@ -186,8 +188,12 @@ export function defineResourceSession<C extends Contract>(
       generation++; // supersede any in-flight activation
       sc?.cancel();
       lastDrain = (async () => {
-        if (sc) await sc.drain();
-        await activation;
+        try {
+          if (sc) await sc.drain();
+          await activation;
+        } finally {
+          await releaseMotionLeases(name);
+        }
         await def.idle?.(s);
       })();
       return lastDrain;

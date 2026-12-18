@@ -24,7 +24,7 @@ import {
   readTriggerConfig,
 } from "./camera-trigger.js";
 import type { MotionLease } from "./motion-node.js";
-import { report, span, timeSpan } from "./diagnostics.js";
+import { guarded, report, span, timeSpan } from "./diagnostics.js";
 import { subscribe } from "./store-hub.js";
 
 const eyes = ["L", "R"] as const;
@@ -143,12 +143,13 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     generation++;
     // Stop exposures before reconfiguring the cameras. The operation queue
     // holds the original leases until their free-run mode is restored.
-    live?.stopExposures();
+    const stopping = live;
+    if (stopping) guarded("trigger-sync", stopping.stopExposures);
     return queue(async () => {
       const old = live;
       live = null;
       if (old) {
-        old.unsubs.forEach(unsub => unsub());
+        old.unsubs.forEach(unsub => guarded("trigger-sync", unsub));
         await timeSpan("trigger-sync.disengage", () => restore(old.triple), { reason });
         opts.publish({ trigger: null });
       }

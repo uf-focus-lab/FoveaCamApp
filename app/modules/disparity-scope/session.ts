@@ -16,7 +16,7 @@ import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-
 import { read } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
-import { report } from "@orchestrator/diagnostics";
+import { guarded, guardedAsync, report } from "@orchestrator/diagnostics";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
 import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
@@ -1865,17 +1865,21 @@ export default function disparityScopeSession(
       // the engage gate closes so the still-armed retry timer can't re-engage
       // mid-teardown.
       triggerSync.setActive(false);
-      await triggerSync.stop();
+      await guardedAsync("disparity-scope", () => triggerSync.stop());
       // Finalize an in-flight recording next, while the cameras are still leased
       // (spec §teardown); covers the forced dispose busy() refuses.
-      await recording.stop();
+      await guardedAsync("disparity-scope", () => recording.stop());
       // Drain any in-flight capture shot before the center pipe/leases release.
-      await captureHelper?.activeCapture;
-      await captureHelper?.stop();
+      const helper = captureHelper;
+      await guardedAsync("disparity-scope", async () => {
+        await helper?.activeCapture;
+        await helper?.stop();
+      });
       captureHelper = null;
       captureCenter = null;
-      calibration?.dispose();
+      const cal = calibration;
       calibration = null;
+      guarded("disparity-scope", () => cal?.dispose());
       const held = lease;
       lease = null;
       await held?.release();
@@ -1896,7 +1900,7 @@ export default function disparityScopeSession(
       // Tracker source/link/pending-swap cleared (their disposers run below).
       trackerSrc.pipe = trackerSrc.node = null;
       pendingTrackerType = null;
-      disposers.dispose(); // FIFO teardown — spec §teardown
+      guarded("disparity-scope", () => disposers.dispose()); // FIFO teardown — spec §teardown
 
       publishOverride(); // pidNode is now null → released state
       releaseLeases(triple);

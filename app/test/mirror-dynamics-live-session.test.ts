@@ -34,6 +34,7 @@ vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));
 vi.mock("@orchestrator/motion-node", () => ({
+  releaseMotionLeases: async () => {},
   motionNode: () => ({
     acquire(owner: string, opts: unknown) {
       rig.calls.push("acquire " + owner);

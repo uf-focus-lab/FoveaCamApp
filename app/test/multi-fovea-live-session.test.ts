@@ -9,7 +9,10 @@ import type { TrackFeedParams } from "@modules/multi-fovea/planner/tracking";
 import type { RollingTelemetry } from "@modules/multi-fovea/contract";
 import type { RecordedRoster } from "../../docs/schema/fovea";
 
-vi.mock("@orchestrator/diagnostics", () => ({ report: vi.fn() }));
+vi.mock("@orchestrator/diagnostics", () => ({
+  report: vi.fn(),
+  guarded: (_scope: string, fn: () => void) => fn(),
+}));
 vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
   snapshotVisitCamera: () => ({}),
   restoreVisitCamera: () => {},

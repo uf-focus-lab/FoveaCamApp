@@ -149,6 +149,7 @@ vi.mock("@orchestrator/motion-node", () => {
         return lease;
       },
     }),
+    releaseMotionLeases: async () => {},
   };
 });
 
@@ -188,6 +189,13 @@ vi.mock("@orchestrator/diagnostics", () => ({
     void ctl.reports.push(`${scope}: ${message}`),
   span: () => {},
   timeSpan: async <T>(_n: string, fn: () => Promise<T>) => fn(),
+  guarded: (scope: string, fn: () => void) => {
+    try {
+      fn();
+    } catch (e) {
+      ctl.reports.push(`${scope}: ${String(e)}`);
+    }
+  },
 }));
 
 vi.mock("@orchestrator/graph-topology", () => ({

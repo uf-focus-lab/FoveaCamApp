@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-import { report } from "@orchestrator/diagnostics";
+import { guarded, guardedAsync, report } from "@orchestrator/diagnostics";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
@@ -308,7 +308,7 @@ export default function multiFoveaSession(
             while (!calibration.ready && performance.now() < deadline)
               await new Promise(resolve => setTimeout(resolve, CALIBRATION_TICK_MS / 10));
             if (calibration.ready) return { lease, dispose };
-            dispose();
+            guarded("multi-fovea", dispose);
             await lease.release();
             throw new Error("Mirror calibration unavailable");
           },
@@ -402,7 +402,7 @@ export default function multiFoveaSession(
         recording = recorder();
         recording.roster(rolling.rosterSnapshot());
         scope.defer(async () => {
-          await recording?.stop();
+          await guardedAsync("multi-fovea", () => recording?.stop());
           recording = undefined;
           await rolling?.dispose();
           rolling = null;

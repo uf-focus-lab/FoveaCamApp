@@ -26,7 +26,7 @@ import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { report } from "@orchestrator/diagnostics";
+import { guarded, report } from "@orchestrator/diagnostics";
 import {
   DisposerBag,
   publishSerials,
@@ -496,8 +496,9 @@ export default function splitTrackingSession(
         },
       });
       scope.defer(async () => {
-        calibration?.dispose();
+        const cal = calibration;
         calibration = null;
+        guarded("split-tracking", () => cal?.dispose());
         const held = lease;
         lease = null;
         await held?.release();

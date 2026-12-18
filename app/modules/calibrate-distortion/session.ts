@@ -16,7 +16,7 @@ import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { report } from "@orchestrator/diagnostics";
+import { guarded, report } from "@orchestrator/diagnostics";
 import { findHomography } from "core/Vision";
 import type { EyePose } from "core/Motion";
 import { area, type Point2d } from "core/Geometry";
@@ -237,8 +237,9 @@ export default function calibrateDistortionSession(
       lease = motionNode().acquire("calibrate-distortion", { from: nodeId.detect(t.leases.C.camera.serial) });
       calibration = keepLeaseCalibrated({ owner: "calibrate-distortion", lease, triple: t, aim: pushTarget });
       scope.defer(async () => {
-        calibration?.dispose();
+        const cal = calibration;
         calibration = null;
+        guarded("calibrate-distortion", () => cal?.dispose());
         const held = lease;
         lease = null;
         await held?.release();

@@ -16,7 +16,7 @@ import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { report } from "@orchestrator/diagnostics";
+import { guarded, report } from "@orchestrator/diagnostics";
 import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   ORIGIN_POS,
@@ -625,8 +625,9 @@ export default function manualControlSession(
       // --- teardown (LIFO — reverse of drain; spec §teardown) -----------
       // Releases the mirrors after trigger-sync and the capture drain.
       scope.defer(async () => {
-        calibration?.dispose();
+        const cal = calibration;
         calibration = null;
+        guarded("manual-control", () => cal?.dispose());
         const held = lease;
         lease = null;
         await held?.release();

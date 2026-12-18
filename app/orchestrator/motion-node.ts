@@ -291,6 +291,15 @@ export class MotionNode {
     return lease;
   }
 
+  /** Releases every lease `owner` still holds: the safety net behind a
+   *  session teardown that stopped before its own release. */
+  async releaseOwner(owner: string): Promise<void> {
+    const held = [...this.leases].filter(lease => lease.owner === owner);
+    const results = await Promise.allSettled(held.map(lease => lease.release()));
+    for (const result of results)
+      if (result.status === "rejected") report("motion", `${owner} lease release failed: ${String(result.reason)}`);
+  }
+
   /** Who holds each eye. */
   owners(): Record<Lane, string | null> {
     return { L: this.eyeOwner.L?.owner ?? null, R: this.eyeOwner.R?.owner ?? null };
@@ -656,16 +665,29 @@ class MotionLeaseImpl implements MotionLease {
 
   async release(): Promise<void> {
     if (this.released) return;
-    for (const id of [...this.tracks]) this.dropTrack(id);
-    for (const link of this.exposureLinks) this.unlinkExposures(link);
-    this.exposureLinks.clear();
-    this.node.park(this);
     this.released = true;
-    this.unsubscribe.forEach(unsubscribe => unsubscribe());
-    this.exposureListeners.clear();
-    this.faultListeners.clear();
-    this.node.retire(this);
-    await this.actuation.release();
+    try {
+      for (const id of [...this.tracks]) this.attempt(`drop track ${id}`, () => this.dropTrack(id));
+      for (const id of this.requests) this.attempt(`cancel exposure ${id}`, () => this.node.liveMotion?.cancelExposure(id));
+      this.requests.clear();
+      for (const link of this.exposureLinks) this.unlinkExposures(link);
+      this.exposureLinks.clear();
+      this.attempt("park", () => this.node.park(this));
+      this.unsubscribe.forEach(unsubscribe => unsubscribe());
+      this.exposureListeners.clear();
+      this.faultListeners.clear();
+      this.attempt("retire", () => this.node.retire(this));
+    } finally {
+      await this.actuation.release();
+    }
+  }
+
+  private attempt(step: string, fn: () => void): void {
+    try {
+      fn();
+    } catch (error) {
+      report("motion", `${this.owner} release: ${step} failed: ${String(error)}`);
+    }
   }
 }
 
@@ -676,6 +698,11 @@ let singleton: MotionNode | null = null;
 export function motionNode(): MotionNode {
   if (!singleton) singleton = new MotionNode();
   return singleton;
+}
+
+/** Releases `owner`'s leases without creating the node. */
+export function releaseMotionLeases(owner: string): Promise<void> {
+  return singleton?.releaseOwner(owner) ?? Promise.resolve();
 }
 
 /** Test hook: install a node built with fakes, or clear it. */

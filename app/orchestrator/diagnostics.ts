@@ -42,6 +42,15 @@ export function guarded(scope: string, fn: () => void): void {
   }
 }
 
+/** Await `fn`, reporting (and swallowing) any throw or rejection. */
+export async function guardedAsync(scope: string, fn: () => unknown): Promise<void> {
+  try {
+    await fn();
+  } catch (e) {
+    report(scope, e instanceof Error ? e.message : String(e));
+  }
+}
+
 /** A single structured timing measurement. */
 export type Span = {
   name: string;

@@ -40,6 +40,23 @@ describe("DisposerBag", () => {
     bag.dispose();
     expect(seen).toEqual([1, 2, 3]);
   });
+
+  it("runs every disposer when one throws, then rethrows the first error", () => {
+    const bag = new DisposerBag();
+    const seen: number[] = [];
+    bag.push(
+      () => seen.push(1),
+      () => {
+        throw new Error("first");
+      },
+      () => {
+        throw new Error("second");
+      },
+      () => seen.push(4),
+    );
+    expect(() => bag.dispose()).toThrow("first");
+    expect(seen).toEqual([1, 4]);
+  });
 });
 
 describe("releaseLeases", () => {

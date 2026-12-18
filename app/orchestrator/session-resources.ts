@@ -28,9 +28,17 @@ export class DisposerBag {
     return this.disposers.push(...disposers);
   }
 
+  /** Runs every disposer even when one throws, then rethrows the first error. */
   dispose(): void {
-    const disposers = this.disposers.splice(0);
-    for (const dispose of disposers) dispose();
+    const errors: unknown[] = [];
+    for (const dispose of this.disposers.splice(0)) {
+      try {
+        dispose();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw errors[0];
   }
 }
 

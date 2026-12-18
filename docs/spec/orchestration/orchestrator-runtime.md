@@ -68,6 +68,8 @@ Each activation gets a `ResourceScope` that owns the cleanups registered during
    activation, so everything it acquired is released before it resolves. A cleanup that
    throws is reported under the session name and the rest still run; a cleanup deferred
    after cancellation is awaited before `drained()` resolves.
+4. Hardware release: after the drain, every [motion lease](./controller.md#motion-lease)
+   held under the session's name is released by owner, whatever the cleanups did.
 
 `ServerSession.releaseResources()` forces the session idle and clears its active
 interest and frame cache; Agent and passive observers stay subscribed. `dispose()` is the

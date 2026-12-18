@@ -52,7 +52,7 @@ import {
   disableHardwareTrigger,
   enableHardwareTrigger,
 } from "@orchestrator/camera-trigger";
-import { report } from "@orchestrator/diagnostics";
+import { guarded, report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
 import {
   MIRROR_LINK_PREFERENCES,
@@ -3250,7 +3250,7 @@ export default function mirrorLinkSession(
         clearInterval(ticker);
         unsubscribeExposure();
         unsubscribeFault();
-        releaseCalibration();
+        guarded("mirror-link", releaseCalibration);
         const held = lease;
         lease = null;
         await held?.release();

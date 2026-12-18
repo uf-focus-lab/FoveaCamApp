@@ -10,7 +10,7 @@ import type { Point2d } from "core/Geometry";
 import type { ExposureRecord, MotionProbe, Visit } from "core/Motion";
 import type { MultiTrackResult } from "core/Tracker";
 import { Protocol } from "core/Controller";
-import { report, type ReportLevel } from "@orchestrator/diagnostics";
+import { guarded, report, type ReportLevel } from "@orchestrator/diagnostics";
 import type { LeaseFault, MotionLease, NativeTrackSource } from "@orchestrator/motion-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -750,7 +750,7 @@ export class RollingSession {
     } finally {
       clearTimeout(this.replanTimer);
       this.replanTimer = undefined;
-      this.clearSteering();
+      guarded("multi-fovea", () => this.clearSteering());
       this.plan = undefined;
       this.publish({ phase: "stopping" });
       const unwind = async (undos: Undo[], faults: boolean) => {

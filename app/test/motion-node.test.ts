@@ -10,7 +10,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Calibration, Motion } from "core/Motion";
-import { MotionNode, type LeaseFault, type NativeTrackSource } from "@orchestrator/motion-node";
+import {
+  MotionNode,
+  motionNode,
+  setMotionNodeForTest,
+  type LeaseFault,
+  type NativeTrackSource,
+} from "@orchestrator/motion-node";
+import { defineResourceSession } from "@orchestrator/resource-session";
+import { Channel, defineContract } from "@lib/orchestrator/protocol";
+import { createEndpointPair } from "./fake-endpoint";
 import { quiesceController } from "@orchestrator/sessions/controller";
 import { setActiveController } from "@orchestrator/controller";
 import { ControllerStore, setActiveControllerStore } from "@orchestrator/controller-store";
@@ -483,5 +492,65 @@ describe("MotionNode refusals and records", () => {
     expect(motion().probe).toHaveBeenCalledOnce();
     node.probe(1300);
     expect(motion().probe).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("lease release under a throwing teardown", () => {
+  it("cancels the lease's repeating exposures while another owner keeps driving", async () => {
+    const left = node.acquire("a", { eyes: "L" });
+    const right = node.acquire("b", { eyes: "R" });
+    const id = left.expose({ cameras: ["L"], pulseUs: 100, everyUs: 10_000 });
+    await left.release();
+    expect(motion().cancelExposure).toHaveBeenCalledWith(id);
+    expect(motion().hold).toHaveBeenCalledWith("L");
+    await right.release();
+  });
+
+  it("ends the actuation lease when parking the eyes throws", async () => {
+    const lease = node.acquire("app");
+    lease.follow("both", { volts: VOLTS });
+    await settle();
+    motion().halt.mockImplementationOnce(() => {
+      throw new Error("halt failed");
+    });
+    await lease.release();
+    expect(node.owners()).toEqual({ L: null, R: null });
+    expect(device.enabled).toBe(false);
+    expect(reports).toContainEqual(expect.stringMatching(/park failed/));
+  });
+
+  it("releases a session's lease by owner when its teardown throws before releasing", async () => {
+    setMotionNodeForTest(node);
+    try {
+      const contract = defineContract({ state: {}, telemetry: {}, frames: [] as const, commands: {} });
+      const session = defineResourceSession("scoped-app", contract, () => ({
+        activate(scope) {
+          const lease = motionNode().acquire("scoped-app");
+          lease.follow("both", { volts: VOLTS });
+          const stopRecording = async () => {
+            throw new Error("recording stop failed");
+          };
+          scope.defer(async () => {
+            await stopRecording();
+            await lease.release();
+          });
+        },
+        commands: {},
+      }));
+      const [ep] = createEndpointPair();
+      const ch = new Channel(ep);
+      session.subscribe(ch);
+      await settle();
+      expect(device.enabled).toBe(true);
+      expect(node.owners()).toEqual({ L: "scoped-app", R: "scoped-app" });
+      session.unsubscribe(ch);
+      await session.drained();
+      expect(node.owners()).toEqual({ L: null, R: null });
+      expect(device.disable).toHaveBeenCalled();
+      expect(device.enabled).toBe(false);
+    } finally {
+      setMotionNodeForTest(null);
+      node = new MotionNode({ open: () => makeFakeMotion() as unknown as Motion });
+    }
   });
 });

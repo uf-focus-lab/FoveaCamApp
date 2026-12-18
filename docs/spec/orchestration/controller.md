@@ -195,10 +195,14 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - `linkExposures(camera, sink)` feeds a camera's exposure records to a brick's
   `exposures` port, relinks after a reconnect, and returns the unlink; `release()` unlinks.
 - Only a lease holding both eyes may set the calibration.
-- `release()` drops the lease's tracks, unlinks its sources and rests its eyes:
+- `release()` drops the lease's tracks, cancels its exposure requests, unlinks its sources and rests its eyes:
   a halt when nobody else drives, otherwise a hold at the current command on
   the released eye. The last release returns the calibration to identity and
-  disables the drivers.
+  disables the drivers. A step that throws is reported and the rest still run;
+  the actuation lease always ends.
+- `releaseOwner(owner)` releases every lease the owner still holds. A
+  resource-scoped session calls it with its name after its scope drains, so a
+  teardown that threw before its own `release()` still leaves the mirrors unleased.
 
 ### Program ownership {#program-ownership}
 
