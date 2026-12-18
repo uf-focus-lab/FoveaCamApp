@@ -111,8 +111,8 @@ itself and `motion-record.ts`, and only `source.ts` imports it, so deleting the
 folder and its import removes legacy support. Footprints come from the
 per-frame telemetry extras (`affine`, `angle`).
 
-For indexed recordings with a usable embedded visit journal,
-the viewer worker resolves virtual target tracks over the interleaved raw eye streams.
+A legacy indexed recording that embeds a usable multi-fovea visit journal
+gets virtual target tracks over the interleaved raw eye streams.
 The reader verifies a frame's raw topic, sequence and MCAP log timestamp. It
 reconstructs matches from recorded timestamps, executed marker and strobe
 evidence, and the clock calibration in effect for that marker. Where raw
