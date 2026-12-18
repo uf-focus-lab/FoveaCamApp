@@ -9,47 +9,33 @@
 
 #include <Protocol/Packet.h>
 
-#include "Refusal.h"
-
-// The single entry to the mirror DACs. One owner drives them at a time: the
-// host pose target, a periodic scan or a visit run. Every value written here
-// passes the voltage envelope.
+// Paired writes of both mirror DACs. Only Guard::admit calls write().
 namespace Dac {
 
-using Packet::Command::MirrorPosition;
-using Owner = Packet::System::Owner;
+// Differential offset `d` of each axis from the bias.
+struct Point {
+  int16_t x = 0, y = 0;
+};
+inline bool operator==(const Point &a, const Point &b) {
+  return a.x == b.x && a.y == b.y;
+}
 
-// Both differential pairs centre on the configured bias.
-bool inEnvelope(const MirrorPosition &pose);
+struct Pair {
+  Point lane[Packet::LANES];
+};
 
-Owner owner();
+// What a lane's DAC holds and the segment that produced it.
+struct Written {
+  Point d;
+  uint32_t seq;
+};
 
-// Host pose target, latest wins. `now` commits it before returning; otherwise
-// the next tick() does.
-Outcome setPose(const MirrorPosition &left, const MirrorPosition &right,
-                bool now);
-
-// A playback takes the DAC from the pose owner. The first drive() always
-// writes; until then the DAC holds what it last received.
-void claim(Owner playback);
-// Writes the pair if it changed. Publishes the new pair inside the final
-// APPLY-edge critical section, before any strobe can observe it.
-void drive(const MirrorPosition &left, const MirrorPosition &right);
-// The playback ends: the last driven pair becomes the pose target.
-void release();
-
-// The pair last written to the DAC (the bias before the first write).
-void committed(MirrorPosition &left, MirrorPosition &right);
-// MCU time of the last committed change.
-uint64_t lastMove();
-// A playback pair failed the envelope and was not written; Safety disarms.
-bool refusedWrite();
-
-// After a MEMS re-init: the DAC sits at the bias; re-commit the owner's pair.
-void reinit();
-// Commits a pending pose target.
-void tick();
-// Back to an idle pose owner after a disarm.
-void clear();
+// Writes both mirrors in one paired update, electrodes at bias ± d. The new
+// values become visible to written() on the shared final APPLY edge, before
+// any strobe interrupt can observe the bus.
+void write(const Pair &d, const uint32_t (&seq)[Packet::LANES]);
+Written written(uint8_t lane);
+// The DACs sit at the bias (d = 0) after a MEMS enable or park.
+void reset();
 
 } // namespace Dac

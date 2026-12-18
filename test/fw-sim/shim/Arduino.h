@@ -6,10 +6,11 @@
 //
 // Host HAL shim: the <Arduino.h> surface the REAL firmware translation units
 // compile against on the host.
-// Implementations live in test/fw-sim/hal.cpp — micros() off the steady
+// Implementations live in test/fw-sim/hal.cpp — micros() off the simulated
 // clock (uint32, preserving Teensy wrap semantics), noInterrupts()/
-// interrupts() as a recursive-mutex pair, a recording pin table (Board.h's
-// Pin<> works unchanged), and a Serial that fronts the sim's pty master.
+// interrupts() as a nesting mask with prioritised interrupt dispatch, a
+// recording pin table (Board.h's Pin<> works unchanged), and a Serial that
+// fronts a pty or socket.
 // Constants keep the Teensy 4 values so Board.h's `switch (Mode)` cases stay
 // distinct and the recorded pin modes read the same as on-device.
 
@@ -42,12 +43,21 @@
 #define LED_BUILTIN (13)
 
 // --- Time ---------------------------------------------------------------------
-// uint32_t like Teensy's micros(): Global::time (Time<micros, uint64_t>) keys
-// its wraparound-correct anchor math on this exact return type.
+// Simulated clock (hal.cpp). uint32_t like Teensy's micros(): Global::now()
+// keys its wraparound-correct anchor math on this exact return type. The
+// delays advance the clock and run the interrupts that fall due meanwhile.
 uint32_t micros();
 void delay(uint32_t ms);
 void delayMicroseconds(uint32_t us);
 void delayNanoseconds(uint32_t ns);
+
+// RAM2 and flash placement on the Teensy; ordinary memory on the host.
+#define DMAMEM
+#define FLASHMEM
+
+// --- Interrupt priorities ----------------------------------------------------
+constexpr unsigned IRQ_GPIO6789 = 157;
+void NVIC_SET_PRIORITY(unsigned irq, uint8_t priority);
 
 // --- GPIO ----------------------------------------------------------------------
 void pinMode(unsigned pin, unsigned mode);
@@ -68,16 +78,15 @@ void interrupts();
 [[noreturn]] void _reboot_Teensyduino_();
 
 // lib/crash.h only declares crash() when exceptions are OFF. This host build
-// keeps exceptions ON (CRASH throws, matching core), but firmware/src/
-// Protocol.cpp still calls crash() explicitly on the reset path and
-// firmware/src/Global.cpp defines it — surface the declaration here
-// (<Arduino.h> is every firmware TU's first include).
+// keeps exceptions ON (CRASH throws, matching core), but the firmware calls
+// crash() explicitly and firmware/src/Global.cpp defines it.
 void crash(std::string err);
 
 // --- Serial ----------------------------------------------------------------------
-// Fronts the pty MASTER owned by the sim main (Sim::serialFd). Non-blocking
-// reads (available() refills an internal buffer), blocking-ish writes (poll +
-// retry on a full pty buffer, bounded).
+// Fronts Sim::serialFd (a pty master or a socket). Non-blocking reads
+// (available() refills an internal buffer; every byte read costs
+// Sim::serialByteNs of simulated time), blocking-ish writes (poll + retry on
+// a full buffer, bounded).
 class HostSerial {
 public:
   void begin(unsigned long baud);

@@ -6,21 +6,15 @@
 #pragma once
 
 #include <Arduino.h>
-#include "TrajectoryTiming.h"
 
 #include <COBS/RX.h>
 #include <COBS/TX.h>
 #include <Protocol/Packet.h>
 #include <crash.h>
 
-// The clock counter lives in TimeCounter.h, not Time.h: on macOS's
-// case-insensitive filesystem a `Time.h` on the -I path SHADOWS the SDK's
-// <time.h> for every TU of the host fw-sim build — libc++'s <ctime> then can't
-// resolve ::time_t/::tm. The MCU build is unaffected; the name just must not
-// collide.
+// Not Time.h: on a case-insensitive filesystem that name shadows <time.h> in
+// the host simulator build.
 #include <TimeCounter.h>
-
-#define SYSTEM_INFO "FoveaCam Duo Controller"
 
 namespace COBS {
 
@@ -31,22 +25,23 @@ extern TX tx;
 
 namespace Global {
 
-extern Time<micros, uint64_t> time;
+// Controller clock in µs since boot. Safe at every interrupt priority.
+uint64_t now();
 
-extern bool system_enabled;
-extern Packet::Config::Log::Level log_level;
-extern uint16_t bias_voltage;
+extern Packet::LogLevel::Level log_level;
+// DAC code the electrode pairs centre on.
+extern uint16_t bias;
 
 } // namespace Global
 
 extern char log_buffer[COBS::MaxPacketSize];
 #define LOG(LV, TP, ...)                                                       \
-  if (::Global::log_level >= ::Packet::Config::Log::Level::LV) {               \
+  if (::Global::log_level >= ::Packet::LogLevel::LV) {                         \
     auto ret = snprintf(log_buffer, sizeof(log_buffer),                        \
                         "[" #LV "] " TP __VA_OPT__(, __VA_ARGS__));            \
     if (ret > 0) {                                                             \
-      auto packet = ::Packet::Log::create(std::string(log_buffer));       \
-      ::Protocol::push(packet);                                                      \
+      auto packet = ::Packet::Log::create(std::string(log_buffer));            \
+      ::Protocol::push(packet);                                                \
     }                                                                          \
   }
 

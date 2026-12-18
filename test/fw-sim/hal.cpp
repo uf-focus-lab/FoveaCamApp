@@ -5,82 +5,204 @@
 // -------------------------------------------------------
 //
 // Host HAL implementation: the Arduino/GPIO surface the real firmware TUs run
-// against. Everything is
-// recorded rather than actuated — pin writes go to a level table (+ the
-// main.cpp hook for trigger/enable observability), fast-GPIO register writes
-// (the MEMS bus bit-bang) go through a Teensy 4.0 port model whose bus
-// decoder commits DAC words to the control plane, micros() runs off the
-// steady clock, and noInterrupts()/interrupts() is a recursive-mutex pair
-// shared with the injected strobe "ISRs".
+// against, on a simulated clock. Pin writes go to a level table and the
+// observation hooks, fast-GPIO register writes (the MEMS bus bit-bang) go
+// through a Teensy 4.0 port model whose bus decoder reports DAC words, and
+// interrupts (the IntervalTimer tick, pin-change handlers) are dispatched at
+// their due times by priority, deferred while masked or while a handler of
+// equal or higher priority runs.
 
+#include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cstdarg>
-#include <mutex>
+#include <cstdlib>
 #include <poll.h>
-#include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include <Arduino.h>
+#include <IntervalTimer.h>
 #include <core_pins.h>
 
 #include "sim.h"
 
 #include "Board.h" // Board::dac lane pins (MEMS bus decoder)
 
-// --- Time ----------------------------------------------------------------------
+void (*Sim::onPinWrite)(unsigned, uint8_t) = nullptr;
+void (*Sim::onDacWord)(uint8_t, const uint8_t *, size_t) = nullptr;
+void (*Sim::onIrqRestore)() = nullptr;
 
-namespace {
-const auto processEpoch = std::chrono::steady_clock::now();
-bool manualClock = false;
-uint64_t manualNow = 0;
-}
-
-void Sim::setManualClock(uint64_t now) { manualClock = true; manualNow = now; }
-
-uint64_t Sim::nowUs() {
-  if (manualClock) return manualNow;
-  return static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::microseconds>(
-          std::chrono::steady_clock::now() - processEpoch)
-          .count());
-}
-
-uint32_t micros() { return static_cast<uint32_t>(Sim::nowUs()); }
-
-void delay(uint32_t ms) {
-  std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-}
-void delayMicroseconds(uint32_t us) {
-  std::this_thread::sleep_for(std::chrono::microseconds(us));
-}
-void delayNanoseconds(uint32_t ns) {
-  // AD5664R CS setup margins are meaningless on host — record nothing, spin
-  // nothing (a 20 ns sleep would round up to a scheduler quantum anyway).
-  (void)ns;
-}
-
-// --- GPIO -----------------------------------------------------------------------
+// --- Clock and interrupts -------------------------------------------------------
 
 namespace {
 
 constexpr unsigned PIN_COUNT = 64;
+constexpr unsigned THREAD = 256; // priority of the main loop
 
 struct PinState {
   uint8_t mode = INPUT_DISABLE;
   uint8_t level = LOW;
   void (*isr)() = nullptr;
 };
-
 PinState pins[PIN_COUNT];
 
-// The noInterrupts()/interrupts() pair. Recursive: firmware code may nest
-// critical sections, and an injected ISR firing from the pump thread while
-// that same thread holds the lock must not deadlock (single-threaded today;
-// the mutex keeps the seam correct if injection ever moves to a thread).
-std::recursive_mutex irqMutex;
-Sim::IrqRestoreObserver irqRestoreObserver = nullptr;
+uint64_t clockNs = 0;
+unsigned masked = 0;
+unsigned running = THREAD;
+uint8_t gpioPriority = 128;
 
+struct Timer {
+  bool active = false;
+  void (*callback)() = nullptr;
+  uint64_t periodNs = 0, dueNs = 0;
+  uint8_t priority = 128;
+  uint64_t runs = 0;
+};
+Timer timers[4];
+
+struct Edge {
+  uint64_t atNs;
+  unsigned pin;
+  uint8_t level;
+};
+std::vector<Edge> edges;
+
+// The earliest interrupt that may run now, by due time then priority.
+bool runnable(uint64_t &at, unsigned &priority, int &timer, size_t &edge) {
+  bool found = false;
+  auto consider = [&](uint64_t t, unsigned p, int ti, size_t ei) {
+    if (t > clockNs || p >= running) return;
+    if (!found || t < at || (t == at && p < priority)) {
+      found = true;
+      at = t;
+      priority = p;
+      timer = ti;
+      edge = ei;
+    }
+  };
+  for (int i = 0; i < 4; i++)
+    if (timers[i].active) consider(timers[i].dueNs, timers[i].priority, i, 0);
+  for (size_t i = 0; i < edges.size(); i++)
+    consider(edges[i].atNs, gpioPriority, -1, i);
+  return found;
+}
+
+void dispatch() {
+  while (masked == 0) {
+    uint64_t at = 0;
+    unsigned priority = 0;
+    int timer = -1;
+    size_t edge = 0;
+    if (!runnable(at, priority, timer, edge)) return;
+    const unsigned saved = running;
+    running = priority;
+    if (timer >= 0) {
+      Timer &t = timers[timer];
+      t.dueNs += t.periodNs;
+      while (t.dueNs <= clockNs) t.dueNs += t.periodNs;
+      t.runs++;
+      t.callback();
+    } else {
+      const Edge e = edges[edge];
+      edges.erase(edges.begin() + ptrdiff_t(edge));
+      if (e.pin < PIN_COUNT) {
+        pins[e.pin].level = e.level;
+        if (pins[e.pin].isr) pins[e.pin].isr();
+      }
+    }
+    running = saved;
+  }
+}
+
+// The next due time of any pending interrupt after the current time.
+uint64_t nextEvent(uint64_t limit) {
+  uint64_t next = limit;
+  for (const Timer &t : timers)
+    if (t.active && t.dueNs > clockNs && t.dueNs < next) next = t.dueNs;
+  for (const Edge &e : edges)
+    if (e.atNs > clockNs && e.atNs < next) next = e.atNs;
+  return next;
+}
+
+uint64_t cycleRemainder = 0;
+
+} // namespace
+
+uint64_t Sim::nowNs() { return clockNs; }
+uint64_t Sim::nowUs() { return clockNs / 1000; }
+
+void Sim::setClock(uint64_t us) { clockNs = us * 1000; }
+
+void Sim::advanceNs(uint64_t ns) {
+  const uint64_t target = clockNs + ns;
+  dispatch();
+  while (clockNs < target) {
+    clockNs = nextEvent(target);
+    dispatch();
+  }
+}
+
+void Sim::advanceTo(uint64_t us) {
+  if (us * 1000 > clockNs) advanceNs(us * 1000 - clockNs);
+}
+
+void Sim::scheduleEdge(uint64_t us, unsigned pin, uint8_t level) {
+  edges.push_back({us * 1000, pin, uint8_t(level ? HIGH : LOW)});
+}
+
+void Sim::clearEdges() { edges.clear(); }
+
+uint64_t Sim::timerRuns() {
+  uint64_t runs = 0;
+  for (const Timer &t : timers) runs += t.runs;
+  return runs;
+}
+
+uint32_t micros() { return static_cast<uint32_t>(clockNs / 1000); }
+
+void delay(uint32_t ms) { Sim::advanceNs(uint64_t(ms) * 1'000'000); }
+void delayMicroseconds(uint32_t us) { Sim::advanceNs(uint64_t(us) * 1000); }
+void delayNanoseconds(uint32_t ns) { Sim::advanceNs(ns); }
+
+void noInterrupts() { masked++; }
+void interrupts() {
+  if (masked > 0) masked--;
+  if (masked > 0) return;
+  if (Sim::onIrqRestore) Sim::onIrqRestore();
+  dispatch();
+}
+
+void NVIC_SET_PRIORITY(unsigned irq, uint8_t priority) {
+  if (irq == IRQ_GPIO6789) gpioPriority = priority;
+}
+
+bool IntervalTimer::begin(callback_t callback, uint32_t periodUs) {
+  for (int i = 0; i < 4; i++) {
+    if (timers[i].active) continue;
+    slot = i;
+    timers[i] = {true, callback, uint64_t(periodUs) * 1000,
+                 clockNs + uint64_t(periodUs) * 1000, level, 0};
+    return true;
+  }
+  return false;
+}
+
+void IntervalTimer::end() {
+  if (slot >= 0) timers[slot].active = false;
+  slot = -1;
+}
+
+void IntervalTimer::priority(uint8_t n) {
+  level = n;
+  if (slot >= 0) timers[slot].priority = n;
+}
+
+// --- GPIO -----------------------------------------------------------------------
+
+namespace {
+void pinChanged(unsigned pin, uint8_t level) {
+  if (Sim::onPinWrite) Sim::onPinWrite(pin, level);
+}
 } // namespace
 
 void pinMode(unsigned pin, unsigned mode) {
@@ -102,16 +224,16 @@ void digitalWrite(unsigned pin, uint8_t val) {
   if (pins[pin].level == val)
     return; // record CHANGES only — re-writes are electrically invisible
   pins[pin].level = val;
-  Sim::onPinWrite(pin, val);
+  pinChanged(pin, val);
 }
 
 uint8_t digitalRead(unsigned pin) {
   return pin < PIN_COUNT ? pins[pin].level : LOW;
 }
 
+uint8_t Sim::pinLevel(unsigned pin) { return digitalRead(pin); }
+
 void analogWrite(unsigned pin, unsigned duty) {
-  // Board::fclk.tone()/noTone() land here — surface the duty so
-  // the test can watch the LPF drive toggle with Enable.
   Sim::emit("pwm pin=%u duty=%u", pin, duty);
 }
 
@@ -120,30 +242,9 @@ void analogWriteFrequency(unsigned pin, float freq) {
 }
 
 void attachInterrupt(unsigned pin, void (*isr)(), int mode) {
-  (void)mode; // firmware only uses CHANGE; the injector fires on every edge
+  (void)mode; // firmware only uses CHANGE
   if (pin < PIN_COUNT)
     pins[pin].isr = isr;
-}
-
-void noInterrupts() { irqMutex.lock(); }
-void interrupts() {
-  irqMutex.unlock();
-  if (irqRestoreObserver) irqRestoreObserver();
-}
-void Sim::observeIrqRestore(IrqRestoreObserver observer) { irqRestoreObserver = observer; }
-
-void Sim::setInputPin(unsigned pin, uint8_t level) {
-  if (pin < PIN_COUNT)
-    pins[pin].level = level ? HIGH : LOW;
-}
-
-uint8_t Sim::pinLevel(unsigned pin) { return digitalRead(pin); }
-
-void Sim::fireIsr(unsigned pin) {
-  if (pin >= PIN_COUNT || !pins[pin].isr)
-    return;
-  std::lock_guard<std::recursive_mutex> hold(irqMutex);
-  pins[pin].isr();
 }
 
 [[noreturn]] void _reboot_Teensyduino_() {
@@ -151,9 +252,10 @@ void Sim::fireIsr(unsigned pin) {
   std::exit(0);
 }
 
-// --- Serial (pty master) ---------------------------------------------------------
+// --- Serial -----------------------------------------------------------------------
 
 int Sim::serialFd = -1;
+uint32_t Sim::serialByteNs = 0;
 
 HostSerial Serial;
 
@@ -172,6 +274,7 @@ int HostSerial::available() {
 int HostSerial::read() {
   if (rxHead >= rxLen && available() == 0)
     return -1;
+  if (Sim::serialByteNs) Sim::advanceNs(Sim::serialByteNs);
   return rxBuf[rxHead++];
 }
 
@@ -187,8 +290,8 @@ size_t HostSerial::write(const uint8_t *data, size_t len) {
     if (n < 0 && errno == EINTR)
       continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      // pty buffer full (peer not draining). Bounded wait, then drop the
-      // remainder — the sim must never wedge on an absent host.
+      // Peer not draining. Bounded wait, then drop the remainder: the sim
+      // must never wedge on an absent host.
       if (++stalls > 20)
         break;
       pollfd p{Sim::serialFd, POLLOUT, 0};
@@ -201,8 +304,6 @@ size_t HostSerial::write(const uint8_t *data, size_t len) {
 }
 
 size_t HostSerial::println(const char *s) {
-  // Only the crash() path prints text — mirror it onto the control plane too,
-  // where the driving test can actually see it.
   Sim::emit("serial-println %s", s);
   const size_t n = write(reinterpret_cast<const uint8_t *>(s), strlen(s));
   const uint8_t crlf[2] = {'\r', '\n'};
@@ -271,7 +372,7 @@ void emitDacWord(uint8_t csMask, uint32_t word) {
   const uint8_t bytes[3] = {static_cast<uint8_t>(word >> 16),
                             static_cast<uint8_t>(word >> 8),
                             static_cast<uint8_t>(word)};
-  Sim::onDacWord(csMask, bytes, sizeof(bytes));
+  if (Sim::onDacWord) Sim::onDacWord(csMask, bytes, sizeof(bytes));
 }
 
 // One register store's effect on both lanes. Within a store the order is:
@@ -330,8 +431,6 @@ bool isDacPin(unsigned pin) {
   return false;
 }
 
-uint32_t cycleCounter = 0;
-
 } // namespace
 
 HostGpioReg *portSetRegister(unsigned pin) {
@@ -360,15 +459,24 @@ void HostGpioReg::operator=(uint32_t mask) {
       continue;
     pins[pin].level = val;
     touchedDac |= isDacPin(pin);
-    Sim::onPinWrite(pin, val); // same observability as digitalWrite()
+    pinChanged(pin, val); // same observability as digitalWrite()
   }
   if (touchedDac)
     decodeDacStore(before);
 }
 
-// Each read advances a few "cycles", so the driver's busy-waits end after a
-// couple of polls. Host timing is meaningless here; only edge ORDER matters.
-uint32_t hostCycleCount() { return cycleCounter += 4; }
+// The CPU runs F_CPU cycles per second of simulated time; each read of the
+// cycle counter costs a few of them.
+uint32_t hostCycleCount() {
+  constexpr uint64_t CYCLES_PER_READ = 4;
+  static uint32_t cycles = 0;
+  cycles += CYCLES_PER_READ;
+  cycleRemainder += CYCLES_PER_READ * 1'000'000'000ull;
+  const uint64_t ns = cycleRemainder / F_CPU;
+  cycleRemainder %= F_CPU;
+  if (ns) Sim::advanceNs(ns);
+  return cycles;
+}
 
 // --- Control-plane emit -------------------------------------------------------------
 
@@ -378,5 +486,5 @@ void Sim::emit(const char *fmt, ...) {
   std::vprintf(fmt, args);
   va_end(args);
   std::putchar('\n');
-  std::fflush(stdout); // stdout is a pipe (fully buffered) — flush per line
+  std::fflush(stdout);
 }

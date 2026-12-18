@@ -5,39 +5,33 @@
 // -------------------------------------------------------
 #include <Arduino.h>
 
+#include <atomic>
 #include <type_traits>
 
 #include "Board.h"
 #include "Capture.h"
 #include "Dac.h"
 #include "Global.h"
-#include "Trajectory.h"
-#include "Visit.h"
+#include "Irq.h"
 
 namespace Capture {
 
-using Packet::Command::CAM_C;
-using Packet::Command::CAM_L;
-using Packet::Command::CAM_R;
-using Packet::Command::CaptureResult;
-using Packet::Command::MirrorPosition;
-using Packet::Command::Timestamp;
-using Packet::Command::TrajectoryFrame;
-using Protocol::Limits::STROBE_MARGIN_US;
+namespace {
 
-// Board::camera[i] is the camera of CameraMask bit (1 << i).
+namespace L = Protocol::Limits;
+using Packet::CAM_C;
+using Packet::CAM_L;
+using Packet::CAM_R;
+using Protocol::Status;
+
 static_assert(Board::CAMERA_COUNT == 3, "Board::camera must list C, L, R");
 static_assert(CAM_C == (1u << 0) && CAM_L == (1u << 1) && CAM_R == (1u << 2),
               "Board::camera index must equal the CameraMask bit position");
-static constexpr uint8_t SUPPORTED_CAMERAS = CAM_C | CAM_L | CAM_R;
-// Allow FIFO service and pose settling a finite time from admission.
-static constexpr Timestamp CAPTURE_START_MARGIN_US = 100'000;
 static_assert(Board::STROBE_ACTIVE_LEVEL == HIGH ||
                   Board::STROBE_ACTIVE_LEVEL == LOW,
               "STROBE_ACTIVE_LEVEL must be HIGH or LOW");
 
 // Strobe and opto pins read camera outputs and must never be driven.
-namespace detail {
 template <typename P> struct PinMode;
 template <unsigned M, unsigned V> struct PinMode<Board::Pin<M, V>> {
   static constexpr unsigned value = M;
@@ -46,397 +40,357 @@ template <typename P> constexpr bool isOutputPin() {
   using Mode = PinMode<typename std::remove_cv<P>::type>;
   return Mode::value == OUTPUT || Mode::value == OUTPUT_OPENDRAIN;
 }
-} // namespace detail
-static_assert(detail::isOutputPin<decltype(Board::CameraPinout::trigger)>(),
+static_assert(isOutputPin<decltype(Board::CameraPinout::trigger)>(),
               "camera trigger (Line3) must be an output");
-static_assert(!detail::isOutputPin<decltype(Board::CameraPinout::strobe)>(),
+static_assert(!isOutputPin<decltype(Board::CameraPinout::strobe)>(),
               "camera strobe (Line2 open-drain input) must never be an output");
-static_assert(
-    !detail::isOutputPin<decltype(Board::CameraPinout::opto_trigger)>(),
-    "unused opto trigger (Line0) must stay undriven");
-static_assert(
-    !detail::isOutputPin<decltype(Board::CameraPinout::opto_strobe)>(),
-    "unused opto strobe (Line1) must stay undriven");
+static_assert(!isOutputPin<decltype(Board::CameraPinout::opto_trigger)>(),
+              "unused opto trigger (Line0) must stay undriven");
+static_assert(!isOutputPin<decltype(Board::CameraPinout::opto_strobe)>(),
+              "unused opto strobe (Line1) must stay undriven");
 
-static inline bool strobeAsserted(unsigned pin) {
+constexpr uint8_t CAMERAS = CAM_C | CAM_L | CAM_R;
+constexpr uint32_t QUEUE = L::TRIGGER_QUEUE;
+// Triggers in flight or awaiting their report.
+constexpr unsigned RECORDS = 16;
+// Edges handled per tick, a bound on the tick's work.
+constexpr unsigned EDGES_PER_TICK = 16;
+
+// Line low, waiting for strobes; Failed never fired and carries its status.
+enum class Stage : uint8_t { Free, Open, Closed, Failed };
+
+struct Record {
+  volatile Stage stage = Stage::Free;
+  uint32_t id = 0, frame = 0;
+  uint8_t cameras = 0;
+  Status status = Status::Ok;
+  uint64_t releaseAt = 0, deadline = 0;
+  uint64_t triggered = 0, released = 0;
+  volatile uint8_t risen = 0, fallen = 0;
+  uint64_t rise[Board::CAMERA_COUNT]{}, fall[Board::CAMERA_COUNT]{};
+  Dac::Written atRise[Packet::LANES]{}, atFall[Packet::LANES]{};
+  volatile uint16_t maxLate = 0;
+};
+
+Packet::Trigger queue[QUEUE];
+volatile uint32_t queueTail = 0;
+volatile uint32_t queueNext = 0;
+volatile uint8_t suspended = 0;
+uint32_t frames = 0;
+Record records[RECORDS];
+
+bool supported(uint8_t cameras) {
+  return cameras != 0 && (cameras & ~CAMERAS) == 0;
+}
+
+// Board::camera 1 and 2 are the eyes of lanes L and R.
+int eyeOf(unsigned camera) { return camera == 1 ? 0 : camera == 2 ? 1 : -1; }
+
+bool strobeAsserted(unsigned pin) {
   return (digitalReadFast(pin) ? HIGH : LOW) == Board::STROBE_ACTIVE_LEVEL;
 }
 
-struct Request {
-  Origin origin;
-  Protocol::Sequence seq;
-  uint8_t cameras;
-  Microseconds pulse;
-  Microseconds settle;
-  uint32_t frameId;
-  Marker marker;
-  Timestamp triggerDeadline;
-};
-
-// 1-based capture counter shared by every origin.
-static uint32_t frameCounter = 0;
-
-static MirrorPosition average(const MirrorPosition &a,
-                              const MirrorPosition &b) {
-  MirrorPosition out;
-  for (uint8_t i = 0; i < 4; i++)
-    out.ch[i] = static_cast<uint16_t>((uint32_t(a.ch[i]) + b.ch[i] + 1) / 2);
-  return out;
-}
-
-template <typename T, uint8_t N> struct Ring {
-  T items[N];
-  uint8_t head = 0;
-  uint8_t count = 0;
-  bool full() const { return count >= N; }
-  bool empty() const { return count == 0; }
-  uint8_t size() const { return count; }
-  void push(const T &value) { items[(head + count++) % N] = value; }
-  T pop() {
-    T value = items[head];
-    head = (head + 1) % N;
-    count--;
-    return value;
-  }
-};
-
-static Ring<Request, Protocol::Limits::CAPTURE_QUEUE> queue;
-
-// ISR-written fields are volatile flags or are read only after the main loop
-// observes the volatile flag that the ISR stores last.
-struct State {
-  volatile bool busy = false;
-  volatile bool awaitingTrigger = false;
-  Request active;
-  Timestamp triggerStart = 0;
-  bool triggerDropped = false;
-  Timestamp release = 0;
-  // Raw micros() edges per camera; Global::time is not ISR-safe.
-  volatile uint32_t rise[Board::CAMERA_COUNT]{}, fall[Board::CAMERA_COUNT]{};
-  volatile uint8_t risenMask = 0, fallenMask = 0, assertedMask = 0;
-  volatile bool exposureLatched = false;
-  volatile uint32_t exposureRaw = 0;
-  bool exposureTranslated = false;
-  Timestamp exposureTime = 0;
-  MirrorPosition startLeft, startRight;
-  MirrorPosition finishLeft, finishRight;
-  bool finishValid = false;
-};
-// The host request plus up to three disjoint marker captures.
-static State states[4];
-static State &hostState = states[0];
-
-static void writeTrigger(uint8_t cameras, uint8_t level) {
+void writeTrigger(uint8_t cameras, uint8_t level) {
   for (unsigned i = 0; i < Board::CAMERA_COUNT; i++)
     if (cameras & (1u << i)) Board::camera[i].trigger.write(level);
 }
 
-static inline void onStrobeEdge(State &state, unsigned camera) {
-  const uint8_t bit = 1u << camera;
-  if (!state.busy || state.awaitingTrigger || !(state.active.cameras & bit))
-    return;
-  if (strobeAsserted(Board::camera[camera].strobe.number)) {
-    const uint32_t at = micros();
-    if (!(state.risenMask & bit)) state.rise[camera] = at;
-    state.assertedMask |= bit;
-    state.risenMask |= bit;
-    if (!state.exposureLatched) {
-      state.exposureRaw = at;
-      Dac::committed(state.startLeft, state.startRight);
-      state.exposureLatched = true;
-    }
+// Every field of the record is stored before its new stage is visible.
+void enter(Record &r, Stage stage) {
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+  r.stage = stage;
+}
+
+bool inFlight(const Record &r) {
+  return r.stage == Stage::Open || r.stage == Stage::Closed;
+}
+
+template <unsigned I> void onStrobe() {
+  constexpr uint8_t bit = 1u << I;
+  const bool asserted = strobeAsserted(Board::camera[I].strobe.number);
+  const uint64_t now = Global::now();
+  Record *target = nullptr;
+  for (Record &r : records) {
+    if (!inFlight(r) || !(r.cameras & bit)) continue;
+    const bool candidate = asserted ? !(r.risen & bit)
+                                    : (r.risen & bit) && !(r.fallen & bit);
+    if (candidate && (!target || r.id < target->id)) target = &r;
+  }
+  if (!target) return;
+  const int eye = eyeOf(I);
+  if (asserted) {
+    target->rise[I] = now;
+    if (eye >= 0) target->atRise[eye] = Dac::written(uint8_t(eye));
+    target->risen |= bit;
   } else {
-    if (state.risenMask & bit) {
-      Dac::committed(state.finishLeft, state.finishRight);
-      state.finishValid = true;
-      state.fall[camera] = micros();
-      state.fallenMask |= bit;
-    }
-    state.assertedMask &= ~bit;
+    target->fall[I] = now;
+    if (eye >= 0) target->atFall[eye] = Dac::written(uint8_t(eye));
+    target->fallen |= bit;
   }
 }
 
-template <unsigned I> static void onStrobe() {
-  for (auto &state : states) onStrobeEdge(state, I);
-}
-
-static CaptureResult result(const State &state) {
-  CaptureResult out{};
-  out.frame_id = state.active.frameId;
-  out.t_trigger = state.triggerStart;
-  out.t_exposure = state.exposureTranslated ? state.exposureTime : 0;
-  if (state.exposureLatched) {
-    out.left = state.finishValid ? average(state.startLeft, state.finishLeft)
-                                 : state.startLeft;
-    out.right = state.finishValid ? average(state.startRight, state.finishRight)
-                                  : state.startRight;
-  }
-  return out;
-}
-
-static void dropTrigger(State &state) {
-  if (state.triggerDropped || state.awaitingTrigger) return;
-  state.release = Global::time.now();
-  writeTrigger(state.active.cameras, LOW);
-  state.triggerDropped = true;
-}
-
-static Outcome triggerTimeout() {
-  return REFUSE(Timeout, "Capture timed out waiting to trigger");
-}
-
-static void reject(const Request &request, Outcome failure) {
-  Protocol::reject(request.seq, Protocol::CMD_CAPTURE, failure->code,
-                   failure->text);
-}
-
-// A strobe still asserted at timeout means the line never returned to idle:
-// wrong polarity, or Line2 not configured as ExposureActive.
-static Outcome strobeTimeout(uint8_t cameras) {
-  for (unsigned i = 0; i < Board::CAMERA_COUNT; i++)
-    if ((cameras & (1u << i)) && strobeAsserted(Board::camera[i].strobe.number))
-      return REFUSE(Timeout, "Strobe stuck at the active level "
-                             "(check Line2 ExposureActive and LineInverter)");
-  return REFUSE(Timeout, "Strobe timeout");
-}
-
-static void finish(State &state, Outcome failure, bool cancelled = false) {
-  dropTrigger(state);
-  noInterrupts();
-  state.busy = false;
-  state.awaitingTrigger = false;
-  interrupts();
-  const auto &request = state.active;
-  const CaptureResult out = result(state);
-  switch (request.origin) {
-  case Origin::HOST: {
-    if (failure) return reject(request, failure);
-    auto packet = Packet::Command::Capture::Create::FIN(request.seq);
-    packet.setData(&out, sizeof(out));
-    return Protocol::send(packet);
-  }
-  case Origin::PERIODIC: {
-    const uint8_t status = !failure    ? TrajectoryFrame::OK
-                           : cancelled ? TrajectoryFrame::CANCELLED
-                                       : TrajectoryFrame::STROBE_TIMEOUT;
-    return Trajectory::push(uint8_t(request.marker.source),
-                            request.marker.index, request.marker.cycle, status,
-                            out);
-  }
-  case Origin::VISIT: {
-    Packet::Visit::Edges edges[2]{};
-    const uint32_t raw = micros();
-    const Timestamp now = Global::time.now();
-    for (unsigned eye = 0; eye < 2; ++eye) {
-      const unsigned camera = eye + 1;
-      const uint8_t bit = 1u << camera;
-      if (state.risenMask & bit)
-        edges[eye].rise = now - (raw - state.rise[camera]);
-      if (state.fallenMask & bit)
-        edges[eye].fall = now - (raw - state.fall[camera]);
-    }
-    const uint8_t status = !failure    ? TrajectoryFrame::OK
-                           : cancelled ? TrajectoryFrame::CANCELLED
-                                       : TrajectoryFrame::STROBE_TIMEOUT;
-    return Visit::completed(request.marker.source, request.marker.index, status,
-                            out, state.release, edges);
-  }
-  }
-}
-
-static void fire(State &state, Timestamp now) {
-  state.triggerStart = now;
-  state.awaitingTrigger = false;
-  writeTrigger(state.active.cameras, HIGH);
-}
-
-// Caller excludes the strobe ISRs until the new state and trigger are ready.
-static void arm(State &state, const Request &request, bool settling) {
-  state.active = request;
-  state.triggerDropped = false;
-  state.release = state.triggerStart = 0;
-  state.exposureLatched = false;
-  state.exposureTranslated = false;
-  state.finishValid = false;
-  state.assertedMask = 0;
-  state.risenMask = 0;
-  state.fallenMask = 0;
-  state.awaitingTrigger = settling;
-  state.busy = true;
-}
-
-static void begin(State &state, const Request &request) {
-  const Timestamp now = Global::time.now();
-  if (request.origin == Origin::HOST && now >= request.triggerDeadline)
-    return reject(request, triggerTimeout());
-  const bool settling = now - Dac::lastMove() < request.settle;
-  noInterrupts();
-  arm(state, request, settling);
-  if (!settling) fire(state, now);
-  interrupts();
-}
-
-static void startQueued() {
-  if (hostState.busy || queue.empty()) return;
-  for (unsigned i = 1; i < 4; i++)
-    if (states[i].busy) return;
-  begin(hostState, queue.pop());
-}
-
-bool camerasSupported(uint8_t cameras) {
-  return cameras != 0 && (cameras & ~SUPPORTED_CAMERAS) == 0;
-}
-
-Outcome enqueue(Protocol::Sequence seq, const Packet::Command::Capture &request,
-                Packet::Command::CaptureAccepted &accepted) {
-  if (!camerasSupported(request.cameras))
-    return REFUSE(Malformed, "Invalid camera mask");
-  if (!request.pulse) return REFUSE(Range, "Capture pulse must be positive");
-  if (Trajectory::running())
-    return REFUSE(Owned, "A playback owns the cameras");
-  if (queue.full()) return REFUSE(Full, "Capture queue is full");
-  accepted.queue_position = queue.size();
-  const Timestamp deadline =
-      Global::time.now() + request.settle + CAPTURE_START_MARGIN_US;
-  queue.push(Request{Origin::HOST,
-                     seq,
-                     request.cameras,
-                     request.pulse,
-                     request.settle,
-                     ++frameCounter,
-                     {},
-                     deadline});
+Record *freeRecord() {
+  for (Record &r : records)
+    if (r.stage == Stage::Free) return &r;
   return nullptr;
 }
 
-bool start(Origin origin, const Marker &marker, uint8_t cameras,
-           Microseconds pulse) {
-  if (!queue.empty() || hostState.busy || !camerasSupported(cameras))
-    return false;
-  State *available = nullptr;
-  for (unsigned i = 1; i < 4; i++) {
-    if (states[i].busy && (states[i].active.cameras & cameras)) return false;
-    if (!states[i].busy && !available) available = &states[i];
+void spinUntil(uint64_t t) {
+  while (Global::now() < t) delayNanoseconds(100);
+}
+
+// Returns false when no record is free; the trigger stays queued.
+bool open(uint64_t now) {
+  Record *r = freeRecord();
+  if (!r) return false;
+  const uint32_t id = queueNext;
+  const Packet::Trigger trigger = queue[id % QUEUE];
+  r->id = id;
+  r->frame = 0;
+  r->cameras = trigger.cameras;
+  r->releaseAt = trigger.t_open + trigger.pulse_us;
+  r->triggered = r->released = 0;
+  r->risen = r->fallen = 0;
+  r->maxLate = 0;
+  for (auto &t : r->rise) t = 0;
+  for (auto &t : r->fall) t = 0;
+  for (auto &w : r->atRise) w = {};
+  for (auto &w : r->atFall) w = {};
+  queueNext = id + 1;
+  if (now > trigger.t_open + L::TRIGGER_TOLERANCE_US) {
+    r->status = Status::Late;
+    enter(*r, Stage::Failed);
+  } else if (trigger.cameras & suspended) {
+    r->status = Status::Cancelled;
+    enter(*r, Stage::Failed);
+  } else {
+    r->status = Status::Ok;
+    r->frame = ++frames;
+    r->triggered = now;
+    r->deadline = now + trigger.pulse_us + L::STROBE_MARGIN_US;
+    enter(*r, Stage::Open);
+    writeTrigger(trigger.cameras, HIGH);
   }
-  if (!available) return false;
-  begin(*available,
-        Request{origin, 0, cameras, pulse, 0, ++frameCounter, marker, 0});
   return true;
 }
 
-VisitStart startVisit(const VisitTrigger (&group)[2], uint8_t count,
-                      Timestamp latest) {
-  if (!count || count > 2 || !queue.empty() || hostState.busy)
-    return VisitStart::BUSY;
-  uint8_t cameras = 0;
-  for (uint8_t i = 0; i < count; ++i) {
-    if (!camerasSupported(group[i].cameras) || !group[i].pulse ||
-        (cameras & group[i].cameras))
-      return VisitStart::BUSY;
-    cameras |= group[i].cameras;
-  }
-  State *available[2]{};
-  uint8_t slots = 0;
-  for (unsigned i = 1; i < 4; ++i) {
-    if (states[i].busy) {
-      if (states[i].active.cameras & cameras) return VisitStart::BUSY;
-    } else if (slots < count)
-      available[slots++] = &states[i];
-  }
-  if (slots < count) return VisitStart::BUSY;
-
-  noInterrupts();
-  const auto now = Global::time.now();
-  if (now > latest) {
-    interrupts();
-    return VisitStart::LATE;
-  }
-  for (uint8_t i = 0; i < count; ++i) {
-    const auto &trigger = group[i];
-    auto &state = *available[i];
-    arm(state, Request{Origin::VISIT, 0, trigger.cameras, trigger.pulse, 0,
-                       ++frameCounter, trigger.marker, 0}, false);
-    state.triggerStart = now;
-  }
-  writeTrigger(cameras, HIGH);
-  interrupts();
-  return VisitStart::STARTED;
+void close(Record &r, uint64_t now) {
+  writeTrigger(r.cameras, LOW);
+  r.released = now;
+  enter(r, Stage::Closed);
 }
+
+Packet::EyeStrobe eye(const Record &r, unsigned camera) {
+  const int lane = eyeOf(camera);
+  Packet::EyeStrobe out{};
+  if (!(r.cameras & (1u << camera))) return out;
+  out.strobe_rise = r.rise[camera];
+  out.strobe_fall = r.fall[camera];
+  out.seq_at_rise = r.atRise[lane].seq;
+  out.seq_at_fall = r.atFall[lane].seq;
+  out.x_rise = r.atRise[lane].d.x;
+  out.y_rise = r.atRise[lane].d.y;
+  out.x_fall = r.atFall[lane].d.x;
+  out.y_fall = r.atFall[lane].d.y;
+  return out;
+}
+
+void report(uint32_t id, uint8_t cameras, Status status) {
+  Packet::Exposure out{};
+  out.id = id;
+  out.cameras = cameras;
+  out.status = uint8_t(status);
+  auto packet = Packet::Exposure::Create::SYN(0);
+  Packet::Exposure::deflate(out, packet);
+  Protocol::push(packet);
+}
+
+void report(Record &record, Status status) {
+  Record r;
+  {
+    Irq::Guard masked;
+    r.id = record.id;
+    r.frame = record.frame;
+    r.cameras = record.cameras;
+    r.triggered = record.triggered;
+    r.released = record.released;
+    r.maxLate = record.maxLate;
+    for (unsigned i = 0; i < Board::CAMERA_COUNT; i++) {
+      r.rise[i] = record.rise[i];
+      r.fall[i] = record.fall[i];
+    }
+    for (unsigned i = 0; i < Packet::LANES; i++) {
+      r.atRise[i] = record.atRise[i];
+      r.atFall[i] = record.atFall[i];
+    }
+  }
+  Packet::Exposure out{};
+  out.id = r.id;
+  out.frame_id = r.frame;
+  out.cameras = r.cameras;
+  out.status = uint8_t(status);
+  out.t_trigger = r.triggered;
+  out.t_release = r.released;
+  out.eyes[0] = eye(r, 1);
+  out.eyes[1] = eye(r, 2);
+  out.max_late_write_us = r.maxLate;
+  auto packet = Packet::Exposure::Create::SYN(0);
+  Packet::Exposure::deflate(out, packet);
+  Protocol::push(packet);
+  enter(record, Stage::Free);
+}
+
+} // namespace
 
 void init() {
   attachInterrupt(Board::camera[0].strobe.number, onStrobe<0>, CHANGE);
   attachInterrupt(Board::camera[1].strobe.number, onStrobe<1>, CHANGE);
   attachInterrupt(Board::camera[2].strobe.number, onStrobe<2>, CHANGE);
+  NVIC_SET_PRIORITY(IRQ_GPIO6789, Board::STROBE_PRIORITY);
 }
 
-static void tickState(State &state) {
-  if (!state.busy) return;
-  const Timestamp now = Global::time.now();
-  if (state.awaitingTrigger) {
-    if (now >= state.active.triggerDeadline)
-      return finish(state, triggerTimeout());
-    if (now - Dac::lastMove() < state.active.settle) return;
-    noInterrupts();
-    fire(state, now);
-    interrupts();
-    return;
+FLASHMEM Outcome enqueue(const Packet::TriggersHeader &header,
+                         const uint8_t *items, uint64_t now) {
+  (void)now;
+  const uint32_t first = header.first_id;
+  const uint32_t next = queueNext, tail = queueTail;
+  if (first > tail) return REFUSE(Gap, "first_id is beyond tail_id");
+  if (first < next) return REFUSE(Late, "Trigger already fired");
+  if (first + header.count - next > QUEUE)
+    return REFUSE(Full, "Trigger queue is full");
+
+  uint64_t busy[Board::CAMERA_COUNT]{};
+  uint64_t lastOpen = 0;
+  auto occupy = [&](const Packet::Trigger &t, uint64_t until) {
+    for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
+      if ((t.cameras & (1u << c)) && until > busy[c]) busy[c] = until;
+  };
+  for (uint32_t id = next; id != first; id++) {
+    const Packet::Trigger &t = queue[id % QUEUE];
+    occupy(t, t.t_open + t.pulse_us);
+    if (t.t_open > lastOpen) lastOpen = t.t_open;
   }
-  if (now - state.triggerStart >= state.active.pulse) dropTrigger(state);
-  if (state.exposureLatched && !state.exposureTranslated) {
-    const uint32_t elapsed =
-        static_cast<uint32_t>(micros()) - state.exposureRaw;
-    state.exposureTime = Global::time.now() - elapsed;
-    state.exposureTranslated = true;
+  for (const Record &r : records)
+    if (r.stage == Stage::Open)
+      for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
+        if ((r.cameras & (1u << c)) && r.releaseAt > busy[c])
+          busy[c] = r.releaseAt;
+
+  Packet::Trigger triggers[Packet::Triggers::MAX_ITEMS];
+  for (uint8_t i = 0; i < header.count; i++) {
+    Packet::Trigger &t = triggers[i];
+    std::memcpy(&t, items + i * sizeof(Packet::Trigger), sizeof(t));
+    if (!supported(t.cameras)) return REFUSE(Malformed, "Invalid camera mask");
+    if (t.pulse_us == 0) return REFUSE(Malformed, "Zero trigger pulse");
+    if (t.t_open < lastOpen) return REFUSE(Malformed, "Open times decrease");
+    for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
+      if ((t.cameras & (1u << c)) && t.t_open < busy[c])
+        return REFUSE(Overlap, "Trigger overlaps on a shared camera");
+    occupy(t, t.t_open + t.pulse_us);
+    lastOpen = t.t_open;
   }
-  const uint8_t cameras = state.active.cameras;
-  const bool exposureOver = state.exposureLatched &&
-                            (state.risenMask & cameras) == cameras &&
-                            (state.assertedMask & cameras) == 0;
-  // A visit reports the trigger release, so it completes only after it.
-  const bool released =
-      state.active.origin != Origin::VISIT || state.triggerDropped;
-  if (exposureOver && released)
-    finish(state, nullptr);
-  else if (now - state.triggerStart >
-           Timestamp(state.active.pulse) + STROBE_MARGIN_US)
-    finish(state, strobeTimeout(cameras));
+
+  Irq::Guard masked;
+  if (queueNext > first) return REFUSE(Late, "Trigger already fired");
+  for (uint8_t i = 0; i < header.count; i++)
+    queue[(first + i) % QUEUE] = triggers[i];
+  queueTail = first + header.count;
+  return nullptr;
 }
 
-void tick() {
-  for (auto &state : states) tickState(state);
-  // A later request may expire before the FIFO head if it needs less settle
-  // time. Retire every expired request while retaining the order of survivors.
-  if (!queue.empty()) {
-    const Timestamp now = Global::time.now();
-    for (uint8_t remaining = queue.size(); remaining > 0; --remaining) {
-      const auto request = queue.pop();
-      if (now >= request.triggerDeadline)
-        reject(request, triggerTimeout());
-      else
-        queue.push(request);
+uint32_t tail() { return queueTail; }
+
+uint16_t free() { return uint16_t(QUEUE - (queueTail - queueNext)); }
+
+bool pending() {
+  if (queueNext != queueTail) return true;
+  for (const Record &r : records)
+    if (r.stage == Stage::Open || r.stage == Stage::Closed) return true;
+  return false;
+}
+
+void cancelQueued(Status status) {
+  uint32_t from, to;
+  {
+    Irq::Guard masked;
+    from = queueNext;
+    to = queueTail;
+    queueTail = from;
+  }
+  for (uint32_t id = from; id != to; id++)
+    report(id, queue[id % QUEUE].cameras, status);
+}
+
+void release(Status status) {
+  {
+    Irq::Guard masked;
+    writeTrigger(CAMERAS, LOW);
+    const uint64_t now = Global::now();
+    for (Record &r : records) {
+      if (r.stage == Stage::Open) r.released = now;
+      if (!inFlight(r)) continue;
+      r.status = status;
+      r.stage = Stage::Failed;
     }
   }
-  startQueued();
 }
 
-bool idle() {
-  if (!queue.empty()) return false;
-  for (const auto &state : states)
-    if (state.busy) return false;
-  return true;
+void resume(uint8_t cameras) {
+  Irq::Guard masked;
+  suspended = suspended & ~cameras;
 }
 
-void dropTriggers() {
-  // Preserve the active captures' release edges before the power-down delay.
-  for (auto &state : states)
-    if (state.busy) dropTrigger(state);
-  writeTrigger(SUPPORTED_CAMERAS, LOW);
+void service(uint64_t now) {
+  for (Record &r : records) {
+    const Stage stage = r.stage;
+    if (stage == Stage::Failed) {
+      report(r, r.status);
+      continue;
+    }
+    if (stage != Stage::Closed) continue;
+    const uint8_t cameras = r.cameras;
+    if ((r.risen & cameras) == cameras && (r.fallen & cameras) == cameras)
+      report(r, Status::Ok);
+    else if (now >= r.deadline)
+      report(r, Status::Timeout);
+  }
 }
 
-void cancelAll(Outcome reason) {
-  for (auto &state : states)
-    if (state.busy) finish(state, reason, true);
-  while (!queue.empty()) reject(queue.pop(), reason);
+void tick(uint64_t until) {
+  uint64_t now = Global::now();
+  for (unsigned k = 0; k < EDGES_PER_TICK; k++) {
+    uint64_t due = UINT64_MAX;
+    Record *closing = nullptr;
+    for (Record &r : records)
+      if (r.stage == Stage::Open && r.releaseAt < due) {
+        due = r.releaseAt;
+        closing = &r;
+      }
+    if (queueNext != queueTail) {
+      const uint64_t open = queue[queueNext % QUEUE].t_open;
+      if (open < due) {
+        due = open;
+        closing = nullptr;
+      }
+    }
+    if (due >= until) return;
+    if (due > now) {
+      spinUntil(due);
+      now = Global::now();
+    }
+    if (closing)
+      close(*closing, now);
+    else if (!open(now))
+      return;
+  }
+}
+
+void suspend(uint8_t cameras) { suspended = suspended | cameras; }
+
+void lateWrite(uint32_t us) {
+  const uint16_t late = us > UINT16_MAX ? UINT16_MAX : uint16_t(us);
+  for (Record &r : records)
+    if (inFlight(r) && late > r.maxLate) r.maxLate = late;
 }
 
 } // namespace Capture

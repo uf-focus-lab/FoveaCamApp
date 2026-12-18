@@ -52,10 +52,11 @@ public:
                   "Pin::write: Pin not configured as output");
     digitalWrite(number, val);
   }
-  inline void freq(float freq) const {
+  inline void freq(float filterHz) const {
     static_assert(Mode == OUTPUT || Mode == OUTPUT_OPENDRAIN,
                   "Pin::freq: Pin not configured as output");
-    analogWriteFrequency(number, freq * 60.0f); // Teensy uses 60x frequency
+    analogWriteFrequency(number,
+                         filterHz * Protocol::Limits::FCLK_PER_FILTER_HZ);
   }
   inline void tone(uint8_t duty_cycle = 128) const {
     static_assert(Mode == OUTPUT || Mode == OUTPUT_OPENDRAIN,
@@ -161,7 +162,7 @@ struct CameraPinout {
   }
 };
 
-// Index == Packet::Command camera bit order: 0 = C, 1 = L, 2 = R.
+// Index == Packet::CameraMask bit: 0 = C, 1 = L, 2 = R.
 //                 L3    L2    L0    L1
 constexpr CameraPinout camera[] = {
     {{16}, {18}, {17}, {19}}, // CAM0 - Center      (J_CAM0)
@@ -201,6 +202,11 @@ inline void padSetup() {
       IOMUXC_PAD_DSE(FCLK_PAD_DSE) | IOMUXC_PAD_SPEED(0);
 #endif
 }
+
+// Interrupt priorities (lower is more urgent): strobe edges preempt the
+// playback tick, which preempts USB and everything else at the default 128.
+constexpr uint8_t STROBE_PRIORITY = 16;
+constexpr uint8_t TICK_PRIORITY = 64;
 
 inline void init() {
   enable.init();

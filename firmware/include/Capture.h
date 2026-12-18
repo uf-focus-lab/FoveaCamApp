@@ -11,55 +11,43 @@
 
 #include "Refusal.h"
 
-// Triggered C/L/R captures. Host requests queue FIFO and run one at a time;
-// playback markers start immediately on any free camera set. Every capture
-// runs the same trigger/strobe state machine and latches per-camera edges;
-// the origin only selects where the result goes.
+// Timed camera triggers and their EXPOSURE reports.
+//
+// The loop queues triggers in id order (append or replace from `first_id`).
+// The playback tick raises and drops the trigger lines at their times, the
+// strobe interrupts latch each camera's exposure edges with the pose written
+// at that moment, and the loop reports every trigger once: Ok, Late, Timeout,
+// Cancelled or Disabled.
 //
 // Camera lines: `trigger` drives camera Line3; `strobe` reads camera Line2
-// (open-drain ExposureActive). Exposure start/finish are the strobe becoming
-// asserted/released at Board::STROBE_ACTIVE_LEVEL.
+// (open-drain ExposureActive) at Board::STROBE_ACTIVE_LEVEL while exposing.
 namespace Capture {
 
-using Packet::Command::Microseconds;
-
-enum class Origin : uint8_t { HOST, PERIODIC, VISIT };
-
-// A playback marker: the table id (or visit id), marker index and cycle.
-struct Marker {
-  uint32_t source;
-  uint8_t index;
-  uint32_t cycle;
-};
-
-// Queues a host capture. Refused while a playback owns the cameras.
-Outcome enqueue(Protocol::Sequence seq, const Packet::Command::Capture &request,
-                Packet::Command::CaptureAccepted &accepted);
-
-// Starts a marker capture now, or returns false when its cameras are busy.
-bool start(Origin origin, const Marker &marker, uint8_t cameras,
-           Microseconds pulse);
-
-struct VisitTrigger {
-  Marker marker;
-  uint8_t cameras;
-  Microseconds pulse;
-};
-enum class VisitStart { STARTED, BUSY, LATE };
-// Arm an equal-offset group as a unit with a common trigger timestamp.
-VisitStart startVisit(const VisitTrigger (&group)[2], uint8_t count,
-                      Packet::Command::Timestamp latest);
-
-bool camerasSupported(uint8_t cameras);
-
-// Attaches the strobe ISRs. Call once from setup(), after Board::init().
+// Attaches the strobe interrupts. Call once from setup(), after Board::init().
 void init();
-void tick();
-bool idle();
-// Lowers all trigger lines and records any active pulse release.
-void dropTriggers();
-// Ends every capture and queued request; host requests are refused with
-// `reason`, markers complete as CANCELLED.
-void cancelAll(Outcome reason);
+
+// Loop side.
+Outcome enqueue(const Packet::TriggersHeader &header, const uint8_t *items,
+                uint64_t now);
+uint32_t tail();
+uint16_t free();
+// Triggers queued or in flight.
+bool pending();
+// Drops queued triggers, reporting each with `status`.
+void cancelQueued(Protocol::Status status);
+// Drops every trigger line and ends the triggers in flight with `status`.
+void release(Protocol::Status status);
+// New segments arrived for these cameras' lanes.
+void resume(uint8_t cameras);
+// Reports finished triggers and strobe timeouts.
+void service(uint64_t now);
+
+// Playback tick side. Handles every trigger edge due before `until`, waiting
+// for the ones still ahead of the current time.
+void tick(uint64_t until);
+// A lane underran: its cameras' triggers fail as Cancelled until resume().
+void suspend(uint8_t cameras);
+// The longest DAC write delay seen by triggers in flight.
+void lateWrite(uint32_t us);
 
 } // namespace Capture

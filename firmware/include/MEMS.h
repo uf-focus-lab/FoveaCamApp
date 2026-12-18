@@ -21,10 +21,19 @@ typedef enum Device : uint8_t {
   ALL = 0b11,
 } Device;
 
-using Packet::Command::MirrorPosition;
+// The four channel codes of one mirror: x+, x-, y+, y-.
+struct Channels {
+  uint16_t ch[4];
+};
+
+// An axis pair driven at bias + d and bias - d.
+inline Channels channels(uint16_t bias, int16_t x, int16_t y) {
+  return {{uint16_t(bias + x), uint16_t(bias - x), uint16_t(bias + y),
+           uint16_t(bias - y)}};
+}
 
 // Full AD5664R init on both mirrors: RESET, internal reference on, all DAC
-// channels powered, software LDAC, then V_BIAS (Global::bias_voltage) on all
+// channels powered, software LDAC, then V_BIAS (Global::bias) on all
 // channels. "Broadcast" = the same word on both buses, in lockstep.
 void enable();
 // Park both mirrors at V_BIAS (all channels). Does NOT touch Board::enable or
@@ -32,7 +41,7 @@ void enable();
 void disable();
 // STAGE a position for one or both mirrors; nothing goes on the wire until
 // apply(). Restaging before apply() overwrites (latest wins).
-void set(Device device, const MirrorPosition &pos);
+void set(Device device, const Channels &pos);
 // Commit every staged position: per staged mirror 3x WRITE_IREG (channels A,
 // B, D) + 1x APPLY_IREG (channel C, write + update all), both buses in
 // lockstep, so all channels of both mirrors change on the same final SCLK

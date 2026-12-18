@@ -4,9 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-// PTY integration test for the real firmware serial service. The manual-clock
-// fw-trace, terminal-trajectory and rolling-trajectory tests cover playback
-// timing at exact MCU ticks.
+// PTY integration test: the firmware on fovea-fw-sim, paced to the wall
+// clock, over a real pty. The deterministic fw-* bench tests cover timing at
+// exact ticks; this covers the wire end to end.
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -216,14 +216,10 @@ template <typename T> static T payloadAs(const Protocol::RawPacket &packet) {
   return out;
 }
 
-namespace Cmd = Packet::Command;
-namespace Sys = Packet::System;
-namespace Cfg = Packet::Config;
 using namespace Protocol;
+using Protocol::Status;
 
-constexpr uint16_t BIAS = 30000;
-constexpr uint8_t STEREO = Cmd::CAM_L | Cmd::CAM_R;
-constexpr uint8_t ALL_CAMERAS = Cmd::CAM_C | STEREO;
+constexpr uint16_t TEST_BIAS = 30000;
 
 template <typename T>
 RawPacket setPacket(Property property, Sequence seq, const T &value) {
@@ -234,25 +230,29 @@ RawPacket setPacket(Property property, Sequence seq, const T &value) {
 
 RawPacket expect(Wire &wire, Method method, Property property, Sequence seq) {
   auto packet = wire.recv(5000, true);
+  while (Protocol::method(packet.validate()) == SYN &&
+         !(method == SYN && Protocol::property(packet.validate()) == property))
+    packet = wire.recv(5000, true);
   CHECK(packet.validate() == Protocol::header(method, property),
         "response header");
   CHECK(packet.header().sequence == seq, "response sequence");
   return packet;
 }
 
-std::string expectReject(Wire &wire, Property property, Sequence seq,
-                         RejectCode code) {
+void expectReject(Wire &wire, Property property, Sequence seq, Status code) {
   const auto reply = expect(wire, REJ, property, seq);
-  CHECK(reply.dataSize() > 1 && reply.data()[0] == uint8_t(code),
+  CHECK(reply.dataSize() >= 1 && reply.data()[0] == uint8_t(code),
         "typed reject");
-  return {reinterpret_cast<const char *>(reply.data() + 1),
-          reply.dataSize() - 1};
 }
 
-template <typename T> void set(Wire &wire, Property property, const T &value) {
+template <typename T> T set(Wire &wire, Property property, const T &value) {
   const auto seq = wire.next();
   wire.send(setPacket(property, seq, value));
-  (void)expect(wire, ACK, property, seq);
+  const auto reply = expect(wire, ACK, property, seq);
+  T out;
+  CHECK(reply.dataSize() == sizeof out, "echo size");
+  std::memcpy(&out, reply.data(), sizeof out);
+  return out;
 }
 
 template <typename T> T get(Wire &wire, Property property) {
@@ -261,137 +261,114 @@ template <typename T> T get(Wire &wire, Property property) {
   return payloadAs<T>(expect(wire, ACK, property, seq));
 }
 
-Cmd::MirrorPosition pose(int x, int y) {
-  return {{uint16_t(BIAS + x), uint16_t(BIAS - x), uint16_t(BIAS + y),
-           uint16_t(BIAS - y)}};
+template <class P, class Head, class Item>
+RawPacket arrayPacket(Property property, Sequence seq, const Head &head,
+                      const std::vector<Item> &items) {
+  RawPacket packet(SET, property, seq);
+  P::deflate(head, items.data(), packet);
+  return packet;
 }
 
-Sequence capture(Wire &wire, uint8_t cameras, uint32_t pulse,
-                 uint32_t settle = 0) {
+::Packet::EnableReply enable(Wire &wire, bool on) {
   const auto seq = wire.next();
-  wire.send(
-      setPacket(CMD_CAPTURE, seq, Cmd::Capture{{}, cameras, pulse, settle}));
-  return seq;
+  wire.send(setPacket(ENABLE, seq, ::Packet::Enable{{}, uint8_t(on), 0}));
+  return payloadAs<::Packet::EnableReply>(expect(wire, ACK, ENABLE, seq));
 }
 
 void wireChecks(Sim &sim, Wire &wire) {
-  const auto version = get<Sys::Version>(wire, SYS_VERSION);
-  CHECK(version.major == 3 && version.minor == 4 && version.patch == 0,
-        "exact v3 handshake");
-  CHECK(get<Cfg::Bias>(wire, CFG_BIAS).voltage == Limits::NEUTRAL_BIAS,
-        "safe boot bias");
-  CHECK(get<Sys::State>(wire, SYS_STATE).enabled == 0, "boot disabled");
-  set(wire, CFG_LOG, Cfg::Log{{}, Cfg::Log::OFF});
+  const auto version = get<::Packet::Version>(wire, VERSION);
+  CHECK(version.major == 4 && version.minor == 0 && version.patch == 0,
+        "exact v4 handshake");
+  auto state = get<::Packet::State>(wire, STATE);
+  CHECK(!state.enabled && state.bias == Limits::NEUTRAL_BIAS &&
+            state.store_revision == 0,
+        "safe boot state");
+  set(wire, LOG_LEVEL, ::Packet::LogLevel{{}, ::Packet::LogLevel::OFF});
 
+  for (auto property : {STORE, BIND, Property(0x0D)}) {
+    const auto seq = wire.next();
+    wire.send({GET, property, seq});
+    expectReject(wire, property, seq, Status::Unknown);
+  }
   auto seq = wire.next();
-  wire.send({GET, Property(0x0b), seq});
-  expectReject(wire, Property(0x0b), seq, RejectCode::Unknown);
-  seq = wire.next();
-  wire.send(setPacket(SYS_TIMESTAMP, seq, Sys::Timestamp{{}, 0}));
-  expectReject(wire, SYS_TIMESTAMP, seq, RejectCode::Unknown);
-  seq = wire.next();
-  wire.send(setPacket(SYS_VERSION, seq, uint8_t(0)));
-  expectReject(wire, SYS_VERSION, seq, RejectCode::Unknown);
-  seq = wire.next();
-  RawPacket badRead(GET, SYS_STATE, seq);
+  RawPacket badRead(GET, STATE, seq);
   badRead.setData("X", 1);
   wire.send(std::move(badRead));
-  expectReject(wire, SYS_STATE, seq, RejectCode::Malformed);
+  expectReject(wire, STATE, seq, Status::Malformed);
 
-  set(wire, CFG_BIAS, Cfg::Bias{{}, BIAS});
-  set(wire, CFG_LPF, Cfg::LPF{{}, Limits::LPF_HZ});
+  CHECK(set(wire, BIAS, ::Packet::Bias{{}, TEST_BIAS}).bias == TEST_BIAS, "bias echo");
   seq = wire.next();
-  wire.send(setPacket(CFG_LPF, seq, Cfg::LPF{{}, 250}));
-  expectReject(wire, CFG_LPF, seq, RejectCode::Range);
-  seq = wire.next();
-  wire.send(setPacket(CMD_POSE, seq, Cmd::Pose{{}, pose(0, 0), pose(0, 0)}));
-  expectReject(wire, CMD_POSE, seq, RejectCode::Disabled);
+  wire.send(setPacket(BIAS, seq, ::Packet::Bias{{}, 65000}));
+  expectReject(wire, BIAS, seq, Status::Range);
 
-  sim.ctl("strobe C 150 400");
-  const auto offCapture = capture(wire, Cmd::CAM_C, 1000);
-  CHECK(payloadAs<Cmd::CaptureAccepted>(
-            expect(wire, ACK, CMD_CAPTURE, offCapture))
-                .queue_position == 0,
-        "capture queued while disabled");
-  const auto selfTest =
-      payloadAs<Cmd::CaptureResult>(expect(wire, FIN, CMD_CAPTURE, offCapture));
-  CHECK(selfTest.t_trigger < selfTest.t_exposure && selfTest.frame_id == 1,
-        "disabled capture strobe");
+  get<::Packet::State>(wire, STATE);
+  seq = wire.next();
+  wire.send(arrayPacket<::Packet::Segments>(
+      SEGMENTS, seq, ::Packet::SegmentsHeader{0, 1, 0, 1'000'000'000},
+      std::vector<::Packet::Segment>{{1000, 0, 0, 0, 0, 0, 0}}));
+  expectReject(wire, SEGMENTS, seq, Status::Disabled);
 
   sim.pump();
   const auto start = sim.lines.size();
-  set(wire, SYS_ENABLE, Sys::Enable{{}, 1});
-  auto line = start;
-  for (const char *word : {"280001", "380001", "20000F", "300000", "1F7530"})
-    line = sim.indexOf(std::string("dac cs=LR ") + word, line) + 1;
-  line = sim.indexOf("pwm pin=10 duty=128", line);
-  sim.indexOf("pin 6 1", line);
+  const auto reply = enable(wire, true);
+  CHECK(reply.enabled == 1, "enabled");
+  sim.indexOf("pin 6 1", start);
   seq = wire.next();
-  wire.send(setPacket(CFG_BIAS, seq, Cfg::Bias{{}, BIAS}));
-  expectReject(wire, CFG_BIAS, seq, RejectCode::Busy);
+  wire.send(setPacket(BIAS, seq, ::Packet::Bias{{}, TEST_BIAS}));
+  expectReject(wire, BIAS, seq, Status::Busy);
 
-  const auto left = pose(400, -500), right = pose(-600, 700);
-  set(wire, CMD_POSE, Cmd::Pose{{}, left, right});
+  // A 20 ms move and back on L; a stereo exposure in the middle of it.
+  sim.ctl("strobe L 100 600");
+  sim.ctl("strobe R 150 650");
+  state = get<::Packet::State>(wire, STATE);
+  const uint64_t t0 = state.now + 50'000;
+  const std::vector<::Packet::Segment> path = {
+      {10'000, 0, 0, 1000, 500, 1000, 500},
+      {10'000, 1000, 500, 0, 0, 0, 0}};
   seq = wire.next();
-  wire.send(setPacket(CMD_POSE, seq, Cmd::Pose{{}, {}, right}));
-  expectReject(wire, CMD_POSE, seq, RejectCode::Range);
-  seq = capture(wire, 0, 1000);
-  expectReject(wire, CMD_CAPTURE, seq, RejectCode::Malformed);
-  seq = capture(wire, STEREO, 0);
-  expectReject(wire, CMD_CAPTURE, seq, RejectCode::Range);
-
-  wire.send(setPacket(CMD_POSE, 0, Cmd::Pose{{}, pose(0, 0), pose(0, 0)}));
-  wire.send(setPacket(CMD_POSE, 0, Cmd::Pose{{}, left, right}));
-  CHECK(wire.silent(10), "sequence-zero pose writes are silent");
-  sim.ctl("strobe L 450 1200");
-  sim.ctl("strobe R 600 1400");
-  seq = capture(wire, ALL_CAMERAS, 2400);
-  expect(wire, ACK, CMD_CAPTURE, seq);
-  auto frame =
-      payloadAs<Cmd::CaptureResult>(expect(wire, FIN, CMD_CAPTURE, seq));
-  CHECK(frame.t_trigger < frame.t_exposure && frame.frame_id == 2 &&
-            std::memcmp(&frame.left, &left, sizeof(left)) == 0 &&
-            std::memcmp(&frame.right, &right, sizeof(right)) == 0,
-        "capture sequence, timestamps and committed voltages");
-
-  sim.ctl("polarity L high");
-  seq = capture(wire, Cmd::CAM_L, 2000);
-  expect(wire, ACK, CMD_CAPTURE, seq);
-  CHECK(
-      expectReject(wire, CMD_CAPTURE, seq, RejectCode::Timeout).find("stuck") !=
-          std::string::npos,
-      "wrong strobe polarity diagnostic");
-  sim.ctl("polarity L low");
-
+  wire.send(arrayPacket<::Packet::Segments>(
+      SEGMENTS, seq, ::Packet::SegmentsHeader{0, 2, 0, t0}, path));
+  const auto ack =
+      payloadAs<::Packet::SegmentsAck>(expect(wire, ACK, SEGMENTS, seq));
+  CHECK(ack.tail_seq == 2 && ack.playing_seq == 0, "segments queued");
+  seq = wire.next();
+  wire.send(arrayPacket<::Packet::Triggers>(
+      TRIGGERS, seq, ::Packet::TriggersHeader{1, 0},
+      std::vector<::Packet::Trigger>{
+          {t0 + 5000, 300, uint8_t(::Packet::CAM_L | ::Packet::CAM_R)}}));
+  const auto tack =
+      payloadAs<::Packet::TriggersAck>(expect(wire, ACK, TRIGGERS, seq));
+  CHECK(tack.tail_id == 1, "trigger queued");
+  const auto exposure =
+      payloadAs<::Packet::Exposure>(expect(wire, SYN, EXPOSURE, 0));
+  CHECK(exposure.id == 0 && exposure.status == uint8_t(Status::Ok) &&
+            exposure.t_trigger >= t0 + 5000 &&
+            exposure.t_trigger <= t0 + 5000 + Limits::TRIGGER_TOLERANCE_US,
+        "exposure fired on time");
+  CHECK(exposure.eyes[0].strobe_rise >= exposure.t_trigger + 100 &&
+            exposure.eyes[1].strobe_rise >= exposure.t_trigger + 150 &&
+            exposure.eyes[0].x_rise > 0 && exposure.eyes[0].seq_at_rise == 0,
+        "exposure latched the moving pose");
   sim.ctl("strobe L off");
   sim.ctl("strobe R off");
-  seq = capture(wire, STEREO, 250000);
-  expect(wire, ACK, CMD_CAPTURE, seq);
-  uint16_t queries[8];
-  for (auto &query : queries) {
-    query = wire.next();
-    wire.send({GET, SYS_TIMESTAMP, query});
-  }
-  uint64_t last = 0;
-  for (const auto query : queries) {
-    const auto now =
-        payloadAs<Sys::Timestamp>(expect(wire, ACK, SYS_TIMESTAMP, query))
-            .microseconds;
-    CHECK(now >= last, "pipelined timestamps during active capture");
-    last = now;
-  }
-  const auto disable = wire.next();
+  while (get<::Packet::State>(wire, STATE).now < t0 + 25'000)
+    ::usleep(2000);
+  state = get<::Packet::State>(wire, STATE);
+  CHECK(state.lanes[0].playing_seq == 2 && state.lanes[0].flags == 0,
+        "path played to the end");
+
+  const auto halted = wire.next();
+  wire.send({SET, HALT, halted});
+  expect(wire, ACK, HALT, halted);
+
   const auto beforeDisable = sim.lines.size();
-  wire.send(setPacket(SYS_ENABLE, disable, Sys::Enable{{}, 0}));
-  expectReject(wire, CMD_CAPTURE, seq, RejectCode::Disabled);
-  expect(wire, ACK, SYS_ENABLE, disable);
+  CHECK(enable(wire, false).enabled == 0, "disabled");
   const auto rail = sim.indexOf("pin 6 0", beforeDisable);
-  const auto bias = sim.indexOf("dac cs=LR 1F7530", rail);
-  sim.indexOf("pwm pin=10 duty=0", bias);
-  const auto disabled = get<Sys::State>(wire, SYS_STATE);
-  CHECK(!disabled.enabled && disabled.owner == Sys::POSE && !disabled.run &&
-            disabled.lastDisarm == Sys::HOST,
-        "disarm state after acknowledgement");
+  sim.indexOf("pwm pin=10 duty=0", rail);
+  state = get<::Packet::State>(wire, STATE);
+  CHECK(!state.enabled &&
+            state.disarm == uint8_t(::Packet::Disarm::Host),
+        "host disarm recorded");
 }
 
 int main() {
@@ -407,25 +384,14 @@ int main() {
     CHECK(::tcgetattr(wire.fd, &tty) == 0, "read terminal mode");
     ::cfmakeraw(&tty);
     CHECK(::tcsetattr(wire.fd, TCSANOW, &tty) == 0, "set raw terminal mode");
-
     wireChecks(sim, wire);
-    const auto beforeEnable = sim.lines.size();
-    set(wire, SYS_ENABLE, Sys::Enable{{}, 1});
-    const auto lastEnable = sim.indexOf("pin 6 1", beforeEnable);
-    const auto seq = wire.next();
-    wire.send(setPacket(SYS_RESET, seq, Sys::Reset{{}, Sys::Reset::REBOOT}));
-    const auto reboot = payloadAs<Sys::State>(expect(wire, SYN, SYS_STATE, 0));
-    CHECK(!reboot.enabled && reboot.lastDisarm == Sys::REBOOT,
-          "disarmed before reboot");
-    expect(wire, ACK, SYS_RESET, seq);
-    const auto off = sim.indexOf("pin 6 0", lastEnable);
-    sim.indexOf("reboot", off);
+    sim.ctl("quit");
     int status;
     CHECK(::waitpid(sim.pid, &status, 0) == sim.pid, "wait for simulator");
     sim.pid = -1;
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "simulator exit");
-    std::puts(
-        "Protocol 3 PTY, typed replies, power sequencing and pipelining: OK");
+    std::puts("protocol 4 over a pty: handshake, refusals, segments, "
+              "exposure, halt, power sequencing: OK");
     rc = 0;
   } catch (const std::exception &e) {
     std::fprintf(stderr, "%s\n", e.what());

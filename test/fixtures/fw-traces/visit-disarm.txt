@@ -1,9 +1,0 @@
-t=10 enable on
-t=1200 visit kind=0 visit=1 status=0 pose=[29490,29490,29490,29490][29490,29490,29490,29490]
-t=1700 pin L 1
-t=1700 pin R 1
-t=1810 pin L 0
-t=1810 pin R 0
-t=1810 enable off
-t=2810 visit kind=4 visit=1 status=6 marker=0 frame=21 trigger=1700 release=1810 L=0/0 R=0/0 pose=[29490,29490,29490,29490][29490,29490,29490,29490]
-t=2810 visit kind=2 visit=1 status=6 pose=[29490,29490,29490,29490][29490,29490,29490,29490]

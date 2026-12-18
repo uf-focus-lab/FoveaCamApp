@@ -7,16 +7,16 @@
 
 #include <Protocol/Protocol.h>
 
-// Why a request was refused: the wire code and a human-readable reason.
+// Why a request was refused: the wire status and a human-readable reason.
 // Operations return nullptr on success.
 struct Refusal {
-  Protocol::RejectCode code;
+  Protocol::Status code;
   const char *text;
 };
 using Outcome = const Refusal *;
 
 #define REFUSE(CODE, TEXT)                                                     \
   ([]() -> Outcome {                                                           \
-    static constexpr Refusal refusal{Protocol::RejectCode::CODE, TEXT};        \
+    static constexpr Refusal refusal{Protocol::Status::CODE, TEXT};            \
     return &refusal;                                                           \
   }())

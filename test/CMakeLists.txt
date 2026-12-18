@@ -21,52 +21,43 @@ include_directories(${PROJECT_HOME}/../lib/)
 file(GLOB SHARED_LIB_SRCS ${PROJECT_HOME}/../lib/**/*.cpp)
 add_library(fovea_shared STATIC ${SHARED_LIB_SRCS})
 
-# The firmware translation units, compiled once for the host behind the HAL
-# shim in fw-sim/shim. FOVEA_HOST_SIM gates the few host seams; PlatformIO
-# never defines it.
+# The wire protocol alone, so the firmware build never depends on the other
+# shared libraries.
+file(GLOB PROTOCOL_SRCS ${PROJECT_HOME}/../lib/Protocol/*.cpp)
+add_library(fovea_protocol STATIC ${PROTOCOL_SRCS})
+
+# The firmware translation units, compiled for the host behind the HAL shim in
+# fw-sim/shim on a simulated clock. FOVEA_HOST_SIM gates the few host seams;
+# PlatformIO never defines it.
 set(FW_DIR ${PROJECT_HOME}/../firmware)
-set(FIRMWARE_HOST_SOURCES
-  ${PROJECT_HOME}/fw-sim/hal.cpp
-  ${FW_DIR}/src/Firmware.cpp
-  ${FW_DIR}/src/Protocol.cpp
-  ${FW_DIR}/src/Dac.cpp
-  ${FW_DIR}/src/Safety.cpp
-  ${FW_DIR}/src/Capture.cpp
-  ${FW_DIR}/src/Visit.cpp
-  ${FW_DIR}/src/Trajectory.cpp
-  ${FW_DIR}/src/TrajectoryTiming.cpp
-  ${FW_DIR}/src/Global.cpp
-  ${FW_DIR}/src/MEMS.cpp
+file(GLOB FIRMWARE_SRCS ${FW_DIR}/src/*.cpp)
+add_library(firmware_host STATIC ${PROJECT_HOME}/fw-sim/hal.cpp ${FIRMWARE_SRCS})
+target_include_directories(firmware_host BEFORE PUBLIC
+  ${PROJECT_HOME}/fw-sim/shim
+  ${FW_DIR}/include
 )
+target_compile_definitions(firmware_host PUBLIC FOVEA_HOST_SIM)
+target_compile_options(firmware_host PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
+target_link_libraries(firmware_host PUBLIC fovea_protocol)
 
-function(add_firmware_host NAME)
-  add_library(${NAME} STATIC ${FIRMWARE_HOST_SOURCES})
-  target_include_directories(${NAME} BEFORE PUBLIC
-    ${PROJECT_HOME}/fw-sim/shim
-    ${FW_DIR}/include
-  )
-  target_compile_definitions(${NAME} PUBLIC FOVEA_HOST_SIM ${ARGN})
-  # The simulated SPI transfers must finish within a 40 µs tick in paced tests.
-  target_compile_options(${NAME} PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
-  target_link_libraries(${NAME} PUBLIC fovea_shared)
-endfunction()
+# The in-process bench every firmware test drives the firmware with.
+add_library(firmware_bench STATIC ${PROJECT_HOME}/fw-sim/bench.cpp)
+target_link_libraries(firmware_bench PUBLIC firmware_host)
 
-add_firmware_host(firmware_host)
-add_firmware_host(firmware_host_timing FOVEA_TRAJECTORY_TIMING)
-
-# One executable per test file. Tests listed in FIRMWARE_TESTS link the host
-# firmware; the rest link only the shared library.
+# One executable per test file. fw-*.cpp and paired-commit-boundary run the
+# firmware; serial-service needs only its headers; the rest link the shared
+# libraries.
 file(GLOB TEST_SRCS ${PROJECT_HOME}/*.cpp)
 list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
-set(FIRMWARE_TESTS paired-commit-state paired-commit-boundary cubic-trajectory
-  terminal-trajectory rolling-trajectory trajectory-timing fw-trace)
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
-  if(TEST_NAME STREQUAL "foreground-trajectory")
-    target_link_libraries(${TEST_NAME} PRIVATE firmware_host_timing)
-  elseif(TEST_NAME IN_LIST FIRMWARE_TESTS)
+  if(TEST_NAME MATCHES "^fw-" AND NOT TEST_NAME STREQUAL "fw-sim-check")
+    target_link_libraries(${TEST_NAME} PRIVATE firmware_bench)
+  elseif(TEST_NAME STREQUAL "paired-commit-boundary" OR TEST_NAME STREQUAL "serial-service")
     target_link_libraries(${TEST_NAME} PRIVATE firmware_host)
+  elseif(TEST_NAME STREQUAL "fw-sim-check" OR TEST_NAME STREQUAL "cobs")
+    target_link_libraries(${TEST_NAME} PRIVATE fovea_protocol)
   else()
     target_link_libraries(${TEST_NAME} PRIVATE fovea_shared)
   endif()
@@ -75,8 +66,8 @@ endforeach()
 set_tests_properties(fw-sim-check PROPERTIES
   ENVIRONMENT FOVEA_FW_SIM_EXECUTABLE=$<TARGET_FILE:fovea-fw-sim>)
 
-# fovea-fw-sim: the real firmware (setup and the Firmware service loop) on a
-# pty, with a stdin control channel for strobe injection. See fw-sim/main.cpp.
+# fovea-fw-sim: the real firmware on a pty, paced to the wall clock, with a
+# stdin control channel for strobe injection. See fw-sim/main.cpp.
 add_executable(fovea-fw-sim ${PROJECT_HOME}/fw-sim/main.cpp)
 target_link_libraries(fovea-fw-sim PRIVATE firmware_host)
 add_dependencies(fw-sim-check fovea-fw-sim)

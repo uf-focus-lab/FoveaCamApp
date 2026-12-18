@@ -4,118 +4,177 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 #include <Arduino.h>
+#include <IntervalTimer.h>
 
 #include <Protocol/Packet.h>
 #include <Protocol/Protocol.h>
 
 #include "Board.h"
 #include "Capture.h"
-#include "Dac.h"
 #include "Firmware.h"
 #include "Global.h"
+#include "Guard.h"
+#include "Irq.h"
+#include "Motion.h"
 #include "Safety.h"
 #include "SerialService.h"
-#include "Trajectory.h"
-#include "Visit.h"
+
+namespace {
+
+namespace L = Protocol::Limits;
+
+IntervalTimer timer;
+
+// Tick-owned.
+bool ticking = false;
+uint64_t nominal = 0;
+uint64_t lastSample = 0;
+
+// Maxima since the last STATE read.
+volatile uint32_t maxLoopGap = 0, tickJitter = 0, maxLateWrite = 0;
+uint64_t lastLoop = 0;
+
+void raise(volatile uint32_t &counter, uint64_t value) {
+  const uint32_t v = value > UINT32_MAX ? UINT32_MAX : uint32_t(value);
+  if (v > counter) counter = v;
+}
+
+void handle(const Protocol::RawPacket &packet);
+
+} // namespace
 
 void setup() {
   Serial.begin(115200);
   // No SPI.begin(): the MEMS DAC buses are bit-banged GPIO (MEMS.cpp), and
   // LPSPI4 would claim pins 11/12 (MOSI2/SCLK2) and 13 (a camera line).
   Board::init();
-  Board::fclk.freq(Protocol::Limits::LPF_HZ);
+  Board::fclk.freq(L::BASELINE_FILTER_HZ);
   Capture::init();
-}
-
-namespace {
-void handle(const Protocol::RawPacket &packet);
+  timer.priority(Board::TICK_PRIORITY);
+  timer.begin(Firmware::tick, L::TICK_US);
 }
 
 void Firmware::tick() {
-  Safety::tick();
-  Dac::tick();
-  Trajectory::tick();
-  if (Dac::refusedWrite()) Safety::tick();
-  Capture::tick();
+  const uint64_t now = Global::now();
+  uint64_t due = now;
+  if (!ticking) {
+    ticking = true;
+    nominal = lastSample = now;
+  } else {
+    due = nominal + L::TICK_US;
+    nominal = due;
+    if (now >= nominal + L::TICK_US)
+      nominal += (now - nominal) / L::TICK_US * L::TICK_US;
+    else if (now + L::TICK_US / 2 < nominal)
+      nominal = now;
+  }
+  const uint64_t lateness = now >= due ? now - due : 0;
+  raise(tickJitter, now >= due ? lateness : due - now);
+  const bool late = lateness > L::TICK_TOLERANCE_US;
+  if (late)
+    Safety::fault(Packet::FaultKind::LateTick, Packet::NO_LANE, 0,
+                  int32_t(lateness));
+  if (Safety::armed()) {
+    if (late) Motion::brake(nominal);
+    Dac::Pair next;
+    uint32_t seq[Packet::LANES];
+    Motion::sample(nominal, next, seq);
+    const auto verdict =
+        Guard::admit(next, uint32_t(nominal - lastSample), seq);
+    if (verdict != Guard::Verdict::Admitted) Motion::brake(nominal);
+    if (verdict == Guard::Verdict::Range)
+      Safety::request(Packet::Disarm::Fault);
+    const uint64_t delay = Global::now() - nominal;
+    raise(maxLateWrite, delay);
+    Capture::lateWrite(uint32_t(delay > UINT32_MAX ? UINT32_MAX : delay));
+  }
+  lastSample = nominal;
+  Capture::tick(nominal + L::TICK_US - TRIGGER_SPIN_MARGIN_US);
 }
 
-bool Firmware::busy() { return Trajectory::running() || !Capture::idle(); }
+void Firmware::receive(Protocol::RawPacket &&packet) { handle(packet); }
 
-bool Firmware::receive(Protocol::RawPacket &&raw) {
-  const uint32_t began = TrajectoryTiming::cycles();
-  const bool passive = SerialService::passiveQuery(raw);
-  handle(raw);
-  TrajectoryTiming::packetHandled(began);
-  return passive || Visit::reserved();
+Packet::State Firmware::state(bool resetCounters) {
+  Packet::State s{};
+  const auto profile = Safety::profile();
+  s.enabled = Safety::enabled();
+  s.disarm = uint8_t(Safety::lastDisarm());
+  s.bias = Global::bias;
+  s.now = Global::now();
+  s.profile = uint8_t(profile.profile);
+  s.grant = uint8_t(profile.grant);
+  for (uint8_t lane = 0; lane < Packet::LANES; lane++)
+    s.lanes[lane] = Motion::status(lane);
+  s.triggers_free = Capture::free();
+  Irq::Guard masked;
+  s.max_loop_gap_us = maxLoopGap;
+  s.tick_jitter_us = tickJitter;
+  s.max_late_write_us = maxLateWrite;
+  if (resetCounters) maxLoopGap = tickJitter = maxLateWrite = 0;
+  return s;
 }
 
 void loop() {
-  Global::time.update();
-  Firmware::tick();
-  SerialService::receive(
-      Serial, COBS::rx,
-      [](auto packet) {
-        return Firmware::receive(Protocol::RawPacket(std::move(packet)));
-      },
-      SerialService::BOUNDED && Firmware::busy());
-  TrajectoryTiming::serviceReport();
+  const uint64_t now = Global::now();
+  if (lastLoop) raise(maxLoopGap, now - lastLoop);
+  lastLoop = now;
+  SerialService::receive(Serial, COBS::rx, [](auto bytes) {
+    Firmware::receive(Protocol::RawPacket(std::move(bytes)));
+  });
+  Motion::service();
+  const uint64_t after = Global::now();
+  Capture::service(after);
+  Safety::service(after);
 }
 
 namespace {
 
-using Protocol::RejectCode;
+using Protocol::Status;
 
-template <class PacketType> void get(const Protocol::RawPacket &packet) {
+template <class P> void get(const Protocol::RawPacket &packet) {
   const auto seq = packet.header().sequence;
   if (packet.dataSize() != 0)
-    return PacketType::reject(seq, RejectCode::Malformed,
-                              "GET takes no payload");
-  PacketType::GET(seq);
+    return P::reject(seq, Status::Malformed, "GET takes no payload");
+  P::GET(seq);
 }
 
-template <class PacketType> void set(const Protocol::RawPacket &packet) {
+template <class P> void set(const Protocol::RawPacket &packet) {
   const auto seq = packet.header().sequence;
-  if (!PacketType::validate(packet))
-    return PacketType::reject(seq, RejectCode::Malformed,
-                              "Invalid payload size");
-  PacketType::SET(seq, PacketType::inflate(packet));
+  if (!P::validate(packet))
+    return P::reject(seq, Status::Malformed, "Invalid payload size");
+  P::SET(seq, P::inflate(packet));
 }
 
-#define CASE_GET(P)                                                            \
-  case Protocol::header(Protocol::GET, Packet::P::PROPERTY):                   \
-    return get<Packet::P>(packet)
+template <class P> void setEmpty(const Protocol::RawPacket &packet) {
+  const auto seq = packet.header().sequence;
+  if (!P::validate(packet))
+    return P::reject(seq, Status::Malformed, "SET takes no payload");
+  P::SET(seq);
+}
 
-#define CASE_SET(P)                                                            \
-  case Protocol::header(Protocol::SET, Packet::P::PROPERTY):                   \
-    return set<Packet::P>(packet)
+#define CASE(METHOD, P, HANDLER)                                               \
+  case Protocol::header(Protocol::METHOD, Packet::P::PROPERTY):                \
+    return HANDLER<Packet::P::Prototype>(packet)
 
 void handle(const Protocol::RawPacket &packet) {
   if (packet.size() < sizeof(Protocol::Header)) return;
   const auto &header = packet.header();
   switch (packet.validate()) {
-    CASE_GET(System::Info);
-    CASE_GET(System::Version);
-    CASE_SET(System::Reset);
-    CASE_GET(System::Enable);
-    CASE_SET(System::Enable);
-    CASE_GET(System::State);
-    CASE_GET(System::Timestamp);
-    CASE_GET(Config::Log);
-    CASE_SET(Config::Log);
-    CASE_GET(Config::LPF);
-    CASE_SET(Config::LPF);
-    CASE_GET(Config::Bias);
-    CASE_SET(Config::Bias);
-    CASE_SET(Command::Pose);
-    CASE_SET(Command::Capture);
-    CASE_SET(Command::Trajectory);
+    CASE(GET, Version, get);
+    CASE(GET, State, get);
+    CASE(SET, Enable, set);
+    CASE(SET, Bias, set);
+    CASE(SET, LogLevel, set);
+    CASE(SET, Segments, set);
+    CASE(SET, Triggers, set);
+    CASE(SET, Halt, setEmpty);
   case Protocol::INVALID:
     return Protocol::reject(header.sequence, Protocol::property(header.header),
-                            RejectCode::Malformed,
+                            Status::Malformed,
                             "Invalid packet checksum or header");
   default:
     return Protocol::reject(header.sequence, Protocol::property(header.header),
-                            RejectCode::Unknown, "Unknown packet type");
+                            Status::Unknown, "Unknown packet type");
   }
 }
 

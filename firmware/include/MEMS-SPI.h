@@ -91,7 +91,7 @@ typedef enum CH : uint8_t {
   ALL = 0b111,
 } CH;
 
-// MirrorPosition.ch[i] -> DAC channel. The D/C swap is intentional (driver
+// Channels.ch[i] -> DAC channel. The D/C swap is intentional (driver
 // board wiring) and must not be "fixed".
 static constexpr CH ch[] = {CH::A, CH::B, CH::D, CH::C};
 

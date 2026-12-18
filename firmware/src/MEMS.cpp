@@ -10,6 +10,7 @@
 
 #include "Board.h"
 #include "Global.h"
+#include "Irq.h"
 #include "MEMS-SPI.h"
 #include "MEMS.h"
 
@@ -76,28 +77,10 @@ constexpr size_t MAX_EDGES = MAX_FRAMES * EDGES_PER_FRAME;
 constexpr uint32_t IRQ_WINDOW_CYCLES = 8;
 
 // Precomputed toggle masks for one burst. Static (not stack): the driver is
-// only ever called from loop() context and is not reentrant.
+// not reentrant. The playback tick drives it while the mirrors are armed and
+// the loop only while they are not.
 uint32_t edges[LANES][MAX_EDGES];
 
-#ifdef FOVEA_HOST_SIM
-// Host: the shim's recursive-mutex pair (excludes injected strobe "ISRs").
-inline uint32_t irqSave() {
-  noInterrupts();
-  return 0;
-}
-inline void irqRestore(uint32_t) { interrupts(); }
-#else
-// Save/restore PRIMASK rather than __disable_irq()/__enable_irq(), so a caller
-// that already runs with interrupts masked stays masked.
-inline uint32_t irqSave() {
-  uint32_t primask;
-  asm volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
-  return primask;
-}
-inline void irqRestore(uint32_t primask) {
-  asm volatile("msr primask, %0" ::"r"(primask) : "memory");
-}
-#endif
 
 void setup() {
   for (unsigned i = 0; i < LANES; i++) {
@@ -140,7 +123,6 @@ uint32_t *encode(uint32_t *e, const Lane &l, const uint32_t *words, size_t n) {
 
 void burst(const uint32_t *left, const uint32_t *right, size_t n,
            AppliedHook applied, void *context) {
-  const uint32_t prepareBegan = TrajectoryTiming::cycles();
   const uint32_t *src[LANES] = {left, right};
   const size_t count = n * EDGES_PER_FRAME;
   for (unsigned i = 0; i < LANES; i++) {
@@ -151,7 +133,6 @@ void burst(const uint32_t *left, const uint32_t *right, size_t n,
         edges[i][k] = 0; // idle lane: toggling nothing is a no-op store
   }
 
-  const uint32_t prepareDone = TrajectoryTiming::cycles();
 
   // Edge spacing from the LIVE CPU clock (F_CPU_ACTUAL follows
   // set_arm_clock()): ceil, so the clock is never faster than SCLK_HZ, and
@@ -197,7 +178,7 @@ void burst(const uint32_t *left, const uint32_t *right, size_t n,
     // the edge time up to a fixed pipeline offset (no ISR can slip in
     // between), and both lanes' edges land within a few cycles of each other
     // — which is what makes the final APPLY_IREG edge shared.
-    const uint32_t irq = irqSave();
+    const uint32_t irq = Irq::save();
     uint32_t now;
     while (static_cast<int32_t>((now = ARM_DWT_CYCCNT) - t) < 0) {
     }
@@ -212,12 +193,10 @@ void burst(const uint32_t *left, const uint32_t *right, size_t n,
 #endif
       applied(context);
     }
-    irqRestore(irq);
+    Irq::restore(irq);
     if (now - t > slack)
       t = now - slack; // late: re-anchor, never compress past the slack
   }
-  TrajectoryTiming::busBurst(prepareDone - prepareBegan,
-                             TrajectoryTiming::cycles() - prepareDone);
 }
 
 } // namespace
@@ -256,7 +235,7 @@ inline void broadcast(const uint32_t *words, size_t n) {
   Bus::transmit(words, words, n);
 }
 
-MirrorPosition staged[Bus::LANES];
+Channels staged[Bus::LANES];
 uint8_t stagedMask = Device::NONE;
 
 } // namespace
@@ -277,7 +256,7 @@ void enable() {
       // 0x300000 ENABLE SOFTWARE LDAC
       frame(CMD::LDAC_SETUP, CH::NONE, 0),
       // Set V_BIAS to Neutral (all channels, write + update)
-      frame(CMD::WRITE_UPDATE_DAC, CH::ALL, Global::bias_voltage),
+      frame(CMD::WRITE_UPDATE_DAC, CH::ALL, Global::bias),
   };
   broadcast(init, sizeof(init) / sizeof(init[0]));
   // Any staged-but-unapplied target predates the RESET; drop it.
@@ -288,12 +267,12 @@ void disable() {
   INFO("MEMS Disable");
   // Set V_BIAS to Neutral (all channels, write + update)
   const uint32_t bias =
-      frame(CMD::WRITE_UPDATE_DAC, CH::ALL, Global::bias_voltage);
+      frame(CMD::WRITE_UPDATE_DAC, CH::ALL, Global::bias);
   broadcast(&bias, 1);
   stagedMask = Device::NONE;
 }
 
-void set(Device device, const MirrorPosition &pos) {
+void set(Device device, const Channels &pos) {
   for (unsigned i = 0; i < Bus::LANES; i++)
     if (device & (1u << i))
       staged[i] = pos;

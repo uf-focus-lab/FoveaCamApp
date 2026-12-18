@@ -1,0 +1,315 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// SEGMENTS on the simulated firmware: arrival checks, playback against an
+// independent evaluator, replacement at every queue position, underrun while
+// moving and at rest, and HALT.
+#include <cstdio>
+
+#include "fw-sim/bench.h"
+#include "fw-sim/path.h"
+
+using namespace Bench;
+using Packet::Segment;
+
+namespace {
+
+constexpr uint64_t TICK0 = 1000 + L::TICK_US; // first tick after boot
+
+uint64_t tickOf(uint64_t writeAt) {
+  return TICK0 + (writeAt - TICK0) / L::TICK_US * L::TICK_US;
+}
+
+Status append(uint8_t lane, uint32_t first, uint64_t start,
+              const Segments &items) {
+  return status(segments(lane, first, start, items));
+}
+
+Packet::LaneStatus lane(uint8_t index) { return state().lanes[index]; }
+
+// `f` moved to start from where `lane` holds now.
+Path::Function fromHeld(Path::Function f, uint8_t index) {
+  const auto held = output(index);
+  return [=](double t, Path::Point &p, Path::Point &v) {
+    f(t, p, v);
+    p.x += held.x;
+    p.y += held.y;
+  };
+}
+
+// Every DAC write of `lane` since `from` matches the queue at its tick.
+void matches(const Path::Queue &q, uint8_t index, size_t from, double tol) {
+  size_t checked = 0;
+  for (size_t i = from; i < writes.size(); i++) {
+    if (writes[i].lane != index) continue;
+    const auto expect = q.at(tickOf(writes[i].at));
+    const double ex = std::fabs(writes[i].d.x - expect.x);
+    const double ey = std::fabs(writes[i].d.y - expect.y);
+    if (ex > tol || ey > tol) {
+      std::fprintf(stderr, "write at %llu: (%d,%d) expected (%.1f,%.1f)\n",
+                   (unsigned long long)writes[i].at, writes[i].d.x,
+                   writes[i].d.y, expect.x, expect.y);
+      CHECK(false);
+    }
+    checked++;
+  }
+  CHECK(checked > 0);
+}
+
+// No step between two consecutive writes of a lane exceeds the guard limit.
+void bounded(size_t from) {
+  Dac::Point last[2] = {output(0), output(1)};
+  bool seen[2] = {false, false};
+  for (size_t i = from; i < writes.size(); i++) {
+    auto &w = writes[i];
+    if (seen[w.lane]) {
+      CHECK(std::abs(w.d.x - last[w.lane].x) <= int(L::STEP_PER_TICK_D));
+      CHECK(std::abs(w.d.y - last[w.lane].y) <= int(L::STEP_PER_TICK_D));
+    }
+    seen[w.lane] = true;
+    last[w.lane] = w.d;
+  }
+}
+
+void arrival() {
+  CHECK(status(segments(0, 0, now() + 1000, {hold({0, 0}, 100)})) ==
+        Status::Disabled);
+  enable(true);
+  const auto s = lane(0);
+  CHECK(s.playing_seq == 0 && s.tail_seq == 0 && s.free == L::LANE_SEGMENTS);
+
+  const uint64_t t = now() + 5000;
+  CHECK(append(2, 0, t, {hold({0, 0}, 100)}) == Status::Malformed);
+  CHECK(append(0, 1, t, {hold({0, 0}, 100)}) == Status::Gap);
+  CHECK(append(0, 0, now() + 100, {hold({0, 0}, 100)}) == Status::Late);
+  CHECK(append(0, 0, t, {hold({0, 0}, 0)}) == Status::Malformed);
+  CHECK(append(0, 0, t, {hold({0, L::D_MAX + 1}, 100)}) == Status::Range);
+  CHECK(append(0, 0, t, {hold({-L::D_MAX - 1, 0}, 100)}) == Status::Range);
+  CHECK(append(0, 0, t, {{2000, 1000, 0, 1000, 0, 1000, 0}}) == Status::Slew);
+  CHECK(append(0, 0, t, {{300, 0, 0, 100, 0, 100, 0}}) ==
+        Status::Acceleration);
+  CHECK(append(0, 0, t, {{300, 0, 10, 0, 20, 0, 30}}) == Status::Join);
+  // A later segment of a packet joins its predecessor.
+  CHECK(append(0, 0, t,
+               {{3000, 0, 0, 1000, 0, 1000, 0}, {300, 1010, 0, 1020, 0, 1030, 0}}) ==
+        Status::Join);
+  // Wrong sizes and counts never reach the lane.
+  Packet::SegmentsHeader head{0, 0, 0, t};
+  CHECK(status(await(send(Protocol::SET, Protocol::SEGMENTS, &head,
+                          sizeof head))) == Status::Malformed);
+  std::vector<uint8_t> bytes(sizeof head + sizeof(Segment) + 1);
+  head.count = 1;
+  std::memcpy(bytes.data(), &head, sizeof head);
+  CHECK(status(await(send(Protocol::SET, Protocol::SEGMENTS, bytes.data(),
+                          bytes.size()))) == Status::Malformed);
+  const auto after = lane(0);
+  CHECK(after.playing_seq == 0 && after.tail_seq == 0);
+  CHECK(pushes(Protocol::FAULT).empty());
+  std::puts("arrival checks: OK");
+}
+
+void playback() {
+  const size_t from = writes.size();
+  Path::Queue q;
+  q.start = now() + 2000;
+  q.segments = {{3000, 0, 0, 1000, -500, 1000, -500},
+                hold({1000, -500}, 1000),
+                {3000, 1000, -500, 0, 0, 0, 0}};
+  const auto ack = as<Packet::SegmentsAck>(segments(0, 0, q.start, q.segments));
+  CHECK(ack.lane == 0 && ack.playing_seq == 0 && ack.tail_seq == 3 &&
+        ack.free == L::LANE_SEGMENTS - 3);
+  run(q.end() - now() + 500);
+  matches(q, 0, from, 1.0);
+  bounded(from);
+  CHECK(output(0) == (Dac::Point{0, 0}));
+  CHECK(output(1) == (Dac::Point{0, 0}));
+  // Both mirrors are written in every paired update.
+  for (size_t i = from; i + 1 < writes.size(); i += 2)
+    CHECK(writes[i].lane == 0 && writes[i + 1].lane == 1 &&
+          writes[i].at == writes[i + 1].at);
+  const auto s = lane(0);
+  CHECK(s.playing_seq == 3 && s.tail_seq == 3 && s.flags == 0);
+  CHECK(pushes(Protocol::FAULT).empty());
+  std::puts("playback matches the queued cubics, paired writes: OK");
+}
+
+void gaps() {
+  // Idle lane: first_seq below tail is history.
+  CHECK(append(0, 2, now() + 1000, {hold({0, 0}, 100)}) == Status::Late);
+  const uint64_t t = now() + 2000;
+  CHECK(append(0, 3, t, {hold({0, 0}, 5000)}) == Status::Ok);
+  CHECK(append(0, 4, t + 4999, {hold({0, 0}, 100)}) == Status::Gap);
+  CHECK(append(0, 4, t + 5001, {hold({0, 0}, 100)}) == Status::Gap);
+  CHECK(append(0, 5, t + 5000, {hold({0, 0}, 100)}) == Status::Gap);
+  CHECK(append(0, 4, t + 5000, {hold({0, 0}, 100)}) == Status::Ok);
+  run(t + 5200 - now());
+  std::puts("sequence and time gaps: OK");
+}
+
+void full() {
+  auto s = lane(1);
+  uint32_t seq = s.tail_seq;
+  uint64_t t = now() + 10'000;
+  Segments packet(L::SEGMENTS_PER_PACKET, hold({0, 0}, 50'000));
+  for (unsigned i = 0; i < L::LANE_SEGMENTS / L::SEGMENTS_PER_PACKET; i++) {
+    CHECK(append(1, seq, t, packet) == Status::Ok);
+    seq += L::SEGMENTS_PER_PACKET;
+    t += uint64_t(L::SEGMENTS_PER_PACKET) * 50'000;
+  }
+  CHECK(lane(1).free == 0);
+  CHECK(append(1, seq, t, {hold({0, 0}, 100)}) == Status::Full);
+  CHECK(status(halt()) == Status::Ok);
+  s = lane(1);
+  CHECK(s.playing_seq == s.tail_seq && s.free == L::LANE_SEGMENTS);
+  std::puts("full ring and HALT of a waiting lane: OK");
+}
+
+// A queue of the swing path, then a replacement spliced at `position`
+// segments after the one playing (0 = the next one).
+void replaceAt(unsigned position) {
+  constexpr uint16_t T = 2000;
+  constexpr unsigned N = 10;
+  const auto held = output(0);
+  const auto f = fromHeld(Path::swing(2000, N * T), 0);
+  const uint32_t first = lane(0).tail_seq;
+  Path::Queue q;
+  q.p0 = {double(held.x), double(held.y)};
+  q.start = now() + 1000;
+  q.segments = Path::cut(f, 0, N, T);
+  CHECK(append(0, first, q.start, q.segments) == Status::Ok);
+  // Into segment 3; replace from 4 + position.
+  run(q.start + 3 * T + T / 2 - now());
+  CHECK(lane(0).playing_seq == first + 3);
+  const unsigned keep = 4 + position;
+  const double ts = keep * double(T);
+  auto g = [&](double t, Path::Point &p, Path::Point &v) {
+    f(t, p, v);
+    const double w = 2 * M_PI / 4000, B = 300, u = t - ts;
+    p.y += B * (1 - std::cos(w * u));
+    v.y += B * w * std::sin(w * u);
+  };
+  const auto more = Path::cut(g, ts, N - keep, T);
+  const size_t from = writes.size();
+  CHECK(append(0, first + keep, q.start + uint64_t(ts), more) == Status::Ok);
+  q.replace(keep, more);
+  run(q.end() - now() + 300);
+  matches(q, 0, from, 1.0);
+  bounded(from);
+  const auto s = lane(0);
+  CHECK(s.playing_seq == first + N && s.tail_seq == first + N);
+}
+
+void replacement() {
+  for (unsigned position = 0; position < 6; position++) replaceAt(position);
+  // Appending at the tail is the same operation.
+  constexpr uint16_t T = 2000;
+  const auto f = fromHeld(Path::swing(1500, 6 * T), 0);
+  const uint32_t first = lane(0).tail_seq;
+  const uint64_t start = now() + 1000;
+  const auto all = Path::cut(f, 0, 6, T);
+  CHECK(append(0, first, start, Segments(all.begin(), all.begin() + 3)) ==
+        Status::Ok);
+  run(start + T - now());
+  CHECK(append(0, first + 3, start + 3 * T,
+               Segments(all.begin() + 3, all.end())) == Status::Ok);
+  // The playing segment, and a splice inside the lead, are refused.
+  CHECK(append(0, first + 1, start + T, Segments(all.begin() + 1, all.end())) ==
+        Status::Late);
+  run(start + 2 * T - 150 - now());
+  CHECK(lane(0).playing_seq == first + 1);
+  CHECK(append(0, first + 2, start + 2 * T,
+               Segments(all.begin() + 2, all.end())) == Status::Late);
+  run(start + 6 * T - now() + 300);
+  CHECK(lane(0).playing_seq == first + 6);
+  CHECK(pushes(Protocol::FAULT).empty());
+  std::puts("replacement at every queue position, refused inside the lead: OK");
+}
+
+void underrun() {
+  constexpr uint16_t T = 2000;
+  // Half a swing period: ends at the far end at rest. Silent.
+  const auto held0 = output(0);
+  auto f = fromHeld(Path::swing(2000, 8 * T), 0);
+  uint32_t first = lane(0).tail_seq;
+  uint64_t start = now() + 1000;
+  CHECK(append(0, first, start, Path::cut(f, 0, 4, T)) == Status::Ok);
+  run(start + 4 * T - now() + 2000);
+  CHECK(pushes(Protocol::FAULT).empty());
+  CHECK(output(0) == (Dac::Point{int16_t(held0.x + 4000),
+                                 int16_t(held0.y - 2000)}));
+  // A quarter period further ends moving at full speed.
+  first = lane(0).tail_seq;
+  start = now() + 1000;
+  const auto quarter = Path::cut(f, 4 * T, 2, T);
+  CHECK(append(0, first, start, quarter) == Status::Ok);
+  const size_t from = writes.size();
+  run(start + 2 * T - now() + 100);
+  auto s = lane(0);
+  CHECK(s.flags & Packet::LANE_BRAKING);
+  CHECK(append(0, s.tail_seq, now() + 1000, {hold({0, 0}, 100)}) ==
+        Status::Busy);
+  run(5000);
+  s = lane(0);
+  CHECK(s.flags == 0 && s.playing_seq == s.tail_seq &&
+        s.tail_seq == first + 2);
+  bounded(from);
+  // The brake stays within the acceleration cap: the per-tick velocity
+  // change is at most the cap over one tick, plus rounding.
+  std::vector<double> xs;
+  for (size_t i = from; i < writes.size(); i++)
+    if (writes[i].lane == 0 && writes[i].at > start + 2 * T) xs.push_back(writes[i].d.x);
+  CHECK(xs.size() > 10);
+  const double cap = L::ACCELERATION_D_PER_MS2 / 1e6 * L::TICK_US * L::TICK_US;
+  for (size_t i = 2; i < xs.size(); i++)
+    CHECK(std::fabs(xs[i] - 2 * xs[i - 1] + xs[i - 2]) <= cap + 2);
+  const auto faults = pushes(Protocol::FAULT);
+  CHECK(faults.size() == 1);
+  const auto fault = as<Packet::Fault>(faults[0].packet);
+  CHECK(fault.kind == uint8_t(Packet::FaultKind::Underrun) && fault.lane == 0 &&
+        fault.count == 1 && fault.seq == first + 1 && fault.at == start + 2 * T);
+  CHECK(fault.value < -700 && fault.value > -850); // d/ms, moving back
+  // The lane accepts a new path from its held pose once at rest.
+  const auto held = output(0);
+  CHECK(append(0, s.tail_seq, now() + 1000, {hold(held, 1000)}) == Status::Ok);
+  run(3000);
+  std::puts("underrun at rest silent, moving brakes with one fault: OK");
+}
+
+void halting() {
+  constexpr uint16_t T = 2000;
+  const auto g = fromHeld(Path::swing(2000, 10 * T), 0);
+  const uint32_t first = lane(0).tail_seq;
+  const uint64_t start = now() + 1000;
+  CHECK(append(0, first, start, Path::cut(g, 0, 10, T)) == Status::Ok);
+  run(start + 2 * T + 700 - now());
+  const size_t from = writes.size();
+  const auto ack = as<Packet::HaltAck>(halt());
+  CHECK(ack.tail_seq[0] == first + 2);
+  auto s = lane(0);
+  CHECK(s.playing_seq == first + 2 && s.tail_seq == first + 2);
+  CHECK(s.flags & Packet::LANE_BRAKING);
+  run(5000);
+  bounded(from);
+  s = lane(0);
+  CHECK(s.flags == 0 && s.free == L::LANE_SEGMENTS);
+  CHECK(pushes(Protocol::FAULT).empty());
+  std::puts("HALT brakes and drops the queue: OK");
+}
+
+} // namespace
+
+int main() {
+  boot();
+  const auto version = as<Packet::Version>(await(get(Protocol::VERSION)));
+  CHECK(version.major == 4 && version.minor == 0 && version.patch == 0);
+  arrival();
+  playback();
+  gaps();
+  full();
+  replacement();
+  underrun();
+  halting();
+}

@@ -34,8 +34,9 @@ HostGpioReg *portClearRegister(unsigned pin);
 HostGpioReg *portToggleRegister(unsigned pin);
 uint32_t digitalPinToBitMask(unsigned pin);
 
-// ARM DWT cycle counter: advances a fixed step per read on the host, so the
-// driver's busy-wait edge schedule terminates without burning wall time.
+// ARM DWT cycle counter: every read advances the simulated clock by a few
+// cycles at F_CPU, so busy-waits take simulated time and interrupts that fall
+// due meanwhile run between the reads.
 uint32_t hostCycleCount();
 #define ARM_DWT_CYCCNT (hostCycleCount())
 

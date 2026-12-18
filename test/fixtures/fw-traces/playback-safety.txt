@@ -1,7 +1,0 @@
-t=10 enable on
-t=210 reject CMD_TRAJECTORY Uniform sample outside the voltage envelope
-t=220 dac L=[33990,24990,26990,31990] R=[29490,29490,29490,29490]
-t=3000250 enable off
-t=3000250 dac L=[29490,29490,29490,29490] R=[29490,29490,29490,29490]
-t=3000250 scan id=0 marker=-1 cycle=0 status=3 frame=0 trigger=3000250 exposure=0 L=[0,0,0,0] R=[0,0,0,0]
-t=3000250 disarm reason=4 enabled=0 owner=0 run=0

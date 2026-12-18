@@ -5,19 +5,25 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <Protocol/Packet.h>
 #include <Protocol/Protocol.h>
 
 void setup();
 void loop();
 
-// The firmware service loop in pieces, so the host simulator runs the exact
-// code the MCU runs: loop() = time update, tick(), serial receive into
-// receive(), timing report.
 namespace Firmware {
+
+// Spin-waits for trigger edges end this long before the next tick is due.
+constexpr uint32_t TRIGGER_SPIN_MARGIN_US = 5;
+
+// The playback tick, run by the tick timer every Limits::TICK_US at
+// Board::TICK_PRIORITY: evaluates both lanes at the tick's nominal time,
+// passes them through Guard::admit and fires the triggers due before the
+// next tick.
 void tick();
-// True while playback or a capture needs a bounded serial pass.
-bool busy();
-// Handles one decoded packet; returns true when the serial pass may keep
-// draining (a passive query, or a visit run that needs every packet).
-bool receive(Protocol::RawPacket &&packet);
+// Handles one decoded packet.
+void receive(Protocol::RawPacket &&packet);
+// STATE, optionally resetting the loop and tick maxima it reports.
+Packet::State state(bool resetCounters);
+
 } // namespace Firmware

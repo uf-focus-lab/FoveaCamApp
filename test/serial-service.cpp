@@ -1,71 +1,111 @@
-#include "../firmware/include/SerialService.h"
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// One bounded receive pass: at most BYTES_PER_PASS bytes and
+// PACKETS_PER_PASS packets, a partial frame survives between passes, and
+// malformed input never hides the next good frame.
 #include <COBS/RX.h>
 #include <COBS/TX.h>
-#include <cassert>
-#include <iostream>
+#include <cstdio>
+#include <cstdlib>
 #include <vector>
 
+#include "../firmware/include/SerialService.h"
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__,    \
+                   #cond);                                                     \
+      std::exit(1);                                                            \
+    }                                                                          \
+  } while (0)
+
+using SerialService::BYTES_PER_PASS;
+using SerialService::PACKETS_PER_PASS;
+using Bytes = std::vector<uint8_t>;
+
 struct Input {
-  std::vector<uint8_t> bytes;
+  Bytes bytes;
   size_t cursor = 0;
-  int available() { return bytes.size() - cursor; }
+  int available() { return int(bytes.size() - cursor); }
   int read() { return cursor < bytes.size() ? bytes[cursor++] : -1; }
 };
-void append(Input &in, const std::vector<uint8_t> &payload) {
+
+void append(Input &in, const Bytes &payload) {
   COBS::TX tx;
-  assert(tx.encode(payload));
+  CHECK(tx.encode(payload));
   in.bytes.insert(in.bytes.end(), tx.data(), tx.data() + tx.size());
 }
+
 int main() {
+  // Maximum frames: one pass never takes more than the byte budget, and a
+  // frame split across passes arrives whole.
+  Bytes large(COBS::MaxPacketSize);
+  for (size_t i = 0; i < large.size(); ++i) large[i] = uint8_t(i);
   Input in;
-  // Maximum supported COBS payload, with zeros inside and no delimiter lost
-  // across four foreground passes. Subsequent small packets share the batch.
-  std::vector<uint8_t> large(COBS::MaxPacketSize);
-  for (size_t i=0;i<large.size();++i) large[i]=i;
-  append(in,large);append(in,{4,0,8});append(in,{9,8,7});
+  for (int i = 0; i < 4; i++) append(in, large);
+  append(in, {4, 0, 8});
   COBS::RX rx;
-  std::vector<std::vector<uint8_t>> received;
-  size_t passes=0;
-  while(in.available()) {
-    const auto work=SerialService::receive<true>(in,rx,[&](auto packet){received.push_back(packet);return true;});
-    assert(work.bytes<=64&&work.packets<=1);++passes;
-    // This is where playback/capture service runs; partial COBS state remains.
-    if(passes<4) assert(received.empty());
+  std::vector<Bytes> received;
+  unsigned passes = 0;
+  while (in.available()) {
+    const auto work = SerialService::receive(
+        in, rx, [&](Bytes packet) { received.push_back(std::move(packet)); });
+    CHECK(work.bytes <= BYTES_PER_PASS && work.packets <= PACKETS_PER_PASS);
+    CHECK(work.bytes == BYTES_PER_PASS || !in.available() ||
+          work.packets == PACKETS_PER_PASS);
+    ++passes;
   }
-  assert(passes==6&&received.size()==3&&received[0]==large);
-  assert((received[1]==std::vector<uint8_t>{4,0,8}));
-  assert((received[2]==std::vector<uint8_t>{9,8,7}));
-  // The A/B reference preserves the exact original snapshot-drain behavior.
-  Input baseline;append(baseline,large);append(baseline,{4,0,8});
-  COBS::RX old;
-  const auto drained=SerialService::receive<false>(baseline,old,[](auto){return true;});
-  assert(drained.bytes==baseline.bytes.size()&&drained.packets==2);
-  Input idle;append(idle,large);append(idle,{4,0,8});COBS::RX idleDecoder;
-  const auto idleWork=SerialService::receive<true>(idle,idleDecoder,[](auto){return true;},false);
-  assert(idleWork.bytes==idle.bytes.size()&&idleWork.packets==2);
-  // Corrupted/incomplete encoded bytes recover via the existing decoder; the
-  // budget must neither flush partial input nor hide the following good frame.
-  Input noisy;noisy.bytes={5,12,0,0};append(noisy,{2,3,4});
-  COBS::RX decoder;unsigned good=0;
-  while(noisy.available())SerialService::receive<true>(noisy,decoder,[&](auto p){assert((p==std::vector<uint8_t>{2,3,4}));++good;return true;});
-  assert(good==1);
-  // A state-changing suffix drains the same original availability snapshot,
-  // even after a fragmented maximum-size command. A leading passive query
-  // still yields, and bytes arriving during a handler never extend the drain.
-  Input batch;append(batch,{1,2,3,4});append(batch,large);append(batch,{5,6,7,8});
-  COBS::RX mixed;unsigned writes=0;
-  auto first=SerialService::receive<true>(batch,mixed,[&](auto){return true;});
-  assert(first.packets==1&&first.bytes==6);
-  while(batch.available()){
-    const auto work=SerialService::receive<true>(batch,mixed,[&](auto packet){++writes;if(writes==1)append(batch,{9,9,9,9});return false;});
-    if(work.packets){assert(work.packets==2);break;}
-  }
-  assert(writes==2&&batch.available()==6); // newly arrived packet deferred
-  const auto last=SerialService::receive<true>(batch,mixed,[](auto){return true;});assert(last.packets==1);
-  for(auto property:{Protocol::SYS_INFO,Protocol::SYS_VERSION,Protocol::SYS_ENABLE,Protocol::SYS_TIMESTAMP,Protocol::CFG_LOG,Protocol::CFG_LPF,Protocol::CFG_BIAS}){
-    Protocol::RawPacket query(Protocol::GET,property,1);query.finalize();assert(SerialService::passiveQuery(query));
-  }
-  Protocol::RawPacket capture(Protocol::SET,Protocol::CMD_CAPTURE,1);capture.finalize();assert(!SerialService::passiveQuery(capture));
-  Protocol::RawPacket mutation(Protocol::SET,Protocol::SYS_ENABLE,1);mutation.finalize();assert(!SerialService::passiveQuery(mutation));
-  std::cout<<"bounded RX partial/max frames, one handler, baseline and malformed recovery: OK\n";
+  CHECK(passes == (in.bytes.size() + BYTES_PER_PASS - 1) / BYTES_PER_PASS);
+  CHECK(received.size() == 5);
+  for (int i = 0; i < 4; i++) CHECK(received[i] == large);
+  CHECK((received[4] == Bytes{4, 0, 8}));
+  std::puts("byte budget, frames split across passes: OK");
+
+  // Small frames: the packet budget ends the pass, the rest waits.
+  Input many;
+  for (uint8_t i = 1; i <= 10; i++) append(many, {i, i});
+  COBS::RX small;
+  received.clear();
+  auto work = SerialService::receive(
+      many, small, [&](Bytes packet) { received.push_back(std::move(packet)); });
+  CHECK(work.packets == PACKETS_PER_PASS && received.size() == PACKETS_PER_PASS);
+  CHECK(work.bytes == PACKETS_PER_PASS * 4);
+  while (many.available())
+    SerialService::receive(many, small, [&](Bytes packet) {
+      received.push_back(std::move(packet));
+    });
+  CHECK(received.size() == 10);
+  for (uint8_t i = 1; i <= 10; i++) CHECK((received[i - 1] == Bytes{i, i}));
+  std::puts("packet budget, nothing dropped: OK");
+
+  // Garbage and a truncated frame recover on the next delimiter.
+  Input noisy;
+  noisy.bytes = {5, 12, 0, 0, 7, 1, 2};
+  noisy.bytes.push_back(0);
+  append(noisy, {2, 3, 4});
+  COBS::RX decoder;
+  unsigned good = 0;
+  while (noisy.available())
+    SerialService::receive(noisy, decoder, [&](Bytes packet) {
+      CHECK((packet == Bytes{2, 3, 4}));
+      ++good;
+    });
+  CHECK(good == 1);
+  std::puts("malformed input recovers: OK");
+
+  // Bytes arriving during a handler wait for a later pass if the budget ends.
+  Input live;
+  for (int i = 0; i < 4; i++) append(live, {9, 9});
+  COBS::RX liveDecoder;
+  unsigned handled = 0;
+  work = SerialService::receive(live, liveDecoder, [&](Bytes) {
+    if (++handled == 1) append(live, {7, 7});
+  });
+  CHECK(work.packets == PACKETS_PER_PASS && live.available() == 4);
+  std::puts("no unbounded drain: OK");
 }

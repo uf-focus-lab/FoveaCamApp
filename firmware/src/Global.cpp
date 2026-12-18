@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 #include <Protocol/Packet.h>
 
-#include "Board.h"
 #include "Global.h"
+#include "Irq.h"
 #include "Safety.h"
 
 namespace COBS {
@@ -18,29 +18,27 @@ TX tx;
 
 namespace Global {
 
-// Wide (uint64) counter, narrow (uint32, matching micros()'s own return type)
-// anchor: update()'s elapsed-since-anchor subtraction stays a uint32
-// wraparound-correct delta;
-// only the accumulating counter is widened, so wrap handling stays entirely
-// here (never leaks into Protocol::Timestamp math on the host or firmware
-// side).
-Time<micros, uint64_t> time;
+namespace {
+Time<micros, uint64_t> clock;
+} // namespace
 
-bool system_enabled = false;
+uint64_t now() {
+  Irq::Guard masked;
+  return clock.now();
+}
 
-using Packet::Config::Log;
-Log::Level log_level = Log::INFO;
+Packet::LogLevel::Level log_level = Packet::LogLevel::INFO;
 
-uint16_t bias_voltage = Protocol::Limits::NEUTRAL_BIAS;
+uint16_t bias = Protocol::Limits::NEUTRAL_BIAS;
 
 } // namespace Global
 
 char log_buffer[COBS::MaxPacketSize];
 
-// Unrecoverable: cut the driver rail and the trigger lines, then repeat the
-// message. No LED: pin 13 is a camera line on the V0.1 board.
+// Unrecoverable: cut the driver rail and the trigger lines at once, then
+// repeat the message. No LED: pin 13 is a camera line on the V0.1 board.
 void crash(std::string err) {
-  Safety::disarm(Safety::Reason::CRASH);
+  Safety::crash();
   while (true) {
     Serial.println(err.c_str());
     delay(1000);
