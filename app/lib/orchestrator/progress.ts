@@ -55,3 +55,9 @@ export function withStepState(
 ): ProgressItem[] {
   return items.map((it) => (it.id === id ? { ...it, state } : { ...it }));
 }
+
+/** How a step is drawn. A session error while the list is still up means
+ *  spin-up stopped at the active step: it shows as failed, not in progress. */
+export function displayedStepState(item: ProgressItem, failed: boolean): ProgressState | "failed" {
+  return failed && item.state === "active" ? "failed" : item.state;
+}

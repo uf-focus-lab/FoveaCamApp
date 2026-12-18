@@ -13,9 +13,9 @@ You may find the full license in project root directory.
   reveals the partially-loaded app underneath) and renders the step list.
 -->
 <script setup lang="ts">
-import type { ProgressItem } from "@lib/orchestrator/progress";
+import { displayedStepState, type ProgressItem } from "@lib/orchestrator/progress";
 
-defineProps<{ items: ProgressItem[] }>();
+defineProps<{ items: ProgressItem[]; failed?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 </script>
 
@@ -27,9 +27,14 @@ const emit = defineEmits<{ close: [] }>();
       &times;
     </button>
     <ul class="steps">
-      <li v-for="item in items" :key="item.id" :class="['step', item.state]">
+      <li
+        v-for="item in items"
+        :key="item.id"
+        :class="['step', displayedStepState(item, failed ?? false)]"
+      >
         <span class="bullet" aria-hidden="true">
-          <span v-if="item.state === 'active'" class="spinner" />
+          <template v-if="displayedStepState(item, failed ?? false) === 'failed'">&#10005;</template>
+          <span v-else-if="item.state === 'active'" class="spinner" />
           <template v-else-if="item.state === 'done'">&#10003;</template>
           <template v-else>&#9203;</template>
         </span>
@@ -105,6 +110,10 @@ const emit = defineEmits<{ close: [] }>();
 
   &.done {
     color: var(--ok);
+  }
+
+  &.failed {
+    color: var(--danger-text);
   }
 }
 

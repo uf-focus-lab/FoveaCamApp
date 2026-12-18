@@ -15,7 +15,7 @@ import {
   topic,
   type SessionStatus,
 } from "@lib/orchestrator/protocol";
-import type { ProgressItem } from "@lib/orchestrator/progress";
+import { displayedStepState, type ProgressItem } from "@lib/orchestrator/progress";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
 const contract = defineContract({
@@ -176,5 +176,17 @@ describe("orchestrator spin-up progress monitor", () => {
       { id: "a", label: "Step A", state: "active" },
       { id: "b", label: "Step B", state: "pending" },
     ]);
+  });
+});
+
+describe("displayedStepState", () => {
+  const step = (state: ProgressItem["state"]): ProgressItem => ({ id: "lease", label: "Leasing cameras", state });
+  it("draws the active step as failed once the session reports an error", () => {
+    expect(displayedStepState(step("active"), true)).toBe("failed");
+    expect(displayedStepState(step("done"), true)).toBe("done");
+    expect(displayedStepState(step("pending"), true)).toBe("pending");
+  });
+  it("leaves every step as published while there is no error", () => {
+    expect(displayedStepState(step("active"), false)).toBe("active");
   });
 });

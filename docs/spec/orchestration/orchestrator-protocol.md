@@ -91,6 +91,9 @@ generically — no typed contract per app. Renderer-safe and Vue-free on purpose
 (no import of runtime.ts / protocol.ts) so `SessionStatus` in protocol.ts can reference
 `ProgressItem` without an import cycle.
 
+A failing activation leaves the list frozen and reports through `fail()`. While the session
+has an error, the overlay draws the frozen active step as failed instead of in progress.
+
 ## PID-override contract fragment {#pid-override-contract}
 
 Source: `app/lib/orchestrator/pid-override-contract.ts`
