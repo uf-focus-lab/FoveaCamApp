@@ -20,6 +20,17 @@ double phase(double t, uint64_t anchor, uint32_t period) {
   return local < 0 ? local + period : local;
 }
 
+// The shaping stage between a periodic shape and the steering map: the
+// identity.
+Vec2 shaping(Vec2 offset) { return offset; }
+
+Vec2 shapeOffset(const Shape &shape, double phase) { return shaping(shape.offset(phase)); }
+
+Vec2 rotated(Vec2 p, double rad) {
+  const double c = std::cos(rad), s = std::sin(rad);
+  return {c * p.x - s * p.y, s * p.x + c * p.y};
+}
+
 bool shaped(const Reference &r) {
   return r.shape.kind != Shape::Kind::None &&
          r.target.kind != Target::Kind::Code &&
@@ -43,11 +54,24 @@ void Lane::reset(Point16 held, uint64_t t_us, uint32_t next_seq) {
 }
 
 Vec2 Lane::reference(const Reference &r, double t) const {
-  const Target &target = r.target;
-  const Vec2 offset = shaped(r)
-                          ? r.shape.offset(phase(t, r.phase_anchor_us,
-                                                 r.shape.period()))
-                          : Vec2{};
+  return point(r.target,
+               shaped(r) ? shapeOffset(r.shape, phase(t, r.phase_anchor_us,
+                                                      r.shape.period()))
+                         : Vec2{},
+               t);
+}
+
+Vec2 Lane::approach(const Reference &r, double t, double land) const {
+  if (!shaped(r) || r.shape.kind != Shape::Kind::Raster || t >= land ||
+      r.shape.raster.blank_us + r.shape.raster.flyback_us == 0)
+    return reference(r, t);
+  const double local = phase(land, r.phase_anchor_us, r.shape.period());
+  const Vec2 from = r.shape.offset(local);
+  const Vec2 row = from + (r.shape.offset(local + 1) - from) * (t - land);
+  return point(r.target, shaping(row), t);
+}
+
+Vec2 Lane::point(const Target &target, Vec2 offset, double t) const {
   const auto toD = [&](Vec2 angle) { return voltsToD(config_.model.volts(angle)); };
   switch (target.kind) {
   case Target::Kind::Code:
@@ -66,12 +90,13 @@ Vec2 Lane::reference(const Reference &r, double t) const {
   return {};
 }
 
-Vec2 Lane::referenceRate(const Reference &ref, double t) const {
+Vec2 Lane::approachRate(const Reference &ref, double t, double land) const {
   struct {
     const Lane *lane;
     const Reference &ref;
-    Vec2 at(double t) const { return lane->reference(ref, t); }
-  } path{this, ref};
+    double land;
+    Vec2 at(double t) const { return lane->approach(ref, t, land); }
+  } path{this, ref, land};
   return detail::rate(path, t, 1);
 }
 
@@ -86,7 +111,7 @@ Vec2 Lane::decay(const Piece &p, double t) const {
 }
 
 Vec2 Lane::value(const Piece &p, double t) const {
-  return reference(p.ref, t) + decay(p, t);
+  return approach(p.ref, t, double(p.begin_us) + p.transfer_us) + decay(p, t);
 }
 
 size_t Lane::active(double t) const {
@@ -98,51 +123,73 @@ size_t Lane::active(double t) const {
 
 uint32_t Lane::transferTime(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v,
                     bool smooth) const {
-  const Vec2 e0 = x - reference(ref, double(begin));
-  const Vec2 ev0 = v - referenceRate(ref, double(begin));
-  if (peak(e0) < 0.25 && peak(ev0) < 1e-4)
+  const Vec2 settled = x - reference(ref, double(begin));
+  if (peak(settled) < 0.25 && peak(v - approachRate(ref, double(begin), 0)) < 1e-4)
     return 0;
   const Limits &l = config_.limits;
-  const auto feasible = [&](uint32_t T) {
+  // `alone` judges the decay by itself; otherwise the whole path may also
+  // use what the reference itself uses, up to the turn margin.
+  const auto feasible = [&](uint32_t nominal, bool alone) {
+    const uint32_t T = onRow(ref, begin, nominal);
+    const double land = double(begin) + T;
+    const Vec2 ev0 = v - approachRate(ref, double(begin), land);
     Piece p{begin, ref, true, T, smooth};
-    p.e0 = e0;
+    p.e0 = x - approach(ref, double(begin), land);
     p.ev0 = ev0;
     p.progress = smooth ? Transfer{} : Transfer::of(T, config_.ramp_us);
     const int n = int(std::ceil(T / std::min(T / 64.0, 250.0)));
     const double h = double(T) / n, t0 = double(begin);
-    double slew = 0, accel = 0, refSlew = 0, refAccel = 0, extent = 0;
+    double slew = 0, accel = 0, ownSlew = 0, ownAccel = 0, extent = 0;
     Vec2 a = value(p, t0), b = value(p, t0 + h);
-    Vec2 ra = reference(ref, t0), rb = reference(ref, t0 + h);
+    Vec2 da = decay(p, t0), db = decay(p, t0 + h);
+    double refSlew = 0, refAccel = 0;
+    Vec2 ra = a - da, rb = b - db;
     for (int i = 1; i <= n; i++) {
       const double t = t0 + (i + 1) * h;
-      const Vec2 c = value(p, t), rc = reference(ref, t);
+      const Vec2 c = value(p, t), dc = decay(p, t), rc = c - dc;
       extent = std::max(extent, peak(b));
       slew = std::max(slew, peak(c - a) / (2 * h));
       accel = std::max(accel, peak(c - b * 2.0 + a) / (h * h));
+      ownSlew = std::max(ownSlew, peak(dc - da) / (2 * h));
+      ownAccel = std::max(ownAccel, peak(dc - db * 2.0 + da) / (h * h));
       refSlew = std::max(refSlew, peak(rc - ra) / (2 * h));
       refAccel = std::max(refAccel, peak(rc - rb * 2.0 + ra) / (h * h));
-      a = b, b = c, ra = rb, rb = rc;
+      a = b, b = c, da = db, db = dc, ra = rb, rb = rc;
     }
-    return extent <= l.range_d &&
-           slew <= std::max(config_.slew_margin * l.slew(), refSlew) &&
-           accel <= std::max(config_.accel_margin * l.accel(), refAccel);
+    const double moving = std::max(peak(v), peak(ev0)) * 1.001;
+    const bool own = extent <= l.range_d &&
+                     ownSlew <= std::max(config_.slew_margin * l.slew(), moving) &&
+                     ownAccel <= config_.accel_margin * l.accel();
+    if (alone)
+      return own;
+    const double slewCap = std::max({config_.slew_margin * l.slew(), moving,
+                                     std::min(refSlew, config_.turn_margin * l.slew())});
+    const double accelCap = std::max(config_.accel_margin * l.accel(),
+                                     std::min(refAccel, config_.turn_margin * l.accel()));
+    return own && slew <= slewCap && accel <= accelCap;
   };
   const uint32_t longest = config_.max_transfer_us;
   const uint32_t first = std::max<uint32_t>(2000, 8u * config_.fit.min_us);
-  uint32_t T = first;
-  while (!feasible(T)) {
-    if (T >= longest)
-      return longest;
-    T = std::min(2 * T, longest);
-  }
-  if (T == first)
+  const auto shortest = [&](bool alone) -> uint32_t {
+    uint32_t T = first;
+    while (!feasible(T, alone)) {
+      if (T >= longest)
+        return 0;
+      T = std::min(2 * T, longest);
+    }
+    if (T == first)
+      return T;
+    uint32_t lo = T / 2, hi = T;
+    while (hi - lo > std::max<uint32_t>(100, hi / 50)) {
+      const uint32_t mid = lo + (hi - lo) / 2;
+      (feasible(mid, alone) ? hi : lo) = mid;
+    }
+    return hi;
+  };
+  if (const uint32_t T = shortest(false))
     return T;
-  uint32_t lo = T / 2, hi = T;
-  while (hi - lo > std::max<uint32_t>(100, hi / 50)) {
-    const uint32_t mid = lo + (hi - lo) / 2;
-    (feasible(mid) ? hi : lo) = mid;
-  }
-  return hi;
+  const uint32_t T = shortest(true);
+  return T ? T : longest;
 }
 
 void Lane::prime(size_t i) {
@@ -165,8 +212,10 @@ void Lane::prime(size_t i) {
     p.ref.target.value = stop(x, v, p.begin_us);
   if (!p.sized)
     p.transfer_us = transferTime(p.ref, p.begin_us, x, v, p.smooth);
-  p.e0 = p.transfer_us ? x - reference(p.ref, t) : Vec2{};
-  p.ev0 = p.transfer_us ? v - referenceRate(p.ref, t) : Vec2{};
+  p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
+  const double land = t + p.transfer_us;
+  p.e0 = p.transfer_us ? x - approach(p.ref, t, land) : Vec2{};
+  p.ev0 = p.transfer_us ? v - approachRate(p.ref, t, land) : Vec2{};
   p.progress = p.smooth ? Transfer{} : Transfer::of(p.transfer_us, config_.ramp_us);
   p.primed = true;
 }
@@ -318,7 +367,107 @@ void Lane::unexpose(uint64_t from) {
 uint32_t Lane::transferTo(const Reference &ref, uint64_t at) {
   at = std::max(at, tail_.t_us);
   const double t = double(at);
-  return transferTime(ref, at, this->at(t), rate(t, -1), false);
+  return onRow(ref, at, transferTime(ref, at, this->at(t), rate(t, -1), false));
+}
+
+uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {
+  if (!transfer || !shaped(ref))
+    return transfer;
+  const double land = double(begin) + transfer;
+  const double local = phase(land, ref.phase_anchor_us, ref.shape.period());
+  return transfer + uint32_t(std::ceil(ref.shape.rowStart(local) - local));
+}
+
+void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l,
+                   double &slew, double &accel) const {
+  const Raster &r = shape.raster;
+  const double t = double(ref.phase_anchor_us);
+  const auto at = [&](double tau) { return point(ref.target, shape.offset(tau), t); };
+  slew = accel = 0;
+  const uint32_t stride = r.row_us + r.blank_us;
+  for (unsigned row = 0; row < r.rows; row++) {
+    const Turn &turn = row + 1u == r.rows ? r.back : r.turn;
+    if (!turn.active())
+      continue;
+    const double from = double(row) * stride + r.row_us;
+    const double ramp = turn.ramp_us, coast = turn.coast_us;
+    const double segment = turn.parabola ? 2 * ramp : ramp;
+    const double S = l.slew_d_per_us - l.slew_rounding_d / turn.shortest();
+    const double A = l.accel_d_per_us2 - l.accel_rounding_d / (segment * segment);
+    const double boundaries[] = {0, ramp, ramp + coast, 2 * ramp + coast};
+    Vec2 a = at(from), b = at(from + 1);
+    for (uint32_t k = 2; k <= turn.duration(); k++) {
+      const Vec2 c = at(from + k);
+      slew = std::max(slew, peak(c - b) / S);
+      bool corner = false;
+      for (double edge : boundaries)
+        corner |= std::fabs(k - 1 - edge) < 1.5;
+      if (!corner)
+        accel = std::max(accel, peak(c - b * 2.0 + a) / A);
+      a = b, b = c;
+    }
+  }
+}
+
+Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
+  if (ref.shape.kind != Shape::Kind::Raster)
+    return Fault::Shape;
+  const Raster &r = ref.shape.raster;
+  const double t = double(ref.phase_anchor_us), h = 1e-6;
+  const double reach = 1.5 * r.amp_x_rad, rise = r.amp_y_rad;
+  TurnLimits l{};
+  for (int i = 0; i <= 8; i++)
+    for (int j = 0; j <= 4; j++) {
+      const Vec2 u{reach * (i / 4.0 - 1), rise * (j / 2.0 - 1)};
+      const auto d = [&](Vec2 du) { return point(ref.target, rotated(u + du, r.axis_rad), t); };
+      const Vec2 dx = (d({h, 0}) - d({-h, 0})) / (2 * h);
+      const Vec2 dy = (d({0, h}) - d({0, -h})) / (2 * h);
+      l.gain[0][0] = std::max(l.gain[0][0], std::fabs(dx.x));
+      l.gain[1][0] = std::max(l.gain[1][0], std::fabs(dx.y));
+      l.gain[0][1] = std::max(l.gain[0][1], std::fabs(dy.x));
+      l.gain[1][1] = std::max(l.gain[1][1], std::fabs(dy.y));
+    }
+  const Limits &caps = config_.limits;
+  l.min_phase_us = config_.fit.min_us;
+  TurnLimits check = l;
+  check.slew_d_per_us = config_.turn_margin * caps.slew();
+  check.accel_d_per_us2 = config_.turn_margin * caps.accel();
+  double slewScale = 1, accelScale = 1;
+  bool found = false;
+  uint64_t bestBlank = UINT64_MAX;
+  Shape best;
+  for (int attempt = 0; attempt < 8; attempt++) {
+    l.slew_d_per_us = slewScale * check.slew_d_per_us;
+    l.accel_d_per_us2 = accelScale * check.accel_d_per_us2;
+    Raster out = r;
+    if (!fastestTurns(out, l, period_us)) {
+      if (attempt == 0)
+        return Fault::Slew;
+      slewScale = std::min(slewScale, 1.0);
+      accelScale = std::min(accelScale, 1.0) * 0.98;
+      continue;
+    }
+    const Shape candidate = Shape::grid(out);
+    double slew = 0, accel = 0;
+    turnUse(ref, candidate, check, slew, accel);
+    const uint64_t blank = uint64_t(out.rows) * out.blank_us + out.flyback_us;
+    if (slew <= 1 && accel <= 1 && blank < bestBlank) {
+      best = candidate;
+      bestBlank = blank;
+      found = true;
+    }
+    if (slew <= 1 && accel <= 1 && std::max(slew, accel) > 0.99)
+      break;
+    const auto step = [](double use) {
+      return use > 1 ? 1 / (use * 1.002) : std::min(1.25, 1 / std::max(use, 0.8) / 1.002);
+    };
+    slewScale *= step(slew);
+    accelScale *= step(accel);
+  }
+  if (!found)
+    return Fault::Accel;
+  ref.shape = best;
+  return Fault::None;
 }
 
 void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const {
@@ -360,12 +509,17 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
 Fault Lane::extend(uint64_t until) {
   const LanePath path{this};
   Fault first = Fault::None;
+  // Stop on a knot rather than cut a turn at `until`.
+  const uint64_t horizon = until + config_.fit.max_us;
   while (tail_.t_us < until) {
-    primeUntil(double(until));
+    primeUntil(double(horizon));
     std::vector<uint64_t> ks;
-    knots(tail_.t_us, until, ks);
-    if (ks.empty() || ks.back() < until)
+    knots(tail_.t_us, horizon, ks);
+    const auto past = std::lower_bound(ks.begin(), ks.end(), until);
+    if (past == ks.end())
       ks.push_back(until);
+    else
+      ks.erase(past + 1, ks.end());
     Fault f = Fault::None;
     for (size_t i = 0; i < ks.size(); i++) {
       uint64_t k = ks[i];

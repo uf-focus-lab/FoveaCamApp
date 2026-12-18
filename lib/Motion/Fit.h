@@ -137,8 +137,9 @@ Fault fit(const Path &path, Tail &tail, uint64_t end_us, const Limits &l,
   while (tail.t_us < end_us) {
     const uint64_t remaining = end_us - tail.t_us;
     const uint16_t floor = uint16_t(std::min<uint64_t>(o.min_us, remaining));
-    uint64_t T = std::min<uint64_t>(
-        {remaining, longest, std::max<uint64_t>(2u * hint, floor)});
+    uint64_t T = remaining <= longest
+                     ? remaining
+                     : std::min<uint64_t>(longest, std::max<uint64_t>(2u * hint, floor));
     if (T < remaining && remaining - T < o.min_us)
       T = remaining <= longest ? remaining : remaining / 2;
     Segment s{};

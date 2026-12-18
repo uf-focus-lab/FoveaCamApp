@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Types.h"
+#include <algorithm>
 #include <vector>
 
 namespace Motion {
@@ -17,16 +18,42 @@ struct Ring {
   bool invert;
 };
 
+// A gap between rows as constant acceleration for `ramp_us`, a coast and
+// constant acceleration for `ramp_us`, with the phases shared by both axes.
+struct Turn {
+  uint32_t ramp_us = 0, coast_us = 0;
+  // Both ramps share one acceleration on every axis: a single segment.
+  bool parabola = false;
+  uint32_t duration() const { return 2 * ramp_us + coast_us; }
+  bool active() const { return ramp_us > 0; }
+  // The shortest segment the turn is fitted with.
+  uint32_t shortest() const {
+    return parabola ? 2 * ramp_us : coast_us ? std::min(ramp_us, coast_us) : ramp_us;
+  }
+};
+
 // Rows sweep x from -amp_x to +amp_x (bidirectional rows alternate) at
 // y stepping from -amp_y to +amp_y. A row without a following blank turns
-// through a velocity ramp; a blank is a minimum-acceleration cubic transfer,
-// braked to rest over `ramp_us` when it is long.
+// through a velocity ramp. A blank follows `turn` (`back` after the last
+// row) when active, otherwise a minimum-acceleration cubic transfer, braked
+// to rest over `ramp_us` when it is long.
 struct Raster {
   uint16_t rows;
   uint32_t row_us, blank_us, flyback_us;
   double amp_x_rad, amp_y_rad, axis_rad;
   bool bidirectional;
   uint32_t ramp_us = 3000;
+  Turn turn, back;
+};
+
+// Bounds for minimum-time turns. `gain[i][j]` bounds |∂d_i/∂u_j| over the
+// pattern, u being the unrotated pattern axes. A phase of length T keeps
+// the rounding of one quantised segment of that length inside the caps.
+struct TurnLimits {
+  double gain[2][2];
+  double slew_d_per_us, accel_d_per_us2;
+  uint32_t min_phase_us;
+  double slew_rounding_d = 3, accel_rounding_d = 9;
 };
 
 // A periodic offset in the wide angular frame, before vergence and
@@ -56,11 +83,18 @@ struct Shape {
   uint32_t period() const;
   // `t` within one period.
   Vec2 offset(double t) const;
+  // `t`, or the start of the next row when `t` is in a blank.
+  double rowStart(double t) const;
   bool blank(double t) const;
   // Times within (0, period) where the offset is only C1.
   std::vector<uint32_t> knots() const;
   // Null when the shape is drawable.
   const char *invalid() const;
 };
+
+// `r` with every blank at its minimum duration under `l`. A nonzero
+// `period_us` keeps that period and lengthens the rows instead. False when
+// the rows alone exceed `l`.
+bool fastestTurns(Raster &r, const TurnLimits &l, uint32_t period_us = 0);
 
 } // namespace Motion

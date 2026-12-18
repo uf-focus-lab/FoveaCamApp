@@ -59,10 +59,15 @@ struct LaneConfig {
   FitOptions fit;
   // Calibrated transfer ramp; 0 keeps the uncalibrated profile.
   uint32_t ramp_us = 0;
-  // Fractions of the caps a transfer may use. Fitting a cubic to a fast
-  // acceleration ramp overshoots the endpoint acceleration.
-  double slew_margin = 0.85;
-  double accel_margin = 0.65;
+  // Fractions of the caps the decay of a transfer may use by itself.
+  // Fitting a cubic to a fast acceleration ramp overshoots the endpoint
+  // acceleration.
+  double slew_margin = 0.95;
+  double accel_margin = 0.9;
+  // Fraction of the caps a minimum-time turn uses beyond the rounding of
+  // its own segments: the fitted cubic of a calibrated turn differs from it
+  // by the steering map's curvature.
+  double turn_margin = 0.99;
   uint32_t max_transfer_us = 2'000'000;
 };
 
@@ -102,7 +107,8 @@ public:
   // Replace the plan from `at_us` (not before the tail). An undrawable shape
   // is refused with Fault::Shape.
   Fault follow(const Reference &ref, uint64_t at_us);
-  // Transfer from `leave_us` to land on `ref` exactly at `land_us`.
+  // Transfer from `leave_us` to land on `ref` at `land_us`, or on a raster
+  // at the first row start from then.
   Fault visit(const Reference &ref, uint64_t leave_us, uint64_t land_us);
   // Brake to rest.
   void hold(uint64_t at_us);
@@ -115,8 +121,14 @@ public:
   void expose(Window w);
   void unexpose(uint64_t from_us);
 
-  // Shortest feasible transfer onto `ref` starting at `at_us`.
+  // Shortest feasible transfer onto `ref` starting at `at_us`, ending at a
+  // row start for a raster.
   uint32_t transferTo(const Reference &ref, uint64_t at_us);
+  // Give the raster of `ref` minimum-time turns under this lane's limits
+  // around its target at the phase anchor. A nonzero `period_us` keeps that
+  // period and lengthens the rows. Fault::Shape for a non-raster,
+  // Fault::Slew when the rows alone are too fast.
+  Fault fastest(Reference &ref, uint32_t period_us = 0) const;
 
   // Fit segments up to at least `until_us`. A segment the limits refuse
   // brakes the lane to rest and the first such fault is returned.
@@ -156,7 +168,15 @@ private:
   void unprimeFrom(uint64_t t_us);
   Vec2 value(const Piece &p, double t_us) const;
   Vec2 decay(const Piece &p, double t_us) const;
-  Vec2 referenceRate(const Reference &ref, double t_us) const;
+  // What a transfer landing at `land_us` converges to: before landing on a
+  // raster, the landing row extended back in time, so no blank is inherited.
+  Vec2 approach(const Reference &ref, double t_us, double land_us) const;
+  Vec2 approachRate(const Reference &ref, double t_us, double land_us) const;
+  uint32_t onRow(const Reference &ref, uint64_t begin_us, uint32_t transfer_us) const;
+  Vec2 point(const Target &target, Vec2 offset, double t_us) const;
+  // Worst use of the turn caps along the blanks of `shape`, per quantity.
+  void turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l,
+               double &slew, double &accel) const;
   uint32_t transferTime(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v,
                         bool smooth) const;
   void knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const;
