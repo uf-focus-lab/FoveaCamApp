@@ -1315,7 +1315,7 @@ onUnmounted(() => {
 
 .tab {
   font-family: inherit;
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--text-muted);
   background: none;
   border: none;
@@ -1694,7 +1694,7 @@ select {
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--text-dim);
   font-weight: 600;
   margin: 0 0 0.8rem;
@@ -1922,7 +1922,7 @@ select {
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--text-dim);
   font-weight: 600;
   margin: 0 0 0.8rem;

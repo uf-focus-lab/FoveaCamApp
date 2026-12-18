@@ -14,30 +14,16 @@ import {
 } from "@lib/orchestrator/contracts";
 import { THEME } from "@lib/camera-config";
 import StateGlyph from "../components/StateGlyph.vue";
+import PendingWrites from "../components/PendingWrites.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiIcon from "../ui/UiIcon.vue";
 import ConfirmPopover from "../ui/ConfirmPopover.vue";
-import type { Status } from "../ui/status";
-import { calibrationTitle, pendingTitle } from "../components/controller-status";
+import { bindStatus, calibrationStatus, recordStatus } from "../components/controller-status";
 
 const session = useSession(controller, "controller", { passive: true });
 const t = session.telemetry;
 
-const VALIDITY: Record<typeof t.calibration.state, Status> = {
-  unknown: "idle",
-  valid: "ok",
-  reassigned: "warning",
-  invalid: "fault",
-};
-const RESULT: Record<string, Status> = { match: "ok", mismatch: "fault", absent: "warning", unknown: "idle" };
-const RECORD_STATUS: Record<StoredRecordInfo["status"], Status> = {
-  ok: "ok",
-  badCrc: "fault",
-  badLength: "fault",
-  unknownSchema: "warning",
-  unknown: "idle",
-};
-
+const validity = computed(() => calibrationStatus(t));
 const store = computed(() => (t.connected ? t.store : null));
 const binding = computed(() => (t.connected ? t.binding : null));
 
@@ -48,6 +34,10 @@ const writeBlock = computed(() => {
   if (t.safeMode || store.value?.safeMode) return "Controller in safe mode";
   return "";
 });
+/** Why store actions are unavailable right now; "" when they are available. */
+const actionBlock = computed(() => writeBlock.value || (busy.value ? `${busy.value} running` : ""));
+const refreshBlock = computed(() =>
+  !t.connected ? "Controller disconnected" : busy.value ? `${busy.value} running` : "");
 
 const busy = ref<string | null>(null);
 const error = ref<string | null>(null);
@@ -69,7 +59,6 @@ const restore = () => run("Restore", () => session.call("restoreStore", undefine
 const format = () => run("Format", () => session.call("formatStore", undefined));
 
 type BindingRole = ControllerBinding["roles"][number];
-const reassigning = ref<BindingRole["role"] | null>(null);
 function canReassign(row: BindingRole): boolean {
   return !writeBlock.value && row.open !== null && row.open !== row.bound;
 }
@@ -80,7 +69,6 @@ function reassignTitle(row: BindingRole): string {
   return `Reassign ${row.role} to ${row.open}`;
 }
 function reassign(row: BindingRole) {
-  reassigning.value = null;
   void run("Reassign", () => session.call("reassignCamera", { role: row.role, serial: String(row.open) }));
 }
 
@@ -116,42 +104,37 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   <div class="controller-cal ui-controls">
     <h3 class="head">
       Controller
-      <StateGlyph :state="VALIDITY[t.calibration.state]" :title="calibrationTitle(t.calibration)" />
+      <StateGlyph :state="validity.state" :title="validity.title" />
       <span class="dim" :title="store ? `Store revision ${store.revision} · digest ${store.digest.toString(16)}` : undefined">
         {{ store ? `rev ${store.revision}` : "—" }}
       </span>
-      <span class="pending" :class="{ hidden: !store?.pending }" :title="store?.pending ? pendingTitle(store.pending) : undefined">
-        <span class="mark"></span>{{ store?.pending ?? 0 }}
-      </span>
-      <span v-if="store?.safeMode" class="flag warn" title="Controller in safe mode: enable and writes refused">safe mode</span>
-      <span v-if="store?.storeIgnored" class="flag warn" title="Store ignored after repeated watchdog resets">ignored</span>
-      <StateGlyph v-if="error" state="fault" :title="error" />
+      <PendingWrites :count="store?.pending ?? 0" />
+      <span class="flag warn" :class="{ hidden: !store?.safeMode }" title="Controller in safe mode: enable and writes refused">safe mode</span>
+      <span class="flag warn" :class="{ hidden: !store?.storeIgnored }" title="Store ignored after repeated watchdog resets">ignored</span>
+      <StateGlyph :class="{ hidden: !error }" state="fault" :title="error ?? undefined" />
       <span class="actions">
-        <UiButton icon="refresh" variant="quiet" title="Read the store and bind the open cameras again"
-          :disabled="!t.connected" :pending="busy === 'Refresh'" @click="refresh" />
-        <ConfirmPopover icon="reset" action="Restore from host copy" :disabled="!!writeBlock || !!busy"
-          @confirm="restore" />
-        <ConfirmPopover icon="discard" action="Format store" danger :disabled="!!writeBlock || !!busy"
-          @confirm="format" />
+        <UiButton icon="refresh" variant="quiet" :title="refreshBlock || 'Read the store and bind the open cameras again'"
+          :disabled="!!refreshBlock" :pending="busy === 'Refresh'" @click="refresh" />
+        <ConfirmPopover icon="reset" action="Restore from host copy" danger :disabled="!!actionBlock"
+          :disabled-reason="actionBlock" @confirm="restore" />
+        <ConfirmPopover icon="discard" action="Format store" danger :disabled="!!actionBlock"
+          :disabled-reason="actionBlock" @confirm="format" />
       </span>
     </h3>
 
     <div v-if="binding" class="binding">
       <template v-for="row in binding.roles" :key="row.role">
         <span class="role" :style="{ color: roleColor(row.role) }">{{ row.role }}</span>
-        <StateGlyph :state="row.result ? RESULT[row.result] ?? 'idle' : 'idle'" :title="row.result ?? 'not bound yet'" />
+        <StateGlyph :state="bindStatus(row.result).state" :title="bindStatus(row.result).title" />
         <span class="serial" title="Bound serial">{{ row.bound ?? "—" }}</span>
         <span class="serial" :class="{ diff: row.open !== row.bound }" title="Open camera">
           {{ row.open !== row.bound ? `→ ${row.open ?? "—"}` : "" }}
         </span>
         <span class="flag" :class="{ hidden: !row.reassigned }" title="Bound by reassignment, not recalibrated">reassigned</span>
         <span class="row-actions">
-          <template v-if="reassigning === row.role">
-            <UiButton variant="primary" @click="reassign(row)">Reassign {{ row.bound ?? "—" }} → {{ row.open }}</UiButton>
-            <UiButton variant="quiet" icon="close" title="Cancel" @click="reassigning = null" />
-          </template>
-          <UiButton v-else icon="arrow-swap" variant="quiet" :title="reassignTitle(row)"
-            :disabled="!canReassign(row) || !!busy" @click="reassigning = row.role" />
+          <ConfirmPopover icon="arrow-swap" :action="`Reassign ${row.role} → ${row.open ?? '—'}`" danger
+            :disabled="!canReassign(row) || !!busy" :disabled-reason="busy ? `${busy} running` : reassignTitle(row)"
+            @confirm="reassign(row)" />
         </span>
       </template>
     </div>
@@ -176,7 +159,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
             <td :style="{ color: roleColor(String(record.subject)) }">{{ subject(record.subject) }}</td>
             <td class="mono" :title="record.id">{{ record.id.slice(0, 8) }}</td>
             <td class="mono">{{ record.cameraSerial || "" }}</td>
-            <td><StateGlyph :state="RECORD_STATUS[record.status]" :title="`${record.status} · schema ${record.schema}`" /></td>
+            <td><StateGlyph :state="recordStatus(record).state" :title="recordStatus(record).title" /></td>
             <td><span class="dot" :class="{ on: record.bound }"></span></td>
             <td><span class="dot" :class="{ on: record.hostCopy }"></span></td>
             <td><span class="dot" :class="{ on: record.local }"></span></td>
@@ -211,7 +194,7 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   display: flex;
   align-items: center;
   gap: 0.6ch;
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--text-dim);
   font-weight: 600;
   margin: 0 0 0.8rem;
@@ -219,23 +202,8 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
     font-weight: 400;
     font-size: 0.8em;
   }
-  .pending {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4ch;
-    font-weight: 400;
-    font-size: 0.8em;
-    color: var(--warn);
-    font-variant-numeric: tabular-nums;
-    &.hidden {
-      visibility: hidden;
-    }
-    .mark {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: currentColor;
-    }
+  .hidden {
+    visibility: hidden;
   }
   .actions {
     margin-left: auto;
