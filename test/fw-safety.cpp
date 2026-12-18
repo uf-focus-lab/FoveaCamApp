@@ -86,7 +86,7 @@ void brakedBeforeDrop(size_t fromWrite, uint64_t drop) {
 
 void handshake() {
   const auto version = as<Packet::Version>(await(get(Protocol::VERSION)));
-  CHECK(version.major == 4 && version.minor == 2 && version.patch == 0);
+  CHECK(version.major == 4 && version.minor == 3 && version.patch == 0);
   const auto s = state();
   CHECK(!s.enabled && s.bias == L::NEUTRAL_BIAS &&
         s.profile == uint8_t(Packet::Profile::Baseline) &&
@@ -98,14 +98,27 @@ void handshake() {
         Status::Malformed);
   CHECK(status(await(send(Protocol::GET, Protocol::STATE, "x", 1))) ==
         Status::Malformed);
-  // A corrupted checksum.
-  RawPacket bad(Protocol::GET, Protocol::VERSION, 77);
-  bad.finalize();
-  bad.header().checksum ^= 0x55;
-  COBS::TX tx;
-  CHECK(tx.encode(bad.bytes(), bad.size()));
-  sendBytes(std::vector<uint8_t>(tx.data(), tx.data() + tx.size()));
+  // A request failing its CRC answers Malformed and changes nothing.
+  const auto corrupted = [](RawPacket packet, size_t bit) {
+    packet.finalize();
+    packet.bytes()[bit / 8] ^= uint8_t(1u << (bit % 8));
+    COBS::TX tx;
+    CHECK(tx.encode(packet.bytes(), packet.size()));
+    sendBytes(std::vector<uint8_t>(tx.data(), tx.data() + tx.size()));
+  };
+  RawPacket getVersion(Protocol::GET, Protocol::VERSION, 77);
+  corrupted(getVersion, 3);
   CHECK(status(await(77)) == Status::Malformed);
+  RawPacket setBias(Protocol::SET, Protocol::BIAS, 78);
+  setBias.setPayload(Packet::Bias{{}, 32000});
+  corrupted(setBias, (sizeof(Protocol::Header) + 1) * 8 + 2);
+  CHECK(status(await(78)) == Status::Malformed);
+  RawPacket setEnable(Protocol::SET, Protocol::ENABLE, 79);
+  setEnable.setPayload(Packet::Enable{{}, 1, 0});
+  corrupted(setEnable, 0);
+  CHECK(status(await(79)) == Status::Malformed);
+  const auto unchanged = state();
+  CHECK(!unchanged.enabled && unchanged.bias == L::NEUTRAL_BIAS);
   CHECK(status(await(set(Protocol::LOG_LEVEL, Packet::LogLevel{{}, Packet::LogLevel::Level(5)}))) ==
         Status::Range);
   CHECK(status(await(set(Protocol::LOG_LEVEL, Packet::LogLevel{{}, Packet::LogLevel::WARN}))) ==

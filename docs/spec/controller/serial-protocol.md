@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 4.2.0
+# FoveaCam controller protocol 4.3.0
 
-The host requires firmware 4.2.0 exactly. The host streams each mirror's path
+The host requires firmware 4.3.0 exactly. The host streams each mirror's path
 as timed cubic segments and schedules camera triggers ahead of time. The
 controller plays the segments from a fixed-rate tick, fires the triggers,
 enforces the electrical limits and brakes when data runs out.
@@ -14,9 +14,14 @@ JS as `Protocol.Limits`.
 ## Framing
 
 USB serial carries COBS-encoded packets with a zero delimiter. A decoded
-packet is at most 254 bytes: a checksum byte, a header byte, a little-endian
-`u16` sequence and up to 250 payload bytes. The XOR of the decoded packet is
-zero. The header's high nibble is the method, the low nibble the property.
+packet is at most 254 bytes: a little-endian `u16` CRC, a header byte, a
+little-endian `u16` sequence and up to 249 payload bytes. The CRC is
+CRC-16/CCITT-FALSE (polynomial 0x1021, initial value 0xFFFF, no reflection,
+no final XOR) over every byte after it. It rejects every error of up to three
+bits and every burst of up to 16 bits, and two frames merged by a lost
+delimiter except with probability 2⁻¹⁶. A request that fails the CRC is
+answered Malformed and has no effect. The header's high nibble is the method,
+the low nibble the property.
 
 | Method | Value | Use |
 | --- | ---: | --- |
@@ -36,7 +41,7 @@ on the byte only.
 | Status | Value | Meaning |
 | --- | ---: | --- |
 | Ok | 0 | Completed (EXPOSURE only) |
-| Malformed | 1 | Wrong length, checksum or field encoding |
+| Malformed | 1 | Wrong length, CRC or field encoding |
 | Unknown | 2 | Unknown property, operation, record or role |
 | Disabled | 3 | Needs the drivers enabled, or cancelled by a disarm |
 | Busy | 4 | Needs the drivers disabled, or a resource is in use |

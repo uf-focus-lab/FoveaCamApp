@@ -22,7 +22,7 @@ function fakeDevice(overrides: Record<string, unknown> = {}) {
   const device = {
     connected: true,
     stats: { txBytes: 1, rxBytes: 2, txPackets: 3, rxPackets: 4 },
-    verifyVersion: vi.fn(async () => ({ major: 4, minor: 1, patch: 0 })),
+    verifyVersion: vi.fn(async () => ({ major: 4, minor: 3, patch: 0 })),
     state: vi.fn(async () => state),
     enable: vi.fn(async () => reply),
     disable: vi.fn(async () => ({ enabled: false, profile: "baseline", grant: "notRequested" })),
@@ -57,13 +57,13 @@ describe("Controller", () => {
     expect(device.disable).toHaveBeenCalledOnce();
     expect(device.setLogLevel).toHaveBeenCalledWith("INFO");
     expect(c.enabled).toBe(false);
-    expect(c.firmware).toEqual({ major: 4, minor: 1, patch: 0 });
+    expect(c.firmware).toEqual({ major: 4, minor: 3, patch: 0 });
     expect(c.port).toBe("/dev/fake");
     expect(c.serialNumber).toBe("SN");
   });
 
   it("fails to connect on a version mismatch", async () => {
-    const fake = fakeDevice({ verifyVersion: vi.fn(async () => { throw new Error("Firmware 3.4.0 does not match 4.1.0"); }) });
+    const fake = fakeDevice({ verifyVersion: vi.fn(async () => { throw new Error("Firmware 3.4.0 does not match 4.3.0"); }) });
     const c = new Controller({ path: "/dev/fake" } as never, { device: fake.device as unknown as Device });
     await expect(c.ready).rejects.toThrow(/does not match/);
   });

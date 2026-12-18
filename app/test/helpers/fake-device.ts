@@ -45,7 +45,7 @@ export function makeFakeDevice(opts: { port?: string; serialNumber?: string } = 
     connected: true,
     enabled: false,
     grant: { profile: "baseline", grant: "notRequested" } as ProfileGrant,
-    firmware: { major: 4, minor: 1, patch: 0 },
+    firmware: { major: 4, minor: 3, patch: 0 },
     bias: 90,
     enable: vi.fn(async () => {
       c.enabled = true;

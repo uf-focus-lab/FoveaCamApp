@@ -20,7 +20,7 @@ namespace Packet {
 
 static_assert(Protocol::MAX_PACKET == COBS::MaxPacketSize);
 constexpr size_t MAX_PAYLOAD = Protocol::MAX_PACKET - sizeof(Protocol::Header);
-static_assert(MAX_PAYLOAD == 250);
+static_assert(MAX_PAYLOAD == 249);
 
 // MCU clock, µs.
 typedef uint64_t Timestamp;

@@ -4,8 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Controller protocol 4.2.0 framing for tests that play the controller side
-// of a pty: XOR checksum, 4-byte header, COBS with a zero delimiter.
+// Controller protocol 4.3.0 framing for tests that play the controller side
+// of a pty: CRC-16 checksum, 5-byte header, COBS with a zero delimiter.
 
 export const Method = { GET: 0x10, SET: 0x20, ACK: 0x30, REJ: 0x40, SYN: 0xf0 } as const;
 export const Prop = {
@@ -62,19 +62,32 @@ export function uncobs(frame: Uint8Array): Buffer | null {
   return Buffer.from(out);
 }
 
+const CRC_TABLE = Array.from({ length: 256 }, (_, i) => {
+  let c = i << 8;
+  for (let bit = 0; bit < 8; bit++) c = c & 0x8000 ? ((c << 1) ^ 0x1021) & 0xffff : (c << 1) & 0xffff;
+  return c;
+});
+
+/** CRC-16/CCITT-FALSE: polynomial 0x1021, initial 0xFFFF. */
+export function crc16(bytes: Uint8Array): number {
+  let crc = 0xffff;
+  for (const byte of bytes) crc = ((crc << 8) & 0xffff) ^ CRC_TABLE[(crc >> 8) ^ byte];
+  return crc;
+}
+
 export function frame(method: number, prop: number, seq: number, payload: Uint8Array = Buffer.alloc(0)): Buffer {
   const body = Buffer.concat([Buffer.from([method | prop, seq & 0xff, seq >> 8]), Buffer.from(payload)]);
-  const checksum = body.reduce((sum, byte) => sum ^ byte, 0);
-  return cobs(Buffer.concat([Buffer.from([checksum]), body]));
+  const crc = crc16(body);
+  return cobs(Buffer.concat([Buffer.from([crc & 0xff, crc >> 8]), body]));
 }
 
 export function parse(decoded: Buffer): Packet | null {
-  if (decoded.length < 4 || decoded.reduce((sum, byte) => sum ^ byte, 0) !== 0) return null;
+  if (decoded.length < 5 || decoded.readUInt16LE(0) !== crc16(decoded.subarray(2))) return null;
   return {
-    method: decoded[1] & 0xf0,
-    prop: decoded[1] & 0x0f,
-    seq: decoded.readUInt16LE(2),
-    payload: decoded.subarray(4),
+    method: decoded[2] & 0xf0,
+    prop: decoded[2] & 0x0f,
+    seq: decoded.readUInt16LE(3),
+    payload: decoded.subarray(5),
   };
 }
 

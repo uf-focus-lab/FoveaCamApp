@@ -26,7 +26,7 @@ const mockLink = {
 vi.mock("core/Controller", () => {
   class StallingDevice {
     connected = true;
-    verifyVersion = async () => ({ major: 4, minor: 1, patch: 0 });
+    verifyVersion = async () => ({ major: 4, minor: 3, patch: 0 });
     state = async () => ({ enabled: false, disarm: "none", bias: 29490 });
     setLogLevel = async (level: string) => level;
     onState() {}

@@ -19,7 +19,7 @@ import {
   Device,
   Protocol,
 } from "core/Controller";
-import { Method, Prop, type Packet, cobs, frame, split, state, uncobs } from "./support/wire.ts";
+import { Method, Prop, type Packet, cobs, crc16, frame, split, state, uncobs } from "./support/wire.ts";
 
 if (process.platform === "win32") {
   console.log("57-serial-lifecycle: skipped (requires openpty)");
@@ -78,12 +78,12 @@ const next = requests(pty.fd);
 try {
   const incompatible = device.verifyVersion();
   writeSync(pty.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [3, 4, 0]));
-  await assert.rejects(incompatible, /Flash firmware 4\.2\.0/);
+  await assert.rejects(incompatible, /Flash firmware 4\.3\.0/);
 
   const version = device.verifyVersion();
-  const truncated = Buffer.from([4, 2, 0]);
-  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 2, 0])]));
-  assert.deepEqual(await version, { major: 4, minor: 2, patch: 0 });
+  const truncated = Buffer.from([4, 3, 0]);
+  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 3, 0])]));
+  assert.deepEqual(await version, { major: 4, minor: 3, patch: 0 });
 
   // A duplicate reply finds no request and changes nothing.
   const read = device.state();
@@ -177,6 +177,23 @@ try {
     assert.equal((await after).now, 6n);
   }
 
+  // Two replies merged by a lost delimiter fail the CRC as one frame; both
+  // requests surface as lost once the next reply arrives.
+  {
+    assert.equal(crc16(Buffer.from("123456789")), 0x29b1);
+    const corruptBefore = device.stats.rxCorrupted;
+    const reads = [device.state(), device.state(), device.state()];
+    const seqs = reads.map(() => next(Prop.STATE).seq);
+    const a = ack(Prop.STATE, seqs[0], state({ now: 1n }));
+    const b = ack(Prop.STATE, seqs[1], state({ now: 2n }));
+    writeSync(pty.fd, Buffer.concat([a.subarray(0, a.length - 1), b, ack(Prop.STATE, seqs[2], state({ now: 3n }))]));
+    await assert.rejects(reads[0], lost);
+    await assert.rejects(reads[1], lost);
+    assert.equal((await reads[2]).now, 3n);
+    assert.equal(device.stats.rxCorrupted, corruptBefore + 1);
+    assert.equal(device.stats.lostReplies, 3);
+  }
+
   // Motion-path requests (HALT, SEGMENTS, TRIGGERS) fail with "lost" within
   // the motion deadline when their reply is corrupted or never comes.
   {
@@ -192,7 +209,7 @@ try {
     assert.equal(r.segments.error?.failure, "lost");
     assert.equal(r.triggers.error?.failure, "lost");
     assert(ms < device.stats.motionDeadlineMs + 150, `lost after ${ms.toFixed(0)} ms`);
-    assert.equal(device.stats.lostReplies, 3);
+    assert.equal(device.stats.lostReplies, 5);
     const after = device.state();
     writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, state({ now: 7n })));
     assert.equal((await after).now, 7n);
@@ -254,8 +271,8 @@ try {
   const next = requests(peer.fd);
   const t0 = performance.now();
   const version = device.verifyVersion();
-  writeSync(peer.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 2, 0]));
-  assert.deepEqual(await version, { major: 4, minor: 2, patch: 0 });
+  writeSync(peer.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 3, 0]));
+  assert.deepEqual(await version, { major: 4, minor: 3, patch: 0 });
   assert(performance.now() - t0 < 200, "handshake answered promptly");
   assert(openMs < 500, `open drained within its bound (${openMs.toFixed(0)} ms)`);
   await new Promise((r) => setTimeout(r, 50));

@@ -89,18 +89,39 @@ template <typename Int> inline constexpr uint8_t u8(Int v, unsigned shift) {
 typedef uint16_t Sequence;
 
 PACKED(Header) {
-  uint8_t checksum;
+  uint16_t crc; // CRC-16/CCITT-FALSE of everything after it
   uint8_t header;
   Sequence sequence;
 };
 END_PACKED
-static_assert(sizeof(Header) == 4, "Protocol::Header size incorrect");
+static_assert(sizeof(Header) == 5, "Protocol::Header size incorrect");
+
+// CRC-16/CCITT-FALSE: polynomial 0x1021, initial value 0xFFFF, no
+// reflection, no final XOR.
+struct Crc16 {
+  uint16_t table[256];
+  constexpr Crc16() : table() {
+    for (unsigned i = 0; i < 256; i++) {
+      uint16_t c = uint16_t(i << 8);
+      for (int bit = 0; bit < 8; bit++)
+        c = uint16_t(c & 0x8000 ? (c << 1) ^ 0x1021 : c << 1);
+      table[i] = c;
+    }
+  }
+  uint16_t operator()(const uint8_t *data, size_t size) const {
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < size; i++)
+      crc = uint16_t((crc << 8) ^ table[uint8_t((crc >> 8) ^ data[i])]);
+    return crc;
+  }
+};
+inline constexpr Crc16 crc16{};
 
 // First payload byte of every REJ (the reason text follows) and the outcome
 // field of EXPOSURE.
 enum class Status : uint8_t {
   Ok,           // completed
-  Malformed,    // wrong length, checksum or field encoding
+  Malformed,    // wrong length, CRC or field encoding
   Unknown,      // unknown property, operation, record or role
   Disabled,     // needs the drivers enabled, or cancelled by a disarm
   Busy,         // needs the drivers disabled, or a resource is in use
@@ -127,10 +148,10 @@ constexpr size_t MAX_PACKET = 254;
 
 /**
  * One decoded packet in a fixed buffer, never on the heap.
- *   [ 0 ] - Checksum
- *   [ 1 ] - Header
- *   [2-3] - Sequence Number (uint16_t) Little Endian
- *   [4-n] - Variable Payload
+ *   [0-1] - CRC-16/CCITT-FALSE of bytes 2..n, little endian
+ *   [ 2 ] - Header
+ *   [3-4] - Sequence Number (uint16_t) Little Endian
+ *   [5-n] - Variable Payload
  */
 class RawPacket {
 public:
@@ -143,10 +164,10 @@ public:
   }
   RawPacket(Method method, Property property, uint16_t sequence)
       : size_(sizeof(Header)) {
-    bytes_[0] = 0;
-    bytes_[1] = Protocol::header(method, property);
-    bytes_[2] = u8(sequence, 0);
-    bytes_[3] = u8(sequence, 8);
+    bytes_[0] = bytes_[1] = 0;
+    bytes_[2] = Protocol::header(method, property);
+    bytes_[3] = u8(sequence, 0);
+    bytes_[4] = u8(sequence, 8);
   }
 
   size_t size() const { return size_; }
@@ -164,20 +185,19 @@ public:
     return *reinterpret_cast<const Header *>(bytes_);
   }
   Header &header() { return *reinterpret_cast<Header *>(bytes_); }
-  // The header byte when the checksum holds, INVALID otherwise.
+  // The header byte when the CRC holds, INVALID otherwise.
   uint8_t validate() const {
     if (size_ < sizeof(Header)) return INVALID;
-    uint8_t sum = 0;
-    for (size_t i = 0; i < size_; i++) sum ^= bytes_[i];
-    return sum == 0 ? header().header : INVALID;
+    const uint16_t stored = uint16_t(bytes_[0] | bytes_[1] << 8);
+    return stored == crc16(bytes_ + 2, size_ - 2) ? header().header : INVALID;
   }
-  // Sets the checksum so the packet XORs to zero.
+  // Sets the CRC.
   RawPacket &finalize() {
     if (size_ < sizeof(Header))
       CRASH(runtime_error, "Protocol::RawPacket::finalize: Packet too short");
-    uint8_t sum = 0;
-    for (size_t i = 1; i < size_; i++) sum ^= bytes_[i];
-    bytes_[0] = sum;
+    const uint16_t crc = crc16(bytes_ + 2, size_ - 2);
+    bytes_[0] = u8(crc, 0);
+    bytes_[1] = u8(crc, 8);
     return *this;
   }
   // False, and the payload empty, past the capacity.

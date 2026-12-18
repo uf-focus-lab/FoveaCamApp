@@ -385,7 +385,7 @@ void reenable() {
 int main() {
   boot();
   const auto version = as<Packet::Version>(await(get(Protocol::VERSION)));
-  CHECK(version.major == 4 && version.minor == 2 && version.patch == 0);
+  CHECK(version.major == 4 && version.minor == 3 && version.patch == 0);
   arrival();
   playback();
   gaps();

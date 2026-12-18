@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Worker playing a protocol 4.2.0 controller that executes SEGMENTS and
+// Worker playing a protocol 4.3.0 controller that executes SEGMENTS and
 // TRIGGERS against its own clock: per-lane queues with the arrival checks,
 // playback, underrun brake, timed triggers with scripted strobes and EXPOSURE
 // reports. The clock may be skewed and replies delayed by random jitter. It
@@ -596,7 +596,7 @@ function handle(p: Packet) {
   }
   switch (p.prop) {
     case Prop.VERSION:
-      return ack(p, Buffer.from([4, 2, 0]));
+      return ack(p, Buffer.from([4, 3, 0]));
     case Prop.STATE:
       log.states++;
       return ack(p, snapshot(now));
