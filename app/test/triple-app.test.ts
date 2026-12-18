@@ -25,6 +25,12 @@ vi.mock("@orchestrator/store-hub", () => ({
   update: async () => {},
 }));
 vi.mock("@orchestrator/controller", () => ({ activeController: () => null }));
+vi.mock("@orchestrator/lease-calibration", () => ({
+  keepLeaseCalibrated: (o: { aim(): void }) => {
+    let aimed = false;
+    return { ready: true, refresh: () => aimed || ((aimed = true), o.aim()), dispose: () => {} };
+  },
+}));
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: () => ({ override: { left: null, right: null }, stop: () => log("servo stopped") }),
 }));
@@ -59,7 +65,10 @@ vi.mock("@orchestrator/capture-helper", () => ({
 import calibrateDriftSession from "@modules/calibrate-drift/session";
 
 function triple() {
-  const lease = (role: string) => ({ camera: { serial: role }, release: () => log(`lease ${role} released`) });
+  const lease = (role: string) => ({
+    camera: { serial: role, getFeatureInt: () => 100 },
+    release: () => log(`lease ${role} released`),
+  });
   return {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") },
     inputs: { LE: {}, RE: {}, CI: {}, config: {} },

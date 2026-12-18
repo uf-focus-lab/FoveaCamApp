@@ -4,10 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Typed boundary for the calibrate-drift session — measures + persists the small
-// per-fovea angular offset between the regression's predicted marker position and
-// the observed one. Continuous live tracking; the renderer also reads the
-// `controller` session directly for `pos`/`dv`.
+// Typed boundary for the calibrate-drift session: measures and persists each
+// fovea's pointing drift, in mirror angle, while a marker servo holds the eyes
+// on their markers.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import {
@@ -16,6 +15,7 @@ import {
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import type { EyeDrifts } from "@lib/pointing-drift";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
 /** Live per-camera detection overlay — a generic point list (the matched
@@ -25,11 +25,8 @@ export type DetectionView = { points: Point2d[] } | null;
 export const calibrateDrift = defineContract({
   state: {
     targetId: { L: 1, C: 0, R: 2 },
-    /** Per-eye PID-node OVERRIDE slots (reusable fragment,
-     *  `@lib/orchestrator/pid-override-contract`): a drag on `PosView` pins that
-     *  eye's servo output at the dragged pose (control law held reset); the
-     *  renderer reads it back via `usePidOverride`. Two named instances because
-     *  each eye is a separate PID node — `applyPidOverride` stays generic. */
+    /** Per-eye servo override slots, in own angles (rad): a pad drag pins that
+     *  eye's servo output at the dragged angle. */
     pidOverrideL: pidOverrideState<Pos>(),
     pidOverrideR: pidOverrideState<Pos>(),
     /** Leased camera serials per role — the renderer binds raw previews
@@ -40,12 +37,9 @@ export const calibrateDrift = defineContract({
      *  `baseline_mm` for LIVE marker spacing (`useTripleBaseline`). Set on
      *  acquire. */
     configPath: [] as string[],
-    /** Centering visual-servo gain (velocity-form: `startServo`'s single `kp`,
-     *  which maps to `ki` internally — kp/kd are structurally 0 in this control
-     *  law). Drawer-tunable; the session restarts the servo (debounced) on
-     *  change — the servo re-seeds from the live pose, so retuning never snaps.
-     *  Default = drift's baseline gain (extrinsic's drawer pattern). */
-    servoGain: 10,
+    /** Fraction of each eye's angular marker offset the servo removes per
+     *  detection; a change restarts the servo from the live pose. */
+    servoGain: 0.5,
   },
   telemetry: {
     ready: false as boolean,
@@ -54,11 +48,15 @@ export const calibrateDrift = defineContract({
      *  drift derivation and the servo's origin), or null with no target. */
     center_angle: null as Point2d | null,
     /** Live-derived drift (what "Update Drift" would write), per fovea. */
-    derived: { L: null, R: null } as Record<"L" | "R", Point2d | null>,
-    /** Modelled mirror volts per eye; null before any plan. */
+    derived: { L: null, R: null } as EyeDrifts,
+    /** Modelled mirror pose per eye in raw own angles (rad, no drift); null
+     *  before any plan. */
     mirror: null as { left: Pos; right: Pos } | null,
+    /** Half the wide camera's angular field (rad), the pads' extent; null
+     *  without a wide calibration. */
+    field: null as number | null,
     /** Currently-saved drift (the triple config's `drift_l`/`drift_r`). */
-    saved: { L: null, R: null } as Record<"L" | "R", Point2d | null>,
+    saved: { L: null, R: null } as EyeDrifts,
     // Recording.
     ...captureTelemetry(),
     ...recordingTelemetry(),

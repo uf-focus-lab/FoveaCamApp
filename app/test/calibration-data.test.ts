@@ -90,7 +90,7 @@ describe("enumerateCalibrationData", () => {
         date: new Date("2026-07-01T00:00:00Z"),
       },
       [`calibrate-extrinsic/${getCameraKey(camL)}`]: [{}, {}, {}, {}],
-      [`triples/${hash}`]: { drift_l: 1, drift_r: 2, zoom_override: 3.5 },
+      [`triples/${hash}`]: { drift_l: { x: 1e-3, y: 0 }, drift_r: null, zoom_override: 3.5 },
     });
 
     const entries = await enumerateCalibrationData(store, [camL, camC, camR]);

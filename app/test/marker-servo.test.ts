@@ -139,6 +139,54 @@ describe("marker servo — numeric equivalence with the original proportional up
   });
 });
 
+describe("marker servo — own angles", () => {
+  it("seeds from the pose angles, steps by kp of the angular error and follows angles", async () => {
+    const sent: Array<{ eye: string; target: Record<string, Pos> }> = [];
+    const eye = (angles: Pos) => ({ d: { x: 0, y: 0 }, volts: { x: 99, y: 99 }, angles, rate: { x: 0, y: 0 }, held: false, mirror: null });
+    const lease = {
+      poseAt: () => ({ controllerUs: 0, left: eye({ x: 0.1, y: -0.05 }), right: null }),
+      follow: (e: string, target: Record<string, Pos>) => sent.push({ eye: e, target }),
+    } as unknown as MotionLease;
+    const L = fakeTracker("SER-L");
+    const error = vi.fn((_side: string, _tracker: MarkerTracker, _at: Pos) => ({ x: 0.02, y: -0.01 }));
+    const servo = startServo(asTracker(L), undefined, { motion: lease, space: "angles", error, kp: 0.5 });
+
+    L.rel = { x: 0.4, y: 0.4 };
+    L.fire();
+    await settle();
+    expect(error).toHaveBeenLastCalledWith("left", L, { x: 0.1, y: -0.05 });
+    const next = sent.at(-1)!;
+    expect(next.eye).toBe("L");
+    expect(Object.keys(next.target)).toEqual(["angles"]);
+    expect(next.target.angles!.x).toBeCloseTo(0.11, 12);
+    expect(next.target.angles!.y).toBeCloseTo(-0.055, 12);
+
+    servo.stop();
+  });
+
+  it("returns toward the origin by kp of the remaining angle without a target", async () => {
+    const sent: Pos[] = [];
+    const eye = (angles: Pos) => ({ d: { x: 0, y: 0 }, volts: { x: 0, y: 0 }, angles, rate: { x: 0, y: 0 }, held: false, mirror: null });
+    const lease = {
+      poseAt: () => ({ controllerUs: 0, left: eye({ x: 0.2, y: -0.1 }), right: null }),
+      follow: (_e: string, target: { angles: Pos }) => sent.push(target.angles),
+    } as unknown as MotionLease;
+    const L = fakeTracker("SER-L");
+    const servo = startServo(asTracker(L), undefined, {
+      motion: lease, space: "angles", error: () => null, kp: 0.25, originLeft: () => ({ x: 0, y: 0 }),
+    });
+    L.fire();
+    await settle();
+    expect(sent.at(-1)!.x).toBeCloseTo(0.15, 12);
+    expect(sent.at(-1)!.y).toBeCloseTo(-0.075, 12);
+    servo.stop();
+  });
+
+  it("refuses an angle servo without an angular error", () => {
+    expect(() => startServo(undefined, undefined, { motion, space: "angles" })).toThrow();
+  });
+});
+
 // --- (2) override semantics through the servo --------------------------------
 
 describe("marker servo — override slot (held pins output, release resumes from pose)", () => {

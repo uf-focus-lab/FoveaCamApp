@@ -28,6 +28,7 @@ import { bilinearInterpolate, CORNER_OBJ_POINTS, getInternalObjectPoints } from 
 import abortableNext from "@lib/abortable.next";
 import { report } from "./diagnostics.js";
 import type { MotionLease } from "./motion-node.js";
+import type { EyePose } from "core/Motion";
 import { hostNowNs } from "./time-align.js";
 import { PID2D, type PidParams } from "@lib/pid";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -257,9 +258,19 @@ function backToCenter(p: number, kp: number): number {
   return -clamp(Math.sign(p) * kp, [Math.min(0, p), Math.max(0, p)]);
 }
 
+/** The marker's offset from where an eye looks, in the servo's space; null
+ *  when the tracker holds no target. */
+export type ServoError = (side: "left" | "right", tracker: MarkerTracker, setpoint: Pos) => Point2d | null;
+
 export interface ServoOptions {
   /** The session's motion lease; the servo steers the eyes it has trackers for. */
   motion: MotionLease;
+  /** Volts with `kp` in V per frame fraction of marker offset; own angles
+   *  (rad, the lease's eye models) with `kp` the fraction of `error` removed
+   *  per detection. */
+  space?: "volts" | "angles";
+  /** Required for angles; volts use the marker's frame-fraction offset. */
+  error?: ServoError;
   kp?: number;
   originLeft?: () => Point2d;
   originRight?: () => Point2d;
@@ -286,8 +297,8 @@ export interface Servo {
 /**
  * Visual-servo each eye toward its tracker's target (or back toward `origin*`
  * when no target is visible): a graph-visible PID node per eye whose output is
- * a volts setpoint the motion lease follows. Runs once per detection, never
- * per tick.
+ * a volts or own-angle setpoint the motion lease follows. Runs once per
+ * detection, never per tick.
  *
  * CONTROL CORE. A velocity-form update: the next setpoint is the previous one
  * plus `kp` times the marker error (`ki = kp`, `kp = kd = 0` on the uniform
@@ -304,7 +315,9 @@ export function startServo(
   right: MarkerTracker | undefined,
   opts: ServoOptions,
 ): Servo {
-  const { kp = 16.0, motion } = opts;
+  const { kp = 16.0, motion, space = "volts" } = opts;
+  if (space === "angles" && !opts.error) throw new Error("An angle servo needs an error in angles");
+  const error: ServoError = opts.error ?? ((_side, tracker) => tracker.centerRelative);
   const owner = opts.owner ?? "marker-servo";
   const disposers: Array<() => void> = [];
 
@@ -336,23 +349,29 @@ export function startServo(
   const nodeLeft = left && pidLeft ? makeNode("left", left, pidLeft) : null;
   const nodeRight = right && pidRight ? makeNode("right", right, pidRight) : null;
 
-  function control(base: Pos, rel: Point2d | null, origin: Point2d, pid: PID2D): Pos {
+  const back = (offset: number): number => (space === "angles" ? -kp * offset : backToCenter(offset, kp));
+
+  function control(base: Pos, err: Point2d | null, origin: Point2d, pid: PID2D): Pos {
     pid.value = base;
-    if (rel) return pid.step(rel);
+    if (err) return pid.step(err);
     const cmd: Pos = {
-      x: base.x + backToCenter(base.x - origin.x, kp),
-      y: base.y + backToCenter(base.y - origin.y, kp),
+      x: base.x + back(base.x - origin.x),
+      y: base.y + back(base.y - origin.y),
     };
     pid.value = cmd;
     return cmd;
   }
 
+  const commanded = (eye: EyePose | null | undefined): Pos | null =>
+    (space === "angles" ? eye?.angles : eye?.volts) ?? null;
+
   function ensureSeeded(): void {
     if (seeded) return;
     seeded = true;
     const pose = motion.poseAt(hostNowNs());
-    if (pose?.left) setpoint.left = { ...pose.left.volts };
-    if (pose?.right) setpoint.right = { ...pose.right.volts };
+    const left = commanded(pose?.left), right = commanded(pose?.right);
+    if (left) setpoint.left = { ...left };
+    if (right) setpoint.right = { ...right };
   }
 
   function onDetection(
@@ -364,11 +383,12 @@ export function startServo(
   ): void {
     ensureSeeded();
     const origin = originThunk?.() ?? { x: 0, y: 0 };
-    const next = outputOf(pidNode.step(() => control(setpoint[side], tracker.centerRelative, origin, pid)));
+    const base = setpoint[side];
+    const next = outputOf(pidNode.step(() => control(base, error(side, tracker, base), origin, pid)));
     if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
     setpoint[side] = next;
     try {
-      motion.follow(side === "left" ? "L" : "R", { volts: next });
+      motion.follow(side === "left" ? "L" : "R", space === "angles" ? { angles: next } : { volts: next });
     } catch (error) {
       report("marker-servo", `Mirror setpoint refused: ${String((error as Error)?.message ?? error)}`);
     }

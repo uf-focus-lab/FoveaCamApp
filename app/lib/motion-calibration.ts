@@ -6,6 +6,7 @@
 import type { Bounded, Calibration, EyeModel, MirrorRecord } from "core/Motion";
 import type { MirrorAxisModel, MirrorDynamicsProfile } from "./mirror-dynamics.js";
 import type { Pos } from "./eyes.js";
+import { NO_DRIFT, type PointingDrift } from "./pointing-drift.js";
 import type { RecordedCalibration, RecordedRegression } from "../../docs/schema/fovea.js";
 
 /** A fitted regression as `core/Regression` exposes it. */
@@ -36,11 +37,11 @@ function cubic(map: FittedMap, name: string): { x: number[]; y: number[] } {
 
 export type CubicEyeModel = Exclude<EyeModel, "identity" | null>;
 
-export function eyeModelOf(fit: SteeringFit, drift?: Partial<Pos>): CubicEyeModel {
+export function eyeModelOf(fit: SteeringFit, drift?: PointingDrift | null): CubicEyeModel {
   return {
     a2v: cubic(fit.A2V, "A2V"),
     v2a: cubic(fit.V2A, "V2A"),
-    drift: { x: drift?.x ?? 0, y: drift?.y ?? 0 },
+    drift: { ...(drift ?? NO_DRIFT) },
   };
 }
 
@@ -113,7 +114,7 @@ export function mirrorRecordOf(
 export interface MotionCalibrationInputs {
   id: string;
   steering: { L: SteeringFit; R: SteeringFit };
-  drift?: { L?: Partial<Pos>; R?: Partial<Pos> };
+  drift?: { L?: PointingDrift | null; R?: PointingDrift | null };
   baselineMm: number;
   /** A qualified mirror-dynamics profile; without it the plant is ideal. */
   mirror?: MirrorDynamicsProfile | null;
@@ -177,6 +178,22 @@ export function motionCalibration(inputs: MotionCalibrationInputs): Calibration 
   if (homographies)
     homographiesOf.set(calibration, { L: regression(homographies.L), R: regression(homographies.R) });
   return calibration;
+}
+
+/** The calibration with every eye's drift removed: its angles are the
+ *  steering fits' raw angles. */
+export function rawSteering(calibration: Calibration): Calibration {
+  const eye = (model: EyeModel): EyeModel =>
+    model && model !== "identity" ? { ...model, drift: { ...NO_DRIFT } } : model;
+  const models = calibration.eyeModels;
+  const raw: Calibration = {
+    ...calibration,
+    id: `${calibration.id ?? ""}/raw-steering`,
+    eyeModels: models ? [eye(models[0]), eye(models[1])] : models,
+  };
+  const homographies = homographiesOf.get(calibration);
+  if (homographies) homographiesOf.set(raw, homographies);
+  return raw;
 }
 
 export const IDENTITY_CALIBRATION_ID = "identity";

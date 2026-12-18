@@ -15,6 +15,8 @@ import {
   identityCalibration,
   mirrorRecordOf,
   motionCalibration,
+  rawSteering,
+  recordedCalibration,
   steeringGain,
   type FittedMap,
   type SteeringFit,
@@ -67,10 +69,10 @@ const profile = {
 
 describe("motion calibration", () => {
   it("copies the cubic coefficients and the drift into an eye model", () => {
-    const model = eyeModelOf(fit(0.01), { x: 0.5 });
+    const model = eyeModelOf(fit(0.01), { x: 0.5, y: -0.25 });
     expect(model.v2a.x[7]).toBe(0.01);
     expect(model.a2v.y[8]).toBe(50);
-    expect(model.drift).toEqual({ x: 0.5, y: 0 });
+    expect(model.drift).toEqual({ x: 0.5, y: -0.25 });
   });
 
   it("refuses a fit that is not a full two-variable cubic", () => {
@@ -126,6 +128,25 @@ describe("motion calibration", () => {
     });
     expect(calibration.mirror).toBeUndefined();
     expect(calibration.lagUs).toBe(5350);
+  });
+
+  it("raw steering drops each eye's drift and keeps the fits and homographies", () => {
+    const quadratic = { expansions: ["x^{2}", "x * y", "y^{2}", "x", "y", ""], parameters: Object.fromEntries(
+      Array.from({ length: 9 }, (_, e) => [String(e), [0, 0, 0, 0, 0, e === 0 || e === 4 || e === 8 ? 1 : 0]])) };
+    const calibration = motionCalibration({
+      id: "abc",
+      steering: { L: fit(0.01), R: fit(0.02) },
+      drift: { L: { x: 1e-3, y: -2e-3 }, R: null },
+      baselineMm: 120,
+      lagUs: 5350,
+      homographies: { L: quadratic, R: quadratic },
+    });
+    const raw = rawSteering(calibration);
+    expect(raw.id).toBe("abc/raw-steering");
+    expect(raw.lagUs).toBe(5350);
+    expect(raw.eyeModels).toMatchObject([{ drift: { x: 0, y: 0 } }, { drift: { x: 0, y: 0 } }]);
+    expect(calibration.eyeModels![0]).toMatchObject({ drift: { x: 1e-3, y: -2e-3 } });
+    expect(recordedCalibration(raw)?.left?.drift).toEqual({ x: 0, y: 0 });
   });
 
   it("drives raw volts before a steering fit exists", () => {

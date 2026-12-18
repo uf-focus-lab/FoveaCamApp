@@ -10,6 +10,7 @@
 
 import type { Bounded as MotionBounded, MirrorRecord } from "core/Motion";
 import type { Point2d } from "core/Geometry";
+import type { PointingDrift } from "./pointing-drift.js";
 import type { CameraCalibration, Mat } from "core/Vision";
 import {
   ROLES,
@@ -123,7 +124,7 @@ function coefficients(map: Coefficients, target: string, terms: number, name: st
 
 export type SteeringFitInput = { A2V: Coefficients; V2A: Coefficients; A2H: Coefficients };
 
-export function steeringPayload(fit: SteeringFitInput, drift?: Partial<Point2d>, magnification?: number | null): SteeringPayload {
+export function steeringPayload(fit: SteeringFitInput, drift?: PointingDrift | null, magnification?: number | null): SteeringPayload {
   return {
     angle_to_volts: { x: coefficients(fit.A2V, "x", 10, "A2V"), y: coefficients(fit.A2V, "y", 10, "A2V") },
     volts_to_angle: { x: coefficients(fit.V2A, "x", 10, "V2A"), y: coefficients(fit.V2A, "y", 10, "V2A") },
@@ -283,7 +284,7 @@ export function steeringFrom(p: SteeringPayload) {
     V2A: cubicMap(p.volts_to_angle),
     A2H: homographyMap(p.angle_to_homography.h),
     magnification: p.magnification > 0 ? p.magnification : undefined,
-    drift: { x: p.drift_x, y: p.drift_y },
+    drift: { x: p.drift_x, y: p.drift_y } satisfies PointingDrift,
   };
 }
 

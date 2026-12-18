@@ -13,6 +13,7 @@ import type { MirrorRecord } from "core/Motion";
 import type { CameraCalibration } from "core/Vision";
 import { Undistort } from "core/Vision";
 import type { Point2d } from "core/Geometry";
+import type { PointingDrift } from "@lib/pointing-drift";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
 import {
   ROLES,
@@ -128,7 +129,7 @@ export async function storedCalibrationFor(
  *  ID; results without a host record get one by the same hashing rule.
  *  `camera` is the serial of the camera the result belongs to. */
 export type ControllerResult =
-  | { kind: "steering"; role: "L" | "R"; camera: string; id: string; fit: SteeringFitInput; drift?: Partial<Point2d>; magnification?: number | null }
+  | { kind: "steering"; role: "L" | "R"; camera: string; id: string; fit: SteeringFitInput; drift?: PointingDrift | null; magnification?: number | null }
   | { kind: "camera"; role: CameraRole; camera: string; id: string; calibration: Pick<CameraCalibration, "sensor_size" | "camera_matrix" | "dist_coeffs"> }
   | { kind: "rig"; id?: string; config: RigInputs }
   | { kind: "mirror"; role: "L" | "R"; camera?: string; id?: string; record: MirrorRecord };

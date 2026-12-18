@@ -14,6 +14,7 @@
 import type { Point2d } from "core/Geometry";
 import type { Undistort, Mat } from "core/Vision";
 import { createMat } from "./mat.js";
+import { withDrift, withoutDrift, type PointingDrift } from "./pointing-drift.js";
 
 /** Minimal regression shape the conversions need (predict only). */
 type Predict<O> = { predict(x: Point2d): O };
@@ -135,8 +136,8 @@ export interface ConversionInputs {
    *  match-magnification + verge-limit resolution — they do NOT alter the
    *  conversion math here. */
   config: {
-    drift_l?: Point2d;
-    drift_r?: Point2d;
+    drift_l?: PointingDrift | null;
+    drift_r?: PointingDrift | null;
     zoom_override?: number;
     baseline_mm?: number;
     settle_time_us?: number;
@@ -149,31 +150,23 @@ export function useCoordinateConversions({
   RE,
   config,
 }: ConversionInputs) {
-  /** Apply calibrated drift to target angular position */
-  function applyDrift({ x, y }: Point2d, drift?: Partial<Point2d>): Point2d {
-    return { x: x + (drift?.x ?? 0), y: y + (drift?.y ?? 0) };
-  }
-  /** Remove calibrated drift from angular position derived from voltage */
-  function removeDrift({ x, y }: Point2d, drift?: Partial<Point2d>): Point2d {
-    return { x: x - (drift?.x ?? 0), y: y - (drift?.y ?? 0) };
-  }
   return {
     /** Conversion from angle (rad) to voltage (V) */
     A2V: {
       L(angle: Point2d) {
-        return LE.A2V.predict(removeDrift(angle, config.drift_l));
+        return LE.A2V.predict(withoutDrift(angle, config.drift_l));
       },
       R(angle: Point2d) {
-        return RE.A2V.predict(removeDrift(angle, config.drift_r));
+        return RE.A2V.predict(withoutDrift(angle, config.drift_r));
       },
     },
     /** Conversion from voltage (V) to angle (rad) */
     V2A: {
       L(volt: Point2d) {
-        return applyDrift(LE.V2A.predict(volt), config.drift_l);
+        return withDrift(LE.V2A.predict(volt), config.drift_l);
       },
       R(volt: Point2d) {
-        return applyDrift(RE.V2A.predict(volt), config.drift_r);
+        return withDrift(RE.V2A.predict(volt), config.drift_r);
       },
     },
     /** Conversion from angle (rad) to pixel (px) */

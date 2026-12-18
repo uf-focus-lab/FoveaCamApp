@@ -1,7 +1,8 @@
 // calibrate-drift measures the absolute drift against the raw (drift-free)
-// fovea angle: with a non-zero drift already stored, a mirror sitting exactly
+// own angle: with a non-zero drift already stored, a mirror sitting exactly
 // on the marker re-derives that same drift, the servo origin removes it once,
-// and Update writes only the drift keys.
+// the servo runs in own angles on drift-free steering, and Update writes only
+// the drift keys.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Motion } from "core/Motion";
@@ -18,15 +19,24 @@ const ctl = vi.hoisted(() => ({
   disk: new Map<string, Record<string, unknown>>(),
   updates: [] as Array<{ path: string; patch: Record<string, unknown> }>,
   servoMotion: null as unknown,
+  servoSpace: null as unknown,
   center: { x: 0, y: 0 } as P,
   origins: null as { left: () => P; right: () => P } | null,
   triple: null as unknown,
   saved: vi.fn(async (_results: unknown[]) => ({})),
 }));
 
+const cubic = (k: number) => ({ x: [0, 0, 0, 0, 0, 0, 0, k, 0, 0], y: [0, 0, 0, 0, 0, 0, 0, 0, k, 0] });
+const LOADED = {
+  id: "steering",
+  eyeModels: [
+    { a2v: cubic(10), v2a: cubic(0.1), drift: { x: 0.01, y: -0.02 } },
+    { a2v: cubic(5), v2a: cubic(0.2), drift: { x: -0.03, y: 0.04 } },
+  ],
+};
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => ctl.triple,
-  rawMotionCalibration: () => ({ id: "identity", eyeModels: ["identity", "identity"], lagUs: 1000 }),
+  loadMotionCalibration: async () => ({ calibration: LOADED, dispose: () => {} }),
 }));
 vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/store-hub", () => {
@@ -43,9 +53,10 @@ vi.mock("@orchestrator/store-hub", () => {
 });
 vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved }));
 vi.mock("@orchestrator/marker-tracker", () => ({
-  startServo: (_l: unknown, _r: unknown, o: { motion: unknown; originLeft: () => P; originRight: () => P }) => {
+  startServo: (_l: unknown, _r: unknown, o: { motion: unknown; space: unknown; originLeft: () => P; originRight: () => P }) => {
     ctl.origins = { left: o.originLeft, right: o.originRight };
     ctl.servoMotion = o.motion;
+    ctl.servoSpace = o.space;
     return { override: { left: null, right: null }, stop: () => {} };
   },
 }));
@@ -104,14 +115,15 @@ afterEach(() => {
   setMotionNodeForTest(null);
 });
 
-/** The motion thread models each mirror at `mirror` volts. */
+/** The motion thread models each mirror at `mirror` raw own angles. */
 function modelMirrors(mirror: { left: P; right: P }) {
-  const eye = (volts: P) => ({
+  const eye = (angles: P) => ({
     d: { x: 0, y: 0 },
     volts: { x: 99, y: 99 },
+    angles: { x: 99, y: 99 },
     rate: { x: 0, y: 0 },
     held: true,
-    mirror: { d: { x: 0, y: 0 }, volts, rate: { x: 0, y: 0 } },
+    mirror: { d: { x: 0, y: 0 }, volts: { x: 99, y: 99 }, angles, rate: { x: 0, y: 0 } },
   });
   motion.setPose({ controllerUs: 0, left: eye(mirror.left), right: eye(mirror.right) });
 }
@@ -125,7 +137,10 @@ const STORED = { drift_l: { x: 0.01, y: -0.02 }, drift_r: { x: -0.03, y: 0.04 } 
 const CONFIG = "triples/abc";
 
 function setup() {
-  const lease = (serial: string) => ({ camera: { vendor: "v", model: "m", serial }, release: () => {} });
+  const lease = (serial: string) => ({
+    camera: { vendor: "v", model: "m", serial, getFeatureInt: (f: string) => (f === "Width" ? 400 : 300) },
+    release: () => {},
+  });
   const inputs = {
     LE: { V2A: linear(0.1), A2V: linear(10), A2H: linear(1), magnification: 6 },
     RE: { V2A: linear(0.2), A2V: linear(5), A2H: linear(1) },
@@ -138,7 +153,9 @@ function setup() {
     inputs,
     conv: useCoordinateConversions(inputs as never),
     configPath: CONFIG.split("/"),
-    undistort: { angular: (pts: P[]) => pts },
+    undistort: { angular: (pts: P[]) => pts.map((p) => ({ x: p.x / 1000, y: p.y / 1000 })) },
+    magnification: { L: 6, R: null },
+    zoomOverride: null,
   };
   const broker = {
     connect: () => ({ shmName: "/c", spec: { channels: 4, bytesPerFrame: 1 } }),
@@ -156,8 +173,11 @@ function setup() {
   );
   const call = (cmd: string, arg?: unknown) =>
     client.request(topic.command("calibrate-drift", cmd), arg);
-  return { tele, call, conv: (ctl.triple as { conv: ReturnType<typeof useCoordinateConversions> }).conv };
+  return { tele, call };
 }
+
+/** Raw own angle that sees the center marker, given the stored drift. */
+const rawOnMarker = (drift: P): P => ({ x: ctl.center.x / 1000 - drift.x, y: ctl.center.y / 1000 - drift.y });
 
 async function settle() {
   for (let i = 0; i < 10; i++) await flush();
@@ -168,9 +188,8 @@ describe("calibrate-drift with a stored drift", () => {
     const h = setup();
     await settle();
     expect(h.tele.ready).toBe(true);
-    ctl.center = { x: 0.2, y: -0.1 };
-    // The calibrated conversion puts each mirror exactly on the marker.
-    modelMirrors({ left: h.conv.A2V.L(ctl.center), right: h.conv.A2V.R(ctl.center) });
+    ctl.center = { x: 200, y: -100 };
+    modelMirrors({ left: rawOnMarker(STORED.drift_l), right: rawOnMarker(STORED.drift_r) });
 
     await h.call("updateDrift", { role: "ALL" });
     await settle();
@@ -197,8 +216,8 @@ describe("calibrate-drift with a stored drift", () => {
     record("c".repeat(32), "R", "2026-01-01");
     const h = setup();
     await settle();
-    ctl.center = { x: 0.2, y: -0.1 };
-    modelMirrors({ left: h.conv.A2V.L(ctl.center), right: h.conv.A2V.R(ctl.center) });
+    ctl.center = { x: 200, y: -100 };
+    modelMirrors({ left: rawOnMarker(STORED.drift_l), right: rawOnMarker(STORED.drift_r) });
 
     await h.call("updateDrift", { role: "ALL" });
     await settle();
@@ -212,24 +231,29 @@ describe("calibrate-drift with a stored drift", () => {
     expect((results[1]!.drift as P).y).toBeCloseTo(STORED.drift_r.y, 12);
   });
 
-  it("the servo origin is the calibrated pose of the marker", async () => {
-    const h = setup();
+  it("the servo origin is the raw own angle that sees the marker", async () => {
+    setup();
     await settle();
-    ctl.center = { x: -0.05, y: 0.3 };
+    ctl.center = { x: -50, y: 300 };
     const left = ctl.origins!.left();
     const right = ctl.origins!.right();
-    const want = { left: h.conv.A2V.L(ctl.center), right: h.conv.A2V.R(ctl.center) };
+    const want = { left: rawOnMarker(STORED.drift_l), right: rawOnMarker(STORED.drift_r) };
     expect(left.x).toBeCloseTo(want.left.x, 12);
     expect(left.y).toBeCloseTo(want.left.y, 12);
     expect(right.x).toBeCloseTo(want.right.x, 12);
     expect(right.y).toBeCloseTo(want.right.y, 12);
   });
 
-  it("the servo steers the session's motion lease in raw volts", async () => {
-    setup();
+  it("the servo steers the session's lease in own angles on drift-free steering", async () => {
+    const h = setup();
     await settle();
     expect(node.owners()).toEqual({ L: "calibrate-drift", R: "calibrate-drift" });
     expect((ctl.servoMotion as { owner: string }).owner).toBe("calibrate-drift");
-    expect(motion.setCalibration).toHaveBeenLastCalledWith(expect.objectContaining({ id: "identity", lagUs: 1000 }));
+    expect(ctl.servoSpace).toBe("angles");
+    const applied = motion.setCalibration.mock.calls.at(-1)![0] as typeof LOADED;
+    expect(applied.id).toBe("steering/raw-steering");
+    expect(applied.eyeModels.map((m) => m.drift)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }]);
+    expect(applied.eyeModels[0]!.a2v).toEqual(LOADED.eyeModels[0]!.a2v);
+    expect(h.tele.field).toBeCloseTo(0.4, 12);
   });
 });

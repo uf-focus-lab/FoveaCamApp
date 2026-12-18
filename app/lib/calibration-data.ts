@@ -11,8 +11,8 @@
 // that module is core-importing and must stay out of the renderer). Store injected.
 // spec: docs/spec/application/calibration.md#calibration-data
 
-import type { Point2d } from "core/Geometry";
 import { getCameraKey, ROLE, type Role } from "./camera-config.js";
+import type { PointingDrift } from "./pointing-drift.js";
 import {
   RECORD_STORES,
   datapointCount,
@@ -40,11 +40,9 @@ export interface TripleConfig {
    *  triple-selector dialog and in the Welcome window when the connected rig
    *  matches this triple. Empty/absent = no nickname (fall back to serials). */
   nickname?: string;
-  /** Per-eye drift offsets (angle-space `Point2d`) written by calibrate-drift
-   *  (`saved.L`/`saved.R`, nullable). Stored as `Point2d | null`, not a scalar,
-   *  so the Device tab's presence check matches a real doc. */
-  drift_l?: Point2d | null;
-  drift_r?: Point2d | null;
+  /** Per-eye pointing drift written by calibrate-drift. */
+  drift_l?: PointingDrift | null;
+  drift_r?: PointingDrift | null;
   zoom_override?: number;
   baseline_mm?: number;
   /** Mirror settle wait before each trigger-sync exposure, in µs. */
@@ -258,16 +256,12 @@ async function extrinsicDetail(store: CalStore, key: string): Promise<string> {
   return `${n} sample${n === 1 ? "" : "s"}`;
 }
 
-/** True when a stored drift value is actually set: the real shape is a
- *  `Point2d` (calibrate-drift writes `{x, y}`, possibly null); a legacy plain
- *  number is still accepted. */
-function driftSet(v: unknown): boolean {
-  if (typeof v === "number") return true; // legacy scalar form
+function driftSet(v: unknown): v is PointingDrift {
   return (
     !!v &&
     typeof v === "object" &&
-    typeof (v as Point2d).x === "number" &&
-    typeof (v as Point2d).y === "number"
+    typeof (v as PointingDrift).x === "number" &&
+    typeof (v as PointingDrift).y === "number"
   );
 }
 

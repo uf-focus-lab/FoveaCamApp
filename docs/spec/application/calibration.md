@@ -63,12 +63,18 @@ camera stream (the marker detector takes a raw `Frame`/`Stream<Frame>`, not a `M
 reports each detection through `onDetection`. calibrate-extrinsic, calibrate-distortion and
 calibrate-drift share it.
 
-`startServo(left, right, {motion})` visual-servos each eye toward its tracker's target, or
-back toward the origin when none is visible: one graph-visible [PID node](../orchestration/controller.md#pid-node)
-per eye whose output is a volts setpoint the motion lease follows (`follow`). It runs once
-per detection, never per tick. The update is velocity-form (`ki = kp`), seeded once from the
-commanded pose. While an eye's override slot is engaged its node outputs the pinned pose; on
-release the integrator reseeds from the last override.
+`startServo(left, right, {motion, space})` visual-servos each eye toward its tracker's
+target, or back toward the origin when none is visible: one graph-visible
+[PID node](../orchestration/controller.md#pid-node) per eye whose output is a setpoint the
+motion lease follows (`follow`). It runs once per detection, never per tick. The update is
+velocity-form (`ki = kp`), seeded once from the commanded pose. While an eye's override slot
+is engaged its node outputs the pinned pose; on release the integrator reseeds from the last
+override.
+
+| `space` | Setpoint | Error | `kp` | No target |
+|---|---|---|---|---|
+| `volts` (default; calibrate-extrinsic) | volts | marker offset from the frame center, frame fraction | V per frame fraction | steps of at most `kp` V toward the origin |
+| `angles` (calibrate-drift) | own angles (rad) under the lease's eye models | the session's `error(side, tracker, setpoint)`, rad | fraction of the error removed per detection | `kp` of the remaining angle toward the origin |
 
 ## Marker-calibration primitives {#marker-calibration}
 
@@ -111,17 +117,41 @@ construction. Vue-importing → renderer-only; do NOT import from a session.ts.
 
 Source: `app/modules/calibrate-drift/session.ts`
 
-Calibrate-drift builds its own drift-free conversions
-(`useCoordinateConversions({ ...inputs, config: {} })`), so the derived drift does not depend
-on the stored one: derived drift = center angle − raw fovea angle, and the servo origin is
-`raw.A2V(r − saved)`. The servo follows volts on the session's motion lease (raw volts with
-the rig's lag, `rawMotionCalibration`); the derived drift reads the modelled mirror pose
-(`poseAt(now)`), which is also published as `telemetry.mirror`. With the mirrors exactly on
-the markers, Update re-derives the stored drift. Update and Clear also hand both eyes'
-Steering (the triple's fits and magnification, the new drift; ID = each camera's latest
-extrinsic record) to `saveToController`; a refused controller write is a warning — the
-triple config stands. Update writes only `drift_l`/`drift_r` with a key-level store-hub `update`, so other
-keys of the triple document survive.
+Drift is each fovea's pointing offset in mirror angle (`PointingDrift`, rad, `app/lib/pointing-drift.ts`):
+the angle the eye actually looks at minus the steering fit's raw angle. Steering applies it
+as `volts = A2V(angle − drift)` and `angle = V2A(volts) + drift`, in the motion kernel's eye
+model and in `useCoordinateConversions` alike. The triple config stores it as `drift_l`/`drift_r`.
+
+The drift being measured must not steer its own measurement. The session's lease therefore
+carries the triple's motion calibration with every drift zeroed (`rawSteering`, ID suffix
+`/raw-steering`; `keepLeaseCalibrated` with `adjust`), so every angle on that lease is a raw
+own angle and the kernel alone converts it to volts. The servo runs in own angles and starts
+(or restarts from the live pose) each time that calibration reaches a bound controller.
+
+- Servo error: the marker's angular offset from where the eye looks, the
+  [fovea pixel angle](#fovea-angle) of the marker center at the current setpoint minus the setpoint.
+- Servo origin without a target: the raw angle that sees the center marker, `r − saved`.
+- Derived drift: `r − a`, where `r` is the wide-camera angle of the center marker and `a` the
+  modelled raw own angle of the mirror now (`poseAt(now).mirror.angles`). Gated on each eye's
+  tracker lock.
+- `telemetry.mirror` is that raw own angle per eye, `telemetry.field` half the wide camera's
+  angular field (the largest own angle of its frame corners), the pads' extent.
+- Pad drags pin the servo output in own angles; the renderer shows degrees.
+
+With the mirrors on the markers, Update re-derives the stored drift. Update and Clear also hand
+both eyes' Steering (the triple's fits and magnification, the new drift; ID = each camera's
+latest extrinsic record) to `saveToController`; a refused controller write is a warning — the
+triple config stands. Update writes only `drift_l`/`drift_r` with a key-level store-hub
+`update`, so other keys of the triple document survive.
+
+## Fovea pixel angle {#fovea-angle}
+
+Source: `app/lib/fovea-angle.ts`
+
+The wide-frame angle a fovea pixel looks at with the eye held at own angle `from`: the pixel
+and the fovea frame center go through the fovea-to-wide homography at `from`; their difference,
+divided by the wide focal length times the fovea↔wide zoom, is added to `tan(from)` per axis.
+calibrate-drift's servo error uses it; calibrate-dynamics' LED alignment applies the same math.
 
 ## Marker-projection geometry {#projection-geom}
 

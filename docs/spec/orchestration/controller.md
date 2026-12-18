@@ -73,7 +73,9 @@ command and whether the drivers may be on.
 - `acquire(owner, {eyes, from, type})` returns a [motion lease](#motion-lease)
   for `L`, `R` or both. Each eye has one owner; a second claim throws
   `The L mirror is held by <owner>`.
-- `poseAt(hostNs)` is the commanded and modelled mirror pose at a host time.
+- `poseAt(hostNs)` is the commanded and modelled mirror pose at a host time,
+  in d, volts and own angles; `angles` are the current eye model's inverse of
+  the volts, drift included, and null for an identity eye.
 - `onExposure` / `onFault` fan out every record and fault of the stream.
 - `probe()` reads the motion probe at most every 200 ms, so concurrent readers
   share one window of maxima.
@@ -248,6 +250,8 @@ Source: `app/lib/motion-calibration.ts`, `app/orchestrator/calibration.ts`
   - Without one, the planner uses the ideal plant behind the rig's measured lag
     (`baselineMirrorLagUs`).
 - The calibration ID is the triple's static mirror hash.
+- `rawSteering(calibration)` zeroes every eye's drift, for measuring drift
+  (calibrate-drift); its ID gains `/raw-steering`.
 
 ### Lease calibration {#lease-calibration}
 
@@ -258,8 +262,9 @@ calibration on a session's lease: `refresh()` loads it for a newly active
 controller or after it was invalidated, and once it is on the lease calls
 `aim` for every newly bound connected controller. A new calibration re-sends
 the targets; nothing is aimed while a load is in flight. A failed load is not
-retried until the controller changes. manual-control, split-tracking and
-calibrate-distortion use it.
+retried until the controller changes. `adjust` rewrites each loaded calibration
+before it reaches the lease. manual-control, split-tracking,
+calibrate-distortion and calibrate-drift use it.
 
 ## PID node {#pid-node}
 
