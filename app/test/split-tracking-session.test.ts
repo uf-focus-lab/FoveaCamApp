@@ -1,0 +1,167 @@
+// split-tracking: each tracked result steps that eye's own angle and follows it
+// through the motion node once the steering calibration has landed; a manual
+// steer follows volts; the lease is released on idle.
+
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Motion } from "core/Motion";
+import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
+import { setActiveController } from "@orchestrator/controller";
+import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
+import { Channel, topic } from "@lib/orchestrator/protocol";
+import { createEndpointPair, flush } from "./fake-endpoint";
+
+type Result = { found: boolean; center: { x: number; y: number } | null; bbox: unknown; overridden: boolean };
+
+const h = vi.hoisted(() => {
+  const trackers: Record<string, { push: (r: unknown) => void }> = {};
+  function tracker(_pipe: string, node: string) {
+    const queue: unknown[] = [];
+    let wake: (() => void) | null = null;
+    let closed = false;
+    const t = {
+      arm: () => {},
+      release: () => {
+        closed = true;
+        wake?.();
+      },
+      probe: () => ({}),
+      async *[Symbol.asyncIterator]() {
+        while (!closed) {
+          if (queue.length) yield queue.shift();
+          else await new Promise<void>((resolve) => (wake = resolve));
+        }
+      },
+    };
+    trackers[node] = {
+      push: (r) => {
+        queue.push(r);
+        wake?.();
+      },
+    };
+    return t;
+  }
+  return { triple: {} as unknown, trackers, tracker };
+});
+
+vi.mock("core/Tracker", () => ({ createChainedTracker: h.tracker, createChainedHybridTracker: h.tracker }));
+vi.mock("core/Aravis", () => ({ pushHomography: () => {} }));
+vi.mock("@lib/stereo", () => ({ deriveFoveaIntrinsics: () => ({ f: { x: 1000, y: 500 } }) }));
+vi.mock("@orchestrator/calibration", () => ({
+  acquireTriple: async () => h.triple,
+  loadMotionCalibration: async () => ({ calibration: { id: "steered" }, dispose: () => {} }),
+}));
+vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
+vi.mock("@orchestrator/undistort-pipe", () => ({
+  advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
+  advertiseUndistortPipe: () => "undistort/C",
+  retireUndistortPipe: () => {},
+}));
+vi.mock("@orchestrator/homography-feeder", () => ({
+  conversionComputeH: () => () => null,
+  startHomographyFeeder: () => () => {},
+}));
+vi.mock("@orchestrator/raw-recording", () => ({
+  createRawRecording: () => ({ active: false, stop: async () => {} }),
+}));
+vi.mock("@orchestrator/capture-helper", () => ({
+  createCaptureHelper: () => ({ build: () => {}, stop: async () => {} }),
+  rawTripleShot: () => null,
+}));
+
+import splitTrackingSession from "@modules/split-tracking/session";
+import { nodeId } from "@lib/orchestrator/graph-contract";
+
+let node: MotionNode;
+let motion: FakeMotion;
+let close: (() => Promise<void>) | null = null;
+
+beforeEach(() => {
+  node = new MotionNode({
+    open: () => {
+      motion = makeFakeMotion();
+      return motion as unknown as Motion;
+    },
+  });
+  setMotionNodeForTest(node);
+  const device = makeFakeDevice();
+  node.bindController(device as never);
+  setActiveController(device as never);
+  const lease = (serial: string) => ({
+    camera: { serial, getFeatureInt: (name: string) => (name === "Width" ? 2000 : 1000) },
+    release: () => {},
+  });
+  h.triple = {
+    leases: { L: lease("L"), C: lease("C"), R: lease("R") },
+    undistort: { calibration: {} },
+    conv: { V2A: { L: (v: { x: number; y: number }) => ({ x: v.x / 100, y: v.y / 100 }), R: (v: { x: number; y: number }) => v } },
+  };
+});
+
+afterEach(async () => {
+  await close?.();
+  close = null;
+  setActiveController(null);
+  setMotionNodeForTest(null);
+});
+
+async function setup() {
+  const session = splitTrackingSession(
+    { connect: () => ({ shmName: "/c", spec: { channels: 4, bytesPerFrame: 4 } }), disconnect: () => {} } as never,
+    {} as never,
+    {} as never,
+  );
+  const [a, b] = createEndpointPair();
+  const server = new Channel(a);
+  const client = new Channel(b);
+  session.attach(server);
+  session.subscribe(server);
+  close = async () => {
+    session.unsubscribe(server);
+    await session.drained();
+  };
+  for (let i = 0; i < 10; i++) await flush();
+  await settle();
+  return {
+    call: (cmd: string, arg?: unknown) => client.request(topic.command("split-tracking", cmd), arg),
+    track: (eye: "L" | "R", r: Result) => h.trackers[nodeId.undistortKcf(eye)]!.push(r),
+  };
+}
+
+it("steps the tracked eye's angle and follows it, holding the other eye", async () => {
+  const { call, track } = await setup();
+  expect(node.owners()).toEqual({ L: "split-tracking", R: "split-tracking" });
+  expect(motion.setCalibration).toHaveBeenLastCalledWith({ id: "steered" });
+
+  await call("armCenter", { eye: "L" });
+  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await flush();
+  await flush();
+
+  const calls = motion.follow.mock.calls.filter(([eye]) => eye === "L");
+  expect(calls.length).toBeGreaterThan(0);
+  const [, target] = calls.at(-1)!;
+  const angles = (target as { angles: { x: number; y: number } }).angles;
+  expect(angles.x).toBeGreaterThan(0);
+  expect(angles.x).toBeLessThanOrEqual(0.005);
+  expect(angles.y).toBe(0);
+  expect(motion.follow.mock.calls.filter(([eye]) => eye === "R")).toEqual([["R", { volts: { x: 0, y: 0 } }]]);
+});
+
+it("a manual steer follows volts and reseeds the eye's angle from them", async () => {
+  const { call, track } = await setup();
+  await call("steerEye", { eye: "L", volt: { x: 20, y: -10 } });
+  expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 20, y: -10 } });
+
+  await call("armCenter", { eye: "L" });
+  track("L", { found: true, center: { x: 1000, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await flush();
+  await flush();
+  expect(motion.follow).toHaveBeenLastCalledWith("L", { angles: { x: 0.2, y: -0.1 } });
+});
+
+it("releases the mirrors on idle", async () => {
+  await setup();
+  await close!();
+  close = null;
+  expect(node.owners()).toEqual({ L: null, R: null });
+});

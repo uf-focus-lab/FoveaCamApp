@@ -15,13 +15,12 @@
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import {
   captureCommands,
   captureTelemetry,
   recordingCommands,
   recordingTelemetry,
-  type Stat,
 } from "@lib/orchestrator/contracts";
 // Single source of truth for the shared eye/tile/gain shapes + the safe gain
 // default — the pure tracking module (never redefine them here; the session
@@ -64,13 +63,11 @@ export const splitTracking = defineContract({
     /** Servo ENGAGED per eye (armed & not dragging & not lost). Transition-ish
      *  boolean the drawer status rows read. */
     tracking: { L: false, R: false } as Record<Eye, boolean>,
-    /** Latest commanded per-eye mirror volt (the accumulated servo output). */
+    /** Modelled mirror volts per eye. */
     volt: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<Eye, Pos>,
     /** Non-null when actuation is blocked (e.g. "no controller connected") —
      *  the tray-warning idiom; the servos hold while set. */
     blocked: null as string | null,
-    /** Control-path latency (same shape/throttle as manual-control). */
-    perf: { actuateMs: { mean: 0, max: 0 } as Stat },
     // Recording + capture (capture-recorder-everywhere).
     ...captureTelemetry(),
     ...recordingTelemetry(),
@@ -80,8 +77,8 @@ export const splitTracking = defineContract({
   frames: [] as const,
   commands: {
     /** Manual mirror steer (the PosView voltage-pad idiom, manual-control's
-     *  `splitEye`): set that eye's volt directly (clamped to the live envelope)
-     *  and STOP its servo/tracker. No arm/seed here. */
+     *  `splitEye`): that eye follows the volts and its servo/tracker STOPS.
+     *  No arm/seed here. */
     steerEye: cmd<{ eye: Eye; volt: Pos }, void>(),
     /** Drag END: reset the servo + arm the tracker on the FIXED center tile +
      *  engage the servo. The seed center is always the frame center. */

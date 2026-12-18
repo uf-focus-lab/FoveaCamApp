@@ -11,7 +11,7 @@ import {
   MIN_TILE,
   MAX_TILE,
   DEFAULT_GAINS,
-  DEFAULT_MAX_STEP_V,
+  DEFAULT_MAX_STEP_RAD,
   TRACKER_LOST_TOLERANCE,
   tileRect,
   applyJInv,
@@ -46,7 +46,7 @@ describe("split-tracking tunables", () => {
 
   it("miss tolerance matches disparity-scope (10) and max-step is positive", () => {
     expect(TRACKER_LOST_TOLERANCE).toBe(10);
-    expect(DEFAULT_MAX_STEP_V).toBeGreaterThan(0);
+    expect(DEFAULT_MAX_STEP_RAD).toBeGreaterThan(0);
   });
 });
 
@@ -133,21 +133,21 @@ describe("applyJInv", () => {
 
 describe("EyeServo", () => {
   it("converges toward zero error on the integrating mirror plant (identity jInv)", () => {
-    // Plant model: accumulated volt is the mirror pose; with identity jInv a
-    // px error IS a volt error, so `volt += delta` closes the loop each tick.
+    // Plant model: the accumulated angle is the mirror pose; with identity jInv
+    // a px error IS an angle error, so `angle += delta` closes the loop.
     // The servo is dt-agnostic (gains are per-tick), so feed one tick per
     // iteration (dt = 1). A stable servo drives the residual error to ~0.
     const servo = new EyeServo(DEFAULT_GAINS, 100); // wide clamp: isolate the PID
     const goal = { x: 80, y: -60 };
-    const volt = { x: 0, y: 0 };
+    const angle = { x: 0, y: 0 };
     for (let i = 0; i < 600; i++) {
-      const errPx = { x: goal.x - volt.x, y: goal.y - volt.y };
+      const errPx = { x: goal.x - angle.x, y: goal.y - angle.y };
       const d = servo.step(errPx, IDENTITY, 1);
-      volt.x += d.x;
-      volt.y += d.y;
+      angle.x += d.x;
+      angle.y += d.y;
     }
-    expect(volt.x).toBeCloseTo(goal.x, 3);
-    expect(volt.y).toBeCloseTo(goal.y, 3);
+    expect(angle.x).toBeCloseTo(goal.x, 3);
+    expect(angle.y).toBeCloseTo(goal.y, 3);
   });
 
   it("monotonically reduces the error magnitude while converging (P-only)", () => {
@@ -167,7 +167,7 @@ describe("EyeServo", () => {
     expect(prevAbsErr).toBeLessThan(0.5);
   });
 
-  it("clamps each axis to ±maxStepV on a large error", () => {
+  it("clamps each axis to ±maxStep on a large error", () => {
     const servo = new EyeServo(DEFAULT_GAINS, 0.5);
     const d = servo.step({ x: 100000, y: -100000 }, IDENTITY, 1 / 60);
     expect(d.x).toBeCloseTo(0.5, 10);
@@ -227,7 +227,7 @@ describe("EyeServo", () => {
     expect(servo.step({ x: 10, y: 0 }, IDENTITY, 0).x).toBeCloseTo(3, 10);
   });
 
-  it("maps px error through jInv before the PID (volt-space control)", () => {
+  it("maps px error through jInv before the PID (angle-space control)", () => {
     const servo = new EyeServo({ kp: 1, ki: 0, kd: 0 }, 1000);
     // jInv scales x by 2, y by 3; P-only (dt=0) → delta = kp·(jInv·errPx).
     const d = servo.step({ x: 5, y: 7 }, [2, 0, 0, 3], 0);

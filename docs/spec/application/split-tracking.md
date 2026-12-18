@@ -34,8 +34,8 @@ back so the UI never advertises an engine that isn't live). Results drain via
 `for await` into the pure `reduceResult` reducer (`tracking.ts`).
 
 **Per-side lifecycle (independent).** Dragging a side's PosView (voltage pad)
-→ `steerEye{eye,volt}`: that eye un-arms and its mirror is driven directly to
-the commanded volt (manual steering). Releasing (drag END) → `armCenter{eye}`:
+→ `steerEye{eye,volt}`: that eye un-arms and its mirror follows the volts
+(manual steering); its servo angle restarts from `conv.V2A[eye](volt)`. Releasing (drag END) → `armCenter{eye}`:
 `servo.reset()`, the tracker `arm`s at `tileRect(frameCenter, tile, size)` —
 the FIXED center tile — and the servo engages. Dragging one side never touches
 the other. (`armEye` is the single arm helper; the swap re-arm and `setTile`
@@ -48,27 +48,28 @@ the frame center.
 
 ## Actuation {#actuation}
 
-A JS control loop (manual-control's `openPosition` → `PositionInput.update`
-model; NOT the native imm→compose chain — a perf follow-up). Each tracker
-result: `errPx = trackedCenter − frameCenter` → per-eye `EyeServo` (PID over
-the jInv-mapped volt error, per-tick clamp, anti-windup) → volt delta →
-accumulate the eye's volt (clamped to the controller envelope) → push the
-`{left,right}` pair. `onLost` stops that eye's servo and holds its mirror; no
-controller / no calibration → `state.blocked` (tray-style reason) + a
-lightweight retry.
+The session holds one motion lease on both mirrors, with the triple's steering
+calibration (`loadMotionCalibration`, reloaded for a newly active controller).
+Each tracker result: `errPx = trackedCenter − frameCenter` → per-eye `EyeServo`
+(PID over the jInv-mapped angle error, per-result clamp `DEFAULT_MAX_STEP_RAD`,
+anti-windup) → angle delta → accumulate the eye's gaze angle → one
+`follow(eye, { angles })`; the planner maps it to volts. Targets wait for the
+calibration and are re-sent after a reconnect. `onLost` stops that eye's servo;
+its mirror holds the last target. A refused target or a lane fault restarts the
+eye's angle from its modelled mirror pose. No controller / no calibration →
+`state.blocked` (tray-style reason). `telemetry.volt` is the modelled mirror
+pose, published every telemetry tick.
 
 ### Jacobian {#jacobian}
 
 `app/modules/split-tracking/jacobian.ts` (pure, unit-tested). A target at
-fovea-pixel offset `p` sits at gaze angle `angle0 + p/focal` (small-angle
-pinhole); to center it the mirror commands `A2V(angle0 + p/focal)`, so the
-pixel→volt Jacobian is `d/dp[A2V(angle0 + p/focal)]` — a finite difference that
-yields volt-per-px directly (no explicit inverse). Inputs per tick: `focal`
-from `deriveFoveaIntrinsics(...).f`, `angle0 = conv.V2A[eye](volt)`, per-eye
-`conv.A2V[eye]`. Degenerate/uncalibrated focal → zero matrix (servo holds, no
-NaN to the mirror). **Hardware-tunable:** the per-axis pixel→angle signs and the
-effective fovea zoom/scale depend on the camera↔mirror mounting; `FOVEA_TRACK_ZOOM`
-and `SERVO_MAX_STEP_V` are the bench knobs tuned on the hardware rig.
+fovea-pixel offset `p` sits at gaze angle `angle0 + sign · p/focal`
+(small-angle pinhole), so the servo's inverse Jacobian is the diagonal
+`sign/focal` (rad per px), `focal` from `deriveFoveaIntrinsics(...).f` at the
+eye's current angle. Degenerate/uncalibrated focal → zero matrix (servo holds).
+**Hardware-tunable:** the per-axis pixel→angle signs and the effective fovea
+zoom depend on the camera↔mirror mounting; `FOVEA_TRACK_ZOOM` and
+`DEFAULT_MAX_STEP_RAD` are the bench knobs tuned on the hardware rig.
 
 ## Capture + recording {#capture}
 
@@ -82,7 +83,7 @@ The shared mixins (`captureCommands/Telemetry`, `recordingCommands/Telemetry`)
 
 `app/modules/split-tracking/index.vue`. L/R fovea `StreamView`s (theme L/R) +
 a C context view, bound via `usePipeFrame`. Each fovea has a `PosView` VOLTAGE
-pad (`:pos` = `telemetry.volt[eye]`, `:lim` = `controller.dv`, `@select` →
+pad (`:pos` = `telemetry.volt[eye]`, `:lim` = ±170 V, `@select` →
 volt); a non-null steer fires `steerEye{eye,volt}`, the `null` release fires
 `armCenter{eye}`. Overlays (fixed at frame center): the labeled 512² tile box,
 a center crosshair, and the live tracked bbox/center. The drawer carries the

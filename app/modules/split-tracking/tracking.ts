@@ -15,7 +15,7 @@
 // each owns its own `EyeServo` + miss counter and never touches the other side.
 
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 
 // ---- shared types (single source; re-exported by contract.ts) ---------------
 
@@ -51,7 +51,7 @@ export const MAX_TILE = 1024;
 /**
  * SAFE, conservative starting gains — tune on hardware (drawer-editable
  * via `setGains`). Deliberately gentle: low `kp` (correct a small fraction of
- * the volt error per tick), tiny `ki` (slowly trim residual bias without
+ * the angle error per tick), tiny `ki` (slowly trim residual bias without
  * winding up), small `kd` (a little damping). Chosen to be stable-by-default on
  * the integrating mirror plant rather than fast — the operator raises them.
  * Not a shipped operating point.
@@ -59,13 +59,10 @@ export const MAX_TILE = 1024;
 export const DEFAULT_GAINS: PidGains = { kp: 0.15, ki: 0.01, kd: 0.02 };
 
 /**
- * Suggested per-tick volt step clamp for `EyeServo` (the `maxStepV` ctor arg).
- * The session picks the real value; this is a conservative placeholder given
- * the controller's ~0..200 V range (see controller-codec `volt2dac`) — a small
- * slew ceiling so a bad Jacobian sign or a large reacquire error can never fling
- * the mirror. Tune on hardware.
+ * Per-result angle step clamp for `EyeServo` (rad): a slew ceiling so a bad
+ * sign or a large reacquire error can never fling the mirror. Tune on hardware.
  */
-export const DEFAULT_MAX_STEP_V = 1.0;
+export const DEFAULT_MAX_STEP_RAD = 0.005;
 
 /**
  * Consecutive delivered misses (armed) before the side is declared lost — the
@@ -102,9 +99,9 @@ export function tileRect(center: Point2d, tile: TileSize, frame: Size): Rect {
 }
 
 /**
- * Apply the 2×2 inverse Jacobian `jInv` (volt-per-px, `[[a,b],[c,d]]`) to a
- * pixel error → a volt error. The session supplies `jInv` from the calibration
- * geometry.
+ * Apply the 2×2 inverse Jacobian `jInv` (rad-per-px, `[[a,b],[c,d]]`) to a
+ * pixel error → an angle error. The session supplies `jInv` from the fovea
+ * intrinsics.
  */
 export function applyJInv(errPx: Point2d, jInv: Mat2): Point2d {
   const [a, b, c, d] = jInv;
@@ -117,24 +114,24 @@ export function applyJInv(errPx: Point2d, jInv: Mat2): Point2d {
 // ---- per-eye visual servo ----------------------------------------------------
 
 /**
- * Per-eye visual servo: independent PID (per axis) over the `jInv`-mapped VOLT
- * error, emitting a per-tick volt DELTA clamped to ±`maxStepV`. Integrator +
- * derivative are taken on the volt error; conditional-integration anti-windup
+ * Per-eye visual servo: independent PID (per axis) over the `jInv`-mapped
+ * ANGLE error, emitting a per-result angle DELTA clamped to ±`maxStep`.
+ * Integrator + derivative are taken on the angle error; conditional-integration anti-windup
  * freezes the integrator while the step is saturated in the same direction
  * (never letting it wind up), and `reset()` zeroes all state on (re)arm.
  * `dtSec ≤ 0` skips the D/I update and returns a P-only (still clamped) step.
  */
 export class EyeServo {
   private gains: PidGains;
-  private readonly maxStepV: number;
+  private readonly maxStep: number;
   private ix = 0;
   private iy = 0;
-  private ex = 0; // last errVolt.x
-  private ey = 0; // last errVolt.y
+  private ex = 0; // last angle error x
+  private ey = 0; // last angle error y
 
-  constructor(gains: PidGains, maxStepV: number) {
+  constructor(gains: PidGains, maxStep: number) {
     this.gains = { ...gains };
-    this.maxStepV = Math.abs(maxStepV);
+    this.maxStep = Math.abs(maxStep);
   }
 
   setGains(g: PidGains): void {
@@ -149,7 +146,7 @@ export class EyeServo {
     this.ey = 0;
   }
 
-  /** Volt DELTA to add this tick. `errPx` = tracked center − frame center. */
+  /** Angle DELTA to add this result. `errPx` = tracked center − frame center. */
   step(errPx: Point2d, jInv: Mat2, dtSec: number): Pos {
     const err = applyJInv(errPx, jInv);
     return {
@@ -160,7 +157,7 @@ export class EyeServo {
 
   private axis(e: number, axis: "x" | "y", dtSec: number): number {
     const { kp, ki, kd } = this.gains;
-    const max = this.maxStepV;
+    const max = this.maxStep;
 
     // dt ≤ 0 (first tick / stalled clock): P-only, touch no state.
     if (!(dtSec > 0)) {

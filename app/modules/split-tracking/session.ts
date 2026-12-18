@@ -11,20 +11,20 @@
 // CENTER. No stereo/vergence coupling — the two sides never touch each other's
 // state. Behavior spec: docs/spec/application/split-tracking.md.
 //
-// Scaffold ported from calibrate-extrinsic (leasing/publishSerials/undistort
-// advertise/capture+recording) + manual-control (openPosition push model,
-// controller-absent retry) + disparity-scope (chained tracker + reducer +
-// finite-difference Jacobian, per-eye here). NO Vue (orchestrator zero-Vue
-// boundary). Tracker + servo behavior is unverified on hardware.
+// Each tracked result steps that eye's own gaze angle and sends it to the motion
+// node (`follow(eye, { angles })`); the planner maps angles to volts with the
+// triple's steering calibration. NO Vue (orchestrator zero-Vue boundary).
+// Tracker + servo behavior is unverified on hardware.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import {
   defineResourceSession,
   type ResourceScope,
 } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { controllerNode, type PositionInput } from "@orchestrator/controller-node";
-import { activeController } from "@orchestrator/controller";
+import { acquireTriple, loadMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
+import { activeController, type Controller } from "@orchestrator/controller";
+import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import {
   DisposerBag,
@@ -54,10 +54,10 @@ import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { deriveFoveaIntrinsics } from "@lib/stereo";
-import { RollingStats } from "@lib/util/rolling";
 import { RECT } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
+import type { Target } from "core/Motion";
 // Direct core import in a session — accepted precedent (disparity-scope): the
 // PURE logic lives in tracking.ts/jacobian.ts so vitest never loads the addon.
 import {
@@ -68,7 +68,7 @@ import {
 } from "core/Tracker";
 import { splitTracking, type Eye } from "./contract";
 import {
-  DEFAULT_GAINS,
+  DEFAULT_MAX_STEP_RAD,
   EyeServo,
   reduceResult,
   tileRect,
@@ -90,10 +90,6 @@ type TrackerType = "hybrid" | "kcf";
  *  (natively magnified) fovea pipe instead, set this to the measured
  *  magnification. Tune on hardware. */
 const FOVEA_TRACK_ZOOM = 1;
-/** Per-tick volt saturation for each eye's servo step (anti-slam). Tune on hardware. */
-const SERVO_MAX_STEP_V = 5.0;
-/** Fallback voltage envelope when no controller is bound (controller.dv). */
-const DEFAULT_DV = 170.0;
 
 /** Adapt a native tracker meter to the `WorkloadSnapshot` shape (keyed by node
  *  id so it folds onto the graph node's badge). Ported from disparity-scope. */
@@ -111,7 +107,6 @@ function trackerWorkload(name: string, m: TrackerMeter): WorkloadSnapshot {
 }
 
 const now = () => performance.now();
-const clampAxis = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v));
 
 export default function splitTrackingSession(
   broker: PipeBroker,
@@ -121,8 +116,12 @@ export default function splitTrackingSession(
 ): ServerSession<typeof splitTracking> {
   return defineResourceSession("split-tracking", splitTracking, (s) => {
     let triple: CalibratedTriple | null = null;
-    let posInput: PositionInput | null = null;
-    const lastActuateMs = 0;
+    let lease: MotionLease | null = null;
+    /** The controller the motion calibration was (or is being) loaded for. */
+    let calibratedFor: Controller | null = null;
+    let disposeCalibration: (() => void) | null = null;
+    let calibrated = false;
+    let aimedAt: Controller | null = null;
 
     // Capture + recording over the leased triple (calibrate-extrinsic port).
     let captureHelper: CaptureHelper | null = null;
@@ -166,18 +165,21 @@ export default function splitTrackingSession(
       L: { width: 0, height: 0 },
       R: { width: 0, height: 0 },
     };
-    /** Per-eye visual servo (px error → volt delta; PID with anti-windup). */
+    /** Per-eye visual servo (px error → angle delta; PID with anti-windup). */
     const servo: Record<Eye, EyeServo> = {
-      L: new EyeServo(s.state.gains, SERVO_MAX_STEP_V),
-      R: new EyeServo(s.state.gains, SERVO_MAX_STEP_V),
+      L: new EyeServo(s.state.gains, DEFAULT_MAX_STEP_RAD),
+      R: new EyeServo(s.state.gains, DEFAULT_MAX_STEP_RAD),
     };
-    /** Accumulated commanded volt per eye (the servo output). */
+    /** Each eye's current target: its own angle while servoing, volts after a
+     *  manual steer. */
+    const target: Record<Eye, Target> = { L: { volts: ORIGIN_POS }, R: { volts: ORIGIN_POS } };
+    /** Each eye's gaze angle (the servo's accumulator). */
+    const angle: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
+    /** Modelled mirror volts per eye, refreshed by the telemetry tick. */
     const volt: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
     /** Last servo-step wall time per eye (dt source). */
     const lastStepAt: Record<Eye, number> = { L: 0, R: 0 };
 
-    const actuateMsStats = new RollingStats(0.9, 2, "ms");
-    let lastVoltEmit = 0;
     let blocked: string | null = null;
 
     function publishBlocked(reason: string | null): void {
@@ -191,29 +193,68 @@ export default function splitTrackingSession(
       return { x: size[eye].width / 2, y: size[eye].height / 2 };
     }
 
-    /** The eye's px→volt inverse Jacobian at its CURRENT commanded volt — the
-     *  finite-difference geometric model (jacobian.ts). Null (⇒ servo holds)
-     *  without a calibrated wide intrinsic. Sign/scale tuned on hardware. */
+    /** The eye's px→angle inverse Jacobian at its current gaze (jacobian.ts).
+     *  Null (⇒ servo holds) without a calibrated wide intrinsic. Sign/scale
+     *  tuned on hardware. */
     function jInvFor(eye: Eye): Mat2 | null {
       if (!triple || !triple.undistort) return null;
-      const angle0 = triple.conv.V2A[eye](volt[eye]);
-      const { f } = deriveFoveaIntrinsics(triple.undistort, angle0, FOVEA_TRACK_ZOOM);
-      return eyeJInv({ focal: f, angle0, a2v: (a) => triple!.conv.A2V[eye](a) });
+      const { f } = deriveFoveaIntrinsics(triple.undistort, angle[eye], FOVEA_TRACK_ZOOM);
+      return eyeJInv({ focal: f });
     }
 
     // --- actuation --------------------------------------------------------
+    // Each change of an eye's target goes to the planner once. Angles wait
+    // for the triple's motion calibration; a reconnect or a new calibration
+    // re-sends both targets.
 
-    /** Push the current per-eye volt pair to the controller node; adopt the
-     *  predicted volts back (they hold when no controller is bound). */
-    function pushPair(): void {
-      if (!posInput) return;
-      const applied = posInput.update({ left: volt.L, right: volt.R });
-      volt.L = applied.left;
-      volt.R = applied.right;
+    function aim(eye: Eye): void {
+      const bound = motionNode().bound;
+      if (!lease || !calibrated || !bound?.connected) return;
+      aimedAt = bound;
+      try {
+        lease.follow(eye, target[eye]);
+      } catch (error) {
+        publishBlocked(`${eye} mirror target refused: ${(error as Error)?.message ?? error}`);
+        reseed(eye);
+      }
     }
 
-    function voltEnvelope(): number {
-      return activeController()?.dv ?? DEFAULT_DV;
+    /** Restarts the eye's angle from its modelled mirror pose, so a refused
+     *  target does not wind the accumulator up. */
+    function reseed(eye: Eye): void {
+      const pose = lease?.poseAt(hostNowNs());
+      const side = eye === "L" ? pose?.left : pose?.right;
+      const v = side?.mirror?.volts ?? side?.volts;
+      if (v && triple) angle[eye] = triple.conv.V2A[eye](v);
+    }
+
+    async function calibrate(): Promise<void> {
+      const controller = activeController();
+      const t = triple;
+      if (!lease || !t || !controller || calibratedFor === controller) return;
+      disposeCalibration?.();
+      disposeCalibration = null;
+      calibratedFor = controller;
+      try {
+        const loaded = await loadMotionCalibration(t, controller, () => {
+          if (calibratedFor === controller) calibratedFor = null;
+        });
+        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
+        disposeCalibration = loaded.dispose;
+        lease.setCalibration(loaded.calibration);
+        calibrated = true;
+        for (const eye of EYES) aim(eye);
+      } catch (error) {
+        report("split-tracking", `Mirror calibration unavailable: ${(error as Error)?.message ?? error}`);
+      }
+    }
+
+    function refreshVolts(): void {
+      const pose = lease?.poseAt(hostNowNs());
+      for (const [eye, side] of [["L", pose?.left], ["R", pose?.right]] as const) {
+        const v = side?.mirror?.volts ?? side?.volts;
+        if (v) volt[eye] = { x: v.x, y: v.y };
+      }
     }
 
     // --- per-eye tracker result routing (reduceResult + SideHandlers) --------
@@ -251,13 +292,10 @@ export default function splitTrackingSession(
           const t = now();
           const dt = lastStepAt[eye] > 0 ? (t - lastStepAt[eye]) / 1000 : 0;
           lastStepAt[eye] = t;
-          const dvolt = servo[eye].step(err, jInv, dt);
-          const lim = voltEnvelope();
-          volt[eye] = {
-            x: clampAxis(volt[eye].x + dvolt.x, lim),
-            y: clampAxis(volt[eye].y + dvolt.y, lim),
-          };
-          pushPair();
+          const step = servo[eye].step(err, jInv, dt);
+          angle[eye] = { x: angle[eye].x + step.x, y: angle[eye].y + step.y };
+          target[eye] = { angles: { ...angle[eye] } };
+          aim(eye);
           if (blocked === null || blocked.startsWith("no calibration"))
             publishBlocked(null);
           setTracking(eye, true);
@@ -269,7 +307,7 @@ export default function splitTrackingSession(
           lastCenter[eye] = center;
         },
         onLost() {
-          // Stop servoing this eye + hold its mirror at the last volt.
+          // Stop servoing this eye; its mirror holds the last target.
           armed[eye] = false;
           setTracking(eye, false);
           publishBlocked(`${eye} target lost`);
@@ -474,19 +512,28 @@ export default function splitTrackingSession(
       monitor.done("trackers");
 
       monitor.start("controller");
-      // Push model (manual-control): the SESSION owns the volt pair; onTrack
-      // pushes on each accepted result, the ticker holds + publishes telemetry.
-      posInput = controllerNode().openPosition("split-tracking", {
-        initial: { left: { ...volt.L }, right: { ...volt.R } },
+      lease = motionNode().acquire("split-tracking");
+      scope.defer(async () => {
+        disposeCalibration?.();
+        disposeCalibration = null;
+        calibratedFor = null;
+        calibrated = false;
+        aimedAt = null;
+        const held = lease;
+        lease = null;
+        await held?.release();
       });
-      scope.defer(() => {
-        void posInput?.close(); // terminate the MCU stream + disable-iff-we-enabled
-        posInput = null;
-      });
+      scope.defer(
+        lease.onFault((fault) => {
+          if (fault.source === "actuation") return publishBlocked(`mirror output: ${fault.detail}`);
+          if (fault.lane) reseed(fault.lane);
+        }),
+      );
+      void calibrate();
 
-      // Telemetry + controller-absent retry ticker (manual-control idiom,
-      // lightweight): re-push the held pair (mirror hold), publish volt/perf,
-      // and flip `blocked` when the controller is missing.
+      // Telemetry and retry tick: publishes the mirror volts, loads the
+      // calibration for a newly active controller, re-sends the targets after
+      // a reconnect, and flips `blocked` when the controller is missing.
       {
         const ticker = setInterval(() => {
           const c = activeController();
@@ -495,17 +542,10 @@ export default function splitTrackingSession(
           } else if (blocked === "no controller connected") {
             publishBlocked(null);
           }
-          pushPair(); // hold the mirrors at the current command
-          actuateMsStats.push(lastActuateMs);
-          const tnow = now();
-          if (tnow - lastVoltEmit >= VOLT_TELEMETRY_INTERVAL_MS) {
-            lastVoltEmit = tnow;
-            s.telemetry({
-              volt: { L: { ...volt.L }, R: { ...volt.R } },
-              perf: { actuateMs: { mean: actuateMsStats.mean, max: actuateMsStats.max } },
-            });
-            actuateMsStats.resetMax();
-          }
+          void calibrate();
+          if (calibrated && motionNode().bound !== aimedAt) for (const eye of EYES) aim(eye);
+          refreshVolts();
+          s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } } });
         }, VOLT_TELEMETRY_INTERVAL_MS);
         scope.defer(() => clearInterval(ticker));
       }
@@ -575,6 +615,8 @@ export default function splitTrackingSession(
           size[eye] = { width: 0, height: 0 };
           trackerSrc[eye].pipe = trackerSrc[eye].node = null;
           volt[eye] = { ...ORIGIN_POS };
+          angle[eye] = { ...ORIGIN_POS };
+          target[eye] = { volts: ORIGIN_POS };
           lastStepAt[eye] = 0;
           servo[eye].reset();
         }
@@ -585,15 +627,14 @@ export default function splitTrackingSession(
       },
       commands: {
         async steerEye({ eye, volt: v }) {
-          // Manual mirror steer (PosView voltage pad, manual-control's direct
-          // volt write): stop this eye's servo/tracker and drive the mirror
-          // directly to the commanded volt, clamped to the live envelope. No
-          // arm/seed here.
+          // Manual mirror steer (PosView voltage pad): stop this eye's
+          // servo/tracker and follow the volts; a later arm servos on from the
+          // matching angle. No arm/seed here.
           armed[eye] = false;
           setTracking(eye, false);
-          const lim = voltEnvelope();
-          volt[eye] = { x: clampAxis(v.x, lim), y: clampAxis(v.y, lim) };
-          pushPair();
+          target[eye] = { volts: { x: v.x, y: v.y } };
+          if (triple) angle[eye] = triple.conv.V2A[eye](v);
+          aim(eye);
           // A manual steer is a valid live command — clear a stale lost / no-cal
           // block for this eye (mirror onTrack's blocked-clear).
           if (blocked && (blocked === `${eye} target lost` || blocked.startsWith("no calibration")))

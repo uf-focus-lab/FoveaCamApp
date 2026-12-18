@@ -25,7 +25,6 @@ import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
 import PosView, { type Pos } from "@src/components/PosView.vue";
-import { getController } from "@src/components/Controller.vue";
 import Drawer from "@src/components/Drawer.vue";
 import SingleSelect, { type SingleSelectOption } from "@src/inputs/single-select.vue";
 import { splitTracking, type Eye, type PidGains } from "./contract";
@@ -34,9 +33,8 @@ import { MIN_TILE, MAX_TILE } from "./tracking";
 const session = useSession(splitTracking, "split-tracking");
 const { state, telemetry } = session;
 
-// The MEMS controller facade — `controller.dv` is the per-eye voltage envelope
-// (the PosView `:lim`), exactly manual-control's split-eye steering pad.
-const controller = computed(getController);
+/** Differential drive range of one mirror axis (V). */
+const MIRROR_RANGE_V = 170;
 
 // Title-bar camera-Capture toggle + RecordButton (shared facades register
 // themselves via their module singletons — constructing is enough).
@@ -56,8 +54,7 @@ const frameC = usePipeFrame(() =>
 );
 
 // --- per-eye VOLTAGE steering pad + drag lifecycle --------------------------
-// Each PosView is a per-eye voltage pad (`:pos` = the commanded volt, `:lim` =
-// controller.dv), exactly manual-control's `splitEye` idiom — NOT an image-pixel
+// Each PosView is a per-eye voltage pad (`:pos` = the modelled mirror volts), exactly manual-control's `splitEye` idiom — NOT an image-pixel
 // target picker. Dragging MANUALLY STEERS that mirror (volts drive it directly,
 // stopping its servo); releasing arms the tracker on the FIXED center tile and
 // engages the servo. `dragging[eye]` is non-null exactly while that side is
@@ -190,7 +187,7 @@ const drawer_height = ref(0);
       </StreamView>
       <PosView
         :pos="telemetry.volt.L"
-        :lim="controller?.dv"
+        :lim="MIRROR_RANGE_V"
         :color="THEME.L"
         unit="V"
         style="width: 100%"
@@ -231,7 +228,7 @@ const drawer_height = ref(0);
       </StreamView>
       <PosView
         :pos="telemetry.volt.R"
-        :lim="controller?.dv"
+        :lim="MIRROR_RANGE_V"
         :color="THEME.R"
         unit="V"
         style="width: 100%"
