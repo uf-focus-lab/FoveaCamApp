@@ -36,14 +36,3 @@ export function projectedDecoderAxis(
   const length = Math.hypot(x, y);
   return length > 0 && Number.isFinite(length) ? { x: x / length, y: y / length } : undefined;
 }
-
-
-/** The flip pipe vertically reflects marked triangle legs. SHM does not
- * carry that marker's identity here, so expose both possible image directions. */
-export function decoderAxes(axis: CheckerPoint, flips: readonly boolean[]) {
-  const reflected = { x: axis.x, y: -axis.y };
-  if (!flips.some(Boolean)) return { primary: axis };
-  if (flips.every(Boolean)) return { primary: reflected };
-  if (Math.min(Math.abs(axis.x), Math.abs(axis.y)) <= .04) return { primary: axis };
-  return { primary: axis, alternate: reflected };
-}

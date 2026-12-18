@@ -14,7 +14,6 @@ import {
 } from "@orchestrator/stereo-pipe";
 import { createCompositePipe } from "@orchestrator/composite-pipe";
 import { createCompressPipe } from "@orchestrator/compress-pipe";
-import { createFlipPipe } from "@orchestrator/flip-pipe";
 import {
   advertiseHomographyUndistortPipe,
   advertiseUndistortPipe,
@@ -154,13 +153,6 @@ const cases: Array<{
     },
     attach: ["camera/SN1/raw", "camera/SN1/raw/zlib", { level: 1 }],
     detach: ["camera/SN1/raw/zlib"],
-  },
-  {
-    kind: "flip",
-    build: (s) => createFlipPipe(s, "src", rgba("src", 4, 4) as PipeSpec, "f", { toleranceNs: 5n }),
-    spec: rgba("f", 4, 4),
-    attach: ["src", "f", { toleranceNs: 5n }],
-    detach: ["f"],
   },
   {
     kind: "undistort (intrinsic)",

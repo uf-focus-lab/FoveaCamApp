@@ -23,7 +23,7 @@ import { vergeToDistance } from "@lib/stereo";
 import { scanAngles } from "@modules/mirror-link/scan";
 
 import { mirrorLink } from "@modules/mirror-link/contract";
-import { compileEyeScanWaveform } from "@modules/mirror-link/independent-scan";
+import { eyeScanPlan, planOffsetAt } from "@modules/mirror-link/scan-program";
 
 const BASELINE = 200;
 const SEED_PARALLEL_EPS = 1e-9;
@@ -90,38 +90,22 @@ describe("mirror-link pose chain = followTarget", () => {
   });
 });
 
-describe("trajectory samples ride the same chain", () => {
-  it("a zero-amplitude pattern commands followTarget at every compiled sample (both eyes, all modes)", () => {
-    const follow = followTarget(target, held, conv, BASELINE);
-    for (const mode of ["ellipse", "triangle", "sawtooth"] as const) {
-      const p = { ...mirrorLink.state.scan_profiles.L, scan_mode: mode, scan_hz: 10, scan_axis_deg: 30, scan_amp: 0 };
-      for (const side of ["L", "R"] as const) {
-        const waveform = compileEyeScanWaveform(side, p, offset => {
-          const v = voltsAt(offset); return { left: v.l, right: v.r };
-        });
-        for (const sample of waveform.samples) {
-          const v = sample[side === "L" ? "left" : "right"], expected = follow[side === "L" ? "left" : "right"];
-          close(v.x, expected.x); close(v.y, expected.y);
-        }
-      }
-    }
-  });
-
+describe("scan programs are offsets about the vergence ray", () => {
+  const offsets = (p: typeof mirrorLink.state.scan_profiles.L, n = 400) => {
+    const plan = eyeScanPlan(p);
+    return Array.from({ length: n }, (_, k) => planOffsetAt(plan, (k * plan.periodUs) / n));
+  };
   it("centres the ellipse on the vergence ray (the offsets average to zero)", () => {
-    const s = compileEyeScanWaveform("L", { ...mirrorLink.state.scan_profiles.L, scan_mode: "ellipse", scan_hz: 10, scan_axis_deg: 25, scan_amp: 1.5, scan_ratio: 0.6 }, o => ({ left: o, right: o })).samples;
-    const mean = s.reduce(
-      (m, { left }) => ({ x: m.x + left.x / s.length, y: m.y + left.y / s.length }),
-      { x: 0, y: 0 },
-    );
+    const s = offsets({ ...mirrorLink.state.scan_profiles.L, scan_mode: "ellipse", scan_hz: 10, scan_axis_deg: 25, scan_amp: 1.5, scan_ratio: 0.6 });
+    const mean = s.reduce((m, o) => ({ x: m.x + o.x / s.length, y: m.y + o.y / s.length }), { x: 0, y: 0 });
     close(mean.x, 0, 1e-6);
     close(mean.y, 0, 1e-6);
   });
 
-  it("puts the triangle extrema symmetric about the vergence ray", () => {
-    const samples = compileEyeScanWaveform("L", { ...mirrorLink.state.scan_profiles.L, scan_mode: "triangle", scan_hz: 10, scan_axis_deg: -40, scan_amp: 1 }, o => ({ left: o, right: o })).samples;
-    const a = samples[0], b = samples[samples.length / 2];
-    close(a!.left.x, -b!.left.x);
-    close(a!.left.y, -b!.left.y);
+  it("puts the sawtooth extrema symmetric about the vergence ray", () => {
+    const s = offsets({ ...mirrorLink.state.scan_profiles.L, scan_mode: "sawtooth", scan_hz: 10, scan_amp: 1 });
+    const xs = s.map(o => o.x);
+    close(Math.min(...xs), -Math.max(...xs), 1e-3);
   });
 });
 

@@ -5,7 +5,7 @@ import UiDial from '@src/ui/UiDial.vue';
 import { convertAngle, otherAngleUnit, type AngleUnit } from '@src/ui/angle-units';
 import { DEFAULT_SCAN_PROFILE, type ScanMode } from './contract';
 import { normalizeAxisDeg, normalizeScanPhase, SCAN_AXIS_RANGE, SCAN_PHASE_RANGE } from './scan';
-import { compassDisplayAngle, compassStep } from './scope-interaction';
+import { compassStep } from './scope-interaction';
 
 const props = defineProps<{
   modelValue: number;
@@ -19,7 +19,7 @@ const nativeUnit = computed<AngleUnit>(() => phase.value ? 'rad' : 'deg');
 const unit = ref<AngleUnit>(nativeUnit.value);
 const inversion = computed(() => props.inverted ? 180 : 0);
 const limits = computed(() => phase.value ? SCAN_PHASE_RANGE : SCAN_AXIS_RANGE);
-const axisZero = computed(() => props.mode === "linear" ? 90 : props.mode ? compassDisplayAngle(0, props.mode, false) : undefined);
+const axisZero = computed(() => props.mode === "linear" ? 90 : props.mode ? 0 : undefined);
 const label = computed(() => phase.value ? props.phaseLabel ?? 'Schedule phase' : 'Scan axis');
 
 function axisInDialRange(value: number) {

@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Per-fovea TRIGGERED exposure override: each trajectory marker's trigger pulse
+// Per-fovea TRIGGERED exposure override: each exposure window's trigger pulse
 // IS the exposure window (`ExposureMode = TriggerWidth`), with a Timed fallback
 // for a model without TriggerWidth, and the sensor readout allowed to overlap
 // the next exposure (`TriggerOverlap = ReadOut`). Pure over a `Camera`-shaped

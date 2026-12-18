@@ -175,86 +175,48 @@ connect, and v2-only surfaces are gated on `v2Capable`.
 ## MirrorLink scan pass
 
 Hardware-gated checks for the `mirror-link` app (spec
-`docs/spec/application/mirror-link.md` §rig) — all need the full rig.
+`docs/spec/application/mirror-link.md` §rig). They need the full rig and the
+MirrorLink LED-strip checker.
 
-The scan runs on the MCU as an uploaded trajectory (firmware ≥ 2.2.0) whose
-markers trigger both foveas; the trigger pulse IS the exposure window
-(`ExposureMode = TriggerWidth`). Start needs a calibrated controller clock
-(`scan_blocked` says "controller clock not calibrated yet" until the first
-offset ping lands). The checks:
+The app streams each eye's scan to the controller as a kernel program
+(`lease.scan`) and asks for one repeating exposure per window; the trigger
+pulse is the exposure window (`ExposureMode = TriggerWidth`, else Timed).
 
-- **Path vs. amplitude across frequency.** With a point source in view, run
-  the ellipse at ratio 1 at 5 / 20 / 50 / 100 Hz at a fixed `scan_amp` and
-  measure the REALIZED radius in each fovea frame. The commanded path is exact
-  (every sample through the calibration chain); the mirror's own low-pass
-  response attenuates the realized radius as frequency rises. Record the
-  roll-off curve — it is the usable-frequency budget. Repeat one frequency in
-  the triangle: the realized sweep length is the same budget for a line.
-- **Ratio 0 and the axis drag.** Set Ratio to 0 (its detent): the ellipse
-  collapses to a line through the center along the axis. Drag the axis handle
-  on the center view through a half turn while scanning: the line (or, at any
-  other ratio, the ellipse) turns about the center and the drawn
-  `scan_path_px` stays on top of the realized trace.
-- **Trigger rate vs. the camera's maximum frame rate.** Note each fovea's
-  maximum frame rate (Manage Cameras). Each camera triggers once per sweep T,
-  i.e. at `scan_hz` in both patterns. Above that maximum the `scan` telemetry
-  shows `mismatch` with "trigger rate above the camera's maximum frame rate",
-  and BUSY pushes / missing frames must agree with it; at or below it
-  `pushes.busy` stays at 0.
-- **Exposure window on a scope vs. the marker pulse.** Scope the trigger
-  (Line3) and the strobe (Line2, ExposureActive) of one fovea while scanning.
-  In TriggerWidth the strobe width must equal each marker's `pulse_us` and
-  start `t_offset_us` into the period (`scan.windows`); move the window
-  sliders and watch both follow without a missed trigger. A model without
-  TriggerWidth falls back to Timed: both triangle markers then carry the same
-  pulse; only with unequal windows (**Sync Windows** off) does `mismatch_reason`
-  name unequal windows — with Sync on the windows are equal and there is no
-  mismatch.
-- **Both triangle frames.** In the triangle, rising and falling frames
-  alternate, two per 2T period. With a vertical scan axis (90°) the falling
-  frame arrives on the views VERTICALLY flipped so it reads like the rising
-  one (at other axes the vertical flip is not the exact reversal — expected).
-  `perf.trajectory.unmatched` must stay near zero, and note
-  `perf.trajectory.skew_us` per eye: near 0 means the camera stamps frames at
-  the edge the brick matched, near ±pulse the other edge — record which one;
-  anything else is a clock-alignment problem. Squeeze the two windows together
-  at a high `scan_hz` until `mismatch_reason` reads "exposure windows too close
-  for reliable flipping at this frequency"; the scan keeps running.
-- **Live edits.** While scanning a point source, drag steer, the amplitude,
-  the ratio and the axis continuously for a minute. Each burst restarts only
-  the changed lane, at most once per 100 ms, and `pushes.timeout`/`busy` must
-  not jump. Stop during a burst of restarts must stop the scan and restore the
-  cameras.
-- **Restore leaves Manage Cameras byte-identical.** Note each fovea's exposure /
-  exposure mode / trigger activation / trigger overlap / frame rate /
-  frame-rate-enable / auto-exposure AND gain / auto-gain before scanning; stop
-  the scan (and separately, leave the app mid-scan with the Gain slider moved)
-  and confirm every value came back unchanged. Leaving mid-scan must also
-  return the mirrors to the center pose. Gain is session-wide, so its restore
-  is only exercised on leaving the app.
-- **Dashed readout.** Point at a blinker of KNOWN frequency and confirm the
-  on/off pattern along the exposed stretch matches it (count the dashes per
-  window against `blink_hz × pulse_us / 1e6`), in both patterns.
-- **Auto vergence convergence.** With the scan STOPPED and a textured target in
-  both fovea views, press Auto Vergence: the status must reach `tracking` and
-  Verge Distance / Vertical Shift must settle within a second or two (the same
-  loop and the same gains as Disparity Scope — compare them side by side if it
-  misbehaves). Then start the scan and confirm the status reads
-  `paused: scanning`, the ring stays put, and stopping the scan resumes
-  `tracking` from the same values. Finally press Stop Vergence and confirm the
-  mirrors do NOT move and the two sliders hold what the loop reached.
-- **Capture a ring frame.** With the emitter running, press the capture button and
-  save. Confirm both fovea images show the un-straightened ring, and that the
-  `.json` beside them carries a `mirror_link` block with the scan timing and the
-  reader's per-eye circle/reason. `python3 scripts/ring-debug.py <image>` must
-  reproduce the app's verdict on that frame — that is the offline-debugging loop.
-- **Decode a known message.** Drive the emitter with the ring-code frame
-  (`docs/spec/application/ring-code.md`) for a known short string at a cycle equal to the
-  scan period. Both fovea readouts must show that string, the fitted circle and
-  leader arc must sit on the ring, and the measured `px/chip` must match
-  `C / chips` (ring circumference over the frame's chip count). Walk the message
-  length up until `below resolution` appears — that is the rig's real emitter
-  budget; record it against the `C / (1.5·d)` prediction.
+- **Each pattern on the checker.** Run Ring, Sawtooth and Snake on the LED
+  strip checker. For each, the hover's `exposures ok` climbs at the frame
+  rate, `late`/`missed` stay flat, `lateness_us` stays within tens of µs, and
+  the valid-window percentage beside the timing row matches the scope plot.
+- **Optical lock (Snake).** Enable Optical Lock with the checker in view. The
+  status reaches `locked` and the stacked raster stays sharp. Nudge the phase
+  by hand and watch the lock pull it back. Only the phase anchor moves, so the
+  mirror path and the exposures stay in step.
+- **Path vs. amplitude across frequency.** With a point source, run the Ring
+  at ratio 1 at 5 / 20 / 50 / 100 Hz with fixed amplitude and measure the
+  realized radius. Above the planner's limits the scan is refused rather than
+  attenuated.
+- **Refusals.** Push the Sawtooth Return down, or the amplitude or frequency up,
+  until the planner refuses. The causing control turns red, its tooltip names
+  the fault (Range / Slew / Accel / Shape), and the previous scan keeps running
+  with no pause. The next accepted edit clears the outline.
+- **Live edits.** Drag steer, amplitude, ratio and axis for a minute while
+  scanning. The scan never stops, replans are at most one per 100 ms, and
+  exposures keep their phase.
+- **Exposure window on a scope.** Scope Line3 and Line2 of one fovea. The strobe
+  width equals the window's pulse, its start sits at the window's offset into
+  the period, and dragging the Sawtooth window moves both together.
+- **Stall.** Pull one eye's trigger cable mid-scan. Within two periods a single
+  warning says no exposure completed, and `stalled` is true.
+- **Restore leaves Manage Cameras byte-identical.** Stop the scan, and
+  separately leave the app mid-scan with Gain moved. Every camera setting comes
+  back, the mirrors return to the idle pose, and the lease is released (the
+  next app can acquire it).
+- **Auto vergence.** With the scan stopped and a textured target in view, Auto
+  Vergence reaches `tracking`. Starting the scan pauses it, and stopping
+  resumes it from the same values.
+- **Capture and decode.** Capture a ring or checker frame. The `.json` carries
+  `mirror_link.scan_programs` (shape, period, windows, phase anchor, lock
+  offset, last exposure record with its calibration id).
+  `python3 scripts/ring-debug.py <image>` reproduces the app's verdict.
 
 ## Bench flow
 

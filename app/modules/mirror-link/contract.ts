@@ -5,56 +5,39 @@
 // -------------------------------------------------------
 //
 // Typed boundary for the mirror-link session — a calibrated L/C/R triple whose
-// two fovea mirrors trace a fast periodic SCAN PATTERN (ellipse / line /
-// triangle / sawtooth / zigzag) around a hand-aimed center, run on the MCU as an uploaded
-// trajectory whose markers trigger the fovea exposures at exact phases.
+// two fovea mirrors trace a periodic SCAN PATTERN (ring / sawtooth / snake)
+// streamed by the motion node, with exposures triggered at fixed phases.
 // Behavior spec: docs/spec/application/mirror-link.md (patterns: §scan-patterns).
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { Point2d, Rect } from "core/Geometry";
 import { DEFAULT_VERGENCE_TUNING } from "@lib/vergence/tuning";
-import type { Pos } from "@lib/controller-codec";
-import type { Stat } from "@lib/orchestrator/contracts";
+import type { Pos } from "@lib/eyes";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import type { RingReadout } from "@lib/ring-code";
 import { createDecoderEyeMerger, createDecoderEyePacker } from "@lib/decoder-transport";
 import { DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import type { PreviewCapture } from "@lib/capture-preview";
-import type { FourierScan } from "./periodic";
-import type { PeriodicCompilation } from "./periodic";
-import type { ScanScope } from "./independent-scan";
+import type { ScanScope } from "./scan-program";
 import type { CheckerReadout } from "@lib/checker-decoder";
 import type { DecoderCellId, DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import type { CheckerCollectionProgress } from "./checker-collections";
 export const MAX_CHECKER_SAMPLES = 32;
 export type CheckerCaptureOptions = { armed: boolean; count: number };
 export const DEFAULT_CHECKER_CAPTURE: CheckerCaptureOptions = { armed: true, count: 16 };
-export type ScanCompilation = PeriodicCompilation['metadata'] & (
-  | { backend: 'uniform-lut' | 'timestamped-lut' }
-  | { backend: 'cubic-bezier'; voltageLimit: number; dacBiasVolts: number; peakSlewVoltsPerMs: number }
-);
 export type ScanScopeTelemetry = ScanScope;
 
-/** The applied scan timing, published exactly while the scan is ACTIVE (spec
- *  §lifecycle). `exposure_us`/`frame_rate` are the values the cameras actually
- *  took — `exposure_us` post-clamp (0 in TriggerWidth, where the pulse IS the
- *  exposure), `frame_rate` the camera's readback (never 0) — so a rig that
- *  can't reach `hz` is visible; `mismatch` / `mismatch_reason` name
- *  the feasibility check that failed (spec §exposure-windows, the reason table).
+/** The applied scan, published exactly while the scan is ACTIVE (spec
+ *  §lifecycle). `exposure_us`/`frame_rate` are what the cameras took;
+ *  `mismatch_reason` names the camera check that failed.
  *
- *  MUST stay a `type` alias, NOT an `interface` — a telemetry slot's value is
- *  constrained to `Serializable` (an index-signature type), which an interface
- *  does not satisfy implicitly. */
+ *  MUST stay a `type` alias (telemetry values must be `Serializable`). */
 export type ScanTelemetry = {
-  /** The pattern the trajectory was built from (spec §scan-patterns). */
   mode: ScanMode;
-  /** Ring reports orbit frequency. Each frame spans two orbits. */
+  /** Ring: orbits per second (one frame every two orbits). */
   hz: number;
-  /** The amplitude (°) the RUNNING table was built for — held with the run's
-   *  spec, so a failed restart leaves it at the value the MCU plays, not the
-   *  edited `scan_amp` (spec §exposure-windows, telemetry). Zigzag uses its
-   *  horizontal half-excursion here and gives both axes in `zigzag`. */
+  /** Half-excursion (°) of the running program; Snake gives both axes in `zigzag`. */
   amp_deg: number;
   zigzag?: {
     period_us: number;
@@ -71,39 +54,25 @@ export type ScanTelemetry = {
     row_phase: number;
     phase_rad: number;
   };
-  /** Full frame period, including unexposed motion. */
+  /** Frame period, including unexposed motion. */
   period_us: number;
-  /** Trigger markers per period: 1 (ellipse, sawtooth) or 1–2 (triangle), in
-   *  marker order, aligned with the pattern's exposure windows, as the RUNNING table carries them. Each window is `{ t_offset_us,
-   *  pulse_us }` — the exposure starts at the offset and lasts the pulse
-   *  (TriggerWidth exposure). */
-  windows: { t_offset_us: number; pulse_us: number; sweep?: "rise" | "fall" }[];
-  /** How the cameras take the window: `TriggerWidth` (the trigger pulse IS
-   *  the exposure, the primary mode) or `Timed` (fallback on a model without
-   *  TriggerWidth: exposure = the first window's pulse; unequal triangle
-   *  windows then mismatch). */
+  /** Exposures per period, offsets from the phase anchor. */
+  windows: { t_offset_us: number; pulse_us: number }[];
+  /** Exposed share of the period. */
+  valid_fraction: number;
   exposure_mode: "TriggerWidth" | "Timed";
-  /** Per-eye applied values (post-clamp): the Timed exposure (0 in
-   *  TriggerWidth mode), written for the running table's windows, and the
-   *  camera's readback frame rate limit. */
   exposure_us: { L: number; R: number };
   frame_rate: { L: number; R: number };
-  /** Set when the scan cannot run as asked — one of the spec's reason table
-   *  (§exposure-windows): a Timed clamp, unequal triangle windows in Timed
-   *  mode (every marker then carries marker 0's pulse), a Timed exposure
-   *  overrunning the next trigger, a trigger rate above a camera's maximum
-   *  frame rate, two exposures closer end-to-end than the sensor readout,
-   *  triangle windows too close for reliable flipping, the controller clock
-   *  calibration lapsing mid-scan. */
   mismatch: boolean;
-  /** One sentence naming WHY `mismatch` is set; null when it is not. */
   mismatch_reason: string | null;
-  /** Running host compilation, including numerical interpolation estimate and saturation. */
-  compilation?: ScanCompilation;
 };
 
+/** A program the planner refused, and the profile keys whose edit caused it.
+ *  The previous program keeps running. */
+export type ScanRefusal = { fault: string; keys: string[] };
+
 /** Scan pattern family (spec §scan-patterns). */
-export type ScanMode = "ellipse" | "triangle" | "sawtooth" | "zigzag";
+export type ScanMode = "ellipse" | "sawtooth" | "zigzag";
 export type RingViewMode = "off" | "polar" | "binary" | "segments";
 export type DecoderKind = "pixels" | "checker";
 export type DecoderEyeOptions = { enabled: boolean; kind?: DecoderKind; algorithm?: LinearDecoderAlgorithm; view: RingViewMode };
@@ -117,7 +86,7 @@ export type EyeDisplayProfile = {
 export type EyeDisplayPatch = Partial<Omit<EyeDisplayProfile, "scan_gains">> & { scan_gains?: Partial<ScanGains> };
 export const DEFAULT_EYE_DISPLAY_PROFILE: EyeDisplayProfile = {
   preview_gain: null,
-  scan_gains: { ellipse: null, triangle: null, sawtooth: null, zigzag: null },
+  scan_gains: { ellipse: null, sawtooth: null, zigzag: null },
   output_invert: false,
   rectify: true,
 };
@@ -142,73 +111,37 @@ export const DEFAULT_ZIGZAG_PROFILE = {
   zigzag_phase: 0,
 };
 /** Complete independently editable scan settings for one eye. Gains remain shared per pattern. */
-const DEFAULT_SCAN_OPTIONS = {
-  snake_control_delay_us: null as number | null,
-  saw_control_delay_us: null as number | null,
-  alternating: false,
-};
-export type ScanProfile = typeof DEFAULT_ZIGZAG_PROFILE & typeof DEFAULT_SCAN_OPTIONS & {
-  /** Optional explicit periodic authoring; null retains the named preset. */
-  scan_fourier?: FourierScan | null;
+export type ScanProfile = typeof DEFAULT_ZIGZAG_PROFILE & {
   scan_mode: ScanMode;
   scan_hz: number;
   scan_phase: number;
   scan_axis_deg: number;
   scan_amp: number;
   scan_ratio: number;
-  scan_invert: boolean;
-  scan_exposure_delay_us: number;
-  scan_window: ScanWindow;
-  /** Rising share of the full triangle cycle, 0..1; zero-time sweeps cannot expose. */
-  tri_rise_share: number;
-  tri_trigger_rise: boolean;
-  tri_trigger_fall: boolean;
-  tri_window_rise: ScanWindow;
-  tri_window_fall: ScanWindow;
-  tri_window_sync: boolean;
-  /** Per-marker scheduling offsets, then shared exposure delay; sync copies rise to fall. */
-  tri_exposure_delay_us?: [number, number];
+  /** Sawtooth: the exposure window as fractions of the sweep. */
   saw_window: ScanWindow;
+  /** Sawtooth: the return from the sweep end to the next sweep start (µs). */
+  saw_return_us: number;
+  alternating: boolean;
 };
 export const DEFAULT_SCAN_PROFILE: ScanProfile = {
   ...DEFAULT_ZIGZAG_PROFILE,
-  ...DEFAULT_SCAN_OPTIONS,
-  scan_fourier: null,
   scan_mode: "ellipse", scan_hz: 50, scan_phase: 0, scan_axis_deg: 0,
-  scan_amp: 0.5, scan_ratio: 1, scan_invert: false, scan_exposure_delay_us: 0,
-  scan_window: [0, 0.95], tri_rise_share: 0.5, tri_trigger_rise: true, tri_trigger_fall: true, tri_window_rise: [0.05, 0.95],
-  tri_window_fall: [0.05, 0.95], tri_window_sync: true, tri_exposure_delay_us: [0, 0], saw_window: [0.05, 0.95],
+  scan_amp: 0.5, scan_ratio: 1, saw_window: [0, 1], saw_return_us: 2000, alternating: false,
 };
 
-/** A fraction-of-slope exposure window `[start, end]`: `0 <= start < end <=
- *  WINDOW_MAX` (0.95, scan.ts) with `end - start >= WINDOW_MIN`. */
+/** A fraction-of-sweep exposure window `[start, end]`: `0 <= start < end <=
+ *  WINDOW_MAX` with `end - start >= WINDOW_MIN` (scan.ts). */
 export type ScanWindow = [number, number];
 
-/** Trajectory + flip bookkeeping while the scan runs (spec §actuation). */
-export type TrajectoryTelemetry = {
-  /** True while the MCU trajectory is RUNNING (the node owns the DAC). */
+/** Exposure records of the running scan (spec §actuation). */
+export type MotionTelemetry = {
   running: boolean;
-  /** Pushes seen this run by status. */
-  pushes: { ok: number; timeout: number; busy: number; other: number };
-  /** Last marker lateness vs its phase (µs; exact only for an explicit start). */
+  /** Exposure records this run by status. */
+  exposures: { ok: number; late: number; missed: number; other: number };
+  /** Last OK trigger minus its planned open (µs). */
   lateness_us: number;
-  /** Triangle mode: frames the flip bricks flipped / could not match to a
-   *  marker, per eye (0 in ellipse mode). Accumulated across brick rebuilds
-   *  within one run. */
-  flipped: { L: number; R: number };
-  unmatched: { L: number; R: number };
-  /** Triangle mode: the matched frames' signed offset from the anchor edge
-   *  they matched (frame stamp − edge, µs, mean over the probe window), per
-   *  eye. Near 0 = the camera stamps the edge the anchor describes; a value
-   *  near ±pulse means it stamps the other edge (the brick matches either);
-   *  anything else is a clock-alignment problem. */
-  skew_us: { L: number; R: number };
-  /** The flip bricks' match tolerance this run (µs). */
-  flip_tolerance_us: number;
-  /** True while the scan is active and no OK push has arrived for two
-   *  periods (`NO_OK_PERIODS`, the no-OK watchdog's condition) — re-evaluated
-   *  at the telemetry throttle, false again on the next OK push and at run
-   *  start. The status line turns amber on it (spec §views). */
+  /** No OK exposure for two periods while scanning. */
   stalled: boolean;
 };
 
@@ -220,7 +153,7 @@ export type MatchInfo = { rect: Rect; score: number };
 export const mirrorLink = defineContract({
   state: {
     /** Leased camera serials per role — the L/R views bind
-     *  `flipPipes ?? rectifyPipes ?? camera/<serial>/convert` (spec §views).
+     *  `scanPipes ?? rectifyPipes ?? camera/<serial>/convert` (spec §views).
      *  Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** The advertised center `undistort:<serial>` pipe id while active — null
@@ -236,7 +169,7 @@ export const mirrorLink = defineContract({
     gain: null as number | null,
     /** Idle/targeting gain; independent of each scan pattern's gain. */
     preview_gain: null as number | null,
-    scan_gains: { ellipse: null, triangle: null, sawtooth: null, zigzag: null } as ScanGains,
+    scan_gains: { ellipse: null, sawtooth: null, zigzag: null } as ScanGains,
     display_synced: true as boolean,
     display_profiles: {
       L: structuredClone(DEFAULT_EYE_DISPLAY_PROFILE),
@@ -271,13 +204,10 @@ export const mirrorLink = defineContract({
      *  `setState` from a top-level key's ref). */
     tuning: DEFAULT_VERGENCE_TUNING,
     // Scan parameters (spec §scan, §scan-patterns) — LIVE while active;
-    // geometry replaces the table, phase/period edits restart its schedule.
+    // every edit is another scan program, never a stop.
     /** Motion frequency in Hz. Snake uses its own period. */
     scan_hz: 50,
-    /** Advanced angular path authoring. Full period and vector harmonics override
-     *  the preset geometry; scan_window covers one full period. null restores preset. */
-    scan_fourier: null as FourierScan | null,
-    /** Linked controls by default. This flag only links edits; both eyes always run their own trajectory. Rejoining copies the last edited eye. */
+    /** Linked controls by default. This flag only links edits; both eyes always run their own scan. Rejoining copies the last edited eye. */
     scan_synced: true as boolean,
     snake_lock: { L: false, R: false } as Record<"L" | "R", boolean>,
     scan_profiles: {
@@ -287,52 +217,27 @@ export const mirrorLink = defineContract({
     /** Ring, Snake and Sawtooth retain their internal profile identifiers. */
     scan_mode: "ellipse" as ScanMode,
     ...DEFAULT_ZIGZAG_PROFILE,
-    ...DEFAULT_SCAN_OPTIONS,
-    /** Legacy inversion compatibility. Negates pattern offsets before
-     *  steering and swaps the triangle flip assignment. */
-    scan_invert: false as boolean,
+    alternating: false as boolean,
     /** Brightness inversion of the displayed fovea raster only. */
     output_invert: false as boolean,
-    /** Schedule phase (rad, [0, 2π)): delay the mirror and exposure triggers
-     *  TOGETHER relative to this scan's phase-zero start reference. Live
-     *  adjustment restarts the schedule while keeping camera timing armed. */
+    /** Schedule phase (rad, [0, 2π)): shifts the mirror and the exposures
+     *  together against the run's phase reference. */
     scan_phase: 0,
-    /** Exposure-only lag compensation in microseconds; mirror epoch stays fixed. */
-    scan_exposure_delay_us: 0,
-    /** Main-axis direction, degrees from +x of the wide angular frame
-     *  (sawtooth: from +y, so zero sweeps top-to-bottom), (-180, 180]. Set by the axis compass. */
+    /** Ring axis direction, degrees from +x of the wide angular frame, (-180, 180]. */
     scan_axis_deg: 0,
     /** Semi-major half-length along the main axis (deg): the ellipse radius
      *  or half the sweep. Initialized from 90% of the smaller
      *  calibrated vertical FoV (full span rounded down, then halved); 0.5° fallback. */
     scan_amp: 0.5,
-    /** Ellipse minor/major ratio, 0..1. 0 collapses the ellipse to a linear
-     *  sinusoidal scan along the main axis. Ignored by the triangle. */
+    /** Ring minor/major ratio, 0..1; 0 is a line along the axis. */
     scan_ratio: 1,
-    /** Ellipse: the exposure window as fractions of the period. One trigger
-     *  per period at `start`, exposing for `end - start` of it. */
-    scan_window: [0, 0.95] as ScanWindow,
-    /** Rising share of the full triangle cycle, 0..1. Zero-time sweeps cannot expose. */
-    tri_rise_share: 0.5,
-    tri_trigger_rise: true as boolean,
-    tri_trigger_fall: true as boolean,
-    /** Exposure fractions of the actual rising sweep duration. */
-    tri_window_rise: [0.05, 0.95] as ScanWindow,
-    /** Triangle: exposure window on the FALLING sweep (+amp → −amp). Follows
-     *  `tri_window_rise` while `tri_window_sync` is on. */
-    tri_window_fall: [0.05, 0.95] as ScanWindow,
-    /** Keep the falling window identical to the rising one. */
-    tri_window_sync: true as boolean,
-    tri_exposure_delay_us: [0, 0] as [number, number],
-    /** Sawtooth: the ONE exposure window on the forward sweep (−amp → +amp),
-     *  as fractions of that sweep (Tf). The 0.05 start gives the snap back
-     *  time to settle. */
-    saw_window: [0.05, 0.95] as ScanWindow,
-    /** Triangle mode: the per-eye FLIP pipe ids the views and the ring reader
-     *  must bind instead of the raw convert pipes while the scan runs — the
-     *  falling-sweep frame arrives vertically flipped from them (spec
-     *  §triangle-flip). Null = bind the raw convert pipe. */
-    flipPipes: { L: null, R: null } as { L: string | null; R: string | null },
+    /** Sawtooth: the exposure window as fractions of the sweep. */
+    saw_window: [0, 1] as ScanWindow,
+    /** Sawtooth return (µs). */
+    saw_return_us: 2000,
+    /** Per-eye scan-specific pipe ids (raster stack, alternating difference)
+     *  the views bind while the scan runs; null binds the rectify or raw pipe. */
+    scanPipes: { L: null, R: null } as { L: string | null; R: string | null },
     /** Rectify the fovea views into the wide view's frame with the mirrors'
      *  NOMINAL (scan center) pose (spec §views). Default ON. */
     rectify: true as boolean,
@@ -354,7 +259,7 @@ export const mirrorLink = defineContract({
     volt: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as { L: Pos; R: Pos },
     /** The commanded scan PATH in VOLT space, one polyline per eye
      *  (`SCAN_PATH_SAMPLES` points; the renderer closes the ellipse, draws the
-     *  triangle/line as an open segment) — the PosViews draw the path itself.
+     *  sawtooth as an open segment) — the PosViews draw the path itself.
      *  Empty uncalibrated; republished on every geometry change, never per
      *  tick (spec §views). */
     scan_path: { L: [], R: [] } as { L: Pos[]; R: Pos[] },
@@ -371,11 +276,9 @@ export const mirrorLink = defineContract({
      *  window (drawn emphasized; the rest of the path dim). */
     scan_window_px: [] as Point2d[][],
     /** The path's CENTER in wide px — `A0 + pan` projected, the same center
-     *  the trajectory uses (it differs from `target` while the
+     *  the scan uses (it differs from `target` while the
      *  vergence loop holds a pan). {0,0} uncalibrated. */
     scan_center_px: { x: 0, y: 0 } as Point2d,
-    /** Half the rounded-down 90% span of the smaller calibrated vertical FoV. */
-    scan_control_delay_us: 0,
     scan_amp_default: 0.5,
     scan_zigzag_amp_default: [0.5, 0.5] as [number, number],
     scan_zigzag_amp_default_eyes: { L: [0.5, 0.5], R: [0.5, 0.5] } as Record<"L" | "R", [number, number]>,
@@ -408,10 +311,11 @@ export const mirrorLink = defineContract({
     /** Applied scan timing — non-null exactly while ACTIVE (spec §lifecycle). */
     scan: null as ScanTelemetry | null,
     scan_eyes: { L: null, R: null } as { L: ScanTelemetry | null; R: ScanTelemetry | null },
-    /** Scope time is full-cycle µs; x/y are commanded voltage minus the
-     *  demanded-location settled neutral. Plot by periodically repeating points. */
+    /** The last program each eye's planner refused; cleared by the next accepted one. */
+    scan_refused: { L: null, R: null } as Record<"L" | "R", ScanRefusal | null>,
+    /** Snake optical lock: the phase-anchor offset it holds and its drift estimate. */
     snake_feedback: { L: null, R: null } as Record<"L" | "R", {
-      status: string; offsetUs: number; driftUs: number; cycle: number; cost: number | null;
+      status: string; offsetUs: number; driftUs: number; cost: number | null;
     } | null>,
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
     /** Human-readable reason the last `startScan` was refused (or why the
@@ -420,8 +324,8 @@ export const mirrorLink = defineContract({
      *  the next Start or Stop — never re-evaluated (spec §lifecycle). */
     scan_blocked: null as string | null,
     /** Which of the two `scan_blocked` is: `refused` (a Start that never
-     *  ran) or `stopped` (a running scan aborted — run end, a failed restart
-     *  / re-apply / flip rebuild, or the clock lapsed on a restart); null
+     *  ran) or `stopped` (a running scan aborted — a lost lease, a fault or
+     *  a failed scan-pipe rebuild); null
      *  exactly when `scan_blocked` is (spec §lifecycle). */
     scan_blocked_kind: null as "refused" | "stopped" | null,
     /** The vergence loop's status: `off` / `tracking` / `paused: scanning` /
@@ -435,25 +339,13 @@ export const mirrorLink = defineContract({
      *  `hold: match low score` shows WHAT was matched. */
     match_left: null as MatchInfo | null,
     match_right: null as MatchInfo | null,
-    // Control-path latency — `c.actuate()` round-trip — and the pacer's own
-    // tick interval: a stall on the orchestrator loop (an allocation, a
-    // synchronous native call) shows up as a `tickGapMs.max` spike. The pacer
-    // drives only the IDLE pose (the scan itself plays on the MCU, see
-    // `trajectory`), so a stall there is a late re-aim, not a path artefact.
     perf: {
-      actuateMs: { mean: 0, max: 0 } as Stat,
-      tickGapMs: { mean: 0, max: 0 } as Stat,
-      // The MCU trajectory run + the triangle flip bricks (spec §actuation).
-      trajectory: {
+      motion: {
         running: false,
-        pushes: { ok: 0, timeout: 0, busy: 0, other: 0 },
+        exposures: { ok: 0, late: 0, missed: 0, other: 0 },
         lateness_us: 0,
-        flipped: { L: 0, R: 0 },
-        unmatched: { L: 0, R: 0 },
-        skew_us: { L: 0, R: 0 },
-        flip_tolerance_us: 0,
         stalled: false,
-      } as TrajectoryTelemetry,
+      } as MotionTelemetry,
     },
     // Capture manifest telemetry (spec §capture); image data pulled via
     // `getCapturePreview`.
@@ -483,9 +375,6 @@ export const mirrorLink = defineContract({
     }>(),
     setScanLinked: cmd<{ linked: boolean; source: "L" | "R" }>(),
     resetZigzagAmplitude: cmd<{ side: "L" | "R"; axis: 0 | 1 }>(),
-    /** Validate and author an angular Fourier scan; null restores the named preset.
-     *  Synced edits apply to both eyes. Shape phase remains in scan_phase. */
-    setFourierScan: cmd<{ shape: FourierScan | null; side?: "L" | "R" }>(),
     /** Move the scan CENTER to a wide-view pixel (spec §targeting). */
     steer: cmd<Point2d>(),
     /** Independently aim one eye in calibrated controller volts. A wide-view
@@ -503,8 +392,7 @@ export const mirrorLink = defineContract({
      *  Released with `false`, which re-seeds both controllers from the final
      *  slider values. */
     holdDof: cmd<boolean>(),
-    /** Start the scan (upload + run the pattern trajectory, arm the fovea
-     *  triggers). Resolves
+    /** Start the scan (stream each eye's program, arm the fovea triggers). Resolves
      *  `false` when refused, with the reason on `telemetry.scan_blocked`. */
     startScan: cmd<void, boolean>(),
     /** Stop the scan and restore the pre-scan camera timing. */

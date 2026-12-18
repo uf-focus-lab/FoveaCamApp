@@ -1,5 +1,17 @@
-import { zigzagMetadata, rasterTiming } from "./raster-timing";
-import { OpticalLock, applyPhaseSample, phaseSamplingPlan, trimAtCycle } from "./optical-lock";
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// MirrorLink session — a calibrated L/C/R triple whose two fovea mirrors trace
+// a periodic SCAN PATTERN (ring / sawtooth / snake) around a hand-aimed center.
+// Each eye streams its pattern through the motion node; the fovea exposures
+// are timed triggers at fixed offsets from the eye's phase anchor. Behavior
+// spec: docs/spec/application/mirror-link.md.
+
+import { zigzagMetadata } from "./raster-timing";
+import { OpticalLock, phaseSamplingPlan } from "./optical-lock";
 import { createRasterStackPipe, type RasterStackPipeSeam } from "@orchestrator/raster-stack-pipe";
 import { createAlternatingPipe, type AlternatingPipeSeam } from "@orchestrator/alternating-pipe";
 import type { Brick } from "@orchestrator/brick";
@@ -11,24 +23,8 @@ import type { DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-i
 import { samePsfSelection, type DecoderPsfFocus } from "@lib/decoder-psf";
 import { writeFramePng } from "@orchestrator/frame-png";
 import { createCheckerCollections, type CheckerCollectionSource } from "./checker-collections";
-import { decoderAxes, projectedDecoderAxis } from "./decoder-axis";
+import { projectedDecoderAxis } from "./decoder-axis";
 import { DecoderEpoch } from "@lib/decoder-epoch";
-// ------------------------------------------------------
-// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
-// This source code is licensed under the MIT license.
-// You may find the full license in project root directory.
-// -------------------------------------------------------
-//
-// MirrorLink session — a calibrated L/C/R triple whose two fovea mirrors trace a
-// fast periodic SCAN PATTERN (ellipse / line / triangle / sawtooth) around a
-// hand-aimed center. The pattern runs on the MCU as the controller node's
-// uploaded trajectory, whose markers trigger both fovea exposures at exact
-// phases (the trigger pulse IS the exposure window); the triangle's
-// falling-sweep frames are flipped by a per-eye flip brick, and the fovea views
-// are rectified with the mirrors' nominal pose. A stripped manual-control: no
-// set-points, no split, no display worker. Behavior spec:
-// docs/spec/application/mirror-link.md.
-
 import { type ServerSession } from "@orchestrator/runtime";
 import {
   defineResourceSession,
@@ -37,35 +33,26 @@ import {
 import {
   acquireTriple,
   loadIntrinsic,
+  loadMotionCalibration,
   type CalibratedTriple,
 } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import {
-  controllerNode,
-  expectedTriggerNs,
-  startPacer,
-  trajectoryNodeId,
-  type PositionInput,
-} from "@orchestrator/controller-node";
+import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
 import {
   DisposerBag,
   publishSerials,
   releaseLeases,
 } from "@orchestrator/session-resources";
 import {
-  ORIGIN_POS,
   radians,
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
-import {
-  activeController,
-} from "@orchestrator/controller";
+import { activeController, type Controller } from "@orchestrator/controller";
 import {
   disableHardwareTrigger,
   enableHardwareTrigger,
 } from "@orchestrator/camera-trigger";
 import { report } from "@orchestrator/diagnostics";
-import { expectedMirrorTiming, mirrorMotionLimits } from "@lib/mirror-timing";
 import { read, update } from "@orchestrator/store-hub";
 import {
   MIRROR_LINK_PREFERENCES,
@@ -75,13 +62,20 @@ import {
   ZIGZAG_AMPLITUDE_KEYS,
   type ZigzagAmplitudeManual,
 } from "./preferences";
-import { IndependentScanRun, assembleEyeScan, compileEyeScanWaveform, eyeScanWaveformKey, eyeFlipTolerance, eyeScanScope, eyeScanVoltageMetadata, freezeEyeScan, type EyeScanBuild, type EyeScanLane, type EyeScanWaveform, type ScanScope } from "./independent-scan";
 import { defaultScanAmplitude, defaultZigzagAmplitude, maximumScanAmplitude, verticalScanFov } from "./amplitude";
 import { clampScanProfileHz, scanMaxHz, rasterMaxHz, zigzagCadenceWarning } from "./scan-controls";
-import { zigzagZone } from "./zigzag";
-import { delayedProfileMarkers, profilePath, profileWindowMarkers, profileWindowPaths, scanDefinition, timedProfileWindowMarkers, profilePhaseRad } from "./scan-definition";
-import { validateFourierScan } from "./periodic";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
+import {
+  eyeScanPlan,
+  nextSlotNs,
+  planPath,
+  planScope,
+  planWindowPaths,
+  refusalFor,
+  scanProgram,
+  ScanShapeError,
+  type EyeScanPlan,
+} from "./scan-program";
 import {
   advertiseHomographyUndistortPipe,
   advertiseUndistortPipe,
@@ -89,6 +83,7 @@ import {
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
 import { pushHomography } from "core/Aravis";
+import type { ExposureRecord } from "core/Motion";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { blinkCodeTelemetry, captureTelemetryResource, type CaptureTelemetryResource } from "@orchestrator/external-telemetry";
 import {
@@ -117,7 +112,6 @@ import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { cameraPipeSpec, type CameraLease } from "@orchestrator/registry";
 import { createTriggerOpChain } from "@lib/trigger-sync";
-import { slewStep, type SlewPair } from "@lib/slew";
 import {
   deriveFoveaIntrinsics,
   distanceToVerge,
@@ -139,13 +133,6 @@ import {
   type ScalePipeSeam,
 } from "@orchestrator/scale-pipe";
 import {
-  createFlipPipe,
-  type FlipAnchor,
-  type FlipHandle,
-  type FlipProbe,
-  type FlipPipeSeam,
-} from "@orchestrator/flip-pipe";
-import {
   foveaTileSize,
   matchMagnification,
   recordTarget,
@@ -166,13 +153,11 @@ import {
 } from "@lib/vergence/tuning";
 import { RECT, VEC } from "@lib/util/geometry";
 import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
-import { trajectoryGraceUs } from "@orchestrator/trajectory-grace";
 import { hostNowNs } from "@orchestrator/time-align";
 import { PID, PID2D } from "@lib/pid";
 import { deg } from "@lib/util/math";
-import { RollingStats } from "@lib/util/rolling";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import {
   MAX_CHECKER_SAMPLES,
   mirrorLink,
@@ -180,31 +165,26 @@ import {
   type EyeDisplayProfile,
   type EyeDisplayPatch,
   type DecoderKind,
+  type MotionTelemetry,
   type ScanProfile,
+  type ScanRefusal,
   type ScanTelemetry,
-  type ScanWindow,
-  type TrajectoryTelemetry,
 } from "./contract";
-
 import {
-  activeWindows,
   SCAN_MODES,
-  normalizeScanPhase,
   normalizeScanProfile,
-  normalizeExposureDelayUs,
   scanProfileFromState,
   splitScanProfiles,
   SCAN_PROFILE_KEYS,
-  clampWindow,
-  flipRebuildNeeded,
   isScanMode,
-  invertOffset,
   minExposureEndSpacingUs,
   normalizeAxisDeg,
-  sameWindowValue,
   SCAN_AMP_RANGE,
   SCAN_RATIO_RANGE,
   scanAngles,
+  normalizeScanPhase,
+  clampWindow,
+  sameWindowValue,
   WINDOW_MAX,
 } from "./scan";
 import {
@@ -229,68 +209,47 @@ import {
 
 const SIDES = ["L", "R"] as const;
 type Side = (typeof SIDES)[number];
+type EyeAngles = { l: Point2d; r: Point2d };
 
 /** A window from whatever a client wrote, clamped (spec §exposure-windows). */
-const windowFrom = (v: unknown): ScanWindow =>
+const windowFrom = (v: unknown): [number, number] =>
   Array.isArray(v) && v.length === 2
     ? clampWindow([Number(v[0]), Number(v[1])])
     : [0, WINDOW_MAX];
-/** Window equality up to float noise (scan.ts `sameWindowValue`): a clamp's
- *  ULP nudge is not a change worth a write-back. */
-const sameWindow = sameWindowValue;
 
-/** Points per drawn scan path — dense enough that the polyline reads as an
- *  ellipse at PosView scale, cheap enough to republish on every slider nudge. */
+/** Points per drawn scan path. */
 const SCAN_PATH_SAMPLES = 48;
 
-/** Voltage envelope assumed while no controller is bound (controller.dv). */
-const DEFAULT_DV = 170.0;
-
-/** Lead between building the START and the trajectory's EXPLICIT host-ns
- *  start instant: the START must reach the MCU before it is due (a past
- *  `t_start` would join in progress and lose the exact-lateness reference). */
-
-/** Live restart throttle (spec §actuation): at most one lane restart per this,
- *  latest geometry wins. */
+/** Live replan throttle: at most one replan per this, latest geometry wins. */
 const REPLACE_INTERVAL_MS = 100;
 
-/** No-exposure watchdog: a run with no OK marker push for this many periods
- *  warns once (spec §exposure-windows). */
-const NO_OK_PERIODS = 2;
+/** Phase reference lead: the first program must reach the controller before
+ *  its phase zero. */
+const START_LEAD_NS = 30_000_000n;
 
-/** Unmatched-flip watchdog (spec §triangle-flip): over the last two periods
- *  (at least this long, so a slow scan still averages a few frames), more than
- *  this fraction of the flipped + unmatched frames being unmatched warns once
- *  per run; fewer frames than the floor never judge. */
-const FLIP_WINDOW_MIN_MS = 500;
-const UNMATCHED_WARN_FRACTION = 0.05;
-const FLIP_WINDOW_MIN_FRAMES = 8;
+/** Earliest a new repeating exposure opens after it is requested. */
+const EXPOSE_LEAD_NS = 10_000_000n;
+
+/** No OK exposure for this many periods of the active run warns once. */
+const NO_OK_PERIODS = 2;
 
 /** Reasons `ScanTelemetry.mismatch_reason` names (spec §exposure-windows). */
 const MISMATCH = {
   timedClamp: "Timed exposure clamped to the camera's exposure range",
-  timedUnequal:
-    "unequal windows: Timed exposure gives both the rising window's length",
-  timedOverrun: "Timed exposure would run into the next trigger",
+  timedOverrun: "Timed exposure longer than an exposure window",
   rate: "trigger rate above the camera's maximum frame rate",
   readout: "exposures closer than the sensor readout",
-  flip: "exposure windows too close for reliable flipping at this frequency",
-  clockLapsed: "controller clock calibration lapsed",
 } as const;
 
-/** Physical saturation limits for the vergence DOF, in radians (the shared
- *  degree constants). The drawer's Verge/Shift sliders ARE these DOF, so their
- *  ranges are the controllers' limits (spec §targeting). */
+/** Physical saturation limits for the vergence DOF, in radians. */
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
-/** Capture-epoch target ring capacity (>1 s of writes) + the control-dt cap in
- *  frame-units — disparity-scope's values (spec §control-law). */
+/** Capture-epoch target ring capacity + the control-dt cap in frame-units. */
 const TARGET_RING_CAP = 256;
 const DT_MAX_FRAMES = 4;
 /** `seedVergence`'s parallel-ray guard (spec §seed-space). */
 const SEED_PARALLEL_EPS = 1e-9;
-/** Below this a `verge`/`shift` state write is the loop's own mirror, not a
- *  manual slider move — no re-seed. */
+/** Below this a `verge`/`shift` write is the loop's own mirror, not a slider move. */
 const DOF_EPS = 1e-9;
 
 const errorLine = (e: unknown): string =>
@@ -303,27 +262,18 @@ export default function mirrorLinkSession(
   sliceSeam: SlicePipeSeam,
   scaleSeam: ScalePipeSeam,
   compressSeam?: CompressPipeSeam,
-  flipSeam?: FlipPipeSeam,
   alternatingSeam?: AlternatingPipeSeam,
   rasterStackSeam?: RasterStackPipeSeam,
 ): ServerSession<typeof mirrorLink> & { closeCheckerCollections(): Promise<void> } {
   let closeCheckerCollections!: () => Promise<void>;
   const session = defineResourceSession("mirror-link", mirrorLink, (s) => {
     let triple: CalibratedTriple | null = null;
-    let posInput: PositionInput | null = null;
-    let stopActuation: (() => void) | null = null;
 
     const now = () => performance.now();
 
     // Scan CENTER — always whatever `steer` last set (spec §targeting).
     let target: Point2d = { x: 0, y: 0 };
     let targetAngle: Point2d = { x: 0, y: 0 };
-
-    // Latest commanded voltages (the idle pose; held while the MCU scans).
-    const volts: { L: Pos; R: Pos } = {
-      L: { ...ORIGIN_POS },
-      R: { ...ORIGIN_POS },
-    };
 
     // --- the vergence DOF (spec §targeting) --------------------------------
     // The loop's three constrained DOF, all in MEASUREMENT-derivative mode
@@ -359,11 +309,10 @@ export default function mirrorLinkSession(
 
     // --- targeting ---------------------------------------------------------
 
-    /** Per-eye angles for a scan offset (zero offset = the idle/center pose).
-     *  At zero offset this IS `followTarget`'s forward map (@lib/vergence) —
-     *  the vergence loop's output and the scan ride ONE chain. */
+    /** Per-eye trims from `steerEye`, in each eye's own angles. */
     const eyeTrim = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
 
+    /** Per-eye angles for a scan offset (zero offset = the aimed center). */
     function anglesAt(offset: Point2d, includeEyeTrim = true): { l: Point2d; r: Point2d } {
       const h = heldDof();
       const angles = scanAngles(
@@ -380,583 +329,422 @@ export default function mirrorLinkSession(
       };
     }
 
-    function voltsFor(angles: { l: Point2d; r: Point2d }): SlewPair {
-      if (!triple) return { l: { ...ORIGIN_POS }, r: { ...ORIGIN_POS } };
+    /** Display volts of a pose (the PosPads); the planner works in angles. */
+    function voltsFor(angles: { l: Point2d; r: Point2d }): { l: Pos; r: Pos } {
+      if (!triple) return { l: { x: 0, y: 0 }, r: { x: 0, y: 0 } };
       return { l: triple.conv.A2V.L(angles.l), r: triple.conv.A2V.R(angles.r) };
     }
 
-    /** The offset-free per-eye angles (spec §targeting). */
-    const centerAngles = (): { l: Point2d; r: Point2d } =>
-      anglesAt({ x: 0, y: 0 });
-    /** ...and as volts — the slew goal while idle and the L_PX/R_PX source. */
-    const centerVolts = (): SlewPair => voltsFor(centerAngles());
+    const centerAngles = (): { l: Point2d; r: Point2d } => anglesAt({ x: 0, y: 0 });
+    const centerVolts = () => voltsFor(centerAngles());
+    const eyeCenter = (side: Side): Point2d => centerAngles()[side === "L" ? "l" : "r"];
 
-    /** The scan's center ray in the WIDE angular frame — `A0 + pan`, the point
-     *  every pattern offset rides on (spec §targeting); `pan` is 0 unless auto
-     *  vergence is engaged. */
+    /** The scan's center ray in the wide angular frame, `A0 + pan`. */
     function scanCenterAngle(): Point2d {
       const p = heldDof().pan;
       return { x: targetAngle.x + p.x, y: targetAngle.y + p.y };
     }
 
-    /** The pattern family the state asks for (anything else reads as the
-     *  ellipse; the `scan_mode` watch writes it back). */
     const scanMode = (): ScanMode =>
       isScanMode(s.state.scan_mode) ? s.state.scan_mode : "ellipse";
 
-    /** The pattern's shape parameters, sanitized (spec §scan-patterns). */
     let amplitudeMax: number = SCAN_AMP_RANGE.max;
     let scanMaxRates: Record<Side, number | null> | null = null;
-    let calibratedDelayUs = 0;
-    let motionLimits = mirrorMotionLimits(undefined);
-
-    function updateControlDelay(t: CalibratedTriple) {
-      const controller = activeController();
-      const timing = expectedMirrorTiming(controller?.serialNumber, t.leases);
-      motionLimits = mirrorMotionLimits(timing);
-      calibratedDelayUs = timing?.triggerDelayUs ?? 0;
-      s.telemetry({ scan_control_delay_us: calibratedDelayUs });
-    }
-
-    function effectiveProfile(profile: ScanProfile): ScanProfile {
-      const snake = !profile.scan_fourier && profile.scan_mode === "zigzag";
-      const saw = !profile.scan_fourier && profile.scan_mode === "sawtooth";
-      return {
-        ...profile,
-        snake_control_delay_us: snake ? profile.snake_control_delay_us ?? calibratedDelayUs : null,
-        saw_control_delay_us: saw ? profile.saw_control_delay_us ?? calibratedDelayUs : null,
-        alternating: saw && profile.alternating,
-      };
-    }
 
     function patternParams(): { axis: number; amp: number; ratio: number } {
       const amp = Number.isFinite(s.state.scan_amp) ? s.state.scan_amp : 0;
-      const ratio = Number.isFinite(s.state.scan_ratio)
-        ? s.state.scan_ratio
-        : 1;
+      const ratio = Number.isFinite(s.state.scan_ratio) ? s.state.scan_ratio : 1;
       return {
         axis: normalizeAxisDeg(s.state.scan_axis_deg),
         amp: Math.min(Math.max(amp, SCAN_AMP_RANGE.min), amplitudeMax),
-        ratio: Math.min(
-          Math.max(ratio, SCAN_RATIO_RANGE.min),
-          SCAN_RATIO_RANGE.max,
-        ),
+        ratio: Math.min(Math.max(ratio, SCAN_RATIO_RANGE.min), SCAN_RATIO_RANGE.max),
       };
     }
 
-    /** Wide-px projection of a commanded volt; {0,0} uncalibrated (A2P.C needs
-     *  the center intrinsic). */
-    function projectPx(side: Side, v: Pos): Point2d {
+    /** Wide-px projection of an eye's angle; {0,0} uncalibrated. */
+    function projectPx(side: Side, angle: Point2d): Point2d {
       if (!triple?.undistort) return { x: 0, y: 0 };
-      return triple.conv.A2P.C(triple.conv.V2A[side](v), false);
+      return triple.conv.A2P.C(angle, false);
     }
 
-    /** Commanded volts are clamped to the controller's envelope before they
-     *  reach the wire (controller-codec); the drawn path says the same. */
-    function clampVolt(v: Pos): Pos {
+    // --- motion (spec §actuation) ------------------------------------------
+    // One motion lease on both eyes from activation to teardown. Idle aims
+    // with `follow`; a scan replaces it per eye. Angles need the triple's
+    // steering calibration in the motion thread, so nothing is sent before
+    // it lands, and the pose is re-sent when the bound controller changes.
+
+    let lease: MotionLease | null = null;
+    let calibratedFor: Controller | null = null;
+    let disposeCalibration: (() => void) | null = null;
+    let calibrated = false;
+    let aimedAt: Controller | null = null;
+
+    function aim(): void {
+      const bound = motionNode().bound;
+      if (!lease || !triple || !calibrated || !bound?.connected || scanActive) return;
+      aimedAt = bound;
+      const h = heldDof();
+      const trimmed = SIDES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
+      try {
+        if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
+          lease.follow("both", { angles: scanCenterAngle(), distanceMm: vergeToDistance(h.verge, s.state.baseline) });
+        else {
+          const A = centerAngles();
+          lease.follow("both", { angles: [A.l, A.r] });
+        }
+      } catch (e) {
+        report("mirror-link", `mirror target refused: ${errorLine(e)}`, "warning");
+      }
+    }
+
+    async function calibrate(): Promise<void> {
       const controller = activeController();
-      const lim = controller?.trajectoryVoltageLimit ?? controller?.dv ?? DEFAULT_DV;
-      return {
-        x: Math.min(Math.max(v.x, -lim), lim),
-        y: Math.min(Math.max(v.y, -lim), lim),
-      };
+      const t = triple;
+      if (!lease || !t || !controller || calibratedFor === controller) return;
+      disposeCalibration?.();
+      disposeCalibration = null;
+      calibratedFor = controller;
+      try {
+        const loaded = await loadMotionCalibration(t, controller, () => {
+          if (calibratedFor === controller) calibratedFor = null;
+        });
+        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
+        disposeCalibration = loaded.dispose;
+        lease.setCalibration(loaded.calibration);
+        calibrated = true;
+        aim();
+        if (scanActive) scheduleReplace();
+      } catch (e) {
+        report("mirror-link", `mirror calibration unavailable: ${errorLine(e)}`);
+      }
     }
-    /** The scan's DRAWABLE geometry (spec §views): the commanded path in volt
-     *  space per eye, and — calibrated — the same path and its exposed windows
-     *  in wide px, all off the EXACT chain the trajectory is built from. Recomputed on every input that moves or reshapes the
-     *  pattern — never per pacer tick — and, while scanning, the same inputs
-     *  schedule the throttled lane restart. */
+
+    function releaseCalibration(): void {
+      disposeCalibration?.();
+      disposeCalibration = null;
+      calibratedFor = null;
+      calibrated = false;
+      aimedAt = null;
+    }
+
+    // --- scan geometry (spec §views) ----------------------------------------
+
+    function profileOf(side: Side): ScanProfile {
+      return normalizeScanProfile(s.state.scan_profiles[side], scanProfileFromState(s.state));
+    }
+
+    /** The eye's plan, or null with its refusal published when the kernel
+     *  cannot draw the profile at all. */
+    function planFor(side: Side): EyeScanPlan | null {
+      const profile = profileOf(side);
+      try {
+        return eyeScanPlan(profile);
+      } catch (e) {
+        if (!(e instanceof ScanShapeError)) throw e;
+        setRefusal(side, { fault: "Shape", keys: e.keys });
+        return null;
+      }
+    }
+
+    const refusals: Record<Side, ScanRefusal | null> = { L: null, R: null };
+    function setRefusal(side: Side, refusal: ScanRefusal | null): void {
+      if (JSON.stringify(refusals[side]) === JSON.stringify(refusal)) return;
+      refusals[side] = refusal;
+      s.telemetry({ scan_refused: { ...refusals } });
+    }
+
+    /** The drawable scan geometry: the path per eye in volts (PosPads) and,
+     *  calibrated, in wide px with its exposed windows. Republished on every
+     *  input that moves or reshapes the pattern; while scanning, the same
+     *  inputs schedule the throttled replan. */
     function publishScanGeometry(): void {
-        if (reconcileScanProfiles()) persistPreferences("scan_profiles");
-        profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
-        const t = triple;
-        if (!t) {
-            s.telemetry({
-                scan_path: { L: [], R: [] },
-                scan_path_px: [],
-                scan_path_closed: false,
-                scan_zone: { L: null, R: null },
-                scan_zone_px: null,
-                scan_window_px: [],
-                scan_center_px: { x: 0, y: 0 },
-                scan_scope: { L: null, R: null },
-            });
-            return;
-        }
-        pushNominalH();
-        const primary = s.state.scan_profiles.L;
-        const zoneL = zigzagZone(primary);
-        const path = zoneL ? null : profilePath(primary, SCAN_PATH_SAMPLES);
-        const paths: Record<Side, Pos[]> = { L: [], R: [] };
-        const zones: Record<Side, Pos[] | null> = { L: null, R: null };
-        const project = (o: Point2d, invert: boolean) => voltsFor(anglesAt(invertOffset(o, invert)));
-        if (s.state.scan_synced) {
-            const output = zoneL ? { L: [], R: [] } as Record<Side, Pos[]> : paths;
-            for (const o of zoneL ?? path?.offsets ?? []) {
-                const { l, r } = project(o, s.state.scan_invert);
-                output.L.push(clampVolt(l));
-                output.R.push(clampVolt(r));
-            }
-            if (zoneL) {
-                zones.L = output.L;
-                zones.R = output.R;
-            }
-        } else {
-            for (const side of SIDES) {
-                const p = s.state.scan_profiles[side];
-                const zone = side === "L" ? zoneL : zigzagZone(p);
-                const offsets = zone ?? (side === "L" ? path?.offsets ?? [] : profilePath(p, SCAN_PATH_SAMPLES).offsets);
-                const projected = offsets.map(o => {
-                    const v = project(o, p.scan_invert);
-                    return clampVolt(side === "L" ? v.l : v.r);
-                });
-                if (zone) zones[side] = projected;
-                else paths[side] = projected;
-            }
-        }
-        let zonePx: Point2d[] | null = null;
-        let pathPx: Point2d[] = [];
-        let windowPx: Point2d[][] = [];
-        let centerPx: Point2d = { x: 0, y: 0 };
-        if (t.undistort) {
-            const c = scanCenterAngle();
-            const px = (o: Point2d): Point2d => t.conv.A2P.C({ x: c.x + o.x, y: c.y + o.y }, false);
-            const project = (o: Point2d) => px(invertOffset(o, s.state.scan_invert));
-            zonePx = zoneL?.map(project) ?? null;
-            pathPx = path?.offsets.map(project) ?? [];
-            windowPx = appliedWindowPx(px);
-            centerPx = px({ x: 0, y: 0 });
-        }
-        // ONE patch: the path, its closing rule and its center travel together,
-        // so the renderer never pairs a new path with an old rule.
+      if (reconcileScanProfiles()) persistPreferences("scan_profiles");
+      profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
+      const t = triple;
+      if (!t) {
         s.telemetry({
-            scan_path: paths,
-            scan_path_px: pathPx,
-            scan_path_closed: path?.closed ?? true,
-            scan_zone: zones,
-            scan_zone_px: zonePx,
-            scan_window_px: windowPx,
-            scan_center_px: centerPx,
+          scan_path: { L: [], R: [] },
+          scan_path_px: [],
+          scan_path_closed: false,
+          scan_zone: { L: null, R: null },
+          scan_zone_px: null,
+          scan_window_px: [],
+          scan_center_px: { x: 0, y: 0 },
+          scan_scope: { L: null, R: null },
         });
-        if (!scanActive) publishScanScope();
-        scheduleReplace();
-    }
-
-    const publishedScopes: Partial<Record<Side, { built: EyeScanBuild; scope: ScanScope }>> = {};
-    function publishScanScope(builds?: Record<Side, EyeScanBuild>): void {
-        if (!triple) {
-            delete publishedScopes.L; delete publishedScopes.R;
-            s.telemetry({ scan_scope: { L: null, R: null } }); return;
-        }
-        const scope = {} as Record<Side, ScanScope>;
-        let changed = false;
-        for (const side of SIDES) {
-            try {
-                const built = builds?.[side] ?? compiledEyeScan(side);
-                if (publishedScopes[side]?.built === built) {
-                    scope[side] = publishedScopes[side]!.scope;
-                    continue;
-                }
-                scope[side] = eyeScanScope(built);
-                publishedScopes[side] = { built, scope: scope[side] };
-                changed = true;
-            } catch (e) {
-                delete publishedScopes[side];
-                scope[side] = { calibrated: true, error: errorLine(e), periodUs: scanDefinition(s.state.scan_profiles[side]).periodUs,
-                    neutral: clampVolt(centerVolts()[side === 'L' ? 'l' : 'r']), points: [], markers: [], compilation: null };
-                changed = true;
-            }
-        }
-        if (changed) s.telemetry({ scan_scope: scope });
-    }
-
-    const compiledScans: Partial<Record<Side, { key: string; built: EyeScanBuild }>> = {};
-    const compiledWaveforms: Partial<Record<Side, { key: string; waveform: EyeScanWaveform }>> = {};
-    const compiledContexts = new WeakMap<EyeScanBuild, object>();
-    let compiledTriple: CalibratedTriple | null | undefined;
-    /** One calibrated compilation serves idle scope and repeated start/arm builds. */
-    function compiledEyeScan(side: Side): EyeScanBuild {
-        if (compiledTriple !== triple) {
-            compiledTriple = triple;
-            delete compiledScans.L; delete compiledScans.R;
-            delete compiledWaveforms.L; delete compiledWaveforms.R;
-        }
-        const profile = effectiveProfile(normalizeScanProfile(s.state.scan_profiles[side], scanProfileFromState(s.state)));
-        const maxHz = scanMaxRates && scanMaxHz(scanMaxRates, s.state.scan_synced, side);
-        const { periodUs } = !profile.scan_fourier && profile.scan_mode === "zigzag" ? rasterTiming(profile) : scanDefinition(profile);
-        if (maxHz !== null && 1e6 / periodUs > maxHz)
-            throw new Error(`${side} camera's maximum frame rate (${maxHz} Hz) is below the minimum scan frequency`);
-        const c = activeController(), timing = splitTiming[side];
-        const pulse = timing?.exposure_mode === 'Timed' ? timing.exposure_us : null;
-        const aim = { target_angle: { ...targetAngle }, held_dof: structuredClone(heldDof()),
-            baseline_mm: s.state.baseline, eye_trim_rad: structuredClone(eyeTrim) };
-        const waveformKey = JSON.stringify([eyeScanWaveformKey(profile), aim, motionLimits,
-            c != null, c?.trajectoryBiasVolts, c?.trajectoryVoltageLimit ?? c?.dv ?? DEFAULT_DV]);
-        const key = JSON.stringify([waveformKey, profile, pulse]);
-        const cached = compiledScans[side];
-        if (cached?.key === key) return cached.built;
-        let waveform = compiledWaveforms[side]?.key === waveformKey ? compiledWaveforms[side]!.waveform : null;
-        if (!waveform) {
-            waveform = compileEyeScanWaveform(side, profile, offset => {
-                const v = voltsFor(anglesAt(offset)); return { left: v.l, right: v.r };
-            }, { ...motionLimits, uniform: c != null, terminalEndpoint: c != null, biasVolts: c?.trajectoryBiasVolts, voltageLimit: c?.trajectoryVoltageLimit ?? c?.dv ?? DEFAULT_DV });
-            compiledWaveforms[side] = { key: waveformKey, waveform };
-        }
-        const built = assembleEyeScan(side, profile, waveform, pulse);
-        compiledContexts.set(built, aim);
-        compiledScans[side] = { key, built };
-        return built;
-    }
-
-    function appliedWindowPx(px: (o: Point2d) => Point2d): Point2d[][] {
-        const p = s.state.scan_profiles.L;
-        if (!p.scan_fourier && p.scan_mode === "zigzag") return [];
-        const reset = appliedScans.L?.compilation.resetDurationUs ?? (activeController()?.connected ? 0 : 1);
-        const raw = profileWindowMarkers(p, reset);
-        const timing = splitTiming.L;
-        const nominal = timing?.exposure_mode === "Timed" ? timedProfileWindowMarkers(p, raw, timing.exposure_us, reset).markers : raw;
-        const markers = p.scan_fourier ? delayedProfileMarkers(p, nominal) : nominal;
-        return profileWindowPaths(p, markers, SCAN_PATH_SAMPLES, reset).map(seg => seg.map(o => px(invertOffset(o, p.scan_invert))));
-    }
-
-    /** The applied Timed exposure moved (arm, retime, disarm) without a
-     *  geometry input: republish the drawn windows alone. */
-    function publishAppliedWindows(): void {
-        const t = triple;
-        if (!t?.undistort)
-            return;
+        return;
+      }
+      pushNominalH();
+      const plans = { L: planFor("L"), R: planFor("R") };
+      const paths: Record<Side, Pos[]> = { L: [], R: [] };
+      const zones: Record<Side, Pos[] | null> = { L: null, R: null };
+      for (const side of SIDES) {
+        const plan = plans[side];
+        if (!plan) continue;
+        const path = planPath(plan, SCAN_PATH_SAMPLES);
+        const projected = path.offsets.map(o => voltsFor(anglesAt(o))[side === "L" ? "l" : "r"]);
+        if (path.zone) zones[side] = projected;
+        else paths[side] = projected;
+      }
+      const primary = plans.L;
+      const primaryPath = primary ? planPath(primary, SCAN_PATH_SAMPLES) : null;
+      let pathPx: Point2d[] = [];
+      let zonePx: Point2d[] | null = null;
+      let windowPx: Point2d[][] = [];
+      let centerPx: Point2d = { x: 0, y: 0 };
+      if (t.undistort) {
         const c = scanCenterAngle();
-        s.telemetry({
-            scan_window_px: appliedWindowPx((o) => t.conv.A2P.C({ x: c.x + o.x, y: c.y + o.y }, false)),
-        });
+        const px = (o: Point2d): Point2d => t.conv.A2P.C({ x: c.x + o.x, y: c.y + o.y }, false);
+        if (primaryPath?.zone) zonePx = primaryPath.offsets.map(px);
+        else pathPx = primaryPath?.offsets.map(px) ?? [];
+        windowPx = primary ? planWindowPaths(primary, SCAN_PATH_SAMPLES).map(seg => seg.map(px)) : [];
+        centerPx = px({ x: 0, y: 0 });
+      }
+      s.telemetry({
+        scan_path: paths,
+        scan_path_px: pathPx,
+        scan_path_closed: primaryPath ? primaryPath.closed && !primaryPath.zone : true,
+        scan_zone: zones,
+        scan_zone_px: zonePx,
+        scan_window_px: windowPx,
+        scan_center_px: centerPx,
+        scan_scope: { L: plans.L && planScope(plans.L), R: plans.R && planScope(plans.R) },
+      });
+      for (const side of SIDES)
+        if (plans[side] && !scanActive && refusals[side]?.fault === "Shape") setRefusal(side, null);
+      aim();
+      scheduleReplace();
     }
 
     function setTargetFromPixel(px: Point2d): void {
-        eyeTrim.L = { x: 0, y: 0 };
-        eyeTrim.R = { x: 0, y: 0 };
-        target = px;
-        targetAngle = triple?.undistort
-            ? triple.undistort.angular([px], false)[0]
-            : { x: 0, y: 0 };
-        // Every target write feeds the capture-epoch ring (spec §control-law) —
-        // the join pairs each matched frame with the target as of ITS capture.
-        recordTarget(targetRing, { t: Number(hostNowNs()), target }, TARGET_RING_CAP);
-        // A steer RE-REFERENCES the loop: the new ray is the new intent, so the
-        // accumulated common-mode correction is dropped (the drag re-affirm
-        // semantics) and the match strip follows the new center.
-        pan.value = { x: 0, y: 0 };
-        steerStrip();
-        s.telemetry({ target, target_angle: targetAngle });
-        publishScanGeometry();
+      eyeTrim.L = { x: 0, y: 0 };
+      eyeTrim.R = { x: 0, y: 0 };
+      target = px;
+      targetAngle = triple?.undistort
+        ? triple.undistort.angular([px], false)[0]
+        : { x: 0, y: 0 };
+      // Every target write feeds the capture-epoch ring (spec §control-law).
+      recordTarget(targetRing, { t: Number(hostNowNs()), target }, TARGET_RING_CAP);
+      // A steer re-references the loop: the new ray is the new intent.
+      pan.value = { x: 0, y: 0 };
+      steerStrip();
+      s.telemetry({ target, target_angle: targetAngle });
+      publishScanGeometry();
     }
 
     // --- scan lifecycle (spec §lifecycle) ----------------------------------
-    // Session-local INTENT: never persisted, never auto-resumed on re-entry.
-    // The pattern runs on the MCU as THE controller node's uploaded trajectory
-    // (spec §actuation); its markers trigger both foveas at exact phases and
-    // each OK marker push comes back with trusted timestamps.
+    // Session-local intent: never persisted, never auto-resumed on re-entry.
+    // Each eye streams its own program against one phase reference; its
+    // exposures are queued at fixed offsets from the eye's phase anchor.
+
     let scanActive = false;
-
-    // Invalidates a queued drag-release engagement when intent changes.
+    /** Invalidates a queued drag-release engagement when intent changes. */
     let targetingEpoch = 0;
-
     let startsPending = 0;
-
-    /** False from idle start until the next activate: a queued start must not
-     *  re-arm the cameras while teardown drains. */
+    /** False from teardown until the next activate. */
     let scanAllowed = false;
-
-    /** `stopScan` commands whose stop op has not run yet. Non-zero means a stop
-     *  was REQUESTED: a start/restart in flight must not send its START (spec
-     *  §lifecycle). A count, not a boolean, so two quick stops cannot clear
-     *  each other's request. */
+    /** `stopScan` commands whose stop op has not run yet. */
     let stopsPending = 0;
 
-    /** FIFO mutex over the lease timing config AND the trajectory: a fast
-     *  toggle must not interleave an apply with an in-flight restore, nor two
-     *  restarts (manual-control's idiom). */
+    /** FIFO over camera timing and the scan: a fast toggle must not
+     *  interleave an apply with an in-flight restore. */
     const queueScanOp = createTriggerOpChain((e) => console.error("[mirror-link] scan op failed:", e));
 
-    /** `scan_blocked` + its kind, always together: a Start refusal is
-     *  `refused`, an abort of a running scan `stopped`; null clears both. */
     function publishScanBlocked(reason: null): void;
-
     function publishScanBlocked(reason: string, kind: "refused" | "stopped"): void;
-
     function publishScanBlocked(reason: string | null, kind: "refused" | "stopped" | null = null): void {
-        s.telemetry({
-            scan_blocked: reason,
-            scan_blocked_kind: reason === null ? null : kind,
-        });
+      s.telemetry({
+        scan_blocked: reason,
+        scan_blocked_kind: reason === null ? null : kind,
+      });
     }
 
-    /** Local mirror of the published `scan` readout — the runtime doesn't hand
-     *  back the last telemetry object, and capture metadata reads it. */
+    /** Local mirror of the published `scan` readout (capture metadata reads it). */
     let activeScan: ScanTelemetry | null = null;
 
-    function patternWindows(profile: ScanProfile): ScanWindow[] {
-      if (profile.scan_fourier) return [profile.scan_window];
-      if (profile.scan_mode === "ellipse") return [[0, 0.5]];
-      if (profile.scan_mode === "zigzag")
-        return profileWindowMarkers(profile).map(({ tOffsetUs, pulseUs }) =>
-          [tOffsetUs / profile.zigzag_period_us, (tOffsetUs + pulseUs) / profile.zigzag_period_us]);
-      return activeWindows(profile.scan_mode, profile);
-    }
-
-    // -- perf.trajectory -----------------------------------------------------
-    const pushes = { ok: 0, timeout: 0, busy: 0, other: 0 };
-
+    // -- exposure records -----------------------------------------------------
+    const exposures = { ok: 0, late: 0, missed: 0, other: 0 };
     let latenessUs = 0;
-
-    /** No OK push for {@link NO_OK_PERIODS} periods of the active run — the
-     *  no-OK watchdog's condition, `perf.trajectory.stalled` (see
-     *  {@link watchNoOk}). */
     let stalled = false;
-
-    /** Flip counters for THIS run: `base` holds what retired bricks counted
-     *  (a tolerance change or a restart rebuilds them), `flipCounts` is base +
-     *  the live bricks' own counters (spec §triangle-flip). */
-    const flipBase = {
-        flipped: { L: 0, R: 0 },
-        unmatched: { L: 0, R: 0 },
-    };
-
-    const flipCounts = {
-        flipped: { L: 0, R: 0 },
-        unmatched: { L: 0, R: 0 },
-    };
-
-    /** Last matched-frame skew per eye (µs) — kept across probes that matched
-     *  nothing (the brick reports 0 then, which is not a measurement). */
-    let flipSkewUs = { L: 0, R: 0 };
-
-    /** Each live brick's counters at the previous probe (matched-delta gate). */
-    const lastProbe: Partial<Record<Side, {
-        frames: number;
-        unmatched: number;
-    }>> = {};
-
-    /** Summed flip counters over recent probes — the unmatched watchdog's window. */
-    let flipWindow: {
-        at: number;
-        flipped: number;
-        unmatched: number;
-    }[] = [];
-
-    // Each failure family warns once per run.
     let warnedNoOk = false;
-
-    let warnedUnmatched = false;
-
     let warnedMismatch = false;
+    const lastOkNs: Partial<Record<Side, bigint>> = {};
+    const lastRecord: Partial<Record<Side, object>> = {};
 
-    /** A new scan: counters and once-per-run warnings start over. Called by
-     *  `startScanNow` only (and on idle) — a restart / brick rebuild within a
-     *  run keeps counting. */
     function resetRunStats(): void {
-        pushes.ok = pushes.timeout = pushes.busy = pushes.other = 0;
-        latenessUs = 0;
-        stalled = false;
-        flipBase.flipped = { L: 0, R: 0 };
-        flipBase.unmatched = { L: 0, R: 0 };
-        flipCounts.flipped = { L: 0, R: 0 };
-        flipCounts.unmatched = { L: 0, R: 0 };
-        flipSkewUs = { L: 0, R: 0 };
-        flipWindow = [];
-        warnedNoOk = warnedUnmatched = warnedMismatch = false;
+      exposures.ok = exposures.late = exposures.missed = exposures.other = 0;
+      latenessUs = 0;
+      stalled = false;
+      warnedNoOk = warnedMismatch = false;
+      delete lastOkNs.L; delete lastOkNs.R;
+      delete lastRecord.L; delete lastRecord.R;
     }
 
-    function trajectoryPerf(): TrajectoryTelemetry {
-        return {
-            running: scanActive && !!splitRun?.active,
-            pushes: { ...pushes },
-            lateness_us: latenessUs,
-            flipped: { ...flipCounts.flipped },
-            unmatched: { ...flipCounts.unmatched },
-            skew_us: { ...flipSkewUs },
-            flip_tolerance_us: flips.L || flips.R ? Number(flipToleranceNs) / 1000 : 0,
-            stalled: scanActive && stalled,
-        };
+    function motionPerf(): MotionTelemetry {
+      return {
+        running: scanActive && run !== null,
+        exposures: { ...exposures },
+        lateness_us: latenessUs,
+        stalled: scanActive && stalled,
+      };
     }
 
-    /** The controller clock's calibration lapsed mid-scan (two missed 30 s
-     *  re-pings): every timestamp the scan scores rides that offset, so it is
-     *  a `mismatch_reason` — not a stop (the MCU's own phase is unaffected).
-     *  Re-evaluated at the telemetry throttle; republished on a change. */
-    let clockLapsed = false;
-
-    function watchClock(): void {
-        const lapsed = activeController()?.clockCalibrated === false;
-        if (lapsed === clockLapsed)
-            return;
-        clockLapsed = lapsed;
-        if (splitRun?.active && splitRun.lanes.L && splitRun.lanes.R)
-            publishSplitReadouts({ L: splitRun.lanes.L.built, R: splitRun.lanes.R.built });
-        else
-            publishScanTelemetry();
+    function publishPerf(): void {
+      s.telemetry({ perf: { motion: motionPerf() } });
     }
 
-    /** No OK push for {@link NO_OK_PERIODS} periods → `stalled` (the status
-     *  line's amber, spec §views) and one warning per run. Re-evaluated at the
-     *  telemetry throttle, whose `perf` patch republishes it; the next OK push
-     *  clears it at once. */
+    function onExposure(record: ExposureRecord): void {
+      const side = record.cameras.find((c): c is Side => c === "L" || c === "R");
+      if (!run || !side || record.origin !== "request") return;
+      lastRecord[side] = {
+        id: record.id, request_id: record.requestId, occurrence: record.occurrence, status: record.status,
+        trigger_ns: record.triggerNs?.toString() ?? null, planned_open_us: record.plannedOpenUs.toString(),
+        pulse_us: record.pulseUs, calibration_id: record.calibrationId, profile: record.profile,
+      };
+      if (record.status === "Cancelled") return;
+      if (record.status === "Ok") {
+        exposures.ok++;
+        lastOkNs[side] = hostNowNs();
+        latenessUs = Number(record.triggerUs - record.plannedOpenUs);
+        if (stalled) { stalled = false; publishPerf(); }
+      } else if (record.status === "Late") exposures.late++;
+      else if (record.status === "Timeout") exposures.missed++;
+      else exposures.other++;
+    }
+
+    /** No OK exposure for {@link NO_OK_PERIODS} periods → `stalled` and one
+     *  warning per run. */
     function watchNoOk(): void {
-        if (scanActive && splitRun?.active) {
-            const host = hostNowNs();
-            const missing = SIDES.filter(side => {
-                const lane = splitRun!.lanes[side];
-                if (!lane)
-                    return false;
-                const since = splitLastOk[side] && splitLastOk[side]! > lane.startedAt ? splitLastOk[side]! : lane.startedAt;
-                return host - since > BigInt(NO_OK_PERIODS * lane.built.spec.periodUs) * 1000n;
-            });
-            stalled = missing.length > 0;
-            if (stalled && !warnedNoOk) {
-                warnedNoOk = true;
-                report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${missing.join(" and ")} — check trigger/strobe cabling (a missed strobe keeps the capture engine busy past the next trigger when the gap after the window is under 5 ms)`, "warning");
-            }
-            return;
-        }
-    }
-
-    /** Fold one eye's live brick counters into the run's (base + live), and
-     *  take its matched-frame skew when it matched anything since last time. */
-    function foldProbe(side: Side, p: FlipProbe): void {
-        flipCounts.flipped[side] = flipBase.flipped[side] + p.flipped;
-        flipCounts.unmatched[side] = flipBase.unmatched[side] + p.unmatched;
-        const prev = lastProbe[side] ?? { frames: 0, unmatched: 0 };
-        const matched = p.frames - p.unmatched - (prev.frames - prev.unmatched);
-        if (matched > 0 && Number.isFinite(p.matchedSkewNs))
-            flipSkewUs[side] = p.matchedSkewNs / 1000;
-        lastProbe[side] = { frames: p.frames, unmatched: p.unmatched };
-    }
-
-    /** Read the flip bricks' counters and judge the unmatched share over the
-     *  last two periods (spec §triangle-flip). */
-    function probeFlips(tick: number): void {
-        if (!flips.L && !flips.R)
-            return;
-        for (const side of SIDES) {
-            const p = flips[side]?.probe();
-            if (p)
-                foldProbe(side, p);
-        }
-        const sample = {
-            at: tick,
-            flipped: flipCounts.flipped.L + flipCounts.flipped.R,
-            unmatched: flipCounts.unmatched.L + flipCounts.unmatched.R,
-        };
-        flipWindow.push(sample);
-        const span = Math.max(FLIP_WINDOW_MIN_MS, (2 * Math.max(splitRun?.lanes.L?.built.spec.periodUs ?? 0, splitRun?.lanes.R?.built.spec.periodUs ?? 0)) / 1000);
-        // Keep the NEWEST sample at least `span` old as the window base.
-        while (flipWindow.length > 2 && tick - flipWindow[1]!.at >= span)
-            flipWindow.shift();
-        const base = flipWindow[0]!;
-        if (warnedUnmatched || tick - base.at < span)
-            return;
-        const dU = sample.unmatched - base.unmatched;
-        const dF = sample.flipped - base.flipped;
-        if (dU + dF < FLIP_WINDOW_MIN_FRAMES ||
-            dU <= UNMATCHED_WARN_FRACTION * (dU + dF))
-            return;
-        warnedUnmatched = true;
-        report("mirror-link", `falling-sweep frames arriving before their marker push — they are shown unflipped ` +
-            `(${dU} of ${dU + dF} unmatched over the last ${(span / 1000).toFixed(1)} s)`, "warning");
+      if (!scanActive || !run) return;
+      const host = hostNowNs();
+      const missing = SIDES.filter(side => {
+        const eye = run!.eyes[side];
+        const since = lastOkNs[side] ?? run!.referenceNs;
+        return host - since > BigInt(NO_OK_PERIODS * eye.plan.periodUs) * 1000n + EXPOSE_LEAD_NS;
+      });
+      stalled = missing.length > 0;
+      if (stalled && !warnedNoOk) {
+        warnedNoOk = true;
+        report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${missing.join(" and ")} — check trigger/strobe cabling`, "warning");
+      }
     }
 
     // -- scan-specific preview and decoder pipes ----------------------------
-    const rasterPipes: Partial<Record<Side, Brick>> = {};
-    const alternatingPipes: Partial<Record<Side, Brick>> = {};
+    const rasterPipes: Partial<Record<Side, Brick & { pattern: string }>> = {};
+    const alternatingPipes: Partial<Record<Side, Brick & { pattern: string }>> = {};
     let previewPipeRevision = 0;
-    const flips: Partial<Record<Side, FlipHandle>> = {};
 
-    let flipToleranceNs = 0n;
-
-    /** The flip source's pipe spec: the broker's own record of the advertised
-     *  source pipe `id` (connected just long enough to read it), else the
-     *  spec the convert pipe is advertised with (`cameraPipeSpec` — the
-     *  rectify pipe has the same shape). */
+    /** The source pipe's spec from the broker, else the shape it is advertised with. */
     function sourcePipeSpec(id: string, cam: CameraLease["camera"]): PipeSpec {
+      try {
+        const { handle, release } = leasePipe(broker, id);
         try {
-            const { handle, release } = leasePipe(broker, id);
-            try {
-                if (handle?.spec)
-                    return { ...handle.spec, id };
-            }
-            finally {
-                release();
-            }
+          if (handle?.spec) return { ...handle.spec, id };
+        } finally {
+          release();
         }
-        catch {
-            // not connectable from here — fall back to the advertised shape
-        }
-        return cameraPipeSpec(cam);
+      } catch {
+        // not connectable from here — fall back to the advertised shape
+      }
+      return cameraPipeSpec(cam);
     }
 
-    /** Move views and decoders off scan-specific pipes before retiring the
-     *  bricks and folding in the triangle counters. Camera restoration must
-     *  still run if any part of pipe cleanup fails. */
+    /** Move views and decoders off the scan pipes, then retire them. */
     function retireScanPipes(): void {
-        for (const side of SIDES) stopPhase(side);
-        if (!SIDES.some(side => flips[side] || alternatingPipes[side] || rasterPipes[side]))
-            return;
-        const failures: string[] = [];
-        const step = (what: string, fn: () => void): void => {
-            try {
-                fn();
-            }
-            catch (e) {
-                failures.push(`${what}: ${errorLine(e)}`);
-            }
-        };
-        step("views", () => s.setState("flipPipes", { L: null, R: null }));
-        const hadRing = ringNode !== null;
-        if (hadRing)
-            step("ring reader", disposeRingNode);
+      for (const side of SIDES) stopPhase(side);
+      if (!SIDES.some(side => alternatingPipes[side] || rasterPipes[side])) return;
+      const failures: string[] = [];
+      const step = (what: string, fn: () => void): void => {
+        try { fn(); } catch (e) { failures.push(`${what}: ${errorLine(e)}`); }
+      };
+      step("views", () => s.setState("scanPipes", { L: null, R: null }));
+      const hadRing = ringNode !== null;
+      if (hadRing) step("ring reader", disposeRingNode);
+      for (const side of SIDES) {
+        const raster = rasterPipes[side];
+        delete rasterPipes[side];
+        if (raster) step(`${side} raster retire`, () => raster.retire());
+        const alternating = alternatingPipes[side];
+        delete alternatingPipes[side];
+        if (alternating) step(`${side} alternating retire`, () => alternating.retire());
+      }
+      if (hadRing && scanAllowed) step("ring reader", buildRingNode);
+      if (failures.length)
+        report("mirror-link", `scan pipe retire incomplete: ${failures.join("; ")}`, "warning");
+    }
+
+    /** Build, keep or rebuild each eye's scan pipe for its plan. */
+    function syncScanPipes(): void {
+      const t = triple;
+      if (!t || !run) return;
+      const changed: Side[] = [];
+      try {
         for (const side of SIDES) {
-            const raster = rasterPipes[side];
-            delete rasterPipes[side];
-            if (raster) step(`${side} raster retire`, () => raster.retire());
-            const alternating = alternatingPipes[side];
+          const plan = run.eyes[side].plan;
+          const p = plan.profile;
+          const pattern = JSON.stringify([plan.periodUs, plan.windows]);
+          const wantAlternating = p.scan_mode === "sawtooth" && p.alternating;
+          const previous = alternatingPipes[side];
+          if (previous && (!wantAlternating || previous.pattern !== pattern)) {
+            if (decoderNodes[side]?.pipeId === previous.pipeId) disposeDecoderEye(side);
             delete alternatingPipes[side];
-            if (alternating) step(`${side} alternating retire`, () => alternating.retire());
-            const h = flips[side];
-            delete flips[side];
-            if (!h)
-                continue;
-            step(`${side} probe`, () => {
-                const p = h.probe();
-                if (p)
-                    foldProbe(side, p);
-            });
-            flipBase.flipped[side] = flipCounts.flipped[side];
-            flipBase.unmatched[side] = flipCounts.unmatched[side];
-            delete lastProbe[side];
-            step(`${side} retire`, () => h.retire());
+            previous.retire();
+            changed.push(side);
+          }
+          if (wantAlternating && alternatingSeam && !alternatingPipes[side]) {
+            if (decoderNodes[side]?.kind === "pixels") disposeDecoderEye(side);
+            const camera = t.leases[side].camera;
+            const source = foveaSource(t, side);
+            const pipeId = `${nodeId.convert(camera.serial)}/alternating/${++previewPipeRevision}`;
+            alternatingPipes[side] = Object.assign(createAlternatingPipe(alternatingSeam, source,
+              sourcePipeSpec(source, camera), pipeId, BigInt(plan.periodUs) * 1000n), { pattern });
+            changed.push(side);
+          }
+          const wantRaster = p.scan_mode === "zigzag" && (plan.windows.length > 1 || p.zigzag_ambient);
+          const stack = rasterPipes[side];
+          if (stack && (!wantRaster || stack.pattern !== pattern)) {
+            delete rasterPipes[side];
+            stack.retire();
+            changed.push(side);
+          }
+          if (wantRaster && rasterStackSeam && !rasterPipes[side]) {
+            const camera = t.leases[side].camera;
+            const source = foveaSource(t, side);
+            const id = `${nodeId.convert(camera.serial)}/raster-stack/${++previewPipeRevision}`;
+            const intervalsNs = plan.windows.map((w, i) =>
+              BigInt((plan.windows[i + 1]?.tOffsetUs ?? plan.periodUs) - w.tOffsetUs) * 1000n);
+            rasterPipes[side] = Object.assign(createRasterStackPipe(rasterStackSeam, source, sourcePipeSpec(source, camera), id, {
+              intervalsNs, pulseWidthsUs: plan.windows.map(w => w.pulseUs), ambient: p.zigzag_ambient,
+            }), { pattern });
+            changed.push(side);
+          }
         }
-        // Teardown (`scanAllowed` already false) disposes the reader next anyway.
-        if (hadRing && scanAllowed)
-            step("ring reader", buildRingNode);
-        if (failures.length)
-            report("mirror-link", `flip pipe retire incomplete: ${failures.join("; ")}`, "warning");
+      } catch (e) {
+        retireScanPipes();
+        throw e;
+      }
+      if (!changed.length) return;
+      s.setState("scanPipes", {
+        L: rasterPipes.L?.pipeId ?? alternatingPipes.L?.pipeId ?? null,
+        R: rasterPipes.R?.pipeId ?? alternatingPipes.R?.pipeId ?? null,
+      });
+      if (scanAllowed && decoderEnabled()) {
+        for (const side of new Set(changed)) {
+          const node = decoderNodes[side];
+          if (node && node.pipeId !== decoderSource(t, side, node.kind)) disposeDecoderEye(side);
+        }
+        buildRingNode();
+      }
+      for (const side of new Set(changed)) stopPhase(side);
+      syncPhaseWorkers();
     }
 
     // -- camera programming (spec §exposure-windows) -------------------------
-    /** Pre-scan timing per eye, captured once at start and restored verbatim on
-     *  stop / idle — the per-camera config docs are never touched. */
+    /** Pre-scan timing per eye, restored verbatim on stop. */
     const snapshots: Partial<Record<Side, TimingSnapshot>> = {};
-
-    /** Eyes whose trigger mode was (or may have been partly) programmed. */
     const triggerArmed: Partial<Record<Side, true>> = {};
-
-    /** Each fovea's maximum frame rate and readout time UNDER the triggered
-     *  timing — read in the same reconfigure, right after it is applied (the
-     *  pre-scan exposure caps the rate otherwise); the trigger rate and
-     *  readout checks (spec §exposure-windows). */
-    const limits: Record<Side, TimingLimits> = {
-        L: UNKNOWN_LIMITS,
-        R: UNKNOWN_LIMITS,
-    };
+    /** Each fovea's frame-rate and readout limits under the triggered timing. */
+    const limits: Record<Side, TimingLimits> = { L: UNKNOWN_LIMITS, R: UNKNOWN_LIMITS };
 
     /** Probe the rate ceiling at the configured ROI/pixel format with the
      *  shortest exposure, then restore preview timing in the same operation. */
@@ -998,566 +786,487 @@ export default function mirrorLinkSession(
           }
         });
       } catch {
-        // Some cameras lock the timing nodes during acquisition. Use the
-        // reported bounds when available, leaving timing diagnostics to armEye.
+        // Some cameras lock the timing nodes during acquisition.
       }
       return maxRate;
     }
 
-    /** Snapshot (once) → trigger mode on (once) → triggered timing, on the
-     *  lease's safe reconfigure path. */
-    async function armEye(side: Side, lease: CameraLease, pulseUs: number, preferTriggerWidth: boolean): Promise<TriggeredTiming> {
-        // Reads only — before the trigger write resets TriggerActivation.
-        if (!snapshots[side])
-            snapshots[side] = snapshotTiming(lease.camera);
-        if (!triggerArmed[side]) {
-            triggerArmed[side] = true; // before the await: a partial write still needs the disable
-            const r = await enableHardwareTrigger(lease);
-            if (r.lineInverter)
-                report("mirror-link", `${side} strobe LineInverter not written: ${r.lineInverter}`, "warning");
-        }
-        const box: {
-            v?: TriggeredTiming;
-        } = {};
-        await lease.reconfigure(() => {
-            box.v = applyTriggeredTiming(lease.camera, {
-                pulseUs,
-                preferTriggerWidth,
-            });
-            limits[side] = readTimingLimits(lease.camera);
-        });
-        return box.v!;
+    /** Snapshot (once) → trigger mode on (once) → triggered timing. */
+    async function armEye(side: Side, lease: CameraLease, pulseUs: number): Promise<TriggeredTiming> {
+      if (!snapshots[side]) snapshots[side] = snapshotTiming(lease.camera);
+      if (!triggerArmed[side]) {
+        triggerArmed[side] = true; // before the await: a partial write still needs the disable
+        const r = await enableHardwareTrigger(lease);
+        if (r.lineInverter)
+          report("mirror-link", `${side} strobe LineInverter not written: ${r.lineInverter}`, "warning");
+      }
+      const box: { v?: TriggeredTiming } = {};
+      await lease.reconfigure(() => {
+        box.v = applyTriggeredTiming(lease.camera, { pulseUs, preferTriggerWidth: true });
+        limits[side] = readTimingLimits(lease.camera);
+      });
+      return box.v!;
     }
 
     // Blackfly S rejects TriggerMode=Off while ExposureMode is TriggerWidth.
     async function disarmCameras(t: CalibratedTriple): Promise<void> {
-        const failures: string[] = [];
-        for (const side of SIDES) {
-            const lease = t.leases[side];
-            const snap = snapshots[side];
-            if (snap) {
-                try {
-                    await lease.reconfigure(() => {
-                        for (const f of restoreTiming(lease.camera, snap))
-                            failures.push(`${side} ${f}`);
-                    });
-                }
-                catch (e) {
-                    failures.push(`${side} restore: ${errorLine(e)}`);
-                }
-                delete snapshots[side];
-            }
-            if (triggerArmed[side]) {
-                try {
-                    await disableHardwareTrigger(lease);
-                }
-                catch (e) {
-                    failures.push(`${side} trigger off: ${errorLine(e)}`);
-                }
-                delete triggerArmed[side];
-            }
-        }
-        limits.L = limits.R = UNKNOWN_LIMITS;
-        publishAppliedWindows();
-        if (failures.length)
-            report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
-    }
-
-    function publishScanTelemetry(): void {
-        if (splitRun?.active && splitRun.lanes.L && splitRun.lanes.R)
-            publishSplitReadouts({ L: splitRun.lanes.L.built, R: splitRun.lanes.R.built });
-    }
-
-    // Independent lanes keep their own built spec and marker identity throughout a run.
-    let splitRun: IndependentScanRun | null = null;
-    let scanRunRevision = 0;
-    let nextAppliedRevision = 0;
-    type AppliedScanRecord = {
-        built: EyeScanBuild;
-        revision: number;
-        run_id: number;
-        trajectory_id: number | null;
-        started_at_ns: string | null;
-        confirmed_at_ns: string;
-        profile: ScanProfile;
-        compilation: EyeScanBuild['compilation'];
-        aiming_context: object | null;
-        timing: TriggeredTiming | null;
-    };
-    const appliedScans: Partial<Record<Side, AppliedScanRecord>> = {};
-    const lastControllerOutcomes: Partial<Record<Side, { built: EyeScanBuild; value: {
-        trajectory_id: number; marker: number | null; cycle: number; frame_id: number;
-        trigger_ns: string; exposure_ns: string; status: string; sweep?: "rise" | "fall";
-    } }>> = {};
-
-    const phaseWorkers: Partial<Record<Side, { lane: EyeScanLane; dispose(): void }>> = {};
-    const phaseFeedback: typeof mirrorLink.telemetry.snake_feedback = { L: null, R: null };
-    function stopPhase(side: Side) {
-        const worker = phaseWorkers[side];
-        delete phaseWorkers[side];
-        worker?.dispose();
-        if (phaseFeedback[side]) {
-            phaseFeedback[side] = null;
-            s.telemetry({ snake_feedback: { ...phaseFeedback } });
-        }
-    }
-
-    function syncPhaseWorkers() {
-        for (const side of SIDES) {
-            const lane = splitRun?.lanes[side];
-            if (!triple || !lane || !s.state.snake_lock[side] || lane.built.profile.scan_mode !== "zigzag") {
-                stopPhase(side);
-                continue;
-            }
-            if (phaseWorkers[side]?.lane === lane) continue;
-            stopPhase(side);
-            const { built, trim: timing } = lane;
-            const plan = phaseSamplingPlan(built, motionLimits.maxSlewVoltsPerMs);
-            const loop = new OpticalLock(built.profile.zigzag_row_duration_us);
-            function publish(status: string, cost: number | null = null) {
-                phaseFeedback[side] = { status, cost, cycle: timing.cycle, offsetUs: timing.ns / 1000, driftUs: loop.driftNs / 1000 };
-                s.telemetry({ snake_feedback: { ...phaseFeedback } });
-            }
-            if (!plan || !lane.trajectory.trim) {
-                publish("Check timing");
-                continue;
-            }
-            const source = plan.params.stacked ? rasterPipes[side]?.pipeId : nodeId.convert(triple.leases[side].camera.serial);
-            if (!source) { publish("Unavailable"); continue; }
-            let attached: PipeLease | undefined;
-            try {
-                const lease = leasePipe(broker, source);
-                attached = lease;
-                const pipe = visionPipeInput(side, lease.handle);
-                // A lock can be toggled off and back on without changing
-                // the lane. Ignore queued observations from the old detector.
-                const current = () => phaseWorkers[side]?.dispose === dispose;
-                function dispose() {
-                    try { worker.terminate(); } finally { lease.release(); }
-                }
-                const worker = createVisionWorker({ pipes: [pipe], params: plan.params, meterName: "snake-phase/" + side }, result => {
-                    const observation = lastControllerOutcomes[side];
-                    if (!current() || observation?.built !== built || observation.value.status !== "OK" ||
-                        !plan.accepts(observation.value.marker)) return;
-                    const cycle = observation.value.cycle;
-                    const cost = typeof result.values.cost === "number" ? result.values.cost : null;
-                    void queueScanOp(async () => {
-                        if (!scanActive || !current() || splitRun?.lanes[side] !== lane || !s.state.snake_lock[side]) return;
-                        try {
-                            if (await applyPhaseSample(lane, loop, cycle, cost) && current()) publish(loop.state, cost);
-                        } catch (e) {
-                            if (!current()) return;
-                            stopPhase(side);
-                            publish("Trim refused");
-                            report("mirror-link", side + " optical lock stopped: " + errorLine(e), "warning");
-                        }
-                    });
-                });
-                phaseWorkers[side] = { lane, dispose };
-                publish("Searching");
-            } catch (e) {
-                if (phaseWorkers[side]) stopPhase(side);
-                else attached?.release();
-                publish("Unavailable");
-                report("mirror-link", side + " phase detector: " + errorLine(e), "warning");
-            }
-        }
-    }
-
-    const splitLastOk: Partial<Record<Side, bigint>> = {};
-
-    const splitTiming: Partial<Record<Side, TriggeredTiming>> = {};
-
-    let splitReadouts: {
-        L: ScanTelemetry | null;
-        R: ScanTelemetry | null;
-    } = { L: null, R: null };
-
-    /** Called only after START succeeds; telemetry refreshes cannot commit uploads. */
-    function recordAppliedScanBuilds(builds: Record<Side, EyeScanBuild>): void {
-        for (const side of SIDES) {
-            const b = builds[side], lane = splitRun?.lanes[side];
-            const trajectoryId = lane?.trajectory.id ?? null, start = lane?.startedAt.toString() ?? null;
-            const old = appliedScans[side];
-            if (!old || old.built !== b || old.run_id !== scanRunRevision || old.trajectory_id !== trajectoryId || old.started_at_ns !== start) {
-                appliedScans[side] = { built: b, revision: ++nextAppliedRevision, run_id: scanRunRevision,
-                    trajectory_id: trajectoryId, started_at_ns: start, confirmed_at_ns: hostNowNs().toString(),
-                    profile: structuredClone(b.profile), compilation: structuredClone(b.compilation),
-                    timing: structuredClone(splitTiming[side] ?? null),
-                    aiming_context: structuredClone(compiledContexts.get(b) ?? null) };
-            }
-        }
-    }
-
-    function publishSplitReadouts(builds: Record<Side, EyeScanBuild>): void {
-        builds = { L: appliedScans.L?.built ?? builds.L, R: appliedScans.R?.built ?? builds.R };
-        const readout = (side: Side): ScanTelemetry => {
-            const b = builds[side], timing = splitTiming[side]!;
-            const p = b.profile, markers = b.spec.markers ?? [];
-            const reasons: string[] = [];
-            if (timing.exposure_mode === "Timed") {
-                if (exposureMismatch(timing.exposure_us, b.raw[0]?.pulseUs ?? 0))
-                    reasons.push(MISMATCH.timedClamp);
-                if (b.raw.some(m => exposureMismatch(m.pulseUs, b.raw[0]?.pulseUs ?? 0)))
-                    reasons.push(MISMATCH.timedUnequal);
-                if (b.overrun)
-                    reasons.push(MISMATCH.timedOverrun);
-            }
-            if (markers.length * 1e6 / b.spec.periodUs > limits[side].frame_rate_max)
-                reasons.push(MISMATCH.rate);
-            const readout = readoutSpacingUs(limits[side]);
-            if (readout > 0 && minExposureEndSpacingUs(b.spec.periodUs, markers) < readout * (1 - Number.EPSILON))
-                reasons.push(MISMATCH.readout);
-            if (!p.scan_fourier && p.scan_mode === "triangle" && eyeFlipTolerance(b).tooClose)
-                reasons.push(MISMATCH.flip);
-            if (clockLapsed)
-                reasons.push(MISMATCH.clockLapsed);
-            return {
-                mode: p.scan_mode, hz: scanDefinition(p).hz,
-                amp_deg: p.scan_mode === "zigzag" && !p.scan_fourier ? p.zigzag_amp_x : p.scan_amp,
-                period_us: b.spec.periodUs,
-                ...(p.scan_mode === "zigzag" && !p.scan_fourier ? { zigzag: zigzagMetadata(p) } : {}),
-                compilation: b.compilation,
-                windows: markers.map((m, i) => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs, ...(b.raw[i]?.sweep ? { sweep: b.raw[i]!.sweep } : {}) })),
-                exposure_mode: timing.exposure_mode,
-                exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
-                frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },
-                mismatch: reasons.length > 0, mismatch_reason: reasons.length ? reasons.join("; ") : null
-            };
-        };
-        splitReadouts = { L: readout("L"), R: readout("R") };
-        activeScan = {
-            ...splitReadouts.L!,
-            exposure_us: { L: splitReadouts.L!.exposure_us.L, R: splitReadouts.R!.exposure_us.R },
-            frame_rate: { L: splitReadouts.L!.frame_rate.L, R: splitReadouts.R!.frame_rate.R },
-            mismatch: !!(splitReadouts.L?.mismatch || splitReadouts.R?.mismatch),
-            mismatch_reason: [splitReadouts.L?.mismatch_reason, splitReadouts.R?.mismatch_reason].filter((x, i, a) => x && a.indexOf(x) === i).join("; ") || null,
-        };
-        s.telemetry({ scan: activeScan, scan_eyes: splitReadouts });
-        publishScanScope(builds);
-        pushRingEnabled();
-        if (activeScan.mismatch && !warnedMismatch) {
-            warnedMismatch = true;
-            report("mirror-link", `the cameras cannot take the exposure windows as asked: ${activeScan.mismatch_reason}`, "warning");
-        }
-        if (!activeScan.mismatch)
-            warnedMismatch = false;
-    }
-
-    const eyeFlipRules: Partial<Record<Side, number>> = {};
-
-    function buildSplitScanPipes(builds: Record<Side, EyeScanBuild>, restarted: readonly Side[]): void {
-        if (!triple)
-            return;
-        const changedSides:Side[]=[];
-        try {
-            for (const side of SIDES) {
-                const b = builds[side], rule = eyeFlipTolerance(b), want = !b.profile.scan_fourier && b.profile.scan_mode === "triangle";
-                const wantAlternating = !b.profile.scan_fourier && b.profile.scan_mode === "sawtooth" && b.profile.alternating;
-                const previous = alternatingPipes[side];
-                if (previous && (!wantAlternating || restarted.includes(side))) {
-                    if (decoderNodes[side]?.pipeId === previous.pipeId) disposeDecoderEye(side);
-                    delete alternatingPipes[side];
-                    previous.retire();
-                    changedSides.push(side);
-                }
-                if (wantAlternating && alternatingSeam && !alternatingPipes[side]) {
-                    if (decoderNodes[side]?.kind === "pixels") disposeDecoderEye(side);
-                    const camera = triple.leases[side].camera;
-                    const source = foveaSource(triple, side);
-                    const pipeId = `${nodeId.convert(camera.serial)}/alternating/${++previewPipeRevision}`;
-                    alternatingPipes[side] = createAlternatingPipe(alternatingSeam, source,
-                        sourcePipeSpec(source, camera), pipeId, BigInt(b.spec.periodUs) * 1000n);
-                    changedSides.push(side);
-                }
-                const raster = !b.profile.scan_fourier && b.profile.scan_mode === "zigzag" &&
-                    (b.raw.length > 1 || b.profile.zigzag_ambient);
-                const stack = rasterPipes[side];
-                if (stack && (!raster || restarted.includes(side))) {
-                    delete rasterPipes[side];
-                    stack.retire();
-                    changedSides.push(side);
-                }
-                if (raster && rasterStackSeam && !rasterPipes[side]) {
-                    const camera = triple.leases[side].camera;
-                    const source = foveaSource(triple, side);
-                    const id = `${nodeId.convert(camera.serial)}/raster-stack/${++previewPipeRevision}`;
-                    const intervalsNs = b.raw.map((m, i) =>
-                        BigInt((b.raw[i + 1]?.tOffsetUs ?? b.spec.periodUs) - m.tOffsetUs) * 1000n);
-                    rasterPipes[side] = createRasterStackPipe(rasterStackSeam, source, sourcePipeSpec(source, camera), id, {
-                        intervalsNs, pulseWidthsUs: b.spec.markers!.map(m => m.pulseUs), ambient: b.profile.zigzag_ambient,
-                    });
-                    changedSides.push(side);
-                }
-                if (flips[side] && (!want || flipRebuildNeeded(eyeFlipRules[side] ?? 0, rule))) {
-                    if(decoderNodes[side])disposeDecoderEye(side);
-                    const h = flips[side]!;
-                    const probe = h.probe();
-                    if (probe)
-                        foldProbe(side, probe);
-                    flipBase.flipped[side] = flipCounts.flipped[side];
-                    flipBase.unmatched[side] = flipCounts.unmatched[side];
-                    delete flips[side];
-                    h.retire();
-                    delete lastProbe[side];
-                    changedSides.push(side);
-                }
-                if (want && flipSeam && !flips[side]) {
-                    const source = foveaSource(triple, side), toleranceNs = BigInt(Math.max(0, Math.round(rule.toleranceUs * 1000)));
-                    flips[side] = createFlipPipe(flipSeam, source, sourcePipeSpec(source, triple.leases[side].camera), nodeId.flip(triple.leases[side].camera.serial), { toleranceNs, anchorFrom: trajectoryNodeId() });
-                    eyeFlipRules[side] = rule.toleranceUs;
-                    changedSides.push(side);
-                }
-            }
-        }
-        catch (e) {
-            retireScanPipes();
-            throw e;
-        }
-        flipToleranceNs = BigInt(Math.round(Math.max(...SIDES.map(side => flips[side] ? eyeFlipRules[side] ?? 0 : 0)) * 1000));
-        if (changedSides.length) {
-            s.setState("flipPipes", {
-                L: rasterPipes.L?.pipeId ?? alternatingPipes.L?.pipeId ?? flips.L?.pipeId ?? null,
-                R: rasterPipes.R?.pipeId ?? alternatingPipes.R?.pipeId ?? flips.R?.pipeId ?? null,
+      const failures: string[] = [];
+      for (const side of SIDES) {
+        const lease = t.leases[side];
+        const snap = snapshots[side];
+        if (snap) {
+          try {
+            await lease.reconfigure(() => {
+              for (const f of restoreTiming(lease.camera, snap)) failures.push(`${side} ${f}`);
             });
-            if (scanAllowed && decoderEnabled()) {
-                for (const side of new Set(changedSides)) {
-                    const node = decoderNodes[side];
-                    if (node && node.pipeId !== decoderSource(triple, side, node.kind)) disposeDecoderEye(side);
-                }
-                buildRingNode();
-            }
+          } catch (e) {
+            failures.push(`${side} restore: ${errorLine(e)}`);
+          }
+          delete snapshots[side];
         }
+        if (triggerArmed[side]) {
+          try {
+            await disableHardwareTrigger(lease);
+          } catch (e) {
+            failures.push(`${side} trigger off: ${errorLine(e)}`);
+          }
+          delete triggerArmed[side];
+        }
+      }
+      limits.L = limits.R = UNKNOWN_LIMITS;
+      if (failures.length)
+        report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
     }
 
-    function validateRasterTiming(side: Side, built: EyeScanBuild, timing: TriggeredTiming) {
-        const timed = timing.exposure_mode === "Timed";
-        const hz = rasterMaxHz(scanMaxRates?.[side], timed ? null : timing.frame_rate);
-        const warning = zigzagCadenceWarning(built.profile, hz, timed);
-        if (warning) throw new Error(`${side} Snake camera readout. ${warning}`);
-        const activeUs = built.raw[0]!.pulseUs;
-        if (timing.exposure_mode === "Timed") {
-            const exposureUs = timing.exposure_us;
-            if (!Number.isFinite(exposureUs) || exposureMismatch(exposureUs, activeUs) || exposureUs > activeUs)
-                throw new Error(`${side} camera's Timed exposure (${exposureUs} µs) cannot cover the requested Snake window (${activeUs} µs)`);
-        }
-        const { periodUs, markers = [] } = built.spec;
-        const minGap = minExposureEndSpacingUs(periodUs, markers);
-        const readout = readoutSpacingUs(limits[side]);
-        if (minGap < readout || markers.length * 1e6 / periodUs > limits[side].frame_rate_max)
-            throw new Error(`${side} Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches.`);
+    // -- the run -------------------------------------------------------------
+    type EyeRun = {
+      plan: EyeScanPlan;
+      center: Point2d;
+      anchorNs: bigint;
+      timing: TriggeredTiming;
+      /** The eye's repeating exposure requests, one per window. */
+      requests: number[];
+      /** First open of the current requests. */
+      settledAtNs: bigint;
+      /** The program before the last replan, until the planner had time to refuse it. */
+      pending: { plan: EyeScanPlan; center: Point2d; anchorNs: bigint; untilNs: bigint } | null;
+      revision: number;
+      startedAtNs: bigint;
+    };
+    let run: { id: number; referenceNs: bigint; eyes: Record<Side, EyeRun> } | null = null;
+    let runIds = 0;
+    let revisions = 0;
+    /** Optical-lock offset of each eye's phase anchor (ns). */
+    const lockOffsetNs: Record<Side, number> = { L: 0, R: 0 };
+
+    function anchorFor(side: Side, plan: EyeScanPlan, referenceNs: bigint): bigint {
+      return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
     }
 
-    async function startSplitScanNow(): Promise<boolean> {
-        const t = triple, c = activeController();
-        if (!scanAllowed || !t) {
-            publishScanBlocked("no camera triple leased", "refused");
-            return false;
+    /** Stream `plan` on `side`; a refusal leaves the previous program running. */
+    function playEye(side: Side, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null): ScanRefusal | null {
+      try {
+        lease!.scan(side, scanProgram(plan, center), { phaseAnchorNs: anchorNs });
+        return null;
+      } catch (e) {
+        const code = (e as { code?: unknown })?.code;
+        if (typeof code !== "string") throw e;
+        return refusalFor(code, plan.profile, accepted);
+      }
+    }
+
+    /** A plan fault the planner reports after accepting a replan: put the
+     *  previous program back and mark the controls that caused it. */
+    function onFault(fault: LeaseFault): void {
+      if (fault.source !== "planner" || fault.kind !== "plan" || !run) return;
+      const side = fault.lane;
+      if (side !== "L" && side !== "R") return;
+      const eye = run.eyes[side];
+      const pending = eye.pending;
+      if (!pending) return;
+      eye.pending = null;
+      setRefusal(side, refusalFor(fault.detail, eye.plan.profile, pending.plan.profile));
+      void queueScanOp(async () => {
+        if (!run || run.eyes[side] !== eye) return;
+        const back = playEye(side, pending.plan, pending.center, pending.anchorNs, null);
+        if (back) return abortScanNow(`${side} scan refused: ${back.fault}`);
+        eye.plan = pending.plan;
+        eye.center = pending.center;
+        eye.anchorNs = pending.anchorNs;
+        eye.revision = ++revisions;
+        exposeEye(side, eye);
+        syncScanPipes();
+        publishReadouts();
+      });
+    }
+
+    /** Replace the eye's exposures: one repeating trigger per window at its
+     *  offset from the phase anchor, from the next slot that can still be met.
+     *  The controller fires a slot only while the eye is on the scan path. */
+    function exposeEye(side: Side, eye: EyeRun): void {
+      cancelEye(eye);
+      const fromNs = hostNowNs() + EXPOSE_LEAD_NS;
+      const periodNs = BigInt(eye.plan.periodUs) * 1000n;
+      const opens = eye.plan.windows.map(w => nextSlotNs(eye.anchorNs + BigInt(w.tOffsetUs) * 1000n, periodNs, fromNs));
+      eye.requests = eye.plan.windows.map((w, i) =>
+        lease!.expose({ cameras: [side], pulseUs: w.pulseUs, atNs: opens[i]!, everyUs: eye.plan.periodUs }));
+      eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
+    }
+
+    function cancelEye(eye: EyeRun): void {
+      for (const id of eye.requests) lease?.cancelExposure(id);
+      eye.requests = [];
+    }
+
+    /** Refusals arrive within a few planning rounds; after this the replan stands. */
+    const REFUSAL_WINDOW_NS = 500_000_000n;
+
+    function validateRasterTiming(side: Side, plan: EyeScanPlan, timing: TriggeredTiming): void {
+      const timed = timing.exposure_mode === "Timed";
+      const hz = rasterMaxHz(scanMaxRates?.[side], timed ? null : timing.frame_rate);
+      const warning = zigzagCadenceWarning(plan.profile, hz, timed);
+      if (warning) throw new Error(`${side} Snake camera readout. ${warning}`);
+      const activeUs = plan.windows[0]!.pulseUs;
+      if (timed && (!Number.isFinite(timing.exposure_us) || exposureMismatch(timing.exposure_us, activeUs) || timing.exposure_us > activeUs))
+        throw new Error(`${side} camera's Timed exposure (${timing.exposure_us} µs) cannot cover the requested Snake window (${activeUs} µs)`);
+      const minGap = minExposureEndSpacingUs(plan.periodUs, plan.windows);
+      if (minGap < readoutSpacingUs(limits[side]) || plan.windows.length * 1e6 / plan.periodUs > limits[side].frame_rate_max)
+        throw new Error(`${side} Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches.`);
+    }
+
+    function validateTiming(side: Side, plan: EyeScanPlan, timing: TriggeredTiming): void {
+      if (plan.mode === "ellipse" && timing.exposure_mode === "Timed" &&
+          Math.round(timing.exposure_us) !== plan.windows[0]!.pulseUs)
+        throw new Error(`${side} camera cannot expose one full Ring revolution (${plan.windows[0]!.pulseUs} µs) at this frequency`);
+      if (plan.mode === "zigzag") validateRasterTiming(side, plan, timing);
+    }
+
+    async function startScanNow(): Promise<boolean> {
+      if (scanActive) return true;
+      const t = triple;
+      if (!scanAllowed || !t || !lease) {
+        publishScanBlocked("no camera triple leased", "refused");
+        return false;
+      }
+      if (!motionNode().bound?.connected) {
+        publishScanBlocked("no controller connected", "refused");
+        return false;
+      }
+      if (!calibrated) {
+        publishScanBlocked("mirror calibration not loaded yet", "refused");
+        return false;
+      }
+      const plans = { L: planFor("L"), R: planFor("R") };
+      if (!plans.L || !plans.R) {
+        publishScanBlocked("the scan shape cannot be drawn", "refused");
+        return false;
+      }
+      for (const side of SIDES) {
+        const maxHz = scanMaxRates && scanMaxHz(scanMaxRates, s.state.scan_synced, side);
+        if (maxHz !== null && 1e6 / plans[side]!.periodUs > maxHz) {
+          publishScanBlocked(`${side} camera's maximum frame rate (${maxHz} Hz) is below the minimum scan frequency`, "refused");
+          return false;
         }
-        if (!c) {
-            publishScanBlocked("no controller connected", "refused");
-            return false;
+      }
+      const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0;
+      resetRunStats();
+      const timings: Partial<Record<Side, TriggeredTiming>> = {};
+      try {
+        for (const side of SIDES) {
+          timings[side] = await armEye(side, t.leases[side], plans[side]!.windows[0]!.pulseUs);
+          validateTiming(side, plans[side]!, timings[side]!);
         }
-        if (!c.clockCalibrated) {
-            publishScanBlocked("controller clock not calibrated yet", "refused");
-            return false;
+        if (cancelled()) throw new Error("scan cancelled");
+        const referenceNs = hostNowNs() + START_LEAD_NS;
+        const eyes = {} as Record<Side, EyeRun>;
+        for (const side of SIDES) {
+          const plan = plans[side]!;
+          const center = eyeCenter(side);
+          const anchorNs = anchorFor(side, plan, referenceNs);
+          const refusal = playEye(side, plan, center, anchorNs, null);
+          setRefusal(side, refusal);
+          if (refusal) throw new Error(`${side} planner refused the scan (${refusal.fault})`);
+          eyes[side] = {
+            plan, center, anchorNs, timing: timings[side]!, pending: null,
+            requests: [], settledAtNs: 0n, revision: ++revisions, startedAtNs: referenceNs,
+          };
+          exposeEye(side, eyes[side]);
         }
-        updateControlDelay(t);
-        const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0;
-        resetRunStats();
-        clockLapsed = false;
-        delete splitLastOk.L;
-        delete splitLastOk.R;
-        scanRunRevision++;
-        const run = new IndependentScanRun({
-            now: hostNowNs,
-            build(side) {
-                return compiledEyeScan(side);
-            },
-            async arm(side, pulse) { splitTiming[side] = await armEye(side, t.leases[side], pulse, true); },
-            async restore() {
-                try {
-                    retireScanPipes();
-                }
-                finally {
-                    await disarmCameras(t);
-                    delete splitTiming.L;
-                    delete splitTiming.R;
-                }
-            },
-            async drain(_side, built) {
-                const us = trajectoryGraceUs(built.spec);
-                if (us > 0)
-                    await new Promise<void>(resolve => setTimeout(resolve, us / 1000));
-            },
-            async beforeStart(builds, changed) {
-                for (const side of changed) {
-                    stopPhase(side);
-                    delete lastControllerOutcomes[side];
-                    const built = builds[side], timing = splitTiming[side];
-                    if (built.profile.scan_fourier || !timing) continue;
-                    if (built.profile.scan_mode === "ellipse" && timing.exposure_mode === "Timed" && Math.round(timing.exposure_us) !== built.raw[0]?.pulseUs)
-                        throw new Error(`${side} camera cannot expose one full Ring revolution (${built.raw[0]?.pulseUs} µs) at this frequency`);
-                    if (built.profile.scan_mode === "zigzag") validateRasterTiming(side, built, timing);
-                }
-                buildSplitScanPipes(builds, changed);
-                for (const side of changed) {
-                    await applyEyeGain(side, builds[side].profile.scan_mode);
-                }
-            },
-            changed(builds) { recordAppliedScanBuilds(builds); publishSplitReadouts(builds); syncPhaseWorkers(); },
-            async open(side, built) { return controllerNode().openTrajectory(built.spec, { name: `mirror-link-${side}` }); },
-            frame(side, built, f) {
-                lastControllerOutcomes[side] = { built, value: { trajectory_id: f.trajectoryId,
-                    marker: f.marker, cycle: f.cycle, frame_id: f.frameId, trigger_ns: f.tTrigger.toString(),
-                    exposure_ns: f.tExposure.toString(), status: f.status,
-                    ...(f.marker !== null && built.raw[f.marker]?.sweep ? { sweep: built.raw[f.marker]!.sweep } : {}) } };
-                if (f.status === "OK") {
-                    pushes.ok++;
-                    splitLastOk[side] = hostNowNs();
-                    const m = f.marker !== null ? built.spec.markers?.[f.marker] : undefined;
-                    splitRun?.rebaseClock(activeController()?.clockOffsetNs ?? 0n);
-                    const lane = splitRun?.lanes[side];
-                    const shift = lane ? trimAtCycle(lane, f.cycle) : 0;
-                    if (m && lane)
-                        latenessUs = Number(f.tTrigger - expectedTriggerNs(lane.startedAt + BigInt(shift), f.cycle, built.spec.periodUs, m.tOffsetUs)) / 1000;
-                    if (stalled) {
-                        stalled = false;
-                        publishPerf();
-                    }
-                    if (m && f.marker !== null)
-                        flips[side]?.pushAnchor({ tStart: f.tExposure, tEnd: f.tExposure + BigInt(m.pulseUs) * 1000n, flip: built.flips[f.marker] ?? false });
-                }
-                else if (f.status === "BUSY")
-                    pushes.busy++;
-                else if (f.status === "STROBE_TIMEOUT")
-                    pushes.timeout++;
-                else
-                    pushes.other++;
-            },
-            ended(side, state) {
-                void queueScanOp(async () => {
-                    if (splitRun === run)
-                        await abortScanNow(`${side} scan ended: ${state === "detached" ? "controller disconnected" : state}`);
-                });
-            },
-        });
-        splitRun = run;
-        run.rebaseClock(c.clockOffsetNs ?? 0n);
+        run = { id: ++runIds, referenceNs, eyes };
+        scanActive = true;
+        syncScanPipes();
+        for (const side of SIDES) await applyEyeGain(side, plans[side]!.mode);
+        publishScanBlocked(null);
+        publishReadouts();
+        pushRingEnabled();
+        publishPerf();
+        return true;
+      } catch (e) {
+        const wasRunning = run !== null;
+        run = null;
+        scanActive = false;
         try {
-            await run.start(cancelled);
-            await run.update(cancelled);
-            if (cancelled())
-                throw new Error("scan cancelled");
-            scanActive = true;
-            scheduleReplace();
-            publishScanBlocked(null);
-            pushRingEnabled();
-            publishPerf();
-            return true;
+          if (wasRunning) aim();
+          retireScanPipes();
+        } finally {
+          await disarmCameras(t);
+          activeScan = null;
+          s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
+          await applyProfileGainNow("preview");
+          if (!cancelled()) publishScanBlocked(`scan start failed: ${errorLine(e)}`, "refused");
         }
-        catch (e) {
-            splitRun = null;
-            scanActive = false;
-            try {
-                await run.stop();
-            }
-            finally {
-                activeScan = null;
-                s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
-                await applyProfileGainNow("preview");
-                if (!cancelled())
-                    publishScanBlocked(`trajectory start failed: ${errorLine(e)}`, "refused");
-            }
-            return false;
-        }
+        return false;
+      }
     }
 
-    async function startScanNow(): Promise<boolean> { if (scanActive)
-        return true; return startSplitScanNow(); }
+    /** Replan the eyes whose plan or center changed; the tail is replaced
+     *  without stopping. */
+    async function updateScanNow(): Promise<void> {
+      const t = triple;
+      if (!scanActive || !run || !t || !lease) return;
+      const current = run;
+      let changed = false;
+      for (const side of SIDES) {
+        const eye = current.eyes[side];
+        const plan = planFor(side);
+        if (!plan) continue;
+        const center = eyeCenter(side);
+        const anchorNs = anchorFor(side, plan, current.referenceNs);
+        if (JSON.stringify([plan.shape, plan.windows, plan.periodUs]) === JSON.stringify([eye.plan.shape, eye.plan.windows, eye.plan.periodUs]) &&
+            center.x === eye.center.x && center.y === eye.center.y && anchorNs === eye.anchorNs) {
+          if (JSON.stringify(plan.profile) !== JSON.stringify(eye.plan.profile)) {
+            eye.plan = plan;
+            eye.revision = ++revisions;
+            changed = true;
+          }
+          continue;
+        }
+        let timing = eye.timing;
+        if (plan.windows[0]!.pulseUs !== eye.plan.windows[0]!.pulseUs) {
+          try {
+            timing = await armEye(side, t.leases[side], plan.windows[0]!.pulseUs);
+            validateTiming(side, plan, timing);
+          } catch (e) {
+            return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
+          }
+          if (run !== current) return;
+        }
+        const refusal = playEye(side, plan, center, anchorNs, eye.plan.profile);
+        setRefusal(side, refusal);
+        if (refusal) continue;
+        eye.pending = { plan: eye.plan, center: eye.center, anchorNs: eye.anchorNs, untilNs: hostNowNs() + REFUSAL_WINDOW_NS };
+        eye.plan = plan;
+        eye.center = center;
+        eye.anchorNs = anchorNs;
+        eye.timing = timing;
+        eye.revision = ++revisions;
+        exposeEye(side, eye);
+        changed = true;
+      }
+      if (!changed) return;
+      try {
+        syncScanPipes();
+      } catch (e) {
+        return abortScanNow(`scan pipe rebuild failed: ${errorLine(e)}`);
+      }
+      await applyProfileGainNow();
+      publishReadouts();
+    }
 
     async function stopScanNow(): Promise<void> {
-        const run = splitRun;
-        splitRun = null;
-        scanActive = false;
-        cancelReplace();
+      const current = run;
+      run = null;
+      scanActive = false;
+      cancelReplace();
+      const t = triple;
+      try {
+        for (const side of SIDES) if (current) cancelEye(current.eyes[side]);
+        aim();
+        retireScanPipes();
+        if (t) await disarmCameras(t);
+      } finally {
+        activeScan = null;
+        lockOffsetNs.L = lockOffsetNs.R = 0;
+        splitReadouts = { L: null, R: null };
+        s.telemetry({ scan: null, scan_eyes: splitReadouts });
+        for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
+          try { fn(); } catch (e) { report("mirror-link", `scan stop: ${what} failed: ${errorLine(e)}`, "warning"); }
         try {
-            if (run)
-                await run.stop();
+          await applyProfileGainNow("preview");
+        } finally {
+          publishPerf();
         }
-        finally {
-            activeScan = null;
-            delete appliedScans.L; delete appliedScans.R;
-            delete lastControllerOutcomes.L; delete lastControllerOutcomes.R;
-            splitReadouts = { L: null, R: null };
-            s.telemetry({ scan: null, scan_eyes: splitReadouts });
-            publishScanScope();
-            for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
-                try {
-                    fn();
-                }
-                catch (e) {
-                    report("mirror-link", `scan stop: ${what} failed: ${errorLine(e)}`, "warning");
-                }
-            try {
-                await applyProfileGainNow("preview");
-            }
-            finally {
-                publishPerf();
-            }
-        }
+      }
     }
 
     async function abortScanNow(reason: string): Promise<void> {
-        if (!scanActive)
-            return;
-        await stopScanNow();
-        publishScanBlocked(reason, "stopped");
-        report("mirror-link", reason, "warning");
+      if (!scanActive) return;
+      await stopScanNow();
+      publishScanBlocked(reason, "stopped");
+      report("mirror-link", reason, "warning");
     }
 
-    async function restartScanNow(): Promise<void> {
-        const t = triple;
-        if (!scanActive || !t || !splitRun)
-            return;
-        if (!activeController()?.clockCalibrated)
-            return abortScanNow("controller clock calibration lapsed — press Start once it recovers");
-        splitRun.rebaseClock(activeController()?.clockOffsetNs ?? 0n);
+    /** Feed exposures, let refusal windows lapse, watch for missing exposures. */
+    function tickScan(): void {
+      if (!run) return;
+      const now = hostNowNs();
+      for (const side of SIDES) {
+        const eye = run.eyes[side];
+        if (eye.pending && now > eye.pending.untilNs) eye.pending = null;
+      }
+      watchNoOk();
+    }
+
+    let splitReadouts: { L: ScanTelemetry | null; R: ScanTelemetry | null } = { L: null, R: null };
+
+    function publishReadouts(): void {
+      if (!run) return;
+      const current = run;
+      const readout = (side: Side): ScanTelemetry => {
+        const { plan, timing } = current.eyes[side];
+        const p = plan.profile;
+        const reasons: string[] = [];
+        if (timing.exposure_mode === "Timed") {
+          if (exposureMismatch(timing.exposure_us, plan.windows[0]!.pulseUs)) reasons.push(MISMATCH.timedClamp);
+          if (plan.windows.some(w => timing.exposure_us > w.pulseUs)) reasons.push(MISMATCH.timedOverrun);
+        }
+        if (plan.windows.length * 1e6 / plan.periodUs > limits[side].frame_rate_max) reasons.push(MISMATCH.rate);
+        const readoutUs = readoutSpacingUs(limits[side]);
+        if (readoutUs > 0 && minExposureEndSpacingUs(plan.periodUs, plan.windows) < readoutUs * (1 - Number.EPSILON))
+          reasons.push(MISMATCH.readout);
+        return {
+          mode: plan.mode, hz: plan.hz,
+          amp_deg: p.scan_mode === "zigzag" ? p.zigzag_amp_x : p.scan_amp,
+          period_us: plan.periodUs,
+          ...(p.scan_mode === "zigzag" ? { zigzag: zigzagMetadata(p) } : {}),
+          windows: plan.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
+          valid_fraction: plan.validFraction,
+          exposure_mode: timing.exposure_mode,
+          exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
+          frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },
+          mismatch: reasons.length > 0, mismatch_reason: reasons.length ? reasons.join("; ") : null,
+        };
+      };
+      splitReadouts = { L: readout("L"), R: readout("R") };
+      activeScan = {
+        ...splitReadouts.L!,
+        exposure_us: { L: splitReadouts.L!.exposure_us.L, R: splitReadouts.R!.exposure_us.R },
+        frame_rate: { L: splitReadouts.L!.frame_rate.L, R: splitReadouts.R!.frame_rate.R },
+        mismatch: !!(splitReadouts.L?.mismatch || splitReadouts.R?.mismatch),
+        mismatch_reason: [splitReadouts.L?.mismatch_reason, splitReadouts.R?.mismatch_reason].filter((x, i, a) => x && a.indexOf(x) === i).join("; ") || null,
+      };
+      s.telemetry({ scan: activeScan, scan_eyes: splitReadouts });
+      pushRingEnabled();
+      if (activeScan.mismatch && !warnedMismatch) {
+        warnedMismatch = true;
+        report("mirror-link", `the cameras cannot take the exposure windows as asked: ${activeScan.mismatch_reason}`, "warning");
+      }
+      if (!activeScan.mismatch) warnedMismatch = false;
+    }
+
+    // -- snake optical lock (spec §optical-lock) -------------------------------
+    // The lock moves only the eye's phase anchor: the mirror path and its
+    // exposures shift together. A sample counts once every exposure taken at
+    // the previous offset has drained.
+
+    const phaseWorkers: Partial<Record<Side, { revision: number; dispose(): void }>> = {};
+    const phaseFeedback: typeof mirrorLink.telemetry.snake_feedback = { L: null, R: null };
+
+    function stopPhase(side: Side): void {
+      const worker = phaseWorkers[side];
+      delete phaseWorkers[side];
+      worker?.dispose();
+      if (phaseFeedback[side]) {
+        phaseFeedback[side] = null;
+        s.telemetry({ snake_feedback: { ...phaseFeedback } });
+      }
+    }
+
+    function syncPhaseWorkers(): void {
+      for (const side of SIDES) {
+        const eye = run?.eyes[side];
+        if (!triple || !eye || !s.state.snake_lock[side] || eye.plan.mode !== "zigzag") {
+          stopPhase(side);
+          continue;
+        }
+        if (phaseWorkers[side]) continue;
+        const params = phaseSamplingPlan(eye.plan.profile);
+        const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us);
+        const publish = (status: string, cost: number | null = null) => {
+          phaseFeedback[side] = { status, cost, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };
+          s.telemetry({ snake_feedback: { ...phaseFeedback } });
+        };
+        if (!params) { publish("Check timing"); continue; }
+        const source = params.stacked ? rasterPipes[side]?.pipeId : nodeId.convert(triple.leases[side].camera.serial);
+        if (!source) { publish("Unavailable"); continue; }
+        let attached: PipeLease | undefined;
         try {
-            await splitRun.update(() => !scanAllowed || triple !== t || stopsPending > 0);
+          const pipeLease = leasePipe(broker, source);
+          attached = pipeLease;
+          const pipe = visionPipeInput(side, pipeLease.handle);
+          let gateNs = eye.settledAtNs + BigInt(2 * eye.plan.periodUs) * 1000n;
+          const handle = {
+            revision: eye.revision,
+            dispose() {
+              try { worker.terminate(); } finally { pipeLease.release(); }
+            },
+          };
+          const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
+          const worker = createVisionWorker({ pipes: [pipe], params, meterName: "snake-phase/" + side }, result => {
+            if (!current() || hostNowNs() < gateNs) return;
+            const cost = typeof result.values.cost === "number" ? result.values.cost : null;
+            const delta = loop.observe(cost);
+            if (delta) {
+              lockOffsetNs[side] += delta;
+              const anchorNs = anchorFor(side, eye.plan, run!.referenceNs);
+              const refusal = playEye(side, eye.plan, eye.center, anchorNs, eye.plan.profile);
+              if (refusal) {
+                lockOffsetNs[side] -= delta;
+                stopPhase(side);
+                publish("Refused");
+                return;
+              }
+              eye.anchorNs = anchorNs;
+              exposeEye(side, eye);
+              gateNs = eye.settledAtNs + BigInt(2 * eye.plan.periodUs) * 1000n;
+            }
+            publish(loop.state, cost);
+          });
+          phaseWorkers[side] = handle;
+          publish("Searching");
+        } catch (e) {
+          if (phaseWorkers[side]) stopPhase(side);
+          else attached?.release();
+          publish("Unavailable");
+          report("mirror-link", side + " phase detector: " + errorLine(e), "warning");
         }
-        catch (e) {
-            await abortScanNow(`scan update failed: ${errorLine(e)}`);
-        }
+      }
     }
 
-    // Coalesce live geometry changes at 10 Hz. Each changed lane restarts
-    // against the original reference; an unchanged lane keeps running.
+    // Coalesce live geometry changes at 10 Hz; latest wins.
     let replaceTimer: ReturnType<typeof setTimeout> | null = null;
-
     let replaceQueued = false;
-
     let lastReplaceAt = -Infinity;
 
     function scheduleReplace(): void {
-        if (!scanActive || replaceTimer || replaceQueued)
-            return;
-        const wait = Math.max(0, lastReplaceAt + REPLACE_INTERVAL_MS - now());
-        replaceTimer = setTimeout(() => {
-            replaceTimer = null;
-            replaceQueued = true;
-            lastReplaceAt = now();
-            void queueScanOp(async () => {
-                replaceQueued = false;
-                await restartScanNow();
-            });
-        }, wait);
+      if (!scanActive || replaceTimer || replaceQueued) return;
+      const wait = Math.max(0, lastReplaceAt + REPLACE_INTERVAL_MS - now());
+      replaceTimer = setTimeout(() => {
+        replaceTimer = null;
+        replaceQueued = true;
+        lastReplaceAt = now();
+        void queueScanOp(async () => {
+          replaceQueued = false;
+          await updateScanNow();
+        });
+      }, wait);
     }
 
-    function cancelReplace(): void { if (replaceTimer)
-        clearTimeout(replaceTimer); replaceTimer = null; replaceQueued = false; }
-
-
+    function cancelReplace(): void {
+      if (replaceTimer) clearTimeout(replaceTimer);
+      replaceTimer = null;
+      replaceQueued = false;
+    }
 
     // --- gain profiles -----------------------------------------------------
     let gainAllowed = false;
@@ -1615,12 +1324,7 @@ export default function mirrorLinkSession(
 
     let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
     const preferenceEdits = new Set<string>();
-    let ratesBeforeAttachClamp: Partial<Record<Side, {
-      hz: number;
-      periodUs?: number;
-      appliedHz: number;
-      appliedPeriodUs?: number;
-    }>> = {};
+    let ratesBeforeAttachClamp: Partial<Record<Side, { hz: number; appliedHz: number }>> = {};
 
     function acceptScanProfiles(requested: Record<Side, ScanProfile>): boolean {
       const rates = scanMaxRates;
@@ -1633,8 +1337,7 @@ export default function mirrorLinkSession(
       if (profiles === previous) return false;
       for (const side of SIDES) {
         const rate = ratesBeforeAttachClamp[side];
-        if (rate && (requested[side].scan_hz !== rate.appliedHz ||
-            requested[side].scan_fourier?.periodUs !== rate.appliedPeriodUs))
+        if (rate && requested[side].scan_hz !== rate.appliedHz)
           delete ratesBeforeAttachClamp[side];
       }
       profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
@@ -1679,10 +1382,7 @@ export default function mirrorLinkSession(
         scan_profiles: structuredClone(profiles),
         scan_hz: profiles.L.scan_hz,
         zigzag_period_us: profiles.L.zigzag_period_us,
-        scan_fourier: profiles.L.scan_fourier ?? null,
-        scan_exposure_delay_us: s.state.scan_exposure_delay_us,
         scan_mode: scanMode(),
-        scan_invert: s.state.scan_invert,
         output_invert: s.state.output_invert,
         display_synced: s.state.display_synced,
         display_profiles: structuredClone(s.state.display_profiles),
@@ -1717,13 +1417,7 @@ export default function mirrorLinkSession(
       const restoreRate = (side: Side): ScanProfile => {
         const saved = ratesBeforeAttachClamp[side];
         const profile = profiles[side];
-        if (!saved) return profile;
-        const shape = profile.scan_fourier;
-        return {
-          ...profile,
-          scan_hz: saved.hz,
-          scan_fourier: shape && saved.periodUs !== undefined ? { ...shape, periodUs: saved.periodUs } : shape,
-        };
+        return saved ? { ...profile, scan_hz: saved.hz } : profile;
       };
       return { L: restoreRate("L"), R: restoreRate("R") };
     }
@@ -1766,8 +1460,6 @@ export default function mirrorLinkSession(
         saved.auto_vergence_timeout_s !== undefined
       )
         s.setState("auto_vergence_timeout_s", saved.auto_vergence_timeout_s);
-      if (!preferenceEdits.has("scan_exposure_delay_us") && saved.scan_exposure_delay_us !== undefined)
-        s.setState("scan_exposure_delay_us", saved.scan_exposure_delay_us);
       if (!stored.scan_profiles && saved.scan_amp_manual !== false && !preferenceEdits.has("scan_amp") && !preferenceEdits.has("scan_profiles") && validGain(saved.scan_amp)) {
         s.setState("scan_amp", saved.scan_amp);
         amplitudeMax = Math.max(amplitudeMax, saved.scan_amp);
@@ -1775,11 +1467,6 @@ export default function mirrorLinkSession(
       }
       if (!preferenceEdits.has("scan_mode") && saved.scan_mode)
         s.setState("scan_mode", saved.scan_mode);
-      if (
-        !preferenceEdits.has("scan_invert") &&
-        saved.scan_invert !== undefined
-      )
-        s.setState("scan_invert", saved.scan_invert);
       if (!preferenceEdits.has("display_synced"))
         s.setState("display_synced", saved.display_synced!);
       if (!preferenceEdits.has("display_profiles"))
@@ -1797,7 +1484,7 @@ export default function mirrorLinkSession(
     }
 
     type GainContext = "preview" | ScanMode;
-    const gainContext = (): GainContext => scanActive ? splitRun?.lanes.L?.built.profile.scan_mode ?? "preview" : "preview";
+    const gainContext = (): GainContext => scanActive ? run?.eyes.L.plan.mode ?? "preview" : "preview";
     const gainFor = (context: GainContext, side: Side): number | null => {
       const profile = s.state.display_profiles[side];
       return context === "preview" ? profile.preview_gain : profile.scan_gains[context];
@@ -1824,7 +1511,7 @@ export default function mirrorLinkSession(
       if (rectifyChanged || gainsChanged) void queueScanOp(async () => {
         if (rectifyChanged) {
           const failure = buildRectify();
-          if (failure !== null) await abortScanNow(`flip pipe rebuild failed: ${errorLine(failure)}`);
+          if (failure !== null) await abortScanNow(`scan pipe rebuild failed: ${errorLine(failure)}`);
         }
         if (gainsChanged) await applyProfileGainNow();
       });
@@ -1854,7 +1541,7 @@ export default function mirrorLinkSession(
      * camera arming or with restoring the preview profile. */
     async function applyProfileGainNow(context: GainContext = gainContext()): Promise<void> {
       for (const side of SIDES) {
-        const applied = context === "preview" ? context : splitRun?.lanes[side]?.built.profile.scan_mode ?? context;
+        const applied = context === "preview" ? context : run?.eyes[side].plan.mode ?? context;
         try {
           await applyEyeGain(side, applied);
         } catch (e) {
@@ -1884,8 +1571,8 @@ export default function mirrorLinkSession(
 
     // --- ring reader (spec §reader) -----------------------------------------
     // OPTIONAL per-eye chip decoders (default OFF): each enabled eye owns its
-    // own vision worker and latest-frame/credit pump over the view pipe — the triangle scan's FLIP pipes
-    // while they exist (spec §triangle-flip), else the rectify pipes, else the
+    // own vision worker and latest-frame/credit pump over the view pipe — the scan
+    // pipes while they exist, else the rectify pipes, else the
     // RAW convert pipes — with the pixel work further gated on the scan (an
     // un-scanned frame holds no ring).
 
@@ -1919,15 +1606,13 @@ export default function mirrorLinkSession(
     }
 
     function checkerActive(side: Side): boolean {
-      const profile = appliedScans[side]?.profile;
-      return scanActive && decoderKind(side) === "checker" && !!profile && !profile.scan_fourier &&
-        (profile.scan_mode === "triangle" || profile.scan_mode === "sawtooth");
+      return scanActive && decoderKind(side) === "checker" && run?.eyes[side].plan.mode === "sawtooth";
     }
 
     function checkerSignature(side: Side): string {
       const node = decoderNodes[side];
       return JSON.stringify({
-        scan: appliedScans[side]?.revision, active: checkerActive(side),
+        scan: run?.eyes[side].revision, active: checkerActive(side),
         pipe: node?.pipeId, epoch: node?.pipeEpoch,
       });
     }
@@ -1939,37 +1624,35 @@ export default function mirrorLinkSession(
     }
 
     const axisCache: Partial<Record<Side, {
-      built: EyeScanBuild;
+      plan: EyeScanPlan;
+      center: Point2d;
       rectified: boolean;
-      flipPipe: boolean;
       width: number;
       height: number;
-      axes: ReturnType<typeof decoderAxes> | undefined;
+      axes: { primary: Point2d } | undefined;
     }>> = {};
-    function linearDecoderAxes(side: Side, spec?: PipeSpec): ReturnType<typeof decoderAxes> | undefined {
+    /** The sawtooth's sweep direction in the decoder's image, from its path
+     *  projected through the nominal pose. */
+    function linearDecoderAxes(side: Side, spec?: PipeSpec): { primary: Point2d } | undefined {
       const t = triple;
-      const built = appliedScans[side]?.built;
-      if (!t?.undistort || !spec || !built || built.profile.scan_fourier || (built.profile.scan_mode === "ellipse" || built.profile.scan_mode === "zigzag")) return;
+      const eye = run?.eyes[side];
+      if (!t?.undistort || !spec || !eye || eye.plan.mode !== "sawtooth") return;
       const rectified = !!rectifyIds[side];
-      const flipPipe = !!flips[side];
       const { width, height } = spec;
       const cached = axisCache[side];
-      if (cached?.built === built && cached.rectified === rectified && cached.flipPipe === flipPipe && cached.width === width && cached.height === height)
+      if (cached?.plan === eye.plan && cached.center === eye.center && cached.rectified === rectified && cached.width === width && cached.height === height)
         return cached.axes;
-      const key = side === "L" ? "left" : "right";
       const modelOrigin = { x: width / 2, y: height / 2 };
-      const nominal = t.conv.V2A[side](built.neutral);
+      const nominal = eye.center;
       const center = t.conv.A2P.C(nominal, false);
-      const points = [];
-      const samples = built.spec.samples;
-      for (let i = 0; i < samples.length; i += Math.max(1, Math.floor(samples.length / 24))) {
-        const ideal = t.conv.A2P.C(t.conv.V2A[side](samples[i]![key]), false);
-        points.push({ x: modelOrigin.x + ideal.x - center.x, y: modelOrigin.y + ideal.y - center.y });
-      }
+      const points = planPath(eye.plan, 24).offsets.map(o => {
+        const ideal = t.conv.A2P.C({ x: nominal.x + o.x, y: nominal.y + o.y }, false);
+        return { x: modelOrigin.x + ideal.x - center.x, y: modelOrigin.y + ideal.y - center.y };
+      });
       const matrix = rectified ? undefined : Array.from(t.conv.A2H[side](nominal) as unknown as Float64Array);
       const axis = projectedDecoderAxis(points, modelOrigin, matrix);
-      const axes = axis ? decoderAxes(axis, flipPipe ? built.flips : []) : undefined;
-      axisCache[side] = { built, rectified, flipPipe, width, height, axes };
+      const axes = axis ? { primary: axis } : undefined;
+      axisCache[side] = { plan: eye.plan, center: eye.center, rectified, width, height, axes };
       return axes;
     }
 
@@ -1985,7 +1668,6 @@ export default function mirrorLinkSession(
         contextId: context.id,
         enabled: checkerActive(side),
         ...(axes ? { trajectory: { scanAxis: axes.primary } } : {}),
-        ...(axes?.alternate ? { trajectoryAlternates: [{ scanAxis: axes.alternate }] } : {}),
       };
       return { kind: "mirror-checker", enabled: options.enabled, psf: decoderPsfVisible, psfFocus: { ...psfFocus }, roles: { [side]: options } };
     }
@@ -2040,16 +1722,16 @@ export default function mirrorLinkSession(
     const decoderEpoch = new DecoderEpoch();
     const decoderModes: Record<Side,string>={L:"ring",R:"ring"};
     function currentDecoderResult(side:Side,value:RingReadout|undefined):boolean {
-      const profile = splitRun?.lanes[side]?.built.profile ?? s.state.scan_profiles[side];
-      return !profile.scan_fourier && profile.scan_mode !== "zigzag" && decoderKind(side) === "pixels" && decoderEpoch.accepts(side,value,decoderModes[side]);
+      const profile = run?.eyes[side].plan.profile ?? s.state.scan_profiles[side];
+      return profile.scan_mode !== "zigzag" && decoderKind(side) === "pixels" && decoderEpoch.accepts(side,value,decoderModes[side]);
     }
     function decoderParams(): Record<string, unknown> {
-      const profiles = Object.fromEntries(SIDES.map(side => [side, splitRun?.lanes[side]?.built.profile ?? s.state.scan_profiles[side]]));
+      const profiles = Object.fromEntries(SIDES.map(side => [side, run?.eyes[side].plan.profile ?? s.state.scan_profiles[side]]));
       let changed=false;
       const roles=Object.fromEntries(SIDES.map(side => {
         const profile=profiles[side], mode=splitReadouts[side]?.mode ?? profile.scan_mode;
         const options=s.state.decoder_eyes[side];
-        const unsupported = !!profile.scan_fourier || mode === "zigzag";
+        const unsupported = mode === "zigzag";
         const enabled = decoderKind(side) === "pixels";
         const scanMode=mode === "ellipse" || mode === "zigzag" ? "ring" : mode;
         decoderModes[side]=scanMode;
@@ -2058,7 +1740,7 @@ export default function mirrorLinkSession(
         if(decoderEpoch.update(side,JSON.stringify({profile,enabled:scanActive&&enabled,packetPlugin,algorithm}))){ring[side]=null;changed=true;}
         if (unsupported && scanActive && enabled) {
           ring[side] = { ok: false, circle: null, grid: { status: "unresolved", rows: [], quality: 0,
-            reason: mode === "zigzag" ? "Zigzag scans do not support chip decoding." : "Custom Fourier paths are not supported by the chip decoder. Clear scan_fourier to use a named preset." } };
+            reason: "Zigzag scans do not support chip decoding." } };
           changed = true;
         }
         const axes = linearDecoderAxes(side, decoderNodes[side]?.spec);
@@ -2067,8 +1749,8 @@ export default function mirrorLinkSession(
           debug: mode === "ellipse" && options.view !== "off" && !unsupported,
           scanMode, packetPlugin, algorithm, alternating: !!alternatingPipes[side], profileRevision: decoderEpoch.revision(side), profile,
           alternatingPeriodNs: alternatingPipes[side] && algorithm === "adaptive"
-            ? (splitRun?.lanes[side]?.built.spec.periodUs ?? scanDefinition(profile).periodUs) * 1000 : undefined,
-          linearAxis: axes?.alternate ? undefined : axes?.primary,
+            ? (run?.eyes[side].plan.periodUs ?? eyeScanPlan(profile).periodUs) * 1000 : undefined,
+          linearAxis: axes?.primary,
         }];
       }));
       if(changed)s.telemetry({ring:{L:ring.L,R:ring.R}});
@@ -2200,14 +1882,14 @@ export default function mirrorLinkSession(
     /** Rectify pipes may be built: from the lease until teardown begins. */
     let rectifyAllowed = false;
 
-    /** The fovea pipe the flip bricks and the ring reader chain on: the
+    /** The fovea pipe the scan pipes and the ring reader chain on: the
      *  rectify pipe while it exists, else the raw convert pipe. */
     function decoderSource(t: CalibratedTriple, side: Side, kind: DecoderKind): string {
       // The signed reader needs both exposures, including saturation. The original
       // algorithm still consumes the centered difference shared with the preview.
       return (kind === "pixels" && s.state.decoder_eyes[side].algorithm === "original"
         ? alternatingPipes[side]?.pipeId : undefined)
-        ?? flips[side]?.pipeId ?? foveaSource(t, side);
+        ?? foveaSource(t, side);
     }
 
     function foveaSource(t: CalibratedTriple, side: Side): string {
@@ -2240,20 +1922,20 @@ export default function mirrorLinkSession(
       }
     }
 
-    /** Take the fovea consumers (ring reader, flip bricks) off the fovea
+    /** Take the fovea consumers (ring reader, scan pipes) off the fovea
      *  pipes, run `swap`, then — outside the teardown drain — re-attach them
-     *  to whatever the fovea pipes now are. Returns the flip rebuild's
+     *  to whatever the fovea pipes now are. Returns the scan-pipe rebuild's
      *  failure (null when none). */
     function rebindFoveaConsumers(swap: () => void): unknown {
       const hadRing = ringNode !== null;
-      const hadScanPipes = SIDES.some(side => flips[side] || alternatingPipes[side] || rasterPipes[side]);
+      const hadScanPipes = SIDES.some(side => alternatingPipes[side] || rasterPipes[side]);
       if (hadRing) disposeRingNode();
       if (hadScanPipes) retireScanPipes();
       swap();
       let failure: unknown = null;
       if (hadScanPipes && triple && scanAllowed)
         try {
-          if(splitRun?.lanes.L && splitRun.lanes.R)buildSplitScanPipes({L:splitRun.lanes.L.built,R:splitRun.lanes.R.built}, SIDES);
+          syncScanPipes();
         } catch (e) {
           failure = e;
         }
@@ -2264,7 +1946,7 @@ export default function mirrorLinkSession(
     /** Advertise one rectify pipe per eye, push the nominal H, publish
      *  `rectifyPipes`, and move the consumers onto them. Idempotent; a no-op
      *  without a leased, calibrated triple or with `rectify` off. Returns the
-     *  flip rebuild's failure (null when none). */
+     *  scan-pipe rebuild's failure (null when none). */
     function buildRectify(): unknown {
       const t = triple;
       if (!t?.undistort || !rectifyAllowed) return null;
@@ -2308,9 +1990,9 @@ export default function mirrorLinkSession(
     }
 
     /** The reverse, consumers first: `rectifyPipes` → null (the views fall
-     *  back), the ring reader and the flip bricks let go, the pipes retire,
+     *  back), the ring reader and the scan pipes let go, the pipes retire,
      *  and — outside the teardown drain — the consumers re-attach to the raw
-     *  pipes. Best-effort per pipe. Returns the flip rebuild's failure. */
+     *  pipes. Best-effort per pipe. Returns the scan-pipe rebuild's failure. */
     function retireRectify(): unknown {
       const ids = SIDES.flatMap((side) => rectifyIds[side] ?? []);
       if (ids.length === 0) return null;
@@ -2346,8 +2028,9 @@ export default function mirrorLinkSession(
       const t = triple;
       const node = decoderNodes[side];
       const context = checkerContext[side];
-      const applied = appliedScans[side];
-      if (!t || !scanAllowed || !checkerActive(side) || node?.kind !== "checker" || !context || !applied)
+      const current = run;
+      const eye = current?.eyes[side];
+      if (!t || !scanAllowed || !checkerActive(side) || node?.kind !== "checker" || !context || !current || !eye)
         return null;
       const settingsSignature = () => JSON.stringify({
         scan: s.state.scan_profiles[side],
@@ -2357,22 +2040,20 @@ export default function mirrorLinkSession(
         trim: eyeTrim[side],
       });
       const settings = settingsSignature();
-      const { built, ...trajectory } = applied;
       const warp = pushedH[side];
       const calibrations = cameraIntrinsics[side];
-      const timing = splitTiming[side];
-      const nominalAngle = t.conv.V2A[side](built.neutral);
+      const timing = eye.timing;
+      const revision = eye.revision;
+      const nominalAngle = eye.center;
       const afterSeq = checker[side]?.source.seqExact;
       const requestedAtNs = hostNowNs().toString();
-      const mode = applied.profile.scan_mode;
+      const mode = eye.plan.mode;
       const metadata = {
         image: {
           source: "checker-decoder-input",
           preprocessing: {
             converted_from_sensor: true,
             rectified: !!rectifyIds[side],
-            flip_pipe: !!flips[side],
-            vertical_flip_by_marker: flips[side] ? built.flips : [],
             preview_inverted: s.state.display_profiles[side].output_invert,
             inversion_applied_to_samples: false,
           },
@@ -2385,13 +2066,12 @@ export default function mirrorLinkSession(
           actual_gain_db: safeGain(() => t.leases[side].camera.gain, null),
           requested_gain_db: gainFor(mode, side),
           gain_auto: safeGain(() => t.leases[side].camera.gain_auto, null),
-          exposure: timing ? {
+          exposure: {
             mode: timing.exposure_mode,
             timed_duration_us: timing.exposure_mode === "Timed" ? timing.exposure_us : null,
-            trigger_widths_us: timing.exposure_mode === "TriggerWidth"
-              ? built.spec.markers?.map(marker => marker.pulseUs) ?? [] : null,
+            trigger_widths_us: timing.exposure_mode === "TriggerWidth" ? eye.plan.windows.map(w => w.pulseUs) : null,
             frame_rate_readback_hz: timing.frame_rate,
-          } : null,
+          },
         },
         calibration: {
           triple_config_path: t.configPath,
@@ -2401,12 +2081,9 @@ export default function mirrorLinkSession(
           wide_intrinsic: t.undistort?.calibration ?? null,
           measured_magnification: t.magnification[side],
         },
-        trajectory: {
-          ...trajectory,
-          period_us: built.spec.periodUs,
-          nominal_pose: { angle_rad: nominalAngle, voltage_v: built.neutral },
-          markers: built.spec.markers,
-          ...eyeScanVoltageMetadata(side, built),
+        scan: {
+          ...eyeProgramMetadata(side),
+          nominal_pose: { angle_rad: nominalAngle },
           optical_axis_hints: linearDecoderAxes(side, node.spec) ?? null,
           exact_trigger_join: false,
         },
@@ -2420,7 +2097,7 @@ export default function mirrorLinkSession(
         metadata: JSON.parse(JSON.stringify(metadata, captureJsonReplacer)),
         current: () => scanAllowed && triple === t && decoderNodes[side] === node &&
           checkerContext[side] === context && checkerSignature(side) === context.signature &&
-          splitTiming[side] === timing && settingsSignature() === settings,
+          run === current && current.eyes[side].revision === revision && settingsSignature() === settings,
         sample: async () => {
           const readout = checker[side];
           const seq = readout?.source.seqExact;
@@ -2442,61 +2119,53 @@ export default function mirrorLinkSession(
       channels: number;
     } | null = null;
 
+    /** One eye's running program: what the kernel plays, its phase anchor,
+     *  its exposures and the last exposure record. */
+    function eyeProgramMetadata(side: Side): Record<string, Serializable> {
+      const current = run;
+      if (!current) return {};
+      const eye = current.eyes[side];
+      return {
+        run_id: current.id,
+        revision: eye.revision,
+        profile: structuredClone(eye.plan.profile) as unknown as Serializable,
+        shape: structuredClone(eye.plan.shape) as unknown as Serializable,
+        center_angle_rad: { ...eye.center },
+        period_us: eye.plan.periodUs,
+        windows: eye.plan.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
+        valid_fraction: eye.plan.validFraction,
+        phase_reference_ns: current.referenceNs.toString(),
+        phase_anchor_ns: eye.anchorNs.toString(),
+        optical_lock_offset_ns: lockOffsetNs[side],
+        optical_lock: phaseFeedback[side],
+        timing: structuredClone(eye.timing) as unknown as Serializable,
+        last_exposure: (lastRecord[side] ?? null) as Serializable,
+      };
+    }
+
     /** The scan + reader context an offline decode needs next to the pixels. */
     function mirrorLinkMeta(): Serializable {
       const t = triple;
       const A = t ? centerAngles() : null;
       const V = t ? centerVolts() : null;
       const g = patternParams();
-      const applied = Object.fromEntries(SIDES.map(side => {
-        const record = appliedScans[side];
-        if (!record || !scanActive) return [side, null];
-        const { built, ...snapshot } = record;
-        const lane = splitRun?.lanes[side], observed = lastControllerOutcomes[side];
-        const observation = observed?.built === built &&
-          (snapshot.trajectory_id === null || observed.value.trajectory_id === snapshot.trajectory_id) ? observed.value : null;
-        return [side, { ...snapshot,
-          optical_lock: phaseFeedback[side],
-          applied_trim_ns: lane?.built === built && observation ? trimAtCycle(lane, observation.cycle) : 0,
-          state_at_capture: lane?.built === built ? lane.trajectory.state : 'awaiting-retune',
-          last_controller_observation: observation,
-        }];
-      })) as Record<Side, (Omit<AppliedScanRecord, 'built'> & { state_at_capture: string; last_controller_observation: object | null }) | null>;
-      const left = applied.L?.profile;
-      const appliedPattern = left ? { mode: left.scan_mode, fourier: left.scan_fourier ?? null,
-        axis_deg: left.scan_axis_deg, amp_deg: left.scan_mode === "zigzag" && !left.scan_fourier ? left.zigzag_amp_x : left.scan_amp, ratio: left.scan_ratio,
-        windows: patternWindows(left),
-        ...(left.scan_mode === "zigzag" && !left.scan_fourier ? { zigzag: zigzagMetadata(left) } : {}),
-        phase_rad: left.scan_mode === "ellipse" ? left.scan_phase : profilePhaseRad(left),
-        schedule_phase_rad: profilePhaseRad(left), invert: left.scan_invert,
-        tri_rise_share: left.tri_rise_share, tri_trigger_rise: left.tri_trigger_rise, tri_trigger_fall: left.tri_trigger_fall } : null;
       return {
         scan: activeScan,
         scan_synced: s.state.scan_synced,
         scan_eyes: splitReadouts,
-        scan_profiles: { L: applied.L?.profile ?? null, R: applied.R?.profile ?? null },
-        pattern: appliedPattern,
+        scan_programs: run ? { L: eyeProgramMetadata("L"), R: eyeProgramMetadata("R") } : null,
         scan_provenance: {
-          scope: 'applied-at-capture', exact_frame_match: false, captured_at_ns: hostNowNs().toString(),
-          eyes: applied,
-          note: 'Last confirmed controller tables at snapshot time; raw capture frames are not joined to trajectory outcomes. During retuning a lane may be stopped while its previous confirmed profile remains recorded.',
+          scope: "applied-at-capture", exact_frame_match: false, captured_at_ns: hostNowNs().toString(),
         },
         decoder_eyes: structuredClone(s.state.decoder_eyes),
         requested_scan_profiles: structuredClone(s.state.scan_profiles),
         requested_pattern: {
           mode: scanMode(),
-          fourier: s.state.scan_fourier,
           axis_deg: g.axis,
-          amp_deg: scanMode() === "zigzag" && !s.state.scan_fourier ? s.state.zigzag_amp_x : g.amp,
+          amp_deg: scanMode() === "zigzag" ? s.state.zigzag_amp_x : g.amp,
           ratio: g.ratio,
-          tri_rise_share: s.state.tri_rise_share,
-          tri_trigger_rise: s.state.tri_trigger_rise,
-          tri_trigger_fall: s.state.tri_trigger_fall,
-          windows: patternWindows(s.state),
-          ...(scanMode() === "zigzag" && !s.state.scan_fourier ? { zigzag: zigzagMetadata(s.state) } : {}),
-          phase_rad: scanMode() === "ellipse" ? s.state.scan_phase : profilePhaseRad(s.state),
-          schedule_phase_rad: profilePhaseRad(s.state),
-          invert: s.state.scan_invert,
+          ...(scanMode() === "zigzag" ? { zigzag: zigzagMetadata(s.state) } : {}),
+          phase_rad: s.state.scan_phase,
         },
         ring: { L: ring.L, R: ring.R },
         requested_aiming_context: { target_angle: { ...targetAngle }, held_dof: structuredClone(heldDof()),
@@ -2508,8 +2177,8 @@ export default function mirrorLinkSession(
         "baseline.unit": "millimeter",
         target_angle: { x: targetAngle.x, y: targetAngle.y },
         "target_angle.unit": "radian",
-        // The CENTER pose's homographies — recorded for reference only; the
-        // saved fovea frames are deliberately UNWARPED (see below).
+        // The CENTER pose's homographies — for reference only; the saved
+        // fovea frames are deliberately unwarped.
         center_pose:
           t && V && A
             ? {
@@ -2537,17 +2206,21 @@ export default function mirrorLinkSession(
       const seqExact = frameMeta?.shm?.seq?.toString();
       const node = decoderNodes[side];
       const lease = triple?.leases[side];
-      const applied = scanActive ? appliedScans[side] : undefined;
-      const lane = splitRun?.lanes[side];
-      const scan = applied ? freezeEyeScan(side, applied.built, applied.timing, {
-        scope: "applied-at-freeze",
-        exact_frame_match: false,
-        captured_at_ns: hostNowNs().toString(),
-        revision: applied.revision,
-        run_id: applied.run_id,
-        trajectory_id: applied.trajectory_id,
-        state_at_capture: lane?.built === applied.built ? lane.trajectory.state : "awaiting-retune",
-      }) : null;
+      const eye = scanActive ? run?.eyes[side] : undefined;
+      const scan = eye ? {
+        state: structuredClone(eye.plan.profile),
+        scope: planScope(eye.plan),
+        timed: eye.timing.exposure_mode === "Timed",
+        exposure: structuredClone(eye.timing),
+        program: eyeProgramMetadata(side),
+        provenance: {
+          scope: "applied-at-freeze" as const,
+          exact_frame_match: false as const,
+          captured_at_ns: hostNowNs().toString(),
+          revision: eye.revision,
+          run_id: run!.id,
+        },
+      } : null;
       // The app configuration is sampled when the user's displayed frame is
       // frozen. Decoder provenance is independent and travels on decoderSource.
       const { ring: _ring, ...settings } = mirrorLinkMeta() as Record<string, Serializable>;
@@ -2643,7 +2316,7 @@ export default function mirrorLinkSession(
     let stripSlice: SliceHandle | null = null;
     let stripScale: ScaleHandle | null = null;
     const needleScales: Partial<Record<Side, ScaleHandle>> = {};
-    let vergeNode: PidNodeHandle<SlewPair> | null = null;
+    let vergeNode: PidNodeHandle<EyeAngles> | null = null;
     let vergenceNode: { dispose(): void } | null = null;
     let vergenceStatus = "off";
     let vergenceOwner: "manual" | "automatic" | null = null;
@@ -2922,10 +2595,9 @@ export default function mirrorLinkSession(
     }
 
     /** The control law, run inside the pid node's step. Returns the commanded
-     *  CENTER volts; on any hold it returns the held pose so the mirrors freeze
-     *  rather than wind down. */
-    function vergenceStep(projection: ScopeProjection): SlewPair {
-      const held = centerVolts();
+     *  center angles; on any hold the held pose, so the mirrors freeze. */
+    function vergenceStep(projection: ScopeProjection): EyeAngles {
+      const held = centerAngles();
       if (!triple || !triple.undistort) {
         vergenceStatus = "no calibration";
         return held;
@@ -2957,7 +2629,7 @@ export default function mirrorLinkSession(
       // The step moved the integrators and `heldDof` reads them, so the pose
       // chain IS the reconstruction — evaluated against the LIVE target (only
       // the PID ERROR uses the capture-epoch one; spec §capture-epoch-target).
-      return centerVolts();
+      return centerAngles();
     }
 
     function runVergence(projection: ScopeProjection): void {
@@ -3143,7 +2815,7 @@ export default function mirrorLinkSession(
             },
             (r) => onMatch(side, r),
           );
-        vergeNode = createPidNode<SlewPair>({
+        vergeNode = createPidNode<EyeAngles>({
           id: nodeId.win("mirror-link", "pid"),
           kind: "pid",
           owner: "win/mirror-link",
@@ -3151,8 +2823,8 @@ export default function mirrorLinkSession(
             { from: MATCH_IDS.L, port: "l" },
             { from: MATCH_IDS.R, port: "r" },
           ],
-          // Its output is the CENTER pose the "mirror-link" position input (and,
-          // scanning, the trajectory) is built around.
+          // Its output is the center pose the follow target (and, scanning,
+          // each eye's program) is built around.
           outputs: [{ to: nodeId.controller(), port: "mirror-link" }],
           controllers: { pan, verge, v_shift },
         });
@@ -3231,34 +2903,6 @@ export default function mirrorLinkSession(
       telemetry: (patch) => s.telemetry(patch),
     });
 
-    // --- actuation (spec §actuation) ---------------------------------------
-
-    let lastVoltEmit = 0;
-    const lastActuateMs = 0;
-    const actuateMsStats = new RollingStats(0.9, 2, "ms");
-    /** Pacer tick INTERVAL: the 1 ms loop slews the idle pose, so any stall on
-     *  the orchestrator loop (an allocation, a synchronous native call) is an
-     *  idle pose that lags. Metered so the rig can see it — the scan itself
-     *  runs on the MCU, so this meters THIS loop, never the pattern. */
-    const tickGapMsStats = new RollingStats(0.9, 2, "ms");
-
-    /** The whole `perf` telemetry object (one key — a patch replaces it). */
-    function perfTelemetry(): {
-      actuateMs: { mean: number; max: number };
-      tickGapMs: { mean: number; max: number };
-      trajectory: TrajectoryTelemetry;
-    } {
-      return {
-        actuateMs: { mean: actuateMsStats.mean, max: actuateMsStats.max },
-        tickGapMs: { mean: tickGapMsStats.mean, max: tickGapMsStats.max },
-        trajectory: trajectoryPerf(),
-      };
-    }
-
-    function publishPerf(): void {
-      s.telemetry({ perf: perfTelemetry() });
-    }
-
     async function activateSession(scope: ResourceScope): Promise<void> {
       if (!preferencesLoaded && s.state.scan_amp !== mirrorLink.state.scan_amp)
         amplitudeManual = true;
@@ -3278,7 +2922,6 @@ export default function mirrorLinkSession(
       }); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       triple = t;
-      updateControlDelay(t);
       const [maxL, maxR] = await Promise.all(SIDES.map(side => probeScanMaxRate(side, t.leases[side])));
       if (scope.cancelled) return;
       // Active intrinsic records describe their calibrated sensor frame; legacy
@@ -3412,9 +3055,7 @@ export default function mirrorLinkSession(
           if (requested[side] !== applied) {
             ratesBeforeAttachClamp[side] = {
               hz: requested[side].scan_hz,
-              periodUs: requested[side].scan_fourier?.periodUs,
               appliedHz: applied.scan_hz,
-              appliedPeriodUs: applied.scan_fourier?.periodUs,
             };
           }
         }
@@ -3439,7 +3080,7 @@ export default function mirrorLinkSession(
       publishSerials(t.leases, taps, s);
       scope.defer(() => taps.dispose());
       // The center intrinsic undistort pipe — the steering surface (spec
-      // §views). The L/R views bind flip ?? rectify ?? raw convert: a frame
+      // §views). The L/R views bind scan ?? rectify ?? raw convert: a frame
       // exposed along a stretch of the scan path has no single mirror pose, so
       // the rectification warps with the NOMINAL (scan center) pose.
       let undistortC: string | null = null;
@@ -3494,8 +3135,8 @@ export default function mirrorLinkSession(
       // here, not per shot: `rawPipes.acquire` on a 0→1 transition advertises
       // the pipe (allocating a CAPTURE_RING_DEPTH × full-depth-frame SHM ring)
       // and runs the native attach, both SYNCHRONOUS on the orchestrator loop
-      // that also runs the 1 ms pacer — tens of ms of stall on the loop that
-      // also feeds the trajectory pushes and the flip anchors. Pre-acquired, the
+      // that also carries the scan commands and exposure records — tens of ms
+      // of stall per shot. Pre-acquired, the
       // shot path only bumps a refcount + opens the consumer gate. The
       // producers stay PARKED until that gate opens, so this costs nothing
       // while idle and touches no camera setting (attach subscribes to the
@@ -3571,42 +3212,27 @@ export default function mirrorLinkSession(
       monitor.done("recording");
 
       monitor.start("controller");
-      // The JS position input (spec §actuation): the IDLE center pose. While
-      // the trajectory runs the node holds every push and hands the DAC back
-      // on stop — and the pacer does not push at all then (`scanActive`). No
-      // `from`: the pose is computed in this session, not by a graph node — an
-      // edge would synthesize a phantom placeholder in the profiler.
-      posInput = controllerNode().openPosition("mirror-link", {
-        initial: { left: { ...volts.L }, right: { ...volts.R } },
-      });
+      lease = motionNode().acquire("mirror-link", { from: nodeId.win("mirror-link", "pid") });
+      const unsubscribeExposure = lease.onExposure(onExposure);
+      const unsubscribeFault = lease.onFault(onFault);
+      // --- teardown (LIFO — the LAST registered drains FIRST; spec §teardown)
+      // (1) stop the scan while the leases are live, (2) release the
+      // mirrors, (3) drop the triple — then the earlier registrations
+      // (capture, recording, vergence, pipes, camera leases).
       scope.defer(() => {
-        // (3) After both below: nothing reads the triple any more.
         triple = null;
         s.telemetry({ ready: false });
       });
-      scope.defer(() => {
-        // (2) The scan is already stopped, so the node has handed the DAC
-        // back to this input and the mirror sits at the idle pose; only now
-        // stop pushing and terminate the MCU stream (+ disable-iff-we-enabled).
-        stopActuation?.();
-        stopActuation = null;
-        void posInput?.close();
-        posInput = null;
-      });
-      // --- teardown (LIFO — the LAST registered drains FIRST; spec §teardown)
-      // Drain order: (1) stop the scan, (2) stop the pacer + close the idle
-      // position input, (3) drop the triple — then the earlier registrations
-      // (capture, recording, vergence, pipes, leases).
       scope.defer(async () => {
-        // (1) FIRST: no queued start may arm or START any more, then stop the
-        // scan while the leases and the idle position input are still live —
-        // the trajectory closes (the node's `resumeInputs` re-takes the DAC
-        // for the idle input, so the mirror returns to the center), the flip
-        // pipes retire, the cameras go back to free-run + their pre-scan
-        // timing (the restore rides `lease.reconfigure`) — then the gain
-        // override (spec §gain). Exception-safe per step: a throwing vergence
-        // stop never skips the scan stop, nor a throwing scan stop the gain
-        // restore (each failure is reported).
+        clearInterval(ticker);
+        unsubscribeExposure();
+        unsubscribeFault();
+        releaseCalibration();
+        const held = lease;
+        lease = null;
+        await held?.release();
+      });
+      scope.defer(async () => {
         scanAllowed = false;
         decoderPsfVisible = false;
         for (const side of SIDES) {
@@ -3620,22 +3246,14 @@ export default function mirrorLinkSession(
         rectifyAllowed = false;
         await queueScanOp(async () => {
           try {
-            stopVergenceNow(); // the loop's workers + pid node go first
+            stopVergenceNow();
           } catch (e) {
-            report(
-              "mirror-link",
-              `vergence stop failed on teardown: ${errorLine(e)}`,
-              "warning",
-            );
+            report("mirror-link", `vergence stop failed on teardown: ${errorLine(e)}`, "warning");
           }
           try {
             await stopScanNow();
           } catch (e) {
-            report(
-              "mirror-link",
-              `scan stop failed on teardown: ${errorLine(e)}`,
-              "warning",
-            );
+            report("mirror-link", `scan stop failed on teardown: ${errorLine(e)}`, "warning");
           } finally {
             await restoreGainNow();
           }
@@ -3643,56 +3261,30 @@ export default function mirrorLinkSession(
       });
 
       scanAllowed = true;
+      // Telemetry tick: loads the calibration for a newly bound controller,
+      // re-aims after a reconnect, watches for missing exposures.
+      const ticker = setInterval(() => {
+        void calibrate();
+        if (calibrated && motionNode().bound !== aimedAt) {
+          aim();
+          if (scanActive) scheduleReplace();
+        }
+        tickScan();
+        const A = centerAngles();
+        const V = voltsFor(A);
+        s.telemetry({
+          volt: { L: V.l, R: V.r },
+          L_PX: projectPx("L", A.l),
+          R_PX: projectPx("R", A.r),
+          perf: { motion: motionPerf() },
+        });
+      }, VOLT_TELEMETRY_INTERVAL_MS);
+      void calibrate();
       publishScanGeometry();
-      // Idle slews the commanded pose toward the center with the shared
-      // first-order smoother (`@lib/slew`); the slew resumes from the last idle
-      // pose once a scan stops. The 1 ms tick is kept because its gap IS the
-      // stall meter (`perf.tickGapMs`).
-      let commanded: SlewPair | null = null;
-      let lastPaceAt = 0;
-      stopActuation = startPacer(1, () => {
-        const tick = now();
-        const dt = lastPaceAt > 0 ? tick - lastPaceAt : 1;
-        if (lastPaceAt > 0) tickGapMsStats.push(dt);
-        lastPaceAt = tick;
-        if (!scanActive) {
-          const goal = centerVolts();
-          commanded = commanded
-            ? slewStep(commanded, goal, dt).pose
-            : { l: { ...goal.l }, r: { ...goal.r } };
-          const p = posInput!.update({ left: commanded.l, right: commanded.r });
-          volts.L = p.left;
-          volts.R = p.right;
-          actuateMsStats.push(lastActuateMs);
-        }
-        if (tick - lastVoltEmit >= VOLT_TELEMETRY_INTERVAL_MS) {
-          lastVoltEmit = tick;
-          if (scanActive) {
-            probeFlips(tick);
-            watchNoOk();
-            watchClock();
-          }
-          // Per-eye markers come from the CENTER pose (shift included), not
-          // the instantaneous scan pose — they show where each fovea is aimed.
-          // The published `volt` is that same center pose while scanning (the
-          // MCU owns the pattern; the path itself is drawn from `scan_path`).
-          const c = centerVolts();
-          s.telemetry({
-            volt: scanActive
-              ? { L: { ...c.l }, R: { ...c.r } }
-              : { L: volts.L, R: volts.R },
-            L_PX: projectPx("L", c.l),
-            R_PX: projectPx("R", c.r),
-            perf: perfTelemetry(),
-          });
-          actuateMsStats.resetMax();
-          tickGapMsStats.resetMax();
-        }
-      });
 
       monitor.done("controller");
       s.telemetry({ ready: true });
-      monitor.complete(); // spin-up finished — clear the overlay
+      monitor.complete();
     }
 
     return {
@@ -3704,8 +3296,6 @@ export default function mirrorLinkSession(
         eyeTrim.R = { x: 0, y: 0 };
         target = { x: 0, y: 0 };
         targetAngle = { x: 0, y: 0 };
-        volts.L = { ...ORIGIN_POS };
-        volts.R = { ...ORIGIN_POS };
         activeScan = null;
         resetRunStats();
         gainRange = { min: 0, max: 0 };
@@ -3726,6 +3316,7 @@ export default function mirrorLinkSession(
           "scan_max_hz",
           "scan_blocked",
           "scan_blocked_kind",
+          "scan_refused",
           "scan_path",
           "scan_path_px",
           "scan_path_closed",
@@ -3741,8 +3332,8 @@ export default function mirrorLinkSession(
       },
       watch: {
         // Everything that moves or reshapes the commanded pattern republishes
-        // the drawn geometry (the pacer never does — spec §views), which while
-        // scanning also restarts the changed lanes (spec §actuation). Verge and Shift
+        // the drawn geometry (never per tick — spec §views), which while
+        // scanning also replans the changed eyes (spec §actuation). Verge and Shift
         // ARE the loop's DOF: while engaged a MANUAL write re-seeds that
         // controller (the write-back's own values compare equal and no-op).
         verge() {
@@ -3796,11 +3387,6 @@ export default function mirrorLinkSession(
           persistPreferences("scan_amp");
           publishScanGeometry();
         },
-        scan_fourier(value) {
-          if (value !== null) validateFourierScan(value);
-          publishScanGeometry();
-          persistPreferences("scan_fourier");
-        },
         scan_ratio(v) {
           persistPreferences("scan_ratio");
           const r = Number.isFinite(v)
@@ -3815,112 +3401,28 @@ export default function mirrorLinkSession(
           if (d !== v) s.setState("scan_axis_deg", d);
           publishScanGeometry();
         },
-        // Exposure windows (spec §exposure-windows). `tri_window_sync` keeps
-        // the falling window a MIRROR of the rising one: every rising write is
-        // copied over, a falling write while synced snaps back, and turning
-        // sync on copies rise → fall once.
-        scan_window(v) {
-          persistPreferences("scan_window");
-          const w = windowFrom(v);
-          if (!sameWindow(w, v)) s.setState("scan_window", w);
-          publishScanGeometry();
-        },
-        tri_rise_share(value) {
-          const normalized = normalizeScanProfile(s.state, scanProfileFromState(s.state));
-          for (const key of ['tri_rise_share', 'tri_trigger_rise', 'tri_trigger_fall'] as const)
-            s.setState(key, normalized[key]);
-          persistPreferences('tri_rise_share');
-          publishScanGeometry();
-        },
-        tri_trigger_rise(value) {
-          if (!value && !s.state.tri_trigger_fall) {
-            s.setState('tri_trigger_rise', true);
-            report('mirror-link', 'At least one triangle exposure trigger must stay enabled', 'warning');
-          }
-          const normalized = normalizeScanProfile(s.state, scanProfileFromState(s.state));
-          s.setState('tri_trigger_rise', normalized.tri_trigger_rise);
-          s.setState('tri_trigger_fall', normalized.tri_trigger_fall);
-          persistPreferences('tri_trigger_rise');
-          publishScanGeometry();
-        },
-        tri_trigger_fall(value) {
-          if (!value && !s.state.tri_trigger_rise) {
-            s.setState('tri_trigger_fall', true);
-            report('mirror-link', 'At least one triangle exposure trigger must stay enabled', 'warning');
-          }
-          const normalized = normalizeScanProfile(s.state, scanProfileFromState(s.state));
-          s.setState('tri_trigger_rise', normalized.tri_trigger_rise);
-          s.setState('tri_trigger_fall', normalized.tri_trigger_fall);
-          persistPreferences('tri_trigger_fall');
-          publishScanGeometry();
-        },
-        tri_window_rise(v) {
-          persistPreferences("tri_window_rise");
-          const w = windowFrom(v);
-          if (!sameWindow(w, v)) s.setState("tri_window_rise", w);
-          if (
-            s.state.tri_window_sync &&
-            !sameWindow(w, s.state.tri_window_fall)
-          )
-            s.setState("tri_window_fall", [w[0], w[1]]);
-          publishScanGeometry();
-        },
-        tri_window_fall(v) {
-          persistPreferences("tri_window_fall");
-          const rise = s.state.tri_window_rise;
-          if (s.state.tri_window_sync) {
-            if (!sameWindow(rise, v))
-              s.setState("tri_window_fall", [rise[0], rise[1]]);
-          } else {
-            const w = windowFrom(v);
-            if (!sameWindow(w, v)) s.setState("tri_window_fall", w);
-          }
-          publishScanGeometry();
-        },
         saw_window(v) {
           persistPreferences("saw_window");
           const w = windowFrom(v);
-          if (!sameWindow(w, v)) s.setState("saw_window", w);
+          if (!sameWindowValue(w, v)) s.setState("saw_window", w);
           publishScanGeometry();
         },
-        tri_window_sync(on) {
-          persistPreferences("tri_window_sync");
-          const rise = s.state.tri_window_rise;
-          if (on && !sameWindow(rise, s.state.tri_window_fall))
-            s.setState("tri_window_fall", [rise[0], rise[1]]);
-          if (on) {
-            const riseDelay = normalizeExposureDelayUs(s.state.tri_exposure_delay_us[0]);
-            s.setState('tri_exposure_delay_us', [riseDelay, riseDelay]);
-          }
-          publishScanGeometry();
-        },
-        tri_exposure_delay_us(value) {
-          const rise = normalizeExposureDelayUs(value?.[0]);
-          const fall = s.state.tri_window_sync ? rise : normalizeExposureDelayUs(value?.[1]);
-          s.setState('tri_exposure_delay_us', [rise, fall]);
-          persistPreferences('tri_exposure_delay_us');
-          publishScanGeometry();
-        },
-        // Shared epoch: keep all exposure windows on the same mirror path.
-        scan_exposure_delay_us(v) {
-          const delay = normalizeExposureDelayUs(v);
-          if (delay !== v) s.setState("scan_exposure_delay_us", delay);
-          persistPreferences("scan_exposure_delay_us");
-          publishScanGeometry();
-        },
+        saw_return_us() { publishScanGeometry(); persistPreferences("saw_return_us"); },
         scan_phase(v) {
           const p = normalizeScanPhase(v);
           if (p !== v) s.setState("scan_phase", p);
           persistPreferences("scan_phase");
-          if (reconcileScanProfiles()) persistPreferences("scan_profiles");
-          scheduleReplace();
+          publishScanGeometry();
         },
-        snake_lock() { void queueScanOp(async () => syncPhaseWorkers()); },
+        snake_lock() {
+          void queueScanOp(async () => {
+            for (const side of SIDES) if (!s.state.snake_lock[side]) stopPhase(side);
+            syncPhaseWorkers();
+          });
+        },
         scan_synced(synced) {
           syncScanProfiles(synced, "L");
         },
-        snake_control_delay_us() { publishScanGeometry(); persistPreferences("snake_control_delay_us"); },
-        saw_control_delay_us() { publishScanGeometry(); persistPreferences("saw_control_delay_us"); },
         alternating() { publishScanGeometry(); persistPreferences("alternating"); },
         zigzag_period_us(value) {
           const period = scanProfileFromState(s.state).zigzag_period_us;
@@ -3945,11 +3447,6 @@ export default function mirrorLinkSession(
           }
           if (s.state.scan_synced) zigzagAmplitudeManual.R = { ...zigzagAmplitudeManual.L };
           if (SIDES.some(side => profiles?.[side]?.scan_amp !== profileAmplitudes[side])) amplitudeManual = true;
-          for (const side of SIDES) {
-            const profile = profiles?.[side];
-            const shape = profile?.scan_fourier;
-            if (shape != null) validateFourierScan(shape);
-          }
           const fallback = scanProfileFromState(s.state);
           const normalized = {
             L: normalizeScanProfile(profiles?.L, { ...fallback, ...previousZigzagTiming.L }),
@@ -3987,10 +3484,6 @@ export default function mirrorLinkSession(
         preview_gain(dB) { patchDisplay("L", { preview_gain: dB }); },
         scan_gains(gains) { patchDisplay("L", { scan_gains: gains }); },
         output_invert(value) { patchDisplay("L", { output_invert: value }); },
-        scan_invert() {
-          persistPreferences("scan_invert");
-          publishScanGeometry();
-        },
         // Strips are built only while a histogram stage is on screen.
         ring_view(view) {
           s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,view},R:{...s.state.decoder_eyes.R,view}});
@@ -4011,7 +3504,7 @@ export default function mirrorLinkSession(
           syncDecoderNode();
         },
         // Rectification (spec §views): on the scan ops' chain, since it moves
-        // the flip bricks. Both directions idempotent, no-ops without a triple
+        // the scan pipes. Both directions idempotent, no-ops without a triple
         // (activation builds it from the state).
         rectify(value) { patchDisplay("L", { rectify: value }); },
       },
@@ -4128,28 +3621,13 @@ export default function mirrorLinkSession(
           persistPreferences();
           publishScanGeometry();
         },
-        async setFourierScan({ shape, side = "L" }) {
-          if (side !== "L" && side !== "R") throw new Error("Unknown scan eye");
-          if (shape !== null) validateFourierScan(shape);
-          delete ratesBeforeAttachClamp[side];
-          const profiles = structuredClone(s.state.scan_profiles);
-          profiles[side].scan_fourier = structuredClone(shape);
-          if (s.state.scan_synced) {
-            ratesBeforeAttachClamp = {};
-            profiles.L.scan_fourier = structuredClone(shape);
-            profiles.R.scan_fourier = structuredClone(shape);
-          }
-          acceptScanProfiles(profiles);
-          persistPreferences();
-          publishScanGeometry();
-        },
         async steerEye({ side, pos }) {
           if (!triple || (side !== "L" && side !== "R")) return;
           if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
           targetingEpoch++;
           stopVergenceNow();
           const current = centerAngles()[side === "L" ? "l" : "r"];
-          const desired = triple.conv.V2A[side](clampVolt(pos));
+          const desired = triple.conv.V2A[side](pos);
           eyeTrim[side] = {
             x: eyeTrim[side].x + desired.x - current.x,
             y: eyeTrim[side].y + desired.y - current.y,

@@ -13,7 +13,7 @@ export function transfer(start: number, end: number, startSpeed: number, endSpee
 
 /** The four ends of the first and last exposed rows, in perimeter order. */
 export function zigzagZone(p: ScanProfile) {
-    if (p.scan_fourier || p.scan_mode !== "zigzag") return null;
+    if (p.scan_mode !== "zigzag") return null;
     const x = p.zigzag_amp_x * Math.PI / 180;
     const y = p.zigzag_rows === 1 ? 0 : p.zigzag_amp_y * Math.PI / 180;
     return [{ x: -x, y: -y }, { x, y: -y }, { x, y }, { x: -x, y }];

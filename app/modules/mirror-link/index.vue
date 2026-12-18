@@ -24,11 +24,11 @@ import type { CheckerPoint } from "@lib/checker-decoder";
 import { chipGridDecoderCells } from "@lib/chip-grid-geometry";
 import type { DecoderCell, DecoderCellId, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import { pointInDecoderCell } from "@lib/decoder-psf";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { getController } from "@src/components/Controller.vue";
+import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
@@ -60,7 +60,7 @@ import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import { scanMaxHz, rasterMaxHz } from "./scan-controls";
-import { profileWindowMarkers, scanDefinition } from "./scan-definition";
+import { eyeScanPlan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import {
@@ -87,15 +87,14 @@ const patterns = [
   { value: "sawtooth", label: "Sawtooth" },
 ] as const;
 const patternLabel = (mode: ScanMode) => patterns.find(option => option.value === mode)?.label ?? "Scan";
-const controller = computed(getController);
+const voltRange = useMirrorVoltRange();
 
-// The L/R views bind the session's FLIP pipes while the triangle runs (the
-// falling-sweep frame upright, spec §triangle-flip), else the RECTIFY pipes
-// (warped with the mirrors' nominal pose, spec §views), else the raw convert
-// pipes. The center view binds the intrinsic undistort pipe, raw fallback
+// The L/R views bind the session's scan pipes (alternating difference or
+// raster stack) while a scan needs one, else the RECTIFY pipes (warped with
+// the mirrors' nominal pose, spec §views), else the raw convert pipes. The center view binds the intrinsic undistort pipe, raw fallback
 // uncalibrated.
 function foveaPipe(side: "L" | "R"): string | null {
-  const bound = state.flipPipes?.[side] ?? state.rectifyPipes?.[side];
+  const bound = state.scanPipes?.[side] ?? state.rectifyPipes?.[side];
   if (bound) return bound;
   const serial = state.serials?.[side];
   return serial ? nodeId.convert(serial) : null;
@@ -200,7 +199,7 @@ function resetZigzagAmplitude(side: Eye, axis: 0 | 1) {
 }
 function hasZigzag(side: Eye): boolean {
   const profile = state.scan_profiles[side];
-  return (!profile.scan_fourier && profile.scan_mode === "zigzag") || telemetry.scan_eyes[side]?.mode === "zigzag";
+  return profile.scan_mode === "zigzag" || telemetry.scan_eyes[side]?.mode === "zigzag";
 }
 function decoderKind(side: Eye): DecoderKind | null {
   if (hasZigzag(side)) return null;
@@ -273,7 +272,7 @@ const streamByEye = {
 };
 function checkerSupported(side: Eye) {
   const profile = state.scan_profiles[side];
-  return !profile.scan_fourier && profile.scan_mode === "sawtooth";
+  return profile.scan_mode === "sawtooth";
 }
 function checkerReadout(side: Eye) {
   const readout = telemetry.checker[side];
@@ -409,29 +408,16 @@ function gainModes(side: Eye): [GainMode, GainMode] {
 }
 // --- scan (spec §lifecycle, §scan-patterns) ---------------------------------
 const scanning = computed(() => telemetry.scan !== null);
-/** One exposure window as `start–end` (ms) within the trajectory period. */
+/** One exposure window as `start–end` (ms) within the scan period. */
 const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
   `${ms(w.t_offset_us)}–${ms(w.t_offset_us + w.pulse_us)}`;
 
-/** One eye's flip skew — "—" until a frame of that eye matched a marker (a
- *  0 µs skew would otherwise read as a perfect match). */
-const skewText = (flipped: number, us: number) =>
-  flipped > 0 ? `${us.toFixed(0)} µs` : "—";
-
-/** The MCU run's bookkeeping, for the status hover (spec §actuation). */
-const trajectoryDetail = computed(() => {
-  const p = telemetry.perf.trajectory;
-  const n = p.pushes;
-  let s =
-    `Marker pushes: ${n.ok} ok · ${n.timeout} timeout · ${n.busy} busy · ${n.other} other; ` +
-    `last lateness ${p.lateness_us.toFixed(0)} µs`;
-  if (telemetry.scan?.mode === "triangle")
-    s +=
-      `; flipped L ${p.flipped.L} · R ${p.flipped.R}, ` +
-      `unmatched L ${p.unmatched.L} · R ${p.unmatched.R}, ` +
-      `skew L ${skewText(p.flipped.L, p.skew_us.L)} · R ${skewText(p.flipped.R, p.skew_us.R)} ` +
-      `(tolerance ${p.flip_tolerance_us.toFixed(0)} µs)`;
-  return s + ".";
+/** The run's exposure records, for the status hover (spec §actuation). */
+const exposureDetail = computed(() => {
+  const m = telemetry.perf.motion;
+  const n = m.exposures;
+  return `Exposures: ${n.ok} ok · ${n.late} late · ${n.missed} missed · ${n.other} other; ` +
+    `last lateness ${m.lateness_us.toFixed(0)} µs.`;
 });
 
 /** One eye's applied exposure for the scan hovers (spec §views): on
@@ -442,7 +428,7 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
   t.exposure_mode === "TriggerWidth" || t.exposure_us[side] === 0
     ? "exposure = trigger pulse"
     : `exposure ${ms(t.exposure_us[side])} ms`;
-const scanModeLabel = (t: ScanTelemetry) => t.compilation?.authoring === "fourier-v1" ? "Fourier" : patternLabel(t.mode);
+const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
 const scanStatus = computed<{ text: string; tone: string; title: string }>(
   () => {
@@ -451,14 +437,14 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
       const timed = t.exposure_mode === "Timed";
       const text =
         `${scanModeLabel(t)} · ${t.hz.toFixed(SCAN_HZ_DIGITS)} Hz · ${ms(t.period_us)} ms · ` +
-        `${t.windows.map(windowText).join(" + ")} ms` +
+        `${t.windows.map(windowText).join(" + ")} ms · ${(t.valid_fraction * 100).toFixed(1)}%` +
         (timed ? " · timed" : "");
-      const traj = telemetry.perf.trajectory;
-      const p = traj.pushes;
-      const failed = p.timeout + p.busy + p.other;
-      // `stalled` = no OK push for two periods (a cable coming loose after N
-      // good exposures); a run that never answered says so instead.
-      const stall = traj.stalled
+      const motion = telemetry.perf.motion;
+      const p = motion.exposures;
+      const failed = p.late + p.missed + p.other;
+      // `stalled` = no OK exposure for two periods (a cable coming loose after
+      // N good exposures); a run that never answered says so instead.
+      const stall = motion.stalled
         ? p.ok > 0
           ? "No exposure has completed for two scan periods — the cameras stopped answering the trigger. "
           : "No exposure has completed this run — the cameras are not answering the trigger. "
@@ -467,13 +453,11 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
         return {
           text,
           tone: "warn",
-          // A neutral lead-in for every reason: not all are camera limits
-          // (the flip-spacing one is the windows' own geometry).
           title:
             "Exposure mismatch — " +
             (t.mismatch_reason
               ? t.mismatch_reason.replace(/\.\s*$/, "")
-              : `the cameras cannot take the requested ${t.mode === "triangle" ? "windows" : "window"}`) +
+              : "the cameras cannot take the requested windows") +
             (timed
               ? " (Timed fallback: no TriggerWidth exposure on this model)"
               : "") +
@@ -481,17 +465,17 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
             `Applied: L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}; ` +
             `max frame rate L ${t.frame_rate.L.toFixed(1)} Hz · R ${t.frame_rate.R.toFixed(1)} Hz. ` +
             stall +
-            trajectoryDetail.value,
+            exposureDetail.value,
         };
       // Amber also mid-run (stalled), not only when none ever succeeded.
-      if (traj.stalled || (p.ok === 0 && failed > 0))
+      if (motion.stalled || (p.ok === 0 && failed > 0))
         return {
           text,
           tone: "warn",
           title:
             (stall ||
               "No exposure has completed this run — the cameras are not answering the trigger. ") +
-            trajectoryDetail.value,
+            exposureDetail.value,
         };
       return {
         text,
@@ -500,7 +484,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
           (timed
             ? `Timed fallback, per trigger: L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}. `
             : "Each trigger pulse is the exposure: every fovea frame covers exactly its window of the path. ") +
-          trajectoryDetail.value,
+          exposureDetail.value,
       };
     }
     // A latched block (spec §lifecycle): a Start refusal or a scan stopped
@@ -508,9 +492,12 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     const reason = telemetry.scan_blocked;
     const stopped = telemetry.scan_blocked_kind === "stopped";
     const requestedSummary = (side: 'L' | 'R') => {
-      const p = state.scan_profiles[side], count = profileWindowMarkers(p).length;
-      const period = (scanDefinition(p).periodUs / 1000).toFixed(1);
-      return `${side}: ${p.scan_fourier ? "Fourier" : patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${period} ms`;
+      const p = state.scan_profiles[side];
+      let plan: ReturnType<typeof eyeScanPlan> | null = null;
+      try { plan = eyeScanPlan(p); } catch { /* shape refused; summarized below */ }
+      if (!plan) return `${side}: ${patternLabel(p.scan_mode)}, no drawable shape`;
+      const count = plan.windows.length;
+      return `${side}: ${patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
       return {
@@ -538,7 +525,7 @@ const scanStatusText = computed(() => {
 });
 
 // The commanded path in volt space, closed back onto its first point for the
-// ellipse so the PosView polyline reads as a loop; the line and the triangle
+// ellipse so the PosView polyline reads as a loop; the sawtooth and snake
 // stay open (spec §views). Whether to close comes from the session WITH the
 // path (`scan_path_closed`), so a mode/ratio write in flight never pairs the
 // old path with the new rule. Empty stays empty.
@@ -894,8 +881,8 @@ const statusR = computed(() => ringStatus("R"));
           @pointercancel="dragInteraction.cancel"
         >
           <!-- Scan path: dashed + faint while idle (a preview), solid while
-               active; closed for the ellipse, open for the line and the
-               triangle. The EXPOSED windows ride on top, emphasized — thicker,
+               active; closed for the ellipse, open for the sawtooth and the
+               snake. The EXPOSED windows ride on top, emphasized — thicker,
                full opacity — and dashed with it while idle (spec §views). Empty
                uncalibrated. -->
           <ScanZone v-if="telemetry.scan_zone_px" :corners="telemetry.scan_zone_px"
@@ -998,7 +985,7 @@ const statusR = computed(() => ringStatus("R"));
         <PosPad
           :pos="telemetry.volt.L"
           @select="steerEye('L', $event)"
-          :lim="controller?.dv ?? 200"
+          :lim="voltRange"
           :color="THEME.L"
           aria-label="Left mirror position"
           class="position-pad"
@@ -1007,13 +994,13 @@ const statusR = computed(() => ringStatus("R"));
                open otherwise); the crosshair marks its CENTER (spec §views). An
                empty path draws nothing. -->
           <ScanZone v-if="telemetry.scan_zone.L" :corners="telemetry.scan_zone.L"
-            :color="THEME.L" :stroke="(controller?.dv ?? 200) * 0.012" :active="scanning" />
+            :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" />
           <Line2D
             v-else
             :data="scanPath.L"
             :color="THEME.L"
             :marker="null"
-            :line-width="(controller?.dv ?? 200) * 0.012"
+            :line-width="voltRange * 0.012"
             :style="{ opacity: scanning ? 1 : 0.7 }"
           />
         </PosPad>
@@ -1086,7 +1073,7 @@ const statusR = computed(() => ringStatus("R"));
         <PosPad
           :pos="telemetry.volt.R"
           @select="steerEye('R', $event)"
-          :lim="controller?.dv ?? 200"
+          :lim="voltRange"
           :color="THEME.R"
           aria-label="Right mirror position"
           class="position-pad"
@@ -1095,13 +1082,13 @@ const statusR = computed(() => ringStatus("R"));
                open otherwise); the crosshair marks its CENTER (spec §views). An
                empty path draws nothing. -->
           <ScanZone v-if="telemetry.scan_zone.R" :corners="telemetry.scan_zone.R"
-            :color="THEME.R" :stroke="(controller?.dv ?? 200) * 0.012" :active="scanning" />
+            :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" />
           <Line2D
             v-else
             :data="scanPath.R"
             :color="THEME.R"
             :marker="null"
-            :line-width="(controller?.dv ?? 200) * 0.012"
+            :line-width="voltRange * 0.012"
             :style="{ opacity: scanning ? 1 : 0.7 }"
           />
         </PosPad>
@@ -1118,13 +1105,13 @@ const statusR = computed(() => ringStatus("R"));
           <UiSegmented v-else allow-empty label="L decoder" :options="decoderOptions"
             :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
         </div>
-        <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode !== 'ellipse' && !state.scan_profiles.L.scan_fourier"
+        <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode !== 'ellipse'"
           class="toggle-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
           <span>Signal</span>
           <UiSegmented :model-value="state.decoder_eyes.L.algorithm ?? 'adaptive'" :options="algorithmOptions"
             label="L signal decoder" @update:model-value="setAlgorithm('L', $event)" />
         </div>
-        <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode === 'ellipse' && !state.scan_profiles.L.scan_fourier"
+        <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode === 'ellipse'"
           class="toggle-row" :title="RING_VIEW_TITLE">
           <span>Ring View</span>
           <UiSegmented :model-value="decoderViewL" :options="RING_VIEW_OPTIONS" label="L ring view"
@@ -1150,8 +1137,8 @@ const statusR = computed(() => ringStatus("R"));
           <div v-for="side in eyes" :key="side" class="scan-heading" :class="{ 'scan-heading-right': side === 'R' }">
             <h4 v-if="side === 'L'">Left</h4>
             <UiSegmented class="scan-pattern-choices" :label="`${side} scan pattern`" :options="patterns"
-              :model-value="profiles[side].scan_fourier ? null : profiles[side].scan_mode"
-              @update:model-value="$event && patchScanProfile(side, { scan_mode: $event, scan_fourier: null })" />
+              :model-value="profiles[side].scan_mode"
+              @update:model-value="$event && patchScanProfile(side, { scan_mode: $event })" />
             <h4 v-if="side === 'R'">Right</h4>
           </div>
           <h3>Scan Controls</h3>
@@ -1161,7 +1148,7 @@ const statusR = computed(() => ringStatus("R"));
             <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]?.status"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
               :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]"
-              :calibrated-control-delay-us="telemetry.scan_control_delay_us"
+              :refused="telemetry.scan_refused[side]"
               :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
               :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"
               :max-hz="scanControlLimit(side)"
@@ -1183,13 +1170,13 @@ const statusR = computed(() => ringStatus("R"));
           <UiSegmented v-else allow-empty label="R decoder" :options="decoderOptions"
             :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
         </div>
-        <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode !== 'ellipse' && !state.scan_profiles.R.scan_fourier"
+        <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode !== 'ellipse'"
           class="toggle-row" title="Adaptive combines ridge contrast and area sampling on upright sweeps. Original uses the previous optical fit.">
           <span>Signal</span>
           <UiSegmented :model-value="state.decoder_eyes.R.algorithm ?? 'adaptive'" :options="algorithmOptions"
             label="R signal decoder" @update:model-value="setAlgorithm('R', $event)" />
         </div>
-        <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode === 'ellipse' && !state.scan_profiles.R.scan_fourier"
+        <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode === 'ellipse'"
           class="toggle-row" :title="RING_VIEW_TITLE">
           <span>Ring View</span>
           <UiSegmented :model-value="decoderViewR" :options="RING_VIEW_OPTIONS" label="R ring view"

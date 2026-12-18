@@ -186,19 +186,9 @@ const manualControl = hub.add(
   ),
 );
 
-// --- mirror-link: fovea scan patterns on the MCU trajectory ----------------
-// A stripped manual-control: owns the triple, steers from the center view, and
-// records the raw L/C/R streams — the same broker / undistort seam / raw-pipe
-// registry / compress seam its template receives. The scan itself runs on the
-// controller (an uploaded CMD_TRAJECTORY whose markers trigger the foveas), so
-// no host-side pose generator is injected (docs/spec/application/mirror-link.md#actuation).
-const flipSeam: import("./flip-pipe.js").FlipPipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("flip", id, { inputs: [source], params }),
-  pushAnchor: (id, anchor) => void Aravis.pushFlipAnchor(id, anchor),
-  probe: (id) => Aravis.flipProbe(id),
-};
+// --- mirror-link: streamed fovea scan patterns -----------------------------
+// Mirror Link streams its scans through the motion node; these seams build
+// its scan-specific preview pipes (docs/spec/application/mirror-link.md).
 const alternatingSeam: import("./alternating-pipe.js").AlternatingPipeSeam = {
   ...brickPipes,
   attach: (source, id, periodNs) =>
@@ -216,7 +206,6 @@ const mirrorLink = mirrorLinkSession(
   sliceSeam,
   scaleSeam,
   compressSeam,
-  flipSeam,
   alternatingSeam,
   rasterStackSeam,
 );

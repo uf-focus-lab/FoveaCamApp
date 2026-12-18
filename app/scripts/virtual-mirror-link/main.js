@@ -11,8 +11,7 @@ import { parsePane } from "@lib/projection/descriptor";
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
 import { reverseScanPatch } from "@modules/mirror-link/scan-controls";
-import { scanDefinition } from "@modules/mirror-link/scan-definition";
-import { buildEyeScan, eyeScanScope, freezeEyeScan } from "@modules/mirror-link/independent-scan";
+import { eyeScanPlan, planPath, planScope } from "@modules/mirror-link/scan-program";
 
 async function load(path) {
   const response = await fetch(new URL(path, document.baseURI));
@@ -163,32 +162,30 @@ const readouts = replay?.telemetry.ring ?? Object.fromEntries(eyes.map(side => {
 const volt = replay ? structuredClone(replay.telemetry.volt) : { L: { x: 23, y: -17 }, R: { x: -27, y: 11 } };
 function scanState(side) {
   const profile = state.scan_profiles[side];
-  const definition = scanDefinition(profile);
-  const { hz } = definition;
-  const toVolts = ({ x, y }) => {
-    const offset = eye => ({ x: volt[eye].x + x * 55, y: volt[eye].y + y * 55 });
-    return { left: offset("L"), right: offset("R") };
-  };
-  const built = buildEyeScan(side, profile, toVolts, null, { uniform: true, terminalEndpoint: true });
-  const scope = eyeScanScope(built);
+  const plan = eyeScanPlan(profile);
+  const scope = planScope(plan);
+  const toVolts = ({ x, y }) => ({ x: volt[side].x + x * 55 * 180 / Math.PI, y: volt[side].y + y * 55 * 180 / Math.PI });
   return {
-    built,
+    plan,
     scan: {
-      mode: definition.mode, hz, amp_deg: profile.scan_amp, period_us: scope.periodUs,
-      windows: scope.markers.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs, sweep: m.sweep })),
+      mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: plan.periodUs,
+      windows: plan.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
+      valid_fraction: plan.validFraction,
       exposure_mode: "TriggerWidth", exposure_us: { L: 0, R: 0 },
-      frame_rate: { L: hz, R: hz }, mismatch: false, mismatch_reason: null,
-      compilation: built.compilation,
+      frame_rate: { L: plan.hz, R: plan.hz }, mismatch: false, mismatch_reason: null,
     },
     scope,
-    path: scope.points.map(({ x, y }) => ({ x: scope.neutral.x + x, y: scope.neutral.y + y })),
+    path: planPath(plan, 48).offsets.map(toVolts),
   };
 }
 function frozenScan(side) {
   if (!scanning) return null;
-  const { built, scan } = scanState(side);
-  return freezeEyeScan(side, built, { exposure_mode: scan.exposure_mode, exposure_us: 0, frame_rate: scan.hz },
-    { scope: "simulated-at-freeze", exact_frame_match: false });
+  const { plan, scope } = scanState(side);
+  return {
+    state: structuredClone(plan.profile), scope, timed: false, exposure: null,
+    program: { shape: plan.shape, period_us: plan.periodUs },
+    provenance: { scope: "applied-at-freeze", exact_frame_match: false, captured_at_ns: "0", revision: 1, run_id: 1 },
+  };
 }
 const rolesByPipe = new Map(connected ? cameraRoles.map(side => [nodeId.convert(state.serials[side]), side]) : []);
 const ui = {

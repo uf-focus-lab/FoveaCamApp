@@ -48,8 +48,6 @@
   "spec/multi-fovea.html": "spec/application/multi-fovea.html",
   "spec/orchestrator-protocol.html": "spec/orchestration/orchestrator-protocol.html",
   "spec/orchestrator-runtime.html": "spec/orchestration/orchestrator-runtime.html",
-  "spec/periodic-benchmark.html": "spec/controller/periodic-benchmark.html",
-  "spec/periodic-scans.html": "spec/controller/periodic-scans.html",
   "spec/pipes.html": "spec/orchestration/pipes.html",
   "spec/profiler-graph.html": "spec/orchestration/profiler-graph.html",
   "spec/projection.html": "spec/application/projection.html",

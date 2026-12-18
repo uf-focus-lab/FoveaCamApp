@@ -1,50 +1,44 @@
 # MirrorLink scan patterns — design brief
 
-> Working brief for the configurable scan patterns on branch `feat/MirrorLink`.
-> Binding for every workstream until revised; when the work lands, the
-> sections below fold into `docs/spec/application/mirror-link.md` (§scan-patterns,
-> §actuation, §triangle-flip) and the brief shrinks to a status page.
+> Status page for the scan patterns. The binding contract is
+> `docs/spec/application/mirror-link.md` (§scan-patterns, §actuation, §optical-lock).
 
 ## Current behavior
 
 The [MirrorLink specification](./mirror-link.md#scan-patterns) defines the current
-contract. Each eye executes its own trajectory against a common phase reference.
-Linked editing mirrors profile changes. Relinking copies the last edited eye.
-The named selector is **Ring | Snake | Sawtooth**. Stored Triangle presets migrate
-to Ring. Explicit Fourier paths keep their authored periods and exposure controls.
+contract. Each eye streams its own scan to the controller through the session's motion
+lease (`lease.scan(eye, program, {phaseAnchorNs})`) against a common phase reference.
+Linked editing mirrors profile changes, and relinking copies the last edited eye. The
+named selector is **Ring | Snake | Sawtooth**. Stored Triangle and Fourier profiles
+migrate to Ring.
 
-- **Ring** (`ellipse`) runs two identical orbits per frame. The frequency is the
-  orbit rate. The first orbit is exposed and the second leaves readout time.
-- **Snake** (`zigzag`) sweeps alternate rows in opposite directions. Its row
-  stride is the active row duration plus the row blank. The frame period is
-  the row count times that stride plus the extra flyback blank. A single
-  exposure covers all rows by default. Optional adjacent-row batches use up
-  to eight exposures per period, then assemble one image. Ambient enhancement
-  defaults on. Coarse and fine phase shift the schedule in row strides and
-  fractions of a stride.
-- **Sawtooth** exposes one editable forward-sweep window. Firmware 2.5+ uses
-  a terminal endpoint for the commanded reset. Older controllers retain a
-  one-microsecond return.
+| Pattern | Kernel shape | Exposure |
+| --- | --- | --- |
+| **Ring** (`ellipse`) | `ring`: two identical orbits per frame | the first orbit (valid 50 %) |
+| **Sawtooth** | `raster` with one row: forward sweep, planned flyback of `saw_return_us` | an editable window of the sweep |
+| **Snake** (`zigzag`) | `snake`: alternate rows, row blank, flyback | all rows, or adjacent-row batches stacked into one image |
 
-Snake and Sawtooth each store a nullable control-delay override. The calibrated
-default is 5350 µs for the matching Duo at a 120 Hz mirror filter setting and zero
-otherwise. The nominal scope windows remain independent of the delay.
-Sawtooth's optional Alternating mode applies per-eye signed frame differencing
-to the fovea preview and Pixels input. Zero contrast maps to midgray. Checker
-and raw camera data keep their original pixels.
+The planner owns the path between samples, the flyback and every transition. A parameter
+change is another scan call that never stops the scan. A refused program (Range, Slew,
+Accel, Shape) leaves the previous one running and outlines the causing controls with
+the fault as their tooltip. Each window is one repeating exposure request. The
+controller fires it only while the eye is on its path. Optical lock (Snake) moves only
+the eye's phase anchor.
 
-Each camera has its own TriggerWidth/Timed fallback, exposure windows and readout checks.
-Gains remain shared per pattern, with each active eye selecting its pattern's entry.
-Live edits restart only the changed lane after draining its old exposure. Full Stop
-issues both STOPs before waiting for either drain; old marker identity and DAC ownership
-remain valid until completion. There is no separate synchronized execution path or
-MirrorLink atomic-swap path.
+Sawtooth's optional Alternating mode applies per-eye signed frame differencing to the
+fovea preview and Pixels input. Checker and raw camera data keep their original pixels.
+Each camera has its own TriggerWidth/Timed fallback. Gains remain shared per pattern.
+
+Retired with the streamed scans: per-eye periodic tables, trajectory markers, TRIM,
+table upload, control delays, the Fourier editor, the Triangle preset and its
+`FlipStream` brick, scan reversal, and the exposure delay.
 
 ::: details History: original single-table design and review rounds (2026-10)
 
 These notes record the original single-table/atomic-swap design and its bench
 investigations. They name code that has since been removed (the orbit brick,
-trajectory `replace`, the dual-range slider) and do not override the current spec.
+trajectory `replace`, the flip brick, periodic tables, the dual-range slider) and do
+not override the current spec.
 
 ## What the owner asked for (2026-10-23)
 

@@ -2,9 +2,9 @@
 
 Developer-facing behavior spec for the `mirror-link` app: a calibrated L/C/R triple
 whose two fovea mirrors trace a fast periodic SCAN PATTERN — Ring, Snake, or Sawtooth around a
-hand-aimed center. The pattern runs on the MCU as an uploaded trajectory whose markers
-trigger both fovea exposures at exact phases, the trigger pulse being the exposure
-window. A free-running blinking source (known blink frequency) then renders as a dashed
+hand-aimed center. The host streams each eye's scan to the controller as a kernel
+program, and repeating exposure requests trigger both fovea exposures at exact phases,
+the trigger pulse being the exposure window. A free-running blinking source (known blink frequency) then renders as a dashed
 stroke along the exposed stretch of the path in every fovea frame — the on/off pattern
 along it IS the decoded signal. Manual-control's steering bench minus set-points, raster
 capture, split fovea, and the center-tile views. Distinct from the user manual. Code
@@ -46,7 +46,7 @@ and no programmatic angle mode.
 
 `A2V` per eye turns them into volts. At `offset = 0` this IS `followTarget`'s forward map
 (`@lib/vergence`) — the auto-vergence loop's output and the scan ride the SAME chain, which
-is why `scan_path` and every trajectory sample are the exact commanded path, never a
+is why `scan_path` and each scan program center are the exact commanded pose, never a
 linearization (§actuation). `mirror-link-vergence.test.ts` pins both facts. The pattern's
 center ray is `A0 + pan` — the same point the overlay geometry is
 projected from (§scan-patterns).
@@ -140,341 +140,160 @@ the canvas is empty and the caption says why (`idle` / `reading…`, §views).
 
 ## Scan patterns {#scan-patterns}
 
-Source: `scan.ts` (pure, Vue-free, unit-tested — `mirror-link-scan.test.ts`).
+Sources: `scan.ts` (profiles, windows, ranges) and `scan-program.ts` (profile →
+kernel program, exposure windows, drawn path). Both are pure and unit-tested
+(`mirror-link-scan.test.ts`, `mirror-link-scan-program.test.ts`).
 
-**One per-eye execution engine.** `scan_profiles.L` and `.R` are the canonical
-`ScanProfile` values, each containing mode, frequency, schedule phase, axis, amplitude,
-Ring ratio, inversion, control-delay overrides, Alternating, and exposure-window settings. Both eyes
-always use separate firmware trajectory lanes, including when their controls are linked.
-`scan_synced` controls how edits apply. Splitting clones the current shared settings.
-Relinking copies the last edited eye’s profile to both eyes.
-Legacy shared `scan_*` fields are migration/command aliases for Left (both while linked).
-Old preference documents migrate to linked controls by default.
+**Per-eye profiles.** `scan_profiles.L` and `.R` are the canonical `ScanProfile`
+values: mode, frequency, phase, axis, amplitude, Ring ratio, Sawtooth return,
+Snake geometry, Alternating and exposure windows. Each eye always runs its own scan.
+`scan_synced` only links edits. Splitting clones the shared settings, and relinking
+copies the last edited eye's profile to both. Legacy shared `scan_*` fields are
+command aliases for Left (both while linked). Old preference documents migrate to
+linked controls.
 
-Named frequency defaults to **50.00 Hz** per eye with a 1 Hz minimum. The Fourier control
-has a 0.50 Hz minimum. The maximum follows each fovea camera’s supported frame rate,
-limited by the timing range of the selected pattern. Both controls use the slower
-camera’s limit while linked. When only one linked camera has a known limit, the controls
-use that limit. When no relevant camera reports a usable limit, the controls fall back to
-100 Hz. The slider uses hundredths of a hertz and its largest setting keeps the executable
-whole-microsecond sweep or cycle within the camera limit. Right-click restores the default
-or the current maximum, whichever is lower. All profile options and the linked-control
-flag persist in `["mirror-link"]`.
-Scan engagement itself is never restored from disk.
+Frequency defaults to **50.00 Hz** per eye, with a 1 Hz minimum. The maximum follows
+each fovea camera's frame-rate limit and the pattern's timing range. Linked controls
+use the slower camera. With no usable limit, the maximum falls back to 100 Hz.
+Right-click restores the default or the maximum, whichever is lower. Profiles persist
+in `["mirror-link"]`, but scan engagement is never restored from disk.
 
-Every offset is radians in the WIDE angular frame, added to the center ray `A0 + pan`
-BEFORE `inverseTriangulate` (§targeting). Each eye applies its own profile around the
-shared aimed scene point; linked controls simply give both profiles identical values. `θ = scan_axis_deg` (normalized into (−180, 180]), `a =
-radians(scan_amp)`, `R(θ)` the counter-clockwise rotation (+x → +y), `T = 1/scan_hz` the
-base period: one Ring orbit or one Sawtooth sweep and reset.
+Every offset is in radians in the WIDE angular frame, around the center ray `A0 + pan`
+(§targeting). Here `θ = scan_axis_deg`, `a = radians(scan_amp)` and `T = 1/scan_hz`.
 
-- **Ring** (`scan_mode = "ellipse"`): one orbit takes
-  `T = round(1e6 / scan_hz)` µs. Each frame period `P = 2T` contains two
-  identical orbits, with a single nominal exposure of `T` at offset zero.
-  At normalized frame phase φ, the offset is `R(θ) · (a cos 4πφ, r · a sin 4πφ)`,
-  where `r = scan_ratio`. Ratio 1 is a circle and ratio 0 is a sinusoidal line.
-  Camera rate is `1e6/P` frames/s. The orbit-frequency ceiling accounts for
-  twice the supported camera frame rate and whole-microsecond timing.
-- **Sawtooth** (`scan_mode = "sawtooth"`): period `T` — so `scan_hz` IS the frame rate, one
-  forward sweep per period. `o = R(θ) · (s(φ), 0)` with `s` −a → +a linearly over the
-  forward sweep, then back to −a. Firmware 2.5+ uses a distinct terminal endpoint
-  at `t = P`, making the commanded reset instantaneous. Earlier firmware retains
-  the one-microsecond return (`Tf = T−1` µs), reported as `compilation.resetDurationUs=1`;
-  exact resets report 0. The hardware low-pass filter shapes the physical return.
-  The ratio is ignored; nothing is flipped (one sweep direction).
+**Pattern → kernel shape** (`eyeScanPlan`, `scanProgram`):
 
-- **Snake** (`scan_mode = "zigzag"`) is specific to MirrorLink. The host builds
-  alternating horizontal rows from top to bottom around the aimed center.
-  `zigzag_amp_x` and `zigzag_amp_y` are half-spans in degrees, initially 40%
-  of the corresponding intrinsic angular fields. Linked eyes use the smaller
-  field on each axis. A single row runs through the vertical center.
-  The return joins the last endpoint to the first, including the horizontal
-  component when the row count is odd.
+| Pattern | Kernel shape | Frame period | Exposure window | Valid fraction |
+| --- | --- | --- | --- | --- |
+| Ring (`ellipse`) | `ring {periodUs: T, ampRad: a, ratio, axisRad: θ}` | 2T (two orbits) | the first orbit | 0.5 |
+| Sawtooth (`sawtooth`) | `raster {rows: 1, rowUs: T − return, blankUs: 0, flybackUs: return, ampXRad: a, ampYRad: 0}` | T | `saw_window` fractions of the sweep | sweep / T |
+| Snake (`zigzag`) | `snake {rows, rowUs, blankUs, flybackUs, ampXRad, ampYRad}` | N × (D + B) + F | one per batch of rows | active rows / period |
 
-  For N = `zigzag_rows`, D = `zigzag_row_duration_us`,
-  B = `zigzag_row_blank_us`, and F = `zigzag_flyback_blank_us`, the stride is
-  S = D + B and `zigzag_period_us` derives from P = N × S + F. Row k starts
-  at k × S. Its active interval is [k × S, k × S + D), followed by B.
-  Flyback begins at N × S. The final transfer uses the combined B + F
-  interval. The emitter sets the horizontal sample count independently.
-  Defaults are N = 8, D = 14,000 µs, B = 2,000 µs, and F = 32,000 µs.
+- **Ring.** Ratio 1 is a circle, and ratio 0 is a sinusoidal line along the axis.
+  The camera runs at `1e6 / 2T` frames per second.
+- **Sawtooth.** There is one forward sweep per period, and the kernel plans the
+  flyback. `saw_return_us` (default 2,000 µs, range 100–50,000 µs, always shorter
+  than the period) is the time the planner may use for the return. A shorter return
+  gives a larger valid fraction but needs more slew. The planner refuses a return
+  the mirror cannot make (§refusals). The kernel raster takes no axis from JS, so
+  the Sawtooth sweeps along wide x only, and its axis dial is hidden.
+- **Snake** (`zigzag`). Alternating horizontal rows run from top to bottom around
+  the aimed center. `zigzag_amp_x` and `zigzag_amp_y` are half-spans in degrees,
+  initially 40 % of the intrinsic angular fields. For N = `zigzag_rows`,
+  D = `zigzag_row_duration_us`, B = `zigzag_row_blank_us` and
+  F = `zigzag_flyback_blank_us`, row k starts at k × (D + B). Defaults are N = 8,
+  D = 14,000 µs, B = 2,000 µs and F = 32,000 µs. The phase is
+  `(zigzag_row_phase + zigzag_phase / 2π) × (D + B)`. Profiles allow 1–256 rows and
+  periods up to 2 s. Legacy `zigzag_blank_us`/`zigzag_period_us` preferences
+  migrate to F and to a stride split ⅞ row and ⅛ blank.
 
-  The epoch shift in microseconds is
-  `(zigzag_row_phase + zigzag_phase / (2π)) * S`. The coarse dial wraps modulo N.
-  Fine phase wraps modulo 2π. The scheduler converts the shift to radians
-  over P. Switching back to a frequency-based mode preserves its separate phase.
+**Phase.** `scan_phase` (rad, `[0, 2π)`) offsets the eye's phase anchor, so the
+path and its exposures move together (§actuation).
 
-  Profiles support 1–256 rows. Explicit
-  intervals use integer microseconds and the full period is capped at 2 s.
-  Zero-duration blanks require connected endpoints. The compiled waveform
-  must fit the per-eye controller record budget and calibrated slew limits.
-  Camera checks use the shortest interval between exposure ends, including
-  wraparound, and compare the average trigger rate against the camera limit.
-  Unsupported cadences are rejected with the authored timing intact.
+**Invert brightness** (`output_invert`) swaps black and white in the displayed L/R
+raster only. It does not change geometry, camera pixels, capture data, decoding or
+overlays.
 
-  Legacy preferences used `zigzag_blank_us` for the terminal return. Migration
-  applies the historical period and return bounds, sets F to the old return,
-  rounds S = (old period − F) / N, and sets B = round(S / 8) and D = S − B.
-  Rounding can change the derived period. The last active sweep is shorter by B
-  than the previous final sweep when the stride is exact.
+**Amplitude default and range.** Each fovea's vertical FoV comes from its standalone
+intrinsic record, or else from the wide intrinsic and that eye's calibrated
+magnification. `fullSweepDeg = floor(0.9 × min(L.fov.y, R.fov.y) × 180/π)` and
+`scan_amp = fullSweepDeg / 2`. `scan_amp_max` is at least
+`ceil(2 × max(L.fov.y, R.fov.y) × 180/π)`, with a 2° floor. Without optical data, the
+default is 0.5° and the range is 2°. `scan_amp_manual` keeps automatic defaults apart
+from manual edits. Right-click restores `scan_amp_default`.
 
-`zigzagDefinition` supplies the Snake geometry, and `scanDefinition` supplies
-the full-period path and timing. `compileEyeScanWaveform` fits cubic Bézier
-segments in calibrated volts for each eye. The initial pieces follow row and
-turn boundaries, including the ramps in long transfers. The fit uses the
-calibrated positions at 0, ⅓, ⅔ and 1 of each piece, with local subdivision
-when independent voltage probes exceed 3 mV on a row or four DAC codes
-during a blank. The compiler checks each segment's voltage control hull and
-the endpoint and interior extrema of its slew, including the effect of
-quantizing controls to DAC codes. The firmware rounds each evaluated channel
-to a DAC code. Each eye has room for 2,048 records at two per segment, with
-positive durations and matching endpoints at every join and at wrap. Camera
-markers retain the authored timing. The voltage scope and saved
-`cubic_voltage_segments` describe the differential curve through the quantized
-controls before final output rounding.
+**Drawn geometry.** `planPath` samples each eye's program offsets (48 points). They
+are projected through the exact pose chain into `scan_path` (volts per eye, for display
+only) and, through `A2P.C` of the center ray, into `scan_path_px`. `planWindowPaths`
+gives the exposed stretch of each window (`scan_window_px`). `scan_center_px` is
+`A2P.C(A0 + pan)`. `scan_path_closed` is true for a nondegenerate Ring. Geometry is
+republished when aiming, vergence, profiles, windows or activation change, and never
+per tick.
 
-Sawtooth tables cover the forward ramp and its terminal endpoint or legacy
-one-tick return. Ring retains two orbit repetitions on the frame time axis.
-
-**Phase.** `scan_phase` (rad, `[0, 2π)`, default 0) delays the mirror pattern and
-exposure triggers TOGETHER. Sample and marker offsets never move relative to each other;
-exposed path segments stay unchanged. A fresh Start establishes
-one common phase-zero reference at `hostNowNs() + 50 ms`; the actual epoch is the first cycle at or
-after the safe lead time congruent to `reference + round(φ/2π · P)` modulo `P`.
-Live phase edits stop/close/reopen the schedule with that epoch while cameras remain armed.
-Each eye keeps its own period and phase against this common reference. The reference survives
-phase, frequency, mode and geometry restarts (and follows controller
-clock rebases); Stop/new Start resets it. Returning phase to zero restores the original
-cycle phase against the saved reference. No external LED edge is
-available in this protocol: this is a manual schedule offset, not external phase locking.
-
-**Reverse and remembered settings.** **Reverse** adds 180° to `scan_axis_deg` for a named
-pattern and wraps the result into (−180, 180]. For Fourier scans it rotates the DC and
-harmonic vectors by 180° around the aimed center. Legacy `scan_invert` negates generated
-angular offsets before triangulation and calibration, and the compass displays the resulting
-effective axis. Each trajectory table retains its legacy inversion flag for triangle frame
-direction, including retired tables' late pushes. `scan_mode`, the axis, legacy inversion,
-preview gain, per-mode scan gains, `output_invert` and manual amplitude overrides persist in the
-`["mirror-link"]` store document; scan/vergence engagement never auto-resumes from disk.
-**Invert brightness** (`output_invert`, default false) independently swaps black and white
-in the displayed L/R raster after rectification and any Alternating processing. It does not alter
-geometry, camera pixels, capture/recording data, ring decoding or overlays. Projection
-windows snapshot this presentation hint when opened or dragged, like their title and theme.
-Sawtooth uses `R(θ + 90°)` so axis zero sweeps top-to-bottom (+angular y projects down).
-The scan compass uses the same convention.
-
-**Amplitude default and range.** Resolve each fovea's vertical FoV independently:
-prefer its valid standalone intrinsic record. If absent, use the wide intrinsic
-and that eye's calibrated optical magnification (or a valid stored optical zoom
-override), through the same `deriveFoveaIntrinsics` model at neutral aim. For a
-view height `H` and derived vertical focal `fy`, `fov.y = 2 atan(H / (2 fy))`.
-Neither the target, steering pose, vergence, emitter distance nor the legacy
-marker-distance-dependent scale enters this calculation. An unmeasured zoom is
-not silently treated as 1. Direct intrinsic records describe their calibrated
-sensor frame; legacy records have no ROI/binning origins to infer.
-
-`fullSweepDeg = floor(0.9 × min(L.fov.y, R.fov.y) × 180/π)` and
-`scan_amp = fullSweepDeg / 2`: amplitude remains half the total sweep (ellipse
-radius). `scan_amp_max` is at least `ceil(2 × max(L.fov.y, R.fov.y) × 180/π)`,
-retaining the legacy 2° floor and remembered amplitudes; existing controller
-voltage clamps remain in force. Missing calibrated optical data retains the
-0.5° default and 2° range fallback.
-
-The default initializes both eye amplitudes only while no manual override
-exists; redraws and range updates never reset authored profiles. Saved canonical
-profiles take precedence over a stale legacy scalar amplitude. The internal
-`scan_amp_manual` preference distinguishes new automatic defaults from manual
-edits, so automatic defaults recompute across activations and app sessions.
-Legacy canonical profiles without that provenance retain their explicit values.
-Frequency-only profile edits leave automatic amplitude provenance unchanged;
-an actual amplitude edit in either eye is remembered. Right-click amplitude
-restores `scan_amp_default`.
-
-**Drawn geometry.** `profilePath` uses `patternPath` for named presets and gives `SCAN_PATH_SAMPLES` (48) points for drawing: the
-Ring as a closed loop, a ratio-0 Ring and Sawtooth as the open
-segment −a → +a along the axis. Through the exact chain they become `scan_path` (volts per eye, clamped to
-the controller envelope like every commanded pose) and, projected with `A2P.C` of the
-center ray, `scan_path_px`. `profileWindowPaths` gives the EXPOSED stretch per marker
-(`scan_window_px`, one polyline each, sampled at the path's density at the markers' own
-pattern-relative times, unaffected by schedule phase — the APPLIED windows:
-in the Timed fallback the equal, slope-clamped pulses of §exposure-windows, republished
-on their own whenever the applied exposure moves: arm, retime, disarm).
-`scan_center_px = A2P.C(A0 + pan)` is the path's center.
-`scan_path_closed` says whether the renderer closes `scan_path` / `scan_path_px`:
-closed for nondegenerate ellipses and custom Fourier paths, open for line presets.
-Path, closing rule, windows and center go out in one telemetry patch. Uncalibrated
-(no wide undistort), the px fields are empty / `{0,0}`; `scan_path` and its closing
-rule remain available. Geometry is republished on inputs that move or reshape the
-pattern, including aiming, vergence, per-eye profiles, windows and activation,
-and never per tick.
-
-**Direction.** The scan compass edits `scan_axis_deg` in the selected eye profile,
-normalized to (−180, 180]. Synced edits apply to both eyes. Wide-view drags place
-the shared target and finish with automatic vergence while idle.
-
-**Sanitizing.** Pattern keys are normalized by their watches and the result written
-back (`scan_amp` to [0, `scan_amp_max`] — non-finite → 0, `scan_ratio` to [0, 1],
-`scan_axis_deg` normalized, `scan_phase` wrapped into `[0, 2π)` — non-finite → 0, every window through
-`clampWindow`, a `scan_mode` outside `SCAN_MODES` (ellipse | zigzag | sawtooth) →
-`ellipse`, including retired Triangle presets), so the drawer never shows a value the scan does not run. Windows compare with
-a float tolerance (`sameWindowValue`, 1e-9 per end), so a clamp's ULP nudge
-(§exposure-windows) is never written back as a "change".
+**Sanitizing.** Pattern keys are normalized by their watches and written back:
+`scan_amp` to [0, `scan_amp_max`], `scan_ratio` to [0, 1], the axis to (−180, 180],
+`scan_phase` into `[0, 2π)`, `saw_return_us` into its range and every window through
+`clampWindow` (`0 ≤ w0 < w1 ≤ 1`, `w1 − w0 ≥ 0.005`). A mode outside
+`ellipse | zigzag | sawtooth` becomes `ellipse`, including retired Triangle and Fourier
+profiles.
 
 ## Scan lifecycle {#lifecycle}
 
-`IndependentScanRun` is the only MirrorLink run engine. Start requires a calibrated,
-leased camera triple and a bound controller with firmware **2.3.0 or newer**
-(`v23Capable`) and a calibrated controller clock. Refusal touches no camera.
+Start requires a calibrated, leased camera triple, a bound controller and the
+session's motion lease (§actuation). A refused Start touches no camera.
 
-Start snapshots and arms each camera independently, builds one eye-only table per role,
-and uploads both before either START. The two STARTs share one phase-zero reference;
-each eye's epoch is the first safe cycle congruent to its own schedule phase and period.
-Linked identical profiles therefore start aligned, without a different execution mode.
-A window edit made during camera reconfiguration is reconciled before the table starts:
-the Timed camera pulse must agree with the profile used to build that table.
+Start snapshots and arms each camera (§exposure-windows). It then sets
+`referenceNs = hostNow + 30 ms` and issues each eye's `lease.scan(eye, program,
+{phaseAnchorNs})` and that eye's repeating exposures. Both eyes share the reference,
+so linked identical profiles start aligned.
 
-All scan operations run on the existing FIFO. Live geometry changes coalesce at 10 Hz.
-An edit restarts only the changed lane: STOP that clock, drain the old exposure while
-retaining its originating table's frame listener, close the old table, re-arm that eye,
-then upload/start against the original phase reference. The unchanged eye's clock,
-camera timing and gain are not reconfigured. This path does not use atomic table swaps.
-Edits made during a pending Start are reconciled at commit.
+A parameter change is another `scan` call for the changed eye, throttled to one per
+100 ms (the latest edit wins), with the same reference. The eye's exposures are
+cancelled and reissued on the new period. The scan never stops for an edit, and the
+other eye is untouched.
 
-Full Stop issues **both STOPs before awaiting either exposure drain**. Marker listeners,
-flip metadata and controller DAC ownership remain live through both drains
-(`max marker pulse + 5 ms strobe margin + 50 ms host slack`). Only then are both tables
-closed and the cameras' pre-scan timing restored. Failures in one STOP, drain or close
-never skip cleanup of the other eye or the camera/preview-gain restore.
-A queued cancellation or teardown prevents later STARTs.
+### Refusals {#refusals}
 
-Unexpected lane termination stops the whole run and latches `scan_blocked_kind = stopped`;
-a failed Start latches `refused`. A lapsed controller clock is reported while the MCU
-continues its existing schedule; an edit requiring restart stops until calibration recovers.
-`scan_eyes.L/R` publishes each running profile's applied timing and own mismatch reasons.
-The legacy `scan` readout uses Left's pattern timing with both cameras' applied values and
-combined mismatch reasons. All running readouts clear on Stop.
+A refusal from rest (Start) throws with a planner fault code
+and latches `scan_blocked_kind = refused`. A refusal while running keeps the previous
+program, because the kernel never leaves a running path for one it cannot plan. An
+asynchronous plan fault (`onFault`, kind `plan`) within 500 ms of an edit restores the
+previous program. Both publish `scan_refused[eye] = {fault, keys}`, where `keys` are the
+shape keys edited since the accepted program. With no edited keys, Range marks the
+amplitude keys, Shape marks every shape key, and other faults mark the timing keys. The
+next accepted program clears it.
+
+Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
+Failures in one eye never skip cleanup of the other eye or the camera restore. Losing
+the lease or the controller stops the run and latches `scan_blocked_kind = stopped`.
+`scan_eyes.L/R` publishes each running eye's applied timing. All running readouts
+clear on Stop.
 
 ## Exposure windows {#exposure-windows}
 
-Source: `scan.ts` (windows → markers) + `exposure.ts` (camera timing; pure over a
-`Camera`-shaped seam, unit-tested with a fake — `mirror-link-exposure.test.ts`).
+Sources: `scan-program.ts` (windows) and `exposure.ts` (camera timing, unit-tested with
+a fake camera in `mirror-link-exposure.test.ts`).
 
-**Nominal windows.** Ring exposes exactly one orbit. Snake exposes adjacent
-rows in groups of `zigzag_batch_rows`, with zero selecting all rows together.
-A group of m rows starting at k has a marker at k × S with width m × S − B.
-Each group includes its internal turns, and ends before its trailing blank.
-The controller supports up to 256 markers per period. In TriggerWidth
-mode, the actual gate for batched exposures can extend into the dark
-turns. Each edge extends by `min(delay, max(0, floor((B − 300 µs) / 2)))`.
-The camera still requires at least 120 µs to release the trigger. This leaves the trigger spacing
-and the mirror waveform unchanged. The final group can
-be shorter in TriggerWidth mode. Timed mode requires equal groups.
+**Windows.** Ring exposes the first orbit of its 2T frame. Sawtooth exposes
+`saw_window` fractions of the sweep. Snake exposes rows in groups of
+`zigzag_batch_rows`, where zero means all rows together. A group of m rows starting at
+row k opens at k × (D + B) and lasts m × (D + B) − B. Each window is one repeating
+exposure request:
+`{cameras: [eye], pulseUs, atNs: next slot of anchor + offset at or after now + 10 ms,
+everyUs: period}`. The controller fires a slot only while that eye is on its path, so
+a replan never exposes a frame on the transition.
 
-For TriggerWidth, the batch control uses the lower of the available
-free-running maximum and the positive frame-rate readback after arming.
-The shortest interval between exposure ends must cover one camera period.
-With a 7,584 µs row stride and 123.22 Hz readback the minimum is two
-rows. A one-row tail also fails this check.
+**Raster stack.** Snake with batches (or with ambient removal) binds a native
+`raster-stack` pipe per eye. It joins the latest exposure of each batch into one
+preview frame. The brick infers each frame's batch from its timestamp cadence
+(`RasterCadence`), and any stamp off the cadence (a drop, or a phase-anchor move)
+restarts the stack from that frame. Above eight batches the preview keeps the strongest
+horizontal band of each frame. For unequal batches, ambient is estimated from the
+second-lowest of four startup samples. `zigzag_ambient` (default true) subtracts a
+morphological background (one exposure) or the exposure-scaled per-pixel minimum (2–8
+exposures). Adjacent pairs combine their background-subtracted signals, and the residual
+attenuation across each join is gain-corrected from 40-pixel crossing groups. This
+affects only the preview, and recorded data is never cropped.
 
-Above eight exposures the preview locates the strongest horizontal band
-of each frame and retains that strip with optical margins. A signed 32-bit
-rolling sum removes the old strip and both neighboring seam corrections
-before adding its replacement. The sum stays reversible until final display
-clipping. For unequal batches the second lowest of four startup samples
-estimates ambient in full-exposure units, rejecting one short exposure.
-Once flyback identifies the short tail, the preview scales the background to
-its shutter width before subtraction. This optimization assumes a single
-emitter and does not crop recorded data.
+Sawtooth with **Alternating** binds a native `alternating` pipe per eye with
+`periodNs` equal to the scan period.
 
-Snake uses a sliding window of the latest exposures and resets the assembly
-when the frame cadence breaks. The preview accepts optical phase adjustments
-only across flyback, based on the time remaining after the last shutter pulse.
-This works even when a short last batch makes the wrap interval shorter than
-an ordinary batch. Lock corrections belong to the running controller lane and
-reset on restart, even when the compiled waveform is reused. The detector
-requires two consecutive samples to establish flyback. Capture metadata
-reports `applied_trim_ns` for the last observed controller cycle. A correction
-acknowledged in that cycle first affects exposures in the following cycle.
+**Camera timing.** Cameras take the window as `ExposureMode = TriggerWidth`, so the
+trigger pulse is the exposure. For each fovea, on the lease's safe path:
 
-`zigzag_ambient` defaults to true. For one
-exposure, a 9×9 morphological opening estimates the background and isolates
-compact spots. With two through eight exposures, ambient estimation uses the per-pixel
-minimum after accounting for relative exposure. For two batches a 9×9
-opening removes the narrow shared ridge from that estimate. Each adjacent
-pair contributes the sum of its background-subtracted signals. With
-enhancement off, the brighter original value plus the smaller corrected
-contribution retains one background. Take the maximum across pairs per
-channel, saturating to 8 bits. Order the rolling window by physical batch
-when cadence resolves the flyback, including the oldest/newest boundary.
-With indistinguishable equal exposures, evaluate all circular neighbors.
-During warmup or ambiguous unequal exposures use the maximum, applying
-spatial enhancement only for a complete stack with enhancement enabled.
-The preview estimates residual attenuation across an exposure join. It
-locates the crossover between neighboring green signals in 40-pixel groups,
-fits a line to the subpixel crossings and rejects outliers. It compares
-the join to its shoulders 6–10 pixels away and takes the median ratio
-across groups. A common gain up to 2× applies to the pair’s signal across
-RGB, interpolated along the fitted line. At least four usable crossings
-and a measured central deficit are required. A very narrow band may lack
-usable shoulders. The rolling sum retires the correction with its pair.
-This affects only the preview. The original camera exposures are unchanged.
+1. `snapshotTiming` reads frame-rate enable and rate, auto exposure, exposure, and the
+   `ExposureMode` / `TriggerActivation` / `TriggerOverlap` nodes.
+2. `enableHardwareTrigger(lease)` sets Line3 as the trigger and Line2 as the
+   ExposureActive strobe (`LineInverter = true`).
+3. `applyTriggeredTiming` turns auto exposure and the frame-rate limit off, then sets
+   `TriggerWidth` with `LevelHigh`. If the model refuses, it falls back to Timed with
+   `RisingEdge` and `exposure` set to the first window's pulse. With neither mode, Start
+   is refused. `TriggerOverlap = ReadOut` is set where the node exists.
 
-Sawtooth stores its
-editable nominal window as `saw_window`, measured as a fraction of the actual
-forward sweep. Authored Fourier paths retain `scan_window` as a fraction of
-their own period. Fractional windows are clamped to
-`0 ≤ w0 < w1 ≤ 0.95` and `w1 − w0 ≥ 0.005`. Markers use whole-microsecond
-rounded edges.
-
-**Control delay.** The nullable profile fields `snake_control_delay_us` and
-`saw_control_delay_us` resolve separately from `telemetry.scan_control_delay_us`.
-The default comes from `app/lib/mirror-timing.ts`: 5350 µs on the matching Duo
-controller and fovea pair at 120 Hz LPF, otherwise 0 µs. The resolved delay
-shifts the trigger within the pattern period while preserving pulse width.
-The nominal window stays anchored on the scope and is independent of the
-delay. Schedule phase shifts the trajectory and trigger epoch together.
-
-**Camera timing.** Cameras take the window as `ExposureMode = TriggerWidth`: the trigger
-pulse IS the exposure, so no exposure is written
-per frame. Per fovea, on the lease's safe path, the per-camera config docs untouched:
-
-1. `snapshotTiming` (reads only, before the trigger write — `arv_camera_set_trigger`
-   resets TriggerActivation): `frame_rate_enable`, `frame_rate`, `exposure_auto`,
-   `exposure`, and the `ExposureMode` / `TriggerActivation` / `TriggerOverlap` nodes (null
-   when the model lacks one — the restore then skips it).
-2. `enableHardwareTrigger(lease)` (TriggerSource Line3, strobe on Line2 as ExposureActive
-   with the branch's measured `LineInverter = true`; `camera-trigger.ts`). A failed
-   `LineInverter` write is reported as a warning, not a refusal.
-3. `applyTriggeredTiming(cam, { pulseUs, preferTriggerWidth })`: `exposure_auto = Off`,
-   frame-rate enable OFF (the trigger paces the frames; with the limit off the exposure
-   ceiling only widens), then `TriggerWidth` + `TriggerActivation = LevelHigh` — or the
-   **Timed fallback** when the model refuses either: `ExposureMode = Timed`,
-   `TriggerActivation = RisingEdge`, `exposure = clamp(pulse of marker 0,
-   exposure_range)` (min and max, read at the write). Neither mode → throws (refused).
-   Either mode then sets `TriggerOverlap = ReadOut` where the model has the node (skipped
-   silently otherwise, and a refused entry is not a failure): the next trigger may start an
-   exposure while the previous frame is still being read out, so the sensor needs its
-   readout time only between exposure ENDS.
-
-Exposure mode is **per eye**. A Timed-only camera does not force its partner into Timed.
-Its table uses that eye's applied, clamped marker-0 exposure for all its markers, keeping
-pulses inside their slope and reporting unequal windows, clamp or overrun mismatches.
-TriggerWidth cameras retain each marker's own requested pulse.
-
-Each camera's limits are read after applying triggered timing. Frequency is checked
-against that eye's maximum frame rate. The minimum circular spacing between exposure
-**ends** is checked against that eye's sensor readout time (or the frame-rate fallback).
-One camera's readout time never constrains the other camera's independent lane.
-Triangle flip tolerance is also computed from that eye's own period and marker edges.
-Mismatch reasons remain visible per eye while the requested scan runs.
-
-Exposure delay moves only trigger edges, wrapping offsets through the table without
-shortening pulses. Schedule phase moves mirror and exposure epochs together. Neither
-changes a marker's rising/falling identity: anchors use the mode, inversion and marker
-metadata retained with the table that produced the push, even during an old exposure's
-completion drain. Stop restores the saved timing through the leased reconfiguration path
-before clearing triggers. Blackfly S rejects disabling triggers in TriggerWidth mode.
-The override never changes camera configuration documents.
+Exposure mode is per eye. A Timed camera does not force its partner into Timed. Each
+camera's frame-rate limit is checked after arming against its eye's frame rate, and
+Start is refused below the minimum scan frequency. Stop restores the saved timing
+before clearing triggers. The override never changes camera configuration documents.
 
 ## Gain override {#gain}
 
@@ -482,8 +301,8 @@ Source: `gain.ts` (pure over a `Camera`-shaped seam, unit-tested with a fake).
 
 Gain values remain shared **per pattern**, rather than per eye. `preview_gain` drives both
 foveas while idle/targeting; `scan_gains` holds per-pattern values. Each
-running eye applies its own active pattern's entry before its trajectory START. Different
-patterns can therefore use different gains. An edit to one lane reconfigures only that
+running eye applies its own active pattern's entry before its scan starts. Different
+patterns can therefore use different gains. An edit to one eye reconfigures only that
 camera; an explicit shared pattern-gain edit applies to the eyes using that pattern. Every stop,
 abort or failed start restores preview gain. Editing an inactive profile never changes the
 camera currently in use. `gain` remains a compatibility alias for the effective profile.
@@ -546,8 +365,8 @@ with insufficient optical evidence returns an unresolved result.
 An already enabled decoder starts at the newest available input when it opens
 a pipe. Later enable or profile changes fence at the head of the input pipe
 and clear queued work for the prior generation. The host rejects results and debug frames with obsolete
-revisions or modes. Rebinding an eye invalidates only its generation. A triangle
-flip-source change rebinds only the affected eye. A global rectification swap
+revisions or modes. Rebinding an eye invalidates only its generation. A scan-pipe
+change rebinds only the affected eye. A global rectification swap
 drains both consumers before retiring their sources. Per-eye disposal releases
 the workers, row, pipe connection and readout. Checker retains its per-eye
 latest-frame pump and single result credit.
@@ -595,8 +414,10 @@ holds one frozen snapshot. Its passive window can retrieve it while
 MirrorLink remains open, including after a scan stops.
 
 The matched-height camera and decoder panels appear above the eye’s read-only
-scan scope. The scope uses frozen scan metadata, including the applied
-voltage trace and exposure markers from the confirmed scan. Native inspectors
+scan scope. The scope uses the frozen scan record (`FrozenDecoderScan`:
+profile, scope in degrees, exposure, kernel program and provenance applied at
+freeze), so it shows the angular offset path and exposure windows of the
+confirmed scan. Native inspectors
 open at a width sized to their contents and the display work area. Resizing
 the width scales both panels together and updates the minimum height from the
 instrument row. Vertical resizing preserves panel size. Scrolling reveals the
@@ -764,7 +585,7 @@ dimensions, with room for its readouts. The pads anchor the outer edges and
 the controls share the middle. At narrow widths the middle controls move
 below the pads. The Controls drawer reserves scroll space below the workspace.
 
-The L/R main views bind, at pipe rate, `flipPipes[side] ?? rectifyPipes[side] ??
+The L/R main views bind, at pipe rate, `scanPipes[side] ?? rectifyPipes[side] ??
 nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
 
 - **Rectify** (`state.rectify`, default ON). While the triple is leased AND calibrated
@@ -782,10 +603,10 @@ nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
   disengage) re-pushes; an H equal to the last one pushed is skipped (a pattern-shape edit
   pushes nothing). The `rectify` watch builds / retires live on the scan op chain
   (idempotent, a no-op without a triple; activation builds from the state). A toggle takes
-  the fovea consumers off first (ring reader, flip bricks), swaps the pipes, then re-attaches
+  the fovea consumers off first (ring reader, scan pipes), swaps the pipes, then re-attaches
   them to the new source; OFF is consumers-first: `rectifyPipes` → null, the reader and the
-  flips let go, then the pipes retire. A failed flip rebuild there stops a running scan
-  (`flip pipe rebuild failed: …`).
+  scan pipes let go, then the pipes retire. A failed scan-pipe rebuild there stops a running
+  scan (`scan pipe rebuild failed: …`).
 - **Alternating.** When enabled on Sawtooth, each eye's view binds the
   signed-contrast stream derived from its rectified or converted input.
 - **Raw** convert otherwise (rectify off, uncalibrated).
@@ -814,10 +635,10 @@ stereo/composite/heatmap bricks. Overlays on the center view, all in wide px:
 
 - the target dot at `telemetry.target` (center theme color),
 - the scan PATH — `telemetry.scan_path_px` as one SVG path, CLOSED iff
-  `telemetry.scan_path_closed` (closed for a Ring with `scan_ratio > 0`, Snake, or a custom Fourier path) — the flag is published WITH the path, so the renderer never pairs an old
+  `telemetry.scan_path_closed` (closed for a Ring with `scan_ratio > 0`) — the flag is published WITH the path, so the renderer never pairs an old
   path with a new mode's rule and never derives it from `state` — dashed and faint
   while idle (a preview), solid while active; on top of it each `telemetry.scan_window_px`
-  polyline (one per marker: the EXPOSED stretch) at twice the stroke and full opacity,
+  polyline (one per exposure window: the EXPOSED stretch) at twice the stroke and full opacity,
   dashed with the path while idle. Empty uncalibrated, nothing drawn,
 - per-eye markers at `L_PX`/`R_PX`, projected from the CENTER pose (`A2P.C ∘ V2A` of the
   offset-free volts, shift included), not the instantaneous scan pose — they show where
@@ -827,7 +648,7 @@ The position pads draw the scan path with a stable center marker. `telemetry.vol
 the commanded pose while idle and the path's CENTER while scanning (sampling the path at
 the 30 Hz telemetry throttle reads as random flicker, not motion), and
 `telemetry.scan_path = { L, R }` carries the commanded path in VOLT space —
-`SCAN_PATH_SAMPLES` points per eye through the trajectory's own chain (offset →
+`SCAN_PATH_SAMPLES` points per eye through the scan's own pose chain (offset →
 `inverseTriangulate` + shift → `A2V`), which the renderer closes into a loop iff
 `telemetry.scan_path_closed` (the center view's rule), drawn with `Line2D` (faint idle,
 solid while active). It is republished on
@@ -843,12 +664,13 @@ resize it; label tracks `telemetry.scan`; disabled until `ready`, dimmed in plac
 start/stop round-trip is in flight; solid `--accent` fill idle, solid `--danger` while
 scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
 a compact status span — `mode · hz · period · windows` while active (the period is the
-TRAJECTORY period, T or 2T; each `ScanTelemetry.windows` entry as `start–end` ms within
-it, joined by `+`; a trailing `· timed` on the `Timed` exposure fallback), `idle` /
+frame period, T or 2T; each `ScanTelemetry.windows` entry as `start–end` ms within
+it, joined by `+`, then the valid fraction in %; a trailing `· timed` on the `Timed`
+exposure fallback), `idle` /
 `idle — refused` (`scan_blocked_kind` `refused`) / `idle — stopped` (`stopped`, §lifecycle)
 otherwise. Warn-toned on `mismatch`, on a run whose
-`perf.trajectory.pushes` show failures and no OK push, on `perf.trajectory.stalled` (no
-OK push for two periods — a trigger that stops answering mid-run, after good exposures;
+`perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
+OK record for two periods — a trigger that stops answering mid-run, after good exposures;
 the `title` then says no exposure has completed for two scan periods — or, for a run with no OK push at all, that none has completed this run), or on a refusal or a stop. The `title`
 carries, on a mismatch, the NEUTRAL lead-in "Exposure mismatch — " (not every reason is a
 camera limit) followed by
@@ -858,14 +680,11 @@ fallback note and the applied per-eye exposure — `exposure = trigger pulse` (t
 length) on a TriggerWidth eye (the scan's `exposure_mode`, or a mixed rig's eye whose
 `exposure_us` is the TriggerWidth 0), the applied ms on a Timed one — and the `max frame
 rate` per eye (the camera's readback limit); then, while stalled, the stall
-sentence; then the `perf.trajectory` bookkeeping (pushes ok / timeout / busy / other, last lateness, and in
-triangle mode flipped / unmatched / `skew_us` per eye — "—" for an eye whose `flipped`
-count is 0, so a never-matched eye does not read as a perfect 0 µs — and
-`flip_tolerance_us`) — or, idle, what Start would run (its period from
-`scanDefinition(profile).periodUs`, then rounded — never from the rounded
+sentence; then the `perf.motion` bookkeeping (exposures ok / late / missed / other, last lateness) — or, idle, what Start would run (its period from
+`eyeScanPlan(profile).periodUs`, then rounded — never from the rounded
 readout), or the blocked reason followed by "Press Start to re-check." (the block is
 latched, §lifecycle) — the suffix is skipped when the reason already says how to recover
-(contains "press Start": the lapsed-clock stop). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
+(contains "press Start"). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
 `<label>`/ConfigEntry: a label would forward a status-span click to the button and
 toggle the hardware override; the button's own explanation rides the ROW's `title`
 (a disabled button suppresses hover). The drawer carries FOUR columns (nested
@@ -886,13 +705,12 @@ Status row. Scan Gain follows the selected mode; Preview Gain applies during ali
 strips are NOT in the drawer — they live under the center tile.
 
 The Scan Pattern pane edits the selected eye’s profile. The session applies changes to
-the corresponding trajectory (§actuation). **Frequency** shows two decimal places and
+the corresponding eye's scan (§actuation). **Frequency** shows two decimal places and
 uses 0.10 Hz steps, or 0.01 Hz with ⌘/Ctrl. **Schedule phase** is a circular `ScanDial`
 with zero at twelve o’clock, increasing clockwise. Its readout shows radians to three
 decimal places. Arrow keys adjust by 0.01 rad, or 0.001 rad with ⌘/Ctrl. Home and
 right-click reset to zero.
-Each eye's segmented selector offers **Ring | Snake | Sawtooth**. Selecting a
-named mode clears the custom Fourier path. Edits mirror to the other eye while
+Each eye's segmented selector offers **Ring | Snake | Sawtooth**. Edits mirror to the other eye while
 linked. Ring shows orbit frequency, camera FPS, and a fixed exposure of one
 orbit. Snake shows its derived **Frame period**, **Rows**,
 three duration sliders with adjacent numeric inputs, X/Y amplitude, and
@@ -901,8 +719,11 @@ and displays the effective exposure count. **Ambient enhancement** controls
 background suppression. Sawtooth's scope supports resizing or translating the nominal forward
 window within the sweep: ←/→ steps by 0.1% of the period (1% with Shift).
 Its commanded voltage trace and the applied timing remain available alongside
-the nominal window. Snake and Sawtooth expose a **Control delay** slider with an adjacent numeric input and a
-**Calibrated** reset that writes null for the selected mode.
+the nominal window. Sawtooth shows a **Return** slider
+(`saw_return_us`) in the Ratio slot, and its axis dial is hidden (the sweep runs along
+x). The timing row ends with the valid fraction in % (`title` "Valid window"). A refused
+program outlines the causing controls in `--danger`, and their `title` is the fault
+name (§refusals).
 
 **Alternating.** The boolean `alternating` defaults to false and applies only to
 named Sawtooth scans. A per-eye native stream computes signed contrast from
@@ -947,125 +768,42 @@ hover tooltips only.
 
 ## Actuation {#actuation}
 
-MirrorLink uses two independent MCU trajectory lanes (`CMD_TRAJECTORY`, protocol 2.3.0).
-`compileEyeScanWaveform` compiles each profile through the exact angular-offset →
-triangulation + shift → calibration → voltage clamp chain via `compilePeriodic`.
-`assembleEyeScan` attaches exposure timing and marker identity to the cached waveform. Left tables set `leftOnly`; Right tables set
-`rightOnly`. Each marker addresses only its originating camera. The firmware clocks each
-lane independently and permits simultaneous captures only for disjoint camera masks.
+MirrorLink holds one motion lease from activation to teardown:
+`motionNode().acquire("mirror-link", {from: win/mirror-link/pid})`. The lease is
+released on every exit path. Activation loads the triple's motion calibration into
+the lease (`loadMotionCalibration` → `setCalibration`), and every exposure record
+carries that calibration id.
 
-The controller node admits two disjoint eye owners and rejects overlapping or full-pair
-owners while either eye is leased. Idle position inputs stay held while any lane runs.
-`stop(true)` retains that ownership until close, so a completed STOP cannot steer mirrors
-to the idle pose during the final exposure drain. The input resumes only after all held
-lanes close. Disconnect detaches both handles; no automatic re-upload occurs.
+**Idle.** `aim()` calls `lease.follow("both", {angles: A0 + pan, distanceMm})`, with
+vergence as distance. It sends an explicit angle pair instead when per-eye pads or
+`v_shift` are set. Aiming re-runs on every steer, vergence or pad change and when the
+bound controller changes. Nothing is paced from JS. The PosPads show `A2V` of the
+commanded angles for display only, over the controller's `differentialVolts` range
+(`useMirrorVoltRange`).
 
-Geometry edits use the lane restart lifecycle above, preserving the common reference and
-leaving the other lane's clock and camera untouched. Old exposure pushes remain routed to
-the old built profile until its completion grace ends; no current drawer value is used to
-reinterpret them. `perf.trajectory` retains aggregate push, flip, lateness and stall counters;
-`scan_eyes` carries the independently applied timing/readout details.
+**Scanning.** Each eye runs `lease.scan(eye, {shape, center: {angles}}, {phaseAnchorNs})`.
+The center is that eye's own angles for the aimed ray. The kernel plans the path, its
+flyback and transitions, and refuses what the mirror cannot do (§refusals). The anchor
+is `reference + phaseUs × 1000 + lockOffsetNs`. Optical lock changes only
+`lockOffsetNs`, so the path and its exposures move together.
 
-The firmware's legacy combined-camera trajectory and atomic-replacement protocol remain
-available to other clients. MirrorLink does not select them as a synchronized alternative.
-The original single-table/atomic-swap implementation notes in the design brief are
-historical, rather than the current MirrorLink state machine.
+**Telemetry.** `perf.motion = {running, exposures: {ok, late, missed, other},
+lateness_us, stalled}` counts `lease.onExposure` records (Cancelled is ignored).
+When no OK record arrives for two periods, the session warns once per run.
+`scan_eyes[eye].valid_fraction` is the share of the period inside exposure windows. It
+is computed from the program the app sends, because the planner does not yet return
+its realized timings.
 
-## Legacy Triangle flip {#triangle-flip}
+### Optical lock {#optical-lock}
 
-Triangle is retired as a named operator preset. This section describes the
-legacy execution path retained internally.
-
-The triangle can expose one frame per sweep. Falling-sweep frames are vertically flipped
-before the L/R views and ring reader see them. `markerFlipped(mode, P, marker, invert)`
-uses the marker’s sweep identity, with a midpoint fallback for legacy markers. Legacy
-`scan_invert` swaps the direction flags. These flags follow the sweep across schedule phase
-changes and axis rotations. Each table's flag
-is retained for late pushes during its completion drain. Both the anchors and `flipEdges` (hence the
-tolerance) use it. The sawtooth sweeps one way only and builds no flip bricks at all. The vertical flip is what was asked for, and
-it stays. For the record: the geometrically exact reversal of a falling sweep is a
-reflection across the line PERPENDICULAR to the scan axis through the center (it maps the
-+a end onto the −a end and leaves the cross-axis alone); the vertical flip equals it only
-for a VERTICAL scan axis (θ = ±90°). At any other axis the flipped falling frame is a
-mirror image of the rising one about a different line — a later refinement, not this
-change.
-
-**Bricks.** While the triangle scan runs on a leased triple the session builds ONE native
-`FlipStream` for each eye whose own active profile is triangular ([core-streams §flip-stream](../orchestration/core-streams.md#flip-stream)) through
-`createFlipPipe(flipSeam, source, sourceSpec, nodeId.flip(serial),
-{ toleranceNs, anchorFrom: trajectoryNodeId() })` — `source` the §views RECTIFY pipe while
-it exists (FlipStream resolves an undistort source like a convert one), else
-`nodeId.convert(serial)`: the pipe
-`camera/<serial>/convert/flip` is advertised with the SOURCE pipe's own spec BEFORE the
-brick attaches (a failed attach un-advertises it again). `sourceSpec` is the broker's own
-record of the advertised source pipe (`broker.connect(source).spec`, connected just long
-enough to read it); `cameraPipeSpec(camera)` — the shape the convert pipe (and the rectify
-pipe) is advertised with — is the fallback when that connect fails. A `rectify` toggle while
-the bricks exist retires and rebuilds them on the new source (§views). The session registers NO graph rows for the
-bricks: `Topology.report()` reports each as a native kind-`flip` row with its `frame` input
-from the source pipe and — through `anchorFrom` — its `anchor` input from the trajectory
-node `controller/trajectory`; their meters come from core's `flipProbeAll()` probe, already
-registered by the orchestrator. Then `state.flipPipes = { L, R }` (a `s.setState`, like
-`undistortPipe`) and an existing ring reader is rebuilt on the flip pipes. In ellipse and
-sawtooth mode nothing is built and nothing is copied. Without an injected flip seam the triangle scans
-unflipped, with one warning.
-
-**Anchors.** Every OK marker push becomes `{ tStart: f.tExposure, tEnd: f.tExposure +
-pulse_us·1000, flip: markerFlipped(mode, P, marker, tableInvert) }` — BOTH exposure edges, `pulse_us`
-and the flag that marker's in the
-spec of the table that pushed it (§actuation: scored by `f.trajectoryId`) — pushed to both
-bricks FIRST and synchronously in the push callback — no await, no other work before it.
-Failed pushes (timeout, busy) exposed no frame and push nothing. Both edges because which
-instant the Blackfly S stamps a frame with (exposure start or end) is not documented here:
-the brick matches either.
-
-**Matching.** The brick flips a frame iff the anchor with an EDGE nearest its timestamp,
-within `toleranceNs`, is marked `flip` (matching against `tStart`/`tEnd`; owner-applied
-trusted host-ns on both sides), and reports the matched frames' mean signed (frame stamp −
-matched edge) per probe as `matchedSkewNs` → `perf.trajectory.skew_us` per eye (kept from
-the last probe that matched anything). Near 0: the camera stamps the edge it matched; near
-±pulse: the other one; anything else is a clock-alignment problem — the bench reads it.
-Because the brick matches EITHER edge, the ambiguity that matters is the gap between the
-EDGES of markers of different flip — the next marker's start minus the previous marker's
-end, circularly (`minFlipEdgeGapUs`; with the default `[0.05, 0.95]` windows it is
-`0.1 T`, not the `T` between the marker starts), computed from the markers as the MCU runs
-them (`flipEdges`). The tolerance (`flipToleranceUs`, scan.ts) is `0.4 · min(T, edge
-gap)`, FLOORED at 1 ms (room for the host↔camera clock alignment) and CAPPED at
-`0.45 · edge gap`. The cap is the guarantee: below half the gap, the two flip classes'
-match bands never meet, so a frame stamped within the tolerance of ITS marker's edge is
-more than the tolerance from every edge of the other flip — it can never be mis-flipped,
-and if its own anchor is late it is unmatched (passes unflipped) instead. A frame stamped
-farther than the tolerance from its own edge has no such guarantee. When the floor
-exceeds the cap — an edge gap under ~2.2 ms (the defaults at 100 Hz: a 1 ms gap) — the
-cap is used and `scan.mismatch` names "exposure windows too close for reliable flipping at
-this frequency"; the scan still runs. `perf.trajectory.flip_tolerance_us` shows the value in force. The
-brick takes it at attach, so a restart with a new sweep time rebuilds the bricks. A live
-window change rebuilds them only when the tolerance in force is UNSAFE or STALE
-(`flipRebuildNeeded`, scan.ts): tighter when it exceeds the new cap (`0.45 · edge gap`),
-wider when it is below the 1 ms floor while the floor fits under the new cap (windows
-dragged close and apart again), or below half the new tolerance. In between the bricks
-keep their value — `flip_tolerance_us` shows it — so dragging a window does not rebind
-the views and restart the ring worker on every throttled replace; the "too close"
-mismatch follows the rule for the new windows, not the brick. `flipped` / `unmatched` ACCUMULATE
-across such rebuilds within one scan (a retired brick's final counters fold into the
-run's); only a new `startScan` resets them.
-
-**Late anchors.** The brick NEVER holds a frame back: a frame it processes before its
-marker push arrived passes through UNFLIPPED and counts as `unmatched`. Normally the push
-(sent when the strobe falls, at exposure end) beats the frame (readout + USB transfer), but
-not under load — hence the synchronous anchor push. `perf.trajectory.flipped` /
-`.unmatched` carry the bricks' counters (probed at the telemetry throttle), and when the
-unmatched share of `flipped + unmatched` over the last two periods (at least 500 ms, and
-at least 8 frames) exceeds 5 % the session warns ONCE per run: "falling-sweep frames
-arriving before their marker push — they are shown unflipped".
-
-**Retire** (stop, a switch to another mode, idle, a rectify toggle) runs consumers first:
-`flipPipes` → null (the views fall back to the rectify or raw convert pipes), the ring
-reader lets go of the flip pipes, each brick is probed one last time and detaches +
-un-advertises, and — outside the teardown drain — the reader re-binds the fovea source.
-Every step is best-effort (failures reported
-once as "flip pipe retire incomplete: …"), so a stop always reaches the camera restore. The
-RAW capture / recording pipes are never flipped (§capture).
+Snake only. A phase worker reads the eye's raster-stack pipe (stacked), or else its
+convert pipe, and scores the row alignment (`optical-lock.ts`, `observe(cost)`). It
+needs at least four batches and twelve rows. After each change the gate waits for the
+first new program plus two periods. Each accepted sample adds the lock delta (search
+span ±300 µs) to `lockOffsetNs` and reissues the eye's scan and exposures on the new
+anchor. The program itself never changes. `snake_feedback[eye]` publishes
+`{status, offsetUs, driftUs, cost}`. Turning `snake_lock` off stops that eye's worker and
+keeps its offset. A new Start resets it.
 
 ## Recording {#recording}
 
@@ -1114,7 +852,7 @@ in the PNG. The decoder's PSF and other measurements remain in its original
 units. The frame JSON records the source bit depth, scale and decoder-pipe sequence,
 plus available device and host timestamps. The sample PNG and readout refer to
 the same decoder frame. Collection context records gain readback, exposure
-mode, Timed duration or TriggerWidth marker widths, commanded nominal pose,
+mode, Timed duration or TriggerWidth window widths, commanded nominal pose,
 and calibration. These describe the configuration at collection start. The
 collections are independent of each other and of the base preview, with no
 per-frame controller outcome association.
@@ -1129,9 +867,11 @@ The homographies are IDENTITY and the rect is the whole center frame: a frame ex
 the scan path has no single mirror pose to warp against, and the UNWARPED frame is exactly
 what the analyzer reads — whatever `rectify` shows (the views' warp is for the operator;
 the capture never reads the rectify pipes). Every resource's metadata carries a
-`mirror_link` block — `scan`
-(the applied timing, null when idle), `pattern` (`mode`, `axis_deg`, `amp_deg`, `ratio`,
-`windows`, `phase_rad` — what the trajectory is built from), `ring` (the last per-eye readout: fitted
+`mirror_link` block — `scan` and `scan_eyes` (the applied timing, null when idle),
+`scan_programs` (per eye: run id, revision, profile, kernel shape, center angles,
+period, windows, valid fraction, phase reference and anchor ns, optical-lock offset,
+and the last exposure record with its occurrence and calibration id),
+`requested_pattern` (`mode`, `axis_deg`, `amp_deg`, `ratio`, `windows`, `phase_rad`), `ring` (the last per-eye readout: fitted
 circle, chip arc, reason), `shift`, `verge`, `baseline`, `target_angle`, and the
 center-pose volts/angles/`A2H` matrices for reference — so a saved frame explains itself.
 Raw capture and recording use the original camera frames. Alternating
@@ -1143,12 +883,10 @@ OBSERVE-ONLY — no camera write, no allocation on the shot path. Nothing in a s
 camera's EXISTING `Arv::Stream`), so the exposure override is untouched. The raw L/R pipes
 are PRE-ACQUIRED at activation with `CAPTURE_RING_DEPTH`: `rawPipes.acquire` on a 0→1
 transition advertises the pipe — allocating a depth × full-depth-frame SHM ring — and runs
-the native attach, both synchronous on the orchestrator loop that also delivers the
-trajectory pushes and the flip anchors (§triangle-flip). Per shot that cost would stall the
-loop for tens of ms and late anchors would leave falling frames unflipped; pre-acquired, a
-shot only bumps the refcount and opens the consumer gate. The producers stay parked until then, so this costs nothing while idle.
-`telemetry.perf.tickGapMs` meters the pacer's own tick interval, so any remaining stall on
-the orchestrator loop is visible on the rig instead of inferred.
+the native attach, both synchronous on the orchestrator loop that also carries the scan
+commands and exposure records. Per shot that cost would stall the loop for tens of ms;
+pre-acquired, a shot only bumps the refcount and opens the consumer gate. The producers
+stay parked until then, so this costs nothing while idle.
 
 Exclusivity, as everywhere: a capture in flight refuses `startRecording`, a recording
 refuses a shot, and `busy()` names either. The drain awaits an in-flight capture before the
@@ -1159,55 +897,31 @@ configuration remain in their shared stores.
 
 ## Teardown ordering {#teardown}
 
-Resource-scope defers, registered in REVERSE of the drain (LIFO): `scanAllowed` off (no
-queued start may arm or START any more) and `stopScan` FIRST, on the live leases and while
-the idle position input is still open (STOP + close the trajectory — the node's
-`resumeInputs` hands the DAC back to that input, so the mirror returns to the center →
-retire the flip pipes, `flipPipes` → null → timing restore then `disableHardwareTrigger`
-per eye, §lifecycle) + the gain restore → stop the pacer and close the JS position input →
-`triple = null` / `ready: false` → await
-the recording drain → dispose the vergence loop if engaged (both match workers → the pid
-node → wiring → its pipe connections → the needle/strip scale and slice producers) →
-dispose the ring node if one exists (worker → wiring → its L/R pipes) → retire the
-§views rectify pipes (`rectifyPipes` → null, then detach + un-advertise; no feeder to stop,
-and no consumer is left) → retire the C
-undistort producer + drop the serial taps → release the leases LAST. During the drain the
-flip retire does NOT rebuild the ring reader on the raw pipes (the reader is disposed a few
-steps later anyway); a `stopScan` command does. The ring node's and the vergence loop's
-pipes are the session's ONLY pipe connections (the renderer binds every view, the recorder
-node connects its own raw pipes). Disengaging the loop FLUSHES its integrated
-`verge`/`v_shift` into the sliders and folds `pan` into the target ray first, so the pose
-the mirrors hold is bit-identical across the transition (§auto-vergence).
+Resource-scope defers run in reverse order of registration. First `scanAllowed` turns
+off and `stopScan` runs: exposures are cancelled, the eyes return to `follow`, the scan
+pipes retire, and each camera's timing is restored before `disableHardwareTrigger`.
+Then the gain is restored, `triple = null` / `ready: false` are published, and the
+recording drain is awaited. After that the vergence loop is disposed if engaged (match
+workers, pid node, wiring, pipe connections, needle and strip producers), followed by
+the ring node and the rectify pipes. The C undistort producer and the serial taps are
+retired next. The motion lease and the camera leases are released LAST. Disengaging
+the loop first flushes `verge`/`v_shift` into the sliders and folds `pan` into the
+target ray, so the held pose is unchanged (§auto-vergence).
 
 ## Rig pass {#rig}
 
 Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
 
-- **Path.** The realized path vs. `scan_amp` / `scan_ratio` / `scan_axis_deg` across
-  5/20/50/100 Hz (mirror LPF roll-off); ratio 0 traces a line along the axis; editing the
-  scan compass turns the selected eye's path about the center.
-- **Trigger rate.** Check the limit against triggers per second. Ring takes
-  one frame every two orbits. Sawtooth takes one frame per period. Snake takes
-  one exposure per batch and assembles one image per period.
-- **Exposure window.** On a scope, the strobe (ExposureActive) width matches each marker's
-  `pulse_us` (TriggerWidth) and starts `t_offset_us` into the period; the exposed stretch
-  matches the applied marker and configured control delay.
-- **Ring.** At 50 Hz orbit frequency, confirm a 20 ms strobe once per
-  40 ms frame period. Changing the old exposure window must leave the strobe
-  width and placement unchanged.
-- **Timing.** `perf.trajectory.lateness_us` within tens of µs; restore leaves Manage
-  Cameras' values byte-identical (ExposureMode / TriggerActivation / TriggerOverlap
-  included).
-- **Live edits.** A burst of steer / slider / axis edits while scanning restarts only the
-  changed lane, at most once per 100 ms (the latest edit wins); a failed restart activation
-  restores the camera gain.
-- **Sawtooth.** One frame per period, all swept the same way; the LPF's step response
-  (the physical retrace) settles within the default 5 % lead (the frame's start shows no
-  smear back toward −a). At 100 Hz (a 0.5 ms lead) widen the lead if it does not.
-- **Phase.** Turn the schedule dial through zero in both directions. Check that the mirror
-  and trigger epochs move together against the original reference. Adjust the mode’s Control delay to compensate mirror lag.
-- **Rectify.** With `rectify` on, a fovea view aimed at a wide-view feature overlays it in
-  orientation and scale (the `A2H` direction is an open question from
-  `homography-feeder.ts` — verify it is not the inverse); a steer re-warps; toggling is
-  glitch-free while scanning.
-- **Teardown.** Leaving the app mid-scan returns the mirrors to the center pose.
+- **Each pattern with optical lock.** Run Ring, Sawtooth and Snake on the LED-strip
+  checker. `exposures ok` climbs and `late`/`missed` stay flat. Snake reaches `locked`
+  and stays sharp.
+- **Refusals.** Push Return, amplitude or frequency past the planner's limit. The
+  causing control shows the fault, and the previous scan keeps running.
+- **Exposure window.** On a scope, the strobe width matches each window's pulse and
+  starts at its offset into the period.
+- **Live edits.** A burst of edits never stops the scan and replans at most once per
+  100 ms.
+- **Rectify.** A fovea view aimed at a wide-view feature overlays it in orientation and
+  scale. Toggling is glitch-free while scanning.
+- **Teardown.** Leaving the app mid-scan restores every camera setting and returns the
+  mirrors to the idle pose.

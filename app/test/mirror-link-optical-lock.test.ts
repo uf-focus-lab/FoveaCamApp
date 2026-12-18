@@ -9,7 +9,7 @@ it.each([-205, -103, 0, 108, 220])('acquires a %i us seed and follows fractional
         const target = seed + cycle * .37;
         const error = pll.offsetNs / 1000 - target;
         const cost = -2 + Math.log1p((error / 40) ** 2) * .30 + .001 * Math.sin(cycle);
-        expect(Math.abs(pll.observe(cycle, cost))).toBeLessThanOrEqual(300000);
+        expect(Math.abs(pll.observe(cost))).toBeLessThanOrEqual(300000);
         if (cycle > 85) {
             expect(pll.state).toBe('Tracking');
             expect(Math.abs(error)).toBeLessThan(10);
@@ -18,13 +18,12 @@ it.each([-205, -103, 0, 108, 220])('acquires a %i us seed and follows fractional
     expect(pll.driftNs).toBeCloseTo(370,-2);
 });
 
-it('rejects missing, repeated and featureless measurements', () => {
+it('rejects missing and featureless measurements', () => {
     const pll = new OpticalLock(5120);
-    expect(pll.observe(0, null)).toBe(0);
+    expect(pll.observe(null)).toBe(0);
     expect(pll.state).toBe('No signal');
-    expect(pll.observe(1, -1)).toBe(60000);
-    expect(pll.observe(1, -2)).toBe(0);
-    for (let i = 2; i < 22; i++) pll.observe(i, -1);
+    expect(pll.observe(-1)).toBe(60000);
+    for (let i = 2; i < 22; i++) pll.observe(-1);
     expect(pll.state).toBe('Out of range');
     expect(pll.offsetNs).toBe(0);
 });
@@ -54,14 +53,14 @@ it('brackets the portrait minimum measured on the physical rig', () => {
         const pll = new OpticalLock(5120);
         costs.forEach((cost, i) => {
             expect(pll.offsetNs).toBe(i * 60000);
-            pll.observe(i, cost);
+            pll.observe(cost);
         });
         expect(pll.state).toBe('Tracking');
         expect(pll.offsetNs / 1000).toBeGreaterThan(210);
         expect(pll.offsetNs / 1000).toBeLessThan(220);
-        // A skipped cycle invalidates the previous two-sided probe.
-        pll.observe(7, -2.2);
-        expect(pll.state).toBe('Searching');
+        // A missing sample restarts the search around the current offset.
+        pll.observe(null);
+        expect(pll.state).toBe('No signal');
         expect(pll.driftNs).toBe(0);
     }
 });
@@ -80,7 +79,7 @@ it('anchors only to a measured flyback between consecutive frames', async () => 
     expect(await sample(5, 60)).toBeNull();
     expect(await sample(6, 70)).toBeNull();
     expect(await sample(7, 80)).toBeNull();
-    // The next valid flyback includes a 300 us trim.
+    // The next valid flyback follows a 300 us phase move.
     expect(await sample(8, 100.3)).toBeNull();
     expect(await sample(9, 110.3)).toBeNull();
     expect(await sample(10, 120.3)).toMatchObject({ values: { cost: null, deviceTimestamp: 120_300_000 } });

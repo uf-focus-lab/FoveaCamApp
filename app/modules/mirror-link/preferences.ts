@@ -1,10 +1,9 @@
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
 import { DEFAULT_CHECKER_CAPTURE, DEFAULT_EYE_DISPLAY_PROFILE, DEFAULT_SCAN_PROFILE, MAX_CHECKER_SAMPLES, type CheckerCaptureOptions, type EyeDisplayProfile, type ScanGains, type ScanMode, type ScanProfile } from "./contract";
-import { isScanMode, SCAN_MODES, normalizeScanProfile, SCAN_PROFILE_KEYS, normalizeExposureDelayUs } from "./scan";
+import { isScanMode, SCAN_MODES, normalizeScanProfile, SCAN_PROFILE_KEYS } from "./scan";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
-import { readFourierScan } from "./periodic";
 
 export const ZIGZAG_AMPLITUDE_KEYS = ["zigzag_amp_x", "zigzag_amp_y"] as const;
 export type ZigzagAmplitudeManual = Record<"L" | "R", Record<typeof ZIGZAG_AMPLITUDE_KEYS[number], boolean>>;
@@ -17,8 +16,6 @@ export type MirrorLinkPreferences = Partial<ScanProfile> & {
   rectify?: boolean;
   scan_profiles?: { L: ScanProfile; R: ScanProfile };
   scan_mode?: ScanMode;
-  scan_exposure_delay_us?: number;
-  scan_invert?: boolean;
   output_invert?: boolean;
   scan_amp?: number;
   /** Explicit provenance; absent legacy canonical profiles retain their values. */
@@ -58,8 +55,7 @@ export function readPreferences(value: unknown): MirrorLinkPreferences {
       : {};
   const storedProfile = (value: unknown, fallback: ScanProfile): ScanProfile => {
     const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-    return normalizeScanProfile({ ...raw, scan_mode: isScanMode(raw.scan_mode) ? raw.scan_mode : fallback.scan_mode, scan_fourier: raw.scan_fourier === undefined
-      ? fallback.scan_fourier : readFourierScan(raw.scan_fourier) }, fallback);
+    return normalizeScanProfile({ ...raw, scan_mode: isScanMode(raw.scan_mode) ? raw.scan_mode : fallback.scan_mode }, fallback);
   };
   const shared = storedProfile(doc, DEFAULT_SCAN_PROFILE);
   const profiles = doc.scan_profiles as Partial<Record<"L" | "R", unknown>> | undefined;
@@ -72,9 +68,7 @@ export function readPreferences(value: unknown): MirrorLinkPreferences {
   };
   for (const key of SCAN_PROFILE_KEYS) {
     const value = doc[key];
-    const valid = key === "scan_fourier" ? value === null || readFourierScan(value) !== null
-      : key === "scan_mode" ? isScanMode(value)
-      : key === "saw_control_delay_us" || key === "snake_control_delay_us" ? value === null || validGain(value)
+    const valid = key === "scan_mode" ? isScanMode(value)
       : Array.isArray(DEFAULT_SCAN_PROFILE[key]) ? Array.isArray(value) && value.length === 2
       : typeof DEFAULT_SCAN_PROFILE[key] === "number" ? validGain(value)
       : typeof value === "boolean";
@@ -104,10 +98,7 @@ export function readPreferences(value: unknown): MirrorLinkPreferences {
     out.auto_vergence_timeout_s = clampAutoVergenceTimeout(
       doc.auto_vergence_timeout_s,
     );
-  if (validGain(doc.scan_exposure_delay_us))
-    out.scan_exposure_delay_us = normalizeExposureDelayUs(doc.scan_exposure_delay_us);
   if (isScanMode(doc.scan_mode)) out.scan_mode = doc.scan_mode;
-  if (typeof doc.scan_invert === "boolean") out.scan_invert = doc.scan_invert;
   if (typeof doc.output_invert === "boolean") out.output_invert = doc.output_invert;
   if (!(validGain(doc.scan_amp) && doc.scan_amp >= 0 && doc.scan_amp <= 180))
     delete out.scan_amp;

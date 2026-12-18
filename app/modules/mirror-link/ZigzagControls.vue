@@ -4,7 +4,7 @@ import { computed } from 'vue';
 import RangeSlider from '@src/ui/RangeSlider.vue';
 import UiDial from '@src/ui/UiDial.vue';
 import UiToggle from '@src/ui/UiToggle.vue';
-import { DEFAULT_ZIGZAG_PROFILE, type ScanProfile } from './contract';
+import { DEFAULT_ZIGZAG_PROFILE, type ScanProfile, type ScanRefusal } from './contract';
 import { SCAN_AMP_RANGE, ZIGZAG_PERIOD_US_RANGE, ZIGZAG_ROWS_RANGE } from './scan';
 import { defaultZigzagBatchRows, nearestBatchRows, zigzagCadenceWarning } from './scan-controls';
 import ScanDial from './ScanDial.vue';
@@ -19,7 +19,9 @@ const props = defineProps<{
   amplitudeMax?: [number, number] | null;
   maxHz?: number | null;
   timed?: boolean;
+  refused?: ScanRefusal | null;
 }>();
+const refusedKey = (key: string) => props.refused?.keys.includes(key) ? props.refused.fault : null;
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch]; resetAmplitude: [0 | 1] }>();
 const defaults = DEFAULT_ZIGZAG_PROFILE;
 const raster = computed(() => rasterTiming(props.state));
@@ -78,7 +80,7 @@ const axes = [
 <template>
   <div class="controls">
     <div class="parameters">
-      <div v-for="{ key, label, shortLabel, min, max } of timing" :key="key" class="timing">
+      <div v-for="{ key, label, shortLabel, min, max } of timing" :key="key" class="timing" :class="{ refused: refusedKey(key) }" :title="refusedKey(key) ?? undefined">
         <RangeSlider tick-marks="both" :label="label" :aria-label="label" unit="µs"
           :model-value="state[key]" :min="min" :max="max"
           :neutral="Math.min(max, Math.max(min, defaults[key]))" :step="100" :digits="0" @update:model-value="emit('patch', { [key]: $event })">
@@ -87,7 +89,7 @@ const axes = [
         <input type="number" :aria-label="`${label} in microseconds`" :value="state[key]"
           :min="min" :max="max" step="1" @change="setTiming(key, $event)" /><span class="unit">µs</span>
       </div>
-      <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows"
+      <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows" :class="{ refused: refusedKey('zigzag_rows') }" :title="refusedKey('zigzag_rows') ?? undefined"
         :model-value="state.zigzag_rows" :min="ZIGZAG_ROWS_RANGE.min" :max="maxRows"
         :neutral="Math.min(defaults.zigzag_rows, maxRows)" :step="1" :max-fraction-digits="0"
         @update:model-value="setRows" />
@@ -104,7 +106,8 @@ const axes = [
       <RangeSlider v-for="{ key, label, axis } in axes" :key="key" editable external-reset tick-marks="both" :label="label"
         unit="°" :model-value="state[key]" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax?.[axis] ?? SCAN_AMP_RANGE.max"
         :neutral="amplitudeDefault?.[axis] ?? defaults[key]" :step=".01"
-        title="Half the scan span in degrees. Right-click restores the field-of-view preset."
+:class="{ refused: refusedKey(key) }"
+        :title="refusedKey(key) ?? 'Half the scan span in degrees. Right-click restores the field-of-view preset.'"
         @update:model-value="emit('patch', { [key]: $event })" @reset="emit('resetAmplitude', axis)" />
     </div>
     <div class="phase-row">
@@ -150,6 +153,7 @@ const axes = [
 .option { display:flex; align-items:center; gap:.35em; }
 .phase-row { display:flex; flex-wrap:wrap; align-items:center; gap:.35em .65em; }
 .row-dial { --ui-dial-size:46px; font-size:.78em; }
+.refused { outline:1px solid var(--danger, #e26d6d); outline-offset:1px; border-radius:3px; }
 @container (max-width: 335px) {
   .parameters { grid-template-columns:minmax(0,1fr); }
   .row-dial { --ui-dial-size:38px; }

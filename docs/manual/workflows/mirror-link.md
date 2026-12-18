@@ -185,149 +185,115 @@ The camera closes for the final row blank and flyback.
   establishes relative intervals, while the camera and emitter still run on
   separate clocks.
 
-The voltage scope shows the commanded voltage and camera exposure. The
-controller plays each row and turn as cubic segments and keeps the entered
-timing. Check optical speed using evenly spaced flashes. If their spacing
-shrinks at the edges, shorten the illuminated interval and allocate that
-time to the blank. Reduce X amplitude as needed to stay within slew limits.
-Snake is available in MirrorLink only. The Pixels and Checker decoders
-stay inactive for this pattern.
+The scope shows the mirror's angular offset in degrees and the camera exposures.
+The controller plans the path between rows, the turns and the flyback. If a setting
+is beyond what the mirror can do, the control that caused it turns red. Its tooltip
+names the reason (**Range**, **Slew**, **Accel** or **Shape**), and the previous scan
+keeps running. Check optical speed using evenly spaced flashes. If their spacing
+shrinks at the edges, shorten the illuminated interval and give that time to the
+blank. Snake is available in MirrorLink only. The Pixels and Checker decoders stay
+inactive for this pattern.
 
 #### Optical lock
 
-Set the whole row and fine phase until the image is recognizable. Enable
-**Optical lock** to minimize the horizontal displacement between alternating
-rows. Each eye measures independently. For more than eight batches or fewer
-than twelve rows per batch, the detector measures the rolling preview. Allow
-several complete images for **Searching**. **Tracking** applies small phase
-probes and estimates clock drift, changing only the end of the flyback.
-Switching off leaves the last correction in effect until the trajectory
-restarts. The dial remains the initial estimate. Lock is off at app launch.
+Set the whole row and fine phase until the image is recognizable. Then enable
+**Optical lock** to minimize the horizontal displacement between alternating rows.
+Each eye measures independently, from the stacked preview. Allow several complete
+images for **Searching**. **Tracking** keeps correcting the phase and estimates
+clock drift. The lock moves only the timing of the scan: the path and its exposures
+shift together, and the shape never changes. Switching off keeps the last correction
+until the next **Start Scan**. The dial remains the initial estimate. Lock is off at
+app launch.
 
-Use at least four batches, 12 total rows, at least 1 ms of active
-row time, and at least 18 ms of clear flyback after the last pulse. Leave
-3% slew headroom. **Check timing** means a requirement is unmet.
-**No signal** waits for visible horizontal detail and resolvable row spacing.
-**Out of range** means no distinct minimum was found in the local search.
-Adjust the dial closer and try again. At 5.12 ms per row, the search probes
-up to 300 µs either side. It cannot identify the correct whole row.
+Use at least four batches and 12 total rows. **Check timing** means a requirement is
+unmet. **No signal** waits for visible horizontal detail and resolvable row spacing.
+**Out of range** means no distinct minimum was found within ±300 µs. Adjust the dial
+closer and try again. The lock cannot identify the correct whole row.
 
 For the other patterns, follow these steps.
 
-1. Pick **Ring** for a circle, ellipse, or sinusoidal line. Pick **Sawtooth**
-   for a forward sweep with a quick return.
-2. Drag **Axis** to point the scan. Ring `0°` points right, and Sawtooth `0°`
-   sweeps top to bottom. The dial snaps to whole degrees. Hold **⌘/Ctrl** for
-   finer adjustment. Right-click or press Home on the focused dial to reset it.
-3. Set **Amplitude** to the Ring radius along its main axis, or to half the
-   Sawtooth sweep. Ring **Ratio** sets the minor-to-major radius. A ratio of
-   1 produces a circle and 0 produces a line.
-4. Set the frequency and check the voltage scope.
+1. Pick **Ring** for a circle, ellipse or sinusoidal line. Pick **Sawtooth** for a
+   forward sweep with a planned return.
+2. On Ring, drag **Axis** to point the scan; `0°` points right. The dial snaps to
+   whole degrees. Hold **⌘/Ctrl** for finer adjustment. Right-click or press Home on
+   the focused dial to reset it. Sawtooth always sweeps horizontally and has no axis
+   dial.
+3. Set **Amplitude** to the Ring radius along its main axis, or to half the Sawtooth
+   sweep. Ring **Ratio** sets the minor-to-major radius: 1 is a circle and 0 is a line.
+   Sawtooth shows **Return** in the same place: the time the mirror gets to fly back.
+   A shorter return leaves more of each period for the sweep but needs a faster
+   mirror. Push it too short and **Return** turns red.
+4. Set the frequency and check the scope. The percentage at the right end of the
+   timing row is the share of each period the cameras can expose.
 
-   - **Ring** shows **Orbit frequency** and the corresponding camera FPS.
-     For example, 50 Hz means 25 frames/s with a fixed 20 ms exposure.
-   - **Sawtooth** takes one frame per sweep. Drag the shaded exposure window
-     to move it within the nominal sweep, or drag an edge to resize it.
-     Arrow keys move the focused region or edge. Shift increases the step.
-   - **Snake** and **Sawtooth** each have a separate **Control delay** in
-     microseconds to compensate for mirror response. **Calibrated** restores
-     the preset: 5350 µs on the matching Duo rig at a 120 Hz mirror filter
-     setting, and 0 µs where there is no matching preset. The nominal scope
-     regions stay in place while the trigger timing changes.
-   - In **Sawtooth**, enable **Alternating** for an emitter that inverts its
-     chips each frame. It starts off. The preview and **Original** show
-     differences with zero contrast at midgray. **Adaptive** reads both
-     exposures to reject clipped pixels and recover signed contrast on upright
-     sweeps. Start the transmitter on an inverted frame. A missing exposure
-     interrupts the read until the next consecutive pair. **Checker** and
-     raw camera frames keep their original pixels.
+   - **Ring** shows **Orbit frequency** and the corresponding camera FPS. For
+     example, 50 Hz means 25 frames/s with a fixed 20 ms exposure.
+   - **Sawtooth** takes one frame per sweep. Drag the shaded exposure window to move
+     it within the sweep, or drag an edge to resize it. Arrow keys move the focused
+     region or edge, and Shift increases the step.
+   - In **Sawtooth**, enable **Alternating** for an emitter that inverts its chips
+     each frame. It starts off. The preview and **Original** show differences with
+     zero contrast at midgray. **Adaptive** reads both exposures to reject clipped
+     pixels and recover signed contrast on upright sweeps. Start the transmitter on an
+     inverted frame. A missing exposure interrupts the read until the next consecutive
+     pair. **Checker** and raw camera frames keep their original pixels.
 
-   The scope plots commanded X/Y voltage relative to the aimed location.
-   **T** is the full frame period. **Schedule phase** shifts motion and
-   triggers together. A full turn spans one orbit on Ring and one period
-   on Sawtooth. Right-click or press Home on the focused dial to reset it.
+   **T** is the full frame period. **Schedule phase** shifts motion and triggers
+   together. A full turn spans one orbit on Ring and one period on Sawtooth.
+   Right-click or press Home on the focused dial to reset it.
+5. Press **Start Scan**. It stays disabled until the three cameras are leased; hover
+   the row to see what it is waiting for. The path goes solid. The status line next to
+   the button shows the running mode, frequency, windows and valid percentage. Hover
+   it for the exposure counts.
+6. Adjust settings while it runs. The scan never pauses for an edit: the controller
+   moves smoothly onto the new path, and the other eye is untouched. A setting the
+   mirror cannot reach turns its control red and leaves the running scan as it was.
+7. Press **Stop Scan** to end both eyes' scans. The cameras return to preview and
+   the mirrors return to the aiming center.
 
-   A custom Fourier path controls one full cycle per frequency period.
-   **Reverse path** rotates it around the aimed center. Select a named
-   pattern to replace it.
-5. Press **Start Scan** (it stays disabled until the three cameras are leased —
-   hover the row to see what it is waiting for). The path goes solid. The status
-   line next to the button shows the running mode and frequency. Hover it
-   for the timing and trigger details.
+At high frequency the controller refuses a path the mirror cannot follow, instead
+of letting it shrink. Pick the highest frequency that is accepted.
 
-6. Adjust settings while it runs. A changed eye briefly pauses after its current exposure,
-   then restarts at its original schedule phase. The other eye keeps scanning with its
-   existing camera timing. Linked edits update both eyes. If the controller clock link
-   has lapsed, an edit stops the scan until the clock recovers; press **Start Scan** again.
-7. Press **Stop Scan** to halt both eye schedules immediately. Their final exposures finish
-   before the cameras return to preview and the mirrors return to the aiming center.
-
-The scan needs a controller with firmware 2.3.0 or later: the pattern runs on
-the controller itself, which fires the camera triggers at exact points along
-the path. On older firmware **Start Scan** is refused and the hover says why.
-
-The commanded path is exact, but the mirrors themselves roll off at high
-frequency, so the path you actually see shrinks as you raise the frequency. That
-is physical, not a bug — pick the highest frequency where it is still usable.
-
-The position pads under the fovea views draw the commanded path in volt space.
-The path is faint before the scan and solid while it runs. The round marker
-marks the path center.
+The position pads under the fovea views draw the commanded path in volt space. The
+path is faint before the scan and solid while it runs. The round marker marks the
+path center.
 
 ### What the exposure override does
 
-While the scan runs MirrorLink takes over both fovea cameras' **trigger** and
-**exposure**: each camera is triggered by the controller at the start of a
-window and exposes for exactly as long as the window lasts, so a frame covers
-precisely the stretch of path drawn thick on the wide view. It does not change
-anything saved in [Manage Cameras](../getting-started/manage-cameras.md): the pre-scan settings
-are remembered when the scan starts and written back when it stops or when you
-leave the app.
+While the scan runs, MirrorLink takes over both fovea cameras' **trigger** and
+**exposure**. The controller triggers each camera at the start of a window, and the
+camera exposes for exactly as long as the window lasts, so a frame covers precisely
+the stretch of path drawn thick on the wide view. Nothing saved in
+[Manage Cameras](../getting-started/manage-cameras.md) changes: the pre-scan settings
+are remembered when the scan starts and written back when it stops or when you leave
+the app.
 
-A camera model that cannot take the trigger's length as its exposure falls back
-to a fixed exposure as long as the first window; the status line then ends in
-`· timed`. The status line turns amber when the cameras stop answering the
-trigger (no exposure has completed for two scan periods — also mid-run, after
-good frames, e.g. a trigger cable coming loose), or when the scan cannot run exactly as set — its hover starts with
-*Exposure mismatch —* and names why. It is also amber while idle after a
-refused start or a stopped scan (*idle — refused*, *idle — stopped*, below).
-Hover it while idle to see what the current settings would run — or, while one
-of those messages stands, its reason.
+A camera model that cannot take the trigger's length as its exposure falls back to a
+fixed exposure as long as the first window, and the status line ends in `· timed`.
+The status line turns amber when the cameras stop answering the trigger (no exposure
+has completed for two scan periods), or when the scan cannot run exactly as set. In
+that case its hover starts with *Exposure mismatch —* and names why. It is also amber
+while idle after a refused start or a stopped scan (*idle — refused*, *idle — stopped*).
+Hover it while idle to see what the current settings would run, or, while one of those
+messages stands, its reason.
 
 | Amber reason | What it means, what to do |
 |---|---|
-| trigger rate above the camera's maximum frame rate | The cameras cannot take frames that fast — lower **Scan Frequency**. |
-| exposures closer than the sensor readout | Two exposures END closer together than the sensor needs to read out a frame — reduce the trigger rate to give the sensor more readout time. |
-| unequal windows: Timed exposure gives both the rising window's length | On a timed-fallback camera with **Sync Windows** off, the camera takes the rising window's length for both frames; set the windows equal (or turn Sync on) if that is not what you want. |
-| Timed exposure would run into the next trigger | On a timed-fallback camera the exposure the camera can take is longer than a whole sweep, so a frame would still be exposing when the next trigger arrives — lower **Scan Frequency**. Shortening the windows does not help: the app already keeps a shorter exposure inside its sweep. |
-| Timed exposure clamped to the camera's exposure range | On a timed-fallback camera the window is longer or shorter than the camera can expose — change the window's length. |
-| controller clock calibration lapsed | The controller's clock link stopped answering mid-scan, so the frames can no longer be timed against the path — check the controller's connection. The scan keeps running meanwhile, but a **Mode** or **Scan Frequency** change — or the app's own restart when live edits used up the controller's pattern tables — stops it until the clock recovers (then press **Start Scan**). |
-| replacement swap unconfirmed — the mirror may run the previous edit | A live edit did not get through cleanly and the controller may be running either the old or the new path. The app retries once on its own; otherwise make any change to the scan's aim or shape (even back to the same value) — steer, verge/shift, amplitude, ratio, axis or windows; a **Mode** or **Scan Frequency** change also settles it. **Scan Gain**, **Ring Reader** and PID edits do not. A retry that fails after stopping the uncertain path settles it too. On a timed-fallback camera the exposure stays at the shorter window meanwhile. If further changes also fail to get through, the app restarts the scan. |
+| trigger rate above the camera's maximum frame rate | The cameras cannot take frames that fast. Lower **Scan Frequency**. |
+| exposures closer than the sensor readout | Two exposures end closer together than the sensor needs to read out a frame. Use more rows per exposure or a lower rate. |
+| Timed exposure clamped to the camera's exposure range | On a timed-fallback camera the window is longer or shorter than the camera can expose. Change the window's length. |
 
-If **Start Scan** is refused the status line reads *idle — refused* and its
-hover carries the reason: no cameras leased; no controller connected; the
-controller firmware is too old; the controller clock is not calibrated yet —
-wait a moment and press again; a camera rejected the settings (*exposure
-override failed*); the controller could not start the pattern
-(*trajectory start failed*); or the controller ended the pattern, or
-disconnected, while it was being started (*the controller ended the trajectory
-run before the scan started*, *controller disconnected before the scan
-started*).
+If **Start Scan** is refused, the status line reads *idle — refused* and its hover
+carries the reason. Possible reasons: no cameras leased, no controller connected, the
+frequency is below the cameras' minimum, a camera rejected the settings (*exposure
+override failed*), or the controller refused the path (its fault is named, and the
+causing control turns red).
 
-If a running scan is stopped under you, the status line reads *idle — stopped*
-(amber) and its hover says why: the controller ended the run or cancelled it;
-the controller disconnected; a **Mode** / **Scan Frequency** restart, or the
-app's own restart when live edits used up the controller's pattern tables,
-failed (*scan restart failed*); after a live edit, a timed-fallback camera rejected
-its new exposure (*exposure re-apply failed*); or the controller's clock had lapsed when
-you changed **Mode** or **Scan Frequency**, or when the app restarted the scan
-because live edits used up the controller's pattern tables (*controller clock
-calibration lapsed — press Start once it recovers*).
+If a running scan is stopped under you, the status line reads *idle — stopped* (amber)
+and its hover says why, for example a controller disconnect or a lost motion lease.
 
-Either message stays put until you press **Start Scan**, which checks again
-(**Stop Scan** is not offered while idle) — it is not re-checked on its own, so
-the hover ends with *Press Start to re-check.* (unless the reason already says
-when to press Start).
+Either message stays until you press **Start Scan**, which checks again. It is not
+re-checked on its own, so the hover ends with *Press Start to re-check.*
 
 ### Reading the emitter
 
@@ -492,7 +458,7 @@ The current Checker view and decoder use converted 8-bit RGBA. The JSON
 reports that source depth and the PNG's `sample_scale` of 257. Divide the PNG
 channel values by 257 to recover the exact 8-bit values used by the decoder
 and compare them with the saved PSF measurements. The PSF uses the maximum
-of the RGB channels, including any rectification and flip from the source
+of the RGB channels, including any rectification from the source
 pipe. Check the source metadata for the frame's coordinate system and
 precision.
 
@@ -517,7 +483,7 @@ cannot switch away from MirrorLink while a recording is running; stop it first.
 - [Manage Cameras](../getting-started/manage-cameras.md) — the exposure and frame-rate settings
   the scan temporarily overrides.
 
-### Independent eye aiming and exposure lag
+### Independent eye aiming
 
 Drag the left or right voltage pad to aim that eye independently, including
 while scanning. The selected eye's scan center follows the pad; the other eye
@@ -531,13 +497,6 @@ does not start automatic vergence; dragging the wide view restores shared
 pointing and its existing automatic-vergence-on-release behavior. Set the scan
 axis with the miniature compass in Scan controls.
 
-Exposure timing offsets are remembered between sessions. Drag a scope window body
-to shift its exposure triggers relative to mirror motion and compensate lag. Schedule Phase still shifts the mirror
-and triggers together. The offset preserves exposure duration and wraps trigger
-starts into the periodic table; an exposure can finish after the mirror period
-ends. The 95% maximum window retains its readout gap (1 ms at 50 Hz). Live timing
-edits use the same table replacement as window edits and may produce a transient
-busy trigger while an exposure from the previous table finishes.
 
 ### Preliminary optical chip matrix
 
@@ -557,7 +516,7 @@ accounts for scan shear before combining those transitions; the grid edges
 follow that same fit. Fitted ridge curves and the clock extend across the
 entire camera view, including dark margins. Every intersecting cell is retained
 in a common bounding matrix. Rows run top to bottom and columns left to right
-in the sampled camera image, including displayed flips and rectification.
+in the sampled camera image, including displayed rectification.
 Vertical optical traces are transposed into that image orientation.
 
 A partly visible cell has a confidence estimate when more than half its inferred
