@@ -19,6 +19,46 @@ export const DESCRIPTOR_MESSAGE_ENCODING = "json";
  *  triggered exposure, bigint fields as decimal strings. */
 export const EXPOSURE_TOPIC = "motion/exposures";
 
+/** Data channel of the calibrations exposure records name: one
+ *  {@link RecordedCalibration} JSON message per calibration, posted before the
+ *  first exposure that uses it. */
+export const CALIBRATION_TOPIC = "motion/calibrations";
+
+/** Data channel of the target roster: one {@link RecordedRoster} JSON message
+ *  per roster change, at the time it took effect. */
+export const TARGETS_TOPIC = "motion/targets";
+
+/** A fitted `core/Regression` as it exposes itself: one coefficient row per
+ *  target over the named expansion terms (`x^{2}`, `x * y`, `` for 1, …). */
+export type RecordedRegression = {
+  expansions: string[];
+  parameters: Record<string, number[]>;
+};
+
+/** One eye of a recorded calibration. `v2a` is the motion kernel's Cubic2
+ *  (terms x³ x²y xy² y³ x² xy y² x y 1); `a2h` maps a mirror angle to the 3×3
+ *  row-major homography (targets "0"…"8") from fovea frame pixels into wide
+ *  undistorted pixels. */
+export type RecordedEyeCalibration = {
+  v2a: { x: number[]; y: number[] };
+  drift: { x: number; y: number };
+  a2h: RecordedRegression;
+};
+
+/** The calibration an exposure record's `calibrationId` names. An eye is null
+ *  when it ran on raw volts. */
+export type RecordedCalibration = {
+  id: string;
+  left: RecordedEyeCalibration | null;
+  right: RecordedEyeCalibration | null;
+};
+
+/** The full roster after a change. A target absent from the roster has ended;
+ *  `eyes` limits it to one eye, `enabled: false` pauses it. */
+export type RecordedRoster = {
+  targets: { id: string; label?: string; enabled?: boolean; eyes?: "L" | "R" | "both" }[];
+};
+
 export const SESSION_METADATA_NAME = "fovea:session";
 export const FINALIZE_METADATA_NAME = "fovea:finalize";
 /** Global singleton written once at start:

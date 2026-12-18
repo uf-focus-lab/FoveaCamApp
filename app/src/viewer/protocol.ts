@@ -75,6 +75,15 @@ export type ViewerFileInfo = {
   baselineMm: number | null;
 };
 
+/** Where a fovea frame looked, in wide undistorted pixels: the frame's
+ *  homography (3×3 row-major), the mirror angle (rad) and the frame centre
+ *  along the commanded path over the exposure. */
+export type ViewerFootprint = {
+  homography: number[] | null;
+  angle: { x: number; y: number } | null;
+  path: { x: number; y: number }[];
+};
+
 /** One replayed json-channel document (parsed JSON — telemetry extras or a
  *  `fovea/<target>` descriptor). */
 export type PlaybackDoc = Record<string, unknown>;
@@ -153,7 +162,9 @@ export type ViewerEvent =
   | { type: "opened"; info: ViewerFileInfo; sidecar: SidecarLoad }
   | { type: "open-error"; message: string }
   | { type: "position"; positionNs: number; playing: boolean }
-  | { type: "telemetry"; doc: PlaybackDoc }
+  /** The footprint of the latest frame at or before the playhead on a fovea
+   *  channel; null when that frame has none. */
+  | { type: "footprint"; channel: string; footprint: ViewerFootprint | null }
   | { type: "descriptor"; topic: string; doc: PlaybackDoc }
   /** Live-stats reply to a `get-stats` request (keyed by channel topic). */
   | { type: "stats"; requestId: number; live: Record<string, StreamLiveStats> }

@@ -15,6 +15,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { Mat } from "core/Vision";
 import {
   type PlaybackDoc,
+  type ViewerFootprint,
   type StreamLiveStats,
   type ViewerChannelInfo,
   type ViewerCommand,
@@ -142,10 +143,10 @@ const openError = ref<string | null>(null);
 const playing = ref(false);
 const workerPositionNs = ref(0);
 const descriptors = ref<Record<string, PlaybackDoc>>({});
-/** Latest-per-stream telemetry docs (`{stream, seq, t, volt, angle, affine}`) —
- *  the fovea-footprint overlay's source. Keyed by the doc's `stream` field
- *  (== the recorded frame channel name). Reset on seek like descriptors. */
-const telemetry = ref<Record<string, PlaybackDoc>>({});
+/** Footprint of each fovea channel's latest frame at the playhead — the
+ *  footprint overlay's source, whichever reader produced it. Keyed by frame
+ *  channel topic. Reset on seek like descriptors. */
+const footprints = ref<Record<string, ViewerFootprint>>({});
 /** Latest decoded Mat per frame channel — plain Map + a tick (frames arrive at
  *  playback rate; the tiles that actually changed re-render off the tick). */
 const mats = new Map<string, Mat<Uint8Array>>();
@@ -178,12 +179,9 @@ function onEngineEvent(ev: ViewerEvent): void {
       lastPosWall = performance.now();
       if (!ev.playing) displayNs.value = ev.positionNs; // paused sample snaps
       break;
-    case "telemetry": {
-      // Per-frame extras → the footprint overlay. Retain the LATEST doc per
-      // stream (latest-wins at playback rate, like descriptors).
-      const st = (ev.doc as { stream?: unknown }).stream;
-      if (typeof st === "string" && st)
-        telemetry.value = { ...telemetry.value, [st]: ev.doc };
+    case "footprint": {
+      const { [ev.channel]: _, ...rest } = footprints.value;
+      footprints.value = ev.footprint ? { ...rest, [ev.channel]: ev.footprint } : rest;
       break;
     }
     case "descriptor":
@@ -667,7 +665,7 @@ function togglePlay(): void {
     if (positionNs.value >= durationNs.value) {
       clearFrameCaches();
       descriptors.value = {};
-      telemetry.value = {};
+      footprints.value = {};
     }
     send({ type: "play", rate: rate.value });
   }
@@ -681,7 +679,7 @@ function seekTo(tNs: number): void {
   scrubbing.value = true;
   scrubNs.value = clamped;
   descriptors.value = {}; // reset-on-seek: no future bbox left on screen
-  telemetry.value = {}; // reset-on-seek: no future footprint left on screen
+  footprints.value = {}; // reset-on-seek: no future footprint left on screen
   sendSeek(clamped);
 }
 function clearFrameCaches(): void {
@@ -1155,7 +1153,7 @@ function overlayBoxesFor(channel: string): OverlayBox[] {
 
 // --- fovea footprint overlay (fovea-footprint-overlay) ----------------------
 // Projected boxes of each recorded fovea stream's frame corners (through its
-// per-frame `affine`) onto the WIDE/master tile, color-coded by fovea PAIR and
+// per-frame homography) onto the WIDE/master tile, color-coded by fovea PAIR and
 // hover-linked to the timeline. Toggle DEFAULT OFF: only the hovered/focused
 // stream(s) draw; ON draws every stream active at the playhead.
 const showAllProjections = ref(false);
@@ -1203,16 +1201,16 @@ function footprintColor(stream: string): string {
 }
 
 /** The pair's vergence-plane depth (mm) from the two eyes' recorded angles +
- *  the container baseline — null unless BOTH eyes have telemetry + a baseline. */
+ *  the container baseline — null unless BOTH eyes have an angle + a baseline. */
 function pairDepth(g: FootprintGroup | undefined): number | null {
   if (!g || !g.left || !g.right) return null;
-  const aL = (telemetry.value[g.left] as { angle?: { x?: number } } | undefined)?.angle;
-  const aR = (telemetry.value[g.right] as { angle?: { x?: number } } | undefined)?.angle;
+  const aL = footprints.value[g.left]?.angle;
+  const aR = footprints.value[g.right]?.angle;
   return vergencePlaneDepth(aL?.x, aR?.x, file.value?.baselineMm ?? null);
 }
 
 /** True iff `s`'s block spans the current playhead — the honesty gate: a
- *  retained telemetry doc from an ENDED block must never project onto a frame
+ *  retained footprint from an ENDED block must never project onto a frame
  *  from a different time (the hover branch was
  *  missing this and drew a t=5s footprint over a t=10s frame). */
 function activeAtPlayhead(s: string): boolean {
@@ -1220,35 +1218,33 @@ function activeAtPlayhead(s: string): boolean {
   return !!b && positionNs.value >= b.startNs && positionNs.value <= b.lastNs;
 }
 
-/** Streams whose footprint should draw right now: ON → every affine-bearing
- *  stream active at the playhead; OFF → only highlighted (hover/focus) ones —
- *  ALSO playhead-gated (hovering an ended block reveals nothing). The master
- *  (wide) stream carries no affine, so it never self-draws.
+/** Streams whose footprint should draw right now: ON → every stream with a
+ *  homography active at the playhead; OFF → only highlighted (hover/focus)
+ *  ones — ALSO playhead-gated (hovering an ended block reveals nothing). The
+ *  master (wide) stream carries no footprint, so it never self-draws.
  *
- *  Partial-pair suppression: after a paused scrub only ONE stream
- *  of a pair may have recovered telemetry (single multiplexed channel); a lone
- *  box in the pair's shared color reads as a bug, so ALL mode draws a paired
- *  stream only when BOTH sides carry telemetry (full state returns on play).
- *  Explicit hover/focus still shows the recovered side alone — the user asked
- *  for that specific stream. */
+ *  ALL mode draws a paired stream only when BOTH sides have a footprint: a lone
+ *  box in the pair's shared color reads as a bug. Explicit hover/focus still
+ *  shows one side alone — the user asked for that specific stream. */
 function footprintStreams(): string[] {
-  const withAffine = Object.keys(telemetry.value).filter(
-    (s) =>
-      Array.isArray((telemetry.value[s] as { affine?: unknown }).affine) &&
-      activeAtPlayhead(s),
+  const projectable = Object.keys(footprints.value).filter(
+    (s) => footprints.value[s]!.homography !== null && activeAtPlayhead(s),
   );
   if (!showAllProjections.value)
-    return withAffine.filter((s) => highlightChannels.value.has(s));
-  return withAffine.filter((s) => {
+    return projectable.filter((s) => highlightChannels.value.has(s));
+  return projectable.filter((s) => {
     const g = groupOfStream.value.get(s);
     if (!g || !g.left || !g.right) return true; // unpaired: no partner to wait on
-    return g.left in telemetry.value && g.right in telemetry.value;
+    return g.left in footprints.value && g.right in footprints.value;
   });
 }
 
 interface FootprintBox {
   stream: string;
   points: string;
+  /** Frame centre along the commanded path over the exposure ("" when the
+   *  recording carries no path). */
+  path: string;
   color: string;
   /** Corner to anchor the label at (first projected corner). */
   label: { x: number; y: number };
@@ -1257,21 +1253,22 @@ interface FootprintBox {
 }
 
 /** Footprint boxes to draw on `channel` — only the DESIGNATED wide/master tile
- *  (the affine maps into wide undistorted pixels, the tile's own space). */
+ *  (the homography maps into wide undistorted pixels, the tile's own space). */
 function footprintBoxesFor(channel: string): FootprintBox[] {
   if (!master.value.designated || channel !== master.value.channel) return [];
   const out: FootprintBox[] = [];
   for (const stream of footprintStreams()) {
-    const doc = telemetry.value[stream] as { affine?: number[] } | undefined;
+    const footprint = footprints.value[stream];
     const info = channelInfoByName.value.get(stream);
     const w = Number(info?.metadata.width);
     const h = Number(info?.metadata.height);
-    const quad = projectQuad(doc?.affine, w, h);
+    const quad = projectQuad(footprint?.homography, w, h);
     if (!quad) continue;
     const g = groupOfStream.value.get(stream);
     out.push({
       stream,
       points: quadPoints(quad),
+      path: footprint && footprint.path.length > 1 ? quadPoints(footprint.path) : "",
       color: footprintColor(stream),
       label: quad[0]!,
       depth: pairDepth(g),
@@ -2031,6 +2028,13 @@ function onPanelResizeUp(): void {
                         :fill="fp.color"
                         :fill-opacity="fp.highlighted ? 0.14 : 0.06"
                       />
+                      <polyline
+                        v-if="fp.path"
+                        class="footprint-path"
+                        :points="fp.path"
+                        :stroke="fp.color"
+                        :stroke-width="footprintStroke"
+                      />
                       <text
                         :x="fp.label.x + footprintFontSize * 0.4"
                         :y="fp.label.y - footprintFontSize * 0.4"
@@ -2490,6 +2494,11 @@ function onPanelResizeUp(): void {
     polygon {
       stroke-linejoin: round;
     }
+  }
+  .footprint-path {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .footprint-label {
     font-family: var(--font-mono);

@@ -74,6 +74,9 @@ function controllableSource(topics: string[]) {
     async messageCounts() {
       return new Map();
     },
+    async wideCameraMeta() {
+      return null;
+    },
     async close() {},
   };
 

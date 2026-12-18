@@ -9,10 +9,9 @@
 // spec: docs/spec/application/viewer.md#player
 
 import type { Mat } from "core/Vision";
-import type { PlaybackDoc, StreamLiveStats } from "./protocol.js";
+import type { PlaybackDoc, StreamLiveStats, ViewerFootprint } from "./protocol.js";
 import type { FrameDecoder } from "./decode.js";
-import type { FoveaChannel, FoveaMessage, FoveaSource } from "./source.js";
-import { TELEMETRY_TOPIC } from "../../../docs/schema/fovea.js";
+import { RECORD_TOPICS, type FoveaChannel, type FoveaMessage, type FoveaSource } from "./source.js";
 
 /** Playback accounting hooks (structurally a subset of the orchestrator's
  *  `WorkloadHandle`). The standalone viewer has no workload registry — the
@@ -57,14 +56,14 @@ const POSITION_UPDATE_MS = 250;
 /** Sliding window for the live decode-rate stat (stats popover): decode
  *  timestamps older than this are dropped before the rate is computed. */
 const RATE_WINDOW_MS = 2000;
-const telemetryDecoder = new TextDecoder();
+const descriptorDecoder = new TextDecoder();
 
 export interface PlayerHooks {
   /** Publish one decoded display frame for a channel topic. */
   publishFrame(topic: string, mat: Mat<Uint8Array>, convertMs: number, visitSample?: { at: bigint; stereo: boolean }, frameTimeNs?: bigint): void;
-  /** Latest replayed telemetry-channel document (parsed JSON). */
-  emitTelemetry?: (doc: PlaybackDoc) => void;
-  /** Latest replayed DESCRIPTOR document for a non-telemetry json channel
+  /** The footprint of a channel's latest frame at the playhead changed. */
+  emitFootprint?: (channel: string, footprint: ViewerFootprint | null) => void;
+  /** Latest replayed DESCRIPTOR document for a json channel
    *  (multi-fovea `fovea/<target>` tracks — bbox overlay data).
    *  Keyed by channel topic; latest-wins at playback rate (the nearest-sample
    *  the overlay draws). Absent → descriptor tracks are ingested + dropped. */
@@ -102,20 +101,26 @@ export function createPlayer(
 ): Player {
   const durationNs = Number(source.endNs - source.startNs);
   const channelById = new Map(source.channels.map((c) => [c.id, c]));
-  // Frame channels = everything except json-encoded (telemetry/descriptor)
-  // tracks; descriptor topics = json tracks other than `telemetry` (their
-  // latest-before doc is republished on a paused scrub like frames are).
+  // Frame channels = everything except json-encoded tracks; descriptor
+  // topics = json tracks other than the record channels the source consumed
+  // at open (their latest-before doc is republished on a paused scrub like
+  // frames are).
   const frameTopics = source.channels
     .filter((c) => c.messageEncoding !== "json")
     .map((c) => c.topic);
   const descriptorTopics = source.channels
-    .filter((c) => c.messageEncoding === "json" && c.topic !== TELEMETRY_TOPIC)
+    .filter((c) => c.messageEncoding === "json" && !RECORD_TOPICS.has(c.topic))
     .map((c) => c.topic);
-  // The telemetry channel is republished on a paused scrub too (like
-  // descriptors) so the footprint overlay repaints at the scrubbed position.
-  const telemetryTopics = source.channels.some((c) => c.topic === TELEMETRY_TOPIC)
-    ? [TELEMETRY_TOPIC]
-    : [];
+
+  const shownFootprints = new Map<string, ViewerFootprint | null>();
+  function refreshFootprints(absNs: bigint): void {
+    if (!hooks.emitFootprint || !source.footprintsAt) return;
+    for (const [channel, footprint] of source.footprintsAt(absNs)) {
+      if (shownFootprints.has(channel) && shownFootprints.get(channel) === footprint) continue;
+      shownFootprints.set(channel, footprint);
+      hooks.emitFootprint(channel, footprint);
+    }
+  }
 
   const decoders = new Map<number, Promise<FrameDecoder | null>>();
   function decoder(channel: FoveaChannel): Promise<FrameDecoder | null> {
@@ -186,18 +191,13 @@ export function createPlayer(
     if (!channel) return;
     workload.ingest(channel.topic);
     if (channel.messageEncoding === "json") {
+      if (RECORD_TOPICS.has(channel.topic)) return;
       try {
-        const doc = JSON.parse(telemetryDecoder.decode(msg.data)) as PlaybackDoc;
-        if (channel.topic === TELEMETRY_TOPIC) {
-          const emitTelemetry = hooks.emitTelemetry;
-          if (!emitTelemetry) throw new Error("viewer player missing telemetry hook");
-          emitTelemetry(doc);
-        } else {
-          // Descriptor track (`fovea/<target>`): latest-wins per
-          // topic; no hook → ingest-and-drop (still accounted above).
-          hooks.emitDescriptor?.(channel.topic, doc);
-        }
-        workload.emit("telemetry");
+        // Descriptor track (`fovea/<target>`): latest-wins per topic; no
+        // hook → ingest-and-drop (still accounted above).
+        const doc = JSON.parse(descriptorDecoder.decode(msg.data)) as PlaybackDoc;
+        hooks.emitDescriptor?.(channel.topic, doc);
+        workload.emit("descriptors");
       } catch {
         workload.drop("undecodable");
       }
@@ -247,6 +247,7 @@ export function createPlayer(
         if (myGeneration !== generation) return;
         await handleMessage(msg, Math.max(0, -wait), myGeneration);
         if (myGeneration !== generation) return;
+        refreshFootprints(msg.logTime);
         positionNs = relNs;
         pushUpdate(false);
       }
@@ -265,10 +266,11 @@ export function createPlayer(
 
   async function republishAt(tNs: number, signal: AbortSignal): Promise<void> {
     const myGeneration = generation;
-    const topics = [...frameTopics.filter(topic => !enabled || enabled.has(topic)),
-      ...descriptorTopics, ...telemetryTopics];
-    if (topics.length === 0) return;
     const at = source.startNs + BigInt(Math.round(tNs));
+    shownFootprints.clear();
+    refreshFootprints(at);
+    const topics = [...frameTopics.filter(topic => !enabled || enabled.has(topic)), ...descriptorTopics];
+    if (topics.length === 0) return;
     const latest = await source.latestBefore(at, topics, signal);
     for (const msg of latest.values()) {
       if (signal.aborted || myGeneration !== generation) return;
@@ -292,6 +294,7 @@ export function createPlayer(
       activeSeek?.abort();
       const myGeneration = ++generation; // re-pace: replaces any running loop
       if (positionNs >= durationNs) positionNs = 0; // replay from the top
+      shownFootprints.clear();
       playing = true;
       pushUpdate(true);
       startLoop(myGeneration);

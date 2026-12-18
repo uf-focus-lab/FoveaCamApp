@@ -75,7 +75,7 @@ export class VisitTrackResolver {
     }
   }
 
-  resolve(rawChannels: readonly FoveaChannel[]): MotionRecord {
+  resolve(rawChannels: readonly FoveaChannel[]): Omit<MotionRecord, "footprints"> {
     if (!this.valid) return { tracks: [], exposures: [] };
     const reconstructed = this.reconstruction.resolve();
     const preferred = Map.groupBy(reconstructed.associations, markerKey);

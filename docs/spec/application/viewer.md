@@ -49,7 +49,7 @@ the code.
   gate — see [enabled set](#enabled-set)), `save-ui`, `get-stats`, the
   `export-*` family, `close`.
 - Engine → renderer `ViewerEvent`: `opened`, `open-error`, `position`,
-  `telemetry`, `descriptor`, `stats`, `export-update`, `frame`, `error`.
+  `footprint`, `descriptor`, `stats`, `export-update`, `frame`, `error`.
 - `ViewerFrameEvent.buffer` is a fresh cross-process COPY; reconstruct as
   `Object.assign(new Uint8Array(buffer, byteOffset, length), {shape, channels})`.
 
@@ -67,9 +67,51 @@ the code.
   rescans (O(file), acceptable for the recovery edge). Sources opened this way
   report `truncated: true`.
 
-### Multi Tracking visit tracks {#visit-tracks}
+### Recording readers {#readers}
 
-For indexed recordings with a usable [embedded visit journal](./multi-fovea.md#visit-journal),
+The session metadata's `formatVersion` picks the reader; both return the same
+`MotionRecord` (`motion-record.ts`): target tracks, per-frame exposures and
+per-frame footprints. The rest of the viewer sees only that shape.
+
+| `formatVersion` | Reader |
+| --- | --- |
+| `"4"` | `motion-reader.ts`, [format-4 recordings](#format-4) |
+| absent | `legacy/`, [legacy recordings](#visit-tracks) |
+| other | none: raw channels only |
+
+Readers consume their channels whole at open (`RECORD_TOPICS`: `telemetry`,
+`motion/exposures`, `motion/calibrations`, `motion/targets`); playback never
+replays them. Indexed sources route frames onto target tracks; a crash-truncated
+source keeps raw channels and still carries footprints. General callers of
+`openFovea` receive the raw channels and no record unless they opt into grouping.
+
+### Format-4 recordings {#format-4}
+
+Channels and shapes are defined in `docs/schema/fovea.ts`.
+
+- `motion/exposures`: one `MotionExposureRecord` per eye of each exposure,
+  bigints as decimal strings ([exposure records](../orchestration/capture-recording.md#exposure-records)).
+  A record with status `Ok`, a target and a frame (sequence ≥ 0) places that
+  frame on `fovea/<target>/<eye>`. Both eyes of one exposure on the same target
+  form a stereo sample, available at the later eye's log time.
+- `motion/targets`: `RecordedRoster` snapshots. Labels come from the latest
+  snapshot naming the target. A track's lifetime is the time its target is in
+  the roster; a paused target, or the other eye of a one-eye target, is a
+  disabled interval. Without a roster the lifetime is the frame coverage.
+- `motion/calibrations`: `RecordedCalibration` by ID. A frame's footprint is
+  `a2h(intended angle)`; its path is the frame centre along the record's command
+  segments (d → volts → `v2a` + drift → `a2h`), eight samples per segment
+  (`recorded-calibration.ts`). A record whose calibration is absent has no
+  footprint.
+
+### Legacy recordings {#visit-tracks}
+
+`app/src/viewer/legacy/` reads files without a format version. It imports only
+itself and `motion-record.ts`, and only `source.ts` imports it, so deleting the
+folder and its import removes legacy support. Footprints come from the
+per-frame telemetry extras (`affine`, `angle`).
+
+For indexed recordings with a usable embedded visit journal,
 the viewer worker resolves virtual target tracks over the interleaved raw eye streams.
 The reader verifies a frame's raw topic, sequence and MCAP log timestamp. It
 reconstructs matches from recorded timestamps, executed marker and strobe
@@ -112,8 +154,8 @@ time. Everything is generation-guarded: pause/seek/play/close bump the generatio
 a stale in-flight loop iteration stops without touching state (the
 stale-async-completion class).
 
-The player is transport-agnostic — it takes `publishFrame`/`emitTelemetry`/
-`emitPosition` hooks + a `PlayerMeter` (no-op default), so it is unit-tested in
+The player is transport-agnostic — it takes `publishFrame`/`emitFootprint`/
+`emitDescriptor`/`emitPosition` hooks + a `PlayerMeter` (no-op default), so it is unit-tested in
 isolation.
 
 Seeks use a single latest-wins refresh loop. A new request cancels the
@@ -121,8 +163,9 @@ in-flight query and replaces any pending target. At the winning position the
 viewer publishes the latest available frame on each enabled track. If playback
 was active, timestamp pacing resumes from that position. Frame messages carry
 the seek request ID so the renderer can discard frames from superseded requests.
-Telemetry refreshes the latest multiplexed document and descriptor tracks
-refresh independently.
+Descriptor tracks refresh independently. Footprints are emitted per channel
+whenever the latest frame at the playhead changes, and all of them again after
+every seek and play.
 
 ## Timeline model {#timeline}
 
@@ -133,7 +176,7 @@ refresh independently.
   eye availability using the checkpoint and subsequent roster snapshots.
   Removing a target ends its block. Reusing its ID starts a new block on the
   same row. A disabled eye remains visible as a dimmed, hatched segment.
-  Telemetry and descriptor channels feed overlays.
+  Descriptor channels feed overlays.
 - **Timing** uses the recorder clock for new roster timestamps. For older
   files, estimate the clock offset from the smallest observed delay between
   logging a frame and receiving its write notice. Fall back to frame coverage
@@ -247,8 +290,8 @@ loads.
 
 `set-enabled` restricts which FRAME channels decode. A channel absent
 from the set is ingested + dropped without decode (`drop("disabled")`), applied
-BEFORE the expensive decode. `null` = decode all frame channels. json
-(telemetry/descriptor) channels are never gated — cheap, and feed overlays
+BEFORE the expensive decode. `null` = decode all frame channels. Descriptor
+channels and footprints are never gated — cheap, and feed overlays
 regardless. A newly-enabled channel gets a paused seek-refresh at the current
 playhead so it repaints immediately; during playback its frames stream in
 normally.
@@ -257,9 +300,10 @@ normally.
 
 `footprints.ts` — PURE fovea-footprint model (unit-tested). A footprint is a
 recorded fovea stream's frame rectangle projected onto the WIDE (master) tile: the
-four corners mapped through the frame's recorded per-frame `affine` (the 3×3
-row-major homography telemetry carries — `A2H(angle)` at that frame's exposure),
-landing in the same undistorted wide pixel space as the tracker bbox.
+four corners mapped through the frame's homography (`A2H(angle)` at that frame's
+exposure, from either reader), landing in the same undistorted wide pixel space
+as the tracker bbox. Format-4 footprints also draw the frame centre's commanded
+path over the exposure as a polyline in the footprint's color.
 
 - **Pairing (color grouping)**: L/R of a fovea PAIR share one color; pairs derive
   from channel naming (side token stripped, remaining BASE is the key). Multi-fovea

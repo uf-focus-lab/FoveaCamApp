@@ -54,6 +54,7 @@ describe.each(NAMES)("%s", name => {
       endNs: BigInt(fixture.endNs),
       attachmentNames: Object.keys(fixture.attachments),
       readAttachment: async attachment => [ndjson(fixture.attachments[attachment]!)],
+      readMessages: async function* () {},
     });
     expect(summarize(record.tracks)).toEqual(expected.tracks);
 

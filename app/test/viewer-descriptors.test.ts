@@ -4,15 +4,16 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Player descriptor routing: json
-// channels other than `telemetry` are DESCRIPTOR tracks — routed to the
-// `emitDescriptor` hook keyed by topic (never mixed into the telemetry doc),
-// republished latest-before on a paused scrub, and safely absent when a seek
-// lands before the track's first message (mid-file channels).
+// Player descriptor routing: json channels other than the record channels
+// read at open (telemetry, motion/*) are DESCRIPTOR tracks — routed to the
+// `emitDescriptor` hook keyed by topic, republished latest-before on a paused
+// scrub, and safely absent when a seek lands before the track's first message
+// (mid-file channels). Footprints come from the source, once per change.
 
 import { describe, expect, it } from "vitest";
 import { createPlayer, type PlayerClock, type PlayerMeter } from "@src/viewer/player";
 import type { FoveaMessage, FoveaSource } from "@src/viewer/source";
+import type { ViewerFootprint } from "@src/viewer/protocol";
 
 const enc = new TextEncoder();
 
@@ -30,7 +31,8 @@ const instantClock: PlayerClock = {
 };
 
 /** In-memory FoveaSource: one frame channel + one descriptor channel that
- *  APPEARS MID-FILE + the standard telemetry channel. */
+ *  APPEARS MID-FILE + the standard telemetry channel, and footprints on the
+ *  frame channel from 200 ns. */
 function fakeSource(): FoveaSource {
   const messages: FoveaMessage[] = [
     { channelId: 1, logTime: 100n, data: new Uint8Array([1, 2, 3, 4]) },
@@ -58,6 +60,9 @@ function fakeSource(): FoveaSource {
     endNs: 350n,
     truncated: false,
     wideCameraDeclared: false,
+    footprintsAt: tNs => new Map([["center", tNs >= 200n ? FOOTPRINT : null]]),
+    wideCameraMeta: async () => null,
+    messageCounts: async () => new Map(),
     async channelSpans() {
       return new Map([
         ["center", { startNs: 100n, endNs: 200n }],
@@ -81,9 +86,11 @@ function fakeSource(): FoveaSource {
   };
 }
 
+const FOOTPRINT: ViewerFootprint = { homography: [1, 0, 0, 0, 1, 0, 0, 0, 1], angle: { x: 0, y: 0 }, path: [] };
+
 function makePlayer() {
   const descriptors: Array<{ topic: string; doc: unknown }> = [];
-  const telemetry: unknown[] = [];
+  const footprints: Array<[string, ViewerFootprint | null]> = [];
   const frames: string[] = [];
   const player = createPlayer(
     fakeSource(),
@@ -92,13 +99,13 @@ function makePlayer() {
     fakeWorkload(),
     {
       publishFrame: (topic) => void frames.push(topic),
-      emitTelemetry: (doc) => void telemetry.push(doc),
+      emitFootprint: (channel, footprint) => void footprints.push([channel, footprint]),
       emitDescriptor: (topic, doc) => void descriptors.push({ topic, doc }),
       emitPosition: () => {},
     },
     instantClock,
   );
-  return { player, descriptors, telemetry, frames };
+  return { player, descriptors, footprints, frames };
 }
 
 const until = async (cond: () => boolean): Promise<void> => {
@@ -110,11 +117,11 @@ const until = async (cond: () => boolean): Promise<void> => {
 };
 
 describe("viewer player descriptor routing", () => {
-  it("routes non-telemetry json tracks to emitDescriptor, keyed by topic", async () => {
-    const { player, descriptors, telemetry } = makePlayer();
+  it("routes non-record json tracks to emitDescriptor, keyed by topic", async () => {
+    const { player, descriptors, footprints } = makePlayer();
     player.play(1);
     await until(() => !player.playing);
-    expect(telemetry).toEqual([{ stream: "cam", seq: 0 }]);
+    expect(footprints).toEqual([["center", null], ["center", FOOTPRINT]]);
     expect(descriptors.map((d) => d.topic)).toEqual(["fovea/0", "fovea/0"]);
     expect(descriptors[1]!.doc).toMatchObject({ tNs: 350 });
     await player.close();
@@ -130,6 +137,15 @@ describe("viewer player descriptor routing", () => {
     await player.seek(200); // absolute 300ns — after the 250n doc
     expect(descriptors.length).toBe(1);
     expect(descriptors[0]!.doc).toMatchObject({ tNs: 250 });
+    await player.close();
+  });
+
+  it("paused scrub republishes every footprint at the playhead", async () => {
+    const { player, footprints } = makePlayer();
+    await player.seek(50); // absolute 150ns
+    await player.seek(150); // absolute 250ns
+    await player.seek(160);
+    expect(footprints).toEqual([["center", null], ["center", FOOTPRINT], ["center", FOOTPRINT]]);
     await player.close();
   });
 });

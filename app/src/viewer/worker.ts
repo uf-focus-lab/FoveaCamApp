@@ -125,7 +125,7 @@ async function open(path: string): Promise<void> {
       nullMeter,
       {
         publishFrame: postFrame,
-        emitTelemetry: (doc) => post({ type: "telemetry", doc }),
+        emitFootprint: (channel, footprint) => post({ type: "footprint", channel, footprint }),
         emitDescriptor: (topic, doc) => post({ type: "descriptor", topic, doc }),
         emitPosition: (positionNs, playing) =>
           post({ type: "position", positionNs, playing }),

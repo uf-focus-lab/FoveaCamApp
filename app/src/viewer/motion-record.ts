@@ -32,8 +32,8 @@ export type TargetTrack = {
   intervals?: TrackInterval[];
 };
 
-/** Commanded mirror path over one segment: cubic Bézier control points in DAC
- *  units, timed on the host clock. */
+/** Commanded mirror path over one segment: cubic Bézier control points in d
+ *  units (half the differential DAC code), timed on the host clock. */
 export type CommandSegment = {
   startNs: bigint;
   durationNs: number;
@@ -62,9 +62,25 @@ export type FrameExposure = {
   trackUpdates: number[];
 };
 
+/** Where one recorded frame looked, in wide undistorted pixels. */
+export type FrameFootprint = {
+  /** Raw camera channel topic. */
+  stream: string;
+  logTime: bigint;
+  sequence: number;
+  /** Frame pixels to wide pixels, 3×3 row-major. */
+  homography: number[] | null;
+  /** Mirror angle the frame was taken at, rad. */
+  angle: Vec2 | null;
+  /** The frame centre over the exposure window, from the commanded path. */
+  path: Vec2[];
+};
+
 export type MotionRecord = {
   tracks: TargetTrack[];
   exposures: FrameExposure[];
+  /** Sorted by log time. */
+  footprints: FrameFootprint[];
 };
 
 /** One exposure record per frame, as written by format-4 recordings. Both eyes
@@ -96,6 +112,8 @@ export interface RecordingContainer {
   attachmentNames: readonly string[];
   /** Every attachment stored under `name`, in file order. */
   readAttachment(name: string): Promise<Uint8Array[]>;
+  /** Every message on `topic`, in log-time order. */
+  readMessages(topic: string): AsyncIterable<{ logTime: bigint; data: Uint8Array }>;
 }
 
 export type RecordingReader = (container: RecordingContainer) => Promise<MotionRecord>;

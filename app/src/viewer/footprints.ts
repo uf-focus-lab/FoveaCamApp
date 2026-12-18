@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // PURE fovea-footprint model (Vue/Node/core-free, unit-tested): a fovea stream's
-// frame rectangle projected onto the wide tile via its per-frame `affine`, plus
+// frame rectangle projected onto the wide tile via its per-frame homography, plus
 // pair color-grouping and vergence-plane depth.
 // spec: docs/spec/application/viewer.md#footprints
 
@@ -20,7 +20,7 @@ export interface Pt {
 
 /**
  * Map the four frame corners `(0,0),(w,0),(w,h),(0,h)` through a ROW-MAJOR 3×3
- * homography (`affine`, 9 numbers — the telemetry channel's shape) into the
+ * homography (`affine`, 9 numbers) into the
  * destination (wide/undistorted) pixel space; returns the quad in that
  * corner order. Returns null when `affine` is not a ≥9-length array, the frame
  * dims are non-positive, or any corner is degenerate (`w'≈0` / non-finite) — a
@@ -196,7 +196,7 @@ export function assignColors(
  * The vergence-plane depth (same units as `baseline`, i.e. mm) for a stereo
  * pair from the two eyes' HORIZONTAL pointing angles (rad) + the container
  * baseline, via the shared stereo lib (`vergenceToDistance`). Returns:
- *   - null when either angle is missing (partner stream has no telemetry yet)
+ *   - null when either angle is missing (partner stream has no footprint yet)
  *     or `baseline` is not a finite number > 0 (old container / unknown) — the
  *     UI shows "—";
  *   - Infinity when the rays are parallel/diverging (no convergence point).

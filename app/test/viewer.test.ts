@@ -33,7 +33,7 @@ import {
   type PlayerMeter,
 } from "@src/viewer/player";
 import { openFovea } from "@src/viewer/source";
-import type { PlaybackDoc } from "@src/viewer/protocol";
+import type { ViewerFootprint } from "@src/viewer/protocol";
 
 const tmpRoots: string[] = [];
 
@@ -120,11 +120,14 @@ async function fixtureWriter(dir: string) {
 }
 
 /** 6 frames on `cam` at t = 0.1s..0.6s (100 ms apart), extras (→ telemetry
- *  docs) on the first two, plus one frame on a second channel `aux`. */
+ *  docs, the legacy footprint source) on the first two, plus one frame on a
+ *  second channel `aux`. */
 async function writeFixture(dir: string): Promise<string> {
   const sink = await fixtureWriter(dir);
   for (let i = 0; i < 6; i++) {
-    const extras = i < 2 ? { volt: { p: i, t: -i } } : {};
+    const extras = i < 2
+      ? { volt: { x: i, y: -i }, angle: { x: 0.01 * i, y: 0 }, affine: [1, 0, i, 0, 1, 0, 0, 0, 1] }
+      : {};
     await sink.write("cam", frame16([i, i + 1, i + 2, i + 3]), "Mono12p", 0.1 * (i + 1), extras);
   }
   await sink.write("aux", frame16([9, 9, 9, 9]), "Mono16", 0.35);
@@ -181,7 +184,7 @@ interface Harness {
   clock: ReturnType<typeof virtualClock>;
   meter: ReturnType<typeof recordingMeter>;
   frames: Array<{ topic: string; bytes: Uint8Array }>;
-  telemetry: PlaybackDoc[];
+  footprints: Array<{ channel: string; footprint: ViewerFootprint | null }>;
   positions: Array<{ positionNs: number; playing: boolean }>;
   durationNs: number;
   truncated: boolean;
@@ -191,11 +194,11 @@ interface Harness {
 /** Open a real container and drive the player exactly like the worker does —
  *  hooks captured locally instead of posted to a window. */
 async function harness(file: string): Promise<Harness> {
-  const source = await openFovea(file);
+  const source = await openFovea(file, { groupVisits: true });
   const clock = virtualClock();
   const meter = recordingMeter();
   const frames: Harness["frames"] = [];
-  const telemetry: PlaybackDoc[] = [];
+  const footprints: Harness["footprints"] = [];
   const positions: Harness["positions"] = [];
   const player = createPlayer(
     source,
@@ -204,7 +207,7 @@ async function harness(file: string): Promise<Harness> {
     {
       publishFrame: (topic, mat) =>
         void frames.push({ topic, bytes: new Uint8Array(mat) }),
-      emitTelemetry: (doc) => void telemetry.push(doc),
+      emitFootprint: (channel, footprint) => void footprints.push({ channel, footprint }),
       emitPosition: (positionNs, playing) => void positions.push({ positionNs, playing }),
     },
     clock,
@@ -214,7 +217,7 @@ async function harness(file: string): Promise<Harness> {
     clock,
     meter,
     frames,
-    telemetry,
+    footprints,
     positions,
     durationNs: Number(source.endNs - source.startNs),
     truncated: source.truncated,
@@ -289,9 +292,12 @@ describe("standalone viewer player (over a real container)", () => {
     expect(slept).toBeGreaterThan(450);
     expect(slept).toBeLessThanOrEqual(510);
 
-    // telemetry docs (2 extras) replayed onto the telemetry hook
-    expect(h.telemetry).toHaveLength(2);
-    expect(h.telemetry[1]).toMatchObject({ stream: "cam", seq: 1 });
+    // The telemetry extras were read at open: playback emits each frame's
+    // footprint once, never the raw docs.
+    expect(h.footprints).toEqual([
+      { channel: "cam", footprint: { homography: [1, 0, 0, 0, 1, 0, 0, 0, 1], angle: { x: 0, y: 0 }, path: [] } },
+      { channel: "cam", footprint: { homography: [1, 0, 1, 0, 1, 0, 0, 0, 1], angle: { x: 0.01, y: 0 }, path: [] } },
+    ]);
 
     // ended: position landed on the duration, playing false
     expect(h.positions.at(-1)).toEqual({ positionNs: 0.5 * NS, playing: false });
@@ -299,7 +305,7 @@ describe("standalone viewer player (over a real container)", () => {
     // meter counted ingest + emits
     expect(h.meter.ingests.filter((i) => i === "cam")).toHaveLength(6);
     expect(h.meter.emits.filter((e) => e === "frames")).toHaveLength(7);
-    expect(h.meter.emits.filter((e) => e === "telemetry")).toHaveLength(2);
+    expect(h.meter.emits.filter((e) => e === "descriptors")).toHaveLength(0);
     await h.close();
     expect(h.meter.disposed).toBe(true);
   });

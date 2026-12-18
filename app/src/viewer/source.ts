@@ -16,19 +16,35 @@ import {
   type IReadable,
   type McapTypes,
 } from "@mcap/core";
-import { readLegacyRecording } from "./legacy/index.js";
-import { SESSION_METADATA_NAME, WIDE_CAMERA_METADATA_NAME } from "../../../docs/schema/fovea.js";
+import { LEGACY_RECORD_TOPICS, readLegacyRecording } from "./legacy/index.js";
+import { readMotionRecording } from "./motion-reader.js";
+import {
+  CALIBRATION_TOPIC,
+  EXPOSURE_TOPIC,
+  SESSION_METADATA_NAME,
+  TARGETS_TOPIC,
+  WIDE_CAMERA_METADATA_NAME,
+} from "../../../docs/schema/fovea.js";
 import {
   RECORDING_FORMAT_KEY,
+  RECORDING_FORMAT_VERSION,
   type FoveaChannel,
   type FrameExposure,
+  type FrameFootprint,
   type MotionRecord,
+  type RecordingContainer,
   type RecordingReader,
   type TargetTrack,
   type TrackFrame,
 } from "./motion-record.js";
+import type { ViewerFootprint } from "./protocol.js";
 
 export type { FoveaChannel };
+
+/** Channels a reader consumes whole at open; playback never replays them. */
+export const RECORD_TOPICS: ReadonlySet<string> = new Set([
+  EXPOSURE_TOPIC, CALIBRATION_TOPIC, TARGETS_TOPIC, ...LEGACY_RECORD_TOPICS,
+]);
 
 type ChannelTimeline = Pick<import("./protocol.js").ViewerChannelInfo, "intervals" | "frameTimesNs">;
 
@@ -56,6 +72,9 @@ export interface FoveaSource {
   readonly wideCameraDeclared: boolean;
   /** Exposure evidence behind the frames on target tracks (grouped opens only). */
   readonly exposures?: readonly FrameExposure[];
+  /** Footprint of the latest frame at or before `tNs` (absolute) per channel
+   *  topic that has footprints (grouped opens only). */
+  footprintsAt?(tNs: bigint): Map<string, ViewerFootprint | null>;
   /** Messages in log-time order (file order for truncated sources — the
    *  writer emits in arrival order, so it's log-time-ordered per channel and
    *  near-ordered globally), filtered to `[startNs, endNs]` (absolute). */
@@ -159,6 +178,48 @@ function messageBounds(reader: McapIndexedReader): { startNs: bigint; endNs: big
   };
 }
 
+// ---- footprints ------------------------------------------------------------
+
+type FootprintTimeline = { at: bigint[]; footprints: (ViewerFootprint | null)[] };
+
+/** Per-topic footprint timelines. `place` names the channel and time a raw
+ *  frame is shown at, or null when it is not shown. */
+function footprintTimelines(
+  footprints: readonly FrameFootprint[],
+  place: (footprint: FrameFootprint) => { topic: string; at: bigint } | null,
+): Map<string, FootprintTimeline> {
+  const entries = new Map<string, { at: bigint; footprint: ViewerFootprint }[]>();
+  for (const footprint of footprints) {
+    const where = place(footprint);
+    if (!where) continue;
+    let list = entries.get(where.topic);
+    if (!list) entries.set(where.topic, list = []);
+    const { homography, angle, path } = footprint;
+    list.push({ at: where.at, footprint: { homography, angle, path } });
+  }
+  const out = new Map<string, FootprintTimeline>();
+  for (const [topic, list] of entries) {
+    list.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+    out.set(topic, { at: list.map(entry => entry.at), footprints: list.map(entry => entry.footprint) });
+  }
+  return out;
+}
+
+function footprintsAt(timelines: ReadonlyMap<string, FootprintTimeline>, tNs: bigint): Map<string, ViewerFootprint | null> {
+  const out = new Map<string, ViewerFootprint | null>();
+  for (const [topic, { at, footprints }] of timelines) {
+    let lo = 0;
+    let hi = at.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (at[mid]! <= tNs) lo = mid + 1;
+      else hi = mid;
+    }
+    out.set(topic, lo ? footprints[lo - 1]! : null);
+  }
+  return out;
+}
+
 // ---- indexed path ---------------------------------------------------------
 
 class IndexedSource implements FoveaSource {
@@ -171,12 +232,13 @@ class IndexedSource implements FoveaSource {
   private readonly visitByTopic: Map<string, TargetTrack>;
   private readonly rawIdByTopic: Map<string, number>;
   private readonly visitByFrame = new Map<number, Map<bigint, Map<number, { id: number; at: bigint; stereo: boolean }>>>();
+  private readonly footprints: Map<string, FootprintTimeline>;
 
   constructor(
     private readonly handle: FileHandle,
     private readonly reader: McapIndexedReader,
     bounds: { startNs: bigint; endNs: bigint },
-    { tracks, exposures }: MotionRecord,
+    { tracks, exposures, footprints }: MotionRecord,
   ) {
     this.startNs = bounds.startNs;
     this.endNs = bounds.endNs;
@@ -196,6 +258,17 @@ class IndexedSource implements FoveaSource {
       ...[...reader.channelsById.values()].map(toChannel).filter(c => !this.visitByFrame.has(c.id)),
       ...tracks.map(track => track.channel),
     ];
+    const topicById = new Map(this.channels.map(channel => [channel.id, channel.topic]));
+    this.footprints = footprintTimelines(footprints, ({ stream, logTime, sequence }) => {
+      const rawId = this.rawIdByTopic.get(stream);
+      if (rawId === undefined) return null;
+      const routed = this.visitByFrame.get(rawId);
+      if (!routed) return { topic: stream, at: logTime };
+      const bySequence = routed.get(logTime);
+      const sample = bySequence?.get(sequence) ?? (bySequence?.size === 1 ? [...bySequence.values()][0] : undefined);
+      const topic = sample && topicById.get(sample.id);
+      return topic ? { topic, at: sample.at } : null;
+    });
     // Metadata INDEX carries record names in the summary — no body read needed.
     this.wideCameraDeclared = reader.metadataIndexes.some(
       (m) => m.name === WIDE_CAMERA_METADATA_NAME,
@@ -240,6 +313,10 @@ class IndexedSource implements FoveaSource {
       }
     }
     yield* deferred;
+  }
+
+  footprintsAt(tNs: bigint): Map<string, ViewerFootprint | null> {
+    return footprintsAt(this.footprints, tNs);
   }
 
   async latestBefore(
@@ -415,6 +492,7 @@ async function* scanRecords(
 
 class TruncatedSource implements FoveaSource {
   readonly truncated = true;
+  private footprints = new Map<string, FootprintTimeline>();
 
   private constructor(
     private readonly handle: FileHandle,
@@ -424,15 +502,19 @@ class TruncatedSource implements FoveaSource {
     readonly wideCameraDeclared: boolean,
     private readonly wideMeta: Record<string, string> | null,
     private readonly frameTimes: ReadonlyMap<number, bigint[]>,
+    private readonly recovered: RecordingContainer,
   ) {}
 
-  static async open(handle: FileHandle): Promise<TruncatedSource> {
+  static async open(handle: FileHandle, opts: { readRecord: boolean }): Promise<TruncatedSource> {
     const channels: FoveaChannel[] = [];
     let startNs: bigint | null = null;
     let endNs: bigint | null = null;
     const frameTimes = new Map<number, bigint[]>();
     let wideCamera = false;
     let wideMeta: Record<string, string> | null = null;
+    let session: Record<string, string> | null = null;
+    const attachments = new Map<string, Uint8Array[]>();
+    const recordMessages = new Map<number, { logTime: bigint; data: Uint8Array }[]>();
     // The initial index pass must see the whole recovered stream (it needs
     // full time bounds), retaining timestamps but no frame data.
     for await (const record of scanRecords(handle)) {
@@ -440,17 +522,49 @@ class TruncatedSource implements FoveaSource {
         if (!channels.some((c) => c.id === record.id)) {
           channels.push(toChannel(record));
           if (record.messageEncoding !== "json") frameTimes.set(record.id, []);
+          if (opts.readRecord && RECORD_TOPICS.has(record.topic)) recordMessages.set(record.id, []);
         }
       } else if (record.type === "Message") {
         frameTimes.get(record.channelId)?.push(record.logTime);
+        recordMessages.get(record.channelId)?.push({ logTime: record.logTime, data: record.data });
         if (startNs === null || record.logTime < startNs) startNs = record.logTime;
         if (endNs === null || record.logTime > endNs) endNs = record.logTime;
       } else if (record.type === "Metadata" && record.name === WIDE_CAMERA_METADATA_NAME) {
         wideCamera = true;
         wideMeta = Object.fromEntries(record.metadata);
+      } else if (record.type === "Metadata" && record.name === SESSION_METADATA_NAME) {
+        session = Object.fromEntries(record.metadata);
+      } else if (record.type === "Attachment" && opts.readRecord) {
+        const parts = attachments.get(record.name) ?? [];
+        parts.push(record.data);
+        attachments.set(record.name, parts);
       }
     }
-    return new TruncatedSource(handle, channels, startNs ?? 0n, endNs ?? 0n, wideCamera, wideMeta, frameTimes);
+    const idByTopic = new Map(channels.map(channel => [channel.topic, channel.id]));
+    const byTime = (a: { logTime: bigint }, b: { logTime: bigint }) =>
+      a.logTime < b.logTime ? -1 : a.logTime > b.logTime ? 1 : 0;
+    return new TruncatedSource(handle, channels, startNs ?? 0n, endNs ?? 0n, wideCamera, wideMeta, frameTimes, {
+      session, channels, startNs: startNs ?? 0n, endNs: endNs ?? 0n,
+      attachmentNames: [...attachments.keys()],
+      readAttachment: async name => attachments.get(name) ?? [],
+      async *readMessages(topic) {
+        yield* (recordMessages.get(idByTopic.get(topic)!) ?? []).toSorted(byTime);
+      },
+    });
+  }
+
+  /** Footprints only: target tracks need the indexed path. */
+  async readRecord(read: RecordingReader): Promise<void> {
+    const { footprints } = await read(this.recovered);
+    this.footprints = footprintTimelines(footprints, ({ stream, logTime }) => ({ topic: stream, at: logTime }));
+  }
+
+  get session() {
+    return this.recovered.session;
+  }
+
+  footprintsAt(tNs: bigint): Map<string, ViewerFootprint | null> {
+    return footprintsAt(this.footprints, tNs);
   }
 
   async channelTimeline(): Promise<Map<string, ChannelTimeline>> {
@@ -574,10 +688,14 @@ export async function openFovea(path: string, opts: { groupVisits?: boolean } = 
     reader = await McapIndexedReader.Initialize({ readable: new HandleReadable(handle) });
   } catch {
     // No/invalid footer or summary section — crash-truncated recording.
-    return await TruncatedSource.open(handle);
+    const source = await TruncatedSource.open(handle, { readRecord: !!opts.groupVisits });
+    const read = opts.groupVisits && recordingReader(source.session);
+    if (read) await source.readRecord(read).catch(error =>
+      console.warn("[viewer] could not read the recovered exposure evidence:", error));
+    return source;
   }
   const bounds = messageBounds(reader);
-  let record: MotionRecord = { tracks: [], exposures: [] };
+  let record: MotionRecord = { tracks: [], exposures: [], footprints: [] };
   if (opts.groupVisits) {
     try {
       const session = await sessionMetadata(reader);
@@ -592,9 +710,13 @@ export async function openFovea(path: string, opts: { groupVisits?: boolean } = 
           for await (const attachment of reader.readAttachments({ name })) parts.push(attachment.data);
           return parts;
         },
+        async *readMessages(topic) {
+          for await (const message of reader.readMessages({ topics: [topic] }))
+            yield { logTime: message.logTime, data: message.data };
+        },
       });
     } catch (error) {
-      console.warn("[viewer] could not read embedded visit evidence:", error);
+      console.warn("[viewer] could not read the recorded exposure evidence:", error);
     }
   }
   return new IndexedSource(handle, reader, bounds, record);
@@ -609,5 +731,7 @@ async function sessionMetadata(reader: McapIndexedReader): Promise<Record<string
 
 /** Files without a format version predate exposure records. */
 function recordingReader(session: Record<string, string> | null): RecordingReader | null {
-  return session?.[RECORDING_FORMAT_KEY] === undefined ? readLegacyRecording : null;
+  const version = session?.[RECORDING_FORMAT_KEY];
+  if (version === undefined) return readLegacyRecording;
+  return version === RECORDING_FORMAT_VERSION ? readMotionRecording : null;
 }
