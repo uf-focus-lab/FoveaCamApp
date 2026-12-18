@@ -23,6 +23,11 @@
       "require": "./dist/Controller/index.cjs",
       "types": "./dist/Controller/index.d.ts"
     },
+    "./Motion": {
+      "import": "./dist/Motion/index.mjs",
+      "require": "./dist/Motion/index.cjs",
+      "types": "./dist/Motion/index.d.ts"
+    },
     "./Vision": {
       "import": "./dist/Vision/index.mjs",
       "require": "./dist/Vision/index.cjs",

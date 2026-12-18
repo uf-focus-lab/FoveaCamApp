@@ -30,6 +30,7 @@ export const {
     Tracker,
     Port,
     Controller,
+    Motion,
     Regression,
     Geometry,
     Log,

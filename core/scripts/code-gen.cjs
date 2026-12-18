@@ -11,6 +11,7 @@ const core = require("core");
 const NAMESPACES = [
     "Aravis",
     "Controller",
+    "Motion",
     "Vision",
     "Tracker",
     "Regression",

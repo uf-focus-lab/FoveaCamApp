@@ -114,6 +114,9 @@ static Object init(Env env, Object exports) {
     auto Controller = Object::New(env);
     CORE_OBJECT_EXPORT(ControllerModule, env, Controller);
     exports.Set("Controller", Controller);
+    auto Motion = Object::New(env);
+    CORE_OBJECT_EXPORT(MotionModule, env, Motion);
+    exports.Set("Motion", Motion);
     // Vision Module
     auto Vision = Object::New(env);
     CORE_OBJECT_EXPORT(MarkerDetectorObject, env, Vision);

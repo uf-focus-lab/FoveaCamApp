@@ -1,0 +1,267 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <Motion/Tour.h>
+
+#include "ControllerLink.h"
+#include "MotionClock.h"
+#include "ThreadMeter.h"
+
+// The motion stream of one controller: a native thread that owns both lanes,
+// the trigger queue and the controller clock. Spec:
+// docs/spec/controller/serial-protocol.md and the motion-stream plan.
+namespace Motion {
+
+constexpr uint8_t CAMERA_C = Packet::CAM_C, CAMERA_L = Packet::CAM_L,
+                  CAMERA_R = Packet::CAM_R;
+
+// What one eye looks at. A named track replaces `target` when it is applied.
+struct Aim {
+  Target target = Target::code({});
+  std::optional<uint32_t> track;
+};
+
+struct Program {
+  enum class Kind : uint8_t { Idle, Follow, Scan };
+  Kind kind = Kind::Idle;
+  Aim aim;
+  Shape shape;
+  int64_t phaseAnchorNs = 0;
+  // Raster turns at the lane's limits; a nonzero period is kept.
+  std::optional<uint32_t> fastestPeriodUs;
+};
+
+struct VisitRequest {
+  uint32_t id = 0;
+  uint8_t eyes = LEFT | RIGHT;
+  Aim aim;
+  Shape shape;
+  int64_t phaseAnchorNs = 0;
+  uint32_t settleUs = 0, dwellUs = 0;
+  uint8_t cameras = 0; // 0: the cameras of `eyes`
+};
+
+struct ExposeRequest {
+  uint8_t cameras = 0;
+  uint32_t pulseUs = 0;
+  std::optional<int64_t> atNs;
+  uint32_t afterSettleUs = 0;
+};
+
+struct TrackInput {
+  Vec2 direction, velocity;
+  double distanceMm = PARALLEL;
+  int64_t atNs = 0;
+  uint32_t maxAgeUs = 1'000'000;
+};
+
+struct CalibrationInput {
+  EyeModel eyes[2];
+  Geometry geometry;
+  Limits limits = baselineLimits();
+  uint32_t lagUs = 0;
+  std::string id;
+};
+
+struct SentSegment {
+  uint32_t seq;
+  uint64_t tUs;
+  Point16 p0;
+  Segment segment;
+};
+
+struct EyeExposure {
+  bool present = false;
+  uint64_t riseUs = 0, fallUs = 0;
+  int64_t riseNs = 0, fallNs = 0;
+  uint32_t seqAtRise = 0, seqAtFall = 0;
+  Point16 atRise, atFall;
+  // Commanded path from one mirror lag before opening to closing.
+  std::vector<SentSegment> segments;
+  bool intended = false;
+  Vec2 intendedAngle, intendedVolts;
+  std::vector<uint64_t> trackUpdates;
+};
+
+struct ExposureRecord {
+  enum class Origin : uint8_t { Visit, Request };
+  uint32_t id = 0, frameId = 0;
+  uint8_t cameras = 0;
+  Protocol::Status status = Protocol::Status::Ok;
+  uint64_t triggerUs = 0, releaseUs = 0;
+  int64_t triggerNs = 0, releaseNs = 0;
+  uint64_t plannedOpenUs = 0;
+  uint32_t pulseUs = 0;
+  EyeExposure eyes[2];
+  uint16_t maxLateWriteUs = 0;
+  Origin origin = Origin::Request;
+  uint32_t visitId = 0;
+  uint64_t requestId = 0;
+  std::string calibrationId;
+  uint32_t lagUs = 0;
+};
+
+struct FaultRecord {
+  enum class Source : uint8_t { Controller, Planner };
+  Source source = Source::Planner;
+  std::string kind;
+  int lane = -1;
+  uint16_t count = 1;
+  uint64_t atUs = 0;
+  int64_t atNs = 0;
+  uint32_t seq = 0;
+  int32_t value = 0;
+  std::string detail;
+};
+
+struct EyePose {
+  bool valid = false;
+  bool held = false; // past the last queued segment
+  Vec2 d;            // d units
+  Vec2 rate;         // d/µs
+};
+
+struct PoseAt {
+  double controllerUs = 0;
+  EyePose eyes[2];
+};
+
+struct LaneMetrics {
+  std::string state;
+  // minDepthUs: since the previous probe; -1 when the lane did not stream.
+  double depthUs = 0, minDepthUs = -1;
+  uint32_t playingSeq = 0, tailSeq = 0, free = 0, inFlight = 0;
+};
+
+struct Metrics {
+  Meter::Snapshot loop;
+  ClockModel::Summary clock;
+  LaneMetrics lanes[2];
+  uint64_t replans = 0, lateRetries = 0, underruns = 0, restarts = 0,
+           faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
+           statePackets = 0, exposures = 0;
+  uint32_t triggersQueued = 0;
+  bool streaming = false, enabled = false, hostAlive = true;
+  // Controller loop counters, maxima since the previous probe.
+  uint32_t maxLoopGapUs = 0, tickJitterUs = 0, maxLateWriteUs = 0;
+};
+
+/**
+ * Inputs are posted to the thread and return at once. A JS object or a
+ * native brick may drive it; handlers run on the stream thread and must not
+ * block.
+ */
+class Stream {
+public:
+  using Ptr = std::shared_ptr<Stream>;
+
+  struct Options {
+    uint32_t leadUs = 3000;
+    uint32_t trackedDepthUs = 60'000;
+    uint32_t periodicDepthUs = 200'000;
+    uint32_t settleUs = 20'000;
+  };
+
+  Stream(Controller::Link::Ptr link, Options options);
+  ~Stream();
+  Stream(const Stream &) = delete;
+  Stream &operator=(const Stream &) = delete;
+
+  static Ptr open(Controller::Link::Ptr link, Options options) {
+    return std::make_shared<Stream>(std::move(link), options);
+  }
+
+  void setCalibration(CalibrationInput calibration);
+  // Returns the update ID carried by exposure records.
+  uint64_t setTrack(uint32_t id, const TrackInput &track);
+  void dropTrack(uint32_t id);
+  // `eyes` is LEFT, RIGHT or both; aim[e] is used for each eye in `eyes`.
+  void follow(uint8_t eyes, const Aim (&aim)[2]);
+  void scan(uint8_t eyes, const Program (&program)[2]);
+  void visits(std::vector<VisitRequest> list, bool repeat);
+  // Returns the request ID carried by the exposure record.
+  uint64_t expose(const ExposeRequest &request);
+  void halt();
+  // Halts, stops the thread and leaves both lanes at rest. Idempotent.
+  void close();
+
+  std::optional<PoseAt> poseAt(int64_t hostNs) const;
+  Metrics probe() const;
+
+  [[nodiscard]] Controller::Listeners<ExposureRecord>::Subscription
+  onExposure(Controller::Listeners<ExposureRecord>::Handler handler);
+  [[nodiscard]] Controller::Listeners<FaultRecord>::Subscription
+  onFault(Controller::Listeners<FaultRecord>::Handler handler);
+
+  // Called on the stream thread every HOST_PROBE_NS; it must arrange for
+  // hostAlive(). A host silent for HOST_STALE_NS halts the stream, so the
+  // controller lease lapses with it.
+  void setHostProbe(std::function<void()> probe);
+  void hostAlive();
+  static constexpr int64_t HOST_PROBE_NS = 250'000'000;
+  static constexpr int64_t HOST_STALE_NS =
+      int64_t(Protocol::Limits::LEASE_US) * 1000 / 2;
+
+  // Test only: the thread sleeps `ms` once.
+  void stall(uint32_t ms);
+
+private:
+  struct Inbox;
+  struct Planner;
+
+  void post(std::function<void(Planner &)> command);
+  void run();
+
+  const Controller::Link::Ptr link_;
+  const Options options_;
+  const std::shared_ptr<Inbox> inbox_;
+  std::unique_ptr<Planner> planner_;
+  ClockModel clock_;
+
+  mutable std::mutex ringMtx_;
+  std::deque<SentSegment> ring_[2];
+
+  mutable std::mutex metricsMtx_;
+  Metrics metrics_;
+  std::unique_ptr<Meter::ThreadMeter> meter_;
+
+  std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
+  std::atomic<int64_t> hostAliveNs_;
+  std::atomic<uint32_t> stall_{0};
+  std::mutex probeMtx_;
+  std::function<void()> probe_;
+
+  const std::shared_ptr<Controller::Listeners<ExposureRecord>> exposures_ =
+      std::make_shared<Controller::Listeners<ExposureRecord>>();
+  const std::shared_ptr<Controller::Listeners<FaultRecord>> faults_ =
+      std::make_shared<Controller::Listeners<FaultRecord>>();
+
+  Controller::Listeners<Packet::Exposure>::Subscription exposureSub_;
+  Controller::Listeners<Packet::Fault>::Subscription faultSub_;
+  Controller::Listeners<Packet::State>::Subscription stateSub_;
+  Controller::Listeners<std::string>::Subscription closedSub_;
+
+  std::mutex closeMtx_;
+  bool closed_ = false;
+  std::thread thread_;
+};
+
+} // namespace Motion

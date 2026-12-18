@@ -1,0 +1,165 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// A protocol 4.0.0 controller on a pty that plays segments and fires
+// triggers (motion-controller-worker.ts), with a skewed clock and jittered
+// replies, plus the host-side mapping from Arv steadyNowNs to its clock.
+
+import { closeSync } from "node:fs";
+import { once } from "node:events";
+import { MessageChannel, Worker } from "node:worker_threads";
+import { steadyNowNs } from "core";
+import { __serialTestPty } from "core/Controller";
+
+export interface MotionControllerOptions {
+  skewPpm?: number;
+  ackJitterUs?: number;
+  spliceLeadUs?: number;
+  strobeRiseUs?: number;
+  base?: number;
+}
+
+export interface SegmentsEntry {
+  atUs: number;
+  lane: number;
+  first: number;
+  count: number;
+  tStart: number;
+  tailBefore: number;
+  status: number;
+}
+
+export interface LaneView {
+  tail: number;
+  playing: number;
+  queued: number;
+  braking: boolean;
+  brakes: number;
+  underruns: number;
+  minDepthUs: number | null;
+  streaming: boolean;
+  hold: { x: number; y: number };
+}
+
+export interface ControllerLog {
+  segments: SegmentsEntry[];
+  triggers: { atUs: number; first: number; count: number; status: number }[];
+  halts: number[];
+  faults: { kind: number; lane: number; seq: number; at: number }[];
+  exposures: { id: number; status: number }[];
+  states: number;
+  lastProp: number;
+}
+
+export class MotionController {
+  readonly path: string;
+  private readonly fd: number;
+  private readonly worker: Worker;
+  private readonly port: import("node:worker_threads").MessagePort;
+  private readonly pending = new Map<number, (v: unknown) => void>();
+  private nextId = 1;
+  private readonly base: number;
+  private readonly h0: bigint;
+  private skewPpm: number;
+  private readonly hostToHr: bigint;
+
+  private constructor(
+    fd: number,
+    path: string,
+    worker: Worker,
+    port: import("node:worker_threads").MessagePort,
+    base: number,
+    h0: bigint,
+    skewPpm: number,
+  ) {
+    this.fd = fd;
+    this.path = path;
+    this.worker = worker;
+    this.port = port;
+    this.base = base;
+    this.h0 = h0;
+    this.skewPpm = skewPpm;
+    this.hostToHr = MotionController.hrOffset();
+    port.on("message", (m: { id?: number; result?: unknown }) => {
+      if (m.id === undefined) return;
+      this.pending.get(m.id)?.(m.result);
+      this.pending.delete(m.id);
+    });
+  }
+
+  /** steadyNowNs - hrtime, from the fastest of many back-to-back pairs. */
+  private static hrOffset(): bigint {
+    let best: bigint | null = null;
+    let width = Infinity;
+    for (let i = 0; i < 200; i++) {
+      const a = process.hrtime.bigint();
+      const s = steadyNowNs();
+      const b = process.hrtime.bigint();
+      if (Number(b - a) < width) {
+        width = Number(b - a);
+        best = s - (a + (b - a) / 2n);
+      }
+    }
+    return best!;
+  }
+
+  static async start(options: MotionControllerOptions = {}): Promise<MotionController> {
+    const pty = __serialTestPty();
+    const channel = new MessageChannel();
+    const base = options.base ?? 1_000_000 + Math.floor(Math.random() * 1e9);
+    const skewPpm = options.skewPpm ?? 0;
+    const worker = new Worker(new URL("./motion-controller-worker.ts", import.meta.url), {
+      workerData: {
+        fd: pty.fd,
+        port: channel.port2,
+        base,
+        skewPpm,
+        ackJitterUs: options.ackJitterUs ?? 0,
+        spliceLeadUs: options.spliceLeadUs ?? 200,
+        strobeRiseUs: options.strobeRiseUs ?? 20,
+      },
+      transferList: [channel.port2],
+    });
+    const [ready] = (await once(channel.port1, "message")) as [{ h0: string }];
+    return new MotionController(pty.fd, pty.path, worker, channel.port1, base, BigInt(ready.h0), skewPpm);
+  }
+
+  private call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.pending.set(id, resolve as (v: unknown) => void);
+      this.port.postMessage({ id, cmd, ...args });
+    });
+  }
+
+  query() {
+    return this.call<{ enabled: boolean; log: ControllerLog; lanes: LaneView[]; nowUs: number }>("query");
+  }
+  resetDepth() {
+    return this.call<boolean>("resetDepth");
+  }
+  eval(lane: number, t: number[]) {
+    return this.call<{ x: number; y: number; vx: number; vy: number }[]>("eval", { lane, t });
+  }
+  set(values: { spliceLeadUs?: number; ackJitterUs?: number; skewPpm?: number }) {
+    if (values.skewPpm !== undefined) this.skewPpm = values.skewPpm;
+    return this.call<boolean>("set", values);
+  }
+
+  /** The controller's true clock (µs) at a host steadyNowNs. */
+  controllerUs(hostNs: bigint): number {
+    const hr = hostNs - this.hostToHr;
+    return this.base + (Number(hr - this.h0) / 1000) * (1 + this.skewPpm * 1e-6);
+  }
+
+  async stop(): Promise<void> {
+    const exited = once(this.worker, "exit");
+    await this.call("quit");
+    await exited;
+    this.port.close();
+    closeSync(this.fd);
+  }
+}

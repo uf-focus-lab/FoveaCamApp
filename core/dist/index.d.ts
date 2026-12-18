@@ -200,6 +200,7 @@ declare module "core" {
 
     export * as Aravis from "core/Aravis";
     export * as Controller from "core/Controller";
+    export * as Motion from "core/Motion";
     export * as Vision from "core/Vision";
     export * as Tracker from "core/Tracker";
     export * as Regression from "core/Regression";
