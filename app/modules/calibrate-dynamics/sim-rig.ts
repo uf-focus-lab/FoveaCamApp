@@ -61,6 +61,24 @@ const cdiv = (a: Complex, b: Complex): Complex => {
   return { re: (a.re * b.re + a.im * b.im) / m, im: (a.im * b.re - a.re * b.im) / m };
 };
 
+/** Time after a step of `stepV` from which the filtered mirror stays within
+ *  half a DAC step of its target for `dwellUs`: when the controller opens a
+ *  held window. */
+function heldFromUs(cornerHz: number, stepV: number, dwellUs: number) {
+  const holds = (t: number) => {
+    for (let u = t; u <= t + dwellUs; u += 100) if (stepV * Math.abs(1 - filterStep(cornerHz, u)) > 0.5 / D_PER_VOLT) return false;
+    return true;
+  };
+  let t = 0;
+  while (!holds(t)) t += 100;
+  let lo = Math.max(0, t - 100);
+  while (t - lo > 1) {
+    const mid = (lo + t) / 2;
+    if (holds(mid)) t = mid; else lo = mid;
+  }
+  return t;
+}
+
 /** A rig with two mirrors, one flashing LED and a wide camera, in simulated
  *  controller time; every frame passes through the same analysis as a
  *  camera frame. */
@@ -268,10 +286,12 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
               const anchor = Number(visit.codeAnchorNs ?? visit.phaseAnchorNs ?? 0n) / 1000;
               riseUs = anchor + Math.ceil((riseUs - anchor) / visit.codePeriodUs) * visit.codePeriodUs;
             }
-            const fallUs = riseUs + (visit.dwellUs ?? 0);
             const path = paths(eye, visit, Number(visit.phaseAnchorNs ?? 0n) / 1000);
             const departUs = nowUs, was = mirror[eye](departUs), steady = path.actual(departUs);
             const left = { x: was.x - steady.x, y: was.y - steady.y };
+            if (!visit.shape && !visit.codePeriodUs)
+              riseUs = Math.max(riseUs, departUs + heldFromUs(corner, Math.hypot(left.x, left.y), visit.dwellUs ?? 0));
+            const fallUs = riseUs + (visit.dwellUs ?? 0);
             const actual = (t: number) => {
               const rest = 1 - filterStep(corner, t - departUs), at = path.actual(t);
               return { x: at.x + left.x * rest, y: at.y + left.y * rest };

@@ -314,6 +314,12 @@ class Procedure {
     return { L: this.pose.left, R: this.pose.right };
   }
 
+  /** Held visits: the controller opens them only once the mirror holds its target. */
+  private get readout() {
+    return { L: this.timing.L.readoutUs, R: this.timing.R.readoutUs };
+  }
+
+  /** Shaped visits also wait out the baseline filter. */
   private get settle() {
     return { L: Math.max(this.timing.L.readoutUs, BASELINE_SETTLE_US), R: Math.max(this.timing.R.readoutUs, BASELINE_SETTLE_US) };
   }
@@ -505,7 +511,7 @@ class Procedure {
           lit: analysis.spots.length > 0 && !analysis.spots.some(spot => spot.rejection) });
       }
     };
-    await rig.expose(patternProbeVisits(settings, this.center, probeV, this.settle), take,
+    await rig.expose(patternProbeVisits(settings, this.center, probeV, this.readout), take,
       () => eyes.every(eye => got[eye].low.length >= PATTERN_GOALS.low && got[eye].high.length >= PATTERN_GOALS.high &&
         got[eye].clock >= PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
     let clockHz: number | null = null;
@@ -590,7 +596,7 @@ class Procedure {
 
   private async axes() {
     const { rig, settings, eyes, signal, s } = this;
-    const { visits, roles, stepV } = axesVisits(settings, this.center, this.settle);
+    const { visits, roles, stepV } = axesVisits(settings, this.center, this.readout);
     const got = Object.fromEntries(eyes.map(eye => [eye, { rest: [] as Pt[], x: [] as Pt[], y: [] as Pt[] }])) as
       Record<LiveEye, Record<AxesRole, Pt[]>>;
     for (const eye of eyes) this.evidence[eye].beginSweep();

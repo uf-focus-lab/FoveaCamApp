@@ -138,8 +138,8 @@ describe("Held probe timing on the simulated plant", () => {
     return (mean(got.high) - mean(got.low)) / 0.5;
   }
 
-  it("reads the true scale once the filter has settled and a biased one after only the readout", async () => {
+  it("reads the true scale after only the readout: a held window opens once the mirror holds", async () => {
     expect(Math.abs(await probeScale(BASELINE_SETTLE_US) / 110 - 1)).toBeLessThan(0.01);
-    expect(await probeScale(4000) / 110).toBeLessThan(0.9);
+    expect(Math.abs(await probeScale(4000) / 110 - 1)).toBeLessThan(0.01);
   });
 });
