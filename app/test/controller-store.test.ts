@@ -243,6 +243,84 @@ describe("ControllerStore writers", () => {
   });
 });
 
+describe("ControllerStore deferred writes", () => {
+  const enable = (controller: { enabled: boolean }, on: boolean) => void (controller.enabled = on);
+
+  it("keeps saves while enabled, the latest per kind and subject, and writes them on flush", async () => {
+    const { fake, store, controller } = rig();
+    await ready(fake, store);
+    enable(controller, true);
+    expect(await store.saveOrDefer([record("steering", "L", 60), record("rig", "rig", 61)])).toBe("pending");
+    expect(await store.saveOrDefer([record("steering", "L", 62)])).toBe("pending");
+    expect(store.snapshot().pending).toBe(2);
+    await store.flush();
+    expect(fake.commits).toHaveLength(0);
+    enable(controller, false);
+    await store.flush();
+    const snap = store.snapshot();
+    expect(snap.pending).toBe(0);
+    expect(snap.records.filter(r => r.bound).map(r => r.id).sort()).toEqual([id(1), id(2), id(4), id(61), id(62)].sort());
+    expect(snap.validity.state).toBe("valid");
+  });
+
+  it("saves at once while disabled", async () => {
+    const { fake, store } = rig();
+    await ready(fake, store);
+    expect(await store.saveOrDefer([record("rig", "rig", 63)])).toBe("saved");
+    expect(store.pending).toBe(0);
+  });
+
+  it("defers a save the controller refuses as busy", async () => {
+    const { fake, store } = rig();
+    await ready(fake, store);
+    fake.flags.enabled = true;
+    expect(await store.saveOrDefer([record("rig", "rig", 64)])).toBe("pending");
+    fake.flags.enabled = false;
+    await store.flush();
+    expect(store.pending).toBe(0);
+    expect(store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(64));
+  });
+
+  it("keeps the records when the flush fails", async () => {
+    const { fake, store, controller } = rig();
+    await ready(fake, store);
+    enable(controller, true);
+    await store.saveOrDefer([record("rig", "rig", 65)]);
+    enable(controller, false);
+    fake.flags.safeMode = true;
+    await store.sync(true);
+    await expect(store.flush()).rejects.toThrow(/safe mode/);
+    expect(store.pending).toBe(1);
+  });
+
+  it("drops a deferred record a later save replaced", async () => {
+    const { fake, store, controller } = rig();
+    await ready(fake, store);
+    enable(controller, true);
+    await store.saveOrDefer([record("rig", "rig", 66), record("steering", "R", 67)]);
+    enable(controller, false);
+    await store.save([record("rig", "rig", 68)]);
+    expect(store.pending).toBe(1);
+    await store.flush();
+    expect(store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(68));
+  });
+
+  it("hands deferred records to the next store of the controller", async () => {
+    const first = rig();
+    await ready(first.fake, first.store);
+    enable(first.controller, true);
+    await first.store.saveOrDefer([record("rig", "rig", 69)]);
+    const writes = first.store.takeDeferred()!;
+    expect(first.store.pending).toBe(0);
+    const next = rig();
+    await ready(next.fake, next.store);
+    next.store.adoptDeferred(writes);
+    expect(next.store.snapshot().pending).toBe(1);
+    await next.store.flush();
+    expect(next.store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(69));
+  });
+});
+
 describe("ControllerStore reassignment", () => {
   it("binds the new serial and reports the role reassigned until it is recalibrated", async () => {
     const { fake, store } = rig();

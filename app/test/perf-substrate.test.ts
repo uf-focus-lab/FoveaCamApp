@@ -30,6 +30,8 @@ vi.mock("@orchestrator/controller", () => ({
     onClosed() {}
     onDisarmed() {}
     onGrant() {}
+    onState() { return () => {}; }
+    onDisabled() { return () => {}; }
     disable = async () => {};
     close() {}
   },

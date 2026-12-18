@@ -38,7 +38,11 @@ export function grantTitle({ profile, grant }: ControllerGrant): string {
 
 const ROLE_NAME = { L: "left camera", R: "right camera", C: "center camera", rig: "rig" } as const;
 
-export function calibrationTitle({ state, role, reason }: ControllerCalibrationState): string {
+export function pendingTitle(pending: number): string {
+  return `${pending} ${pending === 1 ? "record waits" : "records wait"} for the mirror drivers to disable before writing`;
+}
+
+export function calibrationTitle({ state, role, reason }: ControllerCalibrationState, pending = 0): string {
   const head = {
     unknown: "Controller calibration unknown",
     valid: "Controller calibration valid",
@@ -46,5 +50,5 @@ export function calibrationTitle({ state, role, reason }: ControllerCalibrationS
     invalid: "Controller calibration invalid",
   }[state];
   const detail = [role ? ROLE_NAME[role] : null, reason].filter(Boolean).join(": ");
-  return detail ? `${head} · ${detail}` : head;
+  return [head, detail, pending ? pendingTitle(pending) : ""].filter(Boolean).join(" · ");
 }

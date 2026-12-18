@@ -330,6 +330,8 @@ export type ControllerStoreInfo = {
   digest: number;
   safeMode: boolean;
   storeIgnored: boolean;
+  /** Records waiting for the drivers to be disabled before they are written. */
+  pending: number;
   records: StoredRecordInfo[];
 };
 

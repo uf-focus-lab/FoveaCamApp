@@ -15,7 +15,14 @@ import { report, timeSpan } from "../diagnostics.js";
 import { clearCalibration, setCalibration } from "../time-align.js";
 import { awaitHardwareClear } from "../hardware-gate.js";
 import { controller, type MotionStat, type StoredRecordDetail } from "@lib/orchestrator/contracts";
-import { ControllerStore, setActiveControllerStore, type HostCopy, type StoreSnapshot } from "../controller-store.js";
+import {
+  ControllerStore,
+  activeControllerStore,
+  setActiveControllerStore,
+  type DeferredWrites,
+  type HostCopy,
+  type StoreSnapshot,
+} from "../controller-store.js";
 import { localRecordIds, openRoleSerials, storeHubHostCopy } from "../controller-calibration.js";
 import { cameraSerialNumber } from "@lib/controller-calibration";
 import type { CameraRole } from "@lib/calibration-codec";
@@ -29,6 +36,7 @@ const ZERO_RATE = {
   rxPacketsPerSec: 0,
 };
 const PROBE_INTERVAL_MS = 500;
+const FLUSH_TIMEOUT_MS = 3000;
 
 /** The renderer-facing summary of a motion probe. */
 export function motionStat(
@@ -109,6 +117,30 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
 }
 let quiescing = false;
 
+/** Deferred store writes of controllers that went away, by controller serial,
+ *  until that controller connects again. */
+const deferredByController = new Map<string, DeferredWrites>();
+const controllerKey = (c: { serialNumber?: string }) => c.serialNumber ?? "unknown";
+
+/** Writes the store's deferred records, bounded; true when none are left. */
+async function flushDeferred(store: ControllerStore): Promise<boolean> {
+  if (!store.pending) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      store.flush(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no reply within ${FLUSH_TIMEOUT_MS} ms`)), FLUSH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    report("controller", `Deferred calibration write failed: ${String((error as Error)?.message ?? error)}`, "warning");
+  } finally {
+    clearTimeout(timer);
+  }
+  return !store.pending;
+}
+
 /** Main records the open port so its janitor can disarm it if this process
  *  dies; it stays recorded while the drivers may be on. */
 function announcePort(path: string | null): void {
@@ -125,6 +157,9 @@ function announcePort(path: string | null): void {
 export async function quiesceController(node: MotionNode = motionNode()): Promise<boolean> {
   quiescing = true;
   const disarmed = await node.quiesce();
+  const store = activeControllerStore();
+  if (disarmed && store && !(await flushDeferred(store)))
+    report("controller", `${store.pending} calibration record(s) were not written to the controller`, "warning");
   const c = activeController();
   setActiveController(null);
   c?.close();
@@ -155,6 +190,7 @@ export function storeTelemetry(snap: StoreSnapshot | null, local: ReadonlySet<st
       digest: snap.digest,
       safeMode: snap.safeMode,
       storeIgnored: snap.storeIgnored,
+      pending: snap.pending,
       records: snap.records.map(({ decoded: _decoded, ...r }) => ({ ...r, local: local.has(r.id) })),
     },
   };
@@ -179,6 +215,10 @@ export function controllerSession(
       store = opened;
       setActiveControllerStore(opened);
       opened.onChange(publishStore);
+      const deferred = deferredByController.get(controllerKey(c));
+      deferredByController.delete(controllerKey(c));
+      if (deferred) opened.adoptDeferred(deferred);
+      c.onDisabled(() => void flushDeferred(opened));
       await refreshStore(opened);
     }
 
@@ -275,8 +315,14 @@ export function controllerSession(
 
     /** Disable first, then close the motion stream, then the device. */
     async function teardown(c: Controller): Promise<void> {
-      if (await node().unbindController()) announcePort(null);
+      const off = await node().unbindController();
+      if (off) announcePort(null);
       else report("controller", "Mirror disable on disconnect was not acknowledged");
+      if (store) {
+        if (off && c.connected) await flushDeferred(store);
+        const left = store.takeDeferred();
+        if (left) deferredByController.set(controllerKey(c), left);
+      }
       setActiveController(null);
       setActiveControllerStore(null);
       store = null;

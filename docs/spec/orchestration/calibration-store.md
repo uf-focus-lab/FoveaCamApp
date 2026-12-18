@@ -86,6 +86,14 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
 - A binding follows: the previous binding's slots with the new IDs, serials
   from the results' cameras, else the open cameras, else the previous
   binding. The controller stamps its revision and clears every reassigned bit.
+- **Deferred writes.** `saveToController` answers `saved` or `pending`. While
+  the drivers are on (or the controller answers Busy) the records wait, the
+  latest per kind and subject; a later direct save of a slot drops its waiting
+  record. Every acknowledged disable and autonomous disarm writes them; a
+  failed write keeps them. They live in the process only: a disconnect hands
+  them to the next connection of the same controller serial, and orchestrator
+  shutdown writes them after the drivers are disabled and acknowledged, never
+  before. Telemetry `store.pending` counts them.
 
 ## Serial reassignment {#reassignment}
 

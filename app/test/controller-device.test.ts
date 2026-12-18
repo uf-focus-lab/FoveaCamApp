@@ -106,6 +106,18 @@ describe("Controller", () => {
     expect(c.enabled).toBe(true);
   });
 
+  it("tells listeners of every acknowledged disable and autonomous disarm", async () => {
+    const { c, handlers } = await connected();
+    let disabled = 0;
+    c.onDisabled(() => disabled++);
+    await c.enable();
+    await c.disable();
+    expect(disabled).toBe(1);
+    await c.enable();
+    handlers.state!({ enabled: false, disarm: "watchdog", safeMode: false, bias: 0 } as unknown as ControllerState);
+    expect(disabled).toBe(2);
+  });
+
   it("reports an autonomous disarm once with its reason", async () => {
     const { c, handlers } = await connected();
     const reasons: string[] = [];

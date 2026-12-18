@@ -13,6 +13,10 @@ import type { Calibration, Motion } from "core/Motion";
 import { MotionNode, type LeaseFault, type NativeTrackSource } from "@orchestrator/motion-node";
 import { quiesceController } from "@orchestrator/sessions/controller";
 import { setActiveController } from "@orchestrator/controller";
+import { ControllerStore, setActiveControllerStore } from "@orchestrator/controller-store";
+import { encodeRecord, type RecordInput } from "@lib/calibration-codec";
+import { rigPayload } from "@lib/controller-calibration";
+import { makeStoreDevice } from "./helpers/fake-store-device";
 import { buildTopology, resetTopologyStateForTest } from "@orchestrator/graph-topology";
 import { onReport } from "@orchestrator/diagnostics";
 import {
@@ -53,6 +57,7 @@ beforeEach(() => {
 afterEach(() => {
   node.dispose();
   setActiveController(null);
+  setActiveControllerStore(null);
 });
 
 const VOLTS = { x: 1, y: 2 };
@@ -351,6 +356,36 @@ describe("MotionNode actuation", () => {
     expect(device.enabled).toBe(false);
     expect(motion().close).toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("deferred calibration writes on quiesce", () => {
+  const RIG: RecordInput = { kind: "rig", subject: "rig", id: "ab".repeat(16), cameraSerial: 0, payload: rigPayload({ baseline_mm: 120 }) };
+
+  it("writes them after the disable and before the device closes", async () => {
+    const fake = makeStoreDevice();
+    fake.seed(encodeRecord({ kind: "binding", subject: "rig", id: "cd".repeat(16), cameraSerial: 0, payload: { serials: [1, 2, 3], revision: 1, reassigned: 0, records: Array(8).fill(null) } }));
+    const store = new ControllerStore(
+      { device: fake.device as never, serialNumber: "1", connected: true, get enabled() { return device.enabled; } },
+      { hostCopy: { load: async () => ({}), save: async () => {} }, now: fake.clock.now, sleep: fake.clock.sleep },
+    );
+    setActiveControllerStore(store);
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    expect(device.enabled).toBe(true);
+    expect(await store.saveOrDefer([RIG])).toBe("pending");
+    const order: string[] = [];
+    const commit = fake.device.store;
+    fake.device.store = async (op: string, body?: Uint8Array) => {
+      if (op === "commit") order.push(device.enabled ? "commit while enabled" : "commit");
+      return commit(op, body);
+    };
+    setActiveController({ close: () => order.push("close") } as never);
+    expect(await quiesceController(node)).toBe(true);
+    expect(order).toEqual(["commit", "commit", "close"]);
+    expect(store.pending).toBe(0);
+    await lease.release().catch(() => {});
   });
 });
 

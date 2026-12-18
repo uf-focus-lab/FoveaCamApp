@@ -81,6 +81,7 @@ export class Controller {
   private readonly stateListeners = new Set<(state: ControllerState) => void>();
   private readonly faultListeners = new Set<(fault: Fault) => void>();
   private readonly logListeners = new Set<(text: string) => void>();
+  private readonly disabledListeners = new Set<() => void>();
   private closedListener: ((reason: string) => void) | null = null;
 
   constructor(info: PortInfo, opts: { logLevel?: LogLevel; device?: Device } = {}) {
@@ -146,6 +147,12 @@ export class Controller {
     return () => this.disarmListeners.delete(cb);
   }
 
+  /** Every acknowledged DISABLE and every autonomous disarm. */
+  onDisabled(cb: () => void): () => void {
+    this.disabledListeners.add(cb);
+    return () => this.disabledListeners.delete(cb);
+  }
+
   onGrant(cb: (grant: ProfileGrant) => void): () => void {
     this.grantListeners.add(cb);
     return () => this.grantListeners.delete(cb);
@@ -172,6 +179,7 @@ export class Controller {
     if (!state.enabled && this._enabled) {
       this._enabled = false;
       this.disarmListeners.forEach(cb => cb(state.disarm));
+      this.disabledListeners.forEach(cb => cb());
     }
   }
 
@@ -201,6 +209,7 @@ export class Controller {
     if (generation !== this.enableGeneration) return;
     this._enabled = false;
     if (this._state) this._state = { ...this._state, enabled: false };
+    this.disabledListeners.forEach(cb => cb());
   }
 
   /** Volts; only while disabled. Returns the applied volts. */
@@ -224,6 +233,7 @@ export class Controller {
     this.stateListeners.clear();
     this.faultListeners.clear();
     this.logListeners.clear();
+    this.disabledListeners.clear();
     this.closedListener = null;
     this.device.close();
   }

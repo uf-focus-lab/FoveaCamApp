@@ -18,7 +18,7 @@ import UiButton from "../ui/UiButton.vue";
 import UiIcon from "../ui/UiIcon.vue";
 import ConfirmPopover from "../ui/ConfirmPopover.vue";
 import type { Status } from "../ui/status";
-import { calibrationTitle } from "../components/controller-status";
+import { calibrationTitle, pendingTitle } from "../components/controller-status";
 
 const session = useSession(controller, "controller", { passive: true });
 const t = session.telemetry;
@@ -120,6 +120,9 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
       <span class="dim" :title="store ? `Store revision ${store.revision} · digest ${store.digest.toString(16)}` : undefined">
         {{ store ? `rev ${store.revision}` : "—" }}
       </span>
+      <span class="pending" :class="{ hidden: !store?.pending }" :title="store?.pending ? pendingTitle(store.pending) : undefined">
+        <span class="mark"></span>{{ store?.pending ?? 0 }}
+      </span>
       <span v-if="store?.safeMode" class="flag warn" title="Controller in safe mode: enable and writes refused">safe mode</span>
       <span v-if="store?.storeIgnored" class="flag warn" title="Store ignored after repeated watchdog resets">ignored</span>
       <StateGlyph v-if="error" state="fault" :title="error" />
@@ -215,6 +218,24 @@ const roleColor = (role: string) => (THEME as Record<string, string>)[role] ?? "
   .dim {
     font-weight: 400;
     font-size: 0.8em;
+  }
+  .pending {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4ch;
+    font-weight: 400;
+    font-size: 0.8em;
+    color: var(--warn);
+    font-variant-numeric: tabular-nums;
+    &.hidden {
+      visibility: hidden;
+    }
+    .mark {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
   }
   .actions {
     margin-left: auto;

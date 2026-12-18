@@ -17,7 +17,7 @@ const STATE: Record<typeof telemetry.calibration.state, Status> = {
 };
 const state = computed(() => (telemetry.connected ? STATE[telemetry.calibration.state] : "idle"));
 const title = computed(() =>
-  telemetry.connected ? calibrationTitle(telemetry.calibration) : "Controller calibration unknown · controller disconnected");
+  telemetry.connected ? calibrationTitle(telemetry.calibration, telemetry.store?.pending ?? 0) : "Controller calibration unknown · controller disconnected");
 </script>
 
 <template>

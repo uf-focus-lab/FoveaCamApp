@@ -39,7 +39,7 @@ import {
   type SteeringFitInput,
 } from "@lib/controller-calibration";
 import type { ConversionInputs } from "@lib/coordinate-conversions";
-import { activeControllerStore, derivedRecordId, type ControllerStore, type HostCopy, type StoreSnapshot } from "./controller-store.js";
+import { activeControllerStore, derivedRecordId, type ControllerStore, type HostCopy } from "./controller-store.js";
 import { cameraConfigPath, listCameraInfo } from "./camera.js";
 import { list, read, write } from "./store-hub.js";
 import { EXTRINSIC_STORE, INTRINSIC_STORE, isRecordId } from "@lib/calibration-records";
@@ -152,14 +152,14 @@ export async function controllerRecord(result: ControllerResult): Promise<Record
 }
 
 /** Stores calibration results on the connected controller with a binding that
- *  names them. Only while the mirror output is disabled. */
+ *  names them; while the drivers are on they wait for the next disable. */
 export async function saveToController(
   results: ControllerResult[],
   store: ControllerStore | null = activeControllerStore(),
-): Promise<StoreSnapshot> {
+): Promise<"saved" | "pending"> {
   if (!store) throw new Error("No controller connected");
   const records = await Promise.all(results.map(controllerRecord));
   const serials: Partial<Record<CameraRole, number>> = {};
   for (const r of records) if (r.subject !== "rig" && r.cameraSerial) serials[r.subject] = r.cameraSerial;
-  return store.save(records, serials);
+  return store.saveOrDefer(records, serials);
 }

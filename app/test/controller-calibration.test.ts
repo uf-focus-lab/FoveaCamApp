@@ -80,10 +80,23 @@ describe("controller writers", () => {
 
   it("binds the cameras the results belong to", async () => {
     const { store } = await connected();
-    const snap = await saveToController(RESULTS, store);
+    expect(await saveToController(RESULTS, store)).toBe("saved");
+    const snap = store.snapshot();
     expect(snap.validity.state).toBe("valid");
     expect(snap.binding!.roles.map(r => r.bound)).toEqual([24044020, 24155467, 22011234]);
     expect(docs.has("controller-records/19160280")).toBe(true);
+  });
+
+  it("defers while the drivers are on and writes on the next disable", async () => {
+    const { fake, store } = await connected();
+    const controller = store.controller as { enabled: boolean };
+    controller.enabled = true;
+    expect(await saveToController(RESULTS, store)).toBe("pending");
+    expect(store.snapshot().pending).toBe(RESULTS.length);
+    expect(fake.commits).toHaveLength(0);
+    controller.enabled = false;
+    await store.flush();
+    expect(store.snapshot()).toMatchObject({ pending: 0, validity: { state: "valid" } });
   });
 
   it("refuses without a controller", async () => {

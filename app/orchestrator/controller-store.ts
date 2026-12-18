@@ -82,6 +82,15 @@ export type StoreSnapshot = {
   records: StoredRecord[];
   binding: { revision: number; reassigned: number; roles: RoleBinding[] } | null;
   validity: CalibrationValidity;
+  /** Records waiting for the drivers to be disabled. */
+  pending: number;
+};
+
+/** Records a save could not write while the drivers were on, the latest per
+ *  kind and subject, with the cameras they belong to. */
+export type DeferredWrites = {
+  records: Map<number, RecordInput>;
+  serials: Partial<Record<CameraRole, number>>;
 };
 
 export type StoreOptions = {
@@ -97,6 +106,7 @@ const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const fromBase64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
 const isThrottled = (e: unknown) => (e as { status?: string })?.status === "Throttled";
 const isStale = (e: unknown) => (e as { status?: string })?.status === "Stale";
+const isBusy = (e: unknown) => (e as { status?: string })?.status === "Busy";
 
 /** The ID of a record without a host counterpart: the same hashing rule as
  *  host records, over its kind, subject and payload. */
@@ -117,6 +127,7 @@ export class ControllerStore {
   private flags = { safeMode: false, storeIgnored: false };
   private records: StoredRecord[] = [];
   private bindState: BindState | null = null;
+  private deferred: DeferredWrites = { records: new Map(), serials: {} };
   private listeners = new Set<() => void>();
 
   constructor(readonly controller: StoreController, opts: StoreOptions) {
@@ -319,34 +330,93 @@ export class ControllerStore {
    *  disabled. Each record replaces the stored one of its kind and subject.
    *  `serials` are the cameras the results belong to. */
   save(records: RecordInput[], serials?: Partial<Record<CameraRole, number>>): Promise<StoreSnapshot> {
+    return this.serial(() => this.saveNow(records, serials));
+  }
+
+  /** Saves now, or while the drivers are on keeps the records for the next
+   *  `flush`. */
+  saveOrDefer(records: RecordInput[], serials?: Partial<Record<CameraRole, number>>): Promise<"saved" | "pending"> {
     return this.serial(async () => {
-      this.requireWritable();
-      if (records.some(r => r.kind === "binding")) throw new Error("The binding follows the saved records");
-      for (const r of records) if (slotOf(r.kind, r.subject) < 0) throw new Error(`No binding slot for ${r.kind} ${r.subject}`);
-      await this.syncNow(false);
-      const previous = this.currentBinding();
-      const ids = previous ? [...previous.records] : SLOTS.map(() => null as string | null);
-      const bound = previous ? [...previous.serials] : [0, 0, 0];
-      const open = this.bindState?.serials;
-      for (const [i, role] of ROLES.entries()) {
-        const serial = serials?.[role] ?? (records.find(r => r.subject === role)?.cameraSerial || open?.[role]);
-        if (serial) bound[i] = serial;
+      checkSaveable(records);
+      if (this.controller.connected && this.controller.enabled) return this.defer({ records: bySlot(records), serials: serials ?? {} });
+      try {
+        await this.saveNow(records, serials);
+        return "saved";
+      } catch (e) {
+        if (!isBusy(e)) throw e;
+        return this.defer({ records: bySlot(records), serials: serials ?? {} });
       }
-      for (const r of records) {
-        await this.commit(encodeRecord(r));
-        ids[slotOf(r.kind, r.subject)] = r.id;
-      }
-      const payload: BindingPayload = {
-        serials: bound as [number, number, number],
-        revision: 0,
-        reassigned: 0,
-        records: ids,
-      };
-      const id = await derivedRecordId({ kind: "binding", subject: "rig", payload: { ...payload, revision: 0 } });
-      await this.commit(encodeRecord({ kind: "binding", subject: "rig", id, cameraSerial: 0, payload }));
-      await this.syncNow(true);
-      return open ? this.bindNow(open) : this.snapshot();
     });
+  }
+
+  /** Writes the deferred records while the drivers are off; they stay
+   *  pending until their binding is committed. */
+  flush(): Promise<void> {
+    return this.serial(async () => {
+      if (!this.deferred.records.size || !this.controller.connected || this.controller.enabled) return;
+      await this.saveNow([...this.deferred.records.values()], this.deferred.serials);
+      if (!this.deferred.records.size) this.deferred.serials = {};
+    });
+  }
+
+  get pending(): number {
+    return this.deferred.records.size;
+  }
+
+  /** Hands the deferred records over, for the next store of this controller. */
+  takeDeferred(): DeferredWrites | null {
+    if (!this.deferred.records.size) return null;
+    const writes = this.deferred;
+    this.deferred = { records: new Map(), serials: {} };
+    this.changed();
+    return writes;
+  }
+
+  /** Merges deferred records; newer ones of the same slot win over `writes`. */
+  adoptDeferred(writes: DeferredWrites): void {
+    this.deferred = {
+      records: new Map([...writes.records, ...this.deferred.records]),
+      serials: { ...writes.serials, ...this.deferred.serials },
+    };
+    this.changed();
+  }
+
+  private defer(writes: DeferredWrites): "pending" {
+    this.deferred = {
+      records: new Map([...this.deferred.records, ...writes.records]),
+      serials: { ...this.deferred.serials, ...writes.serials },
+    };
+    this.changed();
+    return "pending";
+  }
+
+  private async saveNow(records: RecordInput[], serials?: Partial<Record<CameraRole, number>>): Promise<StoreSnapshot> {
+    this.requireWritable();
+    checkSaveable(records);
+    await this.syncNow(false);
+    const previous = this.currentBinding();
+    const ids = previous ? [...previous.records] : SLOTS.map(() => null as string | null);
+    const bound = previous ? [...previous.serials] : [0, 0, 0];
+    const open = this.bindState?.serials;
+    for (const [i, role] of ROLES.entries()) {
+      const serial = serials?.[role] ?? (records.find(r => r.subject === role)?.cameraSerial || open?.[role]);
+      if (serial) bound[i] = serial;
+    }
+    for (const r of records) {
+      await this.commit(encodeRecord(r));
+      ids[slotOf(r.kind, r.subject)] = r.id;
+    }
+    const payload: BindingPayload = {
+      serials: bound as [number, number, number],
+      revision: 0,
+      reassigned: 0,
+      records: ids,
+    };
+    const id = await derivedRecordId({ kind: "binding", subject: "rig", payload: { ...payload, revision: 0 } });
+    await this.commit(encodeRecord({ kind: "binding", subject: "rig", id, cameraSerial: 0, payload }));
+    for (const r of records) this.deferred.records.delete(slotOf(r.kind, r.subject));
+    await this.syncNow(true);
+    return open ? this.bindNow(open) : this.snapshot();
   }
 
   /** Writes back the newest binding of the host copy and the records it
@@ -428,6 +498,7 @@ export class ControllerStore {
           }
         : null,
       validity,
+      pending: this.deferred.records.size,
     };
   }
 
@@ -456,6 +527,15 @@ export class ControllerStore {
     const binding = this.currentBinding();
     return binding ? { L: binding.serials[0], R: binding.serials[1], C: binding.serials[2] } : null;
   }
+}
+
+function checkSaveable(records: RecordInput[]): void {
+  if (records.some(r => r.kind === "binding")) throw new Error("The binding follows the saved records");
+  for (const r of records) if (slotOf(r.kind, r.subject) < 0) throw new Error(`No binding slot for ${r.kind} ${r.subject}`);
+}
+
+function bySlot(records: RecordInput[]): Map<number, RecordInput> {
+  return new Map(records.map(r => [slotOf(r.kind, r.subject), r]));
 }
 
 function bindState(serials: Record<CameraRole, number>, reply: BindReply): BindState {

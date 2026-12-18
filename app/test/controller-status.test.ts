@@ -14,3 +14,8 @@ it("names the failing role and reason of the controller calibration", () => {
   expect(calibrationTitle({ state: "reassigned", role: "C", reason: null }))
     .toBe("Controller calibration valid, reassigned camera · center camera");
 });
+
+it("adds the records waiting for a disable", () => {
+  expect(calibrationTitle({ state: "valid", role: null, reason: null }, 2))
+    .toBe("Controller calibration valid · 2 records wait for the mirror drivers to disable before writing");
+});
