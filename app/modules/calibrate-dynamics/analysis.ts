@@ -202,20 +202,32 @@ export function measure(spots: Spot[], frame: DynamicsFrame, settings: Measureme
   return fit ? result("", fit) : result("Delay unresolved. Check timing and scale.");
 }
 
+type Spread = { x: number; y: number; sxx: number; syy: number; sxy: number };
+
+export type SpreadResult = { spread: Spread; invalid?: undefined } | { spread?: undefined; invalid: string };
+/** Pixel bounds, inclusive. */
+export type Window = { x0: number; y0: number; x1: number; y1: number };
+
 /** Centroid and covariance of the lit pixels, weighted by brightness above threshold: a
  *  long exposure of a sinusoid of amplitude A gives a variance of A²/2 along
  *  its direction. Null when nothing is lit or the light touches the edge. */
-type Spread = { x: number; y: number; sxx: number; syy: number; sxy: number };
+export function spread(raster: DynamicsRaster, thresholdPct: number): SpreadResult {
+  return windowSpread(raster, { x0: 0, y0: 0, x1: raster.width - 1, y1: raster.height - 1 }, thresholdPct);
+}
 
-export function spread({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number):
-  { spread: Spread; invalid?: undefined } | { spread?: undefined; invalid: string } {
+/** `spread` of the light inside `window` alone; light on its border means
+ *  the trail runs past it. */
+export function windowSpread({ width, height, max, pixels }: DynamicsRaster, window: Window, thresholdPct: number): SpreadResult {
   const threshold = Math.max(1, max * thresholdPct / 100);
+  const x0 = Math.max(0, Math.floor(window.x0)), y0 = Math.max(0, Math.floor(window.y0));
+  const x1 = Math.min(width - 1, Math.ceil(window.x1)), y1 = Math.min(height - 1, Math.ceil(window.y1));
   let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
       const value = pixels[y * width + x];
       if (value < threshold) continue;
-      if (!x || !y || x === width - 1 || y === height - 1) return { invalid: "Light touches the frame edge" };
+      if (x === x0 || y === y0 || x === x1 || y === y1)
+        return { invalid: !x || !y || x === width - 1 || y === height - 1 ? "Light touches the frame edge" : "Light runs past the ring window" };
       const w = value - threshold + 1;
       sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
     }

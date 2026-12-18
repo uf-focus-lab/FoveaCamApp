@@ -10,7 +10,7 @@ import { saveToController } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
 import { aimMirrors } from "./aim";
-import type { Spot } from "./analysis";
+import { windowSpread, type SpreadResult, type Spot } from "./analysis";
 import { fitPulseClock } from "./clock";
 import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, type Record2 } from "./contract";
 import { FrameEvidence } from "./frame-evidence";
@@ -24,7 +24,8 @@ import {
   VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
-import type { Exposure, EyeTiming, Rig } from "./rig";
+import type { Exposure, EyeTiming, FrameAnalysis, Rig } from "./rig";
+import type { DynamicsRaster } from "./types";
 import { openSimRig } from "./sim-rig";
 import {
   blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_EYES, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
@@ -40,6 +41,8 @@ const AIM_LIMIT_MS = 180_000;
 const STEP_LIMIT_MS = 20_000;
 /** Longest a block may take to gather its exposures. */
 const BLOCK_LIMIT_MS = 20_000;
+/** Room a ring exposure's window leaves beyond twice the drive's reach. */
+const RING_MARGIN_PX = 40;
 
 const PREFERENCES = ["calibrate-dynamics"];
 
@@ -286,6 +289,8 @@ class Procedure {
   private cells: ScanCell[] = [];
   private flashes: FlashObservation[] = [];
   private rings: RingObservation[] = [];
+  /** Each eye's spot at the aim and its pixels per drive volt, from Axes. */
+  private trail: Partial<Record<LiveEye, { rest: Pt; pxPerV: { x: Pt; y: Pt } }>> = {};
 
   constructor(private readonly rig: Rig, private readonly settings: LiveSettings, private readonly eyes: readonly LiveEye[],
               private readonly evidence: Record<View, FrameEvidence>, private readonly signal: AbortSignal,
@@ -614,9 +619,23 @@ class Procedure {
         size: { width, height, scale: this.scale(eye) } });
       const frame = this.evidence[eye].trailFrame();
       if (frame) s.frame("axes" + eye, frame, { tCapture: Date.now() });
+      const view = picture.eyes[eye];
+      if (view?.rest && view.pxPerV.x && view.pxPerV.y) this.trail[eye] = { rest: view.rest, pxPerV: { x: view.pxPerV.x, y: view.pxPerV.y } };
     }
     s.telemetry({ axes: picture });
     return eyes.every(eye => picture.eyes[eye]?.verdict === "ok");
+  }
+
+  /** A ring exposure's light within twice the drive's reach of the aim spot:
+   *  the lit scene elsewhere in a long exposure is not the trail. */
+  private ringSpread(eye: LiveEye, raster: DynamicsRaster | null, analysis: FrameAnalysis): SpreadResult {
+    const trail = this.trail[eye];
+    if (!trail || !raster) return analysis.spread ? { spread: analysis.spread } : { invalid: analysis.spreadInvalid ?? "No ring exposure" };
+    const a = this.settings.amplitudeV, k = trail.pxPerV;
+    const reach = { x: a * (Math.abs(k.x.x) + Math.abs(k.y.x)), y: a * (Math.abs(k.x.y) + Math.abs(k.y.y)) };
+    const half = { x: 2 * reach.x + RING_MARGIN_PX, y: 2 * reach.y + RING_MARGIN_PX };
+    return windowSpread(raster, { x0: trail.rest.x - half.x, y0: trail.rest.y - half.y, x1: trail.rest.x + half.x, y1: trail.rest.y + half.y },
+      this.settings.thresholdPct);
   }
 
   private get scanSettings(): LiveSettings {
@@ -656,7 +675,7 @@ class Procedure {
         if (!waiting.length) continue;
         const goal = kind === "flash" ? FLASHES_PER_BLOCK : RINGS_PER_BLOCK;
         const tally = (eye: LiveEye) => kind === "flash" ? counts[eye].flashes : counts[eye].rings;
-        const complete = await rig.expose(plan, ({ exposureId, role, side: exposure, analysis }) => {
+        const complete = await rig.expose(plan, ({ exposureId, role, side: exposure, analysis, raster }) => {
           if (role.kind !== kind || !counts[role.eye]) return;
           const c = counts[role.eye];
           const spot = analysis.spots.length === 1 ? analysis.spots[0] : undefined;
@@ -670,8 +689,9 @@ class Procedure {
             if (!invalid && spot) c.flashes++;
           } else {
             const periods = Math.round((exposure.fallUs - exposure.riseUs) * block.frequencyHz / 1e6);
-            this.rings.push({ eye: role.eye, block: index, exposureId, periods, spread: analysis.spread, invalid: analysis.spreadInvalid });
-            if (!analysis.spreadInvalid && analysis.spread) c.rings++;
+            const lit = this.ringSpread(role.eye, raster(), analysis);
+            this.rings.push({ eye: role.eye, block: index, exposureId, periods, spread: lit.spread ?? null, invalid: lit.invalid });
+            if (lit.spread) c.rings++;
           }
           Object.assign(cellOf(role.eye, index), { flashes: c.flashes, rings: c.rings });
         }, () => waiting.every(eye => tally(eye) >= goal), signal, BLOCK_LIMIT_MS,
@@ -733,8 +753,9 @@ class Procedure {
       rig.useMirror(model);
       const plan = verifyVisits(settings, hz, this.center, this.settledTiming, rig.nowNs());
       const got = Object.fromEntries(eyes.map(eye => [eye, [] as VerifyRing[]])) as Record<LiveEye, VerifyRing[]>;
-      await rig.expose(plan, ({ role: { eye }, analysis }) => {
-        if (analysis.spread && !analysis.spreadInvalid) got[eye].push({ ...ellipseOf(analysis.spread), hz });
+      await rig.expose(plan, ({ role: { eye }, analysis, raster }) => {
+        const lit = this.ringSpread(eye, raster(), analysis);
+        if (lit.spread) got[eye].push({ ...ellipseOf(lit.spread), hz });
       }, () => eyes.every(eye => got[eye].length >= VERIFY_RINGS), signal, STEP_LIMIT_MS,
       composite ? (eye, raster) => this.evidence[eye].observeScan(raster.pixels) : undefined);
       return Object.fromEntries(eyes.map(eye => {
