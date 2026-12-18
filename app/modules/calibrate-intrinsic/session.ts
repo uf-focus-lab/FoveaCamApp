@@ -24,6 +24,8 @@ import {
   type CalibrationRecord,
 } from "@lib/calibration-records";
 import { report } from "@orchestrator/diagnostics";
+import { saveToController } from "@orchestrator/controller-calibration";
+import { activeControllerStore } from "@orchestrator/controller-store";
 import { getCameraKey } from "@lib/camera-config";
 import {
   CORNER_OBJ_POINTS,
@@ -685,6 +687,9 @@ export default function calibrateIntrinsicSession(
                 associations: [assoc],
               });
         await write([INTRINSIC_STORE, id], record);
+        if ((role === "L" || role === "R" || role === "C") && activeControllerStore())
+          void saveToController([{ kind: "camera", role, camera: info.serial, id, calibration: result }]).catch((error) =>
+            report("calibrate-intrinsic", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"));
         const view = await buildView(info, role);
         views = { ...views, [info.serial]: view };
         s.telemetry({ views, lastRms: typeof result.rms === "number" ? result.rms : null });

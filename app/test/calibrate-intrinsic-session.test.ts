@@ -36,6 +36,8 @@ const ctl = vi.hoisted(() => ({
   probes: 0,
   probesDisposed: 0,
   reports: [] as string[],
+  store: null as object | null,
+  saved: [] as unknown[][],
 }));
 
 vi.mock("core/Vision", () => ({
@@ -144,6 +146,14 @@ vi.mock("@orchestrator/capture-helper", () => ({
   rawSingleShot: () => null,
 }));
 
+vi.mock("@orchestrator/controller-store", () => ({ activeControllerStore: () => ctl.store }));
+vi.mock("@orchestrator/controller-calibration", () => ({
+  saveToController: async (results: unknown[]) => {
+    ctl.saved.push(results);
+    return "saved";
+  },
+}));
+
 vi.mock("@orchestrator/diagnostics", () => ({
   report: (scope: string, message: string) => void ctl.reports.push(`${scope}: ${message}`),
   span: () => {},
@@ -187,6 +197,8 @@ function harness() {
   ctl.probes = 0;
   ctl.probesDisposed = 0;
   ctl.reports.length = 0;
+  ctl.store = null;
+  ctl.saved.length = 0;
   ctl.acquire = async (serial: string) => fakeLease(serial);
   ctl.calibrate = async () => SOLVE_OK;
   ctl.subPix = async (pts) => pts;
@@ -461,6 +473,35 @@ describe("calibrateNow", () => {
     expect(rec.inner.kind).toBe("intrinsic");
     expect(rec.outer.associations[0]!.cameraKey).toContain("CAM1");
     expect(h.tele.lastRms).toBe(0.42);
+  });
+
+  it("stores the solve on a connected controller under the camera's role and record ID", async () => {
+    const h = harness();
+    ctl.store = {};
+    ctl.disk.set("camera-config/CAM1", { role: "R" });
+    await withRecords(h, MIN_SOLVE_SAMPLES);
+    await h.call("calibrateNow");
+    await settle();
+    const id = [...ctl.disk.keys()].find((k) => k.startsWith(INTRINSIC_STORE + "/"))!.slice(INTRINSIC_STORE.length + 1);
+    expect(ctl.saved).toEqual([[{ kind: "camera", role: "R", camera: "CAM1", id, calibration: SOLVE_OK }]]);
+  });
+
+  it("writes nothing to the controller without one", async () => {
+    const h = harness();
+    ctl.disk.set("camera-config/CAM1", { role: "R" });
+    await withRecords(h, MIN_SOLVE_SAMPLES);
+    await h.call("calibrateNow");
+    await settle();
+    expect(ctl.saved).toEqual([]);
+  });
+
+  it("writes nothing to the controller for a camera without a role", async () => {
+    const h = harness();
+    ctl.store = {};
+    await withRecords(h, MIN_SOLVE_SAMPLES);
+    await h.call("calibrateNow");
+    await settle();
+    expect(ctl.saved).toEqual([]);
   });
 
   it("refuses below the minimum-sample floor with a tray-visible message", async () => {

@@ -48,6 +48,12 @@ orphaned and hard-cleared (an explicit destructive reset, not the refcount trash
 records shared with other cameras keep their remaining bindings. It also clears any
 un-migrated legacy per-camera doc.
 
+With a controller connected, a solve for a camera whose stored role is L, R or C is also
+stored on the controller as that role's Camera record, under the intrinsic record's ID
+(`saveToController`; deferred while the drivers are on, see
+[calibration store](../orchestration/calibration-store.md#writers)). A failed write is a
+tray warning; the local record stands.
+
 ## Capture & recording {#capture}
 
 The DEGENERATE single-stream case of capture-recorder-everywhere. Recording records the
