@@ -49,9 +49,6 @@ export interface TripleConfig {
   baseline_mm?: number;
   /** Mirror settle wait before each trigger-sync exposure, in µs. */
   settle_time_us?: number;
-  /** Per-triple tracking-chain delay compensation (ms, signed; 0/absent = off).
-   *  Positive leads, negative lags. Stored and edited only; no session applies it. */
-  delay_compensation_ms?: number;
   [key: string]: unknown;
 }
 
@@ -285,13 +282,6 @@ async function tripleDetail(store: CalStore, key: string): Promise<string> {
     flags.push(`baseline ${Math.round(doc.baseline_mm as number)} mm`);
   if (typeof doc.settle_time_us === "number" && doc.settle_time_us > 0)
     flags.push(`settle ${((doc.settle_time_us as number) / 1000).toFixed(1)} ms`);
-  if (
-    typeof doc.delay_compensation_ms === "number" &&
-    doc.delay_compensation_ms !== 0
-  )
-    flags.push(
-      `delay ${(doc.delay_compensation_ms as number) > 0 ? "+" : ""}${(doc.delay_compensation_ms as number).toFixed(1)} ms`,
-    );
   return flags.length ? flags.join(" · ") : "no overrides";
 }
 

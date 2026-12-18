@@ -140,9 +140,6 @@ export interface ConversionInputs {
     zoom_override?: number;
     baseline_mm?: number;
     settle_time_us?: number;
-    /** Per-triple tracking-chain delay compensation (ms, signed); does not
-     *  alter the conversion math here. */
-    delay_compensation_ms?: number;
   };
 }
 

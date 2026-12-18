@@ -408,7 +408,7 @@ header   u16 kind, u8 schema, u8 subject, u16 length, u8 id[16],
 | Mirror | 1 | L, R | Per axis x, y (52 bytes each): resonance Hz, Q, gain rad/V, delay µs, each value, min, max; tilt limit rad. Then the filter (12 bytes), voltage limit, slew V/ms | 124 |
 | Steering | 2 | L, R | Angle-to-volts and volts-to-angle bivariate cubics (10 terms per output), drift x and y, magnification, angle-to-homography quadratics (6 terms per element of a row-major 3×3) | 388 |
 | Camera | 3 | L, R, C | Width, height, fx, fy, cx, cy, k1, k2, p1, p2, k3 | 44 |
-| Rig | 4 | rig | Baseline mm, zoom override, settle µs, delay compensation ms, trigger delay µs, response delay µs, ring lead µs | 28 |
+| Rig | 4 | rig | Baseline mm, zoom override, settle µs, reserved (written 0), trigger delay µs, response delay µs, ring lead µs | 28 |
 | Binding | 5 | rig | Serials u32 for L, R, C; revision u32; reassigned u8 (bit per role); 3 reserved; 8 record IDs | 148 |
 
 Mirror filter: `model` u8 (0 none, 1 fifth-order Bessel), reserved u8,

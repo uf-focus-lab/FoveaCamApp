@@ -129,14 +129,14 @@ struct Camera {
 };
 static_assert(sizeof(Camera) == 44);
 
-// Subject Rig. Zoom override 0 means none.
+// Subject Rig. Zoom override 0 means none. Reserved is written 0.
 struct Rig {
   static constexpr Kind KIND = Kind::Rig;
   static constexpr uint8_t SCHEMA = 1;
   float baseline_mm;
   float zoom_override;
   float settle_us;
-  float delay_compensation_ms;
+  float reserved;
   float trigger_delay_us;
   float response_delay_us;
   float ring_lead_us;

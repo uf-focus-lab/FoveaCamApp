@@ -188,7 +188,7 @@ export const PAYLOADS = {
     ["baseline_mm", "f32"],
     ["zoom_override", "f32"],
     ["settle_us", "f32"],
-    ["delay_compensation_ms", "f32"],
+    ["reserved", "f32"],
     ["trigger_delay_us", "f32"],
     ["response_delay_us", "f32"],
     ["ring_lead_us", "f32"],
@@ -244,7 +244,8 @@ export type RigPayload = {
   baseline_mm: number;
   zoom_override: number;
   settle_us: number;
-  delay_compensation_ms: number;
+  /** Unused; written 0. */
+  reserved: number;
   trigger_delay_us: number;
   response_delay_us: number;
   ring_lead_us: number;

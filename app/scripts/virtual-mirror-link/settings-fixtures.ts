@@ -17,7 +17,7 @@ export function installSettingsFixture(bridge: typeof window.foveaBridge, onDocu
 async function configure(bridge: typeof window.foveaBridge, onDocumentChanged: DocumentChanged) {
   const tripleHash = await connectedTripleHash(cameras);
   if (tripleHash) {
-    docs.set('triples/' + tripleHash, wireEncode({ nickname: 'Sample rig', baseline_mm: 150, settle_time_us: 400, delay_compensation_ms: 1.1 }));
+    docs.set('triples/' + tripleHash, wireEncode({ nickname: 'Sample rig', baseline_mm: 150, settle_time_us: 400 }));
     const record = await makeRecord({ kind: 'intrinsic', calibration: { sensor_size: [640, 480], rms: .216 } }, {
       created: '2026-11-22T00:00:00.000Z', label: 'Sample intrinsic',
       associations: [{ cameraKey: getCameraKey(cameras[1]), role: 'C', tripleHash }],

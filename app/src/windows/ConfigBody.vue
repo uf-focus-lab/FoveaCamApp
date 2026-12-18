@@ -297,23 +297,6 @@ function setSettleMs(key: string, ms: number) {
   else doc.settle_time_us = Math.round(ms * 1000);
 }
 
-/** Read a triple's tracking-chain delay compensation (ms, SIGNED; 0/absent =
- *  off). Unlike the others this may be negative (a retrodiction). */
-function delayOf(key: string): number {
-  const v = tripleDocs.value[key]?.delay_compensation_ms;
-  return typeof v === "number" ? v : 0;
-}
-/** Write a triple's delay compensation: 0/blank CLEARS the field (off), any
- *  other finite value (incl. negative) stores it — other fields ride along on
- *  re-persist. Applies at the NEXT Disparity Scope session start (config docs
- *  are per-instance). */
-function setDelay(key: string, ms: number) {
-  const doc = tripleDocs.value[key];
-  if (!doc) return;
-  if (!ms || !Number.isFinite(ms)) delete doc.delay_compensation_ms;
-  else doc.delay_compensation_ms = ms;
-}
-
 // ---- Two-step delete confirm -----------------------------------------------
 const confirming = ref<string | null>(null);
 
@@ -947,31 +930,6 @@ onUnmounted(() => {
                       selectedTripleKey!,
                       Number((ev.target as HTMLInputElement).value),
                     )
-                "
-              />
-              <span class="unit">ms</span>
-            </span>
-          </label>
-
-          <label class="row" title="Positive predicts the target's position ahead to offset tracking-chain latency; negative retrodicts. Applies at the next Disparity Scope session.">
-            <span class="label">Delay compensation</span>
-            <span class="field">
-              <!-- 0 is legible as "none" inline; the input stays anchored so
-                   toggling never reflows the row. SIGNED (negative = lag). -->
-              <span v-if="delayOf(selectedTripleKey) === 0" class="none-hint">none</span>
-              <!-- SIGNED field: commit on @change (blur/Enter), NOT @input —
-                   a live @input turns the intermediate "-" of "-5" into
-                   Number("") === 0, clears the doc field, and Vue stamps "0"
-                   back over the minus the user just typed. The unsigned siblings keep live @input. -->
-              <input
-                type="number"
-                step="1"
-                min="-50"
-                max="50"
-                :value="delayOf(selectedTripleKey)"
-                @change="
-                  (ev) =>
-                    setDelay(selectedTripleKey!, Number((ev.target as HTMLInputElement).value))
                 "
               />
               <span class="unit">ms</span>

@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 //
 // NATIVE IMM (Interacting Multiple Model) Kalman motion-predictor BRICK.
-// Preserves the filter math, sign convention, and per-triple
-// `delay_compensation_ms` offset. A STANDALONE PRODUCER on its OWN free-running
+// Preserves the filter math, sign convention, and the prediction offset
+// (`delayMs`). A STANDALONE PRODUCER on its OWN free-running
 // thread (not a synchronous per-tracker-result transform): it ingests tracker
 // measurements at ~60 Hz and emits PREDICTIONS at a configurable rate (default
 // 600 Hz), so the imm node shows on the profiler graph with a truthful high

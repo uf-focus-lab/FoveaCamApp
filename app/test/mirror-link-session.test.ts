@@ -421,7 +421,6 @@ function makeTriple(
     zoomOverride: null,
     baselineMm: null,
     settleTimeUs: 0,
-    delayCompensationMs: 0,
     configPath: [],
   };
 }

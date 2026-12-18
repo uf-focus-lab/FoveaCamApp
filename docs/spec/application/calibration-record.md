@@ -155,7 +155,6 @@ exists, **add an association** to the importing triple (warn if the existing
     "baseline_mm": 180,
     "zoom_override": 9,
     "settle_time_us": 2000,
-    "delay_compensation_ms": -5,
     "drift_l": { "x": 0, "y": 0 },
     "drift_r": { "x": 0, "y": 0 }
   },

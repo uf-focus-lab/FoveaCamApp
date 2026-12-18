@@ -510,7 +510,7 @@ export interface DeviceExportFile {
    *  the cross-triple nickname prompt). Never used as an association. */
   sourceTripleHash?: string;
   /** The per-triple config doc verbatim (nickname, baseline_mm, zoom_override,
-   *  settle_time_us, delay_compensation_ms, drift_l/r, …). */
+   *  settle_time_us, drift_l/r, …). */
   config: Record<string, unknown>;
   /** The triple's associated records, associations STRIPPED. */
   records: RecordExport[];

@@ -48,7 +48,7 @@ const RESULTS: ControllerResult[] = [
     kind: "camera", role: "C", camera: CAMERAS.C, id: "a3".repeat(16),
     calibration: { sensor_size: { width: 1440, height: 1080 }, camera_matrix: makeMat(Float64Array.of(1200, 0, 720, 0, 1200, 540, 0, 0, 1), [3, 3]), dist_coeffs: makeMat(Float64Array.of(-0.125, 0.0625, 0, 0, 0), [1, 5]) },
   },
-  { kind: "rig", config: { baseline_mm: 120, settle_time_us: 1500, delay_compensation_ms: -2 } },
+  { kind: "rig", config: { baseline_mm: 120, settle_time_us: 1500 } },
   { kind: "mirror", role: "L", record: MIRROR },
   { kind: "mirror", role: "R", record: MIRROR },
 ];
@@ -115,7 +115,7 @@ describe("stored calibration", () => {
     expect(stored.RE!.magnification).toBeUndefined();
     expect(Array.from(stored.LE!.A2H.predict({ x: 2, y: 0 }))).toEqual([1, 3, 5, 7, 9, 11, 13, 15, 17]);
     expect(stored.CI!.undistort!.focal).toEqual({ x: 1200, y: 1200 });
-    expect(stored.config).toMatchObject({ drift_l: { x: 0.25, y: -0.5 }, baseline_mm: 120, settle_time_us: 1500, delay_compensation_ms: -2 });
+    expect(stored.config).toMatchObject({ drift_l: { x: 0.25, y: -0.5 }, baseline_mm: 120, settle_time_us: 1500 });
     expect(stored.mirror![1].x.resonanceHz).toEqual({ value: 900, min: 850, max: 950 });
     expect(stored.mirror![0].filter).toEqual(MIRROR.filter);
   });

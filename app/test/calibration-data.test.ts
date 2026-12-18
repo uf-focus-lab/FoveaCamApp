@@ -101,18 +101,6 @@ describe("enumerateCalibrationData", () => {
     expect(tri.detail).toContain("drift");
     expect(tri.detail).toContain("zoom 3.50×");
 
-    // Signed delay-compensation flag renders with an explicit +/- sign.
-    const withDelay = await enumerateCalibrationData(
-      fakeStore({ [`triples/${hash}`]: { delay_compensation_ms: -8 } }),
-      [camL, camC, camR],
-    );
-    expect(withDelay[0].detail).toContain("delay -8.0 ms");
-    const withLead = await enumerateCalibrationData(
-      fakeStore({ [`triples/${hash}`]: { delay_compensation_ms: 12.5 } }),
-      [camL, camC, camR],
-    );
-    expect(withLead[0].detail).toContain("delay +12.5 ms");
-
     const intr = entries.find((e) => e.category === "calibrate-intrinsic")!;
     expect(intr.label).toBe("FLIR BFS (C002) · Center Wide");
     expect(intr.detail).toContain("3 views");

@@ -277,9 +277,6 @@ export type CalibratedTriple = {
   baselineMm: number | null;
   /** Mirror settle wait before each trigger-sync exposure, in µs. */
   settleTimeUs: number;
-  /** The per-triple tracking-chain delay compensation (ms, signed; 0 = off).
-   *  Stored and edited only; no session applies it. */
-  delayCompensationMs: number;
   /** The triple config's store path (`["triples", <hash>]`) — for sessions
    *  that read/write it directly beyond what `conv` bakes in (e.g.
    *  calibrate-drift's `drift_l`/`drift_r`). */
@@ -322,13 +319,6 @@ export async function leaseCalibratedTriple(signal?: AbortSignal): Promise<Calib
         Number.isFinite(inputs.config.settle_time_us) &&
         inputs.config.settle_time_us >= 0
           ? inputs.config.settle_time_us
-          : 0,
-      // Delay compensation: SIGNED, 0 = off. Accept any finite number (negative
-      // is a valid retrodiction); non-finite / absent ⇒ 0.
-      delayCompensationMs:
-        typeof inputs.config.delay_compensation_ms === "number" &&
-        Number.isFinite(inputs.config.delay_compensation_ms)
-          ? inputs.config.delay_compensation_ms
           : 0,
       configPath,
     };

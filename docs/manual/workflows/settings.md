@@ -144,12 +144,11 @@ Distortion** marker spacing **live**.
 
 **Settle time** is how long the mirrors must have held still before each
 trigger-sync exposure in Manual Control and Disparity Scope; it applies on the
-next session start. **Delay compensation** (ms, signed) is stored with the rig
-settings and in the controller's rig record.
+next session start.
 
 ### Device settings: Export / Import / Clear
 
-- **Export** writes this rig's settings (nickname, baseline, zoom, settle, delay)
+- **Export** writes this rig's settings (nickname, baseline, zoom, settle)
   **and all its calibration records** to one JSON file. The records are attached
   with their rig associations stripped — the file describes the calibration data,
   not which bench it lived on.

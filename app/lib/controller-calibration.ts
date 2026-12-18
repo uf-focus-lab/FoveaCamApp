@@ -154,7 +154,6 @@ export type RigInputs = {
   baseline_mm?: number;
   zoom_override?: number;
   settle_time_us?: number;
-  delay_compensation_ms?: number;
   trigger_delay_us?: number;
   response_delay_us?: number;
   ring_lead_us?: number;
@@ -165,7 +164,7 @@ export function rigPayload(config: RigInputs): RigPayload {
     baseline_mm: f32(config.baseline_mm ?? 0),
     zoom_override: f32(config.zoom_override ?? 0),
     settle_us: f32(config.settle_time_us ?? 0),
-    delay_compensation_ms: f32(config.delay_compensation_ms ?? 0),
+    reserved: 0,
     trigger_delay_us: f32(config.trigger_delay_us ?? 0),
     response_delay_us: f32(config.response_delay_us ?? 0),
     ring_lead_us: f32(config.ring_lead_us ?? 0),
@@ -305,6 +304,5 @@ export function rigConfigFrom(p: RigPayload) {
     baseline_mm: p.baseline_mm > 0 ? p.baseline_mm : undefined,
     zoom_override: p.zoom_override > 0 ? p.zoom_override : undefined,
     settle_time_us: p.settle_us,
-    delay_compensation_ms: p.delay_compensation_ms,
   };
 }
