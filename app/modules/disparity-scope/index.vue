@@ -13,7 +13,7 @@ import { computed, ref, watch } from "vue";
 import type { Point2d, Size } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useConfigRef } from "@lib/config";
-import { DEFAULT_PREDICTION_RATE_HZ } from "@lib/config-schema";
+import { useMirrorVoltRange } from "@src/components/controller-session";
 import {
   anaglyphEyeLabel,
   DEFAULT_ANAGLYPH_STYLE,
@@ -102,25 +102,7 @@ void useConfigRef("anaglyph_style").then((r) => {
   watch(r, (v) => (anaglyphStyle.value = v ?? DEFAULT_ANAGLYPH_STYLE));
 });
 
-// GLOBAL prediction rate (Hz) — the IMM brick's emit rate (spec §actuation).
-// Binds the same `prediction_rate_hz` config key Settings edits, so this drawer
-// slider live-applies through the shared config doc; writes clamp 60..1000.
-const PREDICTION_RATE_DEFAULT = DEFAULT_PREDICTION_RATE_HZ;
-const predictionRateLocal = ref<number>(PREDICTION_RATE_DEFAULT);
-let predictionRateCfg: { value: number | undefined } | null = null;
-void useConfigRef("prediction_rate_hz").then((r) => {
-  predictionRateLocal.value = r.value ?? PREDICTION_RATE_DEFAULT;
-  predictionRateCfg = r;
-  watch(r, (v) => (predictionRateLocal.value = v ?? PREDICTION_RATE_DEFAULT));
-});
-const prediction_rate = computed<number>({
-  get: () => predictionRateLocal.value,
-  set: (v) => {
-    const clamped = Math.min(1000, Math.max(60, Math.round(v)));
-    predictionRateLocal.value = clamped;
-    if (predictionRateCfg) predictionRateCfg.value = clamped;
-  },
-});
+const voltRange = useMirrorVoltRange();
 
 // Center-view select options; the anaglyph label follows the configured style.
 const VIEW_OPTIONS = computed(
@@ -506,7 +488,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   >
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L" />
-      <PosView :pos="telemetry.volt.L" :color="THEME.L" style="width: 100%" />
+      <PosView :pos="telemetry.volt.L" :lim="voltRange" :color="THEME.L" style="width: 100%" />
     </div>
     <div class="view">
       <!-- Single pipe-backed center view: `centerFrame` picks the pipe per
@@ -558,7 +540,10 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
         <span class="value">{{
           telemetry.realized_distance === Infinity ? "&#x221E;" : telemetry.realized_distance.toFixed(4)
         }}</span>m
-        | <span class="value">{{ telemetry.status }}</span>
+        |
+        <span class="value" :class="{ fault: telemetry.fault }" :title="telemetry.fault ?? undefined">{{
+          telemetry.status
+        }}</span>
         <!-- Drags ride the tracker override (spec §drag); this badge mirrors
              the propagated flag, NOT the programmatic-only PID slot. -->
         <span
@@ -572,7 +557,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R" />
-      <PosView :pos="telemetry.volt.R" :color="THEME.R" style="width: 100%" />
+      <PosView :pos="telemetry.volt.R" :lim="voltRange" :color="THEME.R" style="width: 100%" />
     </div>
   </div>
 
@@ -634,16 +619,6 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
         <RangeSlider v-model="expand_y" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
           <span>Y Expansion</span>
           <span>{{ (expand_y * 100).toFixed(1) }}%</span>
-        </RangeSlider>
-        <RangeSlider
-          v-model="prediction_rate"
-          :min="60"
-          :max="1000"
-          :neutral="PREDICTION_RATE_DEFAULT"
-          :step="10"
-        >
-          <span>Prediction Rate</span>
-          <span>{{ prediction_rate }} Hz</span>
         </RangeSlider>
         <h4><span>Display</span></h4>
         <label
@@ -759,7 +734,10 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
         </RangeSlider>
         <fieldset class="debug">
           <legend>PID Debug</legend>
-          <div><span>Status</span><span>{{ telemetry.status }}</span></div>
+          <div>
+            <span>Status</span>
+            <span :class="{ fault: telemetry.fault }" :title="telemetry.fault ?? undefined">{{ telemetry.status }}</span>
+          </div>
           <div>
             <span>Pan&nbsp;X&nbsp;/&nbsp;Y</span>
             <span>{{ degrees(pidPanX).toFixed(3) }}&deg; / {{ degrees(pidPanY).toFixed(3) }}&deg;</span>
@@ -775,7 +753,6 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
             </span>
           </div>
           <div><span>V-Shift</span><span>{{ degrees(pidVshift).toFixed(3) }}&deg;</span></div>
-          <div><span>Actuate</span><span>{{ telemetry.perf.actuateMs.mean.toFixed(2) }} ms</span></div>
         </fieldset>
       </div>
       <!-- Column 6: Wide-angle Tracker -->
@@ -881,6 +858,10 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
     width: 30vw;
     height: 22.5vw;
   }
+}
+
+.fault {
+  color: var(--warn);
 }
 
 .report {

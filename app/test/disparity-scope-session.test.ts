@@ -1,0 +1,314 @@
+// disparity-scope over the motion node: each lane follows its eye's track,
+// the IMM bricks feed the tracks natively only while the tracker follows, a
+// drag places both tracks on the raw cursor ray at infinity, faults surface as
+// telemetry, and the lease is released on idle.
+
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Motion } from "core/Motion";
+import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
+import { setActiveController } from "@orchestrator/controller";
+import { makeFakeDevice, makeFakeMotion, plannerFault, settle, type FakeMotion } from "./helpers/fake-device";
+import { Channel, topic } from "@lib/orchestrator/protocol";
+import { createEndpointPair, flush } from "./fake-endpoint";
+
+type Params = { frame?: unknown; offset?: { x: number; y: number }; distanceMm?: number };
+
+const h = vi.hoisted(() => {
+  const anyHandle = (pipeId: string) =>
+    new Proxy({ pipeId } as Record<string, unknown>, {
+      get: (t, k) => (k in t ? t[k as string] : typeof k === "string" ? () => {} : undefined),
+    });
+  const tracker = {
+    queue: [] as unknown[],
+    wake: null as (() => void) | null,
+    closed: false,
+    push(r: unknown) {
+      this.queue.push(r);
+      this.wake?.();
+    },
+  };
+  function createTracker() {
+    tracker.closed = false;
+    return {
+      track_out: { pipe: () => ({ release: () => {} }) },
+      arm: () => {},
+      override: () => {},
+      releaseOverride: () => {},
+      probe: () => ({}),
+      release: () => {
+        tracker.closed = true;
+        tracker.wake?.();
+      },
+      async *[Symbol.asyncIterator]() {
+        while (!tracker.closed) {
+          if (tracker.queue.length) yield tracker.queue.shift();
+          else await new Promise<void>((resolve) => (tracker.wake = resolve));
+        }
+      },
+    };
+  }
+  const imms: Array<{ name: string; params: Params[]; released: boolean }> = [];
+  function createImm(options: { name: string }) {
+    const rec = { name: options.name, params: [] as Params[], released: false };
+    imms.push(rec);
+    return {
+      measure_in: {},
+      motion_out: {},
+      setParams: (p: Params) => rec.params.push(p),
+      probe: () => ({}),
+      release: () => {
+        rec.released = true;
+      },
+    };
+  }
+  return {
+    anyHandle,
+    tracker,
+    createTracker,
+    imms,
+    createImm,
+    triple: {} as unknown,
+    expose: null as ((request: unknown) => () => void) | null,
+  };
+});
+
+vi.mock("core/Tracker", () => ({
+  createChainedTracker: h.createTracker,
+  createChainedHybridTracker: h.createTracker,
+  createImmPredictor: h.createImm,
+}));
+vi.mock("core/Aravis", () => ({ pushHomography: () => {} }));
+vi.mock("@orchestrator/calibration", () => ({
+  acquireTriple: async () => h.triple,
+  loadMotionCalibration: async () => ({
+    calibration: { id: "steered", geometry: { baselineMm: 1 } },
+    dispose: () => {},
+  }),
+}));
+vi.mock("@orchestrator/store-hub", () => ({ read: async () => ({}) }));
+vi.mock("@orchestrator/anaglyph-style", () => ({
+  readAnaglyphStyle: async () => "red-cyan",
+  subscribeAnaglyphStyle: () => () => {},
+}));
+vi.mock("@orchestrator/trigger-sync", () => ({
+  createTriggerSync: (opts: { expose: (request: unknown) => () => void }) => {
+    h.expose = opts.expose;
+    return {
+      engaged: false,
+      minIntervalMs: null,
+      tick: () => {},
+      setActive: () => {},
+      setIntent: async () => {},
+      stop: async () => {},
+    };
+  },
+}));
+vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
+vi.mock("@orchestrator/native-probes", () => ({ registerNativeProbe: () => () => {} }));
+vi.mock("@orchestrator/undistort-pipe", () => ({
+  advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
+  advertiseUndistortPipe: () => "undistort/C",
+  retireUndistortPipe: () => {},
+}));
+vi.mock("@orchestrator/homography-feeder", () => ({
+  conversionComputeH: () => () => null,
+  startHomographyFeeder: () => () => {},
+}));
+vi.mock("@orchestrator/slice-pipe", () => ({ createSlicePipe: (_s: unknown, _src: string, id: string) => h.anyHandle(id) }));
+vi.mock("@orchestrator/scale-pipe", () => ({ createScalePipe: (_s: unknown, _src: string, id: string) => h.anyHandle(id) }));
+vi.mock("@orchestrator/stereo-pipe", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createStereoPipe: (_s: unknown, _l: string, _r: string, id: string) => h.anyHandle(id),
+}));
+vi.mock("@orchestrator/heatmap-pipe", () => ({ createHeatmapPipe: (_s: unknown, _src: string, id: string) => h.anyHandle(id) }));
+vi.mock("@orchestrator/composite-pipe", () => ({
+  createCompositePipe: (_s: unknown, _l: string, _r: string, id: string) => h.anyHandle(id),
+}));
+vi.mock("@orchestrator/vision-worker-host", () => ({
+  createVisionWorker: () => ({ sendParams: () => {}, terminate: () => {} }),
+}));
+vi.mock("@orchestrator/raw-recording", () => ({
+  createRawRecording: () => ({ active: false, stop: async () => {} }),
+}));
+vi.mock("@orchestrator/capture-helper", () => ({
+  createCaptureHelper: () => ({ build: () => {}, stop: async () => {} }),
+  rawTripleShot: () => null,
+}));
+
+import disparityScopeSession from "@modules/disparity-scope/session";
+import { nodeId } from "@lib/orchestrator/graph-contract";
+
+const FOCAL = 1000;
+const CENTER = { x: 1000, y: 500 };
+
+let node: MotionNode;
+let motion: FakeMotion;
+let close: (() => Promise<void>) | null = null;
+
+beforeEach(() => {
+  h.imms.length = 0;
+  h.tracker.queue.length = 0;
+  node = new MotionNode({
+    open: () => {
+      motion = makeFakeMotion();
+      return motion as unknown as Motion;
+    },
+  });
+  setMotionNodeForTest(node);
+  const device = makeFakeDevice();
+  node.bindController(device as never);
+  setActiveController(device as never);
+  const lease = (serial: string) => ({
+    camera: { serial, getFeatureInt: (name: string) => (name === "Width" ? 2000 : 1000) },
+    release: () => {},
+  });
+  const angle = (p: { x: number; y: number }) => ({
+    x: Math.atan((p.x - CENTER.x) / FOCAL),
+    y: Math.atan((p.y - CENTER.y) / FOCAL),
+  });
+  const ident = (v: { x: number; y: number }) => ({ ...v });
+  h.triple = {
+    leases: { L: lease("L"), C: lease("C"), R: lease("R") },
+    undistort: { calibration: {}, focal: { x: FOCAL, y: FOCAL }, center: CENTER },
+    conv: {
+      P2A: { C: angle },
+      A2P: { C: () => ({ x: 0, y: 0 }) },
+      V2A: { L: ident, R: ident },
+      A2V: { L: ident, R: ident },
+    },
+    baselineMm: 200,
+    magnification: { L: null, R: null },
+    zoomOverride: null,
+  };
+});
+
+afterEach(async () => {
+  await close?.();
+  close = null;
+  setActiveController(null);
+  setMotionNodeForTest(null);
+});
+
+async function setup() {
+  const session = disparityScopeSession(
+    {
+      connect: () => ({ shmName: "/c", spec: { width: 4, height: 4, channels: 4, bytesPerFrame: 64 } }),
+      disconnect: () => {},
+    } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+  const [a, b] = createEndpointPair();
+  const server = new Channel(a);
+  const client = new Channel(b);
+  const telemetry: Record<string, unknown> = {};
+  client.on(topic.telemetry("disparity-scope"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
+  session.attach(server);
+  session.subscribe(server);
+  close = async () => {
+    session.unsubscribe(server);
+    await session.drained();
+  };
+  for (let i = 0; i < 10; i++) await flush();
+  await settle();
+  return {
+    telemetry,
+    call: (cmd: string, arg?: unknown) => client.request(topic.command("disparity-scope", cmd), arg),
+    set: (key: string, value: unknown) => client.emit(topic.setState("disparity-scope"), { key, value }),
+  };
+}
+
+const lastParams = (eye: "L" | "R", key: keyof Params) => {
+  const imm = h.imms.find((i) => i.name === nodeId.win("disparity-scope", "imm", eye))!;
+  return imm.params.filter((p) => key in p).at(-1)?.[key];
+};
+
+it("calibrates with the session baseline and points each lane at its eye's track", async () => {
+  await setup();
+  expect(node.owners()).toEqual({ L: "disparity-scope", R: "disparity-scope" });
+  expect(motion.setCalibration).toHaveBeenLastCalledWith({ id: "steered", geometry: { baselineMm: 200 } });
+  expect(motion.follow).toHaveBeenCalledWith("L", { track: 1 });
+  expect(motion.follow).toHaveBeenCalledWith("R", { track: 2 });
+  expect(motion.linkTrack).toHaveBeenCalledTimes(2);
+  expect(h.imms).toHaveLength(2);
+});
+
+it("feeds the tracks natively only while the tracker follows", async () => {
+  const { call, set } = await setup();
+  for (const eye of ["L", "R"] as const) expect(lastParams(eye, "frame")).toBeUndefined();
+
+  set("tracker_enabled", true);
+  await settle();
+  h.tracker.push({ found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await settle();
+  for (const eye of ["L", "R"] as const)
+    expect(lastParams(eye, "frame")).toEqual({ fx: FOCAL, fy: FOCAL, cx: CENTER.x, cy: CENTER.y });
+
+  motion.setTrack.mockClear();
+  await call("pointer", { p: { x: 900, y: 400 }, buttons: 1, phase: "down" });
+  for (const eye of ["L", "R"] as const) expect(lastParams(eye, "frame")).toBeNull();
+  expect(motion.setTrack).toHaveBeenCalled();
+});
+
+it("a drag places both tracks on the raw cursor ray at infinity", async () => {
+  const { call } = await setup();
+  await call("setPid", { dof: "panX", value: 0.01 });
+  motion.setTrack.mockClear();
+
+  await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
+  const ray = { x: Math.atan(0.1), y: Math.atan(0.1) };
+  const byId = new Map(motion.setTrack.mock.calls.map((c) => [c[0], c[1] as Record<string, unknown>]));
+  for (const id of [1, 2]) {
+    const sample = byId.get(id)!;
+    expect(sample.distanceMm).toBe(Infinity);
+    expect((sample.direction as { x: number }).x).toBeCloseTo(ray.x, 12);
+    expect((sample.direction as { y: number }).y).toBeCloseTo(ray.y, 12);
+  }
+  for (const eye of ["L", "R"] as const) {
+    expect(lastParams(eye, "offset")).toEqual({ x: 0, y: 0 });
+    expect(lastParams(eye, "distanceMm")).toBe(Infinity);
+  }
+});
+
+it("a pinned override steers from its DOF state with v_shift split across the eyes", async () => {
+  const { call } = await setup();
+  motion.setTrack.mockClear();
+  await call("pidOverride", { engaged: true, value: { verge: 0.5, panX: 0.01, panY: 0, v_shift: 0.002 } });
+  const byId = new Map(motion.setTrack.mock.calls.map((c) => [c[0], c[1] as Record<string, unknown>]));
+  const direction = (id: number) => byId.get(id)!.direction as { x: number; y: number };
+  expect(byId.get(1)!.distanceMm).toBeCloseTo(200 / 0.25, 9);
+  expect(direction(1).x).toBeCloseTo(direction(2).x, 12);
+  expect(direction(1).y - direction(2).y).toBeCloseTo(0.004, 12);
+  expect(lastParams("L", "offset")).toEqual({ x: 0.01, y: 0.002 });
+  expect(lastParams("R", "offset")).toEqual({ x: 0.01, y: -0.002 });
+});
+
+it("exposes trigger-sync pairs as one native repeating request", async () => {
+  await setup();
+  const stop = h.expose!({ cameras: ["L", "R"], pulseUs: 2000, settleUs: 300, minIntervalMs: 25, postExposureMs: 1 });
+  expect(motion.expose).toHaveBeenCalledWith({ cameras: ["L", "R"], pulseUs: 2000, afterSettleUs: 300, everyUs: 25_000 });
+  const id = motion.expose.mock.results[0]!.value;
+  stop();
+  expect(motion.cancelExposure).toHaveBeenCalledWith(id);
+});
+
+it("publishes a planner fault by name", async () => {
+  const { telemetry } = await setup();
+  motion.emitFault(plannerFault({ kind: "plan", detail: "Unreachable" }));
+  await flush();
+  await flush();
+  expect(telemetry.fault).toBe("Unreachable");
+});
+
+it("releases the lease and the bricks on idle", async () => {
+  await setup();
+  await close!();
+  close = null;
+  expect(node.owners()).toEqual({ L: null, R: null });
+  expect(h.imms.every((i) => i.released)).toBe(true);
+});

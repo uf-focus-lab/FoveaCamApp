@@ -2,7 +2,7 @@
 // per-eye visual-servo control law, and the single-side TrackResult reducer.
 // All side-effect-free — synthetic inputs only (no addon, no controller). Idiom
 // follows tracker-swap.test.ts / disparity-tracker-feed.test.ts (spy sinks pin
-// routing) and drag-slew.test.ts (pure control-class simulation).
+// routing).
 
 import { describe, expect, it, vi } from "vitest";
 import type { Point2d, Rect } from "core/Geometry";

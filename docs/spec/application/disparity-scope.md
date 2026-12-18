@@ -69,16 +69,17 @@ scale AND (via `Math.max(1, matchZoom())`) the sliced-view crop + tracker search
 ## Drag = parallel follow {#drag}
 
 Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/move call
-`tk.override(p)`; the control step switches to DIRECT FOLLOW:
+`tk.override(p)`; the session switches to DIRECT FOLLOW:
 
 - Pointer-down RESETS pan/verge/v_shift, so BOTH eyes ride exactly ON the raw cursor
   ray — parallel, vergence at INFINITY, no residual corrections — with no PID stepping
-  and NO match-score gate (the pure `followTarget`; the match-gated loop could never
+  and NO match-score gate (the match-gated loop could never
   follow a drag onto unmatched content: the strip recenters on the dragged target, the
   foveas' actual gaze leaves the strip, both scores drop below `minScore`, control
   holds, the foveas never move).
-- The pointer handler also pushes the follow volts synchronously so the drag doesn't
-  lag a match tick, and refreshes the freeze window NOW (`dragging` reaches the join one
+- The pointer handler places both tracks on the cursor ray itself (the IMM feed is off
+  while dragging; see [Actuation](#actuation)) so the drag doesn't lag a match tick, and
+  refreshes the freeze window NOW (`dragging` reaches the join one
   match tick late — a drag started while frozen must servo immediately).
 - The all-zero controller state equals the follow command, so on release the tracker
   RE-ARMS at the drag end and the PID resumes CONTINUOUSLY from the parallel pose (no
@@ -87,18 +88,6 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
   nodes. The join stamps it onto each projection.
 - The PID node's own override slot stays for the generic `pidOverride` command; its
   seeded release (`seedFromOverride`) serves ONLY that path.
-
-### Drag slew {#drag-slew}
-
-Source: `drag-slew.ts`. Stepping the mirror pose directly to each pointer sample would
-idle the serial link between pointer events while the governed stream has ~600–1000 Hz
-capacity (the compose floor re-emits an IDENTICAL pose, which the MirrorSink gate dedupes
-away). Slewing the commanded pose toward the latest pointer target with a short time
-constant (τ = 8 ms) makes successive control ticks emit DIFFERING poses while the target
-moves — the gate passes them at capacity — and epsilon-SNAPS to the exact target once
-settled, quiet on a static target. Rides the VALUE only: the transport underneath is
-untouched, so it cannot resurrect a suppressed JS stream. NOTE: manual-control duplicates
-the same ~15-line function — keep constant/shape consistent.
 
 ## Freeze / convergence window {#freeze-window}
 
@@ -112,9 +101,8 @@ timeout` (timeout 0 = never, the slider-MAX sentinel).
 `autoVergenceDisabled()`):
 `timeout = -1` (the slider-MIN sentinel, label "disabled") stops the control law from
 stepping — status "auto off" — but a live tracker KEEPS its target, and while
-`trackerActive` the foveas keep FOLLOWING it: controlStep's disabled branch returns
-`slewToward(followVolts(state.target))` (slewed by construction; pure geometry, no
-match-score gate, mirroring the drag behavior) through the frozen/manual DOF values.
+`trackerActive` the foveas keep FOLLOWING it through the frozen/manual DOF values (no
+match-score gate, mirroring the drag behavior).
 Pointer drags and the manual DOF sliders still steer (manual control, not auto).
 
 The same predicate carries the MANUAL HOLD latch, status "held": a `setPid` slider
@@ -132,10 +120,8 @@ latch-state var resets at idle) and drives the pause/play toggle; the held/auto-
 status carries a " · following" suffix while `trackerActive` (parked and
 actively-following are visibly different states). `disengageAutoVergence` (tracker OFF for
 real, honest toggle) is the AUTOTUNE-ONLY entry: tune experiments script the target, so
-a live tracker would fight them. Under either state `reset_vergence` also PUSHES the
-reconstructed all-zero pose (with a tracker following, the next tick slews
-onto its target at zero corrections; without one the zeroed readout would otherwise
-desync from the held mirrors). `windowStart` is refreshed on drag/track activity and
+a live tracker would fight them. `reset_vergence` steers the all-zero DOF state at once
+(otherwise, under a hold, the zeroed readout would desync from the held mirrors). `windowStart` is refreshed on drag/track activity and
 reset per activation (reset on activate is required: if the clocks initialize only at
 session CREATION, a window re-entering long after boot is already past the timeout —
 frozen before the first projection).
@@ -180,7 +166,7 @@ epoch, not now — see [capture-epoch target](#capture-epoch-target).
 strip frame — each side's arrival re-paired with the other's held result — and the
 second run's near-zero `dt` (worker-completion skew × sensitivity) turned the raw
 derivative `Δe/dt` into an unbounded kick for ANY kd ≠ 0 (the un-slewed intra-frame
-zigzag then fed back through compose feed-forward into real mirror motion). In steady
+zigzag then fed back into real mirror motion). In steady
 state the gate lands on the completing (second) arrival — both sides fresh; a genuinely
 lagging partner still steers at the laggard's rate within the staleness bounds below.
 The derivative itself is additionally LOW-PASSED in `@lib/pid` (α = dt/(dt + dTau),
@@ -222,8 +208,8 @@ drift apart on noisy frames).
 Tracker↔PID coupling fix 1 of 2. The
 matched centers `aL/aR` come from a strip captured 2–4 frames ago; stepping against the
 target AS OF NOW put phantom error ∝ target velocity × pipeline delay into the PID
-during follow — motion the loop hadn't had time to act on AND that compose feed-forward
-already leads (double-count). The join feeds `projection.target` = the target **as
+during follow — motion the loop hadn't had time to act on AND that the IMM-fed tracks
+already lead (double-count). The join feeds `projection.target` = the target **as
 of the matched frame's capture epoch**:
 
 - **Ring.** The session keeps a `{t, target}` ring (`recordTarget`, host steady-clock
@@ -238,10 +224,9 @@ of the matched frame's capture epoch**:
   applies from its stamp onward). Empty ring / missing epoch / epoch before coverage →
   the LIVE target — the out-of-range epoch an uncalibrated camera clock produces
   degrades exactly to the live-target behavior, never to an arbitrarily stale entry.
-- **Scope.** ONLY the PID error decomposition moves to the epoch target. `pushVolts`'
-  compose rebase keeps `pMeas` = the LIVE target (feed-forward leads from the live
-  measurement paired with the imm predictions), and the drag re-affirm in `controlStep`'s
-  overridden branch follows the LIVE target (a drag chases the pointer).
+- **Scope.** ONLY the PID error decomposition moves to the epoch target. The tracks
+  follow the LIVE target (the IMM bricks predict from the live measurements; a drag
+  chases the pointer).
 
 ### Derivative on measurement {#derivative-on-measurement}
 
@@ -263,23 +248,13 @@ measurement so `error = setpoint − measurement` holds:
 The once-per-pair gate, the filtered derivative, and the hold/disabled semantics above
 still apply — the capture-epoch target and measurement-derivative layer on top of them.
 
-### Seed space contract — the drag-release seam {#seed-space}
+### Override seed {#seed-space}
 
-`seedVergence` reconstructs the `{pan, verge, v_shift}` state whose forward map reproduces
-a pair of per-eye gaze ANGLES about the target ray — the exact algebraic inverse of the
-forward reconstruction, so seeding a released PID node gives output continuity.
-
-The inputs are ANGLES, not volts. The forward law
-commands VOLTS via `A2V(reconstruct(...))`; recovering angles from an override VOLT pair
-by inverting through `V2A` is LOSSY — `A2V` and `V2A` are independently fitted PER-EYE
-regressions, so `V2A.L∘A2V.L ≠ V2A.R∘A2V.R`. A PARALLEL drag round-trips back as two
-slightly DIFFERENT angles, which the reconstruction reads as genuine toe-in ⇒ a
-FABRICATED verge/v_shift ⇒ the mirrors converge elsewhere the instant control resumes. So
-a caller that KNOWS the commanded ray (the disparity drag path) passes it directly as
-`gL = gR = ray`: `tanDiff` is exactly 0, verge/v_shift come out 0, and `A2V(ray)`
-reproduces the pinned volts exactly. Only the generic volts-only override path (arbitrary
-per-eye volts that genuinely encode a vergence) round-trips through `V2A`. `SEED_PARALLEL_EPS`
-(1e-9) guards the `z = baseline/tanDiff` divide on the parallel case.
+The PID node's override value is the DOF state `{verge, panX, panY, v_shift}`. While
+engaged, the session steers that state; on release `seedFromOverride` writes it into the
+controllers, so control resumes from the pinned pose (velocity-form integrator =
+command). A drag needs no seed: pointer-down resets the controllers to the all-zero
+state the drag follows.
 
 ## Auto-tune {#autotune}
 
@@ -303,8 +278,8 @@ never cross into the session; every failure is a verdict/callback).
   double-click would flip the UI to "failed", re-enabling the buttons and
   hiding abort while the mirrors still wiggle). Starting enters the
   MANUAL-HOLD machinery (`disengageAutoVergence` — the `-Infinity` window
-  latch), so normal stepping is out and compose feed-forward is down
-  (`frozen()`); status reads "autotune".
+  latch), so normal stepping is out and the IMM feed is off (`frozen()`); status reads
+  "autotune".
 - **Sampling** — the run consumes the SAME match-join projections the loop
   does: `runControl` routes each once-per-pair projection to `autotuneStep`
   instead of `controlStep` while a run is live (the normal path is untouched
@@ -356,47 +331,41 @@ never cross into the session; every failure is a verdict/callback).
   failed/aborted, DOF + cycles, evals/budget, best + baseline cost, message,
   resulting gains) drives the drawer's Auto-Tune group; reset on idle.
 
-## Actuation / native compose path {#actuation}
+## Actuation {#actuation}
 
-Push-model at the projection/PID result rate, via the native compose brick.
+The session holds a motion lease on both eyes from activation to idle. Each lane follows
+its eye's planner track (`TRACK = {L: 1, R: 2}`); the planner turns a track's direction
+and distance into that eye's angle (`Geometry::eye`, the `inverseTriangulate` model) and
+plans the motion. No JS runs per tick.
 
-- **pushVolts** REBASEs the native compose brick from the pid command (~60 Hz):
-  `{V_pid, p_meas, J}` where `J` is the per-eye 2×2 finite-difference (`J_EPS_PX = 1 px`)
-  of `followVolts` around the measured target (JS owns calibration, the brick owns the
-  per-tick `V = V_pid + J·(p_pred − p_meas)`). The brick emits the baseline FLOOR on
-  every rebase.
-- **Feed-forward gate** (`composeHealthy`): applied ONLY while control is healthy —
-  actively tracking, not dragging, no generic override pinned, not frozen. Otherwise the
-  compose node holds the `V_pid` baseline. No calibration for `J` ⇒ hold the baseline.
-- **IMM predictor brick**: ALWAYS created while tracking is active (the signed per-triple
-  `delay_compensation_ms` is a prediction OFFSET param, not a wire gate), so the imm node
-  is always on the profiler graph. Free-runs at the global `prediction_rate_hz`
-  (default 600, clamp 60..1000), live-applied via a store subscription; that rate is also
-  the serial governor's REQUESTED ceiling.
-- **kcf → imm** is a NATIVE PORT LINK (both endpoints
-  native, no JS relay), re-established on every hot-swap (a fresh tracker's `track_out`
-  must re-pipe into the SAME imm brick). **pid consumes RAW tracker results** (not imm
-  predictions): the feed-forward pairs `V_pid` with the measured center it acted on; a
-  predicted input would double-count the motion.
-- **Transports.** The JS `posInput` is the FALLBACK (v1 firmware / no controller):
-  `consumeComposeFallback` drains the compose volt iterator and drives it ONLY while no
-  native sink is attached. When a v2 controller binds, the native position input attaches
-  a mirror sink, the session pipes `compose.volt_out ══ sink.pos_in`, and the whole
-  ~600 Hz path is native; the fallback loop idles as a flag check.
-- **Volt telemetry** under the native path polls the sink's native history at the
-  telemetry throttle (no per-push JS callback exists). The same timer drives Part 4
-  SERIAL-LATENCY COMPENSATION: while `serial_latency_comp` is ON and RTT samples exist,
-  the predictor's delay gains a measured one-way term
-  (`delayMs = fixed + EMA(ackRttP50)/2`), re-applied only when it moves by >0.05 ms. OFF /
-  no sink / no samples = the fixed lookahead exactly.
-- **Mirror-history provenance**: while the native sink drives the
-  mirrors, the JS `mirrorHistory` no longer sees this session's trajectory — the
-  homography feeder reads the sink's NATIVE ring; falls back to the JS authority whenever
-  the JS `posInput` path is driving.
+- **DOF → track** (`steering.ts`): per-eye direction offset `L = (panX, panY + v_shift)`,
+  `R = (panX, panY − v_shift)`, added to the target ray; distance
+  `vergeToDistance(verge, baseline)` (`Infinity` at verge 0). The lease calibration's
+  geometry baseline is overridden with the session's resolved baseline, so the realized
+  toe-in is the commanded one.
+- **Native feed.** One IMM predictor brick per eye, both fed by the tracker's
+  `track_out` over native port links and re-piped on a hot-swap. Each brick's
+  `motion_out` is attached to its eye's track (`lease.attachTrackSource`). It publishes
+  the predicted wide-camera direction `atan((p − c)/f)` plus its `offset` and
+  `distanceMm` params, stamped with the frame's device timestamp. The pid consumes RAW
+  tracker results, not predictions.
+- **Steering.** Each DOF command (match pair, drag, slider, override, reset) sets both
+  bricks' `offset`/`distanceMm`. The bricks feed the tracks (their `frame` param set to
+  the wide pinhole) only while the tracker actively follows with no drag, no pinned
+  override and the calibration loaded. Otherwise the feed is off (`frame: null`) and the
+  session places both tracks at rest on the target ray (`lease.setTrack`).
+- **Calibration** rides `keepLeaseCalibrated`: loaded per controller and after
+  invalidation; when it lands the session re-evaluates the feed, places the tracks and
+  points the lanes at them.
+- **Telemetry.** `volt`, `vergence`, `realized_distance` and `L_PX`/`R_PX` come from the
+  planner's modelled pose (`lease.poseAt`) on the telemetry tick. A planner fault or a
+  refused lease call publishes `fault` (the fault name) for 2 s; the renderer tints the
+  status and shows the name as its tooltip. The pose views' range is the controller's
+  differential volts.
 
 ## Teardown ordering {#teardown}
 
-Disparity-scope is a `defineResourceSession`. Its four config reads run in one
+Disparity-scope is a `defineResourceSession`. Its config reads run in one
 `Promise.all` before the lease; `scope.cancelled` is checked after them and after the lease
 (which is released if cancelled). `idleSession` is the first defer, so it drains last, and a
 throw inside it is reported by the scope while the rest still drains. Activation errors
@@ -404,33 +373,31 @@ surface through the resource session's `fail`. The initial tracker and a hot-swa
 the stall watchdog through the same consumer.
 
 `disposers` is a `DisposerBag` (FIFO). Consumers dispose before producers: pipe
-disconnects + tracker/imm/measureLink release, then scalers (chained on slices/undistorts)
+disconnects, the kcf → imm links, tracker and IMM release, then scalers (chained on slices/undistorts)
 → slices (chained on the C source) → the undistort bricks + homography feeders. Retirers
 are added AFTER the kernel inputs are connected so the producer teardown is deferred
 after the consumer disconnects. Native port links pin both endpoints, so a link's
 disposer runs FIRST (added after the brick disposers). Each stop-feeder runs BEFORE its
-brick detaches. `idleSession`: finalize an in-flight recording FIRST (while cameras are
-still leased), drain any in-flight capture shot, then close transports and
+brick detaches. `idleSession`: stop trigger-sync, finalize an in-flight recording (while cameras are
+still leased), drain any in-flight capture shot, release the motion lease (which drops
+the tracks and their native sources before the IMM bricks die), then
 `disposers.dispose()`.
 
 Load-bearing constraints kept at the code:
 - `verge.setLimits(...)`, NOT a bare `.limits =`: the integral clamp aliases the
   construction-time array, so replacing `limits` alone leaves the velocity-form command
   clamped to the default-200 mm baseline range on other rigs.
-- `A2P.C` in `onVolts` guards the UNDISTORT, not just the triple — it throws "Wide camera
-  not calibrated" without it, fires on EVERY volts push, and an uncaught throw would kill
-  the orchestrator on an uncalibrated rig.
+- `A2P.C` in the pose telemetry guards the UNDISTORT, not just the triple — it throws
+  "Wide camera not calibrated" without it, and an uncaught throw would kill the
+  orchestrator on an uncalibrated rig.
 
 ## Trigger-sync mode {#trigger-sync}
 
-> **Hardware-gated.** Requires protocol-v2 firmware AND the pending MEMS flash for CMD_FRAME;
-> the GenICam trigger/strobe line names are unverified placeholders. Code-complete +
-> unit-tested only — verify on the hardware rig.
+> **Hardware-gated.** Code-complete + unit-tested only — verify on the hardware rig.
 
 Hardware-triggered L/R pair capture for the scope: both foveas switch to
-FrameStart-triggered mode and a one-target `RoundRobinFrameScheduler` round-robins
-CMD_FRAME on the session's native mirror-sink stream, so each L/R pair exposes
-simultaneously at a settled mirror pose. Pure decisions live in the shared
+FrameStart-triggered mode and the session's motion lease runs one native repeating pair
+exposure, so each L/R pair exposes simultaneously at a settled mirror pose. Pure decisions live in the shared
 `@lib/trigger-sync.ts` core (preconditions, rate window, failure line, op chain
 — shared with manual-control) + the module's `trigger-sync.ts` (match-join pair
 window/staleness) + `match-join.ts` (`pairEpochSkewed`); camera config in
@@ -442,8 +409,8 @@ re-tries from the volt-telemetry tick (the preconditions are lazy/async), so a f
 before the controller connects, a controller detach mid-session, or a re-activation all
 converge without user action. While intent is on but disengaged, telemetry
 `trigger_blocked` carries the specific reason (`triggerBlockReason`, most-fundamental
-first): no camera triple leased → no controller connected → controller firmware is not
-v2-capable → native mirror stream not attached yet. Two more reasons come from outside
+first): no camera triple leased → no controller connected → mirror output disabled →
+the motion calibration is not loaded yet. Two more reasons come from outside
 the precondition chain: "session is not active" (an ON-flip while the session is idle /
 tearing down) and "engage failed: …" (`engageFailureReason` — the enable error's first
 line, truncated, never the raw multi-line message). `trigger` (the engaged readout) is
@@ -470,35 +437,29 @@ engage reverts it via an epoch counter):
 2. Budget = `pairTriggerBudget` over both fovea config docs (exposure-authoritative)
    + camera-reported readout floor + the triple's `settleTimeUs` — identical to
    multi-fovea's `deriveBudget`.
-3. One-target scheduler `{stream: nativePos.streamId, cameras: [L,R], pulse:
-   budget.pulseUs, settle_time, minIntervalMs: budget.minIntervalMs}` (built by the
-   shared `frameRequestFromBudget`), requester = the active controller's `frame()`.
-   The pulse is MICROSECONDS on the wire (`FrameArg.pulse`) — `budget.pulseUs` is the
-   exposure µs verbatim, never scaled (a ×1000 sent 16.7 ms as 16.7 s, past the FIN
-   timeout, and froze the feed). The scheduler's `completionTimeoutMs` is
-   `max(1000, minIntervalMs × 3)` so a pulse legitimately longer than 1 s (e.g. a
-   2 s exposure) does not FIN-time-out every frame, retry as duplicates, and wedge.
-   FIN/reject/timeout counts feed the `trigger` telemetry at the volt-telemetry
-   throttle; `hz` rolls on ≥1 s maturity windows (`TriggerRateWindow`) — held between
+3. One repeating exposure on the lease, `{cameras: [L,R], pulseUs: budget.pulseUs,
+   afterSettleUs: settle time, everyUs: budget.minIntervalMs × 1000}` (the request from
+   the shared `frameRequestFromBudget`); stopping cancels it (`cancelExposure`). The
+   pulse is the exposure µs verbatim, never scaled. The lease's exposure records and
+   faults feed the `trigger` telemetry at the volt-telemetry throttle; `hz` rolls on ≥1 s maturity windows (`TriggerRateWindow`) — held between
    rolls, null until the first window matures after (re-)engage, since a per-publish
    33 ms window quantizes the rate to 0 or ~30; `pulseMs` = `pulseUs / 1000`.
 4. Both fovea config docs are subscribed — an exposure edit re-derives the budget and
-   re-pushes the scheduler target live.
+   restarts the exposure live.
 
-**Disengage** (intent off / controller detach / session idle): scheduler stop →
-config-doc unsubscribe → best-effort `disableHardwareTrigger` on both leases →
+**Disengage** (intent off / controller detach or replacement / session idle): exposure
+cancel → config-doc unsubscribe → best-effort `disableHardwareTrigger` on both leases →
 telemetry `trigger: null`. On CONTROLLER DETACH the intent stays latched: cameras
-return to free-run, `trigger_blocked` reads "controller detached", and the retry tick
-re-engages when a v2 controller re-attaches.
+return to free-run, `trigger_blocked` names the reason, and the retry tick re-engages on
+the next enabled controller.
 
 **Passive fault gate.** A correctly-configured pair (TriggerMode On / Line3 /
 RisingEdge, Line2 ExposureActive out — V0.1 board, `spec/controller/rig.md`) whose trigger
-pulse never reaches the cameras' trigger inputs storms `REJ "Strobe timeout"` every ~pulse+5 ms with ZERO FINs and zero
-exposures — a deterministic, firmware-named signature. `TriggerFaultDetector`
-(`@lib/trigger-sync`) watches the scheduler outcomes: `TRIGGER_FAULT_STREAK` = 10
-consecutive identical-reason failures (reject OR timeout) with no FIN in between trips
-the gate (at the ~39 ms storm cadence, < 0.5 s). ANY FIN clears the streak (frames are
-flowing); a reason change restarts it; `trip` returns the reason exactly ONCE so the
+pulse never reaches the cameras' trigger inputs fails every exposure with the same
+firmware-named reason and zero frames. `TriggerFaultDetector`
+(`@lib/trigger-sync`) watches the exposure outcomes: `TRIGGER_FAULT_STREAK` = 10
+consecutive identical-reason failures with no completed exposure in between trip the
+gate. ANY completed exposure clears the streak (frames are flowing); a reason change restarts it; `trip` returns the reason exactly ONCE so the
 session acts once. On trip the session `report`s an ERROR — not a warning — naming the
 firmware reason and the check (`triggerFaultMessage`, e.g. `hardware trigger fault:
 every frame rejected ("Strobe timeout") — no camera exposures; check trigger wiring.
@@ -555,7 +516,7 @@ trigger jitter, and HALF the trigger interval (`windowNs = minIntervalMs × 1e6 
 separates adjacent trigger slots unambiguously. Exactly-window pairs (inclusive bound);
 latest-wins recovers a one-sided frame drop on the next arrival. The partner-staleness
 AGE bound scales to the trigger cadence — `max(MATCH_STALE_MS, 4 × minIntervalMs)` —
-since triggered pairs arrive at the scheduler interval, not the free-run frame rate;
+since triggered pairs arrive at the exposure interval, not the free-run frame rate;
 the seq-gap bound is unchanged.
 
 ## Capture & recording {#capture}
@@ -565,4 +526,5 @@ capture-recorder-everywhere. Recording captures the raw L/C/R sensor streams
 triple; the degraded `rawTripleShot` writes raw stacks WITHOUT the fovea homography wrap
 (the session tracks no per-shot pose to derive H) — stated in `capture_meta`. EXCLUSIVITY:
 a recording is refused while a capture shot holds the shared raw pipes, and
-vice versa; `busy()` refuses a mid-recording/mid-capture drain.
+vice versa; `busy()` refuses a mid-recording/mid-capture drain. The recorder writes the motion
+node's exposure records alongside the streams.

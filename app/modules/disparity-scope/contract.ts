@@ -11,7 +11,7 @@
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d, Rect } from "core/Geometry";
-import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry, type Stat } from "@lib/orchestrator/contracts";
+import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 import {
   pidOverrideCmd,
   pidOverrideState,
@@ -27,11 +27,6 @@ import {
 import { DEFAULT_TRACKER_TYPE, type TrackerType } from "./tracker-swap";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
-
-/** The disparity-scope PID node's value type — per-eye mirror volts (the
- *  `{ l, r }` command pushed to the controller node). The override slot pins
- *  THIS. */
-export type VergenceVolts = { l: Point2d; r: Point2d };
 
 const ZERO: Point2d = { x: 0, y: 0 };
 
@@ -86,13 +81,13 @@ export const disparity = defineContract({
     kernel: { w: 64, h: 64 },
     /** Trigger-sync capture INTENT (spec §trigger-sync): the user asks for
      *  hardware-triggered L/R pairs; the intent latches and the session
-     *  engages when preconditions permit (v2 controller + native stream +
+     *  engages when preconditions permit (enabled controller + motion lease +
      *  leased triple), surfacing `trigger_blocked` while it waits. */
     trigger_sync: false as boolean,
-    /** PID-node OVERRIDE slot — server-authoritative `{engaged, value}`, driven
+    /** PID-node OVERRIDE slot (the DOF state) — server-authoritative `{engaged, value}`, driven
      *  ONLY by the generic `pidOverride` command (pointer drags ride the tracker
      *  override instead; spec §drag). Kept for the `usePidOverride` proxy. */
-    pidOverride: pidOverrideState<VergenceVolts>(),
+    pidOverride: pidOverrideState<PidReadout>(),
   },
   telemetry: {
     /** Calibrated triple leased + conversions loaded (see manual-control's own
@@ -105,8 +100,7 @@ export const disparity = defineContract({
     status: "initializing" as string,
     /** Wide (center) frame size (renderer clamps overlays to it). */
     size: { width: 0, height: 0 },
-    /** Predicted actuator voltages for the current command — the controller
-     *  node's synchronous `update()` return. */
+    /** The planner's modelled mirror volts per eye. */
     volt: { L: ZERO, R: ZERO } as { L: Point2d; R: Point2d },
     /** Horizontal toe-in angle (rad) from the realized poses. */
     vergence: 0,
@@ -151,8 +145,9 @@ export const disparity = defineContract({
      *  preconditions unmet, or the last engage attempt failed); null when
      *  engaged or when `trigger_sync` is off. */
     trigger_blocked: null as string | null,
-    /** Control-path latency (same shape/throttle as manual-control). */
-    perf: { actuateMs: { mean: 0, max: 0 } as Stat },
+    /** The latest planner fault or refused lease call, held briefly; null
+     *  when clear. */
+    fault: null as string | null,
     ...captureTelemetry(),
     ...recordingTelemetry(),
   },
@@ -183,7 +178,7 @@ export const disparity = defineContract({
     /** Engage/update/release the vergence PID node's output override. `{value}`
      *  pins the output; `{release:true}` resumes control (seeded continuous).
      *  Programmatic path only — pointer drags ride the tracker override (spec §drag). */
-    pidOverride: pidOverrideCmd<VergenceVolts>(),
+    pidOverride: pidOverrideCmd<PidReadout>(),
     ...captureCommands(),
     ...recordingCommands(),
   },

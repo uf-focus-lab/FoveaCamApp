@@ -10,6 +10,7 @@
 // spec: docs/spec/orchestration/controller.md#lease-calibration
 
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
+import type { Calibration } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type MotionLease } from "./motion-node.js";
 import { report } from "./diagnostics.js";
@@ -31,6 +32,8 @@ export interface LeaseCalibrationOptions {
   /** Sends the session's current targets. */
   aim(): void;
   controller?: () => Controller | null;
+  /** Session overrides applied to each loaded calibration. */
+  adjust?: (calibration: Calibration) => Calibration;
 }
 
 export function keepLeaseCalibrated(opts: LeaseCalibrationOptions): LeaseCalibration {
@@ -62,7 +65,7 @@ export function keepLeaseCalibrated(opts: LeaseCalibrationOptions): LeaseCalibra
       if (disposed || loadedFor !== controller) return loaded.dispose();
       loading = false;
       disposeLoaded = loaded.dispose;
-      lease.setCalibration(loaded.calibration);
+      lease.setCalibration(opts.adjust?.(loaded.calibration) ?? loaded.calibration);
       ready = true;
       aimedAt = null;
       aimAtBound();

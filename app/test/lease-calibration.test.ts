@@ -105,6 +105,20 @@ describe("keepLeaseCalibrated", () => {
     expect(h.loads).toHaveLength(0);
   });
 
+  it("applies the session's adjustment to each load", async () => {
+    const lease = { setCalibration: vi.fn() };
+    const cal = keepLeaseCalibrated({
+      owner: "test",
+      lease: lease as never,
+      triple: {} as never,
+      aim: () => {},
+      adjust: (c) => ({ ...c, id: `${c.id}+` }),
+    });
+    cal.refresh();
+    await settle();
+    expect(lease.setCalibration).toHaveBeenCalledWith({ id: "cal1+" });
+  });
+
   it("drops a load that lands after dispose", async () => {
     const { lease, cal } = setup();
     cal.refresh();

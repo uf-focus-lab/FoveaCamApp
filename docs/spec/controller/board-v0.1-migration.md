@@ -163,8 +163,8 @@ while the MCU owns the DAC.
   silently losing requests, and 1 ms rate floors in both JS and native code.
   All fixed: fairness off by default, a bounded TX tail queue with rejection
   instead of loss, host floor 0.2 ms (tunable), governor ceiling 5 kHz.
-- The practical cap is now the producers: the app clamps `prediction_rate_hz`
-  to 1000 Hz and JS pacers tick at 1 ms. Raising that is an app follow-up.
+- The practical cap is now the producers: the host motion thread plans and
+  streams the segments; no app-side rate setting or JS pacer remains.
 
 ## Status
 
@@ -212,8 +212,6 @@ while the MCU owns the DAC.
 
 ### Follow-ups, not blocking
 
-- Raise the app's `prediction_rate_hz` clamp (1000 Hz) and JS pacer tick now
-  that the DAC path sustains far more.
 - Wire a MirrorLink session onto `controllerNode().openTrajectory` (the API is
   in place; no session uses it yet).
 - Regenerate `pcb/board/pins.h` firmware notes in the DuoController repo to

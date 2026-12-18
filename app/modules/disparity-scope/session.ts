@@ -12,14 +12,15 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
 import { read } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
-import { report, span, timeSpan } from "@orchestrator/diagnostics";
-import { createTriggerSync } from "@orchestrator/trigger-sync";
+import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
+import { report } from "@orchestrator/diagnostics";
+import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
 import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { resolveBaseline } from "@lib/calibration-data";
-import { controllerNode, type PositionInput } from "@orchestrator/controller-node";
 import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import { ORIGIN_POS, radians, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
 import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
@@ -42,18 +43,6 @@ import {
   outputOf,
   type PidNodeHandle,
 } from "@orchestrator/pid-node";
-import { mirrorHistory } from "@orchestrator/mirror-history";
-import {
-  readPredictionRateHz,
-  subscribePredictionRateHz,
-} from "@orchestrator/prediction-rate";
-import {
-  clampLookaheadMs,
-  publishAppliedLookahead,
-  readSerialLatencyComp,
-  SerialLatencyEstimator,
-  subscribeSerialLatencyComp,
-} from "@orchestrator/serial-latency";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
 import {
@@ -64,14 +53,11 @@ import {
   VSHIFT_LIMIT_DEG,
   type Tuning,
   type PidReadout,
-  type VergenceVolts,
 } from "./contract";
 import {
-  followTarget,
   foveaTileSize,
   matchMagnification,
   recordTarget,
-  seedVergence,
   stepVergence,
   targetAtEpoch,
   type ScopeProjection,
@@ -110,28 +96,24 @@ import {
   type DofErrors,
   type GainSet,
 } from "./autotune";
-import { DragSlew, type SlewPose } from "./drag-slew";
+import { EYES, faultName, steering, TRACK, type Pinhole } from "./steering";
 import { makeMat } from "@lib/mat";
 import { PID, PID2D, type PidParams } from "@lib/pid";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
-import { RollingStats } from "@lib/util/rolling";
 import { RECT, VEC } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 // Direct core import in a session — accepted precedent; PURE logic lives in
 // tracker-feed.ts/vergence.ts so vitest never loads the native addon.
 import {
   createChainedHybridTracker,
   createChainedTracker,
-  createComposeStream,
   createImmPredictor,
-  type Compose,
   type ImmPredictor,
   type KcfTracker,
   type TrackerMeter,
 } from "core/Tracker";
 import { swapTracker, type TrackerType } from "./tracker-swap";
-import type { MirrorSink } from "core/Controller";
 import type { PortLink } from "../../../core/dist/types";
 import { registerNativeProbe } from "@orchestrator/native-probes";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
@@ -151,9 +133,10 @@ const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 const DT_MAX_FRAMES = 10;
 const TRACKER_LOST_TOLERANCE = 10;
-/** Parallel-ray threshold (tan-difference) guarding the seed divide — see spec
- *  §seed-space. */
-const SEED_PARALLEL_EPS = 1e-9;
+/** How long a motion fault stays on the status line after it was reported. */
+const FAULT_HOLD_MS = 2000;
+/** The IMM bricks' prediction stream has no consumer; run it at the floor. */
+const IMM_PREDICTION_RATE_HZ = 60;
 
 /** Adapt a native tracker meter to the `WorkloadSnapshot` shape (keyed by node
  *  id so it folds onto the graph node's badge). */
@@ -221,10 +204,9 @@ export default function disparityScopeSession(
       telemetry: (patch) => s.telemetry(patch),
     });
     const disposers = new DisposerBag();
-    /** Controller node position input (push-model transport) — activate..idle. */
-    let posInput: PositionInput | null = null;
-    /** Latency telemetry for the silent pose path. */
-    const lastActuateMs = 0;
+    let lease: MotionLease | null = null;
+    let calibration: LeaseCalibration | null = null;
+    const calibrated = () => calibration?.ready ?? false;
     /** The two per-side template-match workers. */
     const workers: { L: VisionWorkerHandle | null; R: VisionWorkerHandle | null } = {
       L: null,
@@ -260,23 +242,20 @@ export default function disparityScopeSession(
     /** Strip crop rect currently commanded (source/undistorted px). */
     let stripRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
     /** Graph-visible PID node — holds the vergence controllers + override slot. */
-    let pidNode: PidNodeHandle<VergenceVolts> | null = null;
-    /** Native IMM motion-predictor brick — always created while tracking (spec
-     *  §actuation); free-runs at `prediction_rate_hz`, fed every raw tracker result. */
-    let imm: ImmPredictor | null = null;
-    /** Native compose brick — joins pid baseline + IMM predictions into final
-     *  volts, pipes natively into the controller (spec §actuation). */
-    let compose: Compose | null = null;
-    /** Live native mirror sink (null while no v2 controller bound → JS fallback). */
-    let nativeSink: MirrorSink | null = null;
-    let voltLink: PortLink | null = null;
-    let nativePos: import("@orchestrator/controller-node").NativePositionInput | null = null;
-    /** Requested prediction rate — imm emit rate AND the governor's ceiling. */
-    let currentRateHz = 600;
+    let pidNode: PidNodeHandle<PidReadout> | null = null;
+    /** Per-eye native IMM bricks fed by the tracker; each `motion_out` feeds
+     *  that eye's track while the tracker follows (spec §actuation). */
+    const imm: Record<"L" | "R", ImmPredictor | null> = { L: null, R: null };
+    /** The wide camera's undistorted pinhole, the IMM direction map. */
+    let pinhole: Pinhole | null = null;
+    /** The IMM bricks drive the tracks (spec §actuation). */
+    let followingNatively = false;
+    /** The DOF state last sent to the planner. */
+    let command: PidReadout = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
+    let fault: { name: string; at: number } | null = null;
 
     let windowStart = now();
     let lastStep = now();
-    let lastVoltEmit = 0;
     let status = "initializing";
     let lastGood: Point2d = ZERO;
 
@@ -294,8 +273,8 @@ export default function disparityScopeSession(
     let runningTrackerType: TrackerType = "hybrid";
     /** A `tracker_type` change requested during a drag, DEFERRED to drag end. */
     let pendingTrackerType: TrackerType | null = null;
-    /** Native kcf → imm measurement port link — re-established on every swap. */
-    let measureLink: PortLink | null = null;
+    /** Native kcf → imm measurement links — re-established on every swap. */
+    let measureLinks: PortLink[] = [];
     /** JS-side auto-follow gate (native has NO disarm; ignore results until re-arm). */
     let trackerArmed = false;
     /** Found results currently flowing (drives `frozen()` + the bbox overlay). */
@@ -304,13 +283,6 @@ export default function disparityScopeSession(
     let dragging = false;
     /** Last `overridden` telemetry sent (publish transitions only). */
     let overriddenTele = false;
-
-    /** Commanded volts — the PID node's output, pushed on every result (`pushVolts`). */
-    let commandedVolts: VergenceVolts = { l: ORIGIN_POS, r: ORIGIN_POS };
-    /** Drag slew state (spec §drag-slew): first-order smoother toward the pointer
-     *  target while dragging. Null outside a drag; seeded at the first apply. */
-    const dragSlew = new DragSlew(now);
-    const actuateMsStats = new RollingStats(0.9, 2, "ms");
 
     // The named DOF controllers (owned by the PID node once created). `pan` is a
     // PID2D (separate x/y integrators); `verge`/`v_shift` are scalar PIDs.
@@ -394,9 +366,8 @@ export default function disparityScopeSession(
     /** Auto-vergence is OFF (`timeout` at the slider-min `-1` sentinel, or a
      *  manual DOF write latched the hold — see `latchManualHold`): the
      *  control law never steps. Pointer drags and the manual sliders still
-     *  steer — and a live tracker keeps FOLLOWING: the foveas ride
-     *  `followVolts(target)` through the frozen/manual DOF
-     *  values (controlStep's disabled branch); only the CORRECTIONS stop. */
+     *  steer — and a live tracker keeps FOLLOWING through the frozen/manual
+     *  DOF values; only the CORRECTIONS stop. */
     function autoVergenceDisabled(): boolean {
       return s.state.tuning.timeout < 0 || windowStart === -Infinity;
     }
@@ -533,6 +504,17 @@ export default function disparityScopeSession(
         : createChainedHybridTracker(pipe, node);
     }
 
+    function pipeMeasurements(tracker: KcfTracker): void {
+      for (const eye of EYES) {
+        const brick = imm[eye];
+        if (brick) measureLinks.push(tracker.track_out.pipe(brick.measure_in));
+      }
+    }
+
+    function releaseMeasureLinks(): void {
+      for (const link of measureLinks.splice(0)) link.release();
+    }
+
     /** HOT-SWAP the object-tracker engine mid-session (spec §tracker): release,
      *  re-create on the same source/node, resume + re-pipe kcf→imm, re-arm iff
      *  armed. Degrades to the previous engine on a factory throw. Sequencing in
@@ -543,15 +525,14 @@ export default function disparityScopeSession(
       const wasArmed = trackerArmed;
       const res = swapTracker(tk, type, runningTrackerType, wasArmed, {
         release: (old) => {
-          measureLink?.release(); // drop the old kcf → imm link first
-          measureLink = null;
+          releaseMeasureLinks(); // drop the old kcf → imm links first
           old.release(); // closes the async iterator → consumeTracker exits
           trackerActive = false;
+          syncFollow();
         },
         create: (t) => createTrackerOfType(t),
         consume: (nt) => {
-          // Re-establish the native measurement link into the SAME imm brick.
-          if (imm) measureLink = nt.track_out.pipe(imm.measure_in);
+          pipeMeasurements(nt); // into the SAME imm bricks
           consumeWithHeartbeat(nt);
         },
         rearm: (nt) => {
@@ -596,13 +577,8 @@ export default function disparityScopeSession(
       {
         armed: () => trackerArmed,
         onDrag(center) {
-          // This path must NOT push volts — it only UPDATES the target below.
-          // The pointer handler pushes synchronously, and the match-path
-          // re-affirm (controlStep's overridden branch) slews toward
-          // `state.target` at match rate, off the same camera-frame cadence as
-          // this callback — so a coalesced-away pointer move is still
-          // steered-to within one match tick, and every drag volts writer is
-          // slewed BY CONSTRUCTION (no un-slewed volts path).
+          // Only the target moves here; the pointer handler and the match
+          // step place the tracks.
           pidNode?.ingest("target"); // meter the kcf → pid target edge
           lastGood = center;
           writeTarget(center);
@@ -622,6 +598,7 @@ export default function disparityScopeSession(
           steerCrops();
           s.telemetry({ tracker_bbox: bbox });
           publishOverridden(false);
+          syncFollow();
         },
         onLost() {
           markTrackerLost();
@@ -633,10 +610,8 @@ export default function disparityScopeSession(
     /** The ONE lost policy — the count-based `onLost` (delivered misses) and
      *  the stall WATCHDOG (nothing delivered at all) both land here (spec
      *  §tracker): release auto-follow, hold the last good target, restart the
-     *  freeze window, latch `tracker_lost`. `composeHealthy` then flips
-     *  feed-forward off at
-     *  the next rebase — a dead source can never keep driving the mirrors
-     *  through the predictor's coast. */
+     *  freeze window, latch `tracker_lost`, and pin the tracks to the held
+     *  target so a dead source never keeps driving the mirrors. */
     function markTrackerLost(): void {
       trackerArmed = false;
       trackerActive = false;
@@ -645,6 +620,7 @@ export default function disparityScopeSession(
       if (windowStart !== -Infinity) windowStart = now();
       writeTarget(lastGood);
       s.telemetry({ tracker_bbox: null, tracker_lost: true });
+      syncFollow();
     }
 
     /** AUTOTUNE-ONLY disengage: drop the auto-follow AND latch the hold by
@@ -660,6 +636,7 @@ export default function disparityScopeSession(
       windowStart = -Infinity;
       s.setState("tracker_enabled", false);
       s.telemetry({ tracker_bbox: null });
+      syncFollow();
     }
 
     /** Manual DOF write (`setPid` slider drag) or the PAUSE button freezes
@@ -714,20 +691,13 @@ export default function disparityScopeSession(
       );
     }
 
-    /** Reseed the controllers from the last override value so control resumes
-     *  continuously (velocity-form integrator ⇒ output = last command). GENERIC
-     *  volts path only (the `pidOverride` command) — drags don't seed; the V2A
-     *  round-trip here is per-eye lossy but accepted (spec §seed-space). */
-    function seedFromOverride(v: VergenceVolts): void {
-      if (!triple || !triple.undistort) return;
-      const conv = triple.conv;
-      const gL = conv.V2A.L(v.l);
-      const gR = conv.V2A.R(v.r);
-      const aT = conv.P2A.C(s.state.target, false);
-      const seed = seedVergence(gL, gR, aT, s.state.baseline, SEED_PARALLEL_EPS);
-      pan.value = seed.pan; // PID2D setter clamps each axis to its limits
-      verge.value = seed.verge; // PID setter clamps to its limits
-      v_shift.value = seed.v_shift; // PID setter clamps to its limits
+    /** Resume the controllers at the released override's DOF values, so control
+     *  continues from the pinned pose (velocity-form integrator = command). */
+    function seedFromOverride(d: PidReadout): void {
+      pan.x.value = d.panX;
+      pan.y.value = d.panY;
+      verge.value = d.verge;
+      v_shift.value = d.v_shift;
     }
 
     // --- two-stage auto-tune (spec §autotune) ---
@@ -844,11 +814,7 @@ export default function disparityScopeSession(
       }
       preTune = null;
       status = "held"; // the disengage latch persists (windowStart -Infinity)
-      const v = followVolts(s.state.target);
-      if (v && !pidNode?.override.engaged) {
-        commandedVolts = v;
-        pushVolts();
-      }
+      if (!pidNode?.override.engaged) steer();
     }
 
     /** Abort a live run (user command, or any interaction that must win —
@@ -878,7 +844,7 @@ export default function disparityScopeSession(
         return;
       }
       // Enter the manual-hold machinery: the latch keeps normal stepping out
-      // while the run drives, and feed-forward stays down (spec §freeze-window).
+      // while the run drives, and the IMM feed stays off (spec §freeze-window).
       disengageAutoVergence();
       status = "autotune";
       preTune = {
@@ -950,14 +916,14 @@ export default function disparityScopeSession(
     }
 
     /** One tune control tick (replaces `controlStep` while a run is live):
-     *  feed the run, then either hold, reposition after a relay command (the
-     *  follow map at the live target — the setPid push path), or step the real
-     *  law at the candidate gains (the CMA-ES eval window). */
-    function autotuneStep(projection: ScopeProjection): VergenceVolts {
+     *  feed the run, then hold, take the relay's DOF command (the setPid
+     *  path), or step the real law at the candidate gains (the CMA-ES eval
+     *  window). Returns the DOF command. */
+    function autotuneStep(projection: ScopeProjection): PidReadout {
       const run = autotuneRun!;
       status = "autotune";
       const errors = decomposeDofErrors(projection);
-      if (!errors) return commandedVolts;
+      if (!errors) return dofs();
       const minScore = s.state.tuning.min_score;
       const d = run.feed({
         t: tuneNow(),
@@ -968,7 +934,7 @@ export default function disparityScopeSession(
       if (d.mode === "step" && triple) {
         const t = now();
         const dt = Math.min((t - lastStep) * tuneSensitivity, DT_MAX_FRAMES);
-        const result = stepVergence(
+        stepVergence(
           projection,
           controllers,
           { P2A: triple.conv.P2A, A2V: triple.conv.A2V },
@@ -976,14 +942,8 @@ export default function disparityScopeSession(
           dt,
         );
         lastStep = t;
-        if (result) return { l: result.left, r: result.right };
-        return commandedVolts;
       }
-      if (d.mode === "drive") {
-        const v = followVolts(s.state.target);
-        if (v) return v;
-      }
-      return commandedVolts;
+      return dofs();
     }
 
     // --- per-side match results → the pid JOIN (spec §match-join) ----------
@@ -1101,71 +1061,32 @@ export default function disparityScopeSession(
       });
     }
 
-    /** One drag-slew step toward the follow target (spec §drag-slew): seeds from
-     *  the current commanded pose on the first apply, then advances with dt =
-     *  time since the previous apply. Rides the VALUE only. */
-    function slewToward(target: VergenceVolts): VergenceVolts {
-      const pose: SlewPose = dragSlew.toward(
-        { l: commandedVolts.l, r: commandedVolts.r },
-        target,
-      );
-      return { l: pose.l, r: pose.r };
-    }
-
-    /** Direct-follow volts for `target` (the drag path; spec §drag,
-     *  {@link followTarget}). Null without a calibrated triple. */
-    function followVolts(target: Point2d): VergenceVolts | null {
-      if (!triple || !triple.undistort) return null;
-      const r = followTarget(
-        target,
-        { pan: pan.value, verge: verge.value, v_shift: v_shift.value },
-        { P2A: triple.conv.P2A, A2V: triple.conv.A2V },
-        s.state.baseline,
-      );
-      return { l: r.left, r: r.right };
-    }
-
     /** The vergence control law, run inside the PID node's control fn (invoked
      *  by `node.step` only when the generic override is NOT engaged). Returns
-     *  the held/last volts on any hold condition so actuation freezes rather
-     *  than winds down. `projection.overridden` → DIRECT FOLLOW (spec §drag). */
-    function controlStep(projection: ScopeProjection): VergenceVolts {
+     *  the DOF command; a hold returns the DOFs untouched. A drag
+     *  (`projection.overridden`) never steps (spec §drag). */
+    function controlStep(projection: ScopeProjection): PidReadout {
       if (!triple || !triple.undistort) {
         status = "no calibration";
-        return commandedVolts;
+        return dofs();
       }
       if (projection.overridden) {
         windowStart = now(); // drag = activity
         status = "manual";
-        // Match-rate re-affirm of the drag follow, slewed like the pointer
-        // path — toward the LIVE target (the drag chases the pointer, not the
-        // capture-epoch target the PID error uses).
-        const follow = followVolts(s.state.target);
-        return follow ? slewToward(follow) : commandedVolts;
+        return dofs();
       }
       if (autoVergenceDisabled()) {
         // Distinct from "frozen" (a timeout that a drag restarts) AND from the
         // transient drag "manual": the sentinel needs the Timeout slider
-        // moved, the "held" latch a new drag / tracker re-enable.
-        // Disabled/held freezes the CORRECTIONS, not the tracker — while
-        // auto-follow is live the foveas keep following the tracker's target
-        // through the frozen/manual DOF values, slewed like every other follow
-        // writer (no un-slewed volts path). No match-score gate, mirroring the
-        // drag path — the follow is pure geometry off the wide-view target. The
-        // status names the motion: parked and actively-following are visibly
-        // different.
+        // moved, the "held" latch a new drag / tracker re-enable. A following
+        // tracker keeps driving the tracks through the held DOF values.
         const base = s.state.tuning.timeout < 0 ? "auto off" : "held";
-        if (trackerActive) {
-          status = `${base} · following`;
-          const follow = followVolts(s.state.target);
-          if (follow) return slewToward(follow);
-        }
-        status = base;
-        return commandedVolts;
+        status = trackerActive ? `${base} · following` : base;
+        return dofs();
       }
       if (frozen()) {
         status = "frozen";
-        return commandedVolts;
+        return dofs();
       }
       const t = now();
       const dt = Math.min((t - lastStep) * s.state.tuning.sensitivity, DT_MAX_FRAMES);
@@ -1178,134 +1099,148 @@ export default function disparityScopeSession(
       );
       if (!result) {
         status = "low score";
-        return commandedVolts;
+        return dofs();
       }
       lastStep = t;
       status = "tracking";
-      return { l: result.left, r: result.right };
+      return dofs();
     }
 
     function runControl(projection: ScopeProjection): void {
       if (!pidNode) return;
       // A live auto-tune run consumes the projection instead of the normal
       // step (spec §autotune); a drag still wins (`overridden` → controlStep's
-      // direct follow — pointer-down already cancelled the run).
+      // no-step branch — pointer-down already cancelled the run).
       const step =
         autotuneRun && !projection.overridden
           ? () => autotuneStep(projection)
           : () => controlStep(projection);
-      commandedVolts = outputOf(pidNode.step(step));
+      const out = outputOf(pidNode.step(step));
       if (pidNode.override.engaged) status = "manual";
-      pushVolts();
+      steer(out);
     }
 
-    // --- actuation (push-model at the PID result rate; spec §actuation) ----
+    // --- actuation (spec §actuation) -------------------------------------------
+    // Each eye follows its own track. While the tracker follows, the IMM
+    // bricks feed the tracks natively at tracker rate and the PID only
+    // re-parameterizes them; otherwise the session places both tracks on the
+    // target ray. Nothing runs per tick in JS.
 
-    /** REBASE the native compose brick from this pid command (~60 Hz):
-     *  `{V_pid, p_meas, J}`, `J` = per-eye 2×2 finite-difference of
-     *  `followVolts` around the target. Emits the baseline floor on every rebase. */
-    const J_EPS_PX = 1; // finite-difference step (px)
-    function pushVolts(): void {
-      if (!compose) return;
-      const target = s.state.target;
-      const vPid = { l: commandedVolts.l, r: commandedVolts.r };
-      let feedForward = composeHealthy();
-      let jL: number[] = [0, 0, 0, 0];
-      let jR: number[] = [0, 0, 0, 0];
-      if (feedForward) {
-        const f0 = followVolts(target);
-        const fx = followVolts({ x: target.x + J_EPS_PX, y: target.y });
-        const fy = followVolts({ x: target.x, y: target.y + J_EPS_PX });
-        if (f0 && fx && fy) {
-          // Row-major 2×2 per eye: [dVx/dpx, dVx/dpy, dVy/dpx, dVy/dpy].
-          jL = [
-            (fx.l.x - f0.l.x) / J_EPS_PX,
-            (fy.l.x - f0.l.x) / J_EPS_PX,
-            (fx.l.y - f0.l.y) / J_EPS_PX,
-            (fy.l.y - f0.l.y) / J_EPS_PX,
-          ];
-          jR = [
-            (fx.r.x - f0.r.x) / J_EPS_PX,
-            (fy.r.x - f0.r.x) / J_EPS_PX,
-            (fx.r.y - f0.r.y) / J_EPS_PX,
-            (fy.r.y - f0.r.y) / J_EPS_PX,
-          ];
-        } else {
-          feedForward = false; // no calibration — hold the baseline
-        }
+    function dofs(): PidReadout {
+      return { verge: verge.value, panX: pan.value.x, panY: pan.value.y, v_shift: v_shift.value };
+    }
+
+    function runMotion(action: string, fn: (lease: MotionLease) => void): void {
+      if (!lease) return;
+      try {
+        fn(lease);
+      } catch (error) {
+        report("disparity-scope", `${action} refused: ${(error as Error)?.message ?? error}`, "warning");
       }
-      compose.rebase({
-        vPid,
-        pMeas: { x: target.x, y: target.y },
-        jL,
-        jR,
-        feedForward,
+    }
+
+    /** Both tracks on the target ray at the DOF geometry, at rest. */
+    function placeTracks(d: PidReadout): void {
+      if (!calibrated() || !triple?.undistort) return;
+      const g = steering(d, s.state.baseline);
+      const ray = triple.conv.P2A.C(s.state.target, false);
+      const atNs = hostNowNs();
+      runMotion("Track", (l) => {
+        for (const eye of EYES)
+          l.setTrack(TRACK[eye], { direction: VEC.add(ray, g.offset[eye]), distanceMm: g.distanceMm, atNs });
       });
     }
 
-    /** Feed-forward applies ONLY while control is healthy — tracking, not
-     *  dragging, no override pinned, not frozen (spec §actuation). */
-    function composeHealthy(): boolean {
-      return (
-        trackerActive &&
-        !dragging &&
-        !(pidNode?.override.engaged ?? false) &&
-        !frozen()
-      );
+    /** Send the DOF command: to the IMM bricks always, to the tracks
+     *  directly unless the bricks drive them. */
+    function steer(d: PidReadout = dofs()): void {
+      command = d;
+      const g = steering(d, s.state.baseline);
+      for (const eye of EYES) imm[eye]?.setParams({ offset: g.offset[eye], distanceMm: g.distanceMm });
+      if (!followingNatively) placeTracks(d);
     }
 
-    /** JS FALLBACK volt consumer (spec §actuation): drains the compose volt
-     *  iterator and drives `posInput` ONLY while no native sink is attached;
-     *  idles as a flag check once one is. `compose.release()` ends it. */
-    async function consumeComposeFallback(brick: Compose): Promise<void> {
-      try {
-        for await (const v of brick) {
-          if (nativeSink || !posInput) continue; // native path owns the wire
-          const applied = posInput.update({ left: v.left, right: v.right });
-          onVolts({ L: applied.left, R: applied.right }, lastActuateMs);
-        }
-      } catch {
-        // iterator closed on release / teardown — normal exit
-      }
+    /** The IMM bricks drive the tracks only while the tracker follows, with
+     *  no drag and no pinned override (spec §actuation). */
+    function syncFollow(): void {
+      const want =
+        trackerActive && !dragging && !(pidNode?.override.engaged ?? false) && calibrated() && pinhole !== null;
+      if (want === followingNatively) return;
+      followingNatively = want;
+      for (const eye of EYES) imm[eye]?.setParams({ frame: want ? pinhole : null });
+      if (!want) placeTracks(command);
     }
 
-    function onVolts(vv: { L: Pos; R: Pos }, actuateMs: number): void {
-      actuateMsStats.push(actuateMs);
-      const t = now();
-      if (t - lastVoltEmit < VOLT_TELEMETRY_INTERVAL_MS) return;
-      lastVoltEmit = t;
-      const vergence = triple ? triple.conv.V2A.L(vv.L).x - triple.conv.V2A.R(vv.R).x : 0;
-      const realized_distance = vergenceToDistance(vergence, s.state.baseline / 1000);
-      const commanded_distance = vergeToDistance(verge.value, s.state.baseline);
-      // Per-eye pose overlay in undistorted px (distort=false). MUST guard the
-      // undistort too, not just the triple — A2P.C throws on an uncalibrated
-      // wide camera and the uncaught throw killed the orchestrator (spec §teardown).
-      const PX = (role: "L" | "R"): Point2d =>
-        triple?.undistort ? triple.conv.A2P.C(triple.conv.V2A[role](vv[role]), false) : ZERO;
-      const readout: PidReadout = {
-        verge: verge.value,
-        panX: pan.value.x,
-        panY: pan.value.y,
-        v_shift: v_shift.value,
+    /** Point each lane at its track; again after a reconnect. */
+    function aim(): void {
+      syncFollow();
+      placeTracks(command);
+      runMotion("Follow", (l) => {
+        for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
+      });
+    }
+
+    function onFault(f: LeaseFault): void {
+      const name = faultName(f);
+      fault = { name, at: now() };
+      s.telemetry({ fault: name });
+    }
+
+    function expireFault(): void {
+      if (!fault || now() - fault.at < FAULT_HOLD_MS) return;
+      fault = null;
+      s.telemetry({ fault: null });
+    }
+
+    /** Pose telemetry from the planner's modelled mirror. */
+    function publishPose(): void {
+      const pose = lease?.poseAt(hostNowNs());
+      const side = (p: typeof pose, eye: "L" | "R"): Pos => {
+        const e = eye === "L" ? p?.left : p?.right;
+        const v = e?.mirror?.volts ?? e?.volts;
+        return v ? { x: v.x, y: v.y } : { ...ORIGIN_POS };
       };
+      const volt = { L: side(pose, "L"), R: side(pose, "R") };
+      const conv = triple?.conv;
+      const vergence = conv ? conv.V2A.L(volt.L).x - conv.V2A.R(volt.R).x : 0;
+      // A2P.C throws on an uncalibrated wide camera (spec §teardown).
+      const PX = (eye: "L" | "R"): Point2d =>
+        triple?.undistort ? triple.conv.A2P.C(triple.conv.V2A[eye](volt[eye]), false) : ZERO;
       s.telemetry({
-        volt: vv,
+        volt,
         vergence,
-        realized_distance,
-        commanded_distance,
+        realized_distance: vergenceToDistance(vergence, s.state.baseline / 1000),
+        commanded_distance: vergeToDistance(command.verge, s.state.baseline),
         L_PX: PX("L"),
         R_PX: PX("R"),
         status,
-        pids: readout,
-        perf: { actuateMs: { mean: actuateMsStats.mean, max: actuateMsStats.max } },
+        pids: dofs(),
       });
-      actuateMsStats.resetMax();
+    }
+
+    function exposePairs(request: PairExposureRequest): () => void {
+      if (!lease) return () => {};
+      const held = lease;
+      let id: number | null = null;
+      runMotion("Exposure", (l) => {
+        id = l.expose({
+          cameras: request.cameras,
+          pulseUs: request.pulseUs,
+          afterSettleUs: request.settleUs,
+          everyUs: Math.max(1, request.minIntervalMs) * 1000,
+        });
+      });
+      return () => {
+        if (id !== null) held.cancelExposure(id);
+      };
     }
 
     const triggerSync = createTriggerSync({
       triple: () => triple,
       controller: activeController,
-      poseReady: () => nativePos?.sink != null,
+      motion: () => lease,
+      expose: exposePairs,
+      poseReady: calibrated,
       intent: () => s.state.trigger_sync,
       now,
       publish: patch => s.telemetry(patch),
@@ -1340,7 +1275,6 @@ export default function disparityScopeSession(
       lastSteppedSeq = -1;
       triggerSync.setActive(true);
 
-      dragSlew.reset();
       // Seed the capture-epoch ring so frames captured before the first target
       // write still resolve to the target in effect at activation.
       targetRing.length = 0;
@@ -1358,11 +1292,9 @@ export default function disparityScopeSession(
       ]);
       // Every await precedes the first resource, so a cancellation never strands
       // a half-built graph.
-      const [legacyCfg, style, immRate, latencyComp] = await Promise.all([
+      const [legacyCfg, style] = await Promise.all([
         read<{ baseline_distance_mm?: number }>(["config"], {}),
         readAnaglyphStyle(),
-        readPredictionRateHz(),
-        readSerialLatencyComp(),
       ]);
       if (scope.cancelled) return;
       monitor.start("lease");
@@ -1390,7 +1322,7 @@ export default function disparityScopeSession(
       monitor.start("undistort");
 
       // Advertise the three undistort pipes (spec §topology): C = intrinsic,
-      // L/R = homography (mirror-history fed). Producer retirers are added once
+      // L/R = homography (motion-pose fed). Producer retirers are added once
       // the kernel inputs connect (FIFO teardown; spec §teardown).
       const undistortIds: Record<"L" | "C" | "R", string | null> = {
         L: null,
@@ -1419,12 +1351,6 @@ export default function disparityScopeSession(
           side,
           computeH,
           push: pushHomography,
-          // Mirror-history provenance (spec §actuation): read the native sink's
-          // ring while it drives, else the JS authority.
-          history: {
-            mirrorAt: (t) =>
-              nativeSink ? nativeSink.historyAt(t) : mirrorHistory.mirrorAt(t),
-          },
         });
         retirers.push(() => {
           stopFeeder(); // stop pushing BEFORE the brick detaches
@@ -1597,6 +1523,10 @@ export default function disparityScopeSession(
       // brick the kernel reads (spec §tracker). Disposer added HERE so the tap
       // detaches before the brick dies (FIFO teardown; spec §teardown).
       const kcfId = nodeId.undistortKcf(serialC);
+      const immIds = {
+        L: nodeId.win("disparity-scope", "imm", "L"),
+        R: nodeId.win("disparity-scope", "imm", "R"),
+      } as const;
       trackerSrc.node = kcfId; // hot-swap re-creates on this same node id
       try {
         tk = createTrackerOfType(s.state.tracker_type);
@@ -1608,46 +1538,28 @@ export default function disparityScopeSession(
       }
       if (tk) {
         disposers.add(() => {
+          releaseMeasureLinks();
           tk?.release(); // closes the async iterator → consumeTracker exits
           tk = null;
           trackerArmed = false;
           trackerActive = false;
         });
-        // The native IMM predictor brick — ALWAYS created while tracking (spec
-        // §actuation); free-runs at `prediction_rate_hz`, live-applied below.
-        currentRateHz = immRate;
-        imm = createImmPredictor({
-          rateHz: immRate,
-          delayMs: t.delayCompensationMs,
-          name: nodeId.imm(kcfId),
-        });
+        // One IMM brick per eye, both fed by the tracker over native port
+        // links; each brick's `motion_out` feeds that eye's track (spec
+        // §actuation). Only the tracks are consumed, so predictions run at
+        // the slowest rate.
+        for (const eye of EYES) {
+          imm[eye] = createImmPredictor({ rateHz: IMM_PREDICTION_RATE_HZ, name: immIds[eye] });
+        }
         disposers.add(() => {
-          imm?.release(); // ends the predict_out link deliveries
-          imm = null;
+          for (const eye of EYES) {
+            imm[eye]?.release();
+            imm[eye] = null;
+          }
         });
-        // Live rate changes re-apply without reconnect; the rate is also the
-        // governor's requested ceiling (spec §actuation).
-        disposers.add(
-          subscribePredictionRateHz((rateHz) => {
-            currentRateHz = rateHz;
-            imm?.setParams({ rateHz });
-            try {
-              nativeSink?.setGovernor({ ceilingHz: rateHz });
-            } catch {
-              // a detached sink mid-update — the next attach re-applies
-            }
-          }, immRate),
-        );
-        // kcf → imm native port link (spec §actuation): both endpoints native,
-        // self-registers its profiler edge, disposer runs FIRST (pins bricks).
-        // Module-scoped so the hot-swap can release + re-pipe it.
-        measureLink = tk.track_out.pipe(imm.measure_in);
-        disposers.add(() => {
-          measureLink?.release();
-          measureLink = null;
-        });
-        // JS keeps its own tracker consumption (pid target + steer + telemetry);
-        // pid reads RAW results, not imm predictions (spec §actuation).
+        pipeMeasurements(tk);
+        // JS keeps its own tracker consumption (pid target + crops +
+        // telemetry); the pid reads RAW results (spec §actuation).
         consumeWithHeartbeat(tk);
       }
 
@@ -1680,8 +1592,7 @@ export default function disparityScopeSession(
       for (const retire of retirers) disposers.add(retire);
 
       const pidId = nodeId.win("disparity-scope", "pid");
-      const immId = nodeId.imm(kcfId);
-      const composeId = nodeId.win("disparity-scope", "compose");
+      const motionStream = { kind: "analysis", schema: "motion" } as const;
       const rgba = { kind: "frame", pixelFormat: "RGBA8", dtype: "U8" } as const; // honest RGBA8
       const analysis = { kind: "analysis", schema: "template-match" } as const;
       const matchIds = {
@@ -1730,9 +1641,9 @@ export default function disparityScopeSession(
               output: analysis,
               transport: "worker" as const,
             })),
-            // Neither the tracker nor the IMM brick self-reports its NODE row,
-            // so the session registers both. Their edges self-register via the
-            // native port links / the pid + compose node wiring.
+            // Neither the tracker nor the IMM bricks self-report their NODE
+            // rows, so the session registers them. Their measurement edges
+            // self-register via the native port links.
             ...(tk
               ? [
                   {
@@ -1744,25 +1655,13 @@ export default function disparityScopeSession(
                   },
                 ]
               : []),
-            ...(imm
-              ? [
-                  {
-                    id: immId,
-                    kind: "imm",
-                    owner: "win/disparity-scope",
-                    output: { kind: "track" } as const,
-                    transport: "native" as const,
-                  },
-                ]
-              : []),
-            // The native compose brick's NODE row (its edges ride the port links).
-            {
-              id: composeId,
-              kind: "compose",
+            ...EYES.filter((eye) => imm[eye]).map((eye) => ({
+              id: immIds[eye],
+              kind: "imm",
               owner: "win/disparity-scope",
-              output: { kind: "analysis", schema: "pid" } as const,
+              output: motionStream,
               transport: "native" as const,
-            },
+            })),
           ],
           edges: [
             ...(["L", "R"] as const).flatMap((side) => [
@@ -1780,6 +1679,10 @@ export default function disparityScopeSession(
               },
             ]),
             ...(tk ? [{ from: cSourceId, to: kcfId, port: "C", type: rgba }] : []),
+            ...EYES.filter((eye) => imm[eye]).flatMap((eye) => [
+              { from: pidId, to: immIds[eye], port: "pid", type: { kind: "analysis", schema: "pid" } as const },
+              { from: immIds[eye], to: nodeId.controller(), port: `track ${eye}`, type: motionStream },
+            ]),
           ],
         }),
       );
@@ -1793,27 +1696,20 @@ export default function disparityScopeSession(
           ),
         );
       }
-      if (imm) {
+      for (const eye of EYES) {
+        const id = immIds[eye];
         disposers.add(
-          registerNativeProbe(
-            (): Record<string, WorkloadSnapshot> =>
-              imm ? { [immId]: trackerWorkload(immId, imm.probe()) } : {},
-          ),
+          registerNativeProbe((): Record<string, WorkloadSnapshot> => {
+            const brick = imm[eye];
+            return brick ? { [id]: trackerWorkload(id, brick.probe()) } : {};
+          }),
         );
       }
-      disposers.add(
-        registerNativeProbe(
-          (): Record<string, WorkloadSnapshot> =>
-            compose
-              ? { [composeId]: trackerWorkload(composeId, compose.probe()) }
-              : {},
-        ),
-      );
 
       // The PID node — the app-specific JOIN (spec §match-join): match L/R + the
-      // tracker's RAW target converge here, producing `V_pid` (~60 Hz) INTO the
-      // compose node. `createPidNode` owns its own graph registration.
-      pidNode = createPidNode<VergenceVolts>({
+      // tracker's RAW target converge here, producing the DOF command at the
+      // pair rate. `createPidNode` owns its own graph registration.
+      pidNode = createPidNode<PidReadout>({
         id: pidId,
         kind: "pid",
         owner: "win/disparity-scope",
@@ -1823,7 +1719,7 @@ export default function disparityScopeSession(
           // kcf → pid: pid reads RAW tracker results, not imm predictions (spec §actuation).
           ...(tk ? [{ from: kcfId, port: "target" }] : []),
         ],
-        outputs: [{ to: composeId, port: "pid" }],
+        outputs: [{ to: nodeId.controller(), port: "pid" }],
         controllers: { pan, verge, v_shift },
         seed: seedFromOverride,
       });
@@ -1832,77 +1728,32 @@ export default function disparityScopeSession(
         pidNode = null;
       });
 
-      // The NATIVE compose brick (spec §actuation). Its imm/controller edges
-      // ride the port links, the pid → compose edge rides the pid node outputs.
-      compose = createComposeStream({
-        name: composeId,
-        initial: { l: commandedVolts.l, r: commandedVolts.r },
-      });
-      disposers.add(() => {
-        compose?.release(); // closes the volt iterator → fallback loop exits
-        compose = null;
-      });
-      // imm → compose: the high-rate prediction pipe (latest-wins).
-      if (imm) {
-        const predLink = imm.predict_out.pipe(compose.pred_in);
-        disposers.add(() => predLink.release());
+      // The motion lease (spec §actuation): each IMM brick feeds its eye's
+      // track natively; the lanes follow the tracks once the triple's
+      // steering calibration has landed.
+      if (t.undistort) {
+        const { focal, center } = t.undistort;
+        pinhole = { fx: focal.x, fy: focal.y, cx: center.x, cy: center.y };
       }
+      lease = motionNode().acquire("disparity-scope");
+      disposers.add(lease.onFault(onFault));
+      for (const eye of EYES) {
+        const brick = imm[eye];
+        if (brick) lease.attachTrackSource(TRACK[eye], brick);
+      }
+      if (t.undistort)
+        calibration = keepLeaseCalibrated({
+          owner: "disparity-scope",
+          lease,
+          triple: t,
+          aim,
+          adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
+        });
+      steer();
+      calibration?.refresh();
 
-      // The legacy JS position input — the FALLBACK transport (spec §actuation);
-      // carries nothing once a v2 controller streams natively.
-      posInput = controllerNode().openPosition("disparity-scope", {
-        initial: { left: commandedVolts.l, right: commandedVolts.r },
-      });
-      // The NATIVE position input: attaches a mirror sink whenever a v2
-      // controller binds; the session then pipes compose.volt_out ══ sink.pos_in.
-      nativePos = controllerNode().openNativePosition("disparity-scope", {
-        initial: { left: commandedVolts.l, right: commandedVolts.r },
-        onAttach: (sink) => {
-          nativeSink = sink;
-          // Governor ceiling = the requested prediction rate (spec §actuation).
-          try {
-            sink.setGovernor({ ceilingHz: currentRateHz });
-          } catch {
-            // governor params rejected — the baked defaults still apply
-          }
-          voltLink = compose ? compose.volt_out.pipe(sink.pos_in) : null;
-        },
-        onDetach: () => {
-          voltLink?.release();
-          voltLink = null;
-          nativeSink = null;
-          // Return the cameras to free-run when the pose sink detaches. Intent
-          // stays latched so the retry tick can engage again after reconnecting.
-          if (triggerSync.engaged) void triggerSync.stop("controller detached");
-        },
-      });
-      disposers.add(() => {
-        void nativePos?.close(); // detach + TERMINATE + disable-iff-last
-        nativePos = null;
-      });
-      // Volt TELEMETRY under the native path polls the sink history at the
-      // throttle; the same timer drives serial-latency compensation (spec §actuation).
+      // The telemetry and retry tick.
       {
-        const fixedDelayMs = t.delayCompensationMs;
-        const estimator = new SerialLatencyEstimator();
-        let latencyEnabled = latencyComp;
-        let appliedDelayMs = fixedDelayMs;
-        publishAppliedLookahead(fixedDelayMs);
-        const applyDelay = (totalMs: number): void => {
-          if (Math.abs(totalMs - appliedDelayMs) <= 0.05) return;
-          appliedDelayMs = totalMs;
-          imm?.setParams({ delayMs: totalMs });
-        };
-        disposers.add(
-          subscribeSerialLatencyComp((enabled) => {
-            latencyEnabled = enabled;
-            if (!enabled) {
-              estimator.reset();
-              applyDelay(fixedDelayMs); // byte-identical fixed behavior
-              publishAppliedLookahead(fixedDelayMs);
-            }
-          }, latencyEnabled),
-        );
         const timer = setInterval(() => {
           // Catch-all for latch transitions that happen off the direct paths
           // (a drag tick restarting the window, toggle re-arm, activation).
@@ -1926,42 +1777,15 @@ export default function disparityScopeSession(
           if (autotuneRun && autotuneRun.starved(tuneNow()))
             autotuneRun.fail("no match samples (match feed stalled; pre-tune gains restored)");
           // Trigger-sync (spec §trigger-sync): the latched intent retries
-          // engagement on this tick (preconditions are lazy/async — the native
-          // sink attach, a controller reconnect); once engaged, the achieved-
-          // rate readout publishes at the same throttle.
+          // engagement on this tick; once engaged, the achieved-rate readout
+          // publishes at the same throttle.
           triggerSync.tick();
-          if (!nativeSink) {
-            // No controller → fixed behavior; the estimate resets so a stale
-            // link's RTTs never leak into a fresh connection.
-            if (latencyEnabled && appliedDelayMs !== fixedDelayMs) {
-              estimator.reset();
-              applyDelay(fixedDelayMs);
-              publishAppliedLookahead(fixedDelayMs);
-            }
-            return;
-          }
-          const probe = nativeSink.probe();
-          if (latencyEnabled && probe.ackRttCount > 0) {
-            estimator.push(probe.ackRttP50);
-            // The TOTAL lookahead is clamped — congestion-inflated RTT must
-            // never grow the extrapolation without bound (larger deltas defeat
-            // the sink dedupe and feed the congestion back).
-            // MAX_TOTAL_LOOKAHEAD_MS documents the cap.
-            const total = clampLookaheadMs(fixedDelayMs + (estimator.latencyMs ?? 0));
-            applyDelay(total);
-            publishAppliedLookahead(appliedDelayMs);
-          }
-          const latest = nativeSink.historyLatest();
-          if (latest) onVolts({ L: latest.left, R: latest.right }, 0);
+          calibration?.refresh();
+          publishPose();
+          expireFault();
         }, VOLT_TELEMETRY_INTERVAL_MS);
-        disposers.add(() => {
-          clearInterval(timer);
-          publishAppliedLookahead(null); // no predictor session active
-        });
+        disposers.add(() => clearInterval(timer));
       }
-      pushVolts(); // park the mirrors at the current command (floor emit)
-      // JS FALLBACK volt consumer (idles while the native sink is attached).
-      void consumeComposeFallback(compose);
       // Auto-follow was left on: arm the fresh tracker at the current target.
       if (s.state.tracker_enabled) armTracker(s.state.target);
 
@@ -2044,12 +1868,15 @@ export default function disparityScopeSession(
       await captureHelper?.stop();
       captureHelper = null;
       captureCenter = null;
-      // Stop actuating (fire-and-forget close). The native input's detach rode
-      // `disposers`; just drop the local refs.
-      void posInput?.close();
-      posInput = null;
-      nativeSink = null;
-      voltLink = null;
+      calibration?.dispose();
+      calibration = null;
+      const held = lease;
+      lease = null;
+      await held?.release();
+      followingNatively = false;
+      pinhole = null;
+      command = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
+      fault = null;
       // Terminate both match workers before disconnect (no reads after the gate).
       workers.L?.terminate();
       workers.R?.terminate();
@@ -2062,7 +1889,6 @@ export default function disparityScopeSession(
       overriddenTele = false;
       // Tracker source/link/pending-swap cleared (their disposers run below).
       trackerSrc.pipe = trackerSrc.node = null;
-      measureLink = null;
       pendingTrackerType = null;
       disposers.dispose(); // FIFO teardown — spec §teardown
 
@@ -2073,7 +1899,6 @@ export default function disparityScopeSession(
       wide = { width: 0, height: 0 };
       fovea = { width: 0, height: 0 };
       stripScaleFactor = 1;
-      commandedVolts = { l: ORIGIN_POS, r: ORIGIN_POS };
       // The transition latches must reset with the telemetry, or an identical
       // value after re-activation would be suppressed forever.
 
@@ -2090,6 +1915,7 @@ export default function disparityScopeSession(
         "trigger",
         "trigger_blocked",
         "vergence_paused",
+        "fault",
       ]);
     }
 
@@ -2118,15 +1944,10 @@ export default function disparityScopeSession(
             publishOverridden(true);
             status = "manual";
             windowStart = now(); // `dragging` reaches the join one tick late
-            // Direct follow NOW; skipped while a generic override pins the output.
-            const v = followVolts(p);
-            if (v && !pidNode?.override.engaged) {
-              commandedVolts = slewToward(v); // drag slew (spec §drag-slew)
-              pushVolts();
-            }
+            syncFollow();
+            if (!pidNode?.override.engaged) steer();
           } else {
             dragging = false;
-            dragSlew.reset(); // next drag re-seeds from the settled pose
             windowStart = now(); // drag end restarts the convergence window
             publishOverridden(false);
             if (tk) {
@@ -2136,6 +1957,7 @@ export default function disparityScopeSession(
               trackerArmed = s.state.tracker_enabled;
               trackerActive = false;
             }
+            syncFollow();
             // Apply a swap DEFERRED during the drag (spec §tracker) — re-arms at
             // the settled target now that `trackerArmed` reflects the post-drag gate.
             if (pendingTrackerType && pendingTrackerType !== runningTrackerType) {
@@ -2153,17 +1975,7 @@ export default function disparityScopeSession(
           pan.reset();
           verge.reset();
           v_shift.reset();
-          // Under a manual hold nothing would ever step, leaving
-          // the zeroed readout desynced from the mirrors — reset then also
-          // means "recenter": push the reconstructed (all-zero) pose. While
-          // auto runs, keep the no-push behavior (the loop re-converges).
-          if (autoVergenceDisabled()) {
-            const v = followVolts(s.state.target);
-            if (v && !pidNode?.override.engaged) {
-              commandedVolts = v;
-              pushVolts();
-            }
-          }
+          if (!pidNode?.override.engaged) steer();
         },
         async setPid({ dof, value }) {
           // Bidirectional slider write: latch the hold FIRST (even mid-track),
@@ -2188,14 +2000,8 @@ export default function disparityScopeSession(
               break;
           }
           status = "held";
-          // Reconstruct + push NOW (pidOverride precedent) — the held DOF state
-          // is the command, so the write moves the mirrors immediately. A
-          // generic volts override outranks manual DOF writes, same as drags.
-          const v = followVolts(s.state.target);
-          if (v && !pidNode?.override.engaged) {
-            commandedVolts = v;
-            pushVolts();
-          }
+          // The held DOF state is the command; a pinned override outranks it.
+          if (!pidNode?.override.engaged) steer();
         },
         /** PAUSE = the slider-write takeover without a value change (spec
          *  §freeze-window): latch the hold — a live tracker keeps following.
@@ -2228,13 +2034,13 @@ export default function disparityScopeSession(
           if (!pidNode) return;
           const state = applyPidOverride(pidNode.override, command);
           if (state.engaged && state.value) {
-            commandedVolts = state.value;
             status = "manual";
-            pushVolts(); // apply immediately, don't wait for the next projection
+            steer(state.value);
           } else if (!state.engaged) {
             windowStart = now(); // released → restart freeze window
           }
           s.setState("pidOverride", state);
+          syncFollow();
         },
         // Capture — forward to the shared helper (guards live inside it).
         async quickCapture({ path, preview }) {
@@ -2298,6 +2104,7 @@ export default function disparityScopeSession(
             trackerArmed = false; // JS gate: results ignored (no native disarm)
             trackerActive = false;
             s.telemetry({ tracker_bbox: null });
+            syncFollow();
           } else if (!dragging) {
             cancelAutotune("tracker re-enabled"); // restore before re-arming
             // Toggling the tracker back on HANDS CONTROL BACK: clear the
