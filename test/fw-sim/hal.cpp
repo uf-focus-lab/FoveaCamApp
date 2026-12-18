@@ -70,6 +70,16 @@ struct Edge {
 };
 std::vector<Edge> edges;
 
+} // namespace
+
+uint64_t Sim::tickLatencyNs = 0;
+
+namespace {
+
+uint64_t runsAt(int timer) {
+  return timers[timer].dueNs + (timer == ALARM ? 0 : Sim::tickLatencyNs);
+}
+
 // The earliest interrupt that may run now, by due time then priority.
 bool runnable(uint64_t &at, unsigned &priority, int &timer, size_t &edge) {
   bool found = false;
@@ -84,7 +94,7 @@ bool runnable(uint64_t &at, unsigned &priority, int &timer, size_t &edge) {
     }
   };
   for (int i = 0; i <= ALARM; i++)
-    if (timers[i].active) consider(timers[i].dueNs, timers[i].priority, i, 0);
+    if (timers[i].active) consider(runsAt(i), timers[i].priority, i, 0);
   for (size_t i = 0; i < edges.size(); i++)
     consider(edges[i].atNs, gpioPriority, -1, i);
   return found;
@@ -106,7 +116,7 @@ void dispatch() {
         t.active = false;
       } else {
         t.dueNs += t.periodNs;
-        while (t.dueNs <= clockNs) t.dueNs += t.periodNs;
+        while (runsAt(timer) <= clockNs) t.dueNs += t.periodNs;
       }
       t.runs++;
       t.callback();
@@ -125,8 +135,10 @@ void dispatch() {
 // The next due time of any pending interrupt after the current time.
 uint64_t nextEvent(uint64_t limit) {
   uint64_t next = limit;
-  for (const Timer &t : timers)
-    if (t.active && t.dueNs > clockNs && t.dueNs < next) next = t.dueNs;
+  for (int i = 0; i <= ALARM; i++) {
+    const uint64_t at = runsAt(i);
+    if (timers[i].active && at > clockNs && at < next) next = at;
+  }
   for (const Edge &e : edges)
     if (e.atNs > clockNs && e.atNs < next) next = e.atNs;
   return next;

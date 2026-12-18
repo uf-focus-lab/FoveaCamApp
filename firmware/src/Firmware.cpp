@@ -13,6 +13,7 @@
 #include "Binding.h"
 #include "Board.h"
 #include "Boot.h"
+#include "Cadence.h"
 #include "Capture.h"
 #include "Firmware.h"
 #include "Global.h"
@@ -34,8 +35,8 @@ IntervalTimer timer;
 constexpr uint32_t UPLOAD_BAUD = 134;
 
 // Tick-owned.
-bool ticking = false;
-uint64_t nominal = 0;
+constexpr uint32_t PHASE_WINDOW_TICKS = 20;
+Cadence<L::TICK_US, L::TICK_TOLERANCE_US, PHASE_WINDOW_TICKS> cadence;
 uint64_t lastSample = 0;
 
 // Maxima since the last STATE read.
@@ -75,25 +76,15 @@ void setup() {
 
 void Firmware::tick() {
   const uint32_t entry = Platform::cycles();
-  const uint64_t now = Global::now();
-  uint64_t due = now;
-  if (!ticking) {
-    ticking = true;
-    nominal = lastSample = now;
-  } else {
-    due = nominal + L::TICK_US;
-    nominal = due;
-    if (now >= nominal + L::TICK_US)
-      nominal += (now - nominal) / L::TICK_US * L::TICK_US;
-    else if (now + L::TICK_US / 2 < nominal)
-      nominal = now;
-  }
-  const uint64_t lateness = now >= due ? now - due : 0;
-  raise(tickJitter, now >= due ? lateness : due - now);
-  const bool late = lateness > L::TICK_TOLERANCE_US && Safety::armed();
+  const auto arrival = cadence.next(Global::now());
+  const uint64_t nominal = arrival.nominal;
+  raise(tickJitter, arrival.lateness > arrival.early ? arrival.lateness
+                                                     : arrival.early);
+  const bool late = arrival.late && Safety::armed();
   if (late)
     Safety::fault(Packet::FaultKind::LateTick, Packet::NO_LANE, 0,
-                  int32_t(lateness));
+                  int32_t(arrival.lateness > INT32_MAX ? INT32_MAX
+                                                       : arrival.lateness));
   if (Safety::armed()) {
     if (late) Motion::brake(nominal);
     Dac::Pair next;

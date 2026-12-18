@@ -266,6 +266,14 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
 - Every DAC value passes the guard before it is written. The guard enforces
   the range, the step per tick and the step per elapsed time. A tick later
   than its tolerance raises FAULT LateTick and brakes.
+- The controller clock is the CPU cycle counter, so every reading is uniform
+  whatever the interrupt load. The tick's phase is the earliest arrival of
+  its timer interrupt: an earlier arrival takes over at once, and when every
+  arrival of 20 ticks (1 ms) comes later, the phase moves to the earliest of
+  them. A tick is late (tolerance 25 µs) when ticks were missed, or when it
+  arrived more than the tolerance after both the phase and the previous tick.
+  A steady delay of the tick interrupt is therefore not lateness: it locks
+  within a millisecond, and only the tick where it starts is late.
 - A lane whose queue empties with zero end velocity holds its last pose.
   This is silent.
 - A lane whose queue empties while moving brakes within the slew cap and
@@ -371,8 +379,9 @@ longest DAC write delay during the exposure, saturating at 65,535 µs.
 ## Faults
 
 `Fault`, 20 bytes: `kind` u8, `lane` u8 (255 for none), `count` u16, `at`
-u64, `seq` u32, `value` i32. Pushes are rate-limited. `count` coalesces
-repeats of one kind and lane since the previous push; the other fields
+u64, `seq` u32, `value` i32. Each kind and lane pushes at most once every
+10 ms, so a condition that persists sends 100 FAULTs a second whatever its
+rate. `count` coalesces repeats of one kind and lane since the previous push; the other fields
 describe the first, except the TxDropped `value`, which is the latest.
 
 | Kind | Value | `value` |
@@ -536,33 +545,39 @@ the fault handler. Safe mode serves VERSION, STATE, DIAG reads, LOG_LEVEL,
 STORE reads, FORMAT and RELOAD, and ENABLE off; everything else answers
 SafeMode. Closing the port restarts out of safe mode.
 
-Every run keeps a 16-byte boot record (`magic` "BOOT", boot count u32, how
-the run ended u8, consecutive watchdog resets u8, two zero bytes, CRC-32) in
-two independent copies that survive every reset while powered: the SNVS
-general purpose registers and a block at the top of OCRAM. The run writes
-`running` at boot and, before every reset it causes, how it ends: restart,
-restart into safe mode, fault, watchdog, or the bootloader handoff (the 134
-baud request). The next boot reads the valid copy with the higher boot count
-and concludes:
+Every run keeps a 32-byte boot record (`magic` "BOOT", boot count u32, how
+the run ended u8, consecutive watchdog resets u8, two zero bytes, CRC-32,
+then the PC, LR, xPSR and CFSR a fault or the watchdog warning interrupted)
+in the 32 bytes at 0x2027FF60, below the core's crash report at the top of
+OCRAM. Startup neither copies nor clears that block, so it survives every
+reset while powered; a power cycle scrambles it, and the bootloader
+overwrites it. It is the only copy: the SNVS general purpose registers do not
+keep writes on the Teensy 4.0 (they read back zero on the rig). The run
+writes `running` at boot and, before every reset it causes, how it ends:
+restart, restart into safe mode, fault, watchdog, or the bootloader handoff
+(the 134 baud request). The next boot concludes:
 
 | Previous end | Cause |
 | --- | --- |
-| No valid copy | power-on |
 | handoff | upload |
 | restart | restart |
 | restart into safe mode, fault | crash: safe mode |
 | watchdog | watchdog |
-| running, SRC_SRSR shows a WDOG1 or WDOG3 reset | watchdog |
-| running, SRC_GPR5 holds the core's fault mark or SRSR shows SYSRESETREQ | crash: safe mode |
-| running, anything else | power-on |
+| running or no valid record, SRC_SRSR shows power-on | power-on |
+| running or no valid record, SRSR shows a WDOG1 or WDOG3 reset | watchdog |
+| running or no valid record, SRC_GPR5 holds the core's fault mark | crash: safe mode |
+| running, SRSR shows SYSRESETREQ | crash: safe mode |
+| no valid record, SRSR shows SYSRESETREQ | upload: the bootloader restarted the chip over the record |
+| anything else | power-on |
 
-Either copy alone carries every rule. With neither, every boot reads as
-power-on: no safe mode and no watchdog count, which GET DIAG shows.
+Only a watchdog cause counts toward `watchdog_resets`; an upload, a restart
+and a power-on clear it.
 
 The USB reboot request of the bootloader (a 134 baud line setting) is handled
 by the USB stack, never by this protocol, and works in every mode. The upload
-targets the Teensy by USB VID:PID 16C0:0483
-([teensy_port.py](../../../firmware/scripts/teensy_port.py)).
+targets the Teensy by USB VID:PID 16C0:0483, and once the new firmware's port
+is back it opens the port once at 115200 baud so the host keeps no 134 baud
+line setting ([teensy_port.py](../../../firmware/scripts/teensy_port.py)).
 
 ## Diagnostics
 
@@ -587,11 +602,14 @@ found and concluded, read-only.
 | wrsr | u16 | WDOG1_WRSR (bit 1 timeout, bit 4 power-on) |
 | cause | u8 | 0 power-on, 1 upload, 2 restart, 3 crash, 4 watchdog |
 | exit | u8 | The previous run's recorded end: 0 no valid record, 1 running, 2 handoff, 3 restart, 4 restart into safe mode, 5 fault, 6 watchdog |
-| copies | u8 | 1 SNVS copy valid at boot, 2 RAM copy valid at boot, 4 SNVS copy reads back this run's record, 8 RAM copy reads back |
+| copies | u8 | 2 a valid record was found at boot, 8 the block reads back this run's latest record |
 | watchdog_resets | u8 | Consecutive watchdog resets |
 | boot | u32 | This run's boot count |
-| snvs[4] | u32 each | The SNVS copy as found |
-| ram[4] | u32 each | The RAM copy as found |
+| stopped_pc | u32 | The PC the previous run's fault or watchdog warning interrupted; 0 for other ends |
+| stopped_lr | u32 | Its LR |
+| stopped_psr | u32 | Its xPSR: IPSR (bits 0-8) is the exception it was in, 0 for the main loop, 16 + n for IRQ n |
+| stopped_cfsr | u32 | SCB_CFSR at that moment |
+| ram[4] | u32 each | The first record words as found: magic, boot, exit and resets, CRC |
 | alarm_counts_per_us | u32 | Trigger timer rate measured at boot; 0 when it does not run, and TRIGGERS then answer Busy |
 
 Recovery never needs more than closing the port or a reset: after Crash,

@@ -12,10 +12,6 @@
 #include <Protocol/Packet.h>
 #include <crash.h>
 
-// Not Time.h: on a case-insensitive filesystem that name shadows <time.h> in
-// the host simulator build.
-#include <TimeCounter.h>
-
 // Unrecoverable: drops the rail and the trigger lines, reports `err` and
 // restarts into safe mode.
 [[noreturn]] void crash(const char *err);

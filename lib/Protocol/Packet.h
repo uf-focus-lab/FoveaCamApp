@@ -523,8 +523,8 @@ static_assert(sizeof(Diag) == 6);
 
 // What the boot concluded about the reset that started this run.
 enum class ResetCause : uint8_t {
-  Power = 0,    // power-on, or no retained record survived
-  Upload = 1,   // the previous run handed over to the bootloader
+  Power = 0,    // power-on
+  Upload = 1,   // the bootloader ran: a handoff, or a record it overwrote
   Restart = 2,  // a restart the firmware asked for
   Crash = 3,    // a crash or CPU fault: safe mode
   Watchdog = 4, // the watchdog fired
@@ -542,13 +542,11 @@ enum class BootExit : uint8_t {
 };
 
 enum BootCopy : uint8_t {
-  FOUND_SNVS = 1, // a valid record was read from the SNVS copy at boot
-  FOUND_RAM = 2,  // ... from the RAM copy
-  KEPT_SNVS = 4,  // the SNVS copy read back this run's record
-  KEPT_RAM = 8,   // the RAM copy read back this run's record
+  FOUND = 2, // a valid record was read at boot
+  KEPT = 8,  // the retained block read back this run's latest record
 };
 
-// GET reply: the reset status words and both retained copies exactly as the
+// GET reply: the reset status words and the retained record exactly as the
 // boot found them, and what it concluded. Read-only; served in safe mode.
 PACKED(DiagReport) {
   uint32_t srsr; // SRC_SRSR
@@ -559,8 +557,13 @@ PACKED(DiagReport) {
   uint8_t copies; // BootCopy
   uint8_t watchdog_resets;
   uint32_t boot; // boots counted by the retained record
-  uint32_t snvs[4];
-  uint32_t ram[4];
+  // What the previous run's fault or watchdog warning interrupted (zero for
+  // other ends): stacked PC, LR, xPSR (IPSR 0 = the main loop) and CFSR.
+  uint32_t stopped_pc;
+  uint32_t stopped_lr;
+  uint32_t stopped_psr;
+  uint32_t stopped_cfsr;
+  uint32_t ram[4]; // the first record words: magic, boot, exit|resets, CRC
   uint32_t alarm_counts_per_us; // trigger timer rate, 0 when it does not run
 };
 END_PACKED

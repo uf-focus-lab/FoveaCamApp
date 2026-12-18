@@ -10,18 +10,15 @@
 #include "Platform.h"
 
 // i.MX RT1062. Reset status: SRC_SRSR (write 1 to clear, kept across every
-// reset but power-on), SRC_GPR5, WDOG1_WRSR. Retained copies: SNVS_LPGPR0..3
-// (SNVS low-power domain) and the 16 bytes below the core's crash report at
-// the top of OCRAM, which startup neither copies nor clears. Watchdog: WDOG1
-// with its timeout warning interrupt. Alarm: GPT2 compare 1, free running.
+// reset but power-on), SRC_GPR5, WDOG1_WRSR. Retained block: the 32 bytes
+// below the core's crash report at the top of OCRAM, which startup neither
+// copies nor clears. Watchdog: WDOG1 with its timeout warning interrupt.
+// Clock: the DWT cycle counter. Alarm: GPT2 compare 1, free running.
 namespace Platform {
 
 namespace {
 
-volatile uint32_t *const RAM_COPY = reinterpret_cast<uint32_t *>(0x2027FF70);
-volatile uint32_t *const SNVS_COPY = &SNVS_LPGPR0;
-// The SNVS low-power domain takes a few 32 kHz cycles to accept a write.
-constexpr uint32_t SNVS_SETTLE_US = 200;
+volatile uint32_t *const RETAINED = reinterpret_cast<uint32_t *>(0x2027FF60);
 
 constexpr uint16_t WICR_WIE = 1u << 15;
 constexpr uint16_t WICR_WTIS = 1u << 14;
@@ -31,6 +28,12 @@ bool sampled = false;
 
 void (*alarmCallback)() = nullptr;
 uint32_t countsPerUs = 0;
+
+void (*faultHandler)(const Frame &) = nullptr;
+void (*warningHandler)(const Frame &) = nullptr;
+
+uint32_t clockLast = 0, clockRest = 0;
+uint64_t clockUs = 0;
 
 void alarmInterrupt() {
   GPT2_IR = 0;
@@ -57,35 +60,56 @@ ResetWords resetWords() {
   return words;
 }
 
-void readRetained(uint8_t copy, uint32_t (&out)[RETAINED_WORDS]) {
-  volatile uint32_t *source = copy == SNVS ? SNVS_COPY : RAM_COPY;
-  if (copy == RAM)
-    arm_dcache_delete(const_cast<uint32_t *>(RAM_COPY), RETAINED_WORDS * 4);
-  for (unsigned i = 0; i < RETAINED_WORDS; i++) out[i] = source[i];
+void readRetained(uint32_t (&out)[RETAINED_WORDS]) {
+  arm_dcache_delete(const_cast<uint32_t *>(RETAINED), RETAINED_WORDS * 4);
+  for (unsigned i = 0; i < RETAINED_WORDS; i++) out[i] = RETAINED[i];
 }
 
-bool writeRetained(uint8_t copy, const uint32_t (&in)[RETAINED_WORDS]) {
-  volatile uint32_t *target = copy == SNVS ? SNVS_COPY : RAM_COPY;
-  for (unsigned i = 0; i < RETAINED_WORDS; i++) target[i] = in[i];
-  if (copy == RAM)
-    arm_dcache_flush_delete(const_cast<uint32_t *>(RAM_COPY),
-                            RETAINED_WORDS * 4);
+bool writeRetained(const uint32_t (&in)[RETAINED_WORDS]) {
+  for (unsigned i = 0; i < RETAINED_WORDS; i++) RETAINED[i] = in[i];
+  arm_dcache_flush_delete(const_cast<uint32_t *>(RETAINED), RETAINED_WORDS * 4);
   asm volatile("dsb" ::: "memory");
-  for (uint32_t waited = 0;; waited++) {
-    bool kept = true;
-    for (unsigned i = 0; i < RETAINED_WORDS; i++) kept &= target[i] == in[i];
-    if (kept) return true;
-    if (copy == RAM || waited >= SNVS_SETTLE_US) return false;
-    spinUs(1);
-  }
+  bool kept = true;
+  for (unsigned i = 0; i < RETAINED_WORDS; i++) kept &= RETAINED[i] == in[i];
+  return kept;
 }
 
-void watchdogStart(uint32_t timeout_ms, void (*warning)()) {
+extern "C" void platformTrap(const uint32_t *stacked, uint32_t warning) {
+  const Frame frame{stacked[6], stacked[5], stacked[7], SCB_CFSR};
+  (warning ? warningHandler : faultHandler)(frame);
+}
+
+// Exception entry: the stacked frame of the interrupted context, then
+// platformTrap(frame, warning).
+__attribute__((naked)) void faultEntry() {
+  asm volatile("tst lr, #4\n\t"
+               "ite eq\n\t"
+               "mrseq r0, msp\n\t"
+               "mrsne r0, psp\n\t"
+               "movs r1, #0\n\t"
+               "ldr r2, =platformTrap\n\t"
+               "bx r2\n\t"
+               ".ltorg");
+}
+
+__attribute__((naked)) void warningEntry() {
+  asm volatile("tst lr, #4\n\t"
+               "ite eq\n\t"
+               "mrseq r0, msp\n\t"
+               "mrsne r0, psp\n\t"
+               "movs r1, #1\n\t"
+               "ldr r2, =platformTrap\n\t"
+               "bx r2\n\t"
+               ".ltorg");
+}
+
+void watchdogStart(uint32_t timeout_ms, void (*warning)(const Frame &)) {
   uint32_t halfSeconds = (timeout_ms + 499) / 500;
   if (halfSeconds < 2) halfSeconds = 2;
   if (halfSeconds > 256) halfSeconds = 256;
   CCM_CCGR3 |= CCM_CCGR3_WDOG1(CCM_CCGR_ON);
-  attachInterruptVector(IRQ_WDOG1, warning);
+  warningHandler = warning;
+  attachInterruptVector(IRQ_WDOG1, warningEntry);
   NVIC_SET_PRIORITY(IRQ_WDOG1, 0);
   NVIC_ENABLE_IRQ(IRQ_WDOG1);
   WDOG1_WMCR = 0;
@@ -102,9 +126,10 @@ void watchdogFeed() {
 
 extern "C" void unused_interrupt_vector(void);
 
-void onFault(void (*handler)()) {
+void onFault(void (*handler)(const Frame &)) {
+  faultHandler = handler;
   for (unsigned i = 2; i < NVIC_NUM_INTERRUPTS + 16; i++)
-    if (_VectorsRam[i] == unused_interrupt_vector) _VectorsRam[i] = handler;
+    if (_VectorsRam[i] == unused_interrupt_vector) _VectorsRam[i] = faultEntry;
   asm volatile("dsb" ::: "memory");
 }
 
@@ -113,6 +138,16 @@ void restart() {
   SCB_AIRCR = 0x05FA0004;
   while (true) {
   }
+}
+
+uint64_t microseconds() {
+  const uint32_t now = ARM_DWT_CYCCNT;
+  const uint32_t elapsed = clockRest + (now - clockLast);
+  clockLast = now;
+  const uint32_t whole = elapsed / cyclesPerUs();
+  clockRest = elapsed - whole * cyclesPerUs();
+  clockUs += whole;
+  return clockUs;
 }
 
 uint32_t alarmStart(void (*callback)(), uint8_t priority) {

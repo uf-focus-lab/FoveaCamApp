@@ -8,8 +8,8 @@
 #include <cstdint>
 
 // The chip services below the firmware: the reset status words, retained
-// storage, the watchdog, fault entry, a one-shot alarm and a software
-// restart. Teensy 4.0: src/Platform.cpp; host simulator:
+// storage, the watchdog, fault entry, the clock, a one-shot alarm and a
+// software restart. Teensy 4.0: src/Platform.cpp; host simulator:
 // test/fw-sim/platform.cpp.
 namespace Platform {
 
@@ -31,27 +31,37 @@ constexpr uint32_t CORE_FAULT_MARK = 0x0BAD00F1;
 // Sampled by the first call, which then clears SRSR and GPR5.
 ResetWords resetWords();
 
-// Two independent stores that keep a few words across every reset while
-// powered: the SNVS general purpose registers and a fixed block at the top
-// of OCRAM.
-constexpr unsigned RETAINED_WORDS = 4;
-constexpr uint8_t SNVS = 0, RAM = 1, COPIES = 2;
-void readRetained(uint8_t copy, uint32_t (&out)[RETAINED_WORDS]);
-// False when the copy does not read back what was written.
-bool writeRetained(uint8_t copy, const uint32_t (&words)[RETAINED_WORDS]);
+// A block at the top of OCRAM that keeps its words across every reset while
+// powered: startup neither copies nor clears it, a power cycle scrambles it.
+constexpr unsigned RETAINED_WORDS = 8;
+void readRetained(uint32_t (&out)[RETAINED_WORDS]);
+// False when the block does not read back what was written.
+bool writeRetained(const uint32_t (&words)[RETAINED_WORDS]);
+
+// The context a fault or the watchdog warning interrupted: its stacked PC,
+// LR and xPSR (IPSR = the exception it was in, 0 = the main loop), and the
+// configurable fault status.
+struct Frame {
+  uint32_t pc, lr, psr, cfsr;
+};
 
 // Starts the watchdog: unless feed() runs within `timeout_ms`, `warning`
 // runs at the highest interrupt priority WATCHDOG_WARNING_MS before the
 // hardware resets the chip. It cannot be stopped.
 constexpr uint32_t WATCHDOG_WARNING_MS = 500;
-void watchdogStart(uint32_t timeout_ms, void (*warning)());
+void watchdogStart(uint32_t timeout_ms, void (*warning)(const Frame &));
 void watchdogFeed();
 // Routes CPU faults and unclaimed interrupts to `handler`.
-void onFault(void (*handler)());
+void onFault(void (*handler)(const Frame &));
 [[noreturn]] void restart();
 
+// Microseconds since boot from the CPU cycle counter: uniform, independent
+// of every interrupt. Callers mask interrupts and call it at least every few
+// seconds (the tick does).
+uint64_t microseconds();
+
 // One-shot alarm on its own timer and interrupt: `callback` runs at
-// `priority` once micros() reaches the time given to alarmAt(), or at most
+// `priority` once microseconds() reaches the time given to alarmAt(), or at most
 // one microsecond before it. Returns the timer counts per microsecond, 0
 // when the timer does not run (alarmAt() then does nothing).
 uint32_t alarmStart(void (*callback)(), uint8_t priority);

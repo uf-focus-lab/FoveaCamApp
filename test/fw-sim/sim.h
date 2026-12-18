@@ -46,6 +46,9 @@ uint8_t pinLevel(unsigned pin);
 
 // The tick timer's nominal period and the number of times it ran.
 uint64_t timerRuns();
+// Every IntervalTimer callback runs this long after its expiry, as behind a
+// higher-priority interrupt of fixed length.
+extern uint64_t tickLatencyNs;
 // The Platform one-shot alarm: `callback` runs at `priority` at `atNs`.
 void alarm(uint64_t atNs, uint8_t priority, void (*callback)());
 void alarmCancel();
@@ -64,17 +67,17 @@ extern void (*onPwm)(unsigned pin, bool frequency, float value);
 // --- Platform (platform.cpp) ---------------------------------------------------
 // The cycle counter runs at the Teensy 4.0's 600 MHz on the simulated clock.
 constexpr uint32_t CYCLES_PER_US = 600;
-// The chip state a reset leaves: the reset status words and both retained
-// copies, carried to the next boot through the persistence file.
+// The chip state a reset leaves: the reset status words and the retained
+// block, carried to the next boot through the persistence file.
+constexpr uint32_t FAULT_PC = 0x0000F417, WARNING_PC = 0x0000D06A;
 struct Chip {
   uint32_t srsr = 0, gpr5 = 0;
   uint16_t wrsr = 0;
-  uint32_t snvs[4] = {}, ram[4] = {};
+  uint32_t ram[8] = {};
 };
 extern Chip chip;
-// Failure modes of the retained copies: an SNVS copy that ignores writes, a
-// RAM copy scrambled by every reset.
-extern bool snvsWritable, ramSurvives;
+// While false, every reset scrambles the retained block.
+extern bool ramSurvives;
 // The watchdog: started, its timeout, and the longest gap between feeds.
 bool watchdogRunning();
 uint64_t watchdogTimeoutNs();
@@ -88,12 +91,14 @@ extern bool watchdogWarningMasked;
 // Called from advanceNs(): the warning, then the reset, when the enforced
 // watchdog expired.
 void checkWatchdog();
-// A CPU fault: the handler Platform::onFault() installed runs.
-[[noreturn]] void fault();
+// A CPU fault: the handler Platform::onFault() installed runs with a frame
+// whose PC is `pc`.
+[[noreturn]] void fault(uint32_t pc = FAULT_PC);
 enum class Reset : uint8_t {
-  Restart,  // SYSRESETREQ
-  Watchdog, // the WDOG1 timeout
-  Power,    // power cycle: SNVS lost, RAM random
+  Restart,    // SYSRESETREQ
+  Watchdog,   // the WDOG1 timeout
+  Power,      // power cycle: RAM random
+  Bootloader, // SYSRESETREQ after the bootloader ran in the top of OCRAM
 };
 // A controller reset. With a persistence file the chip state is saved there
 // and the process exits with RESET_EXIT; otherwise it exits 0.

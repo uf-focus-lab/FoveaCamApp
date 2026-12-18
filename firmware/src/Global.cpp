@@ -8,6 +8,7 @@
 #include "Boot.h"
 #include "Global.h"
 #include "Irq.h"
+#include "Platform.h"
 #include "Safety.h"
 
 namespace COBS {
@@ -20,15 +21,13 @@ TX tx;
 namespace Global {
 
 namespace {
-Time<micros, uint64_t> clock;
-
 uint64_t tokensAt = 0;
 uint32_t tokens = LOG_BURST;
 } // namespace
 
 uint64_t now() {
   Irq::Guard masked;
-  return clock.now();
+  return Platform::microseconds();
 }
 
 Packet::LogLevel::Level log_level = Packet::LogLevel::INFO;

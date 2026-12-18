@@ -8,8 +8,14 @@
 # running USB Serial (VID:PID 16C0:0483), so the 134 baud bootloader request
 # never reaches another device. FOVEA_TEENSY_SERIAL picks one Teensy by USB
 # serial number when several are attached.
+#
+# Upload post-action: once the new firmware's port is back, opens it once at
+# 115200, so the host keeps no 134 baud line setting for the next open.
 
 import os
+import time
+
+import serial
 
 from serial.tools import list_ports
 
@@ -44,4 +50,18 @@ def resolve(source, target, env):
     env.Replace(UPLOAD_PORT=port)
 
 
+def settle(source, target, env):
+    port = env.subst("$UPLOAD_PORT")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            serial.Serial(port, 115200, timeout=0).close()
+            print(f"Teensy serial port {port} reopened at 115200 baud")
+            return
+        except (serial.SerialException, OSError):
+            time.sleep(0.1)
+    print(f"Teensy serial port {port} did not come back within 10 s")
+
+
 env.AddPreAction("upload", resolve)  # noqa: F821
+env.AddPostAction("upload", settle)  # noqa: F821

@@ -11,14 +11,15 @@
 // What the previous run left behind, and the watchdog.
 //
 // Every run keeps a boot record (magic, boot count, how the run ended, the
-// consecutive watchdog resets, CRC) in two independent retained copies, and
-// writes how it ends before every reset it causes: a restart, a crash, a CPU
-// fault, the watchdog warning. The next boot reads the newest valid copy. A
-// run that ended without a word is judged by the reset status: a watchdog
-// reset counts as one, a restart nobody asked for as a crash, anything else
-// as power-on. A crash or a fault restarts into safe mode once; any reset
-// but a watchdog reset clears the watchdog count. No valid copy reads as
-// power-on.
+// consecutive watchdog resets, what a fault or the watchdog warning
+// interrupted, CRC) in the retained block, and writes how it ends before
+// every reset it causes: a restart, a crash, a CPU fault, the watchdog
+// warning, the bootloader handoff. A run that ended without a word, or no
+// valid record, is judged by the reset status: power-on, a watchdog reset,
+// the core's fault mark as a crash, and a requested restart as a crash when
+// the record survived it, as the bootloader's when it did not. A crash or a
+// fault restarts into safe mode once; any reset but a watchdog reset clears
+// the watchdog count.
 namespace Boot {
 
 constexpr uint32_t WATCHDOG_TIMEOUT_MS = 2000;

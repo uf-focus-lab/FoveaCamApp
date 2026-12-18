@@ -25,7 +25,6 @@ Sim::Chip Sim::chip = [] {
   c.wrsr = Platform::WRSR_POR;
   return c;
 }();
-bool Sim::snvsWritable = true;
 bool Sim::ramSurvives = true;
 bool Sim::watchdogEnforced = false;
 bool Sim::watchdogWarningMasked = false;
@@ -34,8 +33,8 @@ namespace {
 
 bool running = false;
 uint64_t timeoutNs = 0, fedNs = 0, maxGapNs = 0;
-void (*warning)() = nullptr;
-void (*faultHandler)() = nullptr;
+void (*warning)(const Platform::Frame &) = nullptr;
+void (*faultHandler)(const Platform::Frame &) = nullptr;
 void (*alarmCallback)() = nullptr;
 uint8_t alarmPriority = 0;
 const char *persistPath = nullptr;
@@ -46,7 +45,7 @@ thread_local int firmwareDepth = 0;
 thread_local int untrackedDepth = 0;
 uint64_t allocations = 0;
 
-constexpr uint32_t SAVED_MAGIC = 0x464D5332;
+constexpr uint32_t SAVED_MAGIC = 0x464D5333;
 
 void note(uint64_t now) {
   if (now - fedNs > maxGapNs) maxGapNs = now - fedNs;
@@ -68,17 +67,19 @@ Platform::ResetWords Platform::resetWords() {
   return sampledWords;
 }
 
-void Platform::readRetained(uint8_t copy, uint32_t (&out)[RETAINED_WORDS]) {
-  std::memcpy(out, copy == SNVS ? Sim::chip.snvs : Sim::chip.ram, sizeof out);
+static_assert(sizeof Sim::chip.ram == Platform::RETAINED_WORDS * 4);
+
+void Platform::readRetained(uint32_t (&out)[RETAINED_WORDS]) {
+  std::memcpy(out, Sim::chip.ram, sizeof out);
 }
 
-bool Platform::writeRetained(uint8_t copy, const uint32_t (&in)[RETAINED_WORDS]) {
-  uint32_t *target = copy == SNVS ? Sim::chip.snvs : Sim::chip.ram;
-  if (copy == RAM || Sim::snvsWritable) std::memcpy(target, in, sizeof in);
-  return std::memcmp(target, in, sizeof in) == 0;
+bool Platform::writeRetained(const uint32_t (&in)[RETAINED_WORDS]) {
+  std::memcpy(Sim::chip.ram, in, sizeof in);
+  return true;
 }
 
-void Platform::watchdogStart(uint32_t timeout_ms, void (*warn)()) {
+void Platform::watchdogStart(uint32_t timeout_ms,
+                             void (*warn)(const Platform::Frame &)) {
   running = true;
   warning = warn;
   timeoutNs = uint64_t(timeout_ms) * 1'000'000;
@@ -91,7 +92,11 @@ void Platform::watchdogFeed() {
   fedNs = Sim::nowNs();
 }
 
-void Platform::onFault(void (*handler)()) { faultHandler = handler; }
+void Platform::onFault(void (*handler)(const Platform::Frame &)) {
+  faultHandler = handler;
+}
+
+uint64_t Platform::microseconds() { return Sim::nowUs(); }
 
 void Platform::restart() { Sim::reset(Sim::Reset::Restart); }
 
@@ -131,12 +136,12 @@ void Sim::checkWatchdog() {
   const uint64_t starved = Sim::nowNs() - fedNs;
   if (!watchdogWarningMasked && warning &&
       starved > timeoutNs - uint64_t(Platform::WATCHDOG_WARNING_MS) * 1'000'000)
-    warning();
+    warning({Sim::WARNING_PC, 0, 0, 0});
   if (starved > timeoutNs) Sim::reset(Reset::Watchdog);
 }
 
-void Sim::fault() {
-  if (faultHandler) faultHandler();
+void Sim::fault(uint32_t pc) {
+  if (faultHandler) faultHandler({pc, 0, 0, 0});
   std::fprintf(stderr, "no fault handler\n");
   std::exit(1);
 }
@@ -152,6 +157,10 @@ void Sim::save(Reset kind) {
     chip = Chip{};
     chip.srsr = Platform::SRSR_POR;
     chip.wrsr = Platform::WRSR_POR;
+    scramble(chip.ram);
+    break;
+  case Reset::Bootloader:
+    chip.srsr |= Platform::SRSR_SYSRESETREQ;
     scramble(chip.ram);
     break;
   }

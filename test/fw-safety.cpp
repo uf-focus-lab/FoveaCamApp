@@ -273,6 +273,47 @@ void stalledTick() {
   enable(false);
 }
 
+uint32_t lateTicks() {
+  uint32_t count = 0;
+  for (auto &p : pushes(Protocol::FAULT)) {
+    const auto fault = as<Packet::Fault>(p.packet);
+    if (fault.kind == uint8_t(Packet::FaultKind::LateTick)) count += fault.count;
+  }
+  return count;
+}
+
+// Every tick interrupt arriving a steady 30 us after its timer expiry, as on
+// the rig behind a fixed-length higher-priority interrupt: the phase locks to
+// it, playback runs, and only the one tick where the delay starts is late.
+void steadyDelay() {
+  constexpr uint64_t DELAY_NS = 30'000;
+  static_assert(DELAY_NS / 1000 > L::TICK_TOLERANCE_US &&
+                DELAY_NS / 1000 < L::TICK_US);
+  Sim::tickLatencyNs = DELAY_NS;
+  run(5000);
+  enable(true);
+  discard();
+  const auto f = fromHeld(Path::swing(2000, 20'000), 0);
+  const uint64_t start = play(f, 40, 2500);
+  run(start + 120'000 - now());
+  CHECK(lateTicks() == 0);
+  auto s = state();
+  CHECK(s.enabled && s.lanes[0].flags == 0 &&
+        s.lanes[0].playing_seq == s.lanes[0].tail_seq &&
+        s.tick_jitter_us < L::TICK_TOLERANCE_US);
+  Sim::tickLatencyNs = 0;
+  run(5000);
+  CHECK(lateTicks() == 0);
+  Sim::tickLatencyNs = DELAY_NS;
+  run(5000);
+  run(Safety::FAULT_PUSH_INTERVAL_US);
+  CHECK(lateTicks() == 1 && state().enabled);
+  Sim::tickLatencyNs = 0;
+  enable(false);
+  std::puts("steady 30 us tick delay: phase locks, playback runs, one late "
+            "tick where it starts: OK");
+}
+
 void crash() {
   enable(true);
   const auto f = fromHeld(Path::swing(2000, 20'000), 0);
@@ -416,6 +457,7 @@ int main() {
   hostDisarm();
   faultDisarm();
   stalledTick();
+  steadyDelay();
   crash();
   unchangedEnable();
   storeQuiet();
