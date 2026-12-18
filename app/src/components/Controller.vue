@@ -5,13 +5,15 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
   Title-bar controller indicator: connection and drive state by color, the
-  granted profile as a corner mark, details in the tooltip.
+  granted profile and safe mode as corner marks, details in the tooltip.
 -->
 <script setup lang="ts">
 import { computed, onMounted, useTemplateRef } from "vue";
 import ElementSize from "@lib/element-size";
-import { controllerSession } from "./controller-session";
+import { controllerSession, useControllerGrant } from "./controller-session";
 import { DISARM_REASON, grantTitle } from "./controller-status";
+import ProfileMark from "./ProfileMark.vue";
+import StateGlyph from "./StateGlyph.vue";
 
 const session = controllerSession();
 const telemetry = session.telemetry;
@@ -29,21 +31,13 @@ const connect = () => session.call("connect", undefined);
 const disconnect = () => session.call("disconnect", undefined);
 
 const icon_style = computed(() => {
-  if (pending.value) return { "--color": "gray" };
-  if (!connected.value) return { "--color": "red" };
+  if (pending.value) return { "--color": "var(--text-faint)" };
+  if (!connected.value) return { "--color": "var(--danger-text)" };
   if (telemetry.safeMode) return { "--color": "var(--warn)" };
-  if (!telemetry.enabled) return { "--color": "green" };
-  return { "--color": "black", backgroundColor: "cyan" };
+  if (!telemetry.enabled) return { "--color": "var(--ok)" };
+  return { "--color": "var(--bg-canvas)", backgroundColor: "var(--accent-bright)" };
 });
-
-/** lifted: filled mark; baseline after a refused lift: hollow mark. */
-const profileMark = computed(() => {
-  if (!connected.value) return null;
-  const { profile, grant } = telemetry.grant;
-  if (profile === "lifted") return "lifted";
-  if (profile === "baseline" && grant !== "notRequested") return "baseline";
-  return null;
-});
+const grant = useControllerGrant();
 
 const tooltip = computed(() => {
   if (pending.value) return "Controller connecting";
@@ -53,10 +47,13 @@ const tooltip = computed(() => {
       telemetry.firmware && `firmware ${telemetry.firmware}`].filter(Boolean).join(" · "),
   ];
   if (telemetry.safeMode) lines.push("Safe mode: enable refused until reset");
-  if (profileMark.value) lines.push(grantTitle(telemetry.grant));
+  lines.push(grantTitle(telemetry.grant));
   if (telemetry.disarm !== "none") lines.push(`Last disarm: ${DISARM_REASON[telemetry.disarm]}`);
   return lines.join("\n");
 });
+
+const idTitle = computed(() =>
+  pending.value ? "Connecting" : connected.value ? "Connected — disconnect to edit" : undefined);
 
 const indicator = useTemplateRef<HTMLDivElement>("indicator");
 const size = new ElementSize(indicator);
@@ -66,7 +63,8 @@ onMounted(connect);
 
 <template>
     <div class="indicator" ref="indicator" :style="icon_style" :title="tooltip">
-        <span v-if="profileMark" class="profile" :class="profileMark"></span>
+        <ProfileMark v-if="connected" class="profile" :grant="grant" />
+        <StateGlyph v-if="connected && telemetry.safeMode" class="safe" state="warning" :size="8" />
         <svg viewBox="0 0 24 24" class="icon">
             <rect
                 class="body"
@@ -110,6 +108,7 @@ onMounted(connect);
                     ><input
                         v-model="vendorId"
                         :disabled="connected || pending"
+                        :title="idTitle"
                     />
                 </div>
                 <div class="config">
@@ -117,16 +116,15 @@ onMounted(connect);
                     ><input
                         v-model="productId"
                         :disabled="connected || pending"
+                        :title="idTitle"
                     />
                 </div>
-                <button v-if="!connected" @click="connect" :disabled="pending">
+                <button v-if="!connected" title="Connect to the controller" @click="connect" :disabled="pending">
                     Connect
                 </button>
-                <template v-else>
-                    <button @click="disconnect" :disabled="pending">
-                        Disconnect
-                    </button>
-                </template>
+                <button v-else title="Disconnect from the controller" @click="disconnect" :disabled="pending">
+                    Disconnect
+                </button>
             </div>
         </div>
     </div>
@@ -144,7 +142,7 @@ div.indicator {
     position: relative;
 
     &:hover {
-        outline: 1px solid gray;
+        outline: 1px solid var(--border-muted);
 
         & .dropdown {
             display: flex;
@@ -155,19 +153,15 @@ div.indicator {
         position: absolute;
         top: 0.05em;
         right: 0.05em;
-        width: 0.4em;
-        height: 0.4em;
-        border-radius: 50%;
-        box-sizing: border-box;
+        --profile-mark-size: 0.4em;
         pointer-events: none;
+    }
 
-        &.lifted {
-            background-color: var(--accent-bright);
-        }
-
-        &.baseline {
-            border: 1.5px solid var(--warn);
-        }
+    .safe {
+        position: absolute;
+        bottom: 0;
+        right: 0;
+        pointer-events: none;
     }
 
     svg.icon {
@@ -207,7 +201,7 @@ div.indicator {
         .title {
             font-weight: bold;
             margin-bottom: 0.5em;
-            border-bottom: 2px solid gray;
+            border-bottom: 2px solid var(--border-muted);
         }
 
         .config {
@@ -222,7 +216,7 @@ div.indicator {
             }
 
             &:focus-within {
-                border-bottom: 2px solid gray;
+                border-bottom: 2px solid var(--border-muted);
             }
 
             margin: 0.4em 0;
@@ -239,7 +233,7 @@ div.indicator {
             font-family: inherit;
         }
 
-        .button {
+        button {
             width: 100%;
             text-align: center;
             margin-top: 0.5em;

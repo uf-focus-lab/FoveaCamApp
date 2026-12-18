@@ -19,10 +19,16 @@ const props = withDefaults(
     width?: number;
     height?: number;
   }>(),
-  { width: 240, height: 36, color: "#0af" },
+  { width: 240, height: 36, color: "var(--accent-bright)" },
 );
 
 const canvas = useTemplateRef("canvas");
+
+/** Canvas strokes take no CSS variables; resolve a bare `var(--token)`. */
+function resolveColor(el: HTMLCanvasElement): string {
+  const token = /^var\((--[\w-]+)\)$/.exec(props.color)?.[1];
+  return (token && getComputedStyle(el).getPropertyValue(token).trim()) || props.color;
+}
 
 function draw() {
   const el = canvas.value;
@@ -32,7 +38,7 @@ function draw() {
   ctx.clearRect(0, 0, width, height);
   if (values.length < 2) return;
   const max = props.max ?? Math.max(1e-6, ...values);
-  ctx.strokeStyle = props.color;
+  ctx.strokeStyle = resolveColor(el!);
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   values.forEach((v, i) => {

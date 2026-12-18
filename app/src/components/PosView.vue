@@ -19,18 +19,21 @@ const canvas = useTemplateRef("canvas");
 // profiler, extrinsic PRV), and an unconditional crosshair + mousedown-track
 // there would be a false affordance / phantom drag.
 // Declared emits don't appear in useAttrs(), so read the vnode props.
-const interactive = computed(
+const listening = computed(
   () => !!(getCurrentInstance()?.vnode.props as { onSelect?: unknown } | null)?.onSelect,
 );
 
 const props = defineProps<{
-  pos: Pos;
+  /** null: no known pose — the pad draws without a head. */
+  pos: Pos | null;
   lim?: number;
   thickness?: number;
   fontSize?: number;
   color?: string;
   unit?: string;
 }>();
+const head = computed<Pos>(() => props.pos ?? { x: 0, y: 0 });
+const interactive = computed(() => listening.value && props.pos !== null);
 const hover = ref(false);
 const drag = ref(false);
 const active = computed(() => hover.value || drag.value);
@@ -59,7 +62,7 @@ function crossHair() {
   const lines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
   const l = lim.value;
   const r = R.value * 2;
-  const { x, y } = props.pos;
+  const { x, y } = head.value;
   const t = T.value;
   const attrs = {
     stroke: color.value,
@@ -148,7 +151,7 @@ function track(e: MouseEvent) {
     ref="canvas"
     :viewBox="viewBox.join(' ')"
     :style="variables"
-    :class="{ interactive, dragging: drag }"
+    :class="{ interactive, dragging: drag, headless: !pos }"
     @mouseenter="hover = true"
     @mouseleave="hover = false"
   >
@@ -182,31 +185,32 @@ function track(e: MouseEvent) {
       <slot></slot>
     </g>
     <!-- Dashed lines -->
+    <template v-if="pos">
     <line v-for="(line, i) in crossHair()" :key="i" v-bind="line" />
     <!-- Position text -->
     <g style="pointer-events: all">
       <text
-        :x="pos.x"
+        :x="head.x"
         :y="-lim - fontSize"
         :font-size="fontSize"
         text-anchor="middle"
         dominant-baseline="central"
         fill="var(--color)"
       >
-        {{ format(pos.x, unit) }}
+        {{ format(head.x, unit) }}
       </text>
       <text
-        :x="pos.x"
+        :x="head.x"
         :y="+lim + fontSize"
         :font-size="fontSize"
         text-anchor="middle"
         dominant-baseline="central"
         fill="var(--color)"
       >
-        {{ format((100 * pos.x) / lim, "%") }}
+        {{ format((100 * head.x) / lim, "%") }}
       </text>
       <text
-        :x="-pos.y"
+        :x="-head.y"
         :y="-lim - fontSize"
         :font-size="fontSize"
         text-anchor="middle"
@@ -214,10 +218,10 @@ function track(e: MouseEvent) {
         fill="var(--color)"
         transform="rotate(-90)"
       >
-        {{ format(pos.y, unit) }}
+        {{ format(head.y, unit) }}
       </text>
       <text
-        :x="+pos.y"
+        :x="+head.y"
         :y="-lim - fontSize"
         :font-size="fontSize"
         text-anchor="middle"
@@ -225,26 +229,27 @@ function track(e: MouseEvent) {
         fill="var(--color)"
         transform="rotate(+90)"
       >
-        {{ format((100 * pos.y) / lim, "%") }}
+        {{ format((100 * head.y) / lim, "%") }}
       </text>
     </g>
     <!-- Marker -->
     <circle
       v-if="interactive"
       class="position-handle"
-      :cx="pos.x"
-      :cy="pos.y"
+      :cx="head.x"
+      :cy="head.y"
       :r="R * 1.8"
       :stroke-width="T"
       aria-hidden="true"
     />
     <circle
-      :cx="pos.x"
-      :cy="pos.y"
+      :cx="head.x"
+      :cy="head.y"
       :r="R"
       fill="var(--color)"
       stroke-width="1"
     />
+    </template>
     <!-- Top slot -->
     <slot name="top"></slot>
   </svg>
@@ -267,6 +272,7 @@ svg {
   }
 }
 .pad { cursor: default; pointer-events: all; }
+.headless { opacity: 0.4; }
 .interactive {
   .pad { cursor: grab; }
   .pad:hover { fill: color-mix(in srgb, var(--color) 5%, black); }

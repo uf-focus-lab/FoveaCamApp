@@ -14,10 +14,12 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import vue from "@vitejs/plugin-vue";
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..");
 
 export default defineConfig({
+  plugins: [vue()],
   resolve: {
     alias: {
       "@lib/agent/contracts": resolve(PROJECT_ROOT, "test/helpers/agent-contracts.ts"),

@@ -5,7 +5,7 @@
 
 import { computed, effectScope, type ComputedRef } from "vue";
 import { useSession, type Session } from "@lib/orchestrator/client";
-import { controller, type ControllerContract } from "@lib/orchestrator/contracts";
+import { controller, type ControllerContract, type ControllerGrant } from "@lib/orchestrator/contracts";
 
 let session: Session<ControllerContract> | null = null;
 
@@ -20,4 +20,20 @@ const DIFFERENTIAL_VOLTS_FALLBACK = 170;
  *  mirror voltage view. */
 export function useMirrorVoltRange(): ComputedRef<number> {
   return computed(() => controllerSession().telemetry.differentialVolts ?? DIFFERENTIAL_VOLTS_FALLBACK);
+}
+
+/** Controller records waiting for the drivers to disable; 0 while disconnected. */
+export function usePendingWrites(): ComputedRef<number> {
+  return computed(() => {
+    const t = controllerSession().telemetry;
+    return t.connected ? t.store?.pending ?? 0 : 0;
+  });
+}
+
+/** The granted profile; null while disconnected. */
+export function useControllerGrant(): ComputedRef<ControllerGrant | null> {
+  return computed(() => {
+    const t = controllerSession().telemetry;
+    return t.connected ? t.grant : null;
+  });
 }

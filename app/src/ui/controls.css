@@ -136,3 +136,9 @@
   }
   .ui-controls .ui-segmented button.is-selected:focus-visible { outline-color: HighlightText; }
 }
+.ui-refused {
+  outline: 1px solid var(--ui-danger, var(--danger-text));
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+span.ui-refused { outline: none; color: var(--ui-danger, var(--danger-text)); }

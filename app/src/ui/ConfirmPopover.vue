@@ -10,6 +10,8 @@ defineProps<{
   action: string;
   danger?: boolean;
   disabled?: boolean;
+  /** The trigger tooltip while disabled. */
+  disabledReason?: string;
 }>();
 const emit = defineEmits<{ confirm: [] }>();
 const open = ref(false);
@@ -23,7 +25,8 @@ function confirm() {
 
 <template>
   <button ref="trigger" type="button" class="ui-control ui-button ui-button--quiet confirm-trigger"
-    :class="{ 'is-danger': danger }" :title="action" :aria-label="action" :disabled="disabled">
+    :class="{ 'is-danger': danger }" :title="disabled && disabledReason ? disabledReason : action" :aria-label="action"
+    :disabled="disabled">
     <UiIcon :name="icon" />
   </button>
   <UiPopover v-model:open="open" :anchor="trigger" :label="action">
