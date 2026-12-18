@@ -34,9 +34,18 @@ enum class Failure : uint8_t {
   Rejected,   // REJ: `status` and `reason` carry the controller's refusal
   Closed,     // the link closed or dropped before the reply
   Timeout,    // no reply within Link::PENDING_TTL_NS
+  Lost,       // the reply will not come: a later request was answered first,
+              // or a Patience::Motion request passed its deadline. Whether
+              // the controller acted on the request is unknown.
   Malformed,  // the reply does not decode
   QueueFull,  // the transmit queue is past Link::TAIL_CAP
   WriteError, // the serial write failed
+};
+
+// How long a request may wait for its reply.
+enum class Patience : uint8_t {
+  Long,   // Link::PENDING_TTL_NS, then Timeout
+  Motion, // a few round trips (Link::motionDeadlineNs()), then Lost
 };
 
 struct Response {
@@ -68,6 +77,9 @@ struct Stats {
   uint64_t txQueuedBytes = 0;
   uint64_t keepAlives = 0;
   uint64_t staleReplies = 0;
+  uint64_t rxCorrupted = 0;
+  uint64_t lostReplies = 0;
+  int64_t motionDeadlineNs = 0;
   struct {
     double p50 = 0, p95 = 0, max = 0, baselineP50 = 0;
     uint64_t count = 0;
@@ -150,6 +162,12 @@ private:
  * discarded instead of answering a newer request. Replies nothing awaits are
  * counted in `Stats::staleReplies` and dropped.
  *
+ * Lost replies: the controller answers in request order, ENABLE excepted
+ * (it answers once the power sequence ends). A reply therefore proves every
+ * earlier request still waiting lost, and those fail with Lost at once.
+ * Patience::Motion requests also fail with Lost past their deadline, which
+ * a corrupted frame shortens to MOTION_SUSPECT_RTTS round trips.
+ *
  * Threading:
  *  - Completions and push handlers run on the link's receive thread, except
  *    that a request failing before it reaches the wire completes on the
@@ -177,6 +195,11 @@ public:
   static constexpr size_t TAIL_CAP = 256 * 1024;
   static constexpr int OPEN_QUIET_MS = 20;
   static constexpr int64_t OPEN_DRAIN_NS = 250'000'000;
+  static constexpr int64_t MOTION_FLOOR_NS = 50'000'000;
+  static constexpr int64_t MOTION_CAP_NS = 250'000'000;
+  static constexpr int MOTION_DEADLINE_RTTS = 16;
+  static constexpr int64_t MOTION_SUSPECT_FLOOR_NS = 10'000'000;
+  static constexpr int MOTION_SUSPECT_RTTS = 4;
 
   explicit Link(SerialDescriptor fd);
   ~Link();
@@ -189,11 +212,13 @@ public:
   void close();
 
   void request(Protocol::Method method, Protocol::Property property,
-               const void *payload, size_t size, Completion done);
+               const void *payload, size_t size, Completion done,
+               Patience patience = Patience::Long);
 
-  // `count` in the header gives the number of items. A count outside
-  // MIN_ITEMS..MAX_ITEMS throws std::invalid_argument and sends nothing.
-  // TRIGGERS with count 0 drops the queued triggers from `first_id` on.
+  // Motion-path requests, Patience::Motion. `count` in the header gives the
+  // number of items. A count outside MIN_ITEMS..MAX_ITEMS throws
+  // std::invalid_argument and sends nothing. TRIGGERS with count 0 drops the
+  // queued triggers from `first_id` on.
   void segments(const Packet::SegmentsHeader &head,
                 const Packet::Segment *items, Done<Packet::SegmentsAck> done);
   void triggers(const Packet::TriggersHeader &head,
@@ -221,18 +246,25 @@ public:
 
   Stats stats();
 
+  // MOTION_DEADLINE_RTTS times the p95 round trip, within MOTION_FLOOR_NS
+  // and MOTION_CAP_NS.
+  int64_t motionDeadlineNs() const { return motionDeadlineNs_; }
+
   static int64_t steadyNs();
 
 private:
   struct Pending {
     Protocol::Property property = Protocol::Property::NONE;
     int64_t sentNs = 0;
+    int64_t deadlineNs = 0;
+    uint64_t order = 0; // wire order; 0 for a reply that may come out of order
+    Patience patience = Patience::Long;
     Completion done;
   };
+  using Expired = std::vector<std::pair<Pending, Response>>;
 
-  enum class WriteResult { Written, Queued, Closed, QueueFull, Error };
+  enum class WriteResult { Written, Queued, QueueFull, Error };
 
-  WriteResult write(Protocol::RawPacket &packet, int &error);
   WriteResult writeLocked(const uint8_t *data, size_t size, int &error);
   bool flushTailLocked();
   void drainTail();
@@ -245,8 +277,12 @@ private:
   void handlePush(Protocol::Property property,
                   const Protocol::RawPacket &packet);
   void observe(Protocol::Property property, const Protocol::RawPacket &packet);
-  void tick();
-  void sweep(int64_t now);
+  void tick(bool idle);
+  void sweep(int64_t now, bool idle);
+  void expire(std::map<uint16_t, Pending>::iterator it, Failure failure,
+              std::string reason, int64_t now, Expired &out);
+  void suspect(int64_t now);
+  int pollTimeoutMs(int64_t now) const;
   void hangUp(const std::string &reason);
   void failAll(Failure failure, const std::string &reason);
   void recordRtt(double ms);
@@ -268,16 +304,22 @@ private:
   std::mutex pendingMtx_;
   std::map<uint16_t, Pending> pending_;
   std::map<uint16_t, int64_t> retired_; // sequence -> expiry
+  std::map<uint64_t, uint16_t> byOrder_; // in-order requests: order -> sequence
+  uint64_t order_ = 0;
   uint16_t sequence_ = 0;
+  std::atomic<int64_t> nextDeadlineNs_{INT64_MAX};
 
   std::atomic<uint64_t> txBytes_{0}, txPackets_{0}, rxBytes_{0},
       rxPackets_{0}, txSoftFail_{0}, keepAlives_{0},
-      staleReplies_{0};
+      staleReplies_{0}, rxCorrupted_{0}, lostReplies_{0};
+  std::atomic<int64_t> motionDeadlineNs_{MOTION_FLOOR_NS};
+  std::atomic<int64_t> rttP95Ns_{0};
   uint64_t staleReported_ = 0;
   std::atomic<uint32_t> outqHighWater_{0};
   std::atomic<bool> outqSupported_{true};
 
   static constexpr size_t RTT_WINDOW = 128;
+  static constexpr size_t RTT_REFRESH = 16;
   static constexpr size_t RTT_BASELINE_SAMPLES = 8;
   std::mutex rttMtx_;
   double rttRing_[RTT_WINDOW] = {};

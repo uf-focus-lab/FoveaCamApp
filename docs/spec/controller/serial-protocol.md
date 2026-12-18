@@ -606,11 +606,30 @@ malformed is discarded without a reply. Only a valid acknowledged request renews
 lease.
 
 The controller writes a frame whole or not at all, so a dropped reply never
-leaves a frame without its delimiter. On open the host flushes the input
-queue and discards whatever still arrives until the line is quiet for 20 ms
-(at most 250 ms), so an earlier session's replies and pushes never reach the
-new one. Sequence numbers start at a random point per open and skip any
-still outstanding. A request unanswered for 30 s fails with a timeout and
-its sequence number stays out of use for another 30 s, so a late reply is
-dropped instead of answering a newer request. Replies no request awaits are
-counted (`staleReplies` in the link stats) and dropped.
+leaves a frame without its delimiter. It answers requests in the order it
+received them, except ENABLE, which answers when the power sequence ends.
+
+The host opens the port raw (`cfmakeraw`, then no flow control, 8N1,
+`VMIN` = `VTIME` = 0). `IMAXBEL` in particular must be off: with it the tty
+answers input overflow by writing a BEL to the controller, which corrupts the
+next request. On open the host flushes the input queue and discards whatever
+still arrives until the line is quiet for 20 ms (at most 250 ms), so an
+earlier session's replies and pushes never reach the new one. Sequence
+numbers start at a random point per open and skip any still outstanding.
+
+A reply proves every earlier request still waiting lost, ENABLE excepted:
+those fail at once with the `lost` failure. Motion-path requests (HALT,
+SEGMENTS, TRIGGERS, and STATE reads issued by the motion stream) also fail
+`lost` when unanswered for sixteen p95 round trips, at least 50 ms and at
+most 250 ms; a corrupted frame shortens that to four round trips (at least
+10 ms) for every motion request waiting. A deadline only expires once the
+host has handled every byte received, so a stall on the host side never
+fails a request whose reply already arrived. Other requests fail with
+`timeout` after 30 s. Whether the controller acted on a `lost` request is
+unknown: SEGMENTS (by `first_seq`), TRIGGERS (by `first_id`), HALT and STATE
+are safe to send again; ENABLE, BIAS and STORE writes are throttled or change
+revisions and are re-read before they are repeated. The sequence number of a
+failed request stays out of use for 30 s, so a late reply is dropped instead
+of answering a newer request. Replies no request awaits are counted (`staleReplies` in the
+link stats) and dropped; corrupted frames and lost replies are counted as
+`rxCorrupted` and `lostReplies`.

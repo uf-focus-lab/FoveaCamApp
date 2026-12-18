@@ -10,8 +10,16 @@ import assert from "node:assert/strict";
 import { closeSync, readSync, writeSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { cleanup } from "core";
-import { __serialTestPty, type ControllerState, Device, Protocol } from "core/Controller";
-import { Method, Prop, type Packet, frame, split, state } from "./support/wire.ts";
+import {
+  __linkSelfTest,
+  __serialTermios,
+  __serialTestPty,
+  type ControllerError,
+  type ControllerState,
+  Device,
+  Protocol,
+} from "core/Controller";
+import { Method, Prop, type Packet, cobs, frame, split, state, uncobs } from "./support/wire.ts";
 
 if (process.platform === "win32") {
   console.log("57-serial-lifecycle: skipped (requires openpty)");
@@ -43,6 +51,16 @@ function requests(fd: number) {
     }
   };
 }
+
+// `frame` with its checksum broken.
+const corrupted = (method: number, prop: number, seq: number, payload: Uint8Array | number[] = []) => {
+  const good = frame(method, prop, seq, Buffer.from(payload));
+  const decoded = uncobs(good.subarray(0, good.length - 1))!;
+  decoded[0] ^= 1;
+  return cobs(decoded);
+};
+
+const lost = (e: ControllerError) => e.failure === "lost";
 
 const writeAll = (fd: number, bytes: Buffer) => {
   for (let at = 0; at < bytes.length; ) {
@@ -126,6 +144,58 @@ try {
     assert.equal(device.stats.staleReplies - staleBefore, 256 * 40);
     assert.equal(device.stats.inFlight, 0);
     assert(ms < 1500, `10240 stale replies took ${ms.toFixed(0)} ms`);
+
+    // A request sent right behind a flood is answered.
+    writeAll(pty.fd, Buffer.concat(stale.slice(0, 2000)));
+    const behind = device.state();
+    writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, state({ now: 42n })));
+    assert.equal((await behind).now, 42n);
+    assert.equal(device.stats.lostReplies, 0);
+  }
+
+  // Replies come in request order, so the answer to a later request proves
+  // an earlier one lost: it fails with failure "lost" at once, here after a
+  // corrupted frame took its reply, and the link carries on.
+  {
+    const corruptBefore = device.stats.rxCorrupted;
+    const first = device.state();
+    const second = device.state();
+    const firstSeq = next(Prop.STATE).seq;
+    const secondSeq = next(Prop.STATE).seq;
+    const t0 = performance.now();
+    writeSync(
+      pty.fd,
+      Buffer.concat([corrupted(Method.ACK, Prop.STATE, firstSeq, state({})), ack(Prop.STATE, secondSeq, state({ now: 5n }))]),
+    );
+    await assert.rejects(first, lost);
+    assert((await second).now === 5n);
+    assert(performance.now() - t0 < 200, "the lost reply surfaced at once");
+    assert.equal(device.stats.rxCorrupted, corruptBefore + 1);
+    assert.equal(device.stats.lostReplies, 1);
+    const after = device.state();
+    writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, state({ now: 6n })));
+    assert.equal((await after).now, 6n);
+  }
+
+  // Motion-path requests (HALT, SEGMENTS, TRIGGERS) fail with "lost" within
+  // the motion deadline when their reply is corrupted or never comes.
+  {
+    assert(device.stats.motionDeadlineMs >= 50 && device.stats.motionDeadlineMs <= 250);
+    const t0 = performance.now();
+    const native = __linkSelfTest(device);
+    writeSync(pty.fd, ack(Prop.HALT, next(Prop.HALT).seq, Buffer.alloc(28)));
+    writeSync(pty.fd, corrupted(Method.ACK, Prop.SEGMENTS, next(Prop.SEGMENTS).seq, Buffer.alloc(23)));
+    next(Prop.TRIGGERS);
+    const r = await native;
+    const ms = performance.now() - t0;
+    assert.equal(r.halt.error, null);
+    assert.equal(r.segments.error?.failure, "lost");
+    assert.equal(r.triggers.error?.failure, "lost");
+    assert(ms < device.stats.motionDeadlineMs + 150, `lost after ${ms.toFixed(0)} ms`);
+    assert.equal(device.stats.lostReplies, 3);
+    const after = device.state();
+    writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, state({ now: 7n })));
+    assert.equal((await after).now, 7n);
   }
 
   // A reply dispatched before close still settles; pending requests reject;
@@ -191,6 +261,13 @@ try {
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(device.stats.staleReplies, 0);
   assert.equal(pushes, 0);
+  const tio = __serialTermios(peer.fd);
+  for (const off of ["IGNPAR", "PARMRK", "INPCK", "ISTRIP", "INLCR", "IGNCR", "ICRNL", "IXON", "IXOFF", "IXANY"])
+    assert.equal(tio[off], false, off);
+  for (const off of ["IMAXBEL", "OPOST", "ECHO", "ECHONL", "ICANON", "ISIG", "IEXTEN", "PARENB", "CSTOPB", "CRTSCTS"])
+    assert.equal(tio[off], false, off);
+  for (const on of ["CS8", "CREAD", "CLOCAL"]) assert.equal(tio[on], true, on);
+  assert.deepEqual([tio.VMIN, tio.VTIME], [0, 0]);
   device.close();
   closeSync(peer.fd);
 }
@@ -294,5 +371,5 @@ assert.equal(pending.stats.inFlight, 0);
 assert.equal(late, null);
 closeSync(other.fd);
 console.log(
-  "57-serial-lifecycle: bad replies, stale floods, open drain, close, hang-up, overflow, final disable and cleanup OK",
+  "57-serial-lifecycle: bad replies, stale floods, lost replies, motion deadline, open drain, raw termios, close, hang-up, overflow, final disable and cleanup OK",
 );

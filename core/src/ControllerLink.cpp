@@ -106,60 +106,79 @@ void Link::close() {
 // ---- requests ---------------------------------------------------------------
 
 void Link::request(Method method, Property property, const void *payload,
-                   size_t size, Completion done) {
+                   size_t size, Completion done, Patience patience) {
   if (size > Packet::MAX_PAYLOAD)
     return done(failed(Failure::Malformed, "payload exceeds " +
                                                std::to_string(Packet::MAX_PAYLOAD) +
                                                " bytes"));
-  if (!open_)
-    return done(failed(Failure::Closed, "serial port closed"));
-  uint16_t sequence = 0;
+  const int64_t now = steadyNs();
+  const int64_t deadline =
+      now + (patience == Patience::Motion ? motionDeadlineNs_.load() : PENDING_TTL_NS);
+  Completion refused;
+  Response failure;
   {
-    std::scoped_lock lk(pendingMtx_);
-    for (uint32_t tries = 0; tries < 0xFFFF; tries++) {
-      if (++sequence_ == 0)
-        sequence_ = 1;
-      if (!pending_.count(sequence_) && !retired_.count(sequence_)) {
-        sequence = sequence_;
-        break;
+    std::scoped_lock wl(writeMtx_);
+    if (!open_)
+      return done(failed(Failure::Closed, "serial port closed"));
+    uint16_t sequence = 0;
+    {
+      std::scoped_lock lk(pendingMtx_);
+      for (uint32_t tries = 0; tries < 0xFFFF; tries++) {
+        if (++sequence_ == 0)
+          sequence_ = 1;
+        if (!pending_.count(sequence_) && !retired_.count(sequence_)) {
+          sequence = sequence_;
+          break;
+        }
+      }
+      if (sequence != 0) {
+        const uint64_t order = property == Property::ENABLE ? 0 : ++order_;
+        pending_.emplace(sequence, Pending{property, now, deadline, order,
+                                           patience, std::move(done)});
+        if (order)
+          byOrder_.emplace(order, sequence);
+        if (deadline < nextDeadlineNs_)
+          nextDeadlineNs_ = deadline;
       }
     }
-    if (sequence != 0)
-      pending_.emplace(sequence, Pending{property, steadyNs(), std::move(done)});
-  }
-  if (sequence == 0)
-    return done(failed(Failure::QueueFull,
-                       "No free request sequence (65535 requests in flight or timed out)"));
-  Protocol::RawPacket packet(method, property, sequence);
-  packet.setData(payload, size);
-  VERBOSE("trace tx seq=%u %s bytes=%zu", sequence,
-          label(method, property).c_str(), size);
-  int error = 0;
-  const auto result = write(packet, error);
-  if (result == WriteResult::Written || result == WriteResult::Queued)
-    return;
-  Completion taken;
-  {
-    std::scoped_lock lk(pendingMtx_);
-    if (auto it = pending_.find(sequence); it != pending_.end()) {
-      taken = std::move(it->second.done);
-      pending_.erase(it);
+    if (sequence == 0)
+      return done(failed(Failure::QueueFull,
+                         "No free request sequence (65535 requests in flight or timed out)"));
+    Protocol::RawPacket packet(method, property, sequence);
+    packet.setData(payload, size);
+    packet.finalize();
+    VERBOSE("trace tx seq=%u %s bytes=%zu", sequence,
+            label(method, property).c_str(), size);
+    int error = 0;
+    const auto result = tx_.encode(packet.bytes(), packet.size())
+                            ? writeLocked(tx_.data(), tx_.size(), error)
+                            : WriteResult::Error;
+    if (result == WriteResult::Written || result == WriteResult::Queued) {
+      txBytes_ += tx_.size();
+      txPackets_++;
+      return;
+    }
+    {
+      std::scoped_lock lk(pendingMtx_);
+      if (auto it = pending_.find(sequence); it != pending_.end()) {
+        refused = std::move(it->second.done);
+        byOrder_.erase(it->second.order);
+        pending_.erase(it);
+      }
+    }
+    switch (result) {
+    case WriteResult::QueueFull:
+      failure = failed(Failure::QueueFull,
+                       "Failed to write to serial port: TX queue full (" +
+                           std::to_string(tailBytes_.load()) + " bytes queued)");
+      break;
+    default:
+      failure = failed(Failure::WriteError, "Failed to write to serial port: " +
+                                                std::string(std::strerror(error)));
     }
   }
-  if (!taken)
-    return;
-  switch (result) {
-  case WriteResult::Closed:
-    return taken(failed(Failure::Closed, "serial port closed"));
-  case WriteResult::QueueFull:
-    return taken(failed(Failure::QueueFull,
-                        "Failed to write to serial port: TX queue full (" +
-                            std::to_string(tailBytes_.load()) +
-                            " bytes queued)"));
-  default:
-    return taken(failed(Failure::WriteError, "Failed to write to serial port: " +
-                                                 std::string(std::strerror(error))));
-  }
+  if (refused)
+    refused(std::move(failure));
 }
 
 template <typename Ack> static Completion typed(Done<Ack> done) {
@@ -198,7 +217,7 @@ void Link::segments(const Packet::SegmentsHeader &head,
                     Done<Packet::SegmentsAck> done) {
   const auto bytes = arrayPayload<Packet::Segments>(head, items);
   request(Method::SET, Property::SEGMENTS, bytes.data(), bytes.size(),
-          typed(std::move(done)));
+          typed(std::move(done)), Patience::Motion);
 }
 
 void Link::triggers(const Packet::TriggersHeader &head,
@@ -206,11 +225,12 @@ void Link::triggers(const Packet::TriggersHeader &head,
                     Done<Packet::TriggersAck> done) {
   const auto bytes = arrayPayload<Packet::Triggers>(head, items);
   request(Method::SET, Property::TRIGGERS, bytes.data(), bytes.size(),
-          typed(std::move(done)));
+          typed(std::move(done)), Patience::Motion);
 }
 
 void Link::halt(Done<Packet::HaltAck> done) {
-  request(Method::SET, Property::HALT, nullptr, 0, typed(std::move(done)));
+  request(Method::SET, Property::HALT, nullptr, 0, typed(std::move(done)),
+          Patience::Motion);
 }
 
 // ---- subscriptions ----------------------------------------------------------
@@ -249,21 +269,6 @@ void Link::hostAlive() { hostAliveNs_ = steadyNs(); }
 // The descriptor is non-blocking. A frame that cannot be written whole keeps
 // its remainder in `tail_`, and every later write flushes the tail first, so
 // frames never interleave. The receive thread drains the tail on POLLOUT.
-Link::WriteResult Link::write(Protocol::RawPacket &packet, int &error) {
-  std::scoped_lock lk(writeMtx_);
-  if (!open_)
-    return WriteResult::Closed;
-  packet.finalize();
-  if (!tx_.encode(packet.bytes(), packet.size()))
-    return WriteResult::Error;
-  const auto result = writeLocked(tx_.data(), tx_.size(), error);
-  if (result == WriteResult::Written || result == WriteResult::Queued) {
-    txBytes_ += tx_.size();
-    txPackets_++;
-  }
-  return result;
-}
-
 Link::WriteResult Link::writeLocked(const uint8_t *data, size_t size,
                                     int &error) {
   auto enqueue = [&](size_t from) {
@@ -375,6 +380,13 @@ int Link::readOutq() {
 
 static constexpr int RX_POLL_TIMEOUT_MS = 50;
 
+int Link::pollTimeoutMs(int64_t now) const {
+  const int64_t until = nextDeadlineNs_ - now;
+  if (until >= int64_t(RX_POLL_TIMEOUT_MS) * 1'000'000)
+    return RX_POLL_TIMEOUT_MS;
+  return until <= 0 ? 0 : int(until / 1'000'000) + 1;
+}
+
 void Link::discardStaleInput() {
   std::array<uint8_t, 4096> bytes;
   for (const int64_t deadline = steadyNs() + OPEN_DRAIN_NS;
@@ -400,17 +412,17 @@ void Link::rxLoop() {
 #ifdef _WIN32
     drainTail();
     const auto count =
-        SerialRead(fd_, bytes.data(), bytes.size(), RX_POLL_TIMEOUT_MS);
+        SerialRead(fd_, bytes.data(), bytes.size(), pollTimeoutMs(steadyNs()));
     if (terminating_)
       break;
-    tick();
+    tick(count <= 0);
 #else
     const bool wantOut = tailBytes_.load() > 0;
     pollfd pfd{fd_, static_cast<short>(POLLIN | (wantOut ? POLLOUT : 0)), 0};
-    const int ready = ::poll(&pfd, 1, RX_POLL_TIMEOUT_MS);
+    const int ready = ::poll(&pfd, 1, pollTimeoutMs(steadyNs()));
     if (terminating_)
       break;
-    tick();
+    tick(ready == 0 || !(pfd.revents & POLLIN));
     if (ready == 0)
       continue;
     if (ready < 0) {
@@ -448,8 +460,9 @@ void Link::rxLoop() {
 void Link::handlePacket(const Protocol::RawPacket &packet) {
   const auto header = packet.validate();
   if (header == Protocol::INVALID) {
+    rxCorrupted_++;
     WARN("Bad rx data: corrupted packet");
-    return;
+    return suspect(steadyNs());
   }
   rxPackets_++;
   const auto method = Protocol::method(header);
@@ -459,16 +472,29 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
     return handlePush(property, packet);
   Pending entry;
   bool matched = false;
+  Expired lost;
   if (sequence != 0 && (method == Method::ACK || method == Method::REJ)) {
     std::scoped_lock lk(pendingMtx_);
     if (auto it = pending_.find(sequence); it != pending_.end()) {
       entry = std::move(it->second);
       pending_.erase(it);
       matched = true;
+      if (entry.order) {
+        const int64_t now = steadyNs();
+        for (auto o = byOrder_.begin(); o != byOrder_.end() && o->first < entry.order;) {
+          const auto earlier = pending_.find(o->second);
+          o = byOrder_.erase(o);
+          expire(earlier, Failure::Lost, "reply lost: a later request was answered first",
+                 now, lost);
+        }
+        byOrder_.erase(entry.order);
+      }
     } else {
       retired_.erase(sequence);
     }
   }
+  for (auto &[earlier, response] : lost)
+    earlier.done(std::move(response));
   VERBOSE("trace rx seq=%u %s matched=%d", unsigned(sequence),
           label(method, property).c_str(), matched ? 1 : 0);
   if (!matched) {
@@ -558,9 +584,9 @@ void Link::handlePush(Property property, const Protocol::RawPacket &packet) {
   }
 }
 
-void Link::tick() {
+void Link::tick(bool idle) {
   const int64_t now = steadyNs();
-  sweep(now);
+  sweep(now, idle);
   if (!armed_)
     return;
   bool probed;
@@ -581,34 +607,74 @@ void Link::tick() {
           [this](Response &&) { keepAliveInFlight_ = false; });
 }
 
-void Link::sweep(int64_t now) {
-  if (now - lastSweepNs_ < 1'000'000'000)
+// Removes `it` from the pending and order maps into `out` and keeps its
+// sequence number out of use while a late reply may still come.
+void Link::expire(std::map<uint16_t, Pending>::iterator it, Failure failure,
+                  std::string reason, int64_t now, Expired &out) {
+  if (it == pending_.end())
     return;
-  lastSweepNs_ = now;
-  std::vector<Pending> expired;
-  {
+  if (failure == Failure::Lost)
+    lostReplies_++;
+  retired_[it->first] = now + RETIRED_TTL_NS;
+  out.emplace_back(std::move(it->second), failed(failure, std::move(reason)));
+  pending_.erase(it);
+}
+
+// A corrupted frame may have been the reply to any motion request waiting;
+// each gets a few round trips more before it counts as lost.
+void Link::suspect(int64_t now) {
+  const int64_t by =
+      now + std::max(MOTION_SUSPECT_FLOOR_NS, MOTION_SUSPECT_RTTS * rttP95Ns_.load());
+  std::scoped_lock lk(pendingMtx_);
+  for (auto &[_, entry] : pending_)
+    if (entry.patience == Patience::Motion && entry.deadlineNs > by)
+      entry.deadlineNs = by;
+  if (by < nextDeadlineNs_)
+    nextDeadlineNs_ = by;
+}
+
+// Deadlines expire only once every byte received so far has been handled, so
+// a stall of this thread never fails a request whose reply already arrived.
+void Link::sweep(int64_t now, bool idle) {
+  Expired expired;
+  if (idle && now >= nextDeadlineNs_) {
     std::scoped_lock lk(pendingMtx_);
-    for (auto it = retired_.begin(); it != retired_.end();)
-      it = now > it->second ? retired_.erase(it) : std::next(it);
+    int64_t next = INT64_MAX;
     for (auto it = pending_.begin(); it != pending_.end();) {
-      if (now - it->second.sentNs > PENDING_TTL_NS) {
-        WARN("Request seq=%u (%s) unanswered for 30 s", unsigned(it->first),
-             convert<std::string>(it->second.property).c_str());
-        retired_[it->first] = now + RETIRED_TTL_NS;
-        expired.push_back(std::move(it->second));
-        it = pending_.erase(it);
+      const auto current = it++;
+      Pending &entry = current->second;
+      if (now < entry.deadlineNs) {
+        next = std::min(next, entry.deadlineNs);
+        continue;
+      }
+      byOrder_.erase(entry.order);
+      if (entry.patience == Patience::Motion) {
+        expire(current, Failure::Lost, "reply lost: no reply within the motion deadline",
+               now, expired);
       } else {
-        ++it;
+        WARN("Request seq=%u (%s) unanswered for 30 s", unsigned(current->first),
+             convert<std::string>(entry.property).c_str());
+        expire(current, Failure::Timeout, "Request timeout (no device response)", now,
+               expired);
       }
     }
+    nextDeadlineNs_ = next;
   }
-  if (const uint64_t stale = staleReplies_; stale != staleReported_) {
-    WARN("Discarded %llu replies that no request awaits",
-         static_cast<unsigned long long>(stale - staleReported_));
-    staleReported_ = stale;
+  if (now - lastSweepNs_ >= 1'000'000'000) {
+    lastSweepNs_ = now;
+    {
+      std::scoped_lock lk(pendingMtx_);
+      for (auto it = retired_.begin(); it != retired_.end();)
+        it = now > it->second ? retired_.erase(it) : std::next(it);
+    }
+    if (const uint64_t stale = staleReplies_; stale != staleReported_) {
+      WARN("Discarded %llu replies that no request awaits",
+           static_cast<unsigned long long>(stale - staleReported_));
+      staleReported_ = stale;
+    }
   }
-  for (auto &entry : expired)
-    entry.done(failed(Failure::Timeout, "Request timeout (no device response)"));
+  for (auto &[entry, response] : expired)
+    entry.done(std::move(response));
 }
 
 void Link::hangUp(const std::string &reason) {
@@ -625,6 +691,8 @@ void Link::failAll(Failure failure, const std::string &reason) {
   {
     std::scoped_lock lk(pendingMtx_);
     abandoned.swap(pending_);
+    byOrder_.clear();
+    nextDeadlineNs_ = INT64_MAX;
   }
   for (auto &[_, entry] : abandoned)
     entry.done(failed(failure, reason));
@@ -636,6 +704,14 @@ void Link::recordRtt(double ms) {
   rttHead_ = (rttHead_ + 1) % RTT_WINDOW;
   if (rttCount_ < RTT_WINDOW)
     rttCount_++;
+  if (rttHead_ % RTT_REFRESH == 0 || rttCount_ < RTT_REFRESH) {
+    std::vector<double> window(rttRing_, rttRing_ + rttCount_);
+    const size_t at = std::min(window.size() - 1, window.size() * 95 / 100);
+    std::nth_element(window.begin(), window.begin() + at, window.end());
+    const auto p95 = int64_t(window[at] * 1e6);
+    rttP95Ns_ = p95;
+    motionDeadlineNs_ = std::clamp(MOTION_DEADLINE_RTTS * p95, MOTION_FLOOR_NS, MOTION_CAP_NS);
+  }
   if (rttBaselineP50_ > 0)
     return;
   rttFirst_.push_back(ms);
@@ -661,6 +737,9 @@ Stats Link::stats() {
   out.txQueuedBytes = tailBytes_;
   out.keepAlives = keepAlives_;
   out.staleReplies = staleReplies_;
+  out.rxCorrupted = rxCorrupted_;
+  out.lostReplies = lostReplies_;
+  out.motionDeadlineNs = motionDeadlineNs_;
   {
     std::scoped_lock lk(pendingMtx_);
     out.inFlight = static_cast<uint32_t>(pending_.size());

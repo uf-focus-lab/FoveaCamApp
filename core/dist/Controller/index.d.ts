@@ -200,17 +200,27 @@ declare module "core/Controller" {
     keepAlives: number;
     /** Replies and acknowledgements no request awaited, dropped. */
     staleReplies: number;
+    /** Frames that failed the checksum. */
+    rxCorrupted: number;
+    /** Requests failed with `lost`. */
+    lostReplies: number;
+    /** Deadline of motion-path requests (HALT, SEGMENTS, TRIGGERS). */
+    motionDeadlineMs: number;
     ackRttMs: { p50: number; p95: number; max: number; count: number; baselineP50: number };
   }
 
   /**
    * A request refused by the controller rejects with `code` (a
    * `Protocol.Status` value) and `status` (its name); the message is the
-   * controller's diagnostic. Transport failures reject with a plain Error.
+   * controller's diagnostic. Transport failures carry `failure` instead:
+   * `lost` when the reply will not come (a later request was answered first,
+   * or a motion-path request passed its deadline; whether the controller
+   * acted is unknown), `timeout` after 30 s without a reply.
    */
   export interface ControllerError extends Error {
     code?: number;
     status?: Known<StatusName>;
+    failure?: "closed" | "timeout" | "lost" | "malformed" | "queueFull" | "writeError";
   }
 
   export const Protocol: {
@@ -305,6 +315,9 @@ declare module "core/Controller" {
 
   /** Test only: a pty pair. A Device opens `path`; the test speaks the controller side on `fd`. */
   export function __serialTestPty(): { fd: number; path: string };
+
+  /** Test only: the termios flags of the tty behind `fd` (a pty master reports its slave's). */
+  export function __serialTermios(fd: number): Record<string, boolean> & { VMIN: number; VTIME: number };
 
   /** Test only: HALT, SEGMENTS and TRIGGERS through the native link from a foreign thread. */
   export function __linkSelfTest(device: Device): Promise<{

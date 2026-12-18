@@ -91,28 +91,15 @@ SerialDescriptor SerialOpen(const Napi::CallbackInfo &info) noexcept {
     ::close(fd);
     JS_THROW(Error, "Unsupported baud rate: " + std::to_string(baud), -1);
   }
+  // Raw binary line: cfmakeraw also clears IMAXBEL, which the tty default
+  // sets and which keeps the kernel off its raw input path; on input
+  // overflow it drops bytes and writes a BEL to the controller.
+  cfmakeraw(&tty);
   cfsetispeed(&tty, speed);
   cfsetospeed(&tty, speed);
-  // Configure 8N1 (8 data bits, no parity, 1 stop bit) by default
-  tty.c_cflag &= ~PARENB; // No parity
-  tty.c_cflag &= ~CSTOPB; // 1 stop bit
-  tty.c_cflag &= ~CSIZE;
-  tty.c_cflag |= CS8; // 8 data bits
-  // Disable hardware flow control
-  tty.c_cflag &= ~CRTSCTS;
-  // Enable reading and ignore modem control lines
-  tty.c_cflag |= CREAD | CLOCAL;
-  // Disable canonical mode, echo, and signal chars
-  // macOS can still consume VLNEXT (0x16) in noncanonical mode with
-  // IEXTEN inherited. Every byte of the binary COBS stream must survive.
-  tty.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHONL | ISIG | IEXTEN);
-  // Disable software flow control and special handling
-  tty.c_iflag &= ~(IXON | IXOFF | IXANY);
-  tty.c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL);
-  // Disable output processing
-  tty.c_oflag &= ~OPOST;
-  tty.c_oflag &= ~ONLCR;
-  // Set read timeout to non-blocking
+  tty.c_iflag &= ~(IXANY | IXOFF | IXON | IMAXBEL);
+  tty.c_cflag &= ~(CSTOPB | CRTSCTS | PARENB);
+  tty.c_cflag |= CS8 | CREAD | CLOCAL;
   tty.c_cc[VTIME] = 0;
   tty.c_cc[VMIN] = 0;
   // Apply settings

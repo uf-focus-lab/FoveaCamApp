@@ -317,10 +317,11 @@ const outbox: { due: number; bytes: Buffer }[] = [];
 function send(bytes: Buffer) {
   writeSync(fd, bytes);
 }
+// Replies keep request order, as on the wire; jitter only delays them.
 function reply(bytes: Buffer) {
   const delay = jitterUs > 0 ? Math.random() * jitterUs : 0;
-  if (delay < 1) return send(bytes);
-  outbox.push({ due: nowUs() + delay, bytes });
+  if (delay < 1 && !outbox.length) return send(bytes);
+  outbox.push({ due: Math.max(nowUs() + delay, outbox.at(-1)?.due ?? 0), bytes });
 }
 const ack = (p: Packet, payload: Uint8Array = Buffer.alloc(0)) => {
   lastAckUs = nowUs();
@@ -704,11 +705,7 @@ while (running) {
   lastLoop = now;
   lanes.forEach((l, i) => advance(l, i, now));
   serviceTriggers(now);
-  for (let i = outbox.length - 1; i >= 0; i--)
-    if (outbox[i].due <= now) {
-      send(outbox[i].bytes);
-      outbox.splice(i, 1);
-    }
+  while (outbox.length && outbox[0].due <= now) send(outbox.shift()!.bytes);
   if (enabled && now - lastAckUs > LEASE_US) disarm(now);
   for (;;) {
     const message = receiveMessageOnPort(port);

@@ -16,6 +16,7 @@
 #include <napi.h>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <termios.h>
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
@@ -332,9 +333,26 @@ Napi::Object decodeBindReply(Napi::Env env, const Packet::BindReply &r) {
   return out;
 }
 
+const char *failureName(Failure failure) {
+  switch (failure) {
+  case Failure::None: return "none";
+  case Failure::Rejected: return "rejected";
+  case Failure::Closed: return "closed";
+  case Failure::Timeout: return "timeout";
+  case Failure::Lost: return "lost";
+  case Failure::Malformed: return "malformed";
+  case Failure::QueueFull: return "queueFull";
+  case Failure::WriteError: return "writeError";
+  }
+  return "unknown";
+}
+
 Napi::Value errorOf(Napi::Env env, const Response &response) {
-  if (response.failure != Failure::Rejected)
-    return Napi::Error::New(env, response.reason).Value();
+  if (response.failure != Failure::Rejected) {
+    auto error = Napi::Error::New(env, response.reason).Value();
+    error.Set("failure", String::New(env, failureName(response.failure)));
+    return error;
+  }
   const auto code = static_cast<unsigned>(response.status);
   auto error = Napi::Error::New(
                    env, response.reason.empty() ? nameOf(STATUS, code)
@@ -601,6 +619,9 @@ private:
     out.Set("txQueuedBytes", Number::New(env, double(s.txQueuedBytes)));
     out.Set("keepAlives", Number::New(env, double(s.keepAlives)));
     out.Set("staleReplies", Number::New(env, double(s.staleReplies)));
+    out.Set("rxCorrupted", Number::New(env, double(s.rxCorrupted)));
+    out.Set("lostReplies", Number::New(env, double(s.lostReplies)));
+    out.Set("motionDeadlineMs", Number::New(env, double(s.motionDeadlineNs) / 1e6));
     auto rtt = Object::New(env);
     rtt.Set("p50", Number::New(env, s.ackRttMs.p50));
     rtt.Set("p95", Number::New(env, s.ackRttMs.p95));
@@ -815,6 +836,51 @@ static FN(__serialTestPty) {
 #endif
 }
 
+// Test only: the line discipline flags of the tty behind `fd`.
+static FN(__serialTermios) {
+  auto env = info.Env();
+#ifdef _WIN32
+  JS_THROW(Error, "__serialTermios is unsupported on Windows", env.Undefined());
+#else
+  termios tty{};
+  JS_ASSERT(tcgetattr(convert<int>(info[0]), &tty) == 0, Error,
+            "tcgetattr failed: " + std::string(std::strerror(errno)),
+            env.Undefined());
+  auto out = Object::New(env);
+  const auto flag = [&](const char *name, tcflag_t field, tcflag_t bit) {
+    out.Set(name, Boolean::New(env, (field & bit) != 0));
+  };
+  flag("IGNBRK", tty.c_iflag, IGNBRK);
+  flag("BRKINT", tty.c_iflag, BRKINT);
+  flag("IGNPAR", tty.c_iflag, IGNPAR);
+  flag("PARMRK", tty.c_iflag, PARMRK);
+  flag("INPCK", tty.c_iflag, INPCK);
+  flag("ISTRIP", tty.c_iflag, ISTRIP);
+  flag("INLCR", tty.c_iflag, INLCR);
+  flag("IGNCR", tty.c_iflag, IGNCR);
+  flag("ICRNL", tty.c_iflag, ICRNL);
+  flag("IXON", tty.c_iflag, IXON);
+  flag("IXOFF", tty.c_iflag, IXOFF);
+  flag("IXANY", tty.c_iflag, IXANY);
+  flag("IMAXBEL", tty.c_iflag, IMAXBEL);
+  flag("OPOST", tty.c_oflag, OPOST);
+  flag("ECHO", tty.c_lflag, ECHO);
+  flag("ECHONL", tty.c_lflag, ECHONL);
+  flag("ICANON", tty.c_lflag, ICANON);
+  flag("ISIG", tty.c_lflag, ISIG);
+  flag("IEXTEN", tty.c_lflag, IEXTEN);
+  flag("PARENB", tty.c_cflag, PARENB);
+  flag("CSTOPB", tty.c_cflag, CSTOPB);
+  flag("CRTSCTS", tty.c_cflag, CRTSCTS);
+  flag("CREAD", tty.c_cflag, CREAD);
+  flag("CLOCAL", tty.c_cflag, CLOCAL);
+  out.Set("CS8", Boolean::New(env, (tty.c_cflag & CSIZE) == CS8));
+  out.Set("VMIN", Number::New(env, tty.c_cc[VMIN]));
+  out.Set("VTIME", Number::New(env, tty.c_cc[VTIME]));
+  return out;
+#endif
+}
+
 // Test only: issues HALT, SEGMENTS and TRIGGERS through the native link from
 // a foreign thread and resolves with the three decoded results.
 static FN(__linkSelfTest) {
@@ -985,6 +1051,8 @@ void exportControllerModule(Napi::Env env, Napi::Object &exports) {
   exports.Set("Protocol", protocol);
   exports.Set("__serialTestPty",
               Function::New<__serialTestPty>(env, "__serialTestPty"));
+  exports.Set("__serialTermios",
+              Function::New<__serialTermios>(env, "__serialTermios"));
   exports.Set("__linkSelfTest",
               Function::New<__linkSelfTest>(env, "__linkSelfTest"));
 }
