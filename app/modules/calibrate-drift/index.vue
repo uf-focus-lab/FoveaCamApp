@@ -1,7 +1,7 @@
-<!-- Per-fovea drift measurement over the calibrate-drift session; mirror
-     position and limits come from the controller session. -->
+<!-- Per-fovea drift measurement over the calibrate-drift session; the pads
+     show and pin each eye's mirror angle. -->
 <script setup lang="ts">
-import { useMirrorVoltRange, usePendingWrites } from "@src/components/controller-session";
+import { usePendingWrites } from "@src/components/controller-session";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
@@ -59,10 +59,14 @@ const override = {
   L: usePidOverride<typeof calibrateDrift, Pos>(session, { stateKey: "pidOverrideL", command: "pidOverrideL" }),
   R: usePidOverride<typeof calibrateDrift, Pos>(session, { stateKey: "pidOverrideR", command: "pidOverrideR" }),
 };
-const eyePos = (role: "L" | "R") => (role === "L" ? telemetry.mirror?.left : telemetry.mirror?.right) ?? null;
+const DEG = 180 / Math.PI;
+const degrees = (p: Pos | null | undefined): Pos | null => (p ? { x: p.x * DEG, y: p.y * DEG } : null);
+const radians = (p: Pos | null): Pos | null => (p ? { x: p.x / DEG, y: p.y / DEG } : null);
+const eyePos = (role: "L" | "R") => degrees(role === "L" ? telemetry.mirror?.left : telemetry.mirror?.right);
 const pendingWrites = usePendingWrites();
-/** Differential drive range of one mirror axis (V). */
-const mirrorRange = useMirrorVoltRange();
+const FALLBACK_HALF_FIELD_RAD = 0.35;
+/** Pad half extent (°): the wide camera's half field. */
+const padLim = computed(() => (telemetry.field ?? FALLBACK_HALF_FIELD_RAD) * DEG);
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
 </script>
 
@@ -73,8 +77,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <PosView class="pad" :pos="eyePos(role)" :lim="mirrorRange"
-          :color="THEME[role]" :font-size="12" @select="(p) => (override[role].value = p)" />
+        <PosView class="pad" :pos="telemetry.field ? eyePos(role) : null" :lim="padLim" unit="°" :digits="2"
+          :color="THEME[role]" :font-size="padLim * 0.07" @select="(p) => (override[role].value = radians(p))" />
       </template>
       <template v-else>
         <div class="actions">
@@ -94,8 +98,9 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
           :min="10" :max="120" :neutral="60" :step="1" />
         <RangeSlider v-model="app_config.cal_marker_ratio" label="Center marker" unit="×" :digits="2" editable
           :min="0.2" :max="1.2" :neutral="1.0" :step="0.02" />
-        <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="0" editable
-          :min="1" :max="64" :neutral="10" :step="1" />
+        <RangeSlider v-model="state.servoGain" label="Servo gain" :digits="2" editable
+          :min="0.05" :max="1" :neutral="0.5" :step="0.05"
+          title="Fraction of the angular marker offset removed per detection" />
       </div>
     </template>
   </TripleStage>

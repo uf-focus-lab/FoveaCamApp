@@ -31,6 +31,8 @@ const props = defineProps<{
   fontSize?: number;
   color?: string;
   unit?: string;
+  /** Fraction digits of the readouts. */
+  digits?: number;
 }>();
 const head = computed<Pos>(() => props.pos ?? { x: 0, y: 0 });
 const interactive = computed(() => listening.value && props.pos !== null);
@@ -197,7 +199,7 @@ function track(e: MouseEvent) {
         dominant-baseline="central"
         fill="var(--color)"
       >
-        {{ format(head.x, unit) }}
+        {{ format(head.x, unit, digits ?? 1) }}
       </text>
       <text
         :x="head.x"
@@ -218,7 +220,7 @@ function track(e: MouseEvent) {
         fill="var(--color)"
         transform="rotate(-90)"
       >
-        {{ format(head.y, unit) }}
+        {{ format(head.y, unit, digits ?? 1) }}
       </text>
       <text
         :x="+head.y"
