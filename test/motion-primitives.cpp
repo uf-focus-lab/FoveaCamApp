@@ -466,8 +466,50 @@ static void cameras(const Rig &rig) {
          (unsigned long long)READOUT);
 }
 
+// Targets outside the range are refused before any segment; a track
+// coasting past it brakes inside it.
+static void range(const Rig &rig) {
+  LaneConfig c = rig.config(Eye::L);
+  c.limits.range_d = int16_t(5 * Protocol::Limits::D_PER_VOLT);
+  Lane lane(c);
+  lane.reset({}, T0, 0);
+  EXPECT(lane.drawable({Target::volts({6, 0})}) == Fault::Range);
+  EXPECT(lane.drawable({Target::volts({0, -5.2})}) == Fault::Range);
+  EXPECT(lane.drawable({Target::code({0, 900})}) == Fault::Range);
+  EXPECT(lane.follow({Target::volts({6, 0})}, T0) == Fault::Range);
+  EXPECT(lane.drawable({Target::volts({4.9, -4.9})}) == Fault::None);
+  EXPECT(lane.drawable({Target::angle({0.01, 0})}) == Fault::Range);
+  Track far;
+  far.id = 1;
+  far.direction = {0.01, 0};
+  far.t_ref_us = T0;
+  EXPECT(lane.drawable({Target::tracked(far)}) == Fault::Range);
+  EXPECT(lane.coast(far) == Fault::Range);
+
+  Track coasting;
+  coasting.id = 2;
+  coasting.velocity = {0.004, 0};
+  coasting.t_ref_us = T0;
+  coasting.max_age_us = 10'000'000;
+  EXPECT(lane.coast(coasting) == Fault::None);
+  EXPECT(coasting.max_age_us < 10'000'000);
+  Stream stream(lane);
+  EXPECT(lane.follow({Target::tracked(coasting)}, T0) == Fault::None);
+  for (uint64_t t = T0 + 20'000; t < T0 + 2'500'000; t += 20'000)
+    stream.run(t);
+  int peak = 0;
+  for (const Queue::Item &i : stream.queue.items)
+    for (const int16_t v : {i.s.p1x, i.s.p2x, i.s.p3x, i.s.p1y, i.s.p2y, i.s.p3y})
+      peak = std::max(peak, std::abs(int(v)));
+  EXPECT(stream.ok && peak <= c.limits.range_d);
+  EXPECT(peak > c.limits.range_d * 9 / 10);
+  printf("  range    coast cut to %.2f s, braked at %d of %d d\n", coasting.max_age_us / 1e6, peak,
+         c.limits.range_d);
+}
+
 int main() {
   const Rig rig;
+  range(rig);
   hold(rig);
   jump(rig);
   dwell(rig);

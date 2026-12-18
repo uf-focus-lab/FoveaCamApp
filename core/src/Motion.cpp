@@ -360,8 +360,8 @@ std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const Ey
 
 // `{ records: [L, R], blendPeriods? }`, as the controller runs them: the
 // baseline filter setting, or the lifted one both mirrors share (the lower
-// record setting, capped), and in the lifted profile each record's range and
-// slew below the baseline limits.
+// record setting, capped); each record's voltage limit caps the range in both
+// profiles, its slew the lifted profile's.
 void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
   namespace L = Protocol::Limits;
   const auto o = object(value, "mirror");
@@ -380,10 +380,11 @@ void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
       c.plants[p][e][0] = Mirror::plant(m[e], m[e].x, settings[p]);
       c.plants[p][e][1] = Mirror::plant(m[e], m[e].y, settings[p]);
     }
-    Limits &l = c.limits[size_t(Profile::Lifted)][e];
     const float range = m[e].voltage_limit * L::D_PER_VOLT;
-    if (range < l.range_d)
-      l.range_d = int16_t(range);
+    for (auto &profile : c.limits)
+      if (range < profile[e].range_d)
+        profile[e].range_d = int16_t(range);
+    Limits &l = c.limits[size_t(Profile::Lifted)][e];
     const float slew = m[e].slew_volts_per_ms * L::D_PER_VOLT;
     if (slew < l.slew_d_per_ms)
       l.slew_d_per_ms = uint32_t(slew);
@@ -406,14 +407,21 @@ const char *profileName(Profile p) { return p == Profile::Lifted ? "lifted" : "b
 
 // A planner refusal: a JS Error whose `code` is the kernel's fault name.
 struct Refused : std::runtime_error {
-  Fault fault;
-  Refused(const char *what, Fault f)
-      : std::runtime_error(std::string(what) + " refused: " + faultName(f)), fault(f) {}
+  Refusal refusal;
+  Refused(const char *what, Refusal r)
+      : std::runtime_error(std::string(what) + " refused: " + faultName(r.fault) +
+                           (r.lane < 0 ? "" : r.lane ? " (R)" : " (L)") +
+                           (r.index < 0 ? "" : " at visit " + std::to_string(r.index)) +
+                           (r.shortestPeriodUs ? "; fastest turns take a " +
+                                                     std::to_string(r.shortestPeriodUs) +
+                                                     " µs period"
+                                               : "")),
+        refusal(r) {}
 };
 
-void refuse(const char *what, Fault f) {
-  if (f != Fault::None)
-    throw Refused(what, f);
+void refuse(const char *what, Refusal r) {
+  if (r.fault != Fault::None)
+    throw Refused(what, r);
 }
 
 Limits limitsOf(const Napi::Value &value) {
@@ -517,8 +525,10 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   auto o = Object::New(env);
   o.Set("id", Number::New(env, r.id));
   o.Set("frameId", Number::New(env, r.frameId));
-  o.Set("status", String::New(env, r.skipped ? "Skipped" : statusName(r.status)));
-  o.Set("reason", r.skipped ? Napi::Value(String::New(env, r.reason)) : env.Null());
+  o.Set("status", String::New(env, r.skipped   ? "Skipped"
+                                    : r.unpaced ? "Unpaced"
+                                                : statusName(r.status)));
+  o.Set("reason", r.reason.empty() ? env.Null() : Napi::Value(String::New(env, r.reason)));
   o.Set("cameras", cameraNames(env, r.cameras));
   const bool visit = r.origin == ExposureRecord::Origin::Visit;
   o.Set("origin", String::New(env, visit ? "visit" : "request"));
@@ -633,6 +643,10 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     program.Set("revision", Number::New(env, double(l.revision)));
     program.Set("timing", l.timing ? Napi::Value(encodeTiming(env, *l.timing)) : env.Null());
     lo.Set("program", program);
+    auto limits = Object::New(env);
+    limits.Set("rangeVolts", Number::New(env, l.rangeVolts));
+    limits.Set("slewVoltsPerMs", Number::New(env, l.slewVoltsPerMs));
+    lo.Set("limits", limits);
     lanes.Set(e, lo);
   }
   o.Set("lanes", lanes);
@@ -640,6 +654,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(replans);
   COUNT(lateRetries);
   COUNT(skipped);
+  COUNT(unpaced);
   COUNT(underruns);
   COUNT(restarts);
   COUNT(faults);
@@ -714,7 +729,14 @@ Isolated<Napi::FunctionReference> motionConstructor;
 #define REFUSED(...)                                                           \
   catch (const Refused &r) {                                                   \
     auto error = Napi::Error::New(env, r.what());                              \
-    error.Set("code", String::New(env, faultName(r.fault)));                  \
+    error.Set("code", String::New(env, faultName(r.refusal.fault)));          \
+    error.Set("lane", r.refusal.lane < 0 ? env.Null()                         \
+                                         : String::New(env, r.refusal.lane ? "R" : "L")); \
+    error.Set("index", r.refusal.index < 0 ? env.Null()                       \
+                                           : Number::New(env, r.refusal.index)); \
+    error.Set("shortestPeriodUs", r.refusal.shortestPeriodUs                  \
+                                      ? Number::New(env, r.refusal.shortestPeriodUs) \
+                                      : env.Null());                          \
     error.ThrowAsJavaScriptException();                                        \
     return __VA_ARGS__;                                                        \
   }

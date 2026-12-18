@@ -314,10 +314,9 @@ try {
   // ---- a refused request leaves the previous motion running ----
   {
     const from = faults.length;
-    motion.follow("both", { volts: { x: 300, y: 0 } });
+    assert.throws(() => motion.follow("both", { volts: { x: 300, y: 0 } }), { code: "Range", lane: "L" });
     await sleep(300);
-    const refused = faults.slice(from).filter((f) => f.kind === "plan");
-    assert(refused.length === 2 && refused.every((f) => ["Range", "Slew"].includes(f.detail)), `refusals: ${refused.map((f) => f.detail)}`);
+    assert.deepEqual(faults.slice(from), [], "refused before the planner");
     const probe = motion.probe();
     assert(probe.lanes.every((l) => l.state === "streaming"), `still streaming: ${probe.lanes.map((l) => l.state)}`);
     const radius = [0, 25, 50].map((ms) => {

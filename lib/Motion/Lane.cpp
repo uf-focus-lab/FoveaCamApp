@@ -578,7 +578,47 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   return Fault::None;
 }
 
+bool Lane::reachable(const Target &target, double t_us) const {
+  const Reference centre{target};
+  Vec2 d = reference(centre, t_us);
+  if (model_) {
+    Vec2 c[5];
+    const Series2 y = referenceSeries(centre, t_us);
+    inverse(y, 0, c);
+    inverse(y, 1, c);
+    d = c[0];
+  }
+  return peak(d) <= config_.limits.range_d;
+}
+
+Fault Lane::reachable(const Reference &ref) const {
+  const double t = ref.target.kind == Target::Kind::Track ? double(ref.target.track.t_ref_us)
+                                                          : double(ref.phase_anchor_us);
+  return reachable(ref.target, t) ? Fault::None : Fault::Range;
+}
+
+Fault Lane::coast(Track &track) const {
+  const auto stops = [&](uint32_t age) {
+    Track t = track;
+    t.max_age_us = age;
+    return reachable(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us);
+  };
+  if (!reachable(Target::tracked(track), double(track.t_ref_us)) || !stops(0))
+    return Fault::Range;
+  if (stops(track.max_age_us))
+    return Fault::None;
+  uint32_t lo = 0, hi = track.max_age_us;
+  while (hi - lo > 100) {
+    const uint32_t mid = lo + (hi - lo) / 2;
+    (stops(mid) ? lo : hi) = mid;
+  }
+  track.max_age_us = lo;
+  return Fault::None;
+}
+
 Fault Lane::drawable(const Reference &ref) const {
+  if (const Fault f = reachable(ref); f != Fault::None)
+    return f;
   if (!shaped(ref))
     return Fault::None;
   const Limits &l = config_.limits;

@@ -209,7 +209,7 @@ declare module "core/Motion" {
     | ({ cameras: CameraName[]; pulseUs: number; afterSettleUs?: number } & Repeating)
     | ({ cameras: CameraName[]; pulseUs: number; atNs: bigint | number; afterSettleUs?: number } & Repeating);
 
-  export type ExposureStatus = "Ok" | "Late" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | string;
+  export type ExposureStatus = "Ok" | "Late" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | "Unpaced" | string;
 
   export interface ExposureSegment {
     seq: number;
@@ -251,7 +251,7 @@ declare module "core/Motion" {
     id: number;
     frameId: number;
     status: ExposureStatus;
-    /** Why a visit was skipped ("deadline"); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. */
+    /** Why a visit was skipped ("deadline") or a trigger went "Unpaced" ("readout"); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. */
     reason: string | null;
     cameras: CameraName[];
     origin: "visit" | "request";
@@ -357,11 +357,15 @@ declare module "core/Motion" {
       lagUs: Vec2;
       /** The accepted program; `revision` counts the programs the lane accepted, `timing` is the drawn scan's. */
       program: { kind: "idle" | "follow" | "scan" | "tour"; revision: number; timing: ScanTiming | null };
+      /** What the planner holds the lane to in the active profile: the protocol's, capped by the calibration's limits and the Mirror record's voltage limit (both profiles) and slew (lifted). */
+      limits: { rangeVolts: number; slewVoltsPerMs: number };
     }[];
     replans: number;
     lateRetries: number;
     /** Visits skipped past their deadline (status "Skipped" records). */
     skipped: number;
+    /** Status "Unpaced" records. */
+    unpaced: number;
     underruns: number;
     restarts: number;
     faults: number;
@@ -445,22 +449,25 @@ declare module "core/Motion" {
     setCalibration(calibration: Calibration): void;
     /** The profile the controller granted (Device.enable reply); STATE reports it too. A change replans from rest. */
     setProfile(profile: Profile): void;
-    /** Returns the update ID carried by exposure records. */
+    /** Returns the update ID carried by exposure records. A measurement whose position or coast (maxAgeUs, then the brake) leaves a following lane's range is refused through onFault (kind "plan", `detail` "Range", the visit `index` on a tour) and the previous measurement stays. */
     setTrack(id: number, track: Track): number;
     dropTrack(id: number): void;
     /**
      * Continuous setpoint until replaced; ends a tour, whose queued visit
-     * triggers past the replacement are dropped. A request the planner
-     * refuses from the lane's current motion is reported through onFault
-     * (kind "plan", `detail` the PlannerFault) and the accepted program, a
-     * tour included, goes on untouched.
+     * triggers past the replacement are dropped. Throws an Error with code
+     * "Range" and the `lane` for a target outside the lane's limits (probe
+     * lanes[].limits). A request the planner refuses from the lane's current
+     * motion is reported through onFault (kind "plan", `detail` the
+     * PlannerFault) and the accepted program, a tour included, goes on
+     * untouched.
      */
     follow(eye: Eye, target: Target): void;
-    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` when the planner refuses it from rest. Returns the timing of each requested eye's period as planned now (null for the other eye); probe() reports the one drawn. */
+    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` and its `lane` when the planner refuses it from rest; for a snake or raster also `shortestPeriodUs`, the period its fastest turns take (null when none fit). Returns the timing of each requested eye's period as planned now (null for the other eye); probe() reports the one drawn. */
     scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): { left: ScanTiming | null; right: ScanTiming | null };
     /**
      * Ordered visits; a new list replaces the unplanned tail and its queued
-     * triggers. Throws like scan for an undrawable shape. The planner plans
+     * triggers. Throws like scan, with the offending visit's `index`, for a
+     * target out of range or an undrawable shape. The planner plans
      * one round of the list from the current motion before accepting it; a
      * list it refuses is reported through onFault with the visit's `index`,
      * and the accepted program (the previous tour) goes on untouched.

@@ -61,18 +61,28 @@ try {
     const from = exposures.length;
     const fault = faults.length;
     await sleep(300);
-    m.visits([
-      { target: { volts: { x: 10, y: 0 } }, dwellUs: 2000 },
-      { target: { volts: { x: 15, y: 0 } }, dwellUs: 2000 },
-      { target: { volts: { x: 300, y: 0 } }, dwellUs: 2000 },
-    ]);
-    await sleep(300);
-    m.follow("both", { volts: { x: 300, y: 0 } });
-    await sleep(300);
+    const refusedBy = (call: () => void) => {
+      try {
+        call();
+      } catch (e) {
+        return e as Error & { code: string; index: number | null };
+      }
+      assert.fail("refused synchronously");
+    };
+    const refused = [
+      refusedBy(() =>
+        m.visits([
+          { target: { volts: { x: 10, y: 0 } }, dwellUs: 2000 },
+          { target: { volts: { x: 15, y: 0 } }, dwellUs: 2000 },
+          { target: { volts: { x: 300, y: 0 } }, dwellUs: 2000 },
+        ]),
+      ),
+      refusedBy(() => m.follow("both", { volts: { x: 300, y: 0 } })),
+    ].map((e) => ({ detail: e.code, index: e.index }));
+    await sleep(600);
     const trialUs = m.probe().planning.trialMaxUs;
-    const refused = faults.slice(fault).filter((f) => f.kind === "plan");
-    assert.equal(refused.length, 2, `refusals: ${json(refused)}`);
-    assert.equal(refused[0]!.index, 2, "the offending visit");
+    assert.deepEqual(refused, [{ detail: "Range", index: 2 }, { detail: "Range", index: null }]);
+    assert.deepEqual(faults.slice(fault).filter((f) => f.kind === "plan"), [], "refused before the planner");
     const tour = exposures.slice(from).filter((r) => r.origin === "visit");
     assert(tour.every((r) => r.status === "Ok" && (r.visitId === 7 || r.visitId === 8)), json(tour.map((r) => [r.visitId, r.status])));
     const before = exposures.slice(0, from).filter((r) => r.origin === "visit").slice(-10);

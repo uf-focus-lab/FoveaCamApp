@@ -74,6 +74,9 @@ struct StrobeConfig {
   uint32_t riseUs = 500;
   uint32_t fallUs = 2500;
   uint32_t jitterUs = 0;
+  // A trigger within readoutUs of the previous fall is ignored.
+  uint32_t readoutUs = 0;
+  uint64_t busyUntilUs = 0;
   uint8_t activeLevel = Board::STROBE_ACTIVE_LEVEL;
   uint8_t releasedLevel() const { return activeLevel == HIGH ? LOW : HIGH; }
 };
@@ -108,16 +111,18 @@ void driveIdle(unsigned cam) {
 }
 
 void scheduleStrobes(unsigned cam) {
-  const auto &cfg = strobes[cam];
+  auto &cfg = strobes[cam];
   if (!cfg.armed) return;
   const unsigned pin = Board::camera[cam].strobe.number;
   const uint64_t now = Sim::nowUs();
+  if (now < cfg.busyUntilUs) return;
   int64_t rise = int64_t(cfg.riseUs) + jitter(cfg.jitterUs);
   int64_t fall = int64_t(cfg.fallUs) + jitter(cfg.jitterUs);
   if (rise < 0) rise = 0;
   if (fall <= rise) fall = rise + 1;
   Sim::scheduleEdge(now + uint64_t(rise), pin, cfg.activeLevel);
   Sim::scheduleEdge(now + uint64_t(fall), pin, cfg.releasedLevel());
+  cfg.busyUntilUs = now + uint64_t(fall) + cfg.readoutUs;
 }
 
 void onPin(unsigned pin, uint8_t level) {
@@ -160,6 +165,12 @@ void handleControlLine(const std::string &line) {
     cfg.riseUs = rise;
     cfg.fallUs = fall;
     cfg.jitterUs = jit;
+    Sim::emit("ok %s", line.c_str());
+    return;
+  }
+  unsigned readout = 0;
+  if (std::sscanf(line.c_str(), "readout %c %u", &cam, &readout) == 2 && camIndex(cam) >= 0) {
+    strobes[camIndex(cam)].readoutUs = readout;
     Sim::emit("ok %s", line.c_str());
     return;
   }

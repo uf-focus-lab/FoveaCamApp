@@ -47,6 +47,15 @@ constexpr int PROFILES = 2;
 const char *faultName(Fault f);
 
 // What one eye looks at. A named track replaces `target` when it is applied.
+// A request the planner refuses: its fault, the lane and the visit index
+// (-1: none); for a raster, the period its fastest turns take (0: none).
+struct Refusal {
+  Fault fault = Fault::None;
+  int lane = -1;
+  int32_t index = -1;
+  uint32_t shortestPeriodUs = 0;
+};
+
 struct Aim {
   Target target = Target::code({});
   std::optional<uint32_t> track;
@@ -184,6 +193,9 @@ struct ExposureRecord {
   // A visit skipped this round, with the reason; it never reached the
   // controller.
   bool skipped = false;
+  // A Timeout of a trigger planned sooner after the camera's previous close
+  // than a camera with no readout is assumed to frame (reason "readout").
+  bool unpaced = false;
   std::string reason;
   std::string calibrationId;
   Profile profile = Profile::Baseline;
@@ -247,6 +259,8 @@ struct LaneMetrics {
   std::string program = "idle";
   uint64_t revision = 0;
   std::optional<ScanTiming> timing;
+  // The range and slew the planner holds the lane to in the active profile.
+  double rangeVolts = 0, slewVoltsPerMs = 0;
 };
 
 // From stamping "now" to sending the replacement head. Maxima since the
@@ -269,7 +283,7 @@ struct Metrics {
   LaneMetrics lanes[2];
   uint64_t replans = 0, lateRetries = 0, underruns = 0, restarts = 0,
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
-           statePackets = 0, exposures = 0, skipped = 0;
+           statePackets = 0, exposures = 0, skipped = 0, unpaced = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
   bool streaming = false, enabled = false, hostAlive = true;
@@ -314,14 +328,15 @@ public:
   // Returns the update ID carried by exposure records.
   uint64_t setTrack(uint32_t id, const TrackInput &track);
   void dropTrack(uint32_t id);
-  // `eyes` is LEFT, RIGHT or both; aim[e] is used for each eye in `eyes`.
   // Shortest time from a camera's close to its next open, per camera (C, L,
   // R). Tour triggers wait for it; a request inside it is an Overlap.
   void setReadout(const PerCamera &readoutUs);
-  // A shape the planner refuses returns its fault and changes nothing.
-  Fault follow(uint8_t eyes, const Aim (&aim)[2]);
-  Fault scan(uint8_t eyes, Program (&program)[2]);
-  Fault visits(std::vector<VisitRequest> list, bool repeat);
+  // `eyes` is LEFT, RIGHT or both; aim[e] is used for each eye in `eyes`.
+  // A target or shape the planner refuses returns its fault and changes
+  // nothing.
+  Refusal follow(uint8_t eyes, const Aim (&aim)[2]);
+  Refusal scan(uint8_t eyes, Program (&program)[2]);
+  Refusal visits(std::vector<VisitRequest> list, bool repeat);
   // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
   // Drops the request's triggers not yet frozen on the controller.
@@ -384,9 +399,11 @@ private:
   void run();
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
   // fastest turns when asked for.
-  Fault check(int e, Reference ref, std::optional<uint32_t> fastest,
-              std::optional<Program::Prepared> *prepared) const;
+  Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
+                std::optional<Program::Prepared> *prepared) const;
   Target resolve(const Aim &aim) const;
+  // The lane's refusal of a target outside its range.
+  Fault reach(int e, const Target &target) const;
 
   const Controller::Link::Ptr link_;
   const Options options_;

@@ -161,8 +161,12 @@ public:
   // Command time from which the command may leave a path whose mirror
   // window closes at `close_us`.
   uint64_t departure(uint64_t close_us) const { return close_us - lead_us_; }
-  // Fault::None when one period of `ref` keeps the command within the caps.
+  // Fault::None when one period of `ref` keeps the command within the caps
+  // and its target, a track where measured, within the range.
   Fault drawable(const Reference &ref) const;
+  // Shortens the track's coast to brake within the range; Range when the
+  // measured position or its brake alone leaves it.
+  Fault coast(Track &track) const;
   // Intended mirror position at mirror time `t_us`.
   Vec2 mirror(double t_us);
   // Command position, rate and acceleration at command time `t_us`.
@@ -193,6 +197,8 @@ private:
   };
 
   size_t active(double t_us) const;
+  bool reachable(const Target &target, double t_us) const;
+  Fault reachable(const Reference &ref) const;
   void schedule(Piece p);
   void insert(Piece p);
   void prime(size_t i);

@@ -98,16 +98,35 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - Each lane runs one program: `follow`, `scan`, or both lanes on one tour
   (`visits`). Probe `lanes[].program` gives `kind`, `revision` (programs the
   lane accepted) and, for a scan, its `timing`.
-- `scan` and `visits` check shapes from rest and throw with a `PlannerFault`
-  `code`. Afterwards the planner plans each new program on copies of the lanes
-  from where the next replan splices: a follow or scan through its landing and
-  one period, a visit list through one round. A refused program is reported
-  as a fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
+- Range: every target is checked against the lane's range before it is
+  accepted, never clamped. `follow`, `scan` and `visits` throw with a
+  `PlannerFault` `code`, the `lane` and, for visits, the offending `index`;
+  `scan` and `visits` also check shapes from rest, and a raster refusal
+  carries `shortestPeriodUs`, the period its fastest turns take. Linked
+  setpoints are refused like a follow the planner refuses (below).
+- Tracks: a measurement (`setTrack`, `linkTrack`) whose position lies out of
+  either lane's range is refused with a plan fault and the previous
+  measurement stays. Its coast (`maxAgeUs`, then the brake) is shortened so
+  the brake ends inside the range: a lane follows a track at most to the
+  range, never past it.
+- Afterwards the planner plans each new program on copies of the lanes from
+  where the next replan splices: a follow or scan through its landing and one
+  period, a visit list through one round; with a calibration pending, the
+  target and shape on the new calibration. A refused program is reported as a
+  fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
   offending visit) and the accepted program, a tour included, goes on.
   `planning.trialMaxUs` is the longest such trial.
 - A follow or scan refused at the real splice after passing its trial puts
   back the lanes from before the splice; a tour it would have replaced resumes
   from its next visit.
+- Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V, 8 V/ms), capped by
+  the calibration's `limits` and by each Mirror record's `voltageLimit` in
+  both profiles and `slewVoltsPerMs` in the lifted profile. Probe
+  `lanes[].limits` gives the active profile's `rangeVolts` and
+  `slewVoltsPerMs`.
+- A replacement is refilled to the buffer depth in doubling horizons, each
+  sent before the next is fitted, so a long refill of dense segments never
+  leaves the controller on the head alone.
 
 ### Scan timing {#motion-scan-timing}
 
@@ -138,6 +157,10 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   open. A visit's window waits until its cameras are free, so one eye's
   readout overlaps the other eye's visit. A request (`expose`) opening inside
   a camera's readout is refused with `Overlap`.
+- A camera without a readout is triggered as planned. A trigger of it that
+  times out after opening within 10 ms of the camera's previous close is
+  reported with status `Unpaced`, `reason` `"readout"`: the camera was most
+  likely still reading out. Probe `unpaced` counts them.
 - A skipped visit gives one record with status `Skipped`, `reason`
   `"deadline"`, no trigger, and `plannedOpenUs` at the boundary it would have
   used; it is reported once the replan can no longer change it. Probe

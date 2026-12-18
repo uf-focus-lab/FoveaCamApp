@@ -151,7 +151,7 @@ export async function readout(env: VisitEnv): Promise<string> {
   return `readout ${READOUT} µs: per camera spacing kept, ${overlaps} windows in the other camera's readout, R every ${(cadence / 1e3).toFixed(1)} ms`;
 }
 
-/** A follow the trial cannot check (calibration pending) refused at its splice keeps the tour. */
+/** A follow accepted on the old limits and refused at its splice on the new ones, in one planner batch, keeps the tour. */
 export async function resumeAfterRefusal(env: VisitEnv): Promise<string> {
   env.motion.visits(
     [
@@ -162,8 +162,10 @@ export async function resumeAfterRefusal(env: VisitEnv): Promise<string> {
   );
   await sleep(400);
   const fault = env.faults.length;
-  env.motion.setCalibration({ id: "resume" });
-  env.motion.follow("both", { volts: { x: 300, y: 0 } });
+  env.motion.__stall(60);
+  await sleep(20);
+  env.motion.follow("both", { volts: { x: 100, y: 0 } });
+  env.motion.setCalibration({ id: "resume", limits: { rangeD: Math.round(50 * (65535 / 400)) } });
   await sleep(300);
   const from = env.exposures.length;
   await sleep(400);
@@ -176,5 +178,6 @@ export async function resumeAfterRefusal(env: VisitEnv): Promise<string> {
   );
   const after = env.exposures.slice(from).filter((r) => r.origin === "visit");
   assert(after.length > 10 && after.every((r) => r.visitId === 9 || r.visitId === 10), json(after.map((r) => r.visitId)));
+  env.motion.setCalibration({ id: "resume" });
   return `tour kept through a follow refused at its splice (${refused.map((f) => f.detail).join(", ")}), ${after.length} visits after`;
 }

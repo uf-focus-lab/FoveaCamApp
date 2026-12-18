@@ -75,18 +75,36 @@ try {
     const from = exposures.length;
     const fault = faults.length;
     await sleep(300);
-    motion.visits([
-      { target: { volts: { x: 10, y: 0 } }, dwellUs: 2000 },
-      { target: { volts: { x: 300, y: 0 } }, dwellUs: 2000 },
-    ]);
-    await sleep(300);
-    motion.follow("both", { volts: { x: 300, y: 0 } });
-    await sleep(300);
+    const thrown = (call: () => void) => {
+      try {
+        call();
+      } catch (e) {
+        return e as Error & { code: string; lane: string | null; index: number | null };
+      }
+      assert.fail("refused synchronously");
+    };
+    const outOfRange = [
+      thrown(() =>
+        motion.visits([
+          { target: { volts: { x: 10, y: 0 } }, dwellUs: 2000 },
+          { target: { volts: { x: 300, y: 0 } }, dwellUs: 2000 },
+        ]),
+      ),
+      thrown(() => motion.follow("both", { volts: { x: 300, y: 0 } })),
+      thrown(() => motion.follow("R", { angles: { x: 0, y: -300 } })),
+    ];
+    assert.deepEqual(
+      outOfRange.map((e) => [e.code, e.lane, e.index]),
+      [
+        ["Range", "L", 1],
+        ["Range", "L", null],
+        ["Range", "R", null],
+      ],
+    );
+    await sleep(600);
     const trialUs = motion.probe().planning.trialMaxUs;
     const refused = faults.slice(fault).filter((f) => f.kind === "plan");
-    assert.equal(refused.length, 2, `refusals: ${json(refused)}`);
-    assert.equal(refused[0]!.index, 1, "the offending visit");
-    assert.equal(refused[1]!.index, null);
+    assert.equal(refused.length, 0, `refusals: ${json(refused)}`);
     const tour = exposures.slice(from).filter((r) => r.origin === "visit");
     assert(tour.every((r) => r.visitId === 7 || r.visitId === 8), "the old tour goes on");
     const before = exposures.slice(0, from).filter((r) => r.origin === "visit").slice(-10);
@@ -94,7 +112,7 @@ try {
     assert(gap <= cadence * 1.5 + 1000, `tour gap ${gap} µs across the refusals (cadence ${cadence} µs)`);
     const probe = motion.probe();
     assert(probe.lanes.every((l, e) => l.state === "streaming" && l.program.kind === "tour" && l.program.revision === revision[e]));
-    report.push(`refused edits: ${refused.map((f) => `${f.detail}@${f.index}`).join(", ")}, tour max gap ${(gap / 1e3).toFixed(1)} ms (cadence ${(cadence / 1e3).toFixed(1)} ms), trial ${trialUs.toFixed(0)} µs`);
+    report.push(`refused edits: ${outOfRange.map((e) => `${e.code}@${e.lane}${e.index ?? ""}`).join(", ")}, tour max gap ${(gap / 1e3).toFixed(1)} ms (cadence ${(cadence / 1e3).toFixed(1)} ms), trial ${trialUs.toFixed(0)} µs`);
   }
 
   // ---- scan timing as planned and as drawn ----
