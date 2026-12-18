@@ -84,7 +84,7 @@ try {
       kind: "mirror",
       schema: 1,
       subject: "R",
-      length: 112,
+      length: 124,
       id: "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
       cameraSerial: 0,
       crc32: 0x12345678,
@@ -98,7 +98,7 @@ try {
   const read = await device.store("read", body);
   assert(read.op === "read");
   assert.deepEqual([...new Uint8Array(read.bytes)], [7, 8, 9]);
-  assert.equal(read.total, 142);
+  assert.equal(read.total, 154);
   assert.deepEqual(await device.store("reload"), { op: "reload", revision: 12, digest: 0xfeedface });
 
   const enabled = await device.enable({ profile: "lifted" });
@@ -163,10 +163,15 @@ try {
   fault.writeBigUInt64LE(6_000_000n, 4);
   fault.writeUInt32LE(55, 12);
   fault.writeInt32LE(-1310, 16);
+  const logDropped = Buffer.alloc(20);
+  logDropped[0] = 8;
+  logDropped[1] = 0xff;
+  logDropped.writeUInt16LE(40, 2);
   fake.write(
     Buffer.concat([
       frame(Method.SYN, Prop.EXPOSURE, 0, exposure),
       frame(Method.SYN, Prop.FAULT, 0, fault),
+      frame(Method.SYN, Prop.FAULT, 0, logDropped),
       frame(Method.SYN, Prop.LOG, 0, Buffer.from("hello from the fake")),
       frame(Method.SYN, Prop.STATE, 0, state({ enabled: true, disarm: 0, now: 7n })),
     ]),
@@ -199,7 +204,10 @@ try {
       maxLateWriteUs: 9,
     },
   ]);
-  assert.deepEqual(faults, [{ kind: "underrun", lane: "R", count: 3, at: 6_000_000n, seq: 55, value: -1310 }]);
+  assert.deepEqual(faults, [
+    { kind: "underrun", lane: "R", count: 3, at: 6_000_000n, seq: 55, value: -1310 },
+    { kind: "logDropped", lane: null, count: 40, at: 0n, seq: 0, value: 0 },
+  ]);
   assert.deepEqual(logs, ["hello from the fake"]);
   assert.equal(states[0].now, 7n);
 

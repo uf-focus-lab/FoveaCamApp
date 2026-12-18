@@ -58,9 +58,9 @@ constexpr std::array<const char *, 19> STATUS = {
     "Range",    "Late",      "Full",      "Timeout",      "Stale",
     "Slew",     "Acceleration", "Join",   "Gap",          "Cancelled",
     "Throttled", "SafeMode", "Storage",   "Overlap"};
-constexpr std::array<const char *, 8> FAULT = {
-    "unknown",  "underrun", "lateSplice",  "refusedWrite",
-    "lateTick", "guard",    "storeRecord", "txDropped"};
+constexpr std::array<const char *, Packet::FAULT_KINDS> FAULT = {
+    "unknown",  "underrun", "lateSplice",  "refusedWrite", "lateTick",
+    "guard",    "storeRecord", "txDropped", "logDropped"};
 constexpr std::array<const char *, 7> STORE_OP = {
     "list", "read", "write", "commit", "delete", "format", "reload"};
 constexpr std::array<const char *, 4> RECORD_STATUS = {

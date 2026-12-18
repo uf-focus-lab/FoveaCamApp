@@ -121,7 +121,8 @@ declare module "core/Controller" {
     | "lateTick"
     | "guard"
     | "storeRecord"
-    | "txDropped";
+    | "txDropped"
+    | "logDropped";
 
   export interface Fault {
     kind: Known<FaultKind>;

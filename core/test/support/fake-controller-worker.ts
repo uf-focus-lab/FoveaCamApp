@@ -61,7 +61,7 @@ function storeReply(p: Packet): Buffer | null {
     entry.writeUInt16LE(1, 0);
     entry[2] = 1;
     entry[3] = 1;
-    entry.writeUInt16LE(112, 4);
+    entry.writeUInt16LE(124, 4);
     for (let i = 0; i < 16; i++) entry[6 + i] = 0xa0 + i;
     entry.writeUInt32LE(0, 22);
     entry.writeUInt32LE(0x12345678, 26);
@@ -74,7 +74,7 @@ function storeReply(p: Packet): Buffer | null {
     head.writeUInt32LE(p.payload.readUInt32LE(1), 1);
     head[5] = p.payload[5];
     head.writeUInt16LE(p.payload.readUInt16LE(6), 6);
-    head.writeUInt16LE(142, 8);
+    head.writeUInt16LE(154, 8);
     head[10] = 3;
     return Buffer.concat([head, Buffer.from([7, 8, 9])]);
   }
