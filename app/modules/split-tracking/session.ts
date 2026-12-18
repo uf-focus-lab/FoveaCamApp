@@ -21,8 +21,9 @@ import {
   defineResourceSession,
   type ResourceScope,
 } from "@orchestrator/resource-session";
-import { acquireTriple, loadMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
-import { activeController, type Controller } from "@orchestrator/controller";
+import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
+import { activeController } from "@orchestrator/controller";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
@@ -117,11 +118,7 @@ export default function splitTrackingSession(
   return defineResourceSession("split-tracking", splitTracking, (s) => {
     let triple: CalibratedTriple | null = null;
     let lease: MotionLease | null = null;
-    /** The controller the motion calibration was (or is being) loaded for. */
-    let calibratedFor: Controller | null = null;
-    let disposeCalibration: (() => void) | null = null;
-    let calibrated = false;
-    let aimedAt: Controller | null = null;
+    let calibration: LeaseCalibration | null = null;
 
     // Capture + recording over the leased triple (calibrate-extrinsic port).
     let captureHelper: CaptureHelper | null = null;
@@ -208,9 +205,7 @@ export default function splitTrackingSession(
     // re-sends both targets.
 
     function aim(eye: Eye): void {
-      const bound = motionNode().bound;
-      if (!lease || !calibrated || !bound?.connected) return;
-      aimedAt = bound;
+      if (!lease || !calibration?.ready || !motionNode().bound?.connected) return;
       try {
         lease.follow(eye, target[eye]);
       } catch (error) {
@@ -226,27 +221,6 @@ export default function splitTrackingSession(
       const side = eye === "L" ? pose?.left : pose?.right;
       const v = side?.mirror?.volts ?? side?.volts;
       if (v && triple) angle[eye] = triple.conv.V2A[eye](v);
-    }
-
-    async function calibrate(): Promise<void> {
-      const controller = activeController();
-      const t = triple;
-      if (!lease || !t || !controller || calibratedFor === controller) return;
-      disposeCalibration?.();
-      disposeCalibration = null;
-      calibratedFor = controller;
-      try {
-        const loaded = await loadMotionCalibration(t, controller, () => {
-          if (calibratedFor === controller) calibratedFor = null;
-        });
-        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
-        disposeCalibration = loaded.dispose;
-        lease.setCalibration(loaded.calibration);
-        calibrated = true;
-        for (const eye of EYES) aim(eye);
-      } catch (error) {
-        report("split-tracking", `Mirror calibration unavailable: ${(error as Error)?.message ?? error}`);
-      }
     }
 
     function refreshVolts(): void {
@@ -513,12 +487,17 @@ export default function splitTrackingSession(
 
       monitor.start("controller");
       lease = motionNode().acquire("split-tracking");
+      calibration = keepLeaseCalibrated({
+        owner: "split-tracking",
+        lease,
+        triple: t,
+        aim: () => {
+          for (const eye of EYES) aim(eye);
+        },
+      });
       scope.defer(async () => {
-        disposeCalibration?.();
-        disposeCalibration = null;
-        calibratedFor = null;
-        calibrated = false;
-        aimedAt = null;
+        calibration?.dispose();
+        calibration = null;
         const held = lease;
         lease = null;
         await held?.release();
@@ -529,7 +508,7 @@ export default function splitTrackingSession(
           if (fault.lane) reseed(fault.lane);
         }),
       );
-      void calibrate();
+      calibration.refresh();
 
       // Telemetry and retry tick: publishes the mirror volts, loads the
       // calibration for a newly active controller, re-sends the targets after
@@ -542,8 +521,7 @@ export default function splitTrackingSession(
           } else if (blocked === "no controller connected") {
             publishBlocked(null);
           }
-          void calibrate();
-          if (calibrated && motionNode().bound !== aimedAt) for (const eye of EYES) aim(eye);
+          calibration?.refresh();
           refreshVolts();
           s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } } });
         }, VOLT_TELEMETRY_INTERVAL_MS);

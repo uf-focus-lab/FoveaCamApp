@@ -11,9 +11,9 @@
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, loadMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
+import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { activeController, type Controller } from "@orchestrator/controller";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
@@ -66,9 +66,7 @@ export default function calibrateDistortionSession(
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let lease: MotionLease | null = null;
-    let calibratedFor: Controller | null = null;
-    let disposeCalibration: (() => void) | null = null;
-    let calibrated = false;
+    let calibration: LeaseCalibration | null = null;
     let centerAngle: Point2d | null = null;
 
     // Recording — the raw L/C/R sensor streams (advert-verbatim).
@@ -107,8 +105,8 @@ export default function calibrateDistortionSession(
      *  lost), once per center detection — the only place `centerAngle` changes.
      *  Angles wait for the triple's motion calibration. */
     function pushTarget(): void {
-      void calibrate();
-      if (!lease || !calibrated || !motionNode().connected) return;
+      calibration?.refresh();
+      if (!lease || !calibration?.ready || !motionNode().connected) return;
       try {
         lease.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
       } catch (error) {
@@ -117,27 +115,6 @@ export default function calibrateDistortionSession(
       const pose = lease.poseAt(hostNowNs());
       const volts = (eye: EyePose | null) => eye?.mirror?.volts ?? eye?.volts ?? ORIGIN;
       s.telemetry({ mirror: pose ? { left: volts(pose.left), right: volts(pose.right) } : null });
-    }
-
-    async function calibrate(): Promise<void> {
-      const controller = activeController();
-      const t = triple;
-      if (!lease || !t || !controller || calibratedFor === controller) return;
-      disposeCalibration?.();
-      disposeCalibration = null;
-      calibratedFor = controller;
-      try {
-        const loaded = await loadMotionCalibration(t, controller, () => {
-          if (calibratedFor === controller) calibratedFor = null;
-        });
-        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
-        disposeCalibration = loaded.dispose;
-        lease.setCalibration(loaded.calibration);
-        calibrated = true;
-        pushTarget();
-      } catch (error) {
-        report("calibrate-distortion", `Mirror calibration unavailable: ${(error as Error)?.message ?? error}`);
-      }
     }
 
     // Resource-scoped activation: cleanups drain LIFO on idle; leases release LAST.
@@ -258,16 +235,15 @@ export default function calibrateDistortionSession(
 
       // Park at origin until the first center detection retargets the mirrors.
       lease = motionNode().acquire("calibrate-distortion", { from: nodeId.detect(t.leases.C.camera.serial) });
+      calibration = keepLeaseCalibrated({ owner: "calibrate-distortion", lease, triple: t, aim: pushTarget });
       scope.defer(async () => {
-        disposeCalibration?.();
-        disposeCalibration = null;
-        calibratedFor = null;
-        calibrated = false;
+        calibration?.dispose();
+        calibration = null;
         const held = lease;
         lease = null;
         await held?.release();
       });
-      void calibrate();
+      calibration.refresh();
 
       // --- capture -----------------------------------------------------------
       // Persistent capture-center pipe (C convert; one-shot read), then the idle node.

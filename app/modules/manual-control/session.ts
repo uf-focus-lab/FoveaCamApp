@@ -11,7 +11,8 @@
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, loadMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
+import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -22,7 +23,7 @@ import {
   radians,
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
-import { activeController, type Controller } from "@orchestrator/controller";
+import { activeController } from "@orchestrator/controller";
 import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
@@ -161,51 +162,17 @@ export default function manualControlSession(
     // is sent before it lands, and the target is re-sent when the calibration
     // or the bound controller changes.
 
-    /** The controller the motion calibration was (or is being) loaded for. */
-    let calibratedFor: Controller | null = null;
-    let disposeCalibration: (() => void) | null = null;
-    let calibrated = false;
-    let aimedAt: Controller | null = null;
+    let calibration: LeaseCalibration | null = null;
 
     function aim(): void {
       const bound = motionNode().bound;
-      if (!lease || !triple || !calibrated || !bound?.connected) return;
-      aimedAt = bound;
+      if (!lease || !triple || !calibration?.ready || !bound?.connected) return;
       const A = inverseTriangulate(targetAngle, baseline, distance(), radians(shiftDeg()));
       try {
         for (const { eye, target } of eyeTargets(A, splitVolts)) lease.follow(eye, target);
       } catch (error) {
         report("manual-control", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
       }
-    }
-
-    async function calibrate(): Promise<void> {
-      const controller = activeController();
-      const t = triple;
-      if (!lease || !t || !controller || calibratedFor === controller) return;
-      disposeCalibration?.();
-      disposeCalibration = null;
-      calibratedFor = controller;
-      try {
-        const loaded = await loadMotionCalibration(t, controller, () => {
-          if (calibratedFor === controller) calibratedFor = null;
-        });
-        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
-        disposeCalibration = loaded.dispose;
-        lease.setCalibration(loaded.calibration);
-        calibrated = true;
-        aim();
-      } catch (error) {
-        report("manual-control", `Mirror calibration unavailable: ${(error as Error)?.message ?? error}`);
-      }
-    }
-
-    function releaseCalibration(): void {
-      disposeCalibration?.();
-      disposeCalibration = null;
-      calibratedFor = null;
-      calibrated = false;
-      aimedAt = null;
     }
 
     function setTargetFromPixel(px: Point2d): void {
@@ -410,7 +377,7 @@ export default function manualControlSession(
       controller: activeController,
       motion: () => lease,
       expose: exposePairs,
-      poseReady: () => calibrated,
+      poseReady: () => calibration?.ready ?? false,
       intent: () => s.state.trigger_sync,
       now,
       publish: patch => s.telemetry(patch),
@@ -653,11 +620,13 @@ export default function manualControlSession(
 
       monitor.start("controller");
       lease = motionNode().acquire("manual-control", { from: nodeId.win("manual-control", "display") });
+      calibration = keepLeaseCalibrated({ owner: "manual-control", lease, triple: t, aim });
 
       // --- teardown (LIFO — reverse of drain; spec §teardown) -----------
       // Releases the mirrors after trigger-sync and the capture drain.
       scope.defer(async () => {
-        releaseCalibration();
+        calibration?.dispose();
+        calibration = null;
         const held = lease;
         lease = null;
         await held?.release();
@@ -684,13 +653,12 @@ export default function manualControlSession(
       // for a newly bound controller, re-sends the target after a reconnect
       // and retries trigger-sync engagement.
       const ticker = setInterval(() => {
-        void calibrate();
-        if (calibrated && motionNode().bound !== aimedAt) aim();
+        calibration?.refresh();
         publishPose();
         triggerSync.tick();
       }, VOLT_TELEMETRY_INTERVAL_MS);
       scope.defer(() => clearInterval(ticker));
-      void calibrate();
+      calibration.refresh();
 
       monitor.done("controller");
       s.telemetry({ ready: true });

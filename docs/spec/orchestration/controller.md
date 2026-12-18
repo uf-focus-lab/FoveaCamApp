@@ -26,6 +26,8 @@ Source: `app/orchestrator/controller.ts`
   with the controller's `DisarmReason`.
 - `setBias(volts)` converts with the protocol's DAC limits and returns the
   applied volts. `bias` reads the last state in volts.
+- `onDisabled` fires on every acknowledged DISABLE and every autonomous disarm;
+  the calibration store writes its deferred records then.
 - `close()` is idempotent; the device sends a silent ENABLE off before closing.
 
 `activeController()` is the connected controller; only the controller session
@@ -52,7 +54,8 @@ one). The calibration-store telemetry and commands are in
 the [actuation arbiter](#actuation-arbiter).
 
 Teardown order on disconnect or unplug: unbind the motion node (DISABLE, then
-close the motion stream), clear the controller clock, close the device.
+close the motion stream), write the store's deferred records when the disable
+was acknowledged, clear the controller clock, close the device.
 `quiesceController` runs the same order for orchestrator shutdown.
 
 ## Motion node {#motion-node}
@@ -133,6 +136,18 @@ Source: `app/lib/motion-calibration.ts`, `app/orchestrator/calibration.ts`
   - Without one, the planner uses the ideal plant behind the rig's measured lag
     (`baselineMirrorLagUs`).
 - The calibration ID is the triple's static mirror hash.
+
+### Lease calibration {#lease-calibration}
+
+Source: `app/orchestrator/lease-calibration.ts`
+
+`keepLeaseCalibrated({lease, triple, aim})` keeps a triple's motion
+calibration on a session's lease: `refresh()` loads it for a newly active
+controller or after it was invalidated, and once it is on the lease calls
+`aim` for every newly bound connected controller. A new calibration re-sends
+the targets; nothing is aimed while a load is in flight. A failed load is not
+retried until the controller changes. manual-control, split-tracking and
+calibrate-distortion use it.
 
 ## Homography feeder {#homography-feeder}
 
