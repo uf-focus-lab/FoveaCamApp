@@ -186,9 +186,9 @@ async function readStore(path, fallback = null) {
 const dispose = () => {};
 const listen = () => dispose;
 const controllerTelemetry = {
-  ...controller.telemetry, connected, enabled: connected, clockCalibrated: connected, differentialVolts: 200,
-  pos: { left: { x: 23, y: -17 }, right: { x: -27, y: 11 } },
+  ...controller.telemetry, connected, enabled: connected, differentialVolts: 200,
 };
+const mirrorVolts = { left: { x: 23, y: -17 }, right: { x: -27, y: 11 } };
 
 addEventListener('message', ({ data, ports }) => {
   if (data?.kind !== 'fovea:shm:init') return;
@@ -290,8 +290,7 @@ function connectOrchestrator() {
     const setMirrorOverride = (key, eye, { value, release }) => {
       setState(key, { engaged: !release, value: release ? null : value });
       if (release) return;
-      controllerTelemetry.pos[eye] = value;
-      ch.emit(topic.telemetry('controller'), controllerTelemetry);
+      mirrorVolts[eye] = value;
       if (telemetry.mirror) {
         telemetry.mirror[eye] = value;
         updateTelemetry();
@@ -368,8 +367,7 @@ function connectOrchestrator() {
         Object.assign(telemetry.targets[index], { enabled, active: enabled, streamHz: enabled ? 30 : 0 });
         updateTelemetry();
       },
-      captureOnce: () => { telemetry.scheduler.frames++; updateCapture(captured()); return { ok: true }; },
-      previewVolts: queries => queries.map(() => ({ L: controllerTelemetry.pos.left, R: controllerTelemetry.pos.right })),
+      previewVolts: queries => queries.map(() => ({ l: mirrorVolts.left, r: mirrorVolts.right })),
       captureShot: () => updateCapture(captured()),
       getCapturePreview: ({ resource }) => payload(frameByRole[captureNames[resource]]),
       saveCapture: () => updateCapture({}),

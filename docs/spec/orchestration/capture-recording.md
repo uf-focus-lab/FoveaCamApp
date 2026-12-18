@@ -107,7 +107,8 @@ publishers, `CompressStream` /zlib outputs, derived bricks — advert-verbatim,
 byte-for-byte what the ring carries), bounded drop-oldest queues, and a free-running
 writer thread hosting the hand-rolled McapWriter.
 Nothing per-frame crosses JS in either direction — the host polls stats + per-frame
-notices on a low-rate timer and forwards extras back as native enqueues.
+notices on a low-rate timer. Notices are posted for the exposure lanes, or for every
+stream while an `onWritten` listener is attached.
 
 ### What the host owns
 
@@ -117,12 +118,11 @@ notices on a low-rate timer and forwards extras back as native enqueues.
 - The `recorder/<session>` graph row + workload meter, fed by `foldStreamStats` over
   the brick's cumulative counters (same `StreamCounters` shape, same drop
   attribution).
-- The per-frame extras round-trip (`dispatchFrame` over drained notices →
-  `appendTelemetry`).
+- The drained frame notices, fed to the [exposure join](#exposure-records) and `onWritten`.
 - The container-layout inputs (`schema.ts` constants + advert-verbatim channel
   metadata) — passed into the brick so `docs/schema` stays the single source of truth.
 
-The pure parts (`foldStreamStats`, `dispatchFrame`) stay exported and unit-tested
+The pure part (`foldStreamStats`) stays exported and unit-tested
 with fakes; the native seam is injected so vitest never loads native core. `SeqRead`
 stays exported for `capture-node.ts` (its bounded FIFO consumer still reads pipes in
 a JS worker — a legitimate SHM/JS boundary; `core/test/29-raw-pipe.ts` is canonical).
@@ -156,8 +156,7 @@ and subscribes to the motion node's exposure records for its lifetime.
 - An exposure still unmatched after 1 s, or at stop, is written with sequence
   `-1` and its trigger time as log time.
 - Eye streams are the first recorded streams named `left…` and `right…` unless
-  the caller names them; their frame notices stay on regardless of the extras
-  list.
+  the caller names them; their frame notices are always on.
 - Session metadata carries `formatVersion` (`RECORDING_FORMAT_VERSION`, now
   `"4"`) and `bindingRevision` / `bindingReassigned` (JSON; the connected
   controller's binding by default, `null` when none is known).
@@ -191,16 +190,10 @@ drop invariant is unchanged.
 
 Every native frame notice carries two clocks:
 - `logTimeNs` — the container time axis the frame was written at (the brick's steady
-  clock, shared across every channel; the telemetry doc MUST reuse it as its message
-  `logTime` so the viewer's relative-time seek domain stays single-clock — see
-  `viewer/source.ts`).
+  clock, shared across every channel, so the viewer's relative-time seek domain stays
+  single-clock — see `viewer/source.ts`).
 - `tNs` — the frame's trusted capture time (device time when stamped, else equal to
-  `logTimeNs`); the value joined against exposure records, carried in the telemetry doc's `t` field
-  (in seconds).
-
-`dispatchFrame` builds the telemetry doc `{stream, seq, t, ...extras}` and posts it
-with the owning frame's `logTimeNs`. A late/absent callback reply just means the
-frame carries no extras, never a stall.
+  `logTimeNs`); the value joined against exposure records.
 
 ### Format-agnostic socket
 
@@ -281,8 +274,7 @@ start/stop hooks) and keeps only its own semantics (fovea binding, descriptor ch
 compression routing, path policy).
 
 The recorder is an advert-verbatim socket, so the facility never interprets a pipe — the
-app's `acquire` decides which pipes to record (advert-verbatim, /zlib siblings, extras
-streams) and returns the assembled node options plus a `release` closure that unwinds
+app's `acquire` decides which pipes to record (advert-verbatim, /zlib siblings) and returns the assembled node options plus a `release` closure that unwinds
 every acquired resource in reverse (bricks-before-raw). The facility owns exactly one
 throw path: if the native recorder-node build throws after a successful acquire (worker
 spawn / broker connect), it releases via that closure and rethrows — never leaving an
@@ -300,9 +292,8 @@ app opts in with a `cameras()` accessor and a `finished` notifier instead of re-
 raw-pipe acquire + connect + error-unwind config.
 
 It reuses manual-control's raw-pipe acquire (the unpacked 16-bit container, deep
-recorder ring) + the significantBits connect injection. No `onFrame`: these
-recordings carry no per-frame extras (the app holds no controller pose bound to the frame) —
-the container is the raw sensor stream only, honest and reconstructable.
+recorder ring) + the significantBits connect injection. The container is the raw sensor
+stream only, honest and reconstructable.
 
 ## Recording-compression setting {#record-compression}
 
@@ -317,10 +308,7 @@ consumes), so the two can never drift.
 
 ## Per-frame recorder metadata {#recorder-metadata}
 
-Source: `app/orchestrator/recorder-node.ts` (`onFrame`, `extrasStreams`)
-
-The `.fovea` `telemetry` channel carries one JSON document per frame that has extras,
-`{stream, seq, t, ...extras}`, correlated to its raw frame by (stream, seq). `onFrame` supplies
-the extras; `RecordingSink.write(extra)` accepts any keys. No application supplies per-frame
-extras: mirror state travels in the [exposure records](#exposure-records). The legacy
-`volt`, `angle` and `affine` extras of pre-format-4 recordings are read by `app/src/viewer/legacy/`.
+No application writes per-frame metadata: mirror state travels in the
+[exposure records](#exposure-records). The `.fovea` `telemetry` channel of
+pre-format-4 recordings carried `{stream, seq, t, ...extras}` documents; their legacy
+`volt`, `angle` and `affine` extras are read by `app/src/viewer/legacy/`.

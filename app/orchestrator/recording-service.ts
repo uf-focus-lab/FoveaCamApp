@@ -36,8 +36,7 @@ export type RecordingTelemetryPatch = {
  *  unwind closure for every resource acquired to build them. */
 export interface RecordingAcquisition {
   /** Recorder-node options MINUS `id`/`path`/`timestamp` (the facility supplies
-   *  those). Carries the app's `streams`, `connect`, and any `onFrame`,
-   *  `extrasStreams`, `cameraMatrix`, etc. */
+   *  those). Carries the app's `streams`, `connect`, `cameraMatrix`, etc. */
   nodeOptions: Omit<RecorderNodeOptions, "id" | "path" | "timestamp">;
   /** Unwind ALL resources acquired to build `nodeOptions` — retire bricks then
    *  release raw pipes in REVERSE (last release retires + unadvertises). Called

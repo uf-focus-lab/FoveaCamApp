@@ -19,8 +19,8 @@
 //   2. Our readers ACCEPT the native file — McapIndexedReader.Initialize parses
 //      it and every message reads back with the expected channel/seq/logTime/
 //      payload (the summary, chunk index, message index + all three CRCs are
-//      internally consistent, exactly what pyfcap / the viewer decode path and
-//      app/test/recorder.test.ts rely on).
+//      internally consistent, exactly what pyfcap and the viewer decode path
+//      (app/src/viewer/source.ts) rely on).
 //   3. A native-written file the JS reader accepts, and vice-versa (cross-read).
 //
 // The subset exercised mirrors the recorder's real emission: a telemetry channel

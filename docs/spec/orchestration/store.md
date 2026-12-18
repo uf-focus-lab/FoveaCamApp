@@ -113,7 +113,7 @@ the fs write succeeded.
 
 ## Store proxy (client) {#store-proxy}
 
-Source: `app/lib/store-proxy.ts`
+Source: `app/lib/store-client.ts` (`createStoreClient`)
 
 Client-side proxy over the MAIN config-store authority, used by the orchestrator + probe
 processes via their `parentPort`. Exposes the exact `store-hub` internal API

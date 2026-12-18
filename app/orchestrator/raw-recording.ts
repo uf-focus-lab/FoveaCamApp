@@ -9,7 +9,7 @@
 // that just want the default recordable set — the full-bit-depth camera/<serial>/raw
 // stream(s), advert-verbatim. Each app opts in with a cameras() accessor + finished
 // notifier; reuses manual-control's raw-pipe acquire + significantBits inject.
-// No onFrame (no per-frame extras): the container is the raw sensor stream only.
+// The container is the raw sensor stream only.
 // spec: docs/spec/orchestration/capture-recording.md#raw-recording
 
 import {

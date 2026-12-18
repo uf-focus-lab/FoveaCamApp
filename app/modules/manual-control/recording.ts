@@ -90,8 +90,6 @@ export function createRecording(deps: RecordingDeps): RecordingController {
         nodeOptions: {
           streams,
           connect: deps.connect,
-          // No per-frame extras: only the fovea exposure lanes post notices.
-          extrasStreams: [],
         },
         release: () => {
           for (const a of [...acquisitions].reverse()) a.release();

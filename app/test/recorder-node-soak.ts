@@ -131,13 +131,6 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       STATIC.map((name) => [name, { pipeId: pipeIdFor(name) }]),
     );
 
-    // extras: L/R foveae carry a (fake) volt/H doc, center wide none.
-    const MIRROR: Record<string, "L" | "R" | null> = {
-      "left-fovea": "L",
-      center: null,
-      "right-fovea": "R",
-      [CHURNED]: "R",
-    };
     const cameraMatrix = {
       matrix: [
         [1000, 0, Ww / 2],
@@ -156,11 +149,6 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       connect,
       timestamp: new Date().toISOString(),
       cameraMatrix,
-      onFrame: (streamName, _seq, tNs) => {
-        if (!MIRROR[streamName]) return null;
-        expect(typeof tNs).toBe("bigint");
-        return { volt: { x: 1.5, y: -2.25 }, "volt.unit": "volt", H: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
-      },
     });
 
     // --- soak with churn --------------------------------------------------
@@ -270,7 +258,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
     expect(JSON.parse(cam.get("distortion")!)).toEqual(cameraMatrix.distortion);
     expect(cam.get("model")).toBe("pinhole");
 
-    // channels: static frames + churned frame + 2 descriptor + 1 telemetry
+    // channels: static frames + churned frame + 2 descriptor
     const channels = [...reader.channelsById.values()];
     const byTopic = new Map(channels.map((c) => [c.topic, c]));
     for (const name of [...STATIC, CHURNED]) {
@@ -288,13 +276,11 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       expect(md.get("significantBits")).toBe(String(SIG_BITS));
       expect(md.get("stride")).toBe(String(stride)); // advert's own number
     }
-    expect(byTopic.has("telemetry")).toBe(true);
     expect(byTopic.has("fovea/track-1")).toBe(true);
     expect(byTopic.has("fovea/track-2")).toBe(true);
 
     // Walk every message once (readMessages yields in logTime order).
     const perChannelSeqs = new Map<string, number[]>();
-    const telemetryDocs: Array<{ stream: string; seq: number; t: number }> = [];
     const descriptorDocs = new Map<string, Array<Record<string, unknown>>>();
     const idToTopic = new Map(channels.map((c) => [c.id, c.topic]));
     let prevLogTime = -1n;
@@ -307,10 +293,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       if (minLogTime === null || msg.logTime < minLogTime) minLogTime = msg.logTime;
       if (maxLogTime === null || msg.logTime > maxLogTime) maxLogTime = msg.logTime;
       const topic = idToTopic.get(msg.channelId)!;
-      if (topic === "telemetry") {
-        const doc = JSON.parse(new TextDecoder().decode(msg.data));
-        telemetryDocs.push({ stream: doc.stream, seq: doc.seq, t: doc.t });
-      } else if (topic.startsWith("fovea/")) {
+      if (topic.startsWith("fovea/")) {
         const doc = JSON.parse(new TextDecoder().decode(msg.data));
         const arr = descriptorDocs.get(topic) ?? [];
         arr.push(doc);
@@ -370,14 +353,6 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       }
     }
 
-    // telemetry docs correlate stream+seq with a real frame sequence
-    for (const doc of telemetryDocs) {
-      expect(MIRROR[doc.stream]).toBeTruthy(); // only L/R + churned produce extras
-      expect(perChannelSeqs.get(doc.stream)!).toContain(doc.seq);
-      expect(Number.isFinite(doc.t)).toBe(true);
-    }
-    // center never carries extras
-    expect(telemetryDocs.some((d) => d.stream === "center")).toBe(false);
 
     expect(Number(finalize.bytes)).toBeGreaterThan(0);
     expect(fileBytes).toBeGreaterThan(0);
@@ -391,7 +366,6 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
             fileMB: Number((fileBytes / 1e6).toFixed(2)),
             messageCount: finalize.messageCount,
             chunkCount: finalize.chunkCount,
-            telemetryDocs: telemetryDocs.length,
             descriptorPosts,
             channels: report,
           },

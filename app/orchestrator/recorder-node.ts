@@ -8,7 +8,7 @@
 // The brick owns the whole C++ write path (producer-seam taps, drop-oldest queues,
 // a writer thread hosting McapWriter); the host only connects pipes, registers the
 // graph row + meter, and polls stats + frame notices on a low-rate timer.
-// Pure parts (stats fold, extras dispatch) are exported + unit-tested; the native
+// The stats fold is exported + unit-tested; the native
 // seam is injected so vitest never loads core.
 // spec: docs/spec/orchestration/capture-recording.md#recorder-node
 
@@ -170,78 +170,16 @@ export function foldStreamStats(
   return out;
 }
 
-// Pure: per-frame metadata dispatch (extras correlation).
-
-/** The session's per-frame handler: given a NEW frame's stream + seq + TRUSTED
- *  capture time (`tNs`, ns — device time when the source stamps it, else the
- *  container axis clock), return per-frame extras to ride the telemetry
- *  channel, or null.
- *  NEVER blocks the frame write (the host invokes it AFTER the frame message
- *  was already written natively). */
-export type OnRecordedFrame = (
-  stream: string,
-  seq: number,
-  tNs: bigint,
-) => Record<string, unknown> | null | undefined;
-
 /** A native "new frame" notice. Two clocks travel together:
  *  - `logTimeNs` — the container time AXIS the frame was written at (the
- *    brick's steady clock, shared across every channel; the telemetry doc
- *    MUST reuse it as its message `logTime` so the viewer's relative-time seek
- *    domain stays single-clock — see viewer/source.ts).
+ *    brick's steady clock, shared across every channel).
  *  - `tNs` — the frame's TRUSTED capture time (device time when stamped, else
- *    equal to `logTimeNs`), carried in the telemetry doc's `t` field. */
+ *    equal to `logTimeNs`), the value joined against exposure records. */
 export interface FrameNotice {
   stream: string;
   seq: number;
   logTimeNs: bigint;
   tNs: bigint;
-}
-
-/** The extras message posted back (telemetry doc correlated by stream+seq).
- *  `logTimeNs` is the OWNING frame's container axis time — the telemetry
- *  message reuses it so telemetry and frames stay co-clocked (the trusted `tNs`
- *  lives in the doc `payload`, not on the message logTime). */
-export interface ExtrasMessage {
-  type: "extras";
-  stream: string;
-  seq: number;
-  logTimeNs: bigint;
-  payload: string;
-}
-
-/**
- * Invoke the per-frame callback for one frame and, if it returns extras, build
- * the telemetry doc (`{stream, seq, t, ...extras}`, `t` = the TRUSTED capture
- * time in SECONDS — the `telemetry` channel shape) and post it
- * with the OWNING frame's `logTimeNs` (so the telemetry message logs on the
- * same container axis as its frame). Returns the message posted (or null when
- * there are no extras / no callback). Pure over the injected callback + post
- * fn — a late/absent reply just means the frame carries no extras, never a
- * stall.
- */
-export function dispatchFrame(
-  onFrame: OnRecordedFrame | undefined,
-  post: (m: ExtrasMessage) => void,
-  notice: FrameNotice,
-): ExtrasMessage | null {
-  const extras = onFrame?.(notice.stream, notice.seq, notice.tNs);
-  if (!extras || Object.keys(extras).length === 0) return null;
-  const payload = JSON.stringify({
-    stream: notice.stream,
-    seq: notice.seq,
-    t: Number(notice.tNs) / 1e9,
-    ...extras,
-  });
-  const message: ExtrasMessage = {
-    type: "extras",
-    stream: notice.stream,
-    seq: notice.seq,
-    logTimeNs: notice.logTimeNs,
-    payload,
-  };
-  post(message);
-  return message;
 }
 
 // Native seam — the `core.Recorder.*` surface the host drives, injected so vitest
@@ -289,13 +227,12 @@ export interface RecorderNative {
     name: string,
     pipeId: string,
     metadata: Record<string, string>,
-    wantsExtras: boolean,
+    notices: boolean,
   ): void;
   removeStream(handle: number, name: string): void;
   addDataStream(handle: number, name: string): void;
   removeDataStream(handle: number, name: string): void;
   postData(handle: number, name: string, payloadJson: string): void;
-  appendTelemetry(handle: number, seq: number, logTimeNs: bigint, payloadJson: string): void;
   appendExternalTelemetry?(handle: number, payloadJson: string): boolean;
   takeNotices(handle: number): FrameNotice[];
   stats(handle: number): Record<string, StreamCounters>;
@@ -396,17 +333,11 @@ export interface RecorderNodeOptions {
    *  record. Values are JSON-encoded into the MCAP string→string metadata map
    *  by the host (nested arrays/numbers survive). Omit ⇒ no record. */
   cameraMatrix?: Record<string, unknown>;
-  /** Per-frame extras callback (optional). */
-  onFrame?: OnRecordedFrame;
   /** Post-write identity notices, including the final native drain. Consumers
    *  reconcile these best-effort notices with the final per-stream counts. */
   onWritten?: (notice: FrameNotice) => void;
   /** A trigger already logged at cutoff may still be reading out on a camera. */
   awaitingReadout?: () => boolean;
-  /** The streams `onFrame` can actually return extras for. The brick
-   *  produces a per-frame notice (and the host invokes `onFrame`) ONLY for
-   *  these. Omit ⇒ every stream posts notices (backward-compatible). */
-  extrasStreams?: string[];
   /** A write failure stopped the recording (disk full, IO error); the brick
    *  admits nothing further. Called once, from the poll. */
   onFailed?: (reason: string) => void;
@@ -532,8 +463,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     streams,
     connect,
     timestamp,
-    onFrame,
-    extrasStreams,
     externalTelemetry,
     chunkBytes = DEFAULT_CHUNK_BYTES,
     maxQueuedFrames = DEFAULT_MAX_QUEUED_FRAMES,
@@ -547,9 +476,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const binding = options.binding !== undefined ? options.binding : currentBinding();
   const exposureStreamNames = options.exposures?.streams ?? exposureStreams(Object.keys(streams));
   const exposureLanes = new Set(Object.values(exposureStreamNames));
-  // Default (no list): every stream posts notices.
-  const wantsExtras = (name: string): boolean =>
-    extrasStreams === undefined || extrasStreams.includes(name) || exposureLanes.has(name);
+  const postsNotices = (name: string): boolean => options.onWritten !== undefined || exposureLanes.has(name);
 
   const filePath = recordingFilePath(path);
 
@@ -647,7 +574,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   // Tap every initial stream (advert-verbatim metadata).
   try {
     for (const { name, pipeId, conn } of initial)
-      native.addStream(handle, name, pipeId, channelMetadata(conn.spec), wantsExtras(name));
+      native.addStream(handle, name, pipeId, channelMetadata(conn.spec), postsNotices(name));
   } catch (err) {
     try {
       native.abort(handle);
@@ -732,19 +659,12 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const pollOnce = (): void => {
     checkFailure();
     uiStats = foldStreamStats(meter, folds, native.stats(handle));
-    // Drain the brick's frame notices and, when the session callback returns
-    // extras, ride them back on the telemetry channel (correlated by
-    // stream+seq, co-clocked via the owning frame's logTimeNs). The frame is
-    // ALREADY written natively; this never blocks it.
+    // The frames are already written natively; their notices only feed the
+    // exposure join and `onWritten`.
     const now = hostNowNs();
     for (const notice of native.takeNotices(handle)) {
       options.onWritten?.(notice);
       join.addFrame(notice, now);
-      dispatchFrame(
-        onFrame,
-        (m) => native.appendTelemetry(handle, m.seq, m.logTimeNs, m.payload),
-        notice,
-      );
     }
     join.flush(now);
   };
@@ -791,7 +711,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       connections.set(name, conn);
       edges.push(frameEdge(opts.pipeId, name, conn));
       try {
-        native.addStream(handle, name, opts.pipeId, channelMetadata(conn.spec), wantsExtras(name));
+        native.addStream(handle, name, opts.pipeId, channelMetadata(conn.spec), postsNotices(name));
       } catch (err) {
         releaseStream(name);
         throw err;
@@ -845,7 +765,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
         truncated: true,
       };
       // Native finalize detaches the camera taps. Poll in-flight readouts
-      // here while the writer can still admit their frames and extras.
+      // here while the writer can still admit their frames and exposures.
       try {
         pollOnce();
         const deadline = performance.now() + 100;
@@ -914,7 +834,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       // frame the finalize drain wrote.
       try {
         uiStats = foldStreamStats(meter, folds, native.stats(handle));
-        // Extras are sealed at finalize. These last identities may still be
+        // The container is sealed at finalize. These last identities may still be
         // used by a separate sidecar until the native handle is destroyed.
         if (options.onWritten && !stats.truncated)
           for (const notice of native.takeNotices(handle)) options.onWritten(notice);

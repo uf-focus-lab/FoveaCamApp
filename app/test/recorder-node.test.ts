@@ -10,9 +10,8 @@
 // core/test/40-recorder-brick.ts). Covered here:
 //  - `foldStreamStats` — brick cumulative counters → meter DELTAS + UI stats
 //    (the counter shape is identical);
-//  - `dispatchFrame` — extras correlation onto the telemetry doc;
 //  - `channelMetadata` — advert → VERBATIM channel metadata;
-//  - the host lifecycle: connect ordering, schema-constant plumbing, extras
+//  - the host lifecycle: connect ordering, schema-constant plumbing, notice
 //    gating, churn (add/remove stream + data channels), finalize mapping, the
 //    deadline abort, and the build-failure unwind.
 
@@ -20,13 +19,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { InstanceTelemetryClient } from "../lib/telemetry/instance.js";
 import {
   foldStreamStats,
-  dispatchFrame,
   channelMetadata,
   createRecorderNode,
   RecorderFinalizedError,
   type StreamFold,
   type StreamCounters,
-  type ExtrasMessage,
   type FrameNotice,
   type RecorderNative,
   type NativeFinalizeResult,
@@ -116,44 +113,6 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
   });
 });
 
-describe("dispatchFrame (extras correlation)", () => {
-  it("builds a stream+seq-correlated telemetry doc and posts it", () => {
-    const posts: ExtrasMessage[] = [];
-    // The trusted capture time (tNs) rides the doc's `t`; the message logs on
-    // the OWNING frame's container axis (logTimeNs), which differs when the
-    // source stamps device time — telemetry must stay co-clocked with frames.
-    const msg = dispatchFrame(
-      (stream, seq, tNs) =>
-        stream === "left-fovea"
-          ? { volt: { x: 1, y: 2 }, "volt.unit": "volt", seenTNs: String(tNs) }
-          : null,
-      (m) => posts.push(m),
-      { stream: "left-fovea", seq: 7, logTimeNs: 900_000_000n, tNs: 1_500_000_000n },
-    );
-    expect(msg).not.toBeNull();
-    expect(msg!.logTimeNs).toBe(900_000_000n); // message logs on the frame axis
-    expect(posts).toHaveLength(1);
-    const payload = JSON.parse(msg!.payload);
-    expect(payload).toMatchObject({
-      stream: "left-fovea",
-      seq: 7,
-      t: 1.5, // trusted capture time, ns → seconds (NOT the axis time)
-      seenTNs: "1500000000", // callback received the trusted device time
-      volt: { x: 1, y: 2 },
-      "volt.unit": "volt",
-    });
-  });
-
-  it("posts nothing when the callback returns null or empty extras", () => {
-    const posts: unknown[] = [];
-    const notice = { stream: "center", seq: 0, logTimeNs: 0n, tNs: 0n };
-    expect(dispatchFrame(() => null, (m) => posts.push(m), notice)).toBeNull();
-    expect(dispatchFrame(() => ({}), (m) => posts.push(m), notice)).toBeNull();
-    expect(dispatchFrame(undefined, (m) => posts.push(m), notice)).toBeNull();
-    expect(posts).toHaveLength(0);
-  });
-});
-
 describe("channelMetadata (advert → VERBATIM channel metadata)", () => {
   it("copies opaque pixelFormat / stride / significantBits verbatim", () => {
     const meta = channelMetadata({
@@ -221,7 +180,6 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
     createOpts: null as CreateOpts | null,
     notices: opts.notices ?? [],
     stats: opts.stats ?? {},
-    telemetry: [] as Array<{ seq: number; logTimeNs: bigint; payload: string }>,
     aborted: false,
     destroyed: false,
     failure: null as string | null,
@@ -246,9 +204,6 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
     addDataStream: record("addDataStream") as RecorderNative["addDataStream"],
     removeDataStream: record("removeDataStream") as RecorderNative["removeDataStream"],
     postData: record("postData") as RecorderNative["postData"],
-    appendTelemetry(_h, seq, logTimeNs, payload) {
-      state.telemetry.push({ seq, logTimeNs, payload });
-    },
     takeNotices() {
       const out = state.notices;
       state.notices = [];
@@ -388,7 +343,7 @@ describe("createRecorderNode (thin native driver)", () => {
     });
   });
 
-  it("gates per-frame extras to extrasStreams only (center opted out)", () => {
+  it("posts notices only for the exposure lanes", () => {
     const { native, state } = fakeNative();
     createRecorderNode({
       id: "recorder/gating",
@@ -400,7 +355,6 @@ describe("createRecorderNode (thin native driver)", () => {
       },
       connect: fakeConn([]),
       timestamp: "t",
-      extrasStreams: ["left-fovea", "right-fovea"],
       native,
     });
     const byName = Object.fromEntries(
@@ -409,14 +363,15 @@ describe("createRecorderNode (thin native driver)", () => {
     expect(byName).toEqual({ "left-fovea": true, center: false, "right-fovea": true });
   });
 
-  it("posts notices for every stream when extrasStreams is omitted (back-compat)", () => {
+  it("posts notices for every stream when onWritten listens", () => {
     const { native, state } = fakeNative();
     createRecorderNode({
-      id: "recorder/gating-default",
-      path: "/tmp/rec-gating-default",
+      id: "recorder/gating-written",
+      path: "/tmp/rec-gating-written",
       streams: { a: { pipeId: "pipe/a" }, b: { pipeId: "pipe/b" } },
       connect: fakeConn([]),
       timestamp: "t",
+      onWritten: () => {},
       native,
     });
     expect(state.of("addStream").every((c) => c.args[4] === true)).toBe(true);
@@ -580,14 +535,14 @@ describe("createRecorderNode dynamic streams + data channels", () => {
   });
 });
 
-describe("createRecorderNode stop() + extras round-trip", () => {
-  it("forwards final frame identities after extras have been sealed", async () => {
+describe("createRecorderNode stop()", () => {
+  it("forwards the final frame identities after finalize", async () => {
     const { native, state } = fakeNative();
     const received: FrameNotice[] = [];
     const node = createRecorderNode({
       id: "recorder/final-notice", path: "/tmp/rec-final", timestamp: "t", native,
       streams: { left: { pipeId: "pipe/l" } }, connect: fakeConn([]),
-      onFrame: () => ({ example: 1 }), onWritten: n => received.push(n),
+      onWritten: n => received.push(n),
     });
     const stopping = node.stop();
     const last = { stream: "left", seq: 0, tNs: 100n, logTimeNs: 101n };
@@ -595,7 +550,6 @@ describe("createRecorderNode stop() + extras round-trip", () => {
     state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 500 });
     await stopping;
     expect(received).toEqual([last]);
-    expect(state.telemetry).toEqual([]);
   });
 
   it("finalizes, maps native stats to FinalizeStats, destroys, releases pipes AFTER", async () => {
@@ -714,37 +668,6 @@ describe("createRecorderNode stop() + extras round-trip", () => {
     }
   });
 
-  it("drains notices at stop(): extras ride back via appendTelemetry, co-clocked", async () => {
-    const { native, state } = fakeNative({
-      notices: [
-        { stream: "left", seq: 5, logTimeNs: 111n, tNs: 2_000_000_000n },
-        { stream: "center", seq: 6, logTimeNs: 112n, tNs: 112n },
-      ],
-    });
-    const node = createRecorderNode({
-      id: "recorder/extras",
-      path: "/tmp/rec-extras",
-      streams: { left: { pipeId: "pipe/L" }, center: { pipeId: "pipe/C" } },
-      connect: fakeConn([]),
-      timestamp: "t",
-      onFrame: (stream, seq) => (stream === "left" ? { volt: { x: seq, y: 0 } } : null),
-      native,
-    });
-    const stopping = node.stop(); // the final pre-finalize drain dispatches
-    state.finalize({ messageCount: 0n, chunkCount: 0, bytes: 0 });
-    await stopping;
-    expect(state.telemetry).toHaveLength(1); // center returned null → no doc
-    const doc = state.telemetry[0]!;
-    expect(doc.seq).toBe(5);
-    expect(doc.logTimeNs).toBe(111n); // the OWNING frame's container axis time
-    expect(JSON.parse(doc.payload)).toMatchObject({
-      stream: "left",
-      seq: 5,
-      t: 2, // trusted capture time in seconds
-      volt: { x: 5, y: 0 },
-    });
-  });
-
   it("keeps the camera tap connected until an outstanding readout is written", async () => {
     vi.useFakeTimers();
     try {
@@ -854,7 +777,6 @@ describe("createRecorderNode exposure records", () => {
     const node = createRecorderNode({
       id: "recorder/exposures", path: "/tmp/rec-exposures",
       streams: { "left-raw": { pipeId: "pipe/L" }, center: { pipeId: "pipe/C" } },
-      extrasStreams: ["center"],
       connect: fakeConn([]), timestamp: "t", native,
       exposures: { source: exposures },
     });

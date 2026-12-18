@@ -158,11 +158,6 @@ in the app shares that green.
 ### Series / categorical palettes (multiple, unrelated)
 - `ViewerWindow.vue:112`: `#00aaff, #ffb000, #36d16f, #ff5b8a, …`
 - `multi-fovea/index.vue:45`: `#ffb000, …`
-- `@lib/swatch.ts`: `rainbow(brightness)` HSL generator (`light_rainbow`/`dark_rainbow`)
-
-> **Code-adjacent bug spotted (report only, read-only):** `app/lib/swatch.ts:24` —
-> `` `hsl(270, 100${bri}%` `` is malformed (missing `%,` and closing paren; interpolates
-> brightness into the wrong slot). The 7th rainbow swatch is a broken color string.
 
 ---
 
@@ -363,6 +358,3 @@ recognizable "error" identity.
 12. `StreamView.vue:258-274` carries `.no-stream` / `.stream-info` / `.no-stream-text` CSS
     for markup that lives in `FrameView` under **different** class names (`.no-frame`), so
     both the StreamView copy and the FrameView original are partly dead/duplicated.
-
-**Code-adjacent bug (report only):**
-13. `app/lib/swatch.ts:24` malformed `hsl()` string (§2).

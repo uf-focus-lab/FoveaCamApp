@@ -67,7 +67,7 @@ void exportRecorderNamespace(Napi::Env env, Napi::Object &exports);
 // Native crash-site tracing (teardown-hardening Task 3): std::set_terminate +
 // SIGABRT/SIGSEGV/SIGBUS handlers that print a symbolicatable backtrace before
 // re-raising (exit-code semantics preserved -> janitor still parks hardware).
-// Called once at orchestrator boot. Defined in core/lib/CrashHandler.cpp.
+// Called once at orchestrator boot. Defined in core/lib/utils/CrashHandler.cpp.
 Napi::Value installCrashHandler(const Napi::CallbackInfo &info);
 
 using namespace Napi;

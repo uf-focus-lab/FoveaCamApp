@@ -5,14 +5,11 @@
 // -------------------------------------------------------
 //
 // native-recorder: a HAND-ROLLED C++ MCAP writer emitting EXACTLY the subset
-// the JS recorder path (`@mcap/core` driven from app/orchestrator/recorder/*)
-// emits. The on-disk layout is byte-for-byte compatible with @mcap/core's
-// default options
+// `@mcap/core` writes with its default options
 // (useChunks/useStatistics/useSummaryOffsets/repeatSchemas/repeat-
 // Channels/useMessageIndex/useChunkIndex/useMetadataIndex all true, chunk
-// compression ""), so the existing readers (viewer decode path, pyfcap,
-// app/test/recorder.test.ts container-contract suite) accept a native-written
-// file identically. Conformance is pinned by core/test/39-mcap-writer.ts, which
+// compression ""), byte-for-byte, so the readers (the viewer decode path in
+// app/src/viewer/source.ts, pyfcap) accept a native-written file identically. Conformance is pinned by core/test/39-mcap-writer.ts, which
 // drives this writer AND @mcap/core with identical inputs and byte-compares.
 //
 // WHY hand-rolled: the JS recorder made two full copies per
