@@ -291,6 +291,10 @@ function patternPlan() {
   return { plan, add };
 }
 
+/** Fraction of a PWM period between successive clock holds: the golden
+ *  ratio spreads their phases evenly whatever the controller's cadence. */
+const CLOCK_PHASE_STEP = (Math.sqrt(5) - 1) / 2;
+
 /** Held exposures either side of each aim for the image scale and the
  *  static dot, and held half-period flashes for the pulse clock. */
 export function patternProbeVisits(settings: LiveSettings, center: Record<LiveEye, Pt>, probeV: Record<LiveEye, number>,
@@ -300,7 +304,9 @@ export function patternProbeVisits(settings: LiveSettings, center: Record<LiveEy
     const at = (dx: number) => ({ volts: { x: center[eye].x + dx, y: center[eye].y } });
     add(eye, "low", settleUs[eye], { target: at(-probeV[eye]), dwellUs: heldExposureUs(settings.hz) });
     add(eye, "high", settleUs[eye], { target: at(probeV[eye]), dwellUs: heldExposureUs(settings.hz) });
-    for (let k = 0; k < 8; k++) add(eye, "clock", settleUs[eye], { target: at(0), dwellUs: Math.round(0.5e6 / settings.hz) });
+    for (let k = 0; k < 8; k++)
+      add(eye, "clock", settleUs[eye] + Math.round((k * CLOCK_PHASE_STEP % 1) * 1e6 / settings.hz),
+        { target: at(0), dwellUs: Math.round(0.5e6 / settings.hz) });
   }
   return plan;
 }
