@@ -17,10 +17,9 @@ export type Volt = { x: number; y: number };
 /** Provenance of a recorded frame's `volt` in legacy recordings:
  *  - `"fin-averaged"` — the exposure-averaged voltage from the capture reply;
  *  - `"history-interpolated"` — the commanded voltage at the frame's capture
- *    time, interpolated from the host's actuation history;
- *  - `"live-snapshot"` — a controller reading taken at frame arrival.
+ *    time, interpolated from the host's actuation history.
  *  Format-4 recordings carry exposure records instead. */
-export type VoltSource = "fin-averaged" | "history-interpolated" | "live-snapshot";
+export type VoltSource = "fin-averaged" | "history-interpolated";
 
 /** Blessed keys of a recorded frame's per-frame telemetry extras (the payload
  *  of the `.fovea` `telemetry` channel doc, beyond `{stream, seq, t}`). All
@@ -32,7 +31,7 @@ export interface RecordedFrameExtras {
    *  to the camera frame host-side via the FIN `t_exposure`/timestamp pairing. */
   frame_id?: number;
   /** This stream's mirror voltage. When `volt.source === "fin-averaged"` it is
-   *  the exposure-averaged value; otherwise a live at-arrival snapshot. */
+   *  the exposure-averaged value; otherwise interpolated from history. */
   volt?: Volt;
   "volt.unit"?: "volt";
   /** Where `volt` came from — see {@link VoltSource}. */

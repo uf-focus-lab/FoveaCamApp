@@ -4,7 +4,7 @@
 > NODE — one worker: FIFO pipe consume + MCAP encode/write) +
 > `app/orchestrator/capture-node.ts` (its capture sibling),
 > `app/orchestrator/recorder/*` (the container/writer contract surface),
-> `app/modules/manual-control/recording.ts` (streams map + extras callback),
+> `app/modules/manual-control/recording.ts` (streams map),
 > `app/modules/multi-fovea/recording.ts`, `app/orchestrator/raw-pipe.ts`,
 > `app/orchestrator/compress-pipe.ts`, `app/src/viewer/decode.ts`, the
 > STANDALONE viewer: `app/src/viewer/*` (worker + protocol + source/player/
@@ -22,16 +22,13 @@ accept both `.fcap` and `.fovea`. The container holds channels per recorded
 stream,
 schemas pinned by the writer (the schema contract is the compatibility
 promise for offline consumers — change it deliberately or not at all).
-Per-frame metadata binds each fovea frame to its **voltage provenance**:
+Each exposed frame is bound to its mirror pose by the motion node's exposure
+record (channel `motion/exposures`): strobe times, control points and intended
+angles. Legacy recordings carry a per-frame `volt` instead, with
+`volt.source: "fin-averaged"` (the FIN's exposure-averaged voltage and
+`frame_id`) or `"history-interpolated"`.
 
-- `volt.source: "fin-averaged"` — a hardware-triggered capture matched to
-  this frame: the FIN's exposure-AVERAGED mirror voltage + `frame_id`
-  (`serial-protocol.md`), the authoritative binding.
-- `volt.source: "live-snapshot"` — free-run frames stamped with the session's
-  current commanded volts.
-
-Angles/homography snapshots ride the same per-frame metadata so recorded
-frames are reconstructable without the live calibration.
+Legacy angle and homography snapshots ride the same per-frame metadata.
 
 **Channel/payload facts (VERBATIM from the pipe advert — the recorder never
 interprets bytes):** each frame

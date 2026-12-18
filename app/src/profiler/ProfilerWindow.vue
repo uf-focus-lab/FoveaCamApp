@@ -5,7 +5,7 @@
  --------------------------------------------------------- -->
 
 <!-- The profiler window — read-only over existing telemetry. `system` is the
-     always-on session; controller/manual-control are passive observers so
+     always-on session; controller and pipes are passive observers so
      opening the profiler never starts actuation loops or camera taps.
      spec: docs/spec/orchestration/profiler-graph.md (per-instance binding: #binding) -->
 
