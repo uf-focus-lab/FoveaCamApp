@@ -58,32 +58,28 @@ one-shot `Store.read` (no subscription) since this is a management view over man
 
 Source: `app/orchestrator/marker-tracker.ts`
 
-Orchestrator-side port of the renderer's `calibrate-extrinsic/tracker.ts` (`Tracker` class
-+ `actuate()`), shared by calibrate-extrinsic, calibrate-distortion, and calibrate-drift —
-the original was cross-module-imported by all three, so it lives here as orchestrator infra
-(like `calibration.ts`) rather than co-located in one consumer module.
+`MarkerTracker` runs its own `detector.stream(camera.stream, scale)` consumer on a raw
+camera stream (the marker detector takes a raw `Frame`/`Stream<Frame>`, not a `Mat`) and
+reports each detection through `onDetection`. calibrate-extrinsic, calibrate-distortion and
+calibrate-drift share it.
 
-Vue-free port: the original class used `ref`/`shallowRef`/`computed` for its public getters
-and `EventTarget`/`dispatchEvent` for the "new detection" signal — replaced with plain
-fields and a callback-list (`onDetection`), matching every other session's style. Runs its
-own `detector.stream(camera.stream, scale)` consumer, the same concurrent-raw-stream pattern
-calibrate-intrinsic's marker mode established for the "MarkerDetector only takes a raw
-Frame/Stream<Frame>, not a Mat" constraint.
+`startServo(left, right, {motion})` visual-servos each eye toward its tracker's target, or
+back toward the origin when none is visible: one graph-visible [PID node](../orchestration/controller.md#pid-node)
+per eye whose output is a volts setpoint the motion lease follows (`follow`). It runs once
+per detection, never per tick. The update is velocity-form (`ki = kp`), seeded once from the
+commanded pose. While an eye's override slot is engaged its node outputs the pinned pose; on
+release the integrator reseeds from the last override.
 
 ## Marker-calibration primitives {#marker-calibration}
 
 Source: `app/orchestrator/marker-calibration.ts`
 
 Small, Vue-free primitives shared by the marker-calibration sessions (calibrate-extrinsic,
-calibrate-drift, calibrate-distortion). Each of the three independently stood up an identical
-L/C/R `MarkerTracker` triple, the same `target ? { points } : null` detection overlay, the
-same per-tracker `onDetection` wiring, teardown, and `setTargetId` retarget — with the tracker
-scale/dictionary/`internal` constants copy-pasted three ways (drift dropping subpixel
-refinement being the only real difference). Kept as a toolkit, not a session framework (same
-discipline as `fovea-pipeline.ts`): each session still owns its own intrinsic/extrinsic data,
-actuation mode, view taps, and extra telemetry — these helpers only remove the triple +
-detection-publish + target-id boilerplate so the three can't drift on marker id, detector
-dictionary, or fovea scale.
+calibrate-drift, calibrate-distortion): the L/C/R `MarkerTracker` triple, the
+`target ? { points } : null` detection overlay, per-tracker `onDetection` wiring, teardown,
+`setTargetId` retarget, and one set of tracker scale/dictionary/`internal` constants (drift
+drops subpixel refinement). It is a toolkit, not a session framework: each session owns its
+intrinsic/extrinsic data, motion mode, view taps and extra telemetry.
 
 ## Calibration visualizer {#calibration-visualizer}
 

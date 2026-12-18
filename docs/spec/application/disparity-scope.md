@@ -435,8 +435,7 @@ engage reverts it via an epoch counter):
 1. `enableHardwareTrigger(leases.L)` then `.R` — any failure best-effort disables BOTH
    sides, publishes `trigger_blocked: "engage failed: …"`, and stays disengaged.
 2. Budget = `pairTriggerBudget` over both fovea config docs (exposure-authoritative)
-   + camera-reported readout floor + the triple's `settleTimeUs` — identical to
-   multi-fovea's `deriveBudget`.
+   + camera-reported readout floor + the triple's `settleTimeUs`.
 3. One repeating exposure on the lease, `{cameras: [L,R], pulseUs: budget.pulseUs,
    afterSettleUs: settle time, everyUs: budget.minIntervalMs × 1000}` (the request from
    the shared `frameRequestFromBudget`); stopping cancels it (`cancelExposure`). The
@@ -456,13 +455,13 @@ the next enabled controller.
 **Passive fault gate.** A correctly-configured pair (TriggerMode On / Line3 /
 RisingEdge, Line2 ExposureActive out — V0.1 board, `spec/controller/rig.md`) whose trigger
 pulse never reaches the cameras' trigger inputs fails every exposure with the same
-firmware-named reason and zero frames. `TriggerFaultDetector`
+status and zero frames. `TriggerFaultDetector`
 (`@lib/trigger-sync`) watches the exposure outcomes: `TRIGGER_FAULT_STREAK` = 10
 consecutive identical-reason failures with no completed exposure in between trip the
 gate. ANY completed exposure clears the streak (frames are flowing); a reason change restarts it; `trip` returns the reason exactly ONCE so the
 session acts once. On trip the session `report`s an ERROR — not a warning — naming the
-firmware reason and the check (`triggerFaultMessage`, e.g. `hardware trigger fault:
-every frame rejected ("Strobe timeout") — no camera exposures; check trigger wiring.
+reason and the check (`triggerFaultMessage`, e.g. `hardware trigger fault:
+every capture failed ("Exposure Timeout") — no camera exposures; check trigger wiring.
 Restoring free-run.`), then DISENGAGES back to free-run (the serialized disengage, so
 the cameras are restored and the views recover instead of freezing). `trigger_blocked`
 carries the compact `triggerFaultBlocked` reason (the tray error holds the detail);
@@ -476,9 +475,10 @@ bare disengage.
 The ACTIVE counterpart lives in **manage-cameras** (`testTrigger`, no separate spec
 file): the Fovea Pair panel's **Trigger** test fires a SOFTWARE trigger
 (`enableSoftwareTrigger` — `TriggerSource=Software` + `camera.softwareTrigger()`) then,
-if a controller is connected, ONE hardware pulse (`activeController().trigger(pulseUs)`
-— CMD_TRIGGER, `Microseconds` on the wire, exposure-covering, never ×1000) on BOTH
-fovea cameras, restoring free-run after each leg even on throw (retried once; a
+if a controller is connected and the mirrors are free, ONE hardware pulse per camera:
+the test leases both mirrors, holds them where they are, and sends
+`motion.expose({cameras: [role], pulseUs})` with `pulseUs = max(exposure µs, 5000)`,
+restoring free-run after each leg even on throw (retried once; a
 still-failing restore reports at ERROR — frozen-preview class). Frame arrival is the
 `camera/<serial>/convert` producer's native-probe output `count` diffed across the
 trigger (monotonic since producer start). The BASELINE is captured only after the
@@ -491,7 +491,8 @@ exposure cannot false-fail. A dead probe row (producer parked) verdicts
 indicts the camera/stream path, a software-pass + hardware-fail isolates the trigger
 wiring — the same fault the passive gate trips at engage. The hardware leg proves the
 trigger INPUT chain only (MCU→Line3→exposure→frame); the strobe RETURN line
-(Line2→MCU) is only proven by a live CMD_FRAME engage.
+(Line2→MCU) is only proven by a live trigger-sync engage (strobe edges in the
+exposure records).
 
 **Teardown invariant.** `disableHardwareTrigger` rides `lease.reconfigure()`, so the
 idle-path disengage is AWAITED at the top of `idleSession`, strictly BEFORE

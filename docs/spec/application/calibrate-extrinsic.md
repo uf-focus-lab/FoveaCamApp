@@ -9,7 +9,7 @@ Code carries tight one-line pointers here.
 The session holds one motion lease on both mirrors from activation to idle, in raw volts
 (`rawMotionCalibration`: identity eye models with the rig's lag, re-applied when another
 controller becomes active) — the steering fit does not exist yet. Three steps,
-`state.step` switching the actuation mode (`enterStep`, called at activation and on every
+`state.step` switching the motion mode (`enterStep`, called at activation and on every
 `step` change — `s.setState` does NOT fire `watch` for server-initiated changes, so command
 handlers that change `step` also call it directly):
 
