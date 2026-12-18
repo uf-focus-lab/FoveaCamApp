@@ -106,13 +106,6 @@ const cal_marker_ratio = await useConfigRef("cal_marker_ratio");
 // exact same truth the viewer/native brick compose. Clicking a card writes the
 // style — applies live (disparity-scope center Anaglyph view + viewer 3D).
 const anaglyph_style = await useConfigRef("anaglyph_style");
-// GLOBAL prediction rate (Hz) driving the native IMM brick's feed-forward emit
-// rate. Same doc key the disparity-scope drawer slider binds — edits here
-// apply live across windows.
-const prediction_rate_hz = await useConfigRef("prediction_rate_hz");
-// Serial-latency compensation: adds the measured one-way serial latency to the
-// predictor's fixed lookahead. Default OFF; Settings-only (no drawer control).
-const serial_latency_comp = await useConfigRef("serial_latency_comp");
 // Auto-close a projection window once ALL its panes have terminated.
 // Default ON.
 const projection_auto_close = await useConfigRef("projection_auto_close");
@@ -827,27 +820,6 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-
-      <label class="row" title="Motion-predictor output rate for the mirror feed-forward. Applies live to Disparity Scope; also on its drawer.">
-        <span class="label">Prediction rate</span>
-        <span class="field">
-          <input
-            type="number"
-            step="10"
-            min="60"
-            max="1000"
-            v-model.number="prediction_rate_hz"
-          />
-          <span class="unit">Hz</span>
-        </span>
-      </label>
-
-      <label class="row" title="Adds the measured one-way serial latency to the predictor's lookahead. Off = fixed lookahead only. Applies live.">
-        <span class="label">Serial latency compensation</span>
-        <span class="field">
-          <input type="checkbox" v-model="serial_latency_comp" />
-        </span>
-      </label>
 
       <label class="row" title="Closes a projection window once all its streams end (after the ~10 s rebind grace). Off keeps it open with frozen last frames. Applies live.">
         <span class="label">Auto-close empty projections</span>

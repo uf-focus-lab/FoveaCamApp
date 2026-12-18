@@ -24,10 +24,10 @@ import { profilerSubtitle, describeSessionEnd } from "./binding";
 import {
   system,
   controller,
+  type MotionLaneStat,
   type PerfSnapshot,
   type Span,
 } from "@lib/orchestrator/contracts";
-import { manualControl } from "@modules/manual-control/contract";
 import {
   workloadRows,
   utilizationLevel,
@@ -43,8 +43,8 @@ import {
   parseReportInterval,
 } from "./graph-interactions";
 import GraphPanel from "./GraphPanel.vue";
+import { DISARM_REASON, grantTitle } from "../components/controller-status";
 import Sparkline from "../components/Sparkline.vue";
-import PosView from "@src/components/PosView.vue";
 import TitleBar from "../components/TitleBar.vue";
 import { overlay } from "../components/Overlay.vue";
 import SnapshotOverlay, { snapshotResult } from "./SnapshotOverlay.vue";
@@ -82,24 +82,33 @@ const endState = computed(() =>
 
 const sys = useSession(system, "system");
 const ctrl = useSession(controller, "controller", { passive: true });
-const mc = useSession(manualControl, "manual-control", { passive: true });
+const motion = computed(() => ctrl.telemetry.motion);
 
-// Live streams: render live streams only, and beyond ~8 collapse to an
-// aggregate + top-N-by-Hz — don't build a wall of rows once stream capacity
-// grows.
-const VISIBLE_STREAM_ROWS = 8;
-const sortedStreams = computed(() =>
-  [...ctrl.telemetry.streams].sort((a, b) => b.hz - a.hz),
-);
-const visibleStreams = computed(() =>
-  sortedStreams.value.slice(0, VISIBLE_STREAM_ROWS),
-);
-const hiddenStreams = computed(() =>
-  sortedStreams.value.slice(VISIBLE_STREAM_ROWS),
-);
-const hiddenHzTotal = computed(() =>
-  hiddenStreams.value.reduce((a, s) => a + s.hz, 0),
-);
+const controllerState = computed(() => {
+  const t = ctrl.telemetry;
+  if (t.safeMode) return "safe mode";
+  if (!t.connected) return "disconnected";
+  return t.enabled ? "enabled" : "connected";
+});
+const controllerTone = computed(() => {
+  const t = ctrl.telemetry;
+  if (t.safeMode) return "fault";
+  return t.connected ? (t.enabled ? "ok" : "") : "dim";
+});
+const profileTone = computed(() => {
+  const { profile, grant } = ctrl.telemetry.grant;
+  if (profile === "lifted") return "ok";
+  return grant === "notRequested" ? "dim" : "warn";
+});
+const grantTooltip = computed(() => grantTitle(ctrl.telemetry.grant));
+const disarmTooltip = computed(() => DISARM_REASON[ctrl.telemetry.disarm]);
+const LANE_TONE: Record<MotionLaneStat["state"], string> = {
+  idle: "dim",
+  streaming: "ok",
+  restarting: "warn",
+  disabled: "dim",
+  faulted: "fault",
+};
 
 const HISTORY = 60; // ~60 samples at the 1s poll tick below = 1 min window
 
@@ -109,7 +118,9 @@ function history(): number[] {
 
 const orchLoopLag = ref<number[]>(history());
 const rendLoopLag = ref<number[]>(history());
-const mcActuateMs = ref<number[]>(history());
+const depthL = ref<number[]>(history());
+const depthR = ref<number[]>(history());
+const clockResidual = ref<number[]>(history());
 
 function push(hist: { value: number[] }, v: number): void {
   hist.value = [...hist.value, v].slice(-HISTORY);
@@ -193,7 +204,11 @@ async function tick(): Promise<void> {
   }
   push(orchLoopLag, sys.telemetry.loopLag.mean);
   push(rendLoopLag, rendererLoopLag.stats.mean);
-  push(mcActuateMs, mc.telemetry.perf.actuateMs.mean);
+  if (motion.value) {
+    push(depthL, motion.value.lanes[0].depthUs / 1000);
+    push(depthR, motion.value.lanes[1].depthUs / 1000);
+    push(clockResidual, motion.value.clock.residualUs);
+  }
   spans.value = [...orchestratorSpans].slice(-50).reverse();
   try {
     const s = await sys.call("perfSnapshot", undefined);
@@ -543,164 +558,111 @@ watch(activeTab, (t) => {
 
       <!-- ============ CONTROL ============ -->
       <section v-show="activeTab === 'control'">
-        <h2>Control-path latency</h2>
-        <p class="hint" v-if="!mc.telemetry.ready">
-          Manual-control is not active in any window — these read zero until it
-          is.
-        </p>
+        <h2>Controller</h2>
+        <div class="kv">
+          <label>state</label>
+          <span :class="controllerTone">{{ controllerState }}</span>
+          <label>profile</label>
+          <span :class="profileTone" :title="grantTooltip">{{ ctrl.telemetry.grant.profile }}</span>
+          <label>disarm</label>
+          <span :class="{ warn: ctrl.telemetry.disarm !== 'none' }" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
+          <label>firmware</label>
+          <span>{{ ctrl.telemetry.firmware || "—" }}</span>
+          <label>bias</label>
+          <span>{{ fmt(ctrl.telemetry.bias) }} V</span>
+        </div>
+      </section>
+
+      <section v-show="activeTab === 'control'">
+        <h2>Motion</h2>
+        <template v-if="motion">
+          <table class="lanes">
+            <thead>
+              <tr>
+                <th>lane</th>
+                <th>state</th>
+                <th title="Buffered motion ahead of the controller clock">depth</th>
+                <th title="Lowest depth since the previous sample">min</th>
+                <th>owner</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(lane, i) in motion.lanes" :key="i">
+                <td class="mono">{{ i === 0 ? "L" : "R" }}</td>
+                <td :class="LANE_TONE[lane.state]">{{ lane.state }}</td>
+                <td class="num">{{ fmt(lane.depthUs / 1000) }} ms</td>
+                <td class="num">{{ lane.minDepthUs === null ? "—" : `${fmt(lane.minDepthUs / 1000)} ms` }}</td>
+                <td class="mono">{{ lane.owner ?? "—" }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="kv">
+            <label>underruns</label>
+            <span :class="{ warn: motion.underruns > 0 }">{{ motion.underruns }}</span>
+            <label>planner faults</label>
+            <span :class="{ fault: motion.faults > 0 }">{{ motion.faults }}</span>
+            <label>replans</label>
+            <span>{{ motion.replans }}</span>
+            <label title="Longest replan">planning max</label>
+            <span>{{ fmt(motion.planningMaxUs, 0) }} µs</span>
+            <label title="Replacement lead">lead</label>
+            <span>{{ fmt(motion.leadUs / 1000) }} ms</span>
+            <label title="Controller clock model">clock</label>
+            <span :title="`${motion.clock.samples} samples`">
+              {{ fmt(motion.clock.residualUs, 0) }} µs · {{ fmt(motion.clock.driftPpm) }} ppm
+            </span>
+            <label title="Controller loop gap · tick jitter · late DAC write, maxima since the previous sample">controller</label>
+            <span>
+              {{ motion.controller.maxLoopGapUs }} · {{ motion.controller.tickJitterUs }} ·
+              {{ motion.controller.maxLateWriteUs }} µs
+            </span>
+            <label>calibration</label>
+            <span class="mono">{{ motion.calibrationId || "—" }}</span>
+          </div>
+        </template>
+        <div v-else class="dim">—</div>
         <div class="row">
           <div class="stat">
-            <label
-              >manual-control.actuateMs (mean
-              {{ fmt(mc.telemetry.perf.actuateMs.mean, 2) }}ms)</label
-            >
-            <Sparkline :values="mcActuateMs" color="#af0" />
+            <label>depth L / R (ms)</label>
+            <Sparkline :values="depthL" color="cyan" />
+            <Sparkline :values="depthR" color="greenyellow" />
+          </div>
+          <div class="stat">
+            <label>clock residual (µs)</label>
+            <Sparkline :values="clockResidual" color="#0af" />
           </div>
         </div>
       </section>
 
       <section v-show="activeTab === 'control'">
-        <h2>Volt telemetry</h2>
-        <div class="row">
-          <div class="stat">
-            <label>manual-control.volt</label>
-            <div class="mono">
-              L ({{ fmt(mc.telemetry.volt.L.x) }},
-              {{ fmt(mc.telemetry.volt.L.y) }}) R ({{
-                fmt(mc.telemetry.volt.R.x)
-              }}, {{ fmt(mc.telemetry.volt.R.y) }})
-            </div>
-          </div>
-          <div class="stat">
-            <label>controller</label>
-            <div class="mono">
-              {{
-                ctrl.telemetry.connected
-                  ? ctrl.telemetry.enabled
-                    ? "enabled"
-                    : "connected"
-                  : "disconnected"
-              }}
-              dv={{ fmt(ctrl.telemetry.dv) }}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section v-show="activeTab === 'control'">
-        <h2>Serial data rate</h2>
-        <p class="hint" v-if="!ctrl.telemetry.connected">
-          Controller not connected — rates read zero until it is.
-        </p>
-        <div class="mono">
-          tx
-          {{
-            Math.round(ctrl.telemetry.serialRate.txBytesPerSec).toLocaleString()
-          }}
-          B/s ({{ fmt(ctrl.telemetry.serialRate.txPacketsPerSec) }} pkt/s) · rx
-          {{
-            Math.round(ctrl.telemetry.serialRate.rxBytesPerSec).toLocaleString()
-          }}
-          B/s ({{ fmt(ctrl.telemetry.serialRate.rxPacketsPerSec) }} pkt/s)
-        </div>
-      </section>
-
-      <!-- Serial PRESSURE: governor rate vs requested, outq gauges, soft-fail
-         counter, ACK-RTT percentiles, and the predictor's applied lookahead. -->
-      <section v-show="activeTab === 'control'">
-        <h2>Serial pressure</h2>
-        <p class="hint" v-if="!ctrl.telemetry.connected">
-          Controller not connected — pressure reads zero until it is.
-        </p>
-        <div class="row">
-          <div class="stat">
-            <label>Stream rate (governor)</label>
-            <div class="mono">
-              {{ fmt(ctrl.telemetry.serialPressure.effectiveRateHz, 0) }} Hz /
-              {{ fmt(ctrl.telemetry.serialPressure.ceilingHz, 0) }} Hz requested
-              · {{ ctrl.telemetry.serialPressure.governorState }}
-            </div>
-          </div>
-          <div class="stat">
-            <label>Output queue</label>
-            <div class="mono">
-              <template v-if="ctrl.telemetry.serialPressure.outqSupported">
-                {{ ctrl.telemetry.serialPressure.outqBytes }} B (hwm
-                {{ ctrl.telemetry.serialPressure.outqHighWater }} B)
-              </template>
-              <template v-else>unsupported on this platform</template>
-              · soft-fail {{ ctrl.telemetry.serialPressure.txSoftFail }}
-            </div>
-          </div>
-        </div>
-        <div class="row">
-          <div class="stat">
-            <label
-              >ACK RTT (p50 / p95 / max over
-              {{ ctrl.telemetry.serialPressure.ackRttMs.count }} samples)</label
-            >
-            <div class="mono">
-              {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.p50, 2) }} /
-              {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.p95, 2) }} /
-              {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.max, 2) }} ms
-              (baseline
-              {{
-                fmt(ctrl.telemetry.serialPressure.ackRttMs.baselineP50, 2)
-              }}
-              ms)
-            </div>
-          </div>
-          <div class="stat">
-            <label>Predictor lookahead (applied)</label>
-            <div class="mono">
-              <template
-                v-if="ctrl.telemetry.serialPressure.appliedLookaheadMs !== null"
-              >
-                {{
-                  fmt(ctrl.telemetry.serialPressure.appliedLookaheadMs, 2)
-                }}
-                ms
-              </template>
-              <template v-else>— (no predictor active)</template>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ============ TRANSPORT ============ -->
-      <section v-show="activeTab === 'transport'">
-        <h2>Live streams ({{ sortedStreams.length }})</h2>
-        <p class="hint" v-if="sortedStreams.length === 0">
-          No CMD_STREAM targets active.
-        </p>
-        <div class="row">
-          <div
-            class="stat stream-row"
-            v-for="stream in visibleStreams"
-            :key="stream.id"
-          >
-            <label>stream #{{ stream.id }} — {{ fmt(stream.hz) }} Hz</label>
-            <div class="stream-pads">
-              <PosView
-                :pos="stream.left"
-                :lim="ctrl.telemetry.dv || 200"
-                :font-size="10"
-                color="cyan"
-                style="width: 90px"
-              />
-              <PosView
-                :pos="stream.right"
-                :lim="ctrl.telemetry.dv || 200"
-                :font-size="10"
-                color="greenyellow"
-                style="width: 90px"
-              />
-            </div>
-          </div>
-          <div class="stat" v-if="hiddenStreams.length > 0">
-            <label>+{{ hiddenStreams.length }} more</label>
-            <div class="mono">aggregate {{ fmt(hiddenHzTotal) }} Hz</div>
-          </div>
+        <h2>Serial</h2>
+        <div class="kv">
+          <label>tx</label>
+          <span>
+            {{ Math.round(ctrl.telemetry.serialRate.txBytesPerSec).toLocaleString() }} B/s ·
+            {{ fmt(ctrl.telemetry.serialRate.txPacketsPerSec) }} pkt/s
+          </span>
+          <label>rx</label>
+          <span>
+            {{ Math.round(ctrl.telemetry.serialRate.rxBytesPerSec).toLocaleString() }} B/s ·
+            {{ fmt(ctrl.telemetry.serialRate.rxPacketsPerSec) }} pkt/s
+          </span>
+          <label title="Output queue (high water)">outq</label>
+          <span v-if="ctrl.telemetry.serialPressure.outqSupported">
+            {{ ctrl.telemetry.serialPressure.outqBytes }} B ({{ ctrl.telemetry.serialPressure.outqHighWater }} B)
+          </span>
+          <span v-else class="dim">—</span>
+          <label>soft-fail</label>
+          <span :class="{ warn: ctrl.telemetry.serialPressure.txSoftFail > 0 }">
+            {{ ctrl.telemetry.serialPressure.txSoftFail }}
+          </span>
+          <label :title="`p50 / p95 / max over ${ctrl.telemetry.serialPressure.ackRttMs.count} samples; baseline p50`">ACK RTT</label>
+          <span>
+            {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.p50, 2) }} /
+            {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.p95, 2) }} /
+            {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.max, 2) }} ms
+            <span class="dim">({{ fmt(ctrl.telemetry.serialPressure.ackRttMs.baselineP50, 2) }})</span>
+          </span>
         </div>
       </section>
 
@@ -977,6 +939,34 @@ watch(activeTab, (t) => {
 
   .dim {
     color: var(--text-disabled);
+  }
+  .ok {
+    color: var(--ok);
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .fault {
+    color: var(--danger-text);
+  }
+
+  .kv {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.15rem 0.75rem;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 0.5rem;
+    label {
+      color: var(--text-muted);
+    }
+  }
+
+  table.lanes {
+    margin-bottom: 0.5rem;
+    td.num {
+      font-variant-numeric: tabular-nums;
+    }
   }
 
   // Uniform workload sections. The utilization

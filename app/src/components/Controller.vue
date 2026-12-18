@@ -4,98 +4,60 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
-  Title-bar controller indicator. Cutover: the serial MEMS device is now owned by
-  the orchestrator process; this is a thin client over the `controller` session.
-  The public surface (`getController()`, `connect`, `disconnect`, `Controller`
-  and `Pos` types) is preserved so consumers are unchanged.
+  Title-bar controller indicator: connection and drive state by color, the
+  granted profile as a corner mark, details in the tooltip.
 -->
-<script lang="ts">
-import { effectScope } from "vue";
-import {
-  useControllerClient,
-  type ControllerFacade,
-} from "@lib/controller-client";
-import type { Pos } from "@lib/controller-codec";
-
-// Re-export the interface types so existing consumers keep importing them here.
-export type { Pos };
-export type Controller = ControllerFacade;
-
-// App-lifetime singleton over the orchestrator controller session. A detached
-// effect scope keeps its telemetry subscriptions alive for the whole session
-// (the title-bar indicator is global and never really unmounts).
-let client: ReturnType<typeof useControllerClient> | null = null;
-function getClient() {
-  if (!client) effectScope(true).run(() => (client = useControllerClient()));
-  return client!;
-}
-
-/** Same shape as before: the connected controller facade, or null. */
-export function getController(): ControllerFacade | null {
-  return getClient().controller.value;
-}
-</script>
-
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from "vue";
+import { computed, onMounted, useTemplateRef } from "vue";
 import ElementSize from "@lib/element-size";
-import { reportToTray } from "@lib/orchestrator/client";
+import { controllerSession } from "./controller-session";
+import { DISARM_REASON, grantTitle } from "./controller-status";
 
-const client = getClient();
-const {
-  connected,
-  pending,
-  vendorId,
-  productId,
-  connect,
-  disconnect,
-  lastDisarm,
-  recoverMems,
-} = client;
-const enabled = computed(() => client.controller.value?.enabled ?? false);
-
-// "Recover mirror" (right-dac-freeze M2): re-init the MEMS DACs in place when a
-// driver freezes, without dropping the session. Disabled with a tooltip when
-// the system is not enabled or the firmware predates the recovery command.
-const recoverState = ref<"idle" | "busy" | "ok">("idle");
-const recoverDisabledReason = computed(() => {
-  if (!enabled.value) return "Enable the controller first";
-  return "";
+const session = controllerSession();
+const telemetry = session.telemetry;
+const connected = computed(() => telemetry.connected);
+const pending = computed(() => telemetry.pending);
+const vendorId = computed({
+  get: () => session.state.vendorId,
+  set: (v: string) => (session.state.vendorId = v),
 });
-async function onRecoverMirror() {
-  if (recoverState.value === "busy" || recoverDisabledReason.value) return;
-  recoverState.value = "busy";
-  try {
-    await recoverMems();
-    recoverState.value = "ok";
-    setTimeout(() => {
-      if (recoverState.value === "ok") recoverState.value = "idle";
-    }, 2000);
-  } catch (e) {
-    recoverState.value = "idle";
-    reportToTray(
-      "controller",
-      `Recover mirror failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
-}
+const productId = computed({
+  get: () => session.state.productId,
+  set: (v: string) => (session.state.productId = v),
+});
+const connect = () => session.call("connect", undefined);
+const disconnect = () => session.call("disconnect", undefined);
 
 const icon_style = computed(() => {
   if (pending.value) return { "--color": "gray" };
   if (!connected.value) return { "--color": "red" };
-  if (!enabled.value) return { "--color": "green" };
+  if (telemetry.safeMode) return { "--color": "var(--warn)" };
+  if (!telemetry.enabled) return { "--color": "green" };
   return { "--color": "black", backgroundColor: "cyan" };
 });
 
-const disarmReason = computed(() => {
-  switch (lastDisarm.value) {
-    case 2: return "Controller disarmed after it stopped receiving host requests";
-    case 3: return "Controller disarmed before reboot";
-    case 4: return "Controller disarmed because a target exceeded its voltage limits";
-    case 5: return "Controller disarmed after a firmware crash";
-    default: return "";
-  }
+/** lifted: filled mark; baseline after a refused lift: hollow mark. */
+const profileMark = computed(() => {
+  if (!connected.value) return null;
+  const { profile, grant } = telemetry.grant;
+  if (profile === "lifted") return "lifted";
+  if (profile === "baseline" && grant !== "notRequested") return "baseline";
+  return null;
 });
+
+const tooltip = computed(() => {
+  if (pending.value) return "Controller connecting";
+  if (!connected.value) return "Controller disconnected";
+  const lines = [
+    [telemetry.enabled ? "Controller enabled" : "Controller connected, drivers off",
+      telemetry.firmware && `firmware ${telemetry.firmware}`].filter(Boolean).join(" · "),
+  ];
+  if (telemetry.safeMode) lines.push("Safe mode: enable refused until reset");
+  if (profileMark.value) lines.push(grantTitle(telemetry.grant));
+  if (telemetry.disarm !== "none") lines.push(`Last disarm: ${DISARM_REASON[telemetry.disarm]}`);
+  return lines.join("\n");
+});
+
 const indicator = useTemplateRef<HTMLDivElement>("indicator");
 const size = new ElementSize(indicator);
 
@@ -103,7 +65,8 @@ onMounted(connect);
 </script>
 
 <template>
-    <div class="indicator" ref="indicator" :style="icon_style" :title="disarmReason">
+    <div class="indicator" ref="indicator" :style="icon_style" :title="tooltip">
+        <span v-if="profileMark" class="profile" :class="profileMark"></span>
         <svg viewBox="0 0 24 24" class="icon">
             <rect
                 class="body"
@@ -160,25 +123,6 @@ onMounted(connect);
                     Connect
                 </button>
                 <template v-else>
-                    <button
-                        class="recover"
-                        @click="onRecoverMirror"
-                        :disabled="
-                            !!recoverDisabledReason || recoverState === 'busy'
-                        "
-                        :title="
-                            recoverDisabledReason ||
-                            'Re-initialize the MEMS mirrors without dropping the session'
-                        "
-                    >
-                        <template v-if="recoverState === 'busy'"
-                            >Recovering…</template
-                        >
-                        <template v-else-if="recoverState === 'ok'"
-                            >Recovered ✓</template
-                        >
-                        <template v-else>Recover mirror</template>
-                    </button>
                     <button @click="disconnect" :disabled="pending">
                         Disconnect
                     </button>
@@ -204,6 +148,25 @@ div.indicator {
 
         & .dropdown {
             display: flex;
+        }
+    }
+
+    .profile {
+        position: absolute;
+        top: 0.05em;
+        right: 0.05em;
+        width: 0.4em;
+        height: 0.4em;
+        border-radius: 50%;
+        box-sizing: border-box;
+        pointer-events: none;
+
+        &.lifted {
+            background-color: var(--accent-bright);
+        }
+
+        &.baseline {
+            border: 1.5px solid var(--warn);
         }
     }
 
@@ -282,11 +245,6 @@ div.indicator {
             margin-top: 0.5em;
         }
 
-        button.recover {
-            display: block;
-            width: 100%;
-            margin-top: 0.5em;
-        }
     }
 }
 </style>
