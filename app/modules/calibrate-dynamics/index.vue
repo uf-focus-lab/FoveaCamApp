@@ -176,8 +176,9 @@ function exportDraft() {
         <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
           {{ field.caption }}
           <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
-            :digits="field.digits" :unit="field.unit" :disabled="running || !!pending" @update:model-value="settings[field.key] = $event" />
+            :digits="field.digits" :unit="field.unit" live :disabled="running || !!pending" @update:model-value="settings[field.key] = $event" />
         </label>
+        <div class="switches">
         <label class="field" :title="running ? LOCKED : 'Aim sets the fovea gain for an unclipped spot'">Auto gain
           <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :disabled="running || !!pending"
             @update:model-value="settings.autoGain = $event" />
@@ -190,6 +191,7 @@ function exportDraft() {
           <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :disabled="running || !!pending"
             @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
         </label>
+        </div>
         <div class="actions">
           <UiButton v-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
@@ -240,7 +242,9 @@ function exportDraft() {
 .live { min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
   color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
-.controls { display: grid; grid-template-columns: auto repeat(6, minmax(78px, 1fr)) auto auto auto auto; gap: 10px; align-items: end; }
+.controls { display: grid; grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)) auto auto; gap: 10px; align-items: end; }
+.switches { display: flex; gap: 10px; align-items: end; }
+.switches .field { white-space: nowrap; }
 .field { display: grid; gap: 4px; color: var(--text-muted); }
 .field > * { color: var(--text-strong); }
 .eyes { gap: 3px; }
@@ -256,6 +260,11 @@ function exportDraft() {
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; overflow: auto; }
 .records { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 8px;
   border-top: 1px solid var(--border-strong); }
+@media (max-width: 1500px) {
+  .controls { grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)); }
+  .controls .switches { grid-column: 1 / span 3; }
+  .controls .actions { grid-column: 4 / -1; }
+}
 @media (max-width: 1000px) {
   .controls { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .controls .eyes, .controls .actions { grid-column: span 2; }

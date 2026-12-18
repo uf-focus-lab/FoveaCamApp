@@ -37,8 +37,26 @@ const strips = computed(() => props.eyes.map(eye => {
   const capsule = (d: PatternDot) =>
     `M${d.x - along.x * half(d)} ${d.y - along.y * half(d)}L${d.x + along.x * half(d)} ${d.y + along.y * half(d)}`;
   const state = !view ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
-  return { eye, view, tick, capsule, state, mat: stepFrame(props.session, "pattern" + eye) };
+  return { eye, view, tick, capsule, state, room: roomBar(view), mat: stepFrame(props.session, "pattern" + eye) };
 }));
+/** The sweep's place on x, drawn on ±1.1 × the aim limit. */
+function roomBar(view: PatternView | null) {
+  const room = view?.room;
+  if (!room) return null;
+  const k = 100 / (1.1 * room.limitV), at = (v: number) => 100 + k * v;
+  const clampV = (v: number) => Math.max(-1.1 * room.limitV, Math.min(1.1 * room.limitV, v));
+  const band = ([lo, hi]: [number, number]) => ({ x: at(clampV(lo)), width: Math.max(0, at(clampV(hi)) - at(clampV(lo))) });
+  const short = !room.spanV;
+  const title = `Sweep on x · aim ${signed(room.aimV, 2)} V · ` +
+    (room.spanV ? `swing ${signed(room.spanV[0], 2)}…${signed(room.spanV[1], 2)} V` : "no swing fits") +
+    ` · needs ±${room.neededV.toFixed(2)} V · limit ±${room.limitV} V`;
+  return { limit: [at(-room.limitV), at(room.limitV)], aim: at(clampV(room.aimV)), frame: band(room.frameV),
+    span: room.spanV && band(room.spanV), needed: band(room.neededSpanV), short, title };
+}
+function sweepTitle(view: PatternView | null) {
+  const scale = view?.pxPerV ? ` · probe ${signed(view.pxPerV.x, 1)}, ${signed(view.pxPerV.y, 1)} px/V` : "";
+  return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + scale;
+}
 const clockState = computed(() => !props.picture ? "idle" as const : props.picture.clockHz ? "ok" as const : "fault" as const);
 const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
 </script>
@@ -54,7 +72,7 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
             <small>{{ hzError(s.view?.measuredHz ?? null) === null ? '—' : signed(hzError(s.view!.measuredHz)!, 1) }}%</small>
           </span>
           <span class="duty" :title="`Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
-          <span class="sweep" :title="s.view?.sweep ? `Smear sweep · ${s.view.sweep.dots} dots expected` : 'Smear sweep'">
+          <span class="sweep" :title="sweepTitle(s.view)">
             {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
           <span class="clock" :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
@@ -77,6 +95,19 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
+      <svg class="room" viewBox="0 0 200 12" preserveAspectRatio="none" role="img" :aria-label="s.room?.title ?? 'Sweep on x'">
+        <title>{{ s.room?.title ?? 'Sweep on x' }}</title>
+        <template v-if="s.room">
+          <line class="axis" x1="0" y1="6" x2="200" y2="6" />
+          <rect class="frame-band" :x="s.room.frame.x" y="3" :width="s.room.frame.width" height="6" />
+          <rect :class="['needed', { short: s.room.short }]" :x="s.room.needed.x" y="2" :width="s.room.needed.width" height="8" />
+          <rect v-if="s.room.span" class="span" :x="s.room.span.x" y="4" :width="s.room.span.width" height="4"
+            :style="{ fill: EYE_COLOR[s.eye] }" />
+          <line class="limit" :x1="s.room.limit[0]" y1="0" :x2="s.room.limit[0]" y2="12" />
+          <line class="limit" :x1="s.room.limit[1]" y1="0" :x2="s.room.limit[1]" y2="12" />
+          <line class="aim" :x1="s.room.aim" y1="0" :x2="s.room.aim" y2="12" />
+        </template>
+      </svg>
       <p class="reason">{{ reason(s.view) }}</p>
     </figure>
   </section>
@@ -107,4 +138,13 @@ small { color: var(--text-muted); font-size: 11px; }
 .fault.off-comb .tick path { stroke: var(--warn); }
 .end { stroke: var(--text-muted); stroke-width: 1px; }
 .reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
+.room { width: 100%; height: 12px; display: block; }
+.room * { vector-effect: non-scaling-stroke; }
+.room .axis { stroke: var(--border-strong); stroke-width: 1px; }
+.room .frame-band { fill: var(--text-muted); opacity: .18; }
+.room .needed { fill: none; stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 3 2; }
+.room .needed.short { stroke: var(--danger); stroke-width: 1.5px; }
+.room .span { opacity: .75; }
+.room .limit { stroke: var(--danger); stroke-width: 2px; }
+.room .aim { stroke: var(--text-strong); stroke-width: 2px; }
 </style>

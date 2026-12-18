@@ -4,14 +4,14 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
-import { AIM_STABLE_FRAMES, type AimPicture, type AimRejection, type AimView, type FrameEdge, type View } from "./procedure";
+import { AIM_STABLE_FRAMES, type AimPicture, type AimRejection, type AimRoom, type AimView, type FrameEdge, type View } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: AimPicture | null; eyes: readonly LiveEye[]; auto: boolean }>();
 
 const rejections: Record<AimRejection, string> = {
-  none: "No LED", dim: "Dim", saturated: "Saturated", multiple: "Several spots", edge: "At edge",
+  none: "No LED", dim: "Dim", saturated: "Saturated", multiple: "Several spots", edge: "At edge", busy: "Scene flickers",
 };
 function stateOf(view: AimView | null): Status {
   if (!view) return "idle";
@@ -27,6 +27,7 @@ function titleOf(view: AimView | null, offset: { x: number; y: number } | null) 
   const ring = `r ${r}/${view.tolerancePx.toFixed(0)} px`;
   return view.stable >= AIM_STABLE_FRAMES ? "Centred · " + ring : `Centring · ${view.stable}/${AIM_STABLE_FRAMES} frames · ${ring}`;
 }
+const cross = (c: { x: number; y: number }, h: number) => `M${c.x - h} ${c.y - h}l${2 * h} ${2 * h}m0 ${-2 * h}l${-2 * h} ${2 * h}`;
 function edgeLine(edge: FrameEdge, w: number, h: number) {
   return { left: [0, 0, 0, h], right: [w, 0, w, h], top: [0, 0, w, 0], bottom: [0, h, w, h] }[edge];
 }
@@ -46,6 +47,12 @@ const searches: Record<"not-found" | "outside-limit", string> = {
 };
 const searchFault = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
   ? searches[props.picture.search] : null);
+function poseTitle(room: AimRoom | null | undefined) {
+  const limit = `aim limit ±${props.picture?.limitV ?? "—"} V`;
+  if (!room) return "Commanded mirror pose · " + limit;
+  const left = `${room.x.toFixed(1)} V left on x, ${room.y.toFixed(1)} V on y`;
+  return `Commanded mirror pose · ${limit} · ${left}` + (room.short ? ` · the ±${room.needV} V drive will not fit` : "");
+}
 const poseOf = (id: View) => id === "C" ? null : props.picture?.pose?.[id === "L" ? "left" : "right"] ?? null;
 const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.eyes].map((id: View) => {
   const view = props.picture?.views[id] ?? null;
@@ -53,8 +60,8 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
   const offset = view?.spot && center ? { x: view.spot.x - center.x, y: view.spot.y - center.y } : null;
   const state = stateOf(view);
   const searching = id === "C" && searchFault.value;
-  return { id, view, center, offset, state: searching ? "fault" as const : state, title: searching || titleOf(view, offset),
-    toward: view && center ? towardCentre(view, center) : null, pose: poseOf(id), gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
+  return { id, view, center, offset, state: searching ? "fault" as const : state, title: searching || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
+    toward: view && center ? towardCentre(view, center) : null, pose: poseOf(id), room: id === "C" ? null : props.picture?.room?.[id] ?? null, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
     edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
     mat: stepFrame(props.session, "aim" + id) };
 }));
@@ -65,7 +72,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
     <figure v-for="v in views" :key="v.id" :class="v.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[v.id] }">{{ EYE_NAME[v.id] }}</strong>
-        <span v-if="v.id !== 'C'" class="pose" :title="`Commanded mirror pose · aim limit ±${picture?.limitV ?? '—'} V`">
+        <span v-if="v.id !== 'C'" :class="['pose', { short: v.room?.short }]" :title="poseTitle(v.room)">
           {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
         <span v-if="v.id !== 'C'" class="gain" title="Fovea gain">{{ v.gain?.toFixed(0) ?? '—' }} dB</span>
         <span class="readout" :title="v.id === 'C' ? 'LED in the wide view, px' : 'LED offset from centre, px'">
@@ -78,7 +85,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
           <circle v-if="v.view.tolerancePx !== null" class="ring" :cx="v.center.x" :cy="v.center.y" :r="v.view.tolerancePx" />
           <path class="centre" :d="`M${v.center.x - 6} ${v.center.y}h12M${v.center.x} ${v.center.y - 6}v12`" />
           <line v-if="v.edge" class="edge" :x1="v.edge[0]" :y1="v.edge[1]" :x2="v.edge[2]" :y2="v.edge[3]" />
-          <path v-for="(c, i) in v.view.candidates" :key="i" class="candidate" :d="`M${c.x - 6} ${c.y - 6}l12 12m0 -12l-12 12`" />
+          <path v-for="(c, i) in v.view.candidates" :key="i" class="candidate" :d="cross(c, 8 / v.view.scale)" />
           <circle v-if="v.view.faint" class="brightest" :cx="v.view.faint.x" :cy="v.view.faint.y" r="6" />
           <template v-if="v.view.spot">
             <line class="offset" :x1="v.center.x" :y1="v.center.y" :x2="v.view.spot.x" :y2="v.view.spot.y" />
@@ -89,7 +96,8 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
-      <p class="reason">{{ v.id === 'C' && searchFault ? searchFault : v.view?.rejection ? rejections[v.view.rejection] : '' }}</p>
+      <p :class="['reason', { warn: !v.view?.rejection && v.room?.short }]">{{ v.id === 'C' && searchFault ? searchFault
+        : v.view?.rejection ? rejections[v.view.rejection] : v.room?.short ? 'Near the aim limit' : '' }}</p>
     </figure>
   </section>
 </template>
@@ -102,7 +110,10 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
 figcaption { display: flex; align-items: center; gap: 8px; }
 figcaption strong { margin-right: auto; }
-.pose { min-width: 15ch; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.pose, .gain, .readout { white-space: nowrap; }
+.pose.short { color: var(--warn); }
+.reason.warn { color: var(--warn); }
+.pose { min-width: 17ch; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .gain { min-width: 6ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
 .readout { min-width: 22ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }

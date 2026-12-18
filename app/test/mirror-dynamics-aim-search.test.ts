@@ -2,8 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { aimMirrors } from "@modules/calibrate-dynamics/aim";
 import { analyzeFrame } from "@modules/calibrate-dynamics/live-camera";
-import { aimTolerancePx, gainStep, judgeSight, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
-  PATTERN_HALF_SPAN_RAD } from "@modules/calibrate-dynamics/procedure";
+import { BASELINE_SETTLE_US } from "@modules/calibrate-dynamics/plant";
+import { aimTolerancePx, gainStep, judgeSight, patternProbeVisits, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
+  PATTERN_HALF_SPAN_RAD, smearCentre, smearRoom } from "@modules/calibrate-dynamics/procedure";
 import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
 import { NEUTRAL, type LiveEye, type LiveSettings } from "@modules/calibrate-dynamics/study";
 
@@ -100,9 +101,45 @@ describe("Pattern sweep", () => {
   });
 
   it("names the travel or the speed when no sweep parts the dots", () => {
-    expect(patternSweep({ ...base, roomV: 0.5 })).toEqual({ limit: "travel", suggestedHz: null });
+    expect(patternSweep({ ...base, roomV: 0.5 })).toMatchObject({ limit: "travel", suggestedHz: null });
     const speed = patternSweep({ ...base, slewVPerMs: 0.5 });
     expect(speed).toMatchObject({ limit: "speed" });
     expect((speed as { suggestedHz: number }).suggestedHz).toBeLessThan(1000);
+  });
+});
+
+describe("Pattern swing room", () => {
+  it("moves the swing off an aim near the limit while the window stays in frame", () => {
+    const room = smearRoom(17.7, 20, 21);
+    expect(room).toBeGreaterThan(2.3);
+    const centre = smearCentre(-17.7, 20, room);
+    expect(centre - room).toBeGreaterThanOrEqual(-20 - 1e-9);
+    expect(Math.abs(centre + 17.7) + Math.sin(PATTERN_HALF_SPAN_RAD) * room).toBeLessThanOrEqual(21 + 1e-9);
+    expect(smearCentre(3, 20, 2)).toBe(3);
+  });
+
+  it("keeps the swing where the frame allows when the frame is the narrower bound", () => {
+    expect(smearRoom(0, 20, 1)).toBeCloseTo(1 / Math.sin(PATTERN_HALF_SPAN_RAD));
+  });
+});
+
+describe("Held probe timing on the simulated plant", () => {
+  async function probeScale(settleUs: number) {
+    const rig = await openSimRig(settings, { width: 256, height: 192 });
+    await rig.arm(AbortSignal.timeout(1000));
+    const center = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
+    const plan = patternProbeVisits(settings, center, { L: 0.25, R: 0.25 }, { L: settleUs, R: settleUs });
+    const got: Record<"low" | "high", { x: number; y: number }[]> = { low: [], high: [] };
+    await rig.expose(plan, ({ role, analysis }) => {
+      if ((role.role === "low" || role.role === "high") && analysis.spots.length === 1) got[role.role].push(analysis.spots[0]);
+    }, () => got.low.length >= 4 && got.high.length >= 4, AbortSignal.timeout(5000), 5000);
+    await rig.close();
+    const mean = (ps: { x: number; y: number }[]) => ps.reduce((a, p) => a + p.x, 0) / ps.length;
+    return (mean(got.high) - mean(got.low)) / 0.5;
+  }
+
+  it("reads the true scale once the filter has settled and a biased one after only the readout", async () => {
+    expect(Math.abs(await probeScale(BASELINE_SETTLE_US) / 110 - 1)).toBeLessThan(0.01);
+    expect(await probeScale(4000) / 110).toBeLessThan(0.9);
   });
 });

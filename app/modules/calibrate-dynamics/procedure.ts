@@ -33,7 +33,8 @@ export const AIM_TOLERANCE = { auto: 0.05, manual: 0.3 } as const;
 /** Consecutive frames inside the ring before Aim passes. */
 export const AIM_STABLE_FRAMES = 3;
 
-export type AimRejection = "none" | "dim" | "saturated" | "multiple" | "edge";
+/** `busy`: the wide scene changes so much between frames that no flash stands out. */
+export type AimRejection = "none" | "dim" | "saturated" | "multiple" | "edge" | "busy";
 export type FrameEdge = "left" | "right" | "top" | "bottom";
 export type AimView = {
   width: number; height: number;
@@ -66,7 +67,19 @@ export type AimPicture = {
   limitV: number;
   /** Fovea gain in use, dB. */
   gainDb: Partial<Record<LiveEye, number>>;
+  /** The wide search's measured contrast, for the tile's tooltip. */
+  wideDetail: string | null;
+  /** Volts left between each eye's pose and the aim limit on each axis;
+   *  `short` when the drive of Axes, Scan and Verify will not fit. */
+  room: Partial<Record<LiveEye, AimRoom>>;
 };
+export type AimRoom = { x: number; y: number; needV: number; short: boolean };
+
+/** Room each axis leaves under the limit at `pose` for a drive of `needV`. */
+export function aimRoom(pose: Pt, limitV: number, needV: number): AimRoom {
+  const x = limitV - Math.abs(pose.x), y = limitV - Math.abs(pose.y);
+  return { x, y, needV, short: Math.min(x, y) < needV };
+}
 export type Sight = { spots: Spot[]; faint: Pt | null };
 
 export function aimTolerancePx(width: number, height: number, auto: boolean) {
@@ -156,10 +169,27 @@ export type PatternDot = Pt & { lengthPx: number; matched: boolean; rejection?: 
 export type PatternTick = Pt & { hit: boolean };
 /** A sweep fast enough to part the dots: its rate, commanded amplitude,
  *  exposure, and the dots it should show. */
-export type PatternSweep = { hz: number; amplitudeV: number; periodUs: number; exposureUs: number; dots: number };
+export type PatternSweep = { hz: number; amplitudeV: number; periodUs: number; exposureUs: number; dots: number;
+  /** Commanded x the sweep swings around, volts: the aim, moved away from
+   *  the limit just enough for the swing to fit. */
+  centerV: number };
 /** Why no sweep resolves this LED: too little travel inside the aim limit,
  *  or a rate the lane cannot drive; `suggestedHz` is a PWM it could. */
 export type Unresolved = { limit: "travel" | "speed"; suggestedHz: number | null };
+/** Commanded swing amplitude, volts, that shows PATTERN_MIN_DOTS dots. */
+export function patternNeedV({ pwmHz, pxPerV, dotPx, filterGain }: { pwmHz: number; pxPerV: number; dotPx: number;
+  filterGain: (hz: number) => number }) {
+  const pitch0 = PATTERN_PITCH_DOTS * Math.max(dotPx, 1) / Math.cos(PATTERN_HALF_SPAN_RAD);
+  const mirrorPx = PATTERN_MIN_DOTS * pitch0 / (2 * PATTERN_HALF_SPAN_RAD);
+  const hz = pitch0 * pwmHz / (2 * Math.PI * mirrorPx);
+  return mirrorPx / (pxPerV * filterGain(hz));
+}
+/** Where the sweep sits on the x axis, volts: the aim limit, the aim, the
+ *  x range over which the dots stay in frame, the commanded swing (null
+ *  when none fits) and the swing the dots would need. */
+export type SweepRoom = { limitV: number; aimV: number; frameV: [number, number]; spanV: [number, number] | null; neededV: number;
+  /** The needed swing where it would sit, even past the limit. */
+  neededSpanV: [number, number] };
 export type PatternView = {
   /** Crop of the sensor image the published strip shows. */
   box: Box;
@@ -174,6 +204,9 @@ export type PatternView = {
   verdict: PatternVerdict;
   sweep: PatternSweep | null;
   unresolved: Unresolved | null;
+  room: SweepRoom | null;
+  /** Image travel per x volt from the held probes, signed along sensor x. */
+  pxPerV: Pt | null;
 };
 export type PatternPicture = { eyes: Partial<Record<LiveEye, PatternView>>; clockHz: number | null };
 
@@ -183,6 +216,34 @@ export const heldExposureUs = (hz: number) => Math.ceil(1.1e6 / hz);
  *  drive, which the Axes box will span anyway, volts. */
 export const patternProbeV = (center: Pt, envelopeV: number, amplitudeV: number) =>
   Math.max(0, Math.min(amplitudeV / 2, envelopeV - Math.abs(center.x)));
+
+/** Fraction of the swing the exposed window covers either side of the crossing. */
+const WINDOW_SPAN = Math.sin(PATTERN_HALF_SPAN_RAD);
+
+/** The largest swing amplitude, volts, that fits on x: the whole swing stays
+ *  within ±limitV, and the exposed window (centre ± WINDOW_SPAN·A) stays
+ *  within `frameV` of the aim so the dots land in frame. The centre may move
+ *  off the aim toward the middle of the range. */
+export function smearRoom(aimV: number, limitV: number, frameV: number) {
+  const free = Math.max(0, limitV - Math.abs(aimV));
+  const unshifted = Math.min(free, frameV / WINDOW_SPAN);
+  // Past `free` the centre moves by A − free, which the window spends from the frame.
+  const shifted = Math.min(limitV, (frameV + free) / (1 + WINDOW_SPAN));
+  return Math.max(0, unshifted, shifted > free ? shifted : 0);
+}
+
+/** The swing centre for amplitude `amplitudeV`: the aim, or the nearest
+ *  point to it where the swing stays within ±limitV. */
+export function smearCentre(aimV: number, limitV: number, amplitudeV: number) {
+  const edge = Math.max(0, limitV - amplitudeV);
+  return Math.min(edge, Math.max(-edge, aimV));
+}
+
+/** Pixels from `from` along unit `dir` to the edge of a `size` frame. */
+export function rayToEdge(from: Pt, dir: Pt, size: { width: number; height: number }) {
+  const along = (p: number, d: number, extent: number) => d > 1e-9 ? (extent - 1 - p) / d : d < -1e-9 ? -p / d : Infinity;
+  return Math.max(0, Math.min(along(from.x, dir.x, size.width), along(from.y, dir.y, size.height)));
+}
 
 /** Static dot length along the sweep from a held spot's blur. */
 export const staticDotPx = (variances: number[]) =>
@@ -196,7 +257,7 @@ export const staticDotPx = (variances: number[]) =>
  *  one at a rate. */
 export function patternSweep({ pwmHz, pxPerV, dotPx, roomV, slewVPerMs, filterGain }: {
   pwmHz: number; pxPerV: number; dotPx: number; roomV: number; slewVPerMs: number | null; filterGain: (hz: number) => number;
-}): PatternSweep | Unresolved {
+}): Omit<PatternSweep, "centerV"> | Unresolved {
   const phi = PATTERN_HALF_SPAN_RAD;
   const pitch0 = PATTERN_PITCH_DOTS * Math.max(dotPx, 1) / Math.cos(phi);
   let mirrorPx = PATTERN_TARGET_DOTS * pitch0 / (2 * phi);
@@ -254,7 +315,7 @@ export function patternSmearVisits(sweeps: Partial<Record<LiveEye, PatternSweep>
     const { periodUs, exposureUs } = sweep;
     // x = A cos 2πφ rises through zero at φ = 3/4; the window is centred there.
     const openNs = originNs + BigInt(Math.round((0.75 * periodUs - exposureUs / 2) * 1000));
-    add(eye, "smear", settleUs[eye], { target: { volts: center[eye] }, dwellUs: exposureUs, phaseAnchorNs: originNs,
+    add(eye, "smear", settleUs[eye], { target: { volts: { x: sweep.centerV, y: center[eye].y } }, dwellUs: exposureUs, phaseAnchorNs: originNs,
       codePeriodUs: periodUs, codeAnchorNs: openNs,
       shape: { kind: "ring", periodUs, ampRad: sweep.amplitudeV, ratio: 0, axisRad: 0 } });
   }
@@ -312,7 +373,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, low, high, smear: raw, si
     const local = (p: Pt) => ({ x: p.x - b.x, y: p.y - b.y });
     return { box: b, ticks: [], dots: smear.spots.map(s => ({ ...local(s), lengthPx: 0, matched: false, rejection: s.rejection })),
       ends: [local(low.spot), local(high.spot)], measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict,
-      sweep: null, unresolved: null };
+      sweep: null, unresolved: null, room: null, pxPerV: null };
   };
   const travelV = high.volts - low.volts;
   if (!(lengthPx > 4 && travelV > 0) || smear.mirror.length < 2) return empty("missing");
@@ -390,7 +451,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, low, high, smear: raw, si
     box: b, ticks: tickPoints.map(p => ({ ...local(p), hit: p.hit })),
     dots: timed.map(d => ({ ...local(d.spot), lengthPx: d.lengthPx, matched: matched.includes(d) })),
     ends: [local(low.spot), local(high.spot)], measuredHz, dutyPct: Number.isFinite(dutyPctMeasured) ? dutyPctMeasured : null,
-    matched: matched.length, expected: tickTimes.length, verdict, sweep: null, unresolved: null,
+    matched: matched.length, expected: tickTimes.length, verdict, sweep: null, unresolved: null, room: null, pxPerV: null,
   };
 }
 

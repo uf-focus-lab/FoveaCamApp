@@ -46,6 +46,25 @@ export function response(p: PlantAxis, hz: number): Complex {
   return div({ re: Math.cos(phase), im: Math.sin(phase) }, den);
 }
 
+/** The baseline-style Bessel filter's unit step response at `tUs` after the
+ *  step: 0 before it, 1 once settled. Residues of its five poles. */
+export function filterStep(filterCornerHz: number, tUs: number) {
+  if (tUs <= 0) return 0;
+  const wn = 2 * Math.PI * filterCornerHz / BESSEL_CORNER;
+  const poles: Complex[] = [{ re: -BESSEL_REAL * wn, im: 0 }];
+  for (const [re, im] of BESSEL_PAIRS) poles.push({ re: -re * wn, im: im * wn }, { re: -re * wn, im: -im * wn });
+  const gain = poles.reduce<Complex>((acc, p) => mul(acc, { re: -p.re, im: -p.im }), { re: 1, im: 0 });
+  const t = tUs * 1e-6;
+  let y = 1;
+  for (const [k, p] of poles.entries()) {
+    let den = p;
+    for (const [j, q] of poles.entries()) if (j !== k) den = mul(den, { re: p.re - q.re, im: p.im - q.im });
+    const r = div(gain, den), e = Math.exp(p.re * t);
+    y += r.re * e * Math.cos(p.im * t) - r.im * e * Math.sin(p.im * t);
+  }
+  return y;
+}
+
 /** One measured frequency of one axis: the complex response from timed
  *  flashes (px per volt) and, when a long exposure covered whole periods, the
  *  ring's magnitude. */

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
 import { PATTERN_MIN_DOTS, type StepId } from "@modules/calibrate-dynamics/procedure";
-import type { LiveSettings } from "@modules/calibrate-dynamics/study";
+import type { LiveSettings, VoltagePair } from "@modules/calibrate-dynamics/study";
 import type { ResourceSessionDefinition } from "@orchestrator/resource-session";
 import type { TelemetryOf } from "@lib/orchestrator/protocol";
 
@@ -11,9 +11,14 @@ vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));
 // The "hardware" here is the simulator too, so saving runs as it would on a rig.
+const simRigs = vi.hoisted(() => ({ options: {} as Record<string, unknown>, opened: [] as unknown[] }));
 vi.mock("@modules/calibrate-dynamics/hardware-rig", async () => {
   const { openSimRig } = await import("@modules/calibrate-dynamics/sim-rig");
-  return { openHardwareRig: (s: LiveSettings) => openSimRig(s, { fault: s.simFault, width: 256, height: 192 }) };
+  return { openHardwareRig: async (s: LiveSettings) => {
+    const rig = await openSimRig(s, { fault: s.simFault, width: 256, height: 192, ...simRigs.options });
+    simRigs.opened.push(rig);
+    return rig;
+  } };
 });
 const saved = vi.hoisted(() => [] as unknown[]);
 vi.mock("@orchestrator/controller-calibration", () => ({
@@ -21,12 +26,13 @@ vi.mock("@orchestrator/controller-calibration", () => ({
 }));
 
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
-import { openSimRig } from "@modules/calibrate-dynamics/sim-rig";
+import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
+import type { Rig } from "@modules/calibrate-dynamics/rig";
 
 const base: LiveSettings = { source: "rig", study: "quick", eye: "L", autoAlign: true, hz: 1000, dutyPct: 1,
   thresholdPct: 12, amplitudeV: 0.5, gainDb: 0 };
 
-function harness(settings: Partial<LiveSettings> = {}) {
+function harness(settings: Partial<LiveSettings> = {}, sim: SimOptions = {}) {
   const state = { ...calibrateDynamics.telemetry };
   const frames = new Set<string>();
   const cleanups: Array<() => Promise<void>> = [];
@@ -35,16 +41,22 @@ function harness(settings: Partial<LiveSettings> = {}) {
     telemetry(patch: Partial<TelemetryOf<typeof calibrateDynamics>>) { Object.assign(state, patch); },
     frame(name: string) { frames.add(name); },
   };
-  const make = calibrateDynamicsSession({} as never, {} as never, s => openSimRig(s, { fault: s.simFault, width: 256, height: 192 })) as
+  simRigs.options = sim;
+  simRigs.opened.length = 0;
+  const rigs = simRigs.opened as (Rig & { holds: VoltagePair[] })[];
+  const make = calibrateDynamicsSession({} as never, {} as never, s => openSimRig(s, { fault: s.simFault, width: 256, height: 192, ...sim })) as
     unknown as (session: typeof fake) => ResourceSessionDefinition<typeof calibrateDynamics>;
   const def = make(fake);
   def.activate({ defer: cb => cleanups.push(async () => { await cb(); }) } as Parameters<typeof def.activate>[0], {} as never);
   def.commands.prepare({ ...base, ...settings }, {} as never);
   const until = (step: StepId, state2: "passed" | "failed") =>
-    vi.waitFor(() => expect(state.steps[step]).toBe(state2), { timeout: 30_000, interval: 20 });
+    vi.waitFor(() => expect(state.steps[step], JSON.stringify({ steps: state.steps, message: state.message,
+      pattern: state.pattern && Object.values(state.pattern.eyes).map(v => [v?.verdict, v?.unresolved, v?.sweep, v?.matched, v?.expected]),
+      axes: state.axes && Object.values(state.axes.eyes).map(v => v?.verdict),
+      aim: state.aim && { search: state.aim.search, pose: state.aim.pose, L: state.aim.views.L?.rejection, C: state.aim.views.C?.rejection } })).toBe(state2), { timeout: 30_000, interval: 20 });
   const command = <K extends "advance" | "retry" | "rerun" | "stop" | "save">(name: K, arg?: unknown) =>
     (def.commands[name] as (a: unknown, c: never) => unknown)(arg, {} as never);
-  return { state, frames, def, until, command, dispose: async () => { for (const cb of cleanups.reverse()) await cb(); } };
+  return { state, frames, def, until, command, rigs, dispose: async () => { for (const cb of cleanups.reverse()) await cb(); } };
 }
 
 describe("Mirror Dynamics gated procedure on the simulated rig", () => {
@@ -120,7 +132,7 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     } finally {
       await h.dispose();
     }
-  });
+  }, 30_000);
 
   it("fails Pattern off the comb when the LED runs slow", async () => {
     const h = harness({ simFault: "pattern" });
@@ -201,4 +213,70 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       await verify.dispose();
     }
   }, 120_000);
+
+  it("names the wide verdict and marks every flashing candidate", async () => {
+    for (const [wideLeds, rejection, count] of [[0, "none", 0], [2, "multiple", 2]] as const) {
+      const h = harness({}, { wideLeds });
+      try {
+        await h.until("aim", "failed");
+        const wide = h.state.aim!.views.C!;
+        expect(wide.rejection).toBe(rejection);
+        expect(wide.candidates).toHaveLength(count);
+        expect(h.state.aim!.wideDetail).toMatch(/peak change/);
+        expect(h.state.message ?? "").not.toMatch(/peak change/);
+        expect(h.state.aim!.pose).toEqual({ left: { x: 0, y: 0 }, right: { x: 0, y: 0 } });
+      } finally {
+        await h.dispose();
+      }
+    }
+  });
+
+  it("runs with the aim limit it was started with, shows it and never commands past it", async () => {
+    const settings = { aimLimitV: 5 };
+    const h = harness(settings, { led: { L: { x: 7, y: 0.5 } } });
+    settings.aimLimitV = 20;
+    try {
+      await h.until("aim", "failed");
+      expect(h.state.settings!.aimLimitV).toBe(5);
+      expect(h.state.aim!.limitV).toBe(5);
+      expect(h.state.aim!.search).toBe("outside-limit");
+      const rig = h.rigs.at(-1)!;
+      expect(rig.envelopeV).toBe(5);
+      for (const pose of rig.holds) expect(Math.max(Math.abs(pose.left.x), Math.abs(pose.left.y))).toBeLessThanOrEqual(5);
+      h.command("retry");
+      await vi.waitFor(() => expect(h.state.aim!.search).toBe("outside-limit"), { timeout: 20_000 });
+      for (const pose of rig.holds) expect(Math.max(Math.abs(pose.left.x), Math.abs(pose.left.y))).toBeLessThanOrEqual(5);
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
+
+  it("swings the smear away from the limit when the aim leaves too little room", async () => {
+    const h = harness({ amplitudeV: 0.3 }, { led: { L: { x: 9.8, y: -0.08 } } });
+    try {
+      await h.until("aim", "passed");
+      expect(h.state.aim!.room.L!.short).toBe(true);
+      h.command("advance");
+      await h.until("pattern", "passed");
+      const view = h.state.pattern!.eyes.L!;
+      expect(view.sweep!.centerV).toBeLessThan(view.room!.aimV);
+      expect(view.sweep!.centerV + view.sweep!.amplitudeV).toBeLessThanOrEqual(10 + 1e-9);
+      expect(view.room!.spanV).not.toBeNull();
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
+
+  it("reads the probe's image scale without a bias from the mirror's transit", async () => {
+    const h = harness();
+    try {
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "passed");
+      const k = h.state.pattern!.eyes.L!.pxPerV!;
+      expect(Math.abs(Math.hypot(k.x, k.y) / Math.hypot(110, -5) - 1)).toBeLessThan(0.01);
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
 });

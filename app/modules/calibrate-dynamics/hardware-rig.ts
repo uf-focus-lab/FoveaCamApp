@@ -16,7 +16,7 @@ import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCam
 import { exposureMismatch } from "../mirror-link/exposure";
 import { steer } from "./aim";
 import type { RigIdentity } from "./contract";
-import { alignmentPose, locateWideLed, refineAlignment } from "./live-alignment";
+import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
 import { assertPoseWithin, assertWithinEnvelope, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
@@ -140,17 +140,20 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         try {
           const found = await locateWideLed(leases.C, broker, rawPipes, settings, wideSignal);
           wideSize.max = found.max;
-          return { spot: found, rejection: null, raster: found.raster, message: "" };
+          return { spot: found, rejection: null, candidates: [], detail: "", raster: found.raster, message: "" };
         } catch (error) {
           const message = explain(error);
           if (wideSignal.aborted) throw error;
           const seen = error as { raster?: DynamicsRaster; max?: number };
           if (seen.max) wideSize.max = seen.max;
-          return { spot: null, rejection: /Several flashing/.test(message) ? "multiple" : "none", raster: seen.raster ?? null, message };
+          const raster = seen.raster ?? null;
+          if (error instanceof WideMiss)
+            return { spot: null, rejection: error.rejection, candidates: error.candidates, detail: error.detail, raster, message: "" };
+          return { spot: null, rejection: "none", candidates: [], detail: "", raster, message };
         }
       },
-      aimPose: (wide, distanceMm) => alignmentPose(triple!, wide, distanceMm, envelopeV, settings.amplitudeV),
-      refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, envelopeV, settings.amplitudeV),
+      aimPose: (wide, distanceMm) => alignmentPose(triple!, wide, distanceMm, envelopeV, 0),
+      refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, envelopeV, 0),
       hold(pose, holdSignal) {
         assertPoseWithin(pose, envelopeV);
         return steer(lease, pose, holdSignal);

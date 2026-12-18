@@ -31,8 +31,10 @@ export type Exposure<R> = {
 export type Plan<R> = { visits: Visit[]; roles: Map<number, R> };
 export type EyeTiming = { readoutUs: number; minPulseUs: number; maxPulseUs: number };
 
-export type WideFind = { spot: (Pt & { peak: number }) | null; rejection: "none" | "multiple" | null;
-  raster: DynamicsRaster | null; message: string };
+/** The wide search: the LED, or why none was isolated with every competing
+ *  flash and the measured contrast; `message` only for a camera fault. */
+export type WideFind = { spot: (Pt & { peak: number }) | null; rejection: "none" | "multiple" | "busy" | null;
+  candidates: Pt[]; detail: string; raster: DynamicsRaster | null; message: string };
 
 /** The hardware the procedure measures: the leased cameras, the motion
  *  lease in identity volts, and the controller's records. */

@@ -18,8 +18,8 @@ import { openHardwareRig } from "./hardware-rig";
 import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, provisional, refineRecord, response } from "./plant";
 import {
-  AXES_EXPOSURES, aimPassed, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
-  judgeVerify, lockedSteps, PATTERN_GOALS, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
+  AXES_EXPOSURES, aimPassed, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
+  judgeVerify, lockedSteps, PATTERN_GOALS, patternNeedV, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
   staticDotPx, type PatternRole, type PatternSweep, type Unresolved, STEPS, verifyLowHz, verifyVisits,
   VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
@@ -318,6 +318,12 @@ class Procedure {
     return { L: Math.max(this.timing.L.readoutUs, BASELINE_SETTLE_US), R: Math.max(this.timing.R.readoutUs, BASELINE_SETTLE_US) };
   }
 
+  /** Camera timing whose readout also waits out the baseline filter. */
+  private get settledTiming() {
+    const settle = this.settle;
+    return { L: { ...this.timing.L, readoutUs: settle.L }, R: { ...this.timing.R, readoutUs: settle.R } };
+  }
+
   private scale(eye: View) {
     return this.evidence[eye].scale;
   }
@@ -328,10 +334,14 @@ class Procedure {
     const { rig, settings, eyes, signal, s } = this;
     const auto = settings.autoAlign !== false;
     const autoGain = settings.autoGain !== false;
-    const picture: AimPicture = { views: {}, pose: null, search: null, limitV: rig.envelopeV, gainDb: {} };
+    const picture: AimPicture = { views: {}, pose: null, search: null, limitV: rig.envelopeV, gainDb: {}, wideDetail: null,
+      room: {} };
     const publish = () => {
-      for (const eye of eyes) picture.gainDb[eye] = rig.gainDb[eye];
-      s.telemetry({ aim: { ...picture, views: { ...picture.views }, gainDb: { ...picture.gainDb } } });
+      for (const eye of eyes) {
+        picture.gainDb[eye] = rig.gainDb[eye];
+        if (picture.pose) picture.room[eye] = aimRoom(picture.pose[eye === "L" ? "left" : "right"], rig.envelopeV, settings.amplitudeV);
+      }
+      s.telemetry({ aim: { ...picture, views: { ...picture.views }, gainDb: { ...picture.gainDb }, room: { ...picture.room } } });
     };
     const sample = (eye: LiveEye, fresh = false): AimView | undefined => {
       const raster = rig.preview(eye);
@@ -376,10 +386,10 @@ class Procedure {
       publish();
       await live(rig.hold(pose, signal));
     };
-    /** Short gain search at the current pose before anything moves. */
+    /** Short gain search at the current pose: a dim or clipped spot gets
+     *  its gain before the pose is judged. */
     const level = async () => {
       for (let round = 0; round < GAIN_ROUNDS; round++) {
-        await sleep(GAIN_SETTLE_MS, undefined, { signal });
         rig.resetPreview();
         await sleep(70, undefined, { signal });
         let changed = false;
@@ -390,6 +400,7 @@ class Procedure {
         }
         publish();
         if (!changed) return;
+        await sleep(GAIN_SETTLE_MS, undefined, { signal });
       }
     };
     const align = async (): Promise<VoltagePair> => {
@@ -402,20 +413,24 @@ class Procedure {
       const wide = await live(rig.locateWide(signal));
       const { width, height } = rig.size.C;
       picture.views.C = { width, height, scale: this.scale("C"), tolerancePx: null, spot: wide.spot && { x: wide.spot.x, y: wide.spot.y },
-        candidates: [], faint: null, level: null, edge: null, rejection: wide.rejection, inside: !!wide.spot, stable: wide.spot ? 1 : 0 };
+        candidates: wide.candidates, faint: null, level: null, edge: null, rejection: wide.rejection, inside: !!wide.spot,
+        stable: wide.spot ? 1 : 0 };
+      picture.wideDetail = wide.detail || null;
       if (wide.raster) {
         this.evidence.C.observeAlignment(wide.raster.pixels);
         s.frame("aimC", this.evidence.C.alignmentFrame()!, { tCapture: Date.now() });
       }
       publish();
       if (!wide.spot) {
-        picture.search = "not-found";
-        s.telemetry({ message: wide.message });
+        picture.search = null;
+        if (wide.message) s.telemetry({ message: wide.message });
+        publish();
         return NEUTRAL;
       }
       const found = await aimMirrors(rig, wide.spot, settings, rig.baselineMm, async target => {
         await hold(target);
         await sleep(100, undefined, { signal });
+        await level();
         rig.resetPreview();
         const views: Partial<Record<LiveEye, AimView>> = {};
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -500,24 +515,38 @@ class Procedure {
     const sweeps: Partial<Record<LiveEye, PatternSweep>> = {};
     const unresolved: Partial<Record<LiveEye, Unresolved>> = {};
     const scale = {} as Record<LiveEye, { low: Spot; high: Spot }>;
+    const rooms: Partial<Record<LiveEye, SweepRoom>> = {};
+    const probePxPerV = (eye: LiveEye): Pt | null => {
+      const ends = scale[eye];
+      return ends ? { x: (ends.high.x - ends.low.x) / (2 * probeV[eye]), y: (ends.high.y - ends.low.y) / (2 * probeV[eye]) } : null;
+    };
     for (const eye of eyes) {
       const g = got[eye], size = rig.size[eye];
       const low = medianPoint(g.low), high = medianPoint(g.high);
       if (!low || !high || !g.lowSpot || !g.highSpot) {
         views[eye] = { box: { x: 0, y: 0, width: size.width, height: size.height }, ticks: [], dots: [], ends: null,
-          measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict: "missing", sweep: null, unresolved: null };
+          measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict: "missing", sweep: null, unresolved: null, room: null,
+          pxPerV: null };
         continue;
       }
       scale[eye] = { low: { ...g.lowSpot, ...low }, high: { ...g.highSpot, ...high } };
       const span = { x: high.x - low.x, y: high.y - low.y }, length = Math.hypot(span.x, span.y);
       const e = { x: span.x / (length || 1), y: span.y / (length || 1) };
       const blur = (spot: Spot) => (spot.sxx ?? 0) * e.x * e.x + 2 * (spot.sxy ?? 0) * e.x * e.y + (spot.syy ?? 0) * e.y * e.y;
-      const plan = patternSweep({ pwmHz: settings.hz, pxPerV: length / (2 * probeV[eye]),
-        dotPx: staticDotPx([blur(g.lowSpot), blur(g.highSpot)]),
-        roomV: rig.envelopeV - Math.abs(this.center[eye].x),
-        slewVPerMs: rig.slewVPerMs, filterGain: baselineGain });
+      const pxPerV = length / (2 * probeV[eye]), dotPx = staticDotPx([blur(g.lowSpot), blur(g.highSpot)]);
+      const aimV = this.center[eye].x, limitV = rig.envelopeV;
+      const mid = { x: (low.x + high.x) / 2, y: (low.y + high.y) / 2 }, margin = 2 * dotPx + 8;
+      const towardV = (sign: number) => Math.max(0, rayToEdge(mid, { x: sign * e.x, y: sign * e.y }, size) - margin) / pxPerV;
+      const frame: [number, number] = [aimV - towardV(-1), aimV + towardV(1)];
+      const plan = patternSweep({ pwmHz: settings.hz, pxPerV, dotPx, slewVPerMs: rig.slewVPerMs, filterGain: baselineGain,
+        roomV: smearRoom(aimV, limitV, Math.min(towardV(-1), towardV(1))) });
+      const neededV = patternNeedV({ pwmHz: settings.hz, pxPerV, dotPx, filterGain: baselineGain });
       if ("limit" in plan) unresolved[eye] = plan;
-      else sweeps[eye] = plan;
+      else sweeps[eye] = { ...plan, centerV: smearCentre(aimV, limitV, plan.amplitudeV) };
+      const sweep = sweeps[eye];
+      const neededAt = smearCentre(aimV, limitV, Math.min(neededV, limitV));
+      rooms[eye] = { limitV, aimV, frameV: frame, neededV, neededSpanV: [neededAt - neededV, neededAt + neededV],
+        spanV: sweep ? [sweep.centerV - sweep.amplitudeV, sweep.centerV + sweep.amplitudeV] : null };
     }
     if (Object.keys(sweeps).length) {
       const live = eyes.filter(eye => sweeps[eye]);
@@ -529,6 +558,7 @@ class Procedure {
         for (const eye of live) {
           unresolved[eye] = { limit: "speed", suggestedHz: Math.floor(0.7 * settings.hz / 10) * 10 };
           delete sweeps[eye];
+          if (rooms[eye]) rooms[eye]!.spanV = null;
         }
       }
     }
@@ -539,14 +569,15 @@ class Procedure {
       if (!sweep || !g.smear) {
         const box = { x: 0, y: 0, width: size.width, height: size.height };
         views[eye] = { box, ticks: [], dots: [], ends: [ends.low, ends.high], measuredHz: null, dutyPct: null, matched: 0,
-          expected: 0, verdict: unresolved[eye] ? "unresolvable" : "missing", sweep: sweep ?? null, unresolved: unresolved[eye] ?? null };
+          expected: 0, verdict: unresolved[eye] ? "unresolvable" : "missing", sweep: sweep ?? null, unresolved: unresolved[eye] ?? null,
+          room: rooms[eye] ?? null, pxPerV: probePxPerV(eye) };
         continue;
       }
       const view = judgePattern({ hz: settings.hz, dutyPct: settings.dutyPct, size, sweepGain: baselineGain(sweep.hz),
         low: { spot: ends.low, volts: this.center[eye].x - probeV[eye] },
         high: { spot: ends.high, volts: this.center[eye].x + probeV[eye] },
         smear: { spots: g.smear.spots, riseUs: g.smear.riseUs, fallUs: g.smear.fallUs, mirror: g.smear.mirror } });
-      const withSweep = { ...view, sweep };
+      const withSweep = { ...view, sweep, room: rooms[eye] ?? null, pxPerV: probePxPerV(eye) };
       views[eye] = view.verdict === "ok" && clockHz === null ? { ...withSweep, verdict: "clock" } : withSweep;
       s.frame("pattern" + eye, this.evidence[eye].crop(g.smear.pixels, view.box), { tCapture: Date.now() });
     }
@@ -613,7 +644,7 @@ class Procedure {
       const scoped = { ...settings, eye: runEyes.length === 2 ? "both" as const : runEyes[0] };
       const short = new Set<LiveEye>();
       for (const kind of ["flash", "ring"] as const) {
-        const plan = blockVisits(block, index, scoped, this.center, this.timing, rig.nowNs(), kind === "ring");
+        const plan = blockVisits(block, index, scoped, this.center, this.settledTiming, rig.nowNs(), kind === "ring");
         const waiting = runEyes.filter(eye => !short.has(eye) && plan.visits.some(v => v.eye === eye));
         if (!waiting.length) continue;
         const goal = kind === "flash" ? FLASHES_PER_BLOCK : RINGS_PER_BLOCK;
@@ -693,7 +724,7 @@ class Procedure {
     const highs = VERIFY_HZ.high.filter(hz => 1e6 / hz <= maxPulseUs);
     const ringsAt = async (hz: number, model: [MirrorRecord, MirrorRecord] | null, composite: boolean) => {
       rig.useMirror(model);
-      const plan = verifyVisits(settings, hz, this.center, this.timing, rig.nowNs());
+      const plan = verifyVisits(settings, hz, this.center, this.settledTiming, rig.nowNs());
       const got = Object.fromEntries(eyes.map(eye => [eye, [] as VerifyRing[]])) as Record<LiveEye, VerifyRing[]>;
       await rig.expose(plan, ({ role: { eye }, analysis }) => {
         if (analysis.spread && !analysis.spreadInvalid) got[eye].push({ ...ellipseOf(analysis.spread), hz });

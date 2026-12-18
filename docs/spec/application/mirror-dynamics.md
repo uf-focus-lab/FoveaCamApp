@@ -16,7 +16,7 @@ batch. The header shows the granted profile. The fit models the baseline
 filter, a 5th-order Bessel with its corner at 0.6 of the 120 Hz setting.
 
 The motion lease starts from an identity calibration in volts
-(`rawMotionCalibration`), so every target and record is in differential
+(`identityCalibration`), so every target and record is in differential
 drive volts. Cleanup halts, steers to neutral, restores the cameras and
 releases the lease on every path: Stop, a failed step, closing the window and
 the end of Verify. Each fovea's restore writes back what it found at lease time (trigger,
@@ -55,7 +55,12 @@ step rail.
 **Aim limit** (default 20 V, at most the lane range the stream grants) bounds
 every commanded position on either axis: aim candidates, refinements and
 holds, and each visit's target plus its shape amplitude in every later step.
-Both rigs refuse a hold or a visit list beyond it.
+Both rigs refuse a hold or a visit list beyond it. A run uses the limit it
+was started with: the settings fields commit every valid keystroke, a field
+shows its run's value while locked, and the rig enforces the value from the
+run's own settings. Aim poses only need to sit inside the limit; when the
+pose leaves less than the drive amplitude on either axis the pose readout
+and the reason line turn amber ("Near the aim limit") without failing.
 
 ### Spot detection
 
@@ -87,7 +92,10 @@ mirrors through poses along the wide ray (11 working distances) that lie
 inside the aim limit, nearest to neutral first, one sample each, until each
 fovea sees the LED, then refines each mirror from its own image. A search
 that finds nothing, or whose LED lies beyond the aim limit, returns to
-neutral at once and fails, naming which. Auto alignment needs the wide
+neutral at once and fails, naming which. The wide stage has its own
+verdicts on the wide tile: no LED, several flashing spots (each marked) or
+a flickering scene; the measured contrast is in the tile's tooltip. Every
+pose of the search runs the gain search before it is judged. Auto alignment needs the wide
 camera's intrinsic calibration and the L/R extrinsic calibration (steering
 maps and fovea homographies); without them Start fails and says so. Without auto
 alignment the mirrors stay at neutral and the operator moves the LED.
@@ -110,6 +118,13 @@ repeat:
   the sweep), and 96 held half-period flashes for the pulse clock;
 - then one smear: an x sinusoid whose rising zero crossing is exposed for
   ±0.86 rad of phase, pinned to that phase by a code boundary.
+
+The smear's swing may be centred off the aim, toward the middle of the
+range, just far enough for the whole swing to fit the aim limit, as long as
+the exposed window stays in frame (frame edge less two dot lengths along
+the probe direction). A bar under each strip draws x from −1.1 to +1.1
+times the limit: limit marks, the aim, the in-frame band, the swing, and the
+swing the dots need (dashed, red when no swing fits).
 
 The smear is solved, not set by **Drive**. At the crossing the dot pitch is
 2π f A k / f_pwm for a sweep rate f and mirror amplitude A; it must stay at
@@ -136,6 +151,10 @@ The pulse clock is fitted from the lit and dark half-period flashes as in a
 scan block. Its frequency becomes the one the scan uses.
 
 ### Axes
+
+Every triggered exposure (Pattern, Axes, Scan, Verify) waits at least three
+delays of the baseline filter after the command arrives (about 16 ms), so a
+held or shaped exposure sees the mirror at rest on its path.
 
 Held exposures at rest, at +½ amplitude on x and at +½ amplitude on y, three
 each; the median spot of each gives the steps. The dashed box is rest ±

@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { MirrorRecord, Visit } from "core/Motion";
 import type { RigIdentity } from "./contract";
 import { analyzeFrame } from "./live-camera";
-import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, response, type Complex, type PlantAxis } from "./plant";
+import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
 import { checkEnvelope } from "./aim";
 import { assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
@@ -24,6 +24,8 @@ export type SimOptions = {
   led?: Partial<Record<LiveEye, Pt>>;
   /** Single saturated pixels per frame. */
   hotPixels?: number;
+  /** Flashing sources the wide camera sees; default one, none when the LED is dark. */
+  wideLeds?: number;
 };
 
 const MAX = 4095;
@@ -204,22 +206,27 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     },
     async locateWide() {
       const wide: DynamicsRaster = { width: 320, height: 240, max: MAX, pixels: new Uint16Array(320 * 240).fill(BACKGROUND) };
-      for (let y = WIDE_LED.y - 2; y <= WIDE_LED.y + 2; y++)
-        for (let x = WIDE_LED.x - 2; x <= WIDE_LED.x + 2; x++) wide.pixels[y * 320 + x] = 900;
-      return { spot: { ...WIDE_LED, peak: 900 }, rejection: null, raster: wide, message: "" };
+      const count = options.wideLeds ?? (ledOff ? 0 : 1);
+      const sources = Array.from({ length: count }, (_, k) => ({ x: WIDE_LED.x + 60 * k, y: WIDE_LED.y }));
+      for (const at of sources)
+        for (let y = at.y - 2; y <= at.y + 2; y++)
+          for (let x = at.x - 2; x <= at.x + 2; x++) wide.pixels[y * 320 + x] = 900;
+      const detail = `peak change ${count ? 900 - BACKGROUND : 4}/${MAX}`;
+      if (count === 1) return { spot: { ...WIDE_LED, peak: 900 }, rejection: null, candidates: [], detail: "", raster: wide, message: "" };
+      return { spot: null, rejection: count ? "multiple" : "none", candidates: count ? sources : [], detail, raster: wide, message: "" };
     },
     aimPose: (_wide, distanceMm) => {
       const miss = distanceMm === null ? 1 : 0.2;
       return {
-        left: checkEnvelope("L", { x: led.L.x + 0.15 * miss, y: led.L.y - 0.1 * miss }, rig.envelopeV, settings.amplitudeV),
-        right: checkEnvelope("R", { x: led.R.x - 0.12 * miss, y: led.R.y + 0.14 * miss }, rig.envelopeV, settings.amplitudeV),
+        left: checkEnvelope("L", { x: led.L.x + 0.15 * miss, y: led.L.y - 0.1 * miss }, rig.envelopeV, 0),
+        right: checkEnvelope("R", { x: led.R.x - 0.12 * miss, y: led.R.y + 0.14 * miss }, rig.envelopeV, 0),
       };
     },
     refineAim(eye, held, spot) {
       const g = gain[eye], d = { x: spot.x - width / 2, y: spot.y - height / 2 };
       const det = g[0][0] * g[1][1] - g[0][1] * g[1][0];
       return checkEnvelope(eye, { x: held.x - (g[1][1] * d.x - g[0][1] * d.y) / det, y: held.y - (-g[1][0] * d.x + g[0][0] * d.y) / det },
-        rig.envelopeV, settings.amplitudeV);
+        rig.envelopeV, 0);
     },
     async hold(to, signal) {
       signal.throwIfAborted();
@@ -242,6 +249,10 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     async expose(plan, take, done, signal, limitMs, observe) {
       assertWithinEnvelope(plan.visits, rig.envelopeV);
       const startUs = nowUs;
+      // Each eye's mirror: the steady path of its current visit plus the
+      // filter's decaying step from wherever the previous visit left it.
+      const mirror: Record<LiveEye, (t: number) => Pt> = { L: () => pose.left, R: () => pose.right };
+      const corner = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
       const blocks = [...plan.roles.values()].flatMap(r => "block" in r ? [r.eye + r.block] : []);
       let count = 0;
       try {
@@ -259,8 +270,15 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             }
             const fallUs = riseUs + (visit.dwellUs ?? 0);
             const path = paths(eye, visit, Number(visit.phaseAnchorNs ?? 0n) / 1000);
+            const departUs = nowUs, was = mirror[eye](departUs), steady = path.actual(departUs);
+            const left = { x: was.x - steady.x, y: was.y - steady.y };
+            const actual = (t: number) => {
+              const rest = 1 - filterStep(corner, t - departUs), at = path.actual(t);
+              return { x: at.x + left.x * rest, y: at.y + left.y * rest };
+            };
+            mirror[eye] = actual;
             const saturate = fault === "scan" && "block" in role && role.block === 0 && eye === "L" && !scanned.has("L0");
-            expose(eye, riseUs, fallUs, path.actual, saturate ? 8 : 1);
+            expose(eye, riseUs, fallUs, actual, saturate ? 8 : 1);
             nowUs = fallUs + READOUT_US;
             const analysis: FrameAnalysis = analyzeFrame(raster(eye), settings.thresholdPct);
             observe?.(eye, raster(eye), analysis);

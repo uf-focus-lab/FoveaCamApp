@@ -21,6 +21,8 @@ const props = defineProps<{
   variant?: 'default' | 'invisible';
   swappableUnit?: boolean;
   boundsUnit?: AngleUnit;
+  /** Emit every valid keystroke, so the model never lags what the field shows. */
+  live?: boolean;
 }>();
 const unit = defineModel<string>('unit');
 const emit = defineEmits<{ 'update:modelValue': [number] }>();
@@ -93,7 +95,24 @@ function validate(next: number | undefined) {
 
 if (props.initialDraft === undefined) restore();
 else error.value = validate(parseDecimal(draft.value));
-watch([() => props.modelValue, unit, min, displayMax, displayDigits], restore);
+let echo: number | undefined;
+watch([() => props.modelValue, unit, min, displayMax, displayDigits], () => {
+  const own = echo !== undefined && props.modelValue === echo;
+  echo = undefined;
+  if (!own) restore();
+});
+watch(() => props.disabled, disabled => { if (disabled) restore(); });
+
+function input() {
+  error.value = '';
+  if (!props.live || editingDisabled.value) return;
+  const next = parseDecimal(draft.value);
+  if (next === undefined || validate(next)) return;
+  const value = inDisplayUnit(clamp(round(inSourceUnit(next), props.digits), props.min, sourceMax.value));
+  if (value === props.modelValue) return;
+  echo = value;
+  emit('update:modelValue', value);
+}
 
 function parsedEdit() {
   const next = parseDecimal(draft.value);
@@ -169,7 +188,7 @@ function keydown(event: KeyboardEvent) {
         :aria-describedby="error ? uid : undefined"
         :disabled="disabled"
         :readonly="readonly"
-        @input="error = ''"
+        @input="input"
         @blur="commit"
         @keydown="keydown"
       />

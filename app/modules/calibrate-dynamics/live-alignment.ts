@@ -21,6 +21,16 @@ const frameCount = 5;
 
 export type WideLed = Spot & { width: number; height: number };
 
+/** The wide frames hold no single flashing LED: none flashes clearly,
+ *  several do (each a candidate), or so much of the scene changes that no
+ *  flash stands out. `detail` carries the measured contrast. */
+export class WideMiss extends Error {
+  constructor(message: string, readonly rejection: "none" | "multiple" | "busy", readonly candidates: Point2d[],
+              public detail: string) {
+    super(message);
+  }
+}
+
 /**
  * Reject stationary highlights by differencing fresh frames. The short
  * shutter catches some PWM flashes and misses others at the same sensor row.
@@ -53,9 +63,10 @@ export function findWideLed(frames: readonly DynamicsRaster[]): WideLed {
   // Odd stride samples every Bayer phase. Ignore isolated bright outliers in small crops.
   const noise = background[Math.min(background.length - 3, Math.floor(background.length * 0.99))];
   const threshold = Math.max(5, 0.003 * max, 2.25 * noise + 2);
-  if (threshold >= max) throw new Error("Wide field varies too much to isolate the LED");
+  const detail = `peak change ${peakDelta}/${max} · scene noise ${noise} · required contrast ${Math.ceil(threshold)}`;
+  if (threshold >= max) throw new WideMiss("Wide field varies too much to isolate the LED", "busy", [], detail);
   const candidates = detectSpots({ width, height, max, pixels: delta }, 100 * threshold / max);
-  if (candidates.length > 512) throw new Error("Too many changing regions in the wide view");
+  if (candidates.length > 512) throw new WideMiss("Too many changing regions in the wide view", "busy", [], detail);
   const spots: Spot[] = [];
   for (const spot of candidates) {
     if (spot.rejection === "edge") continue;
@@ -98,9 +109,10 @@ export function findWideLed(frames: readonly DynamicsRaster[]): WideLed {
     // Saturation in the locator still gives a bearing. The measurement cameras check their own peaks.
     spots.push({ x: spot.x, y: spot.y, peak });
   }
-  if (spots.length > 1) throw new Error("Several flashing spots are visible in the wide image");
+  if (spots.length > 1)
+    throw new WideMiss("Several flashing spots are visible in the wide image", "multiple", spots.map(({ x, y }) => ({ x, y })), detail);
   if (!spots.length)
-    throw new Error(`Wide camera could not isolate the PWM LED (peak change ${peakDelta}/${max}, scene noise ${noise}, required contrast ${Math.ceil(threshold)}). Check LED brightness and ambient light.`);
+    throw new WideMiss(`Wide camera could not isolate the PWM LED (${detail}). Check LED brightness and ambient light.`, "none", [], detail);
   return { ...spots[0], width, height };
 }
 
@@ -196,6 +208,10 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
         const phases = stamps.map(stamp => (Number(stamp - stamps[0]) * settings.hz / 1e9) % 1).sort((a, b) => a - b);
         const largestGap = Math.max(...phases.map((p, i) => (phases[i + 1] ?? phases[0] + 1) - p));
         sampledPhase = ` · ${Math.round(100 * (1 - largestGap))}% phase coverage`;
+      }
+      if (error instanceof WideMiss) {
+        error.detail += ` · ${fps} fps${gainDb}${sampledPhase}`;
+        throw error;
       }
       const { raster, max: seenMax } = error as { raster?: DynamicsRaster; max?: number };
       throw Object.assign(new Error(`${error instanceof Error ? error.message : String(error)} (${fps} fps${gainDb}${sampledPhase})`),

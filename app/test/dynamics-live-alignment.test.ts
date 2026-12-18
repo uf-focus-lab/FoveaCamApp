@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it } from "vitest";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { alignmentPose, findWideLed, refineAlignment } from "@modules/calibrate-dynamics/live-alignment";
+import { alignmentPose, findWideLed, refineAlignment, WideMiss } from "@modules/calibrate-dynamics/live-alignment";
 
 const width = 64, height = 48, max = 4095;
 function frames(leds: readonly (readonly { x: number; y: number; light: number }[])[]) {
@@ -37,6 +37,13 @@ it("rejects static highlights, a one-frame transient, low SNR, and multiple flas
   expect(() => findWideLed(frames([[dim], [], [dim], [], [dim]]))).toThrow(/required contrast/);
   const extra = { ...led, x: 20 };
   expect(() => findWideLed(frames([[led, extra], [], [led, extra], [], []]))).toThrow(/Several flashing/);
+  const miss = (run: () => unknown) => { try { run(); } catch (error) { return error as WideMiss; } throw new Error("no miss"); };
+  expect(miss(() => findWideLed(frames([[], [], [], [], []])))).toMatchObject({ rejection: "none", candidates: [] });
+  const several = miss(() => findWideLed(frames([[led, extra], [], [led, extra], [], []])));
+  expect(several).toBeInstanceOf(WideMiss);
+  expect(several).toMatchObject({ rejection: "multiple" });
+  expect(several.candidates).toHaveLength(2);
+  expect(several.detail).toMatch(/peak change/);
 });
 
 function triple() {

@@ -84,9 +84,15 @@ vi.mock("@orchestrator/controller-calibration", () => ({
   storedCalibrationFor: async () => rig.stored,
   saveToController: vi.fn(async () => ({})),
 }));
-vi.mock("@modules/calibrate-dynamics/live-alignment", () => ({
-  locateWideLed: async () => { throw new Error("Wide camera could not isolate the PWM LED"); },
-}));
+vi.mock("@modules/calibrate-dynamics/live-alignment", () => {
+  class WideMiss extends Error {
+    constructor(message: string, readonly rejection: string, readonly candidates: unknown[], public detail: string) { super(message); }
+  }
+  return {
+    WideMiss,
+    locateWideLed: async () => { throw new WideMiss("Wide camera could not isolate the PWM LED", "none", [], "peak change 3/4095"); },
+  };
+});
 vi.mock("@orchestrator/registry", () => ({
   matchTriple: async () => { rig.calls.push("lease"); return rig.leases; },
   retryUntil: (fn: () => unknown) => fn(),
@@ -146,7 +152,8 @@ describe("Mirror Dynamics live session", () => {
     try {
       await vi.waitFor(() => expect(harness.state.steps.aim).toBe("failed"));
       expect(harness.state.aim?.views.C?.rejection).toBe("none");
-      expect(harness.state.message).toContain("could not isolate");
+      expect(harness.state.aim?.wideDetail).toContain("peak change 3/4095");
+      expect(harness.state.message ?? "").not.toContain("could not isolate");
       expect(harness.state.steps.pattern).toBe("locked");
     } finally {
       await harness.dispose();

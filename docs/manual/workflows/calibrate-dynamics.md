@@ -44,7 +44,10 @@ frames. With **Auto-align** on, the wide view marks
 the LED it found and the app steers both mirrors onto it.
 
 If the LED lies outside the aim limit, or no mirror pose inside it shows
-the LED, the mirrors return to neutral and the wide view says so.
+the LED, the mirrors return to neutral and the wide view says so. The wide
+view also names **No LED**, **Several spots** (each marked) or **Scene
+flickers**. An amber pose means the drive will not fit under the aim limit
+there: pick another LED position or raise the limit.
 
 A red mark names the problem and the picture shows it: **No LED** (nothing
 drawn), **Dim** (a dashed circle on the faint blob), **Saturated** (a
