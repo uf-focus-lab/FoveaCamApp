@@ -66,6 +66,11 @@ captured because each axis detects its own acceleration. The innovation GATE (te
 re-arm reset) is evaluated JOINTLY across both axes so a discontinuity in either resets both
 — a target teleport moves both filters together.
 
+A measurement more than `maxGapMs` after the previous one, or more than `maxGapMs`
+before it, re-seeds both filters at the measurement; a smaller backward step is
+dropped as out of order. A timestamp domain switch (an uncalibrated camera clock
+becoming calibrated) therefore re-seeds instead of stalling the filter.
+
 ## Core Vision surface {#core-vision}
 
 `core/Vision` keeps only in-memory operations: no image load or save (`load`, `loadSync`

@@ -151,6 +151,12 @@ declare module "core/Tracker" {
     probe(): MultiTrackerMeter;
     /** Test-only: add `ms` of artificial per-frame work (drives the drop path). */
     stall(ms: number): void;
+    /** A new `"track"` OUT port carrying target `id`'s row of every batch as a
+     *  {@link TrackResult} (`found` = `ok`, `center` = box center, the batch's
+     *  `seq` and `deviceTimestamp`); nothing while `id` is not armed. Pipe it
+     *  into an IMM brick's `measure_in`. A live link keeps the tracker running
+     *  without a JS iterator and outlives `release()` of this object. */
+    trackOut(id: string): OutPort<TrackResult>;
   }
 
   /** Options for `createMultiTracker`. */
@@ -246,6 +252,7 @@ declare module "core/Tracker" {
     caJerkPsd?: number;
     cpPosPsd?: number;
     gate?: number;
+    /** A measurement more than this far from the previous one, forward or back, re-seeds the filter. */
     maxGapMs?: number;
   }
 

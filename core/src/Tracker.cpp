@@ -758,7 +758,7 @@ public:
   }
   MultiKcfStream(Arv::Stream::Ptr upstream, std::string name,
                  const CameraCalibration::Ptr &cal)
-      : upstream_(std::move(upstream)),
+      : upstream_(std::move(upstream)), name_(name),
         meter_(std::move(name), {"frame"}, {"track"}, Arv::steadyNowMs()) {
     if (cal) { // sync map build at create
       const auto &mtx = cal->camera_matrix;
@@ -781,6 +781,7 @@ public:
   }
 
   Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
+  const std::string &name() const { return name_; }
   std::vector<TargetStatus> targetStatus() { return *status_.ref(); }
   bool undistorted() const { return !map1_.empty(); }
   // Test hook (same as KcfTrackerStream): induced per-frame slowness so the
@@ -950,6 +951,7 @@ private:
   };
 
   Arv::Stream::Ptr upstream_;
+  std::string name_;
   Meter::ThreadMeter meter_; // single writer = transform thread
   cv::Mat map1_, map2_;      // full maps (empty ⇒ raw mode)
   cv::Mat tmp_, und_;        // reused convert/remap buffers (transform thread)
@@ -961,6 +963,41 @@ private:
   std::atomic<double> stallMs_{0}; // test-only induced slowness
   uint64_t produced_ = 0;          // transform-thread only
   uint64_t lastDrops_ = 0;         // transform-thread only
+};
+
+// One target's rows of a multi-tracker's batches as single-target results, on
+// the stream behind that target's `trackOut(id)` port. It subscribes to the
+// tracker only while linked, so a link alone keeps the tracker running.
+class TargetTrackStream
+    : public TransformStream<MultiTrackResult::Ptr, TrackResult::Ptr> {
+public:
+  TargetTrackStream(MultiKcfStream::Ptr tracker, std::string id)
+      : tracker_(std::move(tracker)), id_(std::move(id)) {}
+  ~TargetTrackStream() override { shutdown(); }
+
+protected:
+  Stream<MultiTrackResult::Ptr> *upstream() override { return tracker_.get(); }
+
+  TrackResult::Ptr transform(const MultiTrackResult::Ptr &batch) override {
+    for (const auto &t : batch->targets) {
+      if (t.id != id_)
+        continue;
+      auto r = TrackResult::create();
+      r->found = t.ok;
+      if (t.ok) {
+        r->bbox = cv::Rect(t.bbox);
+        r->center = {t.bbox.x + t.bbox.width / 2, t.bbox.y + t.bbox.height / 2};
+      }
+      r->seq = batch->seq;
+      r->deviceTimestamp = batch->deviceTimestamp;
+      return r;
+    }
+    return nullptr;
+  }
+
+private:
+  const MultiKcfStream::Ptr tracker_;
+  const std::string id_;
 };
 
 // CoreObject over a MultiKcfStream: `arm(id, rect)` / `disarm(id)` /
@@ -984,6 +1021,7 @@ public:
             INSTANCE_METHOD(MultiKcfObject, disarm),
             INSTANCE_METHOD(MultiKcfObject, probe),
             INSTANCE_METHOD(MultiKcfObject, stall),
+            INSTANCE_METHOD(MultiKcfObject, trackOut),
             Napi::InstanceWrap<MultiKcfObject>::template InstanceMethod<
                 &MultiKcfObject::asyncIterator>(asyncIterator),
         });
@@ -1051,6 +1089,19 @@ public:
     auto env = info.Env();
     try {
       return streamIterator(info, core().get());
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+  // `trackOut(id)`: a new "track" OUT port carrying target `id`'s results.
+  FN(trackOut) {
+    auto env = info.Env();
+    try {
+      JS_ASSERT(info[0].IsString(), TypeError, "Expected a target id", env.Undefined());
+      const auto id = info[0].As<Napi::String>().Utf8Value();
+      auto stream = std::make_shared<TargetTrackStream>(core(), id);
+      auto port = PortPipe::makeOutPort<TrackResult::Ptr>(
+          core()->name(), "track " + id, "track", stream, stream.get());
+      return PortPipe::createOutPortJs(env, port);
     }
     JS_EXCEPT(env.Undefined())
   }

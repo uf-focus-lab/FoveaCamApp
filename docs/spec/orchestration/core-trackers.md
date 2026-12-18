@@ -12,6 +12,12 @@ by default. Auto tests the first frame once and keeps the resulting kernel
 until rearmed. Each target chooses independently. Both `probe()` and the
 frame batch report `strip` or `kcf`.
 
+`trackOut(id)` returns a `"track"` OUT port carrying target `id`'s row of each
+batch as a single-target result (`found` = `ok`, center = box center, the
+batch's `seq` and timestamp). Each port runs a small demux stream subscribed to
+the tracker only while linked, so a link keeps the tracker running without a JS
+iterator and outlives the JS object. An id that is not armed delivers nothing.
+
 `core/include/LedStripTracker.h` fits a straight bright component near the
 seed, allowing small gaps between LEDs. Auto requires at least 14 pixels of
 length, an aspect ratio of at least 4.5 and a midpoint within the central

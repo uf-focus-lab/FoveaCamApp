@@ -97,7 +97,7 @@ struct Tuning {
   double caJerkPsd = 5000;     // white-noise-jerk PSD (CA)
   double cpPosPsd = 1;         // random-walk position PSD (CP)
   double gate = 30;            // joint innovation gate (χ², 2 dof)
-  double maxGapMs = 500;       // dt above this ms → reinit at the measurement
+  double maxGapMs = 500;       // a time step beyond ±this ms → reinit at the measurement
 };
 
 // Model order: 0 = CP, 1 = CV, 2 = CA (matches FULL_TRANSITION / INITIAL_PROB).
@@ -457,8 +457,9 @@ public:
     }
 
     const double dt = static_cast<double>(ts - lastTs_) / NS_PER_SEC;
-    if (dt <= 0) return passthrough(m, /*coasting=*/false); // duplicate/out-of-order
-    if (dt > t_.maxGapMs / 1000.0) {
+    const double maxGap = t_.maxGapMs / 1000.0;
+    if (dt <= 0 && dt >= -maxGap) return passthrough(m, /*coasting=*/false); // duplicate/out-of-order
+    if (std::abs(dt) > maxGap) {
       ax_.reset(zx);
       ay_.reset(zy);
       lastTs_ = ts;
