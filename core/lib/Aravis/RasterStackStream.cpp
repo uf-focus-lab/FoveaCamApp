@@ -21,7 +21,7 @@ public:
                     std::vector<uint64_t> intervals, std::vector<double> widths,
                     bool ambient)
       : FrameBrick(std::move(source), std::move(name), "raster-stack", {}),
-        cadence_(std::move(intervals), widths.back()),
+        cadence_(std::move(intervals)),
         widths_(std::move(widths)), ambient_(ambient),
         minWidth_(*std::min_element(widths_.begin(), widths_.end())),
         uniform_(*std::max_element(widths_.begin(), widths_.end()) ==

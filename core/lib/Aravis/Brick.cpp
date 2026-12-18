@@ -40,7 +40,7 @@ const std::map<std::string, Factory> kFactories = {
     {"undistort", makeUndistortBrick}, {"fovea", makeFoveaBrick},
     {"scale", makeScaleBrick},         {"heatmap", makeHeatmapBrick},
     {"stereo", makeStereoBrick},       {"composite", makeCompositeBrick},
-    {"flip", makeFlipBrick},           {"compress", makeCompressBrick},
+    {"compress", makeCompressBrick},
     {"alternating", makeAlternatingBrick},
     {"raster-stack", makeRasterStackBrick},
 };

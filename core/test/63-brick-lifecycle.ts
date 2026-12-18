@@ -47,7 +47,6 @@ try {
     ["fovea", [source], { rect: { x: 0, y: 0, width, height } }],
     ["scale", [source], { ratio: 1 }],
     ["composite", [source, source], { mode: "difference" }],
-    ["flip", [source], { toleranceNs: 1n }],
     ["heatmap", [gray], {}],
     ["stereo", [source, source], { numDisparities: 16, matchScale: 1 }],
   ] as const;

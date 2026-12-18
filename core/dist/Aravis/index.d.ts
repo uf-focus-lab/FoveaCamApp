@@ -265,56 +265,6 @@ declare module "core/Aravis" {
     h: Float64Array,
   ): boolean;
 
-  export interface FlipPipeOptions {
-    /** Match window in ns (a bigint >= 0 — a Number throws; inclusive,
-     *  two-sided): a frame is matched to the anchor EDGE (`tStart` or `tEnd`)
-     *  NEAREST its `deviceTimestamp` among those with
-     *  `|deviceTimestamp − edge| <= toleranceNs`. */
-    toleranceNs: bigint;
-    /** Bounded anchor pool (drop-oldest); an integer, default 16, clamped to
-     *  [1, 1024] (a non-integer throws). */
-    anchorCap?: number;
-    /** Graph node id the anchors come from (the controller's trajectory
-     *  node): `Topology.report()` then lists it as the row's second input,
-     *  port `anchor`. Omitted → no anchor edge. */
-    anchorFrom?: string;
-  }
-
-  /** One trajectory-marker anchor pushed via `pushFlipAnchor`: the exposure's
-   *  start (`tStart`, the marker push's `tExposure`) and end (`tEnd`, start +
-   *  pulse), both OWNER-APPLIED trusted host-steady ns (bigints — a Number
-   *  throws) in the same domain as a frame's `deviceTimestamp`; `tEnd >=
-   *  tStart`. `flip`: a frame matched to this anchor is vertically flipped. */
-  export interface FlipAnchor {
-    tStart: bigint;
-    tEnd: bigint;
-    flip: boolean;
-  }
-
-  /** JSON-safe flip counters and the most recent measured skew. */
-  export interface FlipProbeSnapshot extends ProbeSnapshot {
-    /** Frames processed (flipped + passed through). */
-    frames: number;
-    /** Frames matched to a `flip: true` anchor (rows reversed). */
-    flipped: number;
-    /** Frames with NO anchor edge inside the tolerance — passed through
-     *  unflipped. A frame processed before its anchor arrived counts here
-     *  too, provided the tolerance stays below the edge gap between
-     *  neighbouring markers (which the session guarantees: 0.45 × that gap);
-     *  a wider window could match the neighbouring marker's edge instead. */
-    unmatched: number;
-    /** Live anchor pool size (pruned per frame; bounded by `anchorCap`). */
-    anchorPoolSize: number;
-    /** Anchors evicted by the `anchorCap` bound (drop-oldest) before use —
-     *  climbs harmlessly while the brick is parked (no frames prune it). */
-    anchorDrops: number;
-    /** The configured match window, ns (a Number; exact below 2^53). */
-    toleranceNs: number;
-    /** Mean signed (frame stamp − matched edge), ns, over the frames matched
-     *  since the last `flipProbe` (which resets the window). 0 when nothing matched. */
-    matchedSkewNs: number;
-  }
-
   export interface StereoParams {
     numDisparities?: number;
     blockSize?: number;
@@ -363,7 +313,6 @@ declare module "core/Aravis" {
     undistort: OneInput<UndistortPipeOptions>;
     fovea: OneInput<{ rect: Rect }>;
     scale: OneInput<ScaleParams>;
-    flip: OneInput<FlipPipeOptions>;
     alternating: OneInput<{ periodNs: bigint }>;
     "raster-stack": OneInput<{ intervalsNs: bigint[]; pulseWidthsUs: number[]; ambient: boolean }>;
     stereo: TwoInputs<StereoParams>;
@@ -384,7 +333,4 @@ declare module "core/Aravis" {
 
   /** Detach the producer. Returns false if the id was already detached. */
   export function detachBrick(pipeId: string): boolean;
-
-  export function pushFlipAnchor(pipeId: string, anchor: FlipAnchor): boolean;
-  export function flipProbe(pipeId: string): FlipProbeSnapshot | null;
 }

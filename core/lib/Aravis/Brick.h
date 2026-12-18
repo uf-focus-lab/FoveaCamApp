@@ -138,7 +138,6 @@ Brick::Ptr makeScaleBrick(const BrickAttach &a);
 Brick::Ptr makeHeatmapBrick(const BrickAttach &a);
 Brick::Ptr makeStereoBrick(const BrickAttach &a);
 Brick::Ptr makeCompositeBrick(const BrickAttach &a);
-Brick::Ptr makeFlipBrick(const BrickAttach &a);
 Brick::Ptr makeAlternatingBrick(const BrickAttach &a);
 Brick::Ptr makeRasterStackBrick(const BrickAttach &a);
 Brick::Ptr makeCompressBrick(const BrickAttach &a);

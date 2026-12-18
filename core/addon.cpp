@@ -31,8 +31,6 @@ Napi::Value clockStabilityAll(const Napi::CallbackInfo &info);
 Napi::Value onClockMetrics(const Napi::CallbackInfo &info);
 Napi::Value __clockCalSelfTest(const Napi::CallbackInfo &info);
 Napi::Value __fireClockMetricsTest(const Napi::CallbackInfo &info);
-Napi::Value pushFlipAnchor(const Napi::CallbackInfo &info);
-Napi::Value flipProbe(const Napi::CallbackInfo &info);
 }
 // Consolidated NodeReport rows for every live native brick + pipe. Defined in
 // core/src/Topology.cpp.
@@ -101,8 +99,6 @@ static Object init(Env env, Object exports) {
     Aravis.Set("pushHomography", Function::New<Arv::pushHomography>(env, "pushHomography"));
     Aravis.Set("clockStabilityAll", Function::New<Arv::clockStabilityAll>(env, "clockStabilityAll"));
     Aravis.Set("onClockMetrics", Function::New<Arv::onClockMetrics>(env, "onClockMetrics"));
-    Aravis.Set("pushFlipAnchor", Function::New<Arv::pushFlipAnchor>(env, "pushFlipAnchor"));
-    Aravis.Set("flipProbe", Function::New<Arv::flipProbe>(env, "flipProbe"));
     auto testing = exports.Get("Testing").As<Object>();
     testing.Set("enableFakeCamera", Function::New<Arv::enableFakeCamera>(env, "enableFakeCamera"));
     testing.Set("undistortStall", Function::New<Arv::undistortStall>(env, "undistortStall"));

@@ -138,8 +138,8 @@ try {
     await attach([10_000_000n, 32_000_000n], [8000, 8000], ambient);
     await check(800, 40, 0, [100, 40, 40], 40);
     await check(810, 40, 0, [bg + 120, bg, bg], bg);
-    await check(842.3, 40, 0, [bg + 120, bg, bg], bg);
-    await check(852.3, 40, 0, [bg + 120, bg, bg], bg);
+    await check(842, 40, 0, [bg + 120, bg, bg], bg);
+    await check(852, 40, 0, [bg + 120, bg, bg], bg);
     await check(884, 40, 0, [bg + 120, bg, bg], bg);
   }
   // A shared row with a 40% shutter dip, measured from the horizontal
@@ -164,14 +164,14 @@ try {
       if (i === n+2) assert.equal(output[24 * stride], 30);
     }
   }
-  // A short tail still has 22 ms of blank time to absorb a phase trim.
-  // The same 300 us change within the raster must invalidate the stack.
+  // A phase-anchor move shifts the next exposure off the cadence wherever it
+  // lands, the flyback included: the stack restarts from that frame.
   await attach([60_000_000n, 60_000_000n, 38_000_000n], [59000, 59000, 16000], false);
   await check(2000, 0, 0, [60, 0, 0], 0);
   await check(2060, 0, 1, [60, 60, 0], 0);
   await check(2120, 0, 2, [60, 60, 60], 0);
-  await check(2158.3, 0, 0, [60, 60, 60], 0);
-  await check(2218.6, 0, 1, [0, 60, 0], 0);
+  await check(2158.3, 0, 0, [60, 0, 0], 0);
+  await check(2218.3, 0, 1, [60, 60, 0], 0);
 
   // A large raster may start anywhere, including on its short exposure.
   // One dim batch must never become the long exposures' ambient floor.
@@ -202,8 +202,8 @@ try {
   await check(1000, 40, 0, [100, 40, 40], 40);
   for (let i = 1; i < 256; ++i)
     await check(1000 + i * 8, 40, i, [60, 60, i > 1 ? 60 : 0], i >= 3 ? 60 : 0);
-  await check(3070.2, 40, 4, [0, 60, 60], 60);
-  await check(3086.2, 40, 2, [40, 40, 100], 40);
+  await check(3070, 40, 4, [0, 60, 60], 60);
+  await check(3086, 40, 2, [40, 40, 100], 40);
 } finally {
   if (handle && connection) {
     reader.close(handle);
