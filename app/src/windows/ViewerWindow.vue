@@ -2033,7 +2033,8 @@ function onPanelResizeUp(): void {
                         class="footprint-path"
                         :points="fp.path"
                         :stroke="fp.color"
-                        :stroke-width="footprintStroke"
+                        :stroke-width="footprintStroke * 0.7"
+                        :stroke-dasharray="`${footprintStroke * 2} ${footprintStroke * 1.4}`"
                       />
                       <text
                         :x="fp.label.x + footprintFontSize * 0.4"
@@ -2497,6 +2498,7 @@ function onPanelResizeUp(): void {
   }
   .footprint-path {
     fill: none;
+    opacity: 0.8;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
