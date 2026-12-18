@@ -140,9 +140,8 @@ export interface ConversionInputs {
     zoom_override?: number;
     baseline_mm?: number;
     settle_time_us?: number;
-    /** Per-triple tracking-chain delay compensation (ms, signed) — carried
-     *  through for the disparity-scope IMM predictor; does NOT alter the
-     *  conversion math here. */
+    /** Per-triple tracking-chain delay compensation (ms, signed); does not
+     *  alter the conversion math here. */
     delay_compensation_ms?: number;
   };
 }

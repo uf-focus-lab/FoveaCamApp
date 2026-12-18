@@ -24,9 +24,8 @@
 //   4. TRANSLATION H — pushing H=[[1,0,tx],[0,1,0],[0,0,1]] (newest entry ≤
 //      every frame's hostNs) displaces pixels exactly: dst(x,y)=src(x−tx,y).
 //   5. CONTROL-SURFACE GUARDS — pushHomography rejects unknown pipes;
-//      setClockOffset is the documented deprecated NO-OP (owner-applied
-//      timestamps: the camera stamps its dt at Frame creation, so
-//      calibratedClock reflects the CAMERA's — here uncalibrated — state).
+//      calibratedClock reflects the CAMERA's (here uncalibrated) state,
+//      since the camera stamps its dt at Frame creation.
 //   6. CHAIN DEPTH 3 — a fovea chained on the undistort brick crops the
 //      WARPED frames byte-exact (OwnedFrame handoff twice removed from the
 //      camera).

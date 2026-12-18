@@ -275,13 +275,10 @@ export type CalibratedTriple = {
    *  app-level value + a 200 default by `@lib/calibration-data`'s
    *  `resolveBaseline` at the consumer. */
   baselineMm: number | null;
-  /** Hold after switching CMD_FRAME streams, in µs. */
+  /** Mirror settle wait before each trigger-sync exposure, in µs. */
   settleTimeUs: number;
-  /** The per-triple tracking-chain DELAY COMPENSATION (ms, SIGNED; 0 = off).
-   *  Disparity-scope reads this at activation and chains an IMM motion
-   *  predictor after the tracker (imm-delay-compensation.md). Like
-   *  `settleTimeUs` it resolves to a number (0 is meaningful = off), but here
-   *  the value is SIGNED (a positive value leads, negative lags). */
+  /** The per-triple tracking-chain delay compensation (ms, signed; 0 = off).
+   *  Stored and edited only; no session applies it. */
   delayCompensationMs: number;
   /** The triple config's store path (`["triples", <hash>]`) — for sessions
    *  that read/write it directly beyond what `conv` bakes in (e.g.

@@ -67,7 +67,7 @@ export function ringGeometry(
 }
 
 /** SVG path data for a polyline in frame px; `closed` joins the last point
- *  back to the first (the ellipse), open otherwise (the line, the triangle).
+ *  back to the first (the ellipse), open otherwise (the line).
  *  Fewer than two points draw nothing. */
 export function polylinePath(
   points: readonly { x: number; y: number }[],

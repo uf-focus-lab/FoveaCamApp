@@ -47,13 +47,10 @@ export interface TripleConfig {
   drift_r?: Point2d | null;
   zoom_override?: number;
   baseline_mm?: number;
-  /** Hold after switching CMD_FRAME streams, in µs. */
+  /** Mirror settle wait before each trigger-sync exposure, in µs. */
   settle_time_us?: number;
-  /** Per-triple tracking-chain DELAY COMPENSATION (ms, SIGNED; 0/absent = off).
-   *  Disparity-scope reads this at activation and chains an IMM motion predictor
-   *  after the tracker: the downstream PID/mirrors consume the target's
-   *  ESTIMATED position at `t_result + delay`. Positive = predict into the
-   *  future (lead), negative = retrodict (lag). Stored + edited in ms. */
+  /** Per-triple tracking-chain delay compensation (ms, signed; 0/absent = off).
+   *  Positive leads, negative lags. Stored and edited only; no session applies it. */
   delay_compensation_ms?: number;
   [key: string]: unknown;
 }

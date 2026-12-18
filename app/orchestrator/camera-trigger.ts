@@ -39,12 +39,10 @@ export function hasMeasuredFoveaReadout(camera: CameraLease["camera"]): boolean 
  *    INPUT_PULLUP pin, `Board::camera[n].strobe`) and pulls LOW while
  *    exposing, matching `Board::STROBE_ACTIVE_LEVEL = LOW`; an unplugged or
  *    unprogrammed line reads released and fails as a clean strobe timeout.
- *    `false` makes an idle line read as a permanent exposure ("line stuck at
- *    active level"). Bench 2026-10-22: 20/20 FINs, trigger→exposure 14–16 µs.
+ *    `false` makes an idle line read as a permanent exposure.
  *
  *  Bench fallback, the opto pair: `{ triggerSource: "Line0", lineSelector:
- *  "Line1" }`. Its `lineInverter` polarity is unmeasured; check it with
- *  `playground/trigger-bench.ts --lines Line0,Line1 --inverter <x>`. The
+ *  "Line1" }`. Its `lineInverter` polarity is unmeasured. The
  *  firmware would also have to pulse the Line0 pins
  *  (`Board::camera[n].opto_trigger`), which the V0.1 build does not. Verify the names against
  *  `lease.camera.trigger_source_options` on a new camera model
@@ -104,8 +102,8 @@ const firstLine = (e: unknown): string =>
  * A source missing from `trigger_source_options` is refused up front with
  * the offered list. `LineInverter` is written through the binding's boolean
  * setter `setFeatureBool` (see {@link setBooleanFeature}); a failure of that
- * one write is still returned, not thrown (the engage diagnostics surface it;
- * the firmware then reports "line stuck at active level"). Runs through
+ * one write is still returned, not thrown (the engage diagnostics surface it).
+ * Runs through
  * `lease.reconfigure()` so shared-handle mutation stays on the lease's safe
  * path — pipe consumers ride the transient.
  */

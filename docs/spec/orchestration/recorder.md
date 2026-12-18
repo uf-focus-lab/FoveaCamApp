@@ -121,5 +121,4 @@ main.ts's `manager.openViewer` (one window per file).
 
 Offline analysis reads `.fcap` (or legacy `.fovea`) directly with any MCAP
 library — the schema
-contract in §1 is the stability promise. The bench tooling under
-`playground/bench-recorder/` exercises the container end-to-end.
+contract in §1 is the stability promise. `pyfcap/` is the Python reader.

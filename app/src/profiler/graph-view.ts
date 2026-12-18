@@ -35,8 +35,8 @@ const FRAME = (
   dtype,
 });
 
-/** Path-like id sanitizer for LEGACY `:`-family names that embed separators
- *  (serial ports, file paths): `controller:/dev/tty.usb` → `controller/dev/tty.usb`. */
+/** Path-like id sanitizer for `:`-family names that embed separators
+ *  (file paths): `viewer:/a/b.fcap` → `viewer/a/b.fcap`. */
 const pathify = (name: string): string =>
   name.replace(/:/g, "/").replace(/\/+/g, "/").replace(/^\//, "");
 
@@ -139,7 +139,7 @@ export function deriveTopology(
   // names CONTAINING "/" are path-like node ids (B's pipe-backed meters use
   // the pipe id verbatim) — attach directly, or surface a standalone node when
   // no advert built one (e.g. a parked pipe's meter). Names with ":" are
-  // legacy families (controller:*, recorder:*, …) until their nodes migrate.
+  // standalone families (recorder:*, viewer:*, …).
   for (const row of workloads) {
     const stats = badge(row);
 
@@ -160,13 +160,12 @@ export function deriveTopology(
     }
 
     // Known standalone families — path-ified id, kind from the name's root.
-    // `controller:<port>` / `recorder:<name>` / `viewer:<file>` → sinks;
+    // `recorder:<name>` / `viewer:<file>` → sinks;
     // anything else → a generic metered node. (KCF meters are path-like:
     // camera/<serial>/kcf, /kcf-multi, /undistort/kcf, handled by the
     // "/" branch above via kindOf.)
     const root = row.name.split(":")[0] || "workload";
     const kindMap: Record<string, { kind: string; output: StreamType | null }> = {
-      controller: { kind: "controller", output: null },
       recorder: { kind: "record", output: null },
       viewer: { kind: "view", output: null },
     };

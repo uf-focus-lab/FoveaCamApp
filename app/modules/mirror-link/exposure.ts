@@ -176,7 +176,7 @@ function allowReadoutOverlap(cam: TimingCamera): void {
  *    off the exposure ceiling only widens, so one exposure write fits).
  * 2. `preferTriggerWidth` and the model takes `ExposureMode = TriggerWidth` AND
  *    `TriggerActivation = LevelHigh`: the trigger pulse IS the exposure — no
- *    exposure value is written, so the triangle's two windows may differ.
+ *    exposure value is written, so two windows of one scan may differ.
  * 3. Otherwise the Timed fallback: `ExposureMode = Timed`,
  *    `TriggerActivation = RisingEdge`, `exposure = clamp(pulseUs,
  *    exposure_range)` (min AND max, read at the write).

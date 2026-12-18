@@ -371,11 +371,9 @@ function translatePos(
 }
 
 const drag = ref(false);
-// Chromium coalesces `mousemove` to the display refresh (~60 Hz) — which
-// caps the manual-control MEMS stream at 60 packets/s.
+// Chromium coalesces `mousemove` to the display refresh (~60 Hz);
 // `pointerrawupdate` delivers input at the device's polling rate (125 Hz–1
-// kHz), which the fire-and-forget CMD_STREAM path is built to carry;
-// `mousemove` stays as the fallback where the raw event isn't supported.
+// kHz). `mousemove` stays as the fallback where the raw event isn't supported.
 const MOVE_EVENT = "onpointerrawupdate" in window ? "pointerrawupdate" : "mousemove";
 function trackUntilRelease(e: MouseEvent) {
   if (!(e.buttons & 1)) return untrack();

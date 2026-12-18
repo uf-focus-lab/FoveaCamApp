@@ -4,9 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Orchestrator-side Vue-free port of the renderer's calibrate-extrinsic/tracker.ts
-// (Tracker class + actuate()), shared by calibrate-extrinsic/-distortion/-drift, so it
-// lives here as orchestrator infra rather than in one consumer module. Runs its own
+// Marker tracker shared by calibrate-extrinsic/-distortion/-drift. Runs its own
 // detector.stream(camera.stream, scale) consumer (MarkerDetector needs a raw
 // Frame/Stream, not a Mat) and signals via a callback-list (onDetection).
 // spec: docs/spec/application/calibration.md#marker-tracker

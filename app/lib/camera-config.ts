@@ -217,11 +217,11 @@ export type PairTriggerBudgetInput = {
 };
 
 export type PairTriggerBudget = {
-  /** CMD_CAPTURE pulse width in µs. */
+  /** Trigger pulse width in µs. */
   pulseUs: number;
   /** Minimum interval between capture requests, including mirror settle. */
   minIntervalMs: number;
-  /** Readout hold after FIN, when both camera exposures have ended. */
+  /** Readout hold after both camera exposures have ended. */
   postExposureMs: number;
   maxRateHz: number;
 };

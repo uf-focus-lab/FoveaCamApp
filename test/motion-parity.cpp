@@ -3,10 +3,9 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-// Parity with the TypeScript planners. The fixtures were produced by running
-// app/modules/mirror-link/{zigzag,snake-cubic,scan}.ts, app/lib/stereo.ts,
-// app/lib/controller-codec.ts and app/modules/multi-fovea/planner/
-// {trajectory,angular}.ts under Node; the generator is at the end of this file.
+// Kernel output against frozen reference fixtures for snake rasters, ring
+// offsets, stereo inverse triangulation, transfer progress and the
+// volt-to-DAC channel mapping.
 #include <Motion/Lane.h>
 #include <cstdio>
 
@@ -1623,86 +1622,3 @@ int main() {
   printf("motion-parity: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }
-
-/* Generator: node --import ./register.mjs gen.mts, with a resolve hook that maps
-   @lib/ and @modules/ to app/, appends .ts, stubs the core modules and the multi-fovea
-   contract (DEFAULT_MULTI_FOVEA_SCAN_HZ = 50).
-
-const R = process.env.REPO + "/app/";
-const { zigzagDefinition } = await import(R + "modules/mirror-link/zigzag.ts");
-const { compileSnakeCubic, cubicVoltageAt } = await import(R + "modules/mirror-link/snake-cubic.ts");
-const { patternOffset } = await import(R + "modules/mirror-link/scan.ts");
-const { inverseTriangulate } = await import(R + "lib/stereo.ts");
-const { transferProgress, integratedStep } = await import(R + "modules/multi-fovea/planner/trajectory.ts");
-const { smoothStep } = await import(R + "modules/multi-fovea/planner/angular.ts");
-const { channels } = await import(R + "lib/controller-codec.ts");
-
-const out: string[] = [];
-const num = (v: number) => Number.isInteger(v) ? v.toFixed(1) : v.toPrecision(17);
-const arr = (name: string, type: string, rows: (number[])[]) =>
-  out.push(`const ${type} ${name}[][${rows[0].length}] = {\n${rows.map(r => "  {" + r.map(num).join(", ") + "},").join("\n")}\n};`);
-
-// Snake profiles: ramp turns, short blanks, long braked blanks with flyback.
-const snakes = [
-  { zigzag_rows: 4, zigzag_row_duration_us: 6000, zigzag_row_blank_us: 1500, zigzag_flyback_blank_us: 4000, zigzag_amp_x: 0.6, zigzag_amp_y: 0.4, zigzag_batch_rows: 0 },
-  { zigzag_rows: 3, zigzag_row_duration_us: 5000, zigzag_row_blank_us: 9000, zigzag_flyback_blank_us: 12000, zigzag_amp_x: 0.5, zigzag_amp_y: 0.3, zigzag_batch_rows: 0 },
-  { zigzag_rows: 2, zigzag_row_duration_us: 8000, zigzag_row_blank_us: 0, zigzag_flyback_blank_us: 0, zigzag_amp_x: 0.4, zigzag_amp_y: 0, zigzag_batch_rows: 0 },
-];
-out.push(`const SnakeProfile SNAKES[] = {\n${snakes.map(p => `  {${p.zigzag_rows}, ${p.zigzag_row_duration_us}, ${p.zigzag_row_blank_us}, ${p.zigzag_flyback_blank_us}, ${p.zigzag_amp_x}, ${p.zigzag_amp_y}},`).join("\n")}\n};`);
-snakes.forEach((p, i) => {
-  const d = zigzagDefinition(p as any, 3000);
-  const rows: number[][] = [];
-  for (let k = 0; k < 400; k++) {
-    const t = Math.round(k * d.periodUs / 400) + (k % 7);
-    const o = d.offsetAt(t / d.periodUs);
-    rows.push([t, o.x, o.y, d.isBlankAt(t) ? 1 : 0]);
-  }
-  arr(`SNAKE_${i}_OFFSETS`, "double", rows);
-  out.push(`const uint32_t SNAKE_${i}_PERIOD = ${d.periodUs};`);
-  out.push(`const uint32_t SNAKE_${i}_KNOTS[] = {${d.cubicKnotsUs.join(", ")}};`);
-  // Calibrated snake voltages: a mildly nonlinear map, 0 V bias offset.
-  const voltsAt = (o: { x: number; y: number }) => ({ x: 1500 * o.x + 2e4 * o.x * o.y, y: 1200 * o.y - 3e4 * o.x ** 3 });
-  const c = compileSnakeCubic(d, voltsAt, { maxSamples: 2048, voltageLimit: 170, biasVolts: 90 });
-  const segs: number[][] = [];
-  for (let s = 0; s < c.samples.length; s += 2) {
-    const a = c.samples[s], b = c.samples[s + 1];
-    segs.push([a.tOffsetUs, b.tOffsetUs, a.left.x, a.left.y, a.right.x, a.right.y, b.left.x, b.left.y, b.right.x, b.right.y]);
-  }
-  arr(`SNAKE_${i}_CUBIC`, "double", segs);
-});
-
-const rings: number[][] = [];
-for (const [axis, amp, ratio] of [[0, 0.5, 1], [30, 0.8, 0.4], [-75, 0.3, 0]])
-  for (let k = 0; k < 16; k++) {
-    const phase = k / 16 + 0.013;
-    const o = patternOffset("ellipse", phase, axis, amp, ratio);
-    rings.push([axis, amp, ratio, phase, o.x, o.y]);
-  }
-arr("RING_OFFSETS", "double", rings);
-
-const tri: number[][] = [];
-for (const [x, y, b, z, s] of [[0.1, -0.05, 60, 400, 0], [-0.2, 0.1, 60, 250, 0.002], [0.05, 0.0, 80, Infinity, 0.001]]) {
-  const r = inverseTriangulate({ x, y }, b, z, s);
-  tri.push([x, y, b, z === Infinity ? -1 : z, s, r.l.x, r.l.y, r.r.x, r.r.y]);
-}
-arr("TRIANGULATE", "double", tri);
-
-const progress: number[][] = [];
-for (const [dur, ramp] of [[8000, 0], [45000, 0], [90000, 0], [20000, 4000], [6000, 4000]])
-  for (let k = 0; k <= 20; k++) {
-    const u = k / 20;
-    progress.push([dur, ramp, u, transferProgress(dur, ramp || undefined)(u)]);
-  }
-arr("PROGRESS", "double", progress);
-const steps: number[][] = [];
-for (let k = 0; k <= 10; k++) steps.push([k / 10, smoothStep(k / 10), integratedStep(k / 10)]);
-arr("STEPS", "double", steps);
-
-const dac: number[][] = [];
-for (const [x, y] of [[0, 0], [12.5, -40.25], [169.9, -169.9], [-0.004, 0.007], [77.7, 3.3]]) {
-  const c = channels({ x, y }, 90, 170);
-  dac.push([x, y, ...c]);
-}
-arr("CHANNELS", "double", dac);
-console.log(out.join("\n\n"));
-*/

@@ -21,8 +21,7 @@
 //   4. LATCH-UNSUPPORTED lifecycle (fake camera): the owner thread's init
 //      pass fails once and exits — camera stays uncalibrated (null getter,
 //      absent from clockStabilityAll, frames keep raw timestamps = dt 0);
-//      the manual calibrateClock() retry throws; setClockOffset is the
-//      documented deprecated no-op. Release/exit joins the calibrator thread
+//      the manual calibrateClock() retry throws. Release/exit joins the calibrator thread
 //      (natural exit 0 IS the no-leak proof).
 // enableFakeCamera() disables every other interface, so Camera.list() sees only
 // the fake camera even on a rig; assertions stay per-serial anyway.
