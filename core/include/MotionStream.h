@@ -23,7 +23,13 @@
 
 #include "ControllerLink.h"
 #include "MotionClock.h"
+#include "MotionPorts.h"
 #include "ThreadMeter.h"
+
+namespace PortPipe {
+class Link;
+struct OutPort;
+} // namespace PortPipe
 
 // The motion stream of one controller: a native thread that owns both lanes,
 // the trigger queue and the controller clock. Spec:
@@ -71,11 +77,17 @@ struct VisitRequest {
   uint8_t cameras = 0; // 0: the cameras of `eyes`
 };
 
+// One trigger, or with `everyUs` one every `everyUs` from the first until
+// `count` have fired (0: until cancelled). A repeating trigger fires only
+// while its lanes are on their path, unless `always`.
 struct ExposeRequest {
   uint8_t cameras = 0;
   uint32_t pulseUs = 0;
   std::optional<int64_t> atNs;
   uint32_t afterSettleUs = 0;
+  uint32_t everyUs = 0;
+  uint32_t count = 0;
+  bool always = false;
 };
 
 struct TrackInput {
@@ -149,6 +161,8 @@ struct ExposureRecord {
   Origin origin = Origin::Request;
   uint32_t visitId = 0;
   uint64_t requestId = 0;
+  // Index of this trigger within a repeating request.
+  uint32_t occurrence = 0;
   std::string calibrationId;
   Profile profile = Profile::Baseline;
 };
@@ -209,6 +223,7 @@ struct Metrics {
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
            statePackets = 0, exposures = 0;
   uint32_t triggersQueued = 0;
+  uint32_t links = 0, repeats = 0;
   bool streaming = false, enabled = false, hostAlive = true;
   Profile profile = Profile::Baseline;
   PlanningMetrics planning;
@@ -227,6 +242,7 @@ struct Metrics {
 class Stream {
 public:
   using Ptr = std::shared_ptr<Stream>;
+  using LinkPtr = std::shared_ptr<PortPipe::Link>;
 
   struct Options {
     uint32_t leadUs = 3000;
@@ -255,9 +271,22 @@ public:
   Fault follow(uint8_t eyes, const Aim (&aim)[2]);
   Fault scan(uint8_t eyes, Program (&program)[2]);
   Fault visits(std::vector<VisitRequest> list, bool repeat);
-  // Returns the request ID carried by the exposure record.
+  // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
-  void halt();
+  // Drops the request's triggers not yet frozen on the controller.
+  void cancelExposure(uint64_t requestId);
+  // Both eyes: the controller brakes both lanes and drops every trigger.
+  // One eye: a planned brake of that lane alone, dropping the triggers and
+  // repeating requests of its camera; the other lane goes on.
+  void halt(uint8_t eyes = LEFT | RIGHT);
+  // A planned stop on each lane's intended mirror pose now; triggers stay.
+  void hold(uint8_t eyes);
+
+  // A brick's OUT port feeding track `id` (TRACK_TAG) or the follow
+  // setpoint of `eyes` (SETPOINT_TAG) on its link thread, without JS.
+  // Releasing the link detaches it; close() releases every link.
+  LinkPtr linkTrack(uint32_t id, const PortPipe::OutPort &source);
+  LinkPtr linkSetpoint(uint8_t eyes, const PortPipe::OutPort &source);
   // Halts, stops the thread and leaves both lanes at rest. Idempotent.
   void close();
 
@@ -284,8 +313,15 @@ public:
 private:
   struct Inbox;
   struct Planner;
+  struct Inlet;
 
-  void post(std::function<void(Planner &)> command);
+  enum class Source : uint8_t { Call, Link };
+  void post(std::function<void(Planner &)> command, Source source = Source::Call);
+  uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source);
+  void submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source);
+  template <class P>
+  LinkPtr link(const PortPipe::OutPort &source, const char *tag, const std::string &port,
+               std::function<void(Stream &, const P &)> deliver);
   void run();
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
   // fastest turns when asked for.
@@ -328,6 +364,10 @@ private:
   Controller::Listeners<Packet::Fault>::Subscription faultSub_;
   Controller::Listeners<Packet::State>::Subscription stateSub_;
   Controller::Listeners<std::string>::Subscription closedSub_;
+
+  const std::shared_ptr<Inlet> inlet_;
+  mutable std::mutex linksMtx_;
+  std::vector<LinkPtr> links_;
 
   std::mutex closeMtx_;
   bool closed_ = false;

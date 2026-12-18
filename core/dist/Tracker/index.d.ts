@@ -223,6 +223,12 @@ declare module "core/Tracker" {
     rateHz?: number;
     /** Signed delay compensation (ms) — the prediction OFFSET. */
     delayMs?: number;
+    /** Pinhole of the measured frame for `motion_out`: direction = atan((p - c) / f) per axis (a negative f flips the axis); null stops it. */
+    frame?: { fx: number; fy: number; cx: number; cy: number } | null;
+    /** Vergence distance carried by `motion_out` samples; default parallel. */
+    distanceMm?: number;
+    /** Track lifetime carried by `motion_out` samples; default 200. */
+    maxAgeMs?: number;
   }
 
   /** Options for {@link createImmPredictor}. Tuning defaults match the TS
@@ -282,6 +288,8 @@ declare module "core/Tracker" {
      *  `pred_in`; the session's JS iterator consumption of predictions is
      *  retired (the iterator remains for tests/tooling). */
     readonly predict_out: OutPort<ImmPrediction>;
+    /** The filtered target as a motion track, one sample per found measurement at its frame time once `setParams({ frame })` is set; link it with `Motion.linkTrack`. */
+    readonly motion_out: OutPort<import("core/Motion").TrackSample>;
   }
 
   /** Create the native IMM predictor brick. The disparity-scope session creates

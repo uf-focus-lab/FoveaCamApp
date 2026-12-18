@@ -3,6 +3,8 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+import type { CoreObject, OutPort } from "../types";
+
 declare module "core/Motion" {
   /** Path to the resolved native module injected by JS loader */
   export const __origin__: string;
@@ -142,9 +144,17 @@ declare module "core/Motion" {
     cameras?: CameraName[];
   }
 
+  /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `always` fires on every slot. */
+  export interface Repeating {
+    everyUs?: number;
+    rateHz?: number;
+    count?: number;
+    always?: boolean;
+  }
+
   export type ExposeRequest =
-    | { cameras: CameraName[]; pulseUs: number; afterSettleUs?: number }
-    | { cameras: CameraName[]; pulseUs: number; atNs: bigint | number };
+    | ({ cameras: CameraName[]; pulseUs: number; afterSettleUs?: number } & Repeating)
+    | ({ cameras: CameraName[]; pulseUs: number; atNs: bigint | number; afterSettleUs?: number } & Repeating);
 
   export type ExposureStatus = "Ok" | "Late" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | string;
 
@@ -190,6 +200,8 @@ declare module "core/Motion" {
     origin: "visit" | "request";
     visitId: number | null;
     requestId: number | null;
+    /** Slot of a repeating request: its open is the first open plus `occurrence` periods; 0 for one-off and visit triggers. */
+    occurrence: number;
     triggerUs: bigint;
     releaseUs: bigint;
     triggerNs: bigint | null;
@@ -291,6 +303,10 @@ declare module "core/Motion" {
     statePackets: number;
     exposures: number;
     triggersQueued: number;
+    /** Live native links into the stream (linkTrack, linkSetpoint). */
+    links: number;
+    /** Repeating exposures still scheduling. */
+    repeats: number;
     /** A lane is streaming. */
     streaming: boolean;
     enabled: boolean;
@@ -327,6 +343,29 @@ declare module "core/Motion" {
     periodicDepthUs?: number;
   }
 
+  /** One sample of a native `"motion-track"` OUT port: a target in the wide frame at trusted host time `atNs`. */
+  export interface TrackSample {
+    direction: Vec2;
+    velocity: Vec2;
+    distanceMm: number;
+    atNs: bigint;
+    maxAgeUs: number;
+  }
+
+  /** One sample of a native `"motion-setpoint"` OUT port. */
+  export interface SetpointSample {
+    kind: "volts" | "angles" | "direction";
+    /** Per eye [L, R]; `direction` uses the first for both eyes. */
+    value: [Vec2, Vec2];
+    distanceMm: number;
+    atNs: bigint;
+  }
+
+  /** A brick feeding a track: its `motion_out` port, or the port itself. */
+  export type TrackSource = OutPort<TrackSample> | { readonly motion_out: OutPort<TrackSample> };
+  /** A brick feeding a setpoint: its `setpoint_out` port, or the port itself. */
+  export type SetpointSource = OutPort<SetpointSample> | { readonly setpoint_out: OutPort<SetpointSample> };
+
   /**
    * The motion stream of one controller. Every call hands off to a native
    * thread and returns at once; nothing runs per tick in JS.
@@ -354,10 +393,29 @@ declare module "core/Motion" {
      * refuses later is reported through onFault and both lanes come to rest.
      */
     visits(list: Visit[], options?: { repeat?: boolean }): void;
-    /** One-off trigger; returns the request ID carried by its exposure record. */
+    /** One-off or repeating trigger, scheduled on the stream thread; returns the request ID carried by its exposure records. */
     expose(request: ExposeRequest): number;
-    /** Brakes both lanes, drops queued triggers and clears every program. */
-    halt(): void;
+    /** Stops a request: its triggers not yet frozen on the controller (about lead + 1 ms ahead) are dropped without records. */
+    cancelExposure(requestId: number): void;
+    /**
+     * Both eyes (default): the controller brakes both lanes, drops queued
+     * triggers and every program. One eye: a planned brake of that lane alone,
+     * dropping the triggers and repeating exposures of its camera (reported
+     * Cancelled); the other lane keeps streaming. A tour moves both lanes, so
+     * halting one eye ends it and the other eye comes to rest.
+     */
+    halt(eye?: Eye): void;
+    /** A planned stop of each lane of `eye` on its intended mirror pose now: it streams on holding still and its triggers stay. */
+    hold(eye: Eye): void;
+    /**
+     * Feeds track `id` from a native brick on the brick's link thread, with no
+     * JS per sample; the same as setTrack for every sample. Returns the
+     * idempotent unlink. Throws on a port of another tag. close() unlinks every
+     * link; a brick that closes first ends its samples and leaves the link inert.
+     */
+    linkTrack(id: number, source: TrackSource): () => void;
+    /** Feeds the follow setpoint of `eye` from a native brick, like follow() per sample, dropping samples older than the last applied. Unlinks like linkTrack. */
+    linkSetpoint(eye: Eye, source: SetpointSource): () => void;
     onExposure(cb: ((record: ExposureRecord) => void) | null): void;
     onFault(cb: ((fault: MotionFault) => void) | null): void;
     /** Commanded pose at a host time, from the sent path, and the intended mirror pose; null before the clock is known. */
@@ -370,4 +428,28 @@ declare module "core/Motion" {
   }
 
   export function open(device: import("core/Controller").Device, options?: Options): Motion;
+
+  /** Test brick: a native thread emitting a track at `rateHz`, moving at `velocity` rad/s from `direction`. */
+  export interface TestSource extends CoreObject<TestSource> {
+    /** Samples emitted so far. */
+    emitted(): number;
+    /** Stops the thread and ends its links, as a brick closing does. */
+    end(): void;
+  }
+  export function __testTrackSource(options: {
+    rateHz: number;
+    direction: Vec2;
+    velocity?: Vec2;
+    distanceMm?: number;
+    maxAgeUs?: number;
+    name?: string;
+  }): TestSource & { readonly motion_out: OutPort<TrackSample> };
+  /** Test brick: a native thread emitting volts, own angles or a direction at `rateHz`, moving at `velocity` units/s. */
+  export function __testSetpointSource(
+    options: { rateHz: number; velocity?: Vec2; distanceMm?: number; name?: string } & (
+      | { volts: Vec2 | [Vec2, Vec2] }
+      | { angles: Vec2 | [Vec2, Vec2] }
+      | { direction: Vec2 }
+    ),
+  ): TestSource & { readonly setpoint_out: OutPort<SetpointSample> };
 }

@@ -3,9 +3,11 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,13 +16,19 @@
 
 #include "Cleanup.h"
 #include "ControllerLink.h"
+#include "CoreObject.h"
 #include "Dispatcher.h"
 #include "MotionStream.h"
+#include "PortPipe.h"
 #include "Topology.h"
 #include "napi-helper.h"
 #include "utils/debug.h"
+#include <Aravis/ClockCalibration.h>
 
 using namespace Napi;
+
+// Defined with the OutPort CoreObject in PortPipe.cpp.
+template <> PortPipe::OutPort::Ptr convert(const Napi::Value &value);
 
 namespace {
 
@@ -136,6 +144,13 @@ void aimsOf(uint8_t eyes, const Napi::Value &value, Aim (&aim)[2]) {
     return;
   }
   fail("target must carry volts, angles or track");
+}
+
+// A brick's OUT port `accessor`, or the OUT port itself.
+PortPipe::OutPort::Ptr outPortOf(const Napi::Value &value, const char *accessor) {
+  const auto o = object(value, "source");
+  const auto port = o.Get(accessor);
+  return convert<PortPipe::OutPort::Ptr>(port.IsObject() ? port : value);
 }
 
 Aim sharedAim(const Napi::Value &value) {
@@ -431,6 +446,7 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   o.Set("origin", String::New(env, visit ? "visit" : "request"));
   o.Set("visitId", visit ? Number::New(env, r.visitId) : env.Null());
   o.Set("requestId", visit ? env.Null() : Number::New(env, double(r.requestId)));
+  o.Set("occurrence", Number::New(env, r.occurrence));
   o.Set("triggerUs", big(env, r.triggerUs));
   o.Set("releaseUs", big(env, r.releaseUs));
   o.Set("triggerNs", optionalNs(env, r.triggerNs));
@@ -524,6 +540,8 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(statePackets);
   COUNT(exposures);
   COUNT(triggersQueued);
+  COUNT(links);
+  COUNT(repeats);
 #undef COUNT
   o.Set("streaming", Boolean::New(env, m.streaming));
   o.Set("enabled", Boolean::New(env, m.enabled));
@@ -606,7 +624,11 @@ public:
                                INSTANCE_METHOD(MotionObject, scan),
                                INSTANCE_METHOD(MotionObject, visits),
                                INSTANCE_METHOD(MotionObject, expose),
+                               INSTANCE_METHOD(MotionObject, cancelExposure),
                                INSTANCE_METHOD(MotionObject, halt),
+                               INSTANCE_METHOD(MotionObject, hold),
+                               INSTANCE_METHOD(MotionObject, linkTrack),
+                               INSTANCE_METHOD(MotionObject, linkSetpoint),
                                INSTANCE_METHOD(MotionObject, onExposure),
                                INSTANCE_METHOD(MotionObject, onFault),
                                INSTANCE_METHOD(MotionObject, poseAt),
@@ -627,7 +649,7 @@ public:
       TypeError::New(env, "Motion needs an open controller Device").ThrowAsJavaScriptException();
       return;
     }
-    Stream::Options options;
+    Motion::Stream::Options options;
     try {
       if (info.Length() > 1 && info[1].IsObject()) {
         const auto o = info[1].As<Object>();
@@ -639,7 +661,7 @@ public:
       TypeError::New(env, e.what()).ThrowAsJavaScriptException();
       return;
     }
-    stream_ = Stream::open(link, options);
+    stream_ = Motion::Stream::open(link, options);
     auto bridge = bridge_;
     exposureSub_ = stream_->onExposure([bridge](const ExposureRecord &r) {
       forward(bridge, &Bridge::onExposure, [r](Napi::Env env) { return encodeExposure(env, r); });
@@ -647,7 +669,7 @@ public:
     faultSub_ = stream_->onFault([bridge](const FaultRecord &f) {
       forward(bridge, &Bridge::onFault, [f](Napi::Env env) { return encodeFault(env, f); });
     });
-    std::weak_ptr<Stream> weak = stream_;
+    std::weak_ptr<Motion::Stream> weak = stream_;
     stream_->setHostProbe([weak, env = env_] {
       Dispatcher::tryDispatch(env, [weak](Napi::Env) {
         if (auto s = weak.lock())
@@ -664,7 +686,7 @@ public:
 private:
   const Napi::Env env_;
   const std::shared_ptr<Bridge> bridge_;
-  Stream::Ptr stream_;
+  Motion::Stream::Ptr stream_;
   Controller::Listeners<ExposureRecord>::Subscription exposureSub_;
   Controller::Listeners<FaultRecord>::Subscription faultSub_;
   bool destroyed_ = false;
@@ -691,7 +713,7 @@ private:
     }
   }
 
-  Stream &stream() {
+  Motion::Stream &stream() {
     if (destroyed_ || !stream_)
       fail("motion is closed");
     return *stream_;
@@ -860,7 +882,39 @@ private:
       if (o.Has("atNs") && !o.Get("atNs").IsUndefined())
         r.atNs = nanos(o.Get("atNs"), "atNs");
       r.afterSettleUs = micros(o, "afterSettleUs", 0);
+      const bool every = !o.Get("everyUs").IsUndefined(), rate = !o.Get("rateHz").IsUndefined();
+      if (every && rate)
+        fail("give everyUs or rateHz, not both");
+      if (every)
+        r.everyUs = micros(o, "everyUs", 0);
+      if (rate) {
+        const double hz = number(o.Get("rateHz"), "rateHz");
+        if (!(hz > 0))
+          fail("rateHz must be positive");
+        r.everyUs = uint32_t(std::lround(1e6 / hz));
+      }
+      if ((every || rate) && r.everyUs <= r.pulseUs)
+        fail("a repeating exposure needs a period longer than its pulse");
+      const double count = numberOr(o, "count", 0);
+      if (count < 0 || count > UINT32_MAX || count != std::floor(count))
+        fail("count must be a whole number");
+      r.count = uint32_t(count);
+      r.always = o.Get("always").ToBoolean().Value();
+      if (!r.everyUs && (r.count || r.always))
+        fail("count and always apply to a repeating exposure");
       return Number::New(env, double(stream().expose(r)));
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(cancelExposure) {
+    auto env = info.Env();
+    try {
+      const double id = number(info[0], "request ID");
+      if (id < 1 || id != std::floor(id))
+        fail("request ID must be one expose() returned");
+      stream().cancelExposure(uint64_t(id));
+      return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())
   }
@@ -868,8 +922,45 @@ private:
   FN(halt) {
     auto env = info.Env();
     try {
-      stream().halt();
+      stream().halt(info[0].IsUndefined() ? LEFT | RIGHT : eyesOf(info[0]));
       return env.Undefined();
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(hold) {
+    auto env = info.Env();
+    try {
+      stream().hold(eyesOf(info[0]));
+      return env.Undefined();
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  // An unlink function that releases `link`; idempotent.
+  static Napi::Value unlinker(Napi::Env env, Motion::Stream::LinkPtr link) {
+    return Function::New(env, [link](const CallbackInfo &info) -> Napi::Value {
+      link->release();
+      return info.Env().Undefined();
+    });
+  }
+
+  FN(linkTrack) {
+    auto env = info.Env();
+    try {
+      const double id = number(info[0], "track ID");
+      if (id < 0 || id > UINT32_MAX || id != std::floor(id))
+        fail("track ID must be an integer");
+      return unlinker(env, stream().linkTrack(uint32_t(id), *outPortOf(info[1], "motion_out")));
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(linkSetpoint) {
+    auto env = info.Env();
+    try {
+      const uint8_t eyes = eyesOf(info[0]);
+      return unlinker(env, stream().linkSetpoint(eyes, *outPortOf(info[1], "setpoint_out")));
     }
     JS_EXCEPT(env.Undefined())
   }
@@ -929,6 +1020,182 @@ private:
   }
 };
 
+// ---- synthetic sources (tests) ---------------------------------------------
+
+// A brick emitting `make(nowNs)` at a fixed rate on its own thread.
+template <class P> class SyntheticSource : public ::Stream<P> {
+public:
+  using Ptr = std::shared_ptr<SyntheticSource>;
+  SyntheticSource(std::string node, double rateHz, std::function<P(int64_t)> make)
+      : node(std::move(node)), periodNs_(int64_t(1e9 / rateHz)), make_(std::move(make)) {}
+  ~SyntheticSource() { this->shutdown(); }
+
+  // Stops the thread and ejects every link, as a brick closing does.
+  void end() { this->shutdown(); }
+  uint64_t emitted() const { return emitted_; }
+
+  const std::string node;
+
+protected:
+  void start() override { nextNs_ = Arv::steadyNowNs(); }
+  void stop() override {}
+  P iterate() override {
+    nextNs_ += periodNs_;
+    if (const int64_t wait = nextNs_ - Arv::steadyNowNs(); wait > 0)
+      std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
+    emitted_++;
+    return make_(Arv::steadyNowNs());
+  }
+
+private:
+  const int64_t periodNs_;
+  const std::function<P(int64_t)> make_;
+  int64_t nextNs_ = 0;
+  std::atomic<uint64_t> emitted_{0};
+};
+
+using TrackSynth = SyntheticSource<TrackSample::Ptr>;
+using SetpointSynth = SyntheticSource<Setpoint::Ptr>;
+
+template <class Self, class P> class SyntheticObject
+    : public CoreObject<Self, typename SyntheticSource<P>::Ptr> {
+public:
+  using CoreObject<Self, typename SyntheticSource<P>::Ptr>::CoreObject;
+
+protected:
+  Napi::Value emittedValue(Napi::Env env) { return Number::New(env, double(this->core()->emitted())); }
+  Napi::Value endSource(Napi::Env env) {
+    this->core()->end();
+    return env.Undefined();
+  }
+
+  Napi::Value port(Napi::Env env, const char *name, const char *tag) {
+    if (port_.IsEmpty()) {
+      auto source = this->core();
+      port_ = Napi::Persistent(
+          PortPipe::createOutPortJs(env, PortPipe::makeOutPort<P>(source->node, name, tag, source,
+                                                                  source.get()))
+              .template As<Object>());
+    }
+    return port_.Value();
+  }
+
+private:
+  Napi::ObjectReference port_;
+};
+
+class MotionTrackSourceObject : public SyntheticObject<MotionTrackSourceObject, TrackSample::Ptr> {
+public:
+  static inline const std::string name = "MotionTrackSource";
+  static std::string describe(const MotionTrackSourceObject *) { return name; }
+  static Function Init(Napi::Env env) {
+    return DefineClass(env, name.c_str(),
+                       {CORE_OBJECT_REGISTER(MotionTrackSourceObject, env),
+                        INSTANCE_METHOD(MotionTrackSourceObject, emitted),
+                        INSTANCE_METHOD(MotionTrackSourceObject, end),
+                        INSTANCE_GETTER(MotionTrackSourceObject, motion_out)});
+  }
+  CORE_OBJECT_DECL(MotionTrackSourceObject)
+  MotionTrackSourceObject(const CallbackInfo &info) : SyntheticObject(info) {}
+  FN(emitted) { return emittedValue(info.Env()); }
+  FN(end) { return endSource(info.Env()); }
+  GET(motion_out) { return port(info.Env(), "motion", TRACK_TAG); }
+};
+
+CORE_OBJECT(MotionTrackSourceObject)
+
+class MotionSetpointSourceObject
+    : public SyntheticObject<MotionSetpointSourceObject, Setpoint::Ptr> {
+public:
+  static inline const std::string name = "MotionSetpointSource";
+  static std::string describe(const MotionSetpointSourceObject *) { return name; }
+  static Function Init(Napi::Env env) {
+    return DefineClass(env, name.c_str(),
+                       {CORE_OBJECT_REGISTER(MotionSetpointSourceObject, env),
+                        INSTANCE_METHOD(MotionSetpointSourceObject, emitted),
+                        INSTANCE_METHOD(MotionSetpointSourceObject, end),
+                        INSTANCE_GETTER(MotionSetpointSourceObject, setpoint_out)});
+  }
+  CORE_OBJECT_DECL(MotionSetpointSourceObject)
+  MotionSetpointSourceObject(const CallbackInfo &info) : SyntheticObject(info) {}
+  FN(emitted) { return emittedValue(info.Env()); }
+  FN(end) { return endSource(info.Env()); }
+  GET(setpoint_out) { return port(info.Env(), "setpoint", SETPOINT_TAG); }
+};
+
+CORE_OBJECT(MotionSetpointSourceObject)
+
+namespace {
+
+double rateOf(const Object &o) {
+  const double hz = number(o.Get("rateHz"), "rateHz");
+  if (!(hz > 0 && hz <= 10'000))
+    fail("rateHz must be in (0, 10000]");
+  return hz;
+}
+
+std::string nodeOf(const Object &o, const char *fallback) {
+  const auto v = o.Get("name");
+  return v.IsString() ? v.As<String>().Utf8Value() : fallback;
+}
+
+} // namespace
+
+// A track moving at `velocity` rad/s from `direction`, sampled at `rateHz`.
+static FN(__testTrackSource) {
+  auto env = info.Env();
+  try {
+    const auto o = object(info[0], "options");
+    const Vec2 from = vec2(o.Get("direction"), "direction");
+    const Vec2 velocity = o.Has("velocity") ? vec2(o.Get("velocity"), "velocity") : Vec2{};
+    const double distance = numberOr(o, "distanceMm", PARALLEL);
+    const uint32_t maxAge = micros(o, "maxAgeUs", 1'000'000);
+    const int64_t t0 = Arv::steadyNowNs();
+    auto source = std::make_shared<TrackSynth>(
+        nodeOf(o, "test-track"), rateOf(o), [=](int64_t now) {
+          auto t = TrackSample::create();
+          t->direction = from + velocity * (double(now - t0) / 1e9);
+          t->velocity = velocity;
+          t->distanceMm = distance;
+          t->atNs = now;
+          t->maxAgeUs = maxAge;
+          return t;
+        });
+    return MotionTrackSourceObject::Create(env, source);
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+// Volts or own angles (a value or an [L, R] pair) moving at `velocity`
+// units per second, or a wide-frame `direction`, sampled at `rateHz`.
+static FN(__testSetpointSource) {
+  auto env = info.Env();
+  try {
+    const auto o = object(info[0], "options");
+    Setpoint shape;
+    const char *key = o.Has("volts") ? "volts" : o.Has("angles") ? "angles" : "direction";
+    shape.kind = o.Has("volts")    ? Setpoint::Kind::Volts
+                 : o.Has("angles") ? Setpoint::Kind::Angles
+                                   : Setpoint::Kind::Direction;
+    const auto v = o.Get(key);
+    for (uint32_t e = 0; e < 2; e++)
+      shape.value[e] = vec2(isPair(v) ? v.As<Array>().Get(e) : v, key);
+    shape.distanceMm = numberOr(o, "distanceMm", PARALLEL);
+    const Vec2 velocity = o.Has("velocity") ? vec2(o.Get("velocity"), "velocity") : Vec2{};
+    const int64_t t0 = Arv::steadyNowNs();
+    auto source = std::make_shared<SetpointSynth>(
+        nodeOf(o, "test-setpoint"), rateOf(o), [=](int64_t now) {
+          auto p = Setpoint::create(shape);
+          for (auto &value : p->value)
+            value = value + velocity * (double(now - t0) / 1e9);
+          p->atNs = now;
+          return p;
+        });
+    return MotionSetpointSourceObject::Create(env, source);
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
 static FN(open) {
   auto env = info.Env();
   auto &ctor = motionConstructor.get(env);
@@ -940,4 +1207,9 @@ static FN(open) {
 void exportMotionModule(Napi::Env env, Napi::Object &exports) {
   exports.Set("Motion", MotionObject::Init(env));
   exports.Set("open", Function::New<open>(env, "open"));
+  MotionTrackSourceObject::Export(env, exports);
+  MotionSetpointSourceObject::Export(env, exports);
+  exports.Set("__testTrackSource", Function::New<__testTrackSource>(env, "__testTrackSource"));
+  exports.Set("__testSetpointSource",
+              Function::New<__testSetpointSource>(env, "__testSetpointSource"));
 }

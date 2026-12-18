@@ -4,6 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 #include "MotionStream.h"
+#include "PortPipe.h"
 
 #include <algorithm>
 #include <array>
@@ -54,6 +55,8 @@ constexpr int64_t RETRY_MAX_NS = 2'000'000'000;
 constexpr int64_t RETRY_CLEAN_NS = 2'000'000'000;
 // Fitted past a brake's landing so the lane ends at rest.
 constexpr uint64_t REST_US = 5000;
+// How far ahead the triggers of a repeating exposure are scheduled.
+constexpr uint64_t REPEAT_HORIZON_US = 100'000;
 
 void raisePriority() {
 #if defined(__APPLE__)
@@ -290,6 +293,7 @@ struct Stream::Planner {
     std::deque<RefEntry> refs;
     uint32_t inFlight = 0;
     bool headInFlight = false;
+    uint64_t headReplacement = 0;
     bool replan = false, reapply = false, recalibrate = false;
     bool resync = true;
     int64_t resyncSinceNs = 0;
@@ -325,6 +329,10 @@ struct Stream::Planner {
     size_t visitIndex = 0;
     uint64_t visitGen = 0;
     uint64_t requestId = 0;
+    uint32_t occurrence = 0;
+    // A repeating trigger that may fire only while its lanes are on path.
+    bool onPath = false;
+    uint32_t settleUs = 0;
     bool hasRef[2] = {false, false};
     Reference ref[2];
     uint64_t update[2] = {0, 0};
@@ -337,6 +345,15 @@ struct Stream::Planner {
   struct TrackEntry {
     TrackInput input;
     uint64_t update;
+  };
+
+  // A repeating exposure: slot k opens at anchorUs + k * everyUs.
+  struct Repeat {
+    ExposeRequest request;
+    uint64_t anchorUs = 0;
+    uint32_t nextSlot = 0;
+    // Triggers scheduled and not dropped since.
+    uint32_t issued = 0;
   };
 
   Stream &s;
@@ -356,6 +373,7 @@ struct Stream::Planner {
   bool triggerInFlight = false;
   std::map<uint32_t, Trigger> fired;
   uint64_t nextKey = 1;
+  std::map<uint64_t, Repeat> repeats;
 
   Profile profile = Profile::Baseline;
   int64_t grantedNs = 0;
@@ -501,15 +519,25 @@ struct Stream::Planner {
     }
   }
 
+  static void retrack(LaneCtl &l, const Track &measured) {
+    const auto it = std::find_if(l.retracks.begin(), l.retracks.end(),
+                                 [&](const Track &t) { return t.id == measured.id; });
+    if (it == l.retracks.end())
+      l.retracks.push_back(measured);
+    else
+      *it = measured;
+  }
+
   void setTrack(uint32_t id, const TrackInput &input, uint64_t update) {
+    const bool first = !tracks.count(id);
     tracks[id] = {input, update};
     const Track measured = track(id, tracks[id]);
     if (touring) {
       for (const VisitRequest &v : visitTable)
         if (v.aim.track == id) {
-          for (int e = 0; e < 2; e++) {
-            lanes[e].retracks.push_back(measured);
-            lanes[e].replan = lanes[e].reapply = true;
+          for (auto &l : lanes) {
+            retrack(l, measured);
+            l.replan = l.reapply = true;
           }
           return;
         }
@@ -517,8 +545,10 @@ struct Stream::Planner {
     }
     for (auto &l : lanes)
       if (l.program.kind != Program::Kind::Idle && l.program.aim.track == id) {
-        l.retracks.push_back(measured);
+        retrack(l, measured);
         l.replan = true;
+        // A program applied before its track existed aims at its fallback.
+        l.reapply |= first;
       }
   }
 
@@ -537,39 +567,165 @@ struct Stream::Planner {
     }
   }
 
+  // The first open of a request issued now.
+  uint64_t firstOpen(const ExposeRequest &r) {
+    if (r.atNs)
+      return uint64_t(std::max(0.0, s.clock_.toController(*r.atNs)));
+    const double n = now();
+    uint64_t land = uint64_t(n) + leadUs;
+    for (int e = 0; e < 2; e++)
+      if (eyesOf(r.cameras) & (1 << e))
+        land = std::max(land, lanes[e].lane->landing(n + leadUs) + calibration.lagUs);
+    return land + r.afterSettleUs;
+  }
+
+  Window commandWindow(uint64_t open, uint32_t pulse) const {
+    const uint64_t lag = std::min<uint64_t>(open, calibration.lagUs);
+    return {open - lag, open + pulse - lag};
+  }
+
   void expose(const ExposeRequest &r, uint64_t requestId) {
+    if (r.everyUs) {
+      repeats[requestId] = {r};
+      return;
+    }
     Trigger t;
     t.key = nextKey++;
     t.cameras = r.cameras;
     t.pulseUs = r.pulseUs;
     t.requestId = requestId;
+    t.openUs = firstOpen(r);
+    schedule(std::move(t));
+  }
+
+  // Queues `t` unless it overlaps another trigger of its cameras or opens
+  // too soon, which is reported in its exposure record.
+  bool schedule(Trigger t) {
     stamp(t);
-    const double n = now();
-    const uint8_t eyes = eyesOf(r.cameras);
-    if (r.atNs) {
-      t.openUs = uint64_t(std::max(0.0, s.clock_.toController(*r.atNs)));
-    } else {
-      uint64_t land = uint64_t(n) + leadUs;
-      for (int e = 0; e < 2; e++)
-        if (eyes & (1 << e))
-          land = std::max(land, lanes[e].lane->landing(n + leadUs) + calibration.lagUs);
-      t.openUs = land + r.afterSettleUs;
-    }
     for (const Trigger &other : triggerPlan)
       if ((other.cameras & t.cameras) && t.openUs < other.openUs + other.pulseUs &&
-          other.openUs < t.openUs + t.pulseUs)
-        return failLocally(t, Status::Overlap);
-    if (t.openUs < uint64_t(n) + leadUs)
-      return failLocally(t, Status::Late);
-    const Window command{t.openUs - std::min<uint64_t>(t.openUs, calibration.lagUs),
-                         t.openUs + t.pulseUs - std::min<uint64_t>(t.openUs, calibration.lagUs)};
+          other.openUs < t.openUs + t.pulseUs) {
+        failLocally(t, Status::Overlap);
+        return false;
+      }
+    if (t.openUs < uint64_t(now()) + leadUs) {
+      failLocally(t, Status::Late);
+      return false;
+    }
+    const Window command = commandWindow(t.openUs, t.pulseUs);
     for (int e = 0; e < 2; e++)
-      if (eyes & (1 << e)) {
+      if (eyesOf(t.cameras) & (1 << e)) {
         lanes[e].lane->expose(command);
         if (violates(e, command))
           lanes[e].replan = true;
       }
     insertTrigger(std::move(t));
+    return true;
+  }
+
+  // Whether every lane of `cameras` has landed `settleUs` before the window
+  // opens and stays on that piece through it; nullopt while a lane's plan
+  // does not reach the window yet.
+  std::optional<bool> onPath(uint8_t cameras, uint64_t open, uint32_t pulse, uint32_t settleUs) {
+    const Window w = commandWindow(open, pulse);
+    for (int e = 0; e < 2; e++) {
+      if (!(eyesOf(cameras) & (1 << e)))
+        continue;
+      LaneCtl &l = lanes[e];
+      Lane &lane = *l.lane;
+      if (l.resync)
+        return std::nullopt;
+      if (!active(e) && !lane.tail().join.moving())
+        continue;
+      if (l.faulted)
+        return false;
+      if (w.close_us > lane.tail().t_us)
+        return std::nullopt;
+      const uint64_t landed = std::max(lane.landing(double(w.open_us)), lane.landing(double(w.close_us)));
+      if (landed + settleUs > w.open_us)
+        return false;
+    }
+    return true;
+  }
+
+  void scheduleRepeats(double n) {
+    if (!s.clock_.valid())
+      return;
+    for (auto it = repeats.begin(); it != repeats.end();) {
+      const uint64_t id = it->first;
+      Repeat &r = it->second;
+      const ExposeRequest &q = r.request;
+      if (!r.anchorUs)
+        r.anchorUs = firstOpen(q) + (q.atNs ? 0 : TRIGGER_FREEZE_US);
+      while (!q.count || r.issued < q.count) {
+        const uint64_t open = r.anchorUs + uint64_t(r.nextSlot) * q.everyUs;
+        if (double(open) >= n + REPEAT_HORIZON_US)
+          break;
+        if (double(open) < n + leadUs) {
+          r.nextSlot++;
+          continue;
+        }
+        if (!q.always) {
+          const std::optional<bool> ok = onPath(q.cameras, open, q.pulseUs, q.afterSettleUs);
+          if (!ok)
+            break;
+          if (!*ok) {
+            r.nextSlot++;
+            continue;
+          }
+        }
+        Trigger t;
+        t.key = nextKey++;
+        t.cameras = q.cameras;
+        t.pulseUs = q.pulseUs;
+        t.requestId = id;
+        t.occurrence = r.nextSlot++;
+        t.openUs = open;
+        t.onPath = !q.always;
+        t.settleUs = q.afterSettleUs;
+        if (schedule(std::move(t)))
+          r.issued++;
+      }
+      const bool pending = std::any_of(triggerPlan.begin(), triggerPlan.end(),
+                                       [&](const Trigger &t) { return t.requestId == id; });
+      it = q.count && r.issued >= q.count && !pending ? repeats.erase(it) : std::next(it);
+    }
+  }
+
+  // Drops repeating triggers not yet frozen that a new plan takes off path;
+  // their requests schedule further slots in their place.
+  void pruneOffPath() {
+    const double cut = now() + leadUs + TRIGGER_FREEZE_US;
+    for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
+      if (!it->onPath || double(it->openUs) < cut ||
+          onPath(it->cameras, it->openUs, it->pulseUs, it->settleUs).value_or(true)) {
+        ++it;
+        continue;
+      }
+      if (auto r = repeats.find(it->requestId); r != repeats.end() && r->second.issued)
+        r->second.issued--;
+      it = triggerPlan.erase(it);
+    }
+  }
+
+  // Drops the triggers of `cameras` (or of request `requestId`) that are
+  // not frozen on the controller yet.
+  template <class Match> void dropTriggers(Match match, bool report) {
+    const double cut = now() + leadUs + TRIGGER_FREEZE_US;
+    for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
+      if (double(it->openUs) < cut || !match(*it)) {
+        ++it;
+        continue;
+      }
+      if (report)
+        failLocally(*it, Status::Cancelled);
+      it = triggerPlan.erase(it);
+    }
+  }
+
+  void cancelExposure(uint64_t requestId) {
+    repeats.erase(requestId);
+    dropTriggers([&](const Trigger &t) { return t.requestId == requestId; }, false);
   }
 
   // Whether motion already planned breaks a new exposure window: a tracked
@@ -625,7 +781,38 @@ struct Stream::Planner {
       clearFault(l);
       l.replan = l.reapply = false;
     }
+    repeats.clear();
     sendHalt();
+  }
+
+  // A tour moves both lanes together, so halting one ends it.
+  void haltLane(int e) {
+    endTour(0);
+    LaneCtl &l = lanes[e];
+    l.program = {};
+    l.retracks.clear();
+    clearFault(l);
+    l.replan = l.reapply = true;
+    const uint8_t camera = camerasOf(uint8_t(1 << e));
+    for (auto it = repeats.begin(); it != repeats.end();)
+      it = it->second.request.cameras & camera ? repeats.erase(it) : std::next(it);
+    dropTriggers([&](const Trigger &t) { return (t.cameras & camera) != 0; }, true);
+  }
+
+  void hold(uint8_t eyes) {
+    Program programs[2];
+    const double n = now();
+    for (int e = 0; e < 2; e++) {
+      if (!(eyes & (1 << e)))
+        continue;
+      const Tail &tail = lanes[e].lane->tail();
+      const Vec2 pose = s.clock_.valid() && started
+                            ? intendedMirror(e, n)
+                            : Vec2{double(tail.p.x), double(tail.p.y)};
+      programs[e].kind = Program::Kind::Follow;
+      programs[e].aim.target = Target::code(pose);
+    }
+    setPrograms(eyes, programs);
   }
 
   // ---- controller events ----------------------------------------------------
@@ -905,6 +1092,7 @@ struct Stream::Planner {
     }
     retireTriggers(n);
     retryFaulted(host);
+    scheduleRepeats(n);
     const bool resyncing = (lanes[0].resync && active(0)) || (lanes[1].resync && active(1));
     if (resyncing)
       restart(host);
@@ -912,6 +1100,7 @@ struct Stream::Planner {
       replan();
     else if (!lanes[0].replan && !lanes[1].replan)
       topUp();
+    pruneOffPath();
     flush();
     syncTriggers();
     sampleDepth(n);
@@ -1150,6 +1339,16 @@ struct Stream::Planner {
     planning.prepareMaxUs = std::max(planning.prepareMaxUs, prepareUs);
     planning.leadUs = leadUs + planCostUs;
     count(&Metrics::replans);
+    refill(n);
+  }
+
+  // Fits up to the buffer depth and queues it behind the head, so inputs
+  // faster than a top-up never leave a lane on the head horizon alone.
+  void refill(double n) {
+    extend(n);
+    for (int e = 0; e < 2; e++)
+      if (!lanes[e].resync)
+        enqueue(e, lanes[e].lane->take(), false);
   }
 
   void extend(double n, std::optional<uint64_t> until = {}) {
@@ -1216,12 +1415,8 @@ struct Stream::Planner {
       if (double(l.lane->tail().t_us) < n + depth(e) - refill)
         due = true;
     }
-    if (!due)
-      return;
-    extend(n);
-    for (int e = 0; e < 2; e++)
-      if (!lanes[e].resync)
-        enqueue(e, lanes[e].lane->take(), false);
+    if (due)
+      refill(n);
   }
 
   void enqueue(int e, Replacement r, bool head) {
@@ -1276,9 +1471,13 @@ struct Stream::Planner {
   void flush() {
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
-      while (!l.outbox.empty() && !l.headInFlight && !l.resync) {
+      while (!l.outbox.empty() && !l.resync) {
         Outgoing &out = l.outbox.front();
         if (out.head && l.inFlight)
+          break;
+        // The rest of a replacement follows its head without waiting for
+        // the ACK; a refused head takes them down with it.
+        if (l.headInFlight && out.replacement != l.headReplacement)
           break;
         if (out.segments.size() > l.free)
           break;
@@ -1298,8 +1497,10 @@ struct Stream::Planner {
     static_assert(sizeof(Packet::Segment) == sizeof(Segment));
     l.inFlight++;
     l.free -= std::min<uint32_t>(l.free, head.count);
-    if (out.head)
+    if (out.head) {
       l.headInFlight = true;
+      l.headReplacement = out.replacement;
+    }
     const int64_t sent = hostNow();
     auto inbox = s.inbox_;
     auto packet = std::make_shared<Outgoing>(std::move(out));
@@ -1421,6 +1622,7 @@ struct Stream::Planner {
         s.metrics_.lanes[0].state == "streaming" ||
         s.metrics_.lanes[1].state == "streaming";
     s.metrics_.triggersQueued = uint32_t(triggerQueue.size());
+    s.metrics_.repeats = uint32_t(repeats.size());
   }
 
   // ---- triggers -------------------------------------------------------------
@@ -1612,6 +1814,7 @@ struct Stream::Planner {
     rec.origin = t.origin;
     rec.visitId = t.visitId;
     rec.requestId = t.requestId;
+    rec.occurrence = t.occurrence;
     rec.calibrationId = t.calibrationId;
     rec.profile = t.profile;
     const uint8_t eyes = eyesOf(t.cameras);
@@ -1729,14 +1932,22 @@ struct Stream::Planner {
 
 // ---- Stream -------------------------------------------------------------------
 
+// What a link's sink reaches the stream through; close() severs it, so a
+// link never holds the stream.
+struct Stream::Inlet {
+  std::mutex mtx;
+  Stream *stream;
+};
+
 Stream::Stream(Controller::Link::Ptr link, Options options)
     : link_(std::move(link)), options_(options), inbox_(std::make_shared<Inbox>()),
-      hostAliveNs_(hostNow()) {
+      hostAliveNs_(hostNow()), inlet_(std::make_shared<Inlet>()) {
   if (!link_)
     throw std::invalid_argument("Motion needs an open controller link");
+  inlet_->stream = this;
   planner_ = std::make_unique<Planner>(*this);
   meter_ = std::make_unique<Meter::ThreadMeter>(
-      "motion", std::vector<std::string>{"input"},
+      "motion", std::vector<std::string>{"input", "link"},
       std::vector<std::string>{"segments", "triggers"}, hostNow() / 1'000'000);
   auto inbox = inbox_;
   exposureSub_ = link_->onExposure([inbox](const Packet::Exposure &x) {
@@ -1763,8 +1974,12 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
 
 Stream::~Stream() { close(); }
 
-void Stream::post(std::function<void(Planner &)> command) {
-  inbox_->post(std::move(command));
+void Stream::post(std::function<void(Planner &)> command, Source source) {
+  const char *input = source == Source::Link ? "link" : "input";
+  inbox_->post([command = std::move(command), input](Planner &p) {
+    p.s.meter_->ingest(input, hostNow() / 1'000'000);
+    command(p);
+  });
 }
 
 void Stream::run() {
@@ -1807,6 +2022,17 @@ void Stream::close() {
     return;
   closed_ = true;
   {
+    std::scoped_lock ik(inlet_->mtx);
+    inlet_->stream = nullptr;
+  }
+  std::vector<LinkPtr> links;
+  {
+    std::scoped_lock kk(linksMtx_);
+    links.swap(links_);
+  }
+  for (const LinkPtr &l : links)
+    l->release();
+  {
     std::scoped_lock ik(inbox_->mtx);
     inbox_->stopping = true;
   }
@@ -1833,7 +2059,6 @@ void Stream::close() {
 }
 
 void Stream::setCalibration(CalibrationInput calibration) {
-  meter_->ingest("input", hostNow() / 1'000'000);
   {
     std::scoped_lock lk(configMtx_);
     calibration.generation = calibration_.generation + 1;
@@ -1851,12 +2076,16 @@ void Stream::setProfile(Profile profile) {
 }
 
 uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {
+  return submitTrack(id, track, Source::Call);
+}
+
+uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source) {
   const uint64_t update = nextTrackUpdate_++;
   {
     std::scoped_lock lk(configMtx_);
     tracks_[id] = track;
   }
-  post([id, track, update](Planner &p) { p.setTrack(id, track, update); });
+  post([id, track, update](Planner &p) { p.setTrack(id, track, update); }, source);
   return update;
 }
 
@@ -1899,12 +2128,22 @@ Fault Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
 }
 
 Fault Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
-  Program programs[2];
+  submitFollow(eyes, aim, Source::Call);
+  return Fault::None;
+}
+
+void Stream::submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source) {
+  std::array<Program, 2> programs;
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
     programs[e].aim = aim[e];
   }
-  return scan(eyes, programs);
+  post(
+      [eyes, programs](Planner &p) {
+        const Program both[2] = {programs[0], programs[1]};
+        p.setPrograms(eyes, both);
+      },
+      source);
 }
 
 Fault Stream::scan(uint8_t eyes, Program (&programs)[2]) {
@@ -1945,8 +2184,97 @@ uint64_t Stream::expose(const ExposeRequest &request) {
   return id;
 }
 
-void Stream::halt() {
-  post([](Planner &p) { p.halt(); });
+void Stream::cancelExposure(uint64_t requestId) {
+  post([requestId](Planner &p) { p.cancelExposure(requestId); });
+}
+
+void Stream::halt(uint8_t eyes) {
+  post([eyes](Planner &p) {
+    if (eyes == (LEFT | RIGHT))
+      p.halt();
+    else
+      for (int e = 0; e < 2; e++)
+        if (eyes & (1 << e))
+          p.haltLane(e);
+  });
+}
+
+void Stream::hold(uint8_t eyes) {
+  post([eyes](Planner &p) { p.hold(eyes); });
+}
+
+template <class P>
+Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
+                             const std::string &port,
+                             std::function<void(Stream &, const P &)> deliver) {
+  if (source.tag != tag)
+    throw std::invalid_argument("motion " + port + " expects a \"" + tag + "\" port, not \"" +
+                                source.tag + "\" (" + source.nodeId + ":" + source.name + ")");
+  if (source.payload != std::type_index(typeid(P)))
+    throw std::invalid_argument("motion " + port + ": payload type mismatch with " +
+                                source.nodeId + ":" + source.name);
+  auto inlet = inlet_;
+  auto in = PortPipe::makeInPort<P>("motion", port, tag, [inlet, deliver](const P &item) {
+    std::scoped_lock lk(inlet->mtx);
+    if (inlet->stream && item)
+      deliver(*inlet->stream, item);
+  });
+  std::scoped_lock lk(linksMtx_);
+  {
+    std::scoped_lock ck(inlet_->mtx);
+    if (!inlet_->stream)
+      throw std::runtime_error("motion is closed");
+  }
+  std::erase_if(links_, [](const LinkPtr &l) {
+    if (l->stats().open)
+      return false;
+    l->release();
+    return true;
+  });
+  LinkPtr link = source.connect(*in, {});
+  links_.push_back(link);
+  return link;
+}
+
+Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) {
+  return link<TrackSample::Ptr>(
+      source, TRACK_TAG, "track/" + std::to_string(id),
+      [id](Stream &s, const TrackSample::Ptr &t) {
+        TrackInput in;
+        in.direction = t->direction;
+        in.velocity = t->velocity;
+        in.distanceMm = t->distanceMm;
+        in.atNs = t->atNs;
+        in.maxAgeUs = t->maxAgeUs;
+        s.submitTrack(id, in, Source::Link);
+      });
+}
+
+Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &source) {
+  auto last = std::make_shared<int64_t>(INT64_MIN);
+  const std::string port = eyes == (LEFT | RIGHT) ? "setpoint/both"
+                           : eyes == LEFT         ? "setpoint/L"
+                                                  : "setpoint/R";
+  return link<Setpoint::Ptr>(source, SETPOINT_TAG, port,
+                             [eyes, last](Stream &s, const Setpoint::Ptr &p) {
+                               if (p->atNs < *last)
+                                 return;
+                               *last = p->atNs;
+                               Aim aim[2];
+                               for (int e = 0; e < 2; e++)
+                                 switch (p->kind) {
+                                 case Setpoint::Kind::Volts:
+                                   aim[e].target = Target::volts(p->value[e]);
+                                   break;
+                                 case Setpoint::Kind::Angles:
+                                   aim[e].target = Target::angle(p->value[e]);
+                                   break;
+                                 case Setpoint::Kind::Direction:
+                                   aim[e].target = Target::direction(p->value[0], p->distanceMm);
+                                   break;
+                                 }
+                               s.submitFollow(eyes, aim, Source::Link);
+                             });
 }
 
 namespace {
@@ -2029,6 +2357,11 @@ Metrics Stream::probe() const {
       l.minDepthUs = -1;
   }
   planningProbed_ = true;
+  {
+    std::scoped_lock lk(linksMtx_);
+    out.links = uint32_t(std::count_if(links_.begin(), links_.end(),
+                                       [](const LinkPtr &l) { return l->stats().open; }));
+  }
   out.loop = meter_->probe(hostNow() / 1'000'000);
   out.clock = clock_.summary();
   return out;

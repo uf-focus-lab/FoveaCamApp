@@ -242,9 +242,11 @@ try {
     assert(after.length > 0 && after.every((s) => s.status === 0 || s.status === LATE), `segments refused after the switch: ${after.filter((s) => s.status).map((s) => s.status)}`);
     assert.equal(q.lanes.reduce((n, l) => n + l.underruns, 0), underruns, "no underrun through the switch");
     assert(motion.probe().lanes.every((l) => l.state === "streaming"), "streaming in baseline");
+    const lagged = () => motion.probe().lanes.every((l) => l.lagUs.x > lagLifted + 3000);
+    await waitUntil(lagged, 3000, "baseline lag includes the driver filter").catch(() => {});
     const lagBaseline = motion.probe().lanes[0].lagUs.x;
     report.push(`lag lifted ${fmt(lagLifted, 0)} µs, baseline ${fmt(lagBaseline, 0)} µs`);
-    assert(lagBaseline > lagLifted + 3000, "baseline lag includes the driver filter");
+    assert(lagBaseline > lagLifted + 3000, `baseline lag includes the driver filter: ${lagBaseline} µs`);
   }
 
   // ---- baseline: ring amplitude and tour ----

@@ -39,6 +39,7 @@
 #include <chrono>
 #include <cmath>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include <napi.h>
@@ -48,6 +49,7 @@
 #include "Aravis/ClockCalibration.h"
 #include "Iterator.h"    // TransformStream seam: Sub::Queue / Sub::Iterator
 #include "ImmResult.h"   // shared prediction payload (imm -> compose link)
+#include "MotionPorts.h"
 #include "PortPipe.h"    // measure_in / predict_out ports (native-port-pipe.md)
 #include "Stream/Stream.h"
 #include "ThreadMeter.h"
@@ -394,6 +396,14 @@ public:
     lastWasMiss_ = false;
   }
 
+  // Combined [pos, vel, acc] per axis; false while cold.
+  bool state(Vec3 &x, Vec3 &y) const {
+    if (!warm_) return false;
+    x = ax_.combinedState();
+    y = ay_.combinedState();
+    return true;
+  }
+
   // Combined position variance per axis — test hook for coasting/gap assertions.
   void debugPosVar(double &vx, double &vy) const {
     vx = ax_.combinedPosVar();
@@ -623,8 +633,25 @@ public:
     meter_.ingest("measure", Arv::steadyNowMs());
     auto out = core_.ingest(m);
     lastIngest_ = out;
+    if (out && out->found && !out->overridden)
+      publishTrack(static_cast<int64_t>(m.deviceTimestamp));
     return out;
   }
+
+  // Pinhole of the measured frame: direction = atan((p - c) / f) per axis.
+  struct Frame {
+    double fx = 0, fy = 0, cx = 0, cy = 0;
+  };
+
+  void setTrackOutput(std::optional<Frame> frame, std::optional<double> distanceMm,
+                      std::optional<uint32_t> maxAgeUs) {
+    std::scoped_lock lock(mutex_);
+    if (frame) frame_ = frame->fx && frame->fy ? frame : std::nullopt;
+    if (distanceMm) distanceMm_ = *distanceMm;
+    if (maxAgeUs) maxAgeUs_ = *maxAgeUs;
+  }
+
+  Motion::PortSource<Motion::TrackSample::Ptr> *motionOut() { return motionOut_.get(); }
 
   // measure_in sink (native-port-pipe.md): adapt a TrackResult off the link's
   // delivery thread into the measurement update. Same path as `ingest`.
@@ -693,6 +720,20 @@ protected:
   }
 
 private:
+  void publishTrack(int64_t atNs) {
+    Vec3 x, y;
+    if (!frame_ || !core_.state(x, y)) return;
+    const double zx = (x[0] - frame_->cx) / frame_->fx;
+    const double zy = (y[0] - frame_->cy) / frame_->fy;
+    auto t = Motion::TrackSample::create();
+    t->direction = {std::atan(zx), std::atan(zy)};
+    t->velocity = {x[1] / frame_->fx / (1 + zx * zx), y[1] / frame_->fy / (1 + zy * zy)};
+    t->distanceMm = distanceMm_;
+    t->atNs = atNs;
+    t->maxAgeUs = maxAgeUs_;
+    motionOut_->push(t);
+  }
+
   void setPeriodNs(double rateHz) {
     const double hz = clampRate(rateHz);
     periodNs_.store(static_cast<int64_t>(NS_PER_SEC / hz),
@@ -705,6 +746,11 @@ private:
   Meter::ThreadMeter meter_; // single logical writer per side, mutex-serialized
   ImmResult::Ptr lastIngest_; // most recent zero-coast result (mutex_)
   std::atomic<int64_t> periodNs_{1666666}; // ~600 Hz default
+  std::optional<Frame> frame_;
+  double distanceMm_ = Motion::PARALLEL;
+  uint32_t maxAgeUs_ = 200'000;
+  const Motion::PortSource<Motion::TrackSample::Ptr>::Ptr motionOut_ =
+      Motion::PortSource<Motion::TrackSample::Ptr>::create();
 };
 
 // --- convert helpers --------------------------------------------------------
@@ -821,6 +867,7 @@ public:
             Napi::InstanceWrap<ImmPredictorObject>::template InstanceAccessor<
                 &ImmPredictorObject::get_predict_out>("predict_out",
                                                       napi_enumerable),
+            INSTANCE_GETTER(ImmPredictorObject, motion_out),
         });
   }
 
@@ -881,7 +928,8 @@ public:
     JS_EXCEPT(env.Undefined())
   }
 
-  // setParams({ rateHz?, delayMs? }) — live rate/delay change.
+  // setParams({ rateHz?, delayMs?, frame?, distanceMm?, maxAgeMs? }) — live
+  // rate/delay change and the motion_out mapping.
   FN(setParams) {
     auto env = info.Env();
     try {
@@ -891,7 +939,41 @@ public:
       const double rate = hasRate ? o.Get("rateHz").As<Napi::Number>().DoubleValue() : 0;
       const double delay = hasDelay ? o.Get("delayMs").As<Napi::Number>().DoubleValue() : 0;
       core()->setParams(hasRate, rate, hasDelay, delay);
+      std::optional<ImmStream::Frame> frame;
+      if (o.Has("frame")) {
+        frame.emplace();
+        if (const auto f = o.Get("frame"); f.IsObject()) {
+          const auto fo = f.As<Napi::Object>();
+          frame->fx = fo.Get("fx").ToNumber().DoubleValue();
+          frame->fy = fo.Get("fy").ToNumber().DoubleValue();
+          frame->cx = fo.Get("cx").ToNumber().DoubleValue();
+          frame->cy = fo.Get("cy").ToNumber().DoubleValue();
+        }
+      }
+      std::optional<double> distance;
+      if (o.Has("distanceMm") && o.Get("distanceMm").IsNumber())
+        distance = o.Get("distanceMm").As<Napi::Number>().DoubleValue();
+      std::optional<uint32_t> maxAge;
+      if (o.Has("maxAgeMs") && o.Get("maxAgeMs").IsNumber())
+        maxAge = static_cast<uint32_t>(o.Get("maxAgeMs").As<Napi::Number>().DoubleValue() * 1000);
+      core()->setTrackOutput(frame, distance, maxAge);
       return env.Undefined();
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  // `motion_out` — the filtered target as a motion track (tag
+  // "motion-track"), one sample per measurement once `frame` is set.
+  GET(motion_out) {
+    auto env = info.Env();
+    try {
+      if (motionOut_.IsEmpty()) {
+        auto stream = core();
+        auto port = PortPipe::makeOutPort<Motion::TrackSample::Ptr>(
+            stream->name(), "motion", Motion::TRACK_TAG, stream, stream->motionOut());
+        motionOut_ = Napi::Persistent(PortPipe::createOutPortJs(env, port).As<Napi::Object>());
+      }
+      return motionOut_.Value();
     }
     JS_EXCEPT(env.Undefined())
   }
@@ -933,6 +1015,7 @@ public:
 private:
   Napi::ObjectReference measureIn_;  // cached port wrapper (accessor contract)
   Napi::ObjectReference predictOut_; // cached port wrapper (accessor contract)
+  Napi::ObjectReference motionOut_;
 };
 
 CORE_OBJECT(ImmPredictorObject)
