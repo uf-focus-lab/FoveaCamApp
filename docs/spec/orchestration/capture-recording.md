@@ -317,11 +317,10 @@ consumes), so the two can never drift.
 
 ## Per-frame recorder metadata {#recorder-metadata}
 
-Source: `app/orchestrator/recorder/metadata.ts`
+Source: `app/orchestrator/recorder-node.ts` (`onFrame`, `extrasStreams`)
 
-Per-frame recorder metadata schema. The `.fovea` `telemetry` channel carries one JSON
-document per frame that has extras — `{stream, seq, t, ...extras}`, correlated to its raw
-frame by (stream, seq). This module pins the DECODER-FACING shape of those extras
-(pyfovea/viewer read them) and the builder for the frame↔voltage binding.
-`RecordingSink.write(extra)` stays generic (`Record<string, unknown>`) so unknown keys still
-pass through — this schema documents the BLESSED keys, it does not gate them.
+The `.fovea` `telemetry` channel carries one JSON document per frame that has extras,
+`{stream, seq, t, ...extras}`, correlated to its raw frame by (stream, seq). `onFrame` supplies
+the extras; `RecordingSink.write(extra)` accepts any keys. No application supplies per-frame
+extras: mirror state travels in the [exposure records](#exposure-records). The legacy
+`volt`, `angle` and `affine` extras of pre-format-4 recordings are read by `app/src/viewer/legacy/`.

@@ -404,8 +404,6 @@ export interface RecorderNodeOptions {
   onWritten?: (notice: FrameNotice) => void;
   /** A trigger already logged at cutoff may still be reading out on a camera. */
   awaitingReadout?: () => boolean;
-  /** Identity of the embedded journal, stored in the session metadata. */
-  visitJournal?: { schema: string; recordingId: string; runId: string };
   /** The streams `onFrame` can actually return extras for. The brick
    *  produces a per-frame notice (and the host invokes `onFrame`) ONLY for
    *  these. Omit ⇒ every stream posts notices (backward-compatible). */
@@ -620,7 +618,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
         [RECORDING_FORMAT_KEY]: RECORDING_FORMAT_VERSION,
         bindingRevision: JSON.stringify(binding?.revision ?? null),
         bindingReassigned: JSON.stringify(binding?.reassigned ?? null),
-        ...(options.visitJournal ? { visitJournal: JSON.stringify(options.visitJournal) } : {}),
         ...(external ? { externalTelemetryTopics: JSON.stringify(external.topics) } : {}),
       },
       ...(cameraMatrix ? { cameraMatrix } : {}),
