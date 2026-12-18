@@ -663,6 +663,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const join = new ExposureJoin({
     streams: exposureStreamNames,
     ...(options.exposures?.targetOf ? { targetOf: options.exposures.targetOf } : {}),
+    onSlip: (eye, detail) => report(id, `Exposure pairing ${eye}: ${detail}`, "warning"),
     post: record => {
       if (!exposuresClosed) native.postData(handle, EXPOSURE_TOPIC, encodeExposureRecord(record));
     },

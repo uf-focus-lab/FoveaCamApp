@@ -16,10 +16,12 @@ export type Lane = "L" | "R";
 const STREAM_OF: Record<Lane, FoveaEye> = { L: "left", R: "right" };
 
 /** One eye of an exposure before it meets its frame. `anchorNs` is the host
- *  time its frame's capture timestamp should land near. */
+ *  time its frame's capture timestamp should land near; `pulseNs` the trigger
+ *  pulse width. */
 export type EyeExposure = Omit<MotionExposureRecord, "logTime" | "sequence"> & {
   eye: Lane;
   anchorNs: bigint | null;
+  pulseNs: bigint;
 };
 
 /** Host ns per controller µs, from any edge the motion thread stamped in both
@@ -59,6 +61,7 @@ export function eyeExposures(
     out.push({
       eye: lane,
       anchorNs: eye?.riseNs ?? record.triggerNs,
+      pulseNs: BigInt(Math.round(record.pulseUs * 1000)),
       exposureId: record.id,
       stream: STREAM_OF[lane],
       targetId: targetOf(record),
@@ -95,10 +98,10 @@ export interface ExposureJoinOptions {
   streams: Partial<Record<Lane, string>>;
   post(record: MotionExposureRecord): void;
   targetOf?(record: ExposureRecord): string | null;
-  /** Largest distance between a frame's capture time and its exposure's
-   *  strobe rise. Default 1 ms. */
-  toleranceNs?: bigint;
-  /** How long an unmatched exposure or frame waits for its partner. Default 1 s. */
+  /** The pairing of an eye's exposures and frames moved; `detail` says how. */
+  onSlip?(eye: Lane, detail: string): void;
+  /** How long an exposure waits for its frame, or a frame for an anchor.
+   *  Default 1 s. */
   holdNs?: bigint;
 }
 
@@ -106,22 +109,162 @@ export interface ExposureJoinOptions {
  *  trigger time as its log time. */
 export const UNMATCHED_SEQUENCE = -1;
 
-/** Pairs exposure eyes with recorded frames by nearest capture time and posts
- *  one record per eye. */
+/** The span a frame's capture time may take for an exposure with a strobe:
+ *  from the rise to one pulse width past the fall. */
+export function captureWindow(e: Pick<EyeExposure, "strobe" | "pulseNs">): [bigint, bigint] | null {
+  const { riseNs, fallNs } = e.strobe;
+  if (riseNs === null) return null;
+  const pulse = fallNs !== null && fallNs > riseNs ? fallNs - riseNs : e.pulseNs;
+  return [riseNs, riseNs + 2n * pulse];
+}
+
+function inWindow(t: bigint, e: EyeExposure): boolean {
+  const w = captureWindow(e);
+  return w !== null && w[0] <= t && t <= w[1];
+}
+
+type Pending = { exposure: EyeExposure; ordinal: number; atNs: bigint };
+type Held = { frame: RecordedFrame; atNs: bigint };
+
+/** One eye: exposures in order meet frames in order, `seq = ordinal + offset`.
+ *  Capture times anchor the offset and verify every exposure with a strobe. */
+class EyeJoin {
+  private readonly exposures: Pending[] = [];
+  private readonly frames: Held[] = [];
+  private nextOrdinal = 0;
+  private offset: number | null = null;
+  /** The offset before a verification failed, until a new anchor. */
+  private lost: number | null = null;
+
+  constructor(
+    private readonly holdNs: bigint,
+    private readonly post: (e: EyeExposure, f: RecordedFrame | null) => void,
+    private readonly slip: (detail: string) => void,
+  ) {}
+
+  addExposure(exposure: EyeExposure, nowNs: bigint): void {
+    this.exposures.push({ exposure, ordinal: this.nextOrdinal++, atNs: nowNs });
+    this.drain(nowNs, false);
+  }
+
+  addFrame(frame: RecordedFrame, nowNs: bigint): void {
+    let i = this.frames.length;
+    while (i > 0 && this.frames[i - 1]!.frame.seq > frame.seq) i--;
+    this.frames.splice(i, 0, { frame, atNs: nowNs });
+    this.drain(nowNs, false);
+  }
+
+  flush(nowNs: bigint, all: boolean): void {
+    this.drain(nowNs, true, all);
+    if (all && this.lost !== null) {
+      this.slip("frames stopped matching their exposures' strobes");
+      this.lost = null;
+    }
+  }
+
+  private expired(atNs: bigint, nowNs: bigint, all: boolean): boolean {
+    return all || nowNs - atNs >= this.holdNs;
+  }
+
+  private drain(nowNs: bigint, flushing: boolean, all = false): void {
+    for (;;) {
+      if (this.offset === null && !this.anchor()) {
+        if (!flushing) return;
+        const head = this.exposures[0];
+        if (head && this.expired(head.atNs, nowNs, all)) {
+          this.exposures.shift();
+          this.post(head.exposure, null);
+          continue;
+        }
+        while (this.frames.length && this.expired(this.frames[0]!.atNs, nowNs, all)) this.frames.shift();
+        return;
+      }
+      const head = this.exposures[0];
+      if (!head) {
+        if (flushing) while (this.frames.length && this.expired(this.frames[0]!.atNs, nowNs, all)) this.frames.shift();
+        return;
+      }
+      const seq = head.ordinal + this.offset!;
+      while (this.frames.length && this.frames[0]!.frame.seq < seq) this.frames.shift();
+      const held = this.frames[0];
+      const waited = flushing && this.expired(head.atNs, nowNs, all);
+      if (!held) {
+        if (!waited) return;
+        this.exposures.shift();
+        this.post(head.exposure, null);
+        continue;
+      }
+      if (held.frame.seq > seq) {
+        this.exposures.shift();
+        this.post(head.exposure, null);
+        continue;
+      }
+      if (captureWindow(head.exposure)) {
+        if (inWindow(held.frame.tNs, head.exposure)) {
+          this.take(head, held);
+          continue;
+        }
+        const previous = this.offset!;
+        this.offset = null;
+        this.lost = previous;
+        if (this.anchor() && this.offset === previous) {
+          this.exposures.shift();
+          this.post(head.exposure, null);
+        }
+        continue;
+      }
+      const next = this.exposures[1];
+      if (next && captureWindow(next.exposure)) {
+        if (inWindow(held.frame.tNs, next.exposure)) {
+          this.exposures.shift();
+          this.post(head.exposure, null);
+          this.offset!--;
+        } else this.take(head, held);
+        continue;
+      }
+      if (!waited) return;
+      this.take(head, held);
+    }
+  }
+
+  private take(head: Pending, held: Held): void {
+    this.exposures.splice(this.exposures.indexOf(head), 1);
+    this.frames.splice(this.frames.indexOf(held), 1);
+    this.post(head.exposure, held.frame);
+  }
+
+  /** The first exposure whose strobe holds exactly one frame that no other
+   *  exposure's strobe holds fixes the offset. */
+  private anchor(): boolean {
+    for (const pending of this.exposures) {
+      if (!captureWindow(pending.exposure)) continue;
+      const inside = this.frames.filter(h => inWindow(h.frame.tNs, pending.exposure));
+      if (inside.length !== 1) continue;
+      const held = inside[0]!;
+      if (this.exposures.some(o => o !== pending && inWindow(held.frame.tNs, o.exposure))) continue;
+      this.offset = held.frame.seq - pending.ordinal;
+      if (this.lost !== null && this.lost !== this.offset)
+        this.slip(`frame counter moved by ${this.offset - this.lost} against the exposures; re-anchored at exposure ${pending.exposure.exposureId}`);
+      this.lost = null;
+      return true;
+    }
+    return false;
+  }
+}
+
+/** Pairs each eye's exposures with its recorded frames by order, anchored and
+ *  verified by capture time, and posts one record per eye. */
 export class ExposureJoin {
-  private readonly pending: Array<{ exposure: EyeExposure; atNs: bigint }> = [];
-  private readonly frames: Array<{ frame: RecordedFrame; eye: Lane; atNs: bigint }> = [];
+  private readonly eyes = new Map<Lane, EyeJoin>();
   private readonly laneOf = new Map<string, Lane>();
-  private readonly toleranceNs: bigint;
-  private readonly holdNs: bigint;
 
   constructor(private readonly opts: ExposureJoinOptions) {
+    const holdNs = opts.holdNs ?? 1_000_000_000n;
     for (const lane of ["L", "R"] as const) {
       const stream = opts.streams[lane];
       if (stream !== undefined) this.laneOf.set(stream, lane);
+      this.eyes.set(lane, new EyeJoin(holdNs, (e, f) => this.post(e, f), detail => opts.onSlip?.(lane, detail)));
     }
-    this.toleranceNs = opts.toleranceNs ?? 1_000_000n;
-    this.holdNs = opts.holdNs ?? 1_000_000_000n;
   }
 
   /** Streams whose frames the join needs notices for. */
@@ -131,62 +274,24 @@ export class ExposureJoin {
 
   addRecord(record: ExposureRecord, nowNs: bigint): void {
     for (const exposure of eyeExposures(record, this.opts.targetOf)) {
-      const frame = this.takeNearest(this.frames, exposure.eye, exposure.anchorNs, f => f.frame.tNs);
-      if (frame) this.post(exposure, frame.frame);
-      else this.pending.push({ exposure, atNs: nowNs });
+      if (this.opts.streams[exposure.eye] === undefined) this.post(exposure, null);
+      else this.eyes.get(exposure.eye)!.addExposure(exposure, nowNs);
     }
   }
 
   addFrame(frame: RecordedFrame, nowNs: bigint): void {
     const eye = this.laneOf.get(frame.stream);
-    if (eye === undefined) return;
-    const match = this.takeNearest(this.pending, eye, frame.tNs, p => p.exposure.anchorNs);
-    if (match) this.post(match.exposure, frame);
-    else this.frames.push({ frame, eye, atNs: nowNs });
+    if (eye !== undefined) this.eyes.get(eye)!.addFrame(frame, nowNs);
   }
 
   /** Posts exposures that waited longer than the hold (all of them with
-   *  `all`) and forgets stale frames. */
+   *  `all`) and forgets frames that never met one. */
   flush(nowNs: bigint, all = false): void {
-    const expired = (atNs: bigint) => all || nowNs - atNs >= this.holdNs;
-    for (let i = 0; i < this.pending.length; ) {
-      const entry = this.pending[i]!;
-      if (!expired(entry.atNs)) i++;
-      else {
-        this.pending.splice(i, 1);
-        this.post(entry.exposure, null);
-      }
-    }
-    for (let i = 0; i < this.frames.length; ) {
-      if (expired(this.frames[i]!.atNs)) this.frames.splice(i, 1);
-      else i++;
-    }
-  }
-
-  private takeNearest<T extends { eye?: Lane; exposure?: EyeExposure }>(
-    list: T[],
-    eye: Lane,
-    atNs: bigint | null,
-    timeOf: (entry: T) => bigint | null,
-  ): T | null {
-    if (atNs === null) return null;
-    let best = -1;
-    let bestDistance = this.toleranceNs + 1n;
-    list.forEach((entry, i) => {
-      const entryEye = entry.eye ?? entry.exposure?.eye;
-      const t = timeOf(entry);
-      if (entryEye !== eye || t === null) return;
-      const distance = t > atNs ? t - atNs : atNs - t;
-      if (distance < bestDistance) {
-        best = i;
-        bestDistance = distance;
-      }
-    });
-    return best < 0 ? null : list.splice(best, 1)[0]!;
+    for (const eye of this.eyes.values()) eye.flush(nowNs, all);
   }
 
   private post(exposure: EyeExposure, frame: RecordedFrame | null): void {
-    const { eye: _eye, anchorNs: _anchor, ...record } = exposure;
+    const { eye: _eye, anchorNs: _anchor, pulseNs: _pulse, ...record } = exposure;
     this.opts.post({
       ...record,
       logTime: frame?.logTimeNs ?? exposure.triggerNs ?? 0n,

@@ -140,11 +140,21 @@ and subscribes to the motion node's exposure records for its lifetime.
   host times, strobe rise and fall, the command segments that drove the window
   on the host clock, the intended pose, calibration ID, profile and the track
   updates it used. Bigints are decimal strings.
-- `sequence` and `logTime` are those of the recorded frame the exposure made:
-  the frame of that eye's stream whose capture time is nearest the strobe rise
-  (the trigger when no strobe was seen), within 1 ms. An exposure without such
-  a frame after 1 s, or still unmatched at stop, is written with sequence `-1`
-  and its trigger time as log time.
+- `sequence` and `logTime` are those of the recorded frame the exposure made.
+  Each eye pairs its exposures and frames in order: the n-th exposure naming
+  the eye meets frame `n + offset`. The offset is anchored by an exposure whose
+  capture window holds exactly one frame that no other window holds. The
+  capture window runs from the strobe rise to one pulse width past the fall.
+- Every exposure with a strobe verifies its frame against its window. A
+  failure re-anchors; a moved offset is reported once as a slip, and an
+  anchor that never returns is reported at stop.
+- Frames before the anchor (untriggered frames a stream starts with) and frames
+  no exposure accounts for are dropped. A missing frame (a counter gap) leaves
+  its exposure unmatched. A failed exposure without a strobe takes the next
+  frame unless that frame lies in the next exposure's window, in which case it
+  made no frame.
+- An exposure still unmatched after 1 s, or at stop, is written with sequence
+  `-1` and its trigger time as log time.
 - Eye streams are the first recorded streams named `left…` and `right…` unless
   the caller names them; their frame notices stay on regardless of the extras
   list.
