@@ -133,7 +133,7 @@ const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 const DT_MAX_FRAMES = 10;
 const TRACKER_LOST_TOLERANCE = 10;
-/** How long a motion fault stays on the status line after it was reported. */
+/** The least time a motion fault stays on the status line; it clears once a later plan is accepted. */
 const FAULT_HOLD_MS = 2000;
 /** The IMM bricks' prediction stream has no consumer; run it at the floor. */
 const IMM_PREDICTION_RATE_HZ = 60;
@@ -252,7 +252,7 @@ export default function disparityScopeSession(
     let followingNatively = false;
     /** The DOF state last sent to the planner. */
     let command: PidReadout = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
-    let fault: { name: string; at: number } | null = null;
+    let fault: { name: string; at: number; replans: number | null } | null = null;
 
     let windowStart = now();
     let lastStep = now();
@@ -1182,12 +1182,18 @@ export default function disparityScopeSession(
 
     function onFault(f: LeaseFault): void {
       const name = faultName(f);
-      fault = { name, at: now() };
+      fault = { name, at: now(), replans: acceptedPlans() };
       s.telemetry({ fault: name });
+    }
+
+    function acceptedPlans(): number | null {
+      return motionNode().probe()?.replans ?? null;
     }
 
     function expireFault(): void {
       if (!fault || now() - fault.at < FAULT_HOLD_MS) return;
+      const replans = acceptedPlans();
+      if (fault.replans !== null && replans !== null && replans <= fault.replans) return;
       fault = null;
       s.telemetry({ fault: null });
     }

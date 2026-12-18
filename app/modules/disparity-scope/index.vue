@@ -40,6 +40,8 @@ import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import PosView from "@src/components/PosView.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import { motionFaultTitle } from "@src/components/controller-status";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
@@ -476,6 +478,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   wasDown = down;
 }
 
+const faultTitle = computed(() => (telemetry.fault ? motionFaultTitle(telemetry.fault) : undefined));
 </script>
 
 <template>
@@ -541,9 +544,8 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
           telemetry.realized_distance === Infinity ? "&#x221E;" : telemetry.realized_distance.toFixed(4)
         }}</span>m
         |
-        <span class="value" :class="{ fault: telemetry.fault }" :title="telemetry.fault ?? undefined">{{
-          telemetry.status
-        }}</span>
+        <StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" state="warning" :title="faultTitle" />
+        <span class="value" :title="faultTitle">{{ telemetry.status }}</span>
         <!-- Drags ride the tracker override (spec §drag); this badge mirrors
              the propagated flag, NOT the programmatic-only PID slot. -->
         <span
@@ -736,13 +738,14 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
           <legend>PID Debug</legend>
           <div>
             <span>Status</span>
-            <span :class="{ fault: telemetry.fault }" :title="telemetry.fault ?? undefined">{{ telemetry.status }}</span>
+            <span :title="faultTitle"><StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" state="warning"
+              :title="faultTitle" />{{ telemetry.status }}</span>
           </div>
           <div>
             <span>Pan&nbsp;X&nbsp;/&nbsp;Y</span>
             <span>{{ degrees(pidPanX).toFixed(3) }}&deg; / {{ degrees(pidPanY).toFixed(3) }}&deg;</span>
           </div>
-          <div><span>Verge</span><span>{{ degrees(pidVerge).toFixed(4) }}</span></div>
+          <div><span>Verge</span><span>{{ degrees(pidVerge).toFixed(4) }}&deg;</span></div>
           <div>
             <span>Distance (cmd)</span>
             <span>
@@ -860,8 +863,13 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   }
 }
 
-.fault {
-  color: var(--warn);
+.fault-glyph {
+  vertical-align: middle;
+  margin-inline-end: 0.3em;
+}
+
+.hidden {
+  visibility: hidden;
 }
 
 .report {
