@@ -114,6 +114,7 @@ declare module "core/Motion" {
     maxAgeUs?: number;
   }
 
+  /** Amplitudes (`ampRad`, `ampXRad`, `ampYRad`) are in the center's own units: volts around a `volts` target, radians around angles, a direction or a track. */
   export type Shape =
     | { kind: "ring"; periodUs: number; ampRad: number; ratio?: number; axisRad?: number; invert?: boolean }
     | { kind: "line"; ampRad: number; sweepUs: number; turnUs?: number; axisRad?: number }
@@ -167,8 +168,8 @@ declare module "core/Motion" {
 
   export interface ScanProgram {
     shape: Shape;
-    /** Angles or a track; default the origin. */
-    center?: Exclude<Target, { volts: unknown }>;
+    /** Volts, angles or a track; default the origin. */
+    center?: Target;
     /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits; `periodUs` keeps that period by lengthening the rows. */
     fastest?: boolean | { periodUs: number };
   }

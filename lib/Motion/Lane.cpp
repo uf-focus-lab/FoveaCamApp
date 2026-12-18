@@ -26,9 +26,8 @@ Vec2 rotated(Vec2 p, double rad) {
 }
 
 bool shaped(const Reference &r) {
-  return r.shape.kind != Shape::Kind::None &&
-         r.target.kind != Target::Kind::Code &&
-         r.target.kind != Target::Kind::Volts && r.shape.period() > 0;
+  return r.shape.kind != Shape::Kind::None && r.target.kind != Target::Kind::Code &&
+         r.shape.period() > 0;
 }
 
 Series2 cubic(const Cubic2 &m, const Series2 &p) {
@@ -132,7 +131,7 @@ Vec2 Lane::point(const Target &target, Vec2 offset, double t) const {
   case Target::Kind::Code:
     return target.value;
   case Target::Kind::Volts:
-    return voltsToD(target.value);
+    return voltsToD(target.value + offset);
   case Target::Kind::Angle:
     return toD(target.value + offset);
   case Target::Kind::Direction:
@@ -218,7 +217,7 @@ Series2 Lane::pointSeries(const Target &target, const Series2 &offset, double t)
   case Target::Kind::Code:
     return Series2::constant(target.value);
   case Target::Kind::Volts:
-    return Series2::constant(voltsToD(target.value));
+    return (offset + target.value) * D_PER_VOLT;
   case Target::Kind::Angle:
     return toD(offset + target.value);
   case Target::Kind::Direction:

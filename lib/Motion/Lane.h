@@ -38,8 +38,9 @@ struct Target {
   }
 };
 
-// A target plus an optional periodic shape around it. Offsets do not apply
-// to Code and Volts targets.
+// A target plus an optional periodic shape around it, its offsets in the
+// target's own units: volts around a Volts target, radians around the
+// others. Offsets do not apply to Code targets.
 struct Reference {
   Target target;
   Shape shape;

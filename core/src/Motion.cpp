@@ -967,8 +967,6 @@ private:
       if (fastest && shape.kind != Shape::Kind::Raster)
         fail("fastest applies to snake and raster shapes");
       for (int e = 0; e < 2; e++) {
-        if (aim[e].target.kind == Target::Kind::Volts)
-          fail("a scan needs an angle, direction or track center");
         programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
       }
       refuse("scan", stream().scan(eyes, programs));
