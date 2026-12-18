@@ -16,6 +16,7 @@ You may find the full license in project root directory.
   Renderer-zero-core: every `core` import here is TYPE-ONLY (erased at build).
 -->
 <script setup lang="ts">
+import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, reactive, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeFrame } from "@lib/orchestrator/client";
@@ -34,7 +35,7 @@ const session = useSession(splitTracking, "split-tracking");
 const { state, telemetry } = session;
 
 /** Differential drive range of one mirror axis (V). */
-const MIRROR_RANGE_V = 170;
+const mirrorRange = useMirrorVoltRange();
 
 // Title-bar camera-Capture toggle + RecordButton (shared facades register
 // themselves via their module singletons — constructing is enough).
@@ -187,7 +188,7 @@ const drawer_height = ref(0);
       </StreamView>
       <PosView
         :pos="telemetry.volt.L"
-        :lim="MIRROR_RANGE_V"
+        :lim="mirrorRange"
         :color="THEME.L"
         unit="V"
         style="width: 100%"
@@ -228,7 +229,7 @@ const drawer_height = ref(0);
       </StreamView>
       <PosView
         :pos="telemetry.volt.R"
-        :lim="MIRROR_RANGE_V"
+        :lim="mirrorRange"
         :color="THEME.R"
         unit="V"
         style="width: 100%"

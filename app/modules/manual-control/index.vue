@@ -10,6 +10,7 @@ You may find the full license in project root directory.
   stay 100% renderer-local. Behavior spec: docs/spec/application/manual-control.md.
 -->
 <script setup lang="ts">
+import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
@@ -49,7 +50,7 @@ import StereoFrameGuide from "@src/graphics/StereoFrameGuide.vue";
 const session = useSession(manualControl, "manual-control");
 const { state, telemetry } = session;
 /** Differential drive range of one mirror axis (V). */
-const MIRROR_RANGE_V = 170;
+const mirrorRange = useMirrorVoltRange();
 
 // Each main view binds its undistort pipe DIRECTLY (spec §views): C intrinsic
 // (raw fallback uncalibrated), L/R homography.
@@ -334,7 +335,7 @@ window.addEventListener("keydown", (e) => {
       />
       <PosView
         :pos="telemetry.volt.L"
-        :lim="MIRROR_RANGE_V"
+        :lim="mirrorRange"
         :color="THEME.L"
         style="width: 100%"
         @select="(p) => dragEye('l', p)"
@@ -426,7 +427,7 @@ window.addEventListener("keydown", (e) => {
       />
       <PosView
         :pos="telemetry.volt.R"
-        :lim="MIRROR_RANGE_V"
+        :lim="mirrorRange"
         :color="THEME.R"
         style="width: 100%"
         @select="(p) => dragEye('r', p)"

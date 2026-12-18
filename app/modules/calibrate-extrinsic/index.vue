@@ -9,6 +9,7 @@ You may find the full license in project root directory.
   list; FIN review is SVG-only). Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 -->
 <script setup lang="ts">
+import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, watchEffect } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
@@ -114,7 +115,7 @@ const canRecord = computed(
 const ORIGIN = { x: 0, y: 0 };
 const livePos = computed(() => telemetry.mirror ?? { left: ORIGIN, right: ORIGIN });
 /** Differential drive range of one mirror axis (V). */
-const MIRROR_RANGE_V = 170;
+const mirrorRange = useMirrorVoltRange();
 
 const hover_record = ref<number | null>(null);
 
@@ -174,7 +175,7 @@ function bbox(points: Point2d[]): string {
         <PosView
           v-if="ctrl.telemetry.connected"
           :pos="livePos.left"
-          :lim="MIRROR_RANGE_V"
+          :lim="mirrorRange"
           :color="THEME.L"
           style="width: 100%"
           :font-size="12"
@@ -253,7 +254,7 @@ function bbox(points: Point2d[]): string {
         <PosView
           v-if="ctrl.telemetry.connected"
           :pos="livePos.right"
-          :lim="MIRROR_RANGE_V"
+          :lim="mirrorRange"
           :color="THEME.R"
           style="width: 100%"
           :font-size="12"
@@ -381,7 +382,7 @@ function bbox(points: Point2d[]): string {
   <div v-else-if="state.step === 'PRV'" class="cameras">
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L" />
-      <PosView :pos="telemetry.preview.pos.L" :lim="MIRROR_RANGE_V" :color="THEME.L" style="width: 100%" />
+      <PosView :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" style="width: 100%" />
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C" @mouse="onPrvCursor">
@@ -403,7 +404,7 @@ function bbox(points: Point2d[]): string {
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R" />
-      <PosView :pos="telemetry.preview.pos.R" :lim="MIRROR_RANGE_V" :color="THEME.R" style="width: 100%" />
+      <PosView :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" style="width: 100%" />
     </div>
     <NavBack @back="session.call('setStep', { step: 'FIN' })">
       <span>Back to Summarize</span>

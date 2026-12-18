@@ -1,6 +1,7 @@
 <!-- Per-fovea drift measurement over the calibrate-drift session; mirror
      position and limits come from the controller session. -->
 <script setup lang="ts">
+import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
@@ -61,7 +62,7 @@ const override = {
 const ORIGIN = { x: 0, y: 0 };
 const eyePos = (role: "L" | "R") => (role === "L" ? telemetry.mirror?.left : telemetry.mirror?.right) ?? ORIGIN;
 /** Differential drive range of one mirror axis (V). */
-const MIRROR_RANGE_V = 170;
+const mirrorRange = useMirrorVoltRange();
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
 </script>
 
@@ -72,7 +73,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <PosView v-if="ctrl.telemetry.connected" class="pad" :pos="eyePos(role)" :lim="MIRROR_RANGE_V"
+        <PosView v-if="ctrl.telemetry.connected" class="pad" :pos="eyePos(role)" :lim="mirrorRange"
           :color="THEME[role]" :font-size="12" @select="(p) => (override[role].value = p)" />
       </template>
       <template v-else>
