@@ -99,10 +99,8 @@ class FoveaFrame:
         return None if a is None else np.array(a, dtype=np.float64).reshape(3, 3)
 
     # ---- frame↔voltage binding -------------------------------------------
-    # Typed accessors over the recorder's `RecordedFrameExtras` schema
-    # (app/orchestrator/recorder/metadata.ts — the fixed contract). All
-    # optional: frames from files without these extras / free-running capture
-    # have none, so every accessor returns None then (backward-compatible).
+    # Typed accessors over the per-frame extras of pre-format-4 recordings.
+    # All optional: files without these extras return None.
     # Note the LITERAL dotted JSON keys "volt.unit"/"volt.source" — flat keys,
     # not nested objects — mirrored exactly from the TS schema.
 
@@ -114,8 +112,7 @@ class FoveaFrame:
 
     @property
     def frame_id(self) -> int | None:
-        """Firmware-monotonic FIN capture id (``RecordedFrameExtras.frame_id``)
-        bound to the CMD_FRAME that produced this frame, or None if absent."""
+        """Firmware capture id of this frame (legacy extras), or None if absent."""
         v = self.extra.get("frame_id")
         return None if v is None else int(v)
 

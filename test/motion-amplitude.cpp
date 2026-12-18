@@ -39,8 +39,7 @@ static LaneConfig config() {
   return c;
 }
 
-// The host model of app/modules/multi-fovea/planner/dynamics/solver.ts: a
-// fifth-order Bessel with a 72 Hz chip corner at the 120 Hz setting, then
+// Reference filter and mirror plant: a fifth-order Bessel with a 72 Hz chip corner at the 120 Hz setting, then
 // the mirror pole pair (datasheet 317 Hz, Q 13).
 namespace plant {
 constexpr double CORNER_HZ = 72, BESSEL_SCALE = 2.42741070215263;

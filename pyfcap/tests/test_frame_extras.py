@@ -3,9 +3,8 @@
 # This source code is licensed under the MIT license.
 # You may find the full license in project root directory.
 # -------------------------------------------------------
-"""FoveaReader exposes the recorder's ``RecordedFrameExtras``
-(app/orchestrator/recorder/metadata.ts — the fixed contract) as typed
-per-frame accessors, additive/optional.
+"""FoveaReader exposes the per-frame extras of pre-format-4 recordings as
+typed per-frame accessors, additive/optional.
 
 Fixtures are synthesized here (no committed binary needed). The load-bearing
 byte is the per-frame ``telemetry`` JSON document; the with-extras frame's doc
