@@ -16,6 +16,7 @@ import {
 import type { Point2d, Point3d, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
+import type { EyeRefusals } from "@lib/mirror-refusal";
 
 export type TrackerRecord = { img_pts: Point2d[]; obj_pts: Point3d[] };
 export type ExtrinsicRecord = {
@@ -69,6 +70,8 @@ export const calibrateExtrinsic = defineContract({
     servoGain: 16,
   },
   telemetry: {
+    /** Refused mirror target per eye, until the next accepted follow. */
+    refused: { L: null, R: null } as EyeRefusals,
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
     /** Per-role detection FRESHNESS: false once a

@@ -31,6 +31,8 @@ import Capture from "@src/capture";
 import Recording from "@src/record";
 import { manualControl, type VoltPreviewQuery, type VoltPair } from "./contract";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/ui/controls.css";
+import { refusalTitle } from "@src/components/controller-status";
 import PosView from "@src/components/PosView.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
@@ -333,20 +335,23 @@ window.addEventListener("keydown", (e) => {
         :payload="frameL"
         :theme="THEME.L"
       />
-      <PosView
-        :pos="telemetry.volt.L"
-        :lim="mirrorRange"
-        :color="THEME.L"
-        style="width: 100%"
-        @select="(p) => dragEye('l', p)"
-      >
-        <Line2D
-          style="opacity: 0.5"
-          :data="setpoint_volts.map((v) => v.l)"
-          :focus-color="THEME.L"
-          :focus="setpoint_select"
-        />
-      </PosView>
+      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
+        :aria-invalid="telemetry.refused.L ? true : undefined">
+        <PosView
+          :pos="telemetry.volt.L"
+          :lim="mirrorRange"
+          :color="THEME.L"
+          style="width: 100%"
+          @select="(p) => dragEye('l', p)"
+        >
+          <Line2D
+            style="opacity: 0.5"
+            :data="setpoint_volts.map((v) => v.l)"
+            :focus-color="THEME.L"
+            :focus="setpoint_select"
+          />
+        </PosView>
+      </div>
       <div class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
         independent
       </div>
@@ -425,20 +430,23 @@ window.addEventListener("keydown", (e) => {
         :payload="frameR"
         :theme="THEME.R"
       />
-      <PosView
-        :pos="telemetry.volt.R"
-        :lim="mirrorRange"
-        :color="THEME.R"
-        style="width: 100%"
-        @select="(p) => dragEye('r', p)"
-      >
-        <Line2D
-          style="opacity: 0.5"
-          :data="setpoint_volts.map((v) => v.r)"
-          :focus-color="THEME.R"
-          :focus="setpoint_select"
-        />
-      </PosView>
+      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"
+        :aria-invalid="telemetry.refused.R ? true : undefined">
+        <PosView
+          :pos="telemetry.volt.R"
+          :lim="mirrorRange"
+          :color="THEME.R"
+          style="width: 100%"
+          @select="(p) => dragEye('r', p)"
+        >
+          <Line2D
+            style="opacity: 0.5"
+            :data="setpoint_volts.map((v) => v.r)"
+            :focus-color="THEME.R"
+            :focus="setpoint_select"
+          />
+        </PosView>
+      </div>
       <div class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
         independent
       </div>

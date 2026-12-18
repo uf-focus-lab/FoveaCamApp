@@ -107,6 +107,8 @@ function setup() {
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   const client = new Channel(b);
+  const telemetry: Record<string, unknown> = {};
+  client.on(topic.telemetry("manual-control"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
   session.attach(server);
   session.subscribe(server);
   open.push(async () => {
@@ -114,7 +116,7 @@ function setup() {
     await session.drained();
   });
   const call = (cmd: string, arg?: unknown) => client.request(topic.command("manual-control", cmd), arg);
-  return { session, server, call };
+  return { session, server, call, telemetry };
 }
 
 async function ready() {
@@ -179,6 +181,21 @@ describe("manual-control actuation", () => {
       ["L", { volts: { x: 5, y: 6 } }],
       ["R", { angles: { x: -0.1, y: 0 } }],
     ]);
+  });
+
+  it("marks refused mirror targets until the next accepted follow", async () => {
+    const { call, telemetry } = setup();
+    await ready();
+    motion().follow.mockImplementationOnce(() => {
+      throw Object.assign(new Error("refused"), { code: "Slew" });
+    });
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    await flush();
+    const refusal = { fault: "Slew", detail: null };
+    expect(telemetry.refused).toEqual({ L: refusal, R: refusal });
+    await call("steer", { mode: "angle", value: { x: 0.05, y: 0 } });
+    await flush();
+    expect(telemetry.refused).toEqual({ L: null, R: null });
   });
 
   it("re-sends the target to a reconnected controller", async () => {

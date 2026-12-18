@@ -47,6 +47,7 @@ import {
 } from "@lib/marker";
 import { createTrackerTriple, stopTriple } from "@orchestrator/marker-calibration";
 import type { Pos } from "@lib/eyes";
+import { eyeRefusals } from "@lib/mirror-refusal";
 import { calibrateDistortion, type ProjectionView } from "./contract";
 
 type Role = "L" | "C" | "R";
@@ -104,13 +105,19 @@ export default function calibrateDistortionSession(
     /** Point both mirrors along the center marker's angle (origin volts when
      *  lost), once per center detection — the only place `centerAngle` changes.
      *  Angles wait for the triple's motion calibration. */
+    const refusals = eyeRefusals(
+      (refused) => s.telemetry({ refused }),
+      (r) => report("calibrate-distortion", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
+    );
+
     function pushTarget(): void {
       calibration?.refresh();
       if (!lease || !calibration?.ready || !motionNode().connected) return;
       try {
         lease.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
+        refusals.accept("both");
       } catch (error) {
-        report("calibrate-distortion", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
+        refusals.refuse("both", error);
       }
       const pose = lease.poseAt(hostNowNs());
       const volts = (eye: EyePose | null) => eye?.mirror?.volts ?? eye?.volts ?? ORIGIN;
@@ -302,6 +309,7 @@ export default function calibrateDistortionSession(
       idle() {
         centerAngle = null;
         s.resetTelemetry(["ready", "detection", "projection", "mirror"]);
+        refusals.reset();
       },
       commands: {
         async setTargetId({ role, id }) {

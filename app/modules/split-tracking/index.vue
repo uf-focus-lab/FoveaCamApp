@@ -25,6 +25,9 @@ import type { Point2d } from "core/Geometry";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/ui/controls.css";
+import { refusalTitle } from "@src/components/controller-status";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import PosView, { type Pos } from "@src/components/PosView.vue";
 import Drawer from "@src/components/Drawer.vue";
 import SingleSelect, { type SingleSelectOption } from "@src/inputs/single-select.vue";
@@ -186,16 +189,20 @@ const drawer_height = ref(0);
             :r="L.stroke * 3" :fill="THEME.L" />
         </template>
       </StreamView>
-      <PosView
-        :pos="telemetry.volt.L"
-        :lim="mirrorRange"
-        :color="THEME.L"
-        unit="V"
-        style="width: 100%"
-        @select="(p) => onSteer('L', p)"
-      />
+      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
+        :aria-invalid="telemetry.refused.L ? true : undefined">
+        <PosView
+          :pos="telemetry.volt.L"
+          :lim="mirrorRange"
+          :color="THEME.L"
+          unit="V"
+          style="width: 100%"
+          @select="(p) => onSteer('L', p)"
+        />
+      </div>
       <div class="status" :class="L.status.tone">
         <span class="dot"></span>{{ ROLE.L }} — {{ L.status.text }}
+        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked ?? undefined" />
       </div>
     </div>
 
@@ -227,24 +234,26 @@ const drawer_height = ref(0);
             :r="R.stroke * 3" :fill="THEME.R" />
         </template>
       </StreamView>
-      <PosView
-        :pos="telemetry.volt.R"
-        :lim="mirrorRange"
-        :color="THEME.R"
-        unit="V"
-        style="width: 100%"
-        @select="(p) => onSteer('R', p)"
-      />
+      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"
+        :aria-invalid="telemetry.refused.R ? true : undefined">
+        <PosView
+          :pos="telemetry.volt.R"
+          :lim="mirrorRange"
+          :color="THEME.R"
+          unit="V"
+          style="width: 100%"
+          @select="(p) => onSteer('R', p)"
+        />
+      </div>
       <div class="status" :class="R.status.tone">
         <span class="dot"></span>{{ ROLE.R }} — {{ R.status.text }}
+        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked ?? undefined" />
       </div>
     </div>
   </div>
 
   <Drawer v-model="drawer_height">
     <div class="controls">
-      <!-- controller-absent / servo-blocked warning (tray idiom) -->
-      <div v-if="telemetry.blocked" class="blocked">⚠ {{ telemetry.blocked }}</div>
 
       <div class="field">
         <span class="label">Tracker</span>
@@ -356,6 +365,8 @@ const drawer_height = ref(0);
   &.warn { color: var(--warn); }
   &.danger { color: var(--danger-text); }
   &.muted { color: var(--text-muted); }
+  .blocked { margin-inline-start: 0.3em; vertical-align: middle; }
+  .hidden { visibility: hidden; }
 }
 
 .controls {
@@ -364,14 +375,6 @@ const drawer_height = ref(0);
   gap: 0.9em;
   padding: 1em;
 
-  .blocked {
-    color: var(--warn);
-    font-family: var(--font-mono);
-    font-size: 0.9em;
-    padding: 0.3em 0.5em;
-    border-radius: 0.3em;
-    background: color-mix(in srgb, var(--warn) 12%, transparent);
-  }
 
   .field {
     display: flex;

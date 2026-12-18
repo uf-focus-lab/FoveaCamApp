@@ -143,3 +143,8 @@ export function refusedTitle(fault: string, detail?: string | null): string {
 export function motionFaultTitle(name: string): string {
   return name in FAULT_REASON ? refusedTitle(name) : `Motion fault · ${name}`;
 }
+
+/** Tooltip of a refused mirror target; undefined while accepted. */
+export function refusalTitle(refusal: { fault: string; detail: string | null } | null): string | undefined {
+  return refusal ? refusedTitle(refusal.fault, refusal.detail) : undefined;
+}

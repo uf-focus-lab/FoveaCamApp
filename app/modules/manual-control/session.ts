@@ -26,6 +26,7 @@ import {
 import { activeController } from "@orchestrator/controller";
 import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
+import { eyeRefusals } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 // --- center-tile native views (spec §views) ---
 import {
@@ -163,15 +164,22 @@ export default function manualControlSession(
     // or the bound controller changes.
 
     let calibration: LeaseCalibration | null = null;
+    const refusals = eyeRefusals(
+      (refused) => s.telemetry({ refused }),
+      (r) => report("manual-control", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
+    );
 
     function aim(): void {
       const bound = motionNode().bound;
       if (!lease || !triple || !calibration?.ready || !bound?.connected) return;
       const A = inverseTriangulate(targetAngle, baseline, distance(), radians(shiftDeg()));
-      try {
-        for (const { eye, target } of eyeTargets(A, splitVolts)) lease.follow(eye, target);
-      } catch (error) {
-        report("manual-control", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
+      for (const { eye, target } of eyeTargets(A, splitVolts)) {
+        try {
+          lease.follow(eye, target);
+          refusals.accept(eye);
+        } catch (error) {
+          refusals.refuse(eye, error);
+        }
       }
     }
 
@@ -676,6 +684,7 @@ export default function manualControlSession(
         // (disengage already ran in the drain; intent stays latched in state).
 
         s.resetTelemetry(["split", "L_PX", "R_PX", "trigger", "trigger_blocked"]);
+        refusals.reset();
       },
       watch: {
         zoom() {

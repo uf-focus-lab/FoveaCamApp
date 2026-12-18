@@ -113,6 +113,8 @@ async function setup() {
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   const client = new Channel(b);
+  const telemetry: Record<string, unknown> = {};
+  client.on(topic.telemetry("split-tracking"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
   session.attach(server);
   session.subscribe(server);
   close = async () => {
@@ -122,6 +124,7 @@ async function setup() {
   for (let i = 0; i < 10; i++) await flush();
   await settle();
   return {
+    telemetry,
     call: (cmd: string, arg?: unknown) => client.request(topic.command("split-tracking", cmd), arg),
     track: (eye: "L" | "R", r: Result) => h.trackers[nodeId.undistortKcf(eye)]!.push(r),
   };
@@ -157,6 +160,19 @@ it("a manual steer follows volts and reseeds the eye's angle from them", async (
   await flush();
   await flush();
   expect(motion.follow).toHaveBeenLastCalledWith("L", { angles: { x: 0.2, y: -0.1 } });
+});
+
+it("marks a refused eye until its next follow is accepted", async () => {
+  const { call, telemetry } = await setup();
+  motion.follow.mockImplementationOnce(() => {
+    throw Object.assign(new Error("refused"), { code: "Range" });
+  });
+  await call("steerEye", { eye: "L", volt: { x: 20, y: -10 } });
+  await flush();
+  expect(telemetry.refused).toEqual({ L: { fault: "Range", detail: null }, R: null });
+  await call("steerEye", { eye: "L", volt: { x: 1, y: 1 } });
+  await flush();
+  expect(telemetry.refused).toEqual({ L: null, R: null });
 });
 
 it("releases the mirrors on idle", async () => {

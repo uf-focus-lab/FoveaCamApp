@@ -14,6 +14,7 @@ import type { Pos } from "@lib/eyes";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import { DEFAULT_BASELINE_MM } from "@lib/calibration-data";
+import type { EyeRefusals } from "@lib/mirror-refusal";
 
 /** The center-tile view (spec §views). `sliced` rides the display worker's
  *  magnified `session.frame`; `disparity`/`anaglyph` bind the COMPOSITE pipe,
@@ -95,6 +96,8 @@ export const manualControl = defineContract({
     checker_size_mm: 10,
   },
   telemetry: {
+    /** Refused mirror target per eye, until the next accepted follow. */
+    refused: { L: null, R: null } as EyeRefusals,
     ready: false as boolean, // calibrated triple leased + conversions loaded
     /** The rig's stereo baseline (mm), resolved from the triple at activation. */
     baseline: DEFAULT_BASELINE_MM,

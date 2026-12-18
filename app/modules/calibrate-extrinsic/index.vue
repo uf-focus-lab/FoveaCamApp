@@ -24,6 +24,8 @@ import { calibrateExtrinsic } from "./contract";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
+import "@src/ui/controls.css";
+import { refusalTitle } from "@src/components/controller-status";
 import CalibrationMarks from "@src/components/CalibrationMarks.vue";
 import Store from "@lib/store";
 import { EXTRINSIC_STORE, type CalibrationRecord } from "@lib/calibration-records";
@@ -173,20 +175,23 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-        <PosView
-          :pos="livePos.left"
-          :lim="mirrorRange"
-          :color="THEME.L"
-          style="width: 100%"
-          :font-size="12"
-          @select="(p) => (overrideL.value = p)"
-        >
-          <Line2D
-            :data="[...telemetry.records.map((r) => r.L.voltage), ...(livePos.left ? [livePos.left] : [])]"
-            :focus="hover_record"
-            :focus-color="THEME.L"
-          />
-        </PosView>
+        <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
+          :aria-invalid="telemetry.refused.L ? true : undefined">
+          <PosView
+            :pos="livePos.left"
+            :lim="mirrorRange"
+            :color="THEME.L"
+            style="width: 100%"
+            :font-size="12"
+            @select="(p) => (overrideL.value = p)"
+          >
+            <Line2D
+              :data="[...telemetry.records.map((r) => r.L.voltage), ...(livePos.left ? [livePos.left] : [])]"
+              :focus="hover_record"
+              :focus-color="THEME.L"
+            />
+          </PosView>
+        </div>
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C">
@@ -251,20 +256,23 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-        <PosView
-          :pos="livePos.right"
-          :lim="mirrorRange"
-          :color="THEME.R"
-          style="width: 100%"
-          :font-size="12"
-          @select="(p) => (overrideR.value = p)"
-        >
-          <Line2D
-            :data="[...telemetry.records.map((r) => r.R.voltage), ...(livePos.right ? [livePos.right] : [])]"
-            :focus="hover_record"
-            :focus-color="THEME.R"
-          />
-        </PosView>
+        <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"
+          :aria-invalid="telemetry.refused.R ? true : undefined">
+          <PosView
+            :pos="livePos.right"
+            :lim="mirrorRange"
+            :color="THEME.R"
+            style="width: 100%"
+            :font-size="12"
+            @select="(p) => (overrideR.value = p)"
+          >
+            <Line2D
+              :data="[...telemetry.records.map((r) => r.R.voltage), ...(livePos.right ? [livePos.right] : [])]"
+              :focus="hover_record"
+              :focus-color="THEME.R"
+            />
+          </PosView>
+        </div>
       </div>
     </div>
     <Drawer v-model="drawer_height">

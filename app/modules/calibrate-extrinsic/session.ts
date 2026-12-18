@@ -60,6 +60,7 @@ import { type Undistort } from "core/Vision";
 import type { EyePose, Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import { eyeRefusals } from "@lib/mirror-refusal";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
@@ -190,12 +191,18 @@ export default function calibrateExtrinsicSession(
       if (s.state.step === "PRV") follow(previewVolt);
     }
 
+    const refusals = eyeRefusals(
+      (refused) => s.telemetry({ refused }),
+      (r) => report("calibrate-extrinsic", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
+    );
+
     function follow(target: { l: Pos; r: Pos }): void {
       if (!motion || !motionNode().connected) return;
       try {
         motion.follow("both", { volts: [target.l, target.r] });
+        refusals.accept("both");
       } catch (error) {
-        report("calibrate-extrinsic", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
+        refusals.refuse("both", error);
       }
     }
 
@@ -491,6 +498,7 @@ export default function calibrateExtrinsicSession(
       activate: (scope) => activateSession(scope),
       idle() {
         fit = null;
+        refusals.reset();
         s.resetTelemetry([
           "ready",
           "detection",

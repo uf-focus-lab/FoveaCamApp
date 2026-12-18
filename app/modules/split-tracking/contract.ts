@@ -26,6 +26,7 @@ import {
 // default — the pure tracking module (never redefine them here; the session
 // and the renderer both import from the same place).
 import { DEFAULT_GAINS, type Eye, type PidGains, type TileSize } from "./tracking";
+import type { EyeRefusals } from "@lib/mirror-refusal";
 
 // Re-export the shared shapes so the renderer imports one boundary.
 export type { Eye, PidGains, TileSize } from "./tracking";
@@ -49,6 +50,8 @@ export const splitTracking = defineContract({
     gains: { ...DEFAULT_GAINS } as PidGains,
   },
   telemetry: {
+    /** Refused mirror target per eye, until the next accepted follow. */
+    refused: { L: null, R: null } as EyeRefusals,
     /** Triple leased + trackers/servos wired. */
     ready: false as boolean,
     /** Per-eye tracked frame size (px) — the renderer clamps overlays + reads
