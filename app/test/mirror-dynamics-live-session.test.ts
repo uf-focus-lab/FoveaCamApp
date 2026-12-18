@@ -61,7 +61,7 @@ vi.mock("@orchestrator/controller", () => {
   const controller = {
     get connected() { return rig.connected; },
     serialNumber: "test-controller",
-    firmware: { major: 3, minor: 4, patch: 0 },
+    firmware: { major: 4, minor: 3, patch: 0 },
     get grant() { return { profile: rig.profile, grant: "refused" }; },
   };
   return { activeController: () => controller };

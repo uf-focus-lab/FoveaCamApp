@@ -41,7 +41,7 @@ afterEach(() => {
 const now = 1_790_000_000_000;
 const rig: MirrorDynamicsRig = {
   controllerSerial: "controller", cameraSerials: { L: "left", R: "right" },
-  staticHash: "a".repeat(32), firmware: "2.6.3", lpf: 120, bias: 90, dv: 170,
+  staticHash: "a".repeat(32), firmware: "4.3.0", lpf: 120, bias: 90, dv: 170,
 };
 function pair(staticHash = rig.staticHash) {
   const axis = () => ({
@@ -91,7 +91,7 @@ describe("120 Hz shadow qualification", () => {
     const p = pair();
     const token = await binding(p);
     for (const changed of [
-      { controllerSerial: undefined }, { firmware: "2.6.4" }, { staticHash: "b".repeat(32) },
+      { controllerSerial: undefined }, { firmware: "4.3.1" }, { staticHash: "b".repeat(32) },
       { cameraSerials: { L: "right", R: "left" } }, { bias: 80 },
     ]) {
       expect((await resolveMirrorDynamics({ ...rig, ...changed }, token, p, now)).mode).toBe("baseline");
@@ -122,7 +122,7 @@ describe("120 Hz shadow qualification", () => {
 });
 
 describe("mirror dynamics lease", () => {
-  const settings = { bias: 90, dv: 170, lpf: 120, firmware: { major: 2, minor: 6, patch: 3, compatible: true } };
+  const settings = { bias: 90, dv: 170, lpf: 120, firmware: { major: 4, minor: 3, patch: 0, compatible: true } };
   const dataset = (offset = 0) => Array.from({ length: 10 }, (_, x) => ({ angle: { x }, voltage: { x: x + offset } }));
   async function setup() {
     vi.useFakeTimers();
