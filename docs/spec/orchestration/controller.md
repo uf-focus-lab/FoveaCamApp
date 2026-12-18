@@ -200,7 +200,7 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   the released eye. The last release returns the calibration to identity and
   disables the drivers.
 
-### Trajectory ownership {#trajectory-ownership}
+### Program ownership {#program-ownership}
 
 A scan, a visit list and a follow target are all programs of the lease that
 owns the eye. Starting one replaces the eye's previous program inside the

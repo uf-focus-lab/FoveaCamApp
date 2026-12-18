@@ -46,15 +46,14 @@ probes are injected at wiring sites (`orchestrator/index.ts`, sessions).
 Pipe-backed meters are named by their **node id** (`stream-graph.md`), so
 graph badges and table rows key identically: `camera/<serial>/convert`,
 `camera/<serial>/undistort`, … Legacy `:`-form families still exist for
-non-graph meters: `controller:<port>` (one `packets` output per serial write —
-config, actuate, stream create/terminate, CMD_FRAME, and the fire-and-forget
-stream-update hot path; actuate round-trips are timed as busy),
-`recorder:<name>`, `viewer:<fileId>`.
+non-graph meters: `recorder:<name>`, `viewer:<fileId>`. The controller has no
+workload meter; its serial and motion statistics arrive as controller-session
+telemetry.
 
 ## 5. The profiler
 
 A singleton sandboxed window (`windows.md`), read-only over telemetry —
-passive subscriptions so opening it never starts actuation or camera taps
+passive subscriptions so opening it never starts motion or camera taps
 (V12). One 1 Hz `perfSnapshot` call feeds everything:
 
 - **Workload table** — sorted by utilization descending; anything ≥ 0.9 gets
@@ -63,6 +62,8 @@ passive subscriptions so opening it never starts actuation or camera taps
   e.g. a `registry:<serial>` JS view-tap loop reading 0.99 while the native
   converters sit idle.
 - **Graph panel** — the live node graph (`stream-graph.md` §6).
-- **Rates/streams/spans** — channel frame rates, controller stream Hz,
+- **Rates/streams/spans** — channel frame rates; the Controller, Motion and
+  Serial sections (state, profile, queue depth per lane, underruns, planner
+  faults, replans, clock model, controller loop maxima, serial rate);
   boot/step spans; snapshot export writes the whole `PerfSnapshot` to disk
   for offline baseline comparison.

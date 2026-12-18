@@ -195,7 +195,7 @@ Every native frame notice carries two clocks:
   `logTime` so the viewer's relative-time seek domain stays single-clock — see
   `viewer/source.ts`).
 - `tNs` — the frame's trusted capture time (device time when stamped, else equal to
-  `logTimeNs`); the FIN-correlation value carried in the telemetry doc's `t` field
+  `logTimeNs`); the value joined against exposure records, carried in the telemetry doc's `t` field
   (in seconds).
 
 `dispatchFrame` builds the telemetry doc `{stream, seq, t, ...extras}` and posts it

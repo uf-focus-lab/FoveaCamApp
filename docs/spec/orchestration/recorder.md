@@ -25,8 +25,9 @@ promise for offline consumers — change it deliberately or not at all).
 Each exposed frame is bound to its mirror pose by the motion node's exposure
 record (channel `motion/exposures`): strobe times, control points and intended
 angles. Legacy recordings carry a per-frame `volt` instead, with
-`volt.source: "fin-averaged"` (the FIN's exposure-averaged voltage and
-`frame_id`) or `"history-interpolated"`.
+`volt.source: "fin-averaged"` (the exposure-averaged voltage reported by
+the controller, with its `frame_id`) or `"history-interpolated"`; the viewer
+reads them through `app/src/viewer/legacy/`.
 
 Legacy angle and homography snapshots ride the same per-frame metadata.
 
@@ -49,7 +50,12 @@ own byte count.
   written once at start: the wide/center camera's intrinsics + distortion.
   The wide camera is static, so there
   are NO per-frame wide extras.
-- Multi Tracking records `motion/exposures` and the `motion/targets` roster
+- Every recording writes `motion/exposures`: each exposure record joined to
+  the frame of its eye's raw stream (by default the first stream named
+  `left…` / `right…`). `motion/calibrations` carries each calibration an
+  exposure names, once, before its first use; raw-volt (identity) runs write
+  none.
+- Multi Tracking adds the `motion/targets` roster
   ([recording](../application/multi-fovea.md#recording)); each exposure names its target.
 - Older recordings can contain `fovea.descriptor/v1` **data channels** — one JSON channel per live target
   (`fovea/<target>`), churned in/out with target arm/disarm. Each doc is
@@ -72,9 +78,13 @@ own byte count.
 | `telemetry` | `fovea.frame_meta/v1` | `json` | per-frame `{stream, seq, t, ...extras}` (volt/angle/affine — the legacy `.meta` sidecar's `x` payload); correlate by stream+seq |
 | `external_telemetry` (opt-in) | `fovea.external_telemetry.v1` | `json` | [Shared telemetry snapshots and updates](./external-telemetry-consumers.md#recording) |
 | `fovea/<target-id>` (older recordings) | `fovea.descriptor/v1` | `json` | `{tNs, bbox, frames:{left,center,right}}` — see below |
+| `motion/exposures` | `fovea.descriptor/v1` (shared by every data channel) | `json` | one exposure record per eye of every triggered exposure, bigint fields as decimal strings |
+| `motion/calibrations` | `fovea.descriptor/v1` (shared by every data channel) | `json` | `RecordedCalibration`: per eye `v2a`, `drift`, `a2h` (null on raw volts) |
+| `motion/targets` | `fovea.descriptor/v1` (shared by every data channel) | `json` | `RecordedRoster`: the full target roster after each change |
 
 Metadata records (not channels): `fovea:session` (ISO wall-clock anchor at
-start), `fovea:wide-camera` (below), `fovea:finalize` (durationSec, written
+start, `formatVersion` `"4"`, the controller `bindingRevision` and
+`bindingReassigned`), `fovea:wide-camera` (below), `fovea:finalize` (durationSec, written
 at finalize — its presence marks a clean close).
 
 When recording external topics, `fovea:session.externalTelemetryTopics` is

@@ -28,8 +28,7 @@ Node id scheme: pipe ids ARE path-like node ids —
 `camera/<serial>/convert`, `camera/<serial>/undistort`,
 `camera/<serial>/undistort/fovea/<slot>`. `kindOf` takes the last non-numeric
 segment. Meter names containing `/` (and not `:`) are path-like node ids attached
-directly; names with `:` are legacy families (`controller:*`, `recorder:*`,
-`viewer:*` → sinks) until their nodes migrate.
+directly; names with `:` are legacy families (`recorder:*`, `viewer:*` → sinks) until their nodes migrate.
 
 ## Element reduction {#elements}
 
