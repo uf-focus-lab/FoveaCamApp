@@ -44,7 +44,7 @@ it("plays independent eye lanes through protocol v3 across the repeat seam", asy
       locationId: undefined, productId: undefined, vendorId: undefined,
     });
     await controller.ready;
-    expect(await controller.version).toMatchObject({ major: 3, minor: 0, patch: 1 });
+    expect(await controller.version).toMatchObject({ major: 3, minor: 4, patch: 0 });
     await controller.enable();
     const lanes = await Promise.all(staticTourLanes(spec).map(async lane => {
       const table = await controller!.uploadTrajectory(lane.spec);

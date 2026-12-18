@@ -397,6 +397,62 @@ int main() {
   assert(probe().finished == reused && !status.fault && value(status.left) == value(final));
   stop(cacheRun);
 
+  drain();
+
+  // Simultaneous independent starts share a timestamp, then complete in
+  // reverse marker order. Another right pulse runs during the long left one.
+  const auto concurrent = probe().now + 100;
+  const auto pose = status.left;
+  digest = V::DIGEST_SEED;
+  assert(send(V::Begin{{V::BEGIN, 16, 1}, 0, concurrent, 11000, 12, 3, 3}, &digest));
+  struct ConcurrentChunk {
+    V::Data header;
+    C::TrajectorySample samples[3];
+  } chunk{{{V::DATA, 16, 1}, 0, 3},
+          {{0, pose, pose}, {4675, pose, pose}, {11000, pose, pose}}};
+  assert(send(chunk, &digest));
+  assert(send(V::Mark{{V::MARK, 16, 1}, 0, L, 25, 10000}, &digest));
+  assert(!send(V::Mark{{V::MARK, 16, 1}, 1, L | R, 25, 20}));
+  assert(!send(V::Mark{{V::MARK, 16, 1}, 1, R, 24, 20}));
+  assert(send(V::Mark{{V::MARK, 16, 1}, 1, R, 25, 20}, &digest));
+  assert(!send(V::Mark{{V::MARK, 16, 1}, 2, R, 45, 20}));
+  assert(!send(V::Mark{{V::MARK, 16, 1}, 2, L, 70, 20}));
+  assert(send(V::Mark{{V::MARK, 16, 1}, 2, R, 70, 20}, &digest));
+  assert(send(V::Seal{{V::SEAL, 16, 1}, digest}));
+  assert(send(V::Seal{{V::QUEUE_NEXT, 16, 1}, digest}));
+
+  // A short successor offset at the splice violates the gap after the left
+  // pulse, although the last marker in the bank is already over.
+  assert(!send(prepare(16, 2, 1, concurrent + 4675, value(pose), value(pose), R)));
+  assert(send(prepareSamples(16, 2, 1, concurrent + 4675,
+    {{0, pose, pose}, {8000, pose, pose}}, L | R, 7500)));
+  for (unsigned i = 0; i <= 12675; ++i) {
+    step(rawOffset + concurrent + i);
+    if (i == 25) {
+      assert(Sim::pinLevel(Board::camera[1].trigger.number) == HIGH);
+      assert(Sim::pinLevel(Board::camera[2].trigger.number) == HIGH);
+    }
+    if (i == 27 || i == 10025) strobe(1, i == 27);
+    if (i == 27 || i == 45 || i == 72 || i == 90)
+      strobe(2, i == 27 || i == 72);
+    if (i == 90) assert(Sim::pinLevel(Board::camera[1].trigger.number) == HIGH);
+    if (i == 12177 || i == 12195) {
+      strobe(1, i == 12177);
+      strobe(2, i == 12177);
+    }
+  }
+  const auto simultaneous = drain();
+  assert(simultaneous.size() == 8 && !probe().fault && status.finished == 2);
+  assert(simultaneous[1].marker == 1 && simultaneous[2].marker == 2 && simultaneous[3].marker == 0);
+  assert(simultaneous[1].frameId != simultaneous[3].frameId);
+  assert(simultaneous[1].trigger == simultaneous[3].trigger);
+  assert(simultaneous[1].release == concurrent + 45);
+  assert(simultaneous[3].release == concurrent + 10025);
+  assert(simultaneous[1].eyes[0].rise == 0 && simultaneous[3].eyes[1].rise == 0);
+  assert(simultaneous[4].kind == V::FINISHED && simultaneous[5].kind == V::STARTED);
+  assert(simultaneous[6].marker == 0 && simultaneous[6].eyes[0].rise == simultaneous[6].eyes[1].rise);
+  stop(16);
+
   assert(!Trajectory::begin(0, 2, 80, C::Trajectory::LEFT_ONLY));
   close(replies);
   close(pipeEnds[1]);

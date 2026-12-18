@@ -20,7 +20,7 @@ export const DEFAULT_MULTI_FOVEA_SCAN_HZ = 50;
 export const MAX_MULTI_FOVEA_SCAN_HZ = 200;
 
 export type MultiFoveaResult =
-  | { ok: true }
+  | { ok: true; monoAssignments?: Record<string, "L" | "R"> }
   | { ok: false; reason: string };
 
 export type WideControl = "fps" | "exposureUs" | "gainDb";
@@ -71,6 +71,17 @@ export type TargetExposure = {
   eyes: ("L" | "R")[];
   paired: boolean;
   steered?: boolean;
+  wideVergence?: {
+    atUs: number;
+    center: Point2d;
+    velocityPxPerUs?: Point2d;
+    eyes: Partial<Record<"L" | "R", {
+      inverseHomography: number[];
+      center: Point2d;
+      scale: Point2d;
+      toe: number;
+    }>>;
+  };
 };
 
 export type SteeringInput = { id: string; revision: number; angle: Point2d | null };
@@ -81,6 +92,7 @@ type ExposureIdentity = Pick<TargetExposure, "id" | "revision" | "run" | "visit"
 export type GainObservation = ExposureIdentity & { eye: "L" | "R"; luma: number };
 export type StereoObservation = ExposureIdentity & {
   match: { dx: number; dy: number; score: number } | null;
+  wide?: { atUs: number; matches: Partial<Record<"L" | "R", StereoObservation["match"]>> };
 };
 
 export type MirrorLoop = {

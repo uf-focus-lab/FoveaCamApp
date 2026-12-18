@@ -2,15 +2,10 @@
 
 MirrorLink points both fovea mirrors at one spot and then sweeps them fast along
 a small path around it while the controller triggers the fovea cameras at exact
-points on that path. By default the path is a circle and each camera takes
-exactly one frame per revolution, so a light source that blinks on and off at its
-own rate paints a **dashed ring** in every fovea frame: the gaps in the ring are
-the source's off-periods, so the ring itself is the decoded signal. Use it to
-read a free-running optical transmitter, or simply to see a blink pattern you
-cannot resolve frame by frame. The **Scan Pattern** pane also offers an ellipse,
-a straight line, a triangle sweep that runs out and back along a line, which
-can take one or two frames per cycle, with each direction selected independently, and a sawtooth sweep that only runs
-out and snaps back, one frame per cycle (see *To scan*).
+points on that path. **Ring** exposes one full orbit in each two-orbit frame.
+A blinking source paints a dashed ring, with gaps where the source was off.
+**Snake** spreads a single blinking spot across multiple rows and can combine several exposures into one image.
+**Sawtooth** exposes a forward sweep and returns quickly for the next frame.
 
 **Prerequisites:** a full calibration present (see [Calibration](./calibration.md))
 and all three cameras connected (see [Manage Cameras](../getting-started/manage-cameras.md)). On
@@ -28,9 +23,8 @@ window narrows the whole workspace evenly so the camera row fits.
   the scan's center — not where it happens to be during the frame: a frame that
   integrates a stretch of the scan has no single mirror position, so one fixed
   warp, the scan center's, applies to the whole frame. Turn **Rectify** off to
-  see the raw sensor image. In triangle mode, frames from the falling sweep are
-  flipped upright. The ring readout appears with **Pixels** selected for an
-  ellipse scan (see *Reading the emitter*).
+  disable the warp. The ring readout appears with **Pixels** selected for a
+  Ring scan (see *Reading the emitter*).
 - **Center Wide** (orange) is the wide view you steer on. It carries a crosshair
   where you aimed (the scan center, unless **Auto Vergence** holds a pan) with
   its angle in degrees, the scan path with its exposed stretches drawn thicker,
@@ -143,78 +137,123 @@ each eye’s own limit. Your frequency and other scan settings are remembered. O
 the tool never starts a scan automatically.
 
 
-The scan's shape and **Frequency** live together in the drawer's **Scan controls**. The path on the **Center Wide**
+The scan's shape and timing live together in the drawer's **Scan controls**. The path on the **Center Wide**
 view always previews what the current settings will trace — dashed before you
 start, solid while it runs — and the stretches drawn thicker are the parts the
 cameras actually expose.
 
-1. Pick a **Mode** (the last-used mode is remembered): **Ellipse** (a closed loop — the circle, an ellipse or a
-   straight line), **Triangle** (a straight sweep out and back) or
-   **Sawtooth** (a straight sweep out only, then a snap back).
-2. Drag the miniature **Axis** compass to point the scan. Ellipse/Triangle `0°`
-   points right; Sawtooth `0°` sweeps top-to-bottom. Keep holding and move farther
-   from the compass for finer control: the pointer stays captured until release.
-   Angles snap to whole degrees; hold **⌘/Ctrl** for continuous angles. Arrow keys
-   step by one degree, or by `0.1°` with **⌘/Ctrl**. Focus the dial and press Backspace,
-   Delete, or Home to restore its default axis. Right-clicking the dial also resets it.
-3. Set **Amplitude** (the range expands to include the FoV default): the radius along the axis for the ellipse, half the
-   sweep for the triangle and the sawtooth.
+For a single blinking LED, select **Snake** and center the spot in the preview.
+The first row sweeps left to right. Each following row reverses direction.
+By default, one exposure spans all rows, including the turns between rows.
+The camera closes for the final row blank and flyback.
 
-   **Reverse** rotates the scan axis by 180° around the aimed center. Press it again to
-   return to the previous direction. The resulting axis is remembered.
+- Copy **Rows**, **Row time**, **Row blank**, and
+  **Flyback** from the corresponding fields in BlinkCode’s **Timing JSON**.
+  Set horizontal resolution only on the emitter.
+  Use the number inputs beside the duration sliders to enter whole microseconds.
+  **Row blank** follows every row. **Flyback** adds time after the last row
+  blank. Both accept zero when the mirror can make the transition. The bench
+  defaults are 8 rows, 14,000 µs per sweep, 2,000 µs after
+  every sweep, and 32,000 µs extra for flyback. The **Frame period** reads 160 ms.
+- Turn on **Batch rows** and set **Rows per exposure** to expose groups of
+  adjacent rows. The pane shows the resulting number of exposures per frame.
+  Use the slider or type the row count. The × value is the number of exposures
+  in one complete image. A 256-row raster can use up to 256 exposures when
+  supported by the camera. Unsupported sizes snap to the closest feasible
+  value, taking the shortest last batch into account. Leave at least 120 µs between exposures for trigger release.
+  The preview uses the measured overlap between adjacent exposures to
+  reduce horizontal seams. Original camera frames retain their sensor values.
+  If optical lock cannot acquire at very small batch sizes, increase rows per
+  exposure until both directions are visible. This leaves the raster period unchanged.
+  A camera in Timed mode requires equal batches,
+  so choose a batch size that divides the row count. If the camera cannot read
+  out between triggers, try more rows per exposure or use one exposure.
+- Send the rows in image order, reversing the horizontal direction on odd
+  rows. Keep the LED dark while the mirror turns. Give the final return
+  enough flyback time for the full vertical jump.
+- **Ambient enhancement** starts on. It suppresses the background to make
+  blinking spots easier to see. Once a complete batch cycle arrives, the
+  preview combines light shared by consecutive exposures to reduce dark
+  lines at their boundaries. Turning enhancement off retains the background.
+  A missed frame clears the stack until consecutive batches arrive again.
+- **X amplitude** and **Y amplitude** each specify half the angular span.
+  The default full spans cover 80% of the horizontal and vertical fields of view.
+- **Whole-row phase** steps by the row duration plus its blank. A full turn of
+  **Fine phase** spans the same interval. Both shift motion and camera triggers
+  together. For example, row 2 and a quarter turn shift the default schedule by
+  36 ms. Set phase against the observed LED signal. Matching timing settings
+  establishes relative intervals, while the camera and emitter still run on
+  separate clocks.
 
-   **Frequency** shows two decimal places in hertz. Arrow keys adjust it by 0.10 Hz,
-   or by 0.01 Hz with **⌘/Ctrl**. Right-click resets it to 50.00 Hz or the slider
-   maximum, whichever is lower. The controller schedules periods in whole microseconds,
-   so the maximum shown can be slightly below the camera’s frame-rate limit.
+The voltage scope shows the commanded voltage and camera exposure. The
+controller plays each row and turn as cubic segments and keeps the entered
+timing. Check optical speed using evenly spaced flashes. If their spacing
+shrinks at the edges, shorten the illuminated interval and allocate that
+time to the blank. Reduce X amplitude as needed to stay within slew limits.
+Snake is available in MirrorLink only. The Pixels and Checker decoders
+stay inactive for this pattern.
 
-4. Shape it per mode:
-   - **Ellipse** — **Ratio** sets the minor-to-major radius: `1.00` is a circle,
-     smaller values flatten it, and `0` collapses it into a line.
-   - **Triangle** — one sweep out and one back form a full cycle, so **T** is
-     twice the base frequency period. Allocate the cycle between rising and falling
-     sweeps to set their speeds independently, then select which sweeps trigger an
-     exposure. At least one nonzero sweep must expose each cycle. A 0% sweep becomes
-     an instantaneous commanded reset and cannot expose; this requires firmware 2.5+.
-     **Sync windows** copies relative window fractions and the exposure offset; unequal
-     sweep times can still give unequal exposure durations. Turn it off to move each
-     window independently. Falling frames are flipped before display, including when
-     only falling exposures are enabled. On a **Timed** camera every enabled exposure
-     uses the first enabled sweep's duration; a lone falling window remains editable.
-   - **Sawtooth** — one forward sweep and an instant commanded return form a cycle.
-     The hardware filter smooths the return; the default window leaves settling time.
-     Firmware 2.5+ supports the exact commanded reset. Older firmware uses a one-microsecond
-     return, recorded in the capture's compilation information.
+#### Optical lock
 
-   The voltage scope plots the compiled **X/Y commanded voltage**, relative to the
-   neutral voltage at the demanded location. Its time axis spans **−0.5T to 1.5T**;
-   **T always means a full cycle**, including both triangle sweeps. It shows no voltage
-   trace without steering calibration. Each eye has its own scope and calibrated
-   voltage trace, including when the scan controls are linked.
+Set the whole row and fine phase until the image is recognizable. Enable
+**Optical lock** to minimize the horizontal displacement between alternating
+rows. Each eye measures independently. For more than eight batches or fewer
+than twelve rows per batch, the detector measures the rolling preview. Allow
+several complete images for **Searching**. **Tracking** applies small phase
+probes and estimates clock drift, changing only the end of the flyback.
+Switching off leaves the last correction in effect until the trajectory
+restarts. The dial remains the initial estimate. Lock is off at app launch.
 
-   Drag either edge of a shaded window to adjust that exposure edge. Drag the body to
-   offset exposure relative to mirror motion while preserving its duration. Offsets can
-   be earlier or later, and windows can cross the period boundary. Triangle windows
-   move independently with Sync off; with Sync on, edits affect both sweeps. Arrow keys
-   fine-tune the focused edge or body; Shift increases the step. The camera's duration
-   and readout limits still apply. Exposure offsets keep each triangle marker associated
-   with its original sweep across the period boundary.
+Use at least four batches, 12 total rows, at least 1 ms of active
+row time, and at least 18 ms of clear flyback after the last pulse. Leave
+3% slew headroom. **Check timing** means a requirement is unmet.
+**No signal** waits for visible horizontal detail and resolvable row spacing.
+**Out of range** means no distinct minimum was found in the local search.
+Adjust the dial closer and try again. At 5.12 ms per row, the search probes
+up to 300 µs either side. It cannot identify the correct whole row.
 
-   Drag the **Schedule phase** dial to shift motion and exposure triggers together relative
-   to the scan’s original start reference. Twelve o’clock is zero and a full clockwise
-   turn spans one cycle. Arrow keys adjust phase by 0.01 rad, or by 0.001 rad with **⌘/Ctrl**.
-   Backspace, Delete, or Home on the focused dial returns it to `0.000 rad`. Right-click
-   also resets it. In either dial's numeric readout, Backspace and Delete edit the text.
+For the other patterns, follow these steps.
 
-   An explicit Fourier path appears as **Custom**. Its frequency controls one full
-   cycle. Reverse rotates the entire Fourier path around the aimed center. Select a named
+1. Pick **Ring** for a circle, ellipse, or sinusoidal line. Pick **Sawtooth**
+   for a forward sweep with a quick return.
+2. Drag **Axis** to point the scan. Ring `0°` points right, and Sawtooth `0°`
+   sweeps top to bottom. The dial snaps to whole degrees. Hold **⌘/Ctrl** for
+   finer adjustment. Right-click or press Home on the focused dial to reset it.
+3. Set **Amplitude** to the Ring radius along its main axis, or to half the
+   Sawtooth sweep. Ring **Ratio** sets the minor-to-major radius. A ratio of
+   1 produces a circle and 0 produces a line.
+4. Set the frequency and check the voltage scope.
+
+   - **Ring** shows **Orbit frequency** and the corresponding camera FPS.
+     For example, 50 Hz means 25 frames/s with a fixed 20 ms exposure.
+   - **Sawtooth** takes one frame per sweep. Drag the shaded exposure window
+     to move it within the nominal sweep, or drag an edge to resize it.
+     Arrow keys move the focused region or edge. Shift increases the step.
+   - **Snake** and **Sawtooth** each have a separate **Control delay** in
+     microseconds to compensate for mirror response. **Calibrated** restores
+     the preset: 5350 µs on the matching Duo rig at a 120 Hz mirror filter
+     setting, and 0 µs where there is no matching preset. The nominal scope
+     regions stay in place while the trigger timing changes.
+   - In **Sawtooth**, enable **Alternating** for an emitter that inverts its
+     chips each frame. It starts off. The preview and **Original** show
+     differences with zero contrast at midgray. **Adaptive** reads both
+     exposures to reject clipped pixels and recover signed contrast on upright
+     sweeps. Start the transmitter on an inverted frame. A missing exposure
+     interrupts the read until the next consecutive pair. **Checker** and
+     raw camera frames keep their original pixels.
+
+   The scope plots commanded X/Y voltage relative to the aimed location.
+   **T** is the full frame period. **Schedule phase** shifts motion and
+   triggers together. A full turn spans one orbit on Ring and one period
+   on Sawtooth. Right-click or press Home on the focused dial to reset it.
+
+   A custom Fourier path controls one full cycle per frequency period.
+   **Reverse path** rotates it around the aimed center. Select a named
    pattern to replace it.
 5. Press **Start Scan** (it stays disabled until the three cameras are leased —
    hover the row to see what it is waiting for). The path goes solid. The status
-   line next to the button shows what is running, for example `ellipse · 10.00 Hz · 100.0 ms · 0.0–95.0
-   ms` (mode, frequency, period, exposure window) or `triangle · 10.00 Hz · 200.0
-   ms · 5.0–95.0 + 105.0–195.0 ms` (the two windows, timed within the doubled
-   period). Hover it for the trigger bookkeeping.
+   line next to the button shows the running mode and frequency. Hover it
+   for the timing and trigger details.
 
 6. Adjust settings while it runs. A changed eye briefly pauses after its current exposure,
    then restarts at its original schedule phase. The other eye keeps scanning with its
@@ -258,10 +297,9 @@ of those messages stands, its reason.
 | Amber reason | What it means, what to do |
 |---|---|
 | trigger rate above the camera's maximum frame rate | The cameras cannot take frames that fast — lower **Scan Frequency**. |
-| exposures closer than the sensor readout | Two exposures END closer together than the sensor needs to read out a frame — in triangle mode make both windows end at the same point of their sweep (**Sync Windows** does this), or lower **Scan Frequency**. |
-| exposure windows too close for reliable flipping at this frequency | The two triangle frames are too close together in time to tell apart which one to flip — widen the spacing between the windows, or lower **Scan Frequency**. |
+| exposures closer than the sensor readout | Two exposures END closer together than the sensor needs to read out a frame — reduce the trigger rate to give the sensor more readout time. |
 | unequal windows: Timed exposure gives both the rising window's length | On a timed-fallback camera with **Sync Windows** off, the camera takes the rising window's length for both frames; set the windows equal (or turn Sync on) if that is not what you want. |
-| Timed exposure would run into the next trigger | On a timed-fallback camera the exposure the camera can take is longer than a whole sweep (its minimum exposure is above one sweep — the **Scan Frequency** period; a triangle's full period is two sweeps), so a frame would still be exposing when the next trigger arrives — lower **Scan Frequency**. Shortening the windows does not help: the app already keeps a shorter exposure inside its sweep. |
+| Timed exposure would run into the next trigger | On a timed-fallback camera the exposure the camera can take is longer than a whole sweep, so a frame would still be exposing when the next trigger arrives — lower **Scan Frequency**. Shortening the windows does not help: the app already keeps a shorter exposure inside its sweep. |
 | Timed exposure clamped to the camera's exposure range | On a timed-fallback camera the window is longer or shorter than the camera can expose — change the window's length. |
 | controller clock calibration lapsed | The controller's clock link stopped answering mid-scan, so the frames can no longer be timed against the path — check the controller's connection. The scan keeps running meanwhile, but a **Mode** or **Scan Frequency** change — or the app's own restart when live edits used up the controller's pattern tables — stops it until the clock recovers (then press **Start Scan**). |
 | replacement swap unconfirmed — the mirror may run the previous edit | A live edit did not get through cleanly and the controller may be running either the old or the new path. The app retries once on its own; otherwise make any change to the scan's aim or shape (even back to the same value) — steer, verge/shift, amplitude, ratio, axis or windows; a **Mode** or **Scan Frequency** change also settles it. **Scan Gain**, **Ring Reader** and PID edits do not. A retry that fails after stopping the uncertain path settles it too. On a timed-fallback camera the exposure stays at the shorter window meanwhile. If further changes also fail to get through, the app restarts the scan. |
@@ -281,8 +319,7 @@ If a running scan is stopped under you, the status line reads *idle — stopped*
 the controller disconnected; a **Mode** / **Scan Frequency** restart, or the
 app's own restart when live edits used up the controller's pattern tables,
 failed (*scan restart failed*); after a live edit, a timed-fallback camera rejected
-its new exposure (*exposure re-apply failed*) or the triangle's frame flipping
-could not be rebuilt (*flip pipe rebuild failed*); or the controller's clock had lapsed when
+its new exposure (*exposure re-apply failed*); or the controller's clock had lapsed when
 you changed **Mode** or **Scan Frequency**, or when the app restarted the scan
 because live edits used up the controller's pattern tables (*controller clock
 calibration lapsed — press Start once it recovers*).
@@ -297,7 +334,7 @@ when to press Start).
 Each fovea has independent **Pixels** and **Checker** decoder buttons. Select a mode
 and start scanning, or click the selected mode again to turn that eye's decoder off.
 Both eyes start with decoding off. **Pixels** reads chips and ring packets. For
-**Checker**, use the checker emitter with a **Triangle** or **Sawtooth** scan.
+**Checker**, use the checker emitter with a **Sawtooth** scan.
 An eye can decode its own pattern and mode while the other eye runs independently.
 
 Each active decoder works on the latest frame in its own worker. A slow decode skips
@@ -314,10 +351,9 @@ With the **Checker** drawer open, hover a detected spot in the camera view to
 see its PSF. Move off the spot to clear the tile. Open a frozen frame inspector
 to see the mean and centerline ranges across the frame.
 
-Ring packet decoding needs a closed path. **Triangle** and **Sawtooth** scans
-instead infer a linear chip matrix; a grid does not imply a valid ring packet.
-The reader samples the same pipe as the view, including rectification and
-triangle flips when enabled.
+Ring packet decoding needs a closed path. **Sawtooth** infers a linear chip matrix.
+Pixels follows the view’s rectification. With Alternating enabled, Adaptive
+samples the exposures before preview subtraction.
 
 With it on, and while the scan runs, MirrorLink decodes the ring in each sampled fovea frame —
 separately for each eye — and annotates the view:
@@ -338,7 +374,7 @@ on screen:
 
 | Reason | What to do |
 |---|---|
-| `no ring` | No circular track was found — the emitter is out of frame, too dim (raise **Scan Gain**), or the pattern is not a closed loop (a line, the triangle or the sawtooth). |
+| `no ring` | No circular track was found — the emitter is out of frame, too dim (raise **Scan Gain**), or the pattern is not a closed loop (a line or a Sawtooth sweep). |
 | `no leader` | A ring, but no start marker: usually too dim or the emitter is not sending this format. |
 | `below resolution` | The message is too long for the ring you are drawing. Raise **Amplitude** (Scan Pattern pane), or shorten the emitter's message. |
 | `low contrast @ bit N` | The chips have blurred together at that point in the message — the dot is too big for the chip arc. Raise **Amplitude** (Scan Pattern pane), shorten the message, or improve focus. The hover shows the measured contrast. |
@@ -355,7 +391,7 @@ entirely, and stops the decoding work.
 
 Each eye's **Ring View** selector in its decoder panel draws the ring decoder's
 intermediate stages for that eye. It needs that eye's **Pixels** decoder enabled,
-an ellipse scan, and a running scan. Its selection is independent of the other eye.
+a Ring scan, and a running scan. Its selection is independent of the other eye.
 
 - **Polar** — the ring unrolled: angle left-to-right, radius top-to-bottom. A healthy ring
   is a bright horizontal band with dark gaps; a band that wanders up and down means the
@@ -400,7 +436,7 @@ fallback. Expanding the range preserves remembered amplitudes for both eyes.
 The title-bar camera button or **Cmd/Ctrl-S** opens a save preview with the latest
 frames already displayed in all three views. **Cmd/Ctrl-Shift-S** saves those
 frames immediately. These actions copy the cached 8-bit pixels, including
-rectification and triangle flips applied to the displayed pipes, while scanning
+rectification and Alternating processing applied to the displayed pipes, while scanning
 continues. All three views must have a frame. A displayed-frame capture can
 include the latest eligible **Pixels** grids and completed **Checker** collections.
 
@@ -506,10 +542,10 @@ busy trigger while an exposure from the previous table finishes.
 ### Preliminary optical chip matrix
 
 Each eye shows a rectified matrix of estimated chip whiteness (0 black, 1
-white). This analysis runs in the vision worker. Ellipse scans follow the
+white). This analysis runs in the vision worker. Ring scans follow the
 measured curved ridge, resample by arc length, and estimate local chip widths.
 A valid existing ring packet supplies the clock and expected slot count; the
-matrix includes the closed seam. Triangle and sawtooth scans extract separated
+matrix includes the closed seam. Sawtooth scans extract separated
 LED traces into independent rows, rectify modest path distortion with the
 same native polynomial regression facility used by calibration, estimate the
 cross-track optical blur, and fit bounded chip intensities to reduce light

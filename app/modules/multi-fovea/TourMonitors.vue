@@ -16,6 +16,7 @@ import type { TargetBadge } from "./rolling-view";
 import { voltageLimit } from "./loop-view";
 import { mirrors } from "./mirror-paths";
 import LoopPlots from "./LoopPlots.vue";
+import { assignment, isAutoMono, toggleEye, transferEye } from "./target-assignment";
 
 const props = defineProps<{
   session: Session<MultiFoveaContract>;
@@ -52,19 +53,8 @@ const feeds = computed(() => mirrors.map(({ eye, color }) => {
   return { eye, color, enabled, unused, payload, image: payloadToMat(payload) };
 }));
 
-function toggleEye(eye: Eye) {
-  const target = props.definition;
-  if (!target) return;
-  if (!target.enabled) {
-    target.enabled = true;
-    target.eyes = eye;
-  } else if (target.eyes === "stereo") target.eyes = otherEye(eye);
-  else if (target.eyes === eye) target.enabled = false;
-  else target.eyes = "stereo";
-  delete target.autoEye;
-  if (!target.enabled || target.eyes !== "stereo" ||
-      (target.program.kind === "object" && exposure("L") !== exposure("R"))) target.autoVergence = false;
-}
+const autoMono = computed(() => !!props.definition && isAutoMono(props.definition));
+const manualMono = computed(() => !!props.definition && assignment(props.definition) === "mono" && !autoMono.value);
 
 function cameraSetting(eye: Eye): Camera[Eye] {
   const setting = props.definition?.camera?.[eye];
@@ -118,7 +108,6 @@ function setExposure(eye: Eye, value: number) {
     target.program.rightExposureUs ??= target.program.exposureUs;
     target.program.exposureUs = value;
   }
-  if (target.eyes === "stereo" && exposure("L") !== exposure("R")) target.autoVergence = false;
 }
 
 function toggleLink() {
@@ -165,8 +154,18 @@ watch(() => {
             <span>{{ eye }}</span>
             <UiToggle v-if="definition" :model-value="enabled"
               :label="eye === 'L' ? 'Left fovea enabled' : 'Right fovea enabled'"
-              class="eye-switch" @update:model-value="toggleEye(eye)" />
+              class="eye-switch" :disabled="autoMono" @update:model-value="toggleEye(definition, eye)" />
           </div>
+          <UiButton v-if="definition && manualMono && unused" class="transfer"
+            :aria-label="'Transfer target to ' + (eye === 'L' ? 'left' : 'right') + ' fovea'"
+            :title="'Transfer target from ' + otherEye(eye) + ' to ' + eye"
+            @click="transferEye(definition, eye)">
+            <svg class="transfer-icon" :class="{ 'points-left': eye === 'L' }" width="14" height="14"
+              viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M3 10h14m-5-5 5 5-5 5" />
+            </svg>
+          </UiButton>
           <b v-if="image && target" :style="{ color: target.color }">#{{ target.number }}</b>
         </div>
         <div v-if="definition" class="settings">
@@ -214,13 +213,15 @@ watch(() => {
 .monitor { --ui-control-height: 24px; padding-bottom: 8px; }
 .feeds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .feed { position: relative; aspect-ratio: 4 / 3; background: var(--bg-canvas); overflow: hidden; border-radius: 4px; }
-.feed :deep(.container) { position: absolute; inset: 0; margin: 0 !important; }
+.feed :deep(.container) { position: absolute; inset: 0; z-index: 0; margin: 0 !important; }
 .unused { position: absolute; inset: 0; display: grid; place-items: center;
   color: var(--text-muted); font: 500 12px var(--font-mono); }
-.feed-label, .feed b { position: absolute; top: 4px; background: #090b0ec9; padding: 2px 4px;
+.feed-label, .feed b { position: absolute; top: 4px; z-index: 1; background: #090b0ec9; padding: 2px 4px;
   font: 600 11px var(--font-mono); border-radius: 3px; }
 .feed-label { left: 4px; display: flex; align-items: center; gap: 6px; }
-.feed b { right: 4px; }
+.feed b, .transfer { right: 4px; }
+.transfer { position: absolute; top: 4px; z-index: 1; padding-inline: 5px; }
+.transfer-icon.points-left { transform: scaleX(-1); }
 .eye-switch { --ui-control-height: 17px; }
 .eye-switch :deep(.ui-toggle-track) { width: 24px; height: 13px; padding: 1px; }
 .eye-switch :deep(.ui-toggle-track span) { width: 8px; height: 8px; }
@@ -228,8 +229,7 @@ watch(() => {
 .settings :deep(.metric) { grid-template-columns: minmax(0, 1fr) minmax(0, 74px); }
 .settings > button { justify-self: start; font-size: 11px; }
 [data-eye="R"] .settings > button { justify-self: end; }
-.link { display: grid; place-items: center; margin-top: -24px; pointer-events: none; }
-.link > button { pointer-events: auto; }
+.link { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; }
 .paths { border-bottom: 1px solid var(--border-strong); }
 .path-tools, .disclosure { display: flex; align-items: center; gap: 6px; }
 .path-tools { justify-content: space-between; min-height: 28px; padding-bottom: 4px; }

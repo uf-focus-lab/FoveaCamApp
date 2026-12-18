@@ -76,6 +76,7 @@ export interface OpenTrajectoryOptions {
 /** The controller node's handle on one uploaded trajectory (disjoint eye lanes may coexist).
  *  @remarks spec: docs/spec/orchestration/controller.md#trajectory-ownership */
 export interface NodeTrajectory {
+  trim?(cycle: number, delayNs: number): Promise<void>;
   readonly name: string;
   /** MCU table id (null while detached / uploading). */
   readonly id: number | null;
@@ -795,6 +796,11 @@ class NodeTrajectoryImpl implements NodeTrajectory {
       }
       throw error;
     }
+  }
+
+  async trim(cycle: number, delayNs: number): Promise<void> {
+    if (this._state !== "running" || !this.handle?.trim) throw new Error("Raster is not running");
+    await this.handle.trim(cycle, delayNs);
   }
 
   async stop(holdInputsUntilClose = false): Promise<void> {

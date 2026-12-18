@@ -40,6 +40,16 @@ Outcome enqueue(Protocol::Sequence seq, const Packet::Command::Capture &request,
 bool start(Origin origin, const Marker &marker, uint8_t cameras,
            Microseconds pulse);
 
+struct VisitTrigger {
+  Marker marker;
+  uint8_t cameras;
+  Microseconds pulse;
+};
+enum class VisitStart { STARTED, BUSY, LATE };
+// Arm an equal-offset group as a unit with a common trigger timestamp.
+VisitStart startVisit(const VisitTrigger (&group)[2], uint8_t count,
+                      Packet::Command::Timestamp latest);
+
 bool camerasSupported(uint8_t cameras);
 
 // Attaches the strobe ISRs. Call once from setup(), after Board::init().

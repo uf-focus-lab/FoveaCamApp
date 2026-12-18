@@ -47,8 +47,8 @@ it.each([
     } }));
   options.roster.sync(targets);
   const ledger = vi.spyOn(options.journal, "event");
-  const epoch = performance.now();
-  const now = () => Math.floor((performance.now() - epoch) * 1_000);
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const now = () => Math.floor(performance.now() * 1_000);
   const scheduled: { atUs: number; fn: () => void }[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   function wake() {
@@ -171,8 +171,9 @@ it.each([
     responseDelayUs: 5_350, kinetics: { ringLeadUs: 3_000 },
     motion: { ...options.rig.motion, toleranceVolts, maxSlewVoltsPerMs: 8, handoffAdvanceUs: 5_350, transferRampUs: 3_000 } };
   try {
-    await expect(runVisitPasses({ ...options, rig, bankFixedVisits: true, passes: 12, link }))
+    const completed = expect(runVisitPasses({ ...options, rig, bankFixedVisits: true, passes: 12, link }))
       .resolves.toMatchObject({ planned: 36, skipped: 0 });
+    await Promise.all([completed, vi.runAllTimersAsync()]);
     expect(banks).toBe(36 / markersPerBank);
     expect(reused).toBeGreaterThanOrEqual(banks - 2);
     const events = ledger.mock.calls.map(([event]) => event);
@@ -186,6 +187,7 @@ it.each([
     }
   } finally {
     if (timer) clearTimeout(timer);
+    vi.useRealTimers();
   }
 });
 

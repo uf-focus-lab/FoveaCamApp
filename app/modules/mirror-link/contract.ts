@@ -6,7 +6,7 @@
 //
 // Typed boundary for the mirror-link session — a calibrated L/C/R triple whose
 // two fovea mirrors trace a fast periodic SCAN PATTERN (ellipse / line /
-// triangle / sawtooth) around a hand-aimed center, run on the MCU as an uploaded
+// triangle / sawtooth / zigzag) around a hand-aimed center, run on the MCU as an uploaded
 // trajectory whose markers trigger the fovea exposures at exact phases.
 // Behavior spec: docs/spec/application/mirror-link.md (patterns: §scan-patterns).
 
@@ -30,6 +30,10 @@ import type { CheckerCollectionProgress } from "./checker-collections";
 export const MAX_CHECKER_SAMPLES = 32;
 export type CheckerCaptureOptions = { armed: boolean; count: number };
 export const DEFAULT_CHECKER_CAPTURE: CheckerCaptureOptions = { armed: true, count: 16 };
+export type ScanCompilation = PeriodicCompilation['metadata'] & (
+  | { backend: 'uniform-lut' | 'timestamped-lut' }
+  | { backend: 'cubic-bezier'; voltageLimit: number; dacBiasVolts: number; peakSlewVoltsPerMs: number }
+);
 export type ScanScopeTelemetry = ScanScope;
 
 /** The applied scan timing, published exactly while the scan is ACTIVE (spec
@@ -45,15 +49,29 @@ export type ScanScopeTelemetry = ScanScope;
 export type ScanTelemetry = {
   /** The pattern the trajectory was built from (spec §scan-patterns). */
   mode: ScanMode;
-  /** Base scan frequency (`state.scan_hz`). The trajectory period is `1/hz`
-   *  for the ellipse and the sawtooth, `2/hz` for the triangle (one rising +
-   *  one falling sweep per cycle). */
+  /** Ring reports orbit frequency. Each frame spans two orbits. */
   hz: number;
   /** The amplitude (°) the RUNNING table was built for — held with the run's
    *  spec, so a failed restart leaves it at the value the MCU plays, not the
-   *  edited `scan_amp` (spec §exposure-windows, telemetry). */
+   *  edited `scan_amp` (spec §exposure-windows, telemetry). Zigzag uses its
+   *  horizontal half-excursion here and gives both axes in `zigzag`. */
   amp_deg: number;
-  /** The TRAJECTORY period on the MCU (µs): T, or 2T for the triangle. */
+  zigzag?: {
+    period_us: number;
+    row_count: number;
+    row_duration_us: number;
+    row_blank_us: number;
+    flyback_blank_us: number;
+    row_stride_us: number;
+    batch_rows: number;
+    batch_count: number;
+    ambient: boolean;
+    amp_x_deg: number;
+    amp_y_deg: number;
+    row_phase: number;
+    phase_rad: number;
+  };
+  /** Full frame period, including unexposed motion. */
   period_us: number;
   /** Trigger markers per period: 1 (ellipse, sawtooth) or 1–2 (triangle), in
    *  marker order, aligned with the pattern's exposure windows, as the RUNNING table carries them. Each window is `{ t_offset_us,
@@ -81,11 +99,11 @@ export type ScanTelemetry = {
   /** One sentence naming WHY `mismatch` is set; null when it is not. */
   mismatch_reason: string | null;
   /** Running host compilation, including numerical interpolation estimate and saturation. */
-  compilation?: PeriodicCompilation['metadata'] & { backend: 'uniform-lut' | 'timestamped-lut' };
+  compilation?: ScanCompilation;
 };
 
 /** Scan pattern family (spec §scan-patterns). */
-export type ScanMode = "ellipse" | "triangle" | "sawtooth";
+export type ScanMode = "ellipse" | "triangle" | "sawtooth" | "zigzag";
 export type RingViewMode = "off" | "polar" | "binary" | "segments";
 export type DecoderKind = "pixels" | "checker";
 export type DecoderEyeOptions = { enabled: boolean; kind?: DecoderKind; algorithm?: LinearDecoderAlgorithm; view: RingViewMode };
@@ -99,12 +117,37 @@ export type EyeDisplayProfile = {
 export type EyeDisplayPatch = Partial<Omit<EyeDisplayProfile, "scan_gains">> & { scan_gains?: Partial<ScanGains> };
 export const DEFAULT_EYE_DISPLAY_PROFILE: EyeDisplayProfile = {
   preview_gain: null,
-  scan_gains: { ellipse: null, triangle: null, sawtooth: null },
+  scan_gains: { ellipse: null, triangle: null, sawtooth: null, zigzag: null },
   output_invert: false,
   rectify: true,
 };
+const DEFAULT_ZIGZAG_TIMING = {
+  zigzag_rows: 8,
+  zigzag_row_duration_us: 14_000,
+  zigzag_row_blank_us: 2_000,
+  zigzag_flyback_blank_us: 32_000,
+};
+/** Zigzag timing is in microseconds, amplitudes are angular half-excursions
+ *  in degrees, and fine phase is in radians over one row. */
+export const DEFAULT_ZIGZAG_PROFILE = {
+  ...DEFAULT_ZIGZAG_TIMING,
+  zigzag_period_us: DEFAULT_ZIGZAG_TIMING.zigzag_rows *
+    (DEFAULT_ZIGZAG_TIMING.zigzag_row_duration_us + DEFAULT_ZIGZAG_TIMING.zigzag_row_blank_us) +
+    DEFAULT_ZIGZAG_TIMING.zigzag_flyback_blank_us,
+  zigzag_batch_rows: 0,
+  zigzag_ambient: true,
+  zigzag_amp_x: 0.5,
+  zigzag_amp_y: 0.5,
+  zigzag_row_phase: 0,
+  zigzag_phase: 0,
+};
 /** Complete independently editable scan settings for one eye. Gains remain shared per pattern. */
-export type ScanProfile = {
+const DEFAULT_SCAN_OPTIONS = {
+  snake_control_delay_us: null as number | null,
+  saw_control_delay_us: null as number | null,
+  alternating: false,
+};
+export type ScanProfile = typeof DEFAULT_ZIGZAG_PROFILE & typeof DEFAULT_SCAN_OPTIONS & {
   /** Optional explicit periodic authoring; null retains the named preset. */
   scan_fourier?: FourierScan | null;
   scan_mode: ScanMode;
@@ -128,6 +171,8 @@ export type ScanProfile = {
   saw_window: ScanWindow;
 };
 export const DEFAULT_SCAN_PROFILE: ScanProfile = {
+  ...DEFAULT_ZIGZAG_PROFILE,
+  ...DEFAULT_SCAN_OPTIONS,
   scan_fourier: null,
   scan_mode: "ellipse", scan_hz: 50, scan_phase: 0, scan_axis_deg: 0,
   scan_amp: 0.5, scan_ratio: 1, scan_invert: false, scan_exposure_delay_us: 0,
@@ -191,7 +236,7 @@ export const mirrorLink = defineContract({
     gain: null as number | null,
     /** Idle/targeting gain; independent of each scan pattern's gain. */
     preview_gain: null as number | null,
-    scan_gains: { ellipse: null, triangle: null, sawtooth: null } as ScanGains,
+    scan_gains: { ellipse: null, triangle: null, sawtooth: null, zigzag: null } as ScanGains,
     display_synced: true as boolean,
     display_profiles: {
       L: structuredClone(DEFAULT_EYE_DISPLAY_PROFILE),
@@ -227,23 +272,22 @@ export const mirrorLink = defineContract({
     tuning: DEFAULT_VERGENCE_TUNING,
     // Scan parameters (spec §scan, §scan-patterns) — LIVE while active;
     // geometry replaces the table, phase/period edits restart its schedule.
-    /** Base frequency (Hz): one ellipse revolution, one triangle SWEEP (the
-     *  triangle period is 2/hz), or one sawtooth forward sweep + retrace.
-     *  Triangle trigger rate depends on the selected sweep exposures. */
+    /** Motion frequency in Hz. Snake uses its own period. */
     scan_hz: 50,
     /** Advanced angular path authoring. Full period and vector harmonics override
      *  the preset geometry; scan_window covers one full period. null restores preset. */
     scan_fourier: null as FourierScan | null,
     /** Linked controls by default. This flag only links edits; both eyes always run their own trajectory. Rejoining copies the last edited eye. */
     scan_synced: true as boolean,
+    snake_lock: { L: false, R: false } as Record<"L" | "R", boolean>,
     scan_profiles: {
       L: structuredClone(DEFAULT_SCAN_PROFILE),
       R: structuredClone(DEFAULT_SCAN_PROFILE),
     } as { L: ScanProfile; R: ScanProfile },
-    /** Pattern family: elliptical (ratio 1 = the circle, 0 = a line),
-     *  triangular (a linear sweep out and back), or sawtooth (the forward
-     *  sweep only, then an instant return the LPF smooths). */
+    /** Ring, Snake and Sawtooth retain their internal profile identifiers. */
     scan_mode: "ellipse" as ScanMode,
+    ...DEFAULT_ZIGZAG_PROFILE,
+    ...DEFAULT_SCAN_OPTIONS,
     /** Legacy inversion compatibility. Negates pattern offsets before
      *  steering and swaps the triangle flip assignment. */
     scan_invert: false as boolean,
@@ -320,6 +364,9 @@ export const mirrorLink = defineContract({
      *  pairs an old path with a new rule. */
     scan_path_px: [] as Point2d[],
     scan_path_closed: false as boolean,
+    /** Snake's outer row endpoints projected into each mirror pad and the wide view. */
+    scan_zone: { L: null, R: null } as Record<"L" | "R", Pos[] | null>,
+    scan_zone_px: null as Point2d[] | null,
     /** The EXPOSED portions of the path in wide px, one polyline per marker
      *  window (drawn emphasized; the rest of the path dim). */
     scan_window_px: [] as Point2d[][],
@@ -328,7 +375,11 @@ export const mirrorLink = defineContract({
      *  vergence loop holds a pan). {0,0} uncalibrated. */
     scan_center_px: { x: 0, y: 0 } as Point2d,
     /** Half the rounded-down 90% span of the smaller calibrated vertical FoV. */
+    scan_control_delay_us: 0,
     scan_amp_default: 0.5,
+    scan_zigzag_amp_default: [0.5, 0.5] as [number, number],
+    scan_zigzag_amp_default_eyes: { L: [0.5, 0.5], R: [0.5, 0.5] } as Record<"L" | "R", [number, number]>,
+    scan_zigzag_amp_max: [2, 2] as [number, number],
     /** Slider cap: at least twice either calibrated vertical FoV, rounded up
      *  to whole degrees, retaining legacy 2° and remembered manual overrides. Controller voltage limits still apply. */
     scan_amp_max: 2,
@@ -359,6 +410,9 @@ export const mirrorLink = defineContract({
     scan_eyes: { L: null, R: null } as { L: ScanTelemetry | null; R: ScanTelemetry | null },
     /** Scope time is full-cycle µs; x/y are commanded voltage minus the
      *  demanded-location settled neutral. Plot by periodically repeating points. */
+    snake_feedback: { L: null, R: null } as Record<"L" | "R", {
+      status: string; offsetUs: number; driftUs: number; cycle: number; cost: number | null;
+    } | null>,
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
     /** Human-readable reason the last `startScan` was refused (or why the
      *  override could not be applied), or why a running scan was stopped
@@ -428,6 +482,7 @@ export const mirrorLink = defineContract({
       patch: EyeDisplayPatch;
     }>(),
     setScanLinked: cmd<{ linked: boolean; source: "L" | "R" }>(),
+    resetZigzagAmplitude: cmd<{ side: "L" | "R"; axis: 0 | 1 }>(),
     /** Validate and author an angular Fourier scan; null restores the named preset.
      *  Synced edits apply to both eyes. Shape phase remains in scan_phase. */
     setFourierScan: cmd<{ shape: FourierScan | null; side?: "L" | "R" }>(),

@@ -41,6 +41,8 @@ const std::map<std::string, Factory> kFactories = {
     {"scale", makeScaleBrick},         {"heatmap", makeHeatmapBrick},
     {"stereo", makeStereoBrick},       {"composite", makeCompositeBrick},
     {"flip", makeFlipBrick},           {"compress", makeCompressBrick},
+    {"alternating", makeAlternatingBrick},
+    {"raster-stack", makeRasterStackBrick},
 };
 
 Brick::Ptr take(const std::string &id) {

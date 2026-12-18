@@ -26,11 +26,11 @@ describe("MirrorLink preference migration", () => {
       readPreferences({
         gain: 7,
         preview_gain: 4,
-        scan_gains: { triangle: 9, ellipse: NaN },
+        scan_gains: { triangle: 9, zigzag: 8, ellipse: NaN },
       }),
     ).toMatchObject({
       preview_gain: 4,
-      scan_gains: { ellipse: 7, triangle: 9, sawtooth: 7 },
+      scan_gains: { ellipse: 7, zigzag: 8, sawtooth: 7 },
     });
   });
   it("rejects malformed modes and keeps explicit zero manual amplitude", () => {

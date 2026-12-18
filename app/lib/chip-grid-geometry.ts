@@ -49,6 +49,19 @@ export function chipGridCellRegion(grid:ChipGridReadout,row:number,column:number
   const path=[...(sampling.before??[]),...cell.trace.path,...(sampling.after??[])];
   const origin=(sampling.pathStart??0)-(sampling.before?.length??0),start=a-origin,end=b-origin;
   const scale=cell.trace.pitches[cell.column]/(b-a);
+  if (sampling.sweepStep && sampling.signedRadius !== undefined) {
+    const boxes: GridPoint[] = [];
+    const radius = sampling.signedRadius;
+    for (let y = Math.ceil(.7*start+.3*end); y <= Math.floor(.3*start+.7*end); y++) {
+      const x = Math.round(interpolate(path, y / sampling.sweepStep).x);
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (x+dx >= 0 && x+dx < grid.geometry!.width && y >= 0 && y < grid.geometry!.height)
+          boxes.push({x:x+dx,y});
+      }
+    }
+    return { path: segment(path,start/sampling.sweepStep,end/sampling.sweepStep),
+      support: sampleHull(boxes), samplePixels: boxes };
+  }
   if (sampling.sweepStep) {
     // Direct optical support of the seven interpolated taps. Local level
     // estimation uses neighboring cells separately from these samples.

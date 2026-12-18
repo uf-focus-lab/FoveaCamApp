@@ -121,10 +121,22 @@ function encode(turn: VisitProgram, run: number, predecessor: number, startUs: n
     }
   }
   if (hit) packets.push(Visit.reuse(run, visit, hit.source, hit.digest));
+  const closedAt = { L: 0, R: 0 };
+  let previousOffset = 0;
   for (const [index, marker] of markers.entries()) {
-    const mask = marker.cameras.reduce((mask, eye) => mask | (eye === "L" ? 2 : 4), 0);
-    packets.push(Visit.mark(run, visit, index, mask,
-      unsigned(marker.tOffsetUs, duration), unsigned(marker.pulseUs, duration, 1)));
+    const offset = unsigned(marker.tOffsetUs, duration - 1, 1);
+    const pulse = unsigned(marker.pulseUs, duration - offset - 1, 1);
+    if (offset < previousOffset || !marker.cameras.length)
+      throw new RangeError("Visit markers must be ordered by start time and target a camera");
+    let mask = 0;
+    for (const eye of marker.cameras) {
+      if ((eye !== "L" && eye !== "R") || offset <= closedAt[eye])
+        throw new RangeError("Invalid camera or overlapping visit markers on the same camera");
+      mask |= eye === "L" ? 2 : 4;
+      closedAt[eye] = offset + pulse;
+    }
+    packets.push(Visit.mark(run, visit, index, mask, offset, pulse));
+    previousOffset = offset;
   }
   return { packets, digest: Visit.digest(packets), upload, reusedFrom: hit?.source };
 }

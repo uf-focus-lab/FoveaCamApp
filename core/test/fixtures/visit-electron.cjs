@@ -43,14 +43,11 @@ async function main() {
     ]);
     assert.match(line, /^pty \/dev\//);
     device = new Device(line.slice(4));
-    assert((await device.verifyVersion()).compatible);
+    assert.deepEqual(await device.verifyVersion(), { major: 3, minor: 4, patch: 0 });
 
     async function request(i) {
       const reply = await device.set(Protocol.Command.Visit, Uint8Array.of(9, 1).buffer);
-      assert.equal(reply.byteLength, 64);
-      const bytes = new Uint8Array(reply);
-      assert.equal(bytes[0], 9);
-      assert.equal(bytes[1], 1);
+      assert(Protocol.Visit.parseStatus(reply, 9).closed);
       assert.equal(context.getStore(), i);
       done++;
     }

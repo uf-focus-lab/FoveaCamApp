@@ -58,8 +58,8 @@ add_firmware_host(firmware_host_timing FOVEA_TRAJECTORY_TIMING)
 # firmware; the rest link only the shared library.
 file(GLOB TEST_SRCS ${PROJECT_HOME}/*.cpp)
 list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
-set(FIRMWARE_TESTS paired-commit-state paired-commit-boundary terminal-trajectory
-  rolling-trajectory trajectory-timing fw-trace)
+set(FIRMWARE_TESTS paired-commit-state paired-commit-boundary cubic-trajectory
+  terminal-trajectory rolling-trajectory trajectory-timing fw-trace)
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})

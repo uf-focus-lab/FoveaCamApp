@@ -89,7 +89,7 @@ inline Napi::Value parseStatus(Args a) {
   o.Set("accepted", s.accepted);
   o.Set("events", s.events);
   o.Set("nowUs", double(s.now));
-  o.Set("maxMarkers", L::MARKERS);
+  o.Set("maxMarkers", L::VISIT_MARKERS);
   o.Set("maxSamples", L::VISIT_SAMPLES);
   o.Set("maxDurationUs", L::VISIT_MAX_DURATION_US);
   o.Set("pose", pose(a.Env(), s));

@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// Licensed under the MIT license.
+#include <algorithm>
+#include <deque>
+
+#include <napi-helper.h>
+#include <opencv2/imgproc.hpp>
+
+#include "Brick.h"
+#include "Chain.h"
+#include "RasterBands.h"
+#include "RasterCadence.h"
+#include "RasterJoin.h"
+
+namespace Arv {
+namespace {
+
+class RasterStackStream : public FrameBrick<NoParams> {
+public:
+  RasterStackStream(Source source, std::string name,
+                    std::vector<uint64_t> intervals, std::vector<double> widths,
+                    bool ambient)
+      : FrameBrick(std::move(source), std::move(name), "raster-stack", {}),
+        cadence_(std::move(intervals), widths.back()),
+        widths_(std::move(widths)), ambient_(ambient),
+        minWidth_(*std::min_element(widths_.begin(), widths_.end())),
+        uniform_(*std::max_element(widths_.begin(), widths_.end()) ==
+                 minWidth_) {}
+
+  ~RasterStackStream() override {
+    interrupt();
+    shutdown();
+  }
+
+protected:
+  void stop() override {
+    FrameBrick::stop();
+    resetStack();
+    cadence_.reset();
+    background_.release();
+    scaled_.release();
+    corrected_.release();
+    pair_.release();
+    previous_.release();
+    shared_.release();
+  }
+
+  bool render(const NoParams &, const OwnedFrame &in,
+              BrickOutput &out) override {
+    if (in.mat.type() != CV_8UC4) return false;
+    const bool consecutive = cadence_.advance(in.deviceTimestamp, in.seq);
+    if (!consecutive || originX_ != in.originX || originY_ != in.originY ||
+        (!frames_.empty() && frames_.back().size() != in.mat.size()) ||
+        !bands_.fits(in.mat.size())) {
+      resetStack();
+    }
+    originX_ = in.originX;
+    originY_ = in.originY;
+
+    if (widths_.size() > 8) {
+      bands_.append(in.mat, cadence_.phase(), widths_, ambient_, buf_);
+    } else if (widths_.size() == 1) {
+      if (!ambient_) {
+        out.mat = in.mat;
+        return true;
+      }
+      enhanceSpatial(in.mat);
+    } else {
+      if (frames_.size() == widths_.size()) frames_.pop_front();
+      frames_.push_back(in.mat); // the tap owns a copy
+      const auto phase = cadence_.phase();
+      if (frames_.size() == widths_.size() &&
+          (uniform_ || phase < widths_.size()))
+        combine(phase);
+      else {
+        frames_.front().copyTo(buf_);
+        for (size_t i = 1; i < frames_.size(); ++i)
+          cv::max(buf_, frames_[i], buf_);
+        // Equal or nearly equal intervals can hide unequal exposure widths.
+        // Estimate local ambient from the stacked image in that case.
+        if (ambient_ && frames_.size() == widths_.size()) enhanceSpatial(buf_);
+      }
+    }
+    const int alpha[] = {3, 3};
+    cv::mixChannels(&in.mat, 1, &buf_, 1, alpha, 1);
+    out.mat = buf_;
+    return true;
+  }
+
+private:
+  void resetStack() {
+    frames_.clear();
+    bands_.reset();
+  }
+
+  void enhanceSpatial(const cv::Mat &image) {
+    // Bright features smaller than the opening survive subtraction.
+    cv::morphologyEx(image, background_, cv::MORPH_OPEN, kernel_);
+    cv::subtract(image, background_, buf_);
+  }
+
+  // Adjacent batches split the optical spot at a shutter boundary. Taking
+  // their maximum loses up to half the light. Add the two signal components
+  // before clipping, retaining one background in the unenhanced preview.
+  void combine(size_t phase) {
+    const auto count = widths_.size();
+    const auto width = [&](size_t i) {
+      return widths_[(phase + 1 + i) % count];
+    };
+    // For a shorter last batch, estimate ambient at the shortest exposure
+    // with fractional precision, then scale back before subtracting.
+    for (size_t i = 0; i < count; ++i) {
+      if (!uniform_)
+        frames_[i].convertTo(scaled_, CV_16U, 256 * minWidth_ / width(i));
+      const auto &sample = uniform_ ? frames_[i] : scaled_;
+      if (i == 0)
+        sample.copyTo(background_);
+      else
+        cv::min(background_, sample, background_);
+    }
+    // With only two exposures there is no third sample of the background
+    // at the seam. Remove the narrow shared ridge from the estimate.
+    if (count == 2)
+      cv::morphologyEx(background_, background_, cv::MORPH_OPEN, kernel_);
+
+    // The newest and oldest batches are also neighbors in the rolling
+    // window. Skip the physical flyback pair when the cadence identifies it.
+    const size_t first = phase < count ? count - 1 - phase : 0;
+    const bool includeWrap = phase == count && count > 2;
+    for (size_t i = 0; i < count + includeWrap; ++i) {
+      const size_t j = (first + i) % count;
+      if (!uniform_)
+        background_.convertTo(scaled_, CV_8U, width(j) / (256 * minWidth_));
+      cv::subtract(frames_[j], uniform_ ? background_ : scaled_, corrected_);
+      if (i > 0) {
+        if (ambient_) {
+          cv::add(previous_, corrected_, pair_);
+        } else {
+          // Preserve the brighter sample even when the tail exposure is
+          // shorter. Only the signal shared by the pair is added back.
+          cv::max(frames_[(j + count - 1) % count], frames_[j], pair_);
+          cv::min(previous_, corrected_, shared_);
+          cv::add(pair_, shared_, pair_);
+        }
+        RasterJoin::measure(previous_, 0, corrected_, 0)
+            .apply<uint8_t>(pair_, previous_, 0, corrected_, 0);
+        if (i == 1)
+          pair_.copyTo(buf_);
+        else
+          cv::max(buf_, pair_, buf_);
+      }
+      std::swap(previous_, corrected_);
+    }
+  }
+
+  RasterCadence cadence_;
+  RasterBands bands_;
+  const std::vector<double> widths_;
+  const bool ambient_;
+  const double minWidth_;
+  const bool uniform_;
+  const cv::Mat kernel_ = cv::getStructuringElement(cv::MORPH_RECT, {9, 9});
+  std::deque<cv::Mat> frames_;
+  cv::Mat background_, scaled_, corrected_, pair_, previous_, shared_;
+  uint32_t originX_ = 0, originY_ = 0;
+};
+
+} // namespace
+
+Brick::Ptr makeRasterStackBrick(const BrickAttach &a) {
+  const auto gaps = a.params.Get("intervalsNs");
+  const auto widths = a.params.Get("pulseWidthsUs");
+  if (!gaps.IsArray() || !widths.IsArray() ||
+      gaps.As<Napi::Array>().Length() == 0 ||
+      gaps.As<Napi::Array>().Length() > RasterCadence::capacity ||
+      gaps.As<Napi::Array>().Length() != widths.As<Napi::Array>().Length())
+    throw std::invalid_argument(
+        "raster-stack: expected 1–256 matching intervalsNs and pulseWidthsUs");
+  auto intervals = convert<std::vector<uint64_t>>(gaps);
+  auto exposureWidths = convert<std::vector<double>>(widths);
+  for (size_t i = 0; i < intervals.size(); ++i)
+    if (intervals[i] == 0 || intervals[i] > INT64_MAX ||
+        !std::isfinite(exposureWidths[i]) || exposureWidths[i] < 1 ||
+        exposureWidths[i] > intervals[i] / 1000.0)
+      throw std::invalid_argument(
+          "raster-stack: invalid interval or exposure width");
+  const auto ambientValue = a.params.Get("ambient");
+  const bool ambient =
+      ambientValue.IsUndefined() || convert<bool>(ambientValue);
+  auto stream = std::make_shared<RasterStackStream>(
+      a.input(0), a.id, std::move(intervals), std::move(exposureWidths),
+      ambient);
+  return std::make_shared<StreamBrick<RasterStackStream>>(
+      a.id, "raster-stack", std::vector<Brick::Input>{{a.inputs.at(0)}},
+      std::move(stream), a.spec);
+}
+
+} // namespace Arv

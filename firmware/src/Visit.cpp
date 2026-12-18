@@ -18,7 +18,7 @@ using Packet::Command::TrajectorySample;
 
 struct Bank {
   Begin spec{};
-  Mark markers[::Trajectory::MAX_MARKERS]{};
+  Mark markers[::Protocol::Limits::VISIT_MARKERS]{};
   uint32_t digest = DIGEST_SEED;
   uint16_t written = 0;
   uint8_t marked = 0;
@@ -27,8 +27,10 @@ struct Bank {
   uint32_t id() const { return spec.key.visit; }
   Timestamp end() const { return spec.start + spec.duration; }
   Timestamp shutterClose() const {
-    const auto &last = markers[spec.markers - 1];
-    return spec.start + last.offset + last.pulse;
+    Microseconds close = 0;
+    for (uint8_t i = 0; i < spec.markers; ++i)
+      close = std::max(close, markers[i].offset + markers[i].pulse);
+    return spec.start + close;
   }
   TrajectorySample *samples() const;
   const TrajectorySample *handoffSample(Timestamp at) const;
@@ -77,8 +79,9 @@ TrajectorySample *Bank::samples() const {
 }
 const TrajectorySample *Bank::handoffSample(Timestamp at) const {
   const auto &lastMarker = markers[spec.markers - 1];
-  if (at < shutterClose() &&
-      (shutterClose() - at > Protocol::Limits::MIRROR_LEAD_US ||
+  const auto close = shutterClose();
+  if (at < close &&
+      (close - at > Protocol::Limits::MIRROR_LEAD_US ||
        at < spec.start + lastMarker.offset +
                 std::max<uint16_t>(1000, spec.tolerance)))
     return nullptr;
@@ -173,7 +176,7 @@ Outcome begin(const Begin &b) {
   if (!b.key.run || !b.key.visit || !b.tolerance ||
       b.tolerance > Protocol::Limits::VISIT_MAX_TOLERANCE_US || b.count < 2 ||
       b.count > MAX_SAMPLES || !b.markers ||
-      b.markers > ::Trajectory::MAX_MARKERS || !b.duration ||
+      b.markers > ::Protocol::Limits::VISIT_MARKERS || !b.duration ||
       b.duration > MAX_DURATION)
     return REFUSE(Range, "Visit dimensions outside limits");
   const auto now = Global::time.now();
@@ -231,10 +234,12 @@ Outcome mark(Bank &b, const Mark &m) {
       (m.cameras & ~(CAM_L | CAM_R)) || !m.pulse || !m.offset ||
       m.offset >= b.spec.duration || m.pulse >= b.spec.duration - m.offset)
     return REFUSE(Range, "Invalid visit marker");
-  if (b.marked) {
-    const auto &prev = b.markers[b.marked - 1];
-    if (m.offset <= prev.offset + prev.pulse)
-      return REFUSE(Range, "Visit markers overlap");
+  if (b.marked && m.offset < b.markers[b.marked - 1].offset)
+    return REFUSE(Range, "Visit markers must be ordered by start time");
+  for (uint8_t i = 0; i < b.marked; ++i) {
+    const auto &prev = b.markers[i];
+    if ((prev.cameras & m.cameras) && m.offset <= prev.offset + prev.pulse)
+      return REFUSE(Range, "Visit markers overlap on the same camera");
   }
   b.markers[b.marked++] = m;
   return nullptr;
@@ -392,18 +397,30 @@ void drive(const Bank &b, Timestamp elapsed) {
 
 void fireMarker(const Bank &b, Timestamp elapsed) {
   if (run.stopping || run.fired == b.spec.markers) return;
-  const auto &m = b.markers[run.fired];
-  if (elapsed < m.offset) return;
-  const auto at = Global::time.now() - b.spec.start;
-  const auto deadline = run.fired + 1 < b.spec.markers
-                            ? b.markers[run.fired + 1].offset
-                            : b.spec.duration;
-  if (at - m.offset > b.spec.tolerance || at + m.pulse >= deadline)
-    return fault(LATE);
-  if (!::Capture::start(::Capture::Origin::VISIT, {b.id(), m.marker, 0},
-                        m.cameras, m.pulse))
-    return fault(BUSY);
-  ++run.fired;
+  const auto offset = b.markers[run.fired].offset;
+  if (elapsed < offset) return;
+
+  ::Capture::VisitTrigger group[2];
+  uint8_t count = 0;
+  auto latest = std::min(b.spec.duration, offset + b.spec.tolerance);
+  for (uint8_t i = run.fired; i < b.spec.markers && b.markers[i].offset == offset; ++i) {
+    const auto &m = b.markers[i];
+    // Intervening markers on the other eye do not constrain this pulse.
+    auto deadline = b.spec.duration;
+    for (uint8_t next = i + 1; next < b.spec.markers; ++next) {
+      if (b.markers[next].cameras & m.cameras) {
+        deadline = b.markers[next].offset;
+        break;
+      }
+    }
+    latest = std::min(latest, deadline - m.pulse - 1);
+    group[count++] = {{b.id(), m.marker, 0}, m.cameras, m.pulse};
+  }
+  switch (::Capture::startVisit(group, count, b.spec.start + latest)) {
+  case ::Capture::VisitStart::LATE: return fault(LATE);
+  case ::Capture::VisitStart::BUSY: return fault(BUSY);
+  case ::Capture::VisitStart::STARTED: run.fired += count; break;
+  }
 }
 
 void finish(const Bank &b) {

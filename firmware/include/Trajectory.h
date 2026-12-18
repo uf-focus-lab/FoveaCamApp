@@ -29,7 +29,7 @@ constexpr uint16_t MAX_SAMPLES =
     Protocol::Limits::TABLE_SAMPLES; // total across all tables
 constexpr uint16_t MAX_UNIFORM_SAMPLES =
     Protocol::Limits::UNIFORM_SAMPLES; // each of four fixed compact slots
-constexpr uint8_t MAX_MARKERS =
+constexpr uint16_t MAX_MARKERS =
     Protocol::Limits::MARKERS; // per table (marker 0..MAX_MARKERS-1)
 
 // Each returns nullptr on success, or a REJ reason (static storage).
@@ -43,6 +43,7 @@ Outcome mark(uint8_t id, uint8_t marker, Microseconds offset, uint8_t cameras,
 Outcome commit(uint8_t id);
 // tStart == 0 -> now. cycles == 0 -> forever. One running table per eye.
 Outcome start(uint8_t id, Timestamp tStart, uint32_t cycles);
+Outcome trim(uint8_t id, uint32_t cycle, int32_t delayNs);
 Outcome stop(uint8_t id);
 // Stops the table first if it is the running one. Deleting a free id is a
 // no-op success.
@@ -63,7 +64,7 @@ void tick();
 // Completion sink: sends one `SYN CMD_TRAJECTORY` TrajectoryFrame push.
 // Used by Capture.cpp for marker-originated captures and by tick() for BUSY /
 // ENDED. `status` is a Packet::Command::TrajectoryFrame::Status.
-void push(uint8_t id, uint8_t marker, uint32_t cycle, uint8_t status,
+void push(uint8_t id, uint16_t marker, uint32_t cycle, uint8_t status,
           const CaptureResult &result);
 
 } // namespace Trajectory

@@ -76,14 +76,15 @@ export type CompiledVoltageSample = VoltagePair & { tOffsetUs: number };
 export type PeriodicCompilation = {
     samples: CompiledVoltageSample[];
     metadata: {
-        authoring: 'fourier-v1' | 'ellipse-h1' | 'triangle-piecewise' | 'sawtooth-exact';
+        authoring: 'fourier-v1' | 'ellipse-h1' | 'triangle-piecewise' | 'sawtooth-exact' | 'zigzag-piecewise';
         sampleCount: number;
         periodUs: number;
         grid: 'uniform-rounded-us' | 'piecewise-us';
-        /** Maximum per-axis voltage interpolation error at quarter-segment probes.
-         * This is a numerical estimate, excluding DAC quantization and mirror dynamics. */
+        /** Maximum per-axis voltage fitting error at independent probes.
+         * This estimate excludes DAC quantization and mirror dynamics. */
         estimatedMaxErrorVolts: number;
         toleranceVolts: number;
+        exposedToleranceVolts?: number;
         saturated: boolean;
         maxRequestedVolts: number;
         voltageLimit: number | null;
@@ -138,6 +139,26 @@ export function compilePeriodic(o: PeriodicCompileOptions): PeriodicCompilation 
     };
     const knots = [...(o.knotsUs ?? []), ...(o.terminalOffset ? [P] : [])];
     if (knots.some(t => !Number.isSafeInteger(t) || t < 0 || t > P || (t === P && !o.terminalOffset))) throw new Error('Invalid periodic knot');
+    const segmentError = (a: CompiledVoltageSample, b: CompiledVoltageSample) => {
+        const duration = b.tOffsetUs - a.tOffsetUs;
+        if (duration <= 1) return 0;
+        let error = 0;
+        for (const f of [0.25, 0.5, 0.75]) {
+            const t = Math.round(a.tOffsetUs + f * duration);
+            if (t === a.tOffsetUs || t === b.tOffsetUs) continue;
+            const fraction = (t - a.tOffsetUs) / duration, truth = at(t);
+            for (const key of keys) for (const axis of ['x', 'y'] as const)
+                error = Math.max(error, Math.abs(truth[key][axis] - (a[key][axis] + fraction * (b[key][axis] - a[key][axis]))));
+        }
+        return error;
+    };
+    const result = (samples: CompiledVoltageSample[], error: number): PeriodicCompilation => ({ samples, metadata: {
+        authoring: o.authoring, sampleCount: samples.length, periodUs: P,
+        grid: knots.length ? 'piecewise-us' : 'uniform-rounded-us',
+        estimatedMaxErrorVolts: error, toleranceVolts: tolerance,
+        saturated, maxRequestedVolts, voltageLimit: o.voltageLimit ?? null,
+    } });
+
     let n = Math.min(max, P, min);
     for (;;) {
         const times = [...new Set(Array.from({ length: n }, (_, k) => Math.round(k * P / n)).concat(knots))].sort((a, b) => a - b);
@@ -147,30 +168,16 @@ export function compilePeriodic(o: PeriodicCompileOptions): PeriodicCompilation 
         }
         const samples = times.map(tOffsetUs => ({ tOffsetUs, ...at(tOffsetUs) }));
         let error = 0;
+        const wrap = { ...samples[0]!, tOffsetUs: P };
         for (let i = 0; i < samples.length - (o.terminalOffset ? 1 : 0); i++) {
-            const a = samples[i]!, b = samples[(i + 1) % samples.length]!;
-            const end = i + 1 === samples.length ? P : b.tOffsetUs;
-            // No integer-microsecond query can land inside a one-tick retrace.
-            // Its endpoint-to-endpoint command is preserved exactly.
-            if (end - a.tOffsetUs <= 1) continue;
-            for (const f of [0.25, 0.5, 0.75]) {
-                const t = Math.round(a.tOffsetUs + f * (end - a.tOffsetUs));
-                if (t === a.tOffsetUs || t === end) continue;
-                const fraction = (t - a.tOffsetUs) / (end - a.tOffsetUs), truth = at(t);
-                for (const key of keys) for (const axis of ['x', 'y'] as const)
-                    error = Math.max(error, Math.abs(truth[key][axis] - (a[key][axis] + fraction * (b[key][axis] - a[key][axis]))));
-            }
+            error = Math.max(error, segmentError(samples[i]!, samples[i + 1] ?? wrap));
         }
-        if (error <= tolerance) return { samples, metadata: {
-            authoring: o.authoring, sampleCount: samples.length, periodUs: P,
-            grid: knots.length ? 'piecewise-us' : 'uniform-rounded-us',
-            estimatedMaxErrorVolts: error, toleranceVolts: tolerance,
-            saturated, maxRequestedVolts, voltageLimit: o.voltageLimit ?? null,
-        } };
+        if (error <= tolerance) return result(samples, error);
         if (samples.length >= max || n >= P) throw new Error(`Periodic interpolation error ${error.toPrecision(3)} V exceeds ${tolerance} V at ${samples.length} samples`);
         const next = Math.min(max - knots.filter(t => !times.includes(t)).length, P, n * 2);
         // Leave room for mandatory nonuniform knots on the final refinement.
+        const previous = n;
         n = Math.min(next, max - knots.length);
-        if (n <= times.length - knots.length) throw new Error('Periodic sample budget exhausted before meeting voltage accuracy');
+        if (n <= previous) throw new Error('Periodic sample budget exhausted before meeting voltage accuracy');
     }
 }

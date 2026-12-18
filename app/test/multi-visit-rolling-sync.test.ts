@@ -237,3 +237,20 @@ it("holds the tour after a user stop until Play, even through edits and reconnec
   expect(requests[1]).toMatchObject({ name: "startRolling" });
   expect(requests[1].targets[0].label).toBe("Edited while stopped");
 });
+
+it("adopts a server-resolved auto eye and acknowledges the normalized roster without echoing an edit", async () => {
+  const { telemetry, targets, requests, pending } = setup();
+  Object.assign(targets.value[0], { eyes: "L", autoEye: true });
+  await nextTick();
+  expect(requests).toHaveLength(1);
+  requests[0].resolve({ ok: true, monoAssignments: { [targets.value[0].id]: "R" } });
+  await nextTick();
+  await nextTick();
+  expect(targets.value[0].eyes).toBe("R");
+  expect(pending(targets.value[0])).toBe(true);
+  telemetry.rolling = status(requests[0].targets.map(target => target.id === targets.value[0].id
+    ? { ...target, eyes: "R" } : target), 2);
+  await nextTick();
+  expect(pending(targets.value[0])).toBe(false);
+  expect(requests).toHaveLength(1);
+});

@@ -12,7 +12,8 @@ import {
 } from "@lib/chip-grid-field-clock";
 import { chipGridSourceCellFootprint, polygonArea, clipChipGridFootprint } from '@lib/chip-grid-geometry';
 import type { RingImage } from './ring-kernel';
-import type { RasterRange } from "./pixel-raster.js";
+import { reducePixelRaster, type RasterRange } from "./pixel-raster.js";
+import { createAlternatingReader, type AlternatingStamp } from "@lib/chip-grid-alternating";
 
 const { maxChannelRaster, linearRasterEvidence: scanRaster, sampleLinearRidge: sampleRidge } = nativeVision;
 
@@ -41,11 +42,12 @@ type LinearTrace = {
 };
 
 function readRaster(img: RingImage, scratch?: Uint8Array): PixelRaster {
+  const floor = img.contrastFloor ?? 0;
   const scale = Math.max(1, Math.max(img.width, img.height) / MAX_RASTER_SIDE);
   const w = Math.floor(img.width / scale), h = Math.floor(img.height / scale);
   let pixels: Uint8Array;
   let low = 255, high = 0;
-  if (scale === 1 && img.channels === 1) {
+  if (scale === 1 && img.channels === 1 && floor === 0) {
     pixels = img.data;
     if (img.range) return { pixels, ...img.range, w, h, scale };
     for (let i = 0; i < w * h; i++) {
@@ -58,12 +60,12 @@ function readRaster(img: RingImage, scratch?: Uint8Array): PixelRaster {
     const data = img.data, channels = img.channels;
     if (typeof maxChannelRaster === 'function' && scale === 1 &&
         (channels === 3 || channels === 4) && pixels.length && data.length >= pixels.length * channels) {
-      const range = maxChannelRaster(data, channels, pixels);
+      const range = maxChannelRaster(data, channels, pixels, floor);
       return { pixels, low: range.low, high: range.high, w, h, scale };
     }
     if (scale === 1 && channels >= 3) {
       for (let i = 0, p = 0; i < pixels.length; i++, p += channels) {
-        const v = Math.max(data[p], data[p + 1], data[p + 2]);
+        const v = Math.max(0, Math.max(data[p], data[p + 1], data[p + 2]) - floor);
         pixels[i] = v;
         if (v < low) low = v;
         if (v > high) high = v;
@@ -73,7 +75,8 @@ function readRaster(img: RingImage, scratch?: Uint8Array): PixelRaster {
         const row = Math.floor(y * scale) * img.width * channels;
         for (let x = 0; x < w; x++) {
           const p = row + Math.floor(x * scale) * channels;
-          const v = channels >= 3 ? Math.max(data[p], data[p + 1], data[p + 2]) : data[p];
+          const raw = channels >= 3 ? Math.max(data[p], data[p + 1], data[p + 2]) : data[p];
+          const v = Math.max(0, raw - floor);
           pixels[y * w + x] = v;
           if (v < low) low = v;
           if (v > high) high = v;
@@ -191,7 +194,16 @@ export function createLinearGridReader(algorithm: LinearDecoderAlgorithm = "adap
   let layout: PreparedLayout | undefined;
   let scratch: Uint8Array | undefined;
   const fitScratch: FitScratch = {};
+  const alternating = createAlternatingReader();
   return {
+    // Raw exposure input. Mirror the ordered worker's max-channel ingress for offline RGBA.
+    readAlternating(img: RingImage, stamp: AlternatingStamp): ChipGridReadout {
+      const { width, height, channels, data } = img;
+      if (channels === 1) return alternating(data, width, height, stamp, img.range?.high);
+      if (scratch?.length !== width * height) scratch = new Uint8Array(width * height);
+      const range = reducePixelRaster(data, channels, scratch);
+      return alternating(scratch, width, height, stamp, range.high);
+    },
     read(img: RingImage, axis?: LinearGridAxis): ChipGridReadout {
       const raster = readRaster(img, scratch);
       scratch = raster.pixels === img.data ? undefined : raster.pixels;

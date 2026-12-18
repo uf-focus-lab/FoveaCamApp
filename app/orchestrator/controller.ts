@@ -44,6 +44,7 @@ export const TRAJECTORY_CHUNK_SAMPLES = Protocol.Limits.CHUNK_SAMPLES;
 export const TRAJECTORY_MAX_TABLES = Protocol.Limits.TABLES;
 export const TRAJECTORY_MAX_SAMPLES = Protocol.Limits.TABLE_SAMPLES;
 export const TRAJECTORY_MAX_UNIFORM_SAMPLES = Protocol.Limits.UNIFORM_SAMPLES;
+export const TRAJECTORY_MAX_CUBIC_SAMPLES = Protocol.Limits.CUBIC_SAMPLES;
 export const TRAJECTORY_UNIFORM_CHUNK_SAMPLES = Protocol.Limits.UNIFORM_CHUNK_SAMPLES;
 export const TRAJECTORY_MAX_MARKERS = Protocol.Limits.MARKERS;
 const LEASE_INTERVAL_MS = Protocol.Limits.LEASE_US / 4000;
@@ -154,8 +155,8 @@ export class StreamUpdateGate {
   }
 }
 
-/** One sample of an uploaded trajectory: the mirror target `tOffsetUs` into
- *  the period (volts, like every Pos surface). */
+/** One trajectory record. Positions are in volts. See `TrajectorySpec.cubic`
+ *  for the control-point layout. */
 export interface TrajectorySample {
   tOffsetUs: number;
   left: Pos;
@@ -174,7 +175,8 @@ export interface TrajectoryMarker {
 export interface TrajectorySpec {
   /** Strictly increasing offsets. Timestamped tables may end with a one-sided
    * terminal sample at periodUs (firmware >=2.5), starting from phase zero;
-   * all other offsets lie in [0, periodUs). Uniform tables exclude periodUs. */
+   * all other offsets lie in [0, periodUs). Uniform tables exclude periodUs.
+   * Cubic tables repeat each interior segment boundary. */
   samples: TrajectorySample[];
   periodUs: number;
   /** Up to TRAJECTORY_MAX_MARKERS. */
@@ -183,7 +185,11 @@ export interface TrajectorySpec {
   step?: boolean;
   /** Compact per-eye rounded uniform grid; requires firmware >= 2.4.0. */
   uniform?: boolean;
-  /** Independent eye lane; requires firmware >= 2.3.0. Omit both for synced. */
+  /** Timestamped cubic Bézier segments for the selected eye. Each consecutive
+   *  pair is {startUs, P0, P1}, {endUs, P2, P3}, in `tOffsetUs`, `left`, and
+   *  `right` field order regardless of eye. Covers [0, periodUs] continuously. */
+  cubic?: boolean;
+  /** Independent eye lane. Select exactly one. */
   leftOnly?: boolean;
   rightOnly?: boolean;
 }
@@ -207,6 +213,7 @@ export interface TrajectoryFrameOutcome {
 /** An uploaded (committed) MCU trajectory table. */
 export interface TrajectoryHandle {
   readonly id: number;
+  trim?(cycle: number, delayNs: number): Promise<void>;
   /** START at host-steady `atHostNs` (default: now) for `cycles` (default 0 =
    *  forever). The mirror pre-positions at phase 0 until then. */
   start(atHostNs?: bigint, cycles?: number): Promise<void>;
@@ -227,6 +234,31 @@ export class TrajectoryCapacityError extends Error {
   }
 }
 
+function validateCubicSegments(samples: TrajectorySample[], periodUs: number): void {
+  if (samples.length > TRAJECTORY_MAX_CUBIC_SAMPLES)
+    throw new Error(`Cubic trajectory holds at most ${TRAJECTORY_MAX_CUBIC_SAMPLES} records per eye`);
+  if (samples.length < 2 || samples.length % 2 !== 0)
+    throw new Error("Cubic trajectory requires pairs of records");
+  if (samples[0].tOffsetUs !== 0 || samples[samples.length - 1].tOffsetUs !== periodUs)
+    throw new Error("Cubic trajectory must span phase zero to periodUs");
+  for (let i = 0; i < samples.length; i += 2) {
+    const start = samples[i];
+    const end = samples[i + 1];
+    const next = samples[(i + 2) % samples.length];
+    if (!Number.isInteger(start.tOffsetUs) || !Number.isInteger(end.tOffsetUs) ||
+        start.tOffsetUs < 0 || end.tOffsetUs > periodUs || start.tOffsetUs >= end.tOffsetUs)
+      throw new Error(`Cubic segment ${i / 2}: expected a positive integer duration within the period`);
+    if (i + 2 < samples.length && end.tOffsetUs !== next.tOffsetUs)
+      throw new Error(`Cubic segment ${i / 2}: segment times must be contiguous`);
+    if (![start.left, start.right, end.left, end.right].every(
+      p => Number.isFinite(p.x) && Number.isFinite(p.y),
+    ))
+      throw new Error(`Cubic segment ${i / 2}: control points must be finite`);
+    if (!samePos(end.right, next.left))
+      throw new Error(`Cubic segment ${i / 2}: endpoint must match the following start, including wrap`);
+  }
+}
+
 /** Host-side validation of a trajectory spec against the firmware limits —
  *  throws a descriptive Error, so a bad spec never reaches the wire. */
 export function validateTrajectorySpec(spec: TrajectorySpec): void {
@@ -240,11 +272,14 @@ export function validateTrajectorySpec(spec: TrajectorySpec): void {
     throw new Error(
       `a trajectory holds at most ${TRAJECTORY_MAX_SAMPLES} samples`,
     );
+  if (spec.cubic && (spec.uniform || spec.step))
+    throw new Error("Cubic trajectories require timestamped, non-step playback");
   if (spec.uniform) {
     if (samples.length > TRAJECTORY_MAX_UNIFORM_SAMPLES) throw new Error("Uniform trajectory holds at most 2048 samples per eye");
     if (periodUs < samples.length) throw new Error("Uniform grid timestamps must be unique (period >= count)");
   }
-  samples.forEach((s, i) => {
+  if (spec.cubic) validateCubicSegments(samples, periodUs);
+  else samples.forEach((s, i) => {
     if (spec.uniform && s.tOffsetUs !== Math.round(i * periodUs / samples.length))
       throw new Error(`sample ${i}: uniform tOffsetUs must equal round(index * periodUs / count)`);
     if (
@@ -872,6 +907,7 @@ export class Controller {
         sample_count: spec.samples.length,
         period: spec.periodUs,
         step: spec.step ?? false,
+        ...(spec.cubic ? { cubic: true } : {}),
         ...(spec.leftOnly ? {left_only: true} : {}),
         ...(spec.rightOnly ? {right_only: true} : {}),
       });
@@ -919,8 +955,8 @@ export class Controller {
    * TRAJECTORY_UPLOAD_WINDOW deep). Positions are volts, converted with the
    * same `channels()` math as streams. The returned handle STARTs/STOPs the
    * MCU-side playback; its `onFrame` is fed by the per-marker SYN pushes.
-   * Steady state: zero host→MCU bytes, one push per marker firing. Requires
-   * firmware >= 2.2.0. A failed upload DELETEs the partial table.
+   * Steady state: zero host→MCU trajectory bytes, one push per marker firing.
+   * A failed upload DELETEs the partial table.
    */
   async uploadTrajectory(spec: TrajectorySpec): Promise<TrajectoryHandle> {
     if (!this.device.connected) throw new Error("Controller not connected");
@@ -974,6 +1010,13 @@ export class Controller {
           });
         });
       },
+      trim: (cycle, delayNs) => serialize(async () => {
+        live("trim");
+        if (!spec.cubic || !Number.isInteger(cycle) || cycle < 0 || cycle > 0xffffffff ||
+            !Number.isInteger(delayNs) || Math.abs(delayNs) > Protocol.Limits.TRIM_MAX_NS)
+          throw new RangeError("Invalid raster timing correction");
+        await this.set(Protocol.Command.Trajectory, { op: "TRIM", id, cycle, delay_ns: delayNs });
+      }),
       stop: async () => {
         live("stop");
         return serialize(async () => {

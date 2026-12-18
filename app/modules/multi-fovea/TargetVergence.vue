@@ -13,13 +13,11 @@ const props = defineProps<{
 const expanded = ref(true);
 const bodyId = useId();
 const settingsId = useId();
-const stereo = computed(() => props.target.enabled && props.target.eyes === "stereo");
 const manualDisabled = computed(() => !props.target.enabled || !!props.target.autoVergence);
 const autoBlocked = computed(() => {
-  if (!stereo.value) return "Auto vergence requires an enabled stereo target";
-  const { program } = props.target;
-  if (program.kind === "object" && (program.rightExposureUs ?? program.exposureUs) !== program.exposureUs)
-    return "Auto vergence requires equal left and right exposures";
+  if (!props.target.enabled) return "Enable the target to use auto vergence";
+  if (props.target.program.kind !== "object" && props.target.eyes !== "stereo")
+    return "Scan auto vergence requires stereo";
 });
 const fields = [
   { key: "response", label: "Response", min: 0.05, max: 1, step: 0.05, digits: 2 },
@@ -43,7 +41,7 @@ function setParameter(key: keyof VergenceSettings, value: number) {
           :title="!target.autoVergence ? autoBlocked : undefined" @update:model-value="target.autoVergence = $event" />
       </label>
       <UiButton icon="sliders" variant="quiet" aria-label="Auto vergence settings" title="Auto vergence settings"
-        :disabled="!stereo" :popovertarget="settingsId" />
+        :disabled="!!autoBlocked" :popovertarget="settingsId" />
     </div>
     <div v-show="expanded" :id="bodyId" class="body">
       <div class="row">
@@ -56,7 +54,7 @@ function setParameter(key: keyof VergenceSettings, value: number) {
         <UiNumberField v-if="target.distanceMm !== null" v-model="target.distanceMm" label="Distance"
           :min="1" :max="1000000" :digits="0" :step="100" unit="mm" :disabled="manualDisabled" />
       </div>
-      <div v-if="stereo && target.autoVergence" class="row status" :title="reason">
+      <div v-if="target.enabled && target.autoVergence" class="row status" :title="reason">
         <span>{{ status }}</span>
         <span v-if="distanceMm != null">{{ (distanceMm / 1000).toFixed(2) }} m</span>
       </div>

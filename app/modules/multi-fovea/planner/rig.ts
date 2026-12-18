@@ -1,23 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 
-import { BASELINE_LPF_HZ } from "@lib/controller-codec";
+import { mirrorMotionLimits, type calibratedMirrorTiming } from "@lib/mirror-timing";
 import type { VisitRig } from "./loop";
 import { ROLLING_LIMITS } from "./defaults";
 import { programTiming } from "./schedule";
 import type { TargetDefinition } from "./targets";
 
-export function calibratedMirrorTiming(controller: string | undefined, lpfHz: number, left: string, right: string) {
-  if (controller === "19160280" && lpfHz === 120 && left === "24044020" && right === "24155467") {
-    // 2026-12-15 pulsed LED midpoint test and measured reversal fits. The worst of
-    // the four speed/turn-acceleration ratios (~2.87 ms) estimates ring pre-roll.
-    const responseDelayUs = 5_350;
-    return { triggerDelayUs: responseDelayUs, responseDelayUs, kinetics: { ringLeadUs: 3_000 } };
-  }
-}
-
-export function expectedMirrorTiming(controller: string | undefined, leases: Record<Eye, { camera: { serial: string } }>) {
-  return calibratedMirrorTiming(controller, BASELINE_LPF_HZ, leases.L.camera.serial, leases.R.camera.serial);
-}
+export { calibratedMirrorTiming, expectedMirrorTiming } from "@lib/mirror-timing";
 
 export function minimumTrackAgeMs(program: TargetDefinition["program"],
                                  { triggerDelayUs, kinetics, responseDelayUs = 0 }:
@@ -44,8 +33,7 @@ export function calibratedMotion(A2V: VisitRig["motion"]["A2V"], baselineMm: num
   // The 120 Hz Duo filter conditions the continuous command. A 50 Hz ring
   // with a 0.84° radius needs about 5 V/ms at neutral and 6–7 V/ms near the
   // edge with the measured steering calibration.
-  const maxSlewVoltsPerMs = timing ? 8 : 1.5;
-  const transferRampUs = timing ? 3_000 : undefined;
+  const { maxSlewVoltsPerMs, transferRampUs } = mirrorMotionLimits(timing);
   return { baselineMm, shiftRad: 0, A2V, voltageLimit, maxSlewVoltsPerMs, transferRampUs,
     maxSamples: 2048, toleranceVolts: 0.003 };
 }

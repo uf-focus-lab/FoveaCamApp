@@ -571,6 +571,8 @@ inline const char *trajectoryOpName(uint8_t op) {
     return "MARK";
   case TrajectoryOp::COMMIT:
     return "COMMIT";
+  case TrajectoryOp::TRIM:
+    return "TRIM";
   case TrajectoryOp::START:
     return "START";
   case TrajectoryOp::STOP:
@@ -583,8 +585,8 @@ inline const char *trajectoryOpName(uint8_t op) {
 }
 
 inline uint8_t parseTrajectoryOp(Napi::Env env, const std::string &name) {
-  for (uint8_t op = TrajectoryOp::BEGIN; op <= TrajectoryOp::DATA_UNIFORM; op++)
-    if (name == trajectoryOpName(op))
+  for (uint8_t op = TrajectoryOp::BEGIN; op <= TrajectoryOp::TRIM; op++)
+    if (const auto *label = trajectoryOpName(op); label && name == label)
       return op;
   throw JS::TypeError(env, "Unknown trajectory op: " + name);
 }
@@ -596,7 +598,7 @@ template <typename T> inline void appendBytes(std::vector<uint8_t> &out,
 }
 
 // CMD_TRAJECTORY SET: op-tagged, variable size (see Packet.h). Encodes
-//   {op:"BEGIN", id, sample_count, period, step?}
+//   {op:"BEGIN", id, sample_count, period, step?, cubic?, left_only?, right_only?}
 //   {op:"DATA", id, first_index, samples:[{t_offset, left, right}]}  (<= 12)
 //   {op:"MARK", id, marker, t_offset, cameras?, pulse}  (no cameras = clear)
 //   {op:"START", id, t_start? (BigInt MCU µs, 0n = now), cycles? (0 = forever)}
@@ -630,11 +632,20 @@ static FN(TrajectoryPacket) {
         uint8_t flags = readField<uint8_t>(obj, "flags", uint8_t(0));
         if (readField<bool>(obj, "step", false))
           flags |= C::Trajectory::STEP;
+        if (readField<bool>(obj, "cubic", false))
+          flags |= C::Trajectory::CUBIC;
         if (readField<bool>(obj, "left_only", false)) flags |= C::Trajectory::LEFT_ONLY;
         if (readField<bool>(obj, "right_only", false)) flags |= C::Trajectory::RIGHT_ONLY;
         const auto eye = flags & (C::Trajectory::LEFT_ONLY | C::Trajectory::RIGHT_ONLY);
         if (eye != C::Trajectory::LEFT_ONLY && eye != C::Trajectory::RIGHT_ONLY)
           throw JS::TypeError(env, "Choose exactly one trajectory eye");
+        if (flags & C::Trajectory::CUBIC) {
+          if (op != TrajectoryOp::BEGIN || (flags & C::Trajectory::STEP))
+            throw JS::TypeError(env, "Cubic trajectories require timestamped, non-step playback");
+          if (b.sample_count < 2 || b.sample_count % 2 ||
+              b.sample_count > ::Protocol::Limits::CUBIC_SAMPLES || !b.period)
+            throw JS::TypeError(env, "Invalid cubic trajectory record count or period");
+        }
         b.flags = flags;
         appendBytes(bytes, b);
         break;
@@ -683,6 +694,15 @@ static FN(TrajectoryPacket) {
         appendBytes(bytes, m);
         break;
       }
+      case TrajectoryOp::TRIM: {
+        C::TrajectoryTrim tr{};
+        tr.op = op;
+        tr.id = id;
+        tr.cycle = readField<uint32_t>(obj, "cycle");
+        tr.delay_ns = readField<int32_t>(obj, "delay_ns");
+        appendBytes(bytes, tr);
+        break;
+      }
       case TrajectoryOp::START: {
         C::TrajectoryStart st{};
         st.op = op;
@@ -726,6 +746,8 @@ static FN(TrajectoryPacket) {
     object.Set("right_only", Napi::Boolean::New(env, b.flags & C::Trajectory::RIGHT_ONLY));
     object.Set("step",
                Napi::Boolean::New(env, b.flags & C::Trajectory::STEP));
+    object.Set("cubic",
+               Napi::Boolean::New(env, b.flags & C::Trajectory::CUBIC));
     break;
   }
   case TrajectoryOp::DATA:
@@ -768,6 +790,13 @@ static FN(TrajectoryPacket) {
     object.Set("t_offset", Number::New(env, m.t_offset));
     object.Set("cameras", cameraMaskToArray(env, m.cameras));
     object.Set("pulse", Number::New(env, m.pulse));
+    break;
+  }
+  case TrajectoryOp::TRIM: {
+    C::TrajectoryTrim tr;
+    read(tr);
+    object.Set("cycle", Number::New(env, tr.cycle));
+    object.Set("delay_ns", Number::New(env, tr.delay_ns));
     break;
   }
   case TrajectoryOp::START: {
@@ -2731,7 +2760,12 @@ void exportControllerModule(Napi::Env env, Napi::Object &exports) {
   limits.Set("TABLES", ::Protocol::Limits::TABLES);
   limits.Set("TABLE_SAMPLES", ::Protocol::Limits::TABLE_SAMPLES);
   limits.Set("UNIFORM_SAMPLES", ::Protocol::Limits::UNIFORM_SAMPLES);
+  limits.Set("CUBIC_SAMPLES", ::Protocol::Limits::CUBIC_SAMPLES);
   limits.Set("MARKERS", ::Protocol::Limits::MARKERS);
+  limits.Set("TRIM_MAX_NS", ::Protocol::Limits::TRIM_MAX_NS);
+  limits.Set("TRIM_MIN_PERIOD_US", ::Protocol::Limits::TRIM_MIN_PERIOD_US);
+  limits.Set("TRIM_SPAN_US", ::Protocol::Limits::TRIM_SPAN_US);
+  limits.Set("TRIM_CLEAR_US", ::Protocol::Limits::TRIM_CLEAR_US);
   limits.Set("CHUNK_SAMPLES", ::Protocol::Limits::CHUNK_SAMPLES);
   limits.Set("UNIFORM_CHUNK_SAMPLES", ::Protocol::Limits::UNIFORM_CHUNK_SAMPLES);
   limits.Set("VISIT_SAMPLES", ::Protocol::Limits::VISIT_SAMPLES);

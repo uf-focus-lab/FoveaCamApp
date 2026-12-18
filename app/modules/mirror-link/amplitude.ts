@@ -41,3 +41,10 @@ export function verticalScanFov(focalY: number, sensorHeight: number): number | 
   if (![focalY, sensorHeight].every(v => Number.isFinite(v) && v > 0)) return null;
   return 2 * Math.atan(sensorHeight / (2 * focalY));
 }
+
+
+/** Half of 80% of the intrinsic angular span, in degrees. */
+export function defaultZigzagAmplitude(fovRad: number): number | null {
+  if (!Number.isFinite(fovRad) || fovRad <= 0 || fovRad > Math.PI) return null;
+  return 0.4 * fovRad * 180 / Math.PI;
+}

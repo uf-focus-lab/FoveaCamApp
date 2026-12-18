@@ -276,7 +276,7 @@ Sequence capture(Wire &wire, uint8_t cameras, uint32_t pulse,
 
 void wireChecks(Sim &sim, Wire &wire) {
   const auto version = get<Sys::Version>(wire, SYS_VERSION);
-  CHECK(version.major == 3 && version.minor == 0 && version.patch == 1,
+  CHECK(version.major == 3 && version.minor == 4 && version.patch == 0,
         "exact v3 handshake");
   CHECK(get<Cfg::Bias>(wire, CFG_BIAS).voltage == Limits::NEUTRAL_BIAS,
         "safe boot bias");

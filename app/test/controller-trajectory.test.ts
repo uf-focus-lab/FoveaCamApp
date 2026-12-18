@@ -231,12 +231,12 @@ describe("v2.2.0 pure helpers", () => {
     expect(() =>
       validateTrajectorySpec({
         ...spec(2, 100),
-        markers: Array.from({ length: 9 }, () => ({
+        markers: Array.from({ length: 257 }, () => ({
           tOffsetUs: 1,
           pulseUs: 1,
         })),
       }),
-    ).toThrow(/at most 8 markers/);
+    ).toThrow(/at most 256 markers/);
     expect(() =>
       validateTrajectorySpec({
         ...spec(2, 100),
@@ -662,5 +662,62 @@ describe("one-sided terminal trajectory endpoints (2.5)", () => {
     expect(data.samples.map((s:any)=>s.t_offset)).toEqual([0,101]);
     expect(mockCalls.find(c=>c.arg.op==="MARK")!.arg.t_offset).toBe(100);
     await h.dispose();
+  });
+});
+
+describe("cubic Bézier trajectories", () => {
+  const cubic = (segments = 2): TrajectorySpec => ({
+    cubic: true,
+    rightOnly: true,
+    periodUs: 100 * segments,
+    samples: Array.from({ length: segments }, (_, i) => [
+      { tOffsetUs: 100 * i, left: { x: i, y: 0 }, right: { x: i, y: 10 } },
+      { tOffsetUs: 100 * (i + 1), left: { x: i, y: 20 }, right: { x: (i + 1) % segments, y: 0 } },
+    ]).flat(),
+    markers: [{ tOffsetUs: 50, pulseUs: 20, cameras: ["R"] }],
+  });
+
+  it("validates positive contiguous segments, control points and periodic closure", () => {
+    expect(() => validateTrajectorySpec(cubic())).not.toThrow();
+    expect(() => validateTrajectorySpec(cubic(1024))).not.toThrow();
+    expect(() => validateTrajectorySpec(cubic(1025))).toThrow(/2048/);
+    expect(() => validateTrajectorySpec({ ...cubic(), step: true })).toThrow(/non-step/);
+    expect(() => validateTrajectorySpec({ ...cubic(), uniform: true })).toThrow(/timestamped/);
+    const odd = cubic(); odd.samples.pop();
+    expect(() => validateTrajectorySpec(odd)).toThrow(/pairs/);
+    const open = cubic(); open.samples[3].right.x = 3;
+    expect(() => validateTrajectorySpec(open)).toThrow(/wrap/);
+    const jump = cubic(); jump.samples[1].right.y = 3;
+    expect(() => validateTrajectorySpec(jump)).toThrow(/match/);
+    const gap = cubic(); gap.samples[2].tOffsetUs++;
+    expect(() => validateTrajectorySpec(gap)).toThrow(/contiguous/);
+    const zero = cubic(); zero.samples[1].tOffsetUs = 0;
+    expect(() => validateTrajectorySpec(zero)).toThrow(/positive/);
+    const short = cubic(); short.samples[3].tOffsetUs--;
+    expect(() => validateTrajectorySpec(short)).toThrow(/periodUs/);
+    const invalid = cubic(); invalid.samples[1].left.y = NaN;
+    expect(() => validateTrajectorySpec(invalid)).toThrow(/finite/);
+  });
+
+  it.each(["leftOnly", "rightOnly"] as const)("uploads both controls in each DATA record for %s", async eye => {
+    const ctrl = await makeController({ major: 3, minor: 2, patch: 0 });
+    try {
+      const table = { ...cubic(7), leftOnly: eye === "leftOnly", rightOnly: eye === "rightOnly" };
+      const handle = await ctrl.uploadTrajectory(table);
+      expect(trajectoryOps()).toEqual(["BEGIN", "DATA", "DATA", "MARK", "COMMIT"]);
+      const begin = mockCalls.find(c => c.arg.op === "BEGIN")!.arg;
+      expect(begin).toMatchObject({ cubic: true, sample_count: 14, period: 700, step: false,
+        ...(eye === "leftOnly" ? { left_only: true } : { right_only: true }) });
+      const data = mockCalls.filter(c => c.arg.op === "DATA");
+      expect(data.map(({ arg }) => [arg.first_index, arg.samples.length])).toEqual([[0, 12], [12, 2]]);
+      expect(data.flatMap(c => c.arg.samples)).toEqual(table.samples.map(s => ({
+        t_offset: s.tOffsetUs,
+        left: channels(s.left, BIAS, DV),
+        right: channels(s.right, BIAS, DV),
+      })));
+      await handle.dispose();
+    } finally {
+      ctrl.release();
+    }
   });
 });

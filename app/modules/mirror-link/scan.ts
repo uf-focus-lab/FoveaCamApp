@@ -21,14 +21,14 @@ import { MIN_PERIODIC_SAMPLES, validateFourierScan } from "./periodic";
 export const SCAN_HZ_RANGE = { min: 1, max: 1e6 / MIN_PERIODIC_SAMPLES } as const;
 export const SCAN_HZ_DIGITS = 2;
 
-/** Every scan pattern family, in the pane's order. */
+/** Selectable scan patterns, in pane order. */
 export const SCAN_MODES: readonly ScanMode[] = [
   "ellipse",
-  "triangle",
+  "zigzag",
   "sawtooth",
 ];
 
-/** Whether `m` names a scan pattern family. */
+/** Whether `m` names a selectable scan pattern. */
 export const isScanMode = (m: unknown): m is ScanMode =>
   (SCAN_MODES as readonly unknown[]).includes(m);
 
@@ -588,18 +588,30 @@ export function normalizeScanHz(value: unknown, range: { min: number; max: numbe
   return Math.round((bounded + bounded * Number.EPSILON) * scale) / scale;
 }
 
+export const ZIGZAG_PERIOD_US_RANGE = { min: 10_000, max: 2_000_000 } as const;
+export const ZIGZAG_ROWS_RANGE = { min: 1, max: 256 } as const;
+
+export const ZIGZAG_MAX_BATCHES = ZIGZAG_ROWS_RANGE.max;
+
 export const SCAN_PROFILE_KEYS = [
   "scan_fourier", "scan_mode", "scan_hz", "scan_phase", "scan_axis_deg", "scan_amp", "scan_ratio",
   "scan_invert", "scan_exposure_delay_us", "scan_window", "tri_window_rise",
   "tri_window_fall", "tri_window_sync", "tri_exposure_delay_us", "tri_rise_share", "tri_trigger_rise", "tri_trigger_fall", "saw_window",
+  "zigzag_period_us", "zigzag_row_duration_us", "zigzag_row_blank_us", "zigzag_flyback_blank_us",
+  "zigzag_batch_rows", "zigzag_ambient", "zigzag_rows", "zigzag_amp_x", "zigzag_amp_y",
+  "zigzag_row_phase", "zigzag_phase", "snake_control_delay_us", "saw_control_delay_us", "alternating",
 ] as const;
 
 /** Normalize an entire profile at the boundary; window arrays are always copied. */
 export function normalizeScanProfile(value: unknown, fallback: ScanProfile): ScanProfile {
-  const p = value && typeof value === "object" ? value as Partial<ScanProfile> : {};
+  const p = value && typeof value === "object" ? value as Partial<ScanProfile> & { zigzag_blank_us?: unknown } : {};
   const finite = (v: unknown, d: number) => typeof v === "number" && Number.isFinite(v) ? v : d;
   const window = (v: unknown, d: ScanWindow): ScanWindow =>
     clampWindow(Array.isArray(v) && v.length === 2 ? v as ScanWindow : d);
+  const controlDelay = (value: number | null | undefined, existing: number | null | undefined) => {
+    const delay = value === undefined ? existing : value;
+    return delay == null ? null : normalizeExposureDelayUs(delay);
+  };
   const offsets = p.tri_exposure_delay_us ?? fallback.tri_exposure_delay_us ?? [0, 0];
   const riseOffset = normalizeExposureDelayUs(Array.isArray(offsets) ? offsets[0] : 0);
   const sync = typeof p.tri_window_sync === 'boolean' ? p.tri_window_sync : fallback.tri_window_sync;
@@ -610,9 +622,45 @@ export function normalizeScanProfile(value: unknown, fallback: ScanProfile): Sca
   if (!triggerRise && !triggerFall) { triggerRise = riseUs > 0; triggerFall = !triggerRise; }
   const fourier = p.scan_fourier === undefined ? fallback.scan_fourier : p.scan_fourier;
   if (fourier != null) validateFourierScan(fourier);
+  const boundedInt = (value: number, min: number, max: number) =>
+    Math.min(max, Math.max(min, Math.round(value)));
+  const rows = boundedInt(finite(p.zigzag_rows, fallback.zigzag_rows), ZIGZAG_ROWS_RANGE.min, ZIGZAG_ROWS_RANGE.max);
+  const rowPhase = Math.round(finite(p.zigzag_row_phase, fallback.zigzag_row_phase));
+  const hasExplicitTiming = [p.zigzag_row_duration_us, p.zigzag_row_blank_us, p.zigzag_flyback_blank_us]
+    .some(value => typeof value === "number" && Number.isFinite(value));
+  let rowDuration = fallback.zigzag_row_duration_us;
+  let rowBlank = fallback.zigzag_row_blank_us;
+  let flybackBlank = fallback.zigzag_flyback_blank_us;
+  if (!hasExplicitTiming && (Number.isFinite(p.zigzag_period_us) || typeof p.zigzag_blank_us === "number" && Number.isFinite(p.zigzag_blank_us))) {
+    // Legacy profiles put the return outside N row slots and reserved 1/8 of
+    // each nonfinal slot for the turn. Round the shared stride to whole µs.
+    const period = boundedInt(finite(p.zigzag_period_us, fallback.zigzag_period_us),
+      Math.max(ZIGZAG_PERIOD_US_RANGE.min, rows * 144 + 120), ZIGZAG_PERIOD_US_RANGE.max);
+    flybackBlank = boundedInt(finite(p.zigzag_blank_us, flybackBlank), 120, period - rows * 144);
+    const stride = Math.round((period - flybackBlank) / rows);
+    rowBlank = Math.round(stride / 8);
+    rowDuration = stride - rowBlank;
+  }
+  const maxPeriod = ZIGZAG_PERIOD_US_RANGE.max;
+  const maxStride = Math.floor(maxPeriod / rows);
+  rowDuration = boundedInt(finite(p.zigzag_row_duration_us, rowDuration), 1, maxStride);
+  rowBlank = boundedInt(finite(p.zigzag_row_blank_us, rowBlank), 0, maxStride - rowDuration);
+  const rowTime = rows * (rowDuration + rowBlank);
+  flybackBlank = boundedInt(finite(p.zigzag_flyback_blank_us, flybackBlank), 0, maxPeriod - rowTime);
   return {
+    zigzag_period_us: rowTime + flybackBlank,
+    zigzag_row_duration_us: rowDuration,
+    zigzag_row_blank_us: rowBlank,
+    zigzag_flyback_blank_us: flybackBlank,
+    zigzag_batch_rows: boundedInt(finite(p.zigzag_batch_rows, fallback.zigzag_batch_rows), 0, rows),
+    zigzag_ambient: typeof p.zigzag_ambient === "boolean" ? p.zigzag_ambient : fallback.zigzag_ambient,
+    zigzag_rows: rows,
+    zigzag_amp_x: Math.min(180, Math.max(0, finite(p.zigzag_amp_x, fallback.zigzag_amp_x))),
+    zigzag_amp_y: Math.min(180, Math.max(0, finite(p.zigzag_amp_y, fallback.zigzag_amp_y))),
+    zigzag_row_phase: Math.max(0, Math.min(rows - 1, rowPhase)),
+    zigzag_phase: normalizeScanPhase(finite(p.zigzag_phase, fallback.zigzag_phase)),
     scan_fourier: fourier == null ? null : structuredClone(fourier),
-    scan_mode: isScanMode(p.scan_mode) ? p.scan_mode : fallback.scan_mode,
+    scan_mode: isScanMode(p.scan_mode) || p.scan_mode === "triangle" ? p.scan_mode : fallback.scan_mode,
     scan_hz: normalizeScanHz(p.scan_hz ?? fallback.scan_hz),
     scan_phase: normalizeScanPhase(finite(p.scan_phase, fallback.scan_phase)),
     scan_axis_deg: normalizeAxisDeg(finite(p.scan_axis_deg, fallback.scan_axis_deg)),
@@ -629,6 +677,9 @@ export function normalizeScanProfile(value: unknown, fallback: ScanProfile): Sca
     tri_window_sync: typeof p.tri_window_sync === "boolean" ? p.tri_window_sync : fallback.tri_window_sync,
     tri_exposure_delay_us: [riseOffset, sync ? riseOffset : normalizeExposureDelayUs(Array.isArray(offsets) ? offsets[1] : 0)],
     saw_window: window(p.saw_window, fallback.saw_window),
+    snake_control_delay_us: controlDelay(p.snake_control_delay_us, fallback.snake_control_delay_us),
+    saw_control_delay_us: controlDelay(p.saw_control_delay_us, fallback.saw_control_delay_us),
+    alternating: typeof p.alternating === "boolean" ? p.alternating : fallback.alternating ?? false,
   };
 }
 

@@ -2,7 +2,7 @@
 //
 // Protocol v3 through the native transport and the real firmware simulator.
 import assert from "node:assert/strict";
-import { Device, Protocol } from "core/Controller";
+import { Device, Protocol, type TrajectoryFrame, type VisitEvent } from "core/Controller";
 import { Sim, withTimeout } from "./support/sim.ts";
 
 const sim = new Sim();
@@ -16,7 +16,7 @@ const capture = (settleUs = 0) => device.set(Protocol.Command.Capture, {
   cameras: ["L", "R"], pulseUs: 2000, settleUs,
 });
 try {
-  assert.deepEqual(await device.verifyVersion(), { major: 3, minor: 0, patch: 1 });
+  assert.deepEqual(await device.verifyVersion(), { major: 3, minor: 4, patch: 0 });
   assert.equal((await device.get(Protocol.System.State)).enabled, false);
   assert.equal((await device.get(Protocol.Config.LPF)).valueOf(), Protocol.Limits.LPF_HZ);
   assert((await device.get(Protocol.System.Timestamp)).valueOf() > 0n);
@@ -78,6 +78,78 @@ try {
   await new Promise(resolve => setTimeout(resolve, 120));
   assert.equal(sim.lines.filter(line => /^pin (20|5) 1$/.test(line)).length, triggerLinesBefore);
 
+  // Independent captures at the same controller timestamp can finish in
+  // reverse marker order. Verify identity and per-eye edges over the PTY.
+  await sim.ctl("strobe L 400 12100");
+  await sim.ctl("strobe R 400 3100");
+  const sendVisit = (packet: ArrayBuffer) => device.set(Protocol.Command.Visit, packet);
+  const { Visit } = Protocol;
+  const status = Visit.parseStatus(await sendVisit(Visit.control(9)), 9);
+  const start = status.nowUs + 100_000;
+  const visitDuration = 30_000;
+  const packets = [
+    Visit.begin(1, 1, 0, start, visitDuration, 5000, 2, 2),
+    Visit.data(1, 1, 0, Uint32Array.of(0, ...status.pose, visitDuration, ...status.pose)),
+    Visit.mark(1, 1, 0, 2, 5000, 12_000),
+    Visit.mark(1, 1, 1, 4, 5000, 3000),
+  ];
+  const digest = Visit.digest(packets);
+  for (const packet of packets) await sendVisit(packet);
+  await sendVisit(Visit.control(13, 1, 1, digest));
+
+  const events: VisitEvent[] = [];
+  const finished = Promise.withResolvers<void>();
+  device.onPush(Protocol.Command.Visit, packet => {
+    if (!Visit.isEvent(packet)) return;
+    const event = Visit.parseEvent(packet);
+    events.push(event);
+    if (event.kind === "finished") finished.resolve();
+    if (event.kind === "fault") finished.reject(new Error(JSON.stringify(event)));
+  });
+  await sendVisit(Visit.control(14, 1, 1, digest));
+  await withTimeout(finished.promise, 2000, "concurrent visit");
+  assert.deepEqual(events.map(e => e.kind), ["started", "marker", "marker", "finished"]);
+  const [, right, left] = events;
+  assert.deepEqual([right.marker, left.marker], [1, 0]);
+  assert.equal(left.triggerUs, right.triggerUs);
+  assert(left.triggerEndUs - left.triggerUs >= 12_000);
+  assert(right.triggerEndUs - right.triggerUs >= 3000);
+  assert.notEqual(left.frameId, right.frameId);
+  assert.deepEqual(Object.keys(left.edges), ["L"]);
+  assert.deepEqual(Object.keys(right.edges), ["R"]);
+  assert(Visit.parseStatus(await sendVisit(Visit.control(15, 1)), 15).closed);
+  device.onPush(Protocol.Command.Visit, null);
+
+  // The uploaded control points produce a 15 V midpoint on the right eye
+  // from 0 V endpoints. Capture near mid-segment through the normal marker path.
+  const sendTrajectory = (packet: Parameters<typeof Protocol.Command.Trajectory>[0]) =>
+    device.set(Protocol.Command.Trajectory, packet);
+  const cubicBegin = await sendTrajectory({
+    op: "BEGIN", id: 0, sample_count: 2, period: 40_000, right_only: true, cubic: true,
+  });
+  assert.equal(cubicBegin.cubic, true);
+  const zero = pose(0).left;
+  const control = pose(20).left;
+  await sendTrajectory({ op: "DATA", id: 0, first_index: 0, samples: [
+    { t_offset: 0, left: zero, right: control },
+    { t_offset: 40_000, left: control, right: zero },
+  ] });
+  await sendTrajectory({ op: "MARK", id: 0, marker: 0, t_offset: 20_000, cameras: ["R"], pulse: 2000 });
+  await sendTrajectory({ op: "COMMIT", id: 0 });
+  const cubicMarker = Promise.withResolvers<TrajectoryFrame>();
+  device.onPush(Protocol.Command.TrajectoryFrame, frame => {
+    if (frame.marker === 0) cubicMarker.resolve(frame);
+  });
+  await sendTrajectory({ op: "START", id: 0, cycles: 1 });
+  const midpoint = await withTimeout(cubicMarker.promise, 1000, "cubic trajectory marker");
+  assert.equal(midpoint.status, "OK");
+  assert.deepEqual(midpoint.result.left, status.pose.slice(0, 4));
+  const [positive, negative] = midpoint.result.right;
+  const midpointVolts = Protocol.Volt.decode(positive - negative);
+  assert(midpointVolts > 13 && midpointVolts < 16, `cubic midpoint was ${midpointVolts} V`);
+  await sendTrajectory({ op: "DELETE", id: 0 });
+  device.onPush(Protocol.Command.TrajectoryFrame, null);
+
   // Run past a lease while renewing. Then stream only silent poses and
   // verify they cannot keep the lease alive without the JS owner.
   const leaseMs = Protocol.Limits.LEASE_US / 1000;
@@ -105,4 +177,4 @@ try {
   device.release();
   assert.equal(await sim.quit(), 0);
 }
-console.log("47-firmware-sim: exact v3, pose and capture, typed rejects, and lease disarm OK.");
+console.log("47-firmware-sim: exact v3, pose and capture, cubic playback, typed rejects, and lease disarm OK.");

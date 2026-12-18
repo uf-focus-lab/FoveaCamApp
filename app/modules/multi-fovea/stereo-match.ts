@@ -2,7 +2,7 @@
 import type { StereoObservation } from "./contract";
 
 export type StereoStrip = { width: number; height: number; left: ArrayBuffer; right: ArrayBuffer;
-  minScore?: number; strip?: boolean };
+  minScore?: number; strip?: boolean; ring?: boolean; correlationOnly?: boolean };
 
 export const stripVerticalRangePx = 120;
 
@@ -159,18 +159,177 @@ function matchStrip(pair: StereoStrip): StereoObservation["match"] {
   return best.score >= minScore ? best : null;
 }
 
+function ringSupport(data: ArrayBuffer, width: number, height: number, scale: number) {
+  const pixels = new Uint8Array(data);
+  const w = Math.floor(width / scale), h = Math.floor(height / scale);
+  if (pixels.length !== width * height * 4 || !w || !h) return;
+  const histogram = new Uint32Array(256);
+  let samples = 0;
+  for (let i = 0; i < pixels.length; i += 44) {
+    histogram[(pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2]++;
+    samples++;
+  }
+  function percentile(fraction: number) {
+    let count = 0;
+    for (let i = 0; i < histogram.length; i++) {
+      count += histogram[i];
+      if (count >= fraction * samples) return i;
+    }
+    return 255;
+  }
+  const background = percentile(.98), peak = percentile(.9998);
+  if (peak - background < 16) return;
+  const threshold = 4 * (background + .45 * (peak - background));
+  const values = new Float32Array(w * h);
+  const step = scale >= 4 ? 2 : 1;
+  for (let y = 0; y < h * scale; y += step) {
+    const row = Math.floor(y / scale) * w;
+    for (let x = 0, i = y * width * 4; x < w * scale; x += step, i += 4 * step) {
+      if (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2] >= threshold) values[row + Math.floor(x / scale)] = 1;
+    }
+  }
+  let count = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+  for (let i = 0; i < values.length; i++) if (values[i]) {
+    const x = i % w, y = Math.floor(i / w);
+    count++;
+    sx += x; sy += y; xx += x * x; yy += y * y; xy += x * y;
+  }
+  if (count < 8 || count > values.length / 2) return;
+  const vx = xx / count - (sx / count) ** 2, vy = yy / count - (sy / count) ** 2;
+  const spread = Math.hypot(vx - vy, 2 * (xy / count - sx * sy / count ** 2));
+  const major = Math.sqrt((vx + vy + spread) / 2);
+  const minor = Math.sqrt(Math.max(0, (vx + vy - spread) / 2));
+  // A single highlight or a thin strip does not describe the 2D ring.
+  if (minor < Math.max(1.5, .22 * major)) return;
+  return { w, h, values, major };
+}
+
+function blurRing({ w, h, values }: NonNullable<ReturnType<typeof ringSupport>>, radius: number) {
+  let result = values;
+  // Two box passes taper the support around each pulse. Their width
+  // grows with ring size so pulse phase is not a registration feature.
+  for (let pass = 0; pass < 2; pass++) {
+    const horizontal = new Float32Array(values.length);
+    const vertical = new Float32Array(values.length);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let sum = 0;
+      for (let x = -radius; x < w; x++) {
+        if (x + radius < w) sum += result[row + x + radius];
+        if (x - radius > 0) sum -= result[row + x - radius - 1];
+        if (x >= 0) horizontal[row + x] = sum;
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let y = -radius; y < h; y++) {
+        if (y + radius < h) sum += horizontal[(y + radius) * w + x];
+        if (y - radius > 0) sum -= horizontal[(y - radius - 1) * w + x];
+        if (y >= 0) vertical[y * w + x] = sum;
+      }
+    }
+    result = vertical;
+  }
+  return result;
+}
+
+function matchRing({ width, height, left, right, minScore = .7 }: StereoStrip): StereoObservation["match"] {
+  const fine = Math.max(1, Math.ceil(width / 300), Math.ceil(height / 225));
+  const factor = Math.min(6, Math.max(3, Math.floor(Math.min(width, height) / (20 * fine))));
+  const coarse = fine * factor;
+  const fineLeft = ringSupport(left, width, height, fine), fineRight = ringSupport(right, width, height, fine);
+  if (!fineLeft || !fineRight) return null;
+  function coarseSupport(support: NonNullable<typeof fineLeft>) {
+    const w = Math.floor(support.w / factor), h = Math.floor(support.h / factor);
+    const values = new Float32Array(w * h);
+    for (let y = 0; y < h * factor; y++) for (let x = 0; x < w * factor; x++) {
+      if (support.values[y * support.w + x]) values[Math.floor(y / factor) * w + Math.floor(x / factor)] = 1;
+    }
+    return { w, h, values, major: support.major / factor };
+  }
+  function correlation(l: NonNullable<typeof fineLeft>, r: NonNullable<typeof fineRight>, scale: number) {
+    const { w, h } = l;
+    const radius = Math.max(1, Math.round(.20 * (l.major + r.major) / 2));
+    const a = blurRing(l, radius), b = blurRing(r, radius);
+    const points: { x: number; y: number; value: number }[] = [];
+    let aa = 0, bb = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i]) points.push({ x: i % w, y: Math.floor(i / w), value: a[i] });
+      aa += a[i] ** 2;
+      bb += b[i] ** 2;
+    }
+    const energy = Math.sqrt(aa * bb);
+    const maxX = Math.floor(width * .72 / scale), maxY = Math.floor(height * .2 / scale);
+    const score = (dx: number, dy: number) => {
+      let sum = 0;
+      for (const p of points) {
+        const x = p.x - dx, y = p.y - dy;
+        if (x >= 0 && x < w && y >= 0 && y < h) sum += p.value * b[y * w + x];
+      }
+      // Use the energy of both complete images, including support outside
+      // the overlap. Matching only one arc cannot normalize to a full match.
+      return sum / energy;
+    };
+    return { score, maxX, maxY };
+  }
+  const search = correlation(coarseSupport(fineLeft), coarseSupport(fineRight), coarse);
+  if (!search.maxX || !search.maxY) return null;
+  const { maxX, maxY } = search;
+  const columns = 2 * maxX + 1;
+  const scores = new Float32Array(columns * (2 * maxY + 1));
+  let peak = 0, x = 0, y = 0;
+  for (let dy = -maxY; dy <= maxY; dy++) for (let dx = -maxX; dx <= maxX; dx++) {
+    const s = search.score(dx, dy);
+    scores[(dy + maxY) * columns + dx + maxX] = s;
+    if (s > peak) { peak = s; x = dx; y = dy; }
+  }
+  if (peak < Math.min(.55, minScore)) return null;
+  for (let dy = -maxY; dy <= maxY; dy++) for (let dx = -maxX; dx <= maxX; dx++) {
+    const at = (u: number, v: number) => scores[(v + maxY) * columns + u + maxX];
+    const score = at(dx, dy);
+    if (score <= peak - .06 || Math.hypot(dx - x, dy - y) <= 2) continue;
+    let localPeak = true;
+    for (let v = Math.max(-maxY, dy - 1); v <= Math.min(maxY, dy + 1); v++)
+      for (let u = Math.max(-maxX, dx - 1); u <= Math.min(maxX, dx + 1); u++)
+        if (at(u, v) > score) localPeak = false;
+    if (localPeak) return null;
+  }
+  const refine = correlation(fineLeft, fineRight, fine);
+  let bx = x * factor, by = y * factor, best = refine.score(bx, by);
+  // The coarse peak is already within a few fine blocks. Refine the
+  // displacement locally, finishing with adjacent one-block shifts.
+  for (const step of [Math.ceil(factor / 2), 1]) {
+    const x0 = bx, y0 = by;
+    for (let dy = y0 - step; dy <= y0 + step; dy += step)
+      for (let dx = x0 - step; dx <= x0 + step; dx += step) {
+        if (Math.abs(dx) > refine.maxX || Math.abs(dy) > refine.maxY || dx === x0 && dy === y0) continue;
+        const score = refine.score(dx, dy);
+        if (score > best) { best = score; bx = dx; by = dy; }
+      }
+  }
+  if (best < minScore) return null;
+  const subpixel = (minus: number, plus: number) => {
+    const curvature = 2 * best - minus - plus;
+    return curvature > 0 ? Math.max(-.5, Math.min(.5, .5 * (plus - minus) / curvature)) : 0;
+  };
+  const ox = Math.abs(bx) < refine.maxX ? subpixel(refine.score(bx - 1, by), refine.score(bx + 1, by)) : 0;
+  const oy = Math.abs(by) < refine.maxY ? subpixel(refine.score(bx, by - 1), refine.score(bx, by + 1)) : 0;
+  return { dx: (bx + ox) * fine, dy: (by + oy) * fine, score: best };
+}
+
 export function matchStereo(pair: StereoStrip): StereoObservation["match"] {
   if (pair.strip) return matchStrip(pair);
+  if (pair.ring) return matchRing(pair);
   const { width, height, minScore = 0.7 } = pair;
-  const scale = width >= 960 ? 6 : width >= 480 ? 4 : 2;
+  const scale = width >= 960 ? 6 : width >= 480 ? 4 : width >= 112 ? 2 : 1;
   const w = Math.floor(width / scale), h = Math.floor(height / scale);
-  const rx = Math.floor(w / 14), ry = Math.floor(h / 3);
-  if (rx < 4 || ry < 4) return null;
+  const rx = Math.max(4, Math.floor(w / 14)), ry = Math.floor(h / 3);
+  if (w < 20 || ry < 4) return null;
   const l = luminance(pair.left, width, height, scale);
   const r = luminance(pair.right, width, height, scale);
   const maxX = Math.floor(w * 0.72), maxY = Math.floor(h * 0.2);
-  const a = brightPoint(l, pair.left, width, height, scale);
-  const b = brightPoint(r, pair.right, width, height, scale);
+  const a = pair.correlationOnly ? undefined : brightPoint(l, pair.left, width, height, scale);
+  const b = pair.correlationOnly ? undefined : brightPoint(r, pair.right, width, height, scale);
   if (a !== undefined || b !== undefined) {
     if (!a || !b || Math.abs(a.x + b.x - width) > rx * scale ||
         Math.abs(a.y + b.y - height) > height / 2) return null;

@@ -4,6 +4,8 @@ export type LinearDecoderAlgorithm = "adaptive" | "original";
 export type ChipSampling = {
   /** Adaptive sweeps store a path knot every sweepStep raster rows. */
   sweepStep?: number;
+  /** Alternating sampling half-width in image pixels, before clipping rejection. */
+  signedRadius?: number;
   boundaries: number[];
   sigma: number;
   pathStart?: number;

@@ -53,9 +53,20 @@ export function useRollingSync(
       if (!result.ok) throw new Error(result.reason);
       const status = telemetry.rolling;
       if (closed || !ready.value || (before.phase === "running" && status.phase !== "running")) return;
-      awaiting.value = status !== before && status.phase === "running" && deepEqual(status.targets, sent)
-        ? undefined : { sent, previous };
-      if (deepEqual(latest, sent)) queued = false;
+      const { monoAssignments } = result;
+      const applied = monoAssignments ? sent.map(target => {
+        const eyes = Object.hasOwn(monoAssignments, target.id) && monoAssignments[target.id];
+        return eyes ? { ...target, eyes } : target;
+      }) : sent;
+      awaiting.value = status !== before && status.phase === "running" && deepEqual(status.targets, applied)
+        ? undefined : { sent: applied, previous };
+      if (deepEqual(latest, sent) && deepEqual(targets.value, sent)) {
+        queued = false;
+        if (applied !== sent) {
+          latest = applied;
+          targets.value.forEach((target, i) => { target.eyes = applied[i].eyes; });
+        }
+      }
     } catch (e) {
       if (!queued) error.value = e instanceof Error ? e.message : String(e);
     } finally {

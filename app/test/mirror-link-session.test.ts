@@ -5,18 +5,18 @@
 // -------------------------------------------------------
 //
 // MirrorLink session over fake seams (spec docs/spec/application/mirror-link.md
-// §scan-patterns, §lifecycle, §actuation, §exposure-windows, §triangle-flip):
+// §scan-patterns, §lifecycle, §actuation, §exposure-windows):
 //   - spec building for both patterns through the EXACT chain,
 //   - start refuses without a controller (and touches no camera),
 //   - camera programming + restore around a run,
 //   - live geometry → throttled, latest-wins restart,
 //   - a period change restarts the run (cameras kept),
-//   - triangle window sync mirroring,
 //   - flip pipe lifecycle + anchor pushes, the ring reader re-binding,
 //   - telemetry shapes + the once-per-run warnings.
 // The session runs over a real Channel pair (fake-endpoint); every native /
 // hardware seam is mocked (the calibrate-intrinsic-session pattern).
 
+import { ellipseFourier } from "@modules/mirror-link/periodic";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,6 +53,7 @@ const ctl = vi.hoisted(() => ({
     dv: number;
     clockCalibrated?: boolean;
     clockOffsetNs?: bigint;
+    serialNumber?: string;
   },
   /** `activeController()` reads — every sample's volt clamp reads it once, so
    *  the delta counts spec builds. */
@@ -105,6 +106,7 @@ type FakeTrajectory = {
   frameCbs: Array<(f: unknown) => void>;
   stateCbs: Array<(s: string, d: { controllerAvailable: boolean }) => void>;
   start(at?: bigint): Promise<void>;
+  trim(cycle: number, delta: number): Promise<void>;
   stop(): Promise<void>;
   close(): Promise<void>;
   onFrame(cb: (f: unknown) => void): () => void;
@@ -141,6 +143,7 @@ vi.mock("@orchestrator/controller-node", () => {
       closes: 0,
       frameCbs: [],
       stateCbs: [],
+      trim: vi.fn(async () => {}),
       async start(at) {
         t.startCalls++;
         t.startedAt = at ?? null;
@@ -387,7 +390,6 @@ import mirrorLinkSession from "@modules/mirror-link/session";
 import {
   scanAngles,
   patternOffset,
-  patternPeriodUs,
   sweepUs,
 } from "@modules/mirror-link/scan";
 
@@ -577,6 +579,7 @@ let perfNow = 0;
 async function harness(
   opts: {
     calibrated?: boolean;
+    controllerSerial?: string;
     modes?: string[];
     maxFps?: number;
     configureCameras?: (cameras: { L: FakeCam; C: FakeCam; R: FakeCam }) => void;
@@ -586,7 +589,7 @@ async function harness(
     rawAcquireError?: Error;
   } = {},
 ) {
-  ctl.controller = { dv: 170, clockCalibrated: true };
+  ctl.controller = { dv: 170, clockCalibrated: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   ctl.trajectories.length = 0;
   ctl.openError = null;
@@ -613,10 +616,23 @@ async function harness(
   }
   ctl.triple = triple;
   const flipSeam = makeFlipSeam();
+  const alternatingSeam = {
+    advertise: vi.fn(() => 1),
+    unadvertise: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+  };
+  const rasterSeam = {
+    advertise: vi.fn(() => 1),
+    unadvertise: vi.fn(),
+    attach: vi.fn(),
+    detach: vi.fn(),
+  };
   const broker = {
     advertise: () => 1,
     connect: vi.fn((id: string) => ({
       shmName: `/fv.${id}`,
+      epoch: 17,
       // The broker's record (width 80) differs from cameraPipeSpec's (64): the flip
       // pipe must be advertised with the BROKER's.
       spec: {
@@ -672,6 +688,8 @@ async function harness(
     },
     undefined,
     flipSeam,
+    alternatingSeam,
+    rasterSeam,
   );
   const [serverEp, clientEp] = createEndpointPair();
   const server = new Channel(serverEp);
@@ -724,6 +742,8 @@ async function harness(
     traj,
     triple,
     flipSeam,
+    alternatingSeam,
+    rasterSeam,
     broker,
     undistortSeam,
   };
@@ -756,8 +776,8 @@ function chainVolts(center: Point2d, offset: Point2d) {
 // --- tests -------------------------------------------------------------------
 
 describe("spec building", () => {
-  it("authors a custom left period independently of a triangle right and clears back to the preset", async () => {
-    const h = await harness({ state: { scan_mode: "triangle", rectify: false,
+  it("authors a custom left period independently of a ring right and clears back to the preset", async () => {
+    const h = await harness({ state: { scan_mode: "ellipse", rectify: false,
       decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: false, view: "off" } } } });
     await h.setState("scan_synced", false);
     const shape = { version: 1, frame: "wide-angular-offset", units: "rad", periodUs: 80003,
@@ -769,9 +789,8 @@ describe("spec building", () => {
     expect(ctl.trajectories[0]!.spec.periodUs).toBe(80003);
     expect(ctl.trajectories[0]!.spec.markers).toHaveLength(1);
     expect(ctl.trajectories[1]!.spec.periodUs).toBe(200000);
-    expect(ctl.trajectories[1]!.spec.markers).toHaveLength(2);
+    expect(ctl.trajectories[1]!.spec.markers).toHaveLength(1);
     expect(h.session.state.flipPipes.L).toBeNull();
-    expect(h.session.state.flipPipes.R).not.toBeNull();
     expect(h.tele.scan_eyes.L.compilation.authoring).toBe("fourier-v1");
     expect(h.tele.ring.L?.grid?.reason).toContain("Custom Fourier paths are not supported");
     await h.call("setFourierScan", { shape: null, side: "L" });
@@ -849,64 +868,69 @@ describe("spec building", () => {
   });
 
   it("delays only exposures beyond the mirror period without shortening them", async () => {
-    const h = await harness();
+    const h = await harness({ state: { scan_mode: "sawtooth" } });
     await h.setState("scan_hz", 50);
-    await h.setState("scan_exposure_delay_us", 3000);
+    await h.setState("saw_control_delay_us", -2000);
     await h.call("startScan");
     expect(h.traj().spec.samples[0]!.tOffsetUs).toBe(0);
     expect(h.traj().spec.markers).toEqual([
-      { tOffsetUs: 3000, pulseUs: 19000, cameras: ["R"] },
+      { tOffsetUs: 19000, pulseUs: 18000, cameras: ["R"] },
     ]);
   });
 
-  it("ellipse: 128 exact-chain samples over T, one L+R marker from the window", async () => {
+  it.each([
+    ["zigzag", "snake_control_delay_us"],
+    ["sawtooth", "saw_control_delay_us"],
+  ] as const)("uses calibrated %s trigger delay for null and honors explicit zero", async (scan_mode, key) => {
+    const h = await harness({
+      controllerSerial: "19160280",
+      state: { scan_mode },
+      configureCameras({ L, R }) {
+        Object.defineProperty(L, "serial", { value: "24044020" });
+        Object.defineProperty(R, "serial", { value: "24155467" });
+      },
+    });
+    expect(h.tele.scan_control_delay_us).toBe(5350);
+    expect(h.state.scan_profiles.R[key]).toBeNull();
+    expect(await h.call("startScan")).toBe(true);
+    const original = h.traj().spec;
+    const coverage = h.tele.scan_window_px.map((path: Point2d[]) => path.map(({ x, y }) => ({
+      x: expect.closeTo(x, 3), y: expect.closeTo(y, 3),
+    })));
+    await h.setState(key, 0);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(40);
+    const updated = h.traj().spec;
+    expect(h.tele.scan_window_px).toEqual(coverage);
+    expect(updated.samples).toBe(original.samples);
+    expect(original.markers![0]!.tOffsetUs).toBe((updated.markers![0]!.tOffsetUs + 5350) % updated.periodUs);
+    expect(original.markers![0]!.pulseUs).toBe(updated.markers![0]!.pulseUs);
+  });
+
+  it("ring: calibrated samples for both orbits and one full-orbit exposure", async () => {
     const h = await harness();
     await h.call("steer", { x: 20, y: -10 });
     await h.setState("scan_axis_deg", 30);
     await h.setState("scan_ratio", 0.5);
-    await h.setState("scan_window", [0.1, 0.6]);
     expect(await h.call("startScan")).toBe(true);
     const spec = h.traj().spec;
     expect(h.traj().name).toBe("mirror-link-R");
-    expect(spec.periodUs).toBe(100_000);
+    expect(spec.periodUs).toBe(200_000);
     expect(spec.step).toBe(false);
-    expect(spec.samples).toHaveLength(128);
+    expect(spec.samples).toHaveLength(256);
     expect(spec.markers).toEqual([
-      { tOffsetUs: 10_000, pulseUs: 50_000, cameras: ["R"] },
+      { tOffsetUs: 0, pulseUs: 100_000, cameras: ["R"] },
     ]);
     // Every sample IS voltsFor(anglesAt(offset)) — no linearization.
     const center = { x: 0.02, y: -0.01 };
-    for (const k of [0, 17, 64, 127]) {
+    for (const k of [0, 17, 64, 127, 128, 191, 255]) {
       const sample = spec.samples[k]!;
-      const want = chainVolts(center, patternOffset("ellipse", sample.tOffsetUs / spec.periodUs, 30, 0.5, 0.5));
+      const want = chainVolts(center, patternOffset("ellipse", 2 * sample.tOffsetUs / spec.periodUs, 30, 0.5, 0.5));
       expect(spec.samples[k]!.left.x).toBeCloseTo(want.left.x, 9);
       expect(spec.samples[k]!.left.y).toBeCloseTo(want.left.y, 9);
       expect(spec.samples[k]!.right.x).toBeCloseTo(want.right.x, 9);
       expect(spec.samples[k]!.right.y).toBeCloseTo(want.right.y, 9);
     }
-  });
-
-  it("triangle: 2T period, calibrated ramp samples, rising + falling markers", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", tri_window_sync: false },
-    });
-    await h.setState("tri_window_rise", [0.1, 0.9]);
-    await h.setState("tri_window_fall", [0.2, 0.5]);
-    expect(await h.call("startScan")).toBe(true);
-    const spec = h.traj().spec;
-    expect(spec.periodUs).toBe(patternPeriodUs("triangle", 10));
-    expect(spec.samples).toHaveLength(128);
-    expect(spec.samples[64]!.tOffsetUs).toBe(sweepUs(10));
-    expect(spec.samples[32]!.tOffsetUs).toBe(sweepUs(10) / 2);
-    const want0 = chainVolts(
-      { x: 0, y: 0 },
-      { x: (-0.5 * Math.PI) / 180, y: 0 },
-    );
-    expect(spec.samples[0]!.left.x).toBeCloseTo(want0.left.x, 9);
-    expect(spec.markers).toEqual([
-      { tOffsetUs: 10_000, pulseUs: 80_000, cameras: ["R"] },
-      { tOffsetUs: 120_000, pulseUs: 30_000, cameras: ["R"] },
-    ]);
   });
 
   it("starts at an EXPLICIT host instant (now + the lead)", async () => {
@@ -946,8 +970,8 @@ describe("start / stop", () => {
     expect(h.tele.scan).toMatchObject({
       mode: "ellipse",
       hz: 10,
-      period_us: 100_000,
-      windows: [{ t_offset_us: 0, pulse_us: 95_000 }],
+      period_us: 200_000,
+      windows: [{ t_offset_us: 0, pulse_us: 100_000 }],
       exposure_mode: "TriggerWidth",
       exposure_us: { L: 0, R: 0 },
       mismatch: false,
@@ -1032,62 +1056,15 @@ describe("start / stop", () => {
     expect(h.tele.scan_blocked_kind).toBeNull();
   });
 
-  it("uses Timed only on the eye whose model lacks TriggerWidth", async () => {const h=await harness({state:{scan_mode:"triangle",tri_window_sync:false}});h.triple.leases.R.camera.modes.splice(1);await h.setState("tri_window_rise",[0.1,0.9]);await h.setState("tri_window_fall",[0.2,0.5]);expect(await h.call("startScan")).toBe(true);expect(h.triple.leases.L.camera.features.ExposureMode).toBe("TriggerWidth");expect(h.tele.scan_eyes.R.exposure_mode).toBe("Timed");expect(h.tele.scan.exposure_us).toEqual({L:0,R:80000});expect(h.tele.scan_eyes.R.windows).toEqual([{t_offset_us:10000,pulse_us:80000,sweep:"rise"},{t_offset_us:115000,pulse_us:80000,sweep:"fall"}]);expect(ctl.trajectories[0]!.spec.markers!.map(m=>m.pulseUs)).toEqual([80000,30000]);await h.setState("tri_window_rise",[0.1,0.6]);await vi.advanceTimersByTimeAsync(200);await settle();expect(h.triple.leases.R.camera.exposure).toBe(50000);expect(h.traj().spec.markers!.map(m=>m.pulseUs)).toEqual([50000,50000]);});
-
-  it("Timed: a falling END edit that leaves the spec identical still re-judges the windows", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", tri_window_sync: false },
+  it("refuses a Timed ring start when the camera cannot expose one full orbit", async () => {
+    const h = await harness({ modes: ["Timed"] });
+    Object.defineProperty(h.triple.leases.R.camera, "exposure_range", {
+      value: { min: 20, max: 90_000 },
     });
-    h.triple.leases.R.camera.modes.splice(1); // R: Timed only
-    await h.setState("tri_window_rise", [0.1, 0.5]);
-    await h.setState("tri_window_fall", [0.1, 0.5]);
-    await h.call("startScan");
-    await settle();
-    expect(h.tele.scan_eyes.R.exposure_mode).toBe("Timed");
-    expect(h.tele.scan.mismatch).toBe(false);
-    // Every marker carries marker 0's pulse and the falling START is unmoved,
-    // so the MCU spec does not change — no restart goes out — but the
-    // REQUESTED windows now differ: the Timed mismatch must say so.
-    await h.setState("tri_window_fall", [0.1, 0.8]);
-    await vi.advanceTimersByTimeAsync(0);
-    await settle();
-    expect(h.tele.scan.mismatch).toBe(true);
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "unequal windows: Timed exposure gives both the rising window's length",
-    );
-    // ...and back to equal clears it, again without a restart.
-    perfNow += 200; // past the restart throttle
-    await h.setState("tri_window_fall", [0.1, 0.5]);
-    await vi.advanceTimersByTimeAsync(200);
-    await settle();
-    expect(h.tele.scan.mismatch).toBe(false);
-    expect(h.tele.scan.mismatch_reason).toBeNull();
-  });
-
-  it("Timed: an exposure clamped past the slope runs into the next trigger → clamped + named", async () => {
-    const h = await harness({
-      modes: ["Timed"],
-      state: { scan_mode: "triangle" },
-    });
-    for (const side of ["L", "R"] as const)
-      Object.defineProperty(h.triple.leases[side].camera, "exposure_range", {
-        value: { min: 120_000, max: 30e6 },
-      });
-    await h.setState("tri_window_rise", [0.1, 0.2]);
-    expect(await h.call("startScan")).toBe(true);
-    await settle();
-    const T = sweepUs(10);
-    // 120 ms > T: each marker starts at its slope and is clamped at the next.
-    expect(h.tele.scan.windows).toEqual([
-      { t_offset_us: 0, pulse_us: T, sweep: "rise" },
-      { t_offset_us: T, pulse_us: T, sweep: "fall" },
-    ]);
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "Timed exposure clamped to the camera's exposure range; " +
-        "Timed exposure would run into the next trigger; " +
-        // the touching edges leave no flip gap at all
-        "exposure windows too close for reliable flipping at this frequency",
-    );
+    expect(await h.call("startScan")).toBe(false);
+    expect(h.tele.scan_blocked).toContain("cannot expose one full Ring revolution");
+    expect(ctl.trajectories.every(trajectory => trajectory.startCalls === 0)).toBe(true);
+    expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
   });
 
   it("reads the maximum frame rate AFTER the triggered timing (the pre-scan exposure caps it)", async () => {
@@ -1099,23 +1076,19 @@ describe("start / stop", () => {
         get: () => ({ min: 1, max: Math.min(500, 1e6 / cam.exposure) }),
       });
     }
-    await h.setState("scan_window", [0, 0.5]); // 50 ms → 20 fps ≥ 10 Hz
     expect(await h.call("startScan")).toBe(true);
     await settle();
-    expect(h.tele.scan.exposure_us).toEqual({ L: 50_000, R: 50_000 });
+    expect(h.tele.scan.exposure_us).toEqual({ L: 100_000, R: 100_000 });
     expect(h.tele.scan.mismatch).toBe(false);
   });
 
   it("the readout check uses SensorReadoutTime when readable", async () => {
-    // 500 fps → 2 ms by the frame rate; the node says 30 ms. Ends at 0.95 T
-    // and T + 0.2 T → 25 ms apart.
+    // The sensor reports 210 ms readout across a 200 ms ring frame.
     const h = await harness({
       maxFps: 500,
-      state: { scan_mode: "triangle", tri_window_sync: false },
+      state: { scan_mode: "ellipse" },
     });
-    h.triple.leases.R.camera.features.SensorReadoutTime = "30000";
-    await h.setState("tri_window_rise", [0.05, 0.95]);
-    await h.setState("tri_window_fall", [0.05, 0.2]);
+    h.triple.leases.R.camera.features.SensorReadoutTime = "210000";
     await h.call("startScan");
     await settle();
     expect(h.tele.scan.mismatch_reason).toBe(
@@ -1124,28 +1097,11 @@ describe("start / stop", () => {
     // Without the node the 2 ms of 1 / 500 fps passes.
     const u = await harness({
       maxFps: 500,
-      state: { scan_mode: "triangle", tri_window_sync: false },
+      state: { scan_mode: "ellipse" },
     });
-    await u.setState("tri_window_rise", [0.05, 0.95]);
-    await u.setState("tri_window_fall", [0.05, 0.2]);
     await u.call("startScan");
     await settle();
     expect(u.tele.scan.mismatch).toBe(false);
-  });
-
-  it("TriggerWidth keeps each marker's own pulse (no mismatch)", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", tri_window_sync: false },
-    });
-    await h.setState("tri_window_rise", [0.1, 0.9]);
-    await h.setState("tri_window_fall", [0.2, 0.5]);
-    await h.call("startScan");
-    await settle();
-    expect(h.traj().spec.markers!.map((m) => m.pulseUs)).toEqual([
-      80_000, 30_000,
-    ]);
-    expect(h.tele.scan.mismatch).toBe(false);
-    expect(h.tele.scan.mismatch_reason).toBeNull();
   });
 
   it("sets TriggerOverlap = ReadOut while scanning and restores it", async () => {
@@ -1161,8 +1117,8 @@ describe("start / stop", () => {
   it("mismatch: trigger rate above either fovea's maximum frame rate (scan still runs)", async () => {
     const h = await harness();
     // The configured exposure reduces the rate below the attach-time ceiling.
-    h.triple.leases.R.camera.frame_rate_range = { min: 1, max: 8 };
-    expect(await h.call("startScan")).toBe(true); // 10 Hz > 8 fps
+    h.triple.leases.R.camera.frame_rate_range = { min: 1, max: 4 };
+    expect(await h.call("startScan")).toBe(true); // 5 Hz > 4 fps
     await settle();
     expect(h.tele.scan.mismatch).toBe(true);
     expect(h.tele.scan.mismatch_reason).toBe(
@@ -1171,27 +1127,6 @@ describe("start / stop", () => {
     expect(ctl.reports.some((r) => r.includes("maximum frame rate"))).toBe(
       true,
     );
-  });
-
-  it("mismatch: triangle exposures closer end-to-end than the sensor readout", async () => {
-    // 30 fps max → 33.3 ms readout; ends at 0.95 T and T + 0.2 T → 25 ms apart.
-    const h = await harness({
-      maxFps: 30,
-      state: { scan_mode: "triangle", tri_window_sync: false },
-    });
-    await h.setState("tri_window_rise", [0.05, 0.95]);
-    await h.setState("tri_window_fall", [0.05, 0.2]);
-    await h.call("startScan");
-    await settle();
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "exposures closer than the sensor readout",
-    );
-    // Spread them and the restart clears it.
-    await h.setState("tri_window_fall", [0.05, 0.6]);
-    await vi.advanceTimersByTimeAsync(0);
-    await settle();
-    expect(h.tele.scan.mismatch).toBe(false);
-    expect(h.tele.scan.mismatch_reason).toBeNull();
   });
 
   it("refuses until the controller clock is calibrated, touching no camera", async () => {
@@ -1204,23 +1139,6 @@ describe("start / stop", () => {
     expect(ctl.triggerOn).toEqual([]);
     ctl.controller!.clockCalibrated = true;
     expect(await h.call("startScan")).toBe(true);
-  });
-
-  it("a throwing flip retire still restores the cameras", async () => {
-    const h = await harness({ state: { scan_mode: "triangle" } });
-    await h.call("startScan");
-    h.flipSeam.detach = () => {
-      throw new Error("native detach failed");
-    };
-    await h.call("stopScan");
-    await settle();
-    expect(ctl.triggerOff).toEqual(["SL", "SR"]);
-    expect(h.triple.leases.L.camera.features.ExposureMode).toBe("Timed");
-    expect(h.tele.scan).toBeNull();
-    expect(h.state.flipPipes).toEqual({ L: null, R: null });
-    expect(
-      ctl.reports.some((r) => r.includes("flip pipe retire incomplete")),
-    ).toBe(true);
   });
 
   it("a refused restore write is reported; the rest still lands", async () => {
@@ -1256,7 +1174,7 @@ describe("period change", () => {
     await settle(30);
     expect(first.closes).toBe(1);
     expect(ctl.trajectories).toHaveLength(4);
-    expect(h.traj().spec.periodUs).toBe(50_000);
+    expect(h.traj().spec.periodUs).toBe(100_000);
     expect(h.traj().state).toBe("running");
     expect(ctl.triggerOn).toEqual(["SL", "SR"]); // not re-armed
     expect(ctl.triggerOff).toEqual([]);
@@ -1275,388 +1193,25 @@ describe("period change", () => {
     expect(h.tele.scan.hz).toBe(22);
   });
 
-  it("scan_mode while active: restarts into the triangle and builds the flip pipes", async () => {
+  it("restarts a running ring scan into sawtooth", async () => {
     const h = await harness();
     await h.call("startScan");
-    expect(h.flipSeam.attached).toHaveLength(0);
-    await h.setState("scan_mode", "triangle");
+    const original = h.traj();
+    await h.setState("scan_mode", "sawtooth");
     await vi.advanceTimersByTimeAsync(200);
-    await settle(30);
-    expect(ctl.trajectories).toHaveLength(4);
-    expect(h.traj().spec.periodUs).toBe(200_000);
-    expect(h.flipSeam.attached.map((a) => a.id)).toEqual([
-      "camera/SL/convert/flip",
-      "camera/SR/convert/flip",
-    ]);
-    await h.setState("scan_mode", "ellipse");
-    await vi.advanceTimersByTimeAsync(200);
-    await settle(30);
-    expect(h.flipSeam.detached).toEqual([
-      "camera/SL/convert/flip",
-      "camera/SR/convert/flip",
-    ]);
-    expect(h.state.flipPipes).toEqual({ L: null, R: null });
+    await settle();
+    expect(original.closes).toBe(1);
+    expect(h.traj().spec.periodUs).toBe(100_000);
+    expect(h.traj().spec.markers).toHaveLength(1);
   });
+
 });
 
-describe("triangle window sync", () => {
-  it("mirrors every rising write into the falling window; sync-on copies once", async () => {
-    const h = await harness({ state: { scan_mode: "triangle" } });
-    await h.setState("tri_window_rise", [0.2, 0.7]);
-    expect(h.state.tri_window_fall).toEqual([0.2, 0.7]);
-    await h.setState("tri_window_fall", [0.1, 0.3]); // snapped back while synced
-    expect(h.state.tri_window_fall).toEqual([0.2, 0.7]);
-    await h.setState("tri_window_sync", false);
-    await h.setState("tri_window_fall", [0.1, 0.3]);
-    expect(h.session.state.tri_window_fall).toEqual([0.1, 0.3]);
-    await h.setState("tri_window_rise", [0.3, 0.6]);
-    expect(h.session.state.tri_window_fall).toEqual([0.1, 0.3]);
-    await h.setState("tri_window_sync", true);
-    expect(h.state.tri_window_fall).toEqual([0.3, 0.6]);
-  });
-
+describe("exposure window normalization", () => {
   it("clamps a window past WINDOW_MAX and writes it back", async () => {
     const h = await harness();
     await h.setState("scan_window", [0.5, 1]);
     expect(h.state.scan_window).toEqual([0.5, 0.95]);
-  });
-});
-
-describe("triangle flip", () => {
-  it("keeps triangle flip identity when delay wraps the falling trigger", async () => {
-    const h = await harness({ state: { scan_mode: "triangle", rectify: false } });
-    await h.setState("scan_exposure_delay_us", 100000);
-    await h.call("startScan");
-    expect(h.traj().spec.markers!.map(m => m.tOffsetUs)).toEqual([105000, 5000]);
-    h.traj().push({ marker: 0, status: "OK", tExposure: 5n });
-    h.traj().push({ marker: 1, status: "OK", tExposure: 9n });
-    expect(h.flipSeam.pools["camera/SR/convert/flip"]!.map(a => a.flip)).toEqual([false, true]);
-    await h.call("stopScan");
-  });
-
-  it("builds one flip pipe per eye, pushes OK anchors, retires on stop", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", ring_reader: true, rectify: false },
-    });
-    expect(h.broker.connect).toHaveBeenCalledWith("camera/SL/convert");
-    await h.call("startScan");
-    await settle();
-    const T = sweepUs(10);
-    // Default windows [0.05, 0.95]: the EDGE gap between the two markers is
-    // 0.1 T (rising end 0.95 T → falling start 1.05 T) → 0.04 T.
-    const tol = BigInt(0.04 * T * 1000);
-    expect(h.flipSeam.attached).toEqual([
-      {
-        src: "camera/SL/convert",
-        id: "camera/SL/convert/flip",
-        toleranceNs: tol,
-        anchorFrom: "controller/trajectory",
-      },
-      {
-        src: "camera/SR/convert",
-        id: "camera/SR/convert/flip",
-        toleranceNs: tol,
-        anchorFrom: "controller/trajectory",
-      },
-    ]);
-    // Advertised with the BROKER's record of the source pipe.
-    expect(h.flipSeam.advertised).toEqual([
-      { id: "camera/SL/convert/flip", width: 80 },
-      { id: "camera/SR/convert/flip", width: 80 },
-    ]);
-    expect(h.state.flipPipes).toEqual({
-      L: "camera/SL/convert/flip",
-      R: "camera/SR/convert/flip",
-    });
-    // The ring reader re-bound to the flip pipes.
-    expect(h.broker.connect).toHaveBeenCalledWith("camera/SL/convert/flip");
-    const decoders=ctl.workers.filter(w=>w.init.meterName?.includes("/chip-decoder/"));
-    expect(decoders).toHaveLength(2);
-    expect(decoders.map(w=>w.init.pipes.map(p=>p.role))).toEqual([["L"],["R"]]);
-    // Graph rows are the brick's NATIVE ones (anchorFrom names the trajectory
-    // input) — the session registers none.
-    expect(
-      ctl.wirings.flatMap((w) => w.nodes).some((n) => n.kind === "flip"),
-    ).toBe(false);
-    expect(
-      ctl.wirings.some((w) =>
-        (w.edges as Array<{ to: string }>).some((e) => e.to.endsWith("/flip")),
-      ),
-    ).toBe(false);
-    await h.tick();
-    expect(h.tele.perf.trajectory.flip_tolerance_us).toBe(0.04 * T);
-    // OK pushes → anchors carrying BOTH exposure edges (falling = marker 1 =
-    // flip; the pulse is that marker's: 0.9 T); failed ones → none.
-    for(const t of ctl.trajectories){
-      t.push({marker:0,status:"OK",tExposure:5n});
-      t.push({marker:1,status:"OK",tExposure:9n});
-      t.push({marker:1,status:"STROBE_TIMEOUT",tExposure:11n});
-    }
-    expect(h.flipSeam.pools["camera/SL/convert/flip"]).toEqual([
-      { tStart: 5n, tEnd: 5n + 90_000_000n, flip: false },
-      { tStart: 9n, tEnd: 9n + 90_000_000n, flip: true },
-    ]);
-    expect(h.flipSeam.pools["camera/SR/convert/flip"]).toHaveLength(2);
-    await h.call("stopScan");
-    await settle();
-    expect(h.flipSeam.detached).toEqual([
-      "camera/SL/convert/flip",
-      "camera/SR/convert/flip",
-    ]);
-    expect(h.flipSeam.unadvertised).toEqual([
-      "camera/SL/convert/flip",
-      "camera/SR/convert/flip",
-    ]);
-    expect(h.state.flipPipes).toEqual({ L: null, R: null });
-    expect(
-      ctl.wirings.flatMap((w) => w.nodes).some((n) => n.kind === "flip"),
-    ).toBe(false);
-    // ...and the reader is back on the raw pipes.
-    expect(h.broker.connect.mock.calls.at(-1)![0]).toMatch(
-      /^camera\/S[LR]\/convert$/,
-    );
-  });
-
-  it("builds nothing in ellipse mode", async () => {
-    const h = await harness({ state: { ring_reader: true } });
-    await h.call("startScan");
-    h.traj().push({ marker: 0, status: "OK", tExposure: 5n });
-    expect(h.flipSeam.attached).toHaveLength(0);
-    expect(h.state.flipPipes ?? { L: null, R: null }).toEqual({
-      L: null,
-      R: null,
-    });
-  });
-
-  it("tightens the tolerance when the windows bring the markers close", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", tri_window_sync: false },
-    });
-    await h.setState("tri_window_rise", [0.9, 0.95]);
-    await h.setState("tri_window_fall", [0, 0.5]);
-    await h.call("startScan");
-    await settle();
-    // Rising ends at 0.95 T, falling starts at T: a 0.05 T EDGE gap → 0.02 T.
-    expect(h.flipSeam.attached[0]!.toleranceNs).toBe(
-      BigInt(Math.round(0.4 * 0.05 * sweepUs(10) * 1000)),
-    );
-  });
-
-  it("warns once when falling frames beat their marker push (unmatched)", async () => {
-    const h = await harness({ state: { scan_mode: "triangle" } });
-    await h.call("startScan");
-    await h.tick();
-    h.flipSeam.probes["camera/SL/convert/flip"] = {
-      frames: 40,
-      flipped: 10,
-      unmatched: 5,
-    };
-    perfNow += 600;
-    await h.tick();
-    expect(h.tele.perf.trajectory.unmatched).toEqual({ L: 5, R: 0 });
-    expect(h.tele.perf.trajectory.flipped).toEqual({ L: 10, R: 0 });
-    expect(
-      ctl.reports.filter((r) => r.includes("before their marker push")),
-    ).toHaveLength(1);
-    h.flipSeam.probes["camera/SL/convert/flip"] = {
-      frames: 80,
-      flipped: 20,
-      unmatched: 15,
-    };
-    perfNow += 600;
-    await h.tick();
-    expect(
-      ctl.reports.filter((r) => r.includes("before their marker push")),
-    ).toHaveLength(1);
-  });
-
-  it("tolerance floor 1 ms; floor above the 0.45 × edge-gap cap → mismatch, scan runs", async () => {
-    // 50 Hz: T = 20 ms. Rising [0.8, 0.88] ends at 17.6 ms, falling starts at
-    // T: a 2.4 ms EDGE gap → 0.96 ms, floored to 1 ms (the cap is 1.08 ms).
-    const h = await harness({
-      maxFps: 500,
-      state: { scan_mode: "triangle", tri_window_sync: false, scan_hz: 50 },
-    });
-    await h.setState("tri_window_rise", [0.8, 0.88]);
-    await h.setState("tri_window_fall", [0, 0.5]);
-    expect(await h.call("startScan")).toBe(true);
-    await settle();
-    expect(h.flipSeam.attached[0]!.toleranceNs).toBe(1_000_000n);
-    expect(h.tele.scan.mismatch).toBe(false);
-    // The round-1 review's "OK" case: rising [0.88, 0.95] STARTS 2.4 ms before
-    // the fall but ENDS 1 ms before it — cap 0.45 ms < the floor → too close;
-    // the tolerance is the cap (rebuilt tighter on the restart) and mismatch
-    // names it.
-    await h.setState("tri_window_rise", [0.88, 0.95]);
-    await vi.advanceTimersByTimeAsync(0);
-    await settle();
-    expect(h.flipSeam.attached.at(-1)!.toleranceNs).toBe(450_000n);
-    expect(h.tele.scan.mismatch).toBe(true);
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "exposure windows too close for reliable flipping at this frequency",
-    );
-    expect(h.tele.scan).not.toBeNull();
-  });
-
-  it("default windows at 100 Hz: a 1 ms edge gap is too close to flip reliably", async () => {
-    const h = await harness({
-      maxFps: 500,
-      state: { scan_mode: "triangle", scan_hz: 100 },
-    });
-    expect(await h.call("startScan")).toBe(true);
-    await settle();
-    expect(h.flipSeam.attached[0]!.toleranceNs).toBe(450_000n);
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "exposure windows too close for reliable flipping at this frequency",
-    );
-    // ...and at 10 Hz the same windows are fine (4 ms of a 10 ms gap).
-    ctl.preferences.scan_hz = 10; // Frequency is now remembered across sessions.
-    for(const p of Object.values(ctl.preferences.scan_profiles as Record<string,any>))p.scan_hz=10;
-    const ok = await harness({ maxFps: 500, state: { scan_mode: "triangle" } });
-    await ok.call("startScan");
-    await settle();
-    expect(ok.flipSeam.attached[0]!.toleranceNs).toBe(4_000_000n);
-    expect(ok.tele.scan.mismatch).toBe(false);
-  });
-
-  it("a tightened tolerance widens back once the windows move apart (round-3 hysteresis)", async () => {
-    // 50 Hz, T = 20 ms: rising [0.8, 0.88] → a 2.4 ms edge gap → the 1 ms floor.
-    const h = await harness({
-      maxFps: 500,
-      state: { scan_mode: "triangle", tri_window_sync: false, scan_hz: 50 },
-    });
-    await h.setState("tri_window_rise", [0.8, 0.88]);
-    await h.setState("tri_window_fall", [0, 0.5]);
-    await h.call("startScan");
-    await settle();
-    expect(h.flipSeam.attached.map((a) => a.toleranceNs)).toEqual([
-      1_000_000n,
-      1_000_000n,
-    ]);
-    // Dragged close: a 1 ms edge gap → the 0.45 ms cap, too close.
-    await h.setState("tri_window_rise", [0.88, 0.95]);
-    await vi.advanceTimersByTimeAsync(0);
-    await settle();
-    expect(h.flipSeam.attached).toHaveLength(4);
-    expect(h.flipSeam.attached.at(-1)!.toleranceNs).toBe(450_000n);
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "exposure windows too close for reliable flipping at this frequency",
-    );
-    // ...and apart again: 450 µs is below the floor that fits again → wider.
-    perfNow += 200;
-    await h.setState("tri_window_rise", [0.8, 0.88]);
-    await vi.advanceTimersByTimeAsync(200);
-    await settle();
-    expect(h.flipSeam.attached).toHaveLength(6);
-    expect(h.flipSeam.attached.at(-1)!.toleranceNs).toBe(1_000_000n);
-    expect(h.tele.scan.mismatch).toBe(false);
-    expect(h.tele.scan.mismatch_reason).toBeNull();
-    await h.tick();
-    expect(h.tele.perf.trajectory.flip_tolerance_us).toBe(1000);
-  });
-
-  it("sync on: small rising-window widenings keep the bricks while the tolerance fits the cap", async () => {
-    // 10 Hz defaults: a 10 ms edge gap → 4 ms (cap 4.5 ms).
-    const h = await harness({
-      state: { scan_mode: "triangle", ring_reader: true },
-    });
-    await h.call("startScan");
-    await settle();
-    expect(h.flipSeam.attached).toHaveLength(2);
-    const workers = ctl.workers.length;
-    const flipPipes = h.state.flipPipes;
-    // Each widening (mirrored into the falling window) shrinks the gap by
-    // 0.2 ms: caps 4.41 → 4.14 ms, all above the 4 ms in force.
-    for (const start of [0.048, 0.046, 0.044, 0.042]) {
-      perfNow += 200;
-      await h.setState("tri_window_rise", [start, 0.95]);
-      await vi.advanceTimersByTimeAsync(200);
-      await settle();
-    }
-    expect(h.traj().spec.markers![1]!.tOffsetUs).toBe(104_200);
-    expect(h.flipSeam.attached).toHaveLength(2); // no rebuild
-    expect(h.flipSeam.detached).toEqual([]);
-    expect(h.state.flipPipes).toBe(flipPipes);
-    expect(ctl.workers.length).toBe(workers);
-    expect(h.tele.scan.mismatch).toBe(false);
-    await h.tick();
-    expect(h.tele.perf.trajectory.flip_tolerance_us).toBe(4000);
-  });
-
-  it("buildFlips is all or nothing: the second eye's attach fails → the first retires, start refused", async () => {
-    const h = await harness({ state: { scan_mode: "triangle" } });
-    const attach = h.flipSeam.attach;
-    h.flipSeam.attach = (src, id, o) => {
-      if (id === "camera/SR/convert/flip")
-        throw new Error("native attach failed");
-      attach(src, id, o);
-    };
-    expect(await h.call("startScan")).toBe(false);
-    await settle();
-    expect(h.flipSeam.attached.map((a) => a.id)).toEqual([
-      "camera/SL/convert/flip",
-    ]);
-    // The first eye's brick retired; the second never left an advertised pipe.
-    expect(h.flipSeam.detached).toEqual(["camera/SL/convert/flip"]);
-    expect(h.flipSeam.unadvertised).toEqual([
-      "camera/SR/convert/flip",
-      "camera/SL/convert/flip",
-    ]);
-    expect(h.state.flipPipes ?? { L: null, R: null }).toEqual({
-      L: null,
-      R: null,
-    });
-    expect(h.tele.scan_blocked).toBe(
-      "trajectory start failed: native attach failed",
-    );
-    expect(h.tele.scan).toBeFalsy();
-    expect(ctl.triggerOff).toEqual(["SL", "SR"]);
-    expect(ctl.trajectories.every(t=>t.startCalls===0)).toBe(true);
-    expect(ctl.trajectories).toHaveLength(0);
-  });
-
-  it("accumulates flip counters across brick rebuilds within a run; skew from the probe", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", tri_window_sync: false },
-    });
-    await h.call("startScan");
-    h.flipSeam.probes["camera/SL/convert/flip"] = {
-      frames: 30,
-      flipped: 10,
-      unmatched: 2,
-      matchedSkewNs: 41_500,
-    };
-    await h.tick();
-    expect(h.tele.perf.trajectory.skew_us).toEqual({ L: 41.5, R: 0 });
-    // A probe that matched nothing new keeps the last skew (0 is no reading).
-    h.flipSeam.probes["camera/SL/convert/flip"] = {
-      frames: 32,
-      flipped: 10,
-      unmatched: 4,
-      matchedSkewNs: 0,
-    };
-    await h.tick();
-    expect(h.tele.perf.trajectory.skew_us.L).toBe(41.5);
-    // Markers closer → tighter tolerance → the bricks are rebuilt (count from 0).
-    await h.setState("tri_window_rise", [0.9, 0.95]);
-    await h.setState("tri_window_fall", [0, 0.5]);
-    await vi.advanceTimersByTimeAsync(200);
-    await settle();
-    expect(h.flipSeam.attached).toHaveLength(4);
-    h.flipSeam.probes["camera/SL/convert/flip"] = {
-      frames: 5,
-      flipped: 3,
-      unmatched: 1,
-    };
-    await h.tick();
-    expect(h.tele.perf.trajectory.flipped).toEqual({ L: 13, R: 0 });
-    expect(h.tele.perf.trajectory.unmatched).toEqual({ L: 5, R: 0 });
-    // A new run starts over.
-    await h.call("stopScan");
-    await h.call("startScan");
-    await h.tick();
-    expect(h.tele.perf.trajectory.flipped).toEqual({ L: 0, R: 0 });
-    expect(h.tele.perf.trajectory.skew_us).toEqual({ L: 0, R: 0 });
   });
 });
 
@@ -1667,8 +1222,6 @@ describe("telemetry", () => {
     expect(h.tele.scan_path.L).toHaveLength(48);
     expect(h.tele.scan_path_px).toHaveLength(48);
     expect(h.tele.scan_window_px).toHaveLength(1);
-    await h.setState("scan_mode", "triangle");
-    expect(h.tele.scan_window_px).toHaveLength(2);
     ctl.preferences={};
     ctl.preferences.scan_axis_deg=0;
     if(ctl.preferences.scan_profiles)(ctl.preferences.scan_profiles as any).L.scan_axis_deg=0;
@@ -1680,6 +1233,34 @@ describe("telemetry", () => {
     expect(u.tele.scan_center_px).toEqual({ x: 0, y: 0 });
   });
 
+  it("projects Snake's outer row endpoints for each eye and the wide preview", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", zigzag_rows: 8 } });
+    const p = h.state.scan_profiles.L;
+    const x = p.zigzag_amp_x * Math.PI / 180;
+    const y = p.zigzag_amp_y * Math.PI / 180;
+    const corners = [{ x: -x, y: -y }, { x, y: -y }, { x, y }, { x: -x, y }];
+    const center = conv.P2A.C(h.tele.scan_center_px);
+    const volts = corners.map(offset => chainVolts(center, offset));
+
+    expect(h.tele.scan_zone.L).toEqual(volts.map(v => v.left));
+    expect(h.tele.scan_zone.R).toEqual(volts.map(v => v.right));
+    expect(h.tele.scan_zone_px).toEqual(corners.map(o => conv.A2P.C({ x: center.x + o.x, y: center.y + o.y })));
+    expect(h.tele.scan_path).toEqual({ L: [], R: [] });
+    expect(h.tele.scan_path_px).toEqual([]);
+    expect(h.tele.scan_window_px).toEqual([]);
+
+    await h.setState("scan_synced", false);
+    await h.setState("scan_profiles", {
+      ...h.state.scan_profiles,
+      L: { ...h.state.scan_profiles.L, scan_mode: "ellipse" },
+    });
+    expect(h.tele.scan_zone.L).toBeNull();
+    expect(h.tele.scan_zone.R).toEqual(volts.map(v => v.right));
+    expect(h.tele.scan_zone_px).toBeNull();
+    expect(h.tele.scan_path.L).toHaveLength(48);
+    expect(h.tele.scan_path_px).toHaveLength(48);
+  });
+
   it("publishes scan_path_closed WITH the path: ellipse ratio > 0 only", async () => {
     const h = await harness();
     expect(h.tele.scan_path_closed).toBe(true); // the default circle
@@ -1689,7 +1270,7 @@ describe("telemetry", () => {
     expect(h.tele.scan_path_closed).toBe(false); // a line
     await h.setState("scan_ratio", 1);
     expect(h.tele.scan_path_closed).toBe(true);
-    await h.setState("scan_mode", "triangle");
+    await h.setState("scan_mode", "sawtooth");
     expect(h.tele.scan_path_closed).toBe(false);
   });
 
@@ -1713,7 +1294,7 @@ describe("telemetry", () => {
       status: "OK",
       marker: 0,
       cycle: 2,
-      tTrigger: start + 200_000_000n + 37_000n,
+      tTrigger: start + 400_000_000n + 37_000n,
     });
     h.traj().push({ status: "STROBE_TIMEOUT", marker: 0, cycle: 3 });
     h.traj().push({ status: "BUSY", marker: 0, cycle: 4 });
@@ -1740,7 +1321,7 @@ describe("telemetry", () => {
       status: "OK",
       marker: 0,
       cycle: 2,
-      tTrigger: start + 200_000_000n + 9_000n,
+      tTrigger: start + 400_000_000n + 9_000n,
     });
     await h.tick();
     expect(h.tele.perf.trajectory.lateness_us).toBe(9);
@@ -1751,7 +1332,7 @@ describe("telemetry", () => {
       status: "OK",
       marker: 0,
       cycle: 3,
-      tTrigger: start + 300_000_000n + 9_000n + 40_000n,
+      tTrigger: start + 600_000_000n + 9_000n + 40_000n,
     });
     await h.tick();
     expect(h.tele.perf.trajectory.lateness_us).toBe(9);
@@ -1792,7 +1373,7 @@ describe("telemetry", () => {
         status: "OK",
         marker: 0,
         cycle,
-        tTrigger: start + BigInt(cycle) * 100_000_000n + BigInt(lateUs) * 1000n,
+        tTrigger: start + BigInt(cycle) * 200_000_000n + BigInt(lateUs) * 1000n,
       });
     };
     perfNow += 100;
@@ -1802,9 +1383,9 @@ describe("telemetry", () => {
     await h.tick(0);
     expect(h.tele.perf.trajectory.stalled).toBe(false);
     expect(h.tele.perf.trajectory.pushes.ok).toBe(4);
-    // The cable comes loose: timeouts only. 2 periods (200 ms) is not yet.
+    // The cable comes loose: timeouts only. 2 periods (400 ms) is not yet.
     h.traj().push({ status: "STROBE_TIMEOUT", marker: 0, cycle: 3 });
-    perfNow += 200;
+    perfNow += 400;
     await h.tick(0);
     expect(h.tele.perf.trajectory.stalled).toBe(false);
     perfNow += 50;
@@ -1942,19 +1523,19 @@ describe("lifecycle: edits during a start are reconciled at the commit", () => {
     expect(after.scan_provenance.eyes.L.last_controller_observation).toBeNull();
   });
   it('reuses calibrated voltage samples across exposure window, offset and Timed duration edits', async () => {
-    const h = await harness({ modes: ['Timed'] });
+    const h = await harness({ modes: ['Timed'], state: { scan_mode: 'sawtooth' } });
     await h.call('startScan');
     let scopePublications = 0;
     h.client.on(topic.telemetry('mirror-link'), (patch: Record<string, unknown>) => { if ('scan_scope' in patch) scopePublications++; });
     await h.tick(); await h.tick();
     expect(scopePublications).toBe(0); // unchanged scope is not republished on the pacer
     const samplesL = ctl.trajectories[0]!.spec.samples, samplesR = ctl.trajectories[1]!.spec.samples;
-    await h.setState('scan_window', [0.1, 0.5]);
+    await h.setState('saw_window', [0.1, 0.5]);
     await vi.advanceTimersByTimeAsync(200);
     await settle(60);
     expect(ctl.trajectories[2]!.spec.samples).toBe(samplesL);
     expect(ctl.trajectories[3]!.spec.samples).toBe(samplesR);
-    await h.setState('scan_exposure_delay_us', -4000);
+    await h.setState('saw_control_delay_us', -4000);
     await vi.advanceTimersByTimeAsync(200);
     await settle(60);
     expect(ctl.trajectories[4]!.spec.samples).toBe(samplesL);
@@ -1973,7 +1554,7 @@ describe("lifecycle: edits during a start are reconciled at the commit", () => {
     await vi.advanceTimersByTimeAsync(0);
     await settle();
     const sample = h.traj().spec.samples[3]!;
-    const want = chainVolts({ x: 0, y: 0 }, patternOffset("ellipse", sample.tOffsetUs / h.traj().spec.periodUs, 0, 0.9, 1));
+    const want = chainVolts({ x: 0, y: 0 }, patternOffset("ellipse", 2 * sample.tOffsetUs / h.traj().spec.periodUs, 0, 0.9, 1));
     expect(h.traj().spec.samples[3]!.left.x).toBeCloseTo(
       want.left.x,
       9,
@@ -1991,15 +1572,15 @@ describe("lifecycle: edits during a start are reconciled at the commit", () => {
     expect(await started).toBe(true);
     await settle(40);
     expect(ctl.trajectories).toHaveLength(4);
-    expect(h.traj().spec.periodUs).toBe(50_000);
+    expect(h.traj().spec.periodUs).toBe(100_000);
     expect(h.traj().state).toBe("running");
     expect(h.tele.scan.hz).toBe(20);
   });
 });
 
 describe("lifecycle: round-2 interleavings", () => {
-  it("a Timed end-edit during the start is re-timed at the commit (identical spec)", async () => {
-    const h = await harness({ modes: ["Timed"] });
+  it("a Timed end-edit during the start is re-timed at the commit", async () => {
+    const h = await harness({ modes: ["Timed"], state: { scan_fourier: ellipseFourier(100_000, 0, 0.5, 1) } });
     const g = gate();
     ctl.openGate = g.p;
     const started = h.call<boolean>("startScan");
@@ -2181,6 +1762,143 @@ describe("nits", () => {
   });
 });
 
+describe("zigzag scan", () => {
+  it.each([false, true])("refuses a Timed exposure rounded into blank (retune: %s)", async retune => {
+    const h = await harness({ modes: ["Timed"], state: {
+      scan_mode: "zigzag", zigzag_row_duration_us: retune ? 14_000 : 14_001,
+    } });
+    const left = h.triple.leases.L.camera;
+    let exposure = left.exposure;
+    Object.defineProperty(left, "exposure", {
+      get: () => exposure,
+      set: (v: number) => { exposure = Math.ceil(v / 1000) * 1000; },
+    });
+
+    expect(await h.call("startScan")).toBe(retune);
+    if (retune) {
+      await h.setState("zigzag_row_duration_us", 14_001);
+      await vi.advanceTimersByTimeAsync(500);
+      await settle();
+    }
+
+    expect(h.tele.scan_blocked).toContain("Timed exposure (127000 µs) cannot cover the requested Snake window (126008 µs)");
+    expect(h.tele.scan).toBeNull();
+    expect(ctl.trajectories.some(t => t.state === "running")).toBe(false);
+    expect(left.exposure).toBe(12_000);
+    expect(left.getFeature("TriggerMode")).toBe("Off");
+  });
+
+  it.each([9_000, 125_000])("validates a shortened Timed exposure of %s µs against the requested sweep", async exposureMax => {
+    const h = await harness({ modes: ["Timed"], state: { scan_mode: "zigzag" } });
+    const left = h.triple.leases.L.camera;
+    Object.defineProperty(left, "exposure_range", { value: { min: 20, max: exposureMax } });
+    const accepted = exposureMax === 125_000;
+    expect(await h.call("startScan")).toBe(accepted);
+    if (accepted) {
+      expect(h.tele.scan_eyes.L.exposure_us.L).toBe(exposureMax);
+    } else {
+      expect(h.tele.scan_blocked).toContain("Timed exposure (9000 µs) cannot cover the requested Snake window (126000 µs)");
+      expect(ctl.trajectories).toHaveLength(0);
+    }
+  });
+
+  it("isolates optical feedback across detector replacement and a restart of the same raster", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
+      snake_lock: { L: true, R: false } } });
+    const detector = () => ctl.workers.find(w => w.init.meterName === "snake-phase/L")!;
+    expect(await h.call("startScan")).toBe(true);
+    const old = detector();
+    expect(old?.params).toMatchObject({ stacked: true, batches: 4, sampleIndex: 2 });
+    const left = ctl.trajectories[0]!;
+    left.push({ marker: 2, cycle: 90 });
+    old.result({ values: { cost: -2 } });
+    await settle();
+    expect(left.trim).toHaveBeenCalledTimes(1);
+    const snapshot = () => ctl.captureSnapshot!(false, false).meta.left.mirror_link.scan_provenance.eyes.L;
+    expect(snapshot().applied_trim_ns).toBe(0);
+    left.push({ marker: 3, cycle: 90 });
+    expect(snapshot().applied_trim_ns).toBe(0);
+    left.push({ marker: 0, cycle: 91 });
+    expect(snapshot().applied_trim_ns).toBe(vi.mocked(left.trim).mock.calls[0]![1]);
+    await h.setState("snake_lock", { L: false, R: false });
+    await h.setState("snake_lock", { L: true, R: false });
+    expect(detector()).not.toBe(old);
+    left.push({ marker: 2, cycle: 91 });
+    old.result({ values: { cost: -2 } });
+    await settle();
+    expect(left.trim).toHaveBeenCalledTimes(1);
+    await h.call("stopScan");
+    expect(await h.call("startScan")).toBe(true);
+    const restarted = ctl.trajectories[2]!;
+    expect(h.tele.snake_feedback.L).toMatchObject({ cycle: -1, offsetUs: 0 });
+    restarted.push({ marker: 2, cycle: 1 });
+    detector().result({ values: { cost: -2 } });
+    detector().result({ values: { cost: -2 } });
+    await settle();
+    expect(restarted.trim).toHaveBeenCalledTimes(1);
+    expect(h.tele.snake_feedback.L.cycle).toBe(1);
+    await h.call("stopScan");
+  });
+
+  it("refuses a 32ms tail when the triggered camera reports only 30 Hz", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 3, snake_control_delay_us: 5350 } });
+    expect(await h.call("startScan")).toBe(false);
+    expect(h.rasterSeam.attach).not.toHaveBeenCalled();
+  });
+
+  it("stacks each eye's adjacent batches through the short tail and retires both on stop", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 3, snake_control_delay_us: 5350 } });
+    for (const side of ["L", "R"] as const) h.triple.leases[side].camera.frame_rate = 60;
+    expect(await h.call("startScan")).toBe(true);
+    expect(h.tele.scan.windows).toEqual([
+      { t_offset_us: 4500, pulse_us: 47700 },
+      { t_offset_us: 52500, pulse_us: 47700 },
+      { t_offset_us: 100500, pulse_us: 31700 },
+    ]);
+    const pipes = h.session.state.flipPipes;
+    expect(h.rasterSeam.attach).toHaveBeenCalledTimes(2);
+    for (const side of ["L", "R"] as const) {
+      expect(h.rasterSeam.attach).toHaveBeenCalledWith(expect.any(String), pipes[side], {
+        intervalsNs: [48000000n, 48000000n, 64000000n],
+        pulseWidthsUs: [47700, 47700, 31700], ambient: true,
+      });
+    }
+    await h.call("stopScan");
+    for (const pipe of Object.values(pipes)) expect(h.rasterSeam.detach).toHaveBeenCalledWith(pipe);
+  });
+
+  it("prevents a short tail from overrunning a fixed-duration camera", async () => {
+    const h = await harness({ modes: ["Timed"], state: { scan_mode: "zigzag", zigzag_batch_rows: 3 } });
+    expect(await h.call("startScan")).toBe(false);
+    expect(h.tele.scan_blocked).toContain("equal batches");
+    expect(h.rasterSeam.attach).not.toHaveBeenCalled();
+  });
+
+  it("guards the shortest sensor readout interval even when average frame rate fits", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 1 } });
+    expect(await h.call("startScan")).toBe(false);
+    expect(h.tele.scan_blocked).toContain("camera readout");
+  });
+
+  it("triggers once during the active sweep and publishes the applied geometry", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", ring_reader: true } });
+    expect(await h.call("startScan")).toBe(true);
+    await settle();
+    expect(h.traj().spec.periodUs).toBe(160_000);
+    expect(h.traj().spec.cubic).toBe(true);
+    expect(h.traj().spec.markers).toEqual([{ tOffsetUs: 0, pulseUs: 126_000, cameras: ["R"] }]);
+    expect(h.session.state.flipPipes.L).toContain("/raster-stack/");
+    expect(h.tele.scan).toMatchObject({ mode: "zigzag", zigzag: {
+      period_us: 160_000, row_count: 8, row_stride_us: 16_000,
+      row_duration_us: 14_000, row_blank_us: 2_000, flyback_blank_us: 32_000,
+      batch_rows: 8, batch_count: 1, ambient: true,
+      amp_x_deg: h.state.zigzag_amp_x, amp_y_deg: h.state.zigzag_amp_y,
+      row_phase: 0, phase_rad: 0,
+    } });
+    expect(h.tele.ring.L?.grid?.reason).toContain("Zigzag");
+  });
+});
+
 describe("sawtooth + schedule phase", () => {
   const LR = ["R"];
 
@@ -2224,38 +1942,6 @@ describe("sawtooth + schedule phase", () => {
     expect(h.traj().spec.markers![0]!.tOffsetUs).toBe(50_000);
   });
 
-  it("triangle → sawtooth while scanning restarts the run and retires the flips", async () => {
-    const h = await harness({ state: { scan_mode: "triangle" } });
-    await h.call("startScan");
-    await settle();
-    expect(h.flipSeam.attached).toHaveLength(2);
-    await h.setState("scan_mode", "sawtooth");
-    await vi.advanceTimersByTimeAsync(200);
-    await settle(30);
-    expect(ctl.trajectories).toHaveLength(4);
-    expect(h.traj().spec.periodUs).toBe(100_000);
-    expect(h.flipSeam.detached).toHaveLength(2);
-    expect(h.session.state.flipPipes).toEqual({ L: null, R: null });
-  });
-
-  it("φ delays the common start epoch while keeping triangle exposures on their original sweep", async () => {
-    const h = await harness({
-      state: { scan_mode: "triangle", scan_phase: Math.PI, rectify: false },
-    });
-    await h.call("startScan");
-    await settle();
-    expect(h.traj().spec.markers).toEqual([
-      { tOffsetUs: 5_000, pulseUs: 90_000, cameras: LR },
-      { tOffsetUs: 105_000, pulseUs: 90_000, cameras: LR },
-    ]);
-    expect(h.traj().startedAt).toBe(1_150_000_000n);
-    h.traj().push({ marker: 0, status: "OK", tExposure: 5n });
-    h.traj().push({ marker: 1, status: "OK", tExposure: 9n });
-    expect(
-      h.flipSeam.pools["camera/SR/convert/flip"]!.map((a) => a.flip),
-    ).toEqual([false, true]);
-  });
-
   it("live phase edits restart a shared schedule against one reference and retain geometry/camera timing", async () => {
     const h = await harness();
     await h.call("startScan");
@@ -2268,7 +1954,7 @@ describe("sawtooth + schedule phase", () => {
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(ctl.trajectories).toHaveLength(4);
-    expect(h.traj().startedAt).toBe(ref + 125_000_000n);
+    expect(h.traj().startedAt).toBe(ref + 225_000_000n);
     expect(h.traj().spec).toEqual(spec);
     expect(h.tele.scan_window_px).toEqual(windows);
     expect(original.closes).toBe(1);
@@ -2278,11 +1964,11 @@ describe("sawtooth + schedule phase", () => {
     await h.setState("scan_phase", Math.PI);
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
-    expect((h.traj().startedAt! - ref) % 100_000_000n).toBe(50_000_000n);
+    expect((h.traj().startedAt! - ref) % 200_000_000n).toBe(50_000_000n);
     await h.setState("scan_phase", 0);
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
-    expect((h.traj().startedAt! - ref) % 100_000_000n).toBe(0n);
+    expect((h.traj().startedAt! - ref) % 200_000_000n).toBe(0n);
     expect(h.traj().spec).toEqual(spec);
   });
 
@@ -2374,36 +2060,6 @@ describe("rectification", () => {
     expect(readerShm()).toEqual([`/fv.${RECT.L}`, `/fv.${RECT.R}`]);
   });
 
-  it("triangle flips chain on the rectify pipe; toggling rectify mid-scan re-chains them on the raw pipe", async () => {
-    const h = await harness({ state: { scan_mode: "triangle" } });
-    await h.call("startScan");
-    await settle();
-    expect(h.flipSeam.attached.map((a) => a.src)).toEqual([RECT.L, RECT.R]);
-    expect(h.broker.connect).toHaveBeenCalledWith(RECT.L); // its spec, read
-    expect(h.state.flipPipes).toEqual({
-      L: "camera/SL/convert/flip",
-      R: "camera/SR/convert/flip",
-    });
-    const flipsGoneAtRetire: string[][] = [];
-    h.undistortSeam.detach = (_id: string) =>
-      void flipsGoneAtRetire.push([...h.flipSeam.detached]);
-    await h.setState("rectify", false);
-    await settle();
-    expect(flipsGoneAtRetire[0]).toEqual([
-      "camera/SL/convert/flip",
-      "camera/SR/convert/flip",
-    ]);
-    expect(h.flipSeam.attached.slice(2).map((a) => a.src)).toEqual([
-      "camera/SL/convert",
-      "camera/SR/convert",
-    ]);
-    expect(h.state.flipPipes).toEqual({
-      L: "camera/SL/convert/flip",
-      R: "camera/SR/convert/flip",
-    });
-    expect(h.tele.scan).not.toBeNull(); // the scan keeps running
-  });
-
   it("teardown retires the rectify pipes after the reader, before the center undistort", async () => {
     const h = await harness({ state: { ring_reader: true } });
     h.session.unsubscribe(h.server);
@@ -2421,7 +2077,7 @@ describe("gain profiles, persistence and drag release", () => {
   it("uses independent preview and per-pattern gains across start, mode change, stop, and exit", async () => {
     const h = await harness();
     await h.setState("preview_gain", 5);
-    await h.setState("scan_gains", { ellipse: 11, triangle: 17, sawtooth: 8 });
+    await h.setState("scan_gains", { ellipse: 11, zigzag: 17, sawtooth: 8 });
     await vi.advanceTimersByTimeAsync(200);
     const cam = h.triple.leases.L.camera;
     expect(cam.gain).toBe(5);
@@ -2430,7 +2086,7 @@ describe("gain profiles, persistence and drag release", () => {
     expect(cam.gain).toBe(11);
     await h.setState("preview_gain", 7);
     expect(cam.gain).toBe(11);
-    await h.setState("scan_mode", "triangle");
+    await h.setState("scan_mode", "zigzag");
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(cam.gain).toBe(17);
@@ -2442,8 +2098,8 @@ describe("gain profiles, persistence and drag release", () => {
     expect(cam.gain).toBe(3);
     expect(ctl.preferences).toMatchObject({
       preview_gain: 7,
-      scan_mode: "triangle",
-      scan_gains: { ellipse: 11, triangle: 17, sawtooth: 8 },
+      scan_mode: "zigzag",
+      scan_gains: { ellipse: 11, zigzag: 17, sawtooth: 8 },
     });
   });
 
@@ -2487,7 +2143,7 @@ describe("gain profiles, persistence and drag release", () => {
   it("restores preview gain on a refused scan start and on an unexpected run end", async () => {
     const h = await harness();
     await h.setState("preview_gain", 6);
-    await h.setState("scan_gains", { ellipse: 18, triangle: 9, sawtooth: 12 });
+    await h.setState("scan_gains", { ellipse: 18, zigzag: 9, sawtooth: 12 });
     ctl.openError = new Error("cannot open");
     expect(await h.call("startScan")).toBe(false);
     expect(h.triple.leases.L.camera.gain).toBe(6);
@@ -2503,7 +2159,7 @@ describe("gain profiles, persistence and drag release", () => {
     ctl.preferences = {
       scan_mode: "sawtooth",
       preview_gain: 4,
-      scan_gains: { ellipse: 10, triangle: 12, sawtooth: 14 },
+      scan_gains: { ellipse: 10, zigzag: 12, sawtooth: 14 },
     };
     const h = await harness();
     expect(h.session.state.scan_mode).toBe("sawtooth");
@@ -2521,19 +2177,19 @@ describe("gain profiles, persistence and drag release", () => {
   });
 
   it("legacy shared gain seeds every independent context and clamps only the applied profile", async () => {
-    ctl.preferences = { gain: 30, scan_mode: "triangle" };
+    ctl.preferences = { gain: 30, scan_mode: "zigzag" };
     const h = await harness();
     expect(h.session.state.preview_gain).toBe(24);
     expect(h.session.state.scan_gains).toEqual({
       ellipse: 30,
-      triangle: 30,
       sawtooth: 30,
+      zigzag: 30,
     });
     await h.call("startScan");
     expect(h.session.state.scan_gains).toEqual({
       ellipse: 30,
-      triangle: 24,
       sawtooth: 30,
+      zigzag: 24,
     });
     expect(h.triple.leases.L.camera.gain).toBe(24);
   });
@@ -2582,10 +2238,53 @@ describe("gain profiles, persistence and drag release", () => {
     expect(await h.call("finishSteer")).toBe(false);
   });
 
-  it("inverts the commanded physical offsets before calibration, retaining each old table's flip direction", async () => {const h=await harness({state:{scan_mode:"triangle",rectify:false}});await h.call("startScan");const old=h.traj(),original=structuredClone(old.spec);await h.setState("scan_invert",true);await vi.advanceTimersByTimeAsync(200);await settle();const current=h.traj();expect(current).not.toBe(old);expect(current.spec.markers).toEqual(original.markers);expect(current.spec.samples[0]!.left).toEqual(original.samples[original.samples.length / 2]!.left);expect(current.spec.samples[current.spec.samples.length / 2]!.right).toEqual(original.samples[0]!.right);old.push({marker:0,status:"OK",tExposure:1n});current.push({marker:0,status:"OK",tExposure:2n});expect(h.flipSeam.pools["camera/SR/convert/flip"]!.map(a=>a.flip)).toEqual([true]);});
+  it("inverts the commanded ring offsets before calibration without moving the trigger", async () => {
+    const h = await harness();
+    await h.call("startScan");
+    const original = h.traj();
+    await h.setState("scan_invert", true);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle();
+    const current = h.traj();
+    expect(current).not.toBe(original);
+    expect(current.spec.markers).toEqual(original.spec.markers);
+    expect(current.spec.samples[0]!.left.x).toBeCloseTo(original.spec.samples[original.spec.samples.length / 4]!.left.x, 9);
+  });
 });
 
 describe("FoV-derived amplitude", () => {
+  it("derives Zigzag X/Y separately and persists only actual overrides as manual", async () => {
+    const h = await harness({ optical: { focalY: 120, L: 2, R: 3 } });
+    const halfSpan = (pixels: number, focal: number) => 0.4 * 2 * Math.atan(pixels / (2 * focal)) * 180 / Math.PI;
+    expect(h.state.zigzag_amp_x).toBeCloseTo(halfSpan(64, 360));
+    expect(h.state.zigzag_amp_y).toBeCloseTo(halfSpan(48, 360));
+    await h.setState("scan_synced", false);
+    await h.setState("scan_profiles", {
+      ...h.state.scan_profiles,
+      R: { ...h.state.scan_profiles.R, zigzag_amp_x: 1.7 },
+    });
+    expect(ctl.preferences.zigzag_amp_manual).toEqual({
+      L: { zigzag_amp_x: false, zigzag_amp_y: false },
+      R: { zigzag_amp_x: true, zigzag_amp_y: false },
+    });
+    h.session.unsubscribe(h.server);
+    await h.session.drained();
+
+    const next = await harness({ optical: { focalY: 240, L: 2, R: 3 } });
+    expect(next.state.scan_profiles.L.zigzag_amp_x).toBeCloseTo(halfSpan(64, 480));
+    expect(next.state.scan_profiles.R.zigzag_amp_x).toBe(1.7);
+    expect(next.state.scan_profiles.R.zigzag_amp_y).toBeCloseTo(halfSpan(48, 720));
+    await next.call("resetZigzagAmplitude", { side: "R", axis: 0 });
+    expect(next.state.scan_profiles.R.zigzag_amp_x).toBeCloseTo(halfSpan(64, 720));
+    expect(ctl.preferences.zigzag_amp_manual.R.zigzag_amp_x).toBe(false);
+    next.session.unsubscribe(next.server);
+    await next.session.drained();
+
+    const reset = await harness({ optical: { focalY: 120, L: 2, R: 3 } });
+    expect(reset.state.scan_profiles.R.zigzag_amp_x).toBeCloseTo(halfSpan(64, 360));
+
+  });
+
   it("derives the missing eye lens FoVs from the wide intrinsic and each calibrated magnification", async () => {
     const h=await harness({optical:{focalY:120,L:2,R:3}});
     expect(h.tele.scan_amp_max).toBe(23);expect(h.tele.scan_amp_default).toBe(3);
@@ -2808,7 +2507,7 @@ describe("automatic vergence timeout", () => {
 
 describe("independent scan profiles", () => {
   it("probes both foveas at minimum exposure, restores preview timing and caps loaded profiles", async () => {
-    ctl.preferences = { scan_hz: 160 };
+    ctl.preferences = { scan_hz: 200 };
     const h = await harness({
       modes: ["Timed"],
       configureCameras({ L, C, R }) {
@@ -2824,24 +2523,25 @@ describe("independent scan profiles", () => {
 
     expect(h.tele.scan_max_hz).toEqual({ L: 125, R: 80 });
     for (const side of ["L", "R"] as const) {
-      expect(h.session.state.scan_profiles[side].scan_hz).toBe(80);
+      expect(h.session.state.scan_profiles[side].scan_hz).toBe(160);
       expect(h.triple.leases[side].camera).toMatchObject({
         exposure: 200_000, exposure_auto: "Continuous", frame_rate_enable: true, frame_rate: 30,
       });
     }
-    expect(h.session.state.scan_hz).toBe(80);
-    expect(ctl.preferences.scan_hz).toBe(160);
-    expect((ctl.preferences.scan_profiles as typeof h.session.state.scan_profiles).L.scan_hz).toBe(160);
+    expect(h.session.state.scan_hz).toBe(160);
+    expect(ctl.preferences.scan_hz).toBe(200);
+    expect((ctl.preferences.scan_profiles as typeof h.session.state.scan_profiles).L.scan_hz).toBe(200);
 
-    expect(await h.call("startScan")).toBe(true);
+    const started = await h.call("startScan");
+    expect(started, h.tele.scan_blocked).toBe(true);
     expect(ctl.trajectories.map(t => t.spec.periodUs)).toEqual([12_500, 12_500]);
     await h.call("stopScan");
     h.session.unsubscribe(h.server);
     await h.session.drained();
     h.session.subscribe(h.server);
     await settle(45);
-    expect(h.session.state.scan_hz).toBe(80);
-    expect(ctl.preferences.scan_hz).toBe(160);
+    expect(h.session.state.scan_hz).toBe(160);
+    expect(ctl.preferences.scan_hz).toBe(200);
 
     const profiles = structuredClone(h.session.state.scan_profiles);
     await h.setState("scan_profiles", { L: { ...profiles.L, scan_hz: 40 }, R: profiles.R });
@@ -2852,7 +2552,7 @@ describe("independent scan profiles", () => {
 
   it("falls back to readable bounds if the camera refuses the exposure probe", async () => {
     const h = await harness({
-      state: { scan_hz: 90 },
+      state: { scan_hz: 110 },
       configureCameras({ R }) {
         R.frame_rate_range = { min: 1, max: 50 };
         Object.defineProperty(R, "exposure", {
@@ -2866,7 +2566,7 @@ describe("independent scan profiles", () => {
     expect(h.tele.scan_max_hz).toEqual({ L: 60, R: 50 });
     expect(h.triple.leases.R.camera.exposure_auto).toBe("Continuous");
     expect(h.triple.leases.R.camera.exposure).toBe(12_000);
-    expect(h.session.state.scan_hz).toBe(50);
+    expect(h.session.state.scan_hz).toBe(100);
   });
 
   it("caps shared writes, independent profile edits and relinking from the faster eye", async () => {
@@ -2876,17 +2576,17 @@ describe("independent scan profiles", () => {
         R.frame_rate_range = { min: 1, max: 80 };
       },
     });
-    await h.setState("scan_hz", 150);
-    expect(h.session.state.scan_hz).toBe(80);
-    expect(h.session.state.scan_profiles.R.scan_hz).toBe(80);
+    await h.setState("scan_hz", 200);
+    expect(h.session.state.scan_hz).toBe(160);
+    expect(h.session.state.scan_profiles.R.scan_hz).toBe(160);
     await h.call("setScanLinked", { linked: false, source: "L" });
     const profiles = structuredClone(h.session.state.scan_profiles);
     await h.setState("scan_profiles", {
-      L: { ...profiles.L, scan_hz: 150 },
-      R: { ...profiles.R, scan_hz: 150 },
+      L: { ...profiles.L, scan_hz: 200 },
+      R: { ...profiles.R, scan_hz: 200 },
     });
-    expect(h.session.state.scan_profiles.L.scan_hz).toBe(125);
-    expect(h.session.state.scan_profiles.R.scan_hz).toBe(80);
+    expect(h.session.state.scan_profiles.L.scan_hz).toBe(200);
+    expect(h.session.state.scan_profiles.R.scan_hz).toBe(160);
     const shape = {
       version: 1, frame: "wide-angular-offset", units: "rad", periodUs: 5000,
       dc: { x: 0, y: 0 }, harmonics: [],
@@ -2898,12 +2598,13 @@ describe("independent scan profiles", () => {
     for (const side of ["L", "R"] as const)
       expect(h.session.state.scan_profiles[side].scan_fourier?.periodUs).toBe(12_500);
     expect(h.session.state.scan_fourier?.periodUs).toBe(12_500);
-    expect(await h.call("startScan")).toBe(true);
+    const started = await h.call("startScan");
+    expect(started, h.tele.scan_blocked).toBe(true);
     expect(ctl.trajectories.map(t => t.spec.periodUs)).toEqual([12_500, 12_500]);
   });
 
   it("refuses to start when the reported maximum is below the preset minimum", async () => {
-    const h = await harness({ maxFps: 0.5 });
+    const h = await harness({ maxFps: 0.49 });
     expect(await h.call("startScan")).toBe(false);
     expect(h.tele.scan_blocked).toContain("below the minimum scan frequency");
     expect(ctl.triggerOn).toEqual([]);
@@ -2920,7 +2621,7 @@ describe("independent scan profiles", () => {
     expect(ctl.preferences.scan_hz).toBe(42.99);
   });
   it("splits by copying the current shared profile, persists independent settings and rejoins from Left", async () => {
-    const h=await harness({maxFps:80,state:{scan_mode:"triangle",scan_hz:22.2,scan_phase:1.2,scan_amp:0.7}});
+    const h=await harness({maxFps:80,state:{scan_mode:"sawtooth",scan_hz:22.2,scan_phase:1.2,scan_amp:0.7}});
     await h.setState("scan_synced",false);
     const profiles=structuredClone(h.session.state.scan_profiles);
     expect(profiles.L.scan_hz).toBe(22.2);
@@ -2934,7 +2635,7 @@ describe("independent scan profiles", () => {
     await h.setState("scan_synced",true);
     expect(h.session.state.scan_hz).toBe(31.23);
     expect(h.session.state.scan_phase).toBe(2.1);
-    expect(h.session.state.scan_mode).toBe("triangle");
+    expect(h.session.state.scan_mode).toBe("sawtooth");
   });
   it("sets independent scan directions through complete profile state", async () => {
     const h = await harness();
@@ -2953,28 +2654,25 @@ describe("independent scan profiles", () => {
     expect(left!.spec.samples[0]!.left.y).toBeCloseTo(wantL.left.y, 9);
     expect(right!.spec.samples[0]!.right.y).toBeCloseTo(wantR.right.y, 9);
   });
-  it("runs different periods and phases with eye-specific windows and flip anchors", async () => {
+  it("runs different periods and phases with eye-specific windows and marker delays", async () => {
     const h=await harness({maxFps:500});
     await h.setState("scan_synced",false);
     const profiles=structuredClone(h.session.state.scan_profiles);
-    profiles.L.scan_mode="triangle";profiles.L.scan_hz=10;profiles.L.scan_phase=Math.PI;
-    profiles.L.scan_exposure_delay_us=100000;
+    profiles.L.scan_mode="sawtooth";profiles.L.scan_hz=10;profiles.L.scan_phase=Math.PI;
+    profiles.L.saw_control_delay_us=1200;
     profiles.R.scan_mode="ellipse";profiles.R.scan_hz=25;profiles.R.scan_phase=0;
     await h.setState("scan_profiles",profiles);
     expect(await h.call("startScan")).toBe(true);
     const [left,right]=ctl.trajectories;
-    expect(left!.spec.periodUs).toBe(200000);
-    expect(right!.spec.periodUs).toBe(40000);
+    expect(left!.spec.periodUs).toBe(100000);
+    expect(right!.spec.periodUs).toBe(80000);
     expect(left!.spec.markers!.every(m=>JSON.stringify(m.cameras)==='["L"]')).toBe(true);
     expect(right!.spec.markers!.every(m=>JSON.stringify(m.cameras)==='["R"]')).toBe(true);
-    expect(left!.startedAt!-right!.startedAt!).toBe(100000000n);
-    expect(h.flipSeam.attached).toHaveLength(1);
+    expect(left!.startedAt!-right!.startedAt!).toBe(50000000n);
+    expect(left!.spec.markers![0]!.tOffsetUs).toBe(6200);
     left!.push({marker:0,status:"OK",tExposure:2000000000n});
     right!.push({marker:0,status:"OK",tExposure:2000000000n});
     await settle();
-    const anchors=Object.values(h.flipSeam.pools).flat();
-    expect(anchors).toHaveLength(1);
-    expect(anchors[0]!.flip).toBe(false); // Delayed into the other half, still rising.
     expect(h.tele.scan_eyes.L.hz).toBe(10);
     expect(h.tele.scan_eyes.R.hz).toBe(25);
     await h.call("stopScan");
@@ -2995,7 +2693,7 @@ describe("independent scan profiles", () => {
     await settle(40);
     expect(originalRight.closes).toBe(0);
     expect(originalRight.startCalls).toBe(1);
-    expect(ctl.trajectories.at(-1)!.spec.periodUs).toBe(Math.round(1000000/23));
+    expect(ctl.trajectories.at(-1)!.spec.periodUs).toBe(2 * Math.round(1000000/23));
     ctl.openError=new Error("table unavailable");
     profiles.L.scan_hz=27;
     await h.setState("scan_profiles",profiles);
@@ -3008,7 +2706,7 @@ describe("independent scan profiles", () => {
   it("uses each eye's Timed fallback and readout limits independently", async () => {
     const h=await harness({maxFps:500});
     h.triple.leases.L.camera.modes.splice(0,2,"Timed");
-    h.triple.leases.L.camera.features.SensorReadoutTime="100000";
+    h.triple.leases.L.camera.features.SensorReadoutTime="110000";
     h.triple.leases.R.camera.features.SensorReadoutTime="1000";
     await h.setState("scan_synced",false);
     const profiles=structuredClone(h.session.state.scan_profiles);
@@ -3018,11 +2716,11 @@ describe("independent scan profiles", () => {
     expect(await h.call("startScan")).toBe(true);
     expect(h.tele.scan_eyes.L.exposure_mode).toBe("Timed");
     expect(h.tele.scan_eyes.R.exposure_mode).toBe("TriggerWidth");
-    expect(h.tele.scan_eyes.L.exposure_us.L).toBe(20000);
+    expect(h.tele.scan_eyes.L.exposure_us.L).toBe(50000);
     expect(h.tele.scan_eyes.L.mismatch_reason).toContain("sensor readout");
     expect(h.tele.scan_eyes.R.mismatch).toBe(false);
-    expect(ctl.trajectories[0]!.spec.markers![0]!.pulseUs).toBe(20000);
-    expect(ctl.trajectories[1]!.spec.markers![0]!.pulseUs).toBe(20000);
+    expect(ctl.trajectories[0]!.spec.markers![0]!.pulseUs).toBe(50000);
+    expect(ctl.trajectories[1]!.spec.markers![0]!.pulseUs).toBe(25000);
   });
 });
 
@@ -3030,7 +2728,7 @@ describe("independent scan profiles", () => {
 describe("independent per-eye chip decoders",()=>{
   const decoders=()=>ctl.workers.filter(w=>w.init.meterName?.includes("/chip-decoder/"));
   it("restores the linear decoder per eye and rejects old results after changing algorithms", async () => {
-    ctl.preferences = { scan_mode: "triangle", linear_algorithms: { L: "original", R: "invalid" } };
+    ctl.preferences = { scan_mode: "sawtooth", linear_algorithms: { L: "original", R: "invalid" } };
     const h = await harness({ state: { decoder_eyes: {
       L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" },
     } } });
@@ -3040,7 +2738,7 @@ describe("independent per-eye chip decoders",()=>{
     expect(left.params!.roles.L.algorithm).toBe("original");
     expect(right.params!.roles.R.algorithm).toBe("adaptive");
     const peer = right.params!.roles.R.profileRevision;
-    const source = { role: "L", seq: 1, width: 80, height: 60, scanMode: "triangle",
+    const source = { role: "L", seq: 1, width: 80, height: 60, scanMode: "sawtooth",
       profileRevision: left.params!.roles.L.profileRevision };
     const publish = () => left.result!({ kind: "result", frames: [],
       values: { L: { ok: false, circle: null, source } } });
@@ -3110,15 +2808,54 @@ describe("independent per-eye chip decoders",()=>{
     expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(0);
     for(const id of ["camera/SL/convert","camera/SR/convert"]){
       expect(h.broker.connect.mock.calls.filter(c=>c[0]===id)).toHaveLength(1);
-      expect(h.broker.disconnect.mock.calls.filter(c=>c[0]===id)).toHaveLength(1);
+      expect(h.broker.disconnect.mock.calls.filter(c=>c[0]===id)).toEqual([[id, 17]]);
     }
     h.session.unsubscribe(h.server);await h.session.drained();
     expect(decoders()).toHaveLength(0);
   });
-  it("routes results only from their owning worker and retires just the changed eye's triangle consumer",async()=>{
+  it("routes raw alternating exposures to adaptive Pixels and preview differences to Original", async () => {
+    const h = await harness({ state: {
+      scan_mode: "sawtooth",
+      rectify: false,
+      decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, kind: "checker", view: "off" } },
+    } });
+    await h.call("startScan");
+    expect(h.alternatingSeam.attach).not.toHaveBeenCalled();
+    const profiles = structuredClone(h.session.state.scan_profiles);
+    profiles.L.alternating = true;
+    await h.setState("scan_profiles", profiles);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    const { L, R } = h.session.state.flipPipes;
+    expect(L).toContain("/alternating/");
+    expect(R).toContain("/alternating/");
+    expect(h.alternatingSeam.attach).toHaveBeenCalledWith("camera/SL/convert", L, expect.any(BigInt));
+    const left = decoders().find(worker => worker.init.pipes[0].role === "L");
+    const checker = ctl.workers.find(worker => worker.init.meterName === "win/mirror-link/checker-decoder/R");
+    expect(left?.init.pipes[0].shmName).toBe("/fv.camera/SL/convert");
+    expect(left?.params?.roles.L.alternating).toBe(true);
+    expect(left?.params?.roles.L.alternatingPeriodNs).toBeGreaterThan(0);
+    await h.setState("decoder_eyes", {
+      ...h.session.state.decoder_eyes, L: { enabled: true, view: "off", algorithm: "original" },
+    });
+    const original = decoders().find(worker => worker.init.pipes[0].role === "L");
+    expect(original?.init.pipes[0].shmName).toBe(`/fv.${L}`);
+    expect(original?.params?.roles.L.alternatingPeriodNs).toBeUndefined();
+    expect(checker?.init.pipes[0].shmName).toBe("/fv.camera/SR/convert");
+    await h.call("stopScan");
+    expect(h.session.state.flipPipes).toEqual({ L: null, R: null });
+    expect(h.alternatingSeam.detach).toHaveBeenCalledWith(L);
+    expect(h.alternatingSeam.detach).toHaveBeenCalledWith(R);
+    expect(decoders().find(worker => worker.init.pipes[0].role === "L")?.init.pipes[0].shmName)
+      .toBe("/fv.camera/SL/convert");
+    h.session.unsubscribe(h.server);
+    await h.session.drained();
+  });
+  it("routes results only from their owning worker and revises just the changed eye",async()=>{
     const h=await harness({state:{rectify:false,decoder_eyes:{L:{enabled:true,view:"off"},R:{enabled:true,view:"off"}}}});
     await h.call("startScan");
     const left=decoders().find(w=>w.init.pipes[0].role==="L")!,right=decoders().find(w=>w.init.pipes[0].role==="R")!;
+    const originalRevision = left.params!.roles.L.profileRevision;
     const result=(side:"L"|"R",worker:typeof left)=>({ok:false,circle:null,source:{role:side,seq:8,width:80,height:60,scanMode:"ring",profileRevision:worker.params!.roles[side].profileRevision}});
     left.result!({kind:"result",frames:[],values:{L:result("L",left),R:result("R",right)}});
     await settle();
@@ -3127,12 +2864,12 @@ describe("independent per-eye chip decoders",()=>{
     expect(h.tele.ring.R?.source.role).toBe("R");
     await h.setState("scan_synced",false);
     await vi.advanceTimersByTimeAsync(200);
-    await h.setState("scan_profiles",{...h.session.state.scan_profiles,L:{...h.session.state.scan_profiles.L,scan_mode:"triangle"}});
+    await h.setState("scan_profiles",{...h.session.state.scan_profiles,L:{...h.session.state.scan_profiles.L,scan_mode:"sawtooth"}});
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(decoders().find(w=>w.init.pipes[0].role==="R")).toBe(right);
-    expect(decoders().find(w=>w.init.pipes[0].role==="L")).not.toBe(left);
-    expect(decoders().find(w=>w.init.pipes[0].role==="L")!.init.pipes[0].shmName).toContain("/flip");
+    const updatedLeft = decoders().find(w=>w.init.pipes[0].role==="L")!;
+    expect(updatedLeft.params!.roles.L.profileRevision).not.toBe(originalRevision);
   });
 });
 
@@ -3143,12 +2880,10 @@ describe("linked eye controls", () => {
     await h.call("setScanLinked", { linked: false, source: "L" });
     const edited = structuredClone(h.session.state.scan_profiles);
     Object.assign(edited.R, {
-      scan_mode: "triangle",
+      scan_mode: "sawtooth",
       scan_phase: 1.7,
-      tri_window_sync: false,
-      tri_window_rise: [0.12, 0.68],
-      tri_window_fall: [0.25, 0.55],
-      tri_exposure_delay_us: [50, -75],
+      saw_window: [0.12, 0.68],
+      saw_control_delay_us: -75,
     });
     await h.setState("scan_profiles", edited);
     const right = structuredClone(h.session.state.scan_profiles.R);
@@ -3313,40 +3048,6 @@ describe("checker capture session", () => {
     }
   });
 
-  it("uses both projected directions for oblique triangle marker flips", async () => {
-    const h = await harness({ state: {
-      scan_mode: "triangle", scan_axis_deg: 45,
-      decoder_eyes: { L: { enabled: true, kind: "checker", view: "off" }, R: { enabled: true, view: "off" } },
-    } });
-    expect(await h.call("startScan")).toBe(true);
-    const left = ctl.workers.find(w => w.init.params?.kind === "mirror-checker")!;
-    const right = ctl.workers.find(w => w.init.params?.kind === "ring")!;
-    await h.call("setDecoderPsfVisible", { visible: true });
-    await h.call("setDecoderPsfFocus", { side: "R", selectedCell: { row: 0, column: 1 } });
-    expect(left.params?.psf).toBe(true);
-    expect(right.params?.psf).toBeUndefined();
-    expect(right.params?.psfFocus).toBeUndefined();
-    const selectedCell = { row: 0, column: 2 };
-    await h.call("setDecoderPsfFocus", { side: "L", selectedCell, requestId: 1 });
-    expect(left.params?.psfFocus.L).toEqual({ selectedCell, requestId: 1 });
-    await h.call("setDecoderPsfFocus", { side: "L", selectedCell, requestId: 2 });
-    expect(left.params?.psfFocus.L).toEqual({ selectedCell, requestId: 2 });
-    await h.call("setDecoderPsfFocus", { side: "L", selectedCell: null });
-    expect(left.params?.psfFocus.L).toBeNull();
-    await h.call("setDecoderPsfFocus", { side: "L", selectedCell, requestId: 3 });
-    await h.call("setDecoderPsfVisible", { visible: false });
-    expect(left.params?.psfFocus.L).toBeNull();
-    expect(left.params?.psf).toBe(false);
-    const { trajectory, trajectoryAlternates } = left.params!.roles.L;
-    expect(trajectory.scanAxis.x).toBeCloseTo(Math.SQRT1_2, 3);
-    expect(trajectory.scanAxis.y).toBeCloseTo(Math.SQRT1_2, 3);
-    expect(trajectoryAlternates[0].scanAxis.x).toBeCloseTo(Math.SQRT1_2, 3);
-    expect(trajectoryAlternates[0].scanAxis.y).toBeCloseTo(-Math.SQRT1_2, 3);
-    expect(ctl.workers.filter(w => w.init.params?.kind === "ring").map(w => w.init.pipes[0].role)).toEqual(["R"]);
-    await h.call("stopScan");
-    expect(ctl.workers.find(w => w.init.params?.kind === "mirror-checker")!.params!.enabled).toBe(false);
-  });
-
   it("saves exact checker frames and per-frame telemetry snapshots after stopping the scan", async () => {
     const h = await harness({ modes: ["Timed"], state: {
       scan_mode: "sawtooth",
@@ -3424,39 +3125,5 @@ describe("checker capture session", () => {
       await h.session.closeCheckerCollections();
       await rm(destination, { recursive: true, force: true });
     }
-  });
-});
-
-describe("asymmetric triangle triggers", () => {
-  it.each(["rise", "fall"] as const)("arms the %s-only pulse and reports one trigger per full period", async sweep => {
-    const h = await harness({ maxFps: 10, modes: ["Timed"], state: {
-      scan_mode: "triangle", tri_rise_share: 0.25, tri_window_sync: false,
-      tri_trigger_rise: sweep === "rise", tri_trigger_fall: sweep === "fall",
-      tri_window_rise: [0.1, 0.5], tri_window_fall: [0.2, 0.6],
-    } });
-    expect(await h.call("startScan")).toBe(true);
-    const pulse = sweep === "rise" ? 20000 : 60000;
-    expect(h.traj().spec.periodUs).toBe(200000);
-    expect(h.traj().spec.markers).toHaveLength(1);
-    expect(h.tele.scan.exposure_us).toEqual({ L: pulse, R: pulse });
-    expect(h.tele.scan.windows[0].sweep).toBe(sweep);
-    expect(h.tele.scan.mismatch).toBe(false);
-    expect(h.tele.scan_scope.R.markers[0].sweep).toBe(sweep);
-  });
-  it("normalizes live attempts to disable every exposure visibly", async () => {
-    const h = await harness({ state: { scan_mode: "triangle", tri_trigger_rise: false } });
-    await h.setState("tri_trigger_fall", false);
-    expect(h.session.state.tri_trigger_fall).toBe(true);
-    expect(ctl.reports.some(r => String(r.message ?? r).includes("At least one triangle"))).toBe(true);
-    const invalid = { ...h.session.state.scan_profiles.L, tri_trigger_rise: false, tri_trigger_fall: false };
-    await h.setState("scan_profiles", { L: invalid, R: invalid });
-    expect(h.session.state.scan_profiles.L.tri_trigger_rise || h.session.state.scan_profiles.L.tri_trigger_fall).toBe(true);
-  });
-  it("executes a one-sided triangle through its exact endpoint", async () => {
-    const h = await harness({ state: { scan_mode: "triangle", tri_rise_share: 0 } });
-    expect(await h.call("startScan")).toBe(true);
-    expect(h.traj().spec.samples.at(-1)!.tOffsetUs).toBe(200000);
-    expect(h.tele.scan.windows).toHaveLength(1);
-    expect(h.tele.scan.windows[0].sweep).toBe("fall");
   });
 });

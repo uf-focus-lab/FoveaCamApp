@@ -4,8 +4,8 @@ import { DEFAULT_SCAN_PROFILE, type ScanProfile } from '@modules/mirror-link/con
 import { buildEyeScan } from '@modules/mirror-link/independent-scan';
 import { ellipseFourier, fourierOffset } from '@modules/mirror-link/periodic';
 import { readPreferences } from '@modules/mirror-link/preferences';
-import { normalizeScanPhase, phaseShiftUs, SCAN_HZ_DIGITS, SCAN_PHASE_RANGE, sweepUs } from '@modules/mirror-link/scan';
-import { clampScanProfileHz, reverseScanPatch, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz } from '@modules/mirror-link/scan-controls';
+import { normalizeScanProfile, normalizeScanPhase, phaseShiftUs, SCAN_HZ_DIGITS, SCAN_PHASE_RANGE, sweepUs } from '@modules/mirror-link/scan';
+import { clampScanProfileHz, defaultZigzagBatchRows, nearestBatchRows, reverseScanPatch, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz, rasterMaxHz, zigzagCadenceWarning } from '@modules/mirror-link/scan-controls';
 
 describe('scan frequency', () => {
   it('edits and reads named frequency at hundredth-hertz precision', () => {
@@ -28,28 +28,81 @@ describe('scan frequency', () => {
     const limits = { L: 120, R: 47.237 };
     for (const side of ['L', 'R'] as const) {
       const linked = scanMaxHz(limits, true, side);
-      expect(scanFrequencyRange(DEFAULT_SCAN_PROFILE, linked).max).toBe(47.23);
+      expect(scanFrequencyRange(DEFAULT_SCAN_PROFILE, linked).max).toBe(94.47);
     }
-    expect(scanFrequencyRange(DEFAULT_SCAN_PROFILE, scanMaxHz(limits, false, 'L')).max).toBe(119.99);
-    expect(scanFrequencyPatch(DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROFILE.scan_hz, limits.R)).toEqual({ scan_hz: 47.23 });
+    expect(scanFrequencyRange(DEFAULT_SCAN_PROFILE, scanMaxHz(limits, false, 'L')).max).toBe(240);
+    expect(scanFrequencyPatch(DEFAULT_SCAN_PROFILE, DEFAULT_SCAN_PROFILE.scan_hz, limits.R)).toEqual({ scan_hz: 50 });
   });
 
   it('falls back to the known linked eye or the previous safe maximum', () => {
     expect(scanMaxHz({ L: NaN, R: 120 }, true, 'L')).toBe(120);
     expect(scanMaxHz({ L: 60, R: null }, true, 'R')).toBe(60);
     expect(scanMaxHz({ L: Infinity, R: 120 }, false, 'L')).toBeNull();
-    expect(scanFrequencyRange(DEFAULT_SCAN_PROFILE, null).max).toBe(100);
+    expect(scanFrequencyRange(DEFAULT_SCAN_PROFILE, null).max).toBe(200);
   });
 
-  it.each([['ellipse', 60, 60], ['triangle', 120, 119.99], ['sawtooth', 47.237, 47.23]] as const)(
+  it.each([['ellipse', 60, 119.99], ['triangle', 120, 119.99], ['sawtooth', 47.237, 47.23]] as const)(
     'keeps the %s executable sweep within %s fps', (scan_mode, maxHz, expected) => {
       const profile = { ...DEFAULT_SCAN_PROFILE, scan_mode, scan_hz: 250 };
       const capped = clampScanProfileHz(profile, maxHz);
       expect(capped.scan_hz).toBe(expected);
-      expect(1e6 / sweepUs(capped.scan_hz)).toBeLessThanOrEqual(maxHz);
+      const cadence = 1e6 / sweepUs(capped.scan_hz) / (scan_mode === "ellipse" ? 2 : 1);
+      expect(cadence).toBeLessThanOrEqual(maxHz);
       expect(clampScanProfileHz(capped, maxHz)).toBe(capped);
     },
   );
+
+  it('preserves explicit Snake intervals across normalization, preferences, and camera limits', () => {
+    const timing = {
+      scan_mode: 'zigzag',
+      zigzag_rows: 4,
+      zigzag_row_duration_us: 1_000,
+      zigzag_row_blank_us: 200,
+      zigzag_flyback_blank_us: 700,
+      zigzag_batch_rows: 3,
+      zigzag_ambient: false,
+    } as const;
+    const profile = normalizeScanProfile({ ...timing, zigzag_period_us: 160_000 }, DEFAULT_SCAN_PROFILE);
+    expect(profile).toMatchObject({ ...timing, zigzag_period_us: 5_500 });
+    expect(clampScanProfileHz(profile, 50)).toBe(profile);
+    expect(readPreferences({ scan_profiles: { L: profile } }).scan_profiles?.L).toEqual(profile);
+    expect(normalizeScanProfile({ zigzag_row_blank_us: 0, zigzag_flyback_blank_us: 0 }, profile))
+      .toMatchObject({ zigzag_row_blank_us: 0, zigzag_flyback_blank_us: 0, zigzag_period_us: 4_000 });
+  });
+
+  it('uses the spacing after a short final batch and handles unknown camera limits', () => {
+    const profile = { ...DEFAULT_SCAN_PROFILE, zigzag_batch_rows: 3 };
+    expect(zigzagCadenceWarning(profile, 25)).toContain('40.000 ms');
+    expect(zigzagCadenceWarning(profile, 32)).toBeNull();
+    expect(zigzagCadenceWarning(profile, null)).toBeNull();
+    expect(zigzagCadenceWarning(profile, 100, true)).toContain('equal batches');
+    expect(defaultZigzagBatchRows(profile, 25)).toBe(4);
+    expect(defaultZigzagBatchRows(profile, 10)).toBeNull();
+    expect(defaultZigzagBatchRows(profile, 100)).toBe(1);
+  });
+
+  it('migrates legacy turns and flyback to explicit integer intervals', () => {
+    const prefs = readPreferences({
+      scan_mode: 'zigzag',
+      zigzag_period_us: 160_000,
+      zigzag_blank_us: 32_000,
+      zigzag_rows: 8,
+      scan_profiles: { R: { zigzag_rows: 3, zigzag_period_us: 10_003, zigzag_blank_us: 1_999 } },
+    });
+    expect(prefs).toMatchObject({
+      zigzag_row_duration_us: 14_000, zigzag_row_blank_us: 2_000, zigzag_flyback_blank_us: 32_000,
+      zigzag_period_us: 160_000,
+    });
+    expect(prefs.scan_profiles?.L).toMatchObject({
+      zigzag_row_duration_us: 14_000, zigzag_row_blank_us: 2_000, zigzag_flyback_blank_us: 32_000,
+      zigzag_period_us: 160_000, zigzag_batch_rows: 0, zigzag_ambient: true,
+    });
+    expect(prefs.scan_profiles?.R).toMatchObject({
+      zigzag_row_duration_us: 2_334, zigzag_row_blank_us: 334, zigzag_flyback_blank_us: 1_999,
+      zigzag_period_us: 10_003,
+    });
+    expect(prefs.scan_profiles?.L).not.toHaveProperty('zigzag_blank_us');
+  });
 
   it('keeps a capped Fourier readout within its slider range without requantizing the authored period', () => {
     const profile = { ...DEFAULT_SCAN_PROFILE, scan_fourier: ellipseFourier(8_000, 0, .5, 1) };
@@ -77,8 +130,8 @@ describe('scan frequency', () => {
 });
 
 describe('reverse scan action', () => {
-  it('half-turns a saved triangle direction while preserving its exposure and flip assignments', () => {
-    const profile = readPreferences({ scan_mode: 'triangle', scan_axis_deg: 31.5, scan_invert: true }).scan_profiles!.L;
+  it('half-turns a legacy triangle direction while preserving its exposure and flip assignments', () => {
+    const profile: ScanProfile = { ...DEFAULT_SCAN_PROFILE, scan_mode: 'triangle', scan_axis_deg: 31.5, scan_invert: true };
     const reversed = { ...profile, ...reverseScanPatch(profile) };
     const volts = (offset: { x: number; y: number }) => ({ left: offset, right: offset });
     const before = buildEyeScan('L', profile, volts);
@@ -102,4 +155,20 @@ describe('reverse scan action', () => {
     expect(reversed.scan_fourier?.periodUs).toBe(shape.periodUs);
     expect({ ...reversed, ...reverseScanPatch(reversed) }).toEqual(profile);
   });
+});
+
+it('offers row-rate exposure and skips short tails that violate sensor cadence', () => {
+  const p = { ...DEFAULT_SCAN_PROFILE, scan_mode: 'zigzag' as const, zigzag_rows: 256,
+    zigzag_row_duration_us: 5120, zigzag_row_blank_us: 2464, zigzag_flyback_blank_us: 22571,
+    zigzag_period_us: 1964075, zigzag_batch_rows: 32, snake_control_delay_us: 5350 };
+  expect(defaultZigzagBatchRows(p, 162.88)).toBe(1);
+  expect(defaultZigzagBatchRows(p, rasterMaxHz(162.88, 123.22))).toBe(2);
+  expect(rasterMaxHz(120, 0)).toBe(120);
+  expect(rasterMaxHz(120, 162.88)).toBe(120);
+  expect(nearestBatchRows(p, 3, 120)).toBe(4);
+  expect(nearestBatchRows(p, 17, 162.88, true)).toBe(16);
+  const scan = buildEyeScan('L', p, o => ({ left: o, right: o }));
+  expect(scan.spec.periodUs).toBe(1964075);
+  expect(scan.spec.markers?.[0]).toMatchObject({tOffsetUs:4268,pulseUs:242388});
+  expect(scan.spec.markers?.[7]?.tOffsetUs).toBe(4268+7*242688);
 });

@@ -7,11 +7,51 @@ import { assembleEyeScan, buildEyeScan, compileEyeScanWaveform, eyeScanScope, ey
 import { readPreferences } from '@modules/mirror-link/preferences';
 import { patternOffset, scanAngles, scheduleStartNs } from '@modules/mirror-link/scan';
 import { normalizeScanProfile } from '@modules/mirror-link/scan';
-import { profilePath, profileWindowPaths } from '@modules/mirror-link/scan-definition';
+import { profilePath, profilePhaseRad, profileWindowPaths } from '@modules/mirror-link/scan-definition';
 import { channels, dac2volt } from '@lib/controller-codec';
 
 const identity = (o: { x: number; y: number }) => ({ left: { ...o }, right: { ...o } });
 const shape = ellipseFourier(100003, 37, 1, 0.3);
+describe('named scan timing', () => {
+    it('executes one exposed orbit and one blank orbit on the same clock', () => {
+        const p = { ...DEFAULT_SCAN_PROFILE, scan_hz: 3, scan_phase: Math.PI, scan_ratio: 1 };
+        const orbitUs = 333_333;
+        const b = buildEyeScan('L', p, identity, null, { uniform: true });
+        expect(b.spec.periodUs).toBe(2 * orbitUs);
+        expect(b.spec.markers).toEqual([{ tOffsetUs: 0, pulseUs: orbitUs, cameras: ['L'] }]);
+        expect(scheduleStartNs(0n, 0n, b.spec.periodUs, profilePhaseRad(p))).toBe(166_667_000n);
+
+        const scope = eyeScanScope(b);
+        expect(scope.periodUs).toBe(b.spec.periodUs);
+        expect(scope.points.find(point => point.tOffsetUs === orbitUs)).toEqual({
+            ...scope.points[0], tOffsetUs: orbitUs,
+        });
+        const quarter = b.spec.samples.findIndex(s => s.tOffsetUs === Math.round(orbitUs / 4));
+        expect(quarter).toBeGreaterThan(0);
+        const blankQuarter = b.spec.samples[quarter + b.spec.samples.length / 2]!;
+        expect(blankQuarter.left.x).toBeCloseTo(b.spec.samples[quarter]!.left.x, 6);
+        expect(blankQuarter.left.y).toBeCloseTo(b.spec.samples[quarter]!.left.y, 6);
+        const path = profilePath(p, 64);
+        expect(path.offsets.slice(0, 32)).toEqual(path.offsets.slice(32));
+        const [window] = profileWindowPaths(p, b.raw, 64);
+        expect(window!.at(-1)).toEqual(window![0]);
+    });
+
+    it.each(['zigzag', 'sawtooth'] as const)('wraps %s trigger-only delay without changing its waveform', scan_mode => {
+        const p = { ...DEFAULT_SCAN_PROFILE, scan_mode };
+        const waveform = compileEyeScanWaveform('R', p, identity);
+        const before = assembleEyeScan('R', p, waveform);
+        const delayed = { ...p, alternating: scan_mode === 'sawtooth', snake_control_delay_us: -1000, saw_control_delay_us: -1000 - before.raw[0]!.tOffsetUs };
+        const after = assembleEyeScan('R', delayed, waveform);
+        expect(eyeScanWaveformKey(delayed)).toEqual(eyeScanWaveformKey(p));
+        expect(after.spec.samples).toBe(before.spec.samples);
+        expect(after.raw).toEqual(before.raw);
+        expect(after.spec.markers).toEqual([{
+            tOffsetUs: waveform.periodUs - 1000, pulseUs: before.raw[0]!.pulseUs, cameras: ['R'],
+        }]);
+        expect(eyeScanScope(after).markers[0]?.tOffsetUs).toBe(waveform.periodUs - 1000);
+    });
+});
 describe('periodic angular authoring', () => {
     it('represents the ellipse exactly as one vector harmonic, with wrap independent of epoch phase', () => {
         for (const phase of [-0.7, 0, 0.125, 0.99, 2.25]) {

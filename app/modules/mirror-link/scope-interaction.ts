@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { ScanMode, ScanProfile, ScanWindow } from './contract';
-import { normalizeAxisDeg, slopeUs, triangleSweepUs, timedWindowMarkers, WINDOW_MAX, WINDOW_MIN, SCAN_EXPOSURE_DELAY_US_RANGE, SCAN_PROFILE_KEYS, type WindowMarker } from './scan';
+import { clampWindow, normalizeAxisDeg, slopeUs, triangleSweepUs, WINDOW_MAX, WINDOW_MIN, SCAN_EXPOSURE_DELAY_US_RANGE, SCAN_PROFILE_KEYS, type WindowMarker } from './scan';
 import { arrowSlider } from '@src/ui/slider-step';
-import { delayedProfileMarkers, profileWindowMarkers, scanDefinition } from './scan-definition';
+import { delayedProfileMarkers, profileWindowMarkers, timedProfileWindowMarkers, scanDefinition } from './scan-definition';
 
 export type ScopeEdge = 'start' | 'end' | 'body';
 export type ScopePatch = Partial<ScanProfile>;
@@ -19,13 +19,13 @@ export function compassStep(axis: number, direction: -1 | 1, continuous = false)
 export function compassDisplayAngle(axis: number, mode: ScanMode, inverted: boolean): number {
   return axis + (mode === 'sawtooth' ? 90 : 0) + (inverted ? 180 : 0);
 }
-function rawScopeMarkers(profile: ScanProfile, timed = false, resetDurationUs = 1) {
-  const d = scanDefinition(profile, resetDurationUs);
+function rawScopeMarkers(profile: ScanProfile, timed = false, resetDurationUs = 1): WindowMarker[] {
   const raw = profileWindowMarkers(profile, resetDurationUs);
-  return timed ? timedWindowMarkers(d.mode === 'sawtooth' && resetDurationUs === 0 ? 'ellipse' : d.mode, d.hz, raw, raw[0]?.pulseUs ?? 1, profile.tri_rise_share).markers : raw;
+  return timed ? timedProfileWindowMarkers(profile, raw, raw[0]?.pulseUs ?? 1, resetDurationUs).markers : raw;
 }
 export function scopeMarkers(profile: ScanProfile, timed = false, resetDurationUs = 1) {
-  return delayedProfileMarkers(profile, rawScopeMarkers(profile, timed, resetDurationUs));
+  const raw = rawScopeMarkers(profile, timed, resetDurationUs);
+  return profile.scan_fourier || profile.scan_mode === 'triangle' ? delayedProfileMarkers(profile, raw) : raw;
 }
 export function scopeMarkerName(marker: WindowMarker): 'Forward' | 'Return' {
   return marker.sweep === 'fall' ? 'Return' : 'Forward';
@@ -33,16 +33,28 @@ export function scopeMarkerName(marker: WindowMarker): 'Forward' | 'Return' {
 /** Apply one drag to the pointer-down snapshot; no accumulated rounding or torn window writes. */
 export function scopeDragPatch(profile: ScanProfile, index: number, edge: ScopeEdge, deltaUs: number, timed = false, resetDurationUs = 1): ScopePatch {
   const {mode, hz, periodUs} = scanDefinition(profile, resetDurationUs);
+  if (!Number.isFinite(deltaUs) || mode === 'zigzag' || (mode === 'ellipse' && !profile.scan_fourier)) return {};
+  if (mode === 'sawtooth') {
+    if (index !== 0) return {};
+    const slope = resetDurationUs === 0 ? periodUs : slopeUs(mode, hz);
+    const [start, end] = clampWindow(profile.saw_window);
+    const delta = deltaUs / slope;
+    const shift = clamp(delta, -start, WINDOW_MAX - end);
+    const window: ScanWindow = edge === 'body' ? [start + shift, end + shift]
+      : edge === 'start' ? [clamp(start + delta, 0, end - WINDOW_MIN), end]
+      : [start, clamp(end + delta, start + WINDOW_MIN, WINDOW_MAX)];
+    return { saw_window: clampWindow(window) };
+  }
   const triangle = mode === 'triangle';
   const markers = rawScopeMarkers(profile, timed, resetDurationUs);
   const raw = markers[index];
-  if (!raw || !Number.isFinite(deltaUs)) return {};
+  if (!raw) return {};
   const leg = raw.sweep === 'fall' ? 1 : 0;
   const legs = triangleSweepUs(hz, profile.tri_rise_share);
-  const slope = triangle ? legs[leg] : mode === 'sawtooth' && resetDurationUs === 0 ? periodUs : slopeUs(mode, hz);
+  const slope = triangle ? legs[leg] : slopeUs(mode, hz);
   if (!(slope > 0)) return {};
   const selected = triangle && !profile.tri_window_sync ? leg : 0;
-  const key = mode === 'ellipse' ? 'scan_window' : mode === 'sawtooth' ? 'saw_window' : selected === 0 ? 'tri_window_rise' : 'tri_window_fall';
+  const key = mode === 'ellipse' ? 'scan_window' : selected === 0 ? 'tri_window_rise' : 'tri_window_fall';
   const offsets: [number, number] = [...(profile.tri_exposure_delay_us ?? [0, 0])];
   const start = raw.tOffsetUs + profile.scan_exposure_delay_us + (triangle ? offsets[selected] : 0);
   const end = start + raw.pulseUs;

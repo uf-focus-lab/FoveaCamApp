@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #include <Arduino.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include <Protocol/Packet.h>
@@ -32,7 +33,8 @@ using Packet::Command::TrajectoryFrame;
 using Flag = Packet::Command::Trajectory::Flag;
 
 // REJ texts below name these limits — keep them in sync.
-static_assert(MAX_TABLES == 4 && MAX_SAMPLES == 4096 && MAX_MARKERS == 8,
+static_assert(MAX_TABLES == 4 && MAX_SAMPLES == 4096 && MAX_MARKERS == 256 &&
+                  Protocol::Limits::CUBIC_SAMPLES == 2048,
               "update the REJ reason texts in Trajectory.cpp");
 
 enum class State : uint8_t { FREE, LOADING, SEALED };
@@ -55,6 +57,8 @@ struct Table {
   Microseconds period = 0;
   uint8_t flags = 0;
   Marker markers[MAX_MARKERS];
+  uint8_t order[MAX_MARKERS];
+  uint16_t markerCount = 0;
 };
 
 DMAMEM TrajectorySample pool[MAX_SAMPLES];
@@ -70,8 +74,12 @@ struct Playback {
   uint8_t id = 0;
   Timestamp tStart = 0;
   uint32_t cycles = 0; // 0 = forever
+  Timestamp trimStart = 0;
+  int32_t delayUs = 0;
+  int32_t remainderNs = 0;
   // Marker crossing window: markers fire for absolute phase times m with
   // prev < m <= elapsed (first: 0 <= m <= elapsed).
+  uint64_t nextMarkerUs = 0;
   bool first = true;
   uint64_t prev = 0;
 };
@@ -126,6 +134,42 @@ uint16_t lerp(uint16_t a, uint16_t b, int64_t elapsed, int64_t span) {
   return static_cast<uint16_t>(int64_t(a) + step);
 }
 
+MirrorPosition cubicPositionAt(const Table &t, uint32_t phase) {
+  // Search segment end times. A shared knot belongs to the following segment.
+  // The last end is the period, so even a delayed tick needs at most 10 probes.
+  uint16_t lo = 0, hi = t.count / 2 - 1;
+  while (lo < hi) {
+    const uint16_t mid = lo + (hi - lo) / 2;
+    if (sample(t, 2 * mid + 1).t_offset <= phase)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  const auto a = sample(t, 2 * lo);
+  if (phase == a.t_offset) return a.left;
+  const auto b = sample(t, 2 * lo + 1);
+  const double u = double(phase - a.t_offset) / (b.t_offset - a.t_offset);
+  const double v = 1.0 - u;
+  const double w0 = v * v * v, w1 = 3.0 * v * v * u;
+  const double w2 = 3.0 * v * u * u, w3 = u * u * u;
+  MirrorPosition value;
+  for (uint8_t c = 0; c < 4; ++c) {
+    const double code = w0 * a.left.ch[c] + w1 * a.right.ch[c] +
+                        w2 * b.left.ch[c] + w3 * b.right.ch[c];
+    value.ch[c] = static_cast<uint16_t>(code + 0.5);
+  }
+  // The Bézier weights preserve the convex voltage envelope. Independent
+  // DAC rounding can move a pair sum one code past the common-mode limit.
+  const int32_t centre = 2 * int32_t(Global::bias_voltage);
+  const int32_t tolerance = Protocol::Limits::COMMON_MODE_TOLERANCE;
+  for (uint8_t c = 0; c < 4; c += 2) {
+    const int32_t sum = int32_t(value.ch[c]) + value.ch[c + 1];
+    value.ch[c + 1] +=
+        std::clamp(sum, centre - tolerance, centre + tolerance) - sum;
+  }
+  return value;
+}
+
 // The table's mirror target at phase `phase` (0 <= phase < period).
 void positionAt(const Table &t, uint32_t phase, MirrorPosition &left,
                 MirrorPosition &right) {
@@ -141,6 +185,10 @@ void positionAt(const Table &t, uint32_t phase, MirrorPosition &left,
       value = UniformTrajectory::interpolate(a, b, segment.fraction);
     }
     left = right = value; // drive() publishes only the selected eye.
+    return;
+  }
+  if (t.flags & Flag::CUBIC) {
+    left = right = cubicPositionAt(t, phase);
     return;
   }
   // A final sample at period is only the incoming one-sided endpoint: since
@@ -196,41 +244,83 @@ CaptureResult emptyResult(Timestamp t) {
   return r;
 }
 
-struct Crossing {
-  uint8_t marker;
-  uint32_t cycle;
-  uint64_t at; // elapsed µs since t_start
-};
-
-// Fires every marker whose phase time lies in the crossing window ending at
-// `elapsed`, in time order. Only the latest crossing of each marker counts
-// (a stalled loop never bursts a backlog of triggers).
-void fireMarkers(const Table &t, const Playback &play, uint64_t elapsed) {
-  Crossing due[MAX_MARKERS];
-  uint8_t n = 0;
-  for (uint8_t m = 0; m < MAX_MARKERS; m++) {
-    const Marker &mk = t.markers[m];
-    if (!mk.valid || elapsed < mk.offset) continue;
-    uint64_t k = (elapsed - mk.offset) / t.period;
-    if (play.cycles && k >= play.cycles) k = play.cycles - 1;
-    const uint64_t at = k * t.period + mk.offset;
-    if (at > elapsed || (!play.first && at <= play.prev)) continue;
-    // Insertion sort by time (n <= MAX_MARKERS).
-    uint8_t pos = n++;
-    while (pos > 0 && due[pos - 1].at > at) {
-      due[pos] = due[pos - 1];
-      pos--;
+// Only the newest crossing per marker is eligible after a stall. Between
+// markers the DAC loop needs a single comparison, even for 256 exposures.
+void fireMarkers(const Table &t, Playback &play, uint64_t elapsed) {
+  if (!t.markerCount || elapsed < play.nextMarkerUs) return;
+  const uint64_t end = play.cycles ? std::min(elapsed, uint64_t(play.cycles) * t.period - 1) : elapsed;
+  const uint64_t begin = std::max<uint64_t>(play.first ? 0 : play.prev + 1,
+      end >= t.period ? end - t.period + 1 : 0);
+  if (begin > end) return;
+  uint64_t cycle = begin / t.period;
+  uint64_t base = cycle * t.period;
+  const auto last = t.order + t.markerCount;
+  auto next = std::lower_bound(t.order, last, begin - base,
+      [&](uint8_t m, uint64_t phase) { return t.markers[m].offset < phase; });
+  while (true) {
+    if (next == last) {
+      next = t.order;
+      base += t.period;
+      ++cycle;
     }
-    due[pos] = Crossing{m, static_cast<uint32_t>(k), at};
+    const auto index = *next++;
+    const Marker &mk = t.markers[index];
+    play.nextMarkerUs = base + mk.offset;
+    if (play.nextMarkerUs > end) return;
+    const Capture::Marker origin{play.id, index, uint32_t(cycle)};
+    if (!Capture::start(Capture::Origin::PERIODIC, origin, mk.cameras, mk.pulse))
+      push(play.id, index, origin.cycle, TrajectoryFrame::BUSY,
+           emptyResult(play.tStart + play.nextMarkerUs));
   }
-  for (uint8_t i = 0; i < n; i++) {
-    const Marker &mk = t.markers[due[i].marker];
-    const Capture::Marker origin{play.id, due[i].marker, due[i].cycle};
-    if (!Capture::start(Capture::Origin::PERIODIC, origin, mk.cameras,
-                        mk.pulse))
-      push(play.id, due[i].marker, due[i].cycle, TrajectoryFrame::BUSY,
-           emptyResult(play.tStart + due[i].at));
+}
+
+Outcome validateCubic(const Table &t) {
+  const auto first = sample(t, 0);
+  Microseconds previousEnd = 0;
+  MirrorPosition previousPose = first.left;
+  for (uint16_t i = 0; i < t.count; i += 2) {
+    const auto a = sample(t, i), b = sample(t, i + 1);
+    if (a.t_offset != previousEnd || b.t_offset <= a.t_offset ||
+        b.t_offset > t.period)
+      return REFUSE(Range,
+                    "Cubic segments must be contiguous with positive durations");
+    if (std::memcmp(&previousPose, &a.left, sizeof(MirrorPosition)) != 0)
+      return REFUSE(Range, "Cubic segments must meet at matching endpoints");
+    if (!Dac::inEnvelope(a.left) || !Dac::inEnvelope(a.right) ||
+        !Dac::inEnvelope(b.left) || !Dac::inEnvelope(b.right))
+      return REFUSE(Range, "Cubic control outside the voltage envelope");
+    previousEnd = b.t_offset;
+    previousPose = b.right;
   }
+  if (previousEnd != t.period ||
+      std::memcmp(&previousPose, &first.left, sizeof(MirrorPosition)) != 0)
+    return REFUSE(Range, "Cubic table must close at the period with a matching "
+                         "endpoint");
+  return nullptr;
+}
+
+Outcome validateSamples(const Table &t) {
+  for (uint16_t i = 0; i < t.count; i++) {
+    if (t.uniform) {
+      if (!Dac::inEnvelope(uniformPool[t.slot][i]))
+        return REFUSE(Range, "Uniform sample outside the voltage envelope");
+      continue;
+    }
+    const auto value = sample(t, i);
+    if (!Dac::inEnvelope(lane(t.flags) == 0 ? value.left : value.right))
+      return REFUSE(Range, "Trajectory sample outside the voltage envelope");
+    const auto off = value.t_offset;
+    if (off > t.period || (off == t.period && i + 1 != t.count))
+      return REFUSE(
+          Range,
+          "Sample offset must be < period except the final terminal endpoint");
+    if (off == t.period && (t.count < 2 || sample(t, 0).t_offset != 0))
+      return REFUSE(Range, "Terminal endpoint requires phase-zero sample and "
+                           "at least two samples");
+    if (i > 0 && off <= sample(t, i - 1).t_offset)
+      return REFUSE(Range, "Sample offsets must be strictly increasing");
+  }
+  return nullptr;
 }
 
 } // namespace
@@ -249,9 +339,15 @@ Outcome begin(uint8_t id, uint16_t sampleCount, Microseconds period,
     return REFUSE(Range, "Trajectory too long (max 4096 samples total)");
   if (period == 0) return REFUSE(Range, "Trajectory period must be > 0");
   const uint8_t eye = flags & (Flag::LEFT_ONLY | Flag::RIGHT_ONLY);
-  if ((flags & ~(Flag::STEP | Flag::LEFT_ONLY | Flag::RIGHT_ONLY)) ||
+  if ((flags & ~(Flag::STEP | Flag::LEFT_ONLY | Flag::RIGHT_ONLY | Flag::CUBIC)) ||
       (eye != Flag::LEFT_ONLY && eye != Flag::RIGHT_ONLY))
     return REFUSE(Range, "Exactly one trajectory eye is required");
+  if (flags & Flag::CUBIC) {
+    if (uniform || (flags & Flag::STEP))
+      return REFUSE(Range, "Cubic tables require timestamped non-step data");
+    if ((sampleCount & 1) || sampleCount > Protocol::Limits::CUBIC_SAMPLES)
+      return REFUSE(Range, "Cubic tables require 2 to 2048 records in pairs");
+  }
   uint16_t base = 0;
   if (uniform && (sampleCount > MAX_UNIFORM_SAMPLES || period < sampleCount))
     return REFUSE(Range, "Invalid uniform grid size or period");
@@ -311,8 +407,6 @@ Outcome mark(uint8_t id, uint8_t marker, Microseconds offset, uint8_t cameras,
     return REFUSE(Unknown, "Unknown trajectory id (BEGIN first)");
   if (isRunning(id))
     return REFUSE(Owned, "Trajectory is running (STOP it first)");
-  if (marker >= MAX_MARKERS)
-    return REFUSE(Range, "Marker index out of range (max 8 markers per table)");
   Table &t = tables[id];
   if (cameras == 0) { // clear
     t.markers[marker] = Marker{};
@@ -338,26 +432,9 @@ Outcome commit(uint8_t id) {
                   : !isPresent(t.base + i))
       return REFUSE(
           Stale, "Trajectory incomplete: every sample index must be uploaded");
-  for (uint16_t i = 0; i < t.count; i++) {
-    if (t.uniform) {
-      if (!Dac::inEnvelope(uniformPool[t.slot][i]))
-        return REFUSE(Range, "Uniform sample outside the voltage envelope");
-      continue;
-    }
-    const auto value = sample(t, i);
-    if (!Dac::inEnvelope(lane(t.flags) == 0 ? value.left : value.right))
-      return REFUSE(Range, "Trajectory sample outside the voltage envelope");
-    const auto off = value.t_offset;
-    if (off > t.period || (off == t.period && i + 1 != t.count))
-      return REFUSE(
-          Range,
-          "Sample offset must be < period except the final terminal endpoint");
-    if (off == t.period && (t.count < 2 || sample(t, 0).t_offset != 0))
-      return REFUSE(Range, "Terminal endpoint requires phase-zero sample and "
-                           "at least two samples");
-    if (i > 0 && off <= sample(t, i - 1).t_offset)
-      return REFUSE(Range, "Sample offsets must be strictly increasing");
-  }
+  const auto failure =
+      (t.flags & Flag::CUBIC) ? validateCubic(t) : validateSamples(t);
+  if (failure) return failure;
   t.state = State::SEALED;
   return nullptr;
 }
@@ -376,6 +453,15 @@ Outcome start(uint8_t id, Timestamp tStart, uint32_t cycles) {
   if (play.active) return REFUSE(Owned, "A trajectory already owns this eye");
   const Timestamp now = Global::time.now();
   if (!anyRunning()) TrajectoryTiming::start();
+  // MARK can edit sealed tables until START. Index once outside the DAC loop.
+  auto &table = tables[id];
+  table.markerCount = 0;
+  for (uint16_t m = 0; m < MAX_MARKERS; ++m)
+    if (table.markers[m].valid) table.order[table.markerCount++] = uint8_t(m);
+  std::sort(table.order, table.order + table.markerCount, [&](uint8_t a, uint8_t b) {
+    const auto x = table.markers[a].offset, y = table.markers[b].offset;
+    return x < y || (x == y && a < b);
+  });
   play = Playback{};
   play.active = true;
   play.id = id;
@@ -387,6 +473,35 @@ Outcome start(uint8_t id, Timestamp tStart, uint32_t cycles) {
     play.prev = now - play.tStart;
   }
   if (Dac::owner() != Dac::Owner::PERIODIC) Dac::claim(Dac::Owner::PERIODIC);
+  return nullptr;
+}
+
+// One correction per cycle. Reserve the last 16 ms for stretching the
+// return, with guards on both sides. No marker, active stroke or table
+// index changes during feedback. Fractional microseconds carry forward.
+constexpr uint32_t TrimSpan = Protocol::Limits::TRIM_SPAN_US;
+constexpr uint32_t TrimLead = TrimSpan + Protocol::Limits::TRIM_GUARD_US;
+Outcome trim(uint8_t id, uint32_t cycle, int32_t delayNs) {
+  if (!isRunning(id)) return REFUSE(Stale, "No running trajectory");
+  const Table &t = tables[id];
+  auto &p = plays[lane(t.flags)];
+  if (!(t.flags & Flag::CUBIC) || p.cycles || t.period < Protocol::Limits::TRIM_MIN_PERIOD_US ||
+      delayNs < -Protocol::Limits::TRIM_MAX_NS || delayNs > Protocol::Limits::TRIM_MAX_NS)
+    return REFUSE(Range, "Invalid raster trim");
+  for (uint16_t i = 0; i < t.markerCount; ++i) {
+    const auto &m = t.markers[t.order[i]];
+    if (uint64_t(m.offset) + m.pulse > t.period - Protocol::Limits::TRIM_CLEAR_US)
+      return REFUSE(Range, "No clear flyback for trim");
+  }
+  const auto now = Global::time.now();
+  if (!t.markerCount || p.trimStart || now < p.tStart ||
+      (now - p.tStart) / t.period != cycle ||
+      (now - p.tStart) % t.period >= t.period - TrimLead)
+    return REFUSE(Stale, "Missed raster trim window");
+  p.trimStart = p.tStart + (uint64_t(cycle) + 1) * t.period - TrimLead;
+  const int32_t total = p.remainderNs + delayNs;
+  p.delayUs = (total + (total < 0 ? -500 : 500)) / 1000;
+  p.remainderNs = total - 1000 * p.delayUs;
   return nullptr;
 }
 
@@ -457,6 +572,20 @@ void evaluateLane(Playback &play, Timestamp now, MirrorPosition &outLeft,
   pending.playing = now >= play.tStart;
   if (pending.playing) {
     pending.elapsed = now - play.tStart;
+    if (play.trimStart && now >= play.trimStart) {
+      const auto dt = now - play.trimStart;
+      if (dt >= TrimSpan) {
+        play.tStart += play.delayUs;
+        pending.elapsed = now - play.tStart;
+        play.trimStart = 0;
+      } else {
+        // Smoothstep gives unit playback speed at both ends. Worst-case
+        // transient speed increase is 1.5 * 300 / 16000 (< 2.82%).
+        const float u = static_cast<float>(uint32_t(dt)) / TrimSpan;
+        const float delay = play.delayUs * u * u * (3.f - 2.f * u);
+        pending.elapsed -= int32_t(delay + (delay < 0 ? -.5f : .5f));
+      }
+    }
     pending.total = uint64_t(play.cycles) * t.period;
     pending.ended = play.cycles != 0 && pending.elapsed >= pending.total;
     if (pending.ended) pending.elapsed = pending.total;
@@ -526,7 +655,7 @@ void tick() {
   if (!anyRunning()) TrajectoryTiming::freeze();
 }
 
-void push(uint8_t id, uint8_t marker, uint32_t cycle, uint8_t status,
+void push(uint8_t id, uint16_t marker, uint32_t cycle, uint8_t status,
           const CaptureResult &result) {
   TrajectoryFrame frame{};
   frame.id = id;

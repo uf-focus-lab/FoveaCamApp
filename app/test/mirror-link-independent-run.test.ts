@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('core', () => ({ default: {} }));
 vi.mock('serialport', () => ({ SerialPort: { list: async () => [] } }));
 import { DEFAULT_SCAN_PROFILE } from '@modules/mirror-link/contract';
+import { ellipseFourier } from '@modules/mirror-link/periodic';
 import { splitScanProfiles } from '@modules/mirror-link/scan';
 import { buildEyeScan, IndependentScanRun, type EyeTrajectory, type IndependentScanHooks, type ScanSide } from '@modules/mirror-link/independent-scan';
 import type { TrajectoryFrameOutcome } from '@orchestrator/controller';
@@ -44,6 +45,7 @@ function harness() {
 describe('per-eye scan lifecycle races', () => {
     it('reconciles window edits made while a Timed arm is awaiting', async () => {
         const h = harness(), g = gate();
+        h.profiles.L.scan_fourier = ellipseFourier(100_000, 0, 1, 1);
         let first = true;
         h.hooks.arm = vi.fn(async (side, pulse) => { h.pulses[side] = pulse; if (first) {
             first = false;
@@ -60,6 +62,7 @@ describe('per-eye scan lifecycle races', () => {
     });
     it('reconciles Left edits while Right is arming before either table starts', async () => {
         const h = harness(), g = gate();
+        h.profiles.L.scan_fourier = ellipseFourier(100_000, 0, 1, 1);
         let blocked = false;
         h.hooks.arm = vi.fn(async (side, pulse) => { h.pulses[side] = pulse; if (side === 'R' && !blocked) {
             blocked = true;

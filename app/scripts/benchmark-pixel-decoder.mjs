@@ -16,6 +16,7 @@ import { synth } from "../test/fixtures/chip-grid/annular.ts";
 const denseOption = process.argv.find(arg => arg.startsWith("--dense="));
 const denseTraces = workerData?.denseTraces ?? Number(denseOption?.slice("--dense=".length) ?? 0);
 const stereoPath = workerData?.stereoPath ?? process.argv.find(arg => arg.startsWith("--stereo-gray="))?.slice("--stereo-gray=".length);
+const alternating = workerData?.alternating ?? process.argv.includes("--alternating");
 const algorithm = process.argv.includes("--original") ? "original" : "adaptive";
 const ringDebug = process.argv.includes("--ring-debug");
 const annular = workerData?.annular ?? (process.argv.includes("--annular") || ringDebug);
@@ -184,11 +185,13 @@ function annularFrames() {
   };
 }
 
+// For un-subtracted, inverted-first exposures pass --alternating with --stereo-gray.
 // Interleaved mono frames, L0 R0 L1 R1 ... . Expand once before timing so
 // the normal four-channel SHM producer and ingress run at full bandwidth.
 function stereoFrames(path) {
   const pixels = readFileSync(path), size = width * height;
   if (pixels.length < 4*size || pixels.length % (2*size)) throw new Error("Expected complete stereo pairs");
+  if (alternating && pixels.length % (4*size)) throw new Error("Alternating replay needs complete exposure pairs");
   const normal = eyes.map((_, eye) => Array.from({ length: pixels.length/(2*size) }, (_, i) => {
     const start = (i*2 + eye)*size;
     return convertRaster(pixels.subarray(start, start+size), 4);
@@ -205,10 +208,13 @@ async function produce() {
     moved: ["2359-left", "2359-right"].map(name => load(name, 4)),
   };
   const blank = blankFrames ? { data: new Uint8Array(width * height * 4) } : null;
-  const publish = (writer, image) => {
+  // Replay the device clock independently of host scheduling jitter. Use
+  // actual publication times for host latency in this mode.
+  const publish = (writer, image, exposure = 0) => {
     const start = process.hrtime.bigint();
     writer.nextSlot([height, width], 4).write(image.data);
-    const frame = writer.publish({ deviceTimestamp: start }).shm;
+    const deviceTimestamp = alternating ? BigInt(exposure+1)*16666667n : start;
+    const frame = writer.publish({ deviceTimestamp }).shm;
     return { ...frame, at: process.hrtime.bigint() };
   };
   const startSignal = Promise.withResolvers(), stopSignal = Promise.withResolvers();
@@ -242,9 +248,10 @@ async function produce() {
       for (let eye = 0; eye < writers.length; eye++) {
         const afterJump = jump >= 0 && jump % 2 === 0;
         const duringBlank = blank && jump >= 0 && (seq - firstJump) % framesPerJump < blankFrames;
-        const frame = stereoPath ? normal[eye][i % normal[eye].length] : duringBlank ? blank : afterJump ? moved[eye] : normal[eye][i % normal[eye].length];
+        const frame = duringBlank ? blank : afterJump && !stereoPath ? moved[eye]
+          : normal[eye][(i + Number(alternating)) % normal[eye].length];
         if (jump >= 0 && (seq - firstJump) % framesPerJump === 0) jumpAt[jump].push(process.hrtime.bigint());
-        publicationTimes[eye].push(publish(writers[eye], frame).at);
+        publicationTimes[eye].push(publish(writers[eye], frame, i+1).at);
       }
     }
     parentPort.postMessage({ kind: "done", intervals: summarize(intervals), jumpAt, publicationTimes });
@@ -261,9 +268,10 @@ async function benchWorkers(checkerPath, variablePayload) {
   if (stereoPath && (blankFrames || jumpOption))
     throw new Error("Stereo replay follows recorded frames directly. Omit --blank-frames and --jump-count.");
   if (checkerPath && withRenderer) throw new Error("--with-renderer currently replays Pixels publication");
+  if (alternating && (!stereoPath || algorithm !== "adaptive")) throw new Error("--alternating requires --stereo-gray and Adaptive");
   const { build } = await import("esbuild");
   const app = fileURLToPath(new URL("../", import.meta.url));
-  const artifacts = mkdtempSync(join(app, ".pixel-benchmark-"));
+  const artifacts = mkdtempSync(join(process.env.FOVEACAM_TEST_OUTPUT ?? app, ".pixel-benchmark-"));
   const workerEntry = join(app, "orchestrator/vision-worker.ts");
   const legacyPump = process.argv.includes("--legacy-pump");
   const decoders = [];
@@ -310,7 +318,7 @@ async function benchWorkers(checkerPath, variablePayload) {
     const stallBuffer = hostStallMs ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     let nextStallSequence = firstSteady + 15;
     let lastStalledJump = -1;
-    producer = new Worker(new URL(import.meta.url), { workerData: { stereoPath, checkerPath, variablePayload, steadyFrames, denseTraces, annular, jumpCount, blankFrames } });
+    producer = new Worker(new URL(import.meta.url), { workerData: { alternating, stereoPath, checkerPath, variablePayload, steadyFrames, denseTraces, annular, jumpCount, blankFrames } });
     const [started, finished] = [Promise.withResolvers(), Promise.withResolvers()];
     const failed = Promise.withResolvers();
     producer.on("error", error => failed.reject(error));
@@ -324,7 +332,8 @@ async function benchWorkers(checkerPath, variablePayload) {
       const params = checkerPath
         ? { kind: "mirror-checker", enabled: true, roles: { [role]: { contextId: `benchmark/${role}`, selectedCell: { row: 8, column: 9 } } } }
         : { kind: "ring", enabled: true,
-          roles: { [role]: { enabled: true, algorithm, scanMode: annular ? "ring" : "triangle", debug: ringDebug, packetPlugin: annular ? "mirror-link" : undefined } } };
+          roles: { [role]: { enabled: true, algorithm, scanMode: annular ? "ring" : alternating ? "sawtooth" : "triangle",
+            alternating, alternatingPeriodNs: alternating ? 16666667 : undefined, debug: ringDebug, packetPlugin: annular ? "mirror-link" : undefined } } };
       const worker = new Worker(join(artifacts, "vision-worker.mjs"));
       worker.on("error", error => firstFrameSeen[index].reject(error));
       worker.on("message", message => {
@@ -382,6 +391,7 @@ async function benchWorkers(checkerPath, variablePayload) {
     await bound(Promise.all(finalFrameSeen.map(x => x.promise)), "final worker results timed out", 3000);
     const rendererSummary = renderer && await bound(renderer.summary, "final renderer patch timed out", 3000);
     const results = samples.map((records, eye) => {
+      if (alternating) for (const r of records) r.latency = Number(r.arrived - publicationTimes[eye][r.seq])/1e6;
       if (records.some((record, i) => i > 0 && record.seq <= records[i - 1].seq))
         throw new Error(`${eyes[eye]} results arrived out of sequence`);
       const missingRanges = records.slice(1).flatMap((record, i) => {
@@ -416,6 +426,7 @@ async function benchWorkers(checkerPath, variablePayload) {
         .filter(name => typeof stageWindows[0][name] === "object")
         .map(name => [name, +(Math.max(...stageWindows.map(stage => stage[name].max))).toFixed(2)]));
       return {
+        ...(alternating && { firstPairMs: +records[1].latency.toFixed(2) }),
         firstResultAfterWorkerStartMs: +records[0].latency.toFixed(2),
         skippedWarmup: warmupFrames - warmup.length,
         invalidWarmup: warmup.filter(record => !record.valid).length,
@@ -455,7 +466,7 @@ async function benchWorkers(checkerPath, variablePayload) {
       input: stereoPath ? "stereo mono replay" : annular ? "synthetic noisy ellipse" : denseTraces ? `synthetic ${denseTraces}-trace strip` :
         variablePayload ? "synthetic changing payloads" : "archived captures",
       ...(annular && { ringDebug }),
-      ...(stereoPath && { warmupFrames }),
+      ...(stereoPath && { warmupFrames, alternating }),
       width, height, channels: 4, targetHzPerEye: 60, producedSteadyFramesPerEye: steadyFrames,
       pump: checkerPath || legacyPump ? "latest" : "ordered",
       ...(rendererSummary && { renderer: rendererSummary }),

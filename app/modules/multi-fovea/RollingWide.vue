@@ -175,9 +175,10 @@ function place(point: Point2d | null) {
 
 <style scoped>
 .wide { margin: 0 !important; width: 100%; aspect-ratio: var(--frame-ratio); flex: none; container: wide / inline-size; }
-.wide :deep(> .title) { height: 38px; font-size: 13px; color: var(--text-strong); }
+.wide :deep(> .title) { height: 38px; font-size: 13px; color: var(--text-strong);
+  white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
 .wide :deep(> .title .title-slot) { display: contents; }
-.wide :deep(.title-slot .wide-tools) { flex: 1; justify-content: flex-end; }
+.wide :deep(.title-slot .wide-tools) { flex: 1; min-width: max-content; justify-content: flex-end; }
 .placing :deep(canvas) { cursor: crosshair; }
 .moving :deep(canvas) { cursor: grabbing; }
 .trajectory { stroke-dasharray: 4 8; animation: march 600ms linear infinite; }
@@ -185,9 +186,6 @@ function place(point: Point2d | null) {
 @keyframes march { to { stroke-dashoffset: -12; } }
 @media (prefers-reduced-motion: reduce) {
   .trajectory { animation-play-state: paused; }
-}
-@container wide (width < 560px) {
-  .wide :deep(> .title > span) { display: none; }
 }
 @container wide (width < 625px) {
   .wide :deep(.wide-tools) { gap: 3px; font-size: 12px; }

@@ -165,7 +165,8 @@ static_assert(offsetof(CaptureResult, right) == 28);
 // ---- CMD_TRAJECTORY: periodic tables (ops 0-8) and visits (ops 9-17) --------
 
 // A table sample: the target `t_offset` µs into the period. Offsets increase
-// strictly; the last may equal the period as a one-sided endpoint.
+// strictly; the last may equal the period as a one-sided endpoint. For CUBIC,
+// each pair of records holds (start, P0, P1) and (end, P2, P3) for one eye.
 PACKED(TrajectorySample) {
   Microseconds t_offset;
   MirrorPosition left;
@@ -206,6 +207,14 @@ PACKED(TrajectoryStart) {
   uint32_t cycles;   // 0 = forever
 };
 END_PACKED
+PACKED(TrajectoryTrim) {
+  uint8_t op;
+  uint8_t id;
+  uint32_t cycle;
+  int32_t delay_ns; // one-shot phase delay during this cycle's flyback
+};
+END_PACKED
+static_assert(sizeof(TrajectoryTrim) == 10);
 // COMMIT, STOP, DELETE.
 PACKED(TrajectoryRef) {
   uint8_t op;
@@ -231,16 +240,16 @@ PACKED(TrajectoryFrame) {
     CANCELLED = 3,
     ENDED = 4,
   } Status;
-  static constexpr uint8_t NO_MARKER = 0xFF;
+  static constexpr uint16_t NO_MARKER = 0xFFFF;
   uint8_t id;
-  uint8_t marker;
+  uint16_t marker;
   uint32_t cycle; // ENDED: the cycle budget; run CANCELLED: 0
   uint8_t status;
   CaptureResult result;
 };
 END_PACKED
-static_assert(sizeof(TrajectoryFrame) == 43);
-static_assert(offsetof(TrajectoryFrame, result) == 7);
+static_assert(sizeof(TrajectoryFrame) == 44);
+static_assert(offsetof(TrajectoryFrame, result) == 8);
 
 // Op-tagged and variable-size: byte 0 is the op, byte 1 the table id (visit
 // ops carry a run key instead). Every op is acknowledged; the ACK echoes the
@@ -258,11 +267,13 @@ public:
     DELETE = 6,
     BEGIN_UNIFORM = 7, // one eye on the rounded uniform grid
     DATA_UNIFORM = 8,  // packed MirrorPosition samples
+    TRIM = 18, // tags 9–17 belong to queued visits
   } Op;
   typedef enum Flag : uint8_t {
     STEP = 1, // hold each sample instead of interpolating
     LEFT_ONLY = 2,
     RIGHT_ONLY = 4,
+    CUBIC = 8, // paired timestamped records holding cubic Bézier controls
   } Flag;
   static constexpr uint8_t CHUNK_SAMPLES =
       static_cast<uint8_t>((COBS::MaxPacketSize - sizeof(Protocol::Header) -
@@ -291,6 +302,7 @@ public:
     return op == BEGIN || op == BEGIN_UNIFORM ? sizeof(TrajectoryBegin)
            : op == DATA || op == DATA_UNIFORM ? sizeof(TrajectoryData)
            : op == MARK                       ? sizeof(TrajectoryMark)
+           : op == TRIM                       ? sizeof(TrajectoryTrim)
            : op == START                      ? sizeof(TrajectoryStart)
            : op == COMMIT || op == STOP || op == DELETE ? sizeof(TrajectoryRef)
                                                         : 0;
@@ -328,6 +340,7 @@ enum Op : uint8_t {
   DISCARD,
   REUSE
 };
+static_assert(unsigned(Command::Trajectory::TRIM) > unsigned(REUSE));
 enum StatusFlag : uint8_t { CLOSED = 1, STOPPING = 2 };
 enum EventKind : uint8_t { STARTED, FINISHED, CANCELLED, FAULT, MARKER };
 enum Error : uint8_t {

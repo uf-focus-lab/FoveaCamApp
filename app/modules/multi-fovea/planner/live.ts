@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { Protocol } from "core/Controller";
+import { deepEqual } from "@lib/store-patch";
+import { assignMonoEyes } from "./mono";
 import { EventEmitter, once } from "node:events";
 import { BASELINE_LPF_HZ, origin } from "@lib/controller-codec";
 import { mirrorBaseline, type MirrorDynamicsDecision } from "@lib/mirror-dynamics";
@@ -86,7 +88,7 @@ function liveRoster(targets: TargetDefinition[], wide?: WideSource, gains?: Fove
     throw new Error(`Expected a list of at most ${limits.maxTargets} targets`);
   for (const target of targets) {
     const { location, program, distanceMm, eyes, autoVergence } = target;
-    if (autoVergence && eyes !== "stereo") throw new Error("Auto vergence requires stereo");
+    if (autoVergence && program.kind !== "object" && eyes !== "stereo") throw new Error("Scan auto vergence requires stereo");
     if (distanceMm !== null && !(distanceMm >= 1 && distanceMm <= 1_000_000))
       throw new Error("Manual vergence distance outside live limits");
     if (gains) checkGains(target, gains);
@@ -100,7 +102,6 @@ function liveRoster(targets: TargetDefinition[], wide?: WideSource, gains?: Fove
       if (target.camera?.linked && right !== program.exposureUs) throw new Error("Linked exposures must match");
       if ([program.exposureUs, right].some(us => us < limits.minExposureUs || us > limits.maxExposureUs))
         throw new Error("Object exposure outside live limits");
-      if (autoVergence && right !== program.exposureUs) throw new Error("Auto vergence requires equal exposures");
     } else {
       if (program.kind !== "ring" && program.kind !== "strip") throw new Error("Invalid scan program");
       const { scan_hz, scan_amp } = program.profile;
@@ -186,6 +187,27 @@ export class RollingSession {
     this.deps.publish(this.state);
   }
 
+  private assignEyes(targets: TargetDefinition[]) {
+    if (!Array.isArray(targets) || targets.length > ROLLING_LIMITS.maxTargets)
+      throw new Error(`Expected a list of at most ${ROLLING_LIMITS.maxTargets} targets`);
+    const tracks = this.tracks();
+    const aims = new Map(targets.map(target => {
+      const previous = this.plan?.roster.get(target.id);
+      const steering = previous && this.plan?.rig.steering?.(previous);
+      const track = tracks.find(track => track.id === target.id);
+      const aim = deepEqual(previous?.location, target.location) ? steering ?? track?.angle : undefined;
+      return [target.id, aim ?? undefined];
+    }));
+    const assigned = assignMonoEyes(targets, this.deps.wide?.field, aims, this.deps.autoReorder?.() ?? true);
+    const edits = [...assigned].filter(([id, eye]) => targets.find(target => target.id === id)?.eyes !== eye);
+    const monoAssignments = edits.length ? Object.fromEntries(edits) : undefined;
+    const normalized = targets.map(target => {
+      const eyes = assigned.get(target.id);
+      return eyes && eyes !== target.eyes ? { ...target, eyes } : target;
+    });
+    return { targets: normalized, result: monoAssignments ? { ok: true, monoAssignments } as const : { ok: true } as const };
+  }
+
   async start(targets: TargetDefinition[]): Promise<MultiFoveaResult> {
     if (this.closing || this.phase !== "idle") return failure("Rolling session unavailable", "warning");
     const busy = this.deps.busy();
@@ -194,7 +216,10 @@ export class RollingSession {
     if (!controller?.connected)
       return failure("Connect the controller", "warning");
     let roster: TargetRoster;
+    let assignment: ReturnType<RollingSession["assignEyes"]>;
     try {
+      assignment = this.assignEyes(targets);
+      targets = assignment.targets;
       roster = liveRoster(targets, this.deps.wide, this.deps.gains);
       for (const target of roster.list()) {
         // An automatic ring's minimum depends on the controller and armed cameras.
@@ -206,7 +231,7 @@ export class RollingSession {
     this.publish({ ...idleRolling(), available: true, phase: "starting", targets, ...rosterRevisions(roster),
       triggerDelayUs: undefined, calibratedTriggerDelayUs: undefined, responseDelayUs: undefined, kinetics: undefined });
     const started = Promise.withResolvers<MultiFoveaResult>();
-    this.done = this.execute(controller, roster, this.abort.signal, started.resolve);
+    this.done = this.execute(controller, roster, this.abort.signal, result => started.resolve(result.ok ? assignment.result : result));
     return started.promise;
   }
 
@@ -221,6 +246,8 @@ export class RollingSession {
   update(targets: TargetDefinition[]): MultiFoveaResult {
     if (this.phase !== "running" || !this.plan) return failure("No active rolling session", "warning");
     try {
+      const assignment = this.assignEyes(targets);
+      targets = assignment.targets;
       preflight(liveRoster(targets, this.deps.wide, this.deps.gains), this.plan.rig, this.plan.limits);
       this.plan.roster.sync(targets);
       this.rejectedEdit = undefined;
@@ -237,7 +264,7 @@ export class RollingSession {
         targetId: current && current.revision === this.state.revisions[current.id] ? current.id : null,
         vergence: this.plan.vergence.telemetry() });
       this.edits.emit("roster");
-      return { ok: true };
+      return assignment.result;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (reason !== this.rejectedEdit) report("multi-fovea", reason, "warning");
@@ -472,6 +499,7 @@ export class RollingSession {
       if (timing) rig.motion.handoffAdvanceUs = Math.min(Protocol.Limits.MIRROR_LEAD_US, timing.responseDelayUs);
       rig.kinetics = timing?.kinetics;
       rig.V2A = deps.V2A;
+      rig.parallelMonoVisits = true;
       rig.autoReorder = deps.autoReorder ?? (() => true);
       rig.orderMetrics = this.orderMetrics;
       rig.preparationUs = ROLLING_LIMITS.preparationUs;
@@ -545,7 +573,7 @@ export class RollingSession {
           ? timedUs => rearmVisitCameras(deps.leases, timedUs) : undefined,
         predictor, passes: 0xffffffff,
         waitForEdit: () => once(this.edits, "roster", { signal }),
-        onStarted: (turn, atUs, banked) => {
+        onStarted: (turn, atUs, banked, parallel) => {
           if (signal.aborted) return;
           const current = controller.clockCalibrated ? controller.clockOffsetNs : null;
           if (offsetNs !== current) {
@@ -553,19 +581,20 @@ export class RollingSession {
             journal.setRollingClock(offsetNs === null ? null : { offsetNs, toleranceUs, maxSkewUs });
           }
           const targetId = roster.get(turn.target.id) === turn.target ? turn.target.id : null;
-          if (targetId && !this.steering) this.shadow?.start(turn);
+          if (targetId && !this.steering && !parallel) this.shadow?.start(turn);
           else this.shadow?.reset(turn.pass);
           skipReasons.delete(turn.target);
           if (turn.schedule.directHandoff) {
             for (const [id, previous] of this.latest) {
-              if (previous.schedule.startUs + previous.motion.handoff.tOffsetUs === turn.schedule.startUs) {
+              const sharesEye = turn.target.eyes === "stereo" || previous.target.eyes === "stereo" ||
+                turn.target.eyes === previous.target.eyes;
+              if (sharesEye && previous.schedule.endUs > turn.schedule.startUs &&
+                  previous.schedule.startUs + previous.motion.handoff.tOffsetUs === turn.schedule.startUs)
                 this.latest.set(id, throughExposure(previous));
-                break;
-              }
             }
           }
           if (targetId) this.latest.set(targetId, turn);
-          this.loop.start(turn, atUs, targetId !== null, banked);
+          this.loop.start(turn, atUs, targetId !== null, banked, parallel);
           const lastSkip = this.state.lastSkip?.targetId === turn.target.id ? null : this.state.lastSkip;
           this.publish({ phase: "running", targetId, tracks: this.tracks(), activeOrderMetrics: turn.orderMetrics?.slice(),
             visits: this.state.visits + 1, passes: turn.pass, lastSkip });
@@ -577,10 +606,10 @@ export class RollingSession {
           if (!exposure) return;
           if (roster.get(exposure.id)?.revision === exposure.revision) {
             for (const eye of exposure.eyes) this.loop.expose(turn, eye, event.edges[eye]!);
-            if (offsetNs !== null) vergence.marker(exposure, turn);
+            if (offsetNs !== null) vergence.marker(exposure, turn, event, rig.responseDelayUs, deps.wide?.clockReady?.());
           }
           if (offsetNs === null) return;
-          this.publish({ exposures: [...this.state.exposures.slice(-15), exposure] });
+          this.publish({ exposures: [...this.state.exposures.slice(-15), exposure], vergence: vergence.telemetry() });
         },
         onSkipped: ({ pass, targetId, reason }) => {
           if (signal.aborted) return;

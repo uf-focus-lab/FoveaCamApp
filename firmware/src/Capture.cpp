@@ -250,24 +250,29 @@ static void fire(State &state, Timestamp now) {
   writeTrigger(state.active.cameras, HIGH);
 }
 
-static void begin(State &state, const Request &request) {
-  const Timestamp now = Global::time.now();
-  if (request.origin == Origin::HOST && now >= request.triggerDeadline)
-    return reject(request, triggerTimeout());
-  const bool settling = now - Dac::lastMove() < request.settle;
+// Caller excludes the strobe ISRs until the new state and trigger are ready.
+static void arm(State &state, const Request &request, bool settling) {
   state.active = request;
   state.triggerDropped = false;
   state.release = state.triggerStart = 0;
   state.exposureLatched = false;
   state.exposureTranslated = false;
   state.finishValid = false;
-  noInterrupts();
   state.assertedMask = 0;
   state.risenMask = 0;
   state.fallenMask = 0;
   state.awaitingTrigger = settling;
   state.busy = true;
-  if (!state.awaitingTrigger) fire(state, now);
+}
+
+static void begin(State &state, const Request &request) {
+  const Timestamp now = Global::time.now();
+  if (request.origin == Origin::HOST && now >= request.triggerDeadline)
+    return reject(request, triggerTimeout());
+  const bool settling = now - Dac::lastMove() < request.settle;
+  noInterrupts();
+  arm(state, request, settling);
+  if (!settling) fire(state, now);
   interrupts();
 }
 
@@ -317,6 +322,45 @@ bool start(Origin origin, const Marker &marker, uint8_t cameras,
   begin(*available,
         Request{origin, 0, cameras, pulse, 0, ++frameCounter, marker, 0});
   return true;
+}
+
+VisitStart startVisit(const VisitTrigger (&group)[2], uint8_t count,
+                      Timestamp latest) {
+  if (!count || count > 2 || !queue.empty() || hostState.busy)
+    return VisitStart::BUSY;
+  uint8_t cameras = 0;
+  for (uint8_t i = 0; i < count; ++i) {
+    if (!camerasSupported(group[i].cameras) || !group[i].pulse ||
+        (cameras & group[i].cameras))
+      return VisitStart::BUSY;
+    cameras |= group[i].cameras;
+  }
+  State *available[2]{};
+  uint8_t slots = 0;
+  for (unsigned i = 1; i < 4; ++i) {
+    if (states[i].busy) {
+      if (states[i].active.cameras & cameras) return VisitStart::BUSY;
+    } else if (slots < count)
+      available[slots++] = &states[i];
+  }
+  if (slots < count) return VisitStart::BUSY;
+
+  noInterrupts();
+  const auto now = Global::time.now();
+  if (now > latest) {
+    interrupts();
+    return VisitStart::LATE;
+  }
+  for (uint8_t i = 0; i < count; ++i) {
+    const auto &trigger = group[i];
+    auto &state = *available[i];
+    arm(state, Request{Origin::VISIT, 0, trigger.cameras, trigger.pulse, 0,
+                       ++frameCounter, trigger.marker, 0}, false);
+    state.triggerStart = now;
+  }
+  writeTrigger(cameras, HIGH);
+  interrupts();
+  return VisitStart::STARTED;
 }
 
 void init() {

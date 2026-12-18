@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 3.0.1
+# FoveaCam controller protocol 3.4.0
 
-The host accepts firmware 3.0.0 and 3.0.1 before enabling the mirror drivers. The Teensy
+The host requires firmware 3.4.0 before enabling the mirror drivers. The Teensy
 owns the timing of mirror updates and camera edges. The packed little-endian
 layouts and shared limits are defined in [Packet.h](../../../lib/Protocol/Packet.h)
 and [Limits.h](../../../lib/Protocol/Limits.h). Times and durations use microseconds.
@@ -155,23 +155,45 @@ a different run on the same eye.
 | 6 DELETE | ID byte. Stops the table if running and frees its storage |
 | 7 BEGIN_UNIFORM | Same header as BEGIN |
 | 8 DATA_UNIFORM | Same header as DATA, then eight-byte samples for the selected eye |
+| 18 TRIM | ID byte, cycle uint32, signed delay in ns int32. ACK echoes the ten bytes |
+
+TRIM adjusts the end of the named current cycle of an indefinitely repeating
+cubic table. Positive values delay the next cycle. The controller accepts
+at most one change within ±300,000 ns before the last 17 ms. The table must
+contain markers, have a period of at least 30 ms and leave 18 ms clear after
+the last pulse. A smoothstep time shift from 17 ms to 1 ms before wrap
+preserves endpoint speed and carries forward sub-microsecond rounding error.
+Allow 2.82% slew headroom in the flyback. A missed deadline never transfers
+the correction to a later cycle.
 
 ACK echoes the fixed header without samples. Flags are STEP = 1 (hold
-instead of interpolating), LEFT_ONLY = 2 and RIGHT_ONLY = 4. Select exactly
-one eye. Each table supports eight markers. Four table IDs share a 4096-point
-timestamped pool. Each ID has a 2048-point uniform slot. A packet carries up to
-12 timestamped samples or 30 uniform samples.
+instead of interpolating), LEFT_ONLY = 2, RIGHT_ONLY = 4 and CUBIC = 8. Select
+exactly one eye. Each periodic table supports 256 markers. Queued visits retain their eight-marker limit. Four table IDs share a
+4096-record timestamped pool. Each ID has a 2048-point uniform slot. A packet
+carries up to 12 timestamped samples or 30 uniform samples.
 
-Timestamped offsets increase strictly. A final offset at the period is a
-one-sided terminal endpoint and requires at least two samples with the first
-at zero. At the cycle boundary the commanded target returns to phase zero.
+For linear and step playback, timestamped offsets increase strictly. A final
+offset at the period is a one-sided terminal endpoint and requires at least
+two samples with the first at zero. At the cycle boundary the commanded
+target returns to phase zero.
 Uniform sample i is at round(i × period / count), half up. The period must
 be at least the sample count. The closing segment returns to sample zero.
 
+CUBIC uses BEGIN and DATA with STEP clear and 2–2048 records per table.
+Each cubic Bézier segment uses two consecutive records. The first holds the
+start timestamp and control points P0 and P1 in the left and right fields.
+The second holds the end timestamp and P2 and P3 in those fields. Both
+records apply to the eye selected in BEGIN. The first segment starts at
+zero and the last ends at the period. Every segment has positive duration.
+The end timestamp of each interior segment equals the next start timestamp,
+and its P3 equals the next P0. The last P3 equals the first P0. The MCU
+evaluates the curve at the current elapsed phase using each segment's
+duration. START prepositions the selected eye at the first P0.
+
 If service skips several crossings of a marker, only its latest due crossing
-is handled. Captures on disjoint cameras may overlap. Each 43-byte SYN carries
-an ID byte, marker byte, cycle uint32, status byte and CaptureResult. Marker
-255 identifies the run itself. Status 0 is OK, 1 STROBE_TIMEOUT, 2 BUSY,
+is handled. Captures on disjoint cameras may overlap. Each 44-byte SYN carries
+an ID byte, marker uint16, cycle uint32, status byte and CaptureResult. Marker
+65535 identifies the run itself. Status 0 is OK, 1 STROBE_TIMEOUT, 2 BUSY,
 3 CANCELLED and 4 ENDED. BUSY records the marker due time in the trigger field.
 Run-level events use that field for the end time. Marker timeout and
 cancellation preserve the frame ID and available timestamps.
@@ -188,7 +210,7 @@ relative to its absolute MCU start time.
 | 9 STATUS | Send bytes 09 01. ACK returns the 56-byte status |
 | 10 BEGIN | Open a run with a strictly increasing ID or stage a successor. The first predecessor is zero. A successor names the last accepted visit |
 | 11 DATA | Send up to 11 paired samples per packet in order. The 2–2048 samples span offset zero to duration |
-| 12 MARK | Send 1–8 ordered, non-overlapping L, R or stereo pulses inside the visit |
+| 12 MARK | Send 1–8 L, R or stereo pulses in nondecreasing start order inside the visit |
 | 13 SEAL | Validate completeness, voltage and the FNV-1a digest of BEGIN, DATA or REUSE, and MARK payloads |
 | 14 QUEUE_NEXT | Reserve the sealed visit before its start. Retry of the most recent accepted key and digest is idempotent |
 | 15 STOP | Send op and run uint32. Fence submissions, cancel future triggers and let active motion and exposure drain |
@@ -202,16 +224,20 @@ uint32 values follow: run, active, queued, staged, finished, accepted and
 event count. Finally come the uint64 MCU time and the left and right committed
 MirrorPosition. Zero identifiers indicate an empty slot.
 
-The run caches six sealed paths in FIFO order. Each path can hold up to 1024
-samples on firmware 3.0.1 or 512 samples on firmware 3.0.0.
+Pulses that share a camera must be strictly separated. Independent left and
+right pulses can overlap or share a start time, with a separate frame ID and
+release for each. A stereo marker triggers both cameras together and has one
+frame ID and one release. Marker completions may arrive out of marker order.
+
+The run caches six sealed paths of up to 1024 samples in FIFO order.
 Discard keeps a sealed sample array available for reuse. A new run clears
 the cache. Maximum duration and start lead are each ten seconds. Explicit
 lateness tolerance is 1–5000 µs.
 
 The first sample must equal the committed DAC command or the predecessor's
 exact handoff sample. A successor can move up to 5350 µs before the last
-predecessor pulse ends, after that pulse has been active for at least 1 ms or
-the visit tolerance, whichever is greater. Its first trigger must leave a
+predecessor pulse ends, after at least 1 ms or the visit tolerance has elapsed
+since the latest predecessor trigger, whichever is greater. Its first trigger must leave a
 2000 µs gap after the predecessor pulse. At a splice the new motion advances
 while the old bank owns its exposure. MARKER and FINISHED for the old visit
 precede STARTED for the new one. With no successor, the visit holds its

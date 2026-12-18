@@ -6,6 +6,9 @@ import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import { readFourierScan } from "./periodic";
 
+export const ZIGZAG_AMPLITUDE_KEYS = ["zigzag_amp_x", "zigzag_amp_y"] as const;
+export type ZigzagAmplitudeManual = Record<"L" | "R", Record<typeof ZIGZAG_AMPLITUDE_KEYS[number], boolean>>;
+
 export const MIRROR_LINK_PREFERENCES = ["mirror-link"];
 export type MirrorLinkPreferences = Partial<ScanProfile> & {
   scan_synced?: boolean;
@@ -20,6 +23,7 @@ export type MirrorLinkPreferences = Partial<ScanProfile> & {
   scan_amp?: number;
   /** Explicit provenance; absent legacy canonical profiles retain their values. */
   scan_amp_manual?: boolean;
+  zigzag_amp_manual?: ZigzagAmplitudeManual;
   auto_vergence_timeout_s?: number;
   preview_gain?: number | null;
   scan_gains?: ScanGains;
@@ -54,7 +58,7 @@ export function readPreferences(value: unknown): MirrorLinkPreferences {
       : {};
   const storedProfile = (value: unknown, fallback: ScanProfile): ScanProfile => {
     const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-    return normalizeScanProfile({ ...raw, scan_fourier: raw.scan_fourier === undefined
+    return normalizeScanProfile({ ...raw, scan_mode: isScanMode(raw.scan_mode) ? raw.scan_mode : fallback.scan_mode, scan_fourier: raw.scan_fourier === undefined
       ? fallback.scan_fourier : readFourierScan(raw.scan_fourier) }, fallback);
   };
   const shared = storedProfile(doc, DEFAULT_SCAN_PROFILE);
@@ -70,11 +74,32 @@ export function readPreferences(value: unknown): MirrorLinkPreferences {
     const value = doc[key];
     const valid = key === "scan_fourier" ? value === null || readFourierScan(value) !== null
       : key === "scan_mode" ? isScanMode(value)
+      : key === "saw_control_delay_us" || key === "snake_control_delay_us" ? value === null || validGain(value)
       : Array.isArray(DEFAULT_SCAN_PROFILE[key]) ? Array.isArray(value) && value.length === 2
       : typeof DEFAULT_SCAN_PROFILE[key] === "number" ? validGain(value)
       : typeof value === "boolean";
     if (valid) (out as Record<string, unknown>)[key] = shared[key];
   }
+  // Legacy documents can store Snake settings only at the top level.
+  // Return the entire migrated timing group so the scalar settings agree
+  // with both normalized eye profiles when there are no stored eye profiles.
+  if (validGain(doc.zigzag_period_us) || validGain(doc.zigzag_blank_us)) {
+    out.zigzag_period_us = shared.zigzag_period_us;
+    out.zigzag_row_duration_us = shared.zigzag_row_duration_us;
+    out.zigzag_row_blank_us = shared.zigzag_row_blank_us;
+    out.zigzag_flyback_blank_us = shared.zigzag_flyback_blank_us;
+  }
+  const manual = doc.zigzag_amp_manual as Partial<Record<"L" | "R", Partial<ZigzagAmplitudeManual["L"]>>> | undefined;
+  const amplitudeFlags = (side: "L" | "R") => {
+    const profile = profiles?.[side] as Partial<ScanProfile> | undefined;
+    return {
+      zigzag_amp_x: manual?.[side]?.zigzag_amp_x === true ||
+        (manual?.[side]?.zigzag_amp_x !== false && validGain(profile?.zigzag_amp_x ?? doc.zigzag_amp_x)),
+      zigzag_amp_y: manual?.[side]?.zigzag_amp_y === true ||
+        (manual?.[side]?.zigzag_amp_y !== false && validGain(profile?.zigzag_amp_y ?? doc.zigzag_amp_y)),
+    };
+  };
+  out.zigzag_amp_manual = { L: amplitudeFlags("L"), R: amplitudeFlags("R") };
   if ("auto_vergence_timeout_s" in doc)
     out.auto_vergence_timeout_s = clampAutoVergenceTimeout(
       doc.auto_vergence_timeout_s,

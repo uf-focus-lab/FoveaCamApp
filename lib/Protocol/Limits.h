@@ -27,7 +27,16 @@ constexpr uint32_t STROBE_MARGIN_US = 5000;
 constexpr uint8_t TABLES = 4;
 constexpr uint16_t TABLE_SAMPLES = 4096;
 constexpr uint16_t UNIFORM_SAMPLES = 2048;
-constexpr uint8_t MARKERS = 8;
+// Two timestamped records per cubic segment, drawn from the shared pool.
+constexpr uint16_t CUBIC_SAMPLES = 2048;
+constexpr uint8_t VISIT_MARKERS = 8;
+constexpr uint16_t MARKERS = 256;
+// A cyclic cubic scan can adjust its phase only during a clear return.
+constexpr int32_t TRIM_MAX_NS = 300'000;
+constexpr uint32_t TRIM_MIN_PERIOD_US = 30'000;
+constexpr uint32_t TRIM_SPAN_US = 16'000;
+constexpr uint32_t TRIM_GUARD_US = 1'000;
+constexpr uint32_t TRIM_CLEAR_US = TRIM_SPAN_US + 2 * TRIM_GUARD_US;
 constexpr uint8_t CHUNK_SAMPLES = 12;
 constexpr uint8_t UNIFORM_CHUNK_SAMPLES = 30;
 

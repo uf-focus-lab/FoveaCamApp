@@ -172,11 +172,12 @@ describe("periods + samples", () => {
     expect(patternPeriodUs("triangle", 3)).toBe(2 * sweepUs(3));
   });
 
-  it("compiles the ellipse over one period, each at its own rounded time", () => {
+  it("compiles both ring orbits, each at its own rounded time", () => {
     for (const hz of [1, 3, 10, 100]) {
       const s = compileEyeScanWaveform("L", profile("ellipse", hz, 20, 0.6, 0.5), identityVolts).samples;
-      const P = patternPeriodUs("ellipse", hz);
-      expect(s.length).toBeGreaterThanOrEqual(128);
+      const T = sweepUs(hz);
+      const P = 2 * T;
+      expect(s.length).toBeGreaterThanOrEqual(256);
       expect(s[0]!.tOffsetUs).toBe(0);
       for (let i = 1; i < s.length; i++) {
         expect(Number.isInteger(s[i]!.tOffsetUs)).toBe(true);
@@ -184,7 +185,7 @@ describe("periods + samples", () => {
       }
       expect(s.at(-1)!.tOffsetUs).toBeLessThan(P);
       for (const { tOffsetUs, left } of s)
-        close(left, patternOffset("ellipse", tOffsetUs / P, 20, 0.6, 0.5));
+        close(left, patternOffset("ellipse", tOffsetUs / T, 20, 0.6, 0.5));
     }
   });
 
@@ -287,7 +288,8 @@ describe("sawtooth", () => {
     expect(
       flipEdges("sawtooth", P, windowMarkers("sawtooth", 10, [[0.5, 0.95]])),
     ).toEqual([expect.objectContaining({ flip: false })]);
-    expect(SCAN_MODES).toEqual(["ellipse", "triangle", "sawtooth"]);
+    expect(SCAN_MODES).toEqual(["ellipse", "zigzag", "sawtooth"]);
+    expect(isScanMode("triangle")).toBe(false);
     expect(isScanMode("sawtooth")).toBe(true);
     expect(isScanMode("square")).toBe(false);
   });

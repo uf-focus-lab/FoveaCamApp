@@ -76,6 +76,8 @@ export type RingImage = {
   channels: number;
   /** Exact min/max of an already reduced, full-resolution monochrome image. */
   range?: RasterRange;
+  /** Neutral level for positive-only linear contrast. */
+  contrastFloor?: number;
 };
 
 export type RingReadOptions = {
@@ -833,6 +835,9 @@ export type RingParams = {
     enabled: boolean;
     debug?: boolean;
     packetPlugin?: "mirror-link";
+    alternating?: boolean;
+    /** When set, ingest the individual exposures before preview subtraction. */
+    alternatingPeriodNs?: number;
     algorithm?: LinearDecoderAlgorithm;
     scanMode?: "ring" | "triangle" | "sawtooth";
     profileRevision?: number;
@@ -885,14 +890,20 @@ export function createRingKernel(initial: Record<string, unknown>): VisionKernel
         const mode=rp?.scanMode??p.scanMode;
         const mat = frame.mat as Mat<Uint8Array>;
         const image = {data: mat, width: mat.shape[1] ?? 0, height: mat.shape[0] ?? 0,
-          channels: mat.channels, range: frame.pixelRange};
+          channels: mat.channels, range: frame.pixelRange,
+          contrastFloor: mode === "sawtooth" && rp?.alternating ? 128 : undefined };
         const source={role,seq:frame.seq,seqExact:frame.seqExact,deviceTimestamp:frame.deviceTimestamp,deviceTimestampExact:frame.deviceTimestampExact,width:image.width,height:image.height,scanMode:mode,profileRevision:rp?.profileRevision,profile:rp?.profile};
         if (mode !== "ring") {
           const algorithm = rp?.algorithm ?? "adaptive";
-          const revision = JSON.stringify([mode, algorithm, rp?.profileRevision, frame.originX ?? 0, frame.originY ?? 0]);
+          const periodNs = mode === "sawtooth" && algorithm === "adaptive" && rp?.alternating
+            ? rp.alternatingPeriodNs : undefined;
+          const revision = JSON.stringify([mode, algorithm, rp?.alternating, periodNs, rp?.profileRevision, frame.originX ?? 0, frame.originY ?? 0]);
           let context = linearReaders.get(role);
           if (context?.revision !== revision) linearReaders.set(role, context = { revision, reader: createLinearGridReader(algorithm) });
-          values[role] = {ok:false, reason:"no ring", circle:null, grid:context.reader.read(image, rp?.linearAxis),source:{...source, algorithm}};
+          const grid = periodNs
+            ? context.reader.readAlternating(image, { seq: frame.seq, deviceTimestamp: frame.deviceTimestamp, periodNs })
+            : context.reader.read(image, rp?.linearAxis);
+          values[role] = {ok:false, reason:"no ring", circle:null, grid,source:{...source, algorithm}};
           any = true;
           continue;
         }

@@ -25,6 +25,7 @@ export class TargetFrames {
     private readonly steering?: () => string | null | undefined,
     private readonly observeGain?: (observation: GainObservation) => void,
     private readonly decodeRaw?: DecodeRaw,
+    private readonly object?: (exposure: TargetExposure, eye: Eye, payload: StreamPayload) => void,
   ) {}
 
   frame(id: string, eye: Eye) {
@@ -148,7 +149,12 @@ export class TargetFrames {
       }
     }
     // Preview frames can span edits. Stereo feedback uses the active revision and a single marker.
-    if (!this.stereo || !paired || !target.autoVergence || tracks.some(t => t.id === id && t.status !== "tracking")) return;
+    if (!target.autoVergence || tracks.some(t => t.id === id && t.status !== "tracking")) return;
+    if (target.program.kind === "object" && this.object) {
+      if (exposure.wideVergence) this.object(exposure, eye, payload);
+      return;
+    }
+    if (!this.stereo || !paired) return;
     const other = this.views.get((eye === "L" ? "R" : "L") + id)?.exposure;
     if (other?.run === run && other.visit === visit && other.marker === marker)
       this.stereo(id, revision, this.frame(id, "L")!, this.frame(id, "R")!, visit, run, marker);

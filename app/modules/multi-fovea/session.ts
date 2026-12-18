@@ -338,6 +338,10 @@ export default function multiFoveaSession(
           leases: t.leases,
           wide: {
             size, field,
+            clockReady: () => {
+              const clock = t.leases.C.camera.clockCalibration;
+              return !!clock && clock.jitterNs < 1_000_000n && clock.ageNs <= 90_000_000_000n;
+            },
             arm: (key, roi, kernel, fitStripAxis) => tracker.arm(key, roi, kernel, fitStripAxis),
             disarm: key => tracker.disarm(key),
             toAngle: point => t.undistort!.angular([point], false)[0],

@@ -3,6 +3,7 @@ import type { Point2d } from "core/Geometry";
 import type { MirrorLoop, MirrorPath, MirrorPaths } from "../contract";
 import type { PlannedVisit } from "./loop";
 import type { Eye } from "./rig";
+import type { VisitProgram } from "@orchestrator/visit-controller";
 
 // The uploaded table keeps a stopping tail in case no successor is committed.
 export function throughExposure(visit: PlannedVisit): PlannedVisit {
@@ -63,7 +64,11 @@ export function mirrorPaths(project: (eye: Eye, angles: Point2d[]) => Point2d[])
   };
 }
 
-type Pass = { visits: PlannedVisit[]; exposures: MirrorLoop["exposures"] };
+type Pass = {
+  visits: PlannedVisit[];
+  exposures: MirrorLoop["exposures"];
+  paths: (PlannedVisit | VisitProgram)[];
+};
 
 export class LoopMonitor {
   private active?: Pass;
@@ -95,7 +100,7 @@ export class LoopMonitor {
     this.elapsedUs = 0;
   }
 
-  start(visit: PlannedVisit, atUs = visit.schedule.startUs, plot = true, banked = false) {
+  start(visit: PlannedVisit, atUs = visit.schedule.startUs, plot = true, banked = false, parallel?: VisitProgram) {
     const { pass } = visit;
     const last = this.firstStart;
     if (pass > this.skippedPass && pass !== last?.pass) {
@@ -117,28 +122,33 @@ export class LoopMonitor {
         ? { ...active, periodUs: visit.schedule.startUs - first.schedule.startUs } : undefined;
       this.active = undefined;
     }
-    this.active ??= { visits: [], exposures: [] };
+    this.active ??= { visits: [], exposures: [], paths: [] };
     this.active.visits.push(visit);
+    const path = parallel ?? visit;
+    if (this.active.paths.at(-1) !== path) this.active.paths.push(path);
   }
 
   expose(visit: PlannedVisit, eye: Eye, edge: { riseUs: number; fallUs: number }) {
     const pass = this.active;
-    if (!pass || pass.visits.at(-1) !== visit) return;
+    if (!pass || !pass.visits.includes(visit)) return;
     const origin = pass.visits[0].schedule.startUs;
     pass.exposures.push({ id: visit.target.id, eye, startUs: edge.riseUs - origin, endUs: edge.fallUs - origin });
   }
 
   read(): MirrorLoop | null {
     if (!this.complete) return null;
-    const { visits, periodUs, exposures } = this.complete;
+    const { visits, periodUs, exposures, paths } = this.complete;
     const origin = visits[0].schedule.startUs;
     const strobeEdges = exposures.flatMap(({ startUs, endUs }) => [startUs % periodUs, endUs % periodUs]);
-    const samples = visits.flatMap((visit, i) => {
+    const samples = paths.flatMap((visit, i) => {
       const offset = visit.schedule.startUs - origin;
       const edges = strobeEdges.map(t => t - offset);
-      const next = visits[i + 1];
+      const next = paths[i + 1];
       const endUs = next ? next.schedule.startUs - origin - 1 : periodUs;
-      return displaySamples(visit, edges, endUs - offset).map(p => ({ t: p.tOffsetUs + offset, L: p.left, R: p.right }));
+      const points = "target" in visit
+        ? displaySamples(visit, edges, endUs - offset)
+        : visit.motion.samples.filter(p => p.tOffsetUs <= endUs - offset);
+      return points.map(p => ({ t: p.tOffsetUs + offset, L: p.left, R: p.right }));
     });
     const last = samples.at(-1)!;
     if (last.t < periodUs) samples.push({ ...last, t: periodUs });

@@ -24,6 +24,7 @@ function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
   if (program.kind !== "object")
     Object.assign(program.profile, scanDefaultProfile(props.scanDefaults?.[target.eyes][program.kind]));
   target.program = program;
+  if (kind !== "object" && target.eyes !== "stereo") target.autoVergence = false;
   emit("programChanged");
 }
 </script>

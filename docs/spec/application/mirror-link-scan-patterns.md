@@ -7,32 +7,31 @@
 
 ## Current behavior
 
-The current binding contract is [MirrorLink](./mirror-link.md#scan-patterns).
-MirrorLink now has one per-eye execution engine requiring firmware **2.3.0+**.
-Canonical `scan_profiles.L/R` hold complete independent settings. `scan_synced` links
-editing only. Linked identical profiles still run as two separately clocked eye-only
-tables against one common phase-zero reference. Splitting clones the current settings.
-Relinking copies the most recently edited eye’s settings to both eyes. Named frequency
-defaults to **50.00 Hz** and is rounded to hundredths before use and persistence. The
-Fourier frequency control converts hundredth-hertz inputs to whole-microsecond periods.
-Both controls use the fovea camera’s supported frame rate as the ceiling, with the
-slower camera setting the limit when the controls are linked.
+The [MirrorLink specification](./mirror-link.md#scan-patterns) defines the current
+contract. Each eye executes its own trajectory against a common phase reference.
+Linked editing mirrors profile changes. Relinking copies the last edited eye.
+The named selector is **Ring | Snake | Sawtooth**. Stored Triangle presets migrate
+to Ring. Explicit Fourier paths keep their authored periods and exposure controls.
 
-The schedule phase dial wraps into `[0, 2π)` and shifts motion and exposure triggers
-together against the common reference. **Reverse** rotates a named scan axis or an
-authored Fourier path by 180° around the aimed center. Legacy `scan_invert` retains
-its offsets and triangle flip assignment for existing profiles.
+- **Ring** (`ellipse`) runs two identical orbits per frame. The frequency is the
+  orbit rate. The first orbit is exposed and the second leaves readout time.
+- **Snake** (`zigzag`) sweeps alternate rows in opposite directions. Its row
+  stride is the active row duration plus the row blank. The frame period is
+  the row count times that stride plus the extra flyback blank. A single
+  exposure covers all rows by default. Optional adjacent-row batches use up
+  to eight exposures per period, then assemble one image. Ambient enhancement
+  defaults on. Coarse and fine phase shift the schedule in row strides and
+  fractions of a stride.
+- **Sawtooth** exposes one editable forward-sweep window. Firmware 2.5+ uses
+  a terminal endpoint for the commanded reset. Older controllers retain a
+  one-microsecond return.
 
-The [periodic scan authoring API](../controller/periodic-scans.md) adds optional per-eye
-Fourier paths and full-path host calibration. Named presets retain their periods
-and exposure semantics; triangle and sawtooth ramps now calibrate interior points.
-Triangle profiles allocate the full period using `tri_rise_share` (default 0.5),
-with independent `tri_trigger_rise`/`tri_trigger_fall` selectors (default both enabled).
-Exposure fractions use each sweep's actual duration and retain sweep identity after
-filtering. Zero-duration sweeps cannot expose. Firmware 2.5+ supports exact cycle-boundary
-resets through a distinct terminal endpoint; triangle 0/100 allocations require it.
-Sawtooth uses that endpoint on capable firmware, while older controllers explicitly
-report their legacy one-microsecond return in compilation metadata.
+Snake and Sawtooth each store a nullable control-delay override. The calibrated
+default is 5350 µs for the matching Duo at a 120 Hz mirror filter setting and zero
+otherwise. The nominal scope windows remain independent of the delay.
+Sawtooth's optional Alternating mode applies per-eye signed frame differencing
+to the fovea preview and Pixels input. Zero contrast maps to midgray. Checker
+and raw camera data keep their original pixels.
 
 Each camera has its own TriggerWidth/Timed fallback, exposure windows and readout checks.
 Gains remain shared per pattern, with each active eye selecting its pattern's entry.

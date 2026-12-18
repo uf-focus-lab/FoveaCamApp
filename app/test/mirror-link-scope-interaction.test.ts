@@ -14,19 +14,20 @@ describe('scope exposure editing', () => {
     expect(snapshot.tri_window_rise[0]).toBe(.05);
     expect(scopeDragPatch(snapshot,1,'body',-1000).tri_exposure_delay_us).toEqual([0,-1000]);
   });
-  it('moves either single-marker edge past its former sweep boundary atomically', () => {
-    const before = profile({scan_window:[.1,.5]});
-    const patch = scopeDragPatch(before,0,'start',-4000);
-    expect(patch.scan_exposure_delay_us).toBe(-2000);
-    expect(patch.scan_window).toEqual([0,.6]);
-    expect(scopeMarkers({...before,...patch})).toEqual([{tOffsetUs:18000,pulseUs:12000}]);
-    expect(before.scan_window).toEqual([.1,.5]);
+  it('keeps Ring exposure fixed for one orbit out of each two-orbit frame', () => {
+    const ring = profile({scan_mode:'ellipse', scan_hz:50, scan_window:[.1,.5], scan_exposure_delay_us:-2000});
+    expect(scanDefinition(ring).periodUs).toBe(40000);
+    expect(scopeMarkers(ring)).toEqual([{tOffsetUs:0,pulseUs:20000}]);
+    for (const edge of ['start', 'end', 'body'] as const) {
+      expect(scopeDragPatch(ring,0,edge,4000)).toEqual({});
+    }
   });
-  it('body dragging retains duration, supports negative offset and period crossing', () => {
-    const before=profile({saw_window:[.1,.6],scan_mode:'sawtooth'});
-    const patch=scopeDragPatch(before,0,'body',-30000);
-    expect(patch.scan_exposure_delay_us).toBe(-30000);
-    expect(scopeMarkers({...before,...patch})[0].pulseUs).toBe(scopeMarkers(before)[0].pulseUs);
+  it('translates a nominal Sawtooth window within the sweep without changing control delay', () => {
+    const before = profile({saw_window:[.1,.6],scan_mode:'sawtooth',saw_control_delay_us:1020,scan_exposure_delay_us:-500});
+    const patch = scopeDragPatch(before,0,'body',-30000);
+    expect(patch).toEqual({saw_window:[0,.5]});
+    expect(scopeMarkers(before)).toEqual(scopeMarkers({...before,saw_control_delay_us:2500}));
+    expect(scopeMarkers({...before,...patch})[0].pulseUs).toBeCloseTo(scopeMarkers(before)[0].pulseUs, -1);
   });
   it('uses an explicit Fourier period even when retained preset frequency differs', () => {
     const before=profile({scan_mode:'triangle', scan_hz:100, scan_window:[.1,.5], scan_fourier:{version:1, frame:'wide-angular-offset',units:'rad',dc:{x:0,y:0},periodUs:50000, harmonics:[]}});
@@ -123,19 +124,20 @@ describe('scope exposure editing', () => {
     const before=profile({scan_mode:'sawtooth',scan_hz:500,saw_window:[.05,.95]});
     expect(scopeMarkers(before,false,0)[0]).toEqual({tOffsetUs:100,pulseUs:1800});
     const patch=scopeDragPatch(before,0,'end',40,false,0);
-    expect(patch.saw_window?.[1]).toBeCloseTo(.92);
+    expect(patch).toEqual({saw_window:[.05,.95]});
+    expect(scopeDragPatch(before,0,'start',40,false,0).saw_window?.[0]).toBeCloseTo(.07);
   });
   it('clips duration at the existing exposure limits, and rejects invalid movement', () => {
-    const before=profile();
-    expect(scopeDragPatch(before,0,'end',1e8).scan_window).toEqual([0,.95]);
+    const before=profile({scan_mode:'sawtooth',saw_window:[0,.6]});
+    expect(scopeDragPatch(before,0,'end',1e8).saw_window).toEqual([0,.95]);
     expect(scopeDragPatch(before,0,'start',NaN)).toEqual({});
-    expect(scopeDragPatch(before,0,'end',-1e8).scan_window).toEqual([0,.005]);
+    expect(scopeDragPatch(before,0,'end',-1e8).saw_window).toEqual([0,.005]);
   });
   it.each([
     { appliedHz:50, requestedHz:100, expected:[-9000,1000,11000,21000] },
     { appliedHz:100, requestedHz:50, expected:[2000] },
   ])('repeats pending $appliedHz→$requestedHz Hz windows at requested frequency on the applied time axis', ({appliedHz,requestedHz,expected}) => {
-    const applied=profile({scan_hz:appliedHz,scan_window:[.1,.6]});
+    const applied=profile({scan_mode:'sawtooth',scan_hz:appliedHz,saw_window:[.1,.6]});
     const requested=profile({...applied,scan_hz:requestedHz});
     const appliedPeriod=scanDefinition(applied).periodUs, requestedPeriod=scanDefinition(requested).periodUs;
     const markers=scopeMarkers(requested);

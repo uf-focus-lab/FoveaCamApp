@@ -4,6 +4,7 @@ import type { CheckerCellId, CheckerPoint } from "./checker-decoder";
 import type { Serializable } from "./orchestrator/protocol";
 import type { Pos } from "./controller-codec";
 import type { ScanProfile, ScanScopeTelemetry } from "../modules/mirror-link/contract";
+import type { CubicVoltageSegment } from "../modules/mirror-link/snake-cubic";
 import type { TriggeredTiming } from "../modules/mirror-link/exposure";
 
 export type DecoderCellId = CheckerCellId;
@@ -29,8 +30,10 @@ export type FrozenDecoderScan = {
   scope: ScanScopeTelemetry;
   timed: boolean;
   exposure: TriggeredTiming | null;
-  /** Absolute voltages at the trajectory's executable knots, including any terminal endpoint. */
+  /** Absolute commanded voltages at knots and at interior cubic preview points. */
   voltage_samples: Array<Pos & { t_offset_us: number }>;
+  /** Differential cubic through the quantized DAC controls, before output rounding. */
+  cubic_voltage_segments?: CubicVoltageSegment[];
   provenance: {
     scope: "applied-at-freeze" | "simulated-at-freeze";
     exact_frame_match: false;

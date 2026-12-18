@@ -32,6 +32,8 @@ import { suggestedTrackAgeUs } from "./planner/rig";
 import { rigTargets, ROLLING_LIMITS, scanDefaultProfile } from "./planner/defaults";
 import type { ScanAmplitudeRange, ScanLimitRequest } from "./planner/scan-limit";
 import type { TargetDefinition } from "./planner/targets";
+import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
+import { assignMonoEyes } from "./planner/mono";
 
 const props = defineProps<{ session: Session<MultiFoveaContract>; center?: StreamPayload | null }>();
 const targets = defineModel<TargetDefinition[]>({ required: true });
@@ -101,14 +103,6 @@ watchEffect(() => {
     selector.tune(t, baseHz.value, telemetry.rollingScanDefaults, field, aim);
   }
 });
-// Bring the track horizon up to date before the roster watcher submits a scan edit.
-watch(() => new Map(targets.value.map(target => [target.id, trackAgeBudgetUs(target)])), (budgets, previous) => {
-  for (const target of targets.value) {
-    const budget = budgets.get(target.id);
-    if (budget !== undefined && budget !== previous?.get(target.id)) allowTrackTime(target, budget);
-  }
-}, { immediate: true });
-const { error, held, retry, revert, pending, play, stop } = useRollingSync(props.session, targets);
 const reseeding = ref(false);
 const tour = computed(() => {
   const { phase, available, error: fault } = status.value;
@@ -144,7 +138,6 @@ const steeringInput = computed(() => {
   const id = current.value.id;
   return { id, revision: status.value.revisions[id], angle: dragAngle.value };
 });
-useRollingSteering(props.session, () => steeringInput.value);
 const seed = computed(() => current.value?.location.kind === "track" ? current.value.location.roi : null);
 const tracks = computed(() => targets.value.map(({ id, location, enabled }) => {
   if (!running.value || !enabled || location.kind !== "track") return;
@@ -153,17 +146,37 @@ const tracks = computed(() => targets.value.map(({ id, location, enabled }) => {
     return status.value.tracks.find(t => t.id === id);
 }));
 const track = computed(() => tracks.value[selected.value]);
-function chooseMono(i: number) {
-  const t = targets.value[i];
-  const aim = i === selected.value && drag.value ? dragAngle.value : tracks.value[i]?.angle;
-  t.eyes = monoEye(t, targets.value, telemetry.rollingRegion, aim ?? undefined);
-  t.autoEye = true;
+const assignmentOptions = [
+  { value: "stereo", label: "Stereo" },
+  { value: "mono", label: "Mono" },
+  { value: "off", label: "Off" },
+] as const;
+function selectAssignment(mode: Assignment | null) {
+  const t = current.value;
+  if (!t || !mode) return;
+  setAssignment(t, mode, () => monoEye(t, targets.value, telemetry.rollingRegion, track.value?.angle ?? undefined));
 }
 watchEffect(() => {
-  targets.value.forEach((t, i) => {
-    if (t.enabled && t.autoEye && t.eyes !== "stereo") chooseMono(i);
-  });
+  const field = telemetry.rollingRegion;
+  const aims = new Map(targets.value.map((t, i) => {
+    const aim = (i === selected.value ? dragAngle.value : undefined) ?? tracks.value[i]?.angle;
+    return [t.id, aim ?? undefined];
+  }));
+  const assigned = assignMonoEyes(targets.value, field, aims, state.auto_reorder !== false);
+  for (const t of targets.value) {
+    const eye = assigned.get(t.id);
+    if (eye && t.eyes !== eye) t.eyes = eye;
+  }
 });
+// Bring the track horizon up to date before the roster watcher submits a scan edit.
+watch(() => new Map(targets.value.map(target => [target.id, trackAgeBudgetUs(target)])), (budgets, previous) => {
+  for (const target of targets.value) {
+    const budget = budgets.get(target.id);
+    if (budget !== undefined && budget !== previous?.get(target.id)) allowTrackTime(target, budget);
+  }
+}, { immediate: true });
+const { error, held, retry, revert, pending, play, stop } = useRollingSync(props.session, targets);
+useRollingSteering(props.session, () => steeringInput.value);
 const kernels = computed(() => {
   const loc = current.value?.location;
   const active = loc?.kind === "track" && (!loc.kernel || loc.kernel === "auto") && track.value?.kernel;
@@ -258,7 +271,7 @@ function select(id: string | null) {
   nextTick(() => list.value?.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
 }
 const gallery = useGallery(() => rows.value, () => selectedId.value, select);
-const frames = useTargetFrames(props.session, undefined, () => drag.value ? selectedId.value : null);
+const frames = useTargetFrames(props.session, undefined, () => drag.value ? selectedId.value : null, () => props.center);
 const foveas = computed(() => {
   const t = current.value;
   if (!t?.enabled || !running.value) return [];
@@ -405,13 +418,6 @@ function remove(i: number) {
   if (removed.id === selectedId.value) select(targets.value[Math.min(i, targets.value.length - 1)]?.id ?? null);
 }
 
-function move(delta: number) {
-  const i = selected.value;
-  const [item] = targets.value.splice(i, 1);
-  targets.value.splice(i + delta, 0, item);
-  select(item.id);
-}
-
 async function reseed() {
   reseeding.value = true;
   try {
@@ -430,6 +436,12 @@ async function reseed() {
           :paths="overlay" :hovered="hover?.id" :can-add="canAdd" @select="select" @place="place" @drag="drag = $event">
           <template #header>
             <UiButton icon="gallery" aria-label="Target gallery" title="Open target gallery" class="gallery" @click="gallery.open()" />
+            <span v-if="status.dynamics" class="filter" :title="[
+              'Baseline motion · ' + status.dynamics.reason, status.dynamics.revision
+            ].filter(Boolean).join(' · ')">LPF {{ status.dynamics.lpf }}{{ status.dynamics.mode === 'shadow' ? ' · Sim' : '' }}</span>
+            <span class="loop-rate" title="Completed passes per second on the controller clock">
+              Loop rate <span class="rate-value">{{ status.loopHz == null ? '—' : `${status.loopHz.toFixed(1)} Hz` }}</span>
+            </span>
             <RollingWideControls :session="session" />
             <UiButton v-for="{ eye, label, color } in mirrors" :key="eye" class="path-toggle"
               :title="label" :aria-label="label" :pressed="pinned[eye]" :style="{ '--trace': color }"
@@ -491,18 +503,15 @@ async function reseed() {
         <template v-if="current">
           <strong>Target <b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
           <span v-if="current.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
-          <div class="target-order">
-            <UiButton icon="chevron-up" :title="session.state.auto_reorder ? 'Move earlier in preferred order' : 'Visit earlier'" aria-label="Move earlier" :disabled="!selected" @click="move(-1)" />
-            <UiButton icon="chevron-down" :title="session.state.auto_reorder ? 'Move later in preferred order' : 'Visit later'" aria-label="Move later"
-              :disabled="selected === targets.length - 1" @click="move(1)" />
+          <div class="assignment-controls">
+            <UiSegmented label="Fovea assignment" :options="assignmentOptions" :model-value="assignment(current)"
+              @update:model-value="selectAssignment" />
+            <label class="assignment-auto" title="Let the tour choose the fovea for this target">
+              Auto <UiToggle label="Automatic mono fovea assignment" :model-value="isAutoMono(current)"
+                :disabled="assignment(current) !== 'mono'" @update:model-value="setAutoMono(current, $event)" />
+            </label>
           </div>
         </template>
-        <span v-if="status.dynamics" class="filter" :title="[
-          'Baseline motion · ' + status.dynamics.reason, status.dynamics.revision
-        ].filter(Boolean).join(' · ')">LPF {{ status.dynamics.lpf }}{{ status.dynamics.mode === 'shadow' ? ' · Sim' : '' }}</span>
-        <span class="loop-rate" title="Completed passes per second on the controller clock">
-          Loop rate <span class="rate-value">{{ status.loopHz == null ? '—' : `${status.loopHz.toFixed(1)} Hz` }}</span>
-        </span>
       </header>
       <div class="config-scroll">
         <div v-if="error && running" class="recovery">
@@ -575,7 +584,10 @@ async function reseed() {
 .path-toggle:is(:hover, [aria-pressed="true"]) { color: var(--trace); border-color: var(--trace);
   background: color-mix(in srgb, var(--trace) 12%, var(--bg-app)); }
 .gallery { order: -1; margin-right: 8px; flex: none; }
-.target-actions, .config-title, .target-order, .recovery, .info { display: flex; align-items: center; gap: 6px; }
+.filter, .loop-rate { flex: none; margin-left: 12px; color: var(--text-muted); font-size: 11px; }
+.loop-rate { margin-right: 8px; }
+.rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text-strong); font: 600 11px var(--font-mono); }
+.target-actions, .config-title, .recovery, .info { display: flex; align-items: center; gap: 6px; }
 .target-actions { height: var(--actions); flex-shrink: 0; }
 .target-actions strong { font-size: 14px; }
 .target-actions > * { position: relative; z-index: 1; }
@@ -617,9 +629,12 @@ b { color: var(--tint); }
 .target-id { display: flex; align-items: center; gap: 3px; }
 .skipped { color: var(--warn); }
 .target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; }
-.target-order { gap: 4px; --ui-control-height: 22px; }
-.filter, .loop-rate { margin-left: auto; color: var(--text-muted); font-size: 11px; }
-.rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text-strong); font: 600 11px var(--font-mono); }
+.assignment-controls, .assignment-auto { display: flex; align-items: center; gap: 5px; }
+.assignment-controls { margin-left: auto; --ui-control-height: 24px; font-size: 11px; }
+.assignment-controls :deep(.ui-segmented button) { padding-inline: 6px; }
+@container config (max-width: 350px) {
+  .config-title .target-type { display: none; }
+}
 .config-scroll { flex: 1; overflow-y: auto; padding: 5px 16px 16px; }
 .config-scroll > * { max-width: 560px; margin-inline: auto; }
 .exposure-offset { display: grid; grid-template-columns: 1fr minmax(84px, 112px) auto; align-items: center;
@@ -654,5 +669,4 @@ b { color: var(--tint); }
   .targets { max-height: calc(2 * var(--tile-height) + 6px); }
   .config { display: block; border: 0; border-top: 1px solid var(--border-strong); }
 }
-.filter + .loop-rate { margin-left: 4px; }
 </style>

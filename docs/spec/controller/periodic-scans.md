@@ -92,19 +92,40 @@ if the target cannot be met within the backend's sample budget.
 Protocol 3.0 uses compact per-eye uniform tables for smooth paths.
 The compiler evaluates each sample at its rounded grid phase to match the MCU
 interpolator. Each of four table IDs can hold a compact table of up to 2048
-samples. Timestamped tables share a separate 4096-point pool. Retuning stops
-the previous table before starting the new one.
+samples. Timestamped linear and cubic tables share a separate 4096-record pool.
+Retuning stops the previous table before starting the new one.
 
 Triangle commands are piecewise angular ramps with calibrated interiors.
 Sawtooth uses a distinct timestamped terminal endpoint at the period. The
 commanded target resets immediately at the period boundary. The physical
 return follows the controller's low-pass response.
 
-Custom paths reject voltages outside the controller envelope, including DAC
+Snake uses the per-eye cubic backend. The host fits calibrated
+Bézier controls separately on row sweeps and blank transfers and subdivides
+as needed to meet the fitting tolerance. The controller evaluates four DAC
+channels per segment. Each segment occupies two records, and each eye can
+use up to 2048 records. The host checks the control hull and extrema of the
+differential voltage slew, including control quantization. Trigger markers
+retain their authored timing. [MirrorLink's Snake definition](../application/mirror-link.md#scan-patterns)
+describes the geometry and fitting tolerances.
+
+The optional [optical lock](../../manual/workflows/mirror-link.md#optical-lock)
+estimates horizontal displacement between alternating strokes from the
+green channel before stacking. For each interior exposure it compares the RMS
+vertical second difference at one row pitch to the horizontal contrast and
+averages the log ratios over one raster. Lower is better. The host probes
+a local minimum, interpolates the best three scores and then compares
+small opposite offsets to drive a proportional–integral correction.
+A missed cycle invalidates the probe pair. No bitmap is shared with the
+controller. [TRIM](./serial-protocol.md) changes the duration of the clear
+return only. The accumulated trim and observation cycle accompany scan
+telemetry so the dial can remain a reproducible seed.
+
+Custom and Snake paths reject voltages outside the controller envelope, including DAC
 electrode rails: the effective differential-axis limit is
-`min(dv,2*bias,2*(200-bias))`. Named presets
-retain their historical saturation behavior, now explicitly reported in the
-compilation metadata. The recorded interpolation estimate then describes the
+`min(dv,2*bias,2*(200-bias))`. Ring, Triangle and Sawtooth
+retain their historical saturation behavior, which the compilation metadata
+reports. The recorded interpolation estimate then describes the
 saturated voltage path.
 
 `telemetry.scan_eyes.L/R.compilation` and capture metadata contain `authoring`,
@@ -112,7 +133,10 @@ saturated voltage path.
 `toleranceVolts`, `saturated`, `maxRequestedVolts` and `voltageLimit`. The error is a **sampled numerical voltage estimate**;
 it excludes DAC quantization, angular/pixel reconstruction error and physical
 mirror dynamics. No unmeasured dynamic correction is applied. Optical chip-pitch
-measurements remain necessary to assess physical scan uniformity.
+measurements remain necessary to assess physical scan uniformity. Cubic
+compilation also reports `exposedToleranceVolts`, `dacBiasVolts` and
+`peakSlewVoltsPerMs`. The peak slew describes the continuous path through the
+controls before the firmware rounds each output to a DAC code.
 
 Capture metadata keeps confirmed and requested settings separate. `scan_profiles`
 and `pattern` describe the last confirmed applied builds while scanning;
@@ -138,14 +162,15 @@ alongside each confirmed eye build.
 `compilation`. The full cycle is `periodUs` (both sweeps for triangle). Repeat the
 points periodically to draw a view such as `[-0.5P,1.5P]`. Points are sampled from
 the compiled voltage table and centered on the settled demanded-location neutral
-pose: `clamp(voltsFor(anglesAt({x:0,y:0})))`. Zero preset amplitude therefore draws
-zero on both axes. Authored DC remains visible as an offset from that neutral.
+pose `clamp(voltsFor(anglesAt({x:0,y:0})))`. Authored DC remains visible as an
+offset from that neutral.
 
-The plot retains every compiled sample timestamp (up to 2048) plus exposure edges
-and the sawtooth's terminal endpoint. It therefore preserves voltage harmonics
-introduced by nonlinear calibration rather than aliasing them onto a smaller
-display grid. `compilation.sampleCount` reports the executable density. Idle previews use the
-same compiler; active scopes use the committed table and its neutral snapshot.
+The plot includes every compiled timestamp, the exposure edges and the
+sawtooth's terminal endpoint. Snake also evaluates points within each cubic
+using its DAC-quantized controls. Frozen scan metadata includes these cubic
+segments in `cubic_voltage_segments`. The `compilation.sampleCount` field
+reports executable records. Idle previews use the same compiler. Active
+scopes use the committed table and its neutral snapshot.
 Voltage compilation is cached by calibrated aiming state, waveform shape and
 period, controller envelope and backend. Window edges, schedule/exposure phase,
 triangle marker offsets and Timed-camera pulse changes only rebuild inexpensive

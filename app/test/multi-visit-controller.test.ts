@@ -64,6 +64,22 @@ it("sends SEAL behind the final MARK without waiting for its acknowledgement", a
   await expect(staged).resolves.toMatchObject({ staged: 1 });
 });
 
+it("uploads equal-offset independent pulses and rejects a collision before BEGIN", async () => {
+  const planned = turn();
+  const marker = planned.schedule.markers[0];
+  const pulse = Math.floor(marker.pulseUs / 2);
+  const first = { ...marker, cameras: ["L" as const] };
+  const right = { ...marker, cameras: ["R" as const], pulseUs: pulse };
+  const { controller, operations } = lostAck(false);
+  const program = { ...planned, schedule: { ...planned.schedule, markers: [first, right] } };
+  await expect(controller.stage({
+    ...program, schedule: { ...program.schedule, markers: [first, { ...right, cameras: ["L"] }] },
+  }, 0, 10_000, 100)).rejects.toThrow("overlapping visit markers on the same camera");
+  expect(operations).toEqual([9]);
+  await expect(controller.stage(program, 0, 10_000, 100)).resolves.toMatchObject({ staged: 1 });
+  expect(operations.filter(op => op === 12)).toHaveLength(2);
+});
+
 it("reconciles an accepted visit after a lost acknowledgement without issuing a duplicate", async () => {
   vi.useFakeTimers();
   const { controller, operations } = lostAck(false);

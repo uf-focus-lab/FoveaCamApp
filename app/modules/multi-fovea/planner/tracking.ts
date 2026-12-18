@@ -12,6 +12,7 @@ import { inField, type RollingField } from "./field";
 export type WideTrackStamp = { atUs: number; generatedAtUs?: number; offsetNs: bigint };
 
 export interface WideSource {
+  clockReady?(): boolean;
   field?: RollingField;
   size: Size;
   arm(key: string, roi: Rect, kernel: TrackingKernel, fitStripAxis?: boolean): void;

@@ -11,6 +11,7 @@
 // at a time, awaited sequentially, so a kernel step is naturally non-reentrant.
 // spec: docs/spec/orchestration/vision.md#vision-worker
 
+import { createPhaseKernel } from "@modules/mirror-link/optical-detector";
 import { pumpLatestFrames } from "./vision-pump.js";
 import { kernelTransport, type KernelTransport } from "./vision-kernels.js";
 import { parentPort, workerData } from "node:worker_threads";
@@ -49,6 +50,7 @@ const KERNELS: Record<string, KernelFactory> = {
   checker: createCheckerKernel,
   ring: createRingKernel,
   "mirror-checker": createMirrorCheckerKernel,
+  "snake-phase": createPhaseKernel,
 };
 
 /** Idle backoff when no pipe produced a new frame (yield-loop, ~1-3ms). */

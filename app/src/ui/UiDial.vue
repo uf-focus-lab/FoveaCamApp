@@ -14,6 +14,8 @@ const props = withDefaults(defineProps<{
   input?: boolean;
   annotations?: 'left' | 'right';
   swappableUnit?: boolean;
+  /** Map a non-angular value across one full turn. */
+  cyclicUnit?: string;
   min: number;
   max: number;
   digits: number;
@@ -34,18 +36,22 @@ const hoverInner = ref(false);
 const phase = computed(() => props.kind === 'phase');
 const nativeUnit = computed<AngleUnit>(() => phase.value ? 'rad' : 'deg');
 const unit = computed(() => unitModel.value ?? nativeUnit.value);
-const min = computed(() => convertAngle(props.min, nativeUnit.value, unit.value));
-const max = computed(() => convertAngle(props.max, nativeUnit.value, unit.value));
-const displayDigits = computed(() => angleDisplayDigits(props.digits, nativeUnit.value, unit.value));
+const cycle = computed(() => props.max - props.min);
+const toDisplay = (value: number) => props.cyclicUnit ? value : convertAngle(value, nativeUnit.value, unit.value);
+const min = computed(() => toDisplay(props.min));
+const max = computed(() => toDisplay(props.max));
+const displayDigits = computed(() => props.cyclicUnit ? props.digits : angleDisplayDigits(props.digits, nativeUnit.value, unit.value));
 const showInput = computed(() => props.input ?? (props.title !== undefined));
 const side = computed(() => props.title !== undefined || showInput.value ? props.annotations ?? 'left' : undefined);
 const label = computed(() => props.label ?? props.title ?? (phase.value ? 'Phase' : 'Direction'));
 const sourceMax = computed(() => (Math.ceil(props.max * 10 ** props.digits) - 1) / 10 ** props.digits);
-const displayMax = computed(() => convertAngle(sourceMax.value, nativeUnit.value, unit.value));
+const displayMax = computed(() => toDisplay(sourceMax.value));
 const shown = computed(() => clamp(props.modelValue, min.value, displayMax.value));
 const zeroAngle = computed(() => props.zeroAngle ?? (phase.value ? -90 : 0));
 const zeroTick = computed(() => wrap(zeroAngle.value + 90, 0, 360));
-const rotation = computed(() => convertAngle(props.modelValue, unit.value, 'deg') + zeroAngle.value);
+const rotation = computed(() => (props.cyclicUnit
+  ? 360 * (props.modelValue - props.min) / cycle.value
+  : convertAngle(props.modelValue, unit.value, 'deg')) + zeroAngle.value);
 const ticks = Array.from({ length: 24 }, (_, index) => index * 15);
 const ringInner = 24;
 const outerRadius = 32;
@@ -62,6 +68,11 @@ function setAngle(event: PointerEvent) {
   const { x, y, radius } = point(event);
   if (radius < 5) return;
   const degrees = Math.atan2(y, x) * 180 / Math.PI - zeroAngle.value;
+  if (props.cyclicUnit) {
+    const next = round(props.min + cycle.value * degrees / 360, props.digits);
+    emit('update:modelValue', wrap(next, props.min, props.max));
+    return;
+  }
   const nativeAngle = phase.value
     ? convertAngle(degrees, 'deg', 'rad')
     : event.ctrlKey || event.metaKey ? degrees : Math.round(degrees);
@@ -73,7 +84,7 @@ function setAngle(event: PointerEvent) {
 }
 
 function reverse() {
-  const halfTurn = convertAngle(180, 'deg', unit.value);
+  const halfTurn = props.cyclicUnit ? round(cycle.value / 2, props.digits) : convertAngle(180, 'deg', unit.value);
   emit('update:modelValue', wrap(props.modelValue + halfTurn, min.value, max.value));
 }
 
@@ -118,7 +129,7 @@ function updateUnit(next: string | undefined) {
 
 function resetToNeutral() {
   if (props.neutral === undefined) return;
-  emit('update:modelValue', convertAngle(props.neutral, nativeUnit.value, unit.value));
+  emit('update:modelValue', toDisplay(props.neutral));
 }
 
 function resetFromContext(event: MouseEvent) {
@@ -141,7 +152,7 @@ function keydown(event: KeyboardEvent) {
     return;
   }
   const delta = arrowDelta(event, props.step, 10 ** -props.digits);
-  const angle = convertAngle(props.modelValue, unit.value, nativeUnit.value);
+  const angle = props.cyclicUnit ? props.modelValue : convertAngle(props.modelValue, unit.value, nativeUnit.value);
   if (delta !== undefined && props.keyboardAngle) {
     event.preventDefault();
     const next = props.keyboardAngle(angle, delta < 0 ? -1 : 1, event.ctrlKey || event.metaKey);
@@ -156,7 +167,7 @@ function keydown(event: KeyboardEvent) {
   event.preventDefault();
   const wrapped = wrap(value, props.min, round(sourceMax.value + 10 ** -props.digits, props.digits));
   const bounded = clamp(round(wrapped, props.digits), props.min, sourceMax.value);
-  emit('update:modelValue', convertAngle(bounded, nativeUnit.value, unit.value));
+  emit('update:modelValue', toDisplay(bounded));
 }
 </script>
 
@@ -168,9 +179,9 @@ function keydown(event: KeyboardEvent) {
         v-if="showInput"
         :model-value="modelValue"
         :label="label"
-        :unit="unit"
+        :unit="cyclicUnit ?? unit"
         :swappable-unit="swappableUnit"
-        :bounds-unit="nativeUnit"
+        :bounds-unit="cyclicUnit ? undefined : nativeUnit"
         :min="props.min"
         :max="props.max"
         :digits="digits"
@@ -192,7 +203,7 @@ function keydown(event: KeyboardEvent) {
       :aria-valuenow="shown"
       :aria-valuemin="min"
       :aria-valuemax="displayMax"
-      :aria-valuetext="`${shown.toFixed(displayDigits)} ${unit === 'rad' ? 'radians' : 'degrees'}`"
+      :aria-valuetext="`${shown.toFixed(displayDigits)} ${cyclicUnit ?? (unit === 'rad' ? 'radians' : 'degrees')}`"
       :aria-keyshortcuts="neutral === undefined ? 'Space Enter' : 'Space Enter Home Backspace Delete'"
       @pointerdown="start"
       @pointermove="move"

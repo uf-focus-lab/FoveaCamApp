@@ -7,7 +7,7 @@ You may find the full license in project root directory.
   MirrorLink — a thin client over the `mirror-link` session: drag the wide view
   to place the scan center, converge with
   verge/shift (or Auto Vergence), and run the scan pattern set in the Scan
-  Pattern pane — an ellipse, a triangle or a sawtooth sweep whose exposure
+  Pattern pane — a Ring, Snake, or Sawtooth scan whose exposure
   windows trigger the foveas. Renders frames, overlays telemetry, drives state; no core /
   camera / calibration access.
   Behavior spec: docs/spec/application/mirror-link.md.
@@ -49,6 +49,7 @@ import {
   type VergenceTuning,
 } from "@lib/vergence/tuning";
 import RingOverlay from "./RingOverlay.vue";
+import ScanZone from "./ScanZone.vue";
 import DecoderView from "./DecoderView.vue";
 import DecoderFramePointer from "./DecoderFramePointer.vue";
 import DecoderPsfPanel from "./DecoderPsfPanel.vue";
@@ -57,9 +58,8 @@ import CheckerSpots from "./CheckerSpots.vue";
 import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
-import ScanPatternIcon from "./ScanPatternIcon.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
-import { scanMaxHz } from "./scan-controls";
+import { scanMaxHz, rasterMaxHz } from "./scan-controls";
 import { profileWindowMarkers, scanDefinition } from "./scan-definition";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
@@ -81,11 +81,12 @@ const { state, telemetry } = session;
 const eyes = ["L", "R"] as const;
 type Eye = typeof eyes[number];
 let lastScanEye: Eye = "L";
-const patternIcons = [
-  { value: "ellipse", label: "Ellipse", iconOnly: true },
-  { value: "triangle", label: "Triangle", iconOnly: true },
-  { value: "sawtooth", label: "Sawtooth", iconOnly: true },
+const patterns = [
+  { value: "ellipse", label: "Ring" },
+  { value: "zigzag", label: "Snake" },
+  { value: "sawtooth", label: "Sawtooth" },
 ] as const;
+const patternLabel = (mode: ScanMode) => patterns.find(option => option.value === mode)?.label ?? "Scan";
 const controller = computed(getController);
 
 // The L/R views bind the session's FLIP pipes while the triangle runs (the
@@ -193,7 +194,16 @@ function patchScanProfile(side: Eye, patch: Partial<ScanProfile>) {
     state.scan_profiles = { L: next, R: { ...next } };
   } else state.scan_profiles = { ...state.scan_profiles, [side]: { ...state.scan_profiles[side], ...patch } };
 }
+function resetZigzagAmplitude(side: Eye, axis: 0 | 1) {
+  lastScanEye = side;
+  void session.call("resetZigzagAmplitude", { side, axis });
+}
+function hasZigzag(side: Eye): boolean {
+  const profile = state.scan_profiles[side];
+  return (!profile.scan_fourier && profile.scan_mode === "zigzag") || telemetry.scan_eyes[side]?.mode === "zigzag";
+}
 function decoderKind(side: Eye): DecoderKind | null {
+  if (hasZigzag(side)) return null;
   const options = state.decoder_eyes[side];
   return options.enabled ? options.kind ?? "pixels" : null;
 }
@@ -245,6 +255,15 @@ function sampleReadout(side: "L" | "R") {
 }
 const sampleReadoutL = sampleReadout("L"), sampleReadoutR = sampleReadout("R");
 const decoderViewL = decoderView("L"), decoderViewR = decoderView("R");
+function scanControlLimit(side: "L" | "R") {
+  const rate = (eye: "L" | "R") => {
+    const timing = telemetry.scan_eyes[eye];
+    const max = telemetry.scan_max_hz[eye];
+    return state.scan_profiles[side].scan_mode === "zigzag" && timing?.exposure_mode === "TriggerWidth"
+      ? rasterMaxHz(max, timing.frame_rate[eye]) : max;
+  };
+  return scanMaxHz({ L: rate("L"), R: rate("R") }, state.scan_synced, side);
+}
 function eyeMode(side: "L" | "R") { return telemetry.scan_eyes[side]?.mode ?? state.scan_profiles[side].scan_mode; }
 function decoderStage(side: "L" | "R") { const view = state.decoder_eyes[side].view; return view === "off" ? "polar" : view; }
 const frameByEye = { L: frameL, R: frameR };
@@ -254,7 +273,7 @@ const streamByEye = {
 };
 function checkerSupported(side: Eye) {
   const profile = state.scan_profiles[side];
-  return !profile.scan_fourier && (profile.scan_mode === "triangle" || profile.scan_mode === "sawtooth");
+  return !profile.scan_fourier && profile.scan_mode === "sawtooth";
 }
 function checkerReadout(side: Eye) {
   const readout = telemetry.checker[side];
@@ -264,7 +283,7 @@ function checkerReadout(side: Eye) {
 }
 const checkerReadouts = computed(() => ({ L: checkerReadout("L"), R: checkerReadout("R") }));
 function checkerReason(side: Eye) {
-  if (!checkerSupported(side)) return "Triangle or sawtooth scan required";
+  if (!checkerSupported(side)) return "Sawtooth scan required";
   if (!scanning.value) return "Scan is idle";
   const readout = checkerReadouts.value[side];
   if (!readout) return "Waiting for frame";
@@ -423,7 +442,7 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
   t.exposure_mode === "TriggerWidth" || t.exposure_us[side] === 0
     ? "exposure = trigger pulse"
     : `exposure ${ms(t.exposure_us[side])} ms`;
-const scanModeLabel = (t: ScanTelemetry) => t.compilation?.authoring === "fourier-v1" ? "custom" : t.mode;
+const scanModeLabel = (t: ScanTelemetry) => t.compilation?.authoring === "fourier-v1" ? "Fourier" : patternLabel(t.mode);
 
 const scanStatus = computed<{ text: string; tone: string; title: string }>(
   () => {
@@ -491,7 +510,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     const requestedSummary = (side: 'L' | 'R') => {
       const p = state.scan_profiles[side], count = profileWindowMarkers(p).length;
       const period = (scanDefinition(p).periodUs / 1000).toFixed(1);
-      return `${side}: ${p.scan_fourier ? 'custom' : p.scan_mode}, ${count} trigger${count === 1 ? '' : 's'} per ${period} ms`;
+      return `${side}: ${p.scan_fourier ? "Fourier" : patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${period} ms`;
     };
     if (reason)
       return {
@@ -879,6 +898,8 @@ const statusR = computed(() => ringStatus("R"));
                triangle. The EXPOSED windows ride on top, emphasized — thicker,
                full opacity — and dashed with it while idle (spec §views). Empty
                uncalibrated. -->
+          <ScanZone v-if="telemetry.scan_zone_px" :corners="telemetry.scan_zone_px"
+            :color="THEME.C" :stroke="stroke" :active="scanning" />
           <path
             v-if="pathD"
             :d="pathD"
@@ -985,7 +1006,10 @@ const statusR = computed(() => ringStatus("R"));
           <!-- The commanded scan path in volt space (closed for the ellipse,
                open otherwise); the crosshair marks its CENTER (spec §views). An
                empty path draws nothing. -->
+          <ScanZone v-if="telemetry.scan_zone.L" :corners="telemetry.scan_zone.L"
+            :color="THEME.L" :stroke="(controller?.dv ?? 200) * 0.012" :active="scanning" />
           <Line2D
+            v-else
             :data="scanPath.L"
             :color="THEME.L"
             :marker="null"
@@ -1036,7 +1060,7 @@ const statusR = computed(() => ringStatus("R"));
             <RangeSlider v-for="mode in gainModes(side)" :key="mode" class="gain-slider"
               :model-value="boundedGain(side, mode)" @update:model-value="setGain(side, mode, $event)"
               :aria-label="`${side} ${mode === 'preview' ? 'Preview Gain' : 'Scan Gain'}`"
-              tick-marks="both" :min="gainRange(side).min" :max="gainRange(side).max" :step="0.1" :disabled="gainDisabled(side, mode)" :title="mode === 'preview' ? 'Gain while previewing' : 'Gain during ' + mode + ' scans'">
+              tick-marks="both" :min="gainRange(side).min" :max="gainRange(side).max" :step="0.1" :disabled="gainDisabled(side, mode)" :title="mode === 'preview' ? 'Gain while previewing' : 'Gain during ' + patternLabel(mode) + ' scans'">
               <span>{{ mode === "preview" ? "Preview Gain" : "Scan Gain" }}</span>
               <span>{{ gainDisabled(side, mode) ? "—" : boundedGain(side, mode).toFixed(1) + " dB" }}</span>
             </RangeSlider>
@@ -1070,7 +1094,10 @@ const statusR = computed(() => ringStatus("R"));
           <!-- The commanded scan path in volt space (closed for the ellipse,
                open otherwise); the crosshair marks its CENTER (spec §views). An
                empty path draws nothing. -->
+          <ScanZone v-if="telemetry.scan_zone.R" :corners="telemetry.scan_zone.R"
+            :color="THEME.R" :stroke="(controller?.dv ?? 200) * 0.012" :active="scanning" />
           <Line2D
+            v-else
             :data="scanPath.R"
             :color="THEME.R"
             :marker="null"
@@ -1087,7 +1114,8 @@ const statusR = computed(() => ringStatus("R"));
       <section class="options decoder-column" aria-label="L decoder">
         <div class="decoder-title">
           <h3>L Decoder</h3>
-          <UiSegmented allow-empty label="L decoder" :options="decoderOptions"
+          <span v-if="hasZigzag('L')" class="decoder-unavailable">Unavailable for Snake</span>
+          <UiSegmented v-else allow-empty label="L decoder" :options="decoderOptions"
             :model-value="decoderKind('L')" @update:model-value="setDecoder('L', $event)" />
         </div>
         <div v-if="decoderKind('L') === 'pixels' && state.scan_profiles.L.scan_mode !== 'ellipse' && !state.scan_profiles.L.scan_fourier"
@@ -1121,21 +1149,24 @@ const statusR = computed(() => ringStatus("R"));
         <div class="scan-headings">
           <div v-for="side in eyes" :key="side" class="scan-heading" :class="{ 'scan-heading-right': side === 'R' }">
             <h4 v-if="side === 'L'">Left</h4>
-            <UiSegmented class="scan-pattern-choices" :label="`${side} scan pattern`" :options="patternIcons"
+            <UiSegmented class="scan-pattern-choices" :label="`${side} scan pattern`" :options="patterns"
               :model-value="profiles[side].scan_fourier ? null : profiles[side].scan_mode"
-              @update:model-value="$event && patchScanProfile(side, { scan_mode: $event, scan_fourier: null })">
-              <template #option="{ option }"><ScanPatternIcon :mode="option.value" /></template>
-            </UiSegmented>
+              @update:model-value="$event && patchScanProfile(side, { scan_mode: $event, scan_fourier: null })" />
             <h4 v-if="side === 'R'">Right</h4>
           </div>
           <h3>Scan Controls</h3>
         </div>
         <div class="scan-profiles">
           <div v-for="side in eyes" :key="side" class="scan-profile">
-            <ScanPatternPane :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]"
+            <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]?.status"
+              @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
+              :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]"
+              :calibrated-control-delay-us="telemetry.scan_control_delay_us"
               :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
-              :max-hz="scanMaxHz(telemetry.scan_max_hz, state.scan_synced, side)"
-              :timed="telemetry.scan_eyes?.[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)" />
+              :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"
+              :max-hz="scanControlLimit(side)"
+              :timed="telemetry.scan_eyes?.[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)"
+              @reset-amplitude="resetZigzagAmplitude(side, $event)" />
           </div>
           <div class="scan-divider">
             <UiButton class="join-profiles" :pressed="state.scan_synced" :icon="state.scan_synced ? 'link' : 'unlink'"
@@ -1148,7 +1179,8 @@ const statusR = computed(() => ringStatus("R"));
       <section class="options decoder-column" aria-label="R decoder">
         <div class="decoder-title">
           <h3>R Decoder</h3>
-          <UiSegmented allow-empty label="R decoder" :options="decoderOptions"
+          <span v-if="hasZigzag('R')" class="decoder-unavailable">Unavailable for Snake</span>
+          <UiSegmented v-else allow-empty label="R decoder" :options="decoderOptions"
             :model-value="decoderKind('R')" @update:model-value="setDecoder('R', $event)" />
         </div>
         <div v-if="decoderKind('R') === 'pixels' && state.scan_profiles.R.scan_mode !== 'ellipse' && !state.scan_profiles.R.scan_fourier"
@@ -1478,6 +1510,7 @@ const statusR = computed(() => ringStatus("R"));
 </style>
 
 <style scoped lang="scss">
+.decoder-unavailable { font-size:.75em; color:var(--text-muted); }
 .control-grid {
   --column-gap: 1.2em;
   grid-template-columns: minmax(0, .85fr) minmax(0, 2fr) minmax(0, .85fr);
@@ -1511,7 +1544,8 @@ const statusR = computed(() => ringStatus("R"));
 .pattern-section { border-inline: 1px solid var(--border); padding-inline: var(--column-gap); align-self: stretch; }
 .scan-headings, .scan-profiles { display: grid; grid-template-columns: minmax(0, 1fr) 2em minmax(0, 1fr); min-width: 0; gap: .5em; }
 .scan-headings { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); margin-bottom: .5em; align-items: center; }
-.scan-pattern-choices :deep(button) { padding-inline: 3px; }
+.scan-pattern-choices { font-size: .78em; }
+.scan-pattern-choices :deep(button) { padding-inline: .4em; }
 .scan-heading-right { justify-content: flex-end; }
 .scan-heading h4 { text-transform: uppercase; }
 .scan-headings h3 { grid-column: 2; grid-row: 1; white-space: nowrap; }
@@ -1540,6 +1574,9 @@ const statusR = computed(() => ringStatus("R"));
 @media (max-width: 520px) {
   .scan-headings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scan-headings h3 { grid-column: 1 / -1; grid-row: 1; text-align: center; }
+  .scan-heading { flex-direction: column; align-items: flex-start; }
+  .scan-heading-right { align-items: flex-end; }
+  .scan-heading-right h4 { order: -1; }
   .scan-heading:first-child { grid-column: 1; grid-row: 2; }
   .scan-heading:nth-child(2) { grid-column: 2; grid-row: 2; }
   .scan-profile:first-child { padding-inline-end: 4px; }

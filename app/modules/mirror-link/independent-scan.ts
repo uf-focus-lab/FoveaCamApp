@@ -1,12 +1,15 @@
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // MIT license.
-import type { ScanProfile } from './contract';
+import type { ScanCompilation, ScanProfile } from './contract';
 import type { TrajectorySpec, TrajectoryFrameOutcome } from '@orchestrator/controller';
-import { flipToleranceUs, markerFlipped, scheduleStartNs, sweepUs, normalizeScanProfile, timedWindowMarkers, windowMarkers, type WindowMarker } from './scan';
+import { flipToleranceUs, markerFlipped, scheduleStartNs, sweepUs, normalizeScanProfile, windowMarkers, ZIGZAG_MAX_BATCHES, type WindowMarker } from './scan';
 import type { Pos } from '@lib/controller-codec';
 import type { FrozenDecoderScan } from '@lib/decoder-inspection';
-import { compilePeriodic, type PeriodicCompilation } from './periodic';
-import { delayedProfileMarkers, profileWindowMarkers, scanDefinition } from './scan-definition';
+import { compilePeriodic } from './periodic';
+import { compileSnakeCubic, cubicVoltageAt, snakeVoltageSegments, type CubicVoltageSegment } from './snake-cubic';
+import { delayedProfileMarkers, profilePhaseRad, profileWindowMarkers, scanDefinition, timedProfileWindowMarkers } from './scan-definition';
+// The two eye lanes share the 4096-record controller pool.
+const MAX_SAMPLES_PER_EYE = 2048;
 export type ScanSide = 'L' | 'R';
 export type EyeScanBuild = {
     profile: ScanProfile;
@@ -14,7 +17,7 @@ export type EyeScanBuild = {
     raw: ReturnType<typeof windowMarkers>;
     flips: boolean[];
     overrun: boolean;
-    compilation: PeriodicCompilation['metadata'] & { backend: 'uniform-lut' | 'timestamped-lut' };
+    compilation: ScanCompilation;
     /** Settled demanded-location pose, independent of authored DC and scan inversion. */
     neutral: Pos;
 };
@@ -25,21 +28,37 @@ export type EyeScanWaveform = {
     compilation: EyeScanBuild['compilation'];
     neutral: Pos;
 };
-export type EyeScanCompileOptions = { uniform?: boolean; voltageLimit?: number; terminalEndpoint?: boolean };
+export type EyeScanCompileOptions = { uniform?: boolean; voltageLimit?: number; biasVolts?: number; maxSlewVoltsPerMs?: number; transferRampUs?: number; terminalEndpoint?: boolean };
 export type ScanVoltageMap = (offset: Pos) => { left: Pos; right: Pos };
 /** Timing edits do not alter the expensive calibrated voltage waveform. */
 export function eyeScanWaveformKey(p: ScanProfile): unknown[] {
     return p.scan_fourier ? ['fourier', p.scan_fourier, p.scan_invert]
+        : p.scan_mode === 'zigzag' ? ['zigzag', p.zigzag_row_duration_us, p.zigzag_row_blank_us, p.zigzag_flyback_blank_us,
+            p.zigzag_rows, p.zigzag_amp_x, p.zigzag_amp_y, p.scan_invert]
         : [p.scan_mode, p.scan_hz, p.scan_axis_deg, p.scan_amp, p.scan_ratio, p.scan_invert, p.tri_rise_share];
 }
 export function compileEyeScanWaveform(side: ScanSide, p: ScanProfile, volts: ScanVoltageMap,
     options: EyeScanCompileOptions = {}): EyeScanWaveform {
     const resetDurationUs = !p.scan_fourier && p.scan_mode === 'sawtooth' ? options.terminalEndpoint ? 0 : 1 : undefined;
-    const d = scanDefinition(p, resetDurationUs), { periodUs } = d;
+    const d = scanDefinition(p, resetDurationUs, options.transferRampUs), { periodUs } = d;
     const discontinuousTriangle = d.triangleDurations?.some(t => t === 0) ?? false;
     if (discontinuousTriangle && !options.terminalEndpoint)
         throw new Error('A zero-duration triangle sweep requires controller firmware 2.5 or newer');
     const sign = p.scan_invert ? -1 : 1;
+    const key = side === 'L' ? 'left' : 'right';
+    const inverted = (o: Pos) => ({ x: sign * o.x, y: sign * o.y });
+    const zero = volts({ x: 0, y: 0 })[key];
+    if (!Number.isFinite(zero.x) || !Number.isFinite(zero.y)) throw new Error('Periodic neutral pose has a non-finite voltage');
+    const neutralAt = (limit: number) => ({
+        x: Math.max(-limit, Math.min(limit, zero.x)), y: Math.max(-limit, Math.min(limit, zero.y)),
+    });
+    if (d.zigzag) {
+        const dacBiasVolts = options.biasVolts ?? 90;
+        const { samples, metadata, peakSlewVoltsPerMs } = compileSnakeCubic(
+            d.zigzag, o => volts(inverted(o))[key], { ...options, biasVolts: dacBiasVolts, maxSamples: MAX_SAMPLES_PER_EYE });
+        return { periodUs, samples, uniform: false, neutral: neutralAt(metadata.voltageLimit),
+            compilation: { ...metadata, backend: 'cubic-bezier', dacBiasVolts, peakSlewVoltsPerMs } };
+    }
     const turnOnUniformGrid = !d.triangleDurations || !discontinuousTriangle && Array.from({ length: d.minSamples }, (_, k) => Math.round(k * periodUs / d.minSamples)).includes(d.triangleDurations[0]);
     const uniform = !!options.uniform && d.authoring !== 'sawtooth-exact' && turnOnUniformGrid;
     const hasTerminalEndpoint = discontinuousTriangle || resetDurationUs === 0;
@@ -49,29 +68,27 @@ export function compileEyeScanWaveform(side: ScanSide, p: ScanProfile, volts: Sc
         : d.triangleDurations && !uniform && !hasTerminalEndpoint ? [d.triangleDurations[0]] : [];
     const compiled = compilePeriodic({
         periodUs, authoring: d.authoring, minSamples: d.minSamples,
-        maxSamples: uniform ? 2048 : 1024, eye: side,
-        offsetAt: phase => { const o = d.offsetAt(phase); return { x: sign * o.x, y: sign * o.y }; },
-        voltsAt: volts, voltageLimit: options.voltageLimit,
-        rangePolicy: p.scan_fourier ? 'reject' : 'clamp',
-        knotsUs, terminalOffset,
+        maxSamples: uniform ? MAX_SAMPLES_PER_EYE : 1024, eye: side,
+        offsetAt: phase => inverted(d.offsetAt(phase)), voltsAt: volts, voltageLimit: options.voltageLimit,
+        rangePolicy: p.scan_fourier ? 'reject' : 'clamp', knotsUs, terminalOffset,
     });
-    const zero = volts({ x: 0, y: 0 })[side === 'L' ? 'left' : 'right'];
-    if (!Number.isFinite(zero.x) || !Number.isFinite(zero.y)) throw new Error('Periodic neutral pose has a non-finite voltage');
-    const limit = options.voltageLimit ?? Infinity;
-    const neutral = { x: Math.max(-limit, Math.min(limit, zero.x)), y: Math.max(-limit, Math.min(limit, zero.y)) };
+    const neutral = neutralAt(options.voltageLimit ?? Infinity);
     return { periodUs, samples: compiled.samples, uniform, neutral,
         compilation: { ...compiled.metadata, ...(resetDurationUs !== undefined || discontinuousTriangle ? { resetDurationUs: resetDurationUs ?? 0 } : {}), backend: uniform ? 'uniform-lut' : 'timestamped-lut' } };
 }
 /** Cheap timing assembly retains the calibrated sample array by reference. */
 export function assembleEyeScan(side: ScanSide, profile: ScanProfile, waveform: EyeScanWaveform,
     timedPulse: number | null = null): EyeScanBuild {
-    const p = normalizeScanProfile(profile, profile), d = scanDefinition(p), { periodUs } = waveform;
+    const p = normalizeScanProfile(profile, profile), { periodUs } = waveform;
     const raw = profileWindowMarkers(p, waveform.compilation.resetDurationUs);
-    const timed = timedPulse === null ? { markers: raw, overrun: false } : timedWindowMarkers(p.scan_mode === "sawtooth" && waveform.compilation.resetDurationUs === 0 ? "ellipse" : d.mode, d.hz, raw, timedPulse, p.tri_rise_share);
+    if (!p.scan_fourier && p.scan_mode === 'zigzag' && raw.length > ZIGZAG_MAX_BATCHES)
+        throw new Error(`Snake needs ${raw.length} trigger markers, but the controller allows ${ZIGZAG_MAX_BATCHES}. Increase the rows per exposure.`);
+    const timed = timedPulse === null ? { markers: raw, overrun: false } : timedProfileWindowMarkers(p, raw, timedPulse, waveform.compilation.resetDurationUs);
     const spec: TrajectorySpec = {
         periodUs, samples: waveform.samples,
         ...(waveform.uniform ? { uniform: true } : {}),
-        markers: delayedProfileMarkers(p, timed.markers).map(m => ({ tOffsetUs: m.tOffsetUs, pulseUs: m.pulseUs, cameras: [side] })),
+        ...(waveform.compilation.backend === 'cubic-bezier' ? { cubic: true } : {}),
+        markers: delayedProfileMarkers(p, timed.markers, timedPulse === null).map(m => ({ tOffsetUs: m.tOffsetUs, pulseUs: m.pulseUs, cameras: [side] })),
         step: false, ...(side === 'L' ? { leftOnly: true } : { rightOnly: true }),
     };
     return { profile: p, spec, raw, overrun: timed.overrun, compilation: waveform.compilation,
@@ -93,12 +110,34 @@ export type ScanScope = {
     markers: WindowMarker[];
     compilation: EyeScanBuild['compilation'] | null;
 };
-/** Plot every executable knot; nonlinear calibration can add high harmonics. */
+function cubicSegments(b: EyeScanBuild): CubicVoltageSegment[] {
+    const c = b.compilation;
+    return c.backend === 'cubic-bezier' ? snakeVoltageSegments(b.spec.samples, c.dacBiasVolts, c.voltageLimit) : [];
+}
+
+function cubicTrace(segments: CubicVoltageSegment[], times: Set<number>) {
+    for (const segment of segments) {
+        for (let i = 1; i < 4; i++)
+            times.add(segment.start_us + (segment.end_us - segment.start_us) * i / 4);
+    }
+    let index = 0;
+    return [...times].sort((a, b) => a - b).map(tOffsetUs => {
+        while (index + 1 < segments.length && segments[index]!.end_us <= tOffsetUs) index++;
+        const { start_us, end_us, controls } = segments[index]!;
+        return { tOffsetUs, ...cubicVoltageAt(controls, (tOffsetUs - start_us) / (end_us - start_us)) };
+    });
+}
+
+/** Plot every executable knot and the calibrated curve between cubic knots. */
 export function eyeScanScope(b: EyeScanBuild): ScanScope {
     const { spec, neutral } = b, P = spec.periodUs;
     const times = new Set(spec.samples.map(s => s.tOffsetUs));
     const markers = (spec.markers ?? []).map((m, i) => ({ tOffsetUs: m.tOffsetUs, pulseUs: m.pulseUs, ...(b.raw[i]?.sweep ? { sweep: b.raw[i]!.sweep } : {}) }));
     for (const m of markers) { times.add(m.tOffsetUs % P); times.add((m.tOffsetUs + m.pulseUs) % P); }
+    if (b.compilation.backend === 'cubic-bezier') {
+        const points = cubicTrace(cubicSegments(b), times).map(p => ({ tOffsetUs: p.tOffsetUs, x: p.x - neutral.x, y: p.y - neutral.y }));
+        return { calibrated: true, error: null, periodUs: P, neutral, points, markers, compilation: b.compilation };
+    }
     if (b.compilation.authoring === 'sawtooth-exact' && b.compilation.resetDurationUs !== 0) times.add(P - 1);
     const samples = spec.samples, key = spec.leftOnly ? 'left' : 'right';
     let i = 0;
@@ -115,15 +154,27 @@ export function eyeScanScope(b: EyeScanBuild): ScanScope {
     return { calibrated: true, error: null, periodUs: P, neutral, points, markers, compilation: b.compilation };
 }
 
+export function eyeScanVoltageMetadata(side: ScanSide, built: EyeScanBuild): Pick<FrozenDecoderScan, 'voltage_samples' | 'cubic_voltage_segments'> {
+    if (built.compilation.backend === 'cubic-bezier') {
+        const segments = cubicSegments(built);
+        const trace = cubicTrace(segments, new Set(built.spec.samples.map(s => s.tOffsetUs)));
+        return {
+            voltage_samples: trace.map(({ tOffsetUs, x, y }) => ({ t_offset_us: tOffsetUs, x, y })),
+            cubic_voltage_segments: segments,
+        };
+    }
+    const key = side === 'L' ? 'left' : 'right';
+    return { voltage_samples: built.spec.samples.map(sample => ({ t_offset_us: sample.tOffsetUs, ...sample[key] })) };
+}
+
 export function freezeEyeScan(side: ScanSide, built: EyeScanBuild, exposure: FrozenDecoderScan['exposure'],
     provenance: FrozenDecoderScan['provenance']): FrozenDecoderScan {
-    const key = side === 'L' ? 'left' : 'right';
     return structuredClone({
         state: built.profile,
         scope: eyeScanScope(built),
         timed: exposure?.exposure_mode === 'Timed',
         exposure,
-        voltage_samples: built.spec.samples.map(sample => ({ t_offset_us: sample.tOffsetUs, ...sample[key] })),
+        ...eyeScanVoltageMetadata(side, built),
         provenance,
     });
 }
@@ -132,6 +183,7 @@ export function eyeFlipTolerance(b: EyeScanBuild) {
     return flipToleranceUs(b.spec.periodUs, b.profile.scan_fourier ? b.spec.periodUs : Math.min(...(scanDefinition(b.profile).triangleDurations?.filter(t => t > 0) ?? [sweepUs(b.profile.scan_hz)])), markers.map((m, i) => ({ startUs: m.tOffsetUs, endUs: m.tOffsetUs + m.pulseUs, flip: b.flips[i] ?? false })));
 }
 export type EyeTrajectory = {
+    trim?(cycle: number, delayNs: number): Promise<void>;
     readonly id?: number | null;
     state: string;
     start(at: bigint): Promise<void>;
@@ -152,14 +204,20 @@ export type IndependentScanHooks = {
     ended(side: ScanSide, state: string): void;
     now(): bigint;
 };
+/** Clock and listeners belong to one controller run. A cached build can
+ * be started many times, each with a new cycle zero and no prior trims. */
+export type EyeScanLane = {
+    readonly trajectory: EyeTrajectory;
+    readonly built: EyeScanBuild;
+    startedAt: bigint;
+    readonly trim: { cycle: number; ns: number; prior: number };
+    detachFrames(): void;
+    detachState(): void;
+};
+
 /** Serialized by the session's existing operation queue. Cleanup always restores both cameras. */
 export class IndependentScanRun {
-    readonly lanes: Partial<Record<ScanSide, {
-        trajectory: EyeTrajectory;
-        built: EyeScanBuild;
-        startedAt: bigint;
-        unsubs: Array<() => void>;
-    }>> = {};
+    readonly lanes: Partial<Record<ScanSide, EyeScanLane>> = {};
     active = false;
     private stopping = false;
     private reference: bigint | null = null;
@@ -175,6 +233,29 @@ export class IndependentScanRun {
         }
         this.clockOffset = offset;
     }
+    private async openLane(side: ScanSide, built: EyeScanBuild): Promise<EyeScanLane> {
+        const trajectory = await this.hooks.open(side, built);
+        const lane: EyeScanLane = {
+            trajectory, built, startedAt: 0n, trim: { cycle: -1, ns: 0, prior: 0 },
+            detachFrames: () => {}, detachState: () => {},
+        };
+        // Register ownership before subscribing so stop() also closes a
+        // partially initialized trajectory if a subscription fails.
+        this.lanes[side] = lane;
+        lane.detachFrames = trajectory.onFrame(f => this.hooks.frame(side, built, f));
+        lane.detachState = trajectory.onStateChange(state => {
+            if (this.active && !this.stopping && state !== 'running') this.hooks.ended(side, state);
+        });
+        return lane;
+    }
+
+    private async startLane(lane: EyeScanLane, earliest: bigint, cancelled: () => boolean) {
+        if (cancelled()) throw new Error('scan cancelled');
+        this.reference ??= earliest;
+        lane.startedAt = scheduleStartNs(this.reference, earliest, lane.built.spec.periodUs, profilePhaseRad(lane.built.profile));
+        await lane.trajectory.start(lane.startedAt);
+    }
+
     async start(cancelled: () => boolean): Promise<void> {
         this.stopping = false;
         try {
@@ -188,26 +269,9 @@ export class IndependentScanRun {
                 builds = { L: this.hooks.build('L'), R: this.hooks.build('R') };
             } while ((builds.L.raw[0]?.pulseUs ?? 1) !== armed.L || (builds.R.raw[0]?.pulseUs ?? 1) !== armed.R);
             await this.hooks.beforeStart(builds, ["L", "R"]);
-            for (const side of ['L', 'R'] as const) {
-                const built = builds[side];
-                const trajectory = await this.hooks.open(side, built);
-                this.lanes[side] = {
-                    trajectory, built, startedAt: 0n, unsubs: [
-                        trajectory.onFrame(f => this.hooks.frame(side, built, f)),
-                        trajectory.onStateChange(state => { if (this.active && !this.stopping && state !== 'running')
-                            this.hooks.ended(side, state); }),
-                    ]
-                };
-            }
-            const earliest = this.hooks.now() + 50000000n;
-            this.reference ??= earliest;
-            for (const side of ['L', 'R'] as const) {
-                if (cancelled())
-                    throw new Error('scan cancelled');
-                const lane = this.lanes[side]!;
-                lane.startedAt = scheduleStartNs(this.reference, earliest, lane.built.spec.periodUs, lane.built.profile.scan_phase);
-                await lane.trajectory.start(lane.startedAt);
-            }
+            for (const side of ['L', 'R'] as const) await this.openLane(side, builds[side]);
+            const earliest = this.hooks.now() + 50_000_000n;
+            for (const side of ['L', 'R'] as const) await this.startLane(this.lanes[side]!, earliest, cancelled);
             if (cancelled() || Object.values(this.lanes).some(l => l.trajectory.state !== 'running'))
                 throw new Error('scan ended before start completed');
             this.active = true;
@@ -228,33 +292,23 @@ export class IndependentScanRun {
             for (const side of ['L', 'R'] as const) {
                 const lane = this.lanes[side]!;
                 const requested = this.hooks.build(side);
-                if (JSON.stringify(requested.spec) === JSON.stringify(lane.built.spec) && JSON.stringify(requested.profile) === JSON.stringify(lane.built.profile))
+                if (requested === lane.built || (JSON.stringify(requested.profile) === JSON.stringify(lane.built.profile)
+                    && JSON.stringify(requested.spec) === JSON.stringify(lane.built.spec)))
                     continue;
-                lane.unsubs[1]?.();
+                lane.detachState();
                 await lane.trajectory.stop(true);
                 await this.hooks.drain?.(side, lane.built);
-                lane.unsubs[0]?.();
+                lane.detachFrames();
                 await lane.trajectory.close();
                 delete this.lanes[side];
                 if (cancelled())
                     throw new Error('scan cancelled');
                 const built = await this.armLatest(side, cancelled);
-                const trajectory = await this.hooks.open(side, built);
-                this.lanes[side] = {
-                    trajectory, built, startedAt: 0n, unsubs: [
-                        trajectory.onFrame(f => this.hooks.frame(side, built, f)),
-                        trajectory.onStateChange(state => { if (this.active && !this.stopping && state !== 'running')
-                            this.hooks.ended(side, state); }),
-                    ]
-                };
+                const next = await this.openLane(side, built);
                 const builds = { L: this.lanes.L!.built, R: this.lanes.R!.built };
                 await this.hooks.beforeStart(builds, [side]);
-                if (cancelled())
-                    throw new Error('scan cancelled');
-                const earliest = this.hooks.now() + 50000000n;
-                this.lanes[side]!.startedAt = scheduleStartNs(this.reference ?? earliest, earliest, built.spec.periodUs, built.profile.scan_phase);
-                await trajectory.start(this.lanes[side]!.startedAt);
-                if (trajectory.state !== 'running')
+                await this.startLane(next, this.hooks.now() + 50_000_000n, cancelled);
+                if (next.trajectory.state !== 'running')
                     throw new Error('scan ended before restart completed');
                 this.hooks.changed(builds);
             }
@@ -286,7 +340,7 @@ export class IndependentScanRun {
         // STOP both clocks before waiting for either camera's final exposure.
         // State notices are muted, but frame listeners and DAC ownership remain
         // live until every exposure has drained against its originating spec.
-        for (const { lane } of lanes) lane.unsubs[1]?.();
+        for (const { lane } of lanes) lane.detachState();
         const stops = await Promise.allSettled(lanes.map(({ lane }) =>
             Promise.resolve().then(() => lane.trajectory.stop(true))));
         for (const result of stops)
@@ -297,7 +351,7 @@ export class IndependentScanRun {
             if (result.status === 'rejected') failures.push(result.reason);
         for (const { side, lane } of lanes) {
             delete this.lanes[side];
-            lane.unsubs[0]?.();
+            lane.detachFrames();
         }
         const closes = await Promise.allSettled(lanes.map(({ lane }) =>
             Promise.resolve().then(() => lane.trajectory.close())));

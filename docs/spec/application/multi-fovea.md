@@ -60,8 +60,9 @@ The connector follows horizontal, vertical and 45° segments. Hover does
 not change selection, gallery focus or the active streams.
 
 The sidebar title shows the selected target number in its assigned color.
-**Loop rate** measures complete passes per second from consecutive pass starts
-on the controller clock. It includes mirror transfers, camera recovery and
+The Center Wide header shows **LPF** when dynamics telemetry is available and
+**Loop rate**, the complete passes per second from consecutive pass starts on
+the controller clock. It includes mirror transfers, camera recovery and
 waits between visits. The code rate controls the length of a single scan.
 
 The sidebar always shows the selected target’s matched frames above its controls.
@@ -145,6 +146,40 @@ for the approach when the target prediction covers the transfer. The host
 can upload the next trajectory into the free bank while the current scan
 runs. An independent emitter needs its own clock alignment.
 
+### Independent mirror timing
+
+A stereo target synchronizes the two mirrors. Between stereo targets, each
+mirror follows its own sequence of monocular visits. For example, after a
+stereo object, the left mirror can draw a ring while the right approaches
+and scans a strip. Each camera keeps its own exposure and recovery deadlines.
+The strip still waits for its signal phase. The ring can start earlier.
+
+The sidebar derives **Stereo**, **Mono** and **Off** from `enabled` and
+`eyes`. Choosing **Mono** sets `autoEye` and disables both eye switches.
+Turning off **Auto** keeps the assigned eye. Disabling one eye in **Stereo**
+enters manual **Mono**. Transferring to the unused eye changes `eyes` in a
+single edit. Disabling both eyes sets `enabled` to false.
+
+With automatic assignment, `eyes` records the camera actually assigned.
+Both the editor and the session apply the same assignment
+rule. For each group between stereo visits, enumerate the reachable choices
+and minimize the longer camera workload, charging 2 ms for each reassignment.
+Manual assignments contribute to that workload and stay fixed. With automatic
+ordering and a single stereo visit, the two ends of the list form one group.
+This estimate uses the local scan and shutter durations. The trajectory
+planner resolves transfers, phase and camera recovery after assignment.
+
+The planner combines the sample times from both paths and interpolates
+each drive command at those times. A camera can finish and start another
+visit while its partner is still exposing. The next stereo visit needs both
+mirrors ready. If the combined path exceeds the controller's sample, time
+or marker budget, the remaining visits continue in a later upload.
+
+Each trigger belongs to a logical visit. The controller orders triggers by
+start time and reports the actual strobe edges. Completion order can differ
+from trigger order. Use the bank and marker mapping in the recording to
+identify the target and camera, even when two triggers share a timestamp.
+
 ### Angular trajectories
 
 At a queued handoff the planner carries each eye's angle and angular velocity
@@ -194,7 +229,7 @@ Leave samples unchanged for photometric analysis.
 Only **Object** allows exposure edits. The other modes display the pulse
 width from their scan timing. Equal stereo exposures use one trigger.
 Unequal exposures run left then right with a 2 ms gap. Each marker maps to
-its own recorded frame. These asynchronous views disable auto vergence.
+its own recorded frame and can be matched independently against the wide camera.
 
 With the calibrated Duo and full-resolution BayerRG12p, a roster in which
 every active shutter requests 10 ms can use camera-timed exposure and
@@ -415,26 +450,46 @@ end within 500 µs. Markers and images can arrive in either order. The sidebar
 and gallery hold the last matched frame for each enabled target and eye until
 a later exposure arrives. Frames from accepted visits still reach the previews
 during parameter edits, dragging and release.
-The editor's stereo worker uses pairs from the current revision and the same
-run, visit and marker.
-**Auto vergence** starts at the configured distance or infinity. It applies
-bounded horizontal corrections
-to future visits. For an isolated bright point the matcher compares intensity
-centroids. New automatically selected stereo strips start with auto
-vergence enabled. The strip matcher correlates vertical gradients over
-the central 640 rows, rejects ambiguous peaks, and allows up to 120 px
-of vertical disparity subject to a 4 mrad calibrated bound. It adjusts
-horizontal vergence only. For other textured scenes it uses normalized
-correlation. A calibrated
-vertical error of 1 mrad or more blocks the update. Smaller discrepancies of
-at least 12 px require confirmation from a second pair. Ambiguous or
-vertically inconsistent matches hold the previous estimate.
-Changing the aim offset or exposure on the same tracked patch keeps the
-filtered distance while the editor waits for a new pair. Pending observations
-and candidate matches belong to one revision only. Changing the patch,
-reseeding, switching to monocular or disabling auto vergence clears the
-estimate. The journal records evaluated matches as `stereo-vergence`,
-including the distance used for that pair and the next filtered command.
+**Auto vergence** starts at the configured distance or infinity and applies
+bounded horizontal corrections to future visits. For an object, each
+triggered fovea is rectified at the strobe midpoint using the calibrated
+mirror response delay and the visit's sampled trajectory. The editor
+correlates each rectified fovea image independently against a matching crop
+from the calibrated wide camera. The nearest wide timestamp must be within 18 ms of the associated exposure
+midpoint. For a tracked object, the limit is 8 ms and the wide crop follows
+the estimated motion between the two timestamps. Each observation uses the current
+revision and a verified run, visit and marker.
+
+A simultaneous stereo object match can apply the full estimated correction
+within the configured maximum step when both eyes agree within 1 mrad,
+their vertical residuals stay within 2 px, and their match scores reach
+0.88 or the configured minimum, whichever is higher. A strong monocular
+estimate needs two distinct wide frames. Moderate matches need three
+consistent frames and use the configured response and maximum step. This
+path allows up to 4 mrad of vertical residual per eye and 5 mrad of
+difference between the two disparity estimates. Averaging the two estimates
+cancels a horizontal shift common to both eyes. The controller holds on
+ambiguous correlation or contradictory estimates and checks accepted
+changes against exposures taken with the updated command. Residuals
+within one wide pixel hold the settled distance.
+
+Stereo rings and strips correlate the two fovea frames from the same
+marker. Rings use normalized image correlation. Strips correlate vertical
+gradients over up to 640 central rows and reject ambiguous peaks. These
+scan updates use the configured response and maximum step. Strip matches
+require confirmation across exposures and allow up to 4 mrad of rectified
+vertical error. Rings allow up to 2.5 mrad. Ring matches with at least 12 px
+of rectified vertical error require a second exposure with consistent depth
+and signed vertical residual. After a correction, exposures still using the
+previous distance cannot issue another correction. New automatically
+selected stereo strips start with auto vergence enabled.
+
+Changing the aim offset or exposure on the same tracked patch can retain
+the distance while the editor waits for fresh evidence. Observations and
+confirmation belong to one revision. Replacing or reseeding the patch,
+disabling auto vergence, or switching a scan to mono clears the estimate.
+The journal records evaluated matches as `stereo-vergence`, including
+the source match, the distance used for that exposure and the next command.
 
 The controller link retries a timed-out status read once. Before repeating
 a timed-out stop, it checks that the same run is still open and has not begun

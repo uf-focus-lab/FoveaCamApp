@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { inField } from "./field";
 import { channels } from "@lib/controller-codec";
 import {
-  MissedVisitDeadline, probeVisits, VisitController, type VisitEvent, type VisitStatus, type VisitTransport,
+  MissedVisitDeadline, probeVisits, VisitController, type VisitEvent, type VisitStatus, type VisitTransport, type VisitProgram,
 } from "@orchestrator/visit-controller";
 import type { VisitJournal } from "./journal";
 import { VisitLoop, type PlannedVisit, type SkippedVisit, type VisitRig } from "./loop";
@@ -13,7 +13,7 @@ import type { RollingGains } from "./gains";
 import type { Eye } from "./rig";
 import { programTiming, type PreviousExposure } from "./schedule";
 import { ROLLING_LIMITS } from "./defaults";
-import { fixedVisitBank } from "./bank";
+import { fixedVisitBank, parallelVisitBank } from "./bank";
 
 interface RollingOptions {
   link: VisitTransport;
@@ -28,7 +28,7 @@ interface RollingOptions {
   bankFixedVisits?: boolean;
   /** Rearm the drained camera pair and return the verified timing budget. */
   rearmCameras?(timedUs?: number): Promise<VisitRig["cameras"]>;
-  onStarted?(turn: PlannedVisit, atUs: number, banked?: boolean): void;
+  onStarted?(turn: PlannedVisit, atUs: number, banked?: boolean, parallel?: VisitProgram): void;
   onMarker?(event: VisitEvent, turn: PlannedVisit): void;
   onSkipped?(turn: SkippedVisit): void;
   onIdle?(): void;
@@ -61,9 +61,18 @@ export async function runVisitPasses(options: RollingOptions) {
   let initial = await probeVisits(link);
   if (!initial.closed) throw new Error("Controller already owns a visit run");
   let run = initial.run + 1;
-  const uploadBudgets = new Map<string, {
-    target: Target; preparationUs: number; timelyQueues: number; measuredBudgetUs?: number;
-  }>();
+  type UploadBudget = { preparationUs: number; timelyQueues: number; measuredBudgetUs?: number };
+  const uploadBudgets = new Map<string, UploadBudget & { target: Target }>();
+  const parallelBudgets = new WeakMap<Target, WeakMap<Target, UploadBudget>>();
+  function sharedBudget(target: Target, mate: Target) {
+    if (rig.steering?.(target) || rig.steering?.(mate)) return;
+    const [left, right] = target.eyes === "L" ? [target, mate] : [mate, target];
+    let byRight = parallelBudgets.get(left);
+    if (!byRight) parallelBudgets.set(left, byRight = new WeakMap());
+    let budget = byRight.get(right);
+    if (!budget) byRight.set(right, budget = { preparationUs: baseBudgetUs, timelyQueues: 0 });
+    return budget;
+  }
   let retryBudget: { target: Target; preparationUs: number } | undefined;
   const baseBudgetUs = options.rig.preparationUs;
   let timedUs: number | undefined;
@@ -92,17 +101,28 @@ export async function runVisitPasses(options: RollingOptions) {
   let stop: Promise<VisitStatus> | undefined;
   let failure: unknown;
   let lastLogicalVisit = 0;
+  let isolatedTurn: { pass: number; targetId: string } | undefined;
   const pending = new Map<number, {
-    visits: readonly PlannedVisit[]; owner: readonly PlannedVisit[]; marker: number; faulted?: boolean;
+    visits: readonly PlannedVisit[]; owner: readonly PlannedVisit[]; marker: number; faulted?: boolean; markerIndices?: readonly number[]; program?: VisitProgram; started?: number;
   }>();
   let started: VisitEvent | undefined;
   let startNotice = Promise.withResolvers<void>();
+  function startParallel(bank: NonNullable<ReturnType<typeof pending.get>>, visit: number, throughUs: number) {
+    while ((bank.started ?? 0) < bank.visits.length) {
+      const turn = bank.visits[bank.started ?? 0];
+      if (turn.schedule.startUs > throughUs) break;
+      if (bank.started) journal.event({ kind: "started", run, visit: turn.visit, bank: visit,
+        atUs: turn.schedule.startUs, scheduled: true });
+      options.onStarted?.(turn, turn.schedule.startUs, true, bank.program);
+      bank.started = (bank.started ?? 0) + 1;
+    }
+  }
   function bind() {
     started = undefined;
     journal.event({ kind: "rolling", run, initial, toleranceUs, bias: link.bias, dv: link.dv,
       runOriginUs: rig.runOriginUs, preparationUs: rig.preparationUs, cameras: rig.cameras,
       cameraMode: rig.cameras.L.timedUs === undefined ? "TriggerWidth" : "Timed", timedUs: rig.cameras.L.timedUs,
-      ...(options.bankFixedVisits && { banked: true }),
+      ...(options.bankFixedVisits || rig.parallelMonoVisits ? { banked: true } : {}),
       directHandoff: rig.directHandoff });
     return new VisitController(link, run, event => {
       received++;
@@ -119,7 +139,8 @@ export async function runVisitPasses(options: RollingOptions) {
         startNotice.resolve();
         startNotice = Promise.withResolvers<void>();
         journal.event(event);
-        if (bank) options.onStarted?.(bank.visits[0], event.atUs, bank.visits.length > 1);
+        if (bank?.program) startParallel(bank, event.visit, Math.max(event.atUs, bank.program.schedule.startUs));
+        else if (bank) options.onStarted?.(bank.visits[0], event.atUs, bank.visits.length > 1);
       } else if (event.kind === "marker") {
         const turn = bank?.owner[event.marker ?? -1];
         if (!bank || !turn || bank.visits.length === 1) {
@@ -127,16 +148,17 @@ export async function runVisitPasses(options: RollingOptions) {
           if (turn && !event.invalidReason) options.onMarker?.(event, turn);
           return;
         }
+        if (bank.program) startParallel(bank, event.visit, event.atUs);
         const index = event.marker!;
         const previous = bank.owner[index - 1];
-        if (!bank.faulted && previous && previous !== turn) {
+        if (!bank.markerIndices && !bank.faulted && previous && previous !== turn) {
           journal.event({ kind: "finished", run, visit: previous.visit, bank: event.visit,
             atUs: turn.schedule.startUs, scheduled: true });
           journal.event({ kind: "started", run, visit: turn.visit, bank: event.visit,
             atUs: turn.schedule.startUs, scheduled: true });
           options.onStarted?.(turn, turn.schedule.startUs, true);
         }
-        const logical = { ...event, visit: turn.visit, marker: index - bank.owner.indexOf(turn),
+        const logical = { ...event, visit: turn.visit, marker: bank.markerIndices?.[index] ?? index - bank.owner.indexOf(turn),
           bank: event.visit, bankMarker: index };
         bank.marker = index;
         journal.event(logical);
@@ -146,8 +168,9 @@ export async function runVisitPasses(options: RollingOptions) {
         else pending.delete(event.visit);
         if (!bank || bank.visits.length === 1) journal.event(event);
         else {
+          if (bank.program && event.kind === "finished") startParallel(bank, event.visit, event.atUs);
           const current = bank.owner[Math.max(0, bank.marker)];
-          const index = bank.visits.indexOf(current);
+          const index = bank.markerIndices ? 0 : bank.visits.indexOf(current);
           for (const turn of bank.visits.slice(index)) {
             journal.event({ ...event, visit: turn.visit, bank: event.visit });
           }
@@ -223,27 +246,30 @@ export async function runVisitPasses(options: RollingOptions) {
   }
 
   let lastStartUs = initial.nowUs, lastEndUs = initial.nowUs;
-  function increaseUploadBudget(turn: PlannedVisit, state: VisitStatus, retryOnly: boolean) {
-    const budget = rig.uploadPreparationUs(turn.target);
+  function increaseUploadBudget(turn: PlannedVisit, state: VisitStatus, retryOnly: boolean, shared?: UploadBudget) {
+    const budget = shared?.preparationUs ?? rig.uploadPreparationUs(turn.target);
     const lateUs = Math.max(0, state.nowUs - turn.schedule.startUs);
     const next = Math.min(Math.max(baseBudgetUs, 250_000),
       Math.ceil((budget + lateUs + uploadBudgetStepUs) / uploadBudgetStepUs) * uploadBudgetStepUs);
     if (next > budget) {
-      if (retryOnly) retryBudget = { target: turn.target, preparationUs: next };
+      if (shared) Object.assign(shared, { preparationUs: next, timelyQueues: 0, measuredBudgetUs: undefined });
+      else if (retryOnly) retryBudget = { target: turn.target, preparationUs: next };
       else uploadBudgets.set(turn.target.id, { target: turn.target, preparationUs: next, timelyQueues: 0 });
       journal.event({ kind: "upload-budget", run, visit: turn.visit, targetId: turn.target.id, preparationUs: next });
       return true;
     }
     return false;
   }
-  function learnUploadBudget(turn: PlannedVisit, state: VisitStatus, elapsedUs: number) {
+  function learnUploadBudget(turn: PlannedVisit, state: VisitStatus, elapsedUs: number, shared?: UploadBudget) {
     const { target, schedule, visit } = turn;
     const leadUs = schedule.startUs - state.nowUs;
-    let budget = uploadBudgets.get(target.id);
+    const standalone = uploadBudgets.get(target.id);
+    let budget = shared ?? (standalone?.target === target ? standalone : undefined);
     if (link.estimatedNowUs?.() !== undefined) {
-      if (budget?.target !== target) {
-        budget = { target, preparationUs: baseBudgetUs, timelyQueues: 0 };
-        uploadBudgets.set(target.id, budget);
+      if (!budget) {
+        const fresh = { target, preparationUs: baseBudgetUs, timelyQueues: 0 };
+        uploadBudgets.set(target.id, fresh);
+        budget = fresh;
       }
       // A moving strip also pays for the host wake-up and a fresh path fit
       // after planAtUs. Measuring only the serial transfer hides both delays.
@@ -261,7 +287,7 @@ export async function runVisitPasses(options: RollingOptions) {
         return;
       }
     } else {
-      if (budget?.target !== target || budget.preparationUs <= baseBudgetUs) return;
+      if (!budget || budget.preparationUs <= baseBudgetUs) return;
       budget.timelyQueues = leadUs >= uploadBudgetStepUs + bankPollAllowanceUs ? budget.timelyQueues + 1 : 0;
       if (budget.timelyQueues < timelyQueuesBeforeBudgetReduction) return;
       budget.preparationUs = Math.max(baseBudgetUs, budget.preparationUs - uploadBudgetStepUs);
@@ -352,7 +378,7 @@ export async function runVisitPasses(options: RollingOptions) {
       }
     }
     let retriedUpload: { pass: number; targetId: string } | undefined;
-    async function recoverDeadline(turn: PlannedVisit, error: MissedVisitDeadline, uploadRevision: number) {
+    async function recoverDeadline(turn: PlannedVisit, error: MissedVisitDeadline, uploadRevision: number, shared?: UploadBudget) {
       const { pass, visit, target } = turn;
       const alreadyRetried = retriedUpload?.pass === pass && retriedUpload.targetId === target.id;
       // The expired reservation must be reconciled before reusing its bank.
@@ -364,9 +390,9 @@ export async function runVisitPasses(options: RollingOptions) {
       // A warmed fixed path normally reuses its controller upload. Give this
       // retry time for a full upload after a stall without moving the next
       // pass off its splice. A failed retry still raises the normal budget.
-      const retryOnly = canRetry && rig.cacheFixedMotion === true && target.location.kind === "fixed" &&
+      const retryOnly = !shared && canRetry && rig.cacheFixedMotion === true && target.location.kind === "fixed" &&
         learned?.target === target && learned.preparationUs < baseBudgetUs;
-      if (increaseUploadBudget(turn, error.status, retryOnly)) missesAtLimit = 0;
+      if (increaseUploadBudget(turn, error.status, retryOnly, shared)) missesAtLimit = 0;
       else if (++missesAtLimit >= 3) throw error;
       if (canRetry) {
         retriedUpload = { pass, targetId: target.id };
@@ -397,7 +423,7 @@ export async function runVisitPasses(options: RollingOptions) {
         state = await waitUntil(state, s => !s.queued, lastStartUs, 20_000, true);
       await reconcileCameraSettings();
       syncRoster();
-      const turn = await loop.prepareRolling(nowUs(state), async planAtUs => {
+      const waitForPlan = async (planAtUs: number) => {
         const estimatedUs = link.estimatedNowUs?.();
         if (attempted && estimatedUs !== undefined) {
           if (estimatedUs < planAtUs)
@@ -412,12 +438,42 @@ export async function runVisitPasses(options: RollingOptions) {
         state = await waitUntil(state, s => s.nowUs >= planAtUs, planAtUs);
         syncRoster();
         return state.nowUs;
-      }, async () => {
+      };
+      const afterOrder = async () => {
         if (!attempted || link.estimatedNowUs?.() === undefined) state = await device.status();
         check(state);
         syncRoster();
         return nowUs(state);
-      });
+      };
+      let shared: UploadBudget | undefined;
+      const pairPreparation = (target: Target, mate: Target) => {
+        if (isolatedTurn?.pass === loop.nextPass && isolatedTurn.targetId === target.id) return;
+        shared = sharedBudget(target, mate);
+        return shared?.preparationUs;
+      };
+      const prepare = (allowHandoff: boolean, useShared: boolean) => {
+        shared = undefined;
+        return loop.prepareRolling(nowUs(state), waitForPlan, afterOrder, allowHandoff,
+          useShared && rig.parallelMonoVisits ? pairPreparation : undefined);
+      };
+      let turn = await prepare(true, true);
+      const isolated = turn?.kind === "planned" && isolatedTurn?.pass === turn.pass &&
+        isolatedTurn.targetId === turn.target.id;
+      const combine = (first: PlannedVisit) => parallelVisitBank(loop, first, nowUs(state), initial,
+        link.bias, link.dv, toleranceUs, shared?.preparationUs);
+      let parallel = !isolated && rig.parallelMonoVisits && turn?.kind === "planned" ? combine(turn) : undefined;
+      if (!isolated && rig.parallelMonoVisits && !parallel && turn?.kind === "planned" &&
+          turn.schedule.directHandoff && loop.hasParallelCandidate(turn.target)) {
+        loop.retryPreparation();
+        turn = await prepare(false, true);
+        if (turn?.kind === "planned") parallel = combine(turn);
+      }
+      if (!parallel && shared && turn?.kind === "planned") {
+        // A speculative pair can fail its geometry or capacity checks. The
+        // standalone upload must use the separately verified standalone budget.
+        loop.retryPreparation();
+        turn = await prepare(true, false);
+      }
       if (turn && (requestedTiming() !== timedUs || gainChanged())) {
         loop.retryPreparation();
         continue;
@@ -457,13 +513,17 @@ export async function runVisitPasses(options: RollingOptions) {
       const { schedule, visit, target } = turn;
       const bankTargets = options.bankFixedVisits && canCompileAhead() && roster.get(target.id) === target
         ? roster.list().filter(target => target.enabled).length : 0;
-      const batch = bankTargets > 1
+      const fixed = !isolated && !parallel && bankTargets > 1
         ? fixedVisitBank(loop, turn, nowUs(state), passes, bankTargets, initial, link.bias, link.dv) : undefined;
+      const batch = parallel || fixed;
       const program = batch?.program ?? turn;
       const visits = batch?.visits ?? [turn];
-      const last = batch?.last ?? turn;
-      const batchChanged = () => batch && (!canCompileAhead() ||
-        visits.some(({ target }) => roster.get(target.id) !== target));
+      const last = fixed ? fixed.last : turn;
+      const targetChanged = ({ target, steering }: PlannedVisit) => {
+        const aim = rig.steering?.(target);
+        return roster.get(target.id) !== target || aim?.x !== steering?.x || aim?.y !== steering?.y;
+      };
+      const batchChanged = () => batch && ((fixed && !canCompileAhead()) || visits.some(targetChanged));
       // Fixed geometry can be compiled while both banks are reserved. Only
       // the transfer needs to wait, and the target and camera timing must
       // still match when the bank actually opens.
@@ -504,7 +564,7 @@ export async function runVisitPasses(options: RollingOptions) {
         if (!predecessor && state.run === initial.run) attempted = false;
         check(state);
         if (state.staged || state.queued || (attempted && state.accepted !== predecessor)) throw error;
-        await recoverDeadline(turn, error, uploadRevision);
+        await recoverDeadline(turn, error, uploadRevision, shared);
         continue;
       }
       signal?.throwIfAborted();
@@ -512,7 +572,7 @@ export async function runVisitPasses(options: RollingOptions) {
         const missed = new MissedVisitDeadline(state, "Missed visit upload deadline");
         state = await device.discard(visit);
         check(state);
-        await recoverDeadline(turn, missed, uploadRevision);
+        await recoverDeadline(turn, missed, uploadRevision, shared);
         continue;
       }
       syncRoster();
@@ -525,46 +585,64 @@ export async function runVisitPasses(options: RollingOptions) {
         loop.retryPreparation();
         continue;
       }
-      let invalid = false;
-      let moved = false;
-      if (turn.estimate && turn.forecast) {
-        const original = turn.estimate;
-        const current = predictor.snapshot(target);
-        const firstUs = turn.estimate.atUs + turn.forecast.minHorizonUs;
-        const lastUs = turn.estimate.atUs + turn.forecast.maxHorizonUs;
-        const valid = (atUs: number) => {
-          const aim = predictedVisitAngle(target, current, atUs);
-          return aim && (!rig.field || inField(rig.field, target.eyes, aim));
-        };
-        // A newer frame need not predict backwards into the already-frozen approach.
-        const startUs = Math.max(firstUs, current?.atUs ?? firstUs);
-        const checkedAtUs = Math.max(state.nowUs, current?.generatedAtUs ?? current?.atUs ?? state.nowUs);
-        invalid = !freshTrackAt(target, current, checkedAtUs) || !valid(lastUs) || !valid(startUs) || turn.motion.samples.some(({ tOffsetUs }) => {
-          const atUs = schedule.startUs + tOffsetUs + (rig.responseDelayUs ?? 0);
-          return atUs > startUs && atUs < lastUs && !valid(atUs);
-        });
-        const field = rig.field;
-        if (!invalid && field && current && (current.sourceUs ?? current.atUs) !== (original.sourceUs ?? original.atUs)) {
-          moved = schedule.markers.some(({ tOffsetUs, pulseUs, cameras }) =>
-            [0, pulseUs / 2, pulseUs].some(dt => {
-              const atUs = Math.max(startUs, Math.min(lastUs, schedule.startUs + tOffsetUs + dt));
-              const frozenAim = predictedVisitAngle(target, original, atUs);
-              const newestAim = predictedVisitAngle(target, current, atUs);
-              if (!frozenAim || !newestAim) return true;
-              const dx = (Math.tan(newestAim.x) - Math.tan(frozenAim.x)) * field.focal.x;
-              const dy = (Math.tan(newestAim.y) - Math.tan(frozenAim.y)) * field.focal.y;
-              // Leave room for tracker jitter while rejecting an appreciable
-              // displacement relative to any exposing eye's calibrated view.
-              return cameras.some(eye => {
-                const { width, height } = field.footprint[eye];
-                return Math.hypot(dx / width, dy / height) > 0.25;
-              });
-            }));
+      const staleAim = (turn: PlannedVisit) => {
+        let invalid = false;
+        let moved = false;
+        const { schedule, target } = turn;
+        if (turn.estimate && turn.forecast) {
+          const original = turn.estimate;
+          const current = predictor.snapshot(target);
+          const firstUs = turn.estimate.atUs + turn.forecast.minHorizonUs;
+          const lastUs = turn.estimate.atUs + turn.forecast.maxHorizonUs;
+          const valid = (atUs: number) => {
+            const aim = predictedVisitAngle(target, current, atUs);
+            return aim && (!rig.field || inField(rig.field, target.eyes, aim));
+          };
+          // A newer frame need not predict backwards into the already-frozen approach.
+          const startUs = Math.max(firstUs, current?.atUs ?? firstUs);
+          const checkedAtUs = Math.max(state.nowUs, current?.generatedAtUs ?? current?.atUs ?? state.nowUs);
+          invalid = !freshTrackAt(target, current, checkedAtUs) || !valid(lastUs) || !valid(startUs) || turn.motion.samples.some(({ tOffsetUs }) => {
+            const atUs = schedule.startUs + tOffsetUs + (rig.responseDelayUs ?? 0);
+            return atUs > startUs && atUs < lastUs && !valid(atUs);
+          });
+          const field = rig.field;
+          if (!invalid && field && current && (current.sourceUs ?? current.atUs) !== (original.sourceUs ?? original.atUs)) {
+            moved = schedule.markers.some(({ tOffsetUs, pulseUs, cameras }) =>
+              [0, pulseUs / 2, pulseUs].some(dt => {
+                const atUs = Math.max(startUs, Math.min(lastUs, schedule.startUs + tOffsetUs + dt));
+                const frozenAim = predictedVisitAngle(target, original, atUs);
+                const newestAim = predictedVisitAngle(target, current, atUs);
+                if (!frozenAim || !newestAim) return true;
+                const dx = (Math.tan(newestAim.x) - Math.tan(frozenAim.x)) * field.focal.x;
+                const dy = (Math.tan(newestAim.y) - Math.tan(frozenAim.y)) * field.focal.y;
+                // Leave room for tracker jitter while rejecting an appreciable
+                // displacement relative to any exposing eye's calibrated view.
+                return cameras.some(eye => {
+                  const { width, height } = field.footprint[eye];
+                  return Math.hypot(dx / width, dy / height) > 0.25;
+                });
+              }));
+          }
         }
-      }
+        return { invalid, moved };
+      };
+      const checks = visits.map(logical => ({ ...staleAim(logical), changed: targetChanged(logical) }));
+      const [primary, ...partners] = checks;
+      const { invalid, moved } = primary;
+      const partnerInvalid = partners.some(check => check.invalid || check.moved || check.changed);
       const timingChanged = schedule.triggerDelayUs !== (rig.triggerDelayUs ?? 0);
-      if (visits.some(({ target }) => roster.get(target.id) !== target) || invalid || moved || timingChanged) {
+      if (primary.changed || invalid || moved || partnerInvalid || timingChanged) {
         state = await device.discard(visit);
+        if (partnerInvalid && !primary.changed && !invalid && !moved && !timingChanged) {
+          check(state);
+          if (state.staged || state.queued || state.accepted !== predecessor)
+            throw new Error("Controller reservation changed after discarding a stale partner");
+          isolatedTurn = { pass: turn.pass, targetId: target.id };
+          journal.event({ kind: "upload-retry", run, pass: turn.pass, visit, targetId: target.id,
+            atUs: state.nowUs, startUs: schedule.startUs, reason: "Concurrent target changed during upload" });
+          loop.retryPreparation();
+          continue;
+        }
         if (moved && !invalid && !timingChanged && roster.get(target.id) === target &&
             loop.isUnderserved(turn) && retriedUpload?.pass !== turn.pass) {
           check(state);
@@ -587,7 +665,7 @@ export async function runVisitPasses(options: RollingOptions) {
       }
       if (batch || options.onStarted || options.onMarker) {
         if (pending.size >= 2) throw new Error("Missing visit completion acknowledgement");
-        pending.set(visit, { visits, owner: batch?.owner ?? schedule.markers.map(() => turn), marker: -1 });
+        pending.set(visit, { visits, owner: batch?.owner ?? schedule.markers.map(() => turn), marker: -1, markerIndices: parallel?.markerIndices, program: parallel?.program });
       }
       try {
         state = await device.queue(visit);
@@ -599,17 +677,20 @@ export async function runVisitPasses(options: RollingOptions) {
         state = error.status.staged === visit ? await device.discard(visit) : error.status;
         check(state);
         if (state.staged || state.queued || state.accepted !== predecessor) throw error;
-        await recoverDeadline(turn, error, uploadRevision);
+        await recoverDeadline(turn, error, uploadRevision, shared);
         continue;
       }
       check(state);
       consecutiveMisses = missesAtLimit = 0;
       const uploadElapsedUs = Math.ceil((performance.now() - uploadStartedAt) * 1000);
-      if (retryBudget?.target === target) retryBudget = undefined;
-      else learnUploadBudget(turn, state, uploadElapsedUs);
+      if (shared) learnUploadBudget(turn, state, uploadElapsedUs, shared);
+      else if (!parallel) {
+        if (retryBudget?.target === target) retryBudget = undefined;
+        else learnUploadBudget(turn, state, uploadElapsedUs);
+      }
       if (batch) loop = batch.loop;
       else loop.accept(turn);
-      const { left, right } = last.motion.samples.at(-1)!;
+      const { left, right } = program.motion.samples.at(-1)!;
       endpoint = [left, right].flatMap(p => channels(p, link.bias, link.dv));
       for (const logical of visits) {
         journal.event({ kind: "reserved", run, visit: logical.visit, predecessor: lastLogicalVisit,
@@ -621,8 +702,8 @@ export async function runVisitPasses(options: RollingOptions) {
       predecessor = visit;
       lastPass = last.pass;
       lastStartUs = schedule.startUs;
-      lastEndUs = last.schedule.endUs;
-      lastExposures = last.schedule.nextPrevious;
+      lastEndUs = program.schedule.endUs;
+      lastExposures = parallel?.nextPrevious ?? last.schedule.nextPrevious;
       planned += visits.length;
     }
     await finishAccepted(state);

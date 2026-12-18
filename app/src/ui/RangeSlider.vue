@@ -29,6 +29,7 @@ const props = defineProps({
   maxFractionDigits: { type: Number, default: undefined },
   /** Optional default value, used as the fill anchor and reset target. */
   neutral: { type: Number, default: undefined },
+  externalReset: Boolean,
   /** Optional ticks on the same zero-anchored grid as unmodified input. */
   tickMarks: { type: String as PropType<"none" | "major" | "both">, default: "none" },
   disabled: {
@@ -62,7 +63,7 @@ const props = defineProps({
   /** Double-click the readout, press Enter, or type a number to edit in place. */
   editable: { type: Boolean, default: false },
 });
-const emit = defineEmits(["update:modelValue"]);
+const emit = defineEmits(["update:modelValue", "reset"]);
 const element = useTemplateRef<HTMLElement>("el");
 const attrs = useAttrs() as HTMLAttributes;
 function sliderAttrs() {
@@ -265,7 +266,8 @@ function increment(direction: number, scale: number) {
 
 function resetToNeutral() {
   if (props.disabled || props.neutral === undefined) return;
-  emit("update:modelValue", clamp(props.neutral));
+  if (props.externalReset) emit("reset");
+  else emit("update:modelValue", clamp(props.neutral));
 }
 
 function handleKeydown(e: KeyboardEvent) {

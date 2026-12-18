@@ -6,7 +6,7 @@ import type { Session } from "@lib/orchestrator/client";
 import type { MultiFoveaContract } from "@modules/multi-fovea/contract";
 
 vi.mock("@lib/orchestrator/client", () => ({ usePipeFrame: () => shallowRef(null) }));
-vi.mock("@modules/multi-fovea/stereo-adjust", () => ({ useStereoAdjustment: () => vi.fn() }));
+vi.mock("@modules/multi-fovea/stereo-adjust", () => ({ useStereoAdjustment: () => ({ stereo: vi.fn(), object: vi.fn() }) }));
 vi.mock("@modules/multi-fovea/raw-gain.worker.ts?worker&inline", () => ({ default: class {} }));
 vi.mock("@modules/multi-fovea/frame-routing", () => ({
   TargetFrames: vi.fn(function (this: { sync(): void }) { this.sync = () => {}; }),
@@ -27,5 +27,7 @@ it("leaves gain and stereo feedback to the main view when a gallery focuses one 
   expect(main[4]).toBeTypeOf("function");
   expect(gallery[2]).toBeUndefined();
   expect(gallery[4]).toBeUndefined();
+  expect(main[6]).toBeTypeOf("function");
+  expect(gallery[6]).toBeUndefined();
   scope.stop();
 });

@@ -364,6 +364,8 @@ declare module "core/Aravis" {
     fovea: OneInput<{ rect: Rect }>;
     scale: OneInput<ScaleParams>;
     flip: OneInput<FlipPipeOptions>;
+    alternating: OneInput<{ periodNs: bigint }>;
+    "raster-stack": OneInput<{ intervalsNs: bigint[]; pulseWidthsUs: number[]; ambient: boolean }>;
     stereo: TwoInputs<StereoParams>;
     heatmap: OneInput<HeatmapParams>;
     composite: TwoInputs<CompositeParams>;

@@ -31,6 +31,7 @@ export type VisitRig = Pick<ScheduleInput,
   V2A?: Calibration;
   autoReorder?: () => boolean;
   directHandoff?: boolean;
+  parallelMonoVisits?: boolean;
   bankPollAllowanceUs?: number;
   uploadPreparationUs?: (target: Target) => number;
   shortObjectSettleUs?: number;
@@ -88,8 +89,10 @@ function freezeMotion<T>(value: T): T {
 export class VisitLoop {
   private entries: readonly PassEntry[] = [];
   private index = 0;
+  private servedAhead = new Set<PassEntry>();
   private pass = 0;
   private visit = 0;
+  private preparedIndex = 0;
   private pending?: PlannedVisit;
   private acceptedOrder?: PassOrder;
   private passOrder?: PassOrder;
@@ -138,15 +141,70 @@ export class VisitLoop {
   fork() {
     const fork = Object.assign(new VisitLoop(this.roster, this.predictor, this.rig), this);
     fork.lastServed = new Map(this.lastServed);
+    fork.servedAhead = new Set(this.servedAhead);
     return fork;
   }
 
   nextInBank(nowUs: number) {
     this.openPass(nowUs, true);
+    const entry = this.entries[this.index];
+    const target = entry && this.roster.resolve(entry);
+    if (this.rig.parallelMonoVisits && target && this.hasParallelCandidate(target, 1)) return;
     const step = this.plan(nowUs, false, true).next();
     if (!step.done) throw new Error("A banked visit requested a fresh observation");
     if (step.value?.kind === "planned") this.accept(step.value);
     return step.value;
+  }
+
+  /** Entries before the next stereo barrier, in the selected pass order. */
+  hasParallelCandidate(target: Target, skip = 0) {
+    return target.eyes !== "stereo" && !!this.monoEntries(target.eyes === "L" ? "R" : "L", skip).length;
+  }
+
+  monoEntries(eye: "L" | "R", skip = 0) {
+    const entries: PassEntry[] = [];
+    for (const entry of this.entries.slice(this.index + skip)) {
+      const target = this.roster.resolve(entry);
+      if (target?.eyes === "stereo") break;
+      if (target?.eyes === eye && !this.servedAhead.has(entry)) entries.push(entry);
+    }
+    return entries;
+  }
+
+  parallelMate(target: Target) {
+    if (target.eyes === "stereo" || target.location.kind !== "fixed" || this.monoEntries(target.eyes).length) return;
+    const others = this.monoEntries(target.eyes === "L" ? "R" : "L");
+    const mate = others.length === 1 ? this.roster.resolve(others[0]) : undefined;
+    return mate?.location.kind === "fixed" ? mate : undefined;
+  }
+
+  planLaneEntry(entry: PassEntry, nowUs: number, visit: number, firstStartUs: number, extending: boolean, allowHandoff = false, preparationUs?: number) {
+    this.visit = visit - 1;
+    const step = this.plan(nowUs, true, extending, { entry, firstStartUs, preparationUs }, extending || allowHandoff).next();
+    if (!step.done) throw new Error("A lane entry requested a separate observation deadline");
+    if (step.value?.kind === "planned") this.accept(step.value);
+    return step.value;
+  }
+
+  acceptParallel(first: PlannedVisit, additional: readonly { entry: PassEntry; turn: PlannedVisit }[],
+                 startUs: number, endUs: number, closeUs: number, endpoint: VoltagePair, angles: AnglePair,
+                 handoff?: PlannedVisit["motion"]["handoff"]) {
+    this.accept(first);
+    const predecessor = this.predecessor!;
+    for (const { entry, turn } of additional) {
+      this.pending = turn;
+      this.accept(turn);
+      this.servedAhead.add(entry);
+      this.visit = Math.max(this.visit, turn.visit);
+    }
+    while (this.index < this.entries.length && this.servedAhead.delete(this.entries[this.index])) this.index++;
+    const exposures = { ...predecessor.exposures };
+    for (const { turn } of additional) {
+      const eye = turn.target.eyes;
+      if (eye !== "stereo") exposures[eye] = turn.schedule.nextPrevious[eye];
+    }
+    this.angles = angles;
+    this.predecessor = { startUs, endUs, closeUs, bankReleasedUs: predecessor.bankReleasedUs, exposures, endpoint, handoff };
   }
 
   setBankReleasedUs(bankReleasedUs: number) {
@@ -192,9 +250,10 @@ export class VisitLoop {
     return step.value;
   }
 
-  async prepareRolling(nowUs: number, waitForPlan: (planAtUs: number) => Promise<number>, afterOrder?: () => Promise<number>) {
+  async prepareRolling(nowUs: number, waitForPlan: (planAtUs: number) => Promise<number>, afterOrder?: () => Promise<number>,
+                       allowHandoff = true, parallelBudget?: (target: Target, mate: Target) => number | undefined) {
     if (this.openPass(nowUs, true) && afterOrder) nowUs = await afterOrder();
-    const draft = this.plan(nowUs, true);
+    const draft = this.plan(nowUs, true, false, undefined, allowHandoff, parallelBudget);
     let step = draft.next();
     while (step.done !== true) {
       if (step.value > nowUs) nowUs = await waitForPlan(step.value);
@@ -206,7 +265,7 @@ export class VisitLoop {
   /** Revisit an unqueued turn when camera timing changes during planning. */
   retryPreparation() {
     this.pending = undefined;
-    this.index--;
+    this.index = this.preparedIndex;
   }
 
   private openPass(nowUs: number, live: boolean) {
@@ -219,6 +278,7 @@ export class VisitLoop {
     for (const [id, cached] of this.fixedMotions)
       if (this.roster.get(id) !== cached.target) this.fixedMotions.delete(id);
     this.index = 0;
+    this.servedAhead.clear();
     this.acceptedInPass = 0;
     if (!this.entries.length) {
       this.acceptedOrder = undefined;
@@ -249,6 +309,15 @@ export class VisitLoop {
           Number(b.id === this.lastAcceptedId) : 0));
       if (ordered.some((entry, index) => entry !== this.entries[index])) this.passOrder = undefined;
       this.entries = ordered;
+    }
+    if (live && this.rig.parallelMonoVisits && this.autoReorder && !proof) {
+      const eyes = this.entries.map(entry => this.roster.resolve(entry)?.eyes);
+      const barrier = eyes.indexOf("stereo");
+      if (barrier > 0 && eyes.lastIndexOf("stereo") === barrier && eyes.includes("L") && eyes.includes("R")) {
+        // Anchor the cycle at its only synchronization point so the two
+        // mono lanes can run together without crossing the pass boundary.
+        this.entries = [...this.entries.slice(barrier), ...this.entries.slice(0, barrier)];
+      }
     }
     if (proof) proof.entries = this.entries;
     this.pass++;
@@ -289,13 +358,17 @@ export class VisitLoop {
     return motion;
   }
 
-  private *plan(nowUs: number, refresh: boolean, inBank = false): Generator<number, VisitTurn | null, number> {
+  private *plan(nowUs: number, refresh: boolean, inBank = false, lane?: { entry: PassEntry; firstStartUs: number; preparationUs?: number }, allowHandoff = true,
+                parallelBudget?: (target: Target, mate: Target) => number | undefined): Generator<number, VisitTurn | null, number> {
     if (!this.entries.length) return null;
-    const entry = this.entries[this.index++];
+    if (!lane) this.preparedIndex = this.index;
+    const entry = lane?.entry ?? this.entries[this.index++];
+    if (!lane) while (this.index < this.entries.length && this.servedAhead.has(this.entries[this.index])) this.index++;
     const pass = this.pass, visit = ++this.visit;
     const skip = (reason: string): SkippedVisit => ({ kind: "skipped", pass, visit, targetId: entry.id, reason });
     const previous = this.predecessor;
     let handoffUs = previous?.handoff && previous.startUs + previous.handoff.tOffsetUs;
+    if (!allowHandoff) handoffUs = undefined;
     let bankFreeUs = previous ? bankReadyUs(this.rig, nowUs, previous.bankReleasedUs) : nowUs;
     let entryUs = this.rig.entryUs;
     let stretchTransfer = !!previous;
@@ -304,9 +377,14 @@ export class VisitLoop {
       if (!target) return skip(this.roster.get(entry.id) ? "Disabled during pass" : "Removed during pass");
       let retryWithFreshAim: (() => boolean) | undefined;
       try {
+        const mate = parallelBudget && this.parallelMate(target);
+        const shared = mate && parallelBudget?.(target, mate);
+        const preparationUs = inBank ? 0 : shared ?? lane?.preparationUs ??
+          this.rig.uploadPreparationUs?.(target) ?? this.rig.preparationUs;
         const input = {
-          ...this.rig, eyes: target.eyes, program: target.program, entryUs, bankFreeUs: inBank ? nowUs : bankFreeUs,
-          preparationUs: inBank ? 0 : this.rig.uploadPreparationUs?.(target) ?? this.rig.preparationUs,
+          ...this.rig, eyes: target.eyes, program: target.program, entryUs,
+          bankFreeUs: inBank ? nowUs : Math.max(bankFreeUs, (lane?.firstStartUs ?? 0) - preparationUs),
+          preparationUs,
           stationaryObject: target.location.kind === "fixed",
           shortObjectSettleUs: shortObjectSettle(this.rig, target, entryUs, handoffUs === undefined ? undefined : previous?.handoff),
           previousEndUs: previous?.endUs ?? this.rig.runOriginUs,
@@ -320,7 +398,7 @@ export class VisitLoop {
         let schedule = scheduleVisit(input);
         const handoff = schedule.directHandoff ? previous!.handoff! : undefined;
         const position = handoff?.position ?? this.angles;
-        if (refreshAim) {
+        if (refreshAim && !lane) {
           nowUs = yield schedule.planAtUs;
           bankFreeUs = Math.max(bankFreeUs, nowUs);
           const changed = this.roster.resolve(entry) !== target || schedule.triggerDelayUs !== (this.rig.triggerDelayUs ?? 0);

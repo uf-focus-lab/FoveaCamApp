@@ -345,10 +345,11 @@ static FN(diff) {
 // Reduce the first three color channels to optical intensity, ignoring alpha.
 template <size_t Channels>
 static std::pair<uint8_t, uint8_t> reduceMaxChannel(
-    const uint8_t *source, uint8_t *output, size_t count) {
+    const uint8_t *source, uint8_t *output, size_t count, uint8_t floor) {
   size_t i = 0;
   uint8_t low = 255, high = 0;
 #if CV_SIMD128
+  const auto floorVec = cv::v_setall_u8(floor);
   auto lows = cv::v_setall_u8(low), highs = cv::v_setall_u8(high);
   constexpr size_t lanes = 16;
   for (; count - i >= lanes; i += lanes) {
@@ -359,7 +360,7 @@ static std::pair<uint8_t, uint8_t> reduceMaxChannel(
     } else {
       cv::v_load_deinterleave(source + i * Channels, a, b, c);
     }
-    const auto value = cv::v_max(cv::v_max(a, b), c);
+    const auto value = cv::v_sub(cv::v_max(cv::v_max(a, b), c), floorVec);
     cv::v_store(output + i, value);
     lows = cv::v_min(lows, value);
     highs = cv::v_max(highs, value);
@@ -369,7 +370,7 @@ static std::pair<uint8_t, uint8_t> reduceMaxChannel(
 #endif
   for (; i < count; i++) {
     const auto *p = source + i * Channels;
-    const uint8_t value = std::max({p[0], p[1], p[2]});
+    const uint8_t value = std::max(0, std::max({p[0], p[1], p[2]}) - floor);
     output[i] = value;
     low = std::min(low, value);
     high = std::max(high, value);
@@ -400,9 +401,12 @@ static FN(maxChannelRaster) {
         dstAddress < srcAddress + count * channels)
       throw Napi::RangeError::New(env, "maxChannelRaster output overlaps input");
 
+    const auto floor = info[3].IsUndefined() ? 0 : convert<int>(info[3]);
+    if (floor < 0 || floor > 255)
+      throw Napi::RangeError::New(env, "maxChannelRaster floor must be in [0, 255]");
     const auto [low, high] = channels == 4
-        ? reduceMaxChannel<4>(src, dst, count)
-        : reduceMaxChannel<3>(src, dst, count);
+        ? reduceMaxChannel<4>(src, dst, count, floor)
+        : reduceMaxChannel<3>(src, dst, count, floor);
     auto result = Napi::Object::New(env);
     result.Set("low", Napi::Number::New(env, low));
     result.Set("high", Napi::Number::New(env, high));

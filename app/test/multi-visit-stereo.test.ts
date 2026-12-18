@@ -11,6 +11,8 @@ import { steeringField } from "@modules/multi-fovea/planner/field";
 import { RollingVergence } from "@modules/multi-fovea/planner/vergence";
 import { matchStereo } from "@modules/multi-fovea/stereo-match";
 import { WideCameraControls } from "@modules/multi-fovea/wide-controls";
+import { matchWide } from "@modules/multi-fovea/wide-vergence-match";
+import type { TargetExposure } from "@modules/multi-fovea/contract";
 import type { Camera } from "core/Aravis";
 
 it("matches a near stereo feature displaced in both eyes and rejects ambiguous repeated stripes", () => {
@@ -79,7 +81,8 @@ it("matches wide strip texture with large vertical displacement and rejects a un
 
 function stereoPreview(correction = { x: 0, y: 0 }, strip = false) {
   const roster = new TargetRoster();
-  const a = strip ? rigTargets()[2] : rigTargets()[0];
+  const a = { ...rigTargets()[strip ? 2 : 1], eyes: "stereo" as const };
+  if (a.program.kind === "ring") a.program.profile.scan_amp = 0.006;
   roster.sync([{ ...a, eyes: "stereo", autoVergence: true, location: { kind: "fixed", angle: { x: 0, y: 0 } } }]);
   const translate = (x: number, y: number) => () => makeMat(Float64Array.of(1, 0, x, 0, 1, y, 0, 0, 1), [3, 3]);
   const lens = { x: 30000, y: 29500 };
@@ -142,12 +145,15 @@ it("updates only future visits from matched stereo feedback and drops results af
   expect(controller.observe(result)).toBe(true);
   expect(controller.observe(result)).toBe(false);
   expect(queued.turn.vergenceDistanceMm).toBeNull();
+  expect(controller.observe({ ...result, ...queued.key })).toBe(false);
+  controller.marker({ ...queued.key, paired: true, eyes: ["L", "R"], endUs: queued.turn.schedule.endUs,
+    scheduledTriggerUs: 0, pulseUs: 0 }, queued.turn);
   expect(controller.observe({ ...result, ...queued.key })).toBe(true);
+  expect(controller.telemetry()[0].reason).toBe("Waiting for corrected exposure");
   const next = expose();
-  expect(next.turn.vergenceDistanceMm).toBeCloseTo(200 / 0.00225);
+  expect(next.turn.vergenceDistanceMm).toBeCloseTo(200 / 0.0015);
   const sample = next.turn.motion.samples.find(p => p.tOffsetUs === next.turn.schedule.entryUs)!;
-  expect(sample.left.x).toBeGreaterThan(0);
-  expect(sample.right.x).toBeLessThan(0);
+  expect(sample.left.x).toBeGreaterThan(sample.right.x);
   expect(controller.distance(next.turn.target, 0.23)).toBeNull();
   roster.sync([a]);
   controller.sync(roster);
@@ -155,7 +161,7 @@ it("updates only future visits from matched stereo feedback and drops results af
   expect(controller.telemetry()).toEqual([]);
 });
 
-it("keeps the LED in vergence across a tracking offset edit and reacquires after reseeding", () => {
+it("keeps the ring target in vergence across a tracking offset edit and reacquires after reseeding", () => {
   const { controller, expose, roster, a } = stereoPreview();
   const roi = { x: 749, y: 609, width: 28, height: 28 };
   function aim(x: number) {
@@ -194,11 +200,24 @@ it("confirms the Duo's near stereo match across visits despite a persistent vert
   expect(observe(936, -12).distanceMm).toBeCloseTo(200 / 0.003);
   expect(observe(846, -12).distanceMm).toBeCloseTo(200 / 0.006);
   expect(observe(400, -12).status).toBe("hold");
-  expect(observe(400, -26).reason).toBe("Vertical mismatch");
+  expect(observe(400, -85).reason).toBe("Vertical mismatch");
   expect(observe(400, -12).distanceMm).toBeCloseTo(200 / 0.006);
 });
 
-it("confirms strip range with two compatible views and keeps the point match guard", () => {
+it("confirms a rig ring residual when angular alignment and depth agree across markers", () => {
+  const { controller, expose } = stereoPreview();
+  function observe(dx: number, dy: number) {
+    controller.observe({ ...expose().key, match: { dx, dy, score: .9 } });
+    return controller.telemetry()[0];
+  }
+  expect(observe(27.2, -47.5)).toMatchObject({ reason: "Confirming stereo match", distanceMm: null });
+  expect(observe(-77.5, -45.3)).toMatchObject({ reason: "Disparity outside range", distanceMm: null });
+  expect(observe(29.3, 42.1)).toMatchObject({ reason: "Confirming stereo match", distanceMm: null });
+  expect(observe(27.2, -47.5)).toMatchObject({ reason: "Confirming stereo match", distanceMm: null });
+  expect(observe(29.3, -42.1).distanceMm).toBeCloseTo(200 / (0.5 * 29.3 / 30_000));
+});
+
+it("confirms strip range with two compatible views and rejects the same residual on a ring", () => {
   const match = { dx: 440, dy: -76, score: .85 };
   const { controller, expose } = stereoPreview({ x: 0, y: 0 }, true);
   controller.observe({ ...expose().key, match });
@@ -207,9 +226,113 @@ it("confirms strip range with two compatible views and keeps the point match gua
   expect(controller.telemetry()[0]).toMatchObject({ distanceMm: null, reason: "Confirming stereo match" });
   controller.observe({ ...expose().key, match: { ...match, dy: -90 } });
   expect(controller.telemetry()[0]).toMatchObject({ distanceMm: expect.any(Number), status: "tracking" });
-  const point = stereoPreview();
-  point.controller.observe({ ...point.expose().key, match });
-  expect(point.controller.telemetry()[0]).toMatchObject({ distanceMm: null, reason: "Uncertain stereo match" });
+  const ring = stereoPreview();
+  ring.controller.observe({ ...ring.expose().key, match });
+  expect(ring.controller.telemetry()[0]).toMatchObject({ distanceMm: null, reason: "Vertical mismatch" });
+});
+
+it.each(["L", "R", "stereo"] as const)("corrects %s objects from synchronized wide matches", eyes => {
+  const roster = new TargetRoster();
+  const a = rigTargets()[0];
+  roster.sync([{ ...a, eyes, autoVergence: true, location: { kind: "fixed", angle: { x: 0, y: 0 } } }]);
+  const lens = { x: 30000, y: 30000 };
+  const field = steeringField({ width: 1440, height: 1080 }, { x: 720, y: 540 }, { x: 3200, y: 3200 },
+    { L: { width: 155, height: 116 }, R: { width: 155, height: 116 } }, demoRig().motion.A2V, 90);
+  const identity = () => makeMat(Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1), [3, 3]);
+  const vergence = new RollingVergence(200, { size: { width: 1440, height: 1080 },
+    focal: { L: lens, R: lens }, homography: { L: identity, R: identity } },
+    new VisitJournal({ source: "rolling" }), field);
+  vergence.sync(roster);
+  const loop = new VisitLoop(roster, new TargetPredictor(), demoRig());
+  const turn = loop.next(0);
+  if (turn?.kind !== "planned") throw new Error(turn?.reason);
+  const cameras = turn.schedule.markers[0].cameras;
+  const start = turn.schedule.startUs + turn.schedule.entryUs;
+  const edges = Object.fromEntries(cameras.map(eye => [eye, { riseUs: start, fallUs: start + 1000 }]));
+  function observe(markerVisit: number, delta: number, dx: number) {
+    const key = { id: a.id, revision: turn.target.revision, visit: markerVisit, run: 1, marker: 0 };
+    const exposure: TargetExposure = { ...key, eyes: [...cameras], paired: eyes === "stereo",
+      scheduledTriggerUs: start, pulseUs: 1000, endUs: start + 1000 + markerVisit * 4_000 };
+    vergence.marker(exposure, turn, { ...key, kind: "marker", triggerUs: start, triggerEndUs: start + 1000,
+      status: 0, edges, pose: [], atUs: start, frameId: markerVisit }, 0, true);
+    expect(exposure.wideVergence).toBeDefined();
+    const matches = { L: { dx, dy: 0, score: .97 }, R: { dx: -dx, dy: 0, score: .97 } };
+    expect(vergence.observe({ ...key, match: null, wide: { atUs: exposure.wideVergence!.atUs + delta, matches } })).toBe(true);
+    return vergence.telemetry()[0];
+  }
+  expect(observe(1, 22_000, 4)).toMatchObject({ status: "hold", distanceMm: null });
+  const first = observe(2, 0, 4);
+  if (eyes !== "stereo") {
+    expect(first).toMatchObject({ status: "hold", reason: "Confirming wide match" });
+    expect(observe(3, -4000, 4)).toMatchObject({ status: "hold", distanceMm: null });
+    expect(observe(4, 22_000, 4)).toMatchObject({ status: "hold", distanceMm: null });
+    expect(observe(5, 0, 4).distanceMm).toBeCloseTo(200 / 0.0025);
+  } else {
+    expect(first.distanceMm).toBeCloseTo(200 / 0.0025);
+  }
+});
+
+it.each([
+  { seed: null, dx: [49, -55] },
+  { seed: 3500, dx: [-40, 35] },
+])("confirms the measured desk residuals from a seed of $seed mm", ({ seed, dx }) => {
+  const roster = new TargetRoster();
+  const a = rigTargets(10_000)[0];
+  roster.sync([{ ...a, distanceMm: seed, autoVergence: true, location: { kind: "fixed", angle: { x: 0, y: 0 } } }]);
+  const lens = { x: 30000, y: 30000 };
+  const wide = { x: 3198.658, y: 3165.109 };
+  const rig = demoRig();
+  const field = steeringField({ width: 1440, height: 1080 }, { x: 720, y: 540 }, wide,
+    { L: { width: 150, height: 110 }, R: { width: 150, height: 110 } }, rig.motion.A2V, 90);
+  const identity = () => makeMat(Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1), [3, 3]);
+  const vergence = new RollingVergence(200, { size: { width: 1440, height: 1080 },
+    focal: { L: lens, R: lens }, homography: { L: identity, R: identity } },
+    new VisitJournal({ source: "rolling" }), field);
+  vergence.sync(roster);
+  const loop = new VisitLoop(roster, new TargetPredictor(), {
+    ...rig, vergenceDistance: (target, aim) => vergence.distance(target, aim),
+  });
+  const turn = loop.next(0);
+  if (turn?.kind !== "planned") throw new Error(turn?.reason);
+  const start = turn.schedule.startUs + turn.schedule.entryUs;
+  const edges = { L: { riseUs: start, fallUs: start + 1000 }, R: { riseUs: start, fallUs: start + 1000 } };
+  function observe(visit: number, dy: number, rightDx = dx[1]) {
+    const key = { id: a.id, revision: turn.target.revision, run: 1, visit, marker: 0 };
+    const exposure: TargetExposure = { ...key, eyes: ["L", "R"], paired: true,
+      scheduledTriggerUs: start, pulseUs: 1000, endUs: start + 1000 + visit * 60_000 };
+    vergence.marker(exposure, turn, { ...key, kind: "marker", triggerUs: start, triggerEndUs: start + 1000,
+      status: 0, edges, pose: [], atUs: start, frameId: visit }, 0, true);
+    const matches = { L: { dx: dx[0], dy, score: .92 }, R: { dx: rightDx, dy: -2, score: .94 } };
+    vergence.observe({ ...key, match: null, wide: { atUs: exposure.wideVergence!.atUs, matches } });
+    return vergence.telemetry()[0];
+  }
+  expect(observe(1, -7, 0)).toMatchObject({ reason: "Wide matches disagree", distanceMm: seed });
+  expect(observe(2, -7)).toMatchObject({ reason: "Confirming wide match", distanceMm: seed });
+  expect(observe(3, -8)).toMatchObject({ reason: "Confirming wide match", distanceMm: seed });
+  const disparity = 200 / (seed ?? Infinity) + (seed ? -0.003 : 0.003);
+  expect(observe(4, -7).distanceMm).toBeCloseTo(200 / disparity);
+});
+
+it("rectifies and matches each eye against the same wide crop", () => {
+  const width = 140, height = 100;
+  function image(shift: number) {
+    const data = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const u = x + shift;
+      const pixel = 120 + 40 * Math.sin(u / 4) + 70 * Math.cos(Math.floor(y / 6) * Math.floor(u / 7));
+      const index = 4 * (y * width + x);
+      data.fill(pixel, index, index + 4);
+    }
+    return { data: data.buffer, shape: [height, width] as [number, number], channels: 4 };
+  }
+  const center = { x: width / 2, y: height / 2 };
+  const geometry = { center, scale: { x: 1, y: 1 }, inverseHomography: [1,0,0,0,1,0,0,0,1], toe: 0 };
+  const matches = matchWide({ crop: { center, atUs: 1, eyes: { L: geometry, R: geometry } },
+    wide: image(0), eyes: { L: image(-8), R: image(10) } });
+  expect(matches.L?.dx).toBe(8);
+  expect(Math.abs(matches.L!.dy)).toBeLessThanOrEqual(1);
+  expect(matches.R?.dx).toBe(-10);
+  expect(Math.abs(matches.R!.dy)).toBeLessThanOrEqual(1);
 });
 
 it("reads back wide camera limits, quantization and restores session overrides with their auto modes", () => {

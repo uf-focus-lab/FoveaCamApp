@@ -23,13 +23,21 @@ if (process.argv.includes('--required')) {
     process.exit(0);
 }
 const output = resolve(root, 'app/.dist/pack');
+const installed = process.argv.includes('--installed');
+if (installed && process.platform !== 'darwin') throw new Error('--installed requires macOS');
 let resources, executable;
 if (process.platform === 'darwin') {
     const folder = resolve(output, `mac-${process.arch}`);
     const bundle = readdirSync(folder).find(n => n.endsWith('.app'));
     if (!bundle) throw new Error('No packaged .app found');
-    resources = resolve(folder, bundle, 'Contents/Resources');
-    executable = resolve(folder, bundle, 'Contents/MacOS/FoveaCam Duo');
+    const packaged = resolve(folder, bundle);
+    const target = installed ? '/Applications/FoveaCam.app' : packaged;
+    resources = resolve(target, 'Contents/Resources');
+    executable = resolve(target, 'Contents/MacOS/FoveaCam Duo');
+    if (installed) {
+        for (const file of ['Contents/Resources/app.asar', 'Contents/MacOS/FoveaCam Duo'])
+            execFileSync('/usr/bin/cmp', [resolve(packaged, file), resolve(target, file)]);
+    }
 } else {
     const folder = resolve(output, process.platform === 'win32' ? 'win-unpacked' : process.arch === 'arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked');
     resources = resolve(folder, 'resources');
@@ -77,3 +85,6 @@ const smoke = execFileSync(executable, [resolve(root, 'scripts/packaging/smoke.c
 rmSync(temporaryCwd, { recursive: true, force: true });
 console.log(smoke.trim());
 console.log(`Verified ${manifest.libraries.length} unpacked native binaries in ${archive}`);
+if (installed && process.argv.includes('--prune-rollbacks')) {
+    execFileSync('python3', [resolve(root, 'scripts/rig-artifacts.py'), 'prune-rollbacks'], { stdio: 'inherit' });
+}

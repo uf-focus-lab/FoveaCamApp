@@ -127,7 +127,8 @@ function frameCellAt(point: CheckerPoint | null): DecoderCellId | null {
 const scanSummary = computed(() => {
   const profile = inspection.value?.scan?.state;
   if (!profile) return "";
-  const pattern = profile.scan_fourier ? "Fourier" : { ellipse: "Ellipse", triangle: "Triangle", sawtooth: "Sawtooth" }[profile.scan_mode];
+  const pattern = profile.scan_fourier ? "Fourier" : { ellipse: "Ring", triangle: "Scan", sawtooth: "Sawtooth", zigzag: "Snake" }[profile.scan_mode];
+  if (pattern === "Snake") return `Snake · ${(profile.zigzag_period_us / 1000).toFixed(1)} ms · ${profile.zigzag_rows} rows`;
   const frequency = scanFrequency(profile).toFixed(SCAN_HZ_DIGITS);
   const phase = Math.round(normalizeScanPhase(profile.scan_phase) * 180 / Math.PI) % 360;
   return `${pattern} · ${frequency} Hz · Phase ${phase}°`;

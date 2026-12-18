@@ -200,6 +200,16 @@ const flipSeam: import("./flip-pipe.js").FlipPipeSeam = {
   pushAnchor: (id, anchor) => void Aravis.pushFlipAnchor(id, anchor),
   probe: (id) => Aravis.flipProbe(id),
 };
+const alternatingSeam: import("./alternating-pipe.js").AlternatingPipeSeam = {
+  ...brickPipes,
+  attach: (source, id, periodNs) =>
+    void Aravis.attachBrick("alternating", id, { inputs: [source], params: { periodNs } }),
+};
+const rasterStackSeam: import("./raster-stack-pipe.js").RasterStackPipeSeam = {
+  ...brickPipes,
+  attach: (source, id, params) =>
+    void Aravis.attachBrick("raster-stack", id, { inputs: [source], params }),
+};
 const mirrorLink = mirrorLinkSession(
   asBroker(Pipe),
   undistortSeam,
@@ -208,6 +218,8 @@ const mirrorLink = mirrorLinkSession(
   scaleSeam,
   compressSeam,
   flipSeam,
+  alternatingSeam,
+  rasterStackSeam,
 );
 hub.add(mirrorLink);
 

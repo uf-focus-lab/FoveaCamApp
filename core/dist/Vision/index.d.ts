@@ -156,9 +156,9 @@ declare module "core/Vision" {
     norm?: boolean, // default: false
   ): Mat<Uint8Array>;
 
-  /** Write max(R,G,B) into caller-owned, nonoverlapping scratch without reading alpha. */
+  /** Write max(0, max(R,G,B) - floor) into caller-owned scratch without reading alpha. */
   export function maxChannelRaster(
-    input: Uint8Array, channels: 3 | 4, output: Uint8Array,
+    input: Uint8Array, channels: 3 | 4, output: Uint8Array, floor?: number,
   ): { low: number; high: number };
 
   /** Collect bright points and gradient sums from a packed raster up to 2048 × 2048.

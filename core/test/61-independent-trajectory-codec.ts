@@ -10,6 +10,7 @@ for (const [field, bit] of [["left_only", 2], ["right_only", 4]] as const) {
   assert.equal(value.flags, bit | 1);
   assert.equal(value[field], true);
   assert.equal(value.period, 123456);
+  assert.equal(value.cubic, false);
   // Decode the actual nine-byte BEGIN layout (old synchronized wire unchanged).
   const bytes = Buffer.alloc(9);
   bytes[0] = 0; bytes[1] = 1;
@@ -45,6 +46,22 @@ const terminalData = Protocol.Command.Trajectory({op:"DATA",id:0,first_index:0,
 assert.equal((terminalData.samples?.[1] as {t_offset:number}).t_offset,0xffffffff);
 console.log("terminal endpoint native uint32 codec: OK");
 
+const cubic = {
+  op: "BEGIN", id: 0, sample_count: 2, period: 301, right_only: true, cubic: true,
+} as const;
+assert.equal(Protocol.Command.Trajectory(cubic).flags, 4 | 8);
+const cubicAck = Protocol.Command.Trajectory(Buffer.from([0, 0, 2, 0, 45, 1, 0, 0, 12]));
+assert.equal(cubicAck.cubic, true);
+assert.equal(cubicAck.right_only, true);
+assert.equal(cubicAck.period, 301);
+assert.equal(Protocol.Limits.CUBIC_SAMPLES, 2048);
+assert.throws(() => Protocol.Command.Trajectory({ ...cubic, sample_count: 2049 }), /record count/);
+assert.throws(() => Protocol.Command.Trajectory({ ...cubic, sample_count: 2050 }), /record count/);
+assert.throws(() => Protocol.Command.Trajectory({ ...cubic, period: 0 }), /period/);
+assert.throws(() => Protocol.Command.Trajectory({ ...cubic, step: true }), /non-step/);
+assert.throws(() => Protocol.Command.Trajectory({ ...cubic, op: "BEGIN_UNIFORM" }), /timestamped/);
+console.log("cubic trajectory native codec: OK");
+
 const visit = Protocol.Visit;
 const status = new Uint8Array(56);
 status[0] = 9;
@@ -56,3 +73,14 @@ assert.throws(() => visit.data(1, 1, 0, new Uint32Array(8)), /visit chunk/);
 const sample = new Uint32Array(9);
 sample[8] = 65536;
 assert.throws(() => visit.data(1, 1, 0, sample), /DAC code/);
+const { TRIM_MAX_NS, TRIM_CLEAR_US, TRIM_SPAN_US, TRIM_MIN_PERIOD_US } = Protocol.Limits;
+assert.equal(TRIM_MAX_NS, 300_000);
+assert.equal(TRIM_MIN_PERIOD_US, 30_000);
+assert.equal(TRIM_SPAN_US, 16_000);
+assert.equal(TRIM_CLEAR_US, 18_000);
+for (const delay_ns of [-TRIM_MAX_NS, 400, TRIM_MAX_NS]) {
+  const trim = Protocol.Command.Trajectory({op: "TRIM", id: 1, cycle: 120000, delay_ns});
+  assert.equal(trim.delay_ns, delay_ns);
+  assert.equal(trim.cycle, 120000);
+  assert.equal(trim.op, "TRIM");
+}

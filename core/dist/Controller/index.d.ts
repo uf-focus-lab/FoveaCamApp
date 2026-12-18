@@ -54,10 +54,11 @@ declare module "core/Controller" {
     | "DATA"
     | "MARK"
     | "COMMIT"
+    | "TRIM"
     | "START"
     | "STOP"
     | "DELETE";
-  /** Timestamped target; v2.5 permits a final one-sided sample at period. */
+  /** Timestamped target, or one half of a cubic Bézier segment when BEGIN sets cubic. */
   export type TrajectorySampleArg = {
     t_offset: number;
     left: AnalogChannels;
@@ -73,6 +74,8 @@ declare module "core/Controller" {
         period: number; // µs, > 0
         /** Step/hold between samples instead of linear interpolation. */
         step?: boolean;
+        /** Cubic Bézier playback. Only applicable to timestamped, non-step BEGIN. */
+        cubic?: boolean;
         left_only?: boolean;
         right_only?: boolean;
         flags?: number;
@@ -102,14 +105,18 @@ declare module "core/Controller" {
         /** Cycles to run; omitted/0 = forever. */
         cycles?: number;
       }
+    | { op: "TRIM"; id: number; cycle: number; delay_ns: number }
     | { op: "COMMIT" | "STOP" | "DELETE"; id: number };
   export type TrajectoryDecoded = {
     op: TrajectoryOp;
+    cycle?: number;
+    delay_ns?: number;
     id: number;
     sample_count?: number;
     period?: number;
     flags?: number;
     step?: boolean;
+    cubic?: boolean;
     left_only?: boolean;
     right_only?: boolean;
     first_index?: number;
@@ -191,7 +198,8 @@ declare module "core/Controller" {
     readonly Limits: Readonly<Record<
       "LEASE_US" | "LPF_HZ" | "NEUTRAL_BIAS" | "COMMON_MODE_TOLERANCE" |
       "CAPTURE_QUEUE" | "STROBE_MARGIN_US" | "TABLES" | "TABLE_SAMPLES" |
-      "UNIFORM_SAMPLES" | "MARKERS" | "CHUNK_SAMPLES" | "UNIFORM_CHUNK_SAMPLES" |
+      "TRIM_MAX_NS" | "TRIM_MIN_PERIOD_US" | "TRIM_SPAN_US" | "TRIM_CLEAR_US" |
+      "UNIFORM_SAMPLES" | "CUBIC_SAMPLES" | "MARKERS" | "CHUNK_SAMPLES" | "UNIFORM_CHUNK_SAMPLES" |
       "VISIT_SAMPLES" | "VISIT_CHUNK_SAMPLES" | "VISIT_MAX_DURATION_US" |
       "VISIT_MAX_TOLERANCE_US" | "VISIT_CACHE_SAMPLES" | "VISIT_CACHE_SLOTS" |
       "MIRROR_LEAD_US" | "VISIT_TRIGGER_GAP_US", number>>;

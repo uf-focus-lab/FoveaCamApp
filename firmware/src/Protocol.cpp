@@ -235,6 +235,11 @@ void Packet::Command::Trajectory::SET(const Protocol::Sequence &seq,
         ::Trajectory::mark(p.id, p.marker, p.t_offset, p.cameras, p.pulse);
     break;
   }
+  case TRIM: {
+    const auto p = payload.as<TrajectoryTrim>();
+    failure = ::Trajectory::trim(p.id, p.cycle, p.delay_ns);
+    break;
+  }
   case START: {
     const auto p = payload.as<TrajectoryStart>();
     failure = ::Trajectory::start(p.id, p.t_start, p.cycles);
