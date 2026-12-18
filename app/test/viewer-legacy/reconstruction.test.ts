@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { VisitReconstruction } from "@src/viewer/visit-reconstruction";
+import { VisitReconstruction } from "@src/viewer/legacy/visit-reconstruction";
 
 it("reconstructs checkpoint marker stereo from late raw frame identities", () => {
   const reconstruction = new VisitReconstruction();

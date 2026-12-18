@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { VisitLifetime } from "../src/viewer/visit-lifetime";
+import { VisitLifetime } from "@src/viewer/legacy/visit-lifetime";
 
 it("maps legacy roster receipt times onto the frame clock using recorded notices", () => {
   const lifetime = new VisitLifetime();

@@ -1,5 +1,5 @@
-import { VisitAssociations, type ExposurePlan, type RollingClock } from "@modules/multi-fovea/planner/associations";
-import type { VisitEvent } from "@orchestrator/visit-controller";
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { VisitAssociations, type ExposurePlan, type RollingClock, type VisitEvent } from "./associations.js";
 
 type Row = Record<string, unknown>;
 
@@ -118,7 +118,6 @@ export class VisitReconstruction {
     this.remember(this.pending, row.visit, {
       target: { id: target.id, revision: target.revision },
       schedule: { markers: schedule.markers },
-      gain: row.gain as ExposurePlan["gain"],
     });
   }
 
@@ -127,14 +126,13 @@ export class VisitReconstruction {
         typeof row.marker !== "number" || !Number.isSafeInteger(row.marker) || row.marker < 0 ||
         !Number.isSafeInteger(row.triggerUs) || !Number.isSafeInteger(row.triggerEndUs) ||
         !Number.isSafeInteger(row.status)) return;
-    const receivedNs = ns(row.receivedNs);
     const edges = object(row.edges);
     const plan = this.reserved.get(row.visit) ?? this.pending.get(row.visit);
     const marker = plan?.schedule.markers[row.marker];
-    if (receivedNs === undefined || !edges || !validEdge(edges.L) || !validEdge(edges.R) ||
+    if (ns(row.receivedNs) === undefined || !edges || !validEdge(edges.L) || !validEdge(edges.R) ||
         !plan || !Array.isArray(marker?.cameras) || !marker.cameras.length || marker.cameras.length > 2 ||
         marker.cameras.some(eye => eye !== "L" && eye !== "R") ||
         new Set(marker.cameras).size !== marker.cameras.length) return;
-    this.matcher.marker(row as unknown as VisitEvent, plan, clock, receivedNs);
+    this.matcher.marker(row as unknown as VisitEvent, plan, clock);
   }
 }

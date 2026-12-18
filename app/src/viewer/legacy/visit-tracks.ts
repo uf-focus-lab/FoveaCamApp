@@ -1,15 +1,11 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { VisitReconstruction } from "./visit-reconstruction.js";
-import { VisitLifetime, type VisitInterval } from "./visit-lifetime.js";
-import type { FoveaChannel } from "./source.js";
+import { VisitLifetime } from "./visit-lifetime.js";
+import type { FoveaChannel, FrameExposure, MotionRecord, TargetTrack, TrackFrame } from "../motion-record.js";
 
 type Row = Record<string, unknown>;
-type FrameRef = { logTime: bigint; sequence: number; availableAt: bigint; stereo: boolean };
-type Claim = Omit<FrameRef, "availableAt" | "stereo"> & { stream: string; target: string; role: "left" | "right" };
-export type VisitTrack = {
-  channel: FoveaChannel;
-  raw: FoveaChannel;
-  frames: FrameRef[];
-  intervals?: VisitInterval[];
+type Claim = Omit<TrackFrame, "availableAt" | "stereo"> & {
+  stream: string; target: string; role: "left" | "right"; releaseNs: bigint | null;
 };
 
 export const visitAttachment = /^visits(?:\.\d+)?\.jsonl$/;
@@ -72,15 +68,15 @@ export class VisitTrackResolver {
     }
   }
 
-  applyBounds(tracks: readonly VisitTrack[], start: bigint, end: bigint): void {
+  applyBounds(tracks: readonly TargetTrack[], start: bigint, end: bigint): void {
     for (const track of tracks) {
       const { targetId, eye } = track.channel.metadata;
       track.intervals = this.lifetime.intervals(targetId!, eye!, start, end);
     }
   }
 
-  resolve(rawChannels: readonly FoveaChannel[]): VisitTrack[] {
-    if (!this.valid) return [];
+  resolve(rawChannels: readonly FoveaChannel[]): MotionRecord {
+    if (!this.valid) return { tracks: [], exposures: [] };
     const reconstructed = this.reconstruction.resolve();
     const preferred = Map.groupBy(reconstructed.associations, markerKey);
     for (const [id, rows] of preferred) {
@@ -88,7 +84,7 @@ export class VisitTrackResolver {
       this.stereo.delete(id);
     }
     for (const row of reconstructed.stereo) this.stereo.set(markerKey(row), row);
-    const claims: (Claim & FrameRef)[] = [];
+    const claims: (Claim & TrackFrame)[] = [];
     const duplicates = new Map<string, number>();
     const claimGroups: Claim[][] = [];
     for (const [id, rows] of this.associations) {
@@ -100,7 +96,7 @@ export class VisitTrackResolver {
             typeof row.logTimeNs !== "string" || !/^\d+$/.test(row.logTimeNs) ||
             typeof row.frameSeq !== "number" || !this.recorded.has(frameKey(row))) continue;
         const frame: Claim = { stream: role, target: row.targetId, role,
-          logTime: BigInt(row.logTimeNs), sequence: row.frameSeq };
+          logTime: BigInt(row.logTimeNs), sequence: row.frameSeq, releaseNs: nanoseconds(row.triggerEndNs) };
         group.push(frame);
         const identity = key(frame.stream, row.logTimeNs, frame.sequence);
         duplicates.set(identity, (duplicates.get(identity) ?? 0) + 1);
@@ -118,7 +114,8 @@ export class VisitTrackResolver {
       const availableAt = group.reduce((max, frame) => frame.logTime > max ? frame.logTime : max, 0n);
       claims.push(...group.map(frame => ({ ...frame, availableAt, stereo: group.length === 2 })));
     }
-    const output = new Map<string, VisitTrack>();
+    const output = new Map<string, TargetTrack>();
+    const exposures: FrameExposure[] = [];
     let nextId = Math.max(0, ...rawChannels.map(c => c.id)) + 1;
     const rawByTopic = new Map(rawChannels.map(c => [c.topic, c]));
     for (const claim of claims) {
@@ -139,27 +136,22 @@ export class VisitTrackResolver {
       track.frames.push({
         logTime: claim.logTime, sequence: claim.sequence, availableAt: claim.availableAt, stereo: claim.stereo,
       });
+      exposures.push({
+        stream: claim.role, logTime: claim.logTime, sequence: claim.sequence, targetId: claim.target,
+        stereo: claim.stereo, status: "Ok", triggerNs: null, releaseNs: claim.releaseNs, strobe: null,
+        segments: [], intended: null, calibrationId: null, profile: null, trackUpdates: [],
+      });
     }
-    return [...output.values()].sort((a, b) => a.channel.topic.localeCompare(b.channel.topic)).map(track => {
+    const tracks = [...output.values()].sort((a, b) => a.channel.topic.localeCompare(b.channel.topic)).map(track => {
       track.frames.sort((a, b) => a.availableAt < b.availableAt ? -1 : a.availableAt > b.availableAt ? 1 : 0);
       return track;
     });
+    exposures.sort((a, b) => a.logTime < b.logTime ? -1 : a.logTime > b.logTime ? 1 : a.stream.localeCompare(b.stream));
+    return { tracks, exposures };
   }
 }
 
-export function visitFrameAfter(track: VisitTrack, tNs: bigint): FrameRef | undefined {
-  return track.frames[visitFrameBoundary(track, tNs - 1n)];
-}
-export function latestVisitFrame(track: VisitTrack, tNs: bigint): FrameRef | undefined {
-  return track.frames[visitFrameBoundary(track, tNs) - 1];
-}
-function visitFrameBoundary(track: VisitTrack, tNs: bigint): number {
-  let lo = 0;
-  let hi = track.frames.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (track.frames[mid]!.availableAt <= tNs) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
+function nanoseconds(value: unknown): bigint | null {
+  if (typeof value === "bigint") return value;
+  return typeof value === "string" && /^\d+$/.test(value) ? BigInt(value) : null;
 }
