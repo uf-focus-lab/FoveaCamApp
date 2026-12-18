@@ -16,7 +16,7 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstdlib>
-#include <poll.h>
+#include <cstring>
 #include <unistd.h>
 #include <vector>
 
@@ -277,6 +277,7 @@ HostSerial Serial;
 void HostSerial::begin(unsigned long baud) { (void)baud; }
 
 int HostSerial::available() {
+  pump();
   if (rxHead < rxLen)
     return static_cast<int>(rxLen - rxHead);
   rxHead = rxLen = 0;
@@ -295,27 +296,33 @@ int HostSerial::read() {
   return rxBuf[rxHead++];
 }
 
-// A stream socket or pty that polls writable takes at least its low-water
-// mark (2 KiB on macOS and Linux) without a short write.
+// Outgoing bytes pass through a TX_CAPACITY buffer, like the USB device's
+// transmit buffers: availableForWrite() reports its free space, so a frame
+// the firmware has room for is always written whole.
+void HostSerial::pump() {
+  if (!Sim::serialTxOpen) return;
+  while (txLen > 0) {
+    const ssize_t n = ::write(Sim::serialFd, txBuf, txLen);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return;
+    txLen -= static_cast<size_t>(n);
+    std::memmove(txBuf, txBuf + n, txLen);
+  }
+}
+
 int HostSerial::availableForWrite() {
   if (!Sim::serialTxOpen) return 0;
-  pollfd p{Sim::serialFd, POLLOUT, 0};
-  return ::poll(&p, 1, 0) == 1 && (p.revents & POLLOUT) ? 2048 : 0;
+  pump();
+  return static_cast<int>(TX_CAPACITY - txLen);
 }
 
 size_t HostSerial::write(const uint8_t *data, size_t len) {
-  size_t off = 0;
-  while (off < len) {
-    const ssize_t n = ::write(Sim::serialFd, data + off, len - off);
-    if (n > 0) {
-      off += static_cast<size_t>(n);
-      continue;
-    }
-    if (n < 0 && errno == EINTR)
-      continue;
-    break;
-  }
-  return off;
+  pump();
+  const size_t accepted = std::min(len, TX_CAPACITY - txLen);
+  std::memcpy(txBuf + txLen, data, accepted);
+  txLen += accepted;
+  pump();
+  return accepted;
 }
 
 bool HostSerial::dtr() { return Sim::serialDtr; }

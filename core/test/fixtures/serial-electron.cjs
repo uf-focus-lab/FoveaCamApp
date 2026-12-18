@@ -43,7 +43,7 @@ async function main() {
     ]);
     assert.match(line, /^pty \/dev\//);
     device = new Device(line.slice(4));
-    assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 0, patch: 0 });
+    assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 1, patch: 0 });
 
     async function request(i) {
       const state = await device.state();

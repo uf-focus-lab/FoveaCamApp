@@ -81,8 +81,10 @@ void interrupts();
 // --- Serial ----------------------------------------------------------------------
 // Fronts Sim::serialFd (a pty master or a socket). Non-blocking reads
 // (available() refills an internal buffer; every byte read costs
-// Sim::serialByteNs of simulated time). availableForWrite() is 0 while the
-// peer is not draining or Sim::serialTxOpen is false; write() never waits.
+// Sim::serialByteNs of simulated time). Writes go through a TX_CAPACITY
+// buffer drained into the descriptor without waiting, on every write and
+// every available(); availableForWrite() is its free space, 0 while
+// Sim::serialTxOpen is false.
 // dtr() follows Sim::serialDtr, baud() Sim::serialBaud. flush() returns at
 // once.
 class HostSerial {
@@ -97,8 +99,12 @@ public:
   uint32_t baud();
 
 private:
+  static constexpr size_t TX_CAPACITY = 4096;
+  void pump();
   uint8_t rxBuf[4096];
   size_t rxHead = 0, rxLen = 0;
+  uint8_t txBuf[TX_CAPACITY];
+  size_t txLen = 0;
 };
 
 extern HostSerial Serial;

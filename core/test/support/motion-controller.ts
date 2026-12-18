@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// A protocol 4.0.0 controller on a pty that plays segments and fires
+// A protocol 4.1.0 controller on a pty that plays segments and fires
 // triggers (motion-controller-worker.ts), with a skewed clock and jittered
 // replies, plus the host-side mapping from Arv steadyNowNs to its clock.
 

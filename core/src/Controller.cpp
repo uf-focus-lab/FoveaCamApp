@@ -598,6 +598,7 @@ private:
     out.Set("inFlight", Number::New(env, s.inFlight));
     out.Set("txQueuedBytes", Number::New(env, double(s.txQueuedBytes)));
     out.Set("keepAlives", Number::New(env, double(s.keepAlives)));
+    out.Set("staleReplies", Number::New(env, double(s.staleReplies)));
     auto rtt = Object::New(env);
     rtt.Set("p50", Number::New(env, s.ackRttMs.p50));
     rtt.Set("p95", Number::New(env, s.ackRttMs.p95));

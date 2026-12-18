@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Worker thread playing a protocol 4.0.0 controller on a pty master. It keeps
+// Worker thread playing a protocol 4.1.0 controller on a pty master. It keeps
 // its own clock and lease, so it keeps behaving while the main thread blocks.
 
 import { readSync, writeSync } from "node:fs";

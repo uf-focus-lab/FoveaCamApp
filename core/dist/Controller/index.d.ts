@@ -192,6 +192,8 @@ declare module "core/Controller" {
     txQueuedBytes: number;
     /** STATE reads sent to keep the lease. */
     keepAlives: number;
+    /** Replies and acknowledgements no request awaited, dropped. */
+    staleReplies: number;
     ackRttMs: { p50: number; p95: number; max: number; count: number; baselineP50: number };
   }
 

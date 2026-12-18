@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <random>
 #include <stdexcept>
 
 #ifndef _WIN32
@@ -55,6 +56,8 @@ Link::Link(SerialDescriptor fd)
     closed_ = true;
     return;
   }
+  sequence_ = static_cast<uint16_t>(std::random_device{}());
+  discardStaleInput();
   rxThread_ = std::thread(&Link::rxLoop, this);
 }
 
@@ -116,7 +119,7 @@ void Link::request(Method method, Property property, const void *payload,
     for (uint32_t tries = 0; tries < 0xFFFF; tries++) {
       if (++sequence_ == 0)
         sequence_ = 1;
-      if (!pending_.count(sequence_)) {
+      if (!pending_.count(sequence_) && !retired_.count(sequence_)) {
         sequence = sequence_;
         break;
       }
@@ -126,7 +129,7 @@ void Link::request(Method method, Property property, const void *payload,
   }
   if (sequence == 0)
     return done(failed(Failure::QueueFull,
-                       "No free request sequence (65535 requests in flight)"));
+                       "No free request sequence (65535 requests in flight or timed out)"));
   Protocol::RawPacket packet(method, property, sequence);
   packet.setData(payload, size);
   VERBOSE("trace tx seq=%u %s bytes=%zu", sequence,
@@ -372,8 +375,27 @@ int Link::readOutq() {
 
 static constexpr int RX_POLL_TIMEOUT_MS = 50;
 
+void Link::discardStaleInput() {
+  std::array<uint8_t, 4096> bytes;
+  for (const int64_t deadline = steadyNs() + OPEN_DRAIN_NS;
+       steadyNs() < deadline;) {
+#ifdef _WIN32
+    const auto count =
+        SerialRead(fd_, bytes.data(), bytes.size(), OPEN_QUIET_MS);
+#else
+    pollfd pfd{fd_, POLLIN, 0};
+    if (::poll(&pfd, 1, OPEN_QUIET_MS) <= 0 || !(pfd.revents & POLLIN))
+      return;
+    const auto count = ::read(fd_, bytes.data(), bytes.size());
+#endif
+    if (count <= 0)
+      return;
+    rxBytes_ += static_cast<uint64_t>(count);
+  }
+}
+
 void Link::rxLoop() {
-  std::array<uint8_t, 256> bytes;
+  std::array<uint8_t, 4096> bytes;
   while (!terminating_) {
 #ifdef _WIN32
     drainTail();
@@ -443,14 +465,14 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
       entry = std::move(it->second);
       pending_.erase(it);
       matched = true;
+    } else {
+      retired_.erase(sequence);
     }
   }
   VERBOSE("trace rx seq=%u %s matched=%d", unsigned(sequence),
           label(method, property).c_str(), matched ? 1 : 0);
   if (!matched) {
-    WARN("Unmatched packet %s (seq=%u, %zu bytes)",
-         label(method, property).c_str(), unsigned(sequence),
-         packet.dataSize());
+    staleReplies_++;
     return;
   }
   const int64_t now = steadyNs();
@@ -566,16 +588,24 @@ void Link::sweep(int64_t now) {
   std::vector<Pending> expired;
   {
     std::scoped_lock lk(pendingMtx_);
+    for (auto it = retired_.begin(); it != retired_.end();)
+      it = now > it->second ? retired_.erase(it) : std::next(it);
     for (auto it = pending_.begin(); it != pending_.end();) {
       if (now - it->second.sentNs > PENDING_TTL_NS) {
         WARN("Request seq=%u (%s) unanswered for 30 s", unsigned(it->first),
              convert<std::string>(it->second.property).c_str());
+        retired_[it->first] = now + RETIRED_TTL_NS;
         expired.push_back(std::move(it->second));
         it = pending_.erase(it);
       } else {
         ++it;
       }
     }
+  }
+  if (const uint64_t stale = staleReplies_; stale != staleReported_) {
+    WARN("Discarded %llu replies that no request awaits",
+         static_cast<unsigned long long>(stale - staleReported_));
+    staleReported_ = stale;
   }
   for (auto &entry : expired)
     entry.done(failed(Failure::Timeout, "Request timeout (no device response)"));
@@ -630,6 +660,7 @@ Stats Link::stats() {
   out.outqSupported = outqSupported_;
   out.txQueuedBytes = tailBytes_;
   out.keepAlives = keepAlives_;
+  out.staleReplies = staleReplies_;
   {
     std::scoped_lock lk(pendingMtx_);
     out.inFlight = static_cast<uint32_t>(pending_.size());

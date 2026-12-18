@@ -25,7 +25,7 @@
 
 #include "Serial.h"
 
-// The serial transport to one controller (protocol 4.0.0), usable from any
+// The serial transport to one controller (protocol 4.1.0), usable from any
 // thread. Spec: docs/spec/controller/serial-protocol.md
 namespace Controller {
 
@@ -67,6 +67,7 @@ struct Stats {
   uint32_t inFlight = 0;
   uint64_t txQueuedBytes = 0;
   uint64_t keepAlives = 0;
+  uint64_t staleReplies = 0;
   struct {
     double p50 = 0, p95 = 0, max = 0, baselineP50 = 0;
     uint64_t count = 0;
@@ -141,6 +142,14 @@ private:
  * One open serial link. Requests may be issued from any thread and any
  * number may be in flight; replies are matched by sequence number.
  *
+ * Opening discards whatever the line still delivers from an earlier session
+ * until it stays quiet for OPEN_QUIET_MS (at most OPEN_DRAIN_NS). Sequence
+ * numbers start at a random point, so an earlier session's late replies do
+ * not line up with this one's requests. A request that timed out keeps its
+ * sequence number out of use for RETIRED_TTL_NS, so its late reply is
+ * discarded instead of answering a newer request. Replies nothing awaits are
+ * counted in `Stats::staleReplies` and dropped.
+ *
  * Threading:
  *  - Completions and push handlers run on the link's receive thread, except
  *    that a request failing before it reaches the wire completes on the
@@ -164,7 +173,10 @@ public:
   static constexpr int64_t HOST_STALE_NS =
       int64_t(Protocol::Limits::LEASE_US) * 1000 / 2;
   static constexpr int64_t PENDING_TTL_NS = 30'000'000'000;
+  static constexpr int64_t RETIRED_TTL_NS = PENDING_TTL_NS;
   static constexpr size_t TAIL_CAP = 256 * 1024;
+  static constexpr int OPEN_QUIET_MS = 20;
+  static constexpr int64_t OPEN_DRAIN_NS = 250'000'000;
 
   explicit Link(SerialDescriptor fd);
   ~Link();
@@ -227,6 +239,7 @@ private:
   bool writeFinalLocked(Protocol::RawPacket &packet);
   int readOutq();
 
+  void discardStaleInput();
   void rxLoop();
   void handlePacket(const Protocol::RawPacket &packet);
   void handlePush(Protocol::Property property,
@@ -254,10 +267,13 @@ private:
 
   std::mutex pendingMtx_;
   std::map<uint16_t, Pending> pending_;
+  std::map<uint16_t, int64_t> retired_; // sequence -> expiry
   uint16_t sequence_ = 0;
 
   std::atomic<uint64_t> txBytes_{0}, txPackets_{0}, rxBytes_{0},
-      rxPackets_{0}, txSoftFail_{0}, keepAlives_{0};
+      rxPackets_{0}, txSoftFail_{0}, keepAlives_{0},
+      staleReplies_{0};
+  uint64_t staleReported_ = 0;
   std::atomic<uint32_t> outqHighWater_{0};
   std::atomic<bool> outqSupported_{true};
 

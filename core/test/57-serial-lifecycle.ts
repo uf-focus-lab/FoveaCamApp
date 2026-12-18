@@ -3,14 +3,15 @@
 // See the project root for the full license.
 //
 // Drive the receiver over a PTY with replies a real controller would never
-// send: duplicates, truncations, wrong sizes, wrong properties. Then close,
-// hang up, overflow and clean up with requests in flight.
+// send: duplicates, truncations, wrong sizes, wrong properties, an earlier
+// session's backlog and a flood of stale replies. Then close, hang up,
+// overflow and clean up with requests in flight.
 import assert from "node:assert/strict";
-import { closeSync, writeSync } from "node:fs";
+import { closeSync, readSync, writeSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { cleanup } from "core";
 import { __serialTestPty, type ControllerState, Device, Protocol } from "core/Controller";
-import { Method, Prop, frame, state } from "./support/wire.ts";
+import { Method, Prop, type Packet, frame, split, state } from "./support/wire.ts";
 
 if (process.platform === "win32") {
   console.log("57-serial-lifecycle: skipped (requires openpty)");
@@ -20,21 +21,55 @@ if (process.platform === "win32") {
 const ack = (prop: number, seq: number, payload: Uint8Array | number[] = []) =>
   frame(Method.ACK, prop, seq, Buffer.from(payload));
 
+// The requests the Device wrote to the controller side of a pty, in order.
+// Sequence numbers start at a random point, so replies echo what was read.
+function requests(fd: number) {
+  const queued: Packet[] = [];
+  let pending = Buffer.alloc(0);
+  const chunk = Buffer.alloc(4096);
+  return (prop: number): Packet => {
+    for (const until = performance.now() + 2000; ; ) {
+      const index = queued.findIndex((p) => p.prop === prop);
+      if (index >= 0) return queued.splice(index, 1)[0];
+      assert(performance.now() < until, `no request for property ${prop}`);
+      try {
+        const n = readSync(fd, chunk);
+        const { packets, rest } = split(Buffer.concat([pending, chunk.subarray(0, n)]));
+        queued.push(...packets);
+        pending = Buffer.from(rest);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      }
+    }
+  };
+}
+
+const writeAll = (fd: number, bytes: Buffer) => {
+  for (let at = 0; at < bytes.length; ) {
+    try {
+      at += writeSync(fd, bytes, at);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+    }
+  }
+};
+
 const pty = __serialTestPty();
 const device = new Device(pty.path);
+const next = requests(pty.fd);
 try {
   const incompatible = device.verifyVersion();
-  writeSync(pty.fd, ack(Prop.VERSION, 1, [3, 4, 0]));
-  await assert.rejects(incompatible, /Flash firmware 4\.0\.0/);
+  writeSync(pty.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [3, 4, 0]));
+  await assert.rejects(incompatible, /Flash firmware 4\.1\.0/);
 
   const version = device.verifyVersion();
   const truncated = Buffer.from([4, 1, 0]);
-  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, 2, [4, 0, 0])]));
-  assert.deepEqual(await version, { major: 4, minor: 0, patch: 0 });
+  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 1, 0])]));
+  assert.deepEqual(await version, { major: 4, minor: 1, patch: 0 });
 
   // A duplicate reply finds no request and changes nothing.
   const read = device.state();
-  const reply = ack(Prop.STATE, 3, state({ enabled: true, disarm: 2, bias: 30000, now: 123n }));
+  const reply = ack(Prop.STATE, next(Prop.STATE).seq, state({ enabled: true, disarm: 2, bias: 30000, now: 123n }));
   writeSync(pty.fd, Buffer.concat([reply, reply]));
   const s = await read;
   assert.deepEqual([s.enabled, s.disarm, s.bias, s.now], [true, "lease", 30000, 123n]);
@@ -42,7 +77,7 @@ try {
   await assert.rejects(
     (() => {
       const p = device.state();
-      writeSync(pty.fd, ack(Prop.STATE, 4, [1, 2, 3]));
+      writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, [1, 2, 3]));
       return p;
     })(),
     /Malformed STATE reply/,
@@ -51,22 +86,57 @@ try {
   const refused = device.setBias(30000);
   writeSync(
     pty.fd,
-    frame(Method.REJ, Prop.BIAS, 5, Buffer.concat([Buffer.from([Protocol.Status.Throttled]), Buffer.from("Arbitrary wording")])),
+    frame(
+      Method.REJ,
+      Prop.BIAS,
+      next(Prop.BIAS).seq,
+      Buffer.concat([Buffer.from([Protocol.Status.Throttled]), Buffer.from("Arbitrary wording")]),
+    ),
   );
   await assert.rejects(refused, { code: Protocol.Status.Throttled, status: "Throttled", message: "Arbitrary wording" });
 
   const crossed = device.setLogLevel("WARN");
-  writeSync(pty.fd, ack(Prop.STATE, 6, state({})));
+  writeSync(pty.fd, ack(Prop.STATE, next(Prop.LOG_LEVEL).seq, state({})));
   await assert.rejects(crossed, /Unexpected response ACK:STATE/);
+
+  // A flood of replies no request awaits, with the replies to requests in
+  // flight buried inside: the stale ones are counted and dropped, the live
+  // ones answer their own requests.
+  {
+    const answered: Buffer[] = [];
+    for (let i = 0; i < 256; i++) {
+      const p = device.state();
+      answered.push(ack(Prop.STATE, next(Prop.STATE).seq, state({ now: BigInt(i) })));
+      writeSync(pty.fd, answered[i]);
+      assert.equal((await p).now, BigInt(i));
+    }
+    const live = [7n, 8n, 9n].map((now) => ({ now, read: device.state(), seq: next(Prop.STATE).seq }));
+    const stale = Array.from({ length: 40 }, () => answered).flat();
+    live.forEach(({ now, seq }, i) => stale.splice((i + 1) * 2500, 0, ack(Prop.STATE, seq, state({ now }))));
+    const staleBefore = device.stats.staleReplies;
+    const t0 = performance.now();
+    writeAll(pty.fd, Buffer.concat(stale));
+    for (const { now, read } of live) assert.equal((await read).now, now);
+    const settle = performance.now() + 2000;
+    while (device.stats.staleReplies - staleBefore < 256 * 40) {
+      assert(performance.now() < settle, "stale replies were not all dropped");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const ms = performance.now() - t0;
+    assert.equal(device.stats.staleReplies - staleBefore, 256 * 40);
+    assert.equal(device.stats.inFlight, 0);
+    assert(ms < 1500, `10240 stale replies took ${ms.toFixed(0)} ms`);
+  }
 
   // A reply dispatched before close still settles; pending requests reject;
   // a push already queued loses its subscription.
   let pushes = 0;
   device.onState(() => pushes++);
   const answered = device.setLogLevel("INFO");
+  const answeredSeq = next(Prop.LOG_LEVEL).seq;
   const unanswered = device.state();
   const before = device.stats.rxPackets;
-  writeSync(pty.fd, Buffer.concat([ack(Prop.LOG_LEVEL, 7, [3]), frame(Method.SYN, Prop.STATE, 0, state({}))]));
+  writeSync(pty.fd, Buffer.concat([ack(Prop.LOG_LEVEL, answeredSeq, [3]), frame(Method.SYN, Prop.STATE, 0, state({}))]));
   const until = performance.now() + 2000;
   while (device.stats.rxPackets < before + 2) assert(performance.now() < until, "receiver did not read replies");
   device.close();
@@ -78,6 +148,51 @@ try {
 } finally {
   device.close();
   closeSync(pty.fd);
+}
+
+// An earlier session's replies and pushes still arriving while the port opens
+// are discarded before the first request: none answers it, none reaches a
+// listener, and the handshake completes at once.
+{
+  const peer = __serialTestPty();
+  const gate = new Int32Array(new SharedArrayBuffer(4));
+  const earlier = Buffer.concat([
+    ...Array.from({ length: 64 }, (_, i) => ack(Prop.VERSION, 1 + ((i * 1021) % 65535), [3, 4, 0])),
+    frame(Method.SYN, Prop.STATE, 0, state({ enabled: true })),
+  ]);
+  const writer = new Worker(
+    `const { workerData } = require("node:worker_threads");
+     const { writeSync } = require("node:fs");
+     const gate = new Int32Array(workerData.gate);
+     const bytes = Buffer.from(workerData.bytes);
+     Atomics.store(gate, 0, 1);
+     Atomics.notify(gate, 0);
+     for (const end = Date.now() + workerData.ms; Date.now() < end; ) {
+       try { writeSync(workerData.fd, bytes); } catch (e) { if (e.code !== "EAGAIN" && e.code !== "EIO") throw e; }
+     }`,
+    { eval: true, workerData: { fd: peer.fd, gate: gate.buffer, bytes: earlier, ms: 120 } },
+  );
+  Atomics.wait(gate, 0, 0);
+  const opened = performance.now();
+  const device = new Device(peer.path);
+  const openMs = performance.now() - opened;
+  await new Promise((resolve) => writer.once("exit", resolve));
+  assert(device.stats.rxBytes > 0, "the earlier session's bytes arrived while opening");
+  assert.equal(device.stats.rxPackets, 0);
+  let pushes = 0;
+  device.onState(() => pushes++);
+  const next = requests(peer.fd);
+  const t0 = performance.now();
+  const version = device.verifyVersion();
+  writeSync(peer.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 1, 0]));
+  assert.deepEqual(await version, { major: 4, minor: 1, patch: 0 });
+  assert(performance.now() - t0 < 200, "handshake answered promptly");
+  assert(openMs < 500, `open drained within its bound (${openMs.toFixed(0)} ms)`);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(device.stats.staleReplies, 0);
+  assert.equal(pushes, 0);
+  device.close();
+  closeSync(peer.fd);
 }
 
 // The peer hangs up: pending requests fail, the device reports disconnected
@@ -171,11 +286,13 @@ const pending = new Device(other.path);
 let late: ControllerState | null = null;
 void pending.state().then((s) => (late = s));
 void pending.state();
-writeSync(other.fd, ack(Prop.STATE, 1, state({ enabled: true })));
+writeSync(other.fd, ack(Prop.STATE, requests(other.fd)(Prop.STATE).seq, state({ enabled: true })));
 const deadline = performance.now() + 2000;
 while (pending.stats.inFlight !== 1) assert(performance.now() < deadline, "receiver did not retire reply");
 cleanup();
 assert.equal(pending.stats.inFlight, 0);
 assert.equal(late, null);
 closeSync(other.fd);
-console.log("57-serial-lifecycle: bad replies, close, hang-up, overflow, final disable and cleanup OK");
+console.log(
+  "57-serial-lifecycle: bad replies, stale floods, open drain, close, hang-up, overflow, final disable and cleanup OK",
+);

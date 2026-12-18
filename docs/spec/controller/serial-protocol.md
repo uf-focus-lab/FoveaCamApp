@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 4.0.0
+# FoveaCam controller protocol 4.1.0
 
-The host requires firmware 4.0.0 exactly. The host streams each mirror's path
+The host requires firmware 4.1.0 exactly. The host streams each mirror's path
 as timed cubic segments and schedules camera triggers ahead of time. The
 controller plays the segments from a fixed-rate tick, fires the triggers,
 enforces the electrical limits and brakes when data runs out.
@@ -555,3 +555,13 @@ backlog a host finds after a stall sits in its own USB serial driver. LOG lines 
 by LogDropped faults; FAULT pushes coalesce repeats. A frame over 254 bytes or
 malformed is discarded without a reply. Only a valid acknowledged request renews the
 lease.
+
+The controller writes a frame whole or not at all, so a dropped reply never
+leaves a frame without its delimiter. On open the host flushes the input
+queue and discards whatever still arrives until the line is quiet for 20 ms
+(at most 250 ms), so an earlier session's replies and pushes never reach the
+new one. Sequence numbers start at a random point per open and skip any
+still outstanding. A request unanswered for 30 s fails with a timeout and
+its sequence number stays out of use for another 30 s, so a late reply is
+dropped instead of answering a newer request. Replies no request awaits are
+counted (`staleReplies` in the link stats) and dropped.
