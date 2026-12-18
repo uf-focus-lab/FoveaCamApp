@@ -80,11 +80,15 @@ export function studyBlocks(settings: LiveSettings): Block[] {
 /** One flash per exposure: half a PWM period. */
 export const flashPulseUs = (settings: LiveSettings) => Math.round(0.5e6 / settings.hz);
 
+/** Longest ring exposure: over a longer one the lit scene around the trail
+ *  builds past the threshold. */
+export const RING_EXPOSURE_US = 100_000;
+
 /** Whole drive periods in one long exposure, or 0 when one period exceeds
- *  the camera's longest pulse. */
+ *  the camera's longest pulse or the longest ring exposure. */
 export function ringPeriods(frequencyHz: number, maxPulseUs: number) {
   const periodUs = 1e6 / frequencyHz;
-  return Math.min(4, Math.floor(maxPulseUs / periodUs));
+  return Math.min(4, Math.floor(Math.min(maxPulseUs, RING_EXPOSURE_US) / periodUs));
 }
 
 export type VisitRole = { eye: LiveEye; kind: "flash" | "ring"; block: number };

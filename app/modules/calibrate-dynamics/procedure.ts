@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
-import { measurementEyes, type LiveEye, type LiveSettings, type VoltagePair } from "./study";
+import { measurementEyes, ringPeriods, type LiveEye, type LiveSettings, type VoltagePair } from "./study";
 
 export const STEPS = ["aim", "pattern", "axes", "scan", "fit", "verify"] as const;
 export type StepId = typeof STEPS[number];
@@ -602,7 +602,7 @@ export function verifyVisits(settings: LiveSettings, hz: number, center: Record<
   const periodUs = Math.round(1e6 / hz);
   let id = 0;
   for (const eye of measurementEyes(settings.eye)) {
-    const periods = Math.min(4, Math.floor(timing[eye].maxPulseUs / periodUs));
+    const periods = ringPeriods(hz, timing[eye].maxPulseUs);
     if (!periods) continue;
     visits.push({ id, eye, cameras: [eye], settleUs: timing[eye].readoutUs, dwellUs: periods * periodUs, phaseAnchorNs: originNs,
       target: { volts: center[eye] }, shape: { kind: "ring", periodUs, ampRad: settings.amplitudeV, ratio: 1, axisRad: 0 } });
