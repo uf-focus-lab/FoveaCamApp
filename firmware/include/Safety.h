@@ -11,11 +11,13 @@
 
 // The power sequence, the host lease and fault reporting.
 //
-// Enable: bias on every DAC channel, filter clock running, then the driver
-// rail after POWER_SETTLE_US. Disarm: brake both lanes to rest, drop the
-// trigger lines and the rail, then park the DACs at the bias and stop the
-// filter clock at the baseline frequency after POWER_SETTLE_US. A crash drops
-// the rail at once.
+// Enable: bias on every DAC channel, then the filter clock at the granted
+// profile's setting, then the driver rail after POWER_SETTLE_US, so the clock
+// changes only with the outputs parked and the rail down. Disarm: brake both
+// lanes to rest, drop the trigger lines and the rail, then park the DACs at
+// the bias and stop the filter clock at the baseline setting after
+// POWER_SETTLE_US. A crash drops the rail at once and also returns the clock
+// to the baseline setting.
 namespace Safety {
 
 using Reason = Packet::Disarm;

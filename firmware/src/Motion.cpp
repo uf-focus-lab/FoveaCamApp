@@ -35,31 +35,37 @@ DMAMEM Slot rings[Packet::LANES][CAPACITY];
 
 enum class Mode : uint8_t { Rest, Play, Brake };
 
-int16_t quantize(float v) {
-  if (v > L::D_MAX) return L::D_MAX;
-  if (v < -L::D_MAX) return -L::D_MAX;
+int16_t quantize(float v, int16_t range = L::D_MAX) {
+  if (v > range) return range;
+  if (v < -range) return int16_t(-range);
   return int16_t(v >= 0 ? v + 0.5f : v - 0.5f);
 }
 
-// Constant deceleration of one axis from `v` at `p`, lasting `T` µs and
-// coming to rest at `rest`.
+// One axis coming to rest at `rest` after `T` µs from `v` at `p`: at constant
+// deceleration `a`, or, with `a` 0, at constant velocity `v` (the shaped
+// lifted brake).
 struct BrakeAxis {
-  float p, v, T;
+  float p, v, T, a;
   int16_t rest;
 
-  static BrakeAxis from(float p, float v) {
+  static BrakeAxis capped(float p, float v, int16_t range) {
     const float T = (v < 0 ? -v : v) / BRAKE_D_PER_US2;
-    return {p, v, T, quantize(p + v * T * 0.5f)};
+    return {p, v, T, BRAKE_D_PER_US2, quantize(p + v * T * 0.5f, range)};
+  }
+
+  static BrakeAxis shaped(float p, float v, Guard::Brake b, int16_t range) {
+    const float kept = v * b.keep;
+    return {p, kept, b.half_us, 0, quantize(p + kept * b.half_us, range)};
   }
 
   float at(float dt, float &velocity) const {
-    const float s = v < 0 ? -1.0f : 1.0f;
     if (dt >= T) {
       velocity = 0;
       return rest;
     }
-    velocity = v - s * BRAKE_D_PER_US2 * dt;
-    return p + v * dt - s * BRAKE_D_PER_US2 * dt * dt * 0.5f;
+    const float s = v < 0 ? -a : a;
+    velocity = v - s * dt;
+    return p + v * dt - s * dt * dt * 0.5f;
   }
 };
 
@@ -89,20 +95,31 @@ float limit(float v) {
                               : v;
 }
 
-void startBrake(Lane &l, uint64_t t0, float x, float y, float vx, float vy) {
+bool shapedBrakes() {
+  return Guard::active().profile == Packet::Profile::Lifted;
+}
+
+void startBrake(Lane &l, uint8_t lane, uint64_t t0, float x, float y,
+                float vx, float vy) {
   vx = limit(vx);
   vy = limit(vy);
-  l.bx = BrakeAxis::from(x, vx);
-  l.by = BrakeAxis::from(y, vy);
+  const int16_t range = Guard::limits(lane).range_d;
+  if (shapedBrakes() && (vx != 0 || vy != 0)) {
+    l.bx = BrakeAxis::shaped(x, vx, Guard::brake(lane, 0), range);
+    l.by = BrakeAxis::shaped(y, vy, Guard::brake(lane, 1), range);
+  } else {
+    l.bx = BrakeAxis::capped(x, vx, range);
+    l.by = BrakeAxis::capped(y, vy, range);
+  }
   l.brakeStart = t0;
   l.mode = Mode::Brake;
 }
 
-void evaluateBrake(Lane &l, uint64_t t, float &x, float &y) {
+void evaluateBrake(Lane &l, uint8_t lane, uint64_t t, float &x, float &y) {
   const float dt = float(t - l.brakeStart);
   x = l.bx.at(dt, l.vx);
   y = l.by.at(dt, l.vy);
-  const float D = L::D_MAX;
+  const float D = Guard::limits(lane).range_d;
   x = x > D ? D : x < -D ? -D : x;
   y = y > D ? D : y < -D ? -D : y;
   if (dt >= l.bx.T && dt >= l.by.T) {
@@ -128,7 +145,7 @@ void hold(Lane &l, float &x, float &y) {
 
 void sampleLane(uint8_t index, uint64_t t, float &x, float &y) {
   Lane &l = lanes[index];
-  if (l.mode == Mode::Brake) return evaluateBrake(l, t, x, y);
+  if (l.mode == Mode::Brake) return evaluateBrake(l, index, t, x, y);
   if (l.dropPending) return hold(l, x, y);
   const Slot *ring = rings[index];
   for (unsigned k = 0; k < SEGMENTS_PER_TICK && l.playing != l.tail; k++) {
@@ -156,13 +173,13 @@ void sampleLane(uint8_t index, uint64_t t, float &x, float &y) {
     l.holdX = s.p3x;
     l.holdY = s.p3y;
     if (seq + 1 == l.tail && (vx != 0 || vy != 0)) {
-      startBrake(l, end, s.p3x, s.p3y, vx, vy);
+      startBrake(l, index, end, s.p3x, s.p3y, vx, vy);
       const float v = (vx < 0 ? -vx : vx) > (vy < 0 ? -vy : vy) ? vx : vy;
       Safety::fault(Packet::FaultKind::Underrun, index, seq,
                     int32_t(v * 1000.0f), end);
       Capture::suspend(laneCameras(index));
       l.playing = seq + 1;
-      return evaluateBrake(l, t, x, y);
+      return evaluateBrake(l, index, t, x, y);
     }
     l.playing = seq + 1;
   }
@@ -225,8 +242,8 @@ FLASHMEM Outcome append(const Packet::SegmentsHeader &header,
                 sizeof(Packet::Segment));
     checked[i] = shared(segments[i]);
   }
-  static constexpr Motion::Limits baseline = Motion::baselineLimits();
-  switch (Motion::checkAll(baseline, p0, join, checked, header.count, nullptr)) {
+  switch (Motion::checkAll(Guard::limits(header.lane), p0, join, checked,
+                           header.count, nullptr)) {
   case Motion::Verdict::Ok: break;
   case Motion::Verdict::Duration:
     return REFUSE(Malformed, "Zero segment duration");
@@ -290,7 +307,7 @@ void halt() {
   for (uint8_t i = 0; i < Packet::LANES; i++) {
     Lane &l = lanes[i];
     if (l.mode == Mode::Play)
-      startBrake(l, lastTick, written.lane[i].x, written.lane[i].y, l.vx,
+      startBrake(l, i, lastTick, written.lane[i].x, written.lane[i].y, l.vx,
                  l.vy);
     l.tail = l.playing;
     l.dropPending = false;
@@ -340,7 +357,18 @@ void brake(uint64_t t) {
   for (uint8_t i = 0; i < Packet::LANES; i++) {
     Lane &l = lanes[i];
     if (l.mode != Mode::Play) continue;
-    startBrake(l, t, written.lane[i].x, written.lane[i].y, l.vx, l.vy);
+    startBrake(l, i, t, written.lane[i].x, written.lane[i].y, l.vx, l.vy);
+    l.dropPending = true;
+  }
+}
+
+void stop(uint64_t t, uint8_t which) {
+  const Dac::Pair &written = Guard::last();
+  for (uint8_t i = 0; i < Packet::LANES; i++) {
+    Lane &l = lanes[i];
+    if (!(which & (1u << i)) || l.mode == Mode::Rest) continue;
+    startBrake(l, i, t, written.lane[i].x, written.lane[i].y, 0, 0);
+    l.vx = l.vy = 0;
     l.dropPending = true;
   }
 }

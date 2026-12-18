@@ -86,14 +86,16 @@ void Firmware::tick() {
     Dac::Pair next;
     uint32_t seq[Packet::LANES];
     Motion::sample(nominal, next, seq);
-    const auto verdict =
+    const auto result =
         Guard::admit(next, uint32_t(nominal - lastSample), seq);
-    if (verdict != Guard::Verdict::Admitted) Motion::brake(nominal);
-    if (verdict == Guard::Verdict::Range)
+    if (result.held) Motion::stop(nominal, result.held);
+    if (result.verdict != Guard::Verdict::Admitted) Motion::brake(nominal);
+    if (result.verdict == Guard::Verdict::Range)
       Safety::request(Packet::Disarm::Fault);
     const uint64_t delay = Global::now() - nominal;
     raise(maxLateWrite, delay);
     Capture::lateWrite(uint32_t(delay > UINT32_MAX ? UINT32_MAX : delay));
+    Guard::advance();
   }
   lastSample = nominal;
   Capture::tick(nominal + L::TICK_US - TRIGGER_SPIN_MARGIN_US);
@@ -124,6 +126,8 @@ Packet::State Firmware::state(bool resetCounters) {
   s.tick_jitter_us = tickJitter;
   s.max_late_write_us = maxLateWrite;
   if (resetCounters) maxLoopGap = tickJitter = maxLateWrite = 0;
+  for (uint8_t lane = 0; lane < Packet::LANES; lane++)
+    s.envelope_peak[lane] = Guard::peak(lane, resetCounters);
   return s;
 }
 

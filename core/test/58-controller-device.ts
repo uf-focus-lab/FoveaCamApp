@@ -66,6 +66,7 @@ try {
   );
   assert.equal(s.storeRevision, 11);
   assert.equal(s.manifestDigest, 0xdeadbeef);
+  assert.deepEqual(s.envelopePeak, [0, 1.25]);
   assert.deepEqual([s.safeMode, s.storeIgnored, s.watchdogResets], [false, false, 0]);
 
   assert.equal(await device.setLogLevel("INFO"), "INFO");

@@ -158,7 +158,7 @@ void enable(Protocol::Sequence seq, const Packet::Enable &request) {
   decision = Guard::decide(Packet::Profile(request.profile));
   MEMS::enable();
   Dac::reset();
-  Board::fclk.freq(L::BASELINE_FILTER_HZ);
+  Board::fclk.freq(Guard::filterHz());
   Board::fclk.tone();
   replySeq = seq;
   since = Global::now();
@@ -203,6 +203,7 @@ void crash() {
   delay(1);
   MEMS::disable();
   Board::fclk.noTone();
+  Board::fclk.freq(L::BASELINE_FILTER_HZ);
 }
 
 void renew() { lastRequest = Global::now(); }

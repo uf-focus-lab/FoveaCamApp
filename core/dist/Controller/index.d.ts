@@ -21,7 +21,8 @@ declare module "core/Controller" {
     | "noBind"
     | "bindMismatch"
     | "storeIgnored"
-    | "unsupported";
+    | "unsupported"
+    | "mirrorModel";
   export type DisarmReason = "none" | "host" | "lease" | "crash" | "watchdog" | "fault";
   export type StatusName =
     | "Ok"
@@ -83,6 +84,9 @@ declare module "core/Controller" {
     txDropped: number;
     storeRevision: number;
     manifestDigest: number;
+    /** Lifted profile: peak modelled envelope use per lane since the previous
+     *  STATE read, 1 at the envelope; 0 in the baseline profile. */
+    envelopePeak: [number, number];
   }
 
   export interface EnableReply {

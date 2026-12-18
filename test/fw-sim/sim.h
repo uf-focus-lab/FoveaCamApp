@@ -53,6 +53,8 @@ extern void (*onPinWrite)(unsigned pin, uint8_t level);
 extern void (*onDacWord)(uint8_t csMask, const uint8_t *bytes, size_t len);
 // Runs at every outermost interrupts().
 extern void (*onIrqRestore)();
+// analogWriteFrequency (`frequency`, value in Hz) or analogWrite (duty).
+extern void (*onPwm)(unsigned pin, bool frequency, float value);
 
 // --- Platform (platform.cpp) ---------------------------------------------------
 // Platform::ResetCause mask and the retained word the next boot sees.

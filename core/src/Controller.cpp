@@ -50,9 +50,9 @@ const char *nameOf(const std::array<const char *, N> &names, unsigned value) {
 constexpr std::array<const char *, 6> DISARM = {
     "none", "host", "lease", "crash", "watchdog", "fault"};
 constexpr std::array<const char *, 2> PROFILE = {"baseline", "lifted"};
-constexpr std::array<const char *, 7> GRANT = {
+constexpr std::array<const char *, 8> GRANT = {
     "granted",      "notRequested", "noMirrorRecord", "noBind",
-    "bindMismatch", "storeIgnored", "unsupported"};
+    "bindMismatch", "storeIgnored", "unsupported",    "mirrorModel"};
 constexpr std::array<const char *, 19> STATUS = {
     "Ok",       "Malformed", "Unknown",   "Disabled",     "Busy",
     "Range",    "Late",      "Full",      "Timeout",      "Stale",
@@ -180,6 +180,10 @@ Napi::Object decodeState(Napi::Env env, const Packet::State &s) {
   out.Set("txDropped", Number::New(env, s.tx_dropped));
   out.Set("storeRevision", Number::New(env, s.store_revision));
   out.Set("manifestDigest", Number::New(env, s.manifest_digest));
+  auto peaks = Array::New(env, Packet::LANES);
+  for (uint32_t i = 0; i < Packet::LANES; i++)
+    peaks.Set(i, Number::New(env, s.envelope_peak[i] / 1000.0));
+  out.Set("envelopePeak", peaks);
   return out;
 }
 

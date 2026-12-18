@@ -105,6 +105,8 @@ GET requests carry an empty payload, except STORE.
 | Trigger tolerance | 100 µs |
 | Strobe margin | 5,000 µs |
 | Baseline filter | 120 Hz, FCLK = 60 × filter |
+| Lifted filter | At most 5,000 Hz |
+| Lifted tilt derating | 0.8 of a Mirror record's tilt limit |
 | ENABLE, BIAS, store commit, BIND | At most every 500, 100, 100, 100 ms |
 | Watchdog | 2 s; store ignored after 3 consecutive resets |
 | Store | 16 records of at most 512 bytes |
@@ -112,7 +114,7 @@ GET requests carry an empty payload, except STORE.
 
 ## State and power
 
-`State`, 73 bytes:
+`State`, 77 bytes:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -133,8 +135,10 @@ GET requests carry an empty payload, except STORE.
 | tx_dropped | u32 | Replies and pushes dropped because the host was not reading |
 | store_revision | u32 | Raised by every store change |
 | manifest_digest | u32 | CRC-32 of the manifest |
+| envelope_peak[2] | u16 each | Lifted profile: peak modelled envelope use per lane since the previous STATE read, in 1/1000 of the envelope; 0 in the baseline profile |
 
-The four loop counters are maxima since the previous STATE read. `playing_seq`
+The four loop counters and `envelope_peak` are maxima since the previous
+STATE read. `playing_seq`
 is the segment being played and `tail_seq` is one past the last queued
 segment. They are equal on an idle lane.
 
@@ -159,15 +163,33 @@ rail. Safe mode refuses enabling with SafeMode.
 | NoBind | 3 | Baseline: no BIND in this connection |
 | BindMismatch | 4 | Baseline: a BIND role did not match, or no Binding record |
 | StoreIgnored | 5 | Baseline: store ignored after watchdog resets |
-| Unsupported | 6 | Baseline: the firmware has no lifted profile |
+| Unsupported | 6 | Baseline: the firmware has no lifted profile (not sent by this firmware) |
+| MirrorModel | 7 | Baseline: the guard cannot model a Mirror record |
 
 The lifted profile needs, checked in this order: the store not ignored; a BIND
 in this connection against the current Binding record; all three roles
-matched; and plausible Mirror records for L and R whose IDs the Binding record
-names. The first failed check is the grant. A Binding record changed after
-the BIND (by COMMIT or reassignment) needs a new BIND. This firmware has no
-lifted profile: when every check passes the grant is Unsupported. A disarm
-returns the filter clock to 120 Hz before the next enable.
+matched; plausible Mirror records for L and R whose IDs the Binding record
+names; and records the guard can model. The first failed check is the grant,
+and both mirrors run the baseline profile. A Binding record changed after the
+BIND (by COMMIT or reassignment) needs a new BIND. A BIND during an enabled
+session changes the grant of the next enable only.
+
+The guard can model a record when its lifted filter setting
+(`profile_hz[1]`) is at least the baseline 120 Hz, every axis delay is at most
+64 ticks (3.2 ms), and its envelope exceeds the pipeline term below. Both
+mirrors share one filter clock: the lifted setting is the lower of the two
+records' settings, capped at 5,000 Hz. The host models the filter at that
+setting.
+
+The reply follows the power sequence. Enabling parks every DAC channel at the
+bias with the rail down, then sets the filter clock to the granted profile's
+setting and starts it, then raises the rail 1 ms later. Every disarm returns
+the clock to 120 Hz before the next enable.
+
+In the lifted profile the arrival range is the lower of ±27,852 and the
+record's `voltage_limit`, and the slew cap the lower of 1,310 d/ms and the
+record's `slew_volts_per_ms`, per lane. Acceleration and join limits are the
+baseline ones.
 
 ENABLE on is refused with Throttled within 500 ms of the previous accepted
 enable or of the end of the previous disarm. ENABLE off is never throttled.
@@ -177,8 +199,9 @@ enable or of the end of the previous disarm. ENABLE off is never throttled.
 An acknowledged request renews a 3 s lease. Refused, silent and malformed
 requests do not. Expiry disarms. Disarm brakes
 both lanes to rest, then drops the trigger lines and the driver rail, parks
-the DACs at bias and stops the filter clock. Lease expiry and ENABLE off use
-this order. A crash drops the rail immediately. Queued segments and triggers
+the DACs at bias 1 ms later, stops the filter clock and sets it back to
+120 Hz. Lease expiry, a fault and ENABLE off use this order. A crash drops the
+rail immediately, then parks the DACs and stops the clock at 120 Hz. Queued segments and triggers
 are dropped, and pending triggers report Disabled. Every autonomous disarm
 pushes STATE.
 
@@ -231,6 +254,36 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
 - A lane whose queue empties while moving brakes within the slew cap and
   raises FAULT Underrun. Triggers on that lane's camera are cancelled until
   new segments arrive.
+- Brakes: in the baseline profile, constant deceleration at the acceleration
+  cap. In the lifted profile, per axis, the velocity drops to
+  K / (1 + K) of itself at once and to zero half a damped resonance period
+  later, K = exp(−πζ / √(1 − ζ²)), ζ = 1 / (2Q), from the record's resonance
+  and Q: the second change cancels the ringing of the first.
+
+### Lifted guard
+
+Per axis the guard steps three models of the mirror (filter at the lifted
+setting, recorded delay, highest recorded Q and gain, lowest, recorded and
+highest resonance) every tick from the value actually written. Before a write
+it bounds the tilt the mirror would reach if that value were held from then on:
+
+```
+bound(u) = g |u| + κ · max over models √((θ − g u)² + (θ̇ / ω)²) + p
+```
+
+with `g` the highest gain, `θ`, `θ̇` and `ω` each model's tilt, rate and
+resonance, `κ = √(1 + (Q_max · spread / f_min)²)` (the ringing of a resonance
+between two models over theirs; `spread` is the larger gap between the
+recorded resonance and a bound), and `p = ω_max · g · slew · S² / 2` (what the
+delay, filter and tick hold still carry, `S` = highest delay + one tick +
+1.25 × the filter's group delay). The bound also bounds the ringing about
+rest, so it covers a dropped rail.
+
+A value whose bound exceeds the envelope (0.8 × the record's tilt limit) is
+not written: the lane keeps its previous value, which is always admitted,
+comes to rest there, drops its queue and raises FAULT Guard; the other lane
+brakes. A held value is
+safe by construction: its bound was within the envelope when it was written.
 
 ### HALT
 
@@ -308,7 +361,7 @@ describe the first.
 | LateSplice | 2 | Splice lead, µs |
 | RefusedWrite | 3 | Requested step, d |
 | LateTick | 4 | Lateness, µs |
-| Guard | 5 | Guard intervention in the lifted profile |
+| Guard | 5 | Envelope hold in the lifted profile: the first axis refused, 0 x, 1 y |
 | StoreRecord | 6 | Manifest index of a skipped record |
 | TxDropped | 7 | Dropped packets |
 | LogDropped | 8 | 0; `count` is the LOG lines dropped by the LOG budget |

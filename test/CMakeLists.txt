@@ -44,6 +44,11 @@ target_compile_definitions(firmware_host PUBLIC FOVEA_HOST_SIM)
 target_compile_options(firmware_host PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
 target_link_libraries(firmware_host PUBLIC fovea_protocol)
 
+# The planning kernel alone, for firmware tests that play what the host
+# planner sends.
+file(GLOB MOTION_SRCS ${PROJECT_HOME}/../lib/Motion/*.cpp)
+add_library(fovea_motion STATIC ${MOTION_SRCS})
+
 # The in-process bench every firmware test drives the firmware with.
 add_library(firmware_bench STATIC ${PROJECT_HOME}/fw-sim/bench.cpp)
 target_link_libraries(firmware_bench PUBLIC firmware_host)
@@ -56,7 +61,10 @@ list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
-  if(TEST_NAME MATCHES "^fw-" AND NOT TEST_NAME STREQUAL "fw-sim-check")
+  if(TEST_NAME STREQUAL "fw-lifted")
+    target_link_libraries(${TEST_NAME} PRIVATE firmware_bench fovea_motion)
+    target_compile_options(${TEST_NAME} PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
+  elseif(TEST_NAME MATCHES "^fw-" AND NOT TEST_NAME STREQUAL "fw-sim-check")
     target_link_libraries(${TEST_NAME} PRIVATE firmware_bench)
   elseif(TEST_NAME STREQUAL "paired-commit-boundary" OR TEST_NAME STREQUAL "serial-service")
     target_link_libraries(${TEST_NAME} PRIVATE firmware_host)

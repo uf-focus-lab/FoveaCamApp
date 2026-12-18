@@ -247,6 +247,15 @@ public:
     const float t = gain_ * x_[mirror_], r = gain_ * x_[mirror_ + 1];
     return t * t + r * r;
   }
+  // The same about the tilt the mirror settles at with `held` written.
+  float energy(float held) const {
+    if (mirror_ < 0) {
+      const float t = output() - gain_ * held;
+      return t * t;
+    }
+    const float t = gain_ * (x_[mirror_] - held), r = gain_ * x_[mirror_ + 1];
+    return t * t + r * r;
+  }
   int order() const { return n_; }
 
 private:

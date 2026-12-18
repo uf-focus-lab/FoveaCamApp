@@ -141,7 +141,7 @@ void enabling() {
   CHECK(status(await(set(Protocol::BIAS, Packet::Bias{{}, 31000}))) ==
         Status::Busy);
   CHECK(enable(true).enabled == 1);
-  std::puts("ENABLE grants baseline, lifted unsupported; BIAS busy: OK");
+  std::puts("ENABLE grants baseline without a BIND; BIAS busy: OK");
 }
 
 void wrap() {

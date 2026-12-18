@@ -114,7 +114,7 @@ void watchdog(const std::string &file) {
                 s.disarm == uint8_t(Disarm::None));
           seed();
           CHECK(status(bind(101, 102, 103)) == Status::Ok);
-          CHECK(lifted() == Grant::Unsupported);
+          CHECK(lifted() == Grant::Granted);
           hang();
         }) == Sim::RESET_EXIT);
   for (uint8_t n = 1; n < L::WATCHDOG_RESETS_SAFE; n++)
@@ -124,7 +124,7 @@ void watchdog(const std::string &file) {
                   s.watchdog_resets == n && !s.store_ignored &&
                   s.store_revision == 3 && !s.safe_mode);
             CHECK(status(bind(101, 102, 103)) == Status::Ok);
-            CHECK(lifted() == Grant::Unsupported);
+            CHECK(lifted() == Grant::Granted);
             hang();
           }) == Sim::RESET_EXIT);
   CHECK(reboot(file, [] {
@@ -144,7 +144,7 @@ void watchdog(const std::string &file) {
                 s.store_revision == 3 && listed() == 3);
           run(L::BIND_INTERVAL_US);
           CHECK(status(bind(101, 102, 103)) == Status::Ok);
-          CHECK(lifted() == Grant::Unsupported);
+          CHECK(lifted() == Grant::Granted);
           hang();
         }) == Sim::RESET_EXIT);
   CHECK(reboot(file, [] { CHECK(state().watchdog_resets == 1); }) == 0);

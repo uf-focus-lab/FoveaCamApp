@@ -24,6 +24,7 @@ namespace Bench {
 uint32_t passNs = 2000;
 std::vector<Write> writes;
 std::vector<PinEdge> pins;
+std::vector<Clock> clocks;
 
 namespace {
 
@@ -53,6 +54,13 @@ void onPin(unsigned pin, uint8_t level) {
     return;
   }
   if (pin == Board::enable.number) pins.push_back({Sim::nowUs(), pin, level});
+}
+
+void onPwm(unsigned pin, bool frequency, float value) {
+  if (pin != Board::fclk.number) return;
+  clocks.push_back({Sim::nowUs(), frequency, value,
+                    Sim::pinLevel(Board::enable.number),
+                    {output(0), output(1)}});
 }
 
 // AD5664R channels A, B, D, C carry x+, x-, y+, y-.
@@ -109,6 +117,7 @@ void boot(uint64_t startUs) {
   Sim::setClock(startUs);
   Sim::onPinWrite = onPin;
   Sim::onDacWord = onWord;
+  Sim::onPwm = onPwm;
   setup();
 }
 

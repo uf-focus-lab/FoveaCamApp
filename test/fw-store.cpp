@@ -348,10 +348,14 @@ RawPacket bind(uint32_t l, uint32_t r, uint32_t c, uint8_t reassign = 0,
 
 Packet::Grant grant() {
   const auto reply = enable(true, Packet::Profile::Lifted);
-  CHECK(reply.profile == uint8_t(Packet::Profile::Baseline));
-  CHECK(state().grant == reply.grant);
+  const auto granted = Packet::Grant(reply.grant);
+  CHECK(reply.profile == uint8_t(granted == Packet::Grant::Granted
+                                     ? Packet::Profile::Lifted
+                                     : Packet::Profile::Baseline));
+  const auto s = state();
+  CHECK(s.grant == reply.grant && s.profile == reply.profile);
   enable(false);
-  return Packet::Grant(reply.grant);
+  return granted;
 }
 
 void protocol() {
@@ -419,7 +423,7 @@ void protocol() {
   CHECK(status(await(set(Protocol::BIND, Packet::Bind{{}, {101, 102, 103}, 0, 0}))) ==
         Status::Throttled);
   CHECK(Binding::matched());
-  CHECK(grant() == Packet::Grant::Unsupported);
+  CHECK(grant() == Packet::Grant::Granted);
 
   // A mirror record that fails plausibility, or is not the bound one.
   auto weak = mirror(2100);
@@ -429,7 +433,7 @@ void protocol() {
   CHECK(put(record(Subject::R, 0x16, mirror(2100))) == Status::Ok);
   CHECK(grant() == Packet::Grant::NoMirrorRecord);
   CHECK(put(mirrorR) == Status::Ok);
-  CHECK(grant() == Packet::Grant::Unsupported);
+  CHECK(grant() == Packet::Grant::Granted);
 
   // Reassignment: R gets a new serial, the revision rises, IDs stay.
   reply = bind(101, 202, 103, 1, 1);
@@ -437,7 +441,7 @@ void protocol() {
   b = as<Packet::BindReply>(reply);
   CHECK(b.results[1] == uint8_t(Packet::BindResult::Match) && b.reassigned == 2 &&
         b.revision == 2);
-  CHECK(grant() == Packet::Grant::Unsupported);
+  CHECK(grant() == Packet::Grant::Granted);
   b = as<Packet::BindReply>(bind(101, 102, 103));
   CHECK(b.results[1] == uint8_t(Packet::BindResult::Mismatch) && b.reassigned == 2);
   CHECK(grant() == Packet::Grant::BindMismatch);

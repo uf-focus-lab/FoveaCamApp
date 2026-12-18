@@ -81,6 +81,7 @@ enum class Grant : uint8_t {
   BindMismatch = 4,   // a BIND role did not match
   StoreIgnored = 5,   // after Limits::WATCHDOG_RESETS_SAFE watchdog resets
   Unsupported = 6,    // the firmware has no lifted profile
+  MirrorModel = 7,    // the guard cannot model a Mirror record
 };
 
 enum LaneFlag : uint8_t {
@@ -122,9 +123,12 @@ FIXED_SIZE_PACKET(State, STATE) {
   uint32_t tx_dropped;
   uint32_t store_revision;
   uint32_t manifest_digest;
+  // Lifted profile: peak modelled envelope use per lane since the previous
+  // GET, in 1/1000 of the envelope; 0 in the baseline profile.
+  uint16_t envelope_peak[LANES];
 };
 END_PACKED
-static_assert(sizeof(State) == 73);
+static_assert(sizeof(State) == 77);
 
 // ---- ENABLE, BIAS, LOG_LEVEL ------------------------------------------------
 

@@ -31,6 +31,7 @@
 void (*Sim::onPinWrite)(unsigned, uint8_t) = nullptr;
 void (*Sim::onDacWord)(uint8_t, const uint8_t *, size_t) = nullptr;
 void (*Sim::onIrqRestore)() = nullptr;
+void (*Sim::onPwm)(unsigned, bool, float) = nullptr;
 
 // --- Clock and interrupts -------------------------------------------------------
 
@@ -241,10 +242,14 @@ uint8_t Sim::pinLevel(unsigned pin) { return digitalRead(pin); }
 
 void analogWrite(unsigned pin, unsigned duty) {
   Sim::emit("pwm pin=%u duty=%u", pin, duty);
+  Sim::Untracked untracked;
+  if (Sim::onPwm) Sim::onPwm(pin, false, float(duty));
 }
 
 void analogWriteFrequency(unsigned pin, float freq) {
   Sim::emit("pwm pin=%u freq=%.1f", pin, static_cast<double>(freq));
+  Sim::Untracked untracked;
+  if (Sim::onPwm) Sim::onPwm(pin, true, freq);
 }
 
 void attachInterrupt(unsigned pin, void (*isr)(), int mode) {

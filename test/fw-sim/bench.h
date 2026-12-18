@@ -52,6 +52,16 @@ struct PinEdge {
   uint8_t level;
 };
 
+// A filter clock change: its frequency (Hz of FCLK) or its duty, 0 stopped;
+// with the driver rail level and the d both DACs held then.
+struct Clock {
+  uint64_t at;
+  bool frequency;
+  float value;
+  uint8_t rail;
+  Dac::Point d[2];
+};
+
 struct Received {
   RawPacket packet;
   uint64_t at;
@@ -61,6 +71,7 @@ struct Received {
 extern uint32_t passNs;
 extern std::vector<Write> writes;
 extern std::vector<PinEdge> pins;
+extern std::vector<Clock> clocks;
 
 void boot(uint64_t startUs = 1000);
 uint64_t now();

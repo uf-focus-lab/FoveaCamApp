@@ -18,7 +18,8 @@
 // raises it again; the splice lead keeps the reader out of rewritten slots.
 //
 // A lane that runs out of segments at rest holds its pose. One that runs out
-// while moving brakes at the acceleration cap and reports an underrun. Every
+// while moving brakes and reports an underrun: at the acceleration cap in the
+// baseline profile, with the guard's shaped brake in the lifted one. Every
 // brake drops the lane's queue.
 namespace Motion {
 
@@ -39,5 +40,8 @@ void service();
 void sample(uint64_t t, Dac::Pair &out, uint32_t (&seq)[Packet::LANES]);
 // Brakes both lanes at tick time `t` from the pose the guard last admitted.
 void brake(uint64_t t);
+// Brings the lanes in `which` (bit per lane) to rest at once on the pose the
+// guard last admitted.
+void stop(uint64_t t, uint8_t which);
 
 } // namespace Motion
