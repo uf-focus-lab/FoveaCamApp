@@ -25,8 +25,13 @@ function fakeLease() {
     halts: 0,
     released: false,
     refuse: null as string | null,
+    refuseOnce: false,
     visits(list: Visit[]) {
-      if (lease.refuse) throw Object.assign(new Error("refused"), { code: lease.refuse });
+      if (lease.refuse) {
+        const code = lease.refuse;
+        if (lease.refuseOnce) lease.refuse = null;
+        throw Object.assign(new Error("refused"), { code });
+      }
       lease.lists.push(list);
     },
     setTrack(id: number, sample: unknown) { lease.tracks.push([id, sample]); },
@@ -105,6 +110,7 @@ describe("multi-fovea tour on the motion lease", () => {
     lease.emit(record(running[0].id!, ["L", "R"]));
 
     lease.refuse = "Unreachable";
+    lease.refuseOnce = true;
     const moved = rigTargets().map(t => t.id === "C" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.02, y: 0 } } } : t);
     session.update(moved);
     expect(lease.lists.at(-1)).toBe(running);

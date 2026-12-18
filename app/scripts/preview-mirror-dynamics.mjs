@@ -7,9 +7,8 @@ import vue from "@vitejs/plugin-vue";
 import { build } from "vite";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const dynamics = process.argv.includes("--dynamics");
-const name = dynamics ? "mirror-dynamics" : "multi-tracking";
-const page = dynamics ? "calibrate-dynamics/OfflineAnalysis" : "multi-fovea/VisitPlanner";
+const name = "mirror-dynamics";
+const page = "calibrate-dynamics/OfflineAnalysis";
 const output = join(root, "../docs/internal/public/__internal-preview", name);
 const entry = "virtual:" + name;
 const { output: files } = await build({
@@ -67,8 +66,8 @@ await writeFile(join(output, "index.html"), `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;${dynamics ? " worker-src blob:;" : ""}">
-  <title>${dynamics ? "Mirror Dynamics" : "Multi Tracking"} · FoveaCam</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; worker-src blob:;">
+  <title>Mirror Dynamics · FoveaCam</title>
   <style>*{margin:0;padding:0;box-sizing:border-box}::-webkit-scrollbar{display:none}
   ${style.source}
   body{background:#1c1e21}

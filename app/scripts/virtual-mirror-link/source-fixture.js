@@ -186,7 +186,7 @@ async function readStore(path, fallback = null) {
 const dispose = () => {};
 const listen = () => dispose;
 const controllerTelemetry = {
-  ...controller.telemetry, connected, enabled: connected, clockCalibrated: connected, dv: 200,
+  ...controller.telemetry, connected, enabled: connected, clockCalibrated: connected, differentialVolts: 200,
   pos: { left: { x: 23, y: -17 }, right: { x: -27, y: 11 } },
 };
 

@@ -514,6 +514,7 @@ export class RollingSession {
       else plan.lease.halt();
     } catch (error) {
       this.refused(changed, refusalName(error));
+      this.resendRunning(plan);
       return;
     }
     for (const [id, binding] of bindings) this.bindings.set(id, binding);
@@ -529,6 +530,15 @@ export class RollingSession {
       this.accepted = sent;
       this.pending = undefined;
     }
+  }
+
+  /** A refused list may have cleared the planner's tour; the last list it
+   *  took goes back. */
+  private resendRunning(plan: Plan) {
+    const running = this.pending ?? this.accepted;
+    if (!running?.visits.length) return;
+    try { plan.lease.visits(running.visits, { repeat: true }); }
+    catch (error) { this.publish({ fault: refusalName(error) }); }
   }
 
   private refused(changed: Set<string>, name: string) {

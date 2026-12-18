@@ -23,7 +23,6 @@ import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import {
   faCameraAlt,
   faCameraRotate,
-  faChartLine,
   faWaveSquare,
   faCircleHalfStroke,
   faCompass,
@@ -82,7 +81,6 @@ const utilities = launchableApps.filter((a) => a.group === "utility");
 const iconOf: Record<string, object> = {
   "disparity-scope": faCircleHalfStroke,
   "multi-fovea": faObjectGroup,
-  "multi-planner": faChartLine,
   "split-tracking": faCrosshairs,
   "manual-control": faCompass,
   "mirror-link": faSatelliteDish,

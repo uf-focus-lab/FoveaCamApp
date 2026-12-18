@@ -46,7 +46,6 @@ export type FrameMeta = {
   /** If present, the preview pixels already incorporate the visit digital gain. */
   gainApplied?: boolean;
   blackLevelPct?: number;
-  targetExposure?: { id: string; revision: number; run: number; visit: number; marker: number };
   /** Per-topic send counter, assigned per `sendFrame` call (including calls
    *  that get coalesced away by the backpressure gate). A gap between two
    *  *received* `seq` values is exactly the number of frames the backpressure
