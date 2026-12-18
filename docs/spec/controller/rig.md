@@ -58,14 +58,11 @@ per-process exclusive — `spec/arch/processes.md`).
   `LineInverter=true` it idles released and pulls low while the camera
   exposes, so at the Teensy's pull-up it reads **active LOW** (firmware
   `Board::STROBE_ACTIVE_LEVEL = LOW`); with `false` the output is ON (LOW)
-  while idle. An unplugged cable or a camera whose Line2 was never programmed
-  reads idle and fails as a plain `Strobe timeout`. A REJ reading `Strobe
-  timeout: line stuck at active level` means the line never returned to idle:
-  `LineInverter` left off, or Line2 held low for another reason.
-  Bench-verified 2026-10-22 on one BFS-U3-16S2C (L port): 20/20 FINs,
+  while idle, which reads as a permanent exposure. An unplugged cable or a camera whose Line2 was never programmed
+  reads idle, so its exposures end with status `Timeout`.
+  Bench-verified on one BFS-U3-16S2C (L port): 20/20 exposures,
   trigger→exposure 14–16 µs. The opto pair's (Line0/Line1) polarity is
-  unmeasured (`playground/trigger-bench.ts --lines Line0,Line1 --inverter
-  <x>`).
+  unmeasured.
 - **Line3 / VAUX safety:** Line3 is also the camera's 8–24 V auxiliary
   power input (VAUX), and on this board it is wired straight to a Teensy
   pin with a 3.6 V absolute maximum and no protection. The Teensy's own
@@ -85,7 +82,7 @@ per-process exclusive — `spec/arch/processes.md`).
   within its voltage spec and adds µs-scale edge lag. That lag does not
   matter at the ms-scale pulse widths `pairTriggerBudget` derives.
 - **Controller side:** `firmware/include/Board.h` `camera[]` is indexed in
-  the `Packet::Command` camera-mask bit order (0 = C, 1 = L, 2 = R). Its
+  the TRIGGERS camera-mask bit order (0 = C, 1 = L, 2 = R). Its
   pin pairs are named from the controller's side: `trigger` (Teensy OUTPUT
   → camera Line3) and `strobe` (Teensy INPUT_PULLUP ← camera Line2), plus
   the unused `opto_trigger` (→ Line0) and `opto_strobe` (← Line1).
@@ -138,10 +135,8 @@ pin map in `pcb/board/pins.h`, which `firmware/include/Board.h` mirrors.
   line.
 
 Host link: a USB serial device (Teensy USB CDC; the baud setting has no
-effect). The protocol is in `spec/controller/wire-protocol.md`. v2 firmware
-adds position streams and synced frame capture (FIN carries the
-exposure-averaged mirror voltage). `verifyVersion()` decides v1/v2 at
-connect, and v2-only surfaces are gated on `v2Capable`.
+effect). The protocol is [controller protocol 4.3.0](./serial-protocol.md); the
+host requires firmware 4.3.0 exactly and refuses the connection otherwise.
 
 ### MEMS bus
 
@@ -174,8 +169,7 @@ connect, and v2-only surfaces are gated on `v2Capable`.
 
 ## MirrorLink scan pass
 
-Hardware-gated checks for the `mirror-link` app (spec
-`docs/spec/application/mirror-link.md` §rig). They need the full rig and the
+Hardware-gated checks for the `mirror-link` app ([spec](../application/mirror-link.md#rig)). They need the full rig and the
 MirrorLink LED-strip checker.
 
 The app streams each eye's scan to the controller as a kernel program
@@ -236,6 +230,5 @@ pulse is the exposure window (`ExposureMode = TriggerWidth`, else Timed).
    playbook passes, exports profiler snapshots as the baseline, and works
    through the remaining hardware-gated checks.
 5. **MirrorLink scan patterns:** [`mirror-link-bench.md`](./mirror-link-bench.md)
-   is the hand-off checklist for the `feat/MirrorLink` branch — build and
-   flash order (firmware 2.2.1), camera pre-flight, the bench test order with
-   the telemetry to watch, and what was not verifiable off-rig.
+   is the bench order for streamed Mirror Link scans: build, camera pre-flight
+   and the test order with the telemetry to watch.

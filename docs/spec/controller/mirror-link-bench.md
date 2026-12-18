@@ -3,13 +3,12 @@
 The order in which to exercise streamed Mirror Link scans on hardware. The full
 hardware-gated checks are in [`rig.md` §MirrorLink scan pass](./rig.md#mirrorlink-scan-pass).
 The operator view is [`docs/manual/workflows/mirror-link.md`](../../manual/workflows/mirror-link.md),
-and the pattern design is in
-[`docs/spec/application/mirror-link-scan-patterns.md`](../application/mirror-link-scan-patterns.md).
+and the patterns are in [the MirrorLink spec](../application/mirror-link.md#scan-patterns).
 
 ## Build
 
 1. **Native core**: `cd core && make`. The hardware-free tests are
-   `core/test/run.mjs`; brick tests 63–66 cover the alternating and
+   `core/test/run.mjs`; brick tests 65 and 66 cover the alternating and
    raster-stack pipes.
 2. **App**: `npm run app`. The fast checks are `cd app && npx vitest run`
    and `vue-tsc --noEmit`.

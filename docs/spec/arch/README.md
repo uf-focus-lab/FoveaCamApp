@@ -32,7 +32,7 @@ Keep the launcher responsive, isolate hardware ownership to the active app's eng
 | Frontend | Vue renderers display previews and telemetry, manage interaction, and issue typed session requests. |
 | Desktop host | Electron main owns window lifetimes, instance routing, shared settings authority and hardware handoff. |
 | Backend | Each working app's orchestrator owns its sessions and leases, composes the processing graph, and brokers data. Native threads and vision workers execute process nodes. |
-| Controller | The MCU owns deterministic actuation and trigger timing, samples camera exposure feedback, and returns device state to the backend over USB serial. |
+| Controller | The MCU plays the streamed mirror segments and scheduled triggers on its own clock, samples camera exposure feedback, enforces the electrical limits, and returns device state to the backend over USB serial. |
 
 ## Architecture references
 
@@ -42,7 +42,7 @@ Keep the launcher responsive, isolate hardware ownership to the active app's eng
 4. [`windows.md`](./windows.md) — window taxonomy, manager, stable window identity.
 5. [`metering.md`](../orchestration/metering.md) — workload meters, native probes, the profiler.
 6. [`recorder.md`](../orchestration/recorder.md) — the `.fcap` MCAP container (legacy `.fovea` readable), the standalone viewer, Python access.
-7. [`wire-protocol.md`](../controller/wire-protocol.md) — MEMS controller serial protocol.
+7. [`serial-protocol.md`](../controller/serial-protocol.md) — MEMS controller serial protocol 4.3.0.
 8. [Desktop packaging](./packaging.md) — package targets, dependencies and release verification.
 
 ## Invariant glossary
@@ -59,7 +59,7 @@ Code comments cite these ids; the defining discussion is in the linked doc.
 | V11b | Preloads emit CJS named `.cjs` (unsandboxed preloads load `.mjs` as real ESM) | `processes.md` |
 | V11c | No `createRequire(import.meta.url)` in preloads (vite CJS shim resolves to the dev-server URL) | `processes.md` |
 | V12 | Opening the profiler must not activate control sessions — passive subscription | `sessions.md` |
-| FW5 | Never mix awaited `Actuate` writes with an active CMD_STREAM — corrupts `Streams::snapshot` | `serial-protocol.md` |
+| FW5 | The native motion stream is the only writer of SEGMENTS, TRIGGERS and HALT; sessions command it through a motion lease | `controller.md` |
 
 ## Other load-bearing facts
 

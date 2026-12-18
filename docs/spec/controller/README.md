@@ -1,10 +1,10 @@
 # MCU Controller
 
-The host sends mirror actuation and capture commands over USB serial. The Teensy firmware owns the timing of mirror updates, camera trigger outputs and strobe sampling. The host [controller node](../orchestration/controller.md) presents that state to application sessions.
+The host streams each mirror's path as timed cubic segments and schedules camera triggers ahead of time over USB serial. The Teensy firmware plays the segments from a fixed-rate tick, fires the triggers, samples the strobes, enforces the electrical limits and keeps the calibration records. The host [motion node](../orchestration/controller.md#motion-node) owns the stream and presents it to application sessions.
 
 | Topic | Reference |
 | --- | --- |
-| Protocol and safety | [Controller protocol 4.3.0](./serial-protocol.md) covers wire framing, motion, capture, clock synchronization, the host lease and recovery. |
-| Hardware integration | [Camera and controller wiring](./rig.md), [V0.1 board migration](./board-v0.1-migration.md), and [MirrorLink bench checklist](./mirror-link-bench.md) |
+| Protocol and safety | [Controller protocol 4.3.0](./serial-protocol.md) covers framing, segments, triggers, exposure records, the lease, calibration records and recovery. The host requires firmware 4.3.0 exactly. |
+| Hardware integration | [Camera and controller wiring](./rig.md) and [MirrorLink bench checklist](./mirror-link-bench.md) |
 
 For the operator's controller connection and mirror recovery controls, see the [desktop app title bar](../../manual/getting-started/desktop-app.md#title-bar).
