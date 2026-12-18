@@ -20,6 +20,21 @@ export interface MotionControllerOptions {
   spliceLeadUs?: number;
   strobeRiseUs?: number;
   base?: number;
+  grantLifted?: boolean;
+}
+
+/** One cubic segment as the controller played it, controller µs and d. */
+export interface PlayedSegment {
+  start: number;
+  dur: number;
+  p0x: number;
+  p0y: number;
+  p1x: number;
+  p1y: number;
+  p2x: number;
+  p2y: number;
+  p3x: number;
+  p3y: number;
 }
 
 export interface SegmentsEntry {
@@ -48,6 +63,8 @@ export interface ControllerLog {
   segments: SegmentsEntry[];
   triggers: { atUs: number; first: number; count: number; status: number }[];
   halts: number[];
+  /** Triggers fired past their tolerance by this controller's own loop. */
+  lateFires: { id: number; open: number; queuedAt: number; firedAt: number }[];
   faults: { kind: number; lane: number; seq: number; at: number }[];
   exposures: { id: number; status: number }[];
   states: number;
@@ -120,6 +137,7 @@ export class MotionController {
         ackJitterUs: options.ackJitterUs ?? 0,
         spliceLeadUs: options.spliceLeadUs ?? 200,
         strobeRiseUs: options.strobeRiseUs ?? 20,
+        grantLifted: options.grantLifted ?? true,
       },
       transferList: [channel.port2],
     });
@@ -141,12 +159,22 @@ export class MotionController {
   resetDepth() {
     return this.call<boolean>("resetDepth");
   }
+  /** The played path at controller times `t`, brakes included. */
   eval(lane: number, t: number[]) {
     return this.call<{ x: number; y: number; vx: number; vy: number }[]>("eval", { lane, t });
   }
-  set(values: { spliceLeadUs?: number; ackJitterUs?: number; skewPpm?: number }) {
+  /** Played and queued segments of a lane that end after `from`. */
+  played(lane: number, from: number) {
+    return this.call<PlayedSegment[]>("played", { lane, from });
+  }
+  set(values: { spliceLeadUs?: number; ackJitterUs?: number; skewPpm?: number; profile?: number; grantLifted?: boolean }) {
     if (values.skewPpm !== undefined) this.skewPpm = values.skewPpm;
     return this.call<boolean>("set", values);
+  }
+
+  /** Disarms as on lease expiry and pushes STATE. */
+  disarm() {
+    return this.call<boolean>("disarm");
   }
 
   /** The controller's true clock (µs) at a host steadyNowNs. */

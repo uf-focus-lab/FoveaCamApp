@@ -6,8 +6,14 @@
 //
 // The motion stream thread against a fake controller that plays segments:
 // buffer depth, one replacement per input change, Late retry, sender stalls
-// below and above the depth, poseAt against the played path, exposure
-// records from requests and visits, and the halt on close.
+// below and above the depth, poseAt against the played path (the command,
+// and the mirror one lag behind it), exposure records from requests and
+// visits, queued visit triggers truncated when the tour ends, one-off
+// exposures during a scan without replanning, a refused request that leaves
+// the previous motion running, a planner fault held and retried with
+// backoff, poseAt through the controller's brakes, a disarm that stops
+// streaming until enabled, and the halt on close. The plant is ideal
+// throughout.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
@@ -34,6 +40,20 @@ const report: string[] = [];
 
 const replacementsSince = (log: SegmentsEntry[], from: number, lane: number) =>
   log.slice(from).filter((s) => s.lane === lane && s.first < s.tailBefore);
+
+/**
+ * Exposures that are Ok, or Late only because the fake controller's own loop
+ * (a JS worker on a loaded host) fired a trigger that reached it at least
+ * 1 ms before its open time.
+ */
+async function okOrFakeLate(records: ExposureRecord[]) {
+  const { log } = await fake.query();
+  for (const r of records.filter((x) => x.status !== "Ok")) {
+    const fire = log.lateFires.find((f) => f.id === r.id);
+    assert(r.status === "Late" && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
+  }
+  return records.filter((r) => r.status === "Ok");
+}
 
 try {
   // ---- start from rest ----
@@ -109,6 +129,7 @@ try {
 
   // ---- poseAt matches the played path ----
   {
+    assert.equal(motion.probe().profile, "baseline");
     let worst = 0;
     for (const offsetMs of [-20, -5, 0, 5, 20]) {
       const host = steadyNowNs() + BigInt(offsetMs * 1e6);
@@ -168,12 +189,33 @@ try {
     }
     const tail = resumed.log.segments.slice(stalled.log.segments.length);
     assert(tail.length > 0 && tail.every((s) => s.status === 0), "streaming again");
+    let worst = 0;
+    for (const f of underrunFaults) {
+      const lane = f.lane === "L" ? 0 : 1;
+      for (let k = -2; k < 12; k++) {
+        const pose = motion.poseAt(f.atNs + BigInt(k * 250_000))!;
+        const [truth] = await fake.eval(lane, [pose.controllerUs]);
+        const eye = lane ? pose.right! : pose.left!;
+        worst = Math.max(worst, Math.abs(eye.d.x - truth.x), Math.abs(eye.d.y - truth.y));
+      }
+    }
+    assert(worst < 1.5, `poseAt through the underrun brake within ${worst.toFixed(3)} d`);
   }
 
   // ---- exposure record from a request ----
   {
-    motion.setCalibration(null, null, null, 1500, "cal-test");
+    motion.setCalibration({ lagUs: 1500, id: "cal-test" });
     await sleep(200);
+    let worst = 0;
+    for (const offsetMs of [-20, -5, 0]) {
+      const pose = motion.poseAt(steadyNowNs() + BigInt(offsetMs * 1e6))!;
+      for (const lane of [0, 1]) {
+        const [truth] = await fake.eval(lane, [pose.controllerUs - 1500]);
+        const mirror = (lane ? pose.right! : pose.left!).mirror!.d;
+        worst = Math.max(worst, Math.abs(mirror.x - truth.x), Math.abs(mirror.y - truth.y));
+      }
+    }
+    assert(worst < 1.5, `mirror pose within ${worst.toFixed(3)} d of the command one lag earlier`);
     const requestId = motion.expose({ cameras: ["L", "R"], pulseUs: 2000, afterSettleUs: 500 });
     await waitUntil(() => exposures.some((r) => r.requestId === requestId), 2000, "exposure record");
     const r = exposures.find((x) => x.requestId === requestId)!;
@@ -181,7 +223,8 @@ try {
     assert.equal(r.origin, "request");
     assert.deepEqual(r.cameras, ["L", "R"]);
     assert.equal(r.calibrationId, "cal-test");
-    assert.equal(r.lagUs, 1500);
+    assert.equal(r.profile, "baseline");
+    assert.equal(r.modelCheck, null);
     assert(r.triggerNs !== null && r.releaseNs !== null);
     assert(Math.abs(Number(r.releaseNs! - r.triggerNs!) / 1e3 - 2000) < 300, "trigger to release in host time");
     for (const [lane, eye] of [[0, r.left!], [1, r.right!]] as const) {
@@ -192,6 +235,10 @@ try {
       assert(first.tUs <= eye.riseUs - 1500n, "segments start a mirror lag before opening");
       assert(last.tUs + BigInt(last.durationUs) >= eye.fallUs, "segments cover the closing");
       assert(eye.segments.some((s) => s.seq === eye.seqAtRise), "rise segment included");
+      assert.deepEqual(eye.lagUs, { x: 1500, y: 1500 });
+      assert(eye.mirror.length >= 10 && eye.mirror[0].tUs <= eye.riseUs && eye.mirror[eye.mirror.length - 1].tUs >= eye.fallUs, "mirror path over the window");
+      const [lagged] = await fake.eval(lane, [Number(eye.mirror[2].tUs) - 1500]);
+      assert(Math.abs(eye.mirror[2].x - lagged.x) <= 1.5 && Math.abs(eye.mirror[2].y - lagged.y) <= 1.5, "mirror path one lag behind the command");
       const [truth] = await fake.eval(lane, [Number(eye.riseUs)]);
       assert(Math.abs(eye.atRise.x - truth.x) <= 1 && Math.abs(eye.atRise.y - truth.y) <= 1);
       assert(eye.intended, "intended angles");
@@ -211,12 +258,12 @@ try {
     );
     await sleep(800);
     const mine = exposures.slice(from).filter((r) => r.origin === "visit");
-    assert(mine.length >= 6, `visits exposed: ${mine.length}`);
-    assert(mine.every((r) => r.status === "Ok"), mine.map((r) => r.status).join());
+    const ok = await okOrFakeLate(mine);
+    assert(ok.length >= 6, `visits exposed: ${ok.length}`);
     const ids = mine.map((r) => r.visitId);
     assert(ids.includes(7) && ids.includes(8));
     for (let i = 1; i < ids.length; i++) assert.notEqual(ids[i], ids[i - 1], "visits alternate");
-    for (const r of mine) {
+    for (const r of ok) {
       const want = r.visitId === 7 ? 20 : -20;
       for (const eye of [r.left!, r.right!]) {
         assert(Math.abs(eye.intended!.volts.x - want) < 1e-6);
@@ -224,6 +271,128 @@ try {
       }
     }
     report.push(`visits: ${mine.length} exposures in 800 ms`);
+
+    const before = await fake.query();
+    motion.follow("both", { volts: { x: 0, y: 0 } });
+    await sleep(300);
+    const after = await fake.query();
+    const truncations = after.log.triggers.slice(before.log.triggers.length).filter((t) => t.count === 0);
+    assert(truncations.length > 0 && truncations.every((t) => t.status === 0), "queued visit triggers truncated");
+    const leftover = exposures.slice(from).filter((r) => r.origin === "visit" && Number(r.plannedOpenUs) > before.nowUs + 20_000);
+    assert.equal(leftover.length, 0, `visit exposures after the tour ended: ${leftover.length}`);
+  }
+
+  // ---- one-off exposures during a scan leave queued motion alone ----
+  {
+    motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
+    await sleep(600);
+    const quiet = motion.probe();
+    await sleep(500);
+    const scanning = motion.probe();
+    const from = exposures.length;
+    const ids: number[] = [];
+    let at = steadyNowNs() + 50_000_000n;
+    const end = steadyNowNs() + 500_000_000n;
+    while (steadyNowNs() < end) {
+      while (at < steadyNowNs() + 100_000_000n) {
+        ids.push(motion.expose({ cameras: ["L", "R"], pulseUs: 2000, atNs: at }));
+        at += 10_000_000n;
+      }
+      await sleep(10);
+    }
+    const exposing = motion.probe();
+    await sleep(300);
+    const mine = exposures.slice(from).filter((r) => ids.includes(r.requestId!));
+    const ok = await okOrFakeLate(mine);
+    assert(ok.length >= 40, `exposures during the scan: ${ok.length} Ok of ${mine.length}`);
+    const packets = (a: typeof quiet, b: typeof quiet) => b.segmentPackets - a.segmentPackets;
+    assert.equal(exposing.replans, scanning.replans, `replans during exposures: ${exposing.replans - scanning.replans}`);
+    assert(packets(scanning, exposing) <= packets(quiet, scanning) * 1.5 + 4, `SEGMENTS packets ${packets(scanning, exposing)} vs ${packets(quiet, scanning)}`);
+    report.push(`exposures during a scan: ${ok.length} Ok, ${packets(scanning, exposing)} SEGMENTS packets in 500 ms (${packets(quiet, scanning)} without)`);
+  }
+
+  // ---- a refused request leaves the previous motion running ----
+  {
+    const from = faults.length;
+    motion.follow("both", { volts: { x: 300, y: 0 } });
+    await sleep(300);
+    const refused = faults.slice(from).filter((f) => f.kind === "plan");
+    assert(refused.length === 2 && refused.every((f) => ["Range", "Slew"].includes(f.detail)), `refusals: ${refused.map((f) => f.detail)}`);
+    const probe = motion.probe();
+    assert(probe.lanes.every((l) => l.state === "streaming"), `still streaming: ${probe.lanes.map((l) => l.state)}`);
+    const radius = [0, 25, 50].map((ms) => {
+      const pose = motion.poseAt(steadyNowNs() - BigInt(ms * 1e6))!;
+      return Math.hypot(pose.left!.d.x, pose.left!.d.y);
+    });
+    assert(radius.every((r) => Math.abs(r - radius[0]) < 3 && r > 10), `ring goes on: ${radius}`);
+  }
+
+  // ---- a planner fault holds the lane, is reported and retried ----
+  {
+    const from = faults.length;
+    motion.setCalibration({ lagUs: 1500, id: "cal-test", limits: { accelDPerMs2: 1 } });
+    await sleep(1600);
+    const planFaults = faults.slice(from).filter((f) => f.source === "planner" && f.kind === "plan");
+    assert(planFaults.length >= 3, `retries reported: ${planFaults.length}`);
+    assert(planFaults.every((f) => ["Accel", "Slew", "Range", "Accuracy"].includes(f.detail)), planFaults.map((f) => f.detail).join());
+    const gaps = [];
+    const leftFaults = planFaults.filter((f) => f.lane === "L");
+    for (let i = 1; i < leftFaults.length; i++) gaps.push(Number(leftFaults[i].atNs - leftFaults[i - 1].atNs) / 1e6);
+    for (let i = 1; i < gaps.length; i++) assert(gaps[i] > gaps[i - 1] * 1.5, `backoff grows: ${gaps.map((g) => g.toFixed(0))} ms`);
+    const held = motion.probe();
+    assert(held.lanes.every((l) => l.state === "faulted") && !held.streaming, `faulted, not streaming: ${held.lanes.map((l) => l.state)}`);
+    const before = await fake.query();
+    await sleep(150);
+    const after = await fake.query();
+    assert(after.log.segments.length - before.log.segments.length <= 4, "no hold segments while faulted");
+    motion.setCalibration({ lagUs: 1500, id: "cal-test" });
+    await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 1000, "streaming after the fault");
+    report.push(`planner fault: ${planFaults.length} reports, backoff ${gaps.map((g) => g.toFixed(0)).join("/")} ms`);
+  }
+
+  // ---- poseAt follows the controller's brake after HALT ----
+  {
+    await sleep(300);
+    const h0 = steadyNowNs();
+    motion.halt();
+    await sleep(100);
+    const { log, lanes } = await fake.query();
+    const haltUs = log.halts.at(-1)!;
+    let worst = 0;
+    for (let k = -4; k < 40; k++) {
+      const pose = motion.poseAt(h0 + BigInt(k * 250_000))!;
+      if (pose.controllerUs < haltUs - 2000) continue;
+      for (const lane of [0, 1]) {
+        const [truth] = await fake.eval(lane, [pose.controllerUs]);
+        const eye = lane ? pose.right! : pose.left!;
+        worst = Math.max(worst, Math.abs(eye.d.x - truth.x), Math.abs(eye.d.y - truth.y));
+      }
+    }
+    const rest = motion.poseAt(steadyNowNs())!;
+    for (const lane of [0, 1]) {
+      const eye = lane ? rest.right! : rest.left!;
+      assert.deepEqual({ x: eye.d.x, y: eye.d.y }, lanes[lane].hold, `rest pose on lane ${lane}`);
+    }
+    assert(worst < 1.5, `poseAt through the brake within ${worst.toFixed(3)} d`);
+    report.push(`brake after HALT: poseAt worst ${worst.toFixed(3)} d`);
+  }
+
+  // ---- a disarm stops streaming until enabled again ----
+  {
+    motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
+    await waitUntil(() => motion.probe().streaming, 1000, "streaming");
+    await fake.disarm();
+    await waitUntil(() => motion.probe().lanes.every((l) => l.state === "disabled"), 500, "lanes disabled");
+    assert.equal(motion.probe().streaming, false);
+    const before = await fake.query();
+    await sleep(300);
+    const after = await fake.query();
+    assert.equal(after.log.segments.length, before.log.segments.length, "nothing sent while disabled");
+    assert.equal(motion.probe().streaming, false);
+    await device.enable();
+    await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 1000, "streaming after enable");
+    motion.halt();
+    await sleep(100);
   }
 
   // ---- close halts and stops streaming ----
@@ -237,8 +406,8 @@ try {
     assert.equal(later.log.segments.length, closed.log.segments.length, "nothing streamed after close");
     for (const lane of later.lanes) assert(lane.queued === 0 && !lane.braking, "lanes at rest");
   }
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan");
-  assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted)}`);
+  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan" && f.kind !== "disarm");
+  assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 } finally {
   motion.close();
   device.close();

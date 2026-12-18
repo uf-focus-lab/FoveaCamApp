@@ -8,7 +8,8 @@
 // TRIGGERS against its own clock: per-lane queues with the arrival checks,
 // playback, underrun brake, timed triggers with scripted strobes and EXPOSURE
 // reports. The clock may be skewed and replies delayed by random jitter. It
-// polls in a tight loop so the round trip stays near the pty's own.
+// grants the lifted profile when asked unless told not to. It polls in a
+// tight loop so the round trip stays near the pty's own.
 
 import { readSync, writeSync } from "node:fs";
 import { type MessagePort, receiveMessageOnPort, workerData } from "node:worker_threads";
@@ -22,6 +23,7 @@ const config = workerData as {
   ackJitterUs: number;
   spliceLeadUs: number;
   strobeRiseUs: number;
+  grantLifted: boolean;
 };
 const { fd, port } = config;
 
@@ -55,6 +57,9 @@ const h0 = process.hrtime.bigint();
 let skew = config.skewPpm * 1e-6;
 let jitterUs = config.ackJitterUs;
 let spliceLeadUs = config.spliceLeadUs;
+let grantLifted = config.grantLifted;
+let profile = 0;
+let grant = 1;
 const nowUs = () => config.base + (Number(process.hrtime.bigint() - h0) / 1000) * (1 + skew);
 
 interface Seg {
@@ -89,6 +94,7 @@ interface Lane {
   holdY: number;
   brake: Brake | null;
   brakes: number;
+  brakeLog: Brake[];
   underruns: number;
   minDepthUs: number;
   streaming: boolean;
@@ -102,6 +108,7 @@ const newLane = (): Lane => ({
   holdY: 0,
   brake: null,
   brakes: 0,
+  brakeLog: [],
   underruns: 0,
   minDepthUs: Infinity,
   streaming: false,
@@ -119,6 +126,7 @@ interface TriggerItem {
   open: number;
   pulse: number;
   cams: number;
+  queuedAt: number;
 }
 interface OpenRecord extends TriggerItem {
   frame: number;
@@ -142,6 +150,8 @@ const log = {
   }[],
   triggers: [] as { atUs: number; first: number; count: number; status: number }[],
   halts: [] as number[],
+  // Triggers this controller fired past their tolerance.
+  lateFires: [] as { id: number; open: number; queuedAt: number; firedAt: number }[],
   faults: [] as { kind: number; lane: number; seq: number; at: number }[],
   exposures: [] as { id: number; status: number }[],
   states: 0,
@@ -184,6 +194,8 @@ function startBrake(l: Lane, t0: number, x: number, y: number, vx: number, vy: n
   vy = Math.max(-slew, Math.min(slew, vy));
   l.brake = { t0, x, vx, tx: Math.abs(vx) / decel, y, vy, ty: Math.abs(vy) / decel };
   l.brakes++;
+  l.brakeLog.push(l.brake);
+  if (l.brakeLog.length > 100) l.brakeLog.shift();
 }
 const clampD = (v: number) => Math.max(-D_MAX, Math.min(D_MAX, v));
 function brakeRest(b: Brake) {
@@ -236,12 +248,29 @@ function advance(l: Lane, index: number, t: number) {
   }
 }
 
+function brakeRate(v: number, T: number, dt: number) {
+  return dt >= T ? 0 : v * (1 - dt / T);
+}
+
+function evalBrake(b: Brake, t: number) {
+  const dt = t - b.t0;
+  return {
+    x: clampD(brakeAxis(b.x, b.vx, b.tx, dt)),
+    y: clampD(brakeAxis(b.y, b.vy, b.ty, dt)),
+    vx: brakeRate(b.vx, b.tx, dt),
+    vy: brakeRate(b.vy, b.ty, dt),
+  };
+}
+
+/** The played path at `t`, brakes included. */
 function evalLane(l: Lane, t: number) {
-  for (let i = l.queue.length - 1; i >= 0; i--) if (l.queue[i].start <= t) return evalSeg(l.queue[i], t);
-  for (let i = l.played.length - 1; i >= 0; i--) {
-    const s = l.played[i];
-    if (s.start <= t) return t < s.start + s.dur ? evalSeg(s, t) : { x: s.p3x, y: s.p3y, vx: 0, vy: 0 };
-  }
+  let seg: Seg | undefined;
+  for (let i = l.queue.length - 1; i >= 0 && !seg; i--) if (l.queue[i].start <= t) seg = l.queue[i];
+  for (let i = l.played.length - 1; i >= 0 && !seg; i--) if (l.played[i].start <= t) seg = l.played[i];
+  let brake: Brake | undefined;
+  for (let i = l.brakeLog.length - 1; i >= 0 && !brake; i--) if (l.brakeLog[i].t0 <= t) brake = l.brakeLog[i];
+  if (brake && (!seg || brake.t0 >= seg.start)) return evalBrake(brake, t);
+  if (seg) return t < seg.start + seg.dur ? evalSeg(seg, t) : { x: seg.p3x, y: seg.p3y, vx: 0, vy: 0 };
   return { x: l.holdX, y: l.holdY, vx: 0, vy: 0 };
 }
 
@@ -305,7 +334,8 @@ function snapshot(now: number) {
     enabled,
     bias: 29490,
     now: BigInt(Math.floor(now)),
-    grant: 1,
+    profile,
+    grant,
     lanes: lanes.map((l) => {
       const pose = tailPose(l);
       const moving = l.queue.length && l.queue[0].start <= now;
@@ -416,8 +446,13 @@ function triggers(p: Packet, now: number) {
     entry.status = code;
     rej(p, code, why);
   };
-  if (count < 1 || count > 15 || p.payload.length !== 5 + 13 * count) return refuse(Status.Malformed, "bad");
+  if (count > 15 || p.payload.length !== 5 + 13 * count) return refuse(Status.Malformed, "bad");
   if (first > triggerTail) return refuse(Status.Gap, "first_id is beyond tail_id");
+  if (count === 0) {
+    triggerQueue = triggerQueue.filter((t) => t.id < first);
+    triggerTail = Math.max(first, triggerNext);
+    return triggersAck(p, now);
+  }
   if (first < triggerNext) return refuse(Status.Late, "Trigger already fired");
   if (first + count - triggerNext > TRIGGER_QUEUE) return refuse(Status.Full, "full");
   const kept = triggerQueue.filter((t) => t.id < first);
@@ -439,6 +474,7 @@ function triggers(p: Packet, now: number) {
       open: Number(p.payload.readBigUInt64LE(o)),
       pulse: p.payload.readUInt32LE(o + 8),
       cams: p.payload[o + 12],
+      queuedAt: now,
     };
     if (!t.cams || t.cams > 7 || !t.pulse) return refuse(Status.Malformed, "bad trigger");
     if (t.open <= lastOpen) return refuse(Status.Malformed, "Open times must increase");
@@ -449,6 +485,10 @@ function triggers(p: Packet, now: number) {
   }
   triggerQueue = kept.concat(items);
   triggerTail = first + count;
+  triggersAck(p, now);
+}
+
+function triggersAck(p: Packet, now: number) {
   const b = Buffer.alloc(14);
   b.writeBigUInt64LE(BigInt(Math.floor(now)), 0);
   b.writeUInt32LE(triggerTail, 8);
@@ -491,7 +531,10 @@ function serviceTriggers(now: number) {
   while (triggerQueue.length && triggerQueue[0].open <= now) {
     const t = triggerQueue.shift()!;
     triggerNext = t.id + 1;
-    if (now > t.open + TRIGGER_TOLERANCE_US) exposure(t.id, Status.Late);
+    if (now > t.open + TRIGGER_TOLERANCE_US) {
+      log.lateFires.push({ id: t.id, open: t.open, queuedAt: t.queuedAt, firedAt: now });
+      exposure(t.id, Status.Late);
+    }
     else if (t.cams & suspended) exposure(t.id, Status.Cancelled);
     else openRecords.push({ ...t, frame: ++frames, fired: now });
   }
@@ -505,6 +548,16 @@ function serviceTriggers(now: number) {
   }
 }
 
+// An autonomous disarm, as on lease expiry.
+function disarm(now: number) {
+  enabled = false;
+  lanes.forEach(reset);
+  for (const t of triggerQueue) exposure(t.id, Status.Disabled);
+  triggerQueue = [];
+  triggerNext = triggerTail;
+  send(frame(Method.SYN, Prop.STATE, 0, snapshot(now)));
+}
+
 function halt(p: Packet, now: number) {
   log.halts.push(now);
   const b = Buffer.alloc(28);
@@ -513,6 +566,7 @@ function halt(p: Packet, now: number) {
     if (l.queue.length && l.queue[0].start <= now) {
       const q = evalLane(l, now);
       startBrake(l, now, q.x, q.y, q.vx, q.vy);
+      l.played.push(l.queue[0]);
     }
     l.queue = [];
     l.tail = playingSeq(l);
@@ -551,7 +605,12 @@ function handle(p: Packet) {
         reset(l);
         l.tail = playingSeq(l);
       });
-      return ack(p, Buffer.from([enabled ? 1 : 0, 0, 1]));
+      if (enabled) {
+        const lifted = p.payload[1] === 1;
+        profile = lifted && grantLifted ? 1 : 0;
+        grant = !lifted ? 1 : grantLifted ? 0 : 7;
+      }
+      return ack(p, Buffer.from([enabled ? 1 : 0, profile, grant]));
     }
     case Prop.SEGMENTS:
       return segments(p, now);
@@ -593,6 +652,14 @@ function query(cmd: string, args: Record<string, unknown>) {
     for (const l of lanes) l.minDepthUs = Infinity;
     return true;
   }
+  if (cmd === "played") {
+    const l = lanes[args.lane as number];
+    const from = args.from as number;
+    return l.played
+      .concat(l.queue)
+      .filter((s) => s.start + s.dur > from)
+      .map(({ start, dur, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y }) => ({ start, dur, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y }));
+  }
   if (cmd === "eval") {
     const l = lanes[args.lane as number];
     return (args.t as number[]).map((t) => evalLane(l, t));
@@ -601,6 +668,12 @@ function query(cmd: string, args: Record<string, unknown>) {
     if (typeof args.spliceLeadUs === "number") spliceLeadUs = args.spliceLeadUs;
     if (typeof args.ackJitterUs === "number") jitterUs = args.ackJitterUs;
     if (typeof args.skewPpm === "number") skew = args.skewPpm * 1e-6;
+    if (typeof args.profile === "number") profile = args.profile;
+    if (typeof args.grantLifted === "boolean") grantLifted = args.grantLifted;
+    return true;
+  }
+  if (cmd === "disarm") {
+    disarm(nowUs());
     return true;
   }
   if (cmd === "quit") {
@@ -636,11 +709,7 @@ while (running) {
       send(outbox[i].bytes);
       outbox.splice(i, 1);
     }
-  if (enabled && now - lastAckUs > LEASE_US) {
-    enabled = false;
-    lanes.forEach(reset);
-    send(frame(Method.SYN, Prop.STATE, 0, snapshot(now)));
-  }
+  if (enabled && now - lastAckUs > LEASE_US) disarm(now);
   for (;;) {
     const message = receiveMessageOnPort(port);
     if (!message) break;

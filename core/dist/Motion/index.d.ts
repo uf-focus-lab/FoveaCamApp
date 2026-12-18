@@ -10,6 +10,9 @@ declare module "core/Motion" {
   export type Vec2 = { x: number; y: number };
   export type Eye = "L" | "R" | "both";
   export type CameraName = "C" | "L" | "R";
+  export type Profile = "baseline" | "lifted";
+  /** Kernel refusals, the `code` of the Error thrown by follow, scan and visits. */
+  export type PlannerFault = "Range" | "Slew" | "Accel" | "Shape" | "Join" | "Duration" | "Accuracy" | "Late";
 
   /** A 10-term cubic in x and y (terms x³ x²y xy² y³ x² xy y² x y 1) per output axis. */
   export interface Cubic2 {
@@ -22,6 +25,58 @@ declare module "core/Motion" {
     baselineMm?: number;
     shiftRad?: number;
   }
+  /** A measured value and its uncertainty; a number stands for value = min = max. */
+  export type Bounded = number | { value: number; min?: number; max?: number };
+
+  /** Calibration::Mirror axis (lib/Protocol/Calibration.h), field for field. */
+  export interface MirrorAxis {
+    resonanceHz: Bounded;
+    q: Bounded;
+    gainRadPerVolt: Bounded;
+    delayUs: Bounded;
+    tiltLimitRad: number;
+  }
+
+  /** Calibration::MirrorFilter. Settings in Hz; `profileHz` is [baseline, lifted], 0 drives without the filter. */
+  export interface MirrorFilter {
+    model: "none" | "bessel5";
+    measuredHz: number;
+    profileHz: [number, number];
+    cornerPerSetting?: number;
+  }
+
+  /** Calibration::Mirror, field for field. */
+  export interface MirrorRecord {
+    x: MirrorAxis;
+    y: MirrorAxis;
+    filter: MirrorFilter;
+    voltageLimit: number;
+    slewVoltsPerMs: number;
+  }
+
+  /**
+   * The mirror model, one Calibration::Mirror record per eye, planned as the
+   * controller runs it: baseline at the 120 Hz filter; lifted at the lower
+   * of the two records' lifted settings (at most 5000 Hz), with each lane's
+   * range and slew lowered to its record's `voltageLimit` and `slewVoltsPerMs`.
+   */
+  export interface MirrorModel {
+    records: [MirrorRecord, MirrorRecord];
+    /** Shortest blend in periods of the slowest resonance. Default 0. */
+    blendPeriods?: number;
+  }
+
+  export interface Calibration {
+    eyeModels?: [EyeModel, EyeModel] | null;
+    geometry?: Geometry | null;
+    limits?: Limits | null;
+    /** Without it the plant is ideal: the command is the mirror path, `lagUs` behind. */
+    mirror?: MirrorModel | null;
+    /** Only without a mirror model. */
+    lagUs?: number;
+    id?: string;
+  }
+
   /** Caps in d units; each is clamped to the controller's baseline limit. */
   export interface Limits {
     rangeD?: number;
@@ -117,6 +172,10 @@ declare module "core/Motion" {
     atFall: Vec2;
     /** Commanded path from one mirror lag before opening to closing. */
     segments: ExposureSegment[];
+    /** Intended mirror path in d over the window, every 200 µs of controller time, one sample past each end. */
+    mirror: (Vec2 & { tUs: bigint })[];
+    /** Mirror behind command on a constant-velocity path, µs per d axis. */
+    lagUs: Vec2;
     intended: { angles: Vec2; volts: Vec2 } | null;
     /** IDs returned by setTrack for the track updates that shaped this exposure. */
     trackUpdates: number[];
@@ -139,7 +198,10 @@ declare module "core/Motion" {
     pulseUs: number;
     maxLateWriteUs: number;
     calibrationId: string;
-    lagUs: number;
+    /** The profile the exposure was planned in. */
+    profile: Profile;
+    /** Measured against predicted mirror response; not filled yet. */
+    modelCheck: null;
     left: ExposureEye | null;
     right: ExposureEye | null;
   }
@@ -147,7 +209,8 @@ declare module "core/Motion" {
   export interface MotionFault {
     source: "controller" | "planner";
     /** Controller kinds: underrun, lateSplice, refusedWrite, lateTick, guard, storeRecord, txDropped.
-     *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale. */
+     *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale.
+     *  A plan fault carries the PlannerFault name in `detail`. */
     kind: string;
     lane: "L" | "R" | null;
     count: number;
@@ -166,6 +229,8 @@ declare module "core/Motion" {
     rate: Vec2;
     /** Past the last sent segment: the lane holds its end pose. */
     held: boolean;
+    /** Where the planner intends the mirror to be at that time; null before any plan. */
+    mirror: { d: Vec2; volts: Vec2; rate: Vec2 } | null;
   }
 
   export interface Pose {
@@ -199,7 +264,12 @@ declare module "core/Motion" {
       refControllerUs: number;
     };
     lanes: {
-      state: "idle" | "streaming" | "restarting";
+      /**
+       * `disabled`: a program waits for the controller to be enabled.
+       * `faulted`: braked to rest on a planner fault; the program is retried
+       * from rest with a doubling backoff, each failure reported again.
+       */
+      state: "idle" | "streaming" | "restarting" | "disabled" | "faulted";
       depthUs: number;
       /** Since the previous probe; null when the lane did not stream. */
       minDepthUs: number | null;
@@ -207,6 +277,8 @@ declare module "core/Motion" {
       tailSeq: number;
       free: number;
       inFlight: number;
+      /** Mirror behind command on a constant-velocity path, µs per d axis. */
+      lagUs: Vec2;
     }[];
     replans: number;
     lateRetries: number;
@@ -219,11 +291,31 @@ declare module "core/Motion" {
     statePackets: number;
     exposures: number;
     triggersQueued: number;
+    /** A lane is streaming. */
     streaming: boolean;
     enabled: boolean;
     hostAlive: boolean;
+    /** The profile the controller granted, as last seen. */
+    profile: Profile;
+    /** From stamping now to sending each replacement head, µs. Maxima since the previous probe. */
+    planning: {
+      count: number;
+      lastUs: number;
+      maxUs: number;
+      meanUs: number;
+      /** Minimum-time turns computed on the stream thread before the stamp. */
+      prepareMaxUs: number;
+      /** Splice lead in use: the configured lead, raised by Late refusals, plus the expected planning time. */
+      leadUs: number;
+    };
     /** Controller loop counters, maxima since the previous probe. */
-    controller: { maxLoopGapUs: number; tickJitterUs: number; maxLateWriteUs: number };
+    controller: {
+      maxLoopGapUs: number;
+      tickJitterUs: number;
+      maxLateWriteUs: number;
+      /** Lifted profile: peak modelled guard envelope use per lane [L, R], 1/1000 of the envelope; 0 in baseline. */
+      envelopePeak: [number, number];
+    };
   }
 
   export interface Options {
@@ -233,8 +325,6 @@ declare module "core/Motion" {
     trackedDepthUs?: number;
     /** Buffer depth for periodic scans. Default 200000. */
     periodicDepthUs?: number;
-    /** Hold before a restart from an unknown pose. Default 20000. */
-    settleUs?: number;
   }
 
   /**
@@ -243,21 +333,26 @@ declare module "core/Motion" {
    */
   export class Motion {
     private constructor();
-    setCalibration(
-      eyeModels: [EyeModel, EyeModel] | null,
-      geometry: Geometry | null,
-      limits: Limits | null,
-      lagUs: number,
-      id?: string,
-    ): void;
+    setCalibration(calibration: Calibration): void;
+    /** The profile the controller granted (Device.enable reply); STATE reports it too. A change replans from rest. */
+    setProfile(profile: Profile): void;
     /** Returns the update ID carried by exposure records. */
     setTrack(id: number, track: Track): number;
     dropTrack(id: number): void;
-    /** Continuous setpoint until replaced. */
+    /**
+     * Continuous setpoint until replaced; ends a tour, whose queued visit
+     * triggers past the replacement are dropped. A request the planner
+     * refuses from the lane's current motion is reported through onFault
+     * (kind "plan", `detail` the PlannerFault) and the previous motion goes on.
+     */
     follow(eye: Eye, target: Target): void;
-    /** Periodic until replaced. */
+    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` when the planner refuses it from rest. */
     scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): void;
-    /** Ordered visits; a new list replaces the unplanned tail. */
+    /**
+     * Ordered visits; a new list replaces the unplanned tail and its queued
+     * triggers. Throws like scan for an undrawable shape; a tour the planner
+     * refuses later is reported through onFault and both lanes come to rest.
+     */
     visits(list: Visit[], options?: { repeat?: boolean }): void;
     /** One-off trigger; returns the request ID carried by its exposure record. */
     expose(request: ExposeRequest): number;
@@ -265,7 +360,7 @@ declare module "core/Motion" {
     halt(): void;
     onExposure(cb: ((record: ExposureRecord) => void) | null): void;
     onFault(cb: ((fault: MotionFault) => void) | null): void;
-    /** Commanded pose at a host time, from the sent path; null before the clock is known. */
+    /** Commanded pose at a host time, from the sent path, and the intended mirror pose; null before the clock is known. */
     poseAt(hostNs: bigint | number): Pose | null;
     probe(): MotionProbe;
     /** Halts, stops the thread and leaves both lanes at rest. Idempotent. */

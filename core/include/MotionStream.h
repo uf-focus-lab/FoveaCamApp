@@ -33,6 +33,11 @@ namespace Motion {
 constexpr uint8_t CAMERA_C = Packet::CAM_C, CAMERA_L = Packet::CAM_L,
                   CAMERA_R = Packet::CAM_R;
 
+using Packet::Profile;
+constexpr int PROFILES = 2;
+
+const char *faultName(Fault f);
+
 // What one eye looks at. A named track replaces `target` when it is applied.
 struct Aim {
   Target target = Target::code({});
@@ -47,6 +52,13 @@ struct Program {
   int64_t phaseAnchorNs = 0;
   // Raster turns at the lane's limits; a nonzero period is kept.
   std::optional<uint32_t> fastestPeriodUs;
+  // `shape` with those turns, valid for one calibration and profile.
+  struct Prepared {
+    uint64_t generation;
+    Profile profile;
+    Shape shape;
+  };
+  std::optional<Prepared> prepared;
 };
 
 struct VisitRequest {
@@ -76,10 +88,21 @@ struct TrackInput {
 struct CalibrationInput {
   EyeModel eyes[2];
   Geometry geometry;
-  Limits limits = baselineLimits();
+  // Per profile and eye: the limits the controller enforces at arrival,
+  // and the command-to-mirror plant per d axis (ideal without a mirror
+  // model).
+  Limits limits[PROFILES][2] = {{baselineLimits(), baselineLimits()},
+                                {baselineLimits(), baselineLimits()}};
+  Mirror::Plant plants[PROFILES][2][2];
+  double blendPeriods = 0;
+  // How far an ideal plant's mirror trails its command; 0 with a mirror
+  // model, which carries its own lag.
   uint32_t lagUs = 0;
   std::string id;
+  uint64_t generation = 0;
 };
+
+LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye);
 
 struct SentSegment {
   uint32_t seq;
@@ -87,6 +110,13 @@ struct SentSegment {
   Point16 p0;
   Segment segment;
 };
+
+// Intended mirror position, d, on a grid of MIRROR_STEP_US in mirror time.
+struct MirrorSample {
+  uint64_t tUs;
+  Vec2 d;
+};
+constexpr uint32_t MIRROR_STEP_US = 200;
 
 struct EyeExposure {
   bool present = false;
@@ -96,6 +126,10 @@ struct EyeExposure {
   Point16 atRise, atFall;
   // Commanded path from one mirror lag before opening to closing.
   std::vector<SentSegment> segments;
+  // Intended mirror path over the window, one sample beyond each end.
+  std::vector<MirrorSample> mirror;
+  // Mirror behind command on a constant-velocity path, per d axis.
+  Vec2 lagUs;
   bool intended = false;
   Vec2 intendedAngle, intendedVolts;
   std::vector<uint64_t> trackUpdates;
@@ -116,7 +150,7 @@ struct ExposureRecord {
   uint32_t visitId = 0;
   uint64_t requestId = 0;
   std::string calibrationId;
-  uint32_t lagUs = 0;
+  Profile profile = Profile::Baseline;
 };
 
 struct FaultRecord {
@@ -137,6 +171,9 @@ struct EyePose {
   bool held = false; // past the last queued segment
   Vec2 d;            // d units
   Vec2 rate;         // d/µs
+  // The intended mirror position at the same time.
+  bool mirrorValid = false;
+  Vec2 mirror, mirrorRate;
 };
 
 struct PoseAt {
@@ -149,6 +186,19 @@ struct LaneMetrics {
   // minDepthUs: since the previous probe; -1 when the lane did not stream.
   double depthUs = 0, minDepthUs = -1;
   uint32_t playingSeq = 0, tailSeq = 0, free = 0, inFlight = 0;
+  Vec2 lagUs;
+};
+
+// From stamping "now" to sending the replacement head. Maxima since the
+// previous probe.
+struct PlanningMetrics {
+  uint64_t count = 0;
+  double lastUs = 0, maxUs = 0, meanUs = 0;
+  // Shape preparation (minimum-time turns) before the stamp.
+  double prepareMaxUs = 0;
+  // Splice lead in use: the configured lead, raised after Late refusals,
+  // plus the expected planning time.
+  double leadUs = 0;
 };
 
 struct Metrics {
@@ -160,8 +210,13 @@ struct Metrics {
            statePackets = 0, exposures = 0;
   uint32_t triggersQueued = 0;
   bool streaming = false, enabled = false, hostAlive = true;
+  Profile profile = Profile::Baseline;
+  PlanningMetrics planning;
   // Controller loop counters, maxima since the previous probe.
   uint32_t maxLoopGapUs = 0, tickJitterUs = 0, maxLateWriteUs = 0;
+  // Lifted profile: peak modelled guard envelope use per lane since the
+  // previous probe, 1/1000 of the envelope; 0 in the baseline profile.
+  uint16_t envelopePeak[2] = {0, 0};
 };
 
 /**
@@ -177,7 +232,6 @@ public:
     uint32_t leadUs = 3000;
     uint32_t trackedDepthUs = 60'000;
     uint32_t periodicDepthUs = 200'000;
-    uint32_t settleUs = 20'000;
   };
 
   Stream(Controller::Link::Ptr link, Options options);
@@ -190,13 +244,17 @@ public:
   }
 
   void setCalibration(CalibrationInput calibration);
+  // The profile the controller granted. The stream also reads it from
+  // STATE; a change replans both lanes from rest.
+  void setProfile(Profile profile);
   // Returns the update ID carried by exposure records.
   uint64_t setTrack(uint32_t id, const TrackInput &track);
   void dropTrack(uint32_t id);
   // `eyes` is LEFT, RIGHT or both; aim[e] is used for each eye in `eyes`.
-  void follow(uint8_t eyes, const Aim (&aim)[2]);
-  void scan(uint8_t eyes, const Program (&program)[2]);
-  void visits(std::vector<VisitRequest> list, bool repeat);
+  // A shape the planner refuses returns its fault and changes nothing.
+  Fault follow(uint8_t eyes, const Aim (&aim)[2]);
+  Fault scan(uint8_t eyes, Program (&program)[2]);
+  Fault visits(std::vector<VisitRequest> list, bool repeat);
   // Returns the request ID carried by the exposure record.
   uint64_t expose(const ExposeRequest &request);
   void halt();
@@ -229,6 +287,11 @@ private:
 
   void post(std::function<void(Planner &)> command);
   void run();
+  // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
+  // fastest turns when asked for.
+  Fault check(int e, Reference ref, std::optional<uint32_t> fastest,
+              std::optional<Program::Prepared> *prepared) const;
+  Target resolve(const Aim &aim) const;
 
   const Controller::Link::Ptr link_;
   const Options options_;
@@ -236,14 +299,21 @@ private:
   std::unique_ptr<Planner> planner_;
   ClockModel clock_;
 
+  mutable std::mutex configMtx_;
+  CalibrationInput calibration_;
+  Profile profile_ = Profile::Baseline;
+  std::map<uint32_t, TrackInput> tracks_;
+
   mutable std::mutex ringMtx_;
   std::deque<SentSegment> ring_[2];
+  std::deque<MirrorSample> mirror_[2];
 
   mutable std::mutex metricsMtx_;
   Metrics metrics_;
   std::unique_ptr<Meter::ThreadMeter> meter_;
 
   std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
+  mutable std::atomic<bool> planningProbed_{false};
   std::atomic<int64_t> hostAliveNs_;
   std::atomic<uint32_t> stall_{0};
   std::mutex probeMtx_;

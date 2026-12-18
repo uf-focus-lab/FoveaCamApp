@@ -45,6 +45,15 @@ constexpr uint64_t REF_KEEP_US = 5'000'000;
 constexpr uint64_t TRIGGER_KEEP_US = 10'000'000;
 constexpr uint32_t TRIGGER_FREEZE_US = 1000;
 constexpr int64_t HALT_WAIT_MS = 200;
+// Spacing of the checks of planned motion against a new exposure window.
+constexpr uint64_t WINDOW_STEP_US = 100;
+// A program the planner faulted on is retried from rest after a backoff
+// that doubles while it keeps failing and resets once it has run clean.
+constexpr int64_t RETRY_FIRST_NS = 100'000'000;
+constexpr int64_t RETRY_MAX_NS = 2'000'000'000;
+constexpr int64_t RETRY_CLEAN_NS = 2'000'000'000;
+// Fitted past a brake's landing so the lane ends at rest.
+constexpr uint64_t REST_US = 5000;
 
 void raisePriority() {
 #if defined(__APPLE__)
@@ -59,33 +68,6 @@ void raisePriority() {
 }
 
 int64_t hostNow() { return Arv::steadyNowNs(); }
-
-template <typename Ack> std::optional<Point16> tailPose(const Ack &ack) {
-  if constexpr (requires { ack.x; ack.y; })
-    return Point16{ack.x, ack.y};
-  else
-    return std::nullopt;
-}
-
-std::optional<Point16> haltPose(const Packet::HaltAck &ack, int lane) {
-  if constexpr (requires { ack.x[0]; ack.y[0]; })
-    return Point16{ack.x[lane], ack.y[lane]};
-  else
-    return std::nullopt;
-}
-
-// The pose the controller brakes to from `p` moving at `v` (d/µs): constant
-// deceleration at the acceleration cap from a velocity clamped to the slew.
-Point16 brakeRest(Vec2 p, Vec2 v) {
-  const auto axis = [](double p, double v) {
-    const double slew = L::SLEW_D_PER_MS / 1e3;
-    const double decel = L::ACCELERATION_D_PER_MS2 / 1e6;
-    v = std::clamp(v, -slew, slew);
-    const double end = p + v * (std::fabs(v) / decel) * 0.5;
-    return int16_t(std::lround(std::clamp(end, -double(L::D_MAX), double(L::D_MAX))));
-  };
-  return {axis(p.x, v.x), axis(p.y, v.y)};
-}
 
 std::string statusName(Status s) {
   static const char *names[] = {
@@ -118,7 +100,134 @@ uint8_t eyesOf(uint8_t cameras) {
   return (cameras & CAMERA_L ? LEFT : 0) | (cameras & CAMERA_R ? RIGHT : 0);
 }
 
+double elapsedUs(int64_t fromNs) { return double(hostNow() - fromNs) / 1e3; }
+
+Track trackFrom(uint32_t id, const TrackInput &in, const ClockModel &clock, uint32_t lagUs) {
+  Track t;
+  t.id = id;
+  t.direction = in.direction;
+  t.velocity = in.velocity;
+  t.distance_mm = in.distanceMm;
+  t.t_ref_us = uint64_t(std::max(0.0, clock.toController(in.atNs) - lagUs));
+  t.max_age_us = in.maxAgeUs;
+  return t;
+}
+
+uint64_t anchorFrom(int64_t hostNs, const ClockModel &clock, uint32_t lagUs) {
+  if (!hostNs || !clock.valid())
+    return 0;
+  return uint64_t(std::max(0.0, clock.toController(hostNs) - lagUs));
+}
+
+// Mirror samples on the grid within [from, until), at `mirror(t)`.
+template <class Mirror>
+std::vector<MirrorSample> sampleMirror(uint64_t from, uint64_t until, Mirror mirror) {
+  std::vector<MirrorSample> out;
+  for (uint64_t t = (from + MIRROR_STEP_US - 1) / MIRROR_STEP_US * MIRROR_STEP_US; t < until;
+       t += MIRROR_STEP_US)
+    out.push_back({t, mirror(double(t))});
+  return out;
+}
+
 } // namespace
+
+namespace {
+
+// Per axis, a brake from position p at velocity v (d, d/µs) ending at rest
+// after T µs: constant deceleration in the baseline profile; in the lifted
+// profile a single step to the velocity that lands it in T, the damped
+// half period. T = 0 jumps to rest.
+struct BrakeAxis {
+  double p, v, rest, T;
+  bool decelerating;
+
+  double at(double tau) const {
+    if (tau >= T)
+      return rest;
+    return decelerating ? p + v * tau - v * tau * tau / (2 * T) : p + (rest - p) * tau / T;
+  }
+  double rate(double tau) const {
+    if (tau >= T)
+      return 0;
+    return decelerating ? v * (1 - tau / T) : (rest - p) / T;
+  }
+};
+
+int16_t roundD(double d) {
+  return int16_t(std::lround(std::clamp(d, -double(L::D_MAX), double(L::D_MAX))));
+}
+
+// Exact for the quadratic and linear pieces of a BrakeAxis.
+Segment hermite(const BrakeAxis (&a)[2], double from, double to) {
+  const double D = to - from;
+  Segment g{uint16_t(std::lround(D)), 0, 0, 0, 0, 0, 0};
+  const auto axis = [&](const BrakeAxis &b, int16_t &p1, int16_t &p2, int16_t &p3) {
+    p1 = roundD(b.at(from) + b.rate(from) * D / 3);
+    p2 = roundD(b.at(to) - b.rate(to) * D / 3);
+    p3 = roundD(b.at(to));
+  };
+  axis(a[0], g.p1x, g.p2x, g.p3x);
+  axis(a[1], g.p1y, g.p2y, g.p3y);
+  return g;
+}
+
+Vec2 commandAt(const std::deque<SentSegment> &ring, double t) {
+  const auto next = std::upper_bound(ring.begin(), ring.end(), t, [](double v, const SentSegment &g) {
+    return v < double(g.tUs);
+  });
+  if (next == ring.begin())
+    return {double(ring.front().p0.x), double(ring.front().p0.y)};
+  const SentSegment &g = *std::prev(next);
+  const Sample q = evaluate(g.p0, g.segment, float(t - double(g.tUs)));
+  return {q.x, q.y};
+}
+
+// The first `dt` µs of `g` from p0.
+Segment head(Point16 p0, const Segment &g, uint16_t dt) {
+  const double u = double(dt) / g.duration_us;
+  const auto split = [u](double a, double b, double c, double d, int16_t &q1, int16_t &q2,
+                         int16_t &q3) {
+    const double ab = a + (b - a) * u, bc = b + (c - b) * u, cd = c + (d - c) * u;
+    const double abc = ab + (bc - ab) * u, bcd = bc + (cd - bc) * u;
+    q1 = roundD(ab);
+    q2 = roundD(abc);
+    q3 = roundD(abc + (bcd - abc) * u);
+  };
+  Segment out{dt, 0, 0, 0, 0, 0, 0};
+  split(p0.x, g.p1x, g.p2x, g.p3x, out.p1x, out.p2x, out.p3x);
+  split(p0.y, g.p1y, g.p2y, g.p3y, out.p1y, out.p2y, out.p3y);
+  return out;
+}
+
+} // namespace
+
+const char *faultName(Fault f) {
+  switch (f) {
+  case Fault::None: return "None";
+  case Fault::Duration: return "Duration";
+  case Fault::Range: return "Range";
+  case Fault::Slew: return "Slew";
+  case Fault::Accel: return "Accel";
+  case Fault::Join: return "Join";
+  case Fault::Accuracy: return "Accuracy";
+  case Fault::Late: return "Late";
+  case Fault::Shape: return "Shape";
+  }
+  return "Unknown";
+}
+
+LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int e) {
+  LaneConfig c;
+  c.eye = e ? Eye::R : Eye::L;
+  c.model = calibration.eyes[e];
+  c.geometry = calibration.geometry;
+  const int p = profile == Profile::Lifted ? 1 : 0;
+  c.limits = calibration.limits[p][e];
+  c.plant[0] = calibration.plants[p][e][0];
+  c.plant[1] = calibration.plants[p][e][1];
+  c.blend_periods = calibration.blendPeriods;
+  return c;
+}
 
 struct Stream::Inbox {
   std::mutex mtx;
@@ -146,6 +255,10 @@ struct Stream::Planner {
     Point16 p0;
     std::vector<Segment> segments;
     bool head;
+    uint64_t mirrorFrom;
+    std::vector<MirrorSample> mirror;
+    // The head this packet continues.
+    uint64_t replacement = 0;
   };
 
   struct RefEntry {
@@ -159,13 +272,18 @@ struct Stream::Planner {
     uint64_t tStart;
     Point16 p0;
     std::vector<Segment> segments;
+    std::vector<MirrorSample> mirror;
   };
 
   struct LaneCtl {
     std::unique_ptr<Lane> lane;
     std::unique_ptr<Lane> snapshot;
     Program program;
+    // The program last applied, kept when a new one is refused.
+    Program applied;
+    bool requested = false;
     std::optional<Reference> prepared;
+    Fault preparedFault = Fault::None;
     std::vector<Track> retracks;
     std::optional<Prefix> prefix;
     std::deque<Outgoing> outbox;
@@ -175,11 +293,26 @@ struct Stream::Planner {
     bool replan = false, reapply = false, recalibrate = false;
     bool resync = true;
     int64_t resyncSinceNs = 0;
-    std::optional<Point16> rest; // exact pose the controller holds
-    Point16 estimate;
+    // The pose the controller holds, from its ACK or STATE.
+    std::optional<Point16> rest;
     uint32_t playing = 0, tail = 0, free = L::LANE_SEGMENTS;
     bool braking = false;
     uint32_t refusals = 0;
+    // A controller brake from `t0` whose rest pose a STATE asked for after
+    // `reportedNs` gives; `hold` when the lane stopped where it was.
+    struct Brake {
+      uint64_t t0;
+      bool hold;
+      int64_t reportedNs;
+    };
+    std::optional<Brake> brake;
+    // Braked to rest on a planner fault until `retryAtNs`.
+    bool faulted = false;
+    int64_t retryAtNs = 0, retriedAtNs = 0, backoffNs = RETRY_FIRST_NS;
+    // Packets continuing a head the controller refused for a retry are
+    // refused with it.
+    uint64_t replacement = 0;
+    std::optional<uint64_t> retried;
   };
 
   struct Trigger {
@@ -197,6 +330,8 @@ struct Stream::Planner {
     uint64_t update[2] = {0, 0};
     std::string calibrationId;
     uint32_t lagUs = 0;
+    Profile profile = Profile::Baseline;
+    Vec2 lag[2];
   };
 
   struct TrackEntry {
@@ -210,7 +345,7 @@ struct Stream::Planner {
   std::map<uint32_t, TrackEntry> tracks;
 
   std::unique_ptr<Tour> tour;
-  bool touring = false, repeat = false;
+  bool touring = false, repeat = false, visitsRequested = false;
   std::vector<VisitRequest> visitTable;
   uint64_t visitGen = 0;
   size_t rotation = 0;
@@ -222,14 +357,17 @@ struct Stream::Planner {
   std::map<uint32_t, Trigger> fired;
   uint64_t nextKey = 1;
 
+  Profile profile = Profile::Baseline;
+  int64_t grantedNs = 0;
   uint32_t leadUs;
   double planCostUs = 0;
-  bool started = false, halting = false, enabled = false, sawDisabled = false;
+  PlanningMetrics planning;
+  double planningSumUs = 0;
+  bool started = false, halting = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
   std::optional<Packet::State> state;
   bool hostStale = false;
-  Fault planFault[3] = {Fault::None, Fault::None, Fault::None};
 
   explicit Planner(Stream &stream) : s(stream), leadUs(stream.options_.leadUs) {
     for (int e = 0; e < 2; e++)
@@ -239,17 +377,29 @@ struct Stream::Planner {
 
   // ---- configuration --------------------------------------------------------
 
-  LaneConfig config(int e) const {
-    LaneConfig c;
-    c.eye = e ? Eye::R : Eye::L;
-    c.model = calibration.eyes[e];
-    c.geometry = calibration.geometry;
-    c.limits = calibration.limits;
-    return c;
-  }
+  LaneConfig config(int e) const { return laneConfig(calibration, profile, e); }
 
   void rebuildTour() {
-    tour = std::make_unique<Tour>(*lanes[0].lane, *lanes[1].lane, calibration.lagUs);
+    Lane &left = *lanes[0].lane, &right = *lanes[1].lane;
+    tour = calibration.lagUs ? std::make_unique<Tour>(left, right, calibration.lagUs)
+                             : std::make_unique<Tour>(left, right);
+  }
+
+  // Mirror behind command on a constant-velocity path, per d axis.
+  Vec2 lagOf(int e) const {
+    const double extra = calibration.lagUs;
+    return lanes[e].lane->lag() + Vec2{extra, extra};
+  }
+
+  // Mirror time from which a command written from command time t changes
+  // the mirror: t plus this.
+  uint64_t mirrorLead(int e) const {
+    const Lane &lane = *lanes[e].lane;
+    return lane.earliest() - lane.tail().t_us + calibration.lagUs;
+  }
+
+  Vec2 intendedMirror(int e, double tMirror) {
+    return lanes[e].lane->mirror(tMirror - calibration.lagUs);
   }
 
   double now() const { return s.clock_.toController(hostNow()); }
@@ -281,21 +431,11 @@ struct Stream::Planner {
   }
 
   Track track(uint32_t id, const TrackEntry &entry) const {
-    Track t;
-    t.id = id;
-    t.direction = entry.input.direction;
-    t.velocity = entry.input.velocity;
-    t.distance_mm = entry.input.distanceMm;
-    const double at = s.clock_.toController(entry.input.atNs) - calibration.lagUs;
-    t.t_ref_us = uint64_t(std::max(0.0, at));
-    t.max_age_us = entry.input.maxAgeUs;
-    return t;
+    return trackFrom(id, entry.input, s.clock_, calibration.lagUs);
   }
 
   uint64_t anchorUs(int64_t hostNs) const {
-    if (!hostNs)
-      return 0;
-    return uint64_t(std::max(0.0, s.clock_.toController(hostNs) - calibration.lagUs));
+    return anchorFrom(hostNs, s.clock_, calibration.lagUs);
   }
 
   Reference referenceOf(const Program &p) const {
@@ -316,8 +456,10 @@ struct Stream::Planner {
     for (int e = 0; e < 2; e++)
       if (!(keep & (1 << e)))
         lanes[e].program = {};
-    for (auto &l : lanes)
+    for (auto &l : lanes) {
+      clearFault(l);
       l.replan = l.reapply = true;
+    }
   }
 
   void setPrograms(uint8_t eyes, const Program (&programs)[2]) {
@@ -326,15 +468,37 @@ struct Stream::Planner {
       if (!(eyes & (1 << e)))
         continue;
       lanes[e].program = programs[e];
+      lanes[e].requested = true;
       lanes[e].retracks.clear();
+      clearFault(lanes[e]);
       lanes[e].replan = lanes[e].reapply = true;
     }
   }
 
   void setCalibration(CalibrationInput c) {
     calibration = std::move(c);
-    for (auto &l : lanes)
+    for (auto &l : lanes) {
+      clearFault(l);
       l.recalibrate = l.replan = l.reapply = true;
+    }
+  }
+
+  void setProfile(Profile p) {
+    if (p == profile)
+      return;
+    profile = p;
+    {
+      std::scoped_lock lk(s.configMtx_);
+      s.profile_ = p;
+    }
+    {
+      std::scoped_lock lk(s.metricsMtx_);
+      s.metrics_.profile = p;
+    }
+    for (auto &l : lanes) {
+      clearFault(l);
+      l.recalibrate = l.replan = l.reapply = true;
+    }
   }
 
   void setTrack(uint32_t id, const TrackInput &input, uint64_t update) {
@@ -360,6 +524,7 @@ struct Stream::Planner {
 
   void setVisits(std::vector<VisitRequest> list, bool repeatTour) {
     visitTable = std::move(list);
+    visitsRequested = true;
     visitGen++;
     rotation = 0;
     repeat = repeatTour;
@@ -367,6 +532,7 @@ struct Stream::Planner {
     for (auto &l : lanes) {
       l.program = {};
       l.retracks.clear();
+      clearFault(l);
       l.replan = l.reapply = true;
     }
   }
@@ -377,8 +543,7 @@ struct Stream::Planner {
     t.cameras = r.cameras;
     t.pulseUs = r.pulseUs;
     t.requestId = requestId;
-    t.calibrationId = calibration.id;
-    t.lagUs = calibration.lagUs;
+    stamp(t);
     const double n = now();
     const uint8_t eyes = eyesOf(r.cameras);
     if (r.atNs) {
@@ -401,9 +566,47 @@ struct Stream::Planner {
     for (int e = 0; e < 2; e++)
       if (eyes & (1 << e)) {
         lanes[e].lane->expose(command);
-        lanes[e].replan = true;
+        if (violates(e, command))
+          lanes[e].replan = true;
       }
     insertTrigger(std::move(t));
+  }
+
+  // Whether motion already planned breaks a new exposure window: a tracked
+  // aim takes the window's track rule, and on an ideal plant the planned
+  // segments may stray from the path by more than the exposed tolerance.
+  bool violates(int e, const Window &w) {
+    LaneCtl &l = lanes[e];
+    if (touring || l.program.aim.track)
+      return true;
+    Lane &lane = *l.lane;
+    if (lane.modelled())
+      return false;
+    const uint64_t planned = std::min(w.close_us, lane.tail().t_us);
+    const double tolerance = lane.config().tolerance.exposed_d;
+    const auto &history = lane.history();
+    auto g = history.begin();
+    for (uint64_t t = w.open_us; t < planned; t += WINDOW_STEP_US) {
+      while (g != history.end() && g->t_us + g->segment.duration_us <= t)
+        ++g;
+      if (g == history.end())
+        break;
+      if (g->t_us > t)
+        continue;
+      const Sample q = evaluate(g->p0, g->segment, float(t - g->t_us));
+      const Vec2 path = lane.at(double(t));
+      if (std::max(std::fabs(q.x - path.x), std::fabs(q.y - path.y)) > tolerance)
+        return true;
+    }
+    return false;
+  }
+
+  void stamp(Trigger &t) const {
+    t.calibrationId = calibration.id;
+    t.lagUs = calibration.lagUs;
+    t.profile = profile;
+    for (int e = 0; e < 2; e++)
+      t.lag[e] = lagOf(e);
   }
 
   void insertTrigger(Trigger t) {
@@ -419,12 +622,95 @@ struct Stream::Planner {
     for (auto &l : lanes) {
       l.program = {};
       l.retracks.clear();
+      clearFault(l);
       l.replan = l.reapply = false;
     }
     sendHalt();
   }
 
   // ---- controller events ----------------------------------------------------
+
+  // Ends the sent path with the brake the controller ran from `t0`, landing
+  // on `rest` from its ACK or STATE, and the intended mirror path with it.
+  void endWithBrake(int e, uint64_t t0, Point16 rest, bool hold) {
+    const Vec2 lag = lagOf(e);
+    std::scoped_lock lk(s.ringMtx_);
+    auto &ring = s.ring_[e];
+    if (ring.empty() || t0 < ring.front().tUs)
+      return;
+    while (ring.size() > 1 && ring.back().tUs >= t0)
+      ring.pop_back();
+    SentSegment &last = ring.back();
+    const uint64_t end = last.tUs + last.segment.duration_us;
+    const uint32_t seq = last.seq;
+    Vec2 p, v;
+    Point16 p0;
+    if (t0 < end) {
+      const Sample q = evaluate(last.p0, last.segment, float(t0 - last.tUs));
+      p = {q.x, q.y};
+      v = {q.vx, q.vy};
+      if (t0 > last.tUs) {
+        last.segment = head(last.p0, last.segment, uint16_t(t0 - last.tUs));
+        p0 = last.segment.p3();
+      } else {
+        p0 = last.p0;
+        ring.pop_back();
+      }
+    } else {
+      const Segment &g = last.segment;
+      p0 = g.p3();
+      p = {double(p0.x), double(p0.y)};
+      if (t0 - end <= L::TICK_US)
+        v = {3.0 * (g.p3x - g.p2x) / g.duration_us, 3.0 * (g.p3y - g.p2y) / g.duration_us};
+    }
+    if (hold)
+      v = {0, 0};
+    const bool lifted = profile == Profile::Lifted;
+    const double pk[2] = {p.x, p.y}, vk[2] = {v.x, v.y}, rk[2] = {double(rest.x), double(rest.y)};
+    BrakeAxis axes[2];
+    for (int k = 0; k < 2; k++) {
+      double T = 0;
+      if (lifted) {
+        const Mirror::Plant &plant = calibration.plants[size_t(Profile::Lifted)][e][k];
+        const double zeta = 0.5 / plant.q;
+        if (vk[k] != 0 && plant.resonance_hz > 0 && zeta < 1)
+          T = 0.5 / (plant.resonance_hz * 1e-6 * std::sqrt(1 - zeta * zeta));
+      } else if (vk[k] * (rk[k] - pk[k]) > 0) {
+        T = 2 * (rk[k] - pk[k]) / vk[k];
+      }
+      axes[k] = {pk[k], vk[k], rk[k], std::round(T), !lifted};
+    }
+    std::vector<double> bounds;
+    for (const BrakeAxis &a : axes)
+      for (double b = 0; b < a.T;) {
+        b = std::min(a.T, b + UINT16_MAX);
+        bounds.push_back(b);
+      }
+    std::sort(bounds.begin(), bounds.end());
+    bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
+    if (bounds.empty())
+      bounds.push_back(1);
+    double from = 0;
+    for (double to : bounds) {
+      Segment g = hermite(axes, from, to);
+      if (to == bounds.back()) {
+        g.p3x = rest.x;
+        g.p3y = rest.y;
+      }
+      ring.push_back({seq, t0 + uint64_t(from), p0, g});
+      p0 = g.p3();
+      from = to;
+    }
+    auto &mirror = s.mirror_[e];
+    const uint64_t changes = t0 + uint64_t(std::max(0.0, std::min(lag.x, lag.y)));
+    while (!mirror.empty() && mirror.back().tUs >= changes)
+      mirror.pop_back();
+    const uint64_t settled = t0 + uint64_t(from + std::max(0.0, std::max(lag.x, lag.y)));
+    for (const MirrorSample &m : sampleMirror(changes, settled + MIRROR_STEP_US, [&](double t) {
+           return Vec2{commandAt(ring, t - lag.x).x, commandAt(ring, t - lag.y).y};
+         }))
+      mirror.push_back(m);
+  }
 
   void sendHalt() {
     halting = true;
@@ -463,48 +749,16 @@ struct Stream::Planner {
       l.snapshot.reset();
       l.prefix.reset();
       l.tail = r.ack.tail_seq[e];
-      l.rest = haltPose(r.ack, e);
-      if (!l.rest)
-        l.estimate = estimateAt(e, double(r.ack.now));
+      l.rest = Point16{r.ack.x[e], r.ack.y[e]};
+      l.brake.reset();
+      endWithBrake(e, r.ack.now, *l.rest, false);
       l.resync = true;
       l.resyncSinceNs = received;
     }
     stateWanted = true;
   }
 
-  Point16 estimateAt(int e, double t) {
-    std::scoped_lock lk(s.ringMtx_);
-    const auto &ring = s.ring_[e];
-    if (ring.empty())
-      return lanes[e].lane->tail().p;
-    const SentSegment &last = ring.back();
-    if (t >= double(last.tUs) + last.segment.duration_us) {
-      const Segment &g = last.segment;
-      return brakeRest({double(g.p3x), double(g.p3y)},
-                       {3.0 * (g.p3x - g.p2x) / g.duration_us,
-                        3.0 * (g.p3y - g.p2y) / g.duration_us});
-    }
-    for (auto it = ring.rbegin(); it != ring.rend(); ++it)
-      if (double(it->tUs) <= t) {
-        const Sample q = evaluate(it->p0, it->segment, float(t - double(it->tUs)));
-        return brakeRest({q.x, q.y}, {q.vx, q.vy});
-      }
-    return ring.front().p0;
-  }
-
-  Point16 underrunRest(int e, uint32_t seq) {
-    std::scoped_lock lk(s.ringMtx_);
-    for (auto it = s.ring_[e].rbegin(); it != s.ring_[e].rend(); ++it)
-      if (it->seq == seq) {
-        const Segment &g = it->segment;
-        return brakeRest({double(g.p3x), double(g.p3y)},
-                         {3.0 * (g.p3x - g.p2x) / g.duration_us,
-                          3.0 * (g.p3y - g.p2y) / g.duration_us});
-      }
-    return lanes[e].lane->tail().p;
-  }
-
-  void markResync(int e, const std::string &why, std::optional<Point16> estimate = {}) {
+  void markResync(int e, const std::string &why) {
     LaneCtl &l = lanes[e];
     if (!l.resync)
       VERBOSE("Motion lane %d resync: %s", e, why.c_str());
@@ -514,16 +768,17 @@ struct Stream::Planner {
     l.snapshot.reset();
     l.prefix.reset();
     l.rest.reset();
-    l.estimate = estimate ? *estimate : estimateAt(e, now());
     stateWanted = true;
   }
 
-  void onState(const Packet::State &st, int64_t received, bool pushed) {
+  // `asked`: when the STATE was requested, or received for a push. A STATE
+  // asked for before the latest relayed grant does not override it.
+  void onState(const Packet::State &st, int64_t asked, int64_t received, bool pushed) {
     state = st;
     lastStateNs = received;
     enabled = st.enabled != 0;
-    if (!enabled)
-      sawDisabled = true;
+    if (enabled && st.profile <= uint8_t(Profile::Lifted) && asked >= grantedNs)
+      setProfile(Profile(st.profile));
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       l.playing = st.lanes[e].playing_seq;
@@ -532,10 +787,14 @@ struct Stream::Planner {
         l.tail = st.lanes[e].tail_seq;
         l.free = st.lanes[e].free;
       }
-      if (const auto pose = tailPose(st.lanes[e]); pose && !l.inFlight)
-        l.rest = pose;
+      if (!l.inFlight)
+        l.rest = Point16{st.lanes[e].x, st.lanes[e].y};
+      if (l.brake && l.rest && !l.braking && asked > l.brake->reportedNs) {
+        endWithBrake(e, l.brake->t0, *l.rest, l.brake->hold);
+        l.brake.reset();
+      }
       if (!enabled && !l.resync)
-        markResync(e, "controller disabled", Point16{});
+        markResync(e, "controller disabled");
     }
     {
       std::scoped_lock lk(s.metricsMtx_);
@@ -544,6 +803,8 @@ struct Stream::Planner {
       m.maxLoopGapUs = std::max(m.maxLoopGapUs, st.max_loop_gap_us);
       m.tickJitterUs = std::max(m.tickJitterUs, st.tick_jitter_us);
       m.maxLateWriteUs = std::max(m.maxLateWriteUs, st.max_late_write_us);
+      for (int e = 0; e < 2; e++)
+        m.envelopePeak[e] = std::max(m.envelopePeak[e], st.envelope_peak[e]);
     }
     if (pushed)
       fault("disarm", -1, "controller disarmed itself", st.disarm);
@@ -571,7 +832,7 @@ struct Stream::Planner {
                          Packet::State st;
                          std::memcpy(&st, r.payload.data(), sizeof st);
                          p.s.clock_.add(host, received, st.now);
-                         p.onState(st, received, false);
+                         p.onState(st, host, received, false);
                        });
                      });
   }
@@ -591,23 +852,29 @@ struct Stream::Planner {
     switch (K(f.kind)) {
     case K::Underrun:
       count(&Metrics::underruns);
-      if (rec.lane >= 0)
-        markResync(rec.lane, "underrun", underrunRest(rec.lane, f.seq));
+      if (rec.lane >= 0) {
+        markResync(rec.lane, "underrun");
+        lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
+      }
       break;
     case K::LateSplice:
       if (rec.lane >= 0)
         markResync(rec.lane, "late splice");
       break;
+    case K::Guard:
+      for (int e = 0; e < 2; e++) {
+        markResync(e, rec.kind);
+        lanes[e].brake = LaneCtl::Brake{f.at, e == rec.lane, received};
+      }
+      break;
     case K::RefusedWrite:
     case K::LateTick:
-    case K::Guard:
       for (int e = 0; e < 2; e++)
         markResync(e, rec.kind);
       break;
     default:
       break;
     }
-    (void)received;
   }
 
   // ---- planning -------------------------------------------------------------
@@ -637,6 +904,7 @@ struct Stream::Planner {
         l.refs.pop_front();
     }
     retireTriggers(n);
+    retryFaulted(host);
     const bool resyncing = (lanes[0].resync && active(0)) || (lanes[1].resync && active(1));
     if (resyncing)
       restart(host);
@@ -657,7 +925,7 @@ struct Stream::Planner {
       if (!l.resync || !active(e))
         continue;
       if (lastStateNs <= l.resyncSinceNs || !state || !enabled || l.braking ||
-          l.playing != l.tail) {
+          l.playing != l.tail || !l.rest) {
         stateWanted = true;
         return;
       }
@@ -668,23 +936,13 @@ struct Stream::Planner {
       if (!l.resync || !active(e))
         continue;
       const uint64_t t0 = uint64_t(std::ceil(n)) + leadUs;
-      const bool exact = l.rest.has_value() || sawDisabled;
-      const Point16 pose = l.rest ? *l.rest : sawDisabled ? Point16{} : l.estimate;
       l.lane = std::make_unique<Lane>(config(e));
-      if (exact) {
-        l.lane->reset(pose, t0, l.tail);
-      } else {
-        const uint32_t settle = std::min<uint32_t>(s.options_.settleUs, UINT16_MAX);
-        Segment hold{uint16_t(settle), pose.x, pose.y, pose.x, pose.y, pose.x, pose.y};
-        l.prefix = Prefix{l.tail, t0, pose, {hold}};
-        l.lane->reset(pose, t0 + settle, l.tail + 1);
-      }
+      l.lane->reset(*l.rest, t0, l.tail);
       l.resync = false;
       l.recalibrate = false;
       l.refusals = 0;
       count(&Metrics::restarts);
     }
-    sawDisabled = false;
     rebuildTour();
     for (auto &l : lanes)
       l.replan = l.reapply = true;
@@ -692,33 +950,65 @@ struct Stream::Planner {
     replan();
   }
 
-  Reference prepare(const LaneCtl &l, Fault &f) const {
+  // The program's reference with its minimum-time turns, which are
+  // computed here only when the input did not bring them for the current
+  // calibration and profile.
+  Reference prepare(int e, Fault &f) const {
+    const LaneCtl &l = lanes[e];
     Reference ref = referenceOf(l.program);
-    f = l.program.fastestPeriodUs ? l.lane->fastest(ref, *l.program.fastestPeriodUs) : Fault::None;
+    f = Fault::None;
+    if (!l.program.fastestPeriodUs)
+      return ref;
+    const auto &p = l.program.prepared;
+    if (p && p->generation == calibration.generation && p->profile == profile)
+      ref.shape = p->shape;
+    else if (l.recalibrate)
+      f = Lane(config(e)).fastest(ref, *l.program.fastestPeriodUs);
+    else
+      f = l.lane->fastest(ref, *l.program.fastestPeriodUs);
     return ref;
   }
 
   void apply(int e, uint64_t at) {
     LaneCtl &l = lanes[e];
-    Fault f = Fault::None;
-    Reference ref = l.prepared ? *l.prepared : prepare(l, f);
+    Fault f = l.preparedFault;
+    Reference ref = l.prepared ? *l.prepared : referenceOf(l.program);
     l.prepared.reset();
-    if (f != Fault::None)
-      l.lane->hold(at);
-    else
+    l.preparedFault = Fault::None;
+    if (f == Fault::None)
       f = l.program.kind == Program::Kind::Idle ? (l.lane->hold(at), Fault::None)
                                                 : l.lane->follow(ref, at);
-    if (f != Fault::None)
-      fault("plan", e, "program refused by the planner", int32_t(f));
+    if (f != Fault::None && l.requested && l.snapshot) {
+      fault("plan", e, faultName(f), int32_t(f));
+      l.program = l.applied;
+      l.lane = std::make_unique<Lane>(*l.snapshot);
+      rebuildTour();
+      l.requested = false;
+      return;
+    }
+    if (f != Fault::None) {
+      l.lane->hold(at);
+      planFailed(e, f);
+    }
+    l.applied = l.program;
+    l.requested = false;
     l.refs.push_back({at, ref, updateOf(l.program.aim)});
   }
 
   void recalibrate(int e, uint64_t at) {
     LaneCtl &l = lanes[e];
+    l.requested = false;
     l.lane->hold(at);
-    l.lane->extend(l.lane->landing(double(at)) + 1000);
+    const uint64_t lead = mirrorLead(e);
+    l.lane->extend(l.lane->landing(double(l.lane->earliest())) + REST_US);
     Replacement braked = l.lane->take();
     const Tail tail = l.lane->tail();
+    uint64_t end = braked.t_start_us;
+    for (const Segment &g : braked.segments)
+      end += g.duration_us;
+    std::vector<MirrorSample> mirror =
+        sampleMirror(braked.t_start_us + lead, end + lead,
+                     [&](double t) { return intendedMirror(e, t); });
     auto fresh = std::make_unique<Lane>(config(e));
     fresh->reset(tail.p, tail.t_us, tail.next_seq);
     l.lane = std::move(fresh);
@@ -726,9 +1016,10 @@ struct Stream::Planner {
       if (l.prefix) {
         l.prefix->segments.insert(l.prefix->segments.end(), braked.segments.begin(),
                                   braked.segments.end());
+        l.prefix->mirror.insert(l.prefix->mirror.end(), mirror.begin(), mirror.end());
       } else {
         l.prefix = Prefix{braked.first_seq, braked.t_start_us, braked.p0,
-                          std::move(braked.segments)};
+                          std::move(braked.segments), std::move(mirror)};
       }
     }
     l.recalibrate = false;
@@ -752,7 +1043,9 @@ struct Stream::Planner {
     return out;
   }
 
-  void restartTour(uint64_t at) {
+  // Drops visit triggers opening on the path replanned from `at`; returns
+  // the visit index of the last kept trigger of the current tour.
+  std::optional<size_t> dropVisitTriggers(uint64_t at) {
     const uint64_t cut = at + calibration.lagUs;
     std::optional<size_t> last;
     std::vector<Trigger> kept;
@@ -765,25 +1058,41 @@ struct Stream::Planner {
       kept.push_back(std::move(t));
     }
     triggerPlan = std::move(kept);
+    return last;
+  }
+
+  void restartTour(uint64_t at) {
+    const std::optional<size_t> last = dropVisitTriggers(at);
     if (last && !visitTable.empty())
       rotation = repeat ? (*last + 1) % visitTable.size() : *last + 1;
     for (int e = 0; e < 2; e++)
       for (const Track &t : lanes[e].retracks)
         lanes[e].lane->retrack(t, at);
     const Fault f = tour->start(rotatedVisits(), repeat, at);
-    if (f != Fault::None)
-      fault("plan", -1, "visits refused by the planner", int32_t(f));
+    if (f != Fault::None && visitsRequested) {
+      fault("plan", -1, faultName(f), int32_t(f));
+      touring = false;
+      visitTable.clear();
+      for (LaneCtl &l : lanes) {
+        l.program = l.applied = {};
+        l.lane->hold(at);
+      }
+    } else {
+      planFailed(-1, f);
+    }
+    visitsRequested = false;
   }
 
   void replan() {
-    for (LaneCtl &l : lanes)
-      if (l.replan && l.reapply && !touring && !l.recalibrate && l.program.fastestPeriodUs) {
-        Fault f;
-        Reference ref = prepare(l, f);
-        if (f == Fault::None)
-          l.prepared = ref;
-      }
-    const double n = now();
+    const int64_t prepareStart = hostNow();
+    for (int e = 0; e < 2; e++) {
+      LaneCtl &l = lanes[e];
+      if (l.replan && l.reapply && !touring && l.program.fastestPeriodUs)
+        l.prepared = prepare(e, l.preparedFault);
+    }
+    const double prepareUs = elapsedUs(prepareStart);
+    const int64_t stamped = hostNow();
+    const double n = s.clock_.toController(stamped);
     const uint32_t lead = leadUs + uint32_t(planCostUs);
     bool affected[2] = {lanes[0].replan || touring, lanes[1].replan || touring};
     uint64_t at[2] = {0, 0};
@@ -806,6 +1115,9 @@ struct Stream::Planner {
     if (touring) {
       restartTour(std::max(at[0], at[1]));
     } else {
+      if (affected[0] || affected[1])
+        dropVisitTriggers(affected[0] && affected[1] ? std::min(at[0], at[1])
+                                                     : at[affected[0] ? 0 : 1]);
       for (int e = 0; e < 2; e++) {
         if (!affected[e])
           continue;
@@ -827,31 +1139,68 @@ struct Stream::Planner {
       if (affected[e])
         enqueue(e, l.lane->take(), true);
     }
-    planCostUs = std::max(now() - n, planCostUs * 0.75);
+    flush();
+    const double cost = elapsedUs(stamped);
+    planCostUs = std::max(cost, planCostUs * 0.75);
+    planning.count++;
+    planning.lastUs = cost;
+    planning.maxUs = std::max(planning.maxUs, cost);
+    planningSumUs += cost;
+    planning.meanUs = planningSumUs / double(planning.count);
+    planning.prepareMaxUs = std::max(planning.prepareMaxUs, prepareUs);
+    planning.leadUs = leadUs + planCostUs;
     count(&Metrics::replans);
   }
 
   void extend(double n, std::optional<uint64_t> until = {}) {
     if (touring) {
-      const Fault f = tour->extend(until.value_or(uint64_t(n) + s.options_.trackedDepthUs));
-      noteFault(-1, f);
+      if (lanes[0].faulted || lanes[1].faulted)
+        return;
+      planFailed(-1, tour->extend(until.value_or(uint64_t(n) + s.options_.trackedDepthUs)));
       for (const Exposure &x : tour->take())
         planExposure(x);
       return;
     }
     for (int e = 0; e < 2; e++) {
       Lane &lane = *lanes[e].lane;
-      if (lanes[e].resync || (!active(e) && !lane.tail().join.moving()))
+      if (lanes[e].resync || lanes[e].faulted || (!active(e) && !lane.tail().join.moving()))
         continue;
-      noteFault(e, lane.extend(until.value_or(uint64_t(n) + depth(e))));
+      planFailed(e, lane.extend(until.value_or(uint64_t(n) + depth(e))));
     }
   }
 
-  void noteFault(int e, Fault f) {
-    Fault &last = planFault[e + 1];
-    if (f != Fault::None && f != last)
-      fault("plan", e, "the planner braked a lane", int32_t(f));
-    last = f;
+  // Reports a planner fault on lane `e` (-1: both, touring) and holds the
+  // lane until its retry.
+  void planFailed(int e, Fault f) {
+    if (f == Fault::None)
+      return;
+    fault("plan", e, faultName(f), int32_t(f));
+    const int64_t host = hostNow();
+    for (int k = 0; k < 2; k++)
+      if (e < 0 || k == e) {
+        LaneCtl &l = lanes[k];
+        l.faulted = true;
+        l.retryAtNs = host + l.backoffNs;
+        l.backoffNs = std::min(l.backoffNs * 2, RETRY_MAX_NS);
+      }
+  }
+
+  void retryFaulted(int64_t host) {
+    for (LaneCtl &l : lanes) {
+      if (l.faulted && host >= l.retryAtNs) {
+        l.faulted = false;
+        l.retriedAtNs = host;
+        l.replan = l.reapply = true;
+      } else if (!l.faulted && l.backoffNs > RETRY_FIRST_NS &&
+                 host - l.retriedAtNs > RETRY_CLEAN_NS) {
+        l.backoffNs = RETRY_FIRST_NS;
+      }
+    }
+  }
+
+  static void clearFault(LaneCtl &l) {
+    l.faulted = false;
+    l.backoffNs = RETRY_FIRST_NS;
   }
 
   void topUp() {
@@ -861,7 +1210,7 @@ struct Stream::Planner {
     bool due = false;
     for (int e = 0; e < 2; e++) {
       const LaneCtl &l = lanes[e];
-      if (l.resync || (!active(e) && !l.lane->tail().join.moving()))
+      if (l.resync || l.faulted || (!active(e) && !l.lane->tail().join.moving()))
         continue;
       const double refill = depth(e) / 4.0;
       if (double(l.lane->tail().t_us) < n + depth(e) - refill)
@@ -877,11 +1226,13 @@ struct Stream::Planner {
 
   void enqueue(int e, Replacement r, bool head) {
     LaneCtl &l = lanes[e];
+    std::vector<MirrorSample> mirror;
     if (l.prefix) {
       Prefix prefix = std::move(*l.prefix);
       l.prefix.reset();
       prefix.segments.insert(prefix.segments.end(), r.segments.begin(), r.segments.end());
       r = {prefix.firstSeq, prefix.tStart, prefix.p0, std::move(prefix.segments)};
+      mirror = std::move(prefix.mirror);
       head = true;
     }
     if (r.segments.empty()) {
@@ -889,16 +1240,34 @@ struct Stream::Planner {
         l.snapshot.reset();
       return;
     }
+    const uint64_t lead = mirrorLead(e);
+    uint64_t end = r.t_start_us;
+    for (const Segment &g : r.segments)
+      end += g.duration_us;
+    const uint64_t from =
+        mirror.empty() ? r.t_start_us + lead : mirror.back().tUs + MIRROR_STEP_US;
+    for (const MirrorSample &m :
+         sampleMirror(from, end + lead, [&](double t) { return intendedMirror(e, t); }))
+      mirror.push_back(m);
+    auto sample = mirror.begin();
     uint32_t seq = r.first_seq;
     uint64_t t = r.t_start_us;
     Point16 p0 = r.p0;
     for (size_t i = 0; i < r.segments.size(); i += L::SEGMENTS_PER_PACKET) {
-      const size_t end = std::min(r.segments.size(), i + L::SEGMENTS_PER_PACKET);
-      Outgoing out{seq, t, p0, {r.segments.begin() + i, r.segments.begin() + end}, head && i == 0};
+      const size_t last = std::min(r.segments.size(), i + L::SEGMENTS_PER_PACKET);
+      if (head && i == 0)
+        l.replacement++;
+      Outgoing out{seq, t, p0, {r.segments.begin() + i, r.segments.begin() + last},
+                   head && i == 0, t + lead, {}, l.replacement};
+      if (i == 0 && sample != mirror.end())
+        out.mirrorFrom = std::min(out.mirrorFrom, sample->tUs);
       for (const Segment &g : out.segments) {
         t += g.duration_us;
         p0 = g.p3();
       }
+      const bool final = last == r.segments.size();
+      while (sample != mirror.end() && (final || sample->tUs < t + lead))
+        out.mirror.push_back(*sample++);
       seq += uint32_t(out.segments.size());
       l.outbox.push_back(std::move(out));
     }
@@ -967,7 +1336,7 @@ struct Stream::Planner {
       }
       return;
     }
-    if (l.resync)
+    if (l.resync || out.replacement == l.retried)
       return;
     const Controller::Response &res = r.response;
     if (res.failure != Failure::Rejected) {
@@ -977,6 +1346,7 @@ struct Stream::Planner {
     if (out.head && res.status == Status::Late && l.snapshot && leadUs < MAX_LEAD_US) {
       l.lane = std::move(l.snapshot);
       l.outbox.clear();
+      l.retried = out.replacement;
       rebuildTour();
       leadUs = std::min(leadUs * 2, MAX_LEAD_US);
       count(&Metrics::lateRetries);
@@ -996,7 +1366,7 @@ struct Stream::Planner {
   void record(int e, const Outgoing &out) {
     std::scoped_lock lk(s.ringMtx_);
     auto &ring = s.ring_[e];
-    while (!ring.empty() && ring.back().seq >= out.firstSeq)
+    while (!ring.empty() && ring.back().tUs >= out.tStart)
       ring.pop_back();
     uint64_t t = out.tStart;
     Point16 p0 = out.p0;
@@ -1008,6 +1378,12 @@ struct Stream::Planner {
     }
     while (!ring.empty() && ring.front().tUs + RING_KEEP_US < t)
       ring.pop_front();
+    auto &mirror = s.mirror_[e];
+    while (!mirror.empty() && mirror.back().tUs >= out.mirrorFrom)
+      mirror.pop_back();
+    mirror.insert(mirror.end(), out.mirror.begin(), out.mirror.end());
+    while (!mirror.empty() && mirror.front().tUs + RING_KEEP_US < t)
+      mirror.pop_front();
   }
 
   void sampleDepth(double n) {
@@ -1023,17 +1399,27 @@ struct Stream::Planner {
           end = double(ring.back().tUs + ring.back().segment.duration_us);
       }
       m.depthUs = std::max(0.0, end - n);
-      const bool streaming = active(e) && !l.resync && end > n;
+      const bool streaming = enabled && active(e) && !l.resync && !l.faulted && end > n;
       if (streaming)
         m.minDepthUs = m.minDepthUs < 0 ? m.depthUs : std::min(m.minDepthUs, m.depthUs);
-      m.state = l.resync ? (active(e) ? "restarting" : "idle")
-                         : streaming ? "streaming" : "idle";
+      m.state = !active(e)   ? "idle"
+                : !enabled   ? "disabled"
+                : l.faulted  ? "faulted"
+                : l.resync   ? "restarting"
+                : streaming  ? "streaming"
+                             : "idle";
       m.playingSeq = l.playing;
       m.tailSeq = l.tail;
       m.free = l.free;
       m.inFlight = l.inFlight;
+      m.lagUs = lagOf(e);
     }
-    s.metrics_.streaming = active(0) || active(1);
+    if (s.planningProbed_.exchange(false))
+      planning.maxUs = planning.prepareMaxUs = 0;
+    s.metrics_.planning = planning;
+    s.metrics_.streaming =
+        s.metrics_.lanes[0].state == "streaming" ||
+        s.metrics_.lanes[1].state == "streaming";
     s.metrics_.triggersQueued = uint32_t(triggerQueue.size());
   }
 
@@ -1054,8 +1440,7 @@ struct Stream::Planner {
     t.visitId = v.id;
     t.visitIndex = x.visit_id;
     t.visitGen = visitGen;
-    t.calibrationId = calibration.id;
-    t.lagUs = calibration.lagUs;
+    stamp(t);
     const Reference ref{targetOf(v.aim), v.shape, anchorUs(v.phaseAnchorNs)};
     for (int e = 0; e < 2; e++)
       if (x.eyes & (1 << e)) {
@@ -1122,6 +1507,8 @@ struct Stream::Planner {
         items.push_back({chunk.back().openUs, chunk.back().pulseUs, chunk.back().cameras});
       }
       sendTriggers(queueBase + uint32_t(i), std::move(chunk), std::move(items));
+    } else if (i < triggerQueue.size()) {
+      sendTriggers(queueBase + uint32_t(i), {}, {});
     }
     for (uint64_t key : late)
       for (auto it = triggerPlan.begin(); it != triggerPlan.end(); ++it)
@@ -1162,6 +1549,12 @@ struct Stream::Planner {
       s.clock_.add(sent, received, r.ack.now);
       if (firstId < queueBase)
         return;
+      if (chunk.empty()) {
+        // Triggers that fired before the truncation arrived stay queued.
+        const uint32_t tail = std::max(firstId, r.ack.tail_id);
+        triggerQueue.resize(std::min<size_t>(triggerQueue.size(), tail - queueBase));
+        return;
+      }
       triggerQueue.resize(std::min<size_t>(triggerQueue.size(), firstId - queueBase));
       triggerQueue.insert(triggerQueue.end(), chunk.begin(), chunk.end());
       if (r.ack.tail_id >= triggerQueue.size())
@@ -1220,7 +1613,7 @@ struct Stream::Planner {
     rec.visitId = t.visitId;
     rec.requestId = t.requestId;
     rec.calibrationId = t.calibrationId;
-    rec.lagUs = t.lagUs;
+    rec.profile = t.profile;
     const uint8_t eyes = eyesOf(t.cameras);
     for (int e = 0; e < 2; e++) {
       if (!(eyes & (1 << e)))
@@ -1242,12 +1635,17 @@ struct Stream::Planner {
       const uint64_t close = strobe.strobe_fall ? strobe.strobe_fall
                              : x.t_release      ? x.t_release
                                                 : t.openUs + t.pulseUs;
-      const uint64_t from = open - std::min<uint64_t>(open, t.lagUs);
+      eye.lagUs = t.lag[e];
+      const uint64_t cover = uint64_t(std::ceil(std::max(0.0, peak(t.lag[e]))));
+      const uint64_t from = open - std::min(open, cover);
       {
         std::scoped_lock lk(s.ringMtx_);
         for (const SentSegment &g : s.ring_[e])
           if (g.tUs + g.segment.duration_us > from && g.tUs <= close)
             eye.segments.push_back(g);
+        for (const MirrorSample &m : s.mirror_[e])
+          if (m.tUs + MIRROR_STEP_US > open && m.tUs < close + MIRROR_STEP_US)
+            eye.mirror.push_back(m);
       }
       const double mid = (double(open) + double(close)) / 2 - t.lagUs;
       std::optional<Reference> ref;
@@ -1350,7 +1748,7 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   });
   stateSub_ = link_->onState([inbox](const Packet::State &st) {
     const int64_t received = hostNow();
-    inbox->post([st, received](Planner &p) { p.onState(st, received, true); });
+    inbox->post([st, received](Planner &p) { p.onState(st, received, received, true); });
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
     inbox->post([reason](Planner &p) {
@@ -1436,40 +1834,109 @@ void Stream::close() {
 
 void Stream::setCalibration(CalibrationInput calibration) {
   meter_->ingest("input", hostNow() / 1'000'000);
+  {
+    std::scoped_lock lk(configMtx_);
+    calibration.generation = calibration_.generation + 1;
+    calibration_ = calibration;
+  }
   post([c = std::move(calibration)](Planner &p) mutable { p.setCalibration(std::move(c)); });
+}
+
+void Stream::setProfile(Profile profile) {
+  const int64_t at = hostNow();
+  post([profile, at](Planner &p) {
+    p.grantedNs = at;
+    p.setProfile(profile);
+  });
 }
 
 uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {
   const uint64_t update = nextTrackUpdate_++;
+  {
+    std::scoped_lock lk(configMtx_);
+    tracks_[id] = track;
+  }
   post([id, track, update](Planner &p) { p.setTrack(id, track, update); });
   return update;
 }
 
 void Stream::dropTrack(uint32_t id) {
+  {
+    std::scoped_lock lk(configMtx_);
+    tracks_.erase(id);
+  }
   post([id](Planner &p) { p.tracks.erase(id); });
 }
 
-void Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
+Target Stream::resolve(const Aim &aim) const {
+  if (aim.track) {
+    std::scoped_lock lk(configMtx_);
+    if (const auto it = tracks_.find(*aim.track); it != tracks_.end())
+      return Target::tracked(trackFrom(*aim.track, it->second, clock_, calibration_.lagUs));
+  }
+  return aim.target;
+}
+
+Fault Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
+                    std::optional<Program::Prepared> *prepared) const {
+  CalibrationInput calibration;
+  Profile profile;
+  {
+    std::scoped_lock lk(configMtx_);
+    calibration = calibration_;
+    profile = profile_;
+  }
+  Lane lane(laneConfig(calibration, profile, e));
+  const uint64_t t0 =
+      clock_.valid() ? uint64_t(std::max(0.0, clock_.toController(hostNow()))) : 0;
+  lane.reset({}, t0, 0);
+  if (fastest) {
+    if (const Fault f = lane.fastest(ref, *fastest); f != Fault::None)
+      return f;
+    *prepared = Program::Prepared{calibration.generation, profile, ref.shape};
+  }
+  return lane.follow(ref, t0);
+}
+
+Fault Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
   Program programs[2];
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
     programs[e].aim = aim[e];
   }
-  scan(eyes, programs);
+  return scan(eyes, programs);
 }
 
-void Stream::scan(uint8_t eyes, const Program (&programs)[2]) {
+Fault Stream::scan(uint8_t eyes, Program (&programs)[2]) {
+  for (int e = 0; e < 2; e++) {
+    Program &p = programs[e];
+    if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
+      continue;
+    const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_, 0)};
+    if (const Fault f = check(e, ref, p.fastestPeriodUs, &p.prepared); f != Fault::None)
+      return f;
+  }
   std::array<Program, 2> copy{programs[0], programs[1]};
   post([eyes, copy](Planner &p) {
     const Program both[2] = {copy[0], copy[1]};
     p.setPrograms(eyes, both);
   });
+  return Fault::None;
 }
 
-void Stream::visits(std::vector<VisitRequest> list, bool repeat) {
+Fault Stream::visits(std::vector<VisitRequest> list, bool repeat) {
+  for (const VisitRequest &v : list)
+    for (int e = 0; e < 2; e++) {
+      if (!(v.eyes & (1 << e)) || v.shape.kind == Shape::Kind::None)
+        continue;
+      const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_, 0)};
+      if (const Fault f = check(e, ref, std::nullopt, nullptr); f != Fault::None)
+        return f;
+    }
   post([list = std::move(list), repeat](Planner &p) mutable {
     p.setVisits(std::move(list), repeat);
   });
+  return Fault::None;
 }
 
 uint64_t Stream::expose(const ExposeRequest &request) {
@@ -1481,6 +1948,43 @@ uint64_t Stream::expose(const ExposeRequest &request) {
 void Stream::halt() {
   post([](Planner &p) { p.halt(); });
 }
+
+namespace {
+
+// Catmull-Rom through the samples around `t`; the last sample holds.
+void interpolate(const std::deque<MirrorSample> &samples, double t, EyePose &pose) {
+  if (samples.empty() || t < double(samples.front().tUs))
+    return;
+  pose.mirrorValid = true;
+  if (t >= double(samples.back().tUs)) {
+    pose.mirror = samples.back().d;
+    return;
+  }
+  const auto next = std::upper_bound(
+      samples.begin(), samples.end(), t,
+      [](double v, const MirrorSample &m) { return v < double(m.tUs); });
+  const size_t i = size_t(next - samples.begin()) - 1, n = samples.size();
+  const auto adjacent = [&](size_t a) {
+    return samples[a + 1].tUs - samples[a].tUs == MIRROR_STEP_US;
+  };
+  if (!adjacent(i)) {
+    pose.mirror = samples[i].d;
+    return;
+  }
+  const Vec2 p1 = samples[i].d, p2 = samples[i + 1].d;
+  const Vec2 p0 = i > 0 && adjacent(i - 1) ? samples[i - 1].d : p1;
+  const Vec2 p3 = i + 2 < n && adjacent(i + 1) ? samples[i + 2].d : p2;
+  const double h = MIRROR_STEP_US, u = (t - double(samples[i].tUs)) / h;
+  const Vec2 m1 = (p2 - p0) * 0.5, m2 = (p3 - p1) * 0.5;
+  const double u2 = u * u, u3 = u2 * u;
+  pose.mirror = p1 * (2 * u3 - 3 * u2 + 1) + m1 * (u3 - 2 * u2 + u) + p2 * (-2 * u3 + 3 * u2) +
+                m2 * (u3 - u2);
+  pose.mirrorRate = (p1 * (6 * u2 - 6 * u) + m1 * (3 * u2 - 4 * u + 1) + p2 * (-6 * u2 + 6 * u) +
+                     m2 * (3 * u2 - 2 * u)) /
+                    h;
+}
+
+} // namespace
 
 std::optional<PoseAt> Stream::poseAt(int64_t hostNs) const {
   if (!clock_.valid())
@@ -1508,6 +2012,8 @@ std::optional<PoseAt> Stream::poseAt(int64_t hostNs) const {
     pose.d = {q.x, q.y};
     pose.rate = {q.vx, q.vy};
   }
+  for (int e = 0; e < 2; e++)
+    interpolate(mirror_[e], t, out.eyes[e]);
   return out;
 }
 
@@ -1518,9 +2024,11 @@ Metrics Stream::probe() const {
     out = metrics_;
     auto &m = const_cast<Metrics &>(metrics_);
     m.maxLoopGapUs = m.tickJitterUs = m.maxLateWriteUs = 0;
+    m.envelopePeak[0] = m.envelopePeak[1] = 0;
     for (auto &l : m.lanes)
       l.minDepthUs = -1;
   }
+  planningProbed_ = true;
   out.loop = meter_->probe(hostNow() / 1'000'000);
   out.clock = clock_.summary();
   return out;

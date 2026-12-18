@@ -211,6 +211,120 @@ EyeModel eyeModelOf(const Napi::Value &value) {
   return model;
 }
 
+::Calibration::Bounded boundedOf(const Napi::Value &value, const char *what) {
+  if (value.IsNumber()) {
+    const float v = float(number(value, what));
+    return {v, v, v};
+  }
+  const auto o = object(value, what);
+  const float v = float(number(o.Get("value"), what));
+  return {v, float(numberOr(o, "min", v)), float(numberOr(o, "max", v))};
+}
+
+::Calibration::MirrorAxis mirrorAxisOf(const Napi::Value &value) {
+  const auto o = object(value, "mirror axis");
+  return {boundedOf(o.Get("resonanceHz"), "resonanceHz"), boundedOf(o.Get("q"), "q"),
+          boundedOf(o.Get("gainRadPerVolt"), "gainRadPerVolt"),
+          boundedOf(o.Get("delayUs"), "delayUs"),
+          float(number(o.Get("tiltLimitRad"), "tiltLimitRad"))};
+}
+
+::Calibration::MirrorFilter mirrorFilterOf(const Napi::Value &value) {
+  const auto o = object(value, "mirror filter");
+  ::Calibration::MirrorFilter f{};
+  const std::string model = o.Get("model").ToString().Utf8Value();
+  if (model == "bessel5")
+    f.model = uint8_t(::Calibration::FilterModel::Bessel5);
+  else if (model != "none")
+    fail("filter model must be \"none\" or \"bessel5\"");
+  const auto setting = [](const Napi::Value &v, const char *what) {
+    const double hz = number(v, what);
+    if (hz < 0 || hz > UINT16_MAX || hz != std::floor(hz))
+      fail(std::string(what) + " must be a whole number of Hz");
+    return uint16_t(hz);
+  };
+  f.measured_hz = setting(o.Get("measuredHz"), "measuredHz");
+  const auto profiles = o.Get("profileHz");
+  if (!isPair(profiles))
+    fail("profileHz must list the baseline and lifted settings");
+  for (uint32_t p = 0; p < 2; p++)
+    f.profile_hz[p] = setting(profiles.As<Array>().Get(p), "profileHz");
+  f.corner_per_setting = float(numberOr(o, "cornerPerSetting", 0));
+  return f;
+}
+
+// One Calibration::Mirror record, field for field.
+::Calibration::Mirror mirrorRecordOf(const Napi::Value &value) {
+  const auto o = object(value, "mirror record");
+  ::Calibration::Mirror m{};
+  m.x = mirrorAxisOf(o.Get("x"));
+  m.y = mirrorAxisOf(o.Get("y"));
+  m.filter = mirrorFilterOf(o.Get("filter"));
+  m.voltage_limit = float(number(o.Get("voltageLimit"), "voltageLimit"));
+  m.slew_volts_per_ms = float(number(o.Get("slewVoltsPerMs"), "slewVoltsPerMs"));
+  if (!::Calibration::plausible(m))
+    fail("mirror record is not plausible");
+  return m;
+}
+
+// `{ records: [L, R], blendPeriods? }`, as the controller runs them: the
+// baseline filter setting, or the lifted one both mirrors share (the lower
+// record setting, capped), and in the lifted profile each record's range and
+// slew below the baseline limits.
+void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
+  namespace L = Protocol::Limits;
+  const auto o = object(value, "mirror");
+  const auto records = o.Get("records");
+  if (!isPair(records))
+    fail("mirror.records must list the L and R records");
+  ::Calibration::Mirror m[2];
+  uint16_t lifted = L::LIFTED_FILTER_HZ_MAX;
+  for (uint32_t e = 0; e < 2; e++) {
+    m[e] = mirrorRecordOf(records.As<Array>().Get(e));
+    lifted = std::min(lifted, m[e].filter.profile_hz[size_t(Profile::Lifted)]);
+  }
+  const uint16_t settings[PROFILES] = {L::BASELINE_FILTER_HZ, lifted};
+  for (int e = 0; e < 2; e++) {
+    for (int p = 0; p < PROFILES; p++) {
+      c.plants[p][e][0] = Mirror::plant(m[e], m[e].x, settings[p]);
+      c.plants[p][e][1] = Mirror::plant(m[e], m[e].y, settings[p]);
+    }
+    Limits &l = c.limits[size_t(Profile::Lifted)][e];
+    const float range = m[e].voltage_limit * L::D_PER_VOLT;
+    if (range < l.range_d)
+      l.range_d = int16_t(range);
+    const float slew = m[e].slew_volts_per_ms * L::D_PER_VOLT;
+    if (slew < l.slew_d_per_ms)
+      l.slew_d_per_ms = uint32_t(slew);
+  }
+  c.blendPeriods = numberOr(o, "blendPeriods", 0);
+  if (c.blendPeriods < 0)
+    fail("blendPeriods must not be negative");
+}
+
+Profile profileOf(const Napi::Value &value) {
+  const std::string name = value.IsString() ? value.As<String>().Utf8Value() : "";
+  if (name == "baseline")
+    return Profile::Baseline;
+  if (name == "lifted")
+    return Profile::Lifted;
+  fail("profile must be \"baseline\" or \"lifted\"");
+}
+
+const char *profileName(Profile p) { return p == Profile::Lifted ? "lifted" : "baseline"; }
+
+// A planner refusal: a JS Error whose `code` is the kernel's fault name.
+struct Refused : std::runtime_error {
+  Fault fault;
+  Refused(const char *what, Fault f)
+      : std::runtime_error(std::string(what) + " refused: " + faultName(f)), fault(f) {}
+};
+
+void refuse(const char *what, Fault f) {
+  if (f != Fault::None)
+    throw Refused(what, f);
+}
+
 Limits limitsOf(const Napi::Value &value) {
   Limits l = baselineLimits();
   if (value.IsUndefined() || value.IsNull())
@@ -284,6 +398,14 @@ Object encodeEye(Napi::Env env, const EyeExposure &e) {
     segments.Set(i, s);
   }
   o.Set("segments", segments);
+  auto mirror = Array::New(env, e.mirror.size());
+  for (uint32_t i = 0; i < e.mirror.size(); i++) {
+    auto m = point(env, e.mirror[i].d.x, e.mirror[i].d.y);
+    m.Set("tUs", big(env, e.mirror[i].tUs));
+    mirror.Set(i, m);
+  }
+  o.Set("mirror", mirror);
+  o.Set("lagUs", point(env, e.lagUs.x, e.lagUs.y));
   if (e.intended) {
     auto intended = Object::New(env);
     intended.Set("angles", point(env, e.intendedAngle.x, e.intendedAngle.y));
@@ -317,7 +439,8 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   o.Set("pulseUs", Number::New(env, r.pulseUs));
   o.Set("maxLateWriteUs", Number::New(env, r.maxLateWriteUs));
   o.Set("calibrationId", String::New(env, r.calibrationId));
-  o.Set("lagUs", Number::New(env, r.lagUs));
+  o.Set("profile", String::New(env, profileName(r.profile)));
+  o.Set("modelCheck", env.Null());
   o.Set("left", r.eyes[0].present ? Napi::Value(encodeEye(env, r.eyes[0])) : env.Null());
   o.Set("right", r.eyes[1].present ? Napi::Value(encodeEye(env, r.eyes[1])) : env.Null());
   return o;
@@ -350,6 +473,15 @@ Napi::Value encodePose(Napi::Env env, const EyePose &p) {
   o.Set("volts", point(env, dToVolts(p.d.x), dToVolts(p.d.y)));
   o.Set("rate", point(env, p.rate.x, p.rate.y));
   o.Set("held", Boolean::New(env, p.held));
+  if (p.mirrorValid) {
+    auto m = Object::New(env);
+    m.Set("d", point(env, p.mirror.x, p.mirror.y));
+    m.Set("volts", point(env, dToVolts(p.mirror.x), dToVolts(p.mirror.y)));
+    m.Set("rate", point(env, p.mirrorRate.x, p.mirrorRate.y));
+    o.Set("mirror", m);
+  } else {
+    o.Set("mirror", env.Null());
+  }
   return o;
 }
 
@@ -376,6 +508,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     lo.Set("tailSeq", Number::New(env, l.tailSeq));
     lo.Set("free", Number::New(env, l.free));
     lo.Set("inFlight", Number::New(env, l.inFlight));
+    lo.Set("lagUs", point(env, l.lagUs.x, l.lagUs.y));
     lanes.Set(e, lo);
   }
   o.Set("lanes", lanes);
@@ -395,10 +528,23 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   o.Set("streaming", Boolean::New(env, m.streaming));
   o.Set("enabled", Boolean::New(env, m.enabled));
   o.Set("hostAlive", Boolean::New(env, m.hostAlive));
+  o.Set("profile", String::New(env, profileName(m.profile)));
+  auto planning = Object::New(env);
+  planning.Set("count", Number::New(env, double(m.planning.count)));
+  planning.Set("lastUs", Number::New(env, m.planning.lastUs));
+  planning.Set("maxUs", Number::New(env, m.planning.maxUs));
+  planning.Set("meanUs", Number::New(env, m.planning.meanUs));
+  planning.Set("prepareMaxUs", Number::New(env, m.planning.prepareMaxUs));
+  planning.Set("leadUs", Number::New(env, m.planning.leadUs));
+  o.Set("planning", planning);
   auto controller = Object::New(env);
   controller.Set("maxLoopGapUs", Number::New(env, m.maxLoopGapUs));
   controller.Set("tickJitterUs", Number::New(env, m.tickJitterUs));
   controller.Set("maxLateWriteUs", Number::New(env, m.maxLateWriteUs));
+  auto envelope = Array::New(env, 2);
+  for (uint32_t e = 0; e < 2; e++)
+    envelope.Set(e, Number::New(env, m.envelopePeak[e]));
+  controller.Set("envelopePeak", envelope);
   o.Set("controller", controller);
   return o;
 }
@@ -437,6 +583,14 @@ void forward(const std::shared_ptr<Bridge> &bridge, Napi::FunctionReference Brid
 
 Isolated<Napi::FunctionReference> motionConstructor;
 
+#define REFUSED(...)                                                           \
+  catch (const Refused &r) {                                                   \
+    auto error = Napi::Error::New(env, r.what());                              \
+    error.Set("code", String::New(env, faultName(r.fault)));                  \
+    error.ThrowAsJavaScriptException();                                        \
+    return __VA_ARGS__;                                                        \
+  }
+
 } // namespace
 
 class MotionObject : public ObjectWrap<MotionObject> {
@@ -445,6 +599,7 @@ public:
     auto cls = DefineClass(env, "Motion",
                            {
                                INSTANCE_METHOD(MotionObject, setCalibration),
+                               INSTANCE_METHOD(MotionObject, setProfile),
                                INSTANCE_METHOD(MotionObject, setTrack),
                                INSTANCE_METHOD(MotionObject, dropTrack),
                                INSTANCE_METHOD(MotionObject, follow),
@@ -479,7 +634,6 @@ public:
         options.leadUs = micros(o, "leadUs", options.leadUs);
         options.trackedDepthUs = micros(o, "trackedDepthUs", options.trackedDepthUs);
         options.periodicDepthUs = micros(o, "periodicDepthUs", options.periodicDepthUs);
-        options.settleUs = micros(o, "settleUs", options.settleUs);
       }
     } catch (const std::exception &e) {
       TypeError::New(env, e.what()).ThrowAsJavaScriptException();
@@ -546,24 +700,42 @@ private:
   FN(setCalibration) {
     auto env = info.Env();
     try {
+      const auto o = object(info[0], "calibration");
       CalibrationInput c;
-      if (info[0].IsArray()) {
-        const auto models = info[0].As<Array>();
-        if (models.Length() != 2)
+      const auto models = o.Get("eyeModels");
+      if (models.IsArray()) {
+        if (models.As<Array>().Length() != 2)
           fail("eyeModels must list the L and R models");
         for (uint32_t e = 0; e < 2; e++)
-          c.eyes[e] = eyeModelOf(models.Get(e));
-      } else if (!info[0].IsUndefined() && !info[0].IsNull()) {
+          c.eyes[e] = eyeModelOf(models.As<Array>().Get(e));
+      } else if (!models.IsUndefined() && !models.IsNull()) {
         fail("eyeModels must be [left, right] or null");
       }
-      if (info[1].IsObject()) {
-        const auto g = info[1].As<Object>();
-        c.geometry = {numberOr(g, "baselineMm", 0), numberOr(g, "shiftRad", 0)};
-      }
-      c.limits = limitsOf(info[2]);
-      c.lagUs = info[3].IsUndefined() ? 0 : uint32_t(std::max(0.0, number(info[3], "lagUs")));
-      c.id = info[4].IsString() ? info[4].As<String>().Utf8Value() : "";
+      if (const auto g = o.Get("geometry"); g.IsObject())
+        c.geometry = {numberOr(g.As<Object>(), "baselineMm", 0),
+                      numberOr(g.As<Object>(), "shiftRad", 0)};
+      const Limits limits = limitsOf(o.Get("limits"));
+      for (auto &profile : c.limits)
+        profile[0] = profile[1] = limits;
+      const auto mirror = o.Get("mirror");
+      const bool modelled = !mirror.IsUndefined() && !mirror.IsNull();
+      if (modelled)
+        mirrorModelOf(mirror, c);
+      c.lagUs = micros(o, "lagUs", 0);
+      if (modelled && c.lagUs)
+        fail("lagUs applies only without a mirror model, which carries its own lag");
+      if (const auto id = o.Get("id"); id.IsString())
+        c.id = id.As<String>().Utf8Value();
       stream().setCalibration(std::move(c));
+      return env.Undefined();
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(setProfile) {
+    auto env = info.Env();
+    try {
+      stream().setProfile(profileOf(info[0]));
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())
@@ -602,9 +774,10 @@ private:
       const uint8_t eyes = eyesOf(info[0]);
       Aim aim[2];
       aimsOf(eyes, info[1], aim);
-      stream().follow(eyes, aim);
+      refuse("follow", stream().follow(eyes, aim));
       return env.Undefined();
     }
+    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 
@@ -638,9 +811,10 @@ private:
           fail("a scan needs an angle, direction or track center");
         programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
       }
-      stream().scan(eyes, programs);
+      refuse("scan", stream().scan(eyes, programs));
       return env.Undefined();
     }
+    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 
@@ -667,9 +841,10 @@ private:
       }
       const bool repeat =
           info[1].IsObject() && info[1].As<Object>().Get("repeat").ToBoolean().Value();
-      stream().visits(std::move(out), repeat);
+      refuse("visits", stream().visits(std::move(out), repeat));
       return env.Undefined();
     }
+    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 
