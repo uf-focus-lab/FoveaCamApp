@@ -11,6 +11,7 @@
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d } from "core/Geometry";
+import type { Pos } from "@lib/eyes";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
 export type DetectionView = { points: Point2d[] } | null;
@@ -32,6 +33,8 @@ export const calibrateDistortion = defineContract({
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
     projection: { L: null, R: null } as Record<"L" | "R", ProjectionView>,
+    /** Modelled mirror volts per eye at the last center detection. */
+    mirror: null as { left: Pos; right: Pos } | null,
     ...captureTelemetry(),
     ...recordingTelemetry(),
   },

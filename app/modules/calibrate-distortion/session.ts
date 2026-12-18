@@ -5,16 +5,20 @@
 // -------------------------------------------------------
 //
 // calibrate-distortion session — projector-alignment/homography validation.
-// Three MarkerTrackers; the center's observed angle points both mirrors (pushed
-// to the controller node per detection tick). Per-fovea projection: main
+// Three MarkerTrackers; the center's observed angle points both mirrors (one
+// motion-node follow per center detection). Per-fovea projection: main
 // computes a homography per detection and feeds the native projection pipes.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import { acquireTriple, loadMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { controllerNode, type PositionInput } from "@orchestrator/controller-node";
+import { activeController, type Controller } from "@orchestrator/controller";
+import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
+import { report } from "@orchestrator/diagnostics";
 import { findHomography } from "core/Vision";
+import type { EyePose } from "core/Motion";
 import { area, type Point2d } from "core/Geometry";
 import { type MarkerTracker } from "@orchestrator/marker-tracker";
 import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
@@ -42,7 +46,7 @@ import {
   transformPoints,
 } from "@lib/marker";
 import { createTrackerTriple, stopTriple } from "@orchestrator/marker-calibration";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import { calibrateDistortion, type ProjectionView } from "./contract";
 
 type Role = "L" | "C" | "R";
@@ -61,7 +65,10 @@ export default function calibrateDistortionSession(
     let captureHelper: CaptureHelper | null = null;
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
-    let posInput: PositionInput | null = null;
+    let lease: MotionLease | null = null;
+    let calibratedFor: Controller | null = null;
+    let disposeCalibration: (() => void) | null = null;
+    let calibrated = false;
     let centerAngle: Point2d | null = null;
 
     // Recording — the raw L/C/R sensor streams (advert-verbatim).
@@ -96,16 +103,41 @@ export default function calibrateDistortionSession(
       publishDetections();
     }
 
-    /** Push the mirror target from the center marker (origin when lost). Cadence =
-     *  the center detection tick (the only place `centerAngle` changes); the MCU
-     *  stream holds position between pushes. */
+    /** Point both mirrors along the center marker's angle (origin volts when
+     *  lost), once per center detection — the only place `centerAngle` changes.
+     *  Angles wait for the triple's motion calibration. */
     function pushTarget(): void {
-      if (!posInput || !triple) return;
-      posInput.update(
-        centerAngle
-          ? { left: triple.conv.A2V.L(centerAngle), right: triple.conv.A2V.R(centerAngle) }
-          : { left: ORIGIN, right: ORIGIN },
-      );
+      void calibrate();
+      if (!lease || !calibrated || !motionNode().connected) return;
+      try {
+        lease.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
+      } catch (error) {
+        report("calibrate-distortion", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
+      }
+      const pose = lease.poseAt(hostNowNs());
+      const volts = (eye: EyePose | null) => eye?.mirror?.volts ?? eye?.volts ?? ORIGIN;
+      s.telemetry({ mirror: pose ? { left: volts(pose.left), right: volts(pose.right) } : null });
+    }
+
+    async function calibrate(): Promise<void> {
+      const controller = activeController();
+      const t = triple;
+      if (!lease || !t || !controller || calibratedFor === controller) return;
+      disposeCalibration?.();
+      disposeCalibration = null;
+      calibratedFor = controller;
+      try {
+        const loaded = await loadMotionCalibration(t, controller, () => {
+          if (calibratedFor === controller) calibratedFor = null;
+        });
+        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
+        disposeCalibration = loaded.dispose;
+        lease.setCalibration(loaded.calibration);
+        calibrated = true;
+        pushTarget();
+      } catch (error) {
+        report("calibrate-distortion", `Mirror calibration unavailable: ${(error as Error)?.message ?? error}`);
+      }
     }
 
     // Resource-scoped activation: cleanups drain LIFO on idle; leases release LAST.
@@ -224,17 +256,18 @@ export default function calibrateDistortionSession(
       s.setState("configPath", t.configPath);
       scope.defer(() => s.setState("configPath", []));
 
-      // Controller-node position input: park at origin until the first center
-      // detection retargets the mirrors.
-      posInput = controllerNode().openPosition("calibrate-distortion", {
-        from: nodeId.detect(t.leases.C.camera.serial),
-        initial: { left: ORIGIN, right: ORIGIN },
+      // Park at origin until the first center detection retargets the mirrors.
+      lease = motionNode().acquire("calibrate-distortion", { from: nodeId.detect(t.leases.C.camera.serial) });
+      scope.defer(async () => {
+        disposeCalibration?.();
+        disposeCalibration = null;
+        calibratedFor = null;
+        calibrated = false;
+        const held = lease;
+        lease = null;
+        await held?.release();
       });
-      pushTarget();
-      scope.defer(() => {
-        void posInput?.close(); // terminate the MCU stream + disable-iff-we-enabled
-        posInput = null;
-      });
+      void calibrate();
 
       // --- capture -----------------------------------------------------------
       // Persistent capture-center pipe (C convert; one-shot read), then the idle node.
@@ -291,7 +324,7 @@ export default function calibrateDistortionSession(
       activate: (scope) => activateSession(scope),
       idle() {
         centerAngle = null;
-        s.resetTelemetry(["ready", "detection", "projection"]);
+        s.resetTelemetry(["ready", "detection", "projection", "mirror"]);
       },
       commands: {
         async setTargetId({ role, id }) {

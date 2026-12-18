@@ -13,7 +13,7 @@ import { computed, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
-import { useController, useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { formatNumber, type FormatNumberOptions } from "@lib/util";
 import { createMat } from "@lib/mat";
@@ -30,7 +30,6 @@ import Marker from "@src/graphics/Marker.vue";
 
 const app_config = await useAppConfig();
 const session = useSession(calibrateDistortion, "calibrate-distortion");
-const ctrl = useController();
 const { state, telemetry } = session;
 // Title-bar RecordButton + camera-icon Capture toggle (shared facades).
 new Recording(session, "calibrate-distortion");
@@ -78,7 +77,7 @@ function toMat(H: number[]) {
     <div class="view">
       <StreamView
         class="stream"
-        :title="[ROLE.L, formatPos(ctrl.telemetry.pos.left)].join(' | ')"
+        :title="[ROLE.L, formatPos(telemetry.mirror?.left)].join(' | ')"
         :payload="frameL"
         :theme="THEME.L"
       >
@@ -128,7 +127,7 @@ function toMat(H: number[]) {
     <div class="view">
       <StreamView
         class="stream"
-        :title="[ROLE.R, formatPos(ctrl.telemetry.pos.right)].join(' | ')"
+        :title="[ROLE.R, formatPos(telemetry.mirror?.right)].join(' | ')"
         :payload="frameR"
         :theme="THEME.R"
       >
