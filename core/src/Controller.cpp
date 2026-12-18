@@ -184,6 +184,8 @@ Napi::Object decodeState(Napi::Env env, const Packet::State &s) {
   for (uint32_t i = 0; i < Packet::LANES; i++)
     peaks.Set(i, Number::New(env, s.envelope_peak[i] / 1000.0));
   out.Set("envelopePeak", peaks);
+  out.Set("maxTickBusyUs", Number::New(env, s.max_tick_busy_us));
+  out.Set("maxTickPlaybackUs", Number::New(env, s.max_tick_playback_us));
   return out;
 }
 

@@ -21,6 +21,10 @@ bool throttle(uint64_t now);
 // rewrites the record with the new serial for `role`; the caller checked that
 // the store may be written.
 Outcome bind(const Packet::Bind &request, Packet::BindReply &reply);
+// Store::commit, except that a valid Binding record gets the firmware's
+// revision (the replaced record's plus one, else 1) and no reassignment
+// flags before it is stored.
+Outcome commit(uint8_t *record, uint16_t size);
 // The host connection ended: a new one must BIND again.
 void disconnect();
 

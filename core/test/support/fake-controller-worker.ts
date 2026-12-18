@@ -46,6 +46,7 @@ const snapshot = () =>
     storeRevision: 11,
     manifestDigest: 0xdeadbeef,
     envelopePeak: [0, 1250],
+    tickUs: [31, 12],
   });
 
 function storeReply(p: Packet): Buffer | null {

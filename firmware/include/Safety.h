@@ -34,6 +34,9 @@ bool armed();
 bool enabled();
 // Neither powering up nor disarming.
 bool settled();
+// Drivers off, no power sequence running and no trigger in flight: the only
+// state that may write the store or run a diagnostic.
+bool idle();
 Guard::Decision profile();
 Reason lastDisarm();
 

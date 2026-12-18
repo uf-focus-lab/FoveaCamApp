@@ -17,6 +17,7 @@
 #include "../../firmware/include/Board.h"
 #include "../../firmware/include/Firmware.h"
 #include "../../firmware/include/Global.h"
+#include "../../firmware/include/Safety.h"
 #include "sim.h"
 
 namespace Bench {
@@ -25,6 +26,7 @@ uint32_t passNs = 2000;
 std::vector<Write> writes;
 std::vector<PinEdge> pins;
 std::vector<Clock> clocks;
+uint64_t mediumWrites = 0;
 
 namespace {
 
@@ -118,6 +120,10 @@ void boot(uint64_t startUs) {
   Sim::onPinWrite = onPin;
   Sim::onDacWord = onWord;
   Sim::onPwm = onPwm;
+  Sim::Medium::onWrite = [] {
+    ++mediumWrites;
+    CHECK(Safety::idle());
+  };
   setup();
 }
 

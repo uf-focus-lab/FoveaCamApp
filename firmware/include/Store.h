@@ -52,7 +52,8 @@ bool find(Calibration::Subject subject, Calibration::Header &header,
   return find(T::KIND, subject, header, &payload, sizeof(T));
 }
 
-// Writes need the medium idle and the drivers off; the caller checks.
+// Writes are refused (Busy) unless Safety::idle(): a flash write stalls the
+// loop and masks the tick.
 // Stores `record` (header then payload), replacing the live record of the
 // same kind and subject.
 Outcome commit(const uint8_t *record, uint16_t size);

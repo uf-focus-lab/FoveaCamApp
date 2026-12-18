@@ -329,6 +329,7 @@ bool find(Kind kind, Calibration::Subject subject, Header &header,
 }
 
 Outcome commit(const uint8_t *record, uint16_t size) {
+  if (!Safety::idle()) return REFUSE(Busy, "Store writes need the drivers off");
   if (ignoring) return REFUSE(Storage, "Store ignored; RELOAD first");
   if (!StoreMedium::ready()) return REFUSE(Storage, "Store unavailable");
   if (size > MAX_BODY) return REFUSE(Range, "Record too large");
@@ -348,6 +349,7 @@ Outcome commit(const uint8_t *record, uint16_t size) {
 }
 
 Outcome remove(const uint8_t (&id)[Calibration::ID_BYTES]) {
+  if (!Safety::idle()) return REFUSE(Busy, "Store writes need the drivers off");
   if (ignoring) return REFUSE(Storage, "Store ignored; RELOAD first");
   bool found = false;
   for (uint8_t i = 0; i < slotCount; i++)
@@ -358,6 +360,7 @@ Outcome remove(const uint8_t (&id)[Calibration::ID_BYTES]) {
 }
 
 Outcome format() {
+  if (!Safety::idle()) return REFUSE(Busy, "Store writes need the drivers off");
   if (!StoreMedium::ready()) return REFUSE(Storage, "Store unavailable");
   const bool wasIgnoring = ignoring;
   ignoring = false;

@@ -7,11 +7,13 @@
 // Power, lease and guard on the simulated firmware, booted 1.5 s before the
 // 32-bit micros() wrap: handshake and refusals, BIAS range, ENABLE grants,
 // playback across the wrap, the lease, every disarm cause with its brake,
-// and a stalled tick.
+// a stalled tick, ENABLE that changes nothing, no store write outside the
+// idle state, and the tick busy times.
 #include <cstdio>
 
 #include "../firmware/include/Board.h"
 #include "../firmware/include/Safety.h"
+#include "../firmware/include/Store.h"
 #include "fw-sim/bench.h"
 #include "fw-sim/path.h"
 #include "fw-sim/sim.h"
@@ -88,7 +90,7 @@ void handshake() {
   CHECK(!s.enabled && s.bias == L::NEUTRAL_BIAS &&
         s.profile == uint8_t(Packet::Profile::Baseline) &&
         s.store_revision == 0 && s.manifest_digest == 0);
-  for (auto p : {Protocol::BIND, Protocol::Property(0x0D)})
+  for (auto p : {Protocol::BIND, Protocol::DIAG, Protocol::Property(0x0E)})
     CHECK(status(await(get(p))) == Status::Unknown);
   CHECK(status(await(get(Protocol::STORE))) == Status::Malformed);
   CHECK(status(await(send(Protocol::SET, Protocol::BIND, "x", 1))) ==
@@ -275,6 +277,115 @@ void crash() {
   std::puts("crash drops the rail at once, no further writes: OK");
 }
 
+// An ENABLE that changes nothing answers at once with the active profile and
+// grant, whatever profile it asks for, and is never throttled; only a
+// power-up is.
+void unchangedEnable() {
+  run(L::ENABLE_INTERVAL_US);
+  CHECK(enable(true).enabled == 1);
+  const size_t fromPin = pins.size(), fromClock = clocks.size();
+  for (uint8_t profile : {0, 1, 0}) {
+    run(100'000);
+    const uint64_t asked = now();
+    const auto reply =
+        await(set(Protocol::ENABLE, Packet::Enable{{}, 1, profile}));
+    CHECK(status(reply) == Status::Ok);
+    const auto r = as<Packet::EnableReply>(reply);
+    CHECK(r.enabled == 1 && r.profile == uint8_t(Packet::Profile::Baseline) &&
+          r.grant == uint8_t(Packet::Grant::NotRequested));
+    CHECK(now() - asked < Safety::POWER_SETTLE_US);
+  }
+  CHECK(pins.size() == fromPin && clocks.size() == fromClock);
+  enable(false);
+  const Packet::Enable off{{}, 0, 0}, on{{}, 1, 0};
+  CHECK(status(await(set(Protocol::ENABLE, off))) == Status::Ok);
+  CHECK(status(await(set(Protocol::ENABLE, on))) == Status::Throttled);
+  run(L::ENABLE_INTERVAL_US);
+  CHECK(status(await(set(Protocol::ENABLE, on))) == Status::Ok);
+  enable(false);
+  std::puts("ENABLE that changes nothing: Ok at once, no throttle, no power "
+            "sequence: OK");
+}
+
+Status format() {
+  const Packet::StoreFormat request{uint8_t(Packet::StoreOp::Format),
+                                    Packet::STORE_FORMAT_MAGIC};
+  return status(
+      await(send(Protocol::SET, Protocol::STORE, &request, sizeof request)));
+}
+
+bool busy(Outcome outcome) {
+  return outcome && outcome->code == Status::Busy;
+}
+
+// Store writes only while idle: drivers off, no power sequence, no trigger in
+// flight. Every medium write in every test checks Safety::idle() (bench.cpp).
+void storeQuiet() {
+  run(L::ENABLE_INTERVAL_US);
+  const uint64_t before = mediumWrites;
+  const uint8_t id[Calibration::ID_BYTES] = {};
+
+  const uint16_t powering = set(Protocol::ENABLE, Packet::Enable{{}, 1, 0});
+  CHECK(format() == Status::Busy);
+  CHECK(status(await(powering)) == Status::Ok);
+
+  CHECK(format() == Status::Busy);
+  CHECK(busy(Store::format()) && busy(Store::remove(id)));
+  CHECK(status(await(set(Protocol::BIND, Packet::Bind{{}, {1, 2, 3}, 1, 0}))) ==
+        Status::Busy);
+
+  const auto f = fromHeld(Path::swing(2000, 20'000), 0);
+  const uint64_t start = play(f, 40, 2500);
+  run(start + 3000 - now());
+  CHECK(lane(0).flags & Packet::LANE_MOVING);
+  const uint16_t disarming = set(Protocol::ENABLE, Packet::Enable{{}, 0, 0});
+  CHECK(format() == Status::Busy);
+  unsigned probes = 0;
+  while (!Safety::idle()) {
+    CHECK(busy(Store::format()));
+    ++probes;
+    run(50);
+  }
+  CHECK(status(await(disarming)) == Status::Ok);
+
+  const Packet::Trigger later{now() + 200'000, 1000, Packet::CAM_L};
+  CHECK(status(triggers(0, {later})) == Status::Ok);
+  CHECK(format() == Status::Busy && busy(Store::format()));
+  CHECK(status(halt()) == Status::Ok);
+
+  CHECK(mediumWrites == before);
+  run(L::STORE_COMMIT_INTERVAL_US);
+  CHECK(format() == Status::Ok && mediumWrites > before);
+  std::printf("store writes refused while powering up, enabled, braking or "
+              "parking (%u probes) and with a trigger in flight: OK\n",
+              probes);
+}
+
+void tickTimes() {
+  state();
+  run(10'000);
+  const auto idle = state();
+  CHECK(idle.max_tick_busy_us >= idle.max_tick_playback_us &&
+        idle.max_tick_busy_us < L::TICK_US);
+  enable(true);
+  const auto f = fromHeld(Path::swing(2000, 20'000), 0);
+  const uint64_t start = play(f, 40, 2500);
+  state();
+  run(start + 50'000 - now());
+  const auto playing = state();
+  CHECK(playing.max_tick_playback_us >= playing.max_late_write_us &&
+        playing.max_tick_playback_us > idle.max_tick_playback_us &&
+        playing.max_tick_busy_us >= playing.max_tick_playback_us &&
+        playing.max_tick_busy_us < L::TICK_US);
+  const auto again = state();
+  CHECK(again.max_tick_playback_us <= playing.max_tick_playback_us);
+  enable(false);
+  std::printf("tick busy %u us, playback %u us (idle %u/%u), reset on read: "
+              "OK\n",
+              playing.max_tick_busy_us, playing.max_tick_playback_us,
+              idle.max_tick_busy_us, idle.max_tick_playback_us);
+}
+
 } // namespace
 
 int main() {
@@ -288,4 +399,7 @@ int main() {
   faultDisarm();
   stalledTick();
   crash();
+  unchangedEnable();
+  storeQuiet();
+  tickTimes();
 }

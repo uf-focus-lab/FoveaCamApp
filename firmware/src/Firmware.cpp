@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #include <Arduino.h>
 #include <IntervalTimer.h>
+#include <initializer_list>
 
 #include <Protocol/Packet.h>
 #include <Protocol/Protocol.h>
@@ -18,6 +19,7 @@
 #include "Guard.h"
 #include "Irq.h"
 #include "Motion.h"
+#include "Platform.h"
 #include "Safety.h"
 #include "SerialService.h"
 #include "Store.h"
@@ -28,6 +30,9 @@ namespace L = Protocol::Limits;
 
 IntervalTimer timer;
 
+// The host's request for the bootloader.
+constexpr uint32_t UPLOAD_BAUD = 134;
+
 // Tick-owned.
 bool ticking = false;
 uint64_t nominal = 0;
@@ -35,6 +40,7 @@ uint64_t lastSample = 0;
 
 // Maxima since the last STATE read.
 volatile uint32_t maxLoopGap = 0, tickJitter = 0, maxLateWrite = 0;
+volatile uint32_t tickBusyCycles = 0, tickPlaybackCycles = 0;
 uint64_t lastLoop = 0;
 bool storeLoaded = false;
 bool connected = false;
@@ -42,6 +48,11 @@ bool connected = false;
 void raise(volatile uint32_t &counter, uint64_t value) {
   const uint32_t v = value > UINT32_MAX ? UINT32_MAX : uint32_t(value);
   if (v > counter) counter = v;
+}
+
+uint32_t microseconds(uint32_t cycles) {
+  const uint32_t per = Platform::cyclesPerUs();
+  return (cycles + per - 1) / per;
 }
 
 void handle(const Protocol::RawPacket &packet);
@@ -62,6 +73,7 @@ void setup() {
 }
 
 void Firmware::tick() {
+  const uint32_t entry = Platform::cycles();
   const uint64_t now = Global::now();
   uint64_t due = now;
   if (!ticking) {
@@ -97,8 +109,12 @@ void Firmware::tick() {
     Capture::lateWrite(uint32_t(delay > UINT32_MAX ? UINT32_MAX : delay));
     Guard::advance();
   }
+  const uint32_t playback = Platform::cycles() - entry;
+  if (playback > tickPlaybackCycles) tickPlaybackCycles = playback;
   lastSample = nominal;
   Capture::tick(nominal + L::TICK_US - TRIGGER_SPIN_MARGIN_US);
+  const uint32_t busy = Platform::cycles() - entry;
+  if (busy > tickBusyCycles) tickBusyCycles = busy;
 }
 
 void Firmware::receive(const Protocol::RawPacket &packet) { handle(packet); }
@@ -125,7 +141,12 @@ Packet::State Firmware::state(bool resetCounters) {
   s.max_loop_gap_us = maxLoopGap;
   s.tick_jitter_us = tickJitter;
   s.max_late_write_us = maxLateWrite;
-  if (resetCounters) maxLoopGap = tickJitter = maxLateWrite = 0;
+  s.max_tick_busy_us = microseconds(tickBusyCycles);
+  s.max_tick_playback_us = microseconds(tickPlaybackCycles);
+  if (resetCounters)
+    for (volatile uint32_t *counter : {&maxLoopGap, &tickJitter, &maxLateWrite,
+                                       &tickBusyCycles, &tickPlaybackCycles})
+      *counter = 0;
   for (uint8_t lane = 0; lane < Packet::LANES; lane++)
     s.envelope_peak[lane] = Guard::peak(lane, resetCounters);
   return s;
@@ -140,6 +161,7 @@ void loop() {
     storeLoaded = true;
     Store::load(Boot::watchdogResets() >= L::WATCHDOG_RESETS_SAFE);
   }
+  if (Serial.baud() == UPLOAD_BAUD) Boot::handoff();
   const bool dtr = Serial.dtr();
   if (connected && !dtr) {
     Binding::disconnect();
@@ -226,6 +248,7 @@ void handle(const Protocol::RawPacket &packet) {
     CASE(GET, Store, store);
     CASE(SET, Store, store);
     CASE(SET, Bind, set);
+    CASE(SET, Diag, set);
   case Protocol::INVALID:
     return Protocol::reject(header.sequence, Protocol::property(header.header),
                             Status::Malformed,

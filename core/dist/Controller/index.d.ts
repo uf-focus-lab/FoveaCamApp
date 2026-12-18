@@ -81,12 +81,17 @@ declare module "core/Controller" {
     maxLoopGapUs: number;
     tickJitterUs: number;
     maxLateWriteUs: number;
+    /** Packets dropped since boot. */
     txDropped: number;
     storeRevision: number;
     manifestDigest: number;
     /** Lifted profile: peak modelled envelope use per lane since the previous
      *  STATE read, 1 at the envelope; 0 in the baseline profile. */
     envelopePeak: [number, number];
+    /** Tick interrupt time since the previous STATE read: entry to exit, and
+     *  entry to the end of playback (DAC write and guard model step). */
+    maxTickBusyUs: number;
+    maxTickPlaybackUs: number;
   }
 
   export interface EnableReply {

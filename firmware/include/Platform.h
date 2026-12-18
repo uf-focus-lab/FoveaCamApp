@@ -14,7 +14,7 @@ namespace Platform {
 
 enum ResetCause : uint8_t {
   POWER = 1,    // power-on, the program button or an upload
-  WATCHDOG = 2, // the hardware watchdog expired
+  WATCHDOG = 2, // the hardware watchdog timed out
   SOFTWARE = 4, // restart()
   FAULT = 8,    // the core's fault handler restarted after a CPU fault
 };
@@ -29,5 +29,8 @@ void retain(uint32_t value);
 void watchdogStart(uint32_t timeout_ms);
 void watchdogFeed();
 [[noreturn]] void restart();
+// The CPU cycle counter, wrapping.
+uint32_t cycles();
+uint32_t cyclesPerUs();
 
 } // namespace Platform

@@ -177,7 +177,7 @@ template <typename T> bool exact(const ::Packet::Store::View &v, T &out) {
 // Writes need the drivers off and no trigger in flight: a flash write masks
 // interrupts for up to a sector erase.
 Outcome writable(bool throttled = true) {
-  if (Safety::enabled() || !Safety::settled() || Capture::pending())
+  if (!Safety::idle())
     return REFUSE(Busy, "Disable and finish the triggers to write the store");
   if (throttled &&
       !storeThrottle.allow(Global::now(), L::STORE_COMMIT_INTERVAL_US))
@@ -255,7 +255,7 @@ void commit(Protocol::Sequence seq, const ::Packet::Store::View &v) {
       request.length > sizeof staged)
     return ::Packet::Store::reject(seq, Status::Range, "Bad record length");
   if (auto failure = writable()) return refuse(seq, Protocol::Property::STORE, failure);
-  if (auto failure = Store::commit(staged, request.length))
+  if (auto failure = Binding::commit(staged, request.length))
     return refuse(seq, Protocol::Property::STORE, failure);
   storeAck(seq, StoreOp::Commit);
 }
@@ -331,4 +331,20 @@ HANDLE_SET(Bind) {
   if (auto failure = Binding::bind(payload, reply))
     return refuse(seq, PROPERTY, failure);
   acknowledge<Prototype>(seq, reply);
+}
+
+// ---- DIAG -------------------------------------------------------------------
+
+HANDLE_SET(Diag) {
+  const bool known = payload.action == uint8_t(::Packet::DiagAction::Hang) ||
+                     payload.action == uint8_t(::Packet::DiagAction::Crash);
+  if (payload.magic != ::Packet::DIAG_MAGIC || !known ||
+      payload.check != uint8_t(~payload.action))
+    return reject(seq, Status::Malformed, "Invalid diagnostic request");
+  if (!Safety::idle())
+    return reject(seq, Status::Busy, "Disable to run a diagnostic");
+  acknowledge<Prototype>(seq, payload);
+  Serial.flush();
+  if (payload.action == uint8_t(::Packet::DiagAction::Hang)) Boot::hang();
+  crash("Diagnostic crash");
 }

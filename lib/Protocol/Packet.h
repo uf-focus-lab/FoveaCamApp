@@ -104,7 +104,9 @@ END_PACKED
 static_assert(sizeof(LaneStatus) == 15);
 
 // GET answers the current state. The MCU also pushes it (SYN, seq 0) when it
-// disarms itself. Loop counters are maxima since the previous GET.
+// disarms itself. The loop counters, envelope_peak and the tick times are
+// maxima since the previous GET, which resets them; tx_dropped counts since
+// boot.
 FIXED_SIZE_PACKET(State, STATE) {
   uint8_t enabled;
   uint8_t disarm; // Disarm, the latest reason
@@ -126,13 +128,18 @@ FIXED_SIZE_PACKET(State, STATE) {
   // Lifted profile: peak modelled envelope use per lane since the previous
   // GET, in 1/1000 of the envelope; 0 in the baseline profile.
   uint16_t envelope_peak[LANES];
+  // Tick interrupt from entry to exit, and from entry to the end of playback
+  // (the DAC write and the guard's model step), before trigger edges.
+  Microseconds max_tick_busy_us;
+  Microseconds max_tick_playback_us;
 };
 END_PACKED
-static_assert(sizeof(State) == 77);
+static_assert(sizeof(State) == 85);
 
 // ---- ENABLE, BIAS, LOG_LEVEL ------------------------------------------------
 
 // SET. Enabling re-initialises the DACs. Profile is ignored when disabling.
+// An ENABLE that changes nothing answers with the active profile and grant.
 FIXED_SIZE_PACKET(Enable, ENABLE) {
   uint8_t enable;
   uint8_t profile; // Profile requested
@@ -291,13 +298,14 @@ enum class FaultKind : uint8_t {
   LateTick = 4,     // value: lateness, µs
   Guard = 5,        // guard intervention in the lifted profile
   StoreRecord = 6,  // a stored record was skipped; value: manifest index
-  TxDropped = 7,    // value: packets dropped since boot
+  TxDropped = 7,    // value: packets dropped since boot, through this burst
   LogDropped = 8,   // LOG lines over the rate limit; value: 0
 };
 constexpr uint8_t FAULT_KINDS = 9;
 
 // SYN, rate-limited. `count` coalesces repeats of the same kind and lane since
-// the previous push; the other fields describe the first of them.
+// the previous push; the other fields describe the first of them, except the
+// TxDropped value, which is the latest.
 FIXED_SIZE_PACKET(Fault, FAULT) {
   uint8_t kind; // FaultKind
   uint8_t lane; // Lane or NO_LANE
@@ -487,5 +495,24 @@ PACKED(BindReply) {
 };
 END_PACKED
 static_assert(sizeof(BindReply) == 8);
+
+// ---- DIAG -------------------------------------------------------------------
+
+// Rig diagnostics of the reset paths.
+enum class DiagAction : uint8_t {
+  Hang = 1,  // the loop stops feeding the watchdog
+  Crash = 2, // the crash handler runs: safe mode until a reconnect
+};
+constexpr uint32_t DIAG_MAGIC = 0x47414944; // "DIAG" little-endian
+
+// SET, only with the drivers off, the power sequence settled and no trigger
+// in flight. ACK echoes, then the action runs.
+FIXED_SIZE_PACKET(Diag, DIAG) {
+  uint32_t magic;
+  uint8_t action; // DiagAction
+  uint8_t check;  // ~action
+};
+END_PACKED
+static_assert(sizeof(Diag) == 6);
 
 } // namespace Packet

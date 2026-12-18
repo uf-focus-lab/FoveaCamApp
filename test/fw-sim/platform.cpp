@@ -63,6 +63,11 @@ void Platform::watchdogFeed() {
 
 void Platform::restart() { Sim::reset(Platform::SOFTWARE); }
 
+uint32_t Platform::cycles() {
+  return uint32_t(Sim::nowNs() * Sim::CYCLES_PER_US / 1000);
+}
+uint32_t Platform::cyclesPerUs() { return Sim::CYCLES_PER_US; }
+
 bool Sim::watchdogRunning() { return running; }
 uint64_t Sim::watchdogTimeoutNs() { return timeoutNs; }
 uint64_t Sim::watchdogMaxGapNs() {

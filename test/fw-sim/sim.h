@@ -28,6 +28,8 @@ extern bool serialRxOpen;
 extern bool serialTxOpen;
 // The host holds the port open (DTR).
 extern bool serialDtr;
+// The line coding baud rate the host set; 134 asks for the bootloader.
+extern uint32_t serialBaud;
 
 uint64_t nowNs();
 uint64_t nowUs();
@@ -57,6 +59,8 @@ extern void (*onIrqRestore)();
 extern void (*onPwm)(unsigned pin, bool frequency, float value);
 
 // --- Platform (platform.cpp) ---------------------------------------------------
+// The cycle counter runs at the Teensy 4.0's 600 MHz on the simulated clock.
+constexpr uint32_t CYCLES_PER_US = 600;
 // Platform::ResetCause mask and the retained word the next boot sees.
 extern uint8_t resetCause;
 extern uint32_t retained;
@@ -97,6 +101,8 @@ uint64_t written();
 // Simulated cost of a sector erase and of a programmed byte, interrupts
 // masked as on the Teensy.
 extern uint32_t eraseNs, programByteNs;
+// Runs before every program and erase call; nullptr to ignore.
+extern void (*onWrite)();
 } // namespace Medium
 
 // --- Heap ---------------------------------------------------------------------

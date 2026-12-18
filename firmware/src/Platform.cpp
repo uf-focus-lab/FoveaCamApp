@@ -10,7 +10,7 @@
 
 // i.MX RT1062. The reset cause is SRC_SRSR, the retained word SNVS_LPGPR3
 // (SNVS low-power domain, kept across every reset while powered), the
-// watchdog WDOG1.
+// watchdog WDOG1, the cycle counter DWT_CYCCNT (started by the core).
 namespace Platform {
 
 namespace {
@@ -24,7 +24,9 @@ uint8_t resetCause() {
   if (sampled) return cause;
   sampled = true;
   const uint32_t srsr = SRC_SRSR;
-  if (srsr & (SRC_SRSR_WDOG_RST_B | SRC_SRSR_WDOG3_RST_B)) cause |= WATCHDOG;
+  CCM_CCGR3 |= CCM_CCGR3_WDOG1(CCM_CCGR_ON);
+  if ((srsr & SRC_SRSR_WDOG_RST_B) && (WDOG1_WRSR & WDOG_WRSR_TOUT))
+    cause |= WATCHDOG;
   if (srsr & SRC_SRSR_LOCKUP_SYSRESETREQ)
     cause |= SRC_GPR5 == CORE_FAULT_MARK ? FAULT : SOFTWARE;
   if (!cause) cause = POWER;
@@ -52,6 +54,10 @@ void watchdogFeed() {
   WDOG1_WSR = 0x5555;
   WDOG1_WSR = 0xAAAA;
 }
+
+uint32_t cycles() { return ARM_DWT_CYCCNT; }
+
+uint32_t cyclesPerUs() { return F_CPU_ACTUAL / 1'000'000; }
 
 void restart() {
   asm volatile("dsb" ::: "memory");

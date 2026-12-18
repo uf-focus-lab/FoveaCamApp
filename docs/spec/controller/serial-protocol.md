@@ -71,6 +71,7 @@ on the byte only.
 | 0x0A | FAULT | SYN | `Fault` push |
 | 0x0B | STORE | GET LIST, READ. SET WRITE, COMMIT, DELETE, FORMAT, RELOAD | Per operation |
 | 0x0C | BIND | SET `Bind` | `BindReply` |
+| 0x0D | DIAG | SET `Diag` | Echo, then the action |
 | 0x0F | LOG | SYN | UTF-8 text |
 
 GET requests carry an empty payload, except STORE.
@@ -114,7 +115,7 @@ GET requests carry an empty payload, except STORE.
 
 ## State and power
 
-`State`, 77 bytes:
+`State`, 85 bytes:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -132,13 +133,18 @@ GET requests carry an empty payload, except STORE.
 | max_loop_gap_us | u32 | Longest main-loop pass |
 | tick_jitter_us | u32 | Largest tick deviation from its period |
 | max_late_write_us | u32 | Longest DAC write delay behind its tick |
-| tx_dropped | u32 | Replies and pushes dropped because the host was not reading |
+| tx_dropped | u32 | Replies and pushes dropped because the host was not reading, since boot |
 | store_revision | u32 | Raised by every store change |
 | manifest_digest | u32 | CRC-32 of the manifest |
-| envelope_peak[2] | u16 each | Lifted profile: peak modelled envelope use per lane since the previous STATE read, in 1/1000 of the envelope; 0 in the baseline profile |
+| envelope_peak[2] | u16 each | Lifted profile: peak modelled envelope use per lane, in 1/1000 of the envelope; 0 in the baseline profile |
+| max_tick_busy_us | u32 | Longest tick interrupt, entry to exit |
+| max_tick_playback_us | u32 | Longest tick from entry to the end of playback (DAC write and guard model step), before trigger edges |
 
-The four loop counters and `envelope_peak` are maxima since the previous
-STATE read. `playing_seq`
+`max_loop_gap_us`, `tick_jitter_us`, `max_late_write_us`, `envelope_peak`,
+`max_tick_busy_us` and `max_tick_playback_us` are maxima since the previous
+STATE GET, which resets them; a pushed STATE resets nothing. `tx_dropped`
+counts since boot and never resets. The tick times come from the CPU cycle
+counter, rounded up to whole µs. `playing_seq`
 is the segment being played and `tail_seq` is one past the last queued
 segment. They are equal on an idle lane.
 
@@ -191,8 +197,12 @@ record's `voltage_limit`, and the slew cap the lower of 1,310 d/ms and the
 record's `slew_volts_per_ms`, per lane. Acceleration and join limits are the
 baseline ones.
 
-ENABLE on is refused with Throttled within 500 ms of the previous accepted
-enable or of the end of the previous disarm. ENABLE off is never throttled.
+An ENABLE that changes nothing is answered at once with the active profile
+and grant and is never throttled: ENABLE on while enabled, whatever profile
+it asks for, and ENABLE off while disabled. Changing the profile takes
+ENABLE off, then on. An ENABLE on that powers up is refused with Throttled
+within 500 ms of the previous power-up or of the end of the previous disarm.
+ENABLE off is never throttled.
 
 ### Lease and disarm
 
@@ -353,7 +363,7 @@ longest DAC write delay during the exposure, saturating at 65,535 µs.
 `Fault`, 20 bytes: `kind` u8, `lane` u8 (255 for none), `count` u16, `at`
 u64, `seq` u32, `value` i32. Pushes are rate-limited. `count` coalesces
 repeats of one kind and lane since the previous push; the other fields
-describe the first.
+describe the first, except the TxDropped `value`, which is the latest.
 
 | Kind | Value | `value` |
 | --- | ---: | --- |
@@ -363,7 +373,7 @@ describe the first.
 | LateTick | 4 | Lateness, µs |
 | Guard | 5 | Envelope hold in the lifted profile: the first axis refused, 0 x, 1 y |
 | StoreRecord | 6 | Manifest index of a skipped record |
-| TxDropped | 7 | Dropped packets |
+| TxDropped | 7 | Packets dropped since boot, through this burst; `count` is the packets dropped in the burst |
 | LogDropped | 8 | 0; `count` is the LOG lines dropped by the LOG budget |
 
 ## Calibration records {#calibration-records}
@@ -429,9 +439,17 @@ Byte 0 of every STORE payload is the operation.
 - RELOAD re-reads the store, clears `store_ignored` and the watchdog count.
 - `StoreAck`: `op` u8, `revision` u32, `digest` u32.
 - COMMIT, DELETE and FORMAT need the drivers disabled and settled with no
-  trigger pending (Busy), and come at most every 100 ms (Throttled). In safe
+  trigger pending (Busy), and come at most every 100 ms (Throttled). A flash
+  write stalls the main loop for up to a sector erase and delays the tick, so
+  no store write runs while the drivers are on, powering up, braking or
+  parking, including compaction and the BIND reassignment. In safe
   mode only reads, FORMAT and RELOAD are served; WRITE, COMMIT and DELETE answer
   SafeMode.
+- A committed Binding record that passes its checks gets the controller's
+  revision, the replaced Binding record's plus one (1 with none stored), and
+  no reassigned bits, whatever the host wrote; the controller recomputes its
+  CRC. The binding revision therefore never falls while a Binding record
+  stays stored.
 - COMMIT refuses a record that fails its CRC or bounds (Storage), one over
   512 bytes (Range), a 17th live record (Full) and any write while the store
   is ignored or unreadable (Storage). DELETE of an unknown ID answers Unknown.
@@ -477,7 +495,7 @@ u8. `BindReply`, 8 bytes: one result per role (0 match, 1 mismatch, 2 absent),
 Without `reassign` the controller compares the serials with its Binding
 record. With `reassign`, while disabled, it writes the new serial for `role`
 into the Binding record, raises the revision and sets that role's reassigned
-bit. Record IDs do not change. Reassignment answers Unknown without a Binding
+bit. A COMMIT of a Binding record clears the reassigned bits. Record IDs do not change. Reassignment answers Unknown without a Binding
 record and Range for a zero serial.
 
 Every BIND comes at most every 100 ms (Throttled). Reassignment also needs the
@@ -490,7 +508,14 @@ A 2 s hardware watchdog is fed by the main loop. After a watchdog reset the
 controller boots disabled with disarm `watchdog` and counts consecutive
 watchdog resets in `watchdog_resets`; any other reset clears the count. From
 the third consecutive reset the controller ignores the store and the lifted
-profile (`store_ignored`) until STORE RELOAD.
+profile (`store_ignored`) until STORE RELOAD or a reset that is not a
+watchdog reset.
+
+A reset counts as a watchdog reset only when the chip reports a WDOG1
+timeout (SRC_SRSR `wdog_rst_b` with WDOG1_WRSR `TOUT`) and a word retained
+across resets shows that the previous run had started the watchdog and had
+not seen the bootloader request. Power-on, the program button and uploads
+therefore boot with `watchdog_resets` 0 and disarm `none`.
 
 A crash drops the driver rail at once, logs and restarts into safe mode
 (disarm `crash`). Safe mode serves VERSION, STATE, LOG_LEVEL, STORE reads,
@@ -498,7 +523,26 @@ FORMAT and RELOAD, and ENABLE off; everything else answers SafeMode. Closing
 the port restarts out of safe mode.
 
 The USB reboot request of the bootloader (a 134 baud line setting) is handled
-by the USB stack, never by this protocol, and works in every mode.
+by the USB stack, never by this protocol, and works in every mode. The upload
+targets the Teensy by USB VID:PID 16C0:0483
+([teensy_port.py](../../../firmware/scripts/teensy_port.py)).
+
+## Diagnostics
+
+DIAG exercises the reset paths on a rig. `Diag`, 6 bytes: `magic` u32 =
+0x47414944 ("DIAG"), `action` u8 and `check` u8 = the bitwise complement of
+`action`. Any other payload answers Malformed. DIAG needs the drivers
+disabled and settled with no trigger pending (Busy) and is refused in safe
+mode (SafeMode). The ACK is sent before the action runs.
+
+| Action | Value | Effect |
+| --- | ---: | --- |
+| Hang | 1 | The main loop stops feeding the watchdog: a watchdog reset 2 s later |
+| Crash | 2 | The crash handler runs: safe mode until the port is closed |
+
+Recovery never needs more than closing the port or a reset: after Crash,
+closing the port; after repeated Hang, STORE RELOAD, a power cycle or an
+upload clears `store_ignored`.
 
 ## Throughput {#pipelining}
 
@@ -506,7 +550,8 @@ Motion runs from the tick, so serial traffic never delays a DAC update.
 Receive work per loop pass is bounded in bytes and packets. Every queue has a
 fixed capacity and answers Full. Transmit never blocks: when the host stops
 reading, replies and pushes are dropped and counted in `tx_dropped` (and
-pushed as TxDropped). LOG lines beyond the LOG budget are dropped and counted
+pushed as TxDropped). The controller buffers at most 8 KiB of replies; the
+backlog a host finds after a stall sits in its own USB serial driver. LOG lines beyond the LOG budget are dropped and counted
 by LogDropped faults; FAULT pushes coalesce repeats. A frame over 254 bytes or
 malformed is discarded without a reply. Only a valid acknowledged request renews the
 lease.

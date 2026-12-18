@@ -65,6 +65,26 @@ Outcome reassign(Record &r, uint8_t role, uint32_t serial) {
 
 bool throttle(uint64_t now) { return limiter.allow(now, L::BIND_INTERVAL_US); }
 
+Outcome commit(uint8_t *record, uint16_t size) {
+  Record r;
+  if (size != sizeof r.header + sizeof r.binding)
+    return Store::commit(record, size);
+  std::memcpy(&r.header, record, sizeof r.header);
+  std::memcpy(&r.binding, record + sizeof r.header, sizeof r.binding);
+  if (!Calibration::is<Calibration::Binding>(r.header) ||
+      !Calibration::valid(r.header, &r.binding, sizeof r.binding))
+    return Store::commit(record, size);
+  Record previous;
+  const bool replaces = Store::find(Subject(r.header.subject), previous.header,
+                                    previous.binding);
+  r.binding.revision = replaces ? previous.binding.revision + 1 : 1;
+  r.binding.reassigned = 0;
+  Calibration::seal(r.header, r.binding);
+  std::memcpy(record, &r.header, sizeof r.header);
+  std::memcpy(record + sizeof r.header, &r.binding, sizeof r.binding);
+  return Store::commit(record, size);
+}
+
 Outcome bind(const Packet::Bind &request, Packet::BindReply &reply) {
   Record r;
   const bool present = load(r);

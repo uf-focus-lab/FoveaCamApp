@@ -83,7 +83,8 @@ void interrupts();
 // (available() refills an internal buffer; every byte read costs
 // Sim::serialByteNs of simulated time). availableForWrite() is 0 while the
 // peer is not draining or Sim::serialTxOpen is false; write() never waits.
-// dtr() follows Sim::serialDtr.
+// dtr() follows Sim::serialDtr, baud() Sim::serialBaud. flush() returns at
+// once.
 class HostSerial {
 public:
   void begin(unsigned long baud);
@@ -91,7 +92,9 @@ public:
   int read();
   int availableForWrite();
   size_t write(const uint8_t *data, size_t len);
+  void flush() {}
   bool dtr();
+  uint32_t baud();
 
 private:
   uint8_t rxBuf[4096];

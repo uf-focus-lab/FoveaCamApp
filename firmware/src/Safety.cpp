@@ -129,6 +129,8 @@ bool settled() {
   return p == Power::Off || p == Power::On;
 }
 
+bool idle() { return power == Power::Off && !Capture::pending(); }
+
 Guard::Decision profile() { return decision; }
 
 Reason lastDisarm() { return recorded; }
@@ -216,8 +218,9 @@ void fault(Packet::FaultKind kind, uint8_t lane, uint32_t seq, int32_t value,
   if (slot.count == 0) {
     slot.at = at ? at : Global::now();
     slot.seq = seq;
-    slot.value = value;
   }
+  if (slot.count == 0 || kind == Packet::FaultKind::TxDropped)
+    slot.value = value;
   if (slot.count < UINT16_MAX) slot.count++;
 }
 

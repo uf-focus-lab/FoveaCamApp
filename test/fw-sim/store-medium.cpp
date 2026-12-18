@@ -67,6 +67,7 @@ void cost(uint64_t ns) {
 
 uint32_t Sim::Medium::eraseNs = 30'000'000;
 uint32_t Sim::Medium::programByteNs = 2'000;
+void (*Sim::Medium::onWrite)() = nullptr;
 
 void Sim::Medium::configure(uint32_t bankBytes) {
   bank = bankBytes <= MAX_BANK ? bankBytes : MAX_BANK;
@@ -99,6 +100,7 @@ bool StoreMedium::read(uint8_t b, uint32_t offset, void *out, size_t size) {
 
 bool StoreMedium::program(uint8_t b, uint32_t offset, const void *data,
                           size_t size) {
+  if (Sim::Medium::onWrite) Sim::Medium::onWrite();
   if (!inside(b, offset, size)) return false;
   const auto *bytes = static_cast<const uint8_t *>(data);
   uint8_t *at = memory + b * Sim::Medium::MAX_BANK + offset;
@@ -114,6 +116,7 @@ bool StoreMedium::program(uint8_t b, uint32_t offset, const void *data,
 }
 
 bool StoreMedium::erase(uint8_t b) {
+  if (Sim::Medium::onWrite) Sim::Medium::onWrite();
   if (b >= BANKS) return false;
   uint8_t *base = memory + b * Sim::Medium::MAX_BANK;
   for (uint32_t s = 0; s < bank; s += Sim::Medium::SECTOR) {

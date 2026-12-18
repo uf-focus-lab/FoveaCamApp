@@ -72,6 +72,8 @@ extern uint32_t passNs;
 extern std::vector<Write> writes;
 extern std::vector<PinEdge> pins;
 extern std::vector<Clock> clocks;
+// Store medium program and erase calls; each one checks Safety::idle().
+extern uint64_t mediumWrites;
 
 void boot(uint64_t startUs = 1000);
 uint64_t now();

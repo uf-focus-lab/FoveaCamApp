@@ -358,6 +358,48 @@ Packet::Grant grant() {
   return granted;
 }
 
+Calibration::Binding storedBinding() {
+  const auto listing = list();
+  for (uint8_t i = 0; i < listing.head.total; i++)
+    if (listing.entries[i].header.kind == uint16_t(Kind::Binding)) {
+      const Bytes r = fetch(listing.head.revision, i);
+      Calibration::Binding b;
+      std::memcpy(&b, r.data() + sizeof(Header), sizeof b);
+      return b;
+    }
+  CHECK(false);
+  return {};
+}
+
+// The firmware owns the Binding revision and the reassignment flags: an
+// older record committed again, or one with a made-up revision, continues the
+// count and clears the flags.
+void revisions() {
+  auto b = as<Packet::BindReply>(bind(101, 202, 103));
+  CHECK(b.revision == 2 && b.reassigned == 2);
+  CHECK(put(bound) == Status::Ok);
+  b = as<Packet::BindReply>(bind(101, 102, 103));
+  CHECK(b.revision == 3 && b.reassigned == 0 && b.results[1] == 0);
+  auto forged = binding(0x11, 0x12);
+  forged.revision = 1000;
+  forged.reassigned = 7;
+  CHECK(put(record(Subject::Rig, 0x15, forged)) == Status::Ok);
+  const auto stored = storedBinding();
+  CHECK(stored.revision == 4 && stored.reassigned == 0);
+  b = as<Packet::BindReply>(bind(101, 102, 103));
+  CHECK(b.revision == 4 && b.reassigned == 0);
+  CHECK(grant() == Packet::Grant::Granted);
+  forged.revision = 4;
+  auto torn = record(Subject::Rig, 0x15, forged);
+  torn.back() ^= 1;
+  CHECK(put(torn) == Status::Storage);
+  CHECK(storedBinding().revision == 4);
+  b = as<Packet::BindReply>(bind(101, 202, 103, 1, 1));
+  CHECK(b.revision == 5 && b.reassigned == 2);
+  std::puts("Binding revision firmware-owned and monotonic, flags cleared by "
+            "COMMIT: OK");
+}
+
 void protocol() {
   wipe();
   Sim::Medium::eraseNs = 1'000'000;
@@ -456,6 +498,7 @@ void protocol() {
   CHECK(stored.serials[1] == 202 && stored.revision == 2 && stored.reassigned == 2);
   CHECK(status(bind(101, 0, 103, 1, 1)) == Status::Range);
   CHECK(status(bind(101, 202, 103, 1, 3)) == Status::Malformed);
+  revisions();
 
   // DELETE, then FORMAT with its magic; RELOAD keeps the store.
   const uint8_t revision = uint8_t(state().store_revision);

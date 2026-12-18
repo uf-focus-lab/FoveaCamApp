@@ -7,10 +7,12 @@
 // Robustness of the simulated firmware. Across reboots (each boot a forked
 // child sharing a persisted store image and retained word): watchdog resets,
 // the store ignored after WATCHDOG_RESETS_SAFE of them, a crash into safe
-// mode and out of it on reconnect. In one boot: random bytes, bit-flipped
-// and truncated packets, every message type at full rate, a host that stops
-// reading, the lease, the LOG budget; throughout, no heap use, the watchdog
-// fed, tick jitter within bound and VERSION answered.
+// mode and out of it on reconnect, uploads and power-on booting clean, and
+// the DIAG hang and crash never needing more than a reconnect or a reboot.
+// In one boot: random bytes, bit-flipped and truncated packets, every
+// message type at full rate, a host that stops reading, the lease, the LOG
+// budget; throughout, no heap use, the watchdog fed, tick jitter within bound
+// and VERSION answered.
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -23,6 +25,7 @@
 
 #include "../firmware/include/Boot.h"
 #include "../firmware/include/Global.h"
+#include "../firmware/include/Platform.h"
 #include "../firmware/include/Store.h"
 #include "fw-sim/bench.h"
 #include "fw-sim/records.h"
@@ -71,15 +74,18 @@ uint8_t listed() {
 
 // ---- across reboots --------------------------------------------------------
 
-// Boots the firmware in a forked child with the persisted state in `file`;
-// returns its exit status: 0 when `body` returned, Sim::RESET_EXIT on reset.
-int reboot(const std::string &file, const std::function<void()> &body) {
+// Boots the firmware in a forked child with the persisted state in `file`,
+// after `before` adjusts it; returns the child's exit status: 0 when `body`
+// returned, Sim::RESET_EXIT on reset.
+int reboot(const std::string &file, const std::function<void()> &body,
+           const std::function<void()> &before = {}) {
   std::fflush(stdout);
   std::fflush(stderr);
   const pid_t pid = ::fork();
   CHECK(pid >= 0);
   if (pid == 0) {
     Sim::persist(file.c_str());
+    if (before) before();
     Bench::boot();
     run(1000);
     body();
@@ -152,6 +158,129 @@ void watchdog(const std::string &file) {
               unsigned(L::WATCHDOG_RESETS_SAFE));
 }
 
+uint16_t diagnose(Packet::DiagAction action) {
+  return set(Protocol::DIAG, Packet::Diag{{}, Packet::DIAG_MAGIC, uint8_t(action),
+                                         uint8_t(~uint8_t(action))});
+}
+
+[[noreturn]] void diagnosticHang() {
+  Sim::watchdogEnforced = true;
+  diagnose(Packet::DiagAction::Hang);
+  run(uint64_t(Boot::WATCHDOG_TIMEOUT_MS) * 1000 + 1'000'000);
+  std::fprintf(stderr, "DIAG hang did not reset\n");
+  std::exit(1);
+}
+
+// The host's upload: it asks for the bootloader at 134 baud, which then
+// resets the chip with a reset the hardware may report as a watchdog timeout.
+[[noreturn]] void upload() {
+  Sim::serialBaud = 134;
+  run(1000);
+  Sim::reset(Platform::WATCHDOG);
+}
+
+void clean(uint32_t revision) {
+  const auto s = state();
+  CHECK(s.watchdog_resets == 0 && s.disarm == uint8_t(Disarm::None) &&
+        !s.safe_mode && !s.store_ignored && s.store_revision == revision);
+}
+
+// Uploads and power-on boot clean; only our own watchdog timeout counts.
+void boots(const std::string &file) {
+  ::unlink(file.c_str());
+  CHECK(reboot(file, [] {
+          clean(0);
+          seed();
+          diagnosticHang();
+        }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          const auto s = state();
+          CHECK(s.watchdog_resets == 1 && s.disarm == uint8_t(Disarm::Watchdog));
+          upload();
+        }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          clean(3);
+          upload();
+        }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] { clean(3); }) == 0);
+  // Power lost: the retained word reads 0 and stale watchdog flags do not
+  // count.
+  CHECK(reboot(
+            file, [] { clean(3); },
+            [] {
+              Sim::retained = 0;
+              Sim::resetCause = Platform::POWER | Platform::WATCHDOG;
+            }) == 0);
+  std::puts("uploads and power-on boot clean, a watchdog timeout counts: OK");
+}
+
+// DIAG is refused unless exact and idle, and neither action needs more than a
+// reconnect or a reboot to recover from.
+void diagnostics(const std::string &file) {
+  ::unlink(file.c_str());
+  CHECK(reboot(file, [] {
+          seed();
+          const auto request = [](uint32_t magic, uint8_t action, uint8_t check) {
+            return status(await(set(Protocol::DIAG,
+                                    Packet::Diag{{}, magic, action, check})));
+          };
+          CHECK(request(0x12345678, 1, 0xFE) == Status::Malformed);
+          CHECK(request(Packet::DIAG_MAGIC, 1, 0xFF) == Status::Malformed);
+          CHECK(request(Packet::DIAG_MAGIC, 3, 0xFC) == Status::Malformed);
+          CHECK(request(Packet::DIAG_MAGIC, 0, 0xFF) == Status::Malformed);
+          CHECK(status(await(send(Protocol::SET, Protocol::DIAG, "DIAG", 4))) ==
+                Status::Malformed);
+          CHECK(status(await(get(Protocol::DIAG))) == Status::Unknown);
+          CHECK(enable(true).enabled == 1);
+          for (auto action : {Packet::DiagAction::Hang, Packet::DiagAction::Crash})
+            CHECK(status(await(diagnose(action))) == Status::Busy);
+          const uint16_t off = set(Protocol::ENABLE, Packet::Enable{{}, 0, 0});
+          CHECK(status(await(diagnose(Packet::DiagAction::Crash))) == Status::Busy);
+          CHECK(status(await(off)) == Status::Ok);
+          const Packet::Trigger later{now() + 200'000, 1000, Packet::CAM_L};
+          CHECK(status(triggers(0, {later})) == Status::Ok);
+          CHECK(status(await(diagnose(Packet::DiagAction::Hang))) == Status::Busy);
+          CHECK(status(halt()) == Status::Ok);
+          diagnose(Packet::DiagAction::Crash);
+          run(10'000);
+          std::fprintf(stderr, "DIAG crash did not restart\n");
+          std::exit(1);
+        }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          const auto s = state();
+          CHECK(s.safe_mode && !s.enabled && s.disarm == uint8_t(Disarm::Crash) &&
+                s.store_revision == 3);
+          for (auto action : {Packet::DiagAction::Hang, Packet::DiagAction::Crash})
+            CHECK(status(await(diagnose(action))) == Status::SafeMode);
+          Sim::serialDtr = false;
+          run(1000);
+          std::fprintf(stderr, "no restart on reconnect\n");
+          std::exit(1);
+        }) == Sim::RESET_EXIT);
+  for (uint8_t n = 0; n <= L::WATCHDOG_RESETS_SAFE; n++)
+    CHECK(reboot(file, [n] {
+            const auto s = state();
+            CHECK(!s.safe_mode && s.watchdog_resets == n &&
+                  s.store_ignored == (n >= L::WATCHDOG_RESETS_SAFE));
+            version();
+            CHECK(enable(true).enabled == 1);
+            enable(false);
+            diagnosticHang();
+          }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          const auto s = state();
+          CHECK(s.store_ignored && !s.safe_mode);
+          upload();
+        }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          clean(3);
+          CHECK(enable(true).enabled == 1);
+        }) == 0);
+  std::printf("DIAG exact and idle only; crash out by reconnect, %u hangs "
+              "out by an upload: OK\n",
+              unsigned(L::WATCHDOG_RESETS_SAFE) + 1);
+}
+
 void safeMode(const std::string &file) {
   ::unlink(file.c_str());
   CHECK(reboot(file, [] {
@@ -213,7 +342,7 @@ RawPacket sample() {
   static const Protocol::Property properties[] = {
       Protocol::VERSION, Protocol::STATE,   Protocol::ENABLE, Protocol::BIAS,
       Protocol::LOG_LEVEL, Protocol::SEGMENTS, Protocol::TRIGGERS,
-      Protocol::HALT,    Protocol::STORE,   Protocol::BIND};
+      Protocol::HALT,    Protocol::STORE,   Protocol::BIND,   Protocol::DIAG};
   RawPacket p(rng() % 2 ? Protocol::GET : Protocol::SET,
               properties[rng() % std::size(properties)], uint16_t(rng()));
   uint8_t data[Protocol::MAX_PACKET];
@@ -279,7 +408,7 @@ void flood() {
                                           list.data(), list.size())});
     sent.push_back({Protocol::BIND, set(Protocol::BIND,
                                         Packet::Bind{{}, {1, 2, 3}, 0, 0})});
-    sent.push_back({Protocol::Property(0x0D), get(Protocol::Property(0x0D))});
+    sent.push_back({Protocol::Property(0x0E), get(Protocol::Property(0x0E))});
   }
   for (auto [property, seq] : sent)
     tally[property][status(await(seq, 2'000'000))]++;
@@ -292,7 +421,7 @@ void flood() {
   CHECK(tally[Protocol::BIND][Status::Throttled] > 0);
   CHECK(tally[Protocol::BIND][Status::Ok] >= 1);
   CHECK(tally[Protocol::STORE][Status::Ok] == 60);
-  CHECK(tally[Protocol::Property(0x0D)][Status::Unknown] == 60);
+  CHECK(tally[Protocol::Property(0x0E)][Status::Unknown] == 60);
   run(L::ENABLE_INTERVAL_US);
   discard();
   if (state().enabled) enable(false);
@@ -334,20 +463,37 @@ void jitter() {
               s.tick_jitter_us, s.max_late_write_us);
 }
 
+// FAULT TxDropped: `count` the packets of this burst, `value` the total since
+// boot, as STATE tx_dropped, which never resets.
 void deafHost() {
-  const uint32_t before = state().tx_dropped;
-  hostReading(false);
-  for (int i = 0; i < 200; i++) get(Protocol::STATE);
-  for (int i = 0; i < 100; i++) Global::log("x", 1);
-  run(200'000);
-  hostReading(true);
-  run(1000);
   discard();
-  const auto s = state();
-  CHECK(s.tx_dropped >= before + 200);
+  const uint32_t before = state().tx_dropped;
+  uint32_t total = before;
+  for (int burst = 0; burst < 2; burst++) {
+    hostReading(false);
+    for (int i = 0; i < 200; i++) get(Protocol::STATE);
+    for (int i = 0; i < 100; i++) Global::log("x", 1);
+    run(200'000);
+    hostReading(true);
+    run(20'000);
+    std::vector<Packet::Fault> drops;
+    for (auto &f : pushes(Protocol::FAULT)) {
+      const auto fault = as<Packet::Fault>(f.packet);
+      if (fault.kind == uint8_t(Packet::FaultKind::TxDropped))
+        drops.push_back(fault);
+    }
+    discard();
+    const auto s = state();
+    CHECK(s.tx_dropped >= total + 200 && drops.size() == 1 &&
+          drops[0].count == s.tx_dropped - total &&
+          drops[0].value == int32_t(s.tx_dropped));
+    CHECK(state().tx_dropped == s.tx_dropped);
+    total = s.tx_dropped;
+  }
   version();
-  std::printf("host stops reading: %u packets dropped, never blocked: OK\n",
-              s.tx_dropped - before);
+  std::printf("host stops reading: %u packets dropped in two bursts, FAULT "
+              "count per burst and value cumulative, never blocked: OK\n",
+              total - before);
 }
 
 void lease() {
@@ -357,7 +503,7 @@ void lease() {
   while (now() < enabled + L::LEASE_US + 100'000) {
     sendBytes({1, 2, 3, 0, 9, 9, 0});
     send(Protocol::GET, Protocol::STATE, nullptr, 0, true);
-    get(Protocol::Property(0x0D));
+    get(Protocol::Property(0x0E));
     run(20'000);
   }
   discard();
@@ -419,6 +565,8 @@ int main() {
   const std::string file = std::string(dir) + "/persist";
   watchdog(file);
   safeMode(file);
+  boots(file);
+  diagnostics(file);
   ::unlink(file.c_str());
   ::rmdir(dir);
   inOneBoot();

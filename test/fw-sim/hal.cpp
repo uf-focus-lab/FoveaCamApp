@@ -270,6 +270,7 @@ uint32_t Sim::serialByteNs = 0;
 bool Sim::serialRxOpen = true;
 bool Sim::serialTxOpen = true;
 bool Sim::serialDtr = true;
+uint32_t Sim::serialBaud = 115200;
 
 HostSerial Serial;
 
@@ -318,6 +319,7 @@ size_t HostSerial::write(const uint8_t *data, size_t len) {
 }
 
 bool HostSerial::dtr() { return Sim::serialDtr; }
+uint32_t HostSerial::baud() { return Sim::serialBaud; }
 
 // --- Fast-GPIO port model + MEMS bus decoder --------------------------------------
 

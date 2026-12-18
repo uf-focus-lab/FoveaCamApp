@@ -107,13 +107,15 @@ export interface StateFields {
   manifestDigest?: number;
   /** Per lane, in 1/1000 of the envelope. */
   envelopePeak?: [number, number];
+  /** Busy, then playback. */
+  tickUs?: [number, number];
   safeMode?: boolean;
   storeIgnored?: boolean;
   watchdogResets?: number;
 }
 
 export function state(s: StateFields): Buffer {
-  const b = Buffer.alloc(77);
+  const b = Buffer.alloc(85);
   b[0] = s.enabled ? 1 : 0;
   b[1] = s.disarm ?? 0;
   b[2] = s.safeMode ? 1 : 0;
@@ -137,5 +139,6 @@ export function state(s: StateFields): Buffer {
   b.writeUInt32LE(s.storeRevision ?? 0, 65);
   b.writeUInt32LE(s.manifestDigest ?? 0, 69);
   (s.envelopePeak ?? [0, 0]).forEach((v, i) => b.writeUInt16LE(v, 73 + i * 2));
+  (s.tickUs ?? [0, 0]).forEach((v, i) => b.writeUInt32LE(v, 77 + i * 4));
   return b;
 }
