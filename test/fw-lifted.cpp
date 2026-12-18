@@ -150,8 +150,13 @@ void grants() {
 
   bindAll();
   Granted g = lifted();
-  CHECK(g.reply.grant == uint8_t(Grant::Granted) && g.fclk == FCLK);
-  CHECK(Guard::filterHz() == SETTING);
+  CHECK(g.reply.grant == uint8_t(Grant::Granted) && g.fclk == FCLK &&
+        g.state.filter_hz == SETTING);
+  // Off, the clock and the report are back at the baseline.
+  auto off = state();
+  CHECK(off.profile == uint8_t(Profile::Baseline) &&
+        off.grant == uint8_t(Grant::NotRequested) &&
+        off.filter_hz == L::BASELINE_FILTER_HZ);
 
   // A BIND mismatch while lifted is active changes the next enable only.
   CHECK(enable(true, Profile::Lifted).profile == uint8_t(Profile::Lifted));
@@ -319,6 +324,10 @@ void checkDisarm(uint64_t from) {
     }
   }
   CHECK(stopped && last == BASELINE_FCLK);
+  const auto s = state();
+  CHECK(!s.enabled && s.profile == uint8_t(Profile::Baseline) &&
+        s.grant == uint8_t(Grant::NotRequested) &&
+        s.filter_hz == L::BASELINE_FILTER_HZ);
 }
 
 uint64_t enableLifted() {
@@ -641,9 +650,8 @@ void models() {
         const double amp = std::hypot(ref.tilt(), ref.p.gain * ref.s[6] / ref.wr());
         worstAmp = std::max(worstAmp, std::fabs(std::sqrt(kernel.energy()) - amp));
       }
-      const auto &model = fw.models[k];
-      worstKernel = std::max({worstKernel, double(std::fabs(model.output() - kernel.output())),
-                              double(std::fabs(model.energy() - kernel.energy()))});
+      worstKernel = std::max({worstKernel, double(std::fabs(fw.models.output(k) - kernel.output())),
+                              double(std::fabs(fw.models.energy(k, 0) - kernel.energy()))});
     }
   }
   std::printf("models: %zu ticks; firmware vs kernel Forward %.1e; kernel vs RK4 "
@@ -910,13 +918,17 @@ void cost() {
   }
   const double ns =
       std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / N;
-  const int n = Guard::Lifted::axis(0, 0).models[0].order();
+  const int n = Guard::Lifted::axis(0, 0).models.order();
   const int steps = 4 * Guard::Lifted::MODELS;
-  const int macs = steps * (n * n + 2 * n);
-  const int moves = steps * (Mirror::MAX_DELAY_TICKS + 2);
+  int macs = 0;
+  for (uint8_t lane = 0; lane < 2; lane++)
+    for (uint8_t axis = 0; axis < 2; axis++)
+      macs += Guard::Lifted::axis(lane, axis).models.multiplyAdds();
+  const int dense = steps * (n * n + 2 * n);
   std::printf("cost: host %.0f ns per tick (4 bounds + %d model steps, order %d; sink %g); "
-              "per tick %d multiply-adds, %d delay-line moves, 4 square roots\n",
-              ns, steps, n, double(sink > 0), macs, moves);
+              "per tick %d multiply-adds (dense %d), 4 square roots\n",
+              ns, steps, n, double(sink > 0), macs, dense);
+  CHECK(macs * 2 < dense);
   enable(false);
 
   // The simulator charges no time for arithmetic: tick jitter and late write

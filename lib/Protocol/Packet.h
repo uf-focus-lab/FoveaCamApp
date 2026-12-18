@@ -104,9 +104,10 @@ END_PACKED
 static_assert(sizeof(LaneStatus) == 15);
 
 // GET answers the current state. The MCU also pushes it (SYN, seq 0) when it
-// disarms itself. The loop counters, envelope_peak and the tick times are
-// maxima since the previous GET, which resets them; tx_dropped counts since
-// boot.
+// disarms itself. The loop counters, envelope_peak and the interrupt times
+// are maxima since the previous GET, which resets them; tx_dropped counts
+// since boot. profile and grant are those of the running ENABLE, baseline
+// and NotRequested while the drivers are off.
 FIXED_SIZE_PACKET(State, STATE) {
   uint8_t enabled;
   uint8_t disarm; // Disarm, the latest reason
@@ -129,12 +130,17 @@ FIXED_SIZE_PACKET(State, STATE) {
   // GET, in 1/1000 of the envelope; 0 in the baseline profile.
   uint16_t envelope_peak[LANES];
   // Tick interrupt from entry to exit, and from entry to the end of playback
-  // (the DAC write and the guard's model step), before trigger edges.
+  // (the DAC write and the guard's model step).
   Microseconds max_tick_busy_us;
   Microseconds max_tick_playback_us;
+  // Longest run of the trigger alarm interrupt (edges and their timestamps).
+  Microseconds max_trigger_busy_us;
+  // Filter cut-off the filter clock is set to now, Hz: the baseline setting
+  // whenever the drivers are off.
+  uint16_t filter_hz;
 };
 END_PACKED
-static_assert(sizeof(State) == 85);
+static_assert(sizeof(State) == 91);
 
 // ---- ENABLE, BIAS, LOG_LEVEL ------------------------------------------------
 
@@ -514,5 +520,50 @@ FIXED_SIZE_PACKET(Diag, DIAG) {
 };
 END_PACKED
 static_assert(sizeof(Diag) == 6);
+
+// What the boot concluded about the reset that started this run.
+enum class ResetCause : uint8_t {
+  Power = 0,    // power-on, or no retained record survived
+  Upload = 1,   // the previous run handed over to the bootloader
+  Restart = 2,  // a restart the firmware asked for
+  Crash = 3,    // a crash or CPU fault: safe mode
+  Watchdog = 4, // the watchdog fired
+};
+
+// How the previous run recorded its end in the retained boot record.
+enum class BootExit : uint8_t {
+  None = 0, // no valid record
+  Running = 1,
+  Handoff = 2,
+  Restart = 3,
+  RestartSafe = 4,
+  Fault = 5,
+  Watchdog = 6,
+};
+
+enum BootCopy : uint8_t {
+  FOUND_SNVS = 1, // a valid record was read from the SNVS copy at boot
+  FOUND_RAM = 2,  // ... from the RAM copy
+  KEPT_SNVS = 4,  // the SNVS copy read back this run's record
+  KEPT_RAM = 8,   // the RAM copy read back this run's record
+};
+
+// GET reply: the reset status words and both retained copies exactly as the
+// boot found them, and what it concluded. Read-only; served in safe mode.
+PACKED(DiagReport) {
+  uint32_t srsr; // SRC_SRSR
+  uint32_t gpr5; // SRC_GPR5
+  uint16_t wrsr; // WDOG1_WRSR
+  uint8_t cause; // ResetCause
+  uint8_t exit;  // BootExit
+  uint8_t copies; // BootCopy
+  uint8_t watchdog_resets;
+  uint32_t boot; // boots counted by the retained record
+  uint32_t snvs[4];
+  uint32_t ram[4];
+  uint32_t alarm_counts_per_us; // trigger timer rate, 0 when it does not run
+};
+END_PACKED
+static_assert(sizeof(DiagReport) == 54);
 
 } // namespace Packet

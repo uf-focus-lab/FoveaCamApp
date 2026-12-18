@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. MIT license.
 //
-// Protocol 4.1.0 through the native transport and the real firmware simulator:
+// Protocol 4.2.0 through the native transport and the real firmware simulator:
 // handshake, state, power, typed refusals, and the lease kept by the idle host
 // and lost by a stalled one.
 import assert from "node:assert/strict";
@@ -59,4 +59,4 @@ try {
   device.close();
   assert.equal(await sim.quit(), 0);
 }
-console.log("47-firmware-sim: exact 4.1.0, state, power, refusals, lease, STORE, BIND and throttles OK.");
+console.log("47-firmware-sim: exact 4.2.0, state, power, refusals, lease, STORE, BIND and throttles OK.");

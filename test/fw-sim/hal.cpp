@@ -59,7 +59,9 @@ struct Timer {
   uint8_t priority = 128;
   uint64_t runs = 0;
 };
-Timer timers[4];
+// The IntervalTimer channels, then the one-shot Platform alarm.
+constexpr int INTERVAL_TIMERS = 4, ALARM = 4;
+Timer timers[INTERVAL_TIMERS + 1];
 
 struct Edge {
   uint64_t atNs;
@@ -81,7 +83,7 @@ bool runnable(uint64_t &at, unsigned &priority, int &timer, size_t &edge) {
       edge = ei;
     }
   };
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i <= ALARM; i++)
     if (timers[i].active) consider(timers[i].dueNs, timers[i].priority, i, 0);
   for (size_t i = 0; i < edges.size(); i++)
     consider(edges[i].atNs, gpioPriority, -1, i);
@@ -100,8 +102,12 @@ void dispatch() {
     Sim::Firmware firmware;
     if (timer >= 0) {
       Timer &t = timers[timer];
-      t.dueNs += t.periodNs;
-      while (t.dueNs <= clockNs) t.dueNs += t.periodNs;
+      if (timer == ALARM) {
+        t.active = false;
+      } else {
+        t.dueNs += t.periodNs;
+        while (t.dueNs <= clockNs) t.dueNs += t.periodNs;
+      }
       t.runs++;
       t.callback();
     } else {
@@ -157,7 +163,7 @@ void Sim::clearEdges() { edges.clear(); }
 
 uint64_t Sim::timerRuns() {
   uint64_t runs = 0;
-  for (const Timer &t : timers) runs += t.runs;
+  for (int i = 0; i < INTERVAL_TIMERS; i++) runs += timers[i].runs;
   return runs;
 }
 
@@ -182,8 +188,14 @@ void NVIC_SET_PRIORITY(unsigned irq, uint8_t priority) {
   if (irq == IRQ_GPIO6789) gpioPriority = priority;
 }
 
+void Sim::alarm(uint64_t atNs, uint8_t priority, void (*callback)()) {
+  timers[ALARM] = {true, callback, 0, atNs, priority, timers[ALARM].runs};
+}
+
+void Sim::alarmCancel() { timers[ALARM].active = false; }
+
 bool IntervalTimer::begin(callback_t callback, uint32_t periodUs) {
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < INTERVAL_TIMERS; i++) {
     if (timers[i].active) continue;
     slot = i;
     timers[i] = {true, callback, uint64_t(periodUs) * 1000,

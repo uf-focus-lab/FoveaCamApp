@@ -11,8 +11,10 @@
 #include "Board.h"
 #include "Capture.h"
 #include "Dac.h"
+#include "Boot.h"
 #include "Global.h"
 #include "Irq.h"
+#include "Platform.h"
 
 namespace Capture {
 
@@ -53,8 +55,12 @@ constexpr uint8_t CAMERAS = CAM_C | CAM_L | CAM_R;
 constexpr uint32_t QUEUE = L::TRIGGER_QUEUE;
 // Triggers in flight or awaiting their report.
 constexpr unsigned RECORDS = 16;
-// Edges handled per tick, a bound on the tick's work.
-constexpr unsigned EDGES_PER_TICK = 16;
+// Edges handled per alarm, a bound on its work.
+constexpr unsigned EDGES_PER_ALARM = 16;
+// The alarm may fire this early; an edge due this close is waited for.
+constexpr uint64_t SPIN_US = 2;
+// A trigger that found no free record is retried after this.
+constexpr uint64_t RETRY_US = L::TICK_US;
 
 // Line low, waiting for strobes; Failed never fired and carries its status.
 enum class Stage : uint8_t { Free, Open, Closed, Failed };
@@ -78,6 +84,8 @@ volatile uint32_t queueNext = 0;
 volatile uint8_t suspended = 0;
 uint32_t frames = 0;
 Record records[RECORDS];
+bool timed = false;
+volatile uint32_t alarmBusy = 0;
 
 bool supported(uint8_t cameras) {
   return cameras != 0 && (cameras & ~CAMERAS) == 0;
@@ -240,6 +248,60 @@ void report(Record &record, Status status) {
   enter(record, Stage::Free);
 }
 
+// The next edge: the earliest release of a trigger in flight, or the open
+// of the queue head; UINT64_MAX when none. `closing` is the record to release.
+uint64_t nextEdge(Record *&closing) {
+  uint64_t due = UINT64_MAX;
+  closing = nullptr;
+  for (Record &r : records)
+    if (r.stage == Stage::Open && r.releaseAt < due) {
+      due = r.releaseAt;
+      closing = &r;
+    }
+  if (queueNext != queueTail) {
+    const uint64_t open = queue[queueNext % QUEUE].t_open;
+    if (open < due) {
+      due = open;
+      closing = nullptr;
+    }
+  }
+  return due;
+}
+
+// Interrupts masked or in the alarm.
+void arm(uint64_t now) {
+  Record *closing;
+  const uint64_t due = nextEdge(closing);
+  if (due == UINT64_MAX)
+    Platform::alarmCancel();
+  else
+    Platform::alarmAt(due, now);
+}
+
+void onAlarm() {
+  const uint32_t entry = Platform::cycles();
+  uint64_t now = Global::now();
+  for (unsigned k = 0; k < EDGES_PER_ALARM; k++) {
+    Record *closing;
+    const uint64_t due = nextEdge(closing);
+    if (due > now + SPIN_US) break;
+    if (due > now) {
+      spinUntil(due);
+      now = Global::now();
+    }
+    if (closing) {
+      close(*closing, now);
+    } else if (!open(now)) {
+      Platform::alarmAt(now + RETRY_US, now);
+      now = UINT64_MAX;
+      break;
+    }
+  }
+  if (now != UINT64_MAX) arm(now);
+  const uint32_t busy = Platform::cycles() - entry;
+  if (busy > alarmBusy) alarmBusy = busy;
+}
+
 } // namespace
 
 void init() {
@@ -247,17 +309,22 @@ void init() {
   attachInterrupt(Board::camera[1].strobe.number, onStrobe<1>, CHANGE);
   attachInterrupt(Board::camera[2].strobe.number, onStrobe<2>, CHANGE);
   NVIC_SET_PRIORITY(IRQ_GPIO6789, Board::STROBE_PRIORITY);
+  const uint32_t rate = Platform::alarmStart(onAlarm, Board::TRIGGER_PRIORITY);
+  timed = rate != 0;
+  Boot::reportAlarm(rate);
 }
 
 FLASHMEM Outcome enqueue(const Packet::TriggersHeader &header,
                          const uint8_t *items, uint64_t now) {
   (void)now;
+  if (!timed) return REFUSE(Busy, "Trigger timer is not running");
   const uint32_t first = header.first_id;
   const uint32_t next = queueNext, tail = queueTail;
   if (first > tail) return REFUSE(Gap, "first_id is beyond tail_id");
   if (header.count == 0) {
     Irq::Guard masked;
     queueTail = first > queueNext ? first : queueNext;
+    arm(Global::now());
     return nullptr;
   }
   if (first < next) return REFUSE(Late, "Trigger already fired");
@@ -301,6 +368,7 @@ FLASHMEM Outcome enqueue(const Packet::TriggersHeader &header,
   for (uint8_t i = 0; i < header.count; i++)
     queue[(first + i) % QUEUE] = triggers[i];
   queueTail = first + header.count;
+  arm(Global::now());
   return nullptr;
 }
 
@@ -322,6 +390,7 @@ void cancelQueued(Status status) {
     from = queueNext;
     to = queueTail;
     queueTail = from;
+    arm(Global::now());
   }
   for (uint32_t id = from; id != to; id++)
     report(id, queue[id % QUEUE].cameras, status);
@@ -338,6 +407,7 @@ void release(Status status) {
       r.status = status;
       r.stage = Stage::Failed;
     }
+    arm(now);
   }
 }
 
@@ -362,33 +432,11 @@ void service(uint64_t now) {
   }
 }
 
-void tick(uint64_t until) {
-  uint64_t now = Global::now();
-  for (unsigned k = 0; k < EDGES_PER_TICK; k++) {
-    uint64_t due = UINT64_MAX;
-    Record *closing = nullptr;
-    for (Record &r : records)
-      if (r.stage == Stage::Open && r.releaseAt < due) {
-        due = r.releaseAt;
-        closing = &r;
-      }
-    if (queueNext != queueTail) {
-      const uint64_t open = queue[queueNext % QUEUE].t_open;
-      if (open < due) {
-        due = open;
-        closing = nullptr;
-      }
-    }
-    if (due >= until) return;
-    if (due > now) {
-      spinUntil(due);
-      now = Global::now();
-    }
-    if (closing)
-      close(*closing, now);
-    else if (!open(now))
-      return;
-  }
+uint32_t busyCycles(bool reset) {
+  Irq::Guard masked;
+  const uint32_t v = alarmBusy;
+  if (reset) alarmBusy = 0;
+  return v;
 }
 
 void suspend(uint8_t cameras) { suspended = suspended | cameras; }

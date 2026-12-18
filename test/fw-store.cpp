@@ -374,6 +374,34 @@ Calibration::Binding storedBinding() {
 // The firmware owns the Binding revision and the reassignment flags: an
 // older record committed again, or one with a made-up revision, continues the
 // count and clears the flags.
+// A commit reads nothing back unless it compacts, and leaves the manifest a
+// full scan of the log would build.
+void incremental() {
+  wipe();
+  Store::load(false);
+  unsigned compactions = 0;
+  for (int i = 0; i < 120; i++) {
+    const Bytes r = i % 3 ? record(i % 3 == 1 ? Subject::L : Subject::R, uint8_t(i),
+                                   mirror(2000 + float(i)))
+                          : record(Subject::C, uint8_t(i), camera(1800 + float(i)));
+    const uint64_t read = Sim::Medium::readBytes();
+    CHECK(!commit(r));
+    if (Sim::Medium::readBytes() != read) ++compactions;
+    std::vector<Packet::StoreEntry> live;
+    for (uint8_t k = 0; k < Store::count(); k++) live.push_back(Store::entry(k));
+    const uint32_t digest = Store::digest(), revision = Store::revision();
+    Store::load(false);
+    CHECK(Store::count() == live.size() && Store::digest() == digest &&
+          Store::revision() == revision);
+    for (uint8_t k = 0; k < Store::count(); k++)
+      CHECK(std::memcmp(&Store::entry(k), &live[k], sizeof live[k]) == 0);
+  }
+  CHECK(compactions > 0 && compactions < 20);
+  std::printf("commits read nothing back (%u of 120 compacted) and match a "
+              "full scan: OK\n",
+              compactions);
+}
+
 void revisions() {
   auto b = as<Packet::BindReply>(bind(101, 202, 103));
   CHECK(b.revision == 2 && b.reassigned == 2);
@@ -526,6 +554,7 @@ void protocol() {
 
 int main() {
   basics();
+  incremental();
   powerCuts();
   corruption();
   protocol();

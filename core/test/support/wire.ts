@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Controller protocol 4.1.0 framing for tests that play the controller side
+// Controller protocol 4.2.0 framing for tests that play the controller side
 // of a pty: XOR checksum, 4-byte header, COBS with a zero delimiter.
 
 export const Method = { GET: 0x10, SET: 0x20, ACK: 0x30, REJ: 0x40, SYN: 0xf0 } as const;
@@ -109,13 +109,15 @@ export interface StateFields {
   envelopePeak?: [number, number];
   /** Busy, then playback. */
   tickUs?: [number, number];
+  triggerUs?: number;
+  filterHz?: number;
   safeMode?: boolean;
   storeIgnored?: boolean;
   watchdogResets?: number;
 }
 
 export function state(s: StateFields): Buffer {
-  const b = Buffer.alloc(85);
+  const b = Buffer.alloc(91);
   b[0] = s.enabled ? 1 : 0;
   b[1] = s.disarm ?? 0;
   b[2] = s.safeMode ? 1 : 0;
@@ -140,5 +142,7 @@ export function state(s: StateFields): Buffer {
   b.writeUInt32LE(s.manifestDigest ?? 0, 69);
   (s.envelopePeak ?? [0, 0]).forEach((v, i) => b.writeUInt16LE(v, 73 + i * 2));
   (s.tickUs ?? [0, 0]).forEach((v, i) => b.writeUInt32LE(v, 77 + i * 4));
+  b.writeUInt32LE(s.triggerUs ?? 0, 85);
+  b.writeUInt16LE(s.filterHz ?? 120, 89);
   return b;
 }

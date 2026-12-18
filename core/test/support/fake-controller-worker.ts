@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Worker thread playing a protocol 4.1.0 controller on a pty master. It keeps
+// Worker thread playing a protocol 4.2.0 controller on a pty master. It keeps
 // its own clock and lease, so it keeps behaving while the main thread blocks.
 
 import { readSync, writeSync } from "node:fs";
@@ -47,6 +47,8 @@ const snapshot = () =>
     manifestDigest: 0xdeadbeef,
     envelopePeak: [0, 1250],
     tickUs: [31, 12],
+    triggerUs: 2,
+    filterHz: 5000,
   });
 
 function storeReply(p: Packet): Buffer | null {

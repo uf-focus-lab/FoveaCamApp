@@ -4,13 +4,14 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Host Platform: reset cause and retained word set by the test, a watchdog
-// on the simulated clock, restart() as a process exit, persistence of the
-// retained state and the store image across those exits, and the firmware
-// heap counter.
+// Host Platform: the chip state a reset leaves (reset status words, both
+// retained copies) carried across reboots in the persistence file, a
+// watchdog with its warning on the simulated clock, the fault vector, the
+// one-shot alarm, restart() as a process exit, and the firmware heap counter.
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <unistd.h>
 
@@ -18,39 +19,68 @@
 
 #include "sim.h"
 
-uint8_t Sim::resetCause = Platform::POWER;
-uint32_t Sim::retained = 0;
+Sim::Chip Sim::chip = [] {
+  Sim::Chip c;
+  c.srsr = Platform::SRSR_POR;
+  c.wrsr = Platform::WRSR_POR;
+  return c;
+}();
+bool Sim::snvsWritable = true;
+bool Sim::ramSurvives = true;
 bool Sim::watchdogEnforced = false;
+bool Sim::watchdogWarningMasked = false;
 
 namespace {
 
 bool running = false;
 uint64_t timeoutNs = 0, fedNs = 0, maxGapNs = 0;
+void (*warning)() = nullptr;
+void (*faultHandler)() = nullptr;
+void (*alarmCallback)() = nullptr;
+uint8_t alarmPriority = 0;
 const char *persistPath = nullptr;
+Platform::ResetWords sampledWords{};
+bool sampled = false;
 
 thread_local int firmwareDepth = 0;
 thread_local int untrackedDepth = 0;
 uint64_t allocations = 0;
 
-struct Saved {
-  uint32_t magic;
-  uint8_t cause;
-  uint32_t retained;
-};
-constexpr uint32_t SAVED_MAGIC = 0x464D5331;
+constexpr uint32_t SAVED_MAGIC = 0x464D5332;
 
 void note(uint64_t now) {
   if (now - fedNs > maxGapNs) maxGapNs = now - fedNs;
 }
 
+void scramble(uint32_t (&words)[Platform::RETAINED_WORDS]) {
+  for (uint32_t &w : words) w = uint32_t(std::rand()) * 2654435761u + 1;
+}
+
 } // namespace
 
-uint8_t Platform::resetCause() { return Sim::resetCause; }
-uint32_t Platform::retained() { return Sim::retained; }
-void Platform::retain(uint32_t value) { Sim::retained = value; }
+Platform::ResetWords Platform::resetWords() {
+  if (!sampled) {
+    sampled = true;
+    sampledWords = {Sim::chip.srsr, Sim::chip.gpr5, Sim::chip.wrsr};
+    Sim::chip.srsr = 0;
+    Sim::chip.gpr5 = 0;
+  }
+  return sampledWords;
+}
 
-void Platform::watchdogStart(uint32_t timeout_ms) {
+void Platform::readRetained(uint8_t copy, uint32_t (&out)[RETAINED_WORDS]) {
+  std::memcpy(out, copy == SNVS ? Sim::chip.snvs : Sim::chip.ram, sizeof out);
+}
+
+bool Platform::writeRetained(uint8_t copy, const uint32_t (&in)[RETAINED_WORDS]) {
+  uint32_t *target = copy == SNVS ? Sim::chip.snvs : Sim::chip.ram;
+  if (copy == RAM || Sim::snvsWritable) std::memcpy(target, in, sizeof in);
+  return std::memcmp(target, in, sizeof in) == 0;
+}
+
+void Platform::watchdogStart(uint32_t timeout_ms, void (*warn)()) {
   running = true;
+  warning = warn;
   timeoutNs = uint64_t(timeout_ms) * 1'000'000;
   fedNs = Sim::nowNs();
   maxGapNs = 0;
@@ -61,7 +91,24 @@ void Platform::watchdogFeed() {
   fedNs = Sim::nowNs();
 }
 
-void Platform::restart() { Sim::reset(Platform::SOFTWARE); }
+void Platform::onFault(void (*handler)()) { faultHandler = handler; }
+
+void Platform::restart() { Sim::reset(Sim::Reset::Restart); }
+
+uint32_t Platform::alarmStart(void (*callback)(), uint8_t priority) {
+  alarmCallback = callback;
+  alarmPriority = priority;
+  return 1000;
+}
+
+// Fires half a microsecond early, as the hardware may.
+void Platform::alarmAt(uint64_t at_us, uint64_t now_us) {
+  (void)now_us;
+  const uint64_t at = at_us * 1000 > 500 ? at_us * 1000 - 500 : 0;
+  Sim::alarm(at > Sim::nowNs() ? at : Sim::nowNs(), alarmPriority, alarmCallback);
+}
+
+void Platform::alarmCancel() { Sim::alarmCancel(); }
 
 uint32_t Platform::cycles() {
   return uint32_t(Sim::nowNs() * Sim::CYCLES_PER_US / 1000);
@@ -80,17 +127,41 @@ void Sim::watchdogResetGap() {
 }
 
 void Sim::checkWatchdog() {
-  if (running && watchdogEnforced && Sim::nowNs() - fedNs > timeoutNs)
-    Sim::reset(Platform::WATCHDOG);
+  if (!running || !watchdogEnforced) return;
+  const uint64_t starved = Sim::nowNs() - fedNs;
+  if (!watchdogWarningMasked && warning &&
+      starved > timeoutNs - uint64_t(Platform::WATCHDOG_WARNING_MS) * 1'000'000)
+    warning();
+  if (starved > timeoutNs) Sim::reset(Reset::Watchdog);
 }
 
-void Sim::save(uint8_t cause) {
+void Sim::fault() {
+  if (faultHandler) faultHandler();
+  std::fprintf(stderr, "no fault handler\n");
+  std::exit(1);
+}
+
+void Sim::save(Reset kind) {
+  switch (kind) {
+  case Reset::Restart: chip.srsr |= Platform::SRSR_SYSRESETREQ; break;
+  case Reset::Watchdog:
+    chip.srsr |= Platform::SRSR_WDOG;
+    chip.wrsr = Platform::WRSR_TOUT;
+    break;
+  case Reset::Power:
+    chip = Chip{};
+    chip.srsr = Platform::SRSR_POR;
+    chip.wrsr = Platform::WRSR_POR;
+    scramble(chip.ram);
+    break;
+  }
+  if (!ramSurvives) scramble(chip.ram);
   if (!persistPath) return;
   Untracked untracked;
   FILE *f = std::fopen(persistPath, "wb");
   if (!f) return;
-  const Saved s{SAVED_MAGIC, cause, Sim::retained};
-  std::fwrite(&s, sizeof s, 1, f);
+  std::fwrite(&SAVED_MAGIC, sizeof SAVED_MAGIC, 1, f);
+  std::fwrite(&chip, sizeof chip, 1, f);
   std::fwrite(Medium::image(), 1, 2 * Medium::MAX_BANK, f);
   std::fclose(f);
 }
@@ -99,23 +170,21 @@ void Sim::persist(const char *path) {
   persistPath = path;
   FILE *f = std::fopen(path, "rb");
   if (!f) return;
-  Saved s{};
-  if (std::fread(&s, sizeof s, 1, f) == 1 && s.magic == SAVED_MAGIC) {
-    Sim::resetCause = s.cause;
-    Sim::retained = s.retained;
+  uint32_t magic = 0;
+  Chip saved;
+  if (std::fread(&magic, sizeof magic, 1, f) == 1 && magic == SAVED_MAGIC &&
+      std::fread(&saved, sizeof saved, 1, f) == 1) {
+    chip = saved;
     std::fread(Medium::image(), 1, 2 * Medium::MAX_BANK, f);
   }
   std::fclose(f);
 }
 
-void Sim::reset(uint8_t cause) {
+void Sim::reset(Reset kind) {
   std::fflush(stdout);
-  if (persistPath) {
-    save(cause);
-    Sim::emit("reset %u", unsigned(cause));
-    ::_exit(RESET_EXIT);
-  }
-  Sim::emit("reset %u", unsigned(cause));
+  save(kind);
+  Sim::emit("reset %u", unsigned(kind));
+  if (persistPath) ::_exit(RESET_EXIT);
   std::exit(0);
 }
 

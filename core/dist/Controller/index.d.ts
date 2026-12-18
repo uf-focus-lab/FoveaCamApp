@@ -92,6 +92,12 @@ declare module "core/Controller" {
      *  entry to the end of playback (DAC write and guard model step). */
     maxTickBusyUs: number;
     maxTickPlaybackUs: number;
+    /** Longest trigger alarm interrupt since the previous STATE read. */
+    maxTriggerBusyUs: number;
+    /** Filter cut-off the filter clock is set to, Hz; the baseline setting
+     *  while the drivers are off (profile and grant then read baseline and
+     *  notRequested). */
+    filterHz: number;
   }
 
   export interface EnableReply {

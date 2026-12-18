@@ -204,8 +204,10 @@ inline void padSetup() {
 }
 
 // Interrupt priorities (lower is more urgent): strobe edges preempt the
-// playback tick, which preempts USB and everything else at the default 128.
+// trigger alarm, which preempts the playback tick, which preempts USB and
+// everything else at the default 128. The watchdog warning runs at 0.
 constexpr uint8_t STROBE_PRIORITY = 16;
+constexpr uint8_t TRIGGER_PRIORITY = 32;
 constexpr uint8_t TICK_PRIORITY = 64;
 
 inline void init() {

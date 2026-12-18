@@ -178,6 +178,35 @@ bool erased(uint32_t from) {
   return true;
 }
 
+// One entry of the log, in log order: `data` is its body.
+void take(const EntryHead &e, uint32_t offset, const uint8_t *data) {
+  if (newer(e.revision, revision_)) revision_ = e.revision;
+  const bool intact = entryCrc(e, data) == e.crc;
+  if (e.type == DELETE) {
+    if (intact && e.length == Calibration::ID_BYTES)
+      erase(data);
+    else
+      report(slotCount);
+    return;
+  }
+  Header h;
+  const uint8_t status =
+      intact ? classify(data, e.length, h) : uint8_t(RecordStatus::BadCrc);
+  if (!intact) {
+    std::memset(&h, 0, sizeof h);
+    if (e.length >= sizeof h) std::memcpy(&h, data, sizeof h);
+  }
+  add(h, status, offset, e.length);
+}
+
+void seal() {
+  uint32_t state = Calibration::crc32Begin();
+  for (uint8_t i = 0; i < slotCount; i++)
+    state = Calibration::crc32Update(state, &slots[i].entry,
+                                     sizeof(Packet::StoreEntry));
+  digest_ = Calibration::crc32End(state);
+}
+
 void scanEntries() {
   const uint32_t end = StoreMedium::bankBytes();
   uint32_t at = sizeof(BankHeader);
@@ -196,23 +225,7 @@ void scanEntries() {
     }
     const uint32_t offset = at + sizeof e;
     at = offset + e.length;
-    if (newer(e.revision, revision_)) revision_ = e.revision;
-    const bool intact = entryCrc(e, body) == e.crc;
-    if (e.type == DELETE) {
-      if (intact && e.length == Calibration::ID_BYTES)
-        erase(body);
-      else
-        report(slotCount);
-      continue;
-    }
-    Header h;
-    const uint8_t status =
-        intact ? classify(body, e.length, h) : uint8_t(RecordStatus::BadCrc);
-    if (!intact) {
-      std::memset(&h, 0, sizeof h);
-      if (e.length >= sizeof h) std::memcpy(&h, body, sizeof h);
-    }
-    add(h, status, offset, e.length);
+    take(e, offset, body);
   }
   tail = at;
   if (!dirty && !erased(at)) dirty = true;
@@ -226,23 +239,22 @@ void scan() {
   if (active >= 0 && !ignoring) scanEntries();
   if (active < 0) dirty = true;
   if (ignoring) slotCount = 0;
-  uint32_t state = Calibration::crc32Begin();
-  for (uint8_t i = 0; i < slotCount; i++)
-    state = Calibration::crc32Update(state, &slots[i].entry,
-                                     sizeof(Packet::StoreEntry));
-  digest_ = Calibration::crc32End(state);
+  seal();
 }
 
 uint8_t next() { return active < 0 ? 0 : uint8_t(1 - active); }
 
-bool writeEntry(uint8_t bank, uint32_t at, uint8_t type, const uint8_t *data,
-                uint16_t size, uint32_t entryRevision, uint8_t state) {
-  EntryHead e{BLANK, type, size, entryRevision, 0};
+bool writeEntry(uint8_t bank, uint32_t at, EntryHead &e, const uint8_t *data,
+                uint8_t state) {
+  const uint16_t size = e.length;
+  e.state = BLANK;
   e.crc = entryCrc(e, data);
   if (!StoreMedium::program(bank, at, &e, sizeof e) ||
       !StoreMedium::program(bank, at + sizeof e, data, size))
     return false;
-  return state == BLANK || StoreMedium::program(bank, at, &state, 1);
+  if (state != BLANK && !StoreMedium::program(bank, at, &state, 1)) return false;
+  e.state = state;
+  return true;
 }
 
 bool writeBank(uint8_t bank, uint32_t bankRevision) {
@@ -258,8 +270,9 @@ Outcome compact() {
   for (uint8_t i = 0; i < slotCount; i++) {
     const Slot &s = slots[i];
     if (!usable(s)) continue;
+    EntryHead e{BLANK, RECORD, s.size, revision_, 0};
     if (!StoreMedium::read(uint8_t(active), s.offset, body, s.size) ||
-        !writeEntry(target, at, RECORD, body, s.size, revision_, COMMITTED))
+        !writeEntry(target, at, e, body, COMMITTED))
       return REFUSE(Storage, "Store compaction failed");
     at += sizeof(EntryHead) + s.size;
   }
@@ -276,12 +289,15 @@ Outcome append(uint8_t type, const uint8_t *data, uint16_t size) {
     if (tail + need > StoreMedium::bankBytes())
       return REFUSE(Full, "Store is full");
   }
-  if (!writeEntry(uint8_t(active), tail, type, data, size, revision_ + 1,
-                  COMMITTED)) {
+  EntryHead e{BLANK, type, size, revision_ + 1, 0};
+  if (!writeEntry(uint8_t(active), tail, e, data, COMMITTED)) {
     scan();
     return REFUSE(Storage, "Store write failed");
   }
-  scan();
+  // The rest of the bank was blank when scanned; only this entry changed.
+  take(e, tail + sizeof e, data);
+  tail += need;
+  seal();
   return nullptr;
 }
 

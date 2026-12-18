@@ -7,28 +7,58 @@
 
 #include <cstdint>
 
-// The chip services below the firmware: reset cause, a word that survives
-// resets, the hardware watchdog and a software restart. Teensy 4.0:
-// src/Platform.cpp; host simulator: test/fw-sim/platform.cpp.
+// The chip services below the firmware: the reset status words, retained
+// storage, the watchdog, fault entry, a one-shot alarm and a software
+// restart. Teensy 4.0: src/Platform.cpp; host simulator:
+// test/fw-sim/platform.cpp.
 namespace Platform {
 
-enum ResetCause : uint8_t {
-  POWER = 1,    // power-on, the program button or an upload
-  WATCHDOG = 2, // the hardware watchdog timed out
-  SOFTWARE = 4, // restart()
-  FAULT = 8,    // the core's fault handler restarted after a CPU fault
+// The reset status registers as the previous reset left them.
+struct ResetWords {
+  uint32_t srsr; // SRC_SRSR
+  uint32_t gpr5; // SRC_GPR5
+  uint16_t wrsr; // WDOG1_WRSR
 };
+constexpr uint32_t SRSR_POR = 1u << 0;
+constexpr uint32_t SRSR_SYSRESETREQ = 1u << 1; // a requested restart or a lockup
+constexpr uint32_t SRSR_WDOG = 1u << 4;
+constexpr uint32_t SRSR_WDOG3 = 1u << 7;
+constexpr uint16_t WRSR_TOUT = 1u << 1;
+constexpr uint16_t WRSR_POR = 1u << 4;
+// The core's fault handler writes this to SRC_GPR5 before it restarts.
+constexpr uint32_t CORE_FAULT_MARK = 0x0BAD00F1;
 
-// Causes of the reset that started this run, a ResetCause mask.
-uint8_t resetCause();
-// Survives every reset except a power loss; 0 after power-on.
-uint32_t retained();
-void retain(uint32_t value);
-// Starts the watchdog: a reset follows unless feed() runs within
-// `timeout_ms`. It cannot be stopped.
-void watchdogStart(uint32_t timeout_ms);
+// Sampled by the first call, which then clears SRSR and GPR5.
+ResetWords resetWords();
+
+// Two independent stores that keep a few words across every reset while
+// powered: the SNVS general purpose registers and a fixed block at the top
+// of OCRAM.
+constexpr unsigned RETAINED_WORDS = 4;
+constexpr uint8_t SNVS = 0, RAM = 1, COPIES = 2;
+void readRetained(uint8_t copy, uint32_t (&out)[RETAINED_WORDS]);
+// False when the copy does not read back what was written.
+bool writeRetained(uint8_t copy, const uint32_t (&words)[RETAINED_WORDS]);
+
+// Starts the watchdog: unless feed() runs within `timeout_ms`, `warning`
+// runs at the highest interrupt priority WATCHDOG_WARNING_MS before the
+// hardware resets the chip. It cannot be stopped.
+constexpr uint32_t WATCHDOG_WARNING_MS = 500;
+void watchdogStart(uint32_t timeout_ms, void (*warning)());
 void watchdogFeed();
+// Routes CPU faults and unclaimed interrupts to `handler`.
+void onFault(void (*handler)());
 [[noreturn]] void restart();
+
+// One-shot alarm on its own timer and interrupt: `callback` runs at
+// `priority` once micros() reaches the time given to alarmAt(), or at most
+// one microsecond before it. Returns the timer counts per microsecond, 0
+// when the timer does not run (alarmAt() then does nothing).
+uint32_t alarmStart(void (*callback)(), uint8_t priority);
+// Replaces any pending alarm; a time already passed fires at once.
+void alarmAt(uint64_t at_us, uint64_t now_us);
+void alarmCancel();
+
 // The CPU cycle counter, wrapping.
 uint32_t cycles();
 uint32_t cyclesPerUs();

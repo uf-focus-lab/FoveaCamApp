@@ -335,6 +335,8 @@ HANDLE_SET(Bind) {
 
 // ---- DIAG -------------------------------------------------------------------
 
+HANDLE_GET(Diag) { acknowledge<Prototype>(seq, Boot::report()); }
+
 HANDLE_SET(Diag) {
   const bool known = payload.action == uint8_t(::Packet::DiagAction::Hang) ||
                      payload.action == uint8_t(::Packet::DiagAction::Crash);

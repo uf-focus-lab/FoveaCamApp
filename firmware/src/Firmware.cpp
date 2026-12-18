@@ -57,15 +57,16 @@ uint32_t microseconds(uint32_t cycles) {
 
 void handle(const Protocol::RawPacket &packet);
 
+void quiesce() { Board::enable.write(Board::DISABLE); }
+
 } // namespace
 
 void setup() {
-  Boot::start();
+  Boot::start(quiesce);
   Serial.begin(115200);
   // No SPI.begin(): the MEMS DAC buses are bit-banged GPIO (MEMS.cpp), and
   // LPSPI4 would claim pins 11/12 (MOSI2/SCLK2) and 13 (a camera line).
   Board::init();
-  Board::fclk.freq(L::BASELINE_FILTER_HZ);
   Capture::init();
   Safety::boot();
   timer.priority(Board::TICK_PRIORITY);
@@ -112,7 +113,6 @@ void Firmware::tick() {
   const uint32_t playback = Platform::cycles() - entry;
   if (playback > tickPlaybackCycles) tickPlaybackCycles = playback;
   lastSample = nominal;
-  Capture::tick(nominal + L::TICK_US - TRIGGER_SPIN_MARGIN_US);
   const uint32_t busy = Platform::cycles() - entry;
   if (busy > tickBusyCycles) tickBusyCycles = busy;
 }
@@ -143,6 +143,8 @@ Packet::State Firmware::state(bool resetCounters) {
   s.max_late_write_us = maxLateWrite;
   s.max_tick_busy_us = microseconds(tickBusyCycles);
   s.max_tick_playback_us = microseconds(tickPlaybackCycles);
+  s.max_trigger_busy_us = microseconds(Capture::busyCycles(resetCounters));
+  s.filter_hz = Safety::filterHz();
   if (resetCounters)
     for (volatile uint32_t *counter : {&maxLoopGap, &tickJitter, &maxLateWrite,
                                        &tickBusyCycles, &tickPlaybackCycles})
@@ -221,6 +223,7 @@ bool safe(uint8_t header) {
   switch (header) {
   case Protocol::header(Protocol::GET, Protocol::VERSION):
   case Protocol::header(Protocol::GET, Protocol::STATE):
+  case Protocol::header(Protocol::GET, Protocol::DIAG):
   case Protocol::header(Protocol::SET, Protocol::ENABLE):
   case Protocol::header(Protocol::SET, Protocol::LOG_LEVEL):
   case Protocol::header(Protocol::GET, Protocol::STORE):
@@ -248,6 +251,7 @@ void handle(const Protocol::RawPacket &packet) {
     CASE(GET, Store, store);
     CASE(SET, Store, store);
     CASE(SET, Bind, set);
+    CASE(GET, Diag, get);
     CASE(SET, Diag, set);
   case Protocol::INVALID:
     return Protocol::reject(header.sequence, Protocol::property(header.header),

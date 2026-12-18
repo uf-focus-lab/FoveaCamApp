@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 4.1.0
+# FoveaCam controller protocol 4.2.0
 
-The host requires firmware 4.1.0 exactly. The host streams each mirror's path
+The host requires firmware 4.2.0 exactly. The host streams each mirror's path
 as timed cubic segments and schedules camera triggers ahead of time. The
 controller plays the segments from a fixed-rate tick, fires the triggers,
 enforces the electrical limits and brakes when data runs out.
@@ -71,7 +71,7 @@ on the byte only.
 | 0x0A | FAULT | SYN | `Fault` push |
 | 0x0B | STORE | GET LIST, READ. SET WRITE, COMMIT, DELETE, FORMAT, RELOAD | Per operation |
 | 0x0C | BIND | SET `Bind` | `BindReply` |
-| 0x0D | DIAG | SET `Diag` | Echo, then the action |
+| 0x0D | DIAG | GET. SET `Diag` | `DiagReport`. Echo, then the action |
 | 0x0F | LOG | SYN | UTF-8 text |
 
 GET requests carry an empty payload, except STORE.
@@ -109,13 +109,13 @@ GET requests carry an empty payload, except STORE.
 | Lifted filter | At most 5,000 Hz |
 | Lifted tilt derating | 0.8 of a Mirror record's tilt limit |
 | ENABLE, BIAS, store commit, BIND | At most every 500, 100, 100, 100 ms |
-| Watchdog | 2 s; store ignored after 3 consecutive resets |
+| Watchdog | 2 s, warning at 1.5 s; store ignored after 3 consecutive resets |
 | Store | 16 records of at most 512 bytes |
 | LOG | Bursts of 16, 200 lines/s |
 
 ## State and power
 
-`State`, 85 bytes:
+`State`, 91 bytes:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -126,8 +126,8 @@ GET requests carry an empty payload, except STORE.
 | watchdog_resets | u8 | Consecutive watchdog resets |
 | bias | u16 | DAC code |
 | now | u64 | Controller time at handling |
-| profile | u8 | 0 baseline, 1 lifted |
-| grant | u8 | Reason for the profile, see below |
+| profile | u8 | 0 baseline, 1 lifted: the running ENABLE's; baseline while disabled |
+| grant | u8 | Reason for the profile, see below; NotRequested while disabled |
 | lanes[2] | 15 bytes each | `playing_seq` u32, `tail_seq` u32, `free` u16, `flags` u8 (1 moving, 2 braking), `x` i16, `y` i16 |
 | triggers_free | u16 | Free trigger slots |
 | max_loop_gap_us | u32 | Longest main-loop pass |
@@ -138,13 +138,15 @@ GET requests carry an empty payload, except STORE.
 | manifest_digest | u32 | CRC-32 of the manifest |
 | envelope_peak[2] | u16 each | Lifted profile: peak modelled envelope use per lane, in 1/1000 of the envelope; 0 in the baseline profile |
 | max_tick_busy_us | u32 | Longest tick interrupt, entry to exit |
-| max_tick_playback_us | u32 | Longest tick from entry to the end of playback (DAC write and guard model step), before trigger edges |
+| max_tick_playback_us | u32 | Longest tick from entry to the end of playback (DAC write and guard model step) |
+| max_trigger_busy_us | u32 | Longest trigger alarm interrupt |
+| filter_hz | u16 | Filter cut-off the filter clock is set to now, Hz; 120 while disabled |
 
 `max_loop_gap_us`, `tick_jitter_us`, `max_late_write_us`, `envelope_peak`,
-`max_tick_busy_us` and `max_tick_playback_us` are maxima since the previous
-STATE GET, which resets them; a pushed STATE resets nothing. `tx_dropped`
-counts since boot and never resets. The tick times come from the CPU cycle
-counter, rounded up to whole µs. `playing_seq`
+`max_tick_busy_us`, `max_tick_playback_us` and `max_trigger_busy_us` are
+maxima since the previous STATE GET, which resets them; a pushed STATE resets
+nothing. `tx_dropped` counts since boot and never resets. The interrupt times
+come from the CPU cycle counter, rounded up to whole µs. `playing_seq`
 is the segment being played and `tail_seq` is one past the last queued
 segment. They are equal on an idle lane.
 
@@ -325,8 +327,11 @@ trigger  u64 t_open, u32 pulse_us, u8 cameras                          // 13 byt
   `free` u16.
 
 The trigger drives camera Line3; the strobe reads Line2 ExposureActive. See
-[the rig guide](./rig.md) for wiring and polarity. A trigger whose open time
-has passed by more than 100 µs reports Late and never fires. A strobe that
+[the rig guide](./rig.md) for wiring and polarity. Trigger edges run from a
+one-shot timer interrupt (GPT2) armed for the next open or release, above the
+tick in priority and below the strobes; it fires up to 1 µs early and waits
+out the rest, so an edge lands on its µs without holding the tick. A trigger
+whose open time has passed by more than 100 µs reports Late and never fires. A strobe that
 does not complete within the pulse plus 5,000 µs reports Timeout.
 
 ### EXPOSURE
@@ -453,6 +458,12 @@ Byte 0 of every STORE payload is the operation.
 - COMMIT refuses a record that fails its CRC or bounds (Storage), one over
   512 bytes (Range), a 17th live record (Full) and any write while the store
   is ignored or unreadable (Storage). DELETE of an unknown ID answers Unknown.
+- A COMMIT or DELETE programs only its own entry and updates the manifest
+  in RAM; it reads nothing back from the log. A compaction (when the entry
+  does not fit) erases the four 4 KiB sectors of the other bank and copies
+  the live records: the main loop stalls for up to the erase time (a few ms
+  per bank), with the tick deferred while the flash is busy. Both happen only
+  with the drivers off and no trigger pending.
 - The revision rises with every COMMIT, DELETE and FORMAT and survives
   reboots. `digest` is CRC-32 over the manifest entries in order. Both read 0
   while the store is ignored.
@@ -504,23 +515,44 @@ closes the port.
 
 ## Watchdog and safe mode
 
-A 2 s hardware watchdog is fed by the main loop. After a watchdog reset the
+A 2 s hardware watchdog is fed by the main loop. When it has gone 1.5 s
+unfed its warning interrupt (highest priority) drops the driver rail, records
+a watchdog end and restarts; the hardware reset at 2 s remains for a
+controller that cannot take the interrupt. After a watchdog end the
 controller boots disabled with disarm `watchdog` and counts consecutive
 watchdog resets in `watchdog_resets`; any other reset clears the count. From
 the third consecutive reset the controller ignores the store and the lifted
 profile (`store_ignored`) until STORE RELOAD or a reset that is not a
 watchdog reset.
 
-A reset counts as a watchdog reset only when the chip reports a WDOG1
-timeout (SRC_SRSR `wdog_rst_b` with WDOG1_WRSR `TOUT`) and a word retained
-across resets shows that the previous run had started the watchdog and had
-not seen the bootloader request. Power-on, the program button and uploads
-therefore boot with `watchdog_resets` 0 and disarm `none`.
-
 A crash drops the driver rail at once, logs and restarts into safe mode
-(disarm `crash`). Safe mode serves VERSION, STATE, LOG_LEVEL, STORE reads,
-FORMAT and RELOAD, and ENABLE off; everything else answers SafeMode. Closing
-the port restarts out of safe mode.
+(disarm `crash`). A CPU fault or an unclaimed interrupt does the same from
+the fault handler. Safe mode serves VERSION, STATE, DIAG reads, LOG_LEVEL,
+STORE reads, FORMAT and RELOAD, and ENABLE off; everything else answers
+SafeMode. Closing the port restarts out of safe mode.
+
+Every run keeps a 16-byte boot record (`magic` "BOOT", boot count u32, how
+the run ended u8, consecutive watchdog resets u8, two zero bytes, CRC-32) in
+two independent copies that survive every reset while powered: the SNVS
+general purpose registers and a block at the top of OCRAM. The run writes
+`running` at boot and, before every reset it causes, how it ends: restart,
+restart into safe mode, fault, watchdog, or the bootloader handoff (the 134
+baud request). The next boot reads the valid copy with the higher boot count
+and concludes:
+
+| Previous end | Cause |
+| --- | --- |
+| No valid copy | power-on |
+| handoff | upload |
+| restart | restart |
+| restart into safe mode, fault | crash: safe mode |
+| watchdog | watchdog |
+| running, SRC_SRSR shows a WDOG1 or WDOG3 reset | watchdog |
+| running, SRC_GPR5 holds the core's fault mark or SRSR shows SYSRESETREQ | crash: safe mode |
+| running, anything else | power-on |
+
+Either copy alone carries every rule. With neither, every boot reads as
+power-on: no safe mode and no watchdog count, which GET DIAG shows.
 
 The USB reboot request of the bootloader (a 134 baud line setting) is handled
 by the USB stack, never by this protocol, and works in every mode. The upload
@@ -537,8 +569,25 @@ mode (SafeMode). The ACK is sent before the action runs.
 
 | Action | Value | Effect |
 | --- | ---: | --- |
-| Hang | 1 | The main loop stops feeding the watchdog: a watchdog reset 2 s later |
+| Hang | 1 | The main loop stops feeding the watchdog: the watchdog warning restarts 1.5 s later |
 | Crash | 2 | The crash handler runs: safe mode until the port is closed |
+
+GET DIAG, also in safe mode, answers `DiagReport`, 54 bytes: what the boot
+found and concluded, read-only.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| srsr | u32 | SRC_SRSR as the reset left it (bit 0 power-on, 1 SYSRESETREQ or lockup, 4 WDOG1/2, 7 WDOG3) |
+| gpr5 | u32 | SRC_GPR5 (0x0BAD00F1 after the core's fault handler) |
+| wrsr | u16 | WDOG1_WRSR (bit 1 timeout, bit 4 power-on) |
+| cause | u8 | 0 power-on, 1 upload, 2 restart, 3 crash, 4 watchdog |
+| exit | u8 | The previous run's recorded end: 0 no valid record, 1 running, 2 handoff, 3 restart, 4 restart into safe mode, 5 fault, 6 watchdog |
+| copies | u8 | 1 SNVS copy valid at boot, 2 RAM copy valid at boot, 4 SNVS copy reads back this run's record, 8 RAM copy reads back |
+| watchdog_resets | u8 | Consecutive watchdog resets |
+| boot | u32 | This run's boot count |
+| snvs[4] | u32 each | The SNVS copy as found |
+| ram[4] | u32 each | The RAM copy as found |
+| alarm_counts_per_us | u32 | Trigger timer rate measured at boot; 0 when it does not run, and TRIGGERS then answer Busy |
 
 Recovery never needs more than closing the port or a reset: after Crash,
 closing the port; after repeated Hang, STORE RELOAD, a power cycle or an

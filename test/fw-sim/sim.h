@@ -46,6 +46,9 @@ uint8_t pinLevel(unsigned pin);
 
 // The tick timer's nominal period and the number of times it ran.
 uint64_t timerRuns();
+// The Platform one-shot alarm: `callback` runs at `priority` at `atNs`.
+void alarm(uint64_t atNs, uint8_t priority, void (*callback)());
+void alarmCancel();
 
 // Observation hooks; nullptr to ignore.
 // A pin write that changed the level (digitalWrite or fast GPIO).
@@ -61,9 +64,17 @@ extern void (*onPwm)(unsigned pin, bool frequency, float value);
 // --- Platform (platform.cpp) ---------------------------------------------------
 // The cycle counter runs at the Teensy 4.0's 600 MHz on the simulated clock.
 constexpr uint32_t CYCLES_PER_US = 600;
-// Platform::ResetCause mask and the retained word the next boot sees.
-extern uint8_t resetCause;
-extern uint32_t retained;
+// The chip state a reset leaves: the reset status words and both retained
+// copies, carried to the next boot through the persistence file.
+struct Chip {
+  uint32_t srsr = 0, gpr5 = 0;
+  uint16_t wrsr = 0;
+  uint32_t snvs[4] = {}, ram[4] = {};
+};
+extern Chip chip;
+// Failure modes of the retained copies: an SNVS copy that ignores writes, a
+// RAM copy scrambled by every reset.
+extern bool snvsWritable, ramSurvives;
 // The watchdog: started, its timeout, and the longest gap between feeds.
 bool watchdogRunning();
 uint64_t watchdogTimeoutNs();
@@ -71,16 +82,27 @@ uint64_t watchdogMaxGapNs();
 void watchdogResetGap();
 // While true, an expired watchdog resets the controller.
 extern bool watchdogEnforced;
-// Called from advanceNs(): resets when the enforced watchdog expired.
+// While true the warning interrupt cannot run (interrupts masked for good):
+// the hardware reset comes at the timeout.
+extern bool watchdogWarningMasked;
+// Called from advanceNs(): the warning, then the reset, when the enforced
+// watchdog expired.
 void checkWatchdog();
-// A controller reset with this cause. With a persistence file the state is
-// saved there and the process exits with RESET_EXIT; otherwise it exits 0.
+// A CPU fault: the handler Platform::onFault() installed runs.
+[[noreturn]] void fault();
+enum class Reset : uint8_t {
+  Restart,  // SYSRESETREQ
+  Watchdog, // the WDOG1 timeout
+  Power,    // power cycle: SNVS lost, RAM random
+};
+// A controller reset. With a persistence file the chip state is saved there
+// and the process exits with RESET_EXIT; otherwise it exits 0.
 constexpr int RESET_EXIT = 3;
-[[noreturn]] void reset(uint8_t cause);
-// Loads the retained state and the store image from `path` (if present) and
+[[noreturn]] void reset(Reset kind);
+// Loads the chip state and the store image from `path` (if present) and
 // saves them there on reset().
 void persist(const char *path);
-void save(uint8_t cause);
+void save(Reset kind);
 
 // --- Store medium (store-medium.cpp) --------------------------------------------
 namespace Medium {
@@ -96,8 +118,9 @@ uint32_t bankBytes();
 void cutAfter(int64_t bytes);
 void restore();
 bool cut();
-// Bytes programmed or erased since the start.
+// Bytes programmed or erased since the start, and bytes read.
 uint64_t written();
+uint64_t readBytes();
 // Simulated cost of a sector erase and of a programmed byte, interrupts
 // masked as on the Teensy.
 extern uint32_t eraseNs, programByteNs;

@@ -28,6 +28,7 @@ enum class Power : uint8_t { Off, Starting, On, Braking, Parking };
 volatile Power power = Power::Off;
 uint64_t since = 0;
 Guard::Decision decision = Guard::decide(Packet::Profile::Baseline);
+uint16_t filter = 0;
 Reason recorded = Reason::None;
 Throttle enabling;
 Reason disarming = Reason::None;
@@ -55,6 +56,18 @@ void replyEnable(Protocol::Sequence seq) {
   Protocol::send(packet);
 }
 
+void setFilter(uint16_t hz) {
+  Board::fclk.freq(hz);
+  filter = hz;
+}
+
+// The clock and the reported profile back at the baseline.
+void baseline() {
+  Board::fclk.noTone();
+  setFilter(L::BASELINE_FILTER_HZ);
+  decision = Guard::decide(Packet::Profile::Baseline);
+}
+
 void pushState() {
   auto packet = Packet::State::Create::SYN(0);
   Packet::State::deflate(Firmware::state(false), packet);
@@ -74,8 +87,7 @@ void off() {
 
 void park() {
   MEMS::disable();
-  Board::fclk.noTone();
-  Board::fclk.freq(L::BASELINE_FILTER_HZ);
+  baseline();
   Dac::reset();
   Motion::reset();
   off();
@@ -133,6 +145,8 @@ bool idle() { return power == Power::Off && !Capture::pending(); }
 
 Guard::Decision profile() { return decision; }
 
+uint16_t filterHz() { return filter; }
+
 Reason lastDisarm() { return recorded; }
 
 void enable(Protocol::Sequence seq, const Packet::Enable &request) {
@@ -160,7 +174,7 @@ void enable(Protocol::Sequence seq, const Packet::Enable &request) {
   decision = Guard::decide(Packet::Profile(request.profile));
   MEMS::enable();
   Dac::reset();
-  Board::fclk.freq(Guard::filterHz());
+  setFilter(Guard::filterHz());
   Board::fclk.tone();
   replySeq = seq;
   since = Global::now();
@@ -191,6 +205,7 @@ void disarm(Reason reason, Protocol::Sequence reply) {
 }
 
 void boot() {
+  setFilter(L::BASELINE_FILTER_HZ);
   if (Boot::safeMode())
     recorded = Reason::Crash;
   else if (Boot::fromWatchdog())
@@ -204,8 +219,7 @@ void crash() {
   Board::enable.write(Board::DISABLE);
   delay(1);
   MEMS::disable();
-  Board::fclk.noTone();
-  Board::fclk.freq(L::BASELINE_FILTER_HZ);
+  baseline();
 }
 
 void renew() { lastRequest = Global::now(); }

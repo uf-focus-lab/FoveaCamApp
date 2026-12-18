@@ -88,10 +88,7 @@ bool configure(Lifted::Axis &a, const Calibration::Mirror &m,
   const float resonances[Lifted::MODELS] = {r.resonance_hz.min,
                                             r.resonance_hz.value,
                                             r.resonance_hz.max};
-  for (int i = 0; i < Lifted::MODELS; i++) {
-    p.resonance_hz = resonances[i];
-    if (!a.models[i].configure(p, TICK_US)) return false;
-  }
+  if (!a.models.configure(p, resonances, TICK_US)) return false;
   const double spread = std::fmax(r.resonance_hz.value - r.resonance_hz.min,
                                   r.resonance_hz.max - r.resonance_hz.value);
   const double detuned = double(r.q.max) * spread / r.resonance_hz.min;
@@ -154,8 +151,8 @@ void hold(uint32_t ticks) {
 
 float Lifted::Axis::bound(float u) const {
   float worst = 0;
-  for (const auto &model : models) {
-    const float e = model.energy(u);
+  for (int k = 0; k < MODELS; k++) {
+    const float e = models.energy(k, u);
     if (e > worst) worst = e;
   }
   return gain * std::fabs(u) + detuning * std::sqrt(worst) + pipeline;
@@ -179,7 +176,7 @@ void arm(Decision decision) {
   written = false;
   for (auto &lane : axes)
     for (auto &a : lane)
-      for (auto &model : a.models) model.reset(0);
+      a.models.reset(0);
   peaks[0] = peaks[1] = 0;
 }
 
@@ -264,7 +261,7 @@ void advance() {
     const float values[2] = {float(admitted.lane[lane].x),
                              float(admitted.lane[lane].y)};
     for (int axis = 0; axis < 2; axis++)
-      for (auto &model : axes[lane][axis].models) model.step(values[axis]);
+      axes[lane][axis].models.step(values[axis]);
   }
 }
 

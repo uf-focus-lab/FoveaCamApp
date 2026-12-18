@@ -176,7 +176,7 @@ uint16_t diagnose(Packet::DiagAction action) {
 [[noreturn]] void upload() {
   Sim::serialBaud = 134;
   run(1000);
-  Sim::reset(Platform::WATCHDOG);
+  Sim::reset(Sim::Reset::Watchdog);
 }
 
 void clean(uint32_t revision) {
@@ -203,13 +203,12 @@ void boots(const std::string &file) {
           upload();
         }) == Sim::RESET_EXIT);
   CHECK(reboot(file, [] { clean(3); }) == 0);
-  // Power lost: the retained word reads 0 and stale watchdog flags do not
-  // count.
+  // Power lost: no record survives and stale watchdog flags do not count.
   CHECK(reboot(
             file, [] { clean(3); },
             [] {
-              Sim::retained = 0;
-              Sim::resetCause = Platform::POWER | Platform::WATCHDOG;
+              Sim::save(Sim::Reset::Power);
+              Sim::chip.srsr |= Platform::SRSR_WDOG;
             }) == 0);
   std::puts("uploads and power-on boot clean, a watchdog timeout counts: OK");
 }
@@ -230,7 +229,8 @@ void diagnostics(const std::string &file) {
           CHECK(request(Packet::DIAG_MAGIC, 0, 0xFF) == Status::Malformed);
           CHECK(status(await(send(Protocol::SET, Protocol::DIAG, "DIAG", 4))) ==
                 Status::Malformed);
-          CHECK(status(await(get(Protocol::DIAG))) == Status::Unknown);
+          CHECK(status(await(send(Protocol::GET, Protocol::DIAG, "D", 1))) ==
+                Status::Malformed);
           CHECK(enable(true).enabled == 1);
           for (auto action : {Packet::DiagAction::Hang, Packet::DiagAction::Crash})
             CHECK(status(await(diagnose(action))) == Status::Busy);
@@ -279,6 +279,136 @@ void diagnostics(const std::string &file) {
   std::printf("DIAG exact and idle only; crash out by reconnect, %u hangs "
               "out by an upload: OK\n",
               unsigned(L::WATCHDOG_RESETS_SAFE) + 1);
+}
+
+Packet::DiagReport report() {
+  const auto reply = await(get(Protocol::DIAG));
+  CHECK(status(reply) == Status::Ok && reply.dataSize() == sizeof(Packet::DiagReport));
+  Packet::DiagReport r;
+  std::memcpy(&r, reply.data(), sizeof r);
+  return r;
+}
+
+void expect(Packet::ResetCause cause, Packet::BootExit exit, uint8_t copies) {
+  const auto r = report();
+  if (r.cause != uint8_t(cause) || r.exit != uint8_t(exit) || r.copies != copies) {
+    std::fprintf(stderr, "boot: cause %u exit %u copies %u srsr %08x\n",
+                 unsigned(r.cause), unsigned(r.exit), unsigned(r.copies), r.srsr);
+    std::exit(1);
+  }
+}
+
+constexpr uint8_t BOTH = Packet::FOUND_SNVS | Packet::FOUND_RAM |
+                         Packet::KEPT_SNVS | Packet::KEPT_RAM;
+
+// Every path into safe mode and every watchdog path, with both retained
+// copies, with either one failing, and with both failing (then every reset
+// reads as power-on and the run stays usable). The reset status words decide
+// only for a run that ended without a record.
+void retention(const std::string &file) {
+  struct Mode {
+    bool snvs, ram;
+    uint8_t copies;
+  };
+  using Packet::BootExit;
+  using Packet::ResetCause;
+  const Mode modes[] = {
+      {true, true, BOTH},
+      {false, true, Packet::FOUND_RAM | Packet::KEPT_RAM},
+      {true, false, Packet::FOUND_SNVS | Packet::KEPT_SNVS | Packet::KEPT_RAM},
+  };
+  for (const Mode &m : modes) {
+    Sim::snvsWritable = m.snvs;
+    Sim::ramSurvives = m.ram;
+    ::unlink(file.c_str());
+    CHECK(reboot(file, [] {
+            const auto r = report();
+            CHECK(r.cause == uint8_t(ResetCause::Power) && r.boot == 1 &&
+                  (r.srsr & Platform::SRSR_POR) && r.alarm_counts_per_us > 0);
+            Sim::fault();
+          }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Crash, BootExit::Fault, m.copies);
+            CHECK(state().safe_mode && report().boot == 2);
+            Sim::serialDtr = false;
+            run(1000);
+            std::exit(1);
+          }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Restart, BootExit::Restart, m.copies);
+            CHECK(!state().safe_mode);
+            crash("injected");
+          }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Crash, BootExit::RestartSafe, m.copies);
+            CHECK(state().safe_mode);
+            Sim::serialDtr = false;
+            run(1000);
+            std::exit(1);
+          }) == Sim::RESET_EXIT);
+    // A restart nobody recorded: the core's own fault path or a lockup.
+    CHECK(reboot(file, [] { Sim::reset(Sim::Reset::Restart); }) ==
+          Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Crash, BootExit::Running, m.copies);
+            CHECK(state().safe_mode);
+            Sim::serialDtr = false;
+            run(1000);
+            std::exit(1);
+          }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [] { hang(); }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Watchdog, BootExit::Watchdog, m.copies);
+            const auto r = report();
+            CHECK(r.watchdog_resets == 1 && !(r.srsr & Platform::SRSR_WDOG));
+            Sim::watchdogWarningMasked = true;
+            hang();
+          }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Watchdog, BootExit::Running, m.copies);
+            CHECK(report().watchdog_resets == 2 && state().watchdog_resets == 2);
+            upload();
+          }) == Sim::RESET_EXIT);
+    CHECK(reboot(file, [m] {
+            expect(ResetCause::Upload, BootExit::Handoff, m.copies);
+            CHECK(state().watchdog_resets == 0 && report().boot == 10);
+          }) == 0);
+  }
+
+  // A copy that fails its CRC is ignored; the other decides.
+  Sim::snvsWritable = Sim::ramSurvives = true;
+  ::unlink(file.c_str());
+  CHECK(reboot(file, [] { upload(); }) == Sim::RESET_EXIT);
+  for (int copy = 0; copy < 2; copy++)
+    CHECK(reboot(
+              file,
+              [copy] {
+                expect(ResetCause::Upload, BootExit::Handoff,
+                       BOTH & ~(copy ? Packet::FOUND_RAM : Packet::FOUND_SNVS));
+              },
+              [copy] { (copy ? Sim::chip.ram : Sim::chip.snvs)[1] ^= 1; }) == 0);
+
+  // Neither copy keeps anything: every boot reads as power-on.
+  Sim::snvsWritable = Sim::ramSurvives = false;
+  ::unlink(file.c_str());
+  CHECK(reboot(file, [] { Sim::fault(); }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          expect(ResetCause::Power, BootExit::None, Packet::KEPT_RAM);
+          const auto s = state();
+          CHECK(!s.safe_mode && s.watchdog_resets == 0);
+          CHECK(enable(true).enabled == 1);
+          enable(false);
+          Sim::watchdogWarningMasked = true;
+          hang();
+        }) == Sim::RESET_EXIT);
+  CHECK(reboot(file, [] {
+          expect(ResetCause::Power, BootExit::None, Packet::KEPT_RAM);
+          CHECK(report().srsr & Platform::SRSR_WDOG);
+        }) == 0);
+  Sim::snvsWritable = Sim::ramSurvives = true;
+  std::puts("boot record: fault, crash, unrecorded restart, watchdog warning "
+            "and bite, upload; either copy alone suffices, CRC rejects a bad "
+            "copy, none reads as power-on: OK");
 }
 
 void safeMode(const std::string &file) {
@@ -567,6 +697,7 @@ int main() {
   safeMode(file);
   boots(file);
   diagnostics(file);
+  retention(file);
   ::unlink(file.c_str());
   ::rmdir(dir);
   inOneBoot();

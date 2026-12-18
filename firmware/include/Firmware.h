@@ -13,13 +13,9 @@ void loop();
 
 namespace Firmware {
 
-// Spin-waits for trigger edges end this long before the next tick is due.
-constexpr uint32_t TRIGGER_SPIN_MARGIN_US = 5;
-
 // The playback tick, run by the tick timer every Limits::TICK_US at
-// Board::TICK_PRIORITY: evaluates both lanes at the tick's nominal time,
-// passes them through Guard::admit and fires the triggers due before the
-// next tick.
+// Board::TICK_PRIORITY: evaluates both lanes at the tick's nominal time and
+// passes them through Guard::admit.
 void tick();
 // Handles one decoded packet.
 void receive(const Protocol::RawPacket &packet);

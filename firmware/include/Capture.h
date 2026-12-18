@@ -15,8 +15,8 @@
 //
 // The loop queues triggers in id order (append or replace from `first_id`;
 // an empty packet drops the queued triggers from `first_id` on).
-// The playback tick raises and drops the trigger lines at their times, the
-// strobe interrupts latch each camera's exposure edges with the pose written
+// A one-shot alarm interrupt raises and drops the trigger lines at their
+// times, re-armed for the next edge each time it runs; the strobe interrupts latch each camera's exposure edges with the pose written
 // at that moment, and the loop reports every trigger once: Ok, Late, Timeout,
 // Cancelled or Disabled.
 //
@@ -24,7 +24,8 @@
 // (open-drain ExposureActive) at Board::STROBE_ACTIVE_LEVEL while exposing.
 namespace Capture {
 
-// Attaches the strobe interrupts. Call once from setup(), after Board::init().
+// Attaches the strobe interrupts and starts the alarm. Call once from
+// setup(), after Board::init().
 void init();
 
 // Loop side.
@@ -43,9 +44,10 @@ void resume(uint8_t cameras);
 // Reports finished triggers and strobe timeouts.
 void service(uint64_t now);
 
-// Playback tick side. Handles every trigger edge due before `until`, waiting
-// for the ones still ahead of the current time.
-void tick(uint64_t until);
+// Longest alarm interrupt since the previous call with `reset`, CPU cycles.
+uint32_t busyCycles(bool reset);
+
+// Playback tick side.
 // A lane underran: its cameras' triggers fail as Cancelled until resume().
 void suspend(uint8_t cameras);
 // The longest DAC write delay seen by triggers in flight.

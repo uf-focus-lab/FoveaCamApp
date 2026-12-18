@@ -30,7 +30,7 @@
 //          --rx-interval-us <n>  take host bytes from the pty at most once per
 //                                n wall-clock µs, like a USB polling interval
 //          --no-dac              omit the `dac` lines
-//          --persist <file>      keep the store image (and the retained word)
+//          --persist <file>      keep the store image (and the chip state)
 //                                in <file> across runs, like a power cycle
 //
 // stdout: `pty <path>`, `pin <num> <level>` (enable rail and trigger lines),
@@ -281,8 +281,7 @@ int main(int argc, char **argv) {
     if (loopUs > 0) std::this_thread::sleep_for(std::chrono::microseconds(loopUs));
   }
 
-  Sim::retained = 0;
-  Sim::save(Platform::POWER);
+  Sim::save(Sim::Reset::Power);
   Sim::emit("bye");
   ::close(master);
   ::close(slave);

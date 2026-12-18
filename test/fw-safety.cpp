@@ -12,6 +12,7 @@
 #include <cstdio>
 
 #include "../firmware/include/Board.h"
+#include "../firmware/include/Capture.h"
 #include "../firmware/include/Safety.h"
 #include "../firmware/include/Store.h"
 #include "fw-sim/bench.h"
@@ -85,12 +86,12 @@ void brakedBeforeDrop(size_t fromWrite, uint64_t drop) {
 
 void handshake() {
   const auto version = as<Packet::Version>(await(get(Protocol::VERSION)));
-  CHECK(version.major == 4 && version.minor == 1 && version.patch == 0);
+  CHECK(version.major == 4 && version.minor == 2 && version.patch == 0);
   const auto s = state();
   CHECK(!s.enabled && s.bias == L::NEUTRAL_BIAS &&
         s.profile == uint8_t(Packet::Profile::Baseline) &&
         s.store_revision == 0 && s.manifest_digest == 0);
-  for (auto p : {Protocol::BIND, Protocol::DIAG, Protocol::Property(0x0E)})
+  for (auto p : {Protocol::BIND, Protocol::Property(0x0E)})
     CHECK(status(await(get(p))) == Status::Unknown);
   CHECK(status(await(get(Protocol::STORE))) == Status::Malformed);
   CHECK(status(await(send(Protocol::SET, Protocol::BIND, "x", 1))) ==
@@ -365,11 +366,12 @@ void tickTimes() {
   state();
   run(10'000);
   const auto idle = state();
-  CHECK(idle.max_tick_busy_us >= idle.max_tick_playback_us &&
-        idle.max_tick_busy_us < L::TICK_US);
+  CHECK(idle.max_tick_busy_us < L::TICK_US && idle.max_trigger_busy_us == 0);
   enable(true);
   const auto f = fromHeld(Path::swing(2000, 20'000), 0);
   const uint64_t start = play(f, 40, 2500);
+  const Packet::Trigger stereo{start + 10'000, 1000, Packet::CAM_L | Packet::CAM_R};
+  CHECK(status(triggers(Capture::tail(), {stereo})) == Status::Ok);
   state();
   run(start + 50'000 - now());
   const auto playing = state();
@@ -377,13 +379,16 @@ void tickTimes() {
         playing.max_tick_playback_us > idle.max_tick_playback_us &&
         playing.max_tick_busy_us >= playing.max_tick_playback_us &&
         playing.max_tick_busy_us < L::TICK_US);
+  CHECK(playing.max_trigger_busy_us > 0 && playing.max_trigger_busy_us <= 3);
   const auto again = state();
-  CHECK(again.max_tick_playback_us <= playing.max_tick_playback_us);
+  CHECK(again.max_tick_playback_us <= playing.max_tick_playback_us &&
+        again.max_trigger_busy_us == 0);
   enable(false);
-  std::printf("tick busy %u us, playback %u us (idle %u/%u), reset on read: "
-              "OK\n",
+  std::printf("tick busy %u us, playback %u us (idle %u/%u), trigger alarm %u "
+              "us, reset on read: OK\n",
               playing.max_tick_busy_us, playing.max_tick_playback_us,
-              idle.max_tick_busy_us, idle.max_tick_playback_us);
+              idle.max_tick_busy_us, idle.max_tick_playback_us,
+              playing.max_trigger_busy_us);
 }
 
 } // namespace

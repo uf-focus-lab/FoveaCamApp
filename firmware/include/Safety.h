@@ -37,7 +37,10 @@ bool settled();
 // Drivers off, no power sequence running and no trigger in flight: the only
 // state that may write the store or run a diagnostic.
 bool idle();
+// The running ENABLE's decision; baseline while the drivers are off.
 Guard::Decision profile();
+// Filter cut-off the filter clock is set to, Hz.
+uint16_t filterHz();
 Reason lastDisarm();
 
 // ENABLE. The reply follows when the sequence completes.

@@ -23,6 +23,7 @@ uint32_t bank = Sim::Medium::MAX_BANK;
 int64_t budget = -1;
 bool off = false;
 uint64_t total = 0;
+uint64_t readTotal = 0;
 uint32_t garbage = 0x2545F491;
 
 uint8_t noise() {
@@ -87,6 +88,7 @@ void Sim::Medium::restore() {
 }
 bool Sim::Medium::cut() { return off; }
 uint64_t Sim::Medium::written() { return total; }
+uint64_t Sim::Medium::readBytes() { return readTotal; }
 
 bool StoreMedium::ready() { return true; }
 
@@ -94,6 +96,7 @@ uint32_t StoreMedium::bankBytes() { return bank; }
 
 bool StoreMedium::read(uint8_t b, uint32_t offset, void *out, size_t size) {
   if (!inside(b, offset, size)) return false;
+  readTotal += size;
   std::memcpy(out, memory + b * Sim::Medium::MAX_BANK + offset, size);
   return true;
 }

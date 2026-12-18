@@ -131,8 +131,12 @@ inline Plant plant(const Calibration::Mirror &m, const Calibration::MirrorAxis &
   return p;
 }
 
+class Bank;
+
 // Exact discretisation of a Plant for a drive held over each tick.
 class Forward {
+  friend class Bank;
+
 public:
   static constexpr int STATES = MAX_ORDER;
 
@@ -193,6 +197,14 @@ public:
       old_[i] = float(v);
       new_[i] = float(late[i][STATES]);
     }
+    // The cascade makes phi lower block triangular: each row stops at the
+    // end of its section.
+    for (int i = 0; i < STATES; i++) {
+      span_[i] = 0;
+      for (int j = 0; j < STATES; j++)
+        if (phi_[i][j] != 0)
+          span_[i] = j + 1;
+    }
     reset(0);
     return true;
   }
@@ -205,15 +217,19 @@ public:
       x_[position_[i]] = held;
     for (float &h : history_)
       h = held;
+    newest_ = 0;
     held_ = held;
   }
 
   // Advance one tick with `written` held over it; returns the tilt.
   float step(float written) {
-    for (int i = MAX_DELAY_TICKS + 1; i > 0; i--)
-      history_[i] = history_[i - 1];
-    history_[0] = written;
-    const float before = history_[whole_ + 1], after = history_[whole_];
+    newest_ = newest_ == 0 ? HISTORY - 1 : newest_ - 1;
+    history_[newest_] = written;
+    int at = newest_ + whole_;
+    if (at >= HISTORY)
+      at -= HISTORY;
+    const float after = history_[at];
+    const float before = history_[at + 1 == HISTORY ? 0 : at + 1];
     if (n_ == 0) {
       held_ = after;
       return output();
@@ -221,7 +237,7 @@ public:
     float next[STATES];
     for (int i = 0; i < n_; i++) {
       float v = old_[i] * before + new_[i] * after;
-      for (int j = 0; j < n_; j++)
+      for (int j = 0; j < span_[i]; j++)
         v += phi_[i][j] * x_[j];
       next[i] = v;
     }
@@ -257,6 +273,13 @@ public:
     return t * t + r * r;
   }
   int order() const { return n_; }
+  // Multiply-adds per step().
+  int multiplyAdds() const {
+    int k = 0;
+    for (int i = 0; i < n_; i++)
+      k += span_[i] + 2;
+    return k;
+  }
 
 private:
   // exp(M t) for the augmented matrix M = [A b; 0 0] by scaling and
@@ -317,7 +340,144 @@ private:
   float gain_ = 1, w_ = 0, held_ = 0;
   float phi_[STATES][STATES] = {}, old_[STATES] = {}, new_[STATES] = {};
   float x_[STATES] = {};
-  float history_[MAX_DELAY_TICKS + 2] = {};
+  // Written values, newest at newest_, older at increasing indices.
+  static constexpr int HISTORY = MAX_DELAY_TICKS + 2;
+  float history_[HISTORY] = {};
+  int newest_ = 0;
+  int span_[STATES] = {};
+};
+
+// Forward models of one axis that differ only in the resonance, stepped
+// together: one delay line and one driver filter, each model's pole pair
+// driven by the shared filter. Each model is the Forward of its plant.
+class Bank {
+public:
+  static constexpr int MODELS = 3;
+  static constexpr int FILTER = Forward::STATES - 2;
+
+  // False when a resonance is not positive or the delay exceeds
+  // MAX_DELAY_TICKS.
+  bool configure(Plant p, const float (&resonances)[MODELS], float tick_us) {
+    for (int k = 0; k < MODELS; k++) {
+      if (!(resonances[k] > 0))
+        return false;
+      p.resonance_hz = resonances[k];
+      Forward f;
+      if (!f.configure(p, tick_us))
+        return false;
+      const int nf = f.n_ - 2;
+      if (k == 0) {
+        nf_ = nf;
+        whole_ = f.whole_;
+        gain_ = f.gain_;
+        f.reset(1);
+        for (int i = 0; i < nf; i++) {
+          rest_[i] = f.x_[i];
+          span_[i] = f.span_[i];
+          old_[i] = f.old_[i];
+          new_[i] = f.new_[i];
+          for (int j = 0; j < nf; j++)
+            phi_[i][j] = f.phi_[i][j];
+        }
+      }
+      Model &m = models_[k];
+      m.w = f.w_;
+      for (int r = 0; r < 2; r++) {
+        m.old_[r] = f.old_[nf + r];
+        m.new_[r] = f.new_[nf + r];
+        for (int j = 0; j < nf; j++)
+          m.coupling[r][j] = f.phi_[nf + r][j];
+        for (int j = 0; j < 2; j++)
+          m.phi[r][j] = f.phi_[nf + r][nf + j];
+      }
+    }
+    reset(0);
+    return true;
+  }
+
+  // At rest on `held`, with the delay line full of it.
+  void reset(float held) {
+    for (int i = 0; i < nf_; i++)
+      x_[i] = rest_[i] * held;
+    for (Model &m : models_) {
+      m.x[0] = held;
+      m.x[1] = 0;
+    }
+    for (float &h : history_)
+      h = held;
+    newest_ = 0;
+  }
+
+  // Advance one tick with `written` held over it.
+  void step(float written) {
+    newest_ = newest_ == 0 ? HISTORY - 1 : newest_ - 1;
+    history_[newest_] = written;
+    int at = newest_ + whole_;
+    if (at >= HISTORY)
+      at -= HISTORY;
+    const float after = history_[at];
+    const float before = history_[at + 1 == HISTORY ? 0 : at + 1];
+    float next[MODELS][2];
+    for (int k = 0; k < MODELS; k++) {
+      const Model &m = models_[k];
+      for (int r = 0; r < 2; r++) {
+        float v = m.old_[r] * before + m.new_[r] * after;
+        for (int j = 0; j < nf_; j++)
+          v += m.coupling[r][j] * x_[j];
+        v += m.phi[r][0] * m.x[0];
+        v += m.phi[r][1] * m.x[1];
+        next[k][r] = v;
+      }
+    }
+    float filtered[FILTER];
+    for (int i = 0; i < nf_; i++) {
+      float v = old_[i] * before + new_[i] * after;
+      for (int j = 0; j < span_[i]; j++)
+        v += phi_[i][j] * x_[j];
+      filtered[i] = v;
+    }
+    for (int i = 0; i < nf_; i++)
+      x_[i] = filtered[i];
+    for (int k = 0; k < MODELS; k++) {
+      models_[k].x[0] = next[k][0];
+      models_[k].x[1] = next[k][1];
+    }
+  }
+
+  float output(int k) const { return gain_ * models_[k].x[0]; }
+  // Tilt rate per µs.
+  float rate(int k) const { return gain_ * models_[k].w * models_[k].x[1]; }
+  // Forward::energy(held) of model `k`.
+  float energy(int k, float held) const {
+    const float t = gain_ * (models_[k].x[0] - held), r = gain_ * models_[k].x[1];
+    return t * t + r * r;
+  }
+  int order() const { return nf_ + 2; }
+  // Multiply-adds per step().
+  int multiplyAdds() const {
+    int k = MODELS * 2 * (nf_ + 4);
+    for (int i = 0; i < nf_; i++)
+      k += span_[i] + 2;
+    return k;
+  }
+
+private:
+  struct Model {
+    float w = 0;
+    float coupling[2][FILTER] = {};
+    float phi[2][2] = {};
+    float old_[2] = {}, new_[2] = {};
+    float x[2] = {};
+  };
+  static constexpr int HISTORY = MAX_DELAY_TICKS + 2;
+
+  int nf_ = 0, whole_ = 0, newest_ = 0;
+  float gain_ = 1;
+  int span_[FILTER] = {};
+  float phi_[FILTER][FILTER] = {}, old_[FILTER] = {}, new_[FILTER] = {};
+  float rest_[FILTER] = {}, x_[FILTER] = {};
+  Model models_[MODELS];
+  float history_[HISTORY] = {};
 };
 
 } // namespace Motion::Mirror

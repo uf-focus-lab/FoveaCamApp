@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The protocol 4.1.0 Device against a fake controller on a pty: handshake,
+// The protocol 4.2.0 Device against a fake controller on a pty: handshake,
 // decoded replies and pushes, the native link from a foreign thread, the
 // lease keep-alive and its stall gate, and the disable on close.
 import assert from "node:assert/strict";
@@ -31,13 +31,13 @@ const declared = [...limitsHeader.matchAll(/^constexpr \w+ (\w+) =/gm)].map((m) 
 assert.deepEqual(Object.keys(Protocol.Limits).sort(), declared.sort(), "every Limits.h constant is exported");
 assert.equal(Protocol.Limits.LEASE_US, 3_000_000);
 assert.equal(Protocol.Limits.NEUTRAL_BIAS, 29490);
-assert.deepEqual({ ...Protocol.Version }, { major: 4, minor: 1, patch: 0 });
+assert.deepEqual({ ...Protocol.Version }, { major: 4, minor: 2, patch: 0 });
 assert.equal(Protocol.Status.Overlap, 18);
 
 {
   const old = await FakeController.start({ version: [3, 4, 0] });
   const device = new Device(old.path);
-  await assert.rejects(device.verifyVersion(), /firmware 3\.4\.0 is incompatible\. Flash firmware 4\.1\.0\./);
+  await assert.rejects(device.verifyVersion(), /firmware 3\.4\.0 is incompatible\. Flash firmware 4\.2\.0\./);
   device.close();
   await old.stop();
 }
@@ -46,7 +46,7 @@ const fake = await FakeController.start();
 const device = new Device(fake.path);
 try {
   assert.equal(device.connected, true);
-  assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 1, patch: 0 });
+  assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 2, patch: 0 });
 
   const s = await device.state();
   assert.equal(s.enabled, false);
@@ -67,7 +67,7 @@ try {
   assert.equal(s.storeRevision, 11);
   assert.equal(s.manifestDigest, 0xdeadbeef);
   assert.deepEqual(s.envelopePeak, [0, 1.25]);
-  assert.deepEqual([s.maxTickBusyUs, s.maxTickPlaybackUs], [31, 12]);
+  assert.deepEqual([s.maxTickBusyUs, s.maxTickPlaybackUs, s.maxTriggerBusyUs, s.filterHz], [31, 12, 2, 5000]);
   assert.deepEqual([s.safeMode, s.storeIgnored, s.watchdogResets], [false, false, 0]);
 
   assert.equal(await device.setLogLevel("INFO"), "INFO");

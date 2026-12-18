@@ -81,10 +81,10 @@ uint16_t peak(uint8_t lane, bool reset);
 namespace Lifted {
 
 // Models per axis: the record's lowest, recorded and highest resonance.
-constexpr int MODELS = 3;
+constexpr int MODELS = Motion::Mirror::Bank::MODELS;
 
 struct Axis {
-  Motion::Mirror::Forward models[MODELS];
+  Motion::Mirror::Bank models;
   float gain;     // highest recorded gain, rad per d
   float envelope; // derated tilt limit, rad
   float detuning; // ringing of a resonance between two models over theirs
