@@ -32,8 +32,7 @@ RAW_META = {
     "significantBits": "8",
 }
 
-# The exact RecordedFrameExtras a recorder frame from a CMD_FRAME capture carries
-# (mirrors frameVoltageExtras(42, {x:1.25, y:-0.5}) + pass-through angle/affine).
+# The per-frame extras of a legacy triggered capture (volt + angle + affine).
 EXTRAS = {
     "frame_id": 42,
     "volt": {"x": 1.25, "y": -0.5},

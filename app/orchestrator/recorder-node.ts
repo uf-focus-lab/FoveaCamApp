@@ -175,7 +175,7 @@ export function foldStreamStats(
 /** The session's per-frame handler: given a NEW frame's stream + seq + TRUSTED
  *  capture time (`tNs`, ns — device time when the source stamps it, else the
  *  container axis clock), return per-frame extras to ride the telemetry
- *  channel, or null. This `tNs` is the value future FIN pairing correlates on.
+ *  channel, or null.
  *  NEVER blocks the frame write (the host invokes it AFTER the frame message
  *  was already written natively). */
 export type OnRecordedFrame = (
@@ -190,8 +190,7 @@ export type OnRecordedFrame = (
  *    MUST reuse it as its message `logTime` so the viewer's relative-time seek
  *    domain stays single-clock — see viewer/source.ts).
  *  - `tNs` — the frame's TRUSTED capture time (device time when stamped, else
- *    equal to `logTimeNs`); the FIN-correlation value carried in the telemetry
- *    doc's `t` field. */
+ *    equal to `logTimeNs`), carried in the telemetry doc's `t` field. */
 export interface FrameNotice {
   stream: string;
   seq: number;
