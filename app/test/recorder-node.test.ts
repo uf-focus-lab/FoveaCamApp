@@ -847,7 +847,7 @@ describe("createRecorderNode exposure records", () => {
   });
 
   it("writes no calibration for raw volts or an unknown ID", async () => {
-    const { node, state, exposures, posted } = calibrationRecorder([identityCalibration(1200)]);
+    const { node, state, exposures, posted } = calibrationRecorder([identityCalibration()]);
     exposures.emit(exposureRecord({ id: 1, calibrationId: "identity" }));
     exposures.emit(exposureRecord({ id: 2, calibrationId: "missing" }));
     const stopping = node.stop();

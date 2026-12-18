@@ -50,6 +50,8 @@ struct Reference {
 struct Tolerance {
   double exposed_d = 1.0;
   double blank_d = 3.0;
+  // The judged mirror of a held window on an ideal lane.
+  double held_d = 0.5;
 };
 
 struct LaneConfig {
@@ -79,6 +81,11 @@ struct LaneConfig {
   // throughout, and no segment spans more than two thirds of a resonance
   // period.
   Mirror::Plant plant[2];
+  // The plant an ideal lane's mirror is judged by: a held visit's window
+  // opens once this plant, driven by the command, holds the target within
+  // the exposed tolerance, and its mirror trails the command by this plant's
+  // lag. Ideal: the mirror is the command.
+  Mirror::Plant nominal[2];
   // Shortest blend, in periods of the slowest modelled resonance. Longer
   // blends leave less resonance energy when the plant differs from the
   // model.
@@ -157,8 +164,10 @@ public:
   // First mirror time from which the plan can still change.
   uint64_t earliest() const { return tail_.t_us + lead_us_; }
   // How far the mirror trails the command on a constant-velocity path, µs,
-  // per d axis.
+  // per d axis; on an ideal lane, the nominal plant's.
   Vec2 lag() const;
+  // An ideal lane whose windows are judged by a nominal plant.
+  bool judged() const { return !model_ && judged_; }
   // Command time from which the command may leave a path whose mirror
   // window closes at `close_us`.
   uint64_t departure(uint64_t close_us) const { return close_us - lead_us_; }
@@ -257,6 +266,8 @@ private:
   bool model_ = false;
   double inverse_[2][Mirror::MAX_ORDER + 1] = {};
   double delay_[2] = {};
+  Vec2 nominal_lag_;
+  bool judged_ = false;
   uint32_t lead_us_ = 0;
   uint8_t smooth_ = 2;
   uint32_t min_blend_us_ = 0;

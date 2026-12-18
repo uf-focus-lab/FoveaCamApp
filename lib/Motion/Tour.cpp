@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #include "Tour.h"
 #include <algorithm>
+#include <cmath>
 
 namespace Motion {
 
@@ -16,6 +17,17 @@ uint8_t camerasOf(const Visit &v) {
   return (v.eyes & LEFT ? CAMERA_BIT_L : 0) | (v.eyes & RIGHT ? CAMERA_BIT_R : 0);
 }
 
+constexpr uint32_t TICK_US = Protocol::Limits::TICK_US;
+// Plant memory the judge replays before a tour starts.
+constexpr uint64_t WARM_US = 60'000;
+// Longest a held visit waits for the judged mirror after landing.
+constexpr uint64_t SETTLE_CAP_US = 500'000;
+
+bool held(const Reference &r) {
+  return (r.shape.kind == Shape::Kind::None || r.target.kind == Target::Kind::Code) &&
+         r.target.kind != Target::Kind::Track;
+}
+
 // The first code boundary at or after `t`.
 uint64_t boundary(uint64_t t, uint64_t anchor, uint32_t period) {
   if (t <= anchor)
@@ -25,10 +37,7 @@ uint64_t boundary(uint64_t t, uint64_t anchor, uint32_t period) {
 
 } // namespace
 
-Tour::Tour(Lane &left, Lane &right, uint32_t lag_us)
-    : left_(left), right_(right), lag_us_(lag_us) {}
-
-Tour::Tour(Lane &left, Lane &right) : left_(left), right_(right), lag_us_(0) {}
+Tour::Tour(Lane &left, Lane &right) : left_(left), right_(right) {}
 
 void Tour::setReadout(const PerCamera &readout_us) {
   readout_ = readout_us;
@@ -64,8 +73,9 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   retry_ = UINT64_MAX;
   floor_ = 0;
   dropped_ = next_id_;
+  const uint64_t lag = std::max(trail(0), trail(1));
   for (auto it = planned_.begin(); it != planned_.end(); ++it)
-    if (it->window.open_us >= at + lag_us_) {
+    if (it->window.open_us >= at + lag) {
       dropped_ = it->id;
       taken_ = std::min<size_t>(taken_, size_t(it - planned_.begin()));
       planned_.erase(it, planned_.end());
@@ -73,7 +83,7 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
     }
   size_t past = 0;
   while (past < planned_.size() && past < taken_ &&
-         planned_[past].window.close_us + lag_us_ < at)
+         planned_[past].window.close_us < at)
     occupy(planned_[past++], seed_);
   planned_.erase(planned_.begin(), planned_.begin() + long(past));
   taken_ -= past;
@@ -85,8 +95,62 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   for (const Exposure &x : planned_)
     for (int e = 0; e < 2; e++)
       if (!x.skipped && (x.eyes & (1 << e)))
-        free_[e] = std::max(free_[e], x.window.close_us - lag_us_);
+        free_[e] = std::max(free_[e], x.window.close_us);
+  for (int e = 0; e < 2; e++)
+    warm(e);
   return Fault::None;
+}
+
+uint64_t Tour::trail(int e) const {
+  if (!lane(e).judged())
+    return 0;
+  const Vec2 lag = lane(e).lag();
+  return uint64_t(std::ceil(std::max({0.0, lag.x, lag.y})));
+}
+
+void Tour::warm(int e) {
+  Judge &j = judge_[e];
+  j.on = lane(e).judged();
+  if (!j.on)
+    return;
+  const uint64_t from = free_[e] > WARM_US ? free_[e] - WARM_US : 0;
+  const Vec2 rest = lane(e).at(double(from));
+  for (int a = 0; a < 2; a++) {
+    j.on = j.on && j.axis[a].configure(lane(e).config().nominal[a], float(TICK_US));
+    j.axis[a].reset(float(a ? rest.y : rest.x));
+  }
+  j.t_us = from;
+  advance(e, free_[e]);
+}
+
+void Tour::advance(int e, uint64_t until) {
+  Judge &j = judge_[e];
+  if (!j.on)
+    return;
+  for (; j.t_us + TICK_US <= until; j.t_us += TICK_US) {
+    const Vec2 c = lane(e).at(double(j.t_us));
+    j.axis[0].step(float(c.x));
+    j.axis[1].step(float(c.y));
+  }
+}
+
+uint64_t Tour::settled(int e, const Visit &v, uint64_t leave, uint64_t land, uint64_t from,
+                       uint32_t dwell) {
+  Lane trial = lane(e);
+  trial.visit(v.ref, leave, land);
+  const Vec2 target = trial.reference(v.ref, double(land));
+  const double tolerance = trial.config().tolerance.held_d;
+  Judge j = judge_[e];
+  uint64_t quiet = from;
+  for (uint64_t t = j.t_us; t < land + SETTLE_CAP_US; t += TICK_US) {
+    if (t >= quiet + dwell)
+      return quiet;
+    const Vec2 c = trial.at(double(t));
+    const Vec2 y{j.axis[0].step(float(c.x)), j.axis[1].step(float(c.y))};
+    if (peak(y - target) > tolerance)
+      quiet = std::max(quiet, t + TICK_US + 1);
+  }
+  return quiet;
 }
 
 bool Tour::plan(const Visit &v) {
@@ -102,12 +166,21 @@ bool Tour::plan(const Visit &v) {
   for (unsigned c = 0; c < CAMERAS; c++)
     if (x.cameras & (1u << c))
       dwell = std::max(dwell, v.pulse_us[c]);
-  uint64_t ready = std::max(land + v.settle_us + lag_us_, floor_);
+  uint64_t ready = std::max(land + v.settle_us, floor_);
+  for (int e = 0; e < 2; e++)
+    if ((v.eyes & (1 << e)) && !held(v.ref))
+      ready = std::max(ready, land + v.settle_us + trail(e));
   for (unsigned c = 0; c < CAMERAS; c++)
     if ((x.cameras & (1u << c)) && dwell) {
       x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
       ready = std::max(ready, busy_[c]);
     }
+  if (held(v.ref))
+    for (int e = 0; e < 2; e++)
+      if ((v.eyes & (1 << e)) && judge_[e].on) {
+        advance(e, leave[e]);
+        ready = std::max(ready, settled(e, v, leave[e], land, ready, dwell));
+      }
   const uint64_t open =
       v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
   x.window = {open, open + dwell};
@@ -117,13 +190,12 @@ bool Tour::plan(const Visit &v) {
     retry_ = std::min(retry_, open - v.deadline_us);
     return false;
   }
-  const Window command{open - lag_us_, open - lag_us_ + dwell};
   for (int e = 0; e < 2; e++) {
     if (!(v.eyes & (1 << e)))
       continue;
     lane(e).visit(v.ref, leave[e], land);
-    lane(e).expose(command);
-    free_[e] = command.close_us;
+    lane(e).expose({open - std::min(open, trail(e)), x.window.close_us});
+    free_[e] = x.window.close_us;
   }
   occupy(x, busy_);
   planned_.push_back(x);

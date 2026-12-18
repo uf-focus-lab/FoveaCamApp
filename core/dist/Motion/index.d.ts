@@ -78,10 +78,8 @@ declare module "core/Motion" {
     eyeModels?: [EyeModel, EyeModel] | null;
     geometry?: Geometry | null;
     limits?: Limits | null;
-    /** Without it the plant is ideal: the command is the mirror path, `lagUs` behind. */
+    /** Without it the plant is the datasheet mirror (317 Hz, Q 13) behind the controller's driver filter. */
     mirror?: MirrorModel | null;
-    /** Only without a mirror model. */
-    lagUs?: number;
     id?: string;
   }
 

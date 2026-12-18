@@ -14,9 +14,9 @@ import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registr
 import {
   fitExtrinsicRegression,
   loadIntrinsic,
-  rawMotionCalibration,
   tripleConfigPath,
 } from "@orchestrator/calibration";
+import { identityCalibration } from "@lib/motion-calibration";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
@@ -185,9 +185,7 @@ export default function calibrateExtrinsicSession(
       const controller = activeController();
       if (!motion || !leases || !controller || calibratedFor === controller) return;
       calibratedFor = controller;
-      motion.setCalibration(
-        rawMotionCalibration(controller, { L: leases.L.camera.serial, R: leases.R.camera.serial }),
-      );
+      motion.setCalibration(identityCalibration());
       if (s.state.step === "PRV") follow(previewVolt);
     }
 

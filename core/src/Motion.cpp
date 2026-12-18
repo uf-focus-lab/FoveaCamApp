@@ -881,9 +881,8 @@ private:
       const bool modelled = !mirror.IsUndefined() && !mirror.IsNull();
       if (modelled)
         mirrorModelOf(mirror, c);
-      c.lagUs = micros(o, "lagUs", 0);
-      if (modelled && c.lagUs)
-        fail("lagUs applies only without a mirror model, which carries its own lag");
+      if (o.Has("lagUs"))
+        fail("lagUs is gone: without mirror records the plant is the nominal mirror");
       if (const auto id = o.Get("id"); id.IsString())
         c.id = id.As<String>().Utf8Value();
       stream().setCalibration(std::move(c));

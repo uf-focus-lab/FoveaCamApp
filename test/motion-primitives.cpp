@@ -249,7 +249,7 @@ static void dwell(const Rig &rig) {
   left.reset(codeOf(left, from, double(T0)), T0, 1);
   right.reset(codeOf(right, from, double(T0)), T0, 1);
   Stream sl(left), sr(right);
-  Tour tour(left, right, 0);
+  Tour tour(left, right);
   Visit object;
   object.id = 3;
   object.ref = {Target::direction({0.012, -0.004}, 450)};
@@ -307,7 +307,7 @@ static void tour(const Rig &rig) {
   left.reset({0, 0}, T0, 1);
   right.reset({0, 0}, T0, 1);
   Stream sl(left), sr(right);
-  Tour tour(left, right, 1500);
+  Tour tour(left, right);
   Track mover;
   mover.id = 2;
   mover.direction = {0.004, 0.002};
@@ -361,7 +361,7 @@ static void codeClock(const Rig &rig) {
   left.reset({0, 0}, T0, 1);
   right.reset({0, 0}, T0, 1);
   Stream sl(left), sr(right);
-  Tour tour(left, right, 1000);
+  Tour tour(left, right);
   constexpr uint32_t PERIOD = 9000;
   constexpr uint64_t ANCHOR = T0 + 1234;
   std::vector<Visit> visits(3);
@@ -394,7 +394,7 @@ static void codeClock(const Rig &rig) {
       skipped++;
       continue;
     }
-    const uint64_t ready = left.landing(double(x.window.open_us - 1000)) + v.settle_us + 1000;
+    const uint64_t ready = left.landing(double(x.window.open_us)) + v.settle_us;
     waited &= x.window.open_us >= ready && x.window.open_us - ready < v.code_period_us;
     if (x.visit_id == 2) {
       kept++;
@@ -412,7 +412,7 @@ static void codeClock(const Rig &rig) {
   Lane l2(rig.config(Eye::L)), r2(rig.config(Eye::R));
   l2.reset({0, 0}, T0, 1);
   r2.reset({0, 0}, T0, 1);
-  Tour strict(l2, r2, 0);
+  Tour strict(l2, r2);
   Visit ring = visits[0];
   ring.deadline_us = 0;
   ring.code_anchor_us = T0 + 777;
@@ -432,7 +432,7 @@ static void cameras(const Rig &rig) {
   Lane left(rig.config(Eye::L)), right(rig.config(Eye::R));
   left.reset({0, 0}, T0, 1);
   right.reset({0, 0}, T0, 1);
-  Tour tour(left, right, 1000);
+  Tour tour(left, right);
   constexpr uint64_t READOUT = 12'000;
   tour.setReadout({0, READOUT, READOUT});
   std::vector<Visit> visits(3);

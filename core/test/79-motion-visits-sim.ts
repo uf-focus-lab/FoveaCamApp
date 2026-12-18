@@ -67,7 +67,7 @@ try {
       m.visits(
         [
           { id: 21, target: { volts: { x: 2, y: 0 } }, cameras: ["L", "R"], settleUs: 300, dwellUs: 1000 },
-          { id: 22, target: { volts: { x: -2, y: 0 } }, cameras: ["L", "R"], settleUs: 300, dwellUs: 1000 },
+          { id: 22, target: { volts: { x: 2, y: 0 } }, cameras: ["L", "R"], settleUs: 300, dwellUs: 1000 },
         ],
         { repeat: true },
       );

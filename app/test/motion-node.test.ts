@@ -70,7 +70,7 @@ afterEach(() => {
 });
 
 const VOLTS = { x: 1, y: 2 };
-const STEERED: Calibration = { id: "steered", eyeModels: ["identity", "identity"], lagUs: 5000 };
+const STEERED: Calibration = { id: "steered", eyeModels: ["identity", "identity"], geometry: { baselineMm: 120 } };
 
 describe("MotionNode binding", () => {
   it("opens the stream with the controller's grant and the identity calibration", () => {

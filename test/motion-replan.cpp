@@ -172,7 +172,7 @@ static void tourReplacement() {
   left.reset({0, 0}, T0, 1);
   right.reset({0, 0}, T0, 1);
   Queue ql{left.config().limits, {0, 0}, {}}, qr{right.config().limits, {0, 0}, {}};
-  Tour tour(left, right, 1000);
+  Tour tour(left, right);
   const auto visit = [](uint32_t id, Vec2 at, uint8_t eyes) {
     return Visit{id, {Target::direction(at, 800)}, eyes, 1000, 3000};
   };
@@ -200,7 +200,7 @@ static void tourReplacement() {
   bool kept = true;
   for (const Exposure &e : first)
     if (e.id < dropped)
-      kept &= e.window.open_us < std::max(sl, sr) + 1000;
+      kept &= e.window.open_us < std::max(sl, sr);
   EXPECT(kept);
   bool newOnly = true;
   for (const Exposure &e : second)
@@ -219,7 +219,7 @@ static void refusals() {
   EXPECT(lane.follow({Target::angle({0, 0}), Shape::snake(2, 8000, 0, 0, 0.2 * DEG, 0), T0}, T0) ==
          Fault::None);
   Lane right(config());
-  Tour tour(lane, right, 0);
+  Tour tour(lane, right);
   EXPECT(tour.start({Visit{1, {Target::angle({0, 0}), broken, T0}}}, true, T0) == Fault::Shape);
 }
 

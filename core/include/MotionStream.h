@@ -129,9 +129,6 @@ struct CalibrationInput {
                                 {baselineLimits(), baselineLimits()}};
   Mirror::Plant plants[PROFILES][2][2];
   double blendPeriods = 0;
-  // How far an ideal plant's mirror trails its command; 0 with a mirror
-  // model, which carries its own lag.
-  uint32_t lagUs = 0;
   // Per eye, volts to the fovea-to-wide homography; null without one.
   std::shared_ptr<const SteeringMap> steering[2];
   std::string id;

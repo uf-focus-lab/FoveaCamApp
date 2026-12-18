@@ -280,8 +280,8 @@ Source: `app/lib/motion-calibration.ts`, `app/orchestrator/calibration.ts`
     profile's timing uncertainty, floored at zero. Gain is the V2A slope at
     rest. The filter is `bessel5` measured at the 120 Hz setting, with a 0.6
     corner per Hz of setting; the lifted setting drives without the filter.
-  - Without one, the planner uses the ideal plant behind the rig's measured lag
-    (`baselineMirrorLagUs`).
+  - Without one, the planner models the datasheet mirror (317 Hz, Q 13)
+    behind the controller's driver filter.
 - The calibration ID is the triple's static mirror hash.
 - `rawSteering(calibration)` zeroes every eye's drift, for measuring drift
   (calibrate-drift); its ID gains `/raw-steering`.

@@ -204,13 +204,14 @@ try {
 
   // ---- exposure record from a request ----
   {
-    motion.setCalibration({ lagUs: 1500, id: "cal-test" });
+    motion.setCalibration({ id: "cal-test" });
     await sleep(200);
+    const lag = motion.probe().lanes[0].lagUs.x;
     let worst = 0;
     for (const offsetMs of [-20, -5, 0]) {
       const pose = motion.poseAt(steadyNowNs() + BigInt(offsetMs * 1e6))!;
       for (const lane of [0, 1]) {
-        const [truth] = await fake.eval(lane, [pose.controllerUs - 1500]);
+        const [truth] = await fake.eval(lane, [pose.controllerUs - lag]);
         const mirror = (lane ? pose.right! : pose.left!).mirror!.d;
         worst = Math.max(worst, Math.abs(mirror.x - truth.x), Math.abs(mirror.y - truth.y));
       }
@@ -232,12 +233,12 @@ try {
       assert(eye.segments.length > 0);
       const first = eye.segments[0];
       const last = eye.segments[eye.segments.length - 1];
-      assert(first.tUs <= eye.riseUs - 1500n, "segments start a mirror lag before opening");
+      assert(first.tUs <= eye.riseUs - BigInt(Math.floor(lag)), "segments start a mirror lag before opening");
       assert(last.tUs + BigInt(last.durationUs) >= eye.fallUs, "segments cover the closing");
       assert(eye.segments.some((s) => s.seq === eye.seqAtRise), "rise segment included");
-      assert.deepEqual(eye.lagUs, { x: 1500, y: 1500 });
+      assert(Math.abs(eye.lagUs.x - lag) < 1 && Math.abs(eye.lagUs.y - lag) < 1, `record lag ${eye.lagUs.x}`);
       assert(eye.mirror.length >= 10 && eye.mirror[0].tUs <= eye.riseUs && eye.mirror[eye.mirror.length - 1].tUs >= eye.fallUs, "mirror path over the window");
-      const [lagged] = await fake.eval(lane, [Number(eye.mirror[2].tUs) - 1500]);
+      const [lagged] = await fake.eval(lane, [Number(eye.mirror[2].tUs) - lag]);
       assert(Math.abs(eye.mirror[2].x - lagged.x) <= 1.5 && Math.abs(eye.mirror[2].y - lagged.y) <= 1.5, "mirror path one lag behind the command");
       const [truth] = await fake.eval(lane, [Number(eye.riseUs)]);
       assert(Math.abs(eye.atRise.x - truth.x) <= 1 && Math.abs(eye.atRise.y - truth.y) <= 1);
@@ -329,7 +330,7 @@ try {
   // ---- a planner fault holds the lane, is reported and retried ----
   {
     const from = faults.length;
-    motion.setCalibration({ lagUs: 1500, id: "cal-test", limits: { accelDPerMs2: 1 } });
+    motion.setCalibration({ id: "cal-test", limits: { accelDPerMs2: 1 } });
     await sleep(1600);
     const planFaults = faults.slice(from).filter((f) => f.source === "planner" && f.kind === "plan");
     assert(planFaults.length >= 3, `retries reported: ${planFaults.length}`);
@@ -344,7 +345,7 @@ try {
     await sleep(150);
     const after = await fake.query();
     assert(after.log.segments.length - before.log.segments.length <= 4, "no hold segments while faulted");
-    motion.setCalibration({ lagUs: 1500, id: "cal-test" });
+    motion.setCalibration({ id: "cal-test" });
     await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 1000, "streaming after the fault");
     report.push(`planner fault: ${planFaults.length} reports, backoff ${gaps.map((g) => g.toFixed(0)).join("/")} ms`);
   }

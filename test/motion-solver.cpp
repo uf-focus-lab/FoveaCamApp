@@ -447,12 +447,12 @@ static void robustness(double periods) {
 // ---- tours ---------------------------------------------------------------
 
 // Visits per second of a repeating three-target tour, 2 ms dwell, targets
-// 2 deg apart; `lag_us` > 0 runs the ideal lane with the old constant lag.
-static double tourRate(const LaneConfig &c, uint32_t lag_us) {
+// 2 deg apart.
+static double tourRate(const LaneConfig &c) {
   Lane left(c), right(c);
   left.reset({0, 0}, T0, 1);
   right.reset({0, 0}, T0, 1);
-  Tour tour = lag_us ? Tour(left, right, lag_us) : Tour(left, right);
+  Tour tour(left, right);
   std::vector<Visit> visits;
   const Vec2 at[3] = {{0, 0}, {2 * DEG, 0}, {1 * DEG, 1.7 * DEG}};
   for (int i = 0; i < 3; i++) {
@@ -474,14 +474,101 @@ static double tourRate(const LaneConfig &c, uint32_t lag_us) {
 
 static void tours() {
   printf("  three-target tour (2 deg apart, 2 ms dwell), visits per second:\n");
-  LaneConfig ideal;
-  ideal.model = config(PROFILES[0]).model;
-  printf("    ideal lane, constant 5350 us lag  %6.1f\n", tourRate(ideal, 5350));
+  LaneConfig identity;
+  identity.model = config(PROFILES[0]).model;
+  for (Mirror::Plant &m : identity.nominal)
+    m = Mirror::nominal(Protocol::Limits::BASELINE_FILTER_HZ);
+  printf("    identity, judged by the nominal mirror %6.1f\n", tourRate(identity));
   for (const Profile &p : PROFILES) {
     const LaneConfig c = config(p);
     const Vec2 lag = Lane(c).lag();
-    printf("    %-12s lag %6.0f us        %6.1f\n", p.name, lag.x, tourRate(c, 0));
+    printf("    %-12s lag %6.0f us        %6.1f\n", p.name, lag.x, tourRate(c));
   }
+}
+
+// ---- held tours against the plant ---------------------------------------------
+
+struct HeldRun {
+  double rate = 0, open = 0, close = 0, worst = 0, scale = 0;
+  size_t exposures = 0;
+};
+
+// Alternating ±0.25 V holds on both eyes, `dwell_us` each, the plant
+// simulated from the played command: the worst displacement from the
+// target at open, at close and anywhere inside a window, and the step the
+// window means recover as a fraction of the commanded one.
+static HeldRun held(const LaneConfig &c, const Physical &plant, uint32_t dwell_us) {
+  Lane left(c), right(c);
+  left.reset({0, 0}, T0, 1);
+  right.reset({0, 0}, T0, 1);
+  Tour tour(left, right);
+  const double volts[2] = {0.25, -0.25};
+  std::vector<Visit> visits;
+  for (int i = 0; i < 2; i++) {
+    Visit v;
+    v.id = uint32_t(i);
+    v.ref = {Target::volts({volts[i], 0})};
+    v.dwell_us = dwell_us;
+    visits.push_back(v);
+  }
+  tour.start(visits, true, T0);
+  const uint64_t span = 400'000;
+  EXPECT(tour.extend(T0 + span + 100'000) == Fault::None);
+  const Response r = simulate(Command(left.history(), {0, 0}), plant, double(T0),
+                              double(T0 + span) + 1);
+  HeldRun out;
+  double sum[2] = {}, n[2] = {};
+  for (const Exposure &x : tour.planned()) {
+    if (x.skipped || x.window.close_us > T0 + span)
+      continue;
+    out.exposures++;
+    const Vec2 target{volts[x.visit_id] * D_PER_VOLT, 0};
+    const double open = double(x.window.open_us), close = double(x.window.close_us);
+    out.open = std::max(out.open, peak(r(open) - target));
+    out.close = std::max(out.close, peak(r(close) - target));
+    out.worst = std::max(out.worst, windowError(r, [&](double) { return target; }, open, close));
+    double mean = 0;
+    for (double t = open; t < close; t += 1)
+      mean += r(t).x;
+    sum[x.visit_id] += mean / (close - open);
+    n[x.visit_id]++;
+  }
+  out.rate = double(out.exposures) * 1e6 / span;
+  out.scale = (sum[0] / n[0] - sum[1] / n[1]) / ((volts[0] - volts[1]) * D_PER_VOLT);
+  return out;
+}
+
+static void heldTours() {
+  printf("  held ±0.25 V tour, plant simulated (displacement d at open / close / worst,\n"
+         "  recovered step):\n");
+  printf("    plan                         dwell |  visits/s  open   close  worst   step\n");
+  // Without records the lanes are ideal, judged by the nominal mirror; the
+  // rig's differs.
+  LaneConfig identity;
+  for (Mirror::Plant &m : identity.nominal)
+    m = Mirror::nominal(Protocol::Limits::BASELINE_FILTER_HZ);
+  const struct {
+    const char *name;
+    LaneConfig config;
+    Physical plant;
+  } cases[] = {
+      {"baseline, identity", identity, nominal(PROFILES[0])},
+      {"baseline, identity, 320 Q29", identity, {72, 320, 29}},
+      {"baseline, identity, 300 Q20", identity, {72, 300, 20}},
+      {"baseline, records", config(PROFILES[0]), nominal(PROFILES[0])},
+      {"lifted, records", config(PROFILES[1]), nominal(PROFILES[1])},
+  };
+  for (const auto &k : cases)
+    for (const uint32_t dwell : {2200u, 7550u}) {
+      const HeldRun h = held(k.config, k.plant, dwell);
+      printf("    %-28s %5u |  %8.1f  %5.2f  %5.2f  %5.2f  %6.4f\n", k.name, dwell, h.rate, h.open,
+             h.close, h.worst, h.scale);
+      EXPECT(h.exposures > 10);
+      EXPECT(h.open <= WINDOW_ERROR_D);
+      EXPECT(h.close <= WINDOW_ERROR_D);
+      EXPECT(h.worst <= WINDOW_ERROR_D);
+      EXPECT(std::fabs(h.scale - 1) <= 0.01);
+    }
 }
 
 // ---- the stage itself --------------------------------------------------------
@@ -521,8 +608,13 @@ static void stage() {
   EXPECT(f == Fault::None);
 }
 
-int main() {
+int main(int argc, char **argv) {
   const auto start = std::chrono::steady_clock::now();
+  if (argc > 1 && std::string(argv[1]) == "held") {
+    heldTours();
+    printf("motion-solver held: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
   stage();
   rings();
   sweeps();
@@ -530,6 +622,7 @@ int main() {
   robustness(0);
   robustness(4);
   tours();
+  heldTours();
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   printf("motion-solver: %d checks, %d failures (%.1f s)\n", checks, failures, s);
   return failures ? 1 : 0;

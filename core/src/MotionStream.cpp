@@ -114,21 +114,22 @@ uint8_t eyesOf(uint8_t cameras) {
 
 double elapsedUs(int64_t fromNs) { return double(hostNow() - fromNs) / 1e3; }
 
-Track trackFrom(uint32_t id, const TrackInput &in, const ClockModel &clock, uint32_t lagUs) {
+Track trackFrom(uint32_t id, const TrackInput &in, const ClockModel &clock,
+                uint32_t leadUs = 0) {
   Track t;
   t.id = id;
   t.direction = in.direction;
   t.velocity = in.velocity;
   t.distance_mm = in.distanceMm;
-  t.t_ref_us = uint64_t(std::max(0.0, clock.toController(in.atNs) - lagUs));
+  t.t_ref_us = uint64_t(std::max(0.0, clock.toController(in.atNs) - leadUs));
   t.max_age_us = in.maxAgeUs;
   return t;
 }
 
-uint64_t anchorFrom(int64_t hostNs, const ClockModel &clock, uint32_t lagUs) {
+uint64_t anchorFrom(int64_t hostNs, const ClockModel &clock, uint32_t leadUs = 0) {
   if (!hostNs || !clock.valid())
     return 0;
-  return uint64_t(std::max(0.0, clock.toController(hostNs) - lagUs));
+  return uint64_t(std::max(0.0, clock.toController(hostNs) - leadUs));
 }
 
 // Mirror samples on the grid within [from, until), at `mirror(t)`.
@@ -236,6 +237,25 @@ const char *faultName(Fault f) {
   return "Unknown";
 }
 
+Mirror::Plant nominalPlant(Profile profile) {
+  return Mirror::nominal(profile == Profile::Lifted ? Protocol::Limits::LIFTED_FILTER_HZ_MAX
+                                                    : Protocol::Limits::BASELINE_FILTER_HZ);
+}
+
+// How far the command of an unmodelled profile leads the mirror: the
+// nominal plant's lag; 0 when the calibration models the plant.
+uint32_t leadOf(const CalibrationInput &calibration, Profile profile) {
+  const int p = profile == Profile::Lifted ? 1 : 0;
+  for (const auto &eye : calibration.plants[p])
+    for (const Mirror::Plant &axis : eye)
+      if (!axis.ideal())
+        return 0;
+  const Mirror::Plant n = nominalPlant(profile);
+  double c[Mirror::MAX_ORDER + 1];
+  Mirror::inverse(n, c);
+  return uint32_t(std::ceil(c[1] + std::max(0.0f, n.delay_us)));
+}
+
 LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int e) {
   LaneConfig c;
   c.eye = e ? Eye::R : Eye::L;
@@ -245,6 +265,7 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
   c.limits = calibration.limits[p][e];
   c.plant[0] = calibration.plants[p][e][0];
   c.plant[1] = calibration.plants[p][e][1];
+  c.nominal[0] = c.nominal[1] = nominalPlant(profile);
   c.blend_periods = calibration.blendPeriods;
   return c;
 }
@@ -380,7 +401,7 @@ struct Stream::Planner {
     Reference ref[2];
     uint64_t update[2] = {0, 0};
     std::string calibrationId;
-    uint32_t lagUs = 0;
+    uint32_t commandLeadUs = 0;
     Profile profile = Profile::Baseline;
     Vec2 lag[2];
   };
@@ -450,8 +471,7 @@ struct Stream::Planner {
   void rebuildTour() {
     Lane &left = *lanes[0].lane, &right = *lanes[1].lane;
     const PerCamera busy = tour ? tour->busy() : PerCamera{};
-    tour = calibration.lagUs ? std::make_unique<Tour>(left, right, calibration.lagUs)
-                             : std::make_unique<Tour>(left, right);
+    tour = std::make_unique<Tour>(left, right);
     tour->setReadout(readout);
     tour->seed(busy);
   }
@@ -472,20 +492,25 @@ struct Stream::Planner {
   }
 
   // Mirror behind command on a constant-velocity path, per d axis.
-  Vec2 lagOf(int e) const {
-    const double extra = calibration.lagUs;
-    return lanes[e].lane->lag() + Vec2{extra, extra};
+  Vec2 lagOf(int e) const { return lanes[e].lane->lag(); }
+
+  uint32_t commandLead() const { return leadOf(calibration, profile); }
+
+  // A window's command span: from one command lead before it opens to its
+  // close, through which the command holds.
+  Window commandWindow(uint64_t open, uint32_t pulse) const {
+    return {open - std::min<uint64_t>(open, commandLead()), open + pulse};
   }
 
   // Mirror time from which a command written from command time t changes
   // the mirror: t plus this.
   uint64_t mirrorLead(int e) const {
     const Lane &lane = *lanes[e].lane;
-    return lane.earliest() - lane.tail().t_us + calibration.lagUs;
+    return lane.earliest() - lane.tail().t_us + commandLead();
   }
 
   Vec2 intendedMirror(int e, double tMirror) {
-    return lanes[e].lane->mirror(tMirror - calibration.lagUs);
+    return lanes[e].lane->mirror(tMirror - commandLead());
   }
 
   double now() const { return s.clock_.toController(hostNow()); }
@@ -527,11 +552,11 @@ struct Stream::Planner {
   }
 
   Track track(uint32_t id, const TrackEntry &entry) const {
-    return trackFrom(id, entry.input, s.clock_, calibration.lagUs);
+    return trackFrom(id, entry.input, s.clock_, commandLead());
   }
 
   uint64_t anchorUs(int64_t hostNs) const {
-    return anchorFrom(hostNs, s.clock_, calibration.lagUs);
+    return anchorFrom(hostNs, s.clock_, commandLead());
   }
 
   Reference referenceOf(const Program &p) const {
@@ -675,13 +700,8 @@ struct Stream::Planner {
     uint64_t land = uint64_t(n) + leadUs;
     for (int e = 0; e < 2; e++)
       if (eyesOf(r.cameras) & (1 << e))
-        land = std::max(land, lanes[e].lane->landing(n + leadUs) + calibration.lagUs);
+        land = std::max(land, lanes[e].lane->landing(n + leadUs) + commandLead());
     return land + r.afterSettleUs;
-  }
-
-  Window commandWindow(uint64_t open, uint32_t pulse) const {
-    const uint64_t lag = std::min<uint64_t>(open, calibration.lagUs);
-    return {open - lag, open + pulse - lag};
   }
 
   void expose(const ExposeRequest &r, uint64_t requestId) {
@@ -872,7 +892,7 @@ struct Stream::Planner {
 
   void stamp(Trigger &t) const {
     t.calibrationId = calibration.id;
-    t.lagUs = calibration.lagUs;
+    t.commandLeadUs = commandLead();
     t.profile = profile;
     for (int e = 0; e < 2; e++)
       t.lag[e] = lagOf(e);
@@ -1433,7 +1453,7 @@ struct Stream::Planner {
         right.splice(uint64_t(n), lead, at[1]) != Fault::None)
       return {};
     const uint64_t from = std::max(at[0], at[1]);
-    Tour tour = calibration.lagUs ? Tour(left, right, calibration.lagUs) : Tour(left, right);
+    Tour tour(left, right);
     const std::vector<Visit> visits = visitsOf(list, 0, repeatTour);
     if (const Fault f = tour.start(visits, repeatTour, from); f != Fault::None)
       return {f, -1, -1};
@@ -1544,7 +1564,6 @@ struct Stream::Planner {
     l.recalibrate = false;
   }
 
-  uint64_t triggerUs(int64_t hostNs) const { return anchorFrom(hostNs, s.clock_, 0); }
 
   std::vector<Visit> rotatedVisits() const { return visitsOf(visitTable, rotation, repeat); }
 
@@ -1566,7 +1585,8 @@ struct Stream::Planner {
       visit.pulse_us[1] = v.pulseUs[0];
       visit.pulse_us[2] = v.pulseUs[1];
       visit.code_period_us = v.codePeriodUs;
-      visit.code_anchor_us = triggerUs(v.codeAnchorNs ? v.codeAnchorNs : v.phaseAnchorNs);
+      visit.code_anchor_us =
+          anchorFrom(v.codeAnchorNs ? v.codeAnchorNs : v.phaseAnchorNs, s.clock_);
       visit.deadline_us = v.deadlineUs;
       out.push_back(visit);
     }
@@ -1576,7 +1596,7 @@ struct Stream::Planner {
   // Drops visit triggers opening on the path replanned from `at`; returns
   // the visit index of the last kept trigger of the current tour.
   std::optional<size_t> dropVisitTriggers(uint64_t at) {
-    const uint64_t cut = at + calibration.lagUs;
+    const uint64_t cut = at + commandLead();
     std::optional<size_t> last;
     uint64_t lastOpen = 0;
     const auto keep = [&](std::vector<Trigger> &list) {
@@ -2345,7 +2365,7 @@ struct Stream::Planner {
           if (m.tUs + MIRROR_STEP_US > open && m.tUs < close + MIRROR_STEP_US)
             eye.mirror.push_back(m);
       }
-      const double mid = (double(open) + double(close)) / 2 - t.lagUs;
+      const double mid = (double(open) + double(close)) / 2 - t.commandLeadUs;
       std::optional<Reference> ref;
       uint64_t update = t.update[e];
       if (t.hasRef[e]) {
@@ -2626,7 +2646,7 @@ Target Stream::resolve(const Aim &aim) const {
   if (aim.track) {
     std::scoped_lock lk(configMtx_);
     if (const auto it = tracks_.find(*aim.track); it != tracks_.end())
-      return Target::tracked(trackFrom(*aim.track, it->second, clock_, calibration_.lagUs));
+      return Target::tracked(trackFrom(*aim.track, it->second, clock_));
   }
   return aim.target;
 }
@@ -2721,7 +2741,7 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
     Program &p = programs[e];
     if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
       continue;
-    const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_, 0)};
+    const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
     if (const Refusal r = check(e, ref, p.fastestPeriodUs, &p.prepared); r.fault != Fault::None)
       return r;
   }
@@ -2739,7 +2759,7 @@ Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat) {
       const VisitRequest &v = list[i];
       if (!(v.eyes & (1 << e)))
         continue;
-      const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_, 0)};
+      const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_)};
       Refusal r = v.shape.kind == Shape::Kind::None ? Refusal{reach(e, ref.target), e}
                                                      : check(e, ref, std::nullopt, nullptr);
       if (r.fault != Fault::None) {

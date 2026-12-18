@@ -116,13 +116,11 @@ export interface MotionCalibrationInputs {
   steering: { L: SteeringFit; R: SteeringFit };
   drift?: { L?: PointingDrift | null; R?: PointingDrift | null };
   baselineMm: number;
-  /** A qualified mirror-dynamics profile; without it the plant is ideal. */
+  /** A qualified mirror-dynamics profile; without it the plant is the nominal mirror. */
   mirror?: MirrorDynamicsProfile | null;
   /** Mirror records read from the controller; they take precedence over a
    *  profile. */
   mirrorRecords?: [MirrorRecord, MirrorRecord] | null;
-  /** The rig's measured lag, used only with the ideal plant. */
-  lagUs?: number;
   /** Each eye's angle → fovea-to-wide homography, for recordings and the
    *  native pose link. */
   homographies?: { L: RecordedRegression; R: RecordedRegression };
@@ -174,7 +172,6 @@ export function motionCalibration(inputs: MotionCalibrationInputs): Calibration 
         mirrorRecordOf(mirror, "R", steeringGain(steering.R)),
       ],
     };
-  else if (inputs.lagUs !== undefined) calibration.lagUs = inputs.lagUs;
   if (homographies)
     homographiesOf.set(calibration, { L: regression(homographies.L), R: regression(homographies.R) });
   return calibration;
@@ -199,10 +196,6 @@ export function rawSteering(calibration: Calibration): Calibration {
 export const IDENTITY_CALIBRATION_ID = "identity";
 
 /** Raw volts on both eyes, for apps that run before a steering fit exists. */
-export function identityCalibration(lagUs?: number): Calibration {
-  return {
-    id: IDENTITY_CALIBRATION_ID,
-    eyeModels: ["identity", "identity"],
-    ...(lagUs !== undefined ? { lagUs } : {}),
-  };
+export function identityCalibration(): Calibration {
+  return { id: IDENTITY_CALIBRATION_ID, eyeModels: ["identity", "identity"] };
 }

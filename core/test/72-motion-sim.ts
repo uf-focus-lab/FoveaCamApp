@@ -6,7 +6,8 @@
 //
 // The motion stream against the real firmware in the simulator
 // (test/build/fovea-fw-sim, or FOVEA_FW_SIM): a three-target tour delivers
-// every visit's exposure at 20 Hz or more per target; with the mirror model
+// every visit's exposure at 8 Hz or more per target, each window judged
+// settled by the nominal mirror; with the mirror model
 // and the lifted profile requested, the firmware (no records stored) grants
 // baseline and the same tour runs on the baseline plant; and the densest snake raster streams
 // without underrun while the controller loop keeps its gap.
@@ -69,8 +70,8 @@ try {
       const rate = mine.length / seconds;
       let gap = 0;
       for (let i = 1; i < mine.length; i++) gap = Math.max(gap, mine[i] - mine[i - 1]);
-      assert(rate >= 20, `target ${id} at ${rate.toFixed(1)} Hz`);
-      assert(gap < 100_000, `target ${id} max gap ${gap} µs`);
+      assert(rate >= 8, `target ${id} at ${rate.toFixed(1)} Hz`);
+      assert(gap < 150_000, `target ${id} max gap ${gap} µs`);
       report.push(`target ${id} ${rate.toFixed(1)} Hz, max gap ${(gap / 1e3).toFixed(1)} ms`);
       for (const r of window.filter((x) => x.visitId === id))
         for (const eye of [r.left!, r.right!]) {

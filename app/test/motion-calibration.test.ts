@@ -22,7 +22,6 @@ import {
   type SteeringFit,
 } from "@lib/motion-calibration";
 import type { MirrorDynamicsProfile } from "@lib/mirror-dynamics";
-import { baselineMirrorLagUs } from "@lib/mirror-timing";
 
 const TERMS = ["x^3", "x^2*y", "x*y^2", "y^3", "x^2", "x*y", "y^2", "x", "y", "1"];
 
@@ -105,29 +104,25 @@ describe("motion calibration", () => {
     expect(record.slewVoltsPerMs).toBe(40);
   });
 
-  it("plans on mirror records when a profile qualifies and ignores the lag", () => {
+  it("plans on mirror records when a profile qualifies", () => {
     const calibration = motionCalibration({
       id: "abc",
       steering: { L: fit(0.01), R: fit(0.02) },
       baselineMm: 120,
       mirror: profile,
-      lagUs: 5350,
     });
     expect(calibration.id).toBe("abc");
     expect(calibration.geometry).toEqual({ baselineMm: 120 });
     expect(calibration.mirror?.records[1].x.gainRadPerVolt).toBe(0.02);
-    expect(calibration.lagUs).toBeUndefined();
   });
 
-  it("plans the ideal plant behind the rig lag without a profile", () => {
+  it("leaves the plant to the nominal mirror without a profile", () => {
     const calibration = motionCalibration({
       id: "abc",
       steering: { L: fit(0.01), R: fit(0.01) },
       baselineMm: 120,
-      lagUs: 5350,
     });
     expect(calibration.mirror).toBeUndefined();
-    expect(calibration.lagUs).toBe(5350);
   });
 
   it("raw steering drops each eye's drift and keeps the fits and homographies", () => {
@@ -138,12 +133,10 @@ describe("motion calibration", () => {
       steering: { L: fit(0.01), R: fit(0.02) },
       drift: { L: { x: 1e-3, y: -2e-3 }, R: null },
       baselineMm: 120,
-      lagUs: 5350,
       homographies: { L: quadratic, R: quadratic },
     });
     const raw = rawSteering(calibration);
     expect(raw.id).toBe("abc/raw-steering");
-    expect(raw.lagUs).toBe(5350);
     expect(raw.eyeModels).toMatchObject([{ drift: { x: 0, y: 0 } }, { drift: { x: 0, y: 0 } }]);
     expect(calibration.eyeModels![0]).toMatchObject({ drift: { x: 1e-3, y: -2e-3 } });
     expect(recordedCalibration(raw)?.left?.drift).toEqual({ x: 0, y: 0 });
@@ -151,12 +144,5 @@ describe("motion calibration", () => {
 
   it("drives raw volts before a steering fit exists", () => {
     expect(identityCalibration()).toEqual({ id: "identity", eyeModels: ["identity", "identity"] });
-    expect(identityCalibration(10).lagUs).toBe(10);
-  });
-
-  it("knows the lag of the measured rig only", () => {
-    expect(baselineMirrorLagUs("19160280", { L: "24044020", R: "24155467" })).toBe(5350);
-    expect(baselineMirrorLagUs("19160280", { L: "24155467", R: "24044020" })).toBeUndefined();
-    expect(baselineMirrorLagUs(undefined, { L: "24044020", R: "24155467" })).toBeUndefined();
   });
 });

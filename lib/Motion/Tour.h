@@ -49,19 +49,18 @@ struct Exposure {
 
 // Ordered visits on both lanes. The eyes of a visit land together; an eye
 // that is free earlier starts its transfer earlier. A camera opens again
-// only its readout after it closed.
+// only its readout after it closed. Every window holds the command until it
+// closes. On a modelled lane the mirror is the plant inverse's path. On a
+// judged ideal lane a held visit opens once the nominal plant, driven by the
+// planned command, keeps the target within the exposed tolerance through the
+// window; any other visit opens one nominal lag after landing, its command
+// led by that lag.
 class Tour {
 public:
-  // Ideal lanes whose mirror follows the command `lag_us` late: exposure
-  // windows are in trigger time, lane windows and transfers in command time.
-  Tour(Lane &left, Lane &right, uint32_t lag_us);
-  // Lanes whose plants model the lag: exposure windows, lane windows and
-  // transfers are all in mirror time, and the next transfer leaves as the
-  // mirror window closes.
   Tour(Lane &left, Lane &right);
 
-  // Plan `visits` from `at_us` (command time). Exposures whose command window
-  // opens at or after `at_us` are dropped; firstDropped() names the first.
+  // Plan `visits` from `at_us`. Exposures opening at or after `at_us` are
+  // dropped; firstDropped() names the first.
   // A visit with an undrawable shape refuses the whole list.
   Fault start(std::vector<Visit> visits, bool repeat, uint64_t at_us);
   Fault extend(uint64_t until_us);
@@ -78,12 +77,21 @@ public:
 
 private:
   Lane &lane(int eye) { return eye ? right_ : left_; }
+  const Lane &lane(int eye) const { return eye ? right_ : left_; }
+  // How far a judged lane's command leads its windows: the nominal lag.
+  uint64_t trail(int eye) const;
+  // Replay the command into the judge up to the eye's free time.
+  void warm(int eye);
+  void advance(int eye, uint64_t until_us);
+  // Earliest open from `from_us` at which the judged mirror stays on the
+  // held target of `v` for `dwell_us`.
+  uint64_t settled(int eye, const Visit &v, uint64_t leave_us, uint64_t land_us,
+                   uint64_t from_us, uint32_t dwell_us);
   // False when the visit is skipped.
   bool plan(const Visit &v);
   void occupy(const Exposure &x, PerCamera &busy) const;
 
   Lane &left_, &right_;
-  uint32_t lag_us_;
   std::vector<Visit> visits_;
   bool repeat_ = false;
   size_t next_ = 0;
@@ -95,6 +103,11 @@ private:
   uint32_t next_id_ = 0, dropped_ = 0;
   size_t taken_ = 0;
   std::vector<Exposure> planned_;
+  struct Judge {
+    bool on = false;
+    uint64_t t_us = 0;
+    Mirror::Forward axis[2];
+  } judge_[2];
 };
 
 } // namespace Motion

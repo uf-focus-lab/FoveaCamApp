@@ -9,7 +9,8 @@ import { hostNowNs } from "@orchestrator/time-align";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
-import { leaseCalibratedTriple, rawMotionCalibration } from "@orchestrator/calibration";
+import { leaseCalibratedTriple } from "@orchestrator/calibration";
+import { identityCalibration as rawVolts } from "@lib/motion-calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "../multi-fovea/planner/rig-cameras";
@@ -93,7 +94,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     });
     let lastFault: LeaseFault | null = null;
     cleanups.push(lease.onFault(f => { lastFault = f; }));
-    const identityCalibration = rawMotionCalibration(controller, serials);
+    const identityCalibration = rawVolts();
     lease.setCalibration(identityCalibration);
     await lease.energize();
     signal.throwIfAborted();
@@ -228,9 +229,8 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         }
       },
       useMirror(pair: [MirrorRecord, MirrorRecord] | null) {
-        const { lagUs: _lag, ...plain } = identityCalibration;
         const calibration: Calibration = pair
-          ? { ...plain, id: "calibrate-dynamics/candidate-" + Date.now(), mirror: { records: pair } }
+          ? { ...identityCalibration, id: "calibrate-dynamics/candidate-" + Date.now(), mirror: { records: pair } }
           : identityCalibration;
         lease.setCalibration(calibration);
       },

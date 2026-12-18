@@ -45,8 +45,7 @@ import {
 import { Protocol, type FirmwareVersion } from "core/Controller";
 import type { Calibration } from "core/Motion";
 import type { Controller } from "./controller.js";
-import { motionCalibration, identityCalibration, type FittedMap } from "@lib/motion-calibration";
-import { baselineMirrorLagUs } from "@lib/mirror-timing";
+import { motionCalibration, type FittedMap } from "@lib/motion-calibration";
 import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "./camera.js";
 import { read, list, subscribe, subscribeDirectory } from "./store-hub.js";
@@ -437,7 +436,7 @@ export async function watchMirrorDynamics(
 
 /** The motion thread's calibration for a calibrated triple: steering fits,
  *  drift, baseline, and the mirror model of a qualified mirror-dynamics
- *  profile, else the ideal plant with the rig's measured lag. `onInvalidated`
+ *  profile, else the nominal mirror. `onInvalidated`
  *  fires when the pinned mirror profile stops qualifying.
  *  @remarks spec: docs/spec/orchestration/controller.md#motion-calibration */
 export async function loadMotionCalibration(
@@ -464,10 +463,6 @@ export async function loadMotionCalibration(
     mirror: watch.decision.mode === "qualified" ? watch.decision.profile : null,
     mirrorRecords: stored?.mirror ?? null,
     homographies: { L: homography(LE.A2H), R: homography(RE.A2H) },
-    lagUs: baselineMirrorLagUs(controller.serialNumber, {
-      L: triple.leases.L.camera.serial,
-      R: triple.leases.R.camera.serial,
-    }),
   });
   return { calibration, dispose: watch.dispose };
 }
@@ -475,13 +470,4 @@ export async function loadMotionCalibration(
 function homography(map: unknown): RecordedRegression {
   const { expansions, parameters } = map as RecordedRegression;
   return { expansions, parameters };
-}
-
-/** Raw volts with the rig's measured lag, for apps that run before a steering
- *  fit exists. */
-export function rawMotionCalibration(
-  controller: Pick<Controller, "serialNumber">,
-  cameras?: { L: string; R: string },
-): Calibration {
-  return identityCalibration(cameras ? baselineMirrorLagUs(controller.serialNumber, cameras) : undefined);
 }

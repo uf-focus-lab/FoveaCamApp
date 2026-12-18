@@ -31,7 +31,7 @@ await device.verifyVersion();
 await device.enable();
 const motion = open(device);
 try {
-  motion.setCalibration(calibration({ lagUs: 1500 }));
+  motion.setCalibration(calibration());
   await exposureMidpoints(motion, "fake", report);
   await poseLinkScenario(motion, "fake", report);
 } finally {

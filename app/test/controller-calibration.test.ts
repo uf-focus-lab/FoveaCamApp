@@ -158,7 +158,6 @@ describe("loading order", () => {
       { serialNumber: "19160280", firmware: null, bias: 90 },
     );
     expect(calibration.mirror!.records[0].voltageLimit).toBe(85);
-    expect(calibration.lagUs).toBeUndefined();
     expect(calibration.geometry).toEqual({ baselineMm: 120 });
   });
 });

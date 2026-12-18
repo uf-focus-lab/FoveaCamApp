@@ -31,7 +31,6 @@ vi.mock("@orchestrator/calibration", () => ({
   loadIntrinsic: async () => ({ undistort: { angular: (pts: P[]) => pts, position: (pts: P[]) => pts } }),
   fitExtrinsicRegression: async () => h.fit,
   tripleConfigPath: async () => ["triples", "hash"],
-  rawMotionCalibration: () => ({ id: "identity", eyeModels: ["identity", "identity"], lagUs: 1000 }),
 }));
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: (_l: unknown, _r: unknown, o: { motion: unknown }) => {
@@ -142,7 +141,7 @@ describe("calibrate-extrinsic actuation", () => {
   it("leases both mirrors in raw volts and hands the lease to the CAL servo", async () => {
     await setup();
     expect(node.owners()).toEqual({ L: "calibrate-extrinsic", R: "calibrate-extrinsic" });
-    expect(motion.setCalibration).toHaveBeenLastCalledWith(expect.objectContaining({ lagUs: 1000 }));
+    expect(motion.setCalibration).toHaveBeenLastCalledWith(expect.objectContaining({ id: "identity", eyeModels: ["identity", "identity"] }));
     expect((h.servo!.motion as MotionLease).owner).toBe("calibrate-extrinsic");
   });
 

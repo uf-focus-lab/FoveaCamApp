@@ -117,6 +117,18 @@ inline void response(const Plant &p, double hz, double &re, double &im) {
   im = m * (pr * ci - pi * cr);
 }
 
+// The datasheet mirror behind the controller's driver filter at
+// `filter_setting_hz`, for a mirror without a record.
+constexpr float NOMINAL_RESONANCE_HZ = 317;
+constexpr float NOMINAL_Q = 13;
+inline Plant nominal(float filter_setting_hz) {
+  Plant p;
+  p.resonance_hz = NOMINAL_RESONANCE_HZ;
+  p.q = NOMINAL_Q;
+  p.filter_corner_hz = filter_setting_hz * CORNER_PER_SETTING;
+  return p;
+}
+
 // Plant of one axis from a stored record, driven through the record's filter
 // model at `filter_setting_hz`.
 inline Plant plant(const Calibration::Mirror &m, const Calibration::MirrorAxis &axis,

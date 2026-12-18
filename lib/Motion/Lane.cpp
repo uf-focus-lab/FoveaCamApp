@@ -82,6 +82,13 @@ Lane::Lane(const LaneConfig &config) : config_(config) {
     lead = std::max(lead, delay_[a]);
   }
   lead_us_ = uint32_t(std::ceil(lead));
+  for (int a = 0; a < 2; a++) {
+    const Mirror::Plant &p = config_.nominal[a];
+    double c[Mirror::MAX_ORDER + 1];
+    Mirror::inverse(p, c);
+    (a ? nominal_lag_.y : nominal_lag_.x) = c[1] + (p.delay_us > 0 ? p.delay_us : 0);
+    judged_ = judged_ || !p.ideal();
+  }
   config_.fit.precise = config_.fit.precise || model_;
   // A cubic spans at most two thirds of a resonance period: longer fit
   // errors fall into the resonance band.
@@ -267,6 +274,8 @@ Vec2 Lane::mirror(double t) {
 }
 
 Vec2 Lane::lag() const {
+  if (!model_)
+    return nominal_lag_;
   return {inverse_[0][1] + delay_[0], inverse_[1][1] + delay_[1]};
 }
 
