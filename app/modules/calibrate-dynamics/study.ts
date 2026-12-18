@@ -77,6 +77,10 @@ export function studyBlocks(settings: LiveSettings): Block[] {
     LIVE_AXES.map(axis => ({ axis, frequencyHz })));
 }
 
+/** Fraction of a PWM period between successive timed exposures: the golden
+ *  ratio spreads their phases evenly whatever the controller's cadence. */
+export const PWM_PHASE_STEP = (Math.sqrt(5) - 1) / 2;
+
 /** One flash per exposure: half a PWM period. */
 export const flashPulseUs = (settings: LiveSettings) => Math.round(0.5e6 / settings.hz);
 
@@ -119,7 +123,8 @@ export function blockVisits(
     for (let k = 0; k < PHASES; k++) {
       // Odd sevenths of a sector keep the flash phases off the PWM lattice.
       const offsetUs = Math.round(periodUs * (k + (k * 3 % 7) / 7) / PHASES);
-      visits.push({ id, eye, target, shape, settleUs, dwellUs: flashPulseUs(settings), cameras: [eye],
+      visits.push({ id, eye, target, shape, settleUs: settleUs + Math.round((k * PWM_PHASE_STEP % 1) * 1e6 / settings.hz),
+        dwellUs: flashPulseUs(settings), cameras: [eye],
         phaseAnchorNs: originNs - BigInt(offsetUs) * 1000n });
       roles.set(id++, { eye, kind: "flash", block: index });
     }

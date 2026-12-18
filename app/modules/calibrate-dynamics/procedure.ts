@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
-import { measurementEyes, ringPeriods, type LiveEye, type LiveSettings, type VoltagePair } from "./study";
+import { measurementEyes, PWM_PHASE_STEP, ringPeriods, type LiveEye, type LiveSettings, type VoltagePair } from "./study";
 
 export const STEPS = ["aim", "pattern", "axes", "scan", "fit", "verify"] as const;
 export type StepId = typeof STEPS[number];
@@ -291,10 +291,6 @@ function patternPlan() {
   return { plan, add };
 }
 
-/** Fraction of a PWM period between successive clock holds: the golden
- *  ratio spreads their phases evenly whatever the controller's cadence. */
-const CLOCK_PHASE_STEP = (Math.sqrt(5) - 1) / 2;
-
 /** Held exposures either side of each aim for the image scale and the
  *  static dot, and held half-period flashes for the pulse clock. */
 export function patternProbeVisits(settings: LiveSettings, center: Record<LiveEye, Pt>, probeV: Record<LiveEye, number>,
@@ -305,7 +301,7 @@ export function patternProbeVisits(settings: LiveSettings, center: Record<LiveEy
     add(eye, "low", settleUs[eye], { target: at(-probeV[eye]), dwellUs: heldExposureUs(settings.hz) });
     add(eye, "high", settleUs[eye], { target: at(probeV[eye]), dwellUs: heldExposureUs(settings.hz) });
     for (let k = 0; k < 8; k++)
-      add(eye, "clock", settleUs[eye] + Math.round((k * CLOCK_PHASE_STEP % 1) * 1e6 / settings.hz),
+      add(eye, "clock", settleUs[eye] + Math.round((k * PWM_PHASE_STEP % 1) * 1e6 / settings.hz),
         { target: at(0), dwellUs: Math.round(0.5e6 / settings.hz) });
   }
   return plan;
