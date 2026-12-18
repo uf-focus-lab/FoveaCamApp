@@ -1,0 +1,34 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+#pragma once
+
+#include <Protocol/Limits.h>
+#include <cstdint>
+
+namespace Motion {
+
+// Electrical envelope of one lane in d units (see Protocol/Limits.h).
+// Integer rates keep the arrival checks exact.
+struct Limits {
+  int16_t range_d;
+  uint32_t slew_d_per_ms;
+  uint32_t accel_d_per_ms2;
+  uint32_t join_d_per_ms;
+  uint16_t min_duration_us;
+  uint16_t max_duration_us;
+
+  double slew() const { return slew_d_per_ms / 1e3; }     // d/us
+  double accel() const { return accel_d_per_ms2 / 1e6; }  // d/us²
+  double join() const { return join_d_per_ms / 1e3; }     // d/us
+};
+
+inline constexpr Limits baselineLimits() {
+  namespace L = Protocol::Limits;
+  return {L::D_MAX, L::SLEW_D_PER_MS, L::ACCELERATION_D_PER_MS2,
+          L::JOIN_STEP_D_PER_MS, 1, UINT16_MAX};
+}
+
+} // namespace Motion
