@@ -6,10 +6,17 @@
 #pragma once
 
 #include "Lane.h"
+#include <array>
 
 namespace Motion {
 
 constexpr uint8_t LEFT = 1, RIGHT = 2;
+// Camera bits as on the wire: bit c is camera c.
+constexpr unsigned CAMERAS = 3;
+constexpr uint8_t CAMERA_BIT_C = 1, CAMERA_BIT_L = 2, CAMERA_BIT_R = 4;
+constexpr uint32_t NO_DEADLINE = UINT32_MAX;
+
+using PerCamera = std::array<uint64_t, CAMERAS>;
 
 struct Visit {
   uint32_t id = 0;
@@ -17,17 +24,32 @@ struct Visit {
   uint8_t eyes = LEFT | RIGHT;
   uint32_t settle_us = 0;
   uint32_t dwell_us = 0;
+  // Exposed cameras; 0: the cameras of `eyes`.
+  uint8_t cameras = 0;
+  // Per camera; 0: the window, which lasts `dwell_us` or the longest pulse.
+  uint32_t pulse_us[CAMERAS] = {0, 0, 0};
+  // The window opens on a code boundary, anchor + k * period in trigger
+  // time, no later than `deadline_us` after the eyes have settled and the
+  // cameras are free; otherwise the visit is skipped this round.
+  uint32_t code_period_us = 0;
+  uint64_t code_anchor_us = 0;
+  uint32_t deadline_us = NO_DEADLINE;
 };
 
 struct Exposure {
   uint32_t id;
   uint32_t visit_id;
   uint8_t eyes;
+  // Trigger time; a skipped visit carries the window it would have had.
   Window window;
+  uint8_t cameras = 0;
+  uint32_t pulse_us[CAMERAS] = {0, 0, 0};
+  bool skipped = false;
 };
 
 // Ordered visits on both lanes. The eyes of a visit land together; an eye
-// that is free earlier starts its transfer earlier.
+// that is free earlier starts its transfer earlier. A camera opens again
+// only its readout after it closed.
 class Tour {
 public:
   // Ideal lanes whose mirror follows the command `lag_us` late: exposure
@@ -47,9 +69,18 @@ public:
   uint32_t firstDropped() const { return dropped_; }
   const std::vector<Exposure> &planned() const { return planned_; }
 
+  // Shortest time from a camera's close to its next open, per camera.
+  void setReadout(const PerCamera &readout_us);
+  // Trigger time from which each camera may open again, after every
+  // planned exposure; seed() carries it into a tour on new lanes.
+  PerCamera busy() const;
+  void seed(const PerCamera &busy_us) { seed_ = busy_us; }
+
 private:
   Lane &lane(int eye) { return eye ? right_ : left_; }
-  void plan(const Visit &v);
+  // False when the visit is skipped.
+  bool plan(const Visit &v);
+  void occupy(const Exposure &x, PerCamera &busy) const;
 
   Lane &left_, &right_;
   uint32_t lag_us_;
@@ -57,6 +88,10 @@ private:
   bool repeat_ = false;
   size_t next_ = 0;
   uint64_t free_[2] = {0, 0};
+  PerCamera readout_{}, seed_{}, busy_{};
+  // Skips in a row, and the earliest ready time that would have kept one.
+  size_t skips_ = 0;
+  uint64_t retry_ = UINT64_MAX, floor_ = 0;
   uint32_t next_id_ = 0, dropped_ = 0;
   size_t taken_ = 0;
   std::vector<Exposure> planned_;

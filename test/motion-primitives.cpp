@@ -353,6 +353,119 @@ static void tour(const Rig &rig) {
          sl.queue.items.size(), sr.queue.items.size());
 }
 
+// Ring visits on a code clock: windows open on its boundaries, a visit
+// whose boundary is past its deadline is skipped, and a round of skips
+// does not stall the tour.
+static void codeClock(const Rig &rig) {
+  Lane left(rig.config(Eye::L)), right(rig.config(Eye::R));
+  left.reset({0, 0}, T0, 1);
+  right.reset({0, 0}, T0, 1);
+  Stream sl(left), sr(right);
+  Tour tour(left, right, 1000);
+  constexpr uint32_t PERIOD = 9000;
+  constexpr uint64_t ANCHOR = T0 + 1234;
+  std::vector<Visit> visits(3);
+  visits[0] = {0, {Target::direction({-0.004, 0}, 900), Shape::ellipse({PERIOD, 0.1 * DEG, 1, 0, false}), T0},
+               LEFT | RIGHT, 500, 3000};
+  visits[1] = {1, {Target::direction({0.004, 0.002}, 900)}, LEFT | RIGHT, 500, 2000};
+  visits[2] = {2, {Target::direction({0.0, -0.004}, 900), Shape::line(0.1 * DEG, 6000, 2000, 0.3), T0},
+               LEFT | RIGHT, 500, 3000};
+  for (int i : {0, 2}) {
+    visits[i].code_period_us = PERIOD;
+    visits[i].code_anchor_us = ANCHOR;
+  }
+  // A clock of its own drifts against the rest of the round.
+  visits[2].code_period_us = 7000;
+  visits[2].deadline_us = 1500;
+  tour.start(visits, true, T0);
+  for (uint64_t t = T0; t < T0 + 600'000; t += 10'000) {
+    EXPECT(tour.extend(t + 60'000) == Fault::None);
+    sl.send();
+    sr.send();
+  }
+  size_t aligned = 0, skipped = 0, kept = 0;
+  bool onBoundary = true, waited = true, withinDeadline = true;
+  for (const Exposure &x : tour.take()) {
+    const Visit &v = visits[x.visit_id];
+    if (!v.code_period_us)
+      continue;
+    onBoundary &= (x.window.open_us - ANCHOR) % v.code_period_us == 0;
+    if (x.skipped) {
+      skipped++;
+      continue;
+    }
+    const uint64_t ready = left.landing(double(x.window.open_us - 1000)) + v.settle_us + 1000;
+    waited &= x.window.open_us >= ready && x.window.open_us - ready < v.code_period_us;
+    if (x.visit_id == 2) {
+      kept++;
+      withinDeadline &= x.window.open_us - ready <= v.deadline_us;
+    }
+    aligned++;
+  }
+  EXPECT(onBoundary && waited && withinDeadline);
+  EXPECT(aligned > 20 && skipped > 0 && kept > 0);
+  EXPECT(sl.ok && sr.ok);
+  printf("  code     %zu aligned windows, line kept %zu, skipped %zu\n", aligned, kept, skipped);
+
+  // A deadline no round can meet from where it is: every visit is a skip
+  // until the tour waits for the first one.
+  Lane l2(rig.config(Eye::L)), r2(rig.config(Eye::R));
+  l2.reset({0, 0}, T0, 1);
+  r2.reset({0, 0}, T0, 1);
+  Tour strict(l2, r2, 0);
+  Visit ring = visits[0];
+  ring.deadline_us = 0;
+  ring.code_anchor_us = T0 + 777;
+  strict.start({ring}, true, T0);
+  EXPECT(strict.extend(T0 + 200'000) == Fault::None);
+  size_t open = 0, skips = 0;
+  for (const Exposure &x : strict.take())
+    (x.skipped ? skips : open)++;
+  EXPECT(open > 5);
+  printf("  deadline %zu windows, %zu skips with no slack\n", open, skips);
+}
+
+// Per-camera pulses and readout: alternating mono visits overlap one
+// camera's readout with the other eye's visit, and no camera opens inside
+// its own readout.
+static void cameras(const Rig &rig) {
+  Lane left(rig.config(Eye::L)), right(rig.config(Eye::R));
+  left.reset({0, 0}, T0, 1);
+  right.reset({0, 0}, T0, 1);
+  Tour tour(left, right, 1000);
+  constexpr uint64_t READOUT = 12'000;
+  tour.setReadout({0, READOUT, READOUT});
+  std::vector<Visit> visits(3);
+  visits[0] = {0, {Target::direction({-0.003, 0.001}, 900)}, LEFT, 300, 2000};
+  visits[1] = {1, {Target::direction({0.003, -0.001}, 900)}, RIGHT, 300, 2000};
+  visits[2] = {2, {Target::direction({0.0, 0.002}, 900)}, LEFT | RIGHT, 300, 0};
+  visits[2].pulse_us[1] = 1500;
+  visits[2].pulse_us[2] = 4000;
+  tour.start(visits, true, T0);
+  for (uint64_t t = T0; t < T0 + 500'000; t += 10'000)
+    EXPECT(tour.extend(t + 60'000) == Fault::None);
+  uint64_t free[3] = {0, 0, 0}, lastOpen[3] = {0, 0, 0};
+  bool spaced = true, pulses = true, overlapped = false;
+  for (const Exposure &x : tour.take()) {
+    for (unsigned c = 1; c < CAMERAS; c++) {
+      if (!x.pulse_us[c])
+        continue;
+      spaced &= x.window.open_us >= free[c];
+      lastOpen[c] = x.window.open_us;
+      free[c] = x.window.open_us + x.pulse_us[c] + READOUT;
+    }
+    if (x.visit_id == 2)
+      pulses &= x.pulse_us[1] == 1500 && x.pulse_us[2] == 4000 &&
+                x.window.close_us - x.window.open_us == 4000;
+    const unsigned other = x.eyes == LEFT ? 2 : 1;
+    if (x.eyes != (LEFT | RIGHT) && lastOpen[other] && x.window.open_us < free[other])
+      overlapped = true;
+  }
+  EXPECT(spaced && pulses && overlapped);
+  printf("  cameras  readout %llu us spaced per camera, overlapped across eyes\n",
+         (unsigned long long)READOUT);
+}
+
 int main() {
   const Rig rig;
   hold(rig);
@@ -379,6 +492,8 @@ int main() {
         200'000);
   follower(rig);
   tour(rig);
+  codeClock(rig);
+  cameras(rig);
   printf("motion-primitives: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

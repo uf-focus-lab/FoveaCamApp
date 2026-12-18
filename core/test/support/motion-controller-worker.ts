@@ -156,6 +156,7 @@ const log = {
   exposures: [] as { id: number; status: number }[],
   states: 0,
   lastProp: 0,
+  droppedReplies: [] as { prop: number; seq: number; at: number }[],
 };
 
 const playingSeq = (l: Lane) => (l.queue.length ? l.queue[0].seq : l.tail);
@@ -323,12 +324,22 @@ function reply(bytes: Buffer) {
   if (delay < 1 && !outbox.length) return send(bytes);
   outbox.push({ due: Math.max(nowUs() + delay, outbox.at(-1)?.due ?? 0), bytes });
 }
+// Replies to drop, per property: the request is executed, its reply lost.
+const dropReplies = new Map<number, number>();
+const dropped = (p: Packet) => {
+  const n = dropReplies.get(p.prop) ?? 0;
+  if (!n) return false;
+  dropReplies.set(p.prop, n - 1);
+  log.droppedReplies.push({ prop: p.prop, seq: p.seq, at: nowUs() });
+  return true;
+};
 const ack = (p: Packet, payload: Uint8Array = Buffer.alloc(0)) => {
   lastAckUs = nowUs();
-  reply(frame(Method.ACK, p.prop, p.seq, payload));
+  if (!dropped(p)) reply(frame(Method.ACK, p.prop, p.seq, payload));
 };
-const rej = (p: Packet, code: number, reason: string) =>
-  reply(frame(Method.REJ, p.prop, p.seq, Buffer.concat([Buffer.from([code]), Buffer.from(reason)])));
+const rej = (p: Packet, code: number, reason: string) => {
+  if (!dropped(p)) reply(frame(Method.REJ, p.prop, p.seq, Buffer.concat([Buffer.from([code]), Buffer.from(reason)])));
+};
 
 function snapshot(now: number) {
   const s = state({
@@ -671,6 +682,11 @@ function query(cmd: string, args: Record<string, unknown>) {
     if (typeof args.skewPpm === "number") skew = args.skewPpm * 1e-6;
     if (typeof args.profile === "number") profile = args.profile;
     if (typeof args.grantLifted === "boolean") grantLifted = args.grantLifted;
+    return true;
+  }
+  if (cmd === "dropReply") {
+    const prop = args.prop as number;
+    dropReplies.set(prop, (dropReplies.get(prop) ?? 0) + 1);
     return true;
   }
   if (cmd === "disarm") {

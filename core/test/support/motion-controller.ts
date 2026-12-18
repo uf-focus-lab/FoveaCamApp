@@ -69,6 +69,7 @@ export interface ControllerLog {
   exposures: { id: number; status: number }[];
   states: number;
   lastProp: number;
+  droppedReplies: { prop: number; seq: number; at: number }[];
 }
 
 export class MotionController {
@@ -170,6 +171,11 @@ export class MotionController {
   set(values: { spliceLeadUs?: number; ackJitterUs?: number; skewPpm?: number; profile?: number; grantLifted?: boolean }) {
     if (values.skewPpm !== undefined) this.skewPpm = values.skewPpm;
     return this.call<boolean>("set", values);
+  }
+
+  /** Executes the next request of `prop` (a wire property code) and drops its reply. */
+  dropReply(prop: number) {
+    return this.call<boolean>("dropReply", { prop });
   }
 
   /** Disarms as on lease expiry and pushes STATE. */

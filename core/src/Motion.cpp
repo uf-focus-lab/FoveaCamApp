@@ -55,11 +55,18 @@ double numberOr(const Object &o, const char *key, double fallback) {
   return v.IsUndefined() || v.IsNull() ? fallback : number(v, key);
 }
 
-uint32_t micros(const Object &o, const char *key, uint32_t fallback) {
-  const double d = numberOr(o, key, fallback);
+uint32_t wholeMicros(double d, const char *key) {
   if (d < 0 || d > UINT32_MAX || d != std::floor(d))
     fail(std::string(key) + " must be a whole number of microseconds");
   return uint32_t(d);
+}
+
+uint32_t micros(const Object &o, const char *key, uint32_t fallback) {
+  return wholeMicros(numberOr(o, key, fallback), key);
+}
+
+uint32_t microsOf(const Napi::Value &v, const char *key) {
+  return wholeMicros(number(v, key), key);
 }
 
 int64_t nanos(const Napi::Value &v, const char *what) {
@@ -430,6 +437,7 @@ const char *statusName(Protocol::Status s) {
 
 Object encodeEye(Napi::Env env, const EyeExposure &e) {
   auto o = Object::New(env);
+  o.Set("pulseUs", Number::New(env, e.pulseUs));
   o.Set("riseUs", big(env, e.riseUs));
   o.Set("fallUs", big(env, e.fallUs));
   o.Set("riseNs", optionalNs(env, e.riseNs));
@@ -479,7 +487,8 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   auto o = Object::New(env);
   o.Set("id", Number::New(env, r.id));
   o.Set("frameId", Number::New(env, r.frameId));
-  o.Set("status", String::New(env, statusName(r.status)));
+  o.Set("status", String::New(env, r.skipped ? "Skipped" : statusName(r.status)));
+  o.Set("reason", r.skipped ? Napi::Value(String::New(env, r.reason)) : env.Null());
   o.Set("cameras", cameraNames(env, r.cameras));
   const bool visit = r.origin == ExposureRecord::Origin::Visit;
   o.Set("origin", String::New(env, visit ? "visit" : "request"));
@@ -598,6 +607,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
 #define COUNT(NAME) o.Set(#NAME, Number::New(env, double(m.NAME)))
   COUNT(replans);
   COUNT(lateRetries);
+  COUNT(skipped);
   COUNT(underruns);
   COUNT(restarts);
   COUNT(faults);
@@ -695,6 +705,7 @@ public:
                                INSTANCE_METHOD(MotionObject, cancelExposure),
                                INSTANCE_METHOD(MotionObject, halt),
                                INSTANCE_METHOD(MotionObject, hold),
+                               INSTANCE_METHOD(MotionObject, setReadout),
                                INSTANCE_METHOD(MotionObject, linkTrack),
                                INSTANCE_METHOD(MotionObject, linkSetpoint),
                                INSTANCE_METHOD(MotionObject, linkExposures),
@@ -938,6 +949,24 @@ private:
         v.settleUs = micros(o, "settleUs", 0);
         v.dwellUs = micros(o, "dwellUs", 0);
         v.cameras = o.Has("cameras") ? camerasOf(o.Get("cameras")) : 0;
+        const Napi::Value pulse = o.Get("pulseUs");
+        if (pulse.IsArray()) {
+          const auto pair = pulse.As<Array>();
+          if (pair.Length() != 2)
+            fail("pulseUs takes one number or [left, right]");
+          for (uint32_t e = 0; e < 2; e++)
+            v.pulseUs[e] = microsOf(pair.Get(e), "pulseUs");
+        } else if (!pulse.IsUndefined()) {
+          v.pulseUs[0] = v.pulseUs[1] = microsOf(pulse, "pulseUs");
+        }
+        v.codePeriodUs = micros(o, "codePeriodUs", 0);
+        if (o.Has("codeAnchorNs") && !o.Get("codeAnchorNs").IsUndefined())
+          v.codeAnchorNs = nanos(o.Get("codeAnchorNs"), "codeAnchorNs");
+        if (o.Has("deadlineUs") && !o.Get("deadlineUs").IsUndefined()) {
+          if (!v.codePeriodUs)
+            fail("deadlineUs needs codePeriodUs");
+          v.deadlineUs = micros(o, "deadlineUs", 0);
+        }
         out.push_back(std::move(v));
       }
       const bool repeat =
@@ -1013,6 +1042,20 @@ private:
     auto env = info.Env();
     try {
       stream().hold(eyesOf(info[0]));
+      return env.Undefined();
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(setReadout) {
+    auto env = info.Env();
+    try {
+      const auto o = object(info[0], "readout");
+      PerCamera us{};
+      const char *names[CAMERAS] = {"C", "L", "R"};
+      for (unsigned c = 0; c < CAMERAS; c++)
+        us[c] = micros(o, names[c], 0);
+      stream().setReadout(us);
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())

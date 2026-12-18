@@ -83,6 +83,96 @@ command and whether the drivers may be on.
   actuation fault `{kind: "closed"}`.
 - `quiesce()` latches the drivers off, disables, then closes the stream.
 
+## Motion stream {#motion-stream}
+
+Source: `core/src/MotionStream.cpp`, `core/src/Motion.cpp`, `lib/Motion/`,
+types in `core/dist/Motion/index.d.ts`
+
+The native planner thread behind the motion node. Inputs are posted to it and
+return at once; records and faults arrive through `onExposure` / `onFault`.
+
+### Programs and refusals {#motion-programs}
+
+- Each lane runs one program: `follow`, `scan`, or both lanes on one tour
+  (`visits`). Probe `lanes[].program` gives `kind`, `revision` (programs the
+  lane accepted) and, for a scan, its `timing`.
+- `scan` and `visits` check shapes from rest and throw with a `PlannerFault`
+  `code`. Afterwards the planner plans each new program on copies of the lanes
+  from where the next replan splices: a follow or scan through its landing and
+  one period, a visit list through one round. A refused program is reported
+  as a fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
+  offending visit) and the accepted program, a tour included, goes on.
+  `planning.trialMaxUs` is the longest such trial.
+- A follow or scan refused at the real splice after passing its trial puts
+  back the lanes from before the splice; a tour it would have replaced resumes
+  from its next visit.
+
+### Scan timing {#motion-scan-timing}
+
+`scan()` returns `{left, right}` `ScanTiming` per requested eye: `periodUs`,
+`rows`, `rowUs`, `turnUs` (between rows), `backUs` (after the last row),
+`sweeps` (`{startUs, lengthUs}` constant-speed parts from the period start; a
+ring is one sweep), `validFraction` and `fastest`. `fastest` replaces the
+raster gaps with minimum-time turns at the lane's limits; `{periodUs}` keeps
+that period by lengthening the rows. `axisRad` rotates a snake or raster.
+
+### Visits {#motion-visits}
+
+A visit lands its eyes on a target (optionally with a shape) and opens one
+exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
+`cameras`:
+
+| Field | Meaning |
+| --- | --- |
+| `settleUs` | Wait after landing before the window may open. |
+| `dwellUs` | Window length; 0 without `pulseUs` visits without a trigger. |
+| `pulseUs` | One number, or `[left, right]`. Each camera gets its own trigger of its pulse, the longest opening first and the next 1 µs later; the window lasts the longest pulse or `dwellUs`. C pulses for the whole window. |
+| `codePeriodUs`, `codeAnchorNs` | The window opens on the first boundary `codeAnchorNs + k·codePeriodUs` (host ns; default anchor `phaseAnchorNs`) after the eyes have settled and the cameras are free. |
+| `deadlineUs` | Longest wait for that boundary. Past it the visit is skipped this round. Without it the visit waits. Needs `codePeriodUs`. |
+
+- The eyes of a visit land together; an eye free earlier leaves earlier, and a
+  mono visit leaves the other eye free.
+- `setReadout({C, L, R})` sets each camera's shortest time from close to next
+  open. A visit's window waits until its cameras are free, so one eye's
+  readout overlaps the other eye's visit. A request (`expose`) opening inside
+  a camera's readout is refused with `Overlap`.
+- A skipped visit gives one record with status `Skipped`, `reason`
+  `"deadline"`, no trigger, and `plannedOpenUs` at the boundary it would have
+  used; it is reported once the replan can no longer change it. Probe
+  `skipped` counts them. A round that skips every visit waits for the first
+  boundary one of them could keep.
+- A new list replaces the unplanned tail and its queued triggers; a repeating
+  tour restarts at the visit after the last one kept.
+
+### Exposure records and events {#motion-exposures}
+
+- A record carries `pulseUs`, per eye `left` / `right` with that camera's
+  `pulseUs` and strobe edges, `status`, and labels `slot` / `program`: a
+  request's own labels, or for a visit its list index and the list's
+  generation.
+- `linkExposures(camera, sink)` sends an `ExposureEvent` for every exposure of
+  that camera that fired to a native brick (a pipe ID of a raster-stack or
+  alternating brick, or an IN port of tag `motion-exposure`), with open and
+  close in host ns from the strobe edges (trigger and release without them),
+  the planned open and the labels. A raster stack names each frame's batch by
+  the matching event, follows a program change without restarting and
+  restarts on a dropped frame; an alternating brick stamps frames with the
+  planned open. Unlinked bricks fall back to frame cadence. Either side may
+  close first.
+
+### Lost replies {#motion-lost-replies}
+
+- A SEGMENTS packet whose reply is lost holds that lane's later packets. A
+  later ACK proves it queued; otherwise a STATE asked after the loss decides
+  from the lane's tail sequence and pose: queued packets are kept, the rest
+  are sent again while they still start ahead of the lead, and a lost head the
+  controller never took returns the lane to before its splice and replans.
+  Only what none of these can repair resyncs the lane.
+- A TRIGGERS chunk whose reply is lost counts as queued and is sent again with
+  the same IDs; a resend refused as already fired confirms it.
+- A lost HALT reply sends HALT again.
+- STATE reads wait a few round trips (`Patience.Motion`).
+
 ## Motion lease {#motion-lease}
 
 Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,

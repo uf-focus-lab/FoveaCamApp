@@ -170,10 +170,17 @@ declare module "core/Motion" {
     shape?: Shape;
     phaseAnchorNs?: bigint | number;
     settleUs?: number;
-    /** Exposure length; 0 visits without a trigger. */
+    /** Exposure window; 0 visits without a trigger unless `pulseUs` is given. */
     dwellUs?: number;
     /** Default: the cameras of the visiting eyes. */
     cameras?: CameraName[];
+    /** Pulse of L and R, one number for both; default the window. Each camera gets its own trigger (the longest opens first, the next 1 µs later); the window lasts the longest pulse or `dwellUs`. C pulses for the whole window. */
+    pulseUs?: number | [left: number, right: number];
+    /** The window opens on a code boundary `codeAnchorNs + k * codePeriodUs` (host ns; default anchor `phaseAnchorNs`), the first after the eyes have landed and settled and the cameras are past their readout. */
+    codePeriodUs?: number;
+    codeAnchorNs?: bigint | number;
+    /** Longest wait for that boundary; past it the visit is skipped this round and reported with status "Skipped". Without it the visit waits for the boundary. Needs `codePeriodUs`. */
+    deadlineUs?: number;
   }
 
   /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `always` fires on every slot. */
@@ -191,7 +198,7 @@ declare module "core/Motion" {
     | ({ cameras: CameraName[]; pulseUs: number; afterSettleUs?: number } & Repeating)
     | ({ cameras: CameraName[]; pulseUs: number; atNs: bigint | number; afterSettleUs?: number } & Repeating);
 
-  export type ExposureStatus = "Ok" | "Late" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | string;
+  export type ExposureStatus = "Ok" | "Late" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | string;
 
   export interface ExposureSegment {
     seq: number;
@@ -206,6 +213,8 @@ declare module "core/Motion" {
   }
 
   export interface ExposureEye {
+    /** This camera's pulse. */
+    pulseUs: number;
     riseUs: bigint;
     fallUs: bigint;
     riseNs: bigint | null;
@@ -231,6 +240,8 @@ declare module "core/Motion" {
     id: number;
     frameId: number;
     status: ExposureStatus;
+    /** Why a visit was skipped ("deadline"); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. */
+    reason: string | null;
     cameras: CameraName[];
     origin: "visit" | "request";
     visitId: number | null;
@@ -336,6 +347,8 @@ declare module "core/Motion" {
     }[];
     replans: number;
     lateRetries: number;
+    /** Visits skipped past their deadline (status "Skipped" records). */
+    skipped: number;
     underruns: number;
     restarts: number;
     faults: number;
@@ -452,6 +465,8 @@ declare module "core/Motion" {
      * halting one eye ends it and the other eye comes to rest.
      */
     halt(eye?: Eye): void;
+    /** Shortest time from each camera's close to its next open (default 0). A visit's window waits until its cameras are free, so one eye's readout overlaps the other eye's visit; a request opening inside it is refused with Overlap. */
+    setReadout(readoutUs: Partial<Record<CameraName, number>>): void;
     /** A planned stop of each lane of `eye` on its intended mirror pose now: it streams on holding still and its triggers stay. */
     hold(eye: Eye): void;
     /**

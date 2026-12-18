@@ -76,6 +76,15 @@ struct VisitRequest {
   int64_t phaseAnchorNs = 0;
   uint32_t settleUs = 0, dwellUs = 0;
   uint8_t cameras = 0; // 0: the cameras of `eyes`
+  // Per eye (L, R); 0: `dwellUs`. Each camera gets its own trigger and the
+  // window lasts the longest.
+  uint32_t pulseUs[2] = {0, 0};
+  // The window opens on a boundary codeAnchorNs + k * codePeriodUs (default
+  // anchor: phaseAnchorNs), at most `deadlineUs` after the eyes have settled
+  // and the cameras are free; otherwise the visit is skipped this round.
+  uint32_t codePeriodUs = 0;
+  int64_t codeAnchorNs = 0;
+  uint32_t deadlineUs = NO_DEADLINE;
 };
 
 // One trigger, or with `everyUs` one every `everyUs` from the first until
@@ -135,6 +144,7 @@ constexpr uint32_t MIRROR_STEP_US = 200;
 
 struct EyeExposure {
   bool present = false;
+  uint32_t pulseUs = 0;
   uint64_t riseUs = 0, fallUs = 0;
   int64_t riseNs = 0, fallNs = 0;
   uint32_t seqAtRise = 0, seqAtFall = 0;
@@ -168,6 +178,10 @@ struct ExposureRecord {
   uint32_t occurrence = 0;
   // The request's labels; for a visit, its index in the list and the list.
   uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
+  // A visit skipped this round, with the reason; it never reached the
+  // controller.
+  bool skipped = false;
+  std::string reason;
   std::string calibrationId;
   Profile profile = Profile::Baseline;
 };
@@ -250,7 +264,7 @@ struct Metrics {
   LaneMetrics lanes[2];
   uint64_t replans = 0, lateRetries = 0, underruns = 0, restarts = 0,
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
-           statePackets = 0, exposures = 0;
+           statePackets = 0, exposures = 0, skipped = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
   bool streaming = false, enabled = false, hostAlive = true;
@@ -296,6 +310,9 @@ public:
   uint64_t setTrack(uint32_t id, const TrackInput &track);
   void dropTrack(uint32_t id);
   // `eyes` is LEFT, RIGHT or both; aim[e] is used for each eye in `eyes`.
+  // Shortest time from a camera's close to its next open, per camera (C, L,
+  // R). Tour triggers wait for it; a request inside it is an Overlap.
+  void setReadout(const PerCamera &readoutUs);
   // A shape the planner refuses returns its fault and changes nothing.
   Fault follow(uint8_t eyes, const Aim (&aim)[2]);
   Fault scan(uint8_t eyes, Program (&program)[2]);

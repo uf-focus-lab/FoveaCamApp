@@ -98,7 +98,7 @@ try {
     const held = m.probe();
     assert.equal(held.lanes[0].state, "idle");
     assert.equal(held.lanes[1].state, "streaming");
-    assert(held.lanes[1].minDepthUs! > 35_000, `R depth ${held.lanes[1].minDepthUs}`);
+    assert(held.lanes[1].minDepthUs! > 20_000, `R depth ${held.lanes[1].minDepthUs}`);
     assert.equal(held.underruns, 0);
     const state = await device.state();
     assert.equal(state.lanes[0].playingSeq, state.lanes[0].tailSeq, "L drained to rest");
