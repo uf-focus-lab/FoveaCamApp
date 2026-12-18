@@ -8,6 +8,9 @@
 // `session-status.test.ts` uses.
 
 import { describe, expect, it } from "vitest";
+import { createSSRApp, h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import ProgressMonitor from "@src/components/ProgressMonitor.vue";
 import { defineSession } from "@orchestrator/runtime";
 import {
   Channel,
@@ -180,13 +183,41 @@ describe("orchestrator spin-up progress monitor", () => {
 });
 
 describe("displayedStepState", () => {
-  const step = (state: ProgressItem["state"]): ProgressItem => ({ id: "lease", label: "Leasing cameras", state });
-  it("draws the active step as failed once the session reports an error", () => {
-    expect(displayedStepState(step("active"), true)).toBe("failed");
-    expect(displayedStepState(step("done"), true)).toBe("done");
-    expect(displayedStepState(step("pending"), true)).toBe("pending");
+  const list = (...states: ProgressItem["state"][]): ProgressItem[] =>
+    states.map((state, i) => ({ id: String(i), label: `Step ${i}`, state }));
+  const all = (items: ProgressItem[], failed: boolean) =>
+    items.map((_, i) => displayedStepState(items, i, failed));
+
+  it("marks the active step failed and every later step skipped on an error", () => {
+    expect(all(list("done", "active", "pending", "pending"), true)).toEqual(["done", "failed", "skipped", "skipped"]);
+  });
+  it("fails the first unfinished step when the error lands between steps", () => {
+    expect(all(list("done", "pending", "pending"), true)).toEqual(["done", "failed", "skipped"]);
   });
   it("leaves every step as published while there is no error", () => {
-    expect(displayedStepState(step("active"), false)).toBe("active");
+    expect(all(list("done", "active", "pending"), false)).toEqual(["done", "active", "pending"]);
+  });
+});
+
+describe("ProgressMonitor", () => {
+  const items = [
+    { id: "lease", label: "Leasing cameras", state: "active" },
+    { id: "pipes", label: "Building undistort pipes", state: "pending" },
+  ] as ProgressItem[];
+  const render = (error: string | null) =>
+    renderToString(createSSRApp({ render: () => h(ProgressMonitor, { items, error }) }));
+
+  it("is a polite status list while spin-up runs", async () => {
+    const html = await render(null);
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain("skipped");
+  });
+
+  it("alerts and puts the reason on the failed step", async () => {
+    const html = await render("Cameras unavailable");
+    expect(html).toContain('role="alert"');
+    expect(html).toMatch(/class="step failed"[^>]*title="Cameras unavailable"/);
+    expect(html).toContain('class="step skipped"');
   });
 });

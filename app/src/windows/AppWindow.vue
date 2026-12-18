@@ -76,7 +76,6 @@ watch(
       progressDismissed.value = false;
   },
 );
-const spinUpFailed = computed(() => !!sessionStatus?.progress && !!sessionStatus.error);
 const showProgress = computed(
   () => !!activeProgress.value && !progressDismissed.value,
 );
@@ -195,7 +194,7 @@ onUnmounted(() => {
     <ProgressMonitor
       v-if="showProgress"
       :items="activeProgress!"
-      :failed="spinUpFailed"
+      :error="sessionStatus?.progress ? sessionStatus.error : null"
       @close="progressDismissed = true"
     />
     <!-- Orchestrator crash banner — self-hiding on clean. -->

@@ -56,8 +56,20 @@ export function withStepState(
   return items.map((it) => (it.id === id ? { ...it, state } : { ...it }));
 }
 
-/** How a step is drawn. A session error while the list is still up means
- *  spin-up stopped at the active step: it shows as failed, not in progress. */
-export function displayedStepState(item: ProgressItem, failed: boolean): ProgressState | "failed" {
-  return failed && item.state === "active" ? "failed" : item.state;
+export type DisplayedStepState = ProgressState | "failed" | "skipped";
+
+/** How step `index` is drawn. A session error while the list is still up means
+ *  spin-up stopped at the active step (or the first unfinished one): that step
+ *  shows as failed and every later step as skipped. */
+export function displayedStepState(
+  items: readonly ProgressItem[],
+  index: number,
+  failed: boolean,
+): DisplayedStepState {
+  const state = items[index].state;
+  if (!failed) return state;
+  const active = items.findIndex((s) => s.state === "active");
+  const stop = active >= 0 ? active : items.findIndex((s) => s.state !== "done");
+  if (stop < 0 || index < stop) return state;
+  return index === stop ? "failed" : "skipped";
 }

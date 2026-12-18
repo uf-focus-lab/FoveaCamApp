@@ -13,30 +13,40 @@ You may find the full license in project root directory.
   reveals the partially-loaded app underneath) and renders the step list.
 -->
 <script setup lang="ts">
-import { displayedStepState, type ProgressItem } from "@lib/orchestrator/progress";
+import StateGlyph from "./StateGlyph.vue";
+import { displayedStepState, type DisplayedStepState, type ProgressItem } from "@lib/orchestrator/progress";
+import type { Status } from "@src/ui/status";
 
-defineProps<{ items: ProgressItem[]; failed?: boolean }>();
+const props = defineProps<{ items: ProgressItem[]; error?: string | null }>();
 const emit = defineEmits<{ close: [] }>();
+
+const GLYPH: Record<DisplayedStepState, Status | null> = {
+  failed: "fault",
+  done: "ok",
+  active: "pending",
+  pending: "idle",
+  skipped: null,
+};
+const stateAt = (index: number): DisplayedStepState =>
+  displayedStepState(props.items, index, !!props.error);
 </script>
 
 <template>
-  <div class="progress-monitor" role="status" aria-live="polite">
+  <div class="progress-monitor">
     <!-- Top-right override: hidden until the monitor is hovered, revealing the
          partially-loaded app behind (CSS-only reveal). -->
     <button class="dismiss" title="Dismiss (show the app)" @click="emit('close')">
       &times;
     </button>
-    <ul class="steps">
+    <ul class="steps" :role="error ? 'alert' : 'status'">
       <li
-        v-for="item in items"
+        v-for="(item, index) in items"
         :key="item.id"
-        :class="['step', displayedStepState(item, failed ?? false)]"
+        :class="['step', stateAt(index)]"
+        :title="stateAt(index) === 'failed' ? error ?? undefined : undefined"
       >
         <span class="bullet" aria-hidden="true">
-          <template v-if="displayedStepState(item, failed ?? false) === 'failed'">&#10005;</template>
-          <span v-else-if="item.state === 'active'" class="spinner" />
-          <template v-else-if="item.state === 'done'">&#10003;</template>
-          <template v-else>&#9203;</template>
+          <StateGlyph v-if="GLYPH[stateAt(index)]" :state="GLYPH[stateAt(index)]!" :size="16" />
         </span>
         <span class="label">{{ item.label }}</span>
       </li>
@@ -115,6 +125,11 @@ const emit = defineEmits<{ close: [] }>();
   &.failed {
     color: var(--danger-text);
   }
+
+  &.skipped {
+    color: var(--text-faint);
+    opacity: 0.5;
+  }
 }
 
 .bullet {
@@ -124,22 +139,6 @@ const emit = defineEmits<{ close: [] }>();
   width: 1.4em;
   height: 1.4em;
   flex: none;
-  font-size: 1em;
-}
-
-.spinner {
-  width: 1em;
-  height: 1em;
-  border: 2px solid #eee5;
-  border-top-color: var(--text-bright);
-  border-radius: 50%;
-  animation: progress-spin 0.8s linear infinite;
-}
-
-@keyframes progress-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .label {

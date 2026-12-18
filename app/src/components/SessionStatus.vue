@@ -49,6 +49,9 @@ watch(
 /* Shares the one app error identity (P2): --danger family, instantly visible
    (no fade), role="alert". */
 .session-error {
+  /* Above the spin-up progress overlay (z-index 20) so a failed spin-up's reason stays legible. */
+  position: relative;
+  z-index: 21;
   margin: 0.5em auto;
   max-width: 60ch;
   padding: 0.5em 1ch;

@@ -92,7 +92,8 @@ generically — no typed contract per app. Renderer-safe and Vue-free on purpose
 `ProgressItem` without an import cycle.
 
 A failing activation leaves the list frozen and reports through `fail()`. While the session
-has an error, the overlay draws the frozen active step as failed instead of in progress.
+has an error, the overlay draws the frozen active step as failed (the error as its tooltip)
+and the steps after it as skipped, and the error banner stays above the overlay.
 
 ## PID-override contract fragment {#pid-override-contract}
 
