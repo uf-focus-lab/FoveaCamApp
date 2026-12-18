@@ -127,10 +127,3 @@ export interface InPort<T> extends CoreObject<InPort<T>> {
     readonly __payload: (payload: T) => T;
 }
 
-/** The `compose.volt_out → controller.pos_in` link payload: a commanded
- *  per-eye mirror pose in FINAL volts. Phantom brand for the port harness;
- *  runtime tag "volts". */
-export interface MirrorVolts {
-    left: { x: number; y: number };
-    right: { x: number; y: number };
-}

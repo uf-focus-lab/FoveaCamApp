@@ -3,7 +3,7 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-import type { CoreObject, InPort, MirrorVolts, OutPort } from "../types";
+import type { CoreObject, InPort, OutPort } from "../types";
 import type { CameraCalibration, Mat } from "core/Vision";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Camera } from "core/Aravis";
@@ -199,9 +199,7 @@ declare module "core/Tracker" {
      *  (informational). */
     propagatedToNs: bigint;
     /** HOST steady-clock ns of the measurement ingest this prediction is
-     *  based on: the compose brick's staleness gate skips feed-forward when
-     *  this is too old. 0 = unset (treated as
-     *  stale by consumers). */
+     *  based on; 0 = unset. */
     measuredAtNs: bigint;
   }
 
@@ -225,6 +223,8 @@ declare module "core/Tracker" {
     delayMs?: number;
     /** Pinhole of the measured frame for `motion_out`: direction = atan((p - c) / f) per axis (a negative f flips the axis); null stops it. */
     frame?: { fx: number; fy: number; cx: number; cy: number } | null;
+    /** Added to every `motion_out` direction (rad); default zero. */
+    offset?: { x: number; y: number };
     /** Vergence distance carried by `motion_out` samples; default parallel. */
     distanceMm?: number;
     /** Track lifetime carried by `motion_out` samples; default 200. */
@@ -283,85 +283,15 @@ declare module "core/Tracker" {
      *  `track_out` here (the JS measurement relay is gone). Lazily created,
      *  cached; the sink runs on the link's delivery thread. */
     readonly measure_in: InPort<TrackResult>;
-    /** The brick's typed prediction OUT port —
-     *  runtime tag `"prediction"`. Pipe it into the native compose brick's
-     *  `pred_in`; the session's JS iterator consumption of predictions is
-     *  retired (the iterator remains for tests/tooling). */
+    /** The brick's typed prediction OUT port — runtime tag `"prediction"`:
+     *  the high-rate coasting predictions the async iterator also yields. */
     readonly predict_out: OutPort<ImmPrediction>;
     /** The filtered target as a motion track, one sample per found measurement at its frame time once `setParams({ frame })` is set; link it with `Motion.linkTrack`. */
     readonly motion_out: OutPort<import("core/Motion").TrackSample>;
   }
 
-  /** Create the native IMM predictor brick. The disparity-scope session creates
-   *  one on tracking activation and feeds it every tracker result. */
+  /** Create the native IMM predictor brick. */
   export function createImmPredictor(
     options?: CreateImmPredictorOptions,
   ): ImmPredictor;
-
-  // ---- Native compose brick -----------------
-
-  /** The ~60 Hz rebase linearization the SESSION pushes per pid step: the
-   *  absolute pid volts, the measured target it acted on, and the per-eye
-   *  2×2 pixel→volt Jacobian (row-major [dVx/dpx, dVx/dpy, dVy/dpx, dVy/dpy],
-   *  the finite-difference of followVolts around pMeas — JS owns calibration).
-   *  `feedForward: false` (drag override / lost-gate / no calibration) makes
-   *  every tick hold the baseline (the `predVolts = null` semantics);
-   *  pMeas/jL/jR may then be omitted. */
-  export interface ComposeRebase {
-    vPid: { l: { x: number; y: number }; r: { x: number; y: number } };
-    pMeas?: { x: number; y: number };
-    jL?: number[];
-    jR?: number[];
-    feedForward?: boolean;
-  }
-
-  /**
-   * The NATIVE prediction compose brick (replaces the JS compose node;
-   * `composeVolts` stays the JS conformance reference). Emits final volts
-   * `V = V_pid + J·(p_pred − p_meas)` on every prediction tick off `pred_in`
-   * AND the baseline floor on every `rebase`.
-   * `volt_out` pipes into the controller's native
-   * `pos_in`; the asyncIterator is the JS FALLBACK consumer (v1 firmware /
-   * no controller — JS is then a genuine consumer).
-   */
-  export interface Compose extends CoreObject<Compose>, AsyncIterable<MirrorVolts> {
-    rebase(params: ComposeRebase): void;
-    /** Snapshot the brick's thread meter (inputs pred/rebase, output volt). */
-    probe(): TrackerMeter;
-    /** Typed prediction IN port — runtime tag `"prediction"`. */
-    readonly pred_in: InPort<ImmPrediction>;
-    /** Typed final-volts OUT port — runtime tag `"volts"`. */
-    readonly volt_out: OutPort<MirrorVolts>;
-  }
-
-  /** Create the native compose brick. `initial` seeds the pre-rebase baseline
-   *  (the parked pose). Guards (non-positive disables):
-   *  - `staleAfterMs` — feed-forward staleness bound on the prediction's
-   *    `measuredAtNs` (default 50 ms ≈ 3 periods at the slowest rate;
-   *    sessions that know the live prediction rate should pass ~2–3 periods).
-   *  - `maxDeltaV` — per-axis clamp on the composed |J·Δp| contribution
-   *    (default 50 V; sessions that know the live `dv` should pass a
-   *    fraction of it). */
-  export function createComposeStream(options?: {
-    name?: string;
-    initial?: { l: { x: number; y: number }; r: { x: number; y: number } };
-    staleAfterMs?: number;
-    maxDeltaV?: number;
-  }): Compose;
-
-  /** TEST-ONLY (core/test/45): a push-driven prediction source with a
-   *  `predict_out` port — drives the compose brick with exact synthetic
-   *  predictions. */
-  export function createTestPredictionSource(nodeId: string): {
-    readonly predict_out: OutPort<ImmPrediction>;
-    /** `ageMs`: stamp the result as measured that long AGO (drives the
-     *  compose staleness gate); default 0 = fresh (now). */
-    push(p: {
-      found: boolean;
-      center: { x: number; y: number } | null;
-      seq?: number;
-      ageMs?: number;
-    }): void;
-    release(): void;
-  };
 }

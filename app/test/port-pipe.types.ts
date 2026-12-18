@@ -12,8 +12,8 @@
 // these same payloads by core/test/42 + 44 (runtime and compile time must
 // agree).
 
+import type { Motion } from "core/Motion";
 import type {
-  Compose,
   ImmPrediction,
   ImmPredictor,
   KcfTracker,
@@ -65,19 +65,19 @@ tracker.track_out.pipe(tracker.track_out);
 // @ts-expect-error — an in-port has no pipe()
 imm.measure_in.pipe(tracker.track_out);
 
-// --- compose lanes ---------------------------------------------------------------
+// --- motion track lane ------------------------------------------------------------
 
-declare const compose: Compose;
+declare const motion: Motion;
 
-// Legal: imm → compose (prediction brand).
-compose.pred_in satisfies InPort<ImmPrediction> | void;
-imm.predict_out.pipe(compose.pred_in);
+// Legal: the IMM brick (or its motion_out port) feeds a motion track.
+motion.linkTrack(1, imm);
+motion.linkTrack(1, imm.motion_out);
 
-// Illegal cross-lane pipes: brands must not unify.
-// @ts-expect-error — a volts out-port cannot feed a prediction in-port
-compose.volt_out.pipe(compose.pred_in);
-// @ts-expect-error — a track out-port cannot feed the compose pred_in
-tracker.track_out.pipe(compose.pred_in);
+// Illegal: other brands must not unify with the track sample.
+// @ts-expect-error — a tracker result out-port cannot feed a motion track
+motion.linkTrack(1, tracker.track_out);
+// @ts-expect-error — a prediction out-port cannot feed a motion track
+motion.linkTrack(1, imm.predict_out);
 
 // The prediction stream stays a separate shape from the ports.
 declare const pred: ImmPrediction;

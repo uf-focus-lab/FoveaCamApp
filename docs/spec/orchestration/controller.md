@@ -183,14 +183,6 @@ example a marker detection) at the result rate and produces a command for the
 The marker servo seeds its setpoints once from the lease's pose and sends each
 step with `follow`.
 
-## Prediction compose {#compose-reference}
-
-Source: `core/src/ComposeStream.cpp`
-
-`V(t) = V_pid + J·(p_pred(t) − p_meas(t_pid))`, pinned by
-`docs/schema/codec/compose-vectors.json`. The motion stream has no native input
-port yet, so the compose output has no controller sink.
-
 ## Clock calibration {#clock-calibration}
 
 Source: `app/orchestrator/clock-calibration.ts`, `app/orchestrator/time-align.ts`

@@ -5,9 +5,8 @@
 // -------------------------------------------------------
 #pragma once
 
-// One prediction off the native IMM brick. The payload flows across TUs on a
-// native port link (`imm.predict_out → compose.pred_in`); the NAPI `convert`
-// specializations stay in ImmPredictor.cpp.
+// One prediction off the native IMM brick, the payload of its `predict_out`
+// port; the NAPI `convert` specializations stay in ImmPredictor.cpp.
 
 #include <cstdint>
 #include <pointer.h>
@@ -24,8 +23,6 @@ struct ImmResult : Shared<ImmResult> {
   uint64_t deviceTimestamp = 0;
   int64_t propagatedToNs = 0; // deviceTimestamp + Δ·1e9 (informational)
   // HOST steady-clock ns of the measurement INGEST this prediction is based
-  // on: the compose brick's staleness gate compares this against its own
-  // steady clock and skips feed-forward when the underlying measurement is too
-  // old. 0 = unset; consumers treat that as stale.
+  // on. 0 = unset.
   int64_t measuredAtNs = 0;
 };

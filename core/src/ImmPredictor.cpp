@@ -48,7 +48,7 @@
 #include "CoreObject.h"
 #include "Aravis/ClockCalibration.h"
 #include "Iterator.h"    // TransformStream seam: Sub::Queue / Sub::Iterator
-#include "ImmResult.h"   // shared prediction payload (imm -> compose link)
+#include "ImmResult.h"   // prediction payload of predict_out
 #include "MotionPorts.h"
 #include "PortPipe.h"    // measure_in / predict_out ports (native-port-pipe.md)
 #include "Stream/Stream.h"
@@ -376,9 +376,6 @@ struct ImmMeasurement {
   uint64_t deviceTimestamp = 0;
 };
 
-// ImmResult now lives in core/include/ImmResult.h (native-compose-controller):
-// the prediction payload crosses TUs on the imm → compose native link.
-
 class ImmCore {
 public:
   explicit ImmCore(const Tuning &t, double delaySec)
@@ -643,10 +640,11 @@ public:
     double fx = 0, fy = 0, cx = 0, cy = 0;
   };
 
-  void setTrackOutput(std::optional<Frame> frame, std::optional<double> distanceMm,
-                      std::optional<uint32_t> maxAgeUs) {
+  void setTrackOutput(std::optional<Frame> frame, std::optional<Motion::Vec2> offset,
+                      std::optional<double> distanceMm, std::optional<uint32_t> maxAgeUs) {
     std::scoped_lock lock(mutex_);
     if (frame) frame_ = frame->fx && frame->fy ? frame : std::nullopt;
+    if (offset) offset_ = *offset;
     if (distanceMm) distanceMm_ = *distanceMm;
     if (maxAgeUs) maxAgeUs_ = *maxAgeUs;
   }
@@ -726,7 +724,7 @@ private:
     const double zx = (x[0] - frame_->cx) / frame_->fx;
     const double zy = (y[0] - frame_->cy) / frame_->fy;
     auto t = Motion::TrackSample::create();
-    t->direction = {std::atan(zx), std::atan(zy)};
+    t->direction = {std::atan(zx) + offset_.x, std::atan(zy) + offset_.y};
     t->velocity = {x[1] / frame_->fx / (1 + zx * zx), y[1] / frame_->fy / (1 + zy * zy)};
     t->distanceMm = distanceMm_;
     t->atNs = atNs;
@@ -747,6 +745,7 @@ private:
   ImmResult::Ptr lastIngest_; // most recent zero-coast result (mutex_)
   std::atomic<int64_t> periodNs_{1666666}; // ~600 Hz default
   std::optional<Frame> frame_;
+  Motion::Vec2 offset_;
   double distanceMm_ = Motion::PARALLEL;
   uint32_t maxAgeUs_ = 200'000;
   const Motion::PortSource<Motion::TrackSample::Ptr>::Ptr motionOut_ =
@@ -861,9 +860,7 @@ public:
             Napi::InstanceWrap<ImmPredictorObject>::template InstanceAccessor<
                 &ImmPredictorObject::get_measure_in>("measure_in",
                                                      napi_enumerable),
-            // native-compose-controller.md: the typed prediction OUT port —
-            // pipe it into the native compose brick's pred_in (the session's
-            // JS iterator consumption of predictions is retired).
+            // The typed prediction OUT port.
             Napi::InstanceWrap<ImmPredictorObject>::template InstanceAccessor<
                 &ImmPredictorObject::get_predict_out>("predict_out",
                                                       napi_enumerable),
@@ -928,8 +925,8 @@ public:
     JS_EXCEPT(env.Undefined())
   }
 
-  // setParams({ rateHz?, delayMs?, frame?, distanceMm?, maxAgeMs? }) — live
-  // rate/delay change and the motion_out mapping.
+  // setParams({ rateHz?, delayMs?, frame?, offset?, distanceMm?, maxAgeMs? }) —
+  // live rate/delay change and the motion_out mapping.
   FN(setParams) {
     auto env = info.Env();
     try {
@@ -950,13 +947,18 @@ public:
           frame->cy = fo.Get("cy").ToNumber().DoubleValue();
         }
       }
+      std::optional<Motion::Vec2> offset;
+      if (const auto v = o.Get("offset"); v.IsObject()) {
+        const auto vo = v.As<Napi::Object>();
+        offset = Motion::Vec2{vo.Get("x").ToNumber().DoubleValue(), vo.Get("y").ToNumber().DoubleValue()};
+      }
       std::optional<double> distance;
       if (o.Has("distanceMm") && o.Get("distanceMm").IsNumber())
         distance = o.Get("distanceMm").As<Napi::Number>().DoubleValue();
       std::optional<uint32_t> maxAge;
       if (o.Has("maxAgeMs") && o.Get("maxAgeMs").IsNumber())
         maxAge = static_cast<uint32_t>(o.Get("maxAgeMs").As<Napi::Number>().DoubleValue() * 1000);
-      core()->setTrackOutput(frame, distance, maxAge);
+      core()->setTrackOutput(frame, offset, distance, maxAge);
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())

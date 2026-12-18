@@ -164,6 +164,16 @@ try {
     assert.equal(inputs().link - before.link, 10, "one track sample per measurement");
     const v = voltsAt(0);
     assert(Math.abs(v.x - Math.atan(0.1)) < 0.01 && Math.abs(v.y - Math.atan(-0.1)) < 0.01, `IMM track ${JSON.stringify(v)}`);
+
+    imm.setParams({ offset: { x: 0.05, y: -0.02 } });
+    const t1 = steadyNowNs();
+    for (let k = 10; k < 15; k++) {
+      imm.ingest({ found: true, center: { x: 600, y: 300 }, seq: k, deviceTimestamp: t1 + BigInt((k - 10) * 16_666_667) });
+      await sleep(17);
+    }
+    await sleep(200);
+    const o = voltsAt(0);
+    assert(Math.abs(o.x - Math.atan(0.1) - 0.05) < 0.01 && Math.abs(o.y - Math.atan(-0.1) + 0.02) < 0.01, `IMM track with offset ${JSON.stringify(o)}`);
     unlink();
     imm.release();
   }
