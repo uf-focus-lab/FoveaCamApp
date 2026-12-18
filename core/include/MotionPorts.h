@@ -8,6 +8,10 @@
 #include <Motion/Calibration.h>
 #include <Stream/Stream.h>
 #include <Threading/Leaky.h>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <pointer.h>
 
 // Payloads a brick's OUT port carries into the motion stream, and the
@@ -16,6 +20,7 @@ namespace Motion {
 
 constexpr const char *TRACK_TAG = "motion-track";
 constexpr const char *SETPOINT_TAG = "motion-setpoint";
+constexpr const char *EXPOSURE_TAG = "motion-exposure";
 
 // A target in the wide angular frame at trusted host time `atNs`.
 struct TrackSample : Shared<TrackSample> {
@@ -34,6 +39,21 @@ struct Setpoint : Shared<Setpoint> {
   Vec2 value[2];
   double distanceMm = PARALLEL;
   int64_t atNs = 0;
+};
+
+// One camera's view of a fired exposure, for the frame that carries it.
+// Times are trusted host ns; `plannedOpenUs` is the exact controller-time
+// schedule.
+struct ExposureEvent : Shared<ExposureEvent> {
+  static constexpr uint32_t UNLABELLED = UINT32_MAX;
+  uint8_t camera = 0; // CAMERA_C, CAMERA_L or CAMERA_R
+  int64_t openNs = 0, closeNs = 0;
+  uint64_t plannedOpenUs = 0;
+  uint32_t pulseUs = 0;
+  uint64_t requestId = 0;
+  uint32_t occurrence = 0;
+  // The request's labels, UNLABELLED when it gave none.
+  uint32_t slot = UNLABELLED, program = UNLABELLED;
 };
 
 template <class P> class PortSource : public ::Stream<P> {
@@ -68,6 +88,64 @@ protected:
 private:
   const typename Threading::Leaky<typename P::element_type>::Ptr slot_ =
       Threading::Leaky<typename P::element_type>::create();
+};
+
+// Every pushed item in order: a full queue drops its oldest. Pushing never
+// blocks; items pushed while nothing listens are dropped at the next start.
+template <class P> class PortQueue : public ::Stream<P> {
+public:
+  using Ptr = std::shared_ptr<PortQueue>;
+  static constexpr size_t DEPTH = 1024;
+  static Ptr create() { return std::make_shared<PortQueue>(); }
+  ~PortQueue() {
+    {
+      std::scoped_lock lk(mtx_);
+      closed_ = true;
+    }
+    cv_.notify_all();
+    this->shutdown();
+  }
+
+  void push(P item) {
+    {
+      std::scoped_lock lk(mtx_);
+      if (closed_ || !listening_)
+        return;
+      if (items_.size() == DEPTH)
+        items_.pop_front();
+      items_.push_back(std::move(item));
+    }
+    cv_.notify_one();
+  }
+
+protected:
+  void start() override {
+    std::scoped_lock lk(mtx_);
+    items_.clear();
+    listening_ = true;
+  }
+  void stop() override {
+    std::scoped_lock lk(mtx_);
+    listening_ = false;
+    items_.clear();
+  }
+  P iterate() override {
+    std::unique_lock lk(mtx_);
+    cv_.wait_for(lk, std::chrono::milliseconds(50), [&] { return closed_ || !items_.empty(); });
+    if (closed_)
+      throw StopIteration();
+    if (items_.empty())
+      return nullptr;
+    P item = std::move(items_.front());
+    items_.pop_front();
+    return item;
+  }
+
+private:
+  std::mutex mtx_;
+  std::condition_variable cv_;
+  std::deque<P> items_;
+  bool closed_ = false, listening_ = false;
 };
 
 } // namespace Motion

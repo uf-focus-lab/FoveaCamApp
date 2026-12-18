@@ -121,6 +121,11 @@ static Result run(const EyeModel &model, Shape shape, uint32_t period_us) {
   for (uint32_t t = 0; t < P; t += 7)
     blanks &= ref.shape.blank(t) == (t - std::min<uint32_t>(r.rows - 1u, t / stride) * stride >= r.row_us);
   EXPECT(blanks);
+  const auto sweeps = ref.shape.sweeps();
+  bool windows = sweeps.size() == r.rows;
+  for (unsigned i = 0; windows && i < r.rows; i++)
+    windows = sweeps[i].start_us == i * stride && sweeps[i].length_us == r.row_us;
+  EXPECT(windows);
 
   // Wait ahead of the first row so the launch never has to catch up.
   const Vec2 row = lane.reference(ref, double(T0));
@@ -218,6 +223,20 @@ static void row(const char *kind, double amp, double hz, const Result &k, double
   EXPECT(k.blank_us <= BLANK_FACTOR * theoryBlank + gaps * double(FitOptions{}.min_us));
 }
 
+// Rows joined without a blank turn through velocity ramps inside the row;
+// only the constant-speed part is a sweep.
+static void sweepWindows() {
+  const Shape line = Shape::line(1.0 * DEG, 8000, 0, 0.4);
+  const auto s = line.sweeps();
+  EXPECT(s.size() == 2);
+  EXPECT(s[0].start_us == 1000 && s[0].length_us == 6000);
+  EXPECT(s[1].start_us == 9000 && s[1].length_us == 6000);
+  EXPECT(Shape::ellipse({20000, 0.01, 1, 0, false}).sweeps().empty());
+  const Shape saw = Shape::rasterScan(1, 9000, 400, 600, 0.01, 0);
+  const auto w = saw.sweeps();
+  EXPECT(w.size() == 1 && w[0].start_us == 0 && w[0].length_us == 9000 && saw.period() == 10000);
+}
+
 int main() {
   printf("  kind      amp°     Hz |  valid  optimal     TS | blank µs optimal ratio |  segs  fit\n");
   const double amps[] = {0.1, 0.5, 1.0, 2.0};
@@ -275,7 +294,13 @@ int main() {
   printf("  calibrated map: sawtooth %.2f%%, snake %.2f%%, rotated line %.2f%% valid\n",
          100 * saw.valid, 100 * snake.valid, 100 * line.valid);
   EXPECT(saw.clean && snake.clean && line.clean);
+  Shape tilted = Shape::snake(8, 5000, 1, 1, 0.5 * DEG, 0.5 * DEG);
+  tilted.raster.axis_rad = 0.6;
+  const Result rotated = run(rigModel(), tilted, 0);
+  printf("  rotated snake %.2f%% valid\n", 100 * rotated.valid);
+  EXPECT(rotated.clean && rotated.valid > 0.5);
   profiles();
+  sweepWindows();
   printf("motion-flyback: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

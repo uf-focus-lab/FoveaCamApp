@@ -21,6 +21,10 @@
 
 #include "ConverterStream.h"
 
+namespace PortPipe {
+struct InPort;
+}
+
 namespace Arv {
 
 class Brick {
@@ -51,6 +55,8 @@ public:
   }
   virtual Meter::Snapshot probe() const = 0;
   virtual StreamStatus status() { return {}; }
+  // A native IN port another node links to, e.g. "exposures".
+  virtual std::shared_ptr<PortPipe::InPort> inPort(const std::string &) { return nullptr; }
 
 protected:
   Brick(std::string id, std::string kind, std::vector<Input> inputs)
@@ -81,6 +87,11 @@ public:
   FrameSource frames() const override { return stream; }
   Meter::Snapshot probe() const override { return stream->probe(); }
   StreamStatus status() override { return stream->status(); }
+  std::shared_ptr<PortPipe::InPort> inPort(const std::string &name) override {
+    if constexpr (requires { stream->inPort(name); })
+      return stream->inPort(name);
+    return nullptr;
+  }
 
   const std::shared_ptr<S> stream;
 
@@ -117,6 +128,8 @@ Brick::Ptr find(const std::string &id);
 template <class B> std::shared_ptr<B> find(const std::string &id) {
   return std::dynamic_pointer_cast<B>(find(id));
 }
+// The IN port `name` of the brick on `pipeId`; throws when there is none.
+std::shared_ptr<PortPipe::InPort> inPort(const std::string &pipeId, const std::string &name);
 // A brick's chainable output or a test source; nullptr when neither exists.
 FrameSource frameSource(const std::string &id);
 

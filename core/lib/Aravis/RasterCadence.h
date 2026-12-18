@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -78,4 +79,54 @@ private:
   const uint64_t tolerance_;
   uint64_t stamp_ = 0, sequence_ = 0;
 };
+// The batch of each frame named by its exposure: `slot` is the batch and
+// `program` the plan its slots belong to. Within one program consecutive
+// batches open one interval apart, to the microsecond each request's start
+// was rounded to; a new program (a new phase anchor) keeps the batches it
+// names.
+class RasterAnchor {
+public:
+  struct Label {
+    uint32_t slot, program;
+    uint64_t plannedUs;
+  };
+
+  explicit RasterAnchor(std::vector<uint64_t> intervalsNs)
+      : intervals_(std::move(intervalsNs)) {}
+
+  void reset() {
+    last_.reset();
+    sequence_ = 0;
+  }
+
+  bool advance(std::optional<Label> label, uint64_t sequence) {
+    bool consecutive = false;
+    if (label && label->slot < intervals_.size()) {
+      const auto &l = *last_;
+      consecutive = last_ && sequence == sequence_ + 1 &&
+                    label->slot == (l.slot + 1) % intervals_.size() &&
+                    label->plannedUs > l.plannedUs &&
+                    (label->program != l.program ||
+                     gapMatches((label->plannedUs - l.plannedUs) * 1000, intervals_[l.slot]));
+      last_ = label;
+    } else {
+      last_.reset();
+    }
+    sequence_ = sequence;
+    return consecutive;
+  }
+
+  size_t phase() const { return last_ ? last_->slot : intervals_.size(); }
+
+private:
+  static constexpr uint64_t ROUNDING_NS = 10'000;
+  static bool gapMatches(uint64_t gap, uint64_t interval) {
+    return gap + ROUNDING_NS >= interval && gap <= interval + ROUNDING_NS;
+  }
+
+  const std::vector<uint64_t> intervals_;
+  std::optional<Label> last_;
+  uint64_t sequence_ = 0;
+};
+
 } // namespace Arv

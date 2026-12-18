@@ -2,6 +2,8 @@
 // Licensed under the MIT license.
 #pragma once
 
+#include <MotionExposures.h>
+
 #include "Chain.h"
 
 namespace Arv {
@@ -63,11 +65,15 @@ inline void alternatingDifference(const cv::Mat &current,
 class AlternatingStream : public FrameBrick<NoParams> {
 public:
   AlternatingStream(Source source, std::string name, uint64_t periodNs)
-      : FrameBrick(std::move(source), std::move(name), "alternating", {}),
-        phase_(periodNs) {}
+      : FrameBrick(std::move(source), name, "alternating", {}), phase_(periodNs),
+        exposures_(Motion::ExposureInbox::create(std::move(name))) {}
   ~AlternatingStream() override {
     interrupt();
     shutdown();
+  }
+
+  std::shared_ptr<PortPipe::InPort> inPort(const std::string &name) const {
+    return name == "exposures" ? exposures_->port() : nullptr;
   }
 
 protected:
@@ -80,7 +86,7 @@ protected:
   bool render(const NoParams &, const OwnedFrame &in, BrickOutput &out) override {
     if (in.mat.type() != CV_8UC4)
       return false;
-    const int direction = phase_.advance(in.deviceTimestamp, in.seq);
+    const int direction = phase_.advance(stampOf(in), in.seq);
     if (!direction || previous_.size() != in.mat.size() ||
         originX_ != in.originX || originY_ != in.originY) {
       buf_.create(in.mat.size(), CV_8UC4);
@@ -96,7 +102,18 @@ protected:
   }
 
 private:
+  // Linked to the motion stream, the exact schedule of the frame's
+  // exposure; zero, which breaks the pair, when none matches.
+  uint64_t stampOf(const OwnedFrame &in) {
+    if (!exposures_->linked())
+      return in.deviceTimestamp;
+    const auto e = exposures_->match(int64_t(in.deviceTimestamp), MATCH_NS, WAIT_NS);
+    return e ? e->plannedOpenUs * 1000 : 0;
+  }
+
+  static constexpr int64_t MATCH_NS = 2'000'000, WAIT_NS = 40'000'000;
   AlternatingPhase phase_;
+  const Motion::ExposureInbox::Ptr exposures_;
   cv::Mat previous_;
   uint32_t originX_ = 0;
   uint32_t originY_ = 0;

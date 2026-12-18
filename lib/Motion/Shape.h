@@ -99,6 +99,12 @@ struct Shape {
   bool blank(double t) const;
   // Times within (0, period) where the offset is only C1.
   std::vector<uint32_t> knots() const;
+  // The constant-speed part of each row, from the period start; empty for
+  // a ring.
+  struct Sweep {
+    uint32_t start_us, length_us;
+  };
+  std::vector<Sweep> sweeps() const;
   // Null when the shape is drawable.
   const char *invalid() const;
 };

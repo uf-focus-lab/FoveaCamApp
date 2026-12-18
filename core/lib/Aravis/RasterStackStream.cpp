@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <deque>
 
+#include <MotionExposures.h>
 #include <napi-helper.h>
 #include <opencv2/imgproc.hpp>
 
@@ -20,8 +21,9 @@ public:
   RasterStackStream(Source source, std::string name,
                     std::vector<uint64_t> intervals, std::vector<double> widths,
                     bool ambient)
-      : FrameBrick(std::move(source), std::move(name), "raster-stack", {}),
-        cadence_(std::move(intervals)),
+      : FrameBrick(std::move(source), name, "raster-stack", {}),
+        cadence_(intervals), anchor_(std::move(intervals)),
+        exposures_(Motion::ExposureInbox::create(std::move(name))),
         widths_(std::move(widths)), ambient_(ambient),
         minWidth_(*std::min_element(widths_.begin(), widths_.end())),
         uniform_(*std::max_element(widths_.begin(), widths_.end()) ==
@@ -32,11 +34,16 @@ public:
     shutdown();
   }
 
+  std::shared_ptr<PortPipe::InPort> inPort(const std::string &name) const {
+    return name == "exposures" ? exposures_->port() : nullptr;
+  }
+
 protected:
   void stop() override {
     FrameBrick::stop();
     resetStack();
     cadence_.reset();
+    anchor_.reset();
     background_.release();
     scaled_.release();
     corrected_.release();
@@ -48,7 +55,7 @@ protected:
   bool render(const NoParams &, const OwnedFrame &in,
               BrickOutput &out) override {
     if (in.mat.type() != CV_8UC4) return false;
-    const bool consecutive = cadence_.advance(in.deviceTimestamp, in.seq);
+    const auto [consecutive, phase] = locate(in);
     if (!consecutive || originX_ != in.originX || originY_ != in.originY ||
         (!frames_.empty() && frames_.back().size() != in.mat.size()) ||
         !bands_.fits(in.mat.size())) {
@@ -58,7 +65,7 @@ protected:
     originY_ = in.originY;
 
     if (widths_.size() > 8) {
-      bands_.append(in.mat, cadence_.phase(), widths_, ambient_, buf_);
+      bands_.append(in.mat, phase, widths_, ambient_, buf_);
     } else if (widths_.size() == 1) {
       if (!ambient_) {
         out.mat = in.mat;
@@ -68,7 +75,6 @@ protected:
     } else {
       if (frames_.size() == widths_.size()) frames_.pop_front();
       frames_.push_back(in.mat); // the tap owns a copy
-      const auto phase = cadence_.phase();
       if (frames_.size() == widths_.size() &&
           (uniform_ || phase < widths_.size()))
         combine(phase);
@@ -88,6 +94,27 @@ protected:
   }
 
 private:
+  // Linked to the motion stream, the batch is the slot of the frame's
+  // exposure, or the exposure's exact schedule when it carries no slot.
+  // Unlinked, the frame timestamps' cadence names it.
+  std::pair<bool, size_t> locate(const OwnedFrame &in) {
+    const bool linked = exposures_->linked();
+    if (linked != linked_) {
+      linked_ = linked;
+      cadence_.reset();
+      anchor_.reset();
+    }
+    if (!linked)
+      return {cadence_.advance(in.deviceTimestamp, in.seq), cadence_.phase()};
+    const auto e = exposures_->match(int64_t(in.deviceTimestamp), MATCH_NS, WAIT_NS);
+    if (e && e->slot == Motion::ExposureEvent::UNLABELLED)
+      return {cadence_.advance(e->plannedOpenUs * 1000, in.seq), cadence_.phase()};
+    std::optional<RasterAnchor::Label> label;
+    if (e)
+      label = RasterAnchor::Label{e->slot, e->program, e->plannedOpenUs};
+    return {anchor_.advance(label, in.seq), anchor_.phase()};
+  }
+
   void resetStack() {
     frames_.clear();
     bands_.reset();
@@ -153,7 +180,11 @@ private:
     }
   }
 
+  static constexpr int64_t MATCH_NS = 2'000'000, WAIT_NS = 40'000'000;
   RasterCadence cadence_;
+  RasterAnchor anchor_;
+  const Motion::ExposureInbox::Ptr exposures_;
+  bool linked_ = false;
   RasterBands bands_;
   const std::vector<double> widths_;
   const bool ambient_;

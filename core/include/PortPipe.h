@@ -208,6 +208,7 @@ public:
       thread_.join();
     keepProducer_.reset();
     in_.reset();
+    sink_.reset();
   }
 
 private:

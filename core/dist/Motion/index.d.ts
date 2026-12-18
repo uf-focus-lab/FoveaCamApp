@@ -3,7 +3,7 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-import type { CoreObject, OutPort } from "../types";
+import type { CoreObject, InPort, OutPort } from "../types";
 
 declare module "core/Motion" {
   /** Path to the resolved native module injected by JS loader */
@@ -120,7 +120,39 @@ declare module "core/Motion" {
         ampXRad: number;
         ampYRad: number;
         rampUs?: number;
+        /** Rotation of the row axis from x, rad. */
+        axisRad?: number;
       };
+
+  /** The payload of a "motion-exposure" port, native only: one camera's fired exposure in trusted host time, with the request's labels. */
+  export interface ExposureEvent {
+    camera: CameraName;
+    openNs: bigint;
+    closeNs: bigint;
+    plannedOpenUs: bigint;
+    pulseUs: number;
+    requestId: number;
+    occurrence: number;
+    slot: number | null;
+    program: number | null;
+  }
+
+  /** One period of a scan as the planner draws it; times from the period start. */
+  export interface ScanTiming {
+    periodUs: number;
+    /** 0 for a ring. */
+    rows: number;
+    rowUs: number;
+    /** Gap between rows, and after the last row before the period repeats (the flyback). */
+    turnUs: number;
+    backUs: number;
+    /** The constant-speed part of each row; a ring is one sweep over the period. */
+    sweeps: { startUs: number; lengthUs: number }[];
+    /** Sum of the sweeps over the period. */
+    validFraction: number;
+    /** The turns are the kernel's minimum-time turns at the lane's limits. */
+    fastest: boolean;
+  }
 
   export interface ScanProgram {
     shape: Shape;
@@ -150,6 +182,9 @@ declare module "core/Motion" {
     rateHz?: number;
     count?: number;
     always?: boolean;
+    /** Labels carried by the records and exposure events, e.g. a raster batch (`slot`) of one plan (`program`); a new phase anchor is a new program. */
+    slot?: number;
+    program?: number;
   }
 
   export type ExposeRequest =
@@ -202,6 +237,9 @@ declare module "core/Motion" {
     requestId: number | null;
     /** Slot of a repeating request: its open is the first open plus `occurrence` periods; 0 for one-off and visit triggers. */
     occurrence: number;
+    /** The request's labels; a visit's index in its list and the list's generation. */
+    slot: number | null;
+    program: number | null;
     triggerUs: bigint;
     releaseUs: bigint;
     triggerNs: bigint | null;
@@ -231,6 +269,8 @@ declare module "core/Motion" {
     seq: number;
     value: number;
     detail: string;
+    /** A refused visit list: the offending visit's index. */
+    index: number | null;
   }
 
   export interface EyePose {
@@ -291,6 +331,8 @@ declare module "core/Motion" {
       inFlight: number;
       /** Mirror behind command on a constant-velocity path, µs per d axis. */
       lagUs: Vec2;
+      /** The accepted program; `revision` counts the programs the lane accepted, `timing` is the drawn scan's. */
+      program: { kind: "idle" | "follow" | "scan" | "tour"; revision: number; timing: ScanTiming | null };
     }[];
     replans: number;
     lateRetries: number;
@@ -321,6 +363,8 @@ declare module "core/Motion" {
       meanUs: number;
       /** Minimum-time turns computed on the stream thread before the stamp. */
       prepareMaxUs: number;
+      /** Planning a replacement on copies of the lanes before accepting it (tours, scans, follows during a tour). */
+      trialMaxUs: number;
       /** Splice lead in use: the configured lead, raised by Late refusals, plus the expected planning time. */
       leadUs: number;
     };
@@ -382,15 +426,18 @@ declare module "core/Motion" {
      * Continuous setpoint until replaced; ends a tour, whose queued visit
      * triggers past the replacement are dropped. A request the planner
      * refuses from the lane's current motion is reported through onFault
-     * (kind "plan", `detail` the PlannerFault) and the previous motion goes on.
+     * (kind "plan", `detail` the PlannerFault) and the accepted program, a
+     * tour included, goes on untouched.
      */
     follow(eye: Eye, target: Target): void;
-    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` when the planner refuses it from rest. */
-    scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): void;
+    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` when the planner refuses it from rest. Returns the timing of each requested eye's period as planned now (null for the other eye); probe() reports the one drawn. */
+    scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): { left: ScanTiming | null; right: ScanTiming | null };
     /**
      * Ordered visits; a new list replaces the unplanned tail and its queued
-     * triggers. Throws like scan for an undrawable shape; a tour the planner
-     * refuses later is reported through onFault and both lanes come to rest.
+     * triggers. Throws like scan for an undrawable shape. The planner plans
+     * one round of the list from the current motion before accepting it; a
+     * list it refuses is reported through onFault with the visit's `index`,
+     * and the accepted program (the previous tour) goes on untouched.
      */
     visits(list: Visit[], options?: { repeat?: boolean }): void;
     /** One-off or repeating trigger, scheduled on the stream thread; returns the request ID carried by its exposure records. */
@@ -416,6 +463,13 @@ declare module "core/Motion" {
     linkTrack(id: number, source: TrackSource): () => void;
     /** Feeds the follow setpoint of `eye` from a native brick, like follow() per sample, dropping samples older than the last applied. Unlinks like linkTrack. */
     linkSetpoint(eye: Eye, source: SetpointSource): () => void;
+    /**
+     * Sends an event for every exposure of `camera` that fired to a native
+     * brick (the pipe ID of a raster-stack or alternating brick, or an IN port
+     * of tag "motion-exposure") on the brick's link thread, with no JS per
+     * exposure. Unlinks like linkTrack; either side may close first.
+     */
+    linkExposures(camera: CameraName, sink: string | InPort<ExposureEvent>): () => void;
     onExposure(cb: ((record: ExposureRecord) => void) | null): void;
     onFault(cb: ((fault: MotionFault) => void) | null): void;
     /** Commanded pose at a host time, from the sent path, and the intended mirror pose; null before the clock is known. */

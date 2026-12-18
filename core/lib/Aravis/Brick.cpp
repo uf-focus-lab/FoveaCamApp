@@ -137,6 +137,17 @@ Brick::Ptr find(const std::string &id) {
   return it != g_bricks.end() ? it->second.brick : nullptr;
 }
 
+std::shared_ptr<PortPipe::InPort> inPort(const std::string &pipeId, const std::string &name) {
+  const auto brick = find(pipeId);
+  if (!brick)
+    throw std::invalid_argument("no brick on pipe " + pipeId);
+  auto port = brick->inPort(name);
+  if (!port)
+    throw std::invalid_argument("the " + brick->kind + " brick on " + pipeId + " has no " +
+                                name + " port");
+  return port;
+}
+
 FrameSource frameSource(const std::string &id) {
   if (auto brick = find(id))
     if (auto frames = brick->frames())

@@ -481,6 +481,18 @@ bool Shape::blank(double t) const {
   return t - double(rows.rowAt(t)) * rows.stride() >= raster.row_us;
 }
 
+std::vector<Shape::Sweep> Shape::sweeps() const {
+  std::vector<Sweep> out;
+  if (kind != Kind::Raster)
+    return out;
+  const Rows rows{raster};
+  for (unsigned row = 0; row < raster.rows; row++) {
+    const auto m = rows.motion(row);
+    out.push_back({row * rows.stride() + m.in, raster.row_us - m.in - m.out});
+  }
+  return out;
+}
+
 std::vector<uint32_t> Shape::knots() const {
   return kind == Kind::Raster ? Rows{raster}.knots() : std::vector<uint32_t>{};
 }

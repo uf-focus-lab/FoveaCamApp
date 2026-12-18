@@ -29,6 +29,7 @@
 namespace PortPipe {
 class Link;
 struct OutPort;
+struct InPort;
 } // namespace PortPipe
 
 // The motion stream of one controller: a native thread that owns both lanes,
@@ -88,6 +89,8 @@ struct ExposeRequest {
   uint32_t everyUs = 0;
   uint32_t count = 0;
   bool always = false;
+  // The caller's labels, carried by its exposure records and events.
+  uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
 };
 
 struct TrackInput {
@@ -163,6 +166,8 @@ struct ExposureRecord {
   uint64_t requestId = 0;
   // Index of this trigger within a repeating request.
   uint32_t occurrence = 0;
+  // The request's labels; for a visit, its index in the list and the list.
+  uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
   std::string calibrationId;
   Profile profile = Profile::Baseline;
 };
@@ -178,6 +183,8 @@ struct FaultRecord {
   uint32_t seq = 0;
   int32_t value = 0;
   std::string detail;
+  // The refused visit's index in its list; -1 when none applies.
+  int32_t index = -1;
 };
 
 struct EyePose {
@@ -195,12 +202,32 @@ struct PoseAt {
   EyePose eyes[2];
 };
 
+// One period of a scan as the planner draws it. Times are from the period
+// start; a sweep is the constant-speed part of a row, a ring is one sweep.
+struct ScanTiming {
+  uint32_t periodUs = 0;
+  uint16_t rows = 0;
+  uint32_t rowUs = 0;
+  // Gap between rows, and after the last row before the period repeats.
+  uint32_t turnUs = 0, backUs = 0;
+  std::vector<Shape::Sweep> sweeps;
+  double validFraction = 0;
+  // The turns are the kernel's minimum-time turns.
+  bool fastest = false;
+};
+ScanTiming scanTiming(const Shape &shape, bool fastest);
+
 struct LaneMetrics {
   std::string state;
   // minDepthUs: since the previous probe; -1 when the lane did not stream.
   double depthUs = 0, minDepthUs = -1;
   uint32_t playingSeq = 0, tailSeq = 0, free = 0, inFlight = 0;
   Vec2 lagUs;
+  // The accepted program: "idle", "follow", "scan" or "tour"; `revision`
+  // counts the programs the lane accepted.
+  std::string program = "idle";
+  uint64_t revision = 0;
+  std::optional<ScanTiming> timing;
 };
 
 // From stamping "now" to sending the replacement head. Maxima since the
@@ -210,6 +237,8 @@ struct PlanningMetrics {
   double lastUs = 0, maxUs = 0, meanUs = 0;
   // Shape preparation (minimum-time turns) before the stamp.
   double prepareMaxUs = 0;
+  // Planning a replacement on copies of the lanes before accepting it.
+  double trialMaxUs = 0;
   // Splice lead in use: the configured lead, raised after Late refusals,
   // plus the expected planning time.
   double leadUs = 0;
@@ -287,6 +316,9 @@ public:
   // Releasing the link detaches it; close() releases every link.
   LinkPtr linkTrack(uint32_t id, const PortPipe::OutPort &source);
   LinkPtr linkSetpoint(uint8_t eyes, const PortPipe::OutPort &source);
+  // A brick's IN port (EXPOSURE_TAG) receiving an event for every exposure
+  // of `camera` that fired, on its link thread.
+  LinkPtr linkExposures(uint8_t camera, const PortPipe::InPort &sink);
   // Halts, stops the thread and leaves both lanes at rest. Idempotent.
   void close();
 
@@ -364,6 +396,11 @@ private:
   Controller::Listeners<Packet::Fault>::Subscription faultSub_;
   Controller::Listeners<Packet::State>::Subscription stateSub_;
   Controller::Listeners<std::string>::Subscription closedSub_;
+
+  // Exposure events per camera: C, L, R.
+  const PortQueue<ExposureEvent::Ptr>::Ptr exposureOut_[3] = {
+      PortQueue<ExposureEvent::Ptr>::create(), PortQueue<ExposureEvent::Ptr>::create(),
+      PortQueue<ExposureEvent::Ptr>::create()};
 
   const std::shared_ptr<Inlet> inlet_;
   mutable std::mutex linksMtx_;

@@ -29,6 +29,11 @@ using namespace Napi;
 
 // Defined with the OutPort CoreObject in PortPipe.cpp.
 template <> PortPipe::OutPort::Ptr convert(const Napi::Value &value);
+template <> PortPipe::InPort::Ptr convert(const Napi::Value &value);
+
+namespace Arv::Bricks {
+PortPipe::InPort::Ptr inPort(const std::string &pipeId, const std::string &name);
+}
 
 namespace {
 
@@ -87,6 +92,31 @@ uint8_t eyesOf(const Napi::Value &v) {
   if (name == "both")
     return LEFT | RIGHT;
   fail("eye must be \"L\", \"R\" or \"both\"");
+}
+
+uint8_t cameraOf(const Napi::Value &v) {
+  const std::string name = v.IsString() ? v.As<String>().Utf8Value() : "";
+  if (name == "C")
+    return CAMERA_C;
+  if (name == "L")
+    return CAMERA_L;
+  if (name == "R")
+    return CAMERA_R;
+  fail("camera must be \"C\", \"L\" or \"R\"");
+}
+
+uint32_t labelOf(const Object &o, const char *key) {
+  const auto v = o.Get(key);
+  if (v.IsUndefined() || v.IsNull())
+    return ExposureEvent::UNLABELLED;
+  const double n = number(v, key);
+  if (n < 0 || n >= ExposureEvent::UNLABELLED || n != std::floor(n))
+    fail(std::string(key) + " must be a whole number below 2^32 - 1");
+  return uint32_t(n);
+}
+
+Napi::Value labelValue(Napi::Env env, uint32_t label) {
+  return label == ExposureEvent::UNLABELLED ? env.Null() : Number::New(env, label);
 }
 
 uint8_t camerasOf(const Napi::Value &v) {
@@ -153,6 +183,14 @@ PortPipe::OutPort::Ptr outPortOf(const Napi::Value &value, const char *accessor)
   return convert<PortPipe::OutPort::Ptr>(port.IsObject() ? port : value);
 }
 
+// The IN port `name` of the brick on pipe `value`, or the IN port itself.
+PortPipe::InPort::Ptr inPortOf(const Napi::Value &value, const char *name) {
+  if (value.IsString())
+    return Arv::Bricks::inPort(value.As<String>().Utf8Value(), name);
+  object(value, "sink");
+  return convert<PortPipe::InPort::Ptr>(value);
+}
+
 Aim sharedAim(const Napi::Value &value) {
   const auto o = object(value, "target");
   Aim aim;
@@ -190,6 +228,7 @@ Shape shapeOf(const Napi::Value &value) {
     shape = make(uint16_t(rows), micros(o, "rowUs", 0), micros(o, "blankUs", 0),
                  micros(o, "flybackUs", 0), number(o.Get("ampXRad"), "ampXRad"),
                  number(o.Get("ampYRad"), "ampYRad"), micros(o, "rampUs", 3000));
+    shape.raster.axis_rad = numberOr(o, "axisRad", 0);
   } else {
     fail("shape kind must be ring, line, snake or raster");
   }
@@ -447,6 +486,8 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   o.Set("visitId", visit ? Number::New(env, r.visitId) : env.Null());
   o.Set("requestId", visit ? env.Null() : Number::New(env, double(r.requestId)));
   o.Set("occurrence", Number::New(env, r.occurrence));
+  o.Set("slot", labelValue(env, r.slot));
+  o.Set("program", labelValue(env, r.program));
   o.Set("triggerUs", big(env, r.triggerUs));
   o.Set("releaseUs", big(env, r.releaseUs));
   o.Set("triggerNs", optionalNs(env, r.triggerNs));
@@ -466,6 +507,26 @@ Napi::Value laneName(Napi::Env env, int lane) {
   return lane == 0 ? String::New(env, "L") : lane == 1 ? String::New(env, "R") : env.Null();
 }
 
+Object encodeTiming(Napi::Env env, const ScanTiming &t) {
+  auto o = Object::New(env);
+  o.Set("periodUs", Number::New(env, t.periodUs));
+  o.Set("rows", Number::New(env, t.rows));
+  o.Set("rowUs", Number::New(env, t.rowUs));
+  o.Set("turnUs", Number::New(env, t.turnUs));
+  o.Set("backUs", Number::New(env, t.backUs));
+  auto sweeps = Array::New(env, t.sweeps.size());
+  for (uint32_t i = 0; i < t.sweeps.size(); i++) {
+    auto w = Object::New(env);
+    w.Set("startUs", Number::New(env, t.sweeps[i].start_us));
+    w.Set("lengthUs", Number::New(env, t.sweeps[i].length_us));
+    sweeps.Set(i, w);
+  }
+  o.Set("sweeps", sweeps);
+  o.Set("validFraction", Number::New(env, t.validFraction));
+  o.Set("fastest", Boolean::New(env, t.fastest));
+  return o;
+}
+
 Object encodeFault(Napi::Env env, const FaultRecord &f) {
   auto o = Object::New(env);
   o.Set("source", String::New(
@@ -478,6 +539,7 @@ Object encodeFault(Napi::Env env, const FaultRecord &f) {
   o.Set("seq", Number::New(env, f.seq));
   o.Set("value", Number::New(env, f.value));
   o.Set("detail", String::New(env, f.detail));
+  o.Set("index", f.index < 0 ? env.Null() : Number::New(env, f.index));
   return o;
 }
 
@@ -525,6 +587,11 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     lo.Set("free", Number::New(env, l.free));
     lo.Set("inFlight", Number::New(env, l.inFlight));
     lo.Set("lagUs", point(env, l.lagUs.x, l.lagUs.y));
+    auto program = Object::New(env);
+    program.Set("kind", String::New(env, l.program));
+    program.Set("revision", Number::New(env, double(l.revision)));
+    program.Set("timing", l.timing ? Napi::Value(encodeTiming(env, *l.timing)) : env.Null());
+    lo.Set("program", program);
     lanes.Set(e, lo);
   }
   o.Set("lanes", lanes);
@@ -553,6 +620,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   planning.Set("maxUs", Number::New(env, m.planning.maxUs));
   planning.Set("meanUs", Number::New(env, m.planning.meanUs));
   planning.Set("prepareMaxUs", Number::New(env, m.planning.prepareMaxUs));
+  planning.Set("trialMaxUs", Number::New(env, m.planning.trialMaxUs));
   planning.Set("leadUs", Number::New(env, m.planning.leadUs));
   o.Set("planning", planning);
   auto controller = Object::New(env);
@@ -629,6 +697,7 @@ public:
                                INSTANCE_METHOD(MotionObject, hold),
                                INSTANCE_METHOD(MotionObject, linkTrack),
                                INSTANCE_METHOD(MotionObject, linkSetpoint),
+                               INSTANCE_METHOD(MotionObject, linkExposures),
                                INSTANCE_METHOD(MotionObject, onExposure),
                                INSTANCE_METHOD(MotionObject, onFault),
                                INSTANCE_METHOD(MotionObject, poseAt),
@@ -834,7 +903,17 @@ private:
         programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
       }
       refuse("scan", stream().scan(eyes, programs));
-      return env.Undefined();
+      auto timing = Object::New(env);
+      const char *names[2] = {"left", "right"};
+      for (int e = 0; e < 2; e++) {
+        const Program &p = programs[e];
+        timing.Set(names[e], eyes & (1 << e)
+                                 ? Napi::Value(encodeTiming(
+                                       env, scanTiming(p.prepared ? p.prepared->shape : p.shape,
+                                                       p.fastestPeriodUs.has_value())))
+                                 : env.Null());
+      }
+      return timing;
     }
     REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
@@ -902,6 +981,8 @@ private:
       r.always = o.Get("always").ToBoolean().Value();
       if (!r.everyUs && (r.count || r.always))
         fail("count and always apply to a repeating exposure");
+      r.slot = labelOf(o, "slot");
+      r.program = labelOf(o, "program");
       return Number::New(env, double(stream().expose(r)));
     }
     JS_EXCEPT(env.Undefined())
@@ -961,6 +1042,15 @@ private:
     try {
       const uint8_t eyes = eyesOf(info[0]);
       return unlinker(env, stream().linkSetpoint(eyes, *outPortOf(info[1], "setpoint_out")));
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(linkExposures) {
+    auto env = info.Env();
+    try {
+      const uint8_t camera = cameraOf(info[0]);
+      return unlinker(env, stream().linkExposures(camera, *inPortOf(info[1], "exposures")));
     }
     JS_EXCEPT(env.Undefined())
   }
