@@ -28,7 +28,11 @@ type Camera = NonNullable<TargetDefinition["camera"]>;
 const otherEye = (eye: Eye): Eye => eye === "L" ? "R" : "L";
 const lastEye = new WeakMap<TargetDefinition, Eye>();
 const program = computed(() => props.definition?.program);
-const linked = computed(() => props.definition?.camera?.linked ?? true);
+const linked = computed(() => {
+  const p = program.value;
+  if (p?.kind === "object" && p.rightExposureUs !== undefined && p.rightExposureUs !== p.exposureUs) return false;
+  return props.definition?.camera?.linked ?? true;
+});
 const scanPulse = computed(() => {
   const scan = program.value;
   if (!scan || scan.kind === "object") return 0;
@@ -85,16 +89,24 @@ function setGain(eye: Eye, edit: Partial<Camera[Eye]>) {
   lastEye.set(target, eye);
 }
 
-function exposure() {
+function exposure(eye: Eye) {
   const object = program.value;
-  return object?.kind === "object" ? object.exposureUs : scanPulse.value;
+  if (object?.kind !== "object") return scanPulse.value;
+  return eye === "R" ? object.rightExposureUs ?? object.exposureUs : object.exposureUs;
 }
 
 function setExposure(eye: Eye, value: number) {
   const target = props.definition;
   if (!target || target.program.kind !== "object") return;
   lastEye.set(target, eye);
-  target.program.exposureUs = value;
+  if (linked.value) {
+    target.program.exposureUs = value;
+    delete target.program.rightExposureUs;
+  } else if (eye === "R") target.program.rightExposureUs = value;
+  else {
+    target.program.rightExposureUs ??= target.program.exposureUs;
+    target.program.exposureUs = value;
+  }
 }
 
 function toggleLink() {
@@ -102,9 +114,14 @@ function toggleLink() {
   if (!target) return;
   const source = lastEye.get(target) ?? (target.eyes === "R" ? "R" : "L");
   const camera = target.camera ?? { linked: linked.value, L: cameraSetting("L"), R: cameraSetting("R") };
+  const sourceExposure = exposure(source);
   camera.linked = !linked.value;
   if (camera.linked) copyCamera(camera, source);
   target.camera = camera;
+  if (camera.linked && target.program.kind === "object") {
+    target.program.exposureUs = sourceExposure;
+    delete target.program.rightExposureUs;
+  }
 }
 
 </script>
@@ -139,8 +156,8 @@ function toggleLink() {
         </div>
         <div v-if="definition" class="settings">
           <VisitSlider caption="Exposure" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"
-            :title="program?.kind === 'object' ? 'Both eyes share one exposure' : 'Set by the scan window'"
-            :model-value="exposure()" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
+            :title="program?.kind !== 'object' ? 'Set by the scan window' : linked ? 'Both eyes share one exposure' : eye + ' exposure'"
+            :model-value="exposure(eye)" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
             :max="Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse)"
             :digits="0" :step="100" unit="µs" @update:model-value="setExposure(eye, $event)" />
           <VisitSlider caption="Gain" :label="eye + ' gain'"
@@ -170,6 +187,8 @@ function toggleLink() {
       gap <b>{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms</span>
     <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
       <b>{{ rates?.failed ?? 0 }}</b> ✕</span>
+    <span :class="{ warn: rates?.skipped }" :title="'Skipped past the code-boundary deadline · ' + (rates?.skipped ?? 0)">
+      <b>{{ rates?.skipped ?? 0 }}</b> ⤼</span>
     <span v-if="health" :class="{ warn: health.underruns }"
       :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
         'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
@@ -199,7 +218,7 @@ function toggleLink() {
 .settings > button { justify-self: start; font-size: 11px; }
 [data-eye="R"] .settings > button { justify-self: end; }
 .link { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; }
-.rates { display: flex; gap: 12px; align-items: center; min-height: 28px; padding-bottom: 4px;
+.rates { display: flex; gap: 12px; align-items: center; min-height: 28px; padding-bottom: 4px; font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: 11px var(--font-mono); }
 .rates b { color: var(--text-strong); font-weight: 600; }
 .rates .warn, .rates .warn b { color: var(--warn); }

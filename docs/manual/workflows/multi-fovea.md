@@ -9,7 +9,8 @@ The tour button at the top left of the controls panel stops the tour and starts 
 stopped tour stays stopped through edits and reconnects until you press it.
 The button turns red when the tour is unavailable; hover it for the reason.
 A warning mark beside a target number shows that the motion planner refused
-its last edit; hover it for the reason. The previous tour keeps running.
+its last edit, or that a ring or strip keeps missing its code boundary;
+hover it for the reason. The previous tour keeps running.
 
 ## Inspect the tour
 
@@ -32,8 +33,11 @@ The sidebar shows the selected target’s cameras and mirror paths.
 - **Fovea views** shows only the selected target. For a monocular target,
   the other camera’s tile shows **Fovea unused**. Deselecting the target
   clears both images.
-- **Tour** shows the visit rate, the longest gap and the failed exposures
-  for each target. Hover the health cell for planner details.
+- **Tour** shows the visit rate, the longest gap, the failed exposures and
+  the skipped visits for each target. Hover the health cell for planner
+  details.
+- **Exposure** sets an object's pulse. Unlink the cameras to give each eye its
+  own exposure.
 
 ## Place and edit targets
 

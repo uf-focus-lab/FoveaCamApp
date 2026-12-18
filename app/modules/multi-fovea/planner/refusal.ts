@@ -10,6 +10,9 @@ export type RefusalKey =
 
 export type TargetRefusal = { fault: string; keys: RefusalKey[] };
 
+/** A target whose visits keep missing their code-boundary deadline. */
+export const STARVED: TargetRefusal = { fault: "Starved", keys: ["scan_phase", "scan_hz"] };
+
 const SCAN_KEYS = ["scan_hz", "scan_amp", "scan_ratio", "scan_axis_deg", "scan_phase", "scan_window"] as const;
 
 function editedKeys(next: TargetDefinition, accepted: TargetDefinition): RefusalKey[] {

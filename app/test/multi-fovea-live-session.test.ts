@@ -27,16 +27,13 @@ function fakeLease() {
     events: [] as string[],
     halts: 0,
     released: false,
+    readout: [] as unknown[],
     refuse: null as string | null,
-    refuseOnce: false,
     visits(list: Visit[]) {
-      if (lease.refuse) {
-        const code = lease.refuse;
-        if (lease.refuseOnce) lease.refuse = null;
-        throw Object.assign(new Error("refused"), { code });
-      }
+      if (lease.refuse) throw Object.assign(new Error("refused"), { code: lease.refuse });
       lease.lists.push(list);
     },
+    setReadout(readout: unknown) { lease.readout.push(readout); },
     setTrack(id: number, sample: unknown) { lease.tracks.push([id, sample]); },
     attachTrackSource(id: number, source: unknown) {
       lease.attached.set(id, source);
@@ -83,11 +80,38 @@ function rig(lease: ReturnType<typeof fakeLease>, wide?: LiveRig["wide"]) {
   return { deps, published, rosters, last: () => published.at(-1)! };
 }
 
-function record(visitId: number, cameras: ("L" | "R")[]): ExposureRecord {
-  return { id: visitId, visitId, cameras, status: "Ok" } as unknown as ExposureRecord;
+function record(visitId: number, cameras: ("L" | "R")[], status = "Ok"): ExposureRecord {
+  return { id: visitId, visitId, cameras, status, reason: status === "Skipped" ? "deadline" : null,
+    left: null, right: null } as unknown as ExposureRecord;
 }
 
 describe("multi-fovea tour on the motion lease", () => {
+  it("sets each fovea camera's readout once per tour and leaves settle to the planner", async () => {
+    const lease = fakeLease();
+    const session = new RollingSession(rig(lease).deps);
+    await session.start(rigTargets());
+    expect(lease.readout).toEqual([{ L: 1000, R: 1000 }]);
+    expect(lease.lists[0].every(v => v.settleUs === undefined)).toBe(true);
+    await session.stop();
+  });
+
+  it("counts deadline skips and marks a target starved after five rounds in a row", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    const ring = lease.lists[0][1];
+    for (let i = 0; i < 4; i++) lease.emit(record(ring.id!, ["L"], "Skipped"));
+    expect(last().skipped).toBe(4);
+    expect(last().faults.B).toBeUndefined();
+    lease.emit(record(ring.id!, ["L"], "Skipped"));
+    expect(last().faults.B?.fault).toBe("Starved");
+    expect(last().exposures.at(-1)).toMatchObject({ id: "B" });
+    lease.emit(record(ring.id!, ["L"]));
+    expect(last().faults.B).toBeUndefined();
+    await session.stop();
+  });
+
   it("sends the three-target tour, re-sends on edits, and releases the lease on stop", async () => {
     const lease = fakeLease();
     const { deps, last, rosters } = rig(lease);
@@ -125,11 +149,11 @@ describe("multi-fovea tour on the motion lease", () => {
     lease.emit(record(running[0].id!, ["L", "R"]));
 
     lease.refuse = "Unreachable";
-    lease.refuseOnce = true;
     const moved = rigTargets().map(t => t.id === "C" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.02, y: 0 } } } : t);
     session.update(moved);
     expect(lease.lists.at(-1)).toBe(running);
     expect(lease.halts).toBe(0);
+    expect(lease.lists).toHaveLength(1);
     expect(Object.keys(last().faults)).toEqual(["C"]);
     expect(last().phase).toBe("running");
 

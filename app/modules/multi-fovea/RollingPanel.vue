@@ -7,7 +7,7 @@ import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrato
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { refusedTitle } from "@src/components/controller-status";
+import { targetFaultTitle } from "./fault-title";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -369,7 +369,7 @@ async function reseed() {
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :payload="center" :box="marks[i].box" />
               <b class="target-id">#{{ row.number }}<StateGlyph v-if="status.faults[row.id]" state="warning" :size="11"
-                :title="refusedTitle(status.faults[row.id].fault)" /></b>
+                :title="targetFaultTitle(status.faults[row.id])" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_TITLE[targets[i].program.kind]" />

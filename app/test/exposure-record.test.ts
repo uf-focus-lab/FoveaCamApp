@@ -183,6 +183,20 @@ describe("ExposureJoin", () => {
     expect(slips).toEqual([]);
   });
 
+  it("posts skipped visits at once and keeps the frames in step", () => {
+    const { j, slips, of } = join({ L: "left" });
+    const { records, riseNs } = run(8, { cameras: ["L"] });
+    for (const i of [2, 3, 5]) records[i] = { ...records[i]!, status: "Skipped", reason: "deadline", triggerNs: null, left: null };
+    records.forEach(r => j.addRecord(r, 0n));
+    let seq = 10;
+    records.forEach((_, i) => {
+      if (![2, 3, 5].includes(i)) j.addFrame(frame("left", seq++, riseNs(i) + RIG_L(i)), 0n);
+    });
+    expect(of("left")).toEqual([[1, 10], [2, 11], [3, UNMATCHED_SEQUENCE], [4, UNMATCHED_SEQUENCE], [5, 12],
+      [6, UNMATCHED_SEQUENCE], [7, 13], [8, 14]]);
+    expect(slips).toEqual([]);
+  });
+
   it("keeps the frame of a failed exposure that still exposed", () => {
     const { j, slips, of } = join({ L: "left" });
     const { records, riseNs } = run(6, { cameras: ["L"] });

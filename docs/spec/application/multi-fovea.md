@@ -66,7 +66,7 @@ controls. Both 4:3 slots keep their dimensions. An unassigned eye shows
 clear.
 
 The tour monitors strip shows, per target, the visit rate, the longest gap
-between visits and the failed exposures. A health cell shows the planner
+between visits, the failed exposures and the deadline skips. A health cell shows the planner
 profile and underruns; its tooltip lists lanes, lead, planning time, late
 retries, replans and restarts from the motion node's `probe()`.
 
@@ -100,9 +100,9 @@ program changes and inspector values all update the same live target list.
 While the app is submitting an edit, later changes coalesce into the next
 update. A list the planner refuses names the fault on each changed target:
 a warning icon on its row whose tooltip carries the fault, and the tour
-button's tooltip. The session re-sends the last accepted tour, so the
-previous configuration keeps running. The first exposure of a new list
-clears the faults. Use the recorded target ID and revision for attribution.
+button's tooltip. The planner keeps the running tour, so the previous
+configuration keeps running. The first exposure of a new list clears the
+faults. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}
@@ -114,8 +114,9 @@ and vergence. It sends one visit per enabled target with
 aim changes. The planner owns every trajectory, transfer, settle and
 deadline.
 
-- **Object.** A dwell of the target's exposure at its aim. Both eyes share
-  one exposure.
+- **Object.** A dwell at its aim. Linked eyes share one pulse; unlinked, a
+  stereo visit carries `pulseUs: [left, right]` and a right-eye mono visit
+  the right-eye exposure.
 - **Ring.** A ring shape with the profile's period, amplitude, ratio and
   axis. The exposure is the scan window.
 - **Strip.** A line shape across the strip axis, the measured one when the
@@ -123,7 +124,15 @@ deadline.
   most every 250 ms.
 
 Ring and strip phases anchor to the tour's host origin plus the profile's
-phase. Each visit settles for the longest readout of its cameras.
+phase. Their window opens on a code boundary: `codePeriodUs` is the scan
+period and `codeAnchorNs` the phase anchor plus the window start. The
+deadline is one code period (`CODE_DEADLINE_PERIODS`); past it the planner
+skips the visit that round with a `Skipped` record. Five skips in a row mark
+the target **Starved** (a fault on its row and its phase and code-rate
+controls) until it next exposes; a landing phase that repeats every round
+would otherwise be skipped forever. At tour start the session sets each
+fovea camera's readout with `lease.setReadout({L, R})`; `settleUs` is left
+to the planner. The wide camera is not triggered, so `C` is not set.
 
 A fixed target aims at its angles and its vergence distance. A tracked
 target aims at a planner track fed natively: the tracker's `trackOut(key)`
@@ -148,8 +157,7 @@ ordering, reports it tracked.
 starts at the first target and visits the nearest remaining aim next. Off
 keeps list order.
 
-The defaults come from the planner: a ring or strip waits for its phase or
-skips, an object opens when settled, and a host stall brakes and holds.
+An object opens when settled, and a host stall brakes and holds.
 
 ### Camera controls and target gallery
 
@@ -170,7 +178,8 @@ full converted images directly. The gallery has no control over the timing
 of the tour, the camera streams or recording.
 
 Frames route through the shared `ExposureJoin`: each eye's frame pairs with
-the planner's exposure record by order, anchored on the strobe window.
+the planner's exposure record by order, anchored on each eye's strobe
+window. A skipped visit takes no frame.
 Records and images can arrive in either order. The sidebar
 and gallery hold the last matched frame for each enabled target and eye until
 a later exposure arrives. Frames from accepted visits still reach the previews

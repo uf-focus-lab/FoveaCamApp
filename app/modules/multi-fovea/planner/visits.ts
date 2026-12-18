@@ -19,8 +19,6 @@ export type VisitAim =
   | { kind: "track"; trackId: number };
 
 export type VisitContext = {
-  /** Camera spacing between one shutter close and the next trigger, per eye. */
-  readoutUs: Record<Eye, number>;
   /** Host ns the scan phases count from. */
   originNs: bigint;
   aim(target: Target): VisitAim | undefined;
@@ -83,6 +81,18 @@ export function tourOrder<T extends { id: string }>(targets: readonly T[], aims:
   return order;
 }
 
+/** Longest wait for a scan's code boundary, in code periods; past it the
+ *  visit is skipped that round. */
+export const CODE_DEADLINE_PERIODS = 1;
+
+/** Each eye's pulse of an object; one number while they match. */
+function objectPulse(program: Extract<TargetDefinition["program"], { kind: "object" }>, eyes: Eye[]):
+  number | [number, number] {
+  const right = program.rightExposureUs ?? program.exposureUs;
+  if (eyes.length === 1) return eyes[0] === "R" ? right : program.exposureUs;
+  return right === program.exposureUs ? program.exposureUs : [program.exposureUs, right];
+}
+
 /** One visit for a target, or undefined while its aim is unknown. */
 export function targetVisit(target: Target, id: number, ctx: VisitContext): Visit | undefined {
   const aim = ctx.aim(target);
@@ -94,18 +104,23 @@ export function targetVisit(target: Target, id: number, ctx: VisitContext): Visi
     eye: eyes.length === 2 ? "both" : eyes[0],
     target: aim.kind === "track" ? { track: aim.trackId }
       : { angles: { ...aim.angle }, ...(aim.distanceMm !== null && { distanceMm: aim.distanceMm }) },
-    // Each camera needs its readout gap between shutters.
-    settleUs: Math.max(...eyes.map(eye => ctx.readoutUs[eye])),
     dwellUs,
     cameras: eyes as CameraName[],
   };
-  if (shape) {
+  const program = target.program;
+  if (program.kind === "object") {
+    const pulseUs = objectPulse(program, eyes);
+    visit.pulseUs = pulseUs;
+    visit.dwellUs = typeof pulseUs === "number" ? pulseUs : Math.max(...pulseUs);
+  } else {
     visit.shape = shape;
-    if (target.program.kind !== "object") {
-      const { periodUs } = scanWindowUs(scheduledProfile(target.program));
-      const phase = normalizeScanPhase(target.program.profile.scan_phase) / (2 * Math.PI);
-      visit.phaseAnchorNs = ctx.originNs + BigInt(Math.round(phase * periodUs * 1000));
-    }
+    const { periodUs, fromUs } = scanWindowUs(scheduledProfile(program));
+    const phase = normalizeScanPhase(program.profile.scan_phase) / (2 * Math.PI);
+    const anchorNs = ctx.originNs + BigInt(Math.round(phase * periodUs * 1000));
+    visit.phaseAnchorNs = anchorNs;
+    visit.codePeriodUs = periodUs;
+    visit.codeAnchorNs = anchorNs + BigInt(fromUs * 1000);
+    visit.deadlineUs = CODE_DEADLINE_PERIODS * periodUs;
   }
   return visit;
 }

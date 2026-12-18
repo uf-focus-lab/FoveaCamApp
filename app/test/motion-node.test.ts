@@ -438,6 +438,17 @@ describe("MotionNode refusals and records", () => {
     expect(node.lastPlannerFault).toBe("hostStale");
   });
 
+  it("passes camera readouts through, keeps them across a reconnect and clears them with the last lease", async () => {
+    const lease = node.acquire("a");
+    lease.setReadout({ L: 900, R: 1100 });
+    lease.setReadout({ C: 300 });
+    expect(motion().setReadout).toHaveBeenLastCalledWith({ L: 900, R: 1100, C: 300 });
+    node.bindController(makeFakeDevice() as never);
+    expect(motion().setReadout).toHaveBeenLastCalledWith({ L: 900, R: 1100, C: 300 });
+    await lease.release();
+    expect(motion().setReadout).toHaveBeenLastCalledWith({ C: 0, L: 0, R: 0 });
+  });
+
   it("keeps the calibrations it applied by ID", () => {
     const lease = node.acquire("a");
     lease.setCalibration(STEERED);

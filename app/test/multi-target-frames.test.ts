@@ -152,3 +152,17 @@ it("observes the gain of the matched raw frame by exposure and drops a decoder r
   expect(observe).toHaveBeenCalledTimes(1);
   expect(frames.frame("A", "L")).toBeNull();
 });
+
+it("routes frames past skipped visits, which have no frame", () => {
+  const frames = new TargetFrames(new Map(), undefined, vi.fn());
+  const skip = (id: string, exposureId: number) => {
+    const e = exposure(id, exposureId, { L: 0 });
+    return { ...e, record: { ...e.record, status: "Skipped", reason: "deadline", triggerNs: null, releaseNs: null, left: null } };
+  };
+  const after = exposure("A", 4, { L: 140_000 });
+  frames.sync(running([skip("B", 1), skip("B", 2), exposure("B", 3, { L: 65_000 }), after]));
+  frames.receive("L", image(30, 65_000, 5));
+  frames.receive("L", image(31, 140_000, 6));
+  expect(value(frames, "B", "L")).toBe(5);
+  expect(value(frames, "A", "L")).toBe(6);
+});

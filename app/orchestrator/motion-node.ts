@@ -90,6 +90,9 @@ export interface MotionLease {
   /** Steering, geometry, limits and mirror model of the motion thread. Only a
    *  lease that holds both eyes may change it. */
   setCalibration(calibration: Calibration): void;
+  /** Each camera's shortest time from close to next open, kept across
+   *  reconnects until the last lease is released. */
+  setReadout(readoutUs: Partial<Record<CameraName, number>>): void;
   follow(eye: Eye, target: Target): void;
   /** Throws with a PlannerFault `code` when refused from rest; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): ScanResult;
@@ -142,6 +145,7 @@ export class MotionNode {
   private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
   private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
   private calibration: Calibration = IDENTITY_CALIBRATION;
+  private readout: Partial<Record<CameraName, number>> = {};
   private readonly applied = new Map<string, Calibration>();
   /** The last planner fault: its PlannerFault name for a plan fault, else its
    *  kind; null since the controller connected. */
@@ -188,6 +192,7 @@ export class MotionNode {
     });
     motion.setProfile(c.grant.profile === "lifted" ? "lifted" : "baseline");
     motion.setCalibration(this.calibration);
+    motion.setReadout(this.readout);
     this.unsubscribeGrant = c.onGrant(grant =>
       this.motion?.setProfile(grant.profile === "lifted" ? "lifted" : "baseline"));
     this.wiringNode.statsKey = "motion";
@@ -341,6 +346,12 @@ export class MotionNode {
   }
 
   /** @internal */
+  /** @internal */
+  applyReadout(readoutUs: Partial<Record<CameraName, number>>): void {
+    this.readout = { ...this.readout, ...readoutUs };
+    this.motion?.setReadout(this.readout);
+  }
+
   applyCalibration(lease: MotionLeaseImpl, calibration: Calibration): void {
     if (this.eyeOwner.L !== lease || this.eyeOwner.R !== lease)
       throw new Error("Calibration needs both eyes");
@@ -395,6 +406,10 @@ export class MotionNode {
     for (const eye of LANES) if (this.eyeOwner[eye] === lease) this.eyeOwner[eye] = null;
     const i = this.wiring.edges.findIndex(e => e.to === nodeId.controller() && e.port === lease.owner);
     if (i >= 0) this.wiring.edges.splice(i, 1);
+    if (this.leases.size === 0 && Object.keys(this.readout).length) {
+      this.readout = {};
+      this.motion?.setReadout({ C: 0, L: 0, R: 0 });
+    }
     if (this.leases.size === 0 && this.calibration !== IDENTITY_CALIBRATION) {
       this.calibration = IDENTITY_CALIBRATION;
       this.motion?.setCalibration(IDENTITY_CALIBRATION);
@@ -486,6 +501,11 @@ class MotionLeaseImpl implements MotionLease {
   setCalibration(calibration: Calibration): void {
     if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
     this.node.applyCalibration(this, calibration);
+  }
+
+  setReadout(readoutUs: Partial<Record<CameraName, number>>): void {
+    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.node.applyReadout(readoutUs);
   }
 
   follow(eye: Eye, target: Target): void {

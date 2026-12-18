@@ -26,7 +26,7 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { refusedKeys } from "./refusal";
+import { refusedKeys, STARVED } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -36,6 +36,9 @@ const EYES = ["L", "R"] as const;
 const RECENT_EXPOSURES = 24;
 const TRACK_TELEMETRY_MS = 33;
 const HEALTH_MS = 1_000;
+/** Deadline skips in a row that mark a target starved: its landing phase
+ *  keeps missing the code boundary. */
+const STARVED_ROUNDS = 5;
 /** A measured strip axis re-plans the tour once it moves this far. */
 const AXIS_STEP_DEG = 2;
 const AXIS_REPLAN_MS = 250;
@@ -145,7 +148,6 @@ type Sent = { visits: Visit[]; changed: Set<string>; targets: ReadonlyMap<string
 type Plan = {
   lease: MotionLease;
   roster: TargetRoster;
-  readoutUs: Record<Eye, number>;
   originNs: bigint;
   predictor: TargetPredictor;
   tracks?: RollingTracks;
@@ -177,6 +179,8 @@ export class RollingSession {
   private replanTimer?: ReturnType<typeof setTimeout>;
   /** The newest full record per target and eye, for mirror paths. */
   private readonly latest = new Map<string, ExposureRecord>();
+  /** Rounds in a row each target missed its code-boundary deadline. */
+  private readonly skipStreaks = new Map<string, number>();
 
   constructor(private readonly deps: LiveRig) {
     this.publish({ available: true });
@@ -497,7 +501,7 @@ export class RollingSession {
     const aims = new Map(enabled.map(t => [t.id, t.location.kind === "fixed" ? t.location.angle
       : plan.predictor.snapshot(t)?.center ?? undefined]));
     const ctx: VisitContext = {
-      readoutUs: plan.readoutUs, originNs: plan.originNs,
+      originNs: plan.originNs,
       aim: target => this.aimOf(target),
       stripAxisDeg: target => this.stripAxisDeg(target),
     };
@@ -530,7 +534,6 @@ export class RollingSession {
       else plan.lease.halt();
     } catch (error) {
       this.refused(changed, refusalName(error), new Map(enabled.map(t => [t.id, t])));
-      this.resendRunning(plan);
       return;
     }
     for (const [id, binding] of bindings) this.bindings.set(id, binding);
@@ -546,15 +549,6 @@ export class RollingSession {
       this.accepted = sent;
       this.pending = undefined;
     }
-  }
-
-  /** A refused list may have cleared the planner's tour; the last list it
-   *  took goes back. */
-  private resendRunning(plan: Plan) {
-    const running = this.pending ?? this.accepted;
-    if (!running?.visits.length) return;
-    try { plan.lease.visits(running.visits, { repeat: true }); }
-    catch (error) { this.publish({ fault: refusalName(error) }); }
   }
 
   private refused(changed: Set<string>, name: string, sent: ReadonlyMap<string, Target>) {
@@ -608,12 +602,20 @@ export class RollingSession {
     const target = plan.roster.get(binding.id);
     const eyes = record.cameras.filter((c): c is Eye => c === "L" || c === "R");
     const ok = record.status === "Ok";
+    const skipped = record.status === "Skipped";
+    const streak = skipped ? (this.skipStreaks.get(binding.id) ?? 0) + 1 : ok ? 0 : this.skipStreaks.get(binding.id) ?? 0;
+    this.skipStreaks.set(binding.id, streak);
+    if (streak >= STARVED_ROUNDS) faults = { ...faults, [binding.id]: STARVED };
+    else if (ok && faults[binding.id]?.fault === STARVED.fault) {
+      faults = { ...faults };
+      delete faults[binding.id];
+    }
     const update: Partial<RollingTelemetry> = {
-      visits: this.state.visits + 1, skipped: this.state.skipped + (ok ? 0 : 1), faults, fault,
+      visits: this.state.visits + 1, skipped: this.state.skipped + (skipped ? 1 : 0), faults, fault,
       targetId: binding.id,
     };
     if (target && target.revision === binding.revision) {
-      for (const eye of eyes) this.latest.set(eye + target.id, record);
+      for (const eye of eyes) if (eyeRecord(record, eye)) this.latest.set(eye + target.id, record);
       const exposure: TargetExposure = {
         id: target.id, revision: target.revision, record: summary(record), eyes, paired: eyes.length === 2,
         ...(binding.steered && { steered: true }),
@@ -718,10 +720,8 @@ export class RollingSession {
       const predictor = new TargetPredictor();
       const vergence = new RollingVergence(deps.baselineMm, deps.stereoProjection, deps.wide?.field);
       vergence.sync(roster);
-      const plan: Plan = {
-        lease, roster, predictor, vergence, gains, originNs: hostNowNs(),
-        readoutUs: { L: L.budget.readoutUs + L.budget.guardUs, R: R.budget.readoutUs + R.budget.guardUs },
-      };
+      lease.setReadout({ L: L.budget.readoutUs + L.budget.guardUs, R: R.budget.readoutUs + R.budget.guardUs });
+      const plan: Plan = { lease, roster, predictor, vergence, gains, originNs: hostNowNs() };
       plan.tracks = deps.wide && new RollingTracks(deps.wide, roster, predictor,
         (t, source) => this.attachTrack(lease, t, source), t => this.feedParams(t), (t, e) => this.trackObserved(t, e));
       this.plan = plan;
@@ -764,6 +764,7 @@ export class RollingSession {
       this.bindings.clear();
       this.trackIds.clear();
       this.latest.clear();
+      this.skipStreaks.clear();
       this.accepted = this.pending = undefined;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],

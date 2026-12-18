@@ -61,7 +61,7 @@ export function eyeExposures(
     out.push({
       eye: lane,
       anchorNs: eye?.riseNs ?? record.triggerNs,
-      pulseNs: BigInt(Math.round(record.pulseUs * 1000)),
+      pulseNs: BigInt(Math.round((eye?.pulseUs ?? record.pulseUs) * 1000)),
       exposureId: record.id,
       stream: STREAM_OF[lane],
       targetId: targetOf(record),
@@ -272,9 +272,11 @@ export class ExposureJoin {
     return [...this.laneOf.keys()];
   }
 
+  /** A skipped visit never triggered, so it takes no frame. */
   addRecord(record: ExposureRecord, nowNs: bigint): void {
+    const skipped = record.status === "Skipped";
     for (const exposure of eyeExposures(record, this.opts.targetOf)) {
-      if (this.opts.streams[exposure.eye] === undefined) this.post(exposure, null);
+      if (skipped || this.opts.streams[exposure.eye] === undefined) this.post(exposure, null);
       else this.eyes.get(exposure.eye)!.addExposure(exposure, nowNs);
     }
   }

@@ -12,7 +12,7 @@ import { MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
 import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS as limits } from "./planner/defaults";
 import { scheduledProfile } from "./planner/scan";
 import { aimRange } from "./rolling-view";
-import { refusedTitle } from "@src/components/controller-status";
+import { targetFaultTitle } from "./fault-title";
 import type { RefusalKey, TargetRefusal } from "./planner/refusal";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
@@ -21,7 +21,7 @@ const target = defineModel<TargetDefinition>({ required: true });
 const props = defineProps<{
   baseHz?: number; rolling?: boolean; field?: RollingField | null; canTrack?: boolean; refusal?: TargetRefusal | null;
 }>();
-const refusedFor = (key: RefusalKey) => props.refusal?.keys.includes(key) ? refusedTitle(props.refusal.fault) : null;
+const refusedFor = (key: RefusalKey) => props.refusal?.keys.includes(key) ? targetFaultTitle(props.refusal) : null;
 function refused(key: RefusalKey) {
   const title = refusedFor(key);
   return title ? { class: "ui-refused", title, "aria-invalid": true } : {};
