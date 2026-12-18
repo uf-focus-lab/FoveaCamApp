@@ -22,8 +22,10 @@ constexpr uint32_t TRIGGER_SPIN_MARGIN_US = 5;
 // next tick.
 void tick();
 // Handles one decoded packet.
-void receive(Protocol::RawPacket &&packet);
+void receive(const Protocol::RawPacket &packet);
 // STATE, optionally resetting the loop and tick maxima it reports.
 Packet::State state(bool resetCounters);
+// Replies and pushes dropped since boot for want of transmit room.
+uint32_t txDropped();
 
 } // namespace Firmware

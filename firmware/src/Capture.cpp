@@ -255,6 +255,11 @@ FLASHMEM Outcome enqueue(const Packet::TriggersHeader &header,
   const uint32_t first = header.first_id;
   const uint32_t next = queueNext, tail = queueTail;
   if (first > tail) return REFUSE(Gap, "first_id is beyond tail_id");
+  if (header.count == 0) {
+    Irq::Guard masked;
+    queueTail = first > queueNext ? first : queueNext;
+    return nullptr;
+  }
   if (first < next) return REFUSE(Late, "Trigger already fired");
   if (first + header.count - next > QUEUE)
     return REFUSE(Full, "Trigger queue is full");

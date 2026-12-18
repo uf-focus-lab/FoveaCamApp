@@ -8,11 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <utility>
+#include <string>
 
-#include <vector>
-
-#include <Buffer/Buffer.h>
+#include <crash.h>
 
 namespace Protocol {
 
@@ -54,8 +52,6 @@ typedef enum Property : uint8_t {
   FOVEA_PROTOCOL_PROPERTIES(FOVEA_PROTOCOL_PROPERTY_ENUM)
 #undef FOVEA_PROTOCOL_PROPERTY_ENUM
 } Property;
-
-using Vector = std::vector<uint8_t>;
 
 inline constexpr uint8_t header(Method method, Property property) {
   return static_cast<uint8_t>(method) | static_cast<uint8_t>(property);
@@ -125,114 +121,100 @@ enum class Status : uint8_t {
 
 void reject(const Sequence &seq, Property p, Status code, const char *reason);
 
+// Largest decoded packet: header and payload.
+constexpr size_t MAX_PACKET = 254;
+
 /**
- * @brief Layout (size = n):
+ * One decoded packet in a fixed buffer, never on the heap.
  *   [ 0 ] - Checksum
  *   [ 1 ] - Header
  *   [2-3] - Sequence Number (uint16_t) Little Endian
  *   [4-n] - Variable Payload
  */
-class RawPacket : public Vector {
+class RawPacket {
 public:
-  inline RawPacket(Vector &&rx) : Vector(std::move(rx)) {}
-  inline RawPacket(Method method, Property property, uint16_t sequence)
-      : Vector({0, Protocol::header(method, property), u8(sequence, 0),
-                u8(sequence, 8)}) {}
-  /**
-   * @brief Get the header of the packet.
-   *
-   * @return const Header&
-   */
-  inline const Header &header() const {
-    return *reinterpret_cast<const Header *>(&at(0));
+  static constexpr size_t CAPACITY = MAX_PACKET;
+
+  // A frame longer than CAPACITY yields an empty, invalid packet.
+  RawPacket(const uint8_t *frame, size_t size)
+      : size_(size <= CAPACITY ? size : 0) {
+    if (size_) std::memcpy(bytes_, frame, size_);
   }
-  inline Header &header() { return *reinterpret_cast<Header *>(&at(0)); }
-  /**
-   * @brief Validate the packet's checksum.
-   *
-   * @return uint8_t The header if valid, 0 otherwise.
-   */
-  inline uint8_t validate() const {
-    if (size() < sizeof(Header)) return INVALID; // NOP:NONE
+  RawPacket(Method method, Property property, uint16_t sequence)
+      : size_(sizeof(Header)) {
+    bytes_[0] = 0;
+    bytes_[1] = Protocol::header(method, property);
+    bytes_[2] = u8(sequence, 0);
+    bytes_[3] = u8(sequence, 8);
+  }
+
+  size_t size() const { return size_; }
+  const uint8_t *bytes() const { return bytes_; }
+  uint8_t *bytes() { return bytes_; }
+  // False, and unchanged, past CAPACITY.
+  bool resize(size_t size) {
+    if (size > CAPACITY) return false;
+    if (size > size_) std::memset(bytes_ + size_, 0, size - size_);
+    size_ = size;
+    return true;
+  }
+
+  const Header &header() const {
+    return *reinterpret_cast<const Header *>(bytes_);
+  }
+  Header &header() { return *reinterpret_cast<Header *>(bytes_); }
+  // The header byte when the checksum holds, INVALID otherwise.
+  uint8_t validate() const {
+    if (size_ < sizeof(Header)) return INVALID;
     uint8_t sum = 0;
-    for (const auto &byte : *this) sum ^= byte;
+    for (size_t i = 0; i < size_; i++) sum ^= bytes_[i];
     return sum == 0 ? header().header : INVALID;
   }
-  /**
-   * @brief Finalize the packet by computing the checksum.
-   */
-  inline Vector &finalize() {
-    if (size() < sizeof(Header))
+  // Sets the checksum so the packet XORs to zero.
+  RawPacket &finalize() {
+    if (size_ < sizeof(Header))
       CRASH(runtime_error, "Protocol::RawPacket::finalize: Packet too short");
-    for (auto &byte : *this) header().checksum ^= byte;
+    uint8_t sum = 0;
+    for (size_t i = 1; i < size_; i++) sum ^= bytes_[i];
+    bytes_[0] = sum;
     return *this;
   }
-  /**
-   * @brief Copy data to packet payload.
-   *
-   * @param data
-   * @param len
-   */
-  void setData(const void *data, size_t len) {
-    resize(sizeof(Header) + len);
-    if (len != 0) std::memcpy(this->data(), data, len);
+  // False, and the payload empty, past the capacity.
+  bool setData(const void *data, size_t len) {
+    if (!resize(sizeof(Header) + len)) {
+      size_ = sizeof(Header);
+      return false;
+    }
+    if (len != 0) std::memcpy(bytes_ + sizeof(Header), data, len);
+    return true;
   }
-  /**
-   * @brief Copy data to packet payload.
-   *
-   * @param data
-   * @param len
-   */
-  template <typename T> void setData(Buffer<T> buffer) {
-    setData(buffer.data, buffer.size * sizeof(T));
+  template <typename T> bool setPayload(const T &value) {
+    return setData(&value, sizeof(T));
   }
-  /**
-   * @brief Set the payload to one packed struct.
-   */
-  template <typename T> void setPayload(const T &value) {
-    setData(&value, sizeof(T));
-  }
-  /**
-   * @brief Copy the payload into one packed struct.
-   *
-   * @return false unless the payload is exactly sizeof(T) bytes.
-   */
+  // False unless the payload is exactly sizeof(T) bytes.
   template <typename T> bool payload(T &out) const {
     if (dataSize() != sizeof(T)) return false;
     std::memcpy(&out, data(), sizeof(T));
     return true;
   }
-  /**
-   * @brief Get pointer to payload data.
-   * @return uint8_t*
-   */
-  uint8_t *data() {
-    if (size() < sizeof(Header)) return nullptr;
-    return Vector::data() + sizeof(Header);
-  }
-  /**
-   * @brief Get pointer to payload data.
-   * @return uint8_t*
-   */
-  const uint8_t *data() const {
-    if (size() < sizeof(Header)) return nullptr;
-    return Vector::data() + sizeof(Header);
-  }
-  /**
-   * @brief Get pointer to payload data.
-   *
-   * @return size_t
-   */
+  uint8_t *data() { return bytes_ + sizeof(Header); }
+  const uint8_t *data() const { return bytes_ + sizeof(Header); }
   size_t dataSize() const {
-    if (size() < sizeof(Header)) return 0;
-    return size() - sizeof(Header);
+    return size_ < sizeof(Header) ? 0 : size_ - sizeof(Header);
   }
+
+private:
+  uint8_t bytes_[CAPACITY];
+  size_t size_;
 };
 
-// MCU side (firmware/src/Protocol.cpp). send() drops responses to silent
-// requests; push() always transmits.
+// MCU side (firmware/src/Protocol.cpp). Neither waits: a packet the link
+// has no room for is dropped and counted. send() also drops responses to
+// silent requests; push() transmits any packet. room() tells whether a
+// packet with `payload` bytes would be transmitted now.
 void send(RawPacket &packet);
-void push(RawPacket &packet);
+bool push(RawPacket &packet);
+bool room(size_t payload);
 
 template <Property P> class Packet {
 public:
@@ -269,11 +251,11 @@ public:
   static bool validate(const RawPacket &packet) {
     return packet.dataSize() == sizeof(Payload);
   }
+  // Call after validate().
   static Payload inflate(const RawPacket &packet) {
-    if (packet.dataSize() != sizeof(Payload))
-      CRASH(runtime_error, "Protocol::inflate: payload size mismatch");
-    Payload payload;
-    std::memcpy(&payload, packet.data(), sizeof(payload));
+    Payload payload{};
+    if (packet.dataSize() == sizeof(Payload))
+      std::memcpy(&payload, packet.data(), sizeof(payload));
     return payload;
   }
   static void deflate(const Payload &data, RawPacket &packet) {
@@ -288,20 +270,20 @@ public:
   PACKED(NAME)                                                                 \
       : public Protocol::FixedSizePacket<NAME, Protocol::Property::PROP>
 
+// Text payload; longer text is cut at the packet capacity.
 template <Protocol::Property P>
 class StringPacket : public Protocol::Packet<P> {
 public:
   using Prototype = StringPacket<P>;
-  using Inflated = const std::string;
+  static constexpr size_t MAX_TEXT = MAX_PACKET - sizeof(Header);
   static constexpr bool validate(const Protocol::RawPacket &) { return true; }
-  static const Inflated inflate(Protocol::RawPacket &packet) {
+  static std::string inflate(const Protocol::RawPacket &packet) {
     return {reinterpret_cast<const char *>(packet.data()), packet.dataSize()};
   }
-  static void deflate(const std::string &data, Protocol::RawPacket &packet) {
-    packet.setData(reinterpret_cast<const uint8_t *>(data.data()), data.size());
+  static void deflate(const char *text, size_t size,
+                      Protocol::RawPacket &packet) {
+    packet.setData(text, size < MAX_TEXT ? size : MAX_TEXT);
   }
-  static void GET(const Sequence &seq);
-  static void SET(const Sequence &seq, Inflated);
 };
 
 // SET with no payload.
@@ -314,12 +296,14 @@ public:
   static void SET(const Sequence &seq);
 };
 
-// A fixed header whose `count` field (1..MaxItems) gives the number of
-// fixed-size items that follow it.
-template <typename Head, typename Item, Property P, size_t MaxItems>
+// A fixed header whose `count` field (MinItems..MaxItems) gives the number
+// of fixed-size items that follow it.
+template <typename Head, typename Item, Property P, size_t MaxItems,
+          size_t MinItems = 1>
 class ArrayPacket : public Packet<P> {
 public:
-  using Prototype = ArrayPacket<Head, Item, P, MaxItems>;
+  using Prototype = ArrayPacket<Head, Item, P, MaxItems, MinItems>;
+  static constexpr size_t MIN_ITEMS = MinItems;
   static constexpr size_t MAX_ITEMS = MaxItems;
   static constexpr size_t size(size_t count) {
     return sizeof(Head) + count * sizeof(Item);
@@ -338,7 +322,7 @@ public:
     if (packet.dataSize() < sizeof(Head)) return false;
     Head head;
     std::memcpy(&head, packet.data(), sizeof(Head));
-    return head.count >= 1 && head.count <= MaxItems &&
+    return head.count >= MinItems && head.count <= MaxItems &&
            packet.dataSize() == size(head.count);
   }
   static View inflate(const RawPacket &packet) {
@@ -347,11 +331,15 @@ public:
     view.items = packet.data() + sizeof(Head);
     return view;
   }
-  static void deflate(const Head &head, const Item *items, RawPacket &packet) {
-    packet.resize(sizeof(Header) + size(head.count));
+  static bool deflate(const Head &head, const Item *items, RawPacket &packet) {
+    if (head.count > MaxItems ||
+        !packet.resize(sizeof(Header) + size(head.count)))
+      return false;
     std::memcpy(packet.data(), &head, sizeof(Head));
-    std::memcpy(packet.data() + sizeof(Head), items,
-                head.count * sizeof(Item));
+    if (head.count)
+      std::memcpy(packet.data() + sizeof(Head), items,
+                  head.count * sizeof(Item));
+    return true;
   }
   static void SET(const Sequence &seq, Inflated);
 };

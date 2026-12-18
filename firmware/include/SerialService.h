@@ -9,7 +9,8 @@
 #include <cstdint>
 
 // One bounded receive pass of the main loop. The decoder keeps a partial
-// frame across passes, so the bound never drops bytes.
+// frame across passes, so the bound never drops bytes. The handler gets each
+// decoded frame as (bytes, size), valid only during the call.
 namespace SerialService {
 
 constexpr size_t BYTES_PER_PASS = 512;
@@ -26,9 +27,8 @@ Work receive(Port &port, Decoder &decoder, Handler handle) {
          port.available() > 0) {
     const int byte = port.read();
     ++work.bytes;
-    // After malformed input the decoder reports an empty frame; skip it.
-    if (byte >= 0 && decoder.recv(uint8_t(byte)) && decoder.len() > 0) {
-      handle(decoder.get());
+    if (byte >= 0 && decoder.recv(uint8_t(byte))) {
+      handle(decoder.data(), decoder.len());
       ++work.packets;
     }
   }

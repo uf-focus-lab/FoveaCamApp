@@ -64,8 +64,11 @@ extern std::vector<PinEdge> pins;
 
 void boot(uint64_t startUs = 1000);
 uint64_t now();
+// One loop() pass, then passNs of simulated time, then the host reads.
 void pass();
 void run(uint64_t us);
+// While false the host neither reads nor leaves the firmware transmit room.
+void hostReading(bool on);
 
 // Wire. Sequence numbers are assigned in order and never 0.
 uint16_t send(Protocol::Method method, Protocol::Property property,
@@ -80,6 +83,8 @@ uint16_t get(Protocol::Property property);
 RawPacket await(uint16_t seq, uint64_t maxUs = 50'000);
 // ACK -> Ok, REJ -> its status byte.
 Status status(const RawPacket &reply);
+// Drops every received packet not yet taken; returns how many.
+size_t discard();
 template <typename T> T as(const RawPacket &packet) {
   T out{};
   CHECK(packet.dataSize() == sizeof(T));
@@ -90,6 +95,7 @@ template <typename T> T as(const RawPacket &packet) {
 std::vector<Received> pushes(Protocol::Property property);
 
 Packet::State state();
+// Waits out the ENABLE rate limit when it refuses.
 Packet::EnableReply enable(bool on, Packet::Profile profile =
                                         Packet::Profile::Baseline);
 

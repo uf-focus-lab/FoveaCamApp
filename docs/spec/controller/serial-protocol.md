@@ -101,11 +101,14 @@ GET requests carry an empty payload, except STORE.
 | Segments per packet | 1–16 |
 | Minimum splice lead | 200 µs |
 | Trigger capacity | 256 |
-| Triggers per packet | 1–15 |
+| Triggers per packet | 0–15 (0 truncates) |
 | Trigger tolerance | 100 µs |
 | Strobe margin | 5,000 µs |
 | Baseline filter | 120 Hz, FCLK = 60 × filter |
 | ENABLE, BIAS, store commit, BIND | At most every 500, 100, 100, 100 ms |
+| Watchdog | 2 s; store ignored after 3 consecutive resets |
+| Store | 16 records of at most 512 bytes |
+| LOG | Bursts of 16, 200 lines/s |
 
 ## State and power
 
@@ -154,17 +157,25 @@ rail. Safe mode refuses enabling with SafeMode.
 | NotRequested | 1 | Baseline |
 | NoMirrorRecord | 2 | Baseline: a valid Mirror record is missing for L or R |
 | NoBind | 3 | Baseline: no BIND in this connection |
-| BindMismatch | 4 | Baseline: a BIND role did not match |
+| BindMismatch | 4 | Baseline: a BIND role did not match, or no Binding record |
 | StoreIgnored | 5 | Baseline: store ignored after watchdog resets |
 | Unsupported | 6 | Baseline: the firmware has no lifted profile |
 
-The lifted profile is granted only with valid Mirror records for both mirrors
-and a BIND in this connection that matched all three roles. A disarm returns
-the filter clock to 120 Hz before the next enable.
+The lifted profile needs, checked in this order: the store not ignored; a BIND
+in this connection against the current Binding record; all three roles
+matched; and plausible Mirror records for L and R whose IDs the Binding record
+names. The first failed check is the grant. A Binding record changed after
+the BIND (by COMMIT or reassignment) needs a new BIND. This firmware has no
+lifted profile: when every check passes the grant is Unsupported. A disarm
+returns the filter clock to 120 Hz before the next enable.
+
+ENABLE on is refused with Throttled within 500 ms of the previous accepted
+enable or of the end of the previous disarm. ENABLE off is never throttled.
 
 ### Lease and disarm
 
-An acknowledged request renews a 3 s lease. Expiry disarms. Disarm brakes
+An acknowledged request renews a 3 s lease. Refused, silent and malformed
+requests do not. Expiry disarms. Disarm brakes
 both lanes to rest, then drops the trigger lines and the driver rail, parks
 the DACs at bias and stops the filter clock. Lease expiry and ENABLE off use
 this order. A crash drops the rail immediately. Queued segments and triggers
@@ -173,7 +184,8 @@ pushes STATE.
 
 ### BIAS and LOG_LEVEL
 
-`Bias` is a `u16` DAC code, accepted only while disabled. `LogLevel` is one
+`Bias` is a `u16` DAC code, accepted only while disabled, at most every 100 ms
+(Throttled). `LogLevel` is one
 byte: 0 off, 1 error, 2 warn, 3 info, 4 verbose.
 
 ## Motion
@@ -233,12 +245,15 @@ when it was not moving.
 ### TRIGGERS
 
 ```
-header   u8 count (1..15), u32 first_id                               // 5 bytes
+header   u8 count (0..15), u32 first_id                               // 5 bytes
 trigger  u64 t_open, u32 pulse_us, u8 cameras                          // 13 bytes
 ```
 
 - `first_id` drops every queued trigger with that ID or higher, then appends.
-  IDs are consecutive. `first_id` may not exceed `tail_id`.
+  IDs are consecutive. `first_id` may not exceed `tail_id` (Gap).
+- Count 0 only truncates: the queue keeps the triggers below `first_id` and
+  those already fired. `tail_id` becomes `first_id`, or one past the last
+  fired trigger when that is higher.
 - Open times strictly increase, across the kept queue and the packet; a
   violation is refused with Malformed. A pulse is nonzero and the mask
   nonempty.
@@ -296,6 +311,7 @@ describe the first.
 | Guard | 5 | Guard intervention in the lifted profile |
 | StoreRecord | 6 | Manifest index of a skipped record |
 | TxDropped | 7 | Dropped packets |
+| LogDropped | 8 | 0; `count` is the LOG lines dropped by the LOG budget |
 
 ## Calibration records {#calibration-records}
 
@@ -316,11 +332,20 @@ header   u16 kind, u8 schema, u8 subject, u16 length, u8 id[16],
 
 | Kind | Value | Subject | Payload | Bytes |
 | --- | ---: | --- | --- | ---: |
-| Mirror | 1 | L, R | Per axis x, y: resonance Hz, Q, gain rad/V, tilt limit rad, each value, min, max. Then filter Hz, voltage limit, slew V/ms, lag µs | 112 |
+| Mirror | 1 | L, R | Per axis x, y (52 bytes each): resonance Hz, Q, gain rad/V, delay µs, each value, min, max; tilt limit rad. Then the filter (12 bytes), voltage limit, slew V/ms | 124 |
 | Steering | 2 | L, R | Angle-to-volts and volts-to-angle bivariate cubics (10 terms per output), drift x and y, magnification, angle-to-homography quadratics (6 terms per element of a row-major 3×3) | 388 |
 | Camera | 3 | L, R, C | Width, height, fx, fy, cx, cy, k1, k2, p1, p2, k3 | 44 |
 | Rig | 4 | rig | Baseline mm, zoom override, settle µs, delay compensation ms, trigger delay µs, response delay µs, ring lead µs | 28 |
 | Binding | 5 | rig | Serials u32 for L, R, C; revision u32; reassigned u8 (bit per role); 3 reserved; 8 record IDs | 148 |
+
+Mirror filter: `model` u8 (0 none, 1 fifth-order Bessel), reserved u8,
+`measured_hz` u16 (the setting the axis fit was measured at), `profile_hz`
+u16 per profile (baseline, lifted), `corner_per_setting` f32 (the Bessel −3 dB
+corner per Hz of setting). Settings are in Hz with FCLK = 60 × setting. The
+lifted profile uses a Mirror record only when every value is finite, every
+min ≤ value ≤ max, resonance, Q and gain are positive, delay is not negative,
+tilt limit, voltage limit and slew are positive, the model is known and a
+Bessel corner is positive.
 
 Cubic term order: x³, x²y, xy², y³, x², xy, y², x, y, 1. Quadratic term
 order: x², xy, y², x, y, 1. Binding record slots, in order: Mirror L, Mirror
@@ -348,10 +373,47 @@ Byte 0 of every STORE payload is the operation.
 - WRITE stages bytes in RAM. COMMIT validates the first `length` staged bytes
   as one record and stores it, replacing the record with the same kind and
   subject.
-- RELOAD re-reads the store and clears `store_ignored`.
+- RELOAD re-reads the store, clears `store_ignored` and the watchdog count.
 - `StoreAck`: `op` u8, `revision` u32, `digest` u32.
-- COMMIT, DELETE and FORMAT require disabled drivers. FORMAT works in safe
-  mode.
+- COMMIT, DELETE and FORMAT need the drivers disabled and settled with no
+  trigger pending (Busy), and come at most every 100 ms (Throttled). In safe
+  mode only reads, FORMAT and RELOAD are served; WRITE, COMMIT and DELETE answer
+  SafeMode.
+- COMMIT refuses a record that fails its CRC or bounds (Storage), one over
+  512 bytes (Range), a 17th live record (Full) and any write while the store
+  is ignored or unreadable (Storage). DELETE of an unknown ID answers Unknown.
+- The revision rises with every COMMIT, DELETE and FORMAT and survives
+  reboots. `digest` is CRC-32 over the manifest entries in order. Both read 0
+  while the store is ignored.
+
+#### Storage
+
+The store is a log of entries in one of two banks. A bank starts with a
+16-byte header (`magic` "FCS1", `generation`, `revision`, CRC-32). Each entry
+is a 12-byte head (state, type, length, revision, CRC-32 over type, length,
+revision and the body) and a body: a record, or a 16-byte ID that deletes one.
+A commit appends an entry and writes its state byte last, so a power cut
+leaves either the whole entry or one that reads as never written. When an
+entry does not fit, or the log is damaged, the controller compacts: it erases
+the other bank, copies the live records and writes that bank's header last;
+the bank with the newest valid generation is read at boot. FORMAT writes an
+empty bank the same way. Damaged entries and records are skipped, listed with
+their status and pushed as StoreRecord faults.
+
+The serial link is up before the store is read, and a damaged or unreadable
+store never stops the boot.
+
+The default backend is the last 32 KiB below the EEPROM emulation in program
+flash: bank 0 at 0x601E8000–0x601EBFFF, bank 1 at 0x601EC000–0x601EFFFF
+(eight 4 KiB sectors). The store refuses to run when the program image
+reaches 0x601E8000. A build with `FOVEA_STORE_EEPROM` uses the EEPROM
+emulation instead: two banks of 540 bytes, room for both Mirror records and
+the Binding record only.
+
+The bootloader erases only the sectors a new program image needs, so the
+store should survive an upload. Rig check, drivers off: note `revision`,
+`digest` and `total` from STORE LIST (commit any record first if the store is
+empty), upload firmware, and compare a fresh LIST; all three must match.
 
 ### BIND
 
@@ -362,13 +424,36 @@ u8. `BindReply`, 8 bytes: one result per role (0 match, 1 mismatch, 2 absent),
 Without `reassign` the controller compares the serials with its Binding
 record. With `reassign`, while disabled, it writes the new serial for `role`
 into the Binding record, raises the revision and sets that role's reassigned
-bit. Record IDs do not change.
+bit. Record IDs do not change. Reassignment answers Unknown without a Binding
+record and Range for a zero serial.
+
+Every BIND comes at most every 100 ms (Throttled). Reassignment also needs the
+drivers disabled and settled (Busy). A matching BIND lasts until the host
+closes the port.
+
+## Watchdog and safe mode
+
+A 2 s hardware watchdog is fed by the main loop. After a watchdog reset the
+controller boots disabled with disarm `watchdog` and counts consecutive
+watchdog resets in `watchdog_resets`; any other reset clears the count. From
+the third consecutive reset the controller ignores the store and the lifted
+profile (`store_ignored`) until STORE RELOAD.
+
+A crash drops the driver rail at once, logs and restarts into safe mode
+(disarm `crash`). Safe mode serves VERSION, STATE, LOG_LEVEL, STORE reads,
+FORMAT and RELOAD, and ENABLE off; everything else answers SafeMode. Closing
+the port restarts out of safe mode.
+
+The USB reboot request of the bootloader (a 134 baud line setting) is handled
+by the USB stack, never by this protocol, and works in every mode.
 
 ## Throughput {#pipelining}
 
 Motion runs from the tick, so serial traffic never delays a DAC update.
 Receive work per loop pass is bounded in bytes and packets. Every queue has a
 fixed capacity and answers Full. Transmit never blocks: when the host stops
-reading, replies and pushes are dropped and counted in `tx_dropped`. LOG and
-FAULT pushes are rate-limited. Only a valid acknowledged request renews the
+reading, replies and pushes are dropped and counted in `tx_dropped` (and
+pushed as TxDropped). LOG lines beyond the LOG budget are dropped and counted
+by LogDropped faults; FAULT pushes coalesce repeats. A frame over 254 bytes or
+malformed is discarded without a reply. Only a valid acknowledged request renews the
 lease.

@@ -96,6 +96,7 @@ void dispatch() {
     if (!runnable(at, priority, timer, edge)) return;
     const unsigned saved = running;
     running = priority;
+    Sim::Firmware firmware;
     if (timer >= 0) {
       Timer &t = timers[timer];
       t.dueNs += t.periodNs;
@@ -140,6 +141,7 @@ void Sim::advanceNs(uint64_t ns) {
     clockNs = nextEvent(target);
     dispatch();
   }
+  Sim::checkWatchdog();
 }
 
 void Sim::advanceTo(uint64_t us) {
@@ -168,7 +170,10 @@ void noInterrupts() { masked++; }
 void interrupts() {
   if (masked > 0) masked--;
   if (masked > 0) return;
-  if (Sim::onIrqRestore) Sim::onIrqRestore();
+  if (Sim::onIrqRestore) {
+    Sim::Untracked untracked;
+    Sim::onIrqRestore();
+  }
   dispatch();
 }
 
@@ -201,6 +206,7 @@ void IntervalTimer::priority(uint8_t n) {
 
 namespace {
 void pinChanged(unsigned pin, uint8_t level) {
+  Sim::Untracked untracked;
   if (Sim::onPinWrite) Sim::onPinWrite(pin, level);
 }
 } // namespace
@@ -257,6 +263,8 @@ void attachInterrupt(unsigned pin, void (*isr)(), int mode) {
 int Sim::serialFd = -1;
 uint32_t Sim::serialByteNs = 0;
 bool Sim::serialRxOpen = true;
+bool Sim::serialTxOpen = true;
+bool Sim::serialDtr = true;
 
 HostSerial Serial;
 
@@ -281,9 +289,16 @@ int HostSerial::read() {
   return rxBuf[rxHead++];
 }
 
+// A stream socket or pty that polls writable takes at least its low-water
+// mark (2 KiB on macOS and Linux) without a short write.
+int HostSerial::availableForWrite() {
+  if (!Sim::serialTxOpen) return 0;
+  pollfd p{Sim::serialFd, POLLOUT, 0};
+  return ::poll(&p, 1, 0) == 1 && (p.revents & POLLOUT) ? 2048 : 0;
+}
+
 size_t HostSerial::write(const uint8_t *data, size_t len) {
   size_t off = 0;
-  int stalls = 0;
   while (off < len) {
     const ssize_t n = ::write(Sim::serialFd, data + off, len - off);
     if (n > 0) {
@@ -292,26 +307,12 @@ size_t HostSerial::write(const uint8_t *data, size_t len) {
     }
     if (n < 0 && errno == EINTR)
       continue;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      // Peer not draining. Bounded wait, then drop the remainder: the sim
-      // must never wedge on an absent host.
-      if (++stalls > 20)
-        break;
-      pollfd p{Sim::serialFd, POLLOUT, 0};
-      ::poll(&p, 1, 50);
-      continue;
-    }
-    break; // EIO etc. — peer gone
+    break;
   }
   return off;
 }
 
-size_t HostSerial::println(const char *s) {
-  Sim::emit("serial-println %s", s);
-  const size_t n = write(reinterpret_cast<const uint8_t *>(s), strlen(s));
-  const uint8_t crlf[2] = {'\r', '\n'};
-  return n + write(crlf, 2);
-}
+bool HostSerial::dtr() { return Sim::serialDtr; }
 
 // --- Fast-GPIO port model + MEMS bus decoder --------------------------------------
 
@@ -375,6 +376,7 @@ void emitDacWord(uint8_t csMask, uint32_t word) {
   const uint8_t bytes[3] = {static_cast<uint8_t>(word >> 16),
                             static_cast<uint8_t>(word >> 8),
                             static_cast<uint8_t>(word)};
+  Sim::Untracked untracked;
   if (Sim::onDacWord) Sim::onDacWord(csMask, bytes, sizeof(bytes));
 }
 

@@ -160,7 +160,8 @@ struct Wire {
   uint16_t next() { return ++seq == 0 ? ++seq : seq; }
 
   void send(Protocol::RawPacket &&packet) {
-    CHECK(tx.encode(packet.finalize()), "COBS encode");
+    packet.finalize();
+    CHECK(tx.encode(packet.bytes(), packet.size()), "COBS encode");
     size_t off = 0;
     while (off < tx.size()) {
       const ssize_t n = ::write(fd, tx.data() + off, tx.size() - off);
@@ -191,7 +192,7 @@ struct Wire {
       const ssize_t n = ::read(fd, &byte, 1);
       if (n == 1) {
         if (!rx.recv(byte)) continue;
-        Protocol::RawPacket packet(rx.get());
+        Protocol::RawPacket packet(rx.data(), rx.len());
         const auto header = packet.validate();
         CHECK(header != Protocol::INVALID, "checksum-valid packet");
         if (!keepSyn && Protocol::method(header) == Protocol::SYN) continue;
@@ -285,12 +286,15 @@ void wireChecks(Sim &sim, Wire &wire) {
         "safe boot state");
   set(wire, LOG_LEVEL, ::Packet::LogLevel{{}, ::Packet::LogLevel::OFF});
 
-  for (auto property : {STORE, BIND, Property(0x0D)}) {
+  for (auto property : {BIND, Property(0x0D)}) {
     const auto seq = wire.next();
     wire.send({GET, property, seq});
     expectReject(wire, property, seq, Status::Unknown);
   }
   auto seq = wire.next();
+  wire.send({GET, STORE, seq});
+  expectReject(wire, STORE, seq, Status::Malformed);
+  seq = wire.next();
   RawPacket badRead(GET, STATE, seq);
   badRead.setData("X", 1);
   wire.send(std::move(badRead));

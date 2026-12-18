@@ -4,6 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 #include "Guard.h"
+#include "Binding.h"
 #include "Safety.h"
 
 namespace Guard {
@@ -28,9 +29,11 @@ uint32_t allowance(uint32_t elapsed_us) {
 } // namespace
 
 Decision decide(Packet::Profile requested) {
-  if (requested == Packet::Profile::Lifted)
-    return {Packet::Profile::Baseline, Packet::Grant::Unsupported};
-  return {Packet::Profile::Baseline, Packet::Grant::NotRequested};
+  if (requested != Packet::Profile::Lifted)
+    return {Packet::Profile::Baseline, Packet::Grant::NotRequested};
+  const Packet::Grant grant = Binding::lifted();
+  return {Packet::Profile::Baseline,
+          grant == Packet::Grant::Granted ? Packet::Grant::Unsupported : grant};
 }
 
 void arm(Decision decision) {

@@ -54,7 +54,7 @@ int main() {
   unsigned passes = 0;
   while (in.available()) {
     const auto work = SerialService::receive(
-        in, rx, [&](Bytes packet) { received.push_back(std::move(packet)); });
+        in, rx, [&](const uint8_t *frame, size_t size) { received.emplace_back(frame, frame + size); });
     CHECK(work.bytes <= BYTES_PER_PASS && work.packets <= PACKETS_PER_PASS);
     CHECK(work.bytes == BYTES_PER_PASS || !in.available() ||
           work.packets == PACKETS_PER_PASS);
@@ -72,12 +72,12 @@ int main() {
   COBS::RX small;
   received.clear();
   auto work = SerialService::receive(
-      many, small, [&](Bytes packet) { received.push_back(std::move(packet)); });
+      many, small, [&](const uint8_t *frame, size_t size) { received.emplace_back(frame, frame + size); });
   CHECK(work.packets == PACKETS_PER_PASS && received.size() == PACKETS_PER_PASS);
   CHECK(work.bytes == PACKETS_PER_PASS * 4);
   while (many.available())
-    SerialService::receive(many, small, [&](Bytes packet) {
-      received.push_back(std::move(packet));
+    SerialService::receive(many, small, [&](const uint8_t *frame, size_t size) {
+      received.emplace_back(frame, frame + size);
     });
   CHECK(received.size() == 10);
   for (uint8_t i = 1; i <= 10; i++) CHECK((received[i - 1] == Bytes{i, i}));
@@ -91,8 +91,8 @@ int main() {
   COBS::RX decoder;
   unsigned good = 0;
   while (noisy.available())
-    SerialService::receive(noisy, decoder, [&](Bytes packet) {
-      CHECK((packet == Bytes{2, 3, 4}));
+    SerialService::receive(noisy, decoder, [&](const uint8_t *frame, size_t size) {
+      CHECK((Bytes(frame, frame + size) == Bytes{2, 3, 4}));
       ++good;
     });
   CHECK(good == 1);
@@ -103,7 +103,7 @@ int main() {
   for (int i = 0; i < 4; i++) append(live, {9, 9});
   COBS::RX liveDecoder;
   unsigned handled = 0;
-  work = SerialService::receive(live, liveDecoder, [&](Bytes) {
+  work = SerialService::receive(live, liveDecoder, [&](const uint8_t *, size_t) {
     if (++handled == 1) append(live, {7, 7});
   });
   CHECK(work.packets == PACKETS_PER_PASS && live.available() == 4);

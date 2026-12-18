@@ -5,10 +5,9 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <stdint.h>
-
-#include <Buffer/RingBuffer.h>
+#include <vector>
 
 namespace COBS {
 

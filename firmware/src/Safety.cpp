@@ -6,6 +6,7 @@
 #include "Safety.h"
 
 #include "Board.h"
+#include "Boot.h"
 #include "Capture.h"
 #include "Dac.h"
 #include "Firmware.h"
@@ -13,6 +14,7 @@
 #include "Irq.h"
 #include "MEMS.h"
 #include "Motion.h"
+#include "Throttle.h"
 
 namespace Safety {
 
@@ -27,6 +29,7 @@ volatile Power power = Power::Off;
 uint64_t since = 0;
 Guard::Decision decision = Guard::decide(Packet::Profile::Baseline);
 Reason recorded = Reason::None;
+Throttle enabling;
 Reason disarming = Reason::None;
 Protocol::Sequence replySeq = 0;
 uint64_t lastRequest = 0;
@@ -39,7 +42,7 @@ struct FaultSlot {
   int32_t value = 0;
   uint64_t pushed = 0;
 };
-constexpr unsigned FAULT_KINDS = 8;
+constexpr unsigned FAULT_KINDS = Packet::FAULT_KINDS;
 constexpr unsigned FAULT_LANES = Packet::LANES + 1;
 FaultSlot faults[FAULT_KINDS][FAULT_LANES];
 
@@ -60,6 +63,7 @@ void pushState() {
 
 void off() {
   power = Power::Off;
+  enabling.mark(Global::now());
   const Reason reason = disarming;
   disarming = Reason::None;
   if (reason != Reason::Host && reason != Reason::None) pushState();
@@ -89,6 +93,7 @@ void pushFaults(uint64_t now) {
     for (unsigned lane = 0; lane < FAULT_LANES; lane++) {
       FaultSlot &slot = faults[kind][lane];
       Packet::Fault out{};
+      if (!slot.count || !Protocol::room(sizeof out)) continue;
       {
         Irq::Guard masked;
         if (!slot.count) continue;
@@ -143,6 +148,12 @@ void enable(Protocol::Sequence seq, const Packet::Enable &request) {
     return disarm(Reason::Host, seq);
   }
   if (power == Power::On) return replyEnable(seq);
+  if (Boot::safeMode())
+    return Packet::Enable::reject(seq, Status::SafeMode,
+                                  "Safe mode after a crash; reconnect");
+  if (!enabling.allow(Global::now(), L::ENABLE_INTERVAL_US))
+    return Packet::Enable::reject(seq, Status::Throttled,
+                                  "ENABLE repeated too soon");
   renew();
   decision = Guard::decide(Packet::Profile(request.profile));
   MEMS::enable();
@@ -175,6 +186,13 @@ void disarm(Reason reason, Protocol::Sequence reply) {
   case Power::Parking:
     return;
   }
+}
+
+void boot() {
+  if (Boot::safeMode())
+    recorded = Reason::Crash;
+  else if (Boot::fromWatchdog())
+    recorded = Reason::Watchdog;
 }
 
 void crash() {

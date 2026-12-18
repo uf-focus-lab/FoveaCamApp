@@ -19,7 +19,8 @@ struct Decision {
   Packet::Grant grant;
 };
 
-// The profile ENABLE grants for a request.
+// The profile ENABLE grants for a request. Lifted is never granted yet:
+// when every input of the grant rule holds the reason is Unsupported.
 Decision decide(Packet::Profile requested);
 // Starts guarding from the bias (d = 0 on every axis).
 void arm(Decision decision);

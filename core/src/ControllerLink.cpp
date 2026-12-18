@@ -178,13 +178,15 @@ template <typename Ack> static Completion typed(Done<Ack> done) {
 
 template <typename Array, typename Head, typename Item>
 static std::vector<uint8_t> arrayPayload(const Head &head, const Item *items) {
-  if (head.count < 1 || head.count > Array::MAX_ITEMS)
+  if (head.count < Array::MIN_ITEMS || head.count > Array::MAX_ITEMS)
     throw std::invalid_argument(
-        convert<std::string>(Array::PROPERTY) + " count must be 1.." +
+        convert<std::string>(Array::PROPERTY) + " count must be " +
+        std::to_string(Array::MIN_ITEMS) + ".." +
         std::to_string(Array::MAX_ITEMS));
   std::vector<uint8_t> bytes(Array::size(head.count));
   std::memcpy(bytes.data(), &head, sizeof(Head));
-  std::memcpy(bytes.data() + sizeof(Head), items, head.count * sizeof(Item));
+  if (head.count)
+    std::memcpy(bytes.data() + sizeof(Head), items, head.count * sizeof(Item));
   return bytes;
 }
 
@@ -248,7 +250,8 @@ Link::WriteResult Link::write(Protocol::RawPacket &packet, int &error) {
   std::scoped_lock lk(writeMtx_);
   if (!open_)
     return WriteResult::Closed;
-  if (!tx_.encode(packet.finalize()))
+  packet.finalize();
+  if (!tx_.encode(packet.bytes(), packet.size()))
     return WriteResult::Error;
   const auto result = writeLocked(tx_.data(), tx_.size(), error);
   if (result == WriteResult::Written || result == WriteResult::Queued) {
@@ -323,7 +326,8 @@ bool Link::writeFinalLocked(Protocol::RawPacket &packet) {
   std::vector<uint8_t> frame;
   if (tailHead_ < tail_.size())
     frame.push_back(0);
-  if (!tx_.encode(packet.finalize()))
+  packet.finalize();
+  if (!tx_.encode(packet.bytes(), packet.size()))
     return false;
   frame.insert(frame.end(), tx_.data(), tx_.data() + tx_.size());
   const auto deadline = clock::now() + std::chrono::milliseconds(100);
@@ -414,12 +418,12 @@ void Link::rxLoop() {
     }
     rxBytes_ += static_cast<uint64_t>(count);
     for (std::ptrdiff_t i = 0; i < count; i++)
-      if (rx_.recv(bytes[static_cast<size_t>(i)]) && rx_.len() != 0)
-        handlePacket(Protocol::RawPacket(rx_.get()));
+      if (rx_.recv(bytes[static_cast<size_t>(i)]))
+        handlePacket(Protocol::RawPacket(rx_.data(), rx_.len()));
   }
 }
 
-void Link::handlePacket(Protocol::RawPacket &&packet) {
+void Link::handlePacket(const Protocol::RawPacket &packet) {
   const auto header = packet.validate();
   if (header == Protocol::INVALID) {
     WARN("Bad rx data: corrupted packet");

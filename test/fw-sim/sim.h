@@ -24,6 +24,10 @@ extern int serialFd;
 extern uint32_t serialByteNs;
 // While false, Serial reads only bytes already taken from the fd.
 extern bool serialRxOpen;
+// While false the host is not reading: Serial has no room to write.
+extern bool serialTxOpen;
+// The host holds the port open (DTR).
+extern bool serialDtr;
 
 uint64_t nowNs();
 uint64_t nowUs();
@@ -49,6 +53,62 @@ extern void (*onPinWrite)(unsigned pin, uint8_t level);
 extern void (*onDacWord)(uint8_t csMask, const uint8_t *bytes, size_t len);
 // Runs at every outermost interrupts().
 extern void (*onIrqRestore)();
+
+// --- Platform (platform.cpp) ---------------------------------------------------
+// Platform::ResetCause mask and the retained word the next boot sees.
+extern uint8_t resetCause;
+extern uint32_t retained;
+// The watchdog: started, its timeout, and the longest gap between feeds.
+bool watchdogRunning();
+uint64_t watchdogTimeoutNs();
+uint64_t watchdogMaxGapNs();
+void watchdogResetGap();
+// While true, an expired watchdog resets the controller.
+extern bool watchdogEnforced;
+// Called from advanceNs(): resets when the enforced watchdog expired.
+void checkWatchdog();
+// A controller reset with this cause. With a persistence file the state is
+// saved there and the process exits with RESET_EXIT; otherwise it exits 0.
+constexpr int RESET_EXIT = 3;
+[[noreturn]] void reset(uint8_t cause);
+// Loads the retained state and the store image from `path` (if present) and
+// saves them there on reset().
+void persist(const char *path);
+void save(uint8_t cause);
+
+// --- Store medium (store-medium.cpp) --------------------------------------------
+namespace Medium {
+constexpr uint32_t MAX_BANK = 16 * 1024;
+constexpr uint32_t SECTOR = 4096;
+// Bank size; 16 KiB like the flash backend unless set before the first use.
+void configure(uint32_t bankBytes);
+uint8_t *image();
+uint32_t bankBytes();
+// Power fails after this many more bytes are programmed or erased: the byte
+// at the cut is left partly programmed (or garbage, mid-erase) and every
+// later write fails until restore(). Negative: never.
+void cutAfter(int64_t bytes);
+void restore();
+bool cut();
+// Bytes programmed or erased since the start.
+uint64_t written();
+// Simulated cost of a sector erase and of a programmed byte, interrupts
+// masked as on the Teensy.
+extern uint32_t eraseNs, programByteNs;
+} // namespace Medium
+
+// --- Heap ---------------------------------------------------------------------
+// operator new calls made by firmware code: inside loop(), the tick and the
+// pin interrupts, outside Untracked sections.
+uint64_t firmwareAllocations();
+struct Firmware {
+  Firmware();
+  ~Firmware();
+};
+struct Untracked {
+  Untracked();
+  ~Untracked();
+};
 
 // Control-plane line to stdout (printf-style), '\n'-terminated and flushed.
 void emit(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

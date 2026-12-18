@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <cstring>
-#include <string>
 
 #include <COBS/TX.h>
 
@@ -19,7 +18,8 @@
 // Spec: docs/spec/controller/serial-protocol.md
 namespace Packet {
 
-constexpr size_t MAX_PAYLOAD = COBS::MaxPacketSize - sizeof(Protocol::Header);
+static_assert(Protocol::MAX_PACKET == COBS::MaxPacketSize);
+constexpr size_t MAX_PAYLOAD = Protocol::MAX_PACKET - sizeof(Protocol::Header);
 static_assert(MAX_PAYLOAD == 250);
 
 // MCU clock, µs.
@@ -41,9 +41,9 @@ namespace Log {
 
 typedef Protocol::StringPacket<Protocol::Property::LOG> Log;
 
-inline Protocol::RawPacket create(std::string message) {
+inline Protocol::RawPacket create(const char *text, size_t size) {
   auto packet = Log::Prototype::Create::SYN(0);
-  Log::Prototype::deflate(message, packet);
+  Log::Prototype::deflate(text, size, packet);
   return packet;
 }
 
@@ -218,9 +218,10 @@ PACKED(TriggersHeader) {
 END_PACKED
 static_assert(sizeof(TriggersHeader) == 5);
 
+// count 0 truncates: the queue keeps the triggers before first_id.
 typedef Protocol::ArrayPacket<TriggersHeader, Trigger,
                               Protocol::Property::TRIGGERS,
-                              Protocol::Limits::TRIGGERS_PER_PACKET>
+                              Protocol::Limits::TRIGGERS_PER_PACKET, 0>
     Triggers;
 static_assert(Triggers::size(Triggers::MAX_ITEMS) <= MAX_PAYLOAD);
 
@@ -286,8 +287,10 @@ enum class FaultKind : uint8_t {
   LateTick = 4,     // value: lateness, µs
   Guard = 5,        // guard intervention in the lifted profile
   StoreRecord = 6,  // a stored record was skipped; value: manifest index
-  TxDropped = 7,    // value: dropped packets
+  TxDropped = 7,    // value: packets dropped since boot
+  LogDropped = 8,   // LOG lines over the rate limit; value: 0
 };
+constexpr uint8_t FAULT_KINDS = 9;
 
 // SYN, rate-limited. `count` coalesces repeats of the same kind and lane since
 // the previous push; the other fields describe the first of them.

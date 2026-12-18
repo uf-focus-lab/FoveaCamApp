@@ -30,6 +30,8 @@
 //          --rx-interval-us <n>  take host bytes from the pty at most once per
 //                                n wall-clock µs, like a USB polling interval
 //          --no-dac              omit the `dac` lines
+//          --persist <file>      keep the store image (and the retained word)
+//                                in <file> across runs, like a power cycle
 //
 // stdout: `pty <path>`, `pin <num> <level>` (enable rail and trigger lines),
 // `dac cs=<L|R|LR> <hex word>` (decoded MEMS bus words), `pwm ...` (filter
@@ -57,6 +59,7 @@
 
 #include "Board.h"
 #include "Firmware.h"
+#include "Platform.h"
 
 #include "sim.h"
 
@@ -217,10 +220,12 @@ int main(int argc, char **argv) {
       rxIntervalUs = std::strtoull(argv[++i], nullptr, 10);
     } else if (std::strcmp(argv[i], "--no-dac") == 0) {
       dacLines = false;
+    } else if (std::strcmp(argv[i], "--persist") == 0 && i + 1 < argc) {
+      Sim::persist(argv[++i]);
     } else {
       std::fprintf(stderr,
                    "usage: %s [--loop-us <n>] [--rx-interval-us <n>] "
-                   "[--no-dac]\n",
+                   "[--no-dac] [--persist <file>]\n",
                    argv[0]);
       return 2;
     }
@@ -263,7 +268,10 @@ int main(int argc, char **argv) {
                              .count());
     if (rxIntervalUs) Sim::serialRxOpen = wall - lastRx >= rxIntervalUs;
     for (unsigned n = 0; n < PASSES_PER_BURST && Sim::nowUs() < wall; n++) {
-      loop();
+      {
+        Sim::Firmware firmware;
+        loop();
+      }
       Sim::advanceNs(PASS_NS);
       if (rxIntervalUs && Sim::serialRxOpen) {
         Sim::serialRxOpen = false;
@@ -273,6 +281,8 @@ int main(int argc, char **argv) {
     if (loopUs > 0) std::this_thread::sleep_for(std::chrono::microseconds(loopUs));
   }
 
+  Sim::retained = 0;
+  Sim::save(Platform::POWER);
   Sim::emit("bye");
   ::close(master);
   ::close(slave);

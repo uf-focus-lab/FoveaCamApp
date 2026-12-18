@@ -117,16 +117,17 @@ inline void response(const Plant &p, double hz, double &re, double &im) {
   im = m * (pr * ci - pi * cr);
 }
 
-// Plant of one axis from a stored record. The record's lag is the delay
-// beyond the modelled filter and mirror.
+// Plant of one axis from a stored record, driven through the record's filter
+// model at `filter_setting_hz`.
 inline Plant plant(const Calibration::Mirror &m, const Calibration::MirrorAxis &axis,
                    float filter_setting_hz) {
   Plant p;
   p.resonance_hz = axis.resonance_hz.value;
   p.q = axis.q.value;
   p.gain = axis.gain_rad_per_volt.value / Protocol::Limits::D_PER_VOLT;
-  p.delay_us = m.lag_us;
-  p.filter_corner_hz = filter_setting_hz * CORNER_PER_SETTING;
+  p.delay_us = axis.delay_us.value;
+  if (m.filter.model == uint8_t(Calibration::FilterModel::Bessel5))
+    p.filter_corner_hz = filter_setting_hz * m.filter.corner_per_setting;
   return p;
 }
 

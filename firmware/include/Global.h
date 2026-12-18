@@ -16,6 +16,10 @@
 // the host simulator build.
 #include <TimeCounter.h>
 
+// Unrecoverable: drops the rail and the trigger lines, reports `err` and
+// restarts into safe mode.
+[[noreturn]] void crash(const char *err);
+
 namespace COBS {
 
 extern RX rx;
@@ -32,17 +36,23 @@ extern Packet::LogLevel::Level log_level;
 // DAC code the electrode pairs centre on.
 extern uint16_t bias;
 
+// LOG lines leave at most LOG_BURST at once and LOG_PER_SECOND on average;
+// the rest are counted as FAULT LogDropped.
+constexpr uint32_t LOG_BURST = 16;
+constexpr uint32_t LOG_PER_SECOND = 200;
+void log(const char *text, size_t size);
+
 } // namespace Global
 
 extern char log_buffer[COBS::MaxPacketSize];
 #define LOG(LV, TP, ...)                                                       \
   if (::Global::log_level >= ::Packet::LogLevel::LV) {                         \
-    auto ret = snprintf(log_buffer, sizeof(log_buffer),                        \
-                        "[" #LV "] " TP __VA_OPT__(, __VA_ARGS__));            \
-    if (ret > 0) {                                                             \
-      auto packet = ::Packet::Log::create(std::string(log_buffer));            \
-      ::Protocol::push(packet);                                                \
-    }                                                                          \
+    const int length = snprintf(log_buffer, sizeof(log_buffer),               \
+                                "[" #LV "] " TP __VA_OPT__(, __VA_ARGS__));    \
+    if (length > 0)                                                            \
+      ::Global::log(log_buffer, size_t(length) < sizeof(log_buffer)           \
+                                    ? size_t(length)                           \
+                                    : sizeof(log_buffer) - 1);                 \
   }
 
 #define ERR(...) LOG(ERR, __VA_ARGS__)

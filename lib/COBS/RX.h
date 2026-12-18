@@ -5,69 +5,71 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <stdint.h>
 
-#include <Buffer/VectorBuffer.h>
+#include "TX.h"
 
 namespace COBS {
 
+// Zero-delimited COBS decoder in a fixed buffer. A frame that decodes to
+// more than MaxPacketSize bytes, or has a zero inside a code block, is
+// discarded up to the next delimiter; decoding resumes there.
 class RX {
-  uint8_t buffer[255];
-  uint8_t counter = 0, length = 0;
-  inline void reset() {
-    length = 0;
-    counter = 0;
-  }
-  // Indicates if ring buffer currently holds a complete packet
-  inline bool sealed() const { return length > 0 && counter == 0; }
-
-  std::vector<uint8_t> pop(size_t n) {
-    if (n > length)
-      n = length;
-    std::vector<uint8_t> result(n);
-    std::memcpy(result.data(), buffer, n);
-    length = 0;
-    return result;
-  }
-
-  void push(uint8_t byte) {
-    if (length == sizeof(buffer))
-      CRASH(runtime_error, "COBS::RX::push: Buffer overflow");
-    buffer[length++] = byte;
-  }
-
 public:
-  inline uint8_t const len() const { return length; }
-  inline bool recv(uint8_t byte) {
-    if (sealed()) // !isEmpty() && counter == 0
-      CRASH(runtime_error, "COBS::RX::recv: Previous packet not cleared");
-    if (length == 0 && counter == 0) {
-      // Waiting for first non-zero byte
-      counter = byte;
+  // Feeds one byte. True when it completed a non-empty frame, which stays
+  // readable through data() and len() until the next call.
+  bool recv(uint8_t byte) {
+    if (complete) {
+      complete = false;
+      length = 0;
+    }
+    if (byte == 0) {
+      const bool whole = !discarding && pending > 0 && counter == 0;
+      if (!whole && (discarding || counter != 0)) ++discarded_;
+      length = whole ? pending : 0;
+      complete = whole;
+      reset();
+      return whole;
+    }
+    if (discarding) return false;
+    if (counter == 0) {
+      if (started && !append(0)) return false;
+      started = true;
+      counter = byte - 1;
       return false;
     }
-    // At this point, counter must be greater than zero
-    counter--;
-    if (counter > 0) {
-      if (byte != 0 && !(length == sizeof(buffer)))
-        push(byte);
-      else
-        reset();
-    } else {
-      counter = byte;
-      if (counter)
-        push(0);
+    --counter;
+    append(byte);
+    return false;
+  }
+
+  const uint8_t *data() const { return buffer; }
+  size_t len() const { return complete ? length : 0; }
+  // Frames dropped as malformed or oversized.
+  uint32_t discarded() const { return discarded_; }
+
+private:
+  uint8_t buffer[MaxPacketSize];
+  size_t pending = 0, length = 0;
+  uint8_t counter = 0;
+  bool started = false, discarding = false, complete = false;
+  uint32_t discarded_ = 0;
+
+  void reset() {
+    pending = 0;
+    counter = 0;
+    started = false;
+    discarding = false;
+  }
+  bool append(uint8_t byte) {
+    if (pending == sizeof(buffer)) {
+      discarding = true;
+      return false;
     }
-    return counter == 0;
+    buffer[pending++] = byte;
+    return true;
   }
-  inline std::vector<uint8_t> get() {
-    if (!sealed())
-      CRASH(runtime_error, "COBS::RX::get: Packet not complete");
-    return pop(length);
-  }
-  inline RX() {}
 };
 
 } // namespace COBS

@@ -9,7 +9,9 @@
 #include <Protocol/Packet.h>
 #include <Protocol/Protocol.h>
 
+#include "Binding.h"
 #include "Board.h"
+#include "Boot.h"
 #include "Capture.h"
 #include "Firmware.h"
 #include "Global.h"
@@ -18,6 +20,7 @@
 #include "Motion.h"
 #include "Safety.h"
 #include "SerialService.h"
+#include "Store.h"
 
 namespace {
 
@@ -33,6 +36,8 @@ uint64_t lastSample = 0;
 // Maxima since the last STATE read.
 volatile uint32_t maxLoopGap = 0, tickJitter = 0, maxLateWrite = 0;
 uint64_t lastLoop = 0;
+bool storeLoaded = false;
+bool connected = false;
 
 void raise(volatile uint32_t &counter, uint64_t value) {
   const uint32_t v = value > UINT32_MAX ? UINT32_MAX : uint32_t(value);
@@ -44,12 +49,14 @@ void handle(const Protocol::RawPacket &packet);
 } // namespace
 
 void setup() {
+  Boot::start();
   Serial.begin(115200);
   // No SPI.begin(): the MEMS DAC buses are bit-banged GPIO (MEMS.cpp), and
   // LPSPI4 would claim pins 11/12 (MOSI2/SCLK2) and 13 (a camera line).
   Board::init();
   Board::fclk.freq(L::BASELINE_FILTER_HZ);
   Capture::init();
+  Safety::boot();
   timer.priority(Board::TICK_PRIORITY);
   timer.begin(Firmware::tick, L::TICK_US);
 }
@@ -70,7 +77,7 @@ void Firmware::tick() {
   }
   const uint64_t lateness = now >= due ? now - due : 0;
   raise(tickJitter, now >= due ? lateness : due - now);
-  const bool late = lateness > L::TICK_TOLERANCE_US;
+  const bool late = lateness > L::TICK_TOLERANCE_US && Safety::armed();
   if (late)
     Safety::fault(Packet::FaultKind::LateTick, Packet::NO_LANE, 0,
                   int32_t(lateness));
@@ -92,13 +99,16 @@ void Firmware::tick() {
   Capture::tick(nominal + L::TICK_US - TRIGGER_SPIN_MARGIN_US);
 }
 
-void Firmware::receive(Protocol::RawPacket &&packet) { handle(packet); }
+void Firmware::receive(const Protocol::RawPacket &packet) { handle(packet); }
 
 Packet::State Firmware::state(bool resetCounters) {
   Packet::State s{};
   const auto profile = Safety::profile();
   s.enabled = Safety::enabled();
   s.disarm = uint8_t(Safety::lastDisarm());
+  s.safe_mode = Boot::safeMode();
+  s.store_ignored = Store::ignored();
+  s.watchdog_resets = Boot::watchdogResets();
   s.bias = Global::bias;
   s.now = Global::now();
   s.profile = uint8_t(profile.profile);
@@ -106,6 +116,9 @@ Packet::State Firmware::state(bool resetCounters) {
   for (uint8_t lane = 0; lane < Packet::LANES; lane++)
     s.lanes[lane] = Motion::status(lane);
   s.triggers_free = Capture::free();
+  s.tx_dropped = Firmware::txDropped();
+  s.store_revision = Store::revision();
+  s.manifest_digest = Store::digest();
   Irq::Guard masked;
   s.max_loop_gap_us = maxLoopGap;
   s.tick_jitter_us = tickJitter;
@@ -115,12 +128,24 @@ Packet::State Firmware::state(bool resetCounters) {
 }
 
 void loop() {
+  Boot::feed();
   const uint64_t now = Global::now();
   if (lastLoop) raise(maxLoopGap, now - lastLoop);
   lastLoop = now;
-  SerialService::receive(Serial, COBS::rx, [](auto bytes) {
-    Firmware::receive(Protocol::RawPacket(std::move(bytes)));
-  });
+  if (!storeLoaded) {
+    storeLoaded = true;
+    Store::load(Boot::watchdogResets() >= L::WATCHDOG_RESETS_SAFE);
+  }
+  const bool dtr = Serial.dtr();
+  if (connected && !dtr) {
+    Binding::disconnect();
+    if (Boot::safeMode()) Boot::restart();
+  }
+  connected = dtr;
+  SerialService::receive(Serial, COBS::rx,
+                         [](const uint8_t *frame, size_t size) {
+                           Firmware::receive(Protocol::RawPacket(frame, size));
+                         });
   Motion::service();
   const uint64_t after = Global::now();
   Capture::service(after);
@@ -145,6 +170,15 @@ template <class P> void set(const Protocol::RawPacket &packet) {
   P::SET(seq, P::inflate(packet));
 }
 
+template <class P> void store(const Protocol::RawPacket &packet) {
+  const auto seq = packet.header().sequence;
+  if (!P::validate(packet))
+    return P::reject(seq, Status::Malformed, "STORE needs an operation");
+  if (Protocol::method(packet.header().header) == Protocol::GET)
+    return P::GET(seq, P::inflate(packet));
+  P::SET(seq, P::inflate(packet));
+}
+
 template <class P> void setEmpty(const Protocol::RawPacket &packet) {
   const auto seq = packet.header().sequence;
   if (!P::validate(packet))
@@ -156,10 +190,27 @@ template <class P> void setEmpty(const Protocol::RawPacket &packet) {
   case Protocol::header(Protocol::METHOD, Packet::P::PROPERTY):                \
     return HANDLER<Packet::P::Prototype>(packet)
 
+// Safe mode serves only these; ENABLE refuses to enable by itself.
+bool safe(uint8_t header) {
+  switch (header) {
+  case Protocol::header(Protocol::GET, Protocol::VERSION):
+  case Protocol::header(Protocol::GET, Protocol::STATE):
+  case Protocol::header(Protocol::SET, Protocol::ENABLE):
+  case Protocol::header(Protocol::SET, Protocol::LOG_LEVEL):
+  case Protocol::header(Protocol::GET, Protocol::STORE):
+  case Protocol::header(Protocol::SET, Protocol::STORE): return true;
+  default: return false;
+  }
+}
+
 void handle(const Protocol::RawPacket &packet) {
   if (packet.size() < sizeof(Protocol::Header)) return;
   const auto &header = packet.header();
-  switch (packet.validate()) {
+  const uint8_t valid = packet.validate();
+  if (valid != Protocol::INVALID && Boot::safeMode() && !safe(valid))
+    return Protocol::reject(header.sequence, Protocol::property(valid),
+                            Status::SafeMode, "Safe mode after a crash");
+  switch (valid) {
     CASE(GET, Version, get);
     CASE(GET, State, get);
     CASE(SET, Enable, set);
@@ -168,6 +219,9 @@ void handle(const Protocol::RawPacket &packet) {
     CASE(SET, Segments, set);
     CASE(SET, Triggers, set);
     CASE(SET, Halt, setEmpty);
+    CASE(GET, Store, store);
+    CASE(SET, Store, store);
+    CASE(SET, Bind, set);
   case Protocol::INVALID:
     return Protocol::reject(header.sequence, Protocol::property(header.header),
                             Status::Malformed,

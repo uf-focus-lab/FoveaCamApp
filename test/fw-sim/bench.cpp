@@ -28,6 +28,7 @@ std::vector<PinEdge> pins;
 namespace {
 
 int host = -1;
+bool reading = true;
 uint16_t sequence = 0;
 std::deque<Received> inbox;
 COBS::RX rx;
@@ -85,10 +86,10 @@ void drain() {
   ssize_t n;
   while ((n = ::read(host, buf, sizeof buf)) > 0)
     for (ssize_t i = 0; i < n; ++i)
-      if (rx.recv(buf[i]) && rx.len() > 0) {
-        RawPacket packet(rx.get());
+      if (rx.recv(buf[i])) {
+        RawPacket packet(rx.data(), rx.len());
         CHECK(packet.validate() != Protocol::INVALID);
-        inbox.push_back({std::move(packet), Sim::nowUs()});
+        inbox.push_back({packet, Sim::nowUs()});
       }
 }
 
@@ -114,9 +115,17 @@ void boot(uint64_t startUs) {
 uint64_t now() { return Sim::nowUs(); }
 
 void pass() {
-  loop();
+  {
+    Sim::Firmware firmware;
+    loop();
+  }
   Sim::advanceNs(passNs);
-  drain();
+  if (reading) drain();
+}
+
+void hostReading(bool on) {
+  reading = on;
+  Sim::serialTxOpen = on;
 }
 
 void run(uint64_t us) {
@@ -134,7 +143,8 @@ uint16_t send(Protocol::Method method, Protocol::Property property,
   RawPacket packet(method, property, seq);
   if (size) packet.setData(payload, size);
   COBS::TX tx;
-  CHECK(tx.encode(packet.finalize()));
+  packet.finalize();
+  CHECK(tx.encode(packet.bytes(), packet.size()));
   CHECK(::write(host, tx.data(), tx.size()) == ssize_t(tx.size()));
   return seq;
 }
@@ -154,7 +164,7 @@ RawPacket await(uint16_t seq, uint64_t maxUs) {
       const auto method = Protocol::method(it->packet.header().header);
       if (method == Protocol::SYN || it->packet.header().sequence != seq)
         continue;
-      RawPacket out = std::move(it->packet);
+      RawPacket out = it->packet;
       inbox.erase(it);
       return out;
     }
@@ -171,6 +181,12 @@ RawPacket await(uint16_t seq, uint64_t maxUs) {
   }
 }
 
+size_t discard() {
+  const size_t n = inbox.size();
+  inbox.clear();
+  return n;
+}
+
 Status status(const RawPacket &reply) {
   const auto method = Protocol::method(reply.header().header);
   if (method == Protocol::ACK) return Status::Ok;
@@ -184,7 +200,7 @@ std::vector<Received> pushes(Protocol::Property property) {
     const auto header = it->packet.header().header;
     if (Protocol::method(header) == Protocol::SYN &&
         Protocol::property(header) == property) {
-      out.push_back(std::move(*it));
+      out.push_back(*it);
       it = inbox.erase(it);
     } else
       ++it;
@@ -197,8 +213,12 @@ Packet::State state() {
 }
 
 Packet::EnableReply enable(bool on, Packet::Profile profile) {
-  const auto reply = await(
-      set(Protocol::ENABLE, Packet::Enable{{}, uint8_t(on), uint8_t(profile)}));
+  const Packet::Enable request{{}, uint8_t(on), uint8_t(profile)};
+  auto reply = await(set(Protocol::ENABLE, request));
+  if (status(reply) == Status::Throttled) {
+    run(L::ENABLE_INTERVAL_US);
+    reply = await(set(Protocol::ENABLE, request));
+  }
   CHECK(status(reply) == Status::Ok);
   return as<Packet::EnableReply>(reply);
 }

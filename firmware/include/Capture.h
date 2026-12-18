@@ -13,7 +13,8 @@
 
 // Timed camera triggers and their EXPOSURE reports.
 //
-// The loop queues triggers in id order (append or replace from `first_id`).
+// The loop queues triggers in id order (append or replace from `first_id`;
+// an empty packet drops the queued triggers from `first_id` on).
 // The playback tick raises and drops the trigger lines at their times, the
 // strobe interrupts latch each camera's exposure edges with the pose written
 // at that moment, and the loop reports every trigger once: Ok, Late, Timeout,

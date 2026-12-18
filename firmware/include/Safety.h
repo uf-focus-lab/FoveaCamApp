@@ -39,6 +39,9 @@ Reason lastDisarm();
 void enable(Protocol::Sequence seq, const Packet::Enable &request);
 // `reply` names an ENABLE request answered when the drivers are off.
 void disarm(Reason reason, Protocol::Sequence reply = 0);
+// setup(): the disarm reason the previous run left.
+void boot();
+// Drops the rail and the trigger lines at once.
 void crash();
 
 // An acknowledged request arrived: the lease runs Limits::LEASE_US from now.

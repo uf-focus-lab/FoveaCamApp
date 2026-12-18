@@ -31,7 +31,11 @@ add_library(fovea_protocol STATIC ${PROTOCOL_SRCS})
 # PlatformIO never defines it.
 set(FW_DIR ${PROJECT_HOME}/../firmware)
 file(GLOB FIRMWARE_SRCS ${FW_DIR}/src/*.cpp)
-add_library(firmware_host STATIC ${PROJECT_HOME}/fw-sim/hal.cpp ${FIRMWARE_SRCS})
+add_library(firmware_host STATIC
+  ${PROJECT_HOME}/fw-sim/hal.cpp
+  ${PROJECT_HOME}/fw-sim/platform.cpp
+  ${PROJECT_HOME}/fw-sim/store-medium.cpp
+  ${FIRMWARE_SRCS})
 target_include_directories(firmware_host BEFORE PUBLIC
   ${PROJECT_HOME}/fw-sim/shim
   ${FW_DIR}/include

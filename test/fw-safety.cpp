@@ -88,10 +88,11 @@ void handshake() {
   CHECK(!s.enabled && s.bias == L::NEUTRAL_BIAS &&
         s.profile == uint8_t(Packet::Profile::Baseline) &&
         s.store_revision == 0 && s.manifest_digest == 0);
-  for (auto p : {Protocol::STORE, Protocol::BIND, Protocol::Property(0x0D)})
+  for (auto p : {Protocol::BIND, Protocol::Property(0x0D)})
     CHECK(status(await(get(p))) == Status::Unknown);
+  CHECK(status(await(get(Protocol::STORE))) == Status::Malformed);
   CHECK(status(await(send(Protocol::SET, Protocol::BIND, "x", 1))) ==
-        Status::Unknown);
+        Status::Malformed);
   CHECK(status(await(send(Protocol::GET, Protocol::STATE, "x", 1))) ==
         Status::Malformed);
   // A corrupted checksum.
@@ -99,7 +100,7 @@ void handshake() {
   bad.finalize();
   bad.header().checksum ^= 0x55;
   COBS::TX tx;
-  CHECK(tx.encode(static_cast<const Protocol::Vector &>(bad)));
+  CHECK(tx.encode(bad.bytes(), bad.size()));
   sendBytes(std::vector<uint8_t>(tx.data(), tx.data() + tx.size()));
   CHECK(status(await(77)) == Status::Malformed);
   CHECK(status(await(set(Protocol::LOG_LEVEL, Packet::LogLevel{{}, Packet::LogLevel::Level(5)}))) ==
@@ -132,11 +133,11 @@ void enabling() {
   const uint64_t asked = now();
   const auto reply = enable(true, Packet::Profile::Lifted);
   CHECK(reply.enabled == 1 && reply.profile == uint8_t(Packet::Profile::Baseline) &&
-        reply.grant == uint8_t(Packet::Grant::Unsupported));
+        reply.grant == uint8_t(Packet::Grant::NoBind));
   CHECK(pins.size() > from && pins[from].pin == Board::enable.number &&
         pins[from].at >= asked + Safety::POWER_SETTLE_US);
   const auto s = state();
-  CHECK(s.enabled && s.grant == uint8_t(Packet::Grant::Unsupported));
+  CHECK(s.enabled && s.grant == uint8_t(Packet::Grant::NoBind));
   CHECK(status(await(set(Protocol::BIAS, Packet::Bias{{}, 31000}))) ==
         Status::Busy);
   CHECK(enable(true).enabled == 1);

@@ -180,7 +180,8 @@ public:
                const void *payload, size_t size, Completion done);
 
   // `count` in the header gives the number of items. A count outside
-  // 1..MAX_ITEMS throws std::invalid_argument and sends nothing.
+  // MIN_ITEMS..MAX_ITEMS throws std::invalid_argument and sends nothing.
+  // TRIGGERS with count 0 drops the queued triggers from `first_id` on.
   void segments(const Packet::SegmentsHeader &head,
                 const Packet::Segment *items, Done<Packet::SegmentsAck> done);
   void triggers(const Packet::TriggersHeader &head,
@@ -227,7 +228,7 @@ private:
   int readOutq();
 
   void rxLoop();
-  void handlePacket(Protocol::RawPacket &&packet);
+  void handlePacket(const Protocol::RawPacket &packet);
   void handlePush(Protocol::Property property,
                   const Protocol::RawPacket &packet);
   void observe(Protocol::Property property, const Protocol::RawPacket &packet);

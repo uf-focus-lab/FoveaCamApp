@@ -9,10 +9,8 @@
 #include <exception> // IWYU pragma: keep
 #define CRASH(type, ERR) throw std::type(ERR)
 #else
-// In embedded environments where exceptions are disabled
-// An external crash function must be provided to define behavior on errors
-// that cannot be recovered from.
-#include <string>
-void crash(std::string err);
-#define CRASH(type, ERR) crash(std::string("[" #type "] " #ERR))
+// Without exceptions the embedder defines crash(): it must not return and
+// must not allocate.
+[[noreturn]] void crash(const char *err);
+#define CRASH(type, ERR) crash("[" #type "] " #ERR)
 #endif

@@ -77,23 +77,21 @@ void interrupts();
 // The sim reports the Teensy reboot and exits.
 [[noreturn]] void _reboot_Teensyduino_();
 
-// lib/crash.h only declares crash() when exceptions are OFF. This host build
-// keeps exceptions ON (CRASH throws, matching core), but the firmware calls
-// crash() explicitly and firmware/src/Global.cpp defines it.
-void crash(std::string err);
 
 // --- Serial ----------------------------------------------------------------------
 // Fronts Sim::serialFd (a pty master or a socket). Non-blocking reads
 // (available() refills an internal buffer; every byte read costs
-// Sim::serialByteNs of simulated time), blocking-ish writes (poll + retry on
-// a full buffer, bounded).
+// Sim::serialByteNs of simulated time). availableForWrite() is 0 while the
+// peer is not draining or Sim::serialTxOpen is false; write() never waits.
+// dtr() follows Sim::serialDtr.
 class HostSerial {
 public:
   void begin(unsigned long baud);
   int available();
   int read();
+  int availableForWrite();
   size_t write(const uint8_t *data, size_t len);
-  size_t println(const char *s);
+  bool dtr();
 
 private:
   uint8_t rxBuf[4096];

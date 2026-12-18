@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -49,25 +50,45 @@ struct Bounded {
 };
 static_assert(sizeof(Bounded) == 12);
 
+// Mechanical response of one axis from the drive after the driver filter to
+// the tilt: a pole pair and a pure delay. Bounds are the measurement's
+// uncertainty; value lies within them.
 struct MirrorAxis {
   Bounded resonance_hz;
   Bounded q;
   Bounded gain_rad_per_volt;
-  Bounded tilt_limit_rad;
+  Bounded delay_us;
+  float tilt_limit_rad;
 };
-static_assert(sizeof(MirrorAxis) == 48);
+static_assert(sizeof(MirrorAxis) == 52);
+
+enum class FilterModel : uint8_t {
+  None = 0,    // no driver filter between the DAC and the mirror
+  Bessel5 = 1, // fifth-order Bessel, -3 dB at corner_per_setting x setting
+};
+
+// The driver filter: the model the axis fit removed, the setting it was
+// measured at, and the setting each profile drives at (Packet::Profile
+// order: baseline, lifted). Settings are in Hz (FCLK = 60 x setting).
+struct MirrorFilter {
+  uint8_t model; // FilterModel
+  uint8_t reserved;
+  uint16_t measured_hz;
+  uint16_t profile_hz[2];
+  float corner_per_setting;
+};
+static_assert(sizeof(MirrorFilter) == 12);
 
 // Subject L or R. Volts are differential.
 struct Mirror {
   static constexpr Kind KIND = Kind::Mirror;
   static constexpr uint8_t SCHEMA = 1;
   MirrorAxis x, y;
-  float filter_hz;
+  MirrorFilter filter;
   float voltage_limit;
   float slew_volts_per_ms;
-  float lag_us;
 };
-static_assert(sizeof(Mirror) == 112);
+static_assert(sizeof(Mirror) == 124);
 
 // Bivariate cubic in (x, y). Term order: x^3, x^2 y, x y^2, y^3, x^2, x y,
 // y^2, x, y, 1.
@@ -205,6 +226,29 @@ inline bool valid(const Header &header, const void *payload, size_t size) {
          header.subject <= uint8_t(Subject::Rig) && header.length == size &&
          sizeof(Header) + size <= Protocol::Limits::STORE_RECORD_BYTES &&
          checksum(header, payload) == header.crc32;
+}
+
+inline bool plausible(const Bounded &b, bool positive) {
+  return std::isfinite(b.value) && std::isfinite(b.min) && std::isfinite(b.max) &&
+         b.min <= b.value && b.value <= b.max && (!positive || b.min > 0);
+}
+
+// Values a model can use: finite, ordered bounds, positive rates.
+inline bool plausible(const Mirror &m) {
+  const MirrorAxis *axes[] = {&m.x, &m.y};
+  for (const MirrorAxis *a : axes)
+    if (!plausible(a->resonance_hz, true) || !plausible(a->q, true) ||
+        !plausible(a->gain_rad_per_volt, true) ||
+        !plausible(a->delay_us, false) || a->delay_us.min < 0 ||
+        !std::isfinite(a->tilt_limit_rad) || !(a->tilt_limit_rad > 0))
+      return false;
+  const MirrorFilter &f = m.filter;
+  if (f.model > uint8_t(FilterModel::Bessel5)) return false;
+  if (f.model == uint8_t(FilterModel::Bessel5) &&
+      !(std::isfinite(f.corner_per_setting) && f.corner_per_setting > 0))
+    return false;
+  return std::isfinite(m.voltage_limit) && m.voltage_limit > 0 &&
+         std::isfinite(m.slew_volts_per_ms) && m.slew_volts_per_ms > 0;
 }
 
 template <typename T> constexpr bool is(const Header &header) {

@@ -171,7 +171,10 @@ void refusals() {
   CHECK(queue(id + 3, {{t + 1000, 50, uint8_t(CAM_R)}}) == Status::Malformed);
   CHECK(queue(id + 3, {{t + 3000, 50, uint8_t(CAM_R)},
                        {t + 3000, 50, uint8_t(CAM_C)}}) == Status::Malformed);
-  Packet::TriggersHeader head{0, id + 3};
+  Packet::TriggersHeader head{1, id + 3};
+  CHECK(status(await(send(Protocol::SET, Protocol::TRIGGERS, &head,
+                          sizeof head))) == Status::Malformed);
+  head.count = Packet::Triggers::MAX_ITEMS + 1;
   CHECK(status(await(send(Protocol::SET, Protocol::TRIGGERS, &head,
                           sizeof head))) == Status::Malformed);
   CHECK(tailId() == id + 3);
@@ -179,6 +182,39 @@ void refusals() {
   collect();
   CHECK(exposure(id + 2).status == uint8_t(Status::Ok));
   std::puts("overlap and malformed triggers refused: OK");
+}
+
+Status truncate(uint32_t first) {
+  const Packet::TriggersHeader head{0, first};
+  const auto reply =
+      await(send(Protocol::SET, Protocol::TRIGGERS, &head, sizeof head));
+  if (status(reply) == Status::Ok)
+    nextId = as<Packet::TriggersAck>(reply).tail_id;
+  return status(reply);
+}
+
+void truncation() {
+  const uint32_t id = tailId();
+  const uint64_t t = now() + 3000;
+  CHECK(queue(id, {{t, 300, uint8_t(CAM_L)},
+                   {t + 10'000, 300, uint8_t(CAM_L)},
+                   {t + 20'000, 300, uint8_t(CAM_L)}}) == Status::Ok);
+  CHECK(truncate(id + 4) == Status::Gap);
+  CHECK(truncate(id + 3) == Status::Ok && tailId() == id + 3);
+  CHECK(truncate(id + 2) == Status::Ok && tailId() == id + 2);
+  CHECK(state().triggers_free == L::TRIGGER_QUEUE - 2);
+  run(5000);
+  // id fired; truncating below it keeps it and drops what is still queued.
+  CHECK(truncate(id) == Status::Ok && tailId() == id + 1);
+  CHECK(state().triggers_free == L::TRIGGER_QUEUE);
+  run(30'000);
+  collect();
+  CHECK(exposure(id).status == uint8_t(Status::Ok));
+  CHECK(!exposures.count(id + 1) && !exposures.count(id + 2));
+  CHECK(queue(id + 1, {{now() + 2000, 300, uint8_t(CAM_L)}}) == Status::Ok);
+  run(5000);
+  CHECK(exposure(id + 1).status == uint8_t(Status::Ok));
+  std::puts("TRIGGERS with count 0 truncates the queue: OK");
 }
 
 void timeout() {
@@ -265,6 +301,7 @@ int main() {
   replacement();
   late();
   refusals();
+  truncation();
   timeout();
   cancellation();
 }
