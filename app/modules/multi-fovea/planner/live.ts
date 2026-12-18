@@ -2,7 +2,8 @@
 //
 // A multi-target tour on the motion node. The session keeps the roster, the
 // wide-camera tracks, exposure choices and vergence; the motion planner owns
-// every trajectory. Tracks stream in through setTrack, the tour through visits.
+// every trajectory. Each wide track feeds its planner track natively (tracker
+// -> IMM -> planner); the tour goes through visits.
 // spec: docs/spec/application/multi-fovea.md#tour
 
 import type { Point2d } from "core/Geometry";
@@ -10,7 +11,7 @@ import type { ExposureRecord, MotionProbe, Visit } from "core/Motion";
 import type { MultiTrackResult } from "core/Tracker";
 import { Protocol } from "core/Controller";
 import { report, type ReportLevel } from "@orchestrator/diagnostics";
-import type { LeaseFault, MotionLease } from "@orchestrator/motion-node";
+import type { LeaseFault, MotionLease, NativeTrackSource } from "@orchestrator/motion-node";
 import type { CameraLease } from "@orchestrator/registry";
 import { hostNowNs } from "@orchestrator/time-align";
 import {
@@ -25,7 +26,7 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { checkTrack, RollingTracks, type WideSource } from "./tracking";
+import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
 import { targetVisit, tourOrder, type Eye, type VisitAim, type VisitContext } from "./visits";
@@ -273,12 +274,7 @@ export class RollingSession {
   private syncTargets(plan: Plan) {
     plan.tracks?.sync(this.steering?.id);
     plan.vergence.sync(plan.roster);
-    for (const [id, track] of this.trackIds) {
-      const target = plan.roster.get(id);
-      if (target?.enabled && target.location.kind === "track" && target.generation === track.generation) continue;
-      plan.lease.dropTrack(track.trackId);
-      this.trackIds.delete(id);
-    }
+    plan.tracks?.refresh();
     const minimum = plan.gains.minimum(plan.roster.list());
     if (plan.gains.needsUpdate(minimum))
       plan.gains.apply(minimum).catch(error => report("multi-fovea", `Could not apply fovea gain (${String(error)})`, "warning"));
@@ -376,6 +372,7 @@ export class RollingSession {
     const plan = this.plan;
     if (this.phase !== "running" || !plan?.vergence.observe(observation)) return failure("No matching active exposure");
     this.publish({ vergence: plan.vergence.telemetry() });
+    plan.tracks?.refresh(observation.id);
     const target = plan.roster.get(observation.id);
     if (target) this.replanIfMoved(target);
     return { ok: true };
@@ -409,6 +406,7 @@ export class RollingSession {
     const now = performance.now();
     if (now - this.lastTrackPublish >= TRACK_TELEMETRY_MS) {
       this.lastTrackPublish = now;
+      plan.tracks.refresh();
       this.publish({ tracks: this.tracks() });
     }
   }
@@ -444,6 +442,23 @@ export class RollingSession {
     const trackId = this.nextTrackId++;
     this.trackIds.set(target.id, { generation: target.generation, trackId });
     return trackId;
+  }
+
+  private attachTrack(lease: MotionLease, target: Target, source: NativeTrackSource) {
+    const trackId = this.trackIdOf(target);
+    lease.attachTrackSource(trackId, source);
+    return () => {
+      lease.dropTrack(trackId);
+      if (this.trackIds.get(target.id)?.trackId === trackId) this.trackIds.delete(target.id);
+    };
+  }
+
+  private feedParams(target: Target): Omit<TrackFeedParams, "live"> {
+    if (target.location.kind !== "track") throw new Error("Expected a tracked target");
+    const { aimOffset, maxAgeUs } = target.location;
+    const center = this.plan?.predictor.snapshot(target)?.center ?? { x: 0, y: 0 };
+    const distanceMm = this.distanceOf(target, { x: center.x + aimOffset.x, y: center.y + aimOffset.y });
+    return { offset: aimOffset, distanceMm, maxAgeUs };
   }
 
   private stripAxisDeg(target: Target): number | undefined {
@@ -561,18 +576,10 @@ export class RollingSession {
     else this.replanTimer ??= setTimeout(() => this.sendTour(), wait);
   }
 
-  /** A track measurement: the planner extrapolates from it until the next one. */
-  private trackUpdated(target: Target, estimate: Estimate | undefined) {
-    const plan = this.plan;
-    if (!plan || this.steering?.id === target.id || target.location.kind !== "track") return;
+  /** A tracked target joins the tour; a strip re-plans when its axis turns. */
+  private trackObserved(target: Target, estimate: Estimate | undefined) {
+    if (!this.plan || this.steering?.id === target.id || target.location.kind !== "track") return;
     if (estimate?.status !== "tracked" || !estimate.center) return;
-    const { aimOffset, maxAgeUs } = target.location;
-    const direction = { x: estimate.center.x + aimOffset.x, y: estimate.center.y + aimOffset.y };
-    const distanceMm = this.distanceOf(target, direction);
-    plan.lease.setTrack(this.trackIdOf(target), {
-      direction, velocity: estimate.velocity, ...(distanceMm !== null && { distanceMm }),
-      atNs: BigInt(estimate.atUs) * 1000n, maxAgeUs,
-    });
     const used = this.planned.get(target.id);
     if (used && !used.inTour) this.sendTour();
     else if (target.program.kind === "strip") this.replanIfMoved(target);
@@ -711,7 +718,8 @@ export class RollingSession {
         lease, roster, predictor, vergence, gains, originNs: hostNowNs(),
         readoutUs: { L: L.budget.readoutUs + L.budget.guardUs, R: R.budget.readoutUs + R.budget.guardUs },
       };
-      plan.tracks = deps.wide && new RollingTracks(deps.wide, roster, predictor, (t, e) => this.trackUpdated(t, e));
+      plan.tracks = deps.wide && new RollingTracks(deps.wide, roster, predictor,
+        (t, source) => this.attachTrack(lease, t, source), t => this.feedParams(t), (t, e) => this.trackObserved(t, e));
       this.plan = plan;
       const unsubscribe = [lease.onExposure(record => this.exposed(record)), lease.onFault(f => this.faulted(f))];
       motion.push(() => unsubscribe.forEach(off => off()));

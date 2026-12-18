@@ -126,10 +126,21 @@ Ring and strip phases anchor to the tour's host origin plus the profile's
 phase. Each visit settles for the longest readout of its cameras.
 
 A fixed target aims at its angles and its vergence distance. A tracked
-target aims at a planner track. Each tracker update goes to
-`lease.setTrack` with its direction, velocity, distance, host time and the
-target's age limit; the planner extrapolates between updates. A tracked
-target is left out of the list until its first measurement.
+target aims at a planner track fed natively: the tracker's `trackOut(key)`
+port feeds that target's IMM brick, and the brick's `motion_out` feeds the
+track through `lease.attachTrackSource`. No JS runs per tracker result. The
+brick maps the filtered center through the wide pinhole (the same angles as
+the wide view) and adds the aim offset, the vergence distance and the
+target's age limit. The session re-sends these parameters only when they
+change: an edit, a vergence step, the distance limit at the field edge, or
+the wide clock gaining or losing calibration. Without a calibrated wide
+clock the brick publishes nothing. A first result or a gap longer than the
+age limit re-seeds the brick at the measurement with zero velocity; an
+innovation beyond the brick's gate re-seeds it the same way. A lost target
+publishes nothing and its track ages out. Disarm, removal, reseed, a drag and
+stop unlink the track before the brick is released. A tracked target joins
+the list once the session's own estimate, kept for telemetry, strip axes and
+ordering, reports it tracked.
 
 `auto_reorder` defaults to true. With three or more targets, the tour
 starts at the first target and visits the nearest remaining aim next. Off
@@ -206,7 +217,8 @@ disabling auto vergence, or switching a scan to mono clears the estimate.
 The session leases all three cameras. The editor reads the undistorted
 center image, with the converted center stream available for preview when
 calibration is missing. One native multi-target tracker processes active
-patches on the calibrated center stream. The editor and gallery read the
+patches on the calibrated center stream, with one IMM brick per tracked
+target between it and the motion planner. The editor and gallery read the
 full converted left and right frames. The session keeps both streams open
 during the tour so a hidden window cannot stop acquisition.
 

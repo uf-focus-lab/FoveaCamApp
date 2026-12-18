@@ -5,6 +5,7 @@ import type { MultiTrackResult } from "core/Tracker";
 import { RollingSession, type LiveRig } from "@modules/multi-fovea/planner/live";
 import { MAX_TRACK_AGE_US, rigTargets } from "@modules/multi-fovea/planner/defaults";
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
+import type { TrackFeedParams } from "@modules/multi-fovea/planner/tracking";
 import type { RollingTelemetry } from "@modules/multi-fovea/contract";
 import type { RecordedRoster } from "../../docs/schema/fovea";
 
@@ -22,6 +23,8 @@ function fakeLease() {
   const lease = {
     lists: [] as Visit[][],
     tracks: [] as [number, unknown][],
+    attached: new Map<number, unknown>(),
+    events: [] as string[],
     halts: 0,
     released: false,
     refuse: null as string | null,
@@ -35,10 +38,22 @@ function fakeLease() {
       lease.lists.push(list);
     },
     setTrack(id: number, sample: unknown) { lease.tracks.push([id, sample]); },
+    attachTrackSource(id: number, source: unknown) {
+      lease.attached.set(id, source);
+      lease.events.push(`attach ${id}`);
+      return () => lease.attached.delete(id);
+    },
+    dropTrack(id: number) {
+      lease.attached.delete(id);
+      lease.events.push(`drop ${id}`);
+    },
     halt() { lease.halts++; },
     onExposure(fn: (r: ExposureRecord) => void) { exposure.add(fn); return () => exposure.delete(fn); },
     onFault: () => () => {},
-    async release() { lease.released = true; },
+    async release() {
+      lease.released = true;
+      lease.events.push("release");
+    },
     emit(record: ExposureRecord) { for (const fn of exposure) fn(record); },
   };
   return lease;
@@ -136,37 +151,75 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(last().phase).toBe("idle");
   });
 
-  it("streams tracker updates to the planner as track samples", async () => {
+  it("feeds each tracked target natively and never calls setTrack per tracker result", async () => {
     const lease = fakeLease();
-    let armed = "";
+    const feeds: { key: string; maxGapUs: number; source: object; params: TrackFeedParams[]; released: boolean }[] = [];
+    const armed: string[] = [];
     const wide: NonNullable<LiveRig["wide"]> = {
       size: { width: 640, height: 480 },
-      arm: key => { armed = key; },
-      disarm: () => {},
+      arm: key => { armed.push(key); },
+      disarm: key => { lease.events.push(`disarm ${key}`); },
+      feed: (key, maxGapUs) => {
+        const feed = { key, maxGapUs, source: { key }, params: [] as TrackFeedParams[], released: false };
+        feeds.push(feed);
+        return {
+          source: feed.source as never,
+          set: params => { feed.params.push(params); },
+          release: () => {
+            feed.released = true;
+            lease.events.push(`release ${key}`);
+          },
+        };
+      },
       toAngle: p => ({ x: (p.x - 320) * 1e-4, y: (p.y - 240) * 1e-4 }),
     };
     const { deps } = rig(lease, wide);
     const moving: TargetDefinition = {
-      id: "M", label: "Moving", enabled: true, eyes: "L", distanceMm: null,
-      location: { kind: "track", roi: { x: 300, y: 220, width: 40, height: 40 }, aimOffset: { x: 0, y: 0 },
+      id: "M", label: "Moving", enabled: true, eyes: "L", distanceMm: 800,
+      location: { kind: "track", roi: { x: 300, y: 220, width: 40, height: 40 }, aimOffset: { x: 0.002, y: 0 },
         maxAgeUs: MAX_TRACK_AGE_US, maxSpeedRadS: 0.5 },
       program: { kind: "object", exposureUs: 2_000 },
     };
     const session = new RollingSession(deps);
     expect(await session.start([moving])).toEqual({ ok: true });
-    expect(armed).not.toBe("");
+    expect(feeds).toHaveLength(1);
+    expect(armed).toEqual([feeds[0].key]);
+    expect(feeds[0].maxGapUs).toBe(MAX_TRACK_AGE_US);
+    const [trackId] = lease.attached.keys();
+    expect(lease.attached.get(trackId)).toBe(feeds[0].source);
+    expect(feeds[0].params.at(-1)).toEqual({ live: false, offset: { x: 0.002, y: 0 }, distanceMm: 800, maxAgeUs: MAX_TRACK_AGE_US });
+
     const batch = (atNs: bigint, x: number): MultiTrackResult => ({
       deviceTimestamp: atNs,
-      targets: [{ id: armed, ok: true, kernel: "kcf", bbox: { x, y: 220, width: 40, height: 40 } }],
+      targets: [{ id: armed.at(-1)!, ok: true, kernel: "kcf", bbox: { x, y: 220, width: 40, height: 40 } }],
     }) as unknown as MultiTrackResult;
-    session.onTrackBatch(batch(1_000_000_000n, 300), null);
-    session.onTrackBatch(batch(1_010_000_000n, 302), null);
-    expect(lease.tracks.length).toBeGreaterThan(0);
-    const [trackId, sample] = lease.tracks.at(-1)! as [number, { atNs: bigint; maxAgeUs: number }];
-    expect(sample.atNs).toBe(1_010_000_000n);
-    expect(sample.maxAgeUs).toBe(MAX_TRACK_AGE_US);
+    for (let k = 0; k < 20; k++) session.onTrackBatch(batch(1_000_000_000n + BigInt(k) * 10_000_000n, 300 + k), null);
+    expect(lease.tracks).toEqual([]);
+    expect(feeds[0].params.at(-1)!.live).toBe(true);
+    expect(feeds[0].params.length).toBeLessThan(5);
     expect(lease.lists.at(-1)!.some(v => "track" in v.target && v.target.track === trackId)).toBe(true);
+
+    session.onTrackBatch(batch(1_300_000_000n, 330), "Wide camera clock uncalibrated");
+    expect(feeds[0].params.at(-1)!.live).toBe(false);
+
+    const shifted = { ...moving, location: { ...moving.location, aimOffset: { x: -0.003, y: 0.001 } } };
+    expect(session.update([shifted]).ok).toBe(true);
+    expect(feeds).toHaveLength(1);
+    expect(feeds[0].params.at(-1)!.offset).toEqual({ x: -0.003, y: 0.001 });
+
+    expect(session.reseed("M").ok).toBe(true);
+    expect(feeds).toHaveLength(2);
+    expect(feeds[0].released).toBe(true);
+    expect(lease.attached.has(trackId)).toBe(false);
+    const [reseeded] = lease.attached.keys();
+    expect(reseeded).not.toBe(trackId);
+    expect(lease.attached.get(reseeded)).toBe(feeds[1].source);
+
+    lease.events.length = 0;
     await session.stop();
-    expect(lease.released).toBe(true);
+    expect(lease.tracks).toEqual([]);
+    expect(feeds[1].released).toBe(true);
+    expect(lease.attached.size).toBe(0);
+    expect(lease.events).toEqual([`drop ${reseeded}`, `release ${feeds[1].key}`, `disarm ${feeds[1].key}`, "release"]);
   });
 });

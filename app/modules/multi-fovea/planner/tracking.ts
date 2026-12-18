@@ -2,19 +2,41 @@
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { RollingTrackTelemetry } from "../contract";
 import type { MultiTrackResult, ResolvedTrackingKernel, TrackingKernel } from "core/Tracker";
+import type { NativeTrackSource } from "@orchestrator/motion-node";
 import { TargetPredictor, type Estimate } from "./prediction";
 import { ROLLING_LIMITS } from "./defaults";
 import type { Target, TargetDefinition, TargetRoster } from "./targets";
 import { angularAxis } from "../strip-axis";
 import { inField, type RollingField } from "./field";
 
+export type TrackFeedParams = {
+  /** The wide clock is calibrated: samples carry host time. */
+  live: boolean;
+  offset: Point2d;
+  distanceMm: number | null;
+  maxAgeUs: number;
+};
+
+/** A native filter fed by one armed target's tracker results; its samples
+ *  feed a planner track with no JS per result. */
+export interface TrackFeed {
+  readonly source: NativeTrackSource;
+  set(params: TrackFeedParams): void;
+  release(): void;
+}
+
 export interface WideSource {
   field?: RollingField;
   size: Size;
   arm(key: string, roi: Rect, kernel: TrackingKernel, fitStripAxis?: boolean): void;
   disarm(key: string): void;
+  /** A feed of the results armed under `key`; a gap over `maxGapUs` re-seeds it. */
+  feed(key: string, maxGapUs: number): TrackFeed;
   toAngle(point: Point2d): Point2d;
 }
+
+/** Links a target's feed to its planner track; returns the unlink. */
+export type AttachTrack = (target: Target, source: NativeTrackSource) => () => void;
 
 export function checkTrack(location: Extract<TargetDefinition["location"], { kind: "track" }>, wide?: WideSource) {
   if (!wide) throw new Error("Moving targets require a calibrated wide camera");
@@ -33,6 +55,9 @@ export function checkTrack(location: Extract<TargetDefinition["location"], { kin
 type Slot = {
   key: string;
   generation: number;
+  feed: TrackFeed;
+  detach: () => void;
+  params?: string;
   kernel?: ResolvedTrackingKernel;
   bbox: Rect | null;
   fitStripAxis: boolean;
@@ -45,11 +70,14 @@ let seed = 0;
 
 export class RollingTracks {
   private readonly slots = new Map<string, Slot>();
+  private clockIssue: string | null = "Wide clock unavailable";
 
   constructor(
     private readonly wide: WideSource,
     private readonly roster: TargetRoster,
     private readonly predictor: TargetPredictor,
+    private readonly attach: AttachTrack,
+    private readonly feedParams: (target: Target) => Omit<TrackFeedParams, "live">,
     /** A measurement changed the target's estimate. */
     private readonly updated: (target: Target, estimate: Estimate | undefined) => void = () => {},
   ) {}
@@ -66,12 +94,32 @@ export class RollingTracks {
       // Native batches can arrive after rearming the same target or restarting a tour.
       const key = "rolling/" + ++seed;
       const fitStripAxis = program.kind === "strip";
+      const feed = this.wide.feed(key, location.maxAgeUs);
+      const slot: Slot = { key, generation, feed, detach: () => {}, fitStripAxis, bbox: null, reason: null };
+      this.slots.set(id, slot);
+      slot.detach = this.attach(this.roster.get(id)!, feed.source);
       this.wide.arm(key, location.roi, location.kernel ?? "auto", fitStripAxis);
-      this.slots.set(id, { key, generation, fitStripAxis, bbox: null, reason: null });
+    }
+    this.refresh();
+  }
+
+  /** Re-sends each feed's parameters that changed, or only `id`'s. */
+  refresh(id?: string) {
+    for (const [slotId, slot] of this.slots) {
+      if (id !== undefined && slotId !== id) continue;
+      const target = this.roster.get(slotId);
+      if (!target) continue;
+      const params = { live: !this.clockIssue, ...this.feedParams(target) };
+      const key = JSON.stringify(params);
+      if (key === slot.params) continue;
+      slot.params = key;
+      slot.feed.set(params);
     }
   }
 
   private remove(id: string, slot: Slot) {
+    slot.detach();
+    slot.feed.release();
     this.wide.disarm(slot.key);
     this.predictor.remove(id);
     this.slots.delete(id);
@@ -87,6 +135,10 @@ export class RollingTracks {
     const wideNs = batch.deviceTimestamp;
     // A single missing timestamp leaves the last estimate usable until its age limit.
     if (clockIssue === "Wide frame timestamp missing") return;
+    if (clockIssue !== this.clockIssue) {
+      this.clockIssue = clockIssue;
+      this.refresh();
+    }
     for (const [id, slot] of this.slots) {
       const row = batch.targets.find(t => t.id === slot.key);
       if (!row || (wideNs && slot.wideNs && wideNs <= slot.wideNs)) continue;

@@ -43,6 +43,8 @@ import { RollingStats } from "@lib/util/rolling";
 
 const CALIBRATION_TICK_MS = 1000;
 const CALIBRATION_WAIT_MS = 5000;
+/** Only `motion_out` is consumed; predictions run at the slowest rate. */
+const IMM_PREDICTION_RATE_HZ = 60;
 
 export interface MultiFoveaSessionSeams {
   rawPipes: RawPipeRegistry;
@@ -259,6 +261,8 @@ export default function multiFoveaSession(
           }, zoom(eye) ?? 1);
         };
         const baselineMm = resolveBaseline(t.baselineMm);
+        const { focal, center } = t.undistort;
+        const pinhole = { fx: focal.x, fy: focal.y, cx: center.x, cy: center.y };
         const field = steeringField(size, t.undistort.center, t.undistort.focal,
           { L: footprint("L"), R: footprint("R") }, t.conv.A2V, Protocol.Limits.DIFFERENTIAL_VOLTS);
         const foveaFov = async (eye: "L" | "R") => {
@@ -319,6 +323,25 @@ export default function multiFoveaSession(
             size, field,
             arm: (key, roi, kernel, fitStripAxis) => tracker.arm(key, roi, kernel, fitStripAxis),
             disarm: key => tracker.disarm(key),
+            feed: (key, maxGapUs) => {
+              const imm = Tracker.createImmPredictor({
+                rateHz: IMM_PREDICTION_RATE_HZ, maxGapMs: maxGapUs / 1000,
+                name: nodeId.win("multi-fovea", ...key.split("/"), "imm"),
+              });
+              const port = tracker.trackOut(key);
+              const link = port.pipe(imm.measure_in);
+              return {
+                source: imm,
+                set: ({ live, offset, distanceMm, maxAgeUs }) => imm.setParams({
+                  frame: live ? pinhole : null, offset, distanceMm: distanceMm ?? Infinity, maxAgeMs: maxAgeUs / 1000,
+                }),
+                release: () => {
+                  link.release();
+                  port.release();
+                  imm.release();
+                },
+              };
+            },
             toAngle: point => t.undistort!.angular([point], false)[0],
           },
           V2A: t.conv.V2A,
