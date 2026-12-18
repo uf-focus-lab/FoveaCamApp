@@ -307,12 +307,15 @@ bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool 
     refAccel = std::max(refAccel, peak(rc - rb * 2.0 + ra) / (h * h));
     a = b, b = c, da = db, db = dc, ra = rb, rb = rc;
   }
-  const double moving = std::max(peak(v), peak(ev0)) * 1.001;
+  const double moving = std::min(peak(v) * 1.001, config_.turn_margin * l.slew());
   const bool own = extent <= l.range_d &&
                    ownSlew <= std::max(config_.slew_margin * l.slew(), moving) &&
                    ownAccel <= config_.accel_margin * l.accel();
+  // Alone, the decay keeps the margins and the whole path the caps less the
+  // turn margin.
   if (alone)
-    return own;
+    return own && slew <= config_.turn_margin * l.slew() &&
+           accel <= config_.turn_margin * l.accel();
   const double slewCap = std::max({config_.slew_margin * l.slew(), moving,
                                    std::min(refSlew, config_.turn_margin * l.slew())});
   const double accelCap = std::max(config_.accel_margin * l.accel(),
@@ -544,13 +547,21 @@ Fault Lane::follow(const Reference &ref, uint64_t at) {
   if (ref.shape.invalid())
     return Fault::Shape;
   Reference r = ref;
-  if (model_) {
-    if (!smoothGaps(r.shape))
-      return Fault::Shape;
-    if (const Fault f = drawable(r); f != Fault::None)
-      return f;
-  }
+  if (model_ && !smoothGaps(r.shape))
+    return Fault::Shape;
+  if (const Fault f = drawable(r); f != Fault::None)
+    return f;
+  const std::vector<Piece> before = pieces_;
   schedule({at, r, false, 0});
+  // An ideal lane reaches the reference by a decay or a blend within the
+  // caps, or not at all.
+  if (!model_) {
+    primeUntil(double(pieces_.back().begin_us));
+    if (pieces_.back().transfer_us >= config_.max_transfer_us) {
+      pieces_ = before;
+      return Fault::Slew;
+    }
+  }
   return Fault::None;
 }
 
@@ -558,12 +569,10 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   if (ref.shape.invalid())
     return Fault::Shape;
   Reference r = ref;
-  if (model_) {
-    if (!smoothGaps(r.shape))
-      return Fault::Shape;
-    if (const Fault f = drawable(r); f != Fault::None)
-      return f;
-  }
+  if (model_ && !smoothGaps(r.shape))
+    return Fault::Shape;
+  if (const Fault f = drawable(r); f != Fault::None)
+    return f;
   leave = std::max(leave, earliest());
   schedule({leave, r, true, uint32_t(land > leave ? land - leave : 0)});
   return Fault::None;
@@ -573,6 +582,37 @@ Fault Lane::drawable(const Reference &ref) const {
   if (!shaped(ref))
     return Fault::None;
   const Limits &l = config_.limits;
+  if (!model_) {
+    // The exposed path within the margins the fitted cubics leave, the
+    // blanks within the turn margin.
+    const uint32_t P = ref.shape.period();
+    const double h = std::min(25.0, P / 512.0);
+    const double t0 = double(ref.phase_anchor_us);
+    const double T = config_.fit.min_us;
+    for (double k = 0; k < P; k += h) {
+      Vec2 y[5];
+      for (int i = 0; i < 5; i++)
+        y[i] = reference(ref, t0 + k + (i - 2) * h);
+      const bool blank = ref.shape.blank(k);
+      const double slew = (blank ? config_.turn_margin : config_.slew_margin) * l.slew();
+      const double accel = (blank ? config_.turn_margin : config_.accel_margin) * l.accel();
+      const Vec2 a = (y[3] - y[2] * 2.0 + y[1]) / (h * h);
+      const Vec2 snap = (y[4] - y[3] * 4.0 + y[2] * 6.0 - y[1] * 4.0 + y[0]) / (h * h * h * h);
+      if (peak(y[2]) > l.range_d)
+        return Fault::Range;
+      if (peak(y[3] - y[1]) / (2 * h) > slew)
+        return Fault::Slew;
+      // As fitted: shortest cubics miss the acceleration of a curve by its
+      // fourth derivative and the rounding of their controls. A raster's
+      // pieces are polynomials split at knots.
+      const double fitted = ref.shape.kind == Shape::Kind::Ring
+                                ? peak(a) + T * T / 12 * peak(snap) + 6 / (T * T)
+                                : peak(a);
+      if (fitted > accel)
+        return Fault::Accel;
+    }
+    return Fault::None;
+  }
   const auto at = [&](double k) {
     const Series2 y = referenceSeries(ref, double(ref.phase_anchor_us) + k);
     Vec2 c[5];
@@ -980,8 +1020,10 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
     const uint64_t lo = std::max(from, p.begin_us), hi = std::min(mirrorUntil, end);
     const int64_t anchor = int64_t(p.ref.phase_anchor_us);
     int64_t k = (int64_t(lo) - anchor) / int64_t(P) - 1;
+    // A ring is smooth across its period; a raster restarts there.
+    const bool restarts = p.ref.shape.kind != Shape::Kind::Ring;
     for (int64_t base = anchor + k * P; base <= int64_t(hi); base += P) {
-      if (base >= 0)
+      if (base >= 0 && restarts)
         add(uint64_t(base));
       for (uint32_t knot : inner)
         if (base + knot >= 0)

@@ -160,11 +160,12 @@ static Scan ring(double amp, double hz, uint32_t lead) {
   const Reference ref{Target::angle({0, 0}), Shape::ellipse({P, amp * DEG, 1, 0, false}), T0};
   const Vec2 center = lane.reference({Target::angle({0, 0})}, double(T0));
   lane.reset(ahead(lane, ref, double(T0)), T0, 1);
-  lane.follow(ref, T0);
+  Fault f = lane.follow(ref, T0);
   const uint64_t open = lane.landing(T0 + 1) + lead;
   const Window w{open, open + P};
   lane.expose(w);
-  const Fault f = lane.extend(w.close_us + 20'000);
+  if (f == Fault::None)
+    f = lane.extend(w.close_us + 20'000);
   return {Command(lane.take()), w, center, toD(amp * DEG), f};
 }
 

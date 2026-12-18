@@ -511,8 +511,7 @@ static void stage() {
   Lane lane(raw);
   lane.reset({0, 0}, T0, 1);
   Reference snake{Target::direction({}), Shape::snake(64, 3000, 300, 15000, 10, 8, 600), T0};
-  lane.follow(snake, T0);
-  EXPECT(lane.extend(T0 + 50'000) == Fault::Accel);
+  EXPECT(lane.follow(snake, T0) == Fault::Accel);
   lane.reset({0, 0}, T0, 1);
   EXPECT(lane.fastest(snake) == Fault::None);
   lane.follow(snake, T0);
