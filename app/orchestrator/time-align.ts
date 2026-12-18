@@ -29,7 +29,7 @@ export interface ClockCalibration {
   /** Spread of candidate offsets (p90 − min) — the confidence number. */
   jitterNs: bigint;
   samples: number;
-  method: "latch" | "pull" | "ping" | "manual";
+  method: "latch" | "pull" | "stream" | "manual";
   /** Host-ns when this calibration was taken. */
   atNs: bigint;
   /** Stability: offset drift vs the PREVIOUS calibration of the same clock,
@@ -224,25 +224,6 @@ export function pullCameraOffset(
   }
   const { offsetNs, jitterNs } = estimateOffsetOneSidedNs(samples);
   return { offsetNs, jitterNs, samples: n, method: "pull", atNs: now() };
-}
-
-/** Controller ping — N `System.Timestamp` reads (MCU uint64 MICROSECONDS,
- *  stamped at parse time firmware-side), bracketed by host ns. Injected read
- *  fn so this works against the fake device in tests and the real
- *  `Controller.readTimestamp()` alike. */
-export async function pingControllerOffset(
-  readTimestampUs: () => Promise<bigint>,
-  { n = 10, now = hostNowNs }: { n?: number; now?: () => bigint } = {},
-): Promise<ClockCalibration> {
-  const samples: OffsetSample[] = [];
-  for (let i = 0; i < n; i++) {
-    const t0 = now();
-    const us = await readTimestampUs();
-    const t1 = now();
-    samples.push({ midNs: (t0 + t1) / 2n, rttNs: t1 - t0, subjectNs: us * 1000n });
-  }
-  const { offsetNs, jitterNs } = estimateOffsetNs(samples);
-  return { offsetNs, jitterNs, samples: n, method: "ping", atNs: now() };
 }
 
 // ---- fallback gate ----------------------------------------------

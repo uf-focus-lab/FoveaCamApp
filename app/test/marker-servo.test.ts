@@ -1,27 +1,17 @@
 // Coverage for the marker servo's PID-node control core (marker-tracker.ts
-// `startServo`), now pushing through the controller NODE instead of its own
-// actuate loop. Three concerns:
-//   (1) NUMERIC EQUIVALENCE — the PID2D velocity-form step (ki = kp, kp = kd = 0)
-//       reproduces the original hand-rolled `pos += rel*kp`, and the no-marker
-//       branch reproduces the overshoot-guarded `backToCenter` return-to-origin.
-//       The re-base source moved from `c.pos` to `update()`'s predicted return
-//       (seeded from `c.pos` on the first tick) — bit-identical.
-//   (2) OVERRIDE — the override slot through the servo: while a per-eye override is
-//       held the control law is skipped and the output is pinned; on release the
-//       servo resumes FROM the released pose (no snap-back).
-//   (3) GRAPH WIRING — each eye registers a `pid` node + its detect→pid and
-//       pid→controller edges; `stop()` retires them.
-//
-// The servo no longer touches `@orchestrator/controller`; it binds a v1 fake
-// controller onto the node (no serial hardware, no addon — `core/*` value
-// imports pulled in transitively via `@lib/marker` are stubbed). The v1 fake is
-// pre-enabled so the node's enable/origin path is skipped (like the original),
-// and its `actuate` (driven by the node's v1 loop) updates `pos`; `predictVolts`
-// is identity so the predicted return the servo re-bases on equals `pos`.
+// `startServo`) pushing setpoints through a motion lease:
+//   (1) the PID2D velocity-form step (ki = kp, kp = kd = 0) reproduces
+//       `pos += rel*kp`, and the no-marker branch the overshoot-guarded
+//       return to origin; the setpoint is seeded once from the lease's pose;
+//   (2) the override slot pins the output while held and resumes from the
+//       released pose;
+//   (3) each eye registers a `pid` node with detect→pid and pid→controller
+//       edges; `stop()` retires them.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
+import type { MotionLease } from "@orchestrator/motion-node";
 
 // core/* stubs (marker-tracker → @lib/marker imports these at module eval; the
 // servo never calls any of them — they exist only to keep the addon out).
@@ -39,41 +29,25 @@ vi.mock("core/Regression", () => ({ default: class {}, RegressionConfig: class {
 
 import { startServo, type MarkerTracker } from "@orchestrator/marker-tracker";
 import {
-  controllerNode,
-  resetControllerNodeForTest,
-} from "@orchestrator/controller-node";
-import {
   buildTopology,
   resetTopologyStateForTest,
 } from "@orchestrator/graph-topology";
 
 // --- fakes -------------------------------------------------------------------
 
-class FakeController {
-  port = "/dev/fake";
-  connected = true;
-  enabled = true;
+class FakeLease {
   pos: { left: Pos; right: Pos } = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
-  actuated: Array<{ left: Pos; right: Pos }> = [];
-  async enable() {
-    this.enabled = true;
+  sent: Array<{ eye: "L" | "R"; volts: Pos }> = [];
+  poseAt() {
+    const eye = (volts: Pos) => ({ d: { x: 0, y: 0 }, volts: { ...volts }, rate: { x: 0, y: 0 }, held: false, mirror: null });
+    return { controllerUs: 0, left: eye(this.pos.left), right: eye(this.pos.right) };
   }
-  async disable() {
-    this.enabled = false;
+  follow(eye: "L" | "R", target: { volts: Pos }) {
+    this.sent.push({ eye, volts: { ...target.volts } });
+    this.pos[eye === "L" ? "left" : "right"] = { ...target.volts };
   }
-  updatePose(p: { left: Pos; right: Pos }) {
-    this.actuated.push({ left: { ...p.left }, right: { ...p.right } });
-    this.pos.left = { ...p.left };
-    this.pos.right = { ...p.right };
-    return true;
-  }
-  // Identity prediction — the servo re-bases on this return; it equals
-  // the actuate readback (here trivially so).
-  predictVolts(p: { left: Pos; right: Pos }) {
-    return { left: { ...p.left }, right: { ...p.right } };
-  }
-  last() {
-    return this.actuated[this.actuated.length - 1];
+  last(eye: "L" | "R" = "L") {
+    return [...this.sent].reverse().find(s => s.eye === eye)?.volts;
   }
 }
 
@@ -107,20 +81,15 @@ function fakeTracker(serial: string): FakeTracker {
 }
 
 const asTracker = (t: FakeTracker): MarkerTracker => t as unknown as MarkerTracker;
-/** Let the node's async v1 loop apply the last pushed pose. */
-const settle = () => new Promise<void>((r) => setTimeout(r, 25));
+const settle = () => Promise.resolve();
 
-let fake: FakeController;
+let fake: FakeLease;
+let motion: MotionLease;
 
 beforeEach(() => {
-  resetControllerNodeForTest();
   resetTopologyStateForTest();
-  controllerNode(); // create + register the `controller` graph node
-  fake = new FakeController();
-  controllerNode().bindController(fake as never);
-});
-afterEach(() => {
-  resetControllerNodeForTest();
+  fake = new FakeLease();
+  motion = fake as unknown as MotionLease;
 });
 
 // --- (1) numeric equivalence -------------------------------------------------
@@ -129,23 +98,22 @@ describe("marker servo — numeric equivalence with the original proportional up
   it("marker branch reproduces `pos += rel*kp` (default kp=16) across a sequence", async () => {
     fake.pos.left = { x: 1, y: 2 }; // seeds the servo's re-base on the first tick
     const L = fakeTracker("SER-L");
-    const servo = startServo(asTracker(L), undefined, {}); // kp defaults to 16.0
+    const servo = startServo(asTracker(L), undefined, { motion }); // kp defaults to 16.0
 
     L.rel = { x: 0.1, y: -0.2 };
     L.fire();
     await settle();
     // base {1,2} + rel*16 = {2.6, -1.2}
-    expect(fake.last()!.left.x).toBeCloseTo(2.6, 10);
-    expect(fake.last()!.left.y).toBeCloseTo(-1.2, 10);
-    // No right tracker → the right eye holds its seeded origin (full-pair push).
-    expect(fake.last()!.right).toEqual({ x: 0, y: 0 });
+    expect(fake.last("L")!.x).toBeCloseTo(2.6, 10);
+    expect(fake.last("L")!.y).toBeCloseTo(-1.2, 10);
+    expect(fake.last("R")).toBeUndefined();
 
     L.rel = { x: 0.05, y: 0.05 };
     L.fire();
     await settle();
-    // base is now the applied (predicted) {2.6,-1.2} + rel*16 = {3.4, -0.4}
-    expect(fake.last()!.left.x).toBeCloseTo(3.4, 10);
-    expect(fake.last()!.left.y).toBeCloseTo(-0.4, 10);
+    // base is now the sent {2.6,-1.2} + rel*16 = {3.4, -0.4}
+    expect(fake.last("L")!.x).toBeCloseTo(3.4, 10);
+    expect(fake.last("L")!.y).toBeCloseTo(-0.4, 10);
 
     servo.stop();
   });
@@ -155,6 +123,7 @@ describe("marker servo — numeric equivalence with the original proportional up
     const L = fakeTracker("SER-L");
     // kp=2 so the return step is a PARTIAL move (doesn't reach origin in one tick).
     const servo = startServo(asTracker(L), undefined, {
+      motion,
       kp: 2,
       originLeft: () => ({ x: 0, y: 0 }),
     });
@@ -163,8 +132,8 @@ describe("marker servo — numeric equivalence with the original proportional up
     L.fire();
     await settle();
     // x: 5 + backToCenter(5,2) = 5 - 2 = 3 ; y: -3 + backToCenter(-3,2) = -3 + 2 = -1
-    expect(fake.last()!.left.x).toBeCloseTo(3, 10);
-    expect(fake.last()!.left.y).toBeCloseTo(-1, 10);
+    expect(fake.last("L")!.x).toBeCloseTo(3, 10);
+    expect(fake.last("L")!.y).toBeCloseTo(-1, 10);
 
     servo.stop();
   });
@@ -177,6 +146,7 @@ describe("marker servo — override slot (held pins output, release resumes from
     fake.pos.left = { x: 0, y: 0 };
     const L = fakeTracker("SER-L");
     const servo = startServo(asTracker(L), undefined, {
+      motion,
       originLeft: () => ({ x: 0, y: 0 }),
     });
 
@@ -187,14 +157,14 @@ describe("marker servo — override slot (held pins output, release resumes from
     L.rel = { x: 0.1, y: 0.1 };
     L.fire();
     await settle();
-    expect(fake.last()!.left).toEqual({ x: 7, y: 8 }); // pinned, control fn skipped
+    expect(fake.last("L")!).toEqual({ x: 7, y: 8 }); // pinned, control fn skipped
     expect(servo.override.left!.engaged).toBe(true);
 
     // Still held, marker jumps — output stays pinned (control law not run).
     L.rel = { x: 0.5, y: 0.5 };
     L.fire();
     await settle();
-    expect(fake.last()!.left).toEqual({ x: 7, y: 8 });
+    expect(fake.last("L")!).toEqual({ x: 7, y: 8 });
 
     // Release: resume from the released pose {7,8}, NOT a snap toward origin.
     servo.override.left!.release();
@@ -203,8 +173,8 @@ describe("marker servo — override slot (held pins output, release resumes from
     await settle();
     expect(servo.override.left!.engaged).toBe(false);
     // base = applied {7,8} + rel*16 = {8.6, 9.6} (would be ~{1.6,1.6} on a snap)
-    expect(fake.last()!.left.x).toBeCloseTo(8.6, 10);
-    expect(fake.last()!.left.y).toBeCloseTo(9.6, 10);
+    expect(fake.last("L")!.x).toBeCloseTo(8.6, 10);
+    expect(fake.last("L")!.y).toBeCloseTo(9.6, 10);
 
     servo.stop();
   });
@@ -214,7 +184,7 @@ describe("marker servo — override slot (held pins output, release resumes from
     fake.pos.right = { x: 0, y: 0 };
     const L = fakeTracker("SER-L");
     const R = fakeTracker("SER-R");
-    const servo = startServo(asTracker(L), asTracker(R), {});
+    const servo = startServo(asTracker(L), asTracker(R), { motion });
 
     servo.override.left!.engage({ x: 3, y: 3 }); // left pinned
     L.rel = { x: 0.9, y: 0.9 };
@@ -239,7 +209,7 @@ describe("marker servo — PID node graph wiring", () => {
   it("registers a `pid` node + detect→pid and pid→controller edges per eye", () => {
     const L = fakeTracker("SER-L");
     const R = fakeTracker("SER-R");
-    const servo = startServo(asTracker(L), asTracker(R), { owner: "cal-x" });
+    const servo = startServo(asTracker(L), asTracker(R), { motion, owner: "cal-x" });
 
     const topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
     for (const side of ["left", "right"] as const) {
@@ -268,7 +238,7 @@ describe("marker servo — PID node graph wiring", () => {
 
   it("exposes per-eye node + override handles (null for an absent eye) and retires wiring on stop()", () => {
     const L = fakeTracker("SER-L");
-    const servo = startServo(asTracker(L), undefined, { owner: "cal-y" });
+    const servo = startServo(asTracker(L), undefined, { motion, owner: "cal-y" });
 
     expect(servo.nodes.left).not.toBeNull();
     expect(servo.nodes.right).toBeNull();

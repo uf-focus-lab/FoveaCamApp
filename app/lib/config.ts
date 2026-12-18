@@ -88,8 +88,7 @@ export interface AppConfig {
   // → Global config AND the disparity-scope drawer slider (same key), and
   // live-applied by the disparity-scope session via `imm.setParams({ rateHz })`
   // — no reconnect. The default + clamp bounds are the shared `@lib/config-schema`
-  // constants (`DEFAULT_PREDICTION_RATE_HZ`, `PREDICTION_RATE_MIN/MAX`), which the
-  // Vue-free `@orchestrator/prediction-rate` reader imports too (single source).
+  // constants (`DEFAULT_PREDICTION_RATE_HZ`, `PREDICTION_RATE_MIN/MAX`).
   prediction_rate_hz?: number;
   // Serial-latency compensation in the motion predictor. ON: the
   // disparity-scope session
@@ -97,7 +96,7 @@ export interface AppConfig {
   // the per-triple fixed `delay_compensation_ms` lookahead, live-applied via
   // `imm.setParams`. OFF (default) / no controller / no RTT samples =
   // byte-identical fixed behavior. Settings → Global config only (no drawer
-  // control). Orchestrator-side twin: `@orchestrator/serial-latency`.
+  // control).
   serial_latency_comp?: boolean;
   // ---- Viewer video export ---------------------------------------------
   // Global PARALLEL-export toggle. false (default) = new exports QUEUE and

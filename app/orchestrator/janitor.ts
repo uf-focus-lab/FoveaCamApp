@@ -106,15 +106,15 @@ export async function disableMems(deps: MemsDeps, recorded: readonly string[]): 
 
 async function nativeMemsDeps(): Promise<MemsDeps> {
   const { SerialPort } = await import("serialport");
-  const { Device, Protocol } = await import("core/Controller");
+  const { Device } = await import("core/Controller");
   return {
     listPorts: () => SerialPort.list(),
     open: (path) => {
       const device = new Device(path);
       return {
         verifyVersion: () => device.verifyVersion(),
-        disable: () => device.set(Protocol.System.Enable, false).then(() => undefined),
-        release: () => device.release(),
+        disable: () => device.disable().then(() => undefined),
+        release: () => device.close(),
       };
     },
   };

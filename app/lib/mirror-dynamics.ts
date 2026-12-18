@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { canonicalize, isRecordId, stableHash } from "./calibration-records.js";
-import { BASELINE_LPF_HZ } from "./controller-codec.js";
+
+/** The driver filter setting every mirror-dynamics profile is measured at. */
+export const BASELINE_LPF_HZ = 120;
 
 type Side = "L" | "R";
 type Pair<T> = Readonly<Record<Side, T>>;

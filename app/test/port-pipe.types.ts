@@ -19,7 +19,6 @@ import type {
   KcfTracker,
   TrackResult,
 } from "core/Tracker";
-import type { MirrorSink } from "core/Controller";
 import type { InPort, OutPort, PortLink } from "../../core/dist/types";
 
 declare const tracker: KcfTracker;
@@ -69,18 +68,14 @@ imm.measure_in.pipe(tracker.track_out);
 // --- compose lanes ---------------------------------------------------------------
 
 declare const compose: Compose;
-declare const sink: MirrorSink;
 
-// Legal: imm → compose (prediction brand) and compose → controller (volts).
+// Legal: imm → compose (prediction brand).
 compose.pred_in satisfies InPort<ImmPrediction> | void;
 imm.predict_out.pipe(compose.pred_in);
-compose.volt_out.pipe(sink.pos_in, { type: "latest" });
 
 // Illegal cross-lane pipes: brands must not unify.
 // @ts-expect-error — a volts out-port cannot feed a prediction in-port
 compose.volt_out.pipe(compose.pred_in);
-// @ts-expect-error — a prediction out-port cannot feed the controller pos_in
-imm.predict_out.pipe(sink.pos_in);
 // @ts-expect-error — a track out-port cannot feed the compose pred_in
 tracker.track_out.pipe(compose.pred_in);
 

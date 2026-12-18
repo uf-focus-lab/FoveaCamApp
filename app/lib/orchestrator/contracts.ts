@@ -13,7 +13,6 @@ import { cmd, defineContract } from "./protocol.js";
 import type { Command, FramePayload, FrameTopicStats, Serializable } from "./protocol.js";
 import type { GraphTopology } from "./graph-contract.js";
 import type { PreviewCapture } from "../capture-preview";
-import type { Pos } from "../controller-codec.js";
 
 /** Minimal camera descriptor — plain data, safe to cross the boundary. */
 export type CameraInfo = {
@@ -217,45 +216,55 @@ export const system = defineContract({
 
 export type SystemContract = typeof system;
 
-/**
- * MEMS mirror controller (serial). A global singleton — the orchestrator owns
- * the serial device; renderers connect and enable via commands and read
- * status via telemetry. The session stays idle until `connect` is commanded
- * (the title-bar `Controller.vue`, a thin client over this session, connects on
- * mount).
- */
-/** One live CMD_STREAM's telemetry row — the profiler's per-stream table. */
-export type StreamStat = { id: number; hz: number; left: Pos; right: Pos };
+/** Why the controller last disarmed on its own; "none" while armed or after a
+ *  host-commanded disable. */
+export type ControllerDisarm = "none" | "host" | "lease" | "crash" | "watchdog" | "fault" | "unknown";
 
-/** The controller node's uploaded-trajectory row (v2.2.0 CMD_TRAJECTORY,
- *  MirrorLink) — null when no trajectory is open. Plain numbers (telemetry
- *  must stay JSON-friendly). spec: docs/spec/orchestration/controller.md#trajectory-ownership */
-export type TrajectoryStat = {
-  /** The input port name the session opened it under. */
-  name: string;
-  /** MCU table id; null while detached (controller unbound / swapped). */
-  id: number | null;
-  state: "uploading" | "ready" | "running" | "detached" | "closed";
-  running: boolean;
-  periodUs: number;
-  markers: number;
-  /** Cycles observed in the current/last run (highest pushed cycle + 1). */
-  cyclesSeen: number;
-  /** Pushes per status since open (OK, STROBE_TIMEOUT, BUSY, CANCELLED,
-   *  ENDED, UNKNOWN). */
-  statusCounts: Record<string, number>;
-  lastMarker: number | null;
-  lastCycle: number | null;
-  /** t_trigger − (t_start + cycle·period + marker offset), µs, of the last
-   *  OK push; null before one. `latenessExact` is false when the run was
-   *  started "now" (t_start = 0 on the MCU) — the host's start estimate then
-   *  carries the serial latency. */
-  lastLatenessUs: number | null;
-  latenessExact: boolean;
-  /** Position-input pushes held locally while the trajectory owned the DAC. */
-  heldPushes: number;
+/** The profile the last enable was granted and the grant rule's verdict. */
+export type ControllerGrant = {
+  profile: "baseline" | "lifted" | "unknown";
+  grant:
+    | "granted"
+    | "notRequested"
+    | "noMirrorRecord"
+    | "noBind"
+    | "bindMismatch"
+    | "storeIgnored"
+    | "unsupported"
+    | "mirrorModel"
+    | "unknown";
 };
 
+/** One lane of the motion stream, sampled with the serial probe. */
+export type MotionLaneStat = {
+  state: "idle" | "streaming" | "restarting" | "disabled" | "faulted";
+  depthUs: number;
+  /** Lowest buffer depth since the previous sample; null when idle. */
+  minDepthUs: number | null;
+  owner: string | null;
+};
+
+/** The motion thread's health, sampled with the serial probe; null while no
+ *  controller is connected. */
+export type MotionStat = {
+  lanes: [MotionLaneStat, MotionLaneStat];
+  /** Controller clock model: residual (µs) and drift (ppm). */
+  clock: { residualUs: number; driftPpm: number; samples: number };
+  replans: number;
+  underruns: number;
+  faults: number;
+  planningMaxUs: number;
+  leadUs: number;
+  calibrationId: string;
+  /** Controller loop maxima since the previous sample. */
+  controller: { maxLoopGapUs: number; tickJitterUs: number; maxLateWriteUs: number };
+};
+
+/**
+ * MEMS mirror controller (serial). A global singleton: the orchestrator owns
+ * the device; renderers connect and enable through commands and read status
+ * through telemetry. Idle until `connect`.
+ */
 export const controller = defineContract({
   state: { vendorId: "16c0", productId: "0483" },
   telemetry: {
@@ -264,62 +273,41 @@ export const controller = defineContract({
     /** The drivers may be energized: from the moment ENABLE is sent until a
      *  DISABLE is acknowledged. */
     enabled: false as boolean,
-    lastDisarm: 0 as number,
-    // The MCU↔host clock offset is calibrated: true once the first
-    // System.Timestamp ping landed (re-pinged every 30 s), false again after
-    // two consecutive missed pings. MirrorLink refuses to scan while false.
-    clockCalibrated: false as boolean,
-    dv: 0,
-    pos: { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } } as {
-      left: Pos;
-      right: Pos;
-    },
-    // Serial + per-stream probes — sampled ~2 Hz by the session while
-    // connected; rates derived from `Device.stats`' cumulative counters
-    // (native) by diffing successive samples.
+    /** Reason of the last autonomous disarm. */
+    disarm: "none" as ControllerDisarm,
+    /** The controller refuses ENABLE until reset (crash or repeated watchdog). */
+    safeMode: false as boolean,
+    firmware: "" as string,
+    /** Bias in volts. */
+    bias: 0,
+    grant: { profile: "baseline", grant: "notRequested" } as ControllerGrant,
     serialRate: {
       txBytesPerSec: 0,
       rxBytesPerSec: 0,
       txPacketsPerSec: 0,
       rxPacketsPerSec: 0,
     },
-    // Serial PRESSURE block: the Device.stats sensors + the AIMD governor's
-    // view + the predictor's applied lookahead (null = no predictor session
-    // active). Sampled by the same probe timer.
     serialPressure: {
-      effectiveRateHz: 0,
-      ceilingHz: 0,
-      governorState: "off" as "off" | "steady" | "seeking" | "backoff",
       outqBytes: 0,
       outqHighWater: 0,
       outqSupported: true as boolean,
       txSoftFail: 0,
       ackRttMs: { p50: 0, p95: 0, max: 0, count: 0, baselineP50: 0 },
-      appliedLookaheadMs: null as number | null,
     },
-    streams: [] as StreamStat[],
-    // The controller node's uploaded trajectory (v2.2.0), null when none.
-    trajectory: null as TrajectoryStat | null,
+    motion: null as MotionStat | null,
   },
   frames: [] as const,
   commands: {
     connect: cmd<void, boolean>(),
-    /** Read the existing controller's firmware description with System.Info.
-     * Does not connect, activate, enable, or change controller settings. */
-    getInfo: cmd<void, string>(),
     disconnect: cmd(),
-    /** Allow the mirror drivers to energize; they switch on while an
-     *  actuation path (pose, native, trajectory or visit) holds them. */
+    /** Allow the mirror drivers to energize; they switch on while a motion
+     *  lease holds them, requesting the lifted profile. */
     enable: cmd(),
     /** Disable the mirror drivers and keep them off until `enable`. Rejects
      *  when the controller does not acknowledge the disable. */
     disable: cmd(),
-    /** Re-initialize the MEMS DACs without dropping the session — sends
-     *  System::Reset(MEMS). Resolves on ACK, rejects on REJ (firmware REJs
-     *  when disabled / below v2.1.0). */
-    recoverMems: cmd(),
+    /** Volts; only while disabled. Returns the applied volts. */
     setBias: cmd<number, number>(),
-    setLPF: cmd<number, number>(),
   },
 });
 

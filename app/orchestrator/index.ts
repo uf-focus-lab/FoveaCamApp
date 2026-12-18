@@ -36,7 +36,7 @@ import { registerNodeReports, nodeReports } from "./native-probes.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
 import { controllerSession, quiesceController } from "./sessions/controller.js";
-import { controllerNode } from "./controller-node.js";
+import { motionNode } from "./motion-node.js";
 import liveViewSession from "@modules/single-capture/session";
 import manageCamerasSession from "@modules/manage-cameras/session";
 import manualControlSession from "@modules/manual-control/session";
@@ -126,11 +126,10 @@ const liveview = hub.add(liveViewSession());
 const manageCameras = hub.add(manageCamerasSession());
 
 // --- controller: serial MEMS mirror device (dormant until `connect`) ------
-// Create the long-lived controller NODE up front: registers its `controller`
-// graph node BEFORE any session's PID/position edges, so the declared node
-// (with the serial-meter statsKey) wins over a synthesized placeholder. The
-// session binds/unbinds the device.
-controllerNode();
+// Create the long-lived motion node up front: it registers the `controller`
+// graph node before any session's PID edges, so the declared node wins over a
+// synthesized placeholder. The session binds/unbinds the device.
+motionNode();
 hub.add(controllerSession());
 
 const rawPipes = createRawPipeRegistry({

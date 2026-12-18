@@ -7,14 +7,8 @@
 // Who energizes the MEMS drivers: every path ends disarmed, or reports that it
 // could not.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ControllerNode, resetControllerNodeForTest } from "@orchestrator/controller-node";
+import { describe, expect, it, vi } from "vitest";
 import { ActuationArbiter } from "@orchestrator/actuation";
-import { resetTopologyStateForTest } from "@orchestrator/graph-topology";
-import { onReport } from "@orchestrator/diagnostics";
-import { StreamUpdateGate } from "@orchestrator/controller";
-import { mirrorHistory } from "@orchestrator/mirror-history";
-import { hostNowNs } from "@orchestrator/time-align";
 import { Controller } from "@orchestrator/controller";
 import { makeFakeDevice, settle } from "./helpers/fake-device";
 
@@ -29,260 +23,36 @@ const mockLink = {
   },
 };
 
-vi.mock("core/Controller", async (importOriginal) => {
-  const original = await importOriginal<typeof import("core/Controller")>();
+vi.mock("core/Controller", () => {
   class StallingDevice {
     connected = true;
-    verifyVersion = async () => ({ major: 3, minor: 0, patch: 0 });
-    release() {}
+    verifyVersion = async () => ({ major: 4, minor: 1, patch: 0 });
+    state = async () => ({ enabled: false, disarm: "none", bias: 29490 });
+    setLogLevel = async (level: string) => level;
+    onState() {}
+    onFault() {}
+    onLog() {}
     onClosed() {}
-    onPush() {}
-    async get() { return { enabled: false, owner: 0, run: 0, lastDisarm: 0 }; }
-    set(prop: unknown, arg: unknown) {
-      if (prop === original.Protocol.System.Enable) mockLink.enables.push(arg as boolean);
-      return new Promise<unknown>((resolve) => {
-        const reply = () => resolve(arg);
+    close() {}
+    private reply<T>(enabled: boolean, value: T): Promise<T> {
+      mockLink.enables.push(enabled);
+      return new Promise<T>((resolve) => {
+        const reply = () => resolve(value);
         if (mockLink.stalled || mockLink.queue.length) mockLink.queue.push(reply);
         else reply();
       });
     }
-  }
-  return { ...original, Device: StallingDevice };
-});
-
-const POSE = { left: { x: 1, y: 1 }, right: { x: 2, y: 2 } };
-const ORIGIN = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
-
-let node: ControllerNode;
-const reports: string[] = [];
-
-beforeEach(() => {
-  node = new ControllerNode();
-  reports.length = 0;
-  onReport((_scope, message) => reports.push(message));
-});
-
-afterEach(() => {
-  node.dispose();
-  resetControllerNodeForTest();
-  resetTopologyStateForTest();
-  vi.restoreAllMocks();
-});
-
-describe("ControllerNode actuation", () => {
-  it("disarms when the last position input closes while ENABLE is in flight", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    c.holdEnable();
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    expect(c.enable).toHaveBeenCalledTimes(1);
-
-    const closing = input.close();
-    await settle();
-    c.enables[0]!.resolve();
-    await closing;
-    await settle();
-
-    expect(c.disable).toHaveBeenCalledTimes(1);
-    expect(c.enabled).toBe(false);
-  });
-
-  it("disarms when a native input closes while its ENABLE is in flight", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    c.holdEnable();
-    const input = node.openNativePosition("n", { initial: ORIGIN, onAttach() {}, onDetach() {} });
-    await settle();
-    const closing = input.close();
-    await settle();
-    c.enables[0]!.resolve();
-    await closing;
-    await settle();
-
-    expect(c.disable).toHaveBeenCalledTimes(1);
-    expect(c.enabled).toBe(false);
-    expect(c.createNativeMirrorSink).not.toHaveBeenCalled();
-  });
-
-  it("retries a failed disable once and keeps ownership until one is acknowledged", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const a = node.openPosition("a", { initial: ORIGIN });
-    a.update(POSE);
-    await settle();
-    c.failDisable(2);
-    await a.close();
-    expect(c.disable).toHaveBeenCalledTimes(2);
-    expect(c.enabled).toBe(true);
-    expect(reports.some((m) => /disable/i.test(m))).toBe(true);
-
-    const b = node.openPosition("b", { initial: ORIGIN });
-    b.update(POSE);
-    await settle();
-    await b.close();
-    expect(c.disable).toHaveBeenCalledTimes(3);
-    expect(c.enabled).toBe(false);
-  });
-
-  it("an operator disable stays latched until the operator enables again", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const a = node.openPosition("a", { initial: ORIGIN });
-    a.update(POSE);
-    await settle();
-    await node.operator(false);
-    expect(c.enabled).toBe(false);
-
-    const b = node.openPosition("b", { initial: ORIGIN });
-    b.update(POSE);
-    a.update(ORIGIN);
-    await settle();
-    expect(c.enable).toHaveBeenCalledTimes(1);
-
-    await node.operator(true);
-    expect(c.enabled).toBe(true);
-    await a.close();
-    await b.close();
-    expect(c.enabled).toBe(false);
-  });
-
-  it("a trajectory run stopped by an operator disable does not re-energize the inputs", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    await node.operator(false);
-    node.resumeInputs();
-    await settle();
-    expect(c.enable).toHaveBeenCalledTimes(1);
-    await input.close();
-  });
-
-  it("quiesce disables first, refuses later enables, and reports an unacknowledged disable", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    c.failDisable(2);
-    expect(await node.quiesce()).toBe(false);
-    expect(await node.quiesce()).toBe(true);
-    expect(c.enabled).toBe(false);
-
-    const late = node.openPosition("late", { initial: ORIGIN });
-    late.update(POSE);
-    await settle();
-    expect(c.enable).toHaveBeenCalledTimes(1);
-  });
-
-  it("unbind disables before the native sink is detached", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const order: string[] = [];
-    const input = node.openNativePosition("n", {
-      initial: ORIGIN, onAttach() {}, onDetach() { order.push("detach"); },
-    });
-    await settle();
-    c.disable.mockImplementation(async () => {
-      order.push("disable");
-      c.enabled = false;
-    });
-    expect(await node.unbindController()).toBe(true);
-    expect(order).toEqual(["disable", "detach"]);
-    await input.close();
-  });
-
-  it("an unplug while energized leaves quiesce unconfirmed", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    c.connected = false;
-    expect(await node.unbindController()).toBe(false);
-    expect(await node.quiesce()).toBe(false);
-    await input.close();
-  });
-
-  it("sends ENABLE again after one was rejected", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    c.failEnable();
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    expect(c.updatePose).not.toHaveBeenCalled();
-    input.update(ORIGIN);
-    await settle();
-    expect(c.enable).toHaveBeenCalledTimes(2);
-    expect(c.updatePose).toHaveBeenCalledTimes(1);
-    await input.close();
-  });
-
-  it("an operator off and on resumes the shared pose", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    await node.operator(false);
-    expect(c.enabled).toBe(false);
-    input.update(ORIGIN);
-    expect(c.updatePose).toHaveBeenCalledTimes(1);
-    await node.operator(true);
-    input.update(ORIGIN);
-    expect(c.updatePose).toHaveBeenCalledTimes(2);
-    await input.close();
-  });
-
-  it("a native input opened while the operator is off attaches once switched on", async () => {
-    const c = makeFakeDevice();
-    node.bindController(c as never);
-    await node.operator(false);
-    const attached: unknown[] = [];
-    const input = node.openNativePosition("n", { initial: ORIGIN, onAttach: (s) => attached.push(s), onDetach() {} });
-    await settle();
-    expect(c.createNativeMirrorSink).not.toHaveBeenCalled();
-    await node.operator(true);
-    await settle();
-    expect(attached).toHaveLength(1);
-    await input.close();
-  });
-
-  it("a held pose keeps its place in the mirror history up to the next step", async () => {
-    const c = makeFakeDevice();
-    const gate = new StreamUpdateGate(ORIGIN);
-    c.updatePose.mockImplementation((p, force) => force ? (gate.force(p), true) : gate.accept(p));
-    node.bindController(c as never);
-    const hold = { left: { x: 10, y: 0 }, right: { x: 10, y: 0 } };
-    const step = { left: { x: 50, y: 0 }, right: { x: 50, y: 0 } };
-    const input = node.openPosition("a", { initial: hold });
-    input.update(hold);
-    await settle();
-    let heldNs = hostNowNs();
-    for (const until = performance.now() + 60; performance.now() < until; ) {
-      input.update(hold);
-      heldNs = hostNowNs();
-      await new Promise((r) => setTimeout(r, 2));
+    enable() {
+      return this.reply(true, { enabled: true, profile: "baseline", grant: "noMirrorRecord" });
     }
-    input.update(step);
-    expect(mirrorHistory.mirrorAt(heldNs)!.left.x).toBeCloseTo(10, 0);
-    await input.close();
-  });
-
-  it("the last lease out disables a device that was already on", async () => {
-    const c = makeFakeDevice();
-    c.enabled = true;
-    node.bindController(c as never);
-    const input = node.openPosition("a", { initial: ORIGIN });
-    input.update(POSE);
-    await settle();
-    await input.close();
-    expect(c.disable).toHaveBeenCalledOnce();
-  });
+    disable() {
+      return this.reply(false, { enabled: false, profile: "baseline", grant: "notRequested" });
+    }
+  }
+  return {
+    Device: StallingDevice,
+    Protocol: { Limits: { DAC_MAX: 65535, DAC_FULL_SCALE_VOLTS: 200 } },
+  };
 });
 
 describe("ActuationArbiter", () => {
@@ -362,6 +132,7 @@ describe("ActuationArbiter", () => {
     mockLink.enables.length = 0;
     const c = new Controller({ path: "/dev/fake-stall" } as never);
     await c.ready;
+    mockLink.enables.length = 0;
     const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
     arbiter.bind(c);
     const a = arbiter.acquire("pose");
@@ -383,7 +154,7 @@ describe("ActuationArbiter", () => {
     mockLink.enables.length = 0;
     await arbiter.operator(false);
     expect(mockLink.enables).toEqual([false]);
-    c.release();
+    c.close();
   });
 
   it("operator off sends DISABLE even when the device reads off", async () => {

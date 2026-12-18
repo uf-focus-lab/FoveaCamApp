@@ -23,13 +23,14 @@ import {
 import type { ProbeSnapshot } from "core/Pipe";
 import type { Camera, Frame } from "core/Aravis";
 import type { Point2d, Point3d } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import { avg } from "@lib/util/math";
 import { clamp } from "@lib/util/math";
 import { bilinearInterpolate, CORNER_OBJ_POINTS, getInternalObjectPoints } from "@lib/marker";
 import abortableNext from "@lib/abortable.next";
 import { report } from "./diagnostics.js";
-import { controllerNode, type PositionPair } from "./controller-node.js";
+import type { MotionLease } from "./motion-node.js";
+import { hostNowNs } from "./time-align.js";
 import { PID2D, type PidParams } from "@lib/pid";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import {
@@ -259,12 +260,12 @@ function backToCenter(p: number, kp: number): number {
 }
 
 export interface ServoOptions {
+  /** The session's motion lease; the servo steers the eyes it has trackers for. */
+  motion: MotionLease;
   kp?: number;
   originLeft?: () => Point2d;
   originRight?: () => Point2d;
-  /** Composing window/session id for the servo's graph nodes (`win/<owner>/...`).
-   *  Callers pass their session id (e.g. `calibrate-drift`); those that don't get
-   *  a generic default. */
+  /** Composing window/session id for the servo's graph nodes (`win/<owner>/...`). */
   owner?: string;
 }
 
@@ -285,79 +286,36 @@ export interface Servo {
 }
 
 /**
- * Visual-servo the controller toward `left`/`right` trackers' targets (or
- * back toward `origin*` when no target is visible) — the original `actuate()`
- * control loop, rebuilt as a pair of graph-visible PID controller NODES
- * that push a combined pose to the shared controller NODE. The device
- * transport (v2 CMD_STREAM / v1 awaited actuate + enable lifecycle) lives in the
- * node; this function no longer runs its own actuate loop or touches
- * `activeController` — it opens ONE position input and pushes on each detection.
+ * Visual-servo each eye toward its tracker's target (or back toward `origin*`
+ * when no target is visible): a graph-visible PID node per eye whose output is
+ * a volts setpoint the motion lease follows. Runs once per detection, never
+ * per tick.
  *
- * CONTROL CORE. The original hand-rolled `pos += rel*kp` is a VELOCITY-FORM
- * update: the running command is `previous + gain·error`. Mapped onto the
- * uniform {@link PidParams} that is `ki = kp` with `kp = kd = 0` — the parallel
- * PID output then collapses to its (unbounded, as the original never clamped)
- * integrator, so `PID2D.step(rel)` returns `base + kp·rel` exactly (see
- * @lib/pid). Each eye owns a `PID2D` (independent x/y integrators, exactly the
- * original's component-wise `{x,y}` update); dt is 1 per detection tick. The
- * integrator is RE-BASED each tick on the last APPLIED volts — `update()`'s
- * synchronous return (`predictVolts`), SEEDED from the controller's live `pos`
- * on the first tick. This is bit-identical to the original read of
- * `c.pos.left/right` (`predictVolts` equals the actuate readback) AND
- * correct on the streaming path, where `c.pos` is static because updates never
- * round-trip. The default `kp` (16.0) and the per-caller value (both calibrate
- * apps pass their drawer-tunable `state.servoGain`; drift defaults 10) carry
- * through unchanged as `ki`.
+ * CONTROL CORE. A velocity-form update: the next setpoint is the previous one
+ * plus `kp` times the marker error (`ki = kp`, `kp = kd = 0` on the uniform
+ * {@link PidParams}). The integrator is re-based every detection on the last
+ * setpoint, seeded once from the commanded pose.
  *
- * OVERRIDE. Each eye's PID node exposes an override slot
- * (`servo.override.left`/`right`); the owning module drives it from its
- * `pidOverride` contract command via `applyPidOverride` (a pose engages/updates,
- * a release resumes). While engaged, `node.step` skips the control law and
- * resets that eye's integrator each tick (no windup builds behind the drag); the
- * output is the pinned pose. On release the node's `seed` reseeds the integrator
- * from the LAST override so control resumes FROM the released pose — velocity-
- * form continuity, no snap-back (the behavioral guarantee the slot adds;
- * the re-base already resumes from the dragged `c.pos`, and the seed keeps that
- * true even if a future migration makes the integrator authoritative). The per-
- * eye grain is preserved because each eye is a separate node: dragging ONE eye
- * pins it while the other keeps servoing — a single all-or-nothing slot could
- * not.
+ * OVERRIDE. While an eye's override slot is engaged its node skips the control
+ * law and outputs the pinned pose; on release the integrator reseeds from the
+ * last override, so control resumes from the released pose.
+ * @remarks spec: docs/spec/application/calibration.md#marker-tracker
  */
 export function startServo(
   left: MarkerTracker | undefined,
   right: MarkerTracker | undefined,
-  opts: ServoOptions = {},
+  opts: ServoOptions,
 ): Servo {
-  const { kp = 16.0 } = opts;
+  const { kp = 16.0, motion } = opts;
   const owner = opts.owner ?? "marker-servo";
-  const node = controllerNode();
   const disposers: Array<() => void> = [];
 
-  // The pose the node holds. `applied` = last APPLIED volts (re-base source),
-  // seeded once from the controller's live `pos`; `pending` = the pose pushed on
-  // each detection (the non-firing eye holds its last applied value — physically
-  // identical to the original's per-eye `_pos` hold). A single MCU stream drives
-  // both eyes, so the push is always a full pair.
-  const applied: PositionPair = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
-  const pending: PositionPair = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
+  const setpoint = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
   let seeded = false;
-  const input = node.openPosition("servo", {
-    // `from` omitted: the per-eye PID nodes already draw `…/pid/<side> →
-    // controller` edges, so the input registers no additional edge.
-    initial: { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } },
-  });
 
-  // Velocity-form params (see the doc comment): ki = kp, kp = kd = 0, unbounded.
   const axis = (): PidParams => ({ kp: 0, ki: kp, kd: 0 });
   const makePid = (): PID2D => new PID2D({ x: axis(), y: axis() });
 
-  /** Create the graph-visible PID node for one eye. Input edge = the eye's
-   *  marker-detection source (the tracker runs its own off-loop
-   *  `detector.stream`; there is no separately-registered detect brick, so
-   *  `camera/<serial>/detect` renders as a placeholder the wiring shim files
-   *  under this node — same treatment as the controller placeholder). Output
-   *  edge = the shared MEMS controller node. `seed` reseeds the integrator from
-   *  the last override for release continuity. */
   const makeNode = (
     side: "left" | "right",
     tracker: MarkerTracker,
@@ -380,12 +338,6 @@ export function startServo(
   const nodeLeft = left && pidLeft ? makeNode("left", left, pidLeft) : null;
   const nodeRight = right && pidRight ? makeNode("right", right, pidRight) : null;
 
-  /** The original per-eye control law, now the PID node's control fn (run by
-   *  `node.step` only when the override is NOT engaged). Re-bases the integrator
-   *  on the live `base` (= `c.pos.<eye>`), then either steps `pos += rel*kp`
-   *  (marker visible) or walks back toward `origin` via `backToCenter` (a
-   *  saturating step, seeded directly into the integrator — not a linear ki·e
-   *  term). */
   function control(base: Pos, rel: Point2d | null, origin: Point2d, pid: PID2D): Pos {
     pid.value = base;
     if (rel) return pid.step(rel);
@@ -397,14 +349,12 @@ export function startServo(
     return cmd;
   }
 
-  /** Seed the re-base source from the controller's live position ONCE, so the
-   *  first tick starts from the real mirror pose (as the original read of
-   *  `c.pos` did). After this, `applied` tracks `update()`'s predicted return. */
-  function ensureSeeded(pos: { left: Pos; right: Pos }): void {
+  function ensureSeeded(): void {
     if (seeded) return;
     seeded = true;
-    applied.left = { ...pos.left };
-    applied.right = { ...pos.right };
+    const pose = motion.poseAt(hostNowNs());
+    if (pose?.left) setpoint.left = { ...pose.left.volts };
+    if (pose?.right) setpoint.right = { ...pose.right.volts };
   }
 
   function onDetection(
@@ -414,23 +364,16 @@ export function startServo(
     pidNode: PidNodeHandle<Pos>,
     originThunk: (() => Point2d) | undefined,
   ): void {
-    const c = node.liveController;
-    if (!c) return;
-    ensureSeeded(c.pos);
-    const base = side === "left" ? applied.left : applied.right;
+    ensureSeeded();
     const origin = originThunk?.() ?? { x: 0, y: 0 };
-    // The node's override slot is driven externally (the module's `pidOverride`
-    // command → `applyPidOverride(pidNode.override, …)`). `pidNode.step` runs
-    // `control` UNLESS the slot is engaged — then it resets `pid` and returns the
-    // pinned pose.
-    pending[side] = outputOf(pidNode.step(() => control(base, tracker.centerRelative, origin, pid)));
-    // Push the combined pose; the return is the applied (predicted) volts — the
-    // next tick's re-base for BOTH eyes (the held eye keeps its last value).
-    const predicted = input.update({ left: pending.left, right: pending.right });
-    applied.left = predicted.left;
-    applied.right = predicted.right;
-    pending.left = predicted.left;
-    pending.right = predicted.right;
+    const next = outputOf(pidNode.step(() => control(setpoint[side], tracker.centerRelative, origin, pid)));
+    if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
+    setpoint[side] = next;
+    try {
+      motion.follow(side === "left" ? "L" : "R", { volts: next });
+    } catch (error) {
+      report("marker-servo", `Mirror setpoint refused: ${String((error as Error)?.message ?? error)}`);
+    }
   }
 
   if (left && pidLeft && nodeLeft)
@@ -452,9 +395,6 @@ export function startServo(
       for (const d of disposers) d();
       nodeLeft?.dispose();
       nodeRight?.dispose();
-      // Terminate the MCU stream + disable the controller iff the node enabled it
-      // (fire-and-forget, matching the original's un-awaited disable).
-      void input.close();
     },
   };
 }

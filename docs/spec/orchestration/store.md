@@ -89,8 +89,8 @@ Source: `app/lib/config-schema.ts`
 
 SINGLE SOURCE OF TRUTH for the shared `["config"]` document's cross-process schema — the doc
 path, value unions, defaults, and clamp bounds that BOTH the renderer (`@lib/config`,
-Vue-bound) and the orchestrator readers (`@orchestrator/{prediction-rate,serial-latency,
-record-compression,anaglyph-style}`, which must stay Vue-free) need to agree on. It exists
+Vue-bound) and the orchestrator readers (`@orchestrator/{record-compression,anaglyph-style}`,
+which must stay Vue-free) need to agree on. It exists
 because `@lib/config` imports Vue, so a session-reachable reader cannot pull it in without
 bundling Vue into the utility process. Without this module the readers would HAND-MIRROR the
 path/union/default/clamp with "keep in sync" comments. Vue-free AND Node-free (types + plain

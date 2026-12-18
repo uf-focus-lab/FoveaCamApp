@@ -26,15 +26,27 @@ vi.mock("@orchestrator/controller", () => ({
     ready = Promise.resolve();
     connected = true;
     enabled = false;
-    dv = 170;
-    pos = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
     stats = { txBytes: 0, rxBytes: 0, txPackets: 0, rxPackets: 0 };
-    streamSnapshot = vi.fn(() => []);
     onClosed() {}
     onDisarmed() {}
+    onGrant() {}
     disable = async () => {};
+    close() {}
   },
 }));
+
+vi.mock("@orchestrator/motion-node", () => {
+  const node = {
+    bindController: vi.fn(),
+    unbindController: vi.fn(async () => true),
+    disarmed: vi.fn(async () => {}),
+    operator: vi.fn(async () => {}),
+    probe: vi.fn(() => null),
+    owners: vi.fn(() => ({ L: null, R: null })),
+    calibrationId: "identity",
+  };
+  return { motionNode: () => node };
+});
 
 function frameStats(): Record<string, FrameTopicStats> {
   return {
@@ -115,7 +127,7 @@ describe("perf substrate timers and snapshots", () => {
     });
   });
 
-  it("controller serial/stream telemetry publishes on the 500 ms probe cadence", async () => {
+  it("controller serial telemetry publishes on the 500 ms probe cadence", async () => {
     const { controllerSession } = await import("@orchestrator/sessions/controller");
     const session = controllerSession();
     const [serverEp, clientEp] = createEndpointPair();
@@ -141,7 +153,7 @@ describe("perf substrate timers and snapshots", () => {
         txBytesPerSec: expect.any(Number),
         rxBytesPerSec: expect.any(Number),
       },
-      streams: [],
+      motion: null,
     });
   });
 });

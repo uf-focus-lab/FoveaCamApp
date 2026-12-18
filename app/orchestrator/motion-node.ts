@@ -1,0 +1,575 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// The motion node: one long-lived singleton holding the native motion stream of
+// the connected controller. Sessions move the mirrors through a lease that owns
+// one or both eyes; the arbiter alone decides whether the drivers are on.
+// spec: docs/spec/orchestration/controller.md#motion-node
+
+import { createRequire } from "node:module";
+import type {
+  Calibration,
+  Eye,
+  ExposeRequest,
+  ExposureRecord,
+  Motion,
+  MotionFault,
+  MotionProbe,
+  Options,
+  Pose,
+  ScanProgram,
+  Target,
+  Track,
+  Visit,
+} from "core/Motion";
+import type { Controller } from "./controller.js";
+import { ActuationArbiter, type ActuationLease } from "./actuation.js";
+import { nodeId } from "@lib/orchestrator/graph-contract.js";
+import type { StreamType } from "@lib/orchestrator/graph-contract.js";
+import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
+import { registerGraphWiring, type GraphWiring, type WiredNode } from "./graph-topology.js";
+import { registerNativeProbe } from "./native-probes.js";
+import { report } from "./diagnostics.js";
+import { hostNowNs } from "./time-align.js";
+import { identityCalibration } from "@lib/motion-calibration";
+
+export type Lane = "L" | "R";
+const LANES: readonly Lane[] = ["L", "R"];
+
+const IDENTITY_CALIBRATION: Calibration = identityCalibration();
+
+/** A refusal that never reached the planner: no controller, or the drivers may
+ *  not be energized. */
+export type ActuationRefusal = {
+  source: "actuation";
+  kind: "refused" | "closed";
+  detail: string;
+};
+
+export type LeaseFault = MotionFault | ActuationRefusal;
+
+/** A native brick feeding one track into the motion thread without JS. The
+ *  returned function detaches it. */
+export interface NativeTrackSource {
+  linkTrack(motion: Motion, trackId: number): () => void;
+}
+
+/** How the node opens the native stream (core/Motion `open`), injectable. */
+export type MotionOpener = (controller: Controller, options?: Options) => Motion;
+
+export interface AcquireOptions {
+  /** Default both. */
+  eyes?: Lane | "both";
+  /** Graph node feeding the controller node, drawn as an edge. */
+  from?: string;
+  type?: StreamType;
+}
+
+/** A session's hold on the motion node: exclusive per eye, from acquire to
+ *  release. Every command returns at once; the native thread plans and streams.
+ *  @remarks spec: docs/spec/orchestration/controller.md#motion-lease */
+export interface MotionLease {
+  readonly owner: string;
+  readonly eyes: readonly Lane[];
+  /** Resolves once the drivers are on; rejects when they may not be. Commands
+   *  ask for it themselves and report a refusal through `onFault`. */
+  energize(): Promise<void>;
+  /** Steering, geometry, limits and mirror model of the motion thread. Only a
+   *  lease that holds both eyes may change it. */
+  setCalibration(calibration: Calibration): void;
+  follow(eye: Eye, target: Target): void;
+  /** Throws with a PlannerFault `code` when refused from rest. */
+  scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): void;
+  visits(list: Visit[], options?: { repeat?: boolean }): void;
+  /** Returns the request ID carried by its exposure record. */
+  expose(request: ExposeRequest): number;
+  /** Returns the update ID carried by exposure records. */
+  setTrack(id: number, track: Track): number;
+  dropTrack(id: number): void;
+  /** Lets a native brick feed track `id`; re-linked on every reconnect. */
+  attachTrackSource(id: number, source: NativeTrackSource): () => void;
+  /** Brings the lease's eyes to rest; the other owner's eye keeps moving. */
+  halt(): void;
+  /** Commanded and modelled mirror pose at a host time. */
+  poseAt(hostNs: bigint | number): Pose | null;
+  /** Records touching the lease's eyes or its own requests. */
+  onExposure(cb: (record: ExposureRecord) => void): () => void;
+  /** Faults on the lease's lanes, lane-free faults, and actuation refusals. */
+  onFault(cb: (fault: LeaseFault) => void): () => void;
+  /** Rests the eyes, drops the lease's tracks and ends its actuation lease. */
+  release(): Promise<void>;
+}
+
+const PROBE_CACHE_MS = 200;
+const CAMERA_EYE: Record<string, Lane | undefined> = { L: "L", R: "R" };
+
+function eyesOf(eye: Eye): Lane[] {
+  return eye === "both" ? [...LANES] : [eye];
+}
+
+function defaultOpener(): MotionOpener {
+  const require = createRequire(import.meta.url);
+  return (controller, options) =>
+    (require("core/Motion") as typeof import("core/Motion")).open(controller.device, options);
+}
+
+export class MotionNode {
+  private controller: Controller | null = null;
+  private motion: Motion | null = null;
+  private readonly arbiter = new ActuationArbiter();
+  private readonly leases = new Set<MotionLeaseImpl>();
+  private readonly eyeOwner: Record<Lane, MotionLeaseImpl | null> = { L: null, R: null };
+  private readonly trackOwner = new Map<number, MotionLeaseImpl>();
+  private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
+  private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
+  private calibration: Calibration = IDENTITY_CALIBRATION;
+  private unsubscribeGrant: (() => void) | null = null;
+  private probeCache: { at: number; probe: MotionProbe } | null = null;
+  private readonly open: MotionOpener;
+  private readonly options: Options | undefined;
+
+  private readonly wiringNode: WiredNode = {
+    id: nodeId.controller(),
+    kind: "controller",
+    output: null,
+    transport: "native",
+  };
+  private readonly wiring: GraphWiring = { nodes: [this.wiringNode], edges: [] };
+  private readonly unregisterWiring: () => void;
+  private readonly unregisterProbe: () => void;
+
+  constructor(opts: { open?: MotionOpener; options?: Options } = {}) {
+    this.open = opts.open ?? defaultOpener();
+    this.options = opts.options;
+    this.unregisterWiring = registerGraphWiring(this.wiring);
+    this.unregisterProbe = registerNativeProbe((): Record<string, WorkloadSnapshot> => {
+      const probe = this.motion ? this.probe() : null;
+      return probe ? { motion: probe.loop as unknown as WorkloadSnapshot } : {};
+    });
+  }
+
+  // --- controller binding ------------------------------------------------------
+
+  /** Opens the motion stream on a freshly connected controller. */
+  bindController(c: Controller): void {
+    this.closeMotion();
+    this.controller = c;
+    this.arbiter.bind(c);
+    const motion = this.open(c, this.options);
+    this.motion = motion;
+    motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
+    motion.onFault(fault => this.faultListeners.forEach(cb => cb(fault)));
+    motion.setProfile(c.grant.profile === "lifted" ? "lifted" : "baseline");
+    motion.setCalibration(this.calibration);
+    this.unsubscribeGrant = c.onGrant(grant =>
+      this.motion?.setProfile(grant.profile === "lifted" ? "lifted" : "baseline"));
+    this.wiringNode.statsKey = "motion";
+    for (const lease of this.leases) lease.linkSources(motion);
+  }
+
+  /** Disables the drivers, then closes the motion stream. True when the
+   *  disable was acknowledged or the device was known to be off. */
+  async unbindController(): Promise<boolean> {
+    const off = await this.arbiter.unbind();
+    this.closeMotion();
+    this.controller = null;
+    return off;
+  }
+
+  private closeMotion(): void {
+    const motion = this.motion;
+    if (!motion) return;
+    this.motion = null;
+    this.probeCache = null;
+    delete this.wiringNode.statsKey;
+    this.unsubscribeGrant?.();
+    this.unsubscribeGrant = null;
+    for (const lease of this.leases) lease.unlinkSources();
+    try {
+      motion.onExposure(null);
+      motion.onFault(null);
+      motion.close();
+    } catch (error) {
+      report("motion", `Motion stream close failed: ${String(error)}`);
+    }
+    this.refuse("closed", "The controller disconnected");
+  }
+
+  /** An autonomous disarm latches the operator switch off and clears every
+   *  program, so nothing resumes on the next enable. */
+  async disarmed(c: Controller): Promise<void> {
+    if (this.controller !== c) return;
+    this.motion?.halt();
+    await this.operator(false);
+  }
+
+  get connected(): boolean {
+    return !!this.controller?.connected;
+  }
+
+  get bound(): Controller | null {
+    return this.controller;
+  }
+
+  // --- actuation ---------------------------------------------------------------
+
+  /** The operator's enable switch; off latches until switched on again and
+   *  clears every program. */
+  async operator(on: boolean): Promise<void> {
+    if (!on) this.motion?.halt();
+    await this.arbiter.operator(on);
+  }
+
+  /** Latches the drivers off for the rest of the process, disables them and
+   *  closes the motion stream. True only when the disable was acknowledged. */
+  async quiesce(): Promise<boolean> {
+    const disarmed = await this.arbiter.quiesce();
+    this.closeMotion();
+    return disarmed;
+  }
+
+  get actuationPermitted(): boolean {
+    return this.arbiter.permitted;
+  }
+
+  /** The drivers are on by an acknowledged ENABLE. */
+  get driving(): boolean {
+    return this.arbiter.driving;
+  }
+
+  // --- leases ------------------------------------------------------------------
+
+  /** Exclusive per eye: throws while another session owns a requested eye. */
+  acquire(owner: string, opts: AcquireOptions = {}): MotionLease {
+    const eyes = opts.eyes === undefined || opts.eyes === "both" ? [...LANES] : [opts.eyes];
+    for (const eye of eyes) {
+      const holder = this.eyeOwner[eye];
+      if (holder) throw new Error(`The ${eye} mirror is held by ${holder.owner}`);
+    }
+    const lease = new MotionLeaseImpl(this, owner, eyes, this.arbiter.acquire(owner));
+    for (const eye of eyes) this.eyeOwner[eye] = lease;
+    this.leases.add(lease);
+    if (opts.from !== undefined)
+      this.wiring.edges.push({
+        from: opts.from,
+        to: nodeId.controller(),
+        port: owner,
+        type: opts.type ?? { kind: "analysis", schema: "motion" },
+      });
+    return lease;
+  }
+
+  /** Who holds each eye. */
+  owners(): Record<Lane, string | null> {
+    return { L: this.eyeOwner.L?.owner ?? null, R: this.eyeOwner.R?.owner ?? null };
+  }
+
+  // --- shared reads --------------------------------------------------------------
+
+  poseAt(hostNs: bigint | number): Pose | null {
+    return this.motion?.poseAt(hostNs) ?? null;
+  }
+
+  /** Every exposure record of every session (the recorder's feed). */
+  onExposure(cb: (record: ExposureRecord) => void): () => void {
+    this.exposureListeners.add(cb);
+    return () => this.exposureListeners.delete(cb);
+  }
+
+  onFault(cb: (fault: LeaseFault) => void): () => void {
+    this.faultListeners.add(cb);
+    return () => this.faultListeners.delete(cb);
+  }
+
+  /** The motion thread's probe; maxima reset per read, so readers share one
+   *  snapshot for a short window. */
+  probe(now = Date.now()): MotionProbe | null {
+    if (!this.motion) return null;
+    if (this.probeCache && now - this.probeCache.at < PROBE_CACHE_MS) return this.probeCache.probe;
+    const probe = this.motion.probe();
+    this.probeCache = { at: now, probe };
+    return probe;
+  }
+
+  get calibrationId(): string {
+    return this.calibration.id ?? "";
+  }
+
+  // --- lease internals -------------------------------------------------------------
+
+  /** @internal */
+  requireMotion(): Motion {
+    if (!this.motion) throw new Error("No controller connected");
+    return this.motion;
+  }
+
+  /** @internal */
+  get liveMotion(): Motion | null {
+    return this.motion;
+  }
+
+  /** @internal */
+  applyCalibration(lease: MotionLeaseImpl, calibration: Calibration): void {
+    if (this.eyeOwner.L !== lease || this.eyeOwner.R !== lease)
+      throw new Error("Calibration needs both eyes");
+    this.motion?.setCalibration(calibration);
+    this.calibration = calibration;
+  }
+
+  /** @internal Stops the lease's eyes without touching the other owner's. */
+  rest(lease: MotionLeaseImpl): void {
+    const motion = this.motion;
+    if (!motion) return;
+    const shared = LANES.some(eye => this.eyeOwner[eye] && this.eyeOwner[eye] !== lease);
+    if (!shared) return motion.halt();
+    const pose = motion.poseAt(hostNowNs());
+    for (const eye of lease.eyes) {
+      const held = eye === "L" ? pose?.left : pose?.right;
+      if (held) motion.follow(eye, { volts: held.volts });
+    }
+  }
+
+  /** @internal */
+  claimTrack(lease: MotionLeaseImpl, id: number): void {
+    const holder = this.trackOwner.get(id);
+    if (holder && holder !== lease) throw new Error(`Track ${id} is held by ${holder.owner}`);
+    this.trackOwner.set(id, lease);
+  }
+
+  /** @internal */
+  releaseTrack(lease: MotionLeaseImpl, id: number): void {
+    if (this.trackOwner.get(id) !== lease) return;
+    this.trackOwner.delete(id);
+    this.motion?.dropTrack(id);
+  }
+
+  /** @internal */
+  retire(lease: MotionLeaseImpl): void {
+    this.leases.delete(lease);
+    for (const eye of LANES) if (this.eyeOwner[eye] === lease) this.eyeOwner[eye] = null;
+    const i = this.wiring.edges.findIndex(e => e.to === nodeId.controller() && e.port === lease.owner);
+    if (i >= 0) this.wiring.edges.splice(i, 1);
+    if (this.leases.size === 0 && this.calibration !== IDENTITY_CALIBRATION) {
+      this.calibration = IDENTITY_CALIBRATION;
+      this.motion?.setCalibration(IDENTITY_CALIBRATION);
+    }
+  }
+
+  private refuse(kind: ActuationRefusal["kind"], detail: string): void {
+    const refusal: ActuationRefusal = { source: "actuation", kind, detail };
+    this.faultListeners.forEach(cb => cb(refusal));
+  }
+
+  /** Closes the stream and retires the node (tests, teardown). */
+  dispose(): void {
+    this.closeMotion();
+    this.unregisterProbe();
+    this.unregisterWiring();
+  }
+}
+
+class MotionLeaseImpl implements MotionLease {
+  private released = false;
+  private energizing: Promise<void> | null = null;
+  private energized = false;
+  private readonly tracks = new Set<number>();
+  private readonly requests = new Set<number>();
+  private readonly sources = new Map<number, { source: NativeTrackSource; unlink: (() => void) | null }>();
+  private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
+  private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
+  private readonly unsubscribe: Array<() => void>;
+
+  constructor(
+    private readonly node: MotionNode,
+    readonly owner: string,
+    readonly eyes: readonly Lane[],
+    private readonly actuation: ActuationLease,
+  ) {
+    this.unsubscribe = [
+      node.onExposure(record => {
+        if (this.touches(record)) this.exposureListeners.forEach(cb => cb(record));
+      }),
+      node.onFault(fault => {
+        if (fault.source === "actuation" || fault.lane === null || this.eyes.includes(fault.lane))
+          this.faultListeners.forEach(cb => cb(fault));
+      }),
+    ];
+  }
+
+  private touches(record: ExposureRecord): boolean {
+    if (record.requestId !== null && this.requests.has(record.requestId)) return true;
+    return record.cameras.some(camera => {
+      const eye = CAMERA_EYE[camera];
+      return eye !== undefined && this.eyes.includes(eye);
+    });
+  }
+
+  private live(): Motion {
+    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    return this.node.requireMotion();
+  }
+
+  private own(eyes: readonly Lane[]): void {
+    for (const eye of eyes)
+      if (!this.eyes.includes(eye)) throw new Error(`${this.owner} does not hold the ${eye} mirror`);
+  }
+
+  private drive(): void {
+    if (this.energizing || (this.energized && this.node.driving)) return;
+    const pending = this.energize();
+    this.energizing = pending;
+    const settled = (ok: boolean) => {
+      if (this.energizing !== pending) return;
+      this.energizing = null;
+      this.energized = ok;
+    };
+    pending.then(() => settled(true), error => {
+      settled(false);
+      if (this.released) return;
+      const refusal: ActuationRefusal = { source: "actuation", kind: "refused", detail: String((error as Error)?.message ?? error) };
+      this.faultListeners.forEach(cb => cb(refusal));
+    });
+  }
+
+  energize(): Promise<void> {
+    if (this.released) return Promise.reject(new Error(`The ${this.owner} motion lease was released`));
+    return this.actuation.energize();
+  }
+
+  setCalibration(calibration: Calibration): void {
+    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.node.applyCalibration(this, calibration);
+  }
+
+  follow(eye: Eye, target: Target): void {
+    const motion = this.live();
+    this.own(eyesOf(eye));
+    this.drive();
+    motion.follow(eye, target);
+  }
+
+  scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): void {
+    const motion = this.live();
+    this.own(eyesOf(eye));
+    this.drive();
+    motion.scan(eye, program, options);
+  }
+
+  visits(list: Visit[], options?: { repeat?: boolean }): void {
+    const motion = this.live();
+    for (const visit of list) this.own(eyesOf(visit.eye ?? "both"));
+    this.drive();
+    motion.visits(list, options);
+  }
+
+  expose(request: ExposeRequest): number {
+    const motion = this.live();
+    this.own(request.cameras.flatMap(camera => CAMERA_EYE[camera] ?? []));
+    this.drive();
+    const id = motion.expose(request);
+    this.requests.add(id);
+    return id;
+  }
+
+  setTrack(id: number, track: Track): number {
+    const motion = this.live();
+    this.node.claimTrack(this, id);
+    this.tracks.add(id);
+    return motion.setTrack(id, track);
+  }
+
+  dropTrack(id: number): void {
+    if (!this.tracks.delete(id)) return;
+    this.unlinkSource(id);
+    this.sources.delete(id);
+    this.node.releaseTrack(this, id);
+  }
+
+  attachTrackSource(id: number, source: NativeTrackSource): () => void {
+    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.node.claimTrack(this, id);
+    this.tracks.add(id);
+    this.unlinkSource(id);
+    const motion = this.node.liveMotion;
+    this.sources.set(id, { source, unlink: motion ? source.linkTrack(motion, id) : null });
+    return () => {
+      if (this.sources.get(id)?.source !== source) return;
+      this.unlinkSource(id);
+      this.sources.delete(id);
+    };
+  }
+
+  private unlinkSource(id: number): void {
+    const entry = this.sources.get(id);
+    if (!entry?.unlink) return;
+    const unlink = entry.unlink;
+    entry.unlink = null;
+    try {
+      unlink();
+    } catch (error) {
+      report("motion", `Track ${id} source detach failed: ${String(error)}`);
+    }
+  }
+
+  /** @internal */
+  linkSources(motion: Motion): void {
+    for (const [id, entry] of this.sources) {
+      if (entry.unlink) continue;
+      entry.unlink = entry.source.linkTrack(motion, id);
+    }
+  }
+
+  /** @internal */
+  unlinkSources(): void {
+    for (const id of this.sources.keys()) this.unlinkSource(id);
+  }
+
+  halt(): void {
+    if (this.released) return;
+    this.node.rest(this);
+  }
+
+  poseAt(hostNs: bigint | number): Pose | null {
+    return this.node.poseAt(hostNs);
+  }
+
+  onExposure(cb: (record: ExposureRecord) => void): () => void {
+    this.exposureListeners.add(cb);
+    return () => this.exposureListeners.delete(cb);
+  }
+
+  onFault(cb: (fault: LeaseFault) => void): () => void {
+    this.faultListeners.add(cb);
+    return () => this.faultListeners.delete(cb);
+  }
+
+  async release(): Promise<void> {
+    if (this.released) return;
+    for (const id of [...this.tracks]) this.dropTrack(id);
+    this.node.rest(this);
+    this.released = true;
+    this.unsubscribe.forEach(unsubscribe => unsubscribe());
+    this.exposureListeners.clear();
+    this.faultListeners.clear();
+    this.node.retire(this);
+    await this.actuation.release();
+  }
+}
+
+// --- module singleton -------------------------------------------------------------
+
+let singleton: MotionNode | null = null;
+
+export function motionNode(): MotionNode {
+  if (!singleton) singleton = new MotionNode();
+  return singleton;
+}
+
+/** Test hook: install a node built with fakes, or clear it. */
+export function setMotionNodeForTest(node: MotionNode | null): void {
+  singleton?.dispose();
+  singleton = node;
+}

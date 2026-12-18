@@ -1,0 +1,378 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// The motion node: one owner per eye, the drivers on only while a lease asks,
+// every teardown path disarmed, refusals surfaced, the profile following the
+// controller's grant.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Calibration, Motion } from "core/Motion";
+import { MotionNode, type LeaseFault, type NativeTrackSource } from "@orchestrator/motion-node";
+import { quiesceController } from "@orchestrator/sessions/controller";
+import { setActiveController } from "@orchestrator/controller";
+import { buildTopology, resetTopologyStateForTest } from "@orchestrator/graph-topology";
+import { onReport } from "@orchestrator/diagnostics";
+import {
+  exposureRecord,
+  makeFakeDevice,
+  makeFakeMotion,
+  plannerFault,
+  settle,
+  type FakeDevice,
+  type FakeMotion,
+} from "./helpers/fake-device";
+
+let node: MotionNode;
+let motions: FakeMotion[];
+let device: FakeDevice;
+const reports: string[] = [];
+
+function motion(): FakeMotion {
+  return motions.at(-1)!;
+}
+
+beforeEach(() => {
+  resetTopologyStateForTest();
+  motions = [];
+  node = new MotionNode({
+    open: () => {
+      const m = makeFakeMotion();
+      motions.push(m);
+      return m as unknown as Motion;
+    },
+  });
+  device = makeFakeDevice();
+  node.bindController(device as never);
+  reports.length = 0;
+  onReport((_scope, message) => reports.push(message));
+});
+
+afterEach(() => {
+  node.dispose();
+  setActiveController(null);
+});
+
+const VOLTS = { x: 1, y: 2 };
+const STEERED: Calibration = { id: "steered", eyeModels: ["identity", "identity"], lagUs: 5000 };
+
+describe("MotionNode binding", () => {
+  it("opens the stream with the controller's grant and the identity calibration", () => {
+    expect(motion().setProfile).toHaveBeenCalledWith("baseline");
+    expect(motion().setCalibration).toHaveBeenCalledWith(expect.objectContaining({ id: "identity" }));
+  });
+
+  it("follows every later grant", () => {
+    device.grantProfile({ profile: "lifted", grant: "granted" });
+    expect(motion().setProfile).toHaveBeenLastCalledWith("lifted");
+    device.grantProfile({ profile: "baseline", grant: "bindMismatch" });
+    expect(motion().setProfile).toHaveBeenLastCalledWith("baseline");
+  });
+
+  it("opens with lifted when the controller already holds a lifted grant", () => {
+    const lifted = makeFakeDevice();
+    lifted.grant = { profile: "lifted", grant: "granted" };
+    node.bindController(lifted as never);
+    expect(motions[0]!.close).toHaveBeenCalledOnce();
+    expect(motion().setProfile).toHaveBeenCalledWith("lifted");
+  });
+
+  it("re-applies the calibration on a reconnect", async () => {
+    const lease = node.acquire("app");
+    lease.setCalibration(STEERED);
+    await node.unbindController();
+    node.bindController(makeFakeDevice() as never);
+    expect(motion().setCalibration).toHaveBeenCalledWith(STEERED);
+  });
+
+  it("declares the controller graph node with the motion meter while bound", async () => {
+    const lease = node.acquire("app", { from: "win/app/pid" });
+    let topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
+    expect(topo.nodes.find(n => n.id === "controller")).toMatchObject({ kind: "controller" });
+    expect(topo.edges).toContainEqual(expect.objectContaining({ from: "win/app/pid", to: "controller", port: "app" }));
+    await lease.release();
+    topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
+    expect(topo.edges.find(e => e.port === "app")).toBeUndefined();
+  });
+});
+
+describe("MotionNode ownership", () => {
+  it("gives each eye one owner", async () => {
+    const left = node.acquire("a", { eyes: "L" });
+    expect(() => node.acquire("b", { eyes: "L" })).toThrow(/held by a/);
+    expect(() => node.acquire("b")).toThrow(/held by a/);
+    const right = node.acquire("b", { eyes: "R" });
+    expect(node.owners()).toEqual({ L: "a", R: "b" });
+    await left.release();
+    expect(node.owners()).toEqual({ L: null, R: "b" });
+    await right.release();
+  });
+
+  it("refuses commands on an eye the lease does not hold", () => {
+    const left = node.acquire("a", { eyes: "L" });
+    expect(() => left.follow("R", { volts: VOLTS })).toThrow(/does not hold the R/);
+    expect(() => left.follow("both", { volts: VOLTS })).toThrow(/does not hold the R/);
+    expect(() => left.expose({ cameras: ["R"], pulseUs: 100 })).toThrow(/does not hold the R/);
+    expect(() => left.visits([{ target: { volts: VOLTS } }])).toThrow(/does not hold the R/);
+    left.follow("L", { volts: VOLTS });
+    left.expose({ cameras: ["C", "L"], pulseUs: 100 });
+    expect(motion().follow).toHaveBeenCalledWith("L", { volts: VOLTS });
+  });
+
+  it("lets only a lease holding both eyes change the calibration", () => {
+    const left = node.acquire("a", { eyes: "L" });
+    expect(() => left.setCalibration(STEERED)).toThrow(/both eyes/);
+    expect(motion().setCalibration).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to the identity calibration when the last lease leaves", async () => {
+    const lease = node.acquire("app");
+    lease.setCalibration(STEERED);
+    expect(node.calibrationId).toBe("steered");
+    await lease.release();
+    expect(node.calibrationId).toBe("identity");
+    expect(motion().setCalibration).toHaveBeenLastCalledWith(expect.objectContaining({ id: "identity" }));
+  });
+
+  it("halts both lanes when the releasing lease held every eye", async () => {
+    const lease = node.acquire("app");
+    lease.follow("both", { volts: VOLTS });
+    await lease.release();
+    expect(motion().halt).toHaveBeenCalledOnce();
+  });
+
+  it("holds only its own eye when another session still drives the other", async () => {
+    const left = node.acquire("a", { eyes: "L" });
+    node.acquire("b", { eyes: "R" });
+    motion().setPose({
+      controllerUs: 0,
+      left: { d: { x: 0, y: 0 }, volts: { x: 3, y: 4 }, rate: { x: 0, y: 0 }, held: false, mirror: null },
+      right: { d: { x: 0, y: 0 }, volts: { x: 5, y: 6 }, rate: { x: 0, y: 0 }, held: false, mirror: null },
+    });
+    await left.release();
+    expect(motion().halt).not.toHaveBeenCalled();
+    expect(motion().follow).toHaveBeenCalledWith("L", { volts: { x: 3, y: 4 } });
+    expect(motion().follow).not.toHaveBeenCalledWith("R", expect.anything());
+  });
+
+  it("refuses every command after release", async () => {
+    const lease = node.acquire("app");
+    await lease.release();
+    expect(() => lease.follow("L", { volts: VOLTS })).toThrow(/released/);
+    await expect(lease.energize()).rejects.toThrow(/released/);
+  });
+
+  it("refuses commands while no controller is bound", async () => {
+    const lease = node.acquire("app");
+    await node.unbindController();
+    expect(() => lease.follow("L", { volts: VOLTS })).toThrow(/No controller/);
+    expect(lease.poseAt(0n)).toBeNull();
+  });
+});
+
+describe("MotionNode tracks", () => {
+  it("drops a lease's tracks on release and keeps track IDs exclusive", async () => {
+    const a = node.acquire("a", { eyes: "L" });
+    const b = node.acquire("b", { eyes: "R" });
+    expect(a.setTrack(7, { direction: { x: 0, y: 0 }, atNs: 0n })).toBe(700);
+    expect(() => b.setTrack(7, { direction: { x: 0, y: 0 }, atNs: 0n })).toThrow(/held by a/);
+    await a.release();
+    expect(motion().dropTrack).toHaveBeenCalledWith(7);
+    b.setTrack(7, { direction: { x: 0, y: 0 }, atNs: 0n });
+    await b.release();
+  });
+
+  it("links a native track source, relinks it on reconnect and unlinks it on release", async () => {
+    const lease = node.acquire("app");
+    const unlinks: string[] = [];
+    const source: NativeTrackSource = {
+      linkTrack: vi.fn((m: Motion, id: number) => {
+        const tag = `${motions.indexOf(m as never)}:${id}`;
+        return () => unlinks.push(tag);
+      }),
+    };
+    lease.attachTrackSource(3, source);
+    expect(source.linkTrack).toHaveBeenCalledTimes(1);
+    await node.unbindController();
+    expect(unlinks).toEqual(["0:3"]);
+    node.bindController(makeFakeDevice() as never);
+    expect(source.linkTrack).toHaveBeenCalledTimes(2);
+    await lease.release();
+    expect(unlinks).toEqual(["0:3", "1:3"]);
+    expect(motion().dropTrack).toHaveBeenCalledWith(3);
+  });
+});
+
+describe("MotionNode actuation", () => {
+  it("a command energizes the drivers and the last lease out disables them", async () => {
+    const lease = node.acquire("app");
+    lease.follow("both", { volts: VOLTS });
+    await settle();
+    expect(device.enable).toHaveBeenCalledOnce();
+    expect(device.enabled).toBe(true);
+    await lease.release();
+    expect(device.disable).toHaveBeenCalledOnce();
+    expect(device.enabled).toBe(false);
+  });
+
+  it("disarms when the lease is released while ENABLE is in flight", async () => {
+    device.holdEnable();
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    const released = lease.release();
+    device.enables[0]!.resolve();
+    await released;
+    expect(device.disable).toHaveBeenCalled();
+    expect(device.enabled).toBe(false);
+  });
+
+  it("an operator disable halts every program and stays latched", async () => {
+    const lease = node.acquire("app");
+    const faults: LeaseFault[] = [];
+    lease.onFault(f => faults.push(f));
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    await node.operator(false);
+    expect(motion().halt).toHaveBeenCalled();
+    expect(device.enabled).toBe(false);
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    expect(device.enable).toHaveBeenCalledOnce();
+    expect(faults).toContainEqual(expect.objectContaining({ source: "actuation", kind: "refused" }));
+    await node.operator(true);
+    expect(device.enable).toHaveBeenCalledTimes(2);
+    await lease.release();
+  });
+
+  it("an autonomous disarm halts and latches the operator off", async () => {
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    await node.disarmed(device as never);
+    expect(motion().halt).toHaveBeenCalled();
+    expect(node.actuationPermitted).toBe(false);
+    await lease.release();
+  });
+
+  it("ignores a disarm from a controller that is no longer bound", async () => {
+    const other = makeFakeDevice();
+    await node.disarmed(other as never);
+    expect(motion().halt).not.toHaveBeenCalled();
+    expect(node.actuationPermitted).toBe(true);
+  });
+
+  it("unbind disables before the motion stream closes and tells the leases", async () => {
+    const lease = node.acquire("app");
+    const faults: LeaseFault[] = [];
+    lease.onFault(f => faults.push(f));
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    const order: string[] = [];
+    device.disable.mockImplementationOnce(async () => {
+      order.push("disable");
+      device.enabled = false;
+    });
+    motion().close.mockImplementationOnce(() => order.push("close"));
+    expect(await node.unbindController()).toBe(true);
+    expect(order).toEqual(["disable", "close"]);
+    expect(faults).toContainEqual({ source: "actuation", kind: "closed", detail: expect.any(String) });
+    await lease.release();
+  });
+
+  it("quiesce disables, closes the stream and refuses later enables", async () => {
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    expect(await node.quiesce()).toBe(true);
+    expect(device.enabled).toBe(false);
+    expect(motion().close).toHaveBeenCalledOnce();
+    await lease.release();
+    await expect(node.acquire("late").energize()).rejects.toThrow(/disabled/);
+  });
+
+  it("quiesce reports an unacknowledged disable", async () => {
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    device.failDisable(2);
+    expect(await node.quiesce()).toBe(false);
+    expect(reports.some(r => /disable failed/.test(r))).toBe(true);
+    await lease.release().catch(() => {});
+  });
+
+  it("an unplug while energized leaves quiesce unconfirmed", async () => {
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    device.connected = false;
+    expect(await node.unbindController()).toBe(false);
+    expect(await node.quiesce()).toBe(false);
+    await lease.release();
+  });
+
+  it("orchestrator quiesce disables, closes the stream and closes the device", async () => {
+    const lease = node.acquire("app");
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    const close = vi.fn();
+    setActiveController({ close } as never);
+    expect(await quiesceController(node)).toBe(true);
+    expect(device.enabled).toBe(false);
+    expect(motion().close).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("MotionNode refusals and records", () => {
+  it("surfaces a planner refusal from rest as a throw", () => {
+    const lease = node.acquire("app");
+    motion().scan.mockImplementationOnce(() => {
+      throw Object.assign(new Error("Range"), { code: "Range" });
+    });
+    expect(() => lease.scan("L", { shape: { kind: "ring", periodUs: 10_000, ampRad: 1 } }))
+      .toThrow(expect.objectContaining({ code: "Range" }));
+  });
+
+  it("forwards planner faults on the lease's lanes and lane-free faults", () => {
+    const left = node.acquire("a", { eyes: "L" });
+    const right = node.acquire("b", { eyes: "R" });
+    const seenL: LeaseFault[] = [];
+    const seenR: LeaseFault[] = [];
+    left.onFault(f => seenL.push(f));
+    right.onFault(f => seenR.push(f));
+    motion().emitFault(plannerFault({ lane: "R", detail: "Slew" }));
+    motion().emitFault(plannerFault({ lane: null, kind: "hostStale" }));
+    expect(seenL.map(f => f.kind)).toEqual(["hostStale"]);
+    expect(seenR.map(f => f.kind)).toEqual(["plan", "hostStale"]);
+  });
+
+  it("routes exposure records to the leases they touch and to every node listener", () => {
+    const left = node.acquire("a", { eyes: "L" });
+    const right = node.acquire("b", { eyes: "R" });
+    const all: number[] = [];
+    const seenL: number[] = [];
+    const seenR: number[] = [];
+    node.onExposure(r => all.push(r.id));
+    left.onExposure(r => seenL.push(r.id));
+    right.onExposure(r => seenR.push(r.id));
+    const request = left.expose({ cameras: ["C"], pulseUs: 100 });
+    motion().emitExposure(exposureRecord({ id: 1, cameras: ["L"] }));
+    motion().emitExposure(exposureRecord({ id: 2, cameras: ["R"] }));
+    motion().emitExposure(exposureRecord({ id: 3, cameras: ["C"], requestId: request }));
+    expect(all).toEqual([1, 2, 3]);
+    expect(seenL).toEqual([1, 3]);
+    expect(seenR).toEqual([2]);
+  });
+
+  it("caches the probe so concurrent readers share its maxima", () => {
+    motion().probe.mockReturnValue({ loop: {} } as never);
+    node.probe(1000);
+    node.probe(1100);
+    expect(motion().probe).toHaveBeenCalledOnce();
+    node.probe(1300);
+    expect(motion().probe).toHaveBeenCalledTimes(2);
+  });
+});

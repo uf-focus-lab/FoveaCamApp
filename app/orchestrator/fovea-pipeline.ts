@@ -8,7 +8,7 @@
 // Keep this as a toolkit, not a session framework: lifecycle and session
 // semantics stay in each module until the larger resource-scope redesign lands.
 
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 
 export const ORIGIN_POS: Pos = { x: 0, y: 0 };
 export const VOLT_TELEMETRY_INTERVAL_MS = 33; // ~30 Hz UI readout

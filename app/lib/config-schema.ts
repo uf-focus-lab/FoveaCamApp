@@ -37,19 +37,17 @@ export function coerceRecordCompression(value: unknown): RecordCompression {
   return value === "zlib" ? "zlib" : "none";
 }
 
-// --- prediction rate (GLOBAL; @orchestrator/prediction-rate) ------------------
+// --- prediction rate (GLOBAL) ------------------------------------------------
 // The native IMM brick's free-running emit rate.
 
 /** Prediction-rate clamp window (Hz). */
 export const PREDICTION_RATE_MIN = 60;
 export const PREDICTION_RATE_MAX = 1000;
 
-/** Default prediction rate (Hz). Inlined nowhere else — the disparity-scope
- *  drawer's `PREDICTION_RATE_DEFAULT` and the orchestrator reader both import
- *  this one constant. */
+/** Default prediction rate (Hz). */
 export const DEFAULT_PREDICTION_RATE_HZ = 600;
 
-// --- serial-latency compensation (GLOBAL; @orchestrator/serial-latency) -------
+// --- serial-latency compensation (GLOBAL) ------------------------------------
 
 /** Serial-latency compensation toggle default = OFF (byte-identical fixed
  *  lookahead behavior until the operator opts in). */

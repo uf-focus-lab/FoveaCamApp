@@ -23,16 +23,21 @@ import {
   hasMeasuredFoveaReadout,
   readTriggerConfig,
 } from "./camera-trigger.js";
-import type { Controller } from "./controller.js";
+import type { MotionLease } from "./motion-node.js";
 import { report, span, timeSpan } from "./diagnostics.js";
-import { CaptureScheduler } from "./scheduler.js";
 import { subscribe } from "./store-hub.js";
 
 const eyes = ["L", "R"] as const;
 
+export type PairExposureRequest = ReturnType<typeof frameRequestFromBudget>;
+
 interface TriggerSyncOptions {
   triple(): CalibratedTriple | null;
-  controller(): Controller | null;
+  controller(): { connected: boolean; enabled: boolean } | null;
+  motion(): MotionLease | null;
+  /** Starts the session's repeating pair exposure for `request` and returns its
+   *  stop. Called again with a new request when a camera's timing changes. */
+  expose(request: PairExposureRequest): () => void;
   poseReady(): boolean;
   intent(): boolean;
   now(): number;
@@ -99,9 +104,9 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   let engaging = false;
   let live: {
     triple: CalibratedTriple;
-    controller: Controller;
+    motion: MotionLease;
     budget: PairTriggerBudget;
-    scheduler: CaptureScheduler;
+    stopExposures: () => void;
     unsubs: Array<() => void>;
     frames: number;
     rejects: number;
@@ -135,15 +140,14 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
 
   function stop(reason: string | null = null, warn = true): Promise<void> {
     generation++;
-    // Stop requests before reconfiguring the cameras. The operation queue
+    // Stop exposures before reconfiguring the cameras. The operation queue
     // holds the original leases until their free-run mode is restored.
-    const drained = live?.scheduler.stop();
+    live?.stopExposures();
     return queue(async () => {
       const old = live;
       live = null;
       if (old) {
         old.unsubs.forEach(unsub => unsub());
-        await drained;
         await timeSpan("trigger-sync.disengage", () => restore(old.triple), { reason });
         opts.publish({ trigger: null });
       }
@@ -156,8 +160,10 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     if (!active) return publishBlocked("session is not active");
     const triple = opts.triple();
     const controller = opts.controller();
+    const motion = opts.motion();
     const reason = triggerBlockReason({ tripleLeased: triple !== null, controller, poseReady: opts.poseReady() });
     if (!triple || !controller || reason) return publishBlocked(reason);
+    if (!motion) return publishBlocked("no motion lease");
     const attempt = generation;
     let budget: PairTriggerBudget;
     const meta: Record<string, unknown> = { settleUs: triple.settleTimeUs };
@@ -177,7 +183,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       return;
     }
     if (attempt !== generation || !active || !opts.intent() ||
-        triple !== opts.triple() || controller !== opts.controller() ||
+        triple !== opts.triple() || controller !== opts.controller() || motion !== opts.motion() ||
         !controller.connected || !controller.enabled || !opts.poseReady()) {
       await restore(triple);
       return;
@@ -186,65 +192,64 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
     sampler.reset();
     fault.reset();
     reported.clear();
-    let acksSoFar = 0;
-    const failed = (kind: "rej" | "timeout", error: unknown) => {
+    let exposuresSoFar = 0;
+    const failed = (kind: "rej" | "timeout", reason: string) => {
       if (!live) return;
       if (kind === "rej") live.rejects++;
       else live.timeouts++;
-      const reason = firstErrorLine(error, 120);
-      if (sampler.shouldLog(kind, reason)) span(`trigger-sync.${kind}`, 0, { reason, acksSoFar });
+      if (sampler.shouldLog(kind, reason)) span(`trigger-sync.${kind}`, 0, { reason, exposuresSoFar });
       if (!reported.has(reason)) {
         reported.add(reason);
         report("trigger-sync", reason, "warning");
       }
-      const code = (error as { code?: unknown } | null)?.code;
-      const tripped = fault.onFailure(reason, typeof code === "number" ? String(code) : reason);
+      const tripped = fault.onFailure(reason, reason);
       if (!tripped) return;
       faulted = true;
       report("trigger-sync", triggerFaultMessage(tripped), "error");
       void stop(triggerFaultBlocked(tripped), false);
     };
-    const scheduler = new CaptureScheduler({
-      completionTimeoutMs: () => Math.max(1000, (live?.budget.minIntervalMs ?? 0) * 3),
-      capture: request => {
-        if (!controller.connected || !controller.enabled) throw new Error("Mirror output is disabled");
-        return controller.capture(request);
-      },
-      onAccepted: () => { acksSoFar++; },
-      onFrame: frame => {
-        if (!live) return;
+    const onExposure = motion.onExposure(record => {
+      if (!live || !record.cameras.some(camera => camera === "L" || camera === "R")) return;
+      exposuresSoFar++;
+      if (record.status === "Ok") {
         live.frames++;
         rate.onFin();
         fault.onFin();
         if (sampler.shouldLog("fin")) span("trigger-sync.fin", 0, {
-          frameId: frame.frameId,
-          exposureMs: Number(frame.tExposure - frame.tTrigger) / 1e6,
-          acksSoFar,
+          frameId: record.frameId,
+          exposureMs: record.triggerNs !== null && record.releaseNs !== null
+            ? Number(record.releaseNs - record.triggerNs) / 1e6 : null,
+          exposuresSoFar,
         });
-      },
-      onReject: ({ error }) => failed("rej", error),
-      onTimeout: ({ error }) => failed("timeout", error),
+      } else failed(record.status === "Timeout" ? "timeout" : "rej", `Exposure ${record.status}`);
     });
+    const onFault = motion.onFault(f => {
+      if (f.source === "actuation" || f.kind === "plan" || f.kind === "refused" || f.kind === "triggers")
+        failed("rej", f.detail ? `${f.kind}: ${f.detail}` : f.kind);
+    });
+    const request = () => frameRequestFromBudget(live?.budget ?? budget, triple.settleTimeUs);
     const refresh = () => {
-      if (live?.scheduler !== scheduler) return;
+      if (!live) return;
       live.budget = budgetFor(triple);
-      scheduler.setTarget(frameRequestFromBudget(live.budget, triple.settleTimeUs));
+      live.stopExposures();
+      live.stopExposures = opts.expose(request());
     };
     live = {
-      triple, controller, scheduler, budget,
+      triple, motion, budget,
+      stopExposures: () => {},
       frames: 0, rejects: 0, timeouts: 0,
-      unsubs: eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh)),
+      unsubs: [onExposure, onFault, ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
     };
-    scheduler.setTarget(frameRequestFromBudget(budget, triple.settleTimeUs));
-    scheduler.start();
+    live.stopExposures = opts.expose(request());
     publishBlocked(null);
     publishTelemetry();
   }
 
   function tick(): void {
     if (live) {
-      if (opts.intent() && live.controller === opts.controller() && live.controller.connected &&
-          live.controller.enabled && live.triple === opts.triple() && opts.poseReady())
+      const controller = opts.controller();
+      if (opts.intent() && live.motion === opts.motion() && controller?.connected &&
+          controller.enabled && live.triple === opts.triple() && opts.poseReady())
         publishTelemetry();
       else void stop("controller or camera pair detached");
     } else if (opts.intent() && !faulted && !engaging) {

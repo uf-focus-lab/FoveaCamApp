@@ -6,12 +6,10 @@
 //
 // The one owner of the MEMS driver enable. Every change runs on one serialized
 // chain: drivers are wanted on while the operator allows it, the process is
-// not quiescing and at least one lease has asked to energize.
+// not quiescing and at least one motion lease has asked to energize.
 // spec: docs/spec/orchestration/controller.md#actuation-arbiter
 
 import { report } from "./diagnostics.js";
-
-export type LeaseKind = "pose" | "native" | "trajectory" | "visit";
 
 /** What the arbiter needs of a controller. `enabled` reads true from the
  *  moment ENABLE is sent until a DISABLE is acknowledged. */
@@ -23,7 +21,7 @@ export interface Actuator {
 }
 
 export interface ActuationLease {
-  readonly kind: LeaseKind;
+  readonly owner: string;
   /** Resolves once the drivers are on for this lease; rejects when they may
    *  not be (operator off, quiescing, no device, failed ENABLE). */
   energize(): Promise<void>;
@@ -56,6 +54,11 @@ export class ActuationArbiter {
     return this.operatorOn && !this.quiesced;
   }
 
+  /** ENABLE was acknowledged and no DISABLE was sent since. */
+  get driving(): boolean {
+    return this.on;
+  }
+
   /** A freshly connected device; connecting already disabled it. */
   bind(device: Actuator): void {
     this.device = device;
@@ -78,12 +81,12 @@ export class ActuationArbiter {
     });
   }
 
-  acquire(kind: LeaseKind): ActuationLease {
+  acquire(owner: string): ActuationLease {
     let released = false;
     const lease: ActuationLease = {
-      kind,
+      owner,
       energize: async () => {
-        if (released) throw new Error(`The ${kind} actuation lease was released`);
+        if (released) throw new Error(`The ${owner} actuation lease was released`);
         if (!this.permitted) throw new Error("Mirror output is disabled");
         this.energized.add(lease);
         const error = await this.serialize(() => this.reconcile());

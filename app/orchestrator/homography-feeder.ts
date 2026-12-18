@@ -5,20 +5,20 @@
 // -------------------------------------------------------
 //
 // Homography feeder: while a triple session is active, a ~200 Hz timer reads the
-// newest mirror sample from the orchestrator-wide mirrorHistory, derives H per side
-// via the injected computeH seam, and pushes `{hostNs=sample time, H}` into each L/R
-// undistort brick's native ParamRing so its thread warps every frame with
-// H(mirrorAt(frameHostNs)). computeH → null = no push (brick meters passthrough).
+// modelled mirror pose at now from the motion node, derives H per side via the
+// injected computeH seam, and pushes `{hostNs, H}` into each L/R undistort
+// brick's native ParamRing so its thread warps every frame with
+// H(mirror(frameHostNs)). computeH → null = no push (brick meters passthrough).
 // spec: docs/spec/orchestration/controller.md#homography-feeder
 
-import { mirrorHistory, type MirrorAt } from "./mirror-history.js";
+import type { Pose } from "core/Motion";
+import { motionNode } from "./motion-node.js";
 import { hostNowNs } from "./time-align.js";
 import type { CoordinateConversions } from "@lib/coordinate-conversions";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 
-/** The v1 H-derivation seam: mirror position (both eyes) → the 3×3 row-major
- *  homography (9 doubles) for one side, or null when H cannot be derived
- *  (no calibration / not yet wired) — null is NOT pushed. */
+/** Mirror pose (both eyes, volts) → the 3×3 row-major homography (9 doubles)
+ *  for one side, or null when H cannot be derived — null is NOT pushed. */
 export type ComputeH = (
   mirror: { left: Pos; right: Pos },
   side: "L" | "R",
@@ -39,10 +39,22 @@ export interface HomographyFeederOptions {
   push: PushHomography;
   /** Feed period. Default 5 ms (~200 Hz). */
   intervalMs?: number;
-  /** Injectable for tests; defaults to THE orchestrator-wide `mirrorHistory`. */
-  history?: Pick<typeof mirrorHistory, "mirrorAt">;
-  /** Injectable for tests; defaults to `hostNowNs`. */
+  /** Defaults to the motion node's `poseAt`. */
+  poseAt?: (hostNs: bigint) => Pose | null;
+  /** Defaults to `hostNowNs`. */
   now?: () => bigint;
+}
+
+/** The modelled mirror volts of both eyes at a host time, or null before the
+ *  planner has a plan for both. */
+export function mirrorVoltsAt(
+  poseAt: (hostNs: bigint) => Pose | null,
+  hostNs: bigint,
+): { left: Pos; right: Pos } | null {
+  const pose = poseAt(hostNs);
+  const left = pose?.left?.mirror?.volts;
+  const right = pose?.right?.mirror?.volts;
+  return left && right ? { left, right } : null;
 }
 
 /** Start feeding H samples into a homography undistort brick. Returns the
@@ -54,23 +66,17 @@ export function startHomographyFeeder(opts: HomographyFeederOptions): () => void
     computeH,
     push,
     intervalMs = 5,
-    history = mirrorHistory,
+    poseAt = (hostNs: bigint) => motionNode().poseAt(hostNs),
     now = hostNowNs,
   } = opts;
   const tick = (): void => {
     const t = now();
-    const m: MirrorAt | null = history.mirrorAt(t);
-    if (!m) return; // no mirror samples yet — brick passes through
-    const h = computeH({ left: m.left, right: m.right }, side);
-    if (!h) return; // seam unwired / underivable — no push (honest)
-    // `mirrorAt(now)` clamps to the NEWEST sample (queries at now are past the
-    // ring's end), so `t - ageNs` is that sample's own record time — the
-    // instant the mirror command was actually issued.
-    push(pipeId, t - m.ageNs, h);
+    const mirror = mirrorVoltsAt(poseAt, t);
+    if (!mirror) return;
+    const h = computeH(mirror, side);
+    if (h) push(pipeId, t, h);
   };
   const timer = setInterval(tick, intervalMs);
-  // Never hold the process open for a feeder (sessions stop it on drain; this
-  // is belt-and-braces for shutdown paths).
   timer.unref?.();
   let stopped = false;
   return () => {

@@ -4,26 +4,37 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Homography feeder: the ~200 Hz timer that
-// pushes H(mirrorAt(now)) samples into an L/R HOMOGRAPHY undistort brick.
-// Pure-tested with fake timers + injected history/clock/push — cadence,
-// sample-time stamping (hostNs = the mirror sample's own record time),
-// null-H = no push (honest passthrough), and stop-on-dispose.
+// Homography feeder: the ~200 Hz timer that pushes H(mirror pose at now) into
+// an L/R homography undistort brick. Fake timers + injected poseAt/clock/push:
+// cadence, query-time stamping, the modelled mirror (not the command) as the
+// source, null H or no pose = no push, and stop-on-dispose.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Pose } from "core/Motion";
 import {
   conversionComputeH,
+  mirrorVoltsAt,
   startHomographyFeeder,
   type ComputeH,
   type PushHomography,
 } from "@orchestrator/homography-feeder";
-import type { MirrorAt } from "@orchestrator/mirror-history";
+
+vi.mock("@orchestrator/motion-node", () => ({ motionNode: () => ({ poseAt: () => null }) }));
+
+const eye = (command: number, mirror: number | null) => ({
+  d: { x: 0, y: 0 },
+  volts: { x: command, y: command },
+  rate: { x: 0, y: 0 },
+  held: false,
+  mirror: mirror === null ? null : { d: { x: 0, y: 0 }, volts: { x: mirror, y: -mirror }, rate: { x: 0, y: 0 } },
+});
+const POSE: Pose = { controllerUs: 0n, left: eye(9, 0.1), right: eye(9, -0.1) } as unknown as Pose;
 
 const H9 = (v: number) => Float64Array.of(v, 0, 0, 0, v, 0, 0, 0, 1);
 
 function harness(opts?: {
   computeH?: ComputeH;
-  mirrorAt?: (ns: bigint) => MirrorAt | null;
+  poseAt?: (ns: bigint) => Pose | null;
 }) {
   let nowNs = 1_000_000n;
   const pushes: { pipeId: string; hostNs: bigint; h: Float64Array }[] = [];
@@ -31,38 +42,41 @@ function harness(opts?: {
     pushes.push({ pipeId, hostNs, h });
     return true;
   });
-  const sample: MirrorAt = {
-    left: { x: 0.1, y: 0.2 },
-    right: { x: -0.1, y: -0.2 },
-    ageNs: 250_000n, // newest sample is 0.25 ms old — hostNs = now - ageNs
-    interpolated: false,
-  };
+  const queried: bigint[] = [];
+  const mirrors: Array<{ left: { x: number; y: number }; right: { x: number; y: number } }> = [];
   const stop = startHomographyFeeder({
     pipeId: "camera/SNL/undistort",
     side: "L",
-    computeH: opts?.computeH ?? (() => H9(2)),
+    computeH: opts?.computeH ?? ((mirror) => (mirrors.push(mirror), H9(2))),
     push,
     intervalMs: 5,
-    history: { mirrorAt: opts?.mirrorAt ?? (() => sample) },
-    now: () => (nowNs += 5_000_000n), // +5 ms per tick, in step with the timer
+    poseAt: (ns) => (queried.push(ns), (opts?.poseAt ?? (() => POSE))(ns)),
+    now: () => (nowNs += 5_000_000n),
   });
-  return { stop, push, pushes };
+  return { stop, push, pushes, queried, mirrors };
 }
 
 describe("homography feeder (L/R bricks)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("pushes at the timer cadence with hostNs = the sample's record time", () => {
+  it("pushes at the timer cadence, stamped with the time the pose was taken at", () => {
     const h = harness();
-    expect(h.push).not.toHaveBeenCalled(); // no immediate tick
-    vi.advanceTimersByTime(25); // 5 ticks at 5 ms
+    expect(h.push).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(25);
     expect(h.pushes).toHaveLength(5);
     const first = h.pushes[0]!;
     expect(first.pipeId).toBe("camera/SNL/undistort");
-    // now() returned 6_000_000n on tick 1; ageNs 250_000n → the sample time.
-    expect(first.hostNs).toBe(6_000_000n - 250_000n);
+    expect(h.queried[0]).toBe(6_000_000n);
+    expect(first.hostNs).toBe(6_000_000n);
     expect(Array.from(first.h)).toEqual(Array.from(H9(2)));
+    h.stop();
+  });
+
+  it("feeds the modelled mirror pose, not the command", () => {
+    const h = harness();
+    vi.advanceTimersByTime(5);
+    expect(h.mirrors[0]).toEqual({ left: { x: 0.1, y: -0.1 }, right: { x: -0.1, y: 0.1 } });
     h.stop();
   });
 
@@ -73,11 +87,20 @@ describe("homography feeder (L/R bricks)", () => {
     h.stop();
   });
 
-  it("empty mirror history = NO push", () => {
-    const h = harness({ mirrorAt: () => null });
+  it("no pose, or an eye without a planned mirror pose = NO push", () => {
+    const none = harness({ poseAt: () => null });
     vi.advanceTimersByTime(50);
-    expect(h.push).not.toHaveBeenCalled();
-    h.stop();
+    expect(none.push).not.toHaveBeenCalled();
+    none.stop();
+    const half = harness({ poseAt: () => ({ ...POSE, right: eye(9, null) }) as unknown as Pose });
+    vi.advanceTimersByTime(50);
+    expect(half.push).not.toHaveBeenCalled();
+    half.stop();
+  });
+
+  it("mirrorVoltsAt reads both eyes' mirror volts", () => {
+    expect(mirrorVoltsAt(() => POSE, 0n)).toEqual({ left: { x: 0.1, y: -0.1 }, right: { x: -0.1, y: 0.1 } });
+    expect(mirrorVoltsAt(() => null, 0n)).toBeNull();
   });
 
   it("stop() halts the feed (idempotent)", () => {

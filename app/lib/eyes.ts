@@ -1,4 +1,6 @@
 export type Eye = "L" | "R";
+/** A mirror position or angle pair component, per axis. */
+export type Pos = { x: number; y: number };
 /** A target's eye assignment: one eye, or both. */
 export type Eyes = Eye | "stereo";
 

@@ -1,9 +1,8 @@
 // Drift guard for the extracted config SCHEMA (@lib/config-schema) — the Vue-free
 // single source of truth for the shared `["config"]` document's path, value
-// unions, defaults, and clamp bounds. It exists so the four orchestrator readers
-// (`@orchestrator/{prediction-rate,serial-latency,record-compression,
-// anaglyph-style}`) can agree with the renderer `@lib/config` WITHOUT importing
-// Vue. This test pins that the renderer defaults are built from the SAME schema
+// unions, defaults, and clamp bounds. It exists so orchestrator readers
+// (`@orchestrator/{record-compression,anaglyph-style}`) can agree with the
+// renderer `@lib/config` WITHOUT importing Vue. This test pins that the renderer defaults are built from the SAME schema
 // constants the readers import, so manual "keep in sync" hand-mirroring can
 // never silently drift back.
 

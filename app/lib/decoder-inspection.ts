@@ -2,7 +2,7 @@
 import type { PreviewCaptureFrame } from "./capture-preview";
 import type { CheckerCellId, CheckerPoint } from "./checker-decoder";
 import type { Serializable } from "./orchestrator/protocol";
-import type { Pos } from "./controller-codec";
+import type { Pos } from "./eyes";
 import type { ScanProfile, ScanScopeTelemetry } from "../modules/mirror-link/contract";
 import type { CubicVoltageSegment } from "../modules/mirror-link/snake-cubic";
 import type { TriggeredTiming } from "../modules/mirror-link/exposure";

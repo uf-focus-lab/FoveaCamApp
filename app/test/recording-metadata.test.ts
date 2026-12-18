@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { foveaFrameExtras } from "@modules/manual-control/recording";
 import type { Mat } from "core/Vision";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 
 // A minimal 3×3 identity homography that `matToArray` can walk (shape/channels
 // + indexable), standing in for a real `A2H` Mat.

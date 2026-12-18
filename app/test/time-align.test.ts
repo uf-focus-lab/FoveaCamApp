@@ -1,4 +1,4 @@
-// Unified time: the min-filter estimator, the latch/pull/ping measurement
+// Unified time: the min-filter estimator, the latch/pull measurement
 // routines against fake hardware, the calibration registry, and sleep
 // detection. All pure / injected — no hardware, no real clocks.
 
@@ -12,7 +12,6 @@ import {
   hostNsToEpochMs,
   isPullFallbackEnabled,
   latchCameraOffset,
-  pingControllerOffset,
   pullCameraOffset,
   setCalibration,
   setPullFallbackEnabled,
@@ -98,22 +97,6 @@ describe("pullCameraOffset (config-gated fallback)", () => {
   });
 });
 
-describe("pingControllerOffset (dedicated timestamp command)", () => {
-  it("converts MCU µs to ns and min-filters by RTT", async () => {
-    let t = 1_000_000n;
-    const now = () => (t += 1000n);
-    // MCU clock: hostNs/1000 - 42µs (true offset = 42_000ns), replied at the
-    // bracket midpoint.
-    const read = async () => (t + 500n) / 1000n - 42n;
-    const cal = await pingControllerOffset(read, { n: 4, now });
-    expect(cal.method).toBe("ping");
-    // subject = (mid/1000 - 42)µs → subjectNs ≈ mid - 42_000 (µs truncation
-    // costs < 1µs): offset within [41_000, 43_000].
-    expect(cal.offsetNs).toBeGreaterThanOrEqual(41_000n);
-    expect(cal.offsetNs).toBeLessThanOrEqual(43_000n);
-  });
-});
-
 describe("calibration registry", () => {
   it("toHostNs applies the stored offset and THROWS uncalibrated", () => {
     expect(() => toHostNs("camera:SN1", 10n)).toThrow(/not calibrated/);
@@ -130,7 +113,7 @@ describe("calibration registry", () => {
 
   it("drift spans only calibrations of one connection", () => {
     const cal = (offsetNs: bigint, atNs: bigint) => ({
-      offsetNs, jitterNs: 0n, samples: 1, method: "ping" as const, atNs,
+      offsetNs, jitterNs: 0n, samples: 1, method: "stream" as const, atNs,
     });
     setCalibration("controller", cal(0n, 1_000_000_000n));
     setCalibration("controller", cal(1_000n, 2_000_000_000n));
