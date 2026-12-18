@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+
+import { deepEqual } from "@lib/store-patch";
+import type { TargetDefinition } from "./targets";
+
+/** The target controls a planner refusal can name. */
+export type RefusalKey =
+  | "aim" | "aimOffset" | "exposureUs"
+  | "scan_hz" | "scan_amp" | "scan_ratio" | "scan_axis_deg" | "scan_phase" | "scan_window";
+
+export type TargetRefusal = { fault: string; keys: RefusalKey[] };
+
+const SCAN_KEYS = ["scan_hz", "scan_amp", "scan_ratio", "scan_axis_deg", "scan_phase", "scan_window"] as const;
+
+function editedKeys(next: TargetDefinition, accepted: TargetDefinition): RefusalKey[] {
+  const keys: RefusalKey[] = [];
+  const [a, b] = [next.location, accepted.location];
+  if (a.kind === "fixed" && b.kind === "fixed" && !deepEqual(a.angle, b.angle)) keys.push("aim");
+  if (a.kind === "track" && b.kind === "track" && !deepEqual(a.aimOffset, b.aimOffset)) keys.push("aimOffset");
+  const [p, q] = [next.program, accepted.program];
+  if (p.kind === "object" && q.kind === "object" && p.exposureUs !== q.exposureUs) keys.push("exposureUs");
+  if (p.kind !== "object" && q.kind !== "object")
+    keys.push(...SCAN_KEYS.filter(key => !deepEqual(p.profile[key], q.profile[key])));
+  return keys;
+}
+
+/** The controls a refusal belongs to: those edited since the accepted
+ *  version of the target, else the ones the fault kind names. */
+export function refusedKeys(next: TargetDefinition, accepted: TargetDefinition | undefined, fault: string): RefusalKey[] {
+  const edited = accepted ? editedKeys(next, accepted) : [];
+  if (edited.length) return edited;
+  const scan = next.program.kind !== "object";
+  if (fault === "Range") return [next.location.kind === "fixed" ? "aim" : "aimOffset", ...(scan ? ["scan_amp" as const] : [])];
+  if (!scan) return ["exposureUs"];
+  if (fault === "Shape") return [...SCAN_KEYS];
+  return ["scan_hz", "scan_amp"];
+}

@@ -10,6 +10,7 @@ import type { ExposureRecord } from "core/Motion";
 import type { Stat } from "@lib/orchestrator/contracts";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
+import type { TargetRefusal } from "./planner/refusal";
 
 export const MAX_MULTI_FOVEA_TARGETS = 8;
 export const DEFAULT_MULTI_FOVEA_SCAN_HZ = 50;
@@ -111,8 +112,8 @@ export type RollingTelemetry = {
   targetId: string | null;
   tracks: RollingTrackTelemetry[];
   vergence?: RollingVergenceTelemetry[];
-  /** Planner refusals per target, by fault name. */
-  faults: Record<string, string>;
+  /** Planner refusals per target: the fault name and the controls it names. */
+  faults: Record<string, TargetRefusal>;
   /** A refusal or fault not tied to one target. */
   fault: string | null;
   motion?: MotionHealth;

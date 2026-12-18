@@ -12,11 +12,20 @@ import { MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
 import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS as limits } from "./planner/defaults";
 import { scheduledProfile } from "./planner/scan";
 import { aimRange } from "./rolling-view";
+import { refusedTitle } from "@src/components/controller-status";
+import type { RefusalKey, TargetRefusal } from "./planner/refusal";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
 
 const target = defineModel<TargetDefinition>({ required: true });
-const props = defineProps<{ baseHz?: number; rolling?: boolean; field?: RollingField | null; canTrack?: boolean }>();
+const props = defineProps<{
+  baseHz?: number; rolling?: boolean; field?: RollingField | null; canTrack?: boolean; refusal?: TargetRefusal | null;
+}>();
+const refusedFor = (key: RefusalKey) => props.refusal?.keys.includes(key) ? refusedTitle(props.refusal.fault) : null;
+function refused(key: RefusalKey) {
+  const title = refusedFor(key);
+  return title ? { class: "ui-refused", title, "aria-invalid": true } : {};
+}
 const aimBounds = computed(() => {
   const { eyes, location } = target.value;
   if (!props.field || location.kind !== "fixed") return;
@@ -84,7 +93,7 @@ function setWindow(i: number, percent: number) {
         @update:model-value="$event && emit('motion', $event)" />
     </div>
     <div v-if="rolling && !target.autoSelected && aimBounds && target.location.kind === 'fixed'" class="row">Aim · mrad
-      <div class="pair">
+      <div class="pair" v-bind="refused('aim')">
         <UiNumberField v-for="axis in (['x', 'y'] as const)" :key="axis"
           :label="'Aim ' + axis" :model-value="target.location.angle[axis] * 1000"
           v-bind="aimBounds[axis]" :digits="1" :step="0.1" :unit="axis.toUpperCase()"
@@ -103,7 +112,7 @@ function setWindow(i: number, percent: number) {
     <template v-if="!target.autoSelected && target.location.kind === 'track'">
       <slot name="tracking" />
       <div class="row">Offset · mrad
-        <div class="pair">
+        <div class="pair" v-bind="refused('aimOffset')">
           <UiNumberField v-for="axis in (['x', 'y'] as const)" :key="axis"
             :label="'Aim offset ' + axis" :model-value="target.location.aimOffset[axis] * 1000"
             :min="rolling ? -limits.maxOffsetMrad : -50" :max="rolling ? limits.maxOffsetMrad : 50"
@@ -125,13 +134,13 @@ function setWindow(i: number, percent: number) {
       @update:model-value="changeProgram" />
     <VisitSlider v-if="!rolling && target.program.kind === 'object'" v-model="target.program.exposureUs" label="Exposure"
       :min="10" :max="100000" :digits="0"
-      :step="100" :neutral="2000" unit="µs" />
+      :step="100" :neutral="2000" unit="µs" v-bind="refused('exposureUs')" />
     <template v-else-if="scan && profile && effective">
       <div class="metrics">
         <div class="frequency">
           <VisitSlider :model-value="profile.scan_hz" @update:model-value="setFrequency"
             label="Code rate" :caption="target.autoSelected ? 'Rate' : undefined" :min="rolling ? limits.minHz : SCAN_HZ_RANGE.min"
-            :max="MAX_MULTI_FOVEA_SCAN_HZ" :digits="2" :step="0.1" :neutral="defaultHz" unit="Hz" />
+            :max="MAX_MULTI_FOVEA_SCAN_HZ" :digits="2" :step="0.1" :neutral="defaultHz" unit="Hz" v-bind="refused('scan_hz')" />
           <UiButton v-if="target.autoSelected" variant="quiet" icon="reset" :disabled="!target.frequencyOverride"
             aria-label="Use base code rate" :title="'Use base code rate · ' + defaultHz.toFixed(2) + ' Hz'"
             @click="setFrequency(defaultHz)" />
@@ -139,28 +148,30 @@ function setWindow(i: number, percent: number) {
         <VisitSlider :model-value="profile.scan_amp" @update:model-value="setAmplitude"
           label="Amplitude" :min="0.01" :max="limits.maxAmplitude" title="Half of the full scan sweep"
           :digits="2" :step="rolling ? 0.01 : 0.1"
-          :neutral="rolling ? DEFAULT_ROLLING_SCAN.scan_amp : 0.5" unit="°" />
+          :neutral="rolling ? DEFAULT_ROLLING_SCAN.scan_amp : 0.5" unit="°" v-bind="refused('scan_amp')" />
         <VisitSlider v-if="profile.scan_mode === 'ellipse' && !target.autoSelected" v-model="profile.scan_ratio" label="Axis ratio"
-          :min="0.01" :max="1" :digits="2" :step="0.05" :neutral="1" />
+          :min="0.01" :max="1" :digits="2" :step="0.05" :neutral="1" v-bind="refused('scan_ratio')" />
 </div>
       <div class="row dials">
         <template v-if="target.autoSelected">
-          <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined" />
+          <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined"
+            :refusal="refusedFor('scan_phase')" />
           <span v-if="scan.kind === 'strip'" class="axis">Auto axis · {{ profile.scan_axis_deg.toFixed(1) }}°</span>
         </template>
         <template v-else>
           <ScanDial :model-value="profile.scan_axis_deg" :mode="profile.scan_mode" :inverted="profile.scan_invert"
-            @update:model-value="setAxis" />
+            :refusal="refusedFor('scan_axis_deg')" @update:model-value="setAxis" />
           <label v-if="scan.kind === 'strip'">Auto axis <UiToggle label="Auto orientation" :model-value="!!scan.autoAxis"
             title="Scan perpendicular to the bright strip. Turn the dial to override." @update:model-value="scan.autoAxis = $event" /></label>
-          <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined" />
+          <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined"
+            :refusal="refusedFor('scan_phase')" />
         </template>
       </div>
       <div v-if="scan.kind === 'strip'" class="metrics">
         <VisitSlider v-for="i in [0, 1]" :key="i" :model-value="effective.scan_window[i] * 100"
           :caption="i ? 'End' : 'Start'" :label="i ? 'Window end' : 'Window start'"
           :min="i ? effective.scan_window[0] * 100 + 0.1 : 0" :max="i ? 100 : effective.scan_window[1] * 100 - 0.1"
-          :digits="1" :step="1" unit="%" @update:model-value="setWindow(i, $event)" />
+          :digits="1" :step="1" unit="%" v-bind="refused('scan_window')" @update:model-value="setWindow(i, $event)" />
       </div>
     </template>
   </div>

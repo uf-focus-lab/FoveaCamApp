@@ -26,6 +26,7 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
+import { refusedKeys } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -139,7 +140,7 @@ function mirrorVolts(record: ExposureRecord, eye: Eye, tUs: number): Point2d | u
 }
 
 type Binding = { id: string; revision: number; generation: number; steered: boolean };
-type Sent = { visits: Visit[]; changed: Set<string> };
+type Sent = { visits: Visit[]; changed: Set<string>; targets: ReadonlyMap<string, Target> };
 
 type Plan = {
   lease: MotionLease;
@@ -528,7 +529,7 @@ export class RollingSession {
       if (visits.length) plan.lease.visits(visits, { repeat: true });
       else plan.lease.halt();
     } catch (error) {
-      this.refused(changed, refusalName(error));
+      this.refused(changed, refusalName(error), new Map(enabled.map(t => [t.id, t])));
       this.resendRunning(plan);
       return;
     }
@@ -539,7 +540,7 @@ export class RollingSession {
       this.bindings.delete(id);
     }
     this.planned = planned;
-    const sent = { visits, changed, firstId };
+    const sent = { visits, changed, firstId, targets: new Map(enabled.map(t => [t.id, t])) };
     if (visits.length) this.pending = sent;
     else {
       this.accepted = sent;
@@ -556,9 +557,12 @@ export class RollingSession {
     catch (error) { this.publish({ fault: refusalName(error) }); }
   }
 
-  private refused(changed: Set<string>, name: string) {
+  private refused(changed: Set<string>, name: string, sent: ReadonlyMap<string, Target>) {
     const faults = { ...this.state.faults };
-    for (const id of changed) faults[id] = name;
+    for (const id of changed) {
+      const next = sent.get(id);
+      faults[id] = { fault: name, keys: next ? refusedKeys(next, this.accepted?.targets.get(id), name) : [] };
+    }
     this.publish({ faults, fault: changed.size ? this.state.fault : name });
   }
 
@@ -661,7 +665,7 @@ export class RollingSession {
     if (fault.source === "planner" && fault.kind === "plan" && pending) {
       // The planner dropped the new list; put the previous tour back.
       this.pending = undefined;
-      this.refused(pending.changed, name);
+      this.refused(pending.changed, name, pending.targets);
       const previous = this.accepted;
       try {
         if (previous?.visits.length) this.plan?.lease.visits(previous.visits, { repeat: true });
@@ -735,7 +739,7 @@ export class RollingSession {
         // A refusal from rest names the fault; nothing is running yet.
         this.sendTour();
         if (Object.keys(this.state.faults).length || this.state.fault)
-          throw new Error(Object.values(this.state.faults)[0] ?? this.state.fault ?? "Tour refused");
+          throw new Error(Object.values(this.state.faults)[0]?.fault ?? this.state.fault ?? "Tour refused");
       }
       this.publish({ phase: "running", tracks: this.tracks(), vergence: vergence.telemetry(), motion: this.health(deps.probe?.()) });
       started({ ok: true });

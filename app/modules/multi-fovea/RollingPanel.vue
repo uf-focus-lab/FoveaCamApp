@@ -6,7 +6,8 @@ import type { Rect } from "core/Geometry";
 import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
-import UiIcon from "@src/ui/UiIcon.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import { refusedTitle } from "@src/components/controller-status";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -118,6 +119,7 @@ watchEffect(() => {
   }
 });
 const { error, held, retry, revert, pending, play, stop } = useRollingSync(props.session, targets);
+const recovering = computed(() => !!error.value && running.value);
 useRollingSteering(props.session, () => steeringInput.value);
 const kernels = computed(() => {
   const loc = current.value?.location;
@@ -366,13 +368,14 @@ async function reseed() {
             <button type="button" class="choose" :aria-pressed="row.id === selectedId" :aria-label="'Target ' + row.number"
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :payload="center" :box="marks[i].box" />
-              <b class="target-id">#{{ row.number }}<UiIcon v-if="status.faults[row.id]" name="warning" :size="11"
-                class="skipped" :title="status.faults[row.id]" /></b>
+              <b class="target-id">#{{ row.number }}<StateGlyph v-if="status.faults[row.id]" state="warning" :size="11"
+                :title="refusedTitle(status.faults[row.id].fault)" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_TITLE[targets[i].program.kind]" />
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
-                <span v-if="row.pending" class="warning">{{ error ? "Not applied" : "Updating" }}</span>
+                <StateGlyph v-if="row.pending" :state="error ? 'warning' : 'pending'" :size="11"
+                  :title="error ? 'Not applied · ' + error : 'Updating'" />
                 <span v-else-if="row.enabled && tracks[i]" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? ''">{{ tracks[i]?.status }}</span>
               </span>
             </button>
@@ -391,6 +394,12 @@ async function reseed() {
       <header class="config-title">
         <UiButton class="tour" :class="tour.tone" :icon="tour.icon" variant="quiet" :pending="tour.pending"
           :aria-disabled="!tour.run || undefined" :aria-label="tour.title" :title="tour.title" @click="tour.run?.()" />
+        <span class="recovery" :class="{ hidden: !recovering }">
+          <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
+            :disabled="!recovering" @click="revert" />
+          <UiButton icon="refresh" variant="quiet" aria-label="Retry" :title="'Retry · ' + error"
+            :disabled="!recovering" @click="retry" />
+        </span>
         <template v-if="current">
           <strong>Target <b :style="{ '--tint': rows[selected].color }">#{{ rows[selected].number }}</b></strong>
           <span v-if="current.autoSelected" class="target-type">{{ current.program.kind === 'strip' ? '2D strip' : '1D ring' }} · Auto</span>
@@ -405,16 +414,13 @@ async function reseed() {
         </template>
       </header>
       <div class="config-scroll">
-        <div v-if="error && running" class="recovery">
-          <UiButton icon="reset" title="Restore the last applied targets" @click="revert">Revert</UiButton>
-          <UiButton icon="refresh" :title="'Retry · ' + error" @click="retry">Retry</UiButton>
-        </div>
         <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas" />
         <fieldset v-if="current" :key="current.id" class="details">
           <TargetModes :target="current" :can-track="!!region" @motion="setMotion" />
           <TargetVergence :target="current" :reason="vergence?.reason ?? undefined"
             :status="vergenceLabel" :distance-mm="vergence?.distanceMm" />
-          <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region">
+          <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region"
+            :refusal="status.faults[current.id]">
             <template #tracking>
               <UiSegmented v-if="current.location.kind === 'track'" label="Tracking kernel" class="kernels"
                 :options="kernels" :model-value="current.location.kernel ?? 'auto'" @update:model-value="setKernel" />
@@ -505,7 +511,9 @@ b { color: var(--tint); }
 .tour.danger { color: var(--danger-text); }
 .tour[aria-disabled="true"] { cursor: default; }
 .target-id { display: flex; align-items: center; gap: 3px; }
-.skipped { color: var(--warn); }
+.recovery { flex: none; gap: 0; --ui-control-height: 24px; }
+.recovery > * { width: 24px; padding-inline: 0; }
+.hidden { visibility: hidden; }
 .target-type { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: 11px; }
 .assignment-controls, .assignment-auto { display: flex; align-items: center; gap: 5px; }
 .assignment-controls { margin-left: auto; --ui-control-height: 24px; font-size: 11px; }
