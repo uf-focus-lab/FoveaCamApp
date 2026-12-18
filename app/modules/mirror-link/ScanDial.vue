@@ -12,6 +12,8 @@ const props = defineProps<{
   mode?: ScanMode | "linear";
   inverted?: boolean;
   phaseLabel?: string;
+  /** Tooltip of a planner refusal that names this dial. */
+  refusal?: string | null;
 }>();
 const emit = defineEmits<{ 'update:modelValue': [number] }>();
 const phase = computed(() => props.mode === undefined);
@@ -48,15 +50,19 @@ function keyboardAngle(angle: number, direction: -1 | 1, fine: boolean) {
 </script>
 
 <template>
+  <div class="scan-dial-frame" :class="{ 'ui-refused': refusal }" :title="refusal ?? undefined"
+    :aria-invalid="refusal ? 'true' : undefined">
   <UiDial v-model:unit="unit" class="scan-dial"
     :model-value="displayedValue" :kind="phase ? 'phase' : 'direction'" :label="label"
     :title="phase ? label : 'Axis'" annotations="right" swappable-unit
     :min="limits.min" :max="limits.max" :digits="phase ? 3 : 1" :step="phase ? .01 : 1"
     :zero-angle="axisZero" :neutral="neutral" :continuous-pointer="phase" :keyboard-angle="keyboardAngle"
     @update:model-value="update" />
+  </div>
 </template>
 
 <style scoped>
+.scan-dial-frame { display: inline-flex; }
 .scan-dial { --ui-dial-size: 46px; font-size: .78em; }
 @media (max-width: 520px) {
   .scan-dial { --ui-dial-size: 38px; }

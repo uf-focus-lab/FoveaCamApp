@@ -69,7 +69,8 @@ export type ScanTelemetry = {
 
 /** A program the planner refused, and the profile keys whose edit caused it.
  *  The previous program keeps running. */
-export type ScanRefusal = { fault: string; keys: string[] };
+/** `fault`: the planner fault name; `detail`: a readable reason when the host knows one. */
+export type ScanRefusal = { fault: string; keys: string[]; detail?: string };
 
 /** Scan pattern family (spec §scan-patterns). */
 export type ScanMode = "ellipse" | "sawtooth" | "zigzag";

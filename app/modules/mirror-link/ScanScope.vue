@@ -11,14 +11,17 @@ const clipId = `scope-plot-${getCurrentInstance()!.uid}`;
 const dragging = ref(false);
 const activeHandle = ref<string | null>(null);
 const handleKey = (index: number, cycle: number, edge: ScopeEdge) => `${index}:${cycle}:${edge}`;
-const shown = computed<ScanScopeTelemetry | null>(() => {
-  if (props.scope) return props.scope;
-  try { return planScope(eyeScanPlan(props.state)); } catch { return null; }
+const local = computed<{ scope: ScanScopeTelemetry | null; error: string | null }>(() => {
+  if (props.scope) return { scope: props.scope, error: null };
+  try { return { scope: planScope(eyeScanPlan(props.state)), error: null }; } catch (e) { return { scope: null, error: e instanceof Error ? e.message : null }; }
 });
+const shown = computed(() => local.value.scope);
+const shapeError = computed(() => local.value.error);
 const period = computed(() => shown.value?.periodUs ?? 1);
 const x = (t: number) => 34 + (t / period.value + .5) * 154;
 const requested = computed(() => props.readonly ? shown.value?.markers ?? [] : scopeMarkers(props.state, props.timed));
 const windows = computed(() => repeatScopeWindows(requested.value, period.value));
+const applied = computed(() => props.scope ? repeatScopeWindows(props.scope.markers, period.value) : windows.value);
 const available = computed(() => !!shown.value?.points.length);
 const extent = computed(() => Math.max(.01, ...((shown.value?.points ?? []).flatMap(p => [Math.abs(p.x), Math.abs(p.y)]))) * 1.12);
 const y = (v: number) => 66 - v / extent.value * 46;
@@ -69,7 +72,7 @@ onUnmounted(() => stop());
       <path d="M34 66h308" class="zero" />
       <text v-if="available" x="29" y="22" text-anchor="end">+{{ extent.toPrecision(2) }}</text><text x="29" y="69" text-anchor="end">0</text><text v-if="available" x="29" y="115" text-anchor="end">−{{ extent.toPrecision(2) }}</text>
       <g :clip-path="`url(#${clipId})`">
-        <rect v-for="(w, i) in windows" :key="`applied${i}`" :x="x(w.start)" y="10" :width="Math.max(0, x(w.end)-x(w.start))" height="108" class="applied" :class="{ adjacent: w.cycle !== 0 }" />
+        <rect v-for="(w, i) in applied" :key="`applied${i}`" :x="x(w.start)" y="10" :width="Math.max(0, x(w.end)-x(w.start))" height="108" class="applied" :class="{ adjacent: w.cycle !== 0 }" />
         <path v-if="available" :d="trace('x')" class="trace trace-x" /><path v-if="available" :d="trace('y')" class="trace trace-y" />
         <template v-if="fixedWindow">
           <rect v-for="(w, i) in windows" :key="`requested${i}`" :x="x(w.start)" y="12"
@@ -89,7 +92,7 @@ onUnmounted(() => stop());
           </g>
         </template>
       </g>
-      <text v-if="!available" x="188" y="56" text-anchor="middle" class="unavailable">—<title>Shape</title></text>
+      <text v-if="!available" x="188" y="56" text-anchor="middle" class="unavailable">—<title>{{ shapeError ?? 'No drawable shape' }}</title></text>
     </svg>
   </div>
 </template>
@@ -103,5 +106,5 @@ text { fill:var(--text-muted,#91a0af); font-size:8px; font-family:var(--font-mon
 .fixed-window { fill:#ffce00; fill-opacity:.08; stroke:#ffce00; stroke-opacity:.4; stroke-width:.6; }
 .fixed-window.adjacent { fill:#8793a0; stroke:#8793a0; }
 .window { fill:#ffce00; fill-opacity:.04; stroke:transparent; stroke-width:.6; cursor:grab; }.adjacent .window { fill:#8793a0; }.dragging .window { cursor:grabbing; }
-.handle { cursor:ew-resize; outline:none; }.handle-hit { fill:none; stroke:transparent; stroke-width:10; pointer-events:stroke; }.handle-mark { fill:none; stroke:#ffce00; stroke-width:1.5; opacity:0; pointer-events:none; }.adjacent .handle-mark { stroke:#8793a0; }.handle:hover .handle-mark,.handle:focus-visible .handle-mark,.handle.active .handle-mark { opacity:1; }.window:focus-visible { stroke:#ffce00; stroke-width:2; outline:none; }.adjacent .window:focus-visible { stroke:#8793a0; }.unavailable { fill:var(--danger,#e26d6d); font-size:9px; }
+.handle { cursor:ew-resize; outline:none; }.handle-hit { fill:none; stroke:transparent; stroke-width:10; pointer-events:stroke; }.handle-mark { fill:none; stroke:#ffce00; stroke-width:1.5; opacity:0; pointer-events:none; }.adjacent .handle-mark { stroke:#8793a0; }.handle:hover .handle-mark,.handle:focus-visible .handle-mark,.handle.active .handle-mark { opacity:1; }.window:focus-visible { stroke:#ffce00; stroke-width:2; outline:none; }.adjacent .window:focus-visible { stroke:#8793a0; }.unavailable { fill:var(--danger-text); font-size:9px; pointer-events:auto; }
 </style>

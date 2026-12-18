@@ -4,6 +4,8 @@ import { computed } from 'vue';
 import RangeSlider from '@src/ui/RangeSlider.vue';
 import UiDial from '@src/ui/UiDial.vue';
 import UiToggle from '@src/ui/UiToggle.vue';
+import StateGlyph from '@src/components/StateGlyph.vue';
+import { refusedTitle } from '@src/components/controller-status';
 import { DEFAULT_ZIGZAG_PROFILE, type ScanProfile, type ScanRefusal } from './contract';
 import { SCAN_AMP_RANGE, ZIGZAG_PERIOD_US_RANGE, ZIGZAG_ROWS_RANGE } from './scan';
 import { defaultZigzagBatchRows, nearestBatchRows, zigzagCadenceWarning } from './scan-controls';
@@ -21,7 +23,9 @@ const props = defineProps<{
   timed?: boolean;
   refused?: ScanRefusal | null;
 }>();
-const refusedKey = (key: string) => props.refused?.keys.includes(key) ? props.refused.fault : null;
+const refusedKey = (key: string) =>
+  props.refused?.keys.includes(key) ? refusedTitle(props.refused.fault, props.refused.detail) : null;
+const invalid = (key: string) => refusedKey(key) ? 'true' : undefined;
 const emit = defineEmits<{ lock: [boolean]; patch: [ScopePatch]; resetAmplitude: [0 | 1] }>();
 const defaults = DEFAULT_ZIGZAG_PROFILE;
 const raster = computed(() => rasterTiming(props.state));
@@ -80,7 +84,8 @@ const axes = [
 <template>
   <div class="controls">
     <div class="parameters">
-      <div v-for="{ key, label, shortLabel, min, max } of timing" :key="key" class="timing" :class="{ refused: refusedKey(key) }" :title="refusedKey(key) ?? undefined">
+      <div v-for="{ key, label, shortLabel, min, max } of timing" :key="key" class="timing" :class="{ 'ui-refused': refusedKey(key) }"
+        :aria-invalid="invalid(key)" :title="refusedKey(key) ?? undefined">
         <RangeSlider tick-marks="both" :label="label" :aria-label="label" unit="µs"
           :model-value="state[key]" :min="min" :max="max"
           :neutral="Math.min(max, Math.max(min, defaults[key]))" :step="100" :digits="0" @update:model-value="emit('patch', { [key]: $event })">
@@ -89,7 +94,7 @@ const axes = [
         <input type="number" :aria-label="`${label} in microseconds`" :value="state[key]"
           :min="min" :max="max" step="1" @change="setTiming(key, $event)" /><span class="unit">µs</span>
       </div>
-      <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows" :class="{ refused: refusedKey('zigzag_rows') }" :title="refusedKey('zigzag_rows') ?? undefined"
+      <RangeSlider editable tick-marks="both" label="Rows" aria-label="Snake rows" :class="{ 'ui-refused': refusedKey('zigzag_rows') }" :aria-invalid="invalid('zigzag_rows')" :title="refusedKey('zigzag_rows') ?? undefined"
         :model-value="state.zigzag_rows" :min="ZIGZAG_ROWS_RANGE.min" :max="maxRows"
         :neutral="Math.min(defaults.zigzag_rows, maxRows)" :step="1" :max-fraction-digits="0"
         @update:model-value="setRows" />
@@ -106,13 +111,13 @@ const axes = [
       <RangeSlider v-for="{ key, label, axis } in axes" :key="key" editable external-reset tick-marks="both" :label="label"
         unit="°" :model-value="state[key]" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax?.[axis] ?? SCAN_AMP_RANGE.max"
         :neutral="amplitudeDefault?.[axis] ?? defaults[key]" :step=".01"
-:class="{ refused: refusedKey(key) }"
+        :class="{ 'ui-refused': refusedKey(key) }" :aria-invalid="invalid(key)"
         :title="refusedKey(key) ?? 'Half the scan span in degrees. Right-click restores the field-of-view preset.'"
         @update:model-value="emit('patch', { [key]: $event })" @reset="emit('resetAmplitude', axis)" />
     </div>
     <div class="phase-row">
       <span class="frame-timing">Frame period {{ periodMs.toFixed(3) }} ms</span>
-      <span v-if="cadenceWarning" class="frame-timing" role="status">{{ cadenceWarning }}</span>
+      <StateGlyph :class="{ hidden: !cadenceWarning }" state="warning" :title="cadenceWarning ?? undefined" />
       <label class="option" :title="defaultBatchRows === null ? 'No batch size fits the current timing and camera cadence.' : undefined">
         <span>Batch rows</span>
         <UiToggle label="Batch rows" :model-value="state.zigzag_batch_rows > 0" :disabled="state.zigzag_batch_rows === 0 && defaultBatchRows === null"
@@ -127,7 +132,7 @@ const axes = [
     <div class="phase-row">
       <label class="option" title="Fine optical lock near the dial setting. Use at least four batches and 18 ms of clear flyback.">
         <UiToggle label="Optical lock" :model-value="!!locked" @update:model-value="emit('lock', $event)" />
-        <span>{{ locked ? (feedback ?? 'Armed') : 'Optical lock' }}</span>
+        <span class="lock-label">{{ locked ? (feedback ?? 'Armed') : 'Optical lock' }}</span>
       </label>
       <ScanDial :model-value="state.zigzag_phase" phase-label="Fine phase"
         @update:model-value="emit('patch', { zigzag_phase: $event })" />
@@ -153,7 +158,8 @@ const axes = [
 .option { display:flex; align-items:center; gap:.35em; }
 .phase-row { display:flex; flex-wrap:wrap; align-items:center; gap:.35em .65em; }
 .row-dial { --ui-dial-size:46px; font-size:.78em; }
-.refused { outline:1px solid var(--danger, #e26d6d); outline-offset:1px; border-radius:3px; }
+.hidden { visibility:hidden; }
+.lock-label { min-inline-size:12ch; }
 @container (max-width: 335px) {
   .parameters { grid-template-columns:minmax(0,1fr); }
   .row-dial { --ui-dial-size:38px; }

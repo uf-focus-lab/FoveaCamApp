@@ -441,7 +441,7 @@ export default function mirrorLinkSession(
         return eyeScanPlan(profile);
       } catch (e) {
         if (!(e instanceof ScanShapeError)) throw e;
-        setRefusal(side, { fault: "Shape", keys: e.keys });
+        setRefusal(side, { fault: "Shape", keys: e.keys, detail: e.message });
         return null;
       }
     }
