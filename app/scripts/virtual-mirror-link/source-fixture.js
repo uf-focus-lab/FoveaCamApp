@@ -378,7 +378,6 @@ function connectOrchestrator() {
     for (const command of Object.keys(contract.commands)) ch.handle(topic.command(name, command), actions[command] ?? dispose);
   }
   ch.handle(topic.command('controller', 'connect'), () => connected);
-  ch.handle(topic.command('controller', 'getInfo'), () => 'Sample controller');
   ch.handle(topic.command('pipes', 'connectPipe'), ({ pipeId }) => {
     const frame = pipes.get(pipeId);
     if (!frame) throw new Error('No sample stream for ' + pipeId);
