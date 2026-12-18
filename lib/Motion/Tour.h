@@ -27,12 +27,16 @@ struct Exposure {
 };
 
 // Ordered visits on both lanes. The eyes of a visit land together; an eye
-// that is free earlier starts its transfer earlier. The mirror follows the
-// command `lag_us` late: exposure windows are in trigger time, lane windows
-// and transfers in command time.
+// that is free earlier starts its transfer earlier.
 class Tour {
 public:
+  // Ideal lanes whose mirror follows the command `lag_us` late: exposure
+  // windows are in trigger time, lane windows and transfers in command time.
   Tour(Lane &left, Lane &right, uint32_t lag_us);
+  // Lanes whose plants model the lag: exposure windows, lane windows and
+  // transfers are all in mirror time, and the next transfer leaves as the
+  // mirror window closes.
+  Tour(Lane &left, Lane &right);
 
   // Plan `visits` from `at_us` (command time). Exposures whose command window
   // opens at or after `at_us` are dropped; firstDropped() names the first.

@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #pragma once
 
+#include "Series.h"
 #include "Types.h"
 #include <algorithm>
 #include <vector>
@@ -24,6 +25,14 @@ struct Turn {
   uint32_t ramp_us = 0, coast_us = 0;
   // Both ramps share one acceleration on every axis: a single segment.
   bool parabola = false;
+  // Nonzero: the velocity ramps are blendStep(smooth - 1) instead, so the
+  // turn joins the rows with `smooth` continuous derivatives.
+  uint8_t smooth = 0;
+  static Turn smoothed(uint32_t ramp_us, uint32_t coast_us, uint8_t order) {
+    Turn t{ramp_us, coast_us};
+    t.smooth = order;
+    return t;
+  }
   uint32_t duration() const { return 2 * ramp_us + coast_us; }
   bool active() const { return ramp_us > 0; }
   // The shortest segment the turn is fitted with.
@@ -83,6 +92,8 @@ struct Shape {
   uint32_t period() const;
   // `t` within one period.
   Vec2 offset(double t) const;
+  // Exact Taylor series of the offset about `t`, within one period.
+  Series2 series(double t) const;
   // `t`, or the start of the next row when `t` is in a blank.
   double rowStart(double t) const;
   bool blank(double t) const;

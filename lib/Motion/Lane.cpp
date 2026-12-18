@@ -20,12 +20,6 @@ double phase(double t, uint64_t anchor, uint32_t period) {
   return local < 0 ? local + period : local;
 }
 
-// The shaping stage between a periodic shape and the steering map: the
-// identity.
-Vec2 shaping(Vec2 offset) { return offset; }
-
-Vec2 shapeOffset(const Shape &shape, double phase) { return shaping(shape.offset(phase)); }
-
 Vec2 rotated(Vec2 p, double rad) {
   const double c = std::cos(rad), s = std::sin(rad);
   return {c * p.x - s * p.y, s * p.x + c * p.y};
@@ -37,9 +31,71 @@ bool shaped(const Reference &r) {
          r.target.kind != Target::Kind::Volts && r.shape.period() > 0;
 }
 
+Series2 cubic(const Cubic2 &m, const Series2 &p) {
+  const Series &x = p.x, &y = p.y;
+  const Series xx = x * x, yy = y * y, xy = x * y;
+  const Series terms[9] = {xx * x, xx * y, x * yy, yy * y, xx, xy, yy, x, y};
+  Series2 out = Series2::constant({m.x[9], m.y[9]});
+  for (int i = 0; i < 9; i++) {
+    out.x = out.x + terms[i] * double(m.x[i]);
+    out.y = out.y + terms[i] * double(m.y[i]);
+  }
+  return out;
+}
+
+Series2 eye(const Geometry &g, Series2 direction, double distance_mm, Eye which) {
+  const double sign = which == Eye::L ? 1 : -1;
+  if (distance_mm > 0 && distance_mm < PARALLEL) {
+    const Series x = tan(direction.x) * distance_mm;
+    direction.x = atan2(x + sign * g.baseline_mm / 2, Series::constant(distance_mm));
+  }
+  direction.y = direction.y + sign * g.shift_rad;
+  return direction;
+}
+
+Series2 trackSeries(const Track &track, double t) {
+  const double age = t - double(track.t_ref_us);
+  Series moved = Series::line(age, 1);
+  if (age > track.max_age_us) {
+    const double over = age - track.max_age_us;
+    if (over >= track.brake_us)
+      moved = Series::constant(track.max_age_us + track.brake_us / 2.0);
+    else {
+      moved = Series::line(track.max_age_us + over - over * over / (2.0 * track.brake_us),
+                           1 - over / track.brake_us);
+      moved.c[2] = -0.5 / track.brake_us;
+    }
+  }
+  return {moved * (track.velocity.x / 1e6) + track.direction.x,
+          moved * (track.velocity.y / 1e6) + track.direction.y};
+}
+
 } // namespace
 
-Lane::Lane(const LaneConfig &config) : config_(config) { reset({}, 0, 0); }
+Lane::Lane(const LaneConfig &config) : config_(config) {
+  int order = 0;
+  double lead = 0;
+  for (int a = 0; a < 2; a++) {
+    const Mirror::Plant &p = config_.plant[a];
+    model_ = model_ || !p.ideal();
+    order = std::max(order, Mirror::inverse(p, inverse_[a]));
+    delay_[a] = p.delay_us > 0 ? p.delay_us : 0;
+    lead = std::max(lead, delay_[a]);
+  }
+  lead_us_ = uint32_t(std::ceil(lead));
+  config_.fit.precise = config_.fit.precise || model_;
+  // A cubic spans at most two thirds of a resonance period: longer fit
+  // errors fall into the resonance band.
+  for (const Mirror::Plant &p : config_.plant)
+    if (p.resonance_hz > 0) {
+      const double span = 1e6 / (1.5 * p.resonance_hz);
+      config_.fit.max_us = uint16_t(std::min<double>(config_.fit.max_us, span));
+      min_blend_us_ = std::max(min_blend_us_,
+                               uint32_t(std::ceil(config_.blend_periods * 1e6 / p.resonance_hz)));
+    }
+  smooth_ = uint8_t(model_ ? std::max(order + 1, 2) : 2);
+  reset({}, 0, 0);
+}
 
 void Lane::reset(Point16 held, uint64_t t_us, uint32_t next_seq) {
   tail_ = {held, Join::rest(), t_us, next_seq};
@@ -55,8 +111,7 @@ void Lane::reset(Point16 held, uint64_t t_us, uint32_t next_seq) {
 
 Vec2 Lane::reference(const Reference &r, double t) const {
   return point(r.target,
-               shaped(r) ? shapeOffset(r.shape, phase(t, r.phase_anchor_us,
-                                                      r.shape.period()))
+               shaped(r) ? r.shape.offset(phase(t, r.phase_anchor_us, r.shape.period()))
                          : Vec2{},
                t);
 }
@@ -68,7 +123,7 @@ Vec2 Lane::approach(const Reference &r, double t, double land) const {
   const double local = phase(land, r.phase_anchor_us, r.shape.period());
   const Vec2 from = r.shape.offset(local);
   const Vec2 row = from + (r.shape.offset(local + 1) - from) * (t - land);
-  return point(r.target, shaping(row), t);
+  return point(r.target, row, t);
 }
 
 Vec2 Lane::point(const Target &target, Vec2 offset, double t) const {
@@ -110,8 +165,110 @@ Vec2 Lane::decay(const Piece &p, double t) const {
          p.ev0 * (double(p.transfer_us) * launchBasis(u));
 }
 
-Vec2 Lane::value(const Piece &p, double t) const {
+Vec2 Lane::decayed(const Piece &p, double t) const {
   return approach(p.ref, t, double(p.begin_us) + p.transfer_us) + decay(p, t);
+}
+
+Vec2 Lane::value(size_t i, double t) const {
+  const Piece &p = pieces_[i];
+  return model_ || p.blend ? series(i, t).value() : decayed(p, t);
+}
+
+Series2 Lane::series(size_t i, double t) const {
+  const Piece &p = pieces_[i];
+  if (!model_ && !p.blend) {
+    const Vec2 a = decayed(p, t - 1), b = decayed(p, t), c = decayed(p, t + 1);
+    Series2 out = Series2::line(b, (c - a) / 2.0);
+    out.x.c[2] = (c.x - 2 * b.x + a.x) / 2;
+    out.y.c[2] = (c.y - 2 * b.y + a.y) / 2;
+    return out;
+  }
+  const double land = double(p.begin_us) + p.transfer_us;
+  const Series2 next = approachSeries(p.ref, t, land);
+  if (!p.blend || i == 0 || t >= land)
+    return next;
+  const Series2 prev = series(i - 1, t);
+  const double T = p.transfer_us;
+  const Series s = blendStep(smooth_, Series::line((t - double(p.begin_us)) / T, 1 / T));
+  return prev + (next - prev) * s;
+}
+
+Series2 Lane::referenceSeries(const Reference &r, double t) const {
+  return pointSeries(r.target,
+                     shaped(r) ? r.shape.series(phase(t, r.phase_anchor_us, r.shape.period()))
+                               : Series2{},
+                     t);
+}
+
+Series2 Lane::approachSeries(const Reference &r, double t, double land) const {
+  if (!shaped(r) || r.shape.kind != Shape::Kind::Raster || t >= land ||
+      r.shape.raster.blank_us + r.shape.raster.flyback_us == 0)
+    return referenceSeries(r, t);
+  const Series2 at = r.shape.series(phase(land, r.phase_anchor_us, r.shape.period()));
+  const Vec2 rate = at.derivative(1);
+  return pointSeries(r.target, Series2::line(at.value() + rate * (t - land), rate), t);
+}
+
+Series2 Lane::pointSeries(const Target &target, const Series2 &offset, double t) const {
+  const EyeModel &m = config_.model;
+  const auto toD = [&](const Series2 &angle) {
+    return (m.raw ? angle : cubic(m.a2v, angle - m.drift)) * D_PER_VOLT;
+  };
+  switch (target.kind) {
+  case Target::Kind::Code:
+    return Series2::constant(target.value);
+  case Target::Kind::Volts:
+    return Series2::constant(voltsToD(target.value));
+  case Target::Kind::Angle:
+    return toD(offset + target.value);
+  case Target::Kind::Direction:
+    return toD(eye(config_.geometry, offset + target.value, target.distance_mm, config_.eye));
+  case Target::Kind::Track:
+    return toD(eye(config_.geometry, trackSeries(target.track, t) + offset,
+                   target.track.distance_mm, config_.eye));
+  }
+  return {};
+}
+
+void Lane::inverse(const Series2 &y, int axis, Vec2 (&c)[5]) const {
+  const Series &s = axis ? y.y : y.x;
+  for (int j = 0; j < 5; j++) {
+    double v = 0;
+    for (int k = 0; k <= Mirror::MAX_ORDER && k + j < Series::N; k++)
+      if (inverse_[axis][k] != 0)
+        v += inverse_[axis][k] * s.derivative(k + j);
+    (axis ? c[j].y : c[j].x) = v;
+  }
+}
+
+void Lane::command(double t, Vec2 (&c)[3]) {
+  primeUntil(t + lead_us_);
+  Vec2 all[5];
+  for (int a = 0; a < 2; a++) {
+    const double m = t + delay_[a];
+    inverse(series(active(m), m), a, all);
+  }
+  for (int j = 0; j < 3; j++)
+    c[j] = all[j];
+}
+
+double Lane::fittedAccel(const Vec2 (&c)[5]) const {
+  const double T = config_.fit.min_us;
+  return peak(c[2]) + T * T / 12 * peak(c[4]) + 6 / (T * T);
+}
+
+double Lane::fitSnap() const {
+  const double T = 0.8 * config_.fit.min_us, room = 0.9 * config_.tolerance.exposed_d - 0.5;
+  return room > 0 ? room * 384 / (T * T * T * T) : 1e300;
+}
+
+Vec2 Lane::mirror(double t) {
+  primeUntil(t);
+  return value(active(t), t);
+}
+
+Vec2 Lane::lag() const {
+  return {inverse_[0][1] + delay_[0], inverse_[1][1] + delay_[1]};
 }
 
 size_t Lane::active(double t) const {
@@ -121,97 +278,166 @@ size_t Lane::active(double t) const {
   return i;
 }
 
+bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool smooth,
+                     uint32_t nominal, bool alone) const {
+  const Limits &l = config_.limits;
+  const uint32_t T = onRow(ref, begin, nominal);
+  const double land = double(begin) + T;
+  const Vec2 ev0 = v - approachRate(ref, double(begin), land);
+  Piece p{begin, ref, true, T, smooth};
+  p.e0 = x - approach(ref, double(begin), land);
+  p.ev0 = ev0;
+  p.progress = smooth ? Transfer{} : Transfer::of(T, config_.ramp_us);
+  const int n = int(std::ceil(T / std::min(T / 64.0, 250.0)));
+  const double h = double(T) / n, t0 = double(begin);
+  double slew = 0, accel = 0, ownSlew = 0, ownAccel = 0, extent = 0;
+  Vec2 a = decayed(p, t0), b = decayed(p, t0 + h);
+  Vec2 da = decay(p, t0), db = decay(p, t0 + h);
+  double refSlew = 0, refAccel = 0;
+  Vec2 ra = a - da, rb = b - db;
+  for (int i = 1; i <= n; i++) {
+    const double t = t0 + (i + 1) * h;
+    const Vec2 c = decayed(p, t), dc = decay(p, t), rc = c - dc;
+    extent = std::max(extent, peak(b));
+    slew = std::max(slew, peak(c - a) / (2 * h));
+    accel = std::max(accel, peak(c - b * 2.0 + a) / (h * h));
+    ownSlew = std::max(ownSlew, peak(dc - da) / (2 * h));
+    ownAccel = std::max(ownAccel, peak(dc - db * 2.0 + da) / (h * h));
+    refSlew = std::max(refSlew, peak(rc - ra) / (2 * h));
+    refAccel = std::max(refAccel, peak(rc - rb * 2.0 + ra) / (h * h));
+    a = b, b = c, da = db, db = dc, ra = rb, rb = rc;
+  }
+  const double moving = std::max(peak(v), peak(ev0)) * 1.001;
+  const bool own = extent <= l.range_d &&
+                   ownSlew <= std::max(config_.slew_margin * l.slew(), moving) &&
+                   ownAccel <= config_.accel_margin * l.accel();
+  if (alone)
+    return own;
+  const double slewCap = std::max({config_.slew_margin * l.slew(), moving,
+                                   std::min(refSlew, config_.turn_margin * l.slew())});
+  const double accelCap = std::max(config_.accel_margin * l.accel(),
+                                   std::min(refAccel, config_.turn_margin * l.accel()));
+  return own && slew <= slewCap && accel <= accelCap;
+}
+
+// The command of a blend from piece `prev` onto `ref` keeps within the
+// margins, or within what the two paths it joins use themselves up to the
+// turn margin.
+bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal) const {
+  const Limits &l = config_.limits;
+  const uint32_t T = onRow(ref, begin, nominal);
+  const double t0 = double(begin), land = t0 + T;
+  const int n = std::min(400, std::max(48, int(T / 100)));
+  double use[5] = {}, own[5] = {};
+  for (int i = 0; i <= n; i++) {
+    const double t = t0 + double(T) * i / n;
+    const Series2 from = series(prev, t), to = approachSeries(ref, t, land);
+    const Series s = blendStep(smooth_, Series::line(double(i) / n, 1.0 / T));
+    Vec2 c[5], a[5], b[5];
+    for (int axis = 0; axis < 2; axis++) {
+      inverse(from + (to - from) * s, axis, c);
+      inverse(from, axis, a);
+      inverse(to, axis, b);
+    }
+    for (int j = 0; j < 5; j++) {
+      use[j] = std::max(use[j], peak(c[j]));
+      own[j] = std::max({own[j], peak(a[j]), peak(b[j])});
+    }
+    use[2] = std::max(use[2], fittedAccel(c));
+  }
+  const double slew = std::max(config_.slew_margin * l.slew(),
+                               std::min(own[1], config_.turn_margin * l.slew()));
+  const double accel = std::max(config_.accel_margin * l.accel(),
+                                std::min(own[2], config_.turn_margin * l.accel()));
+  return use[0] <= l.range_d && use[1] <= slew && use[2] <= accel &&
+         use[4] <= std::max(fitSnap(), own[4]);
+}
+
+template <class Fits> uint32_t Lane::shortest(uint32_t first, const Fits &fits) const {
+  const uint32_t longest = config_.max_transfer_us;
+  uint32_t T = first;
+  while (!fits(T)) {
+    if (T >= longest)
+      return 0;
+    T = std::min(2 * T, longest);
+  }
+  if (T == first)
+    return T;
+  uint32_t lo = T / 2, hi = T;
+  while (hi - lo > std::max<uint32_t>(100, hi / 50)) {
+    const uint32_t mid = lo + (hi - lo) / 2;
+    (fits(mid) ? hi : lo) = mid;
+  }
+  return hi;
+}
+
+uint32_t Lane::blendTime(const Reference &ref, uint64_t begin, size_t prev) const {
+  const Vec2 settled = series(prev, double(begin)).value() - reference(ref, double(begin));
+  if (peak(settled) < 0.25 && !shaped(ref) && ref.target.kind != Target::Kind::Track &&
+      peak(series(prev, double(begin)).derivative(1)) < 1e-6)
+    return 0;
+  const uint32_t first = std::max<uint32_t>(min_blend_us_, 4u * config_.fit.min_us);
+  const uint32_t T = shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T); });
+  return T ? T : config_.max_transfer_us;
+}
+
 uint32_t Lane::transferTime(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v,
-                    bool smooth) const {
+                            bool smooth, size_t prev, bool *blend) const {
   const Vec2 settled = x - reference(ref, double(begin));
   if (peak(settled) < 0.25 && peak(v - approachRate(ref, double(begin), 0)) < 1e-4)
     return 0;
-  const Limits &l = config_.limits;
+  const uint32_t first = std::max<uint32_t>(2000, 8u * config_.fit.min_us);
   // `alone` judges the decay by itself; otherwise the whole path may also
   // use what the reference itself uses, up to the turn margin.
-  const auto feasible = [&](uint32_t nominal, bool alone) {
-    const uint32_t T = onRow(ref, begin, nominal);
-    const double land = double(begin) + T;
-    const Vec2 ev0 = v - approachRate(ref, double(begin), land);
-    Piece p{begin, ref, true, T, smooth};
-    p.e0 = x - approach(ref, double(begin), land);
-    p.ev0 = ev0;
-    p.progress = smooth ? Transfer{} : Transfer::of(T, config_.ramp_us);
-    const int n = int(std::ceil(T / std::min(T / 64.0, 250.0)));
-    const double h = double(T) / n, t0 = double(begin);
-    double slew = 0, accel = 0, ownSlew = 0, ownAccel = 0, extent = 0;
-    Vec2 a = value(p, t0), b = value(p, t0 + h);
-    Vec2 da = decay(p, t0), db = decay(p, t0 + h);
-    double refSlew = 0, refAccel = 0;
-    Vec2 ra = a - da, rb = b - db;
-    for (int i = 1; i <= n; i++) {
-      const double t = t0 + (i + 1) * h;
-      const Vec2 c = value(p, t), dc = decay(p, t), rc = c - dc;
-      extent = std::max(extent, peak(b));
-      slew = std::max(slew, peak(c - a) / (2 * h));
-      accel = std::max(accel, peak(c - b * 2.0 + a) / (h * h));
-      ownSlew = std::max(ownSlew, peak(dc - da) / (2 * h));
-      ownAccel = std::max(ownAccel, peak(dc - db * 2.0 + da) / (h * h));
-      refSlew = std::max(refSlew, peak(rc - ra) / (2 * h));
-      refAccel = std::max(refAccel, peak(rc - rb * 2.0 + ra) / (h * h));
-      a = b, b = c, da = db, db = dc, ra = rb, rb = rc;
-    }
-    const double moving = std::max(peak(v), peak(ev0)) * 1.001;
-    const bool own = extent <= l.range_d &&
-                     ownSlew <= std::max(config_.slew_margin * l.slew(), moving) &&
-                     ownAccel <= config_.accel_margin * l.accel();
-    if (alone)
-      return own;
-    const double slewCap = std::max({config_.slew_margin * l.slew(), moving,
-                                     std::min(refSlew, config_.turn_margin * l.slew())});
-    const double accelCap = std::max(config_.accel_margin * l.accel(),
-                                     std::min(refAccel, config_.turn_margin * l.accel()));
-    return own && slew <= slewCap && accel <= accelCap;
-  };
-  const uint32_t longest = config_.max_transfer_us;
-  const uint32_t first = std::max<uint32_t>(2000, 8u * config_.fit.min_us);
-  const auto shortest = [&](bool alone) -> uint32_t {
-    uint32_t T = first;
-    while (!feasible(T, alone)) {
-      if (T >= longest)
-        return 0;
-      T = std::min(2 * T, longest);
-    }
-    if (T == first)
+  for (bool alone : {false, true})
+    if (const uint32_t T = shortest(first, [&](uint32_t T) {
+          return decayFits(ref, begin, x, v, smooth, T, alone);
+        }))
       return T;
-    uint32_t lo = T / 2, hi = T;
-    while (hi - lo > std::max<uint32_t>(100, hi / 50)) {
-      const uint32_t mid = lo + (hi - lo) / 2;
-      (feasible(mid, alone) ? hi : lo) = mid;
+  if (blend)
+    if (const uint32_t T = shortest(first, [&](uint32_t T) {
+          return blendFits(ref, begin, prev, T);
+        })) {
+      *blend = true;
+      return T;
     }
-    return hi;
-  };
-  if (const uint32_t T = shortest(false))
-    return T;
-  const uint32_t T = shortest(true);
-  return T ? T : longest;
+  return config_.max_transfer_us;
 }
 
 void Lane::prime(size_t i) {
   Piece &p = pieces_[i];
   if (p.primed)
     return;
+  if (model_) {
+    if (p.ref.target.kind == Target::Kind::Code && p.smooth)
+      p.ref.target.value = stopBlend(i - 1, p.begin_us);
+    p.blend = true;
+    if (!p.sized)
+      p.transfer_us = blendTime(p.ref, p.begin_us, i - 1);
+    p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
+    p.primed = true;
+    return;
+  }
   const double t = double(p.begin_us);
   Vec2 x{double(tail_.p.x), double(tail_.p.y)}, v = tail_.velocity();
   if (p.begin_us != tail_.t_us) {
-    const Piece &before = pieces_[i - 1];
     struct {
       const Lane *lane;
-      const Piece &piece;
-      Vec2 at(double t) const { return lane->value(piece, t); }
-    } path{this, before};
-    x = value(before, t);
+      size_t before;
+      Vec2 at(double t) const { return lane->value(before, t); }
+    } path{this, i - 1};
+    x = value(i - 1, t);
     v = detail::rate(path, t, -1);
   }
   if (p.ref.target.kind == Target::Kind::Code && p.smooth)
     p.ref.target.value = stop(x, v, p.begin_us);
+  p.blend = false;
   if (!p.sized)
-    p.transfer_us = transferTime(p.ref, p.begin_us, x, v, p.smooth);
+    p.transfer_us = transferTime(p.ref, p.begin_us, x, v, p.smooth, i - 1, &p.blend);
+  else if (p.transfer_us && !decayFits(p.ref, p.begin_us, x, v, p.smooth, p.transfer_us, false) &&
+           !decayFits(p.ref, p.begin_us, x, v, p.smooth, p.transfer_us, true) &&
+           blendFits(p.ref, p.begin_us, i - 1, p.transfer_us))
+    p.blend = true;
   p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
   const double land = t + p.transfer_us;
   p.e0 = p.transfer_us ? x - approach(p.ref, t, land) : Vec2{};
@@ -232,8 +458,13 @@ void Lane::unprimeFrom(uint64_t t) {
 }
 
 Vec2 Lane::at(double t) {
+  if (model_) {
+    Vec2 c[3];
+    command(t, c);
+    return c[0];
+  }
   primeUntil(t);
-  return value(pieces_[active(t)], t);
+  return value(active(t), t);
 }
 
 Vec2 Lane::rate(double t, double h) {
@@ -251,6 +482,8 @@ uint64_t Lane::landing(double t) {
 }
 
 double Lane::tolerance(double t) const {
+  if (model_)
+    return config_.tolerance.exposed_d;
   for (const Window &w : windows_)
     if (double(w.open_us) <= t && t < double(w.close_us))
       return config_.tolerance.exposed_d;
@@ -264,7 +497,7 @@ double Lane::tolerance(double t) const {
 }
 
 void Lane::schedule(Piece p) {
-  p.begin_us = std::max(p.begin_us, tail_.t_us);
+  p.begin_us = std::max(p.begin_us, earliest());
   p.primed = false;
   while (pieces_.size() > 1 && pieces_.back().begin_us >= p.begin_us)
     pieces_.pop_back();
@@ -284,6 +517,15 @@ void Lane::insert(Piece p) {
   unprimeFrom(p.begin_us);
 }
 
+Vec2 Lane::stopBlend(size_t prev, uint64_t at) const {
+  const Series2 y = series(prev, double(at));
+  Vec2 point = y.value();
+  for (int i = 0; i < 2; i++)
+    point = y.value() +
+            y.derivative(1) * (blendTime({Target::code(point)}, at, prev) / 2.0);
+  return point;
+}
+
 Vec2 Lane::stop(Vec2 x, Vec2 v, uint64_t at) const {
   Vec2 point = x;
   for (int i = 0; i < 2; i++)
@@ -292,7 +534,7 @@ Vec2 Lane::stop(Vec2 x, Vec2 v, uint64_t at) const {
 }
 
 void Lane::pin(Piece p) {
-  p.begin_us = tail_.t_us;
+  p.begin_us = earliest();
   schedule(p);
   pieces_.back().pinned = true;
   prime(pieces_.size() - 1);
@@ -301,15 +543,66 @@ void Lane::pin(Piece p) {
 Fault Lane::follow(const Reference &ref, uint64_t at) {
   if (ref.shape.invalid())
     return Fault::Shape;
-  schedule({at, ref, false, 0});
+  Reference r = ref;
+  if (model_) {
+    if (!smoothGaps(r.shape))
+      return Fault::Shape;
+    if (const Fault f = drawable(r); f != Fault::None)
+      return f;
+  }
+  schedule({at, r, false, 0});
   return Fault::None;
 }
 
 Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   if (ref.shape.invalid())
     return Fault::Shape;
-  leave = std::max(leave, tail_.t_us);
-  schedule({leave, ref, true, uint32_t(land > leave ? land - leave : 0)});
+  Reference r = ref;
+  if (model_) {
+    if (!smoothGaps(r.shape))
+      return Fault::Shape;
+    if (const Fault f = drawable(r); f != Fault::None)
+      return f;
+  }
+  leave = std::max(leave, earliest());
+  schedule({leave, r, true, uint32_t(land > leave ? land - leave : 0)});
+  return Fault::None;
+}
+
+Fault Lane::drawable(const Reference &ref) const {
+  if (!shaped(ref))
+    return Fault::None;
+  const Limits &l = config_.limits;
+  const auto at = [&](double k) {
+    const Series2 y = referenceSeries(ref, double(ref.phase_anchor_us) + k);
+    Vec2 c[5];
+    inverse(y, 0, c);
+    inverse(y, 1, c);
+    if (peak(c[0]) > l.range_d)
+      return Fault::Range;
+    if (peak(c[1]) > config_.turn_margin * l.slew())
+      return Fault::Slew;
+    if (fittedAccel(c) > config_.turn_margin * l.accel())
+      return Fault::Accel;
+    return Fault::None;
+  };
+  const uint32_t P = ref.shape.period();
+  const double step = std::max(5.0, P / 1024.0);
+  for (double k = 0; k < P; k += step)
+    if (const Fault f = at(k); f != Fault::None)
+      return f;
+  if (ref.shape.kind != Shape::Kind::Raster)
+    return Fault::None;
+  // The gaps, however short against the period.
+  const Raster &r = ref.shape.raster;
+  const double stride = double(r.row_us) + r.blank_us;
+  for (const unsigned row : {0u, r.rows - 1u}) {
+    const double gap = r.blank_us + (row + 1u == r.rows ? r.flyback_us : 0);
+    const double from = row * stride + r.row_us;
+    for (int i = 1; i < 64; i++)
+      if (const Fault f = at(from + gap * i / 64); f != Fault::None)
+        return f;
+  }
   return Fault::None;
 }
 
@@ -320,7 +613,7 @@ void Lane::hold(uint64_t at) {
 }
 
 void Lane::retrack(const Track &measured, uint64_t at) {
-  at = std::max(at, tail_.t_us);
+  at = std::max(at, earliest());
   primeUntil(double(at));
   const size_t i = active(double(at));
   for (size_t j = i + 1; j < pieces_.size(); j++) {
@@ -365,9 +658,16 @@ void Lane::unexpose(uint64_t from) {
 }
 
 uint32_t Lane::transferTo(const Reference &ref, uint64_t at) {
-  at = std::max(at, tail_.t_us);
+  at = std::max(at, earliest());
   const double t = double(at);
-  return onRow(ref, at, transferTime(ref, at, this->at(t), rate(t, -1), false));
+  primeUntil(t);
+  if (model_) {
+    Reference r = ref;
+    smoothGaps(r.shape);
+    return onRow(r, at, blendTime(r, at, active(t)));
+  }
+  bool blend = false;
+  return onRow(ref, at, transferTime(ref, at, this->at(t), rate(t, -1), false, active(t), &blend));
 }
 
 uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {
@@ -412,6 +712,8 @@ void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l
 Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
   if (ref.shape.kind != Shape::Kind::Raster)
     return Fault::Shape;
+  if (model_)
+    return fastestBlend(ref, period_us);
   const Raster &r = ref.shape.raster;
   const double t = double(ref.phase_anchor_us), h = 1e-6;
   const double reach = 1.5 * r.amp_x_rad, rise = r.amp_y_rad;
@@ -470,15 +772,203 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
   return Fault::None;
 }
 
-void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const {
-  const auto add = [&](uint64_t t) {
-    if (t > from && t <= until)
-      out.push_back(t);
+double Lane::gapRoom(const Reference &ref, const Raster &r, unsigned row) const {
+  const Limits &l = config_.limits;
+  Reference probe = ref;
+  probe.shape = Shape::grid(r);
+  const double stride = double(r.row_us) + r.blank_us;
+  const double gap = r.blank_us + (row + 1u == r.rows ? r.flyback_us : 0);
+  const double from = double(ref.phase_anchor_us) + row * stride + r.row_us;
+  // Just inside both ends too: the command's acceleration is one-sided there.
+  constexpr double INSIDE = 1e-3;
+  const int samples = std::clamp(int(gap / 40), 24, 160);
+  double room = 1;
+  for (int i = 0; i <= samples; i++) {
+    const double u = std::min(std::max(double(i) / samples, INSIDE / gap), 1 - INSIDE / gap);
+    const Series2 y = referenceSeries(probe, from + gap * u);
+    Vec2 c[5];
+    inverse(y, 0, c);
+    inverse(y, 1, c);
+    room = std::min({room, 1 - peak(c[0]) / l.range_d,
+                     1 - peak(c[1]) / (config_.slew_margin * l.slew()),
+                     1 - fittedAccel(c) / (config_.accel_margin * l.accel()),
+                     1 - peak(c[4]) / fitSnap()});
+  }
+  return room;
+}
+
+bool Lane::turnFor(const Reference &ref, Raster &r, bool back, uint32_t duration) const {
+  constexpr double SPLITS[] = {0.5, 0.42, 0.34, 0.27, 0.2, 0.14, 0.09};
+  const unsigned rows = r.rows;
+  const unsigned probes[] = {0, rows / 2, rows >= 2 ? rows - 2 : 0};
+  double best = -1;
+  Turn chosen;
+  for (const double split : SPLITS) {
+    const uint32_t ramp = std::max<uint32_t>(1, uint32_t(std::lround(duration * split)));
+    if (2 * ramp > duration)
+      continue;
+    const Turn turn = Turn::smoothed(ramp, duration - 2 * ramp, smooth_);
+    Raster probe = r;
+    double room = 1;
+    if (back) {
+      probe.back = turn;
+      probe.flyback_us = duration - probe.blank_us;
+      room = gapRoom(ref, probe, rows - 1);
+    } else {
+      probe.turn = turn;
+      probe.blank_us = duration;
+      probe.flyback_us = 0;
+      probe.back = Turn::smoothed(duration / 2, 0, smooth_);
+      for (const unsigned row : probes)
+        if (row + 1 < rows)
+          room = std::min(room, gapRoom(ref, probe, row));
+    }
+    if (room > best) {
+      best = room;
+      chosen = turn;
+    }
+  }
+  if (best < 0)
+    return false;
+  if (back) {
+    r.back = chosen;
+    r.flyback_us = duration - r.blank_us;
+  } else {
+    r.turn = chosen;
+    r.blank_us = duration;
+  }
+  return true;
+}
+
+bool Lane::smoothGaps(Shape &shape) const {
+  if (shape.kind != Shape::Kind::Raster)
+    return true;
+  Raster &r = shape.raster;
+  const uint32_t back = r.blank_us + r.flyback_us;
+  if ((r.rows > 1 && r.blank_us < 2) || back < 2)
+    return false;
+  if (r.rows > 1 && !r.turn.smooth)
+    r.turn = Turn::smoothed(r.blank_us / 2, r.blank_us - r.blank_us / 2 * 2, smooth_);
+  if (!r.back.smooth)
+    r.back = Turn::smoothed(back / 2, back - back / 2 * 2, smooth_);
+  return true;
+}
+
+Fault Lane::fastestBlend(Reference &ref, uint32_t period_us) const {
+  const Raster base = ref.shape.raster;
+  const unsigned rows = base.rows;
+  // Shortest duration from 2 µs on that fits, searched outward from `from`.
+  const auto least = [](uint32_t from, const auto &fits) -> uint32_t {
+    uint32_t hi = std::max<uint32_t>(from, 2);
+    if (fits(hi))
+      while (hi > 2 && fits(hi / 2))
+        hi /= 2;
+    else
+      do {
+        if (hi >= (1u << 21))
+          return 0;
+        hi *= 2;
+      } while (!fits(hi));
+    uint32_t lo = hi / 2;
+    while (hi - lo > std::max<uint32_t>(1, hi / 2000)) {
+      const uint32_t mid = lo + (hi - lo) / 2;
+      (fits(mid) ? hi : lo) = mid;
+    }
+    return hi;
   };
+  // Shortest turns for rows of `row_us`, the back gap lasting at least
+  // `back_us`; false when none.
+  const auto turns = [&](uint32_t row_us, uint32_t back_us, Raster &out) {
+    Raster r = base;
+    r.row_us = row_us;
+    r.blank_us = 0;
+    r.turn = {};
+    if (rows > 1) {
+      const uint32_t inner = least(512, [&](uint32_t d) {
+        Raster probe = r;
+        return turnFor(ref, probe, false, d);
+      });
+      if (!inner || !turnFor(ref, r, false, inner))
+        return false;
+    }
+    const uint32_t floor = std::max(back_us, r.blank_us);
+    const uint32_t back = least(std::max<uint32_t>(floor, 512), [&](uint32_t d) {
+      Raster probe = r;
+      return d >= floor && turnFor(ref, probe, true, d);
+    });
+    if (!back || !turnFor(ref, r, true, back))
+      return false;
+    out = r;
+    return true;
+  };
+  const auto length = [&](const Raster &r) {
+    return uint64_t(rows) * r.row_us + uint64_t(rows) * r.blank_us + r.flyback_us;
+  };
+  Raster out;
+  if (!period_us) {
+    if (!turns(base.row_us, 0, out)) {
+      Raster gentle = base;
+      gentle.blank_us = rows > 1 ? 1u << 20 : 0;
+      gentle.turn = Turn::smoothed(1u << 18, (1u << 20) - (1u << 19), smooth_);
+      gentle.flyback_us = 1u << 20;
+      gentle.back = Turn::smoothed(1u << 18, gentle.blank_us + gentle.flyback_us - (1u << 19),
+                                   smooth_);
+      return drawable({ref.target, Shape::grid(gentle), ref.phase_anchor_us}) == Fault::Slew
+                 ? Fault::Slew
+                 : Fault::Accel;
+    }
+  } else {
+    uint32_t row_us = period_us / rows;
+    for (int k = 0; k < 4; k++) {
+      if (!turns(row_us, 0, out))
+        return Fault::Slew;
+      const uint64_t used = length(out) - uint64_t(rows) * row_us;
+      if (used >= period_us)
+        return Fault::Accel;
+      row_us = uint32_t((period_us - used) / rows);
+    }
+    const auto fits = [&](uint32_t row) {
+      Raster probe;
+      return turns(row, 0, probe) && length(probe) <= period_us;
+    };
+    if (!fits(row_us)) {
+      uint32_t lo = row_us / 2, hi = row_us;
+      while (lo > 1 && !fits(lo))
+        hi = lo, lo /= 2;
+      if (lo <= 1)
+        return Fault::Accel;
+      while (hi - lo > std::max<uint32_t>(1, lo / 2000)) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        (fits(mid) ? lo : hi) = mid;
+      }
+      row_us = lo;
+    }
+    turns(row_us, 0, out);
+    const uint32_t back = uint32_t(period_us - length(out) + out.blank_us + out.flyback_us);
+    if (!turnFor(ref, out, true, back))
+      return Fault::Accel;
+  }
+  const Reference result{ref.target, Shape::grid(out), ref.phase_anchor_us};
+  if (const Fault f = drawable(result); f != Fault::None)
+    return f;
+  ref.shape = result.shape;
+  return Fault::None;
+}
+
+void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const {
+  // Mirror-time knots, moved to the command time of each axis.
+  const auto add = [&](uint64_t t) {
+    for (int a = 0; a < (model_ ? 2 : 1); a++) {
+      const uint64_t shift = uint64_t(std::llround(delay_[a]));
+      if (t >= shift && t - shift > from && t - shift <= until)
+        out.push_back(t - shift);
+    }
+  };
+  const uint64_t mirrorUntil = until + lead_us_;
   for (size_t i = 0; i < pieces_.size(); i++) {
     const Piece &p = pieces_[i];
-    const uint64_t end = i + 1 < pieces_.size() ? pieces_[i + 1].begin_us : until;
-    if (end <= from || p.begin_us > until)
+    const uint64_t end = i + 1 < pieces_.size() ? pieces_[i + 1].begin_us : mirrorUntil;
+    if (end <= from || p.begin_us > mirrorUntil)
       continue;
     add(p.begin_us);
     if (p.transfer_us)
@@ -487,7 +977,7 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
       continue;
     const uint32_t P = p.ref.shape.period();
     const std::vector<uint32_t> inner = p.ref.shape.knots();
-    const uint64_t lo = std::max(from, p.begin_us), hi = std::min(until, end);
+    const uint64_t lo = std::max(from, p.begin_us), hi = std::min(mirrorUntil, end);
     const int64_t anchor = int64_t(p.ref.phase_anchor_us);
     int64_t k = (int64_t(lo) - anchor) / int64_t(P) - 1;
     for (int64_t base = anchor + k * P; base <= int64_t(hi); base += P) {
@@ -512,7 +1002,7 @@ Fault Lane::extend(uint64_t until) {
   // Stop on a knot rather than cut a turn at `until`.
   const uint64_t horizon = until + config_.fit.max_us;
   while (tail_.t_us < until) {
-    primeUntil(double(horizon));
+    primeUntil(double(horizon + lead_us_));
     std::vector<uint64_t> ks;
     knots(tail_.t_us, horizon, ks);
     const auto past = std::lower_bound(ks.begin(), ks.end(), until);
@@ -547,8 +1037,8 @@ Fault Lane::extend(uint64_t until) {
     fault_ = f;
     if (first == Fault::None)
       first = f;
-    const Piece &current = pieces_[active(double(tail_.t_us))];
-    if (current.pinned && current.begin_us == tail_.t_us)
+    const Piece &current = pieces_[active(double(earliest()))];
+    if (current.pinned && current.begin_us == earliest())
       return f;
     pin({tail_.t_us, {Target::code({})}, false, 0, true});
   }
@@ -603,7 +1093,8 @@ void Lane::retire(uint64_t before) {
          history_.front().t_us + history_.front().segment.duration_us <= before)
     history_.pop_front();
   primeUntil(double(before));
-  while (pieces_.size() > 1 && pieces_[1].begin_us <= before)
+  while (pieces_.size() > 1 && pieces_[1].begin_us <= before &&
+         (!pieces_[1].blend || pieces_[1].begin_us + pieces_[1].transfer_us <= before))
     pieces_.erase(pieces_.begin());
   while (!windows_.empty() && windows_.front().close_us <= before)
     windows_.erase(windows_.begin());

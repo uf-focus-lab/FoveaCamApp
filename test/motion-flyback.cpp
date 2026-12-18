@@ -143,6 +143,72 @@ static Result run(const EyeModel &model, Shape shape, uint32_t period_us) {
   return out;
 }
 
+// Valid fraction of the mirror's period with the kinematics stage for a
+// filter corner (0 none, < 0 the ideal lane), flown for two periods; 0 when
+// refused.
+static double modelled(Shape shape, uint32_t period_us, double corner_hz, Fault &fault) {
+  LaneConfig c;
+  c.model = linearModel();
+  if (corner_hz >= 0)
+    for (Mirror::Plant &m : c.plant) {
+      m.resonance_hz = 317;
+      m.q = 13;
+      m.delay_us = 25;
+      m.filter_corner_hz = float(corner_hz);
+    }
+  Lane lane(c);
+  Reference ref{Target::angle({0, 0}), shape, T0 + 100'000};
+  fault = lane.fastest(ref, period_us);
+  if (fault != Fault::None)
+    return 0;
+  const uint32_t P = ref.shape.period();
+  lane.reset({0, 0}, T0, 1);
+  fault = lane.visit(ref, T0, ref.phase_anchor_us);
+  for (uint64_t t = T0 + 977; t < ref.phase_anchor_us + 2 * P && fault == Fault::None; t += 977)
+    fault = lane.extend(t);
+  const Replacement rep = lane.take();
+  if (fault == Fault::None &&
+      checkAll(CAPS, rep.p0, Join::rest(), rep.segments.data(), unsigned(rep.segments.size()),
+               nullptr) != Verdict::Ok)
+    fault = Fault::Accel;
+  const Raster &r = ref.shape.raster;
+  return fault == Fault::None ? double(r.rows) * r.row_us / P : 0;
+}
+
+static void profiles() {
+  printf("  valid window by filter profile (model; mirror on path in the window):\n");
+  printf("  kind      amp°     Hz |   ideal  baseline    lifted  filter-free\n");
+  struct Case {
+    const char *kind;
+    double amp, hz;
+  };
+  const Case cases[] = {{"sawtooth", 0.1, 20}, {"sawtooth", 0.1, 50},  {"sawtooth", 0.1, 100},
+                        {"sawtooth", 0.5, 20}, {"sawtooth", 0.5, 50},  {"sawtooth", 0.5, 100},
+                        {"line", 0.5, 20},     {"line", 0.5, 50}};
+  const double corners[] = {-1, 72, 3000, 0};
+  for (const Case &k : cases) {
+    const uint32_t P = uint32_t(std::lround(1e6 / k.hz));
+    const bool saw = k.kind[0] == 's';
+    printf("  %-8s %5.2f %6.1f |", k.kind, k.amp, k.hz);
+    double valid[4];
+    for (int i = 0; i < 4; i++) {
+      Fault f;
+      const Shape shape = saw ? Shape::rasterScan(1, P / 2, 0, 1, k.amp * DEG, 0)
+                              : Shape::line(k.amp * DEG, P / 4, 1, 0);
+      valid[i] = modelled(shape, P, corners[i], f);
+      if (f == Fault::None)
+        printf("  %6.2f%%", 100 * valid[i]);
+      else
+        printf("  refused %d", int(f));
+      EXPECT(f == Fault::None || f == Fault::Accel || f == Fault::Slew);
+    }
+    printf("\n");
+    // Filter-free is never worse than lifted, lifted never worse than baseline.
+    EXPECT(valid[0] > 0);
+    EXPECT(valid[3] >= 0.97 * valid[2] && valid[2] >= 0.97 * valid[1]);
+  }
+}
+
 static void row(const char *kind, double amp, double hz, const Result &k, double theoryValid,
                 double theoryBlank, double ts, int gaps) {
   printf("  %-8s %5.2f %6.1f | %6.2f%% %6.2f%% %6.2f%% | %7.0f %7.0f %5.2f | %5zu %4.2f\n", kind,
@@ -209,6 +275,7 @@ int main() {
   printf("  calibrated map: sawtooth %.2f%%, snake %.2f%%, rotated line %.2f%% valid\n",
          100 * saw.valid, 100 * snake.valid, 100 * line.valid);
   EXPECT(saw.clean && snake.clean && line.clean);
+  profiles();
   printf("motion-flyback: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

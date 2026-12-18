@@ -11,6 +11,8 @@ namespace Motion {
 Tour::Tour(Lane &left, Lane &right, uint32_t lag_us)
     : left_(left), right_(right), lag_us_(lag_us) {}
 
+Tour::Tour(Lane &left, Lane &right) : left_(left), right_(right), lag_us_(0) {}
+
 Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   for (const Visit &v : visits)
     if (v.ref.shape.invalid())
@@ -31,7 +33,7 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
     }
   for (int e = 0; e < 2; e++) {
     lane(e).unexpose(at);
-    free_[e] = std::max(at, lane(e).tail().t_us);
+    free_[e] = std::max(at, lane(e).earliest());
   }
   for (const Exposure &x : planned_)
     for (int e = 0; e < 2; e++)
@@ -45,7 +47,7 @@ void Tour::plan(const Visit &v) {
   for (int e = 0; e < 2; e++) {
     if (!(v.eyes & (1 << e)))
       continue;
-    leave[e] = std::max(free_[e], lane(e).tail().t_us);
+    leave[e] = std::max(free_[e], lane(e).earliest());
     land = std::max(land, leave[e] + lane(e).transferTo(v.ref, leave[e]));
   }
   const Window command{land + v.settle_us, land + v.settle_us + v.dwell_us};
@@ -66,7 +68,7 @@ Fault Tour::extend(uint64_t until) {
     uint64_t leave = UINT64_MAX;
     for (int e = 0; e < 2; e++)
       if (v.eyes & (1 << e))
-        leave = std::min(leave, std::max(free_[e], lane(e).tail().t_us));
+        leave = std::min(leave, std::max(free_[e], lane(e).earliest()));
     if (leave > until)
       break;
     plan(v);

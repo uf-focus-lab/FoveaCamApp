@@ -7,6 +7,7 @@
 
 #include "Calibration.h"
 #include "Fit.h"
+#include "Mirror.h"
 #include "Profile.h"
 #include "Shape.h"
 #include "Track.h"
@@ -69,6 +70,18 @@ struct LaneConfig {
   // by the steering map's curvature.
   double turn_margin = 0.99;
   uint32_t max_transfer_us = 2'000'000;
+  // Dynamics from the command to the mirror per d axis; the gain is left to
+  // the steering map. With ideal plants the command is the intended mirror
+  // path. Otherwise the command is the plant inverse of that path: pieces,
+  // landings and windows are in mirror time, transfers and raster turns are
+  // blends smooth enough to invert, the fitting tolerance is the exposed one
+  // throughout, and no segment spans more than two thirds of a resonance
+  // period.
+  Mirror::Plant plant[2];
+  // Shortest blend, in periods of the slowest modelled resonance. Longer
+  // blends leave less resonance energy when the plant differs from the
+  // model.
+  double blend_periods = 0;
 };
 
 struct Emitted {
@@ -138,7 +151,24 @@ public:
   // Forget history and plan that ended before `before_us`.
   void retire(uint64_t before_us);
 
-  // Planned position in d.
+  // True when a plant is not ideal.
+  bool modelled() const { return model_; }
+  // First mirror time from which the plan can still change.
+  uint64_t earliest() const { return tail_.t_us + lead_us_; }
+  // How far the mirror trails the command on a constant-velocity path, µs,
+  // per d axis.
+  Vec2 lag() const;
+  // Command time from which the command may leave a path whose mirror
+  // window closes at `close_us`.
+  uint64_t departure(uint64_t close_us) const { return close_us - lead_us_; }
+  // Fault::None when one period of `ref` keeps the command within the caps.
+  Fault drawable(const Reference &ref) const;
+  // Intended mirror position at mirror time `t_us`.
+  Vec2 mirror(double t_us);
+  // Command position, rate and acceleration at command time `t_us`.
+  void command(double t_us, Vec2 (&c)[3]);
+
+  // Planned command position in d.
   Vec2 at(double t_us);
   Vec2 rate(double t_us, double h = 1);
   Vec2 reference(const Reference &ref, double t_us) const;
@@ -156,6 +186,8 @@ private:
     bool smooth = false;
     bool primed = false;
     bool pinned = false;
+    // The transfer blends from the previous piece instead of decaying.
+    bool blend = false;
     Vec2 e0, ev0;
     Transfer progress;
   };
@@ -166,7 +198,36 @@ private:
   void prime(size_t i);
   void primeUntil(double t_us);
   void unprimeFrom(uint64_t t_us);
-  Vec2 value(const Piece &p, double t_us) const;
+  Vec2 value(size_t i, double t_us) const;
+  Vec2 decayed(const Piece &p, double t_us) const;
+  Series2 series(size_t i, double t_us) const;
+  Series2 referenceSeries(const Reference &ref, double t_us) const;
+  Series2 approachSeries(const Reference &ref, double t_us, double land_us) const;
+  Series2 pointSeries(const Target &target, const Series2 &offset, double t_us) const;
+  // Command and its first four derivatives for the mirror path `y` on
+  // `axis`.
+  void inverse(const Series2 &y, int axis, Vec2 (&c)[5]) const;
+  // Acceleration bound of the quantised cubics fitted to the command,
+  // from its acceleration and fourth derivative `c`.
+  double fittedAccel(const Vec2 (&c)[5]) const;
+  // Largest fourth derivative of the command a cubic of the shortest
+  // segment follows within the tolerance left after rounding.
+  double fitSnap() const;
+  bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us) const;
+  uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev) const;
+  bool decayFits(const Reference &ref, uint64_t begin_us, Vec2 x, Vec2 v, bool smooth,
+                 uint32_t transfer_us, bool alone) const;
+  template <class Fits> uint32_t shortest(uint32_t first, const Fits &fits) const;
+  Vec2 stopBlend(size_t prev, uint64_t at_us) const;
+  // Raster gaps as blends of their own durations; false for a zero gap.
+  bool smoothGaps(Shape &shape) const;
+  // Least headroom of the command over the gap after `row`: 1 unused,
+  // negative over a margin.
+  double gapRoom(const Reference &ref, const Raster &r, unsigned row) const;
+  // Give `r` the smoothed turn of `duration` with the most headroom, for
+  // the row gaps or the back gap; false when none fits.
+  bool turnFor(const Reference &ref, Raster &r, bool back, uint32_t duration) const;
+  Fault fastestBlend(Reference &ref, uint32_t period_us) const;
   Vec2 decay(const Piece &p, double t_us) const;
   // What a transfer landing at `land_us` converges to: before landing on a
   // raster, the landing row extended back in time, so no blank is inherited.
@@ -177,13 +238,21 @@ private:
   // Worst use of the turn caps along the blanks of `shape`, per quantity.
   void turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l,
                double &slew, double &accel) const;
+  // Shortest transfer from (x, v) after piece `prev`; when the decay cannot
+  // reach `ref` and `blend` is given, a blend may be chosen instead.
   uint32_t transferTime(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v,
-                        bool smooth) const;
+                        bool smooth, size_t prev = 0, bool *blend = nullptr) const;
   void knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const;
   void pin(Piece p);
   Vec2 stop(Vec2 x, Vec2 v, uint64_t at_us) const;
 
   LaneConfig config_;
+  bool model_ = false;
+  double inverse_[2][Mirror::MAX_ORDER + 1] = {};
+  double delay_[2] = {};
+  uint32_t lead_us_ = 0;
+  uint8_t smooth_ = 2;
+  uint32_t min_blend_us_ = 0;
   Tail tail_;
   std::vector<Piece> pieces_;
   std::vector<Window> windows_;

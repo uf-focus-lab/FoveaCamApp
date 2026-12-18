@@ -4,6 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 #include "Shape.h"
+#include "Profile.h"
 #include <algorithm>
 
 namespace Motion {
@@ -17,13 +18,18 @@ Vec2 rotate(Vec2 p, double rad) {
   return {c * p.x - s * p.y, s * p.x + c * p.y};
 }
 
+inline double val(double v) { return v; }
+inline double val(const Series &s) { return s.c[0]; }
+
 // Minimum integrated squared acceleration between two position-velocity
 // states over `duration`.
-double transfer(double start, double end, double startSpeed, double endSpeed,
-                double duration, double f) {
-  const double h = f * f * (3 - 2 * f);
-  return start + h * (end - start) +
-         duration * f * (1 - f) * ((1 - f) * startSpeed - f * endSpeed);
+template <class V>
+V transfer(double start, double end, double startSpeed, double endSpeed,
+           double duration, const V &f) {
+  const V g = f * -1.0 + 1.0;
+  const V h = f * f * (f * -2.0 + 3.0);
+  return h * (end - start) + start +
+         f * g * (g * startSpeed - f * endSpeed) * duration;
 }
 
 long roundHalfUp(double v) { return long(std::floor(v + 0.5)); }
@@ -35,15 +41,29 @@ double coastSpeed(double x0, double v0, double x1, double v1, double t,
   return (x1 - x0 - (v0 + v1) * t / 2) / (t + tc);
 }
 
-double arc(double x0, double v0, double x1, double v1, double t, double tc,
-           double tau) {
+template <class V>
+V arc(double x0, double v0, double x1, double v1, double t, double tc,
+      const V &tau) {
   const double vc = coastSpeed(x0, v0, x1, v1, t, tc);
-  if (tau <= t)
-    return x0 + v0 * tau + (vc - v0) / t * tau * tau / 2;
-  if (tau <= t + tc)
-    return x0 + (v0 + vc) / 2 * t + vc * (tau - t);
-  const double s = 2 * t + tc - tau;
-  return x1 - v1 * s + (v1 - vc) / t * s * s / 2;
+  if (val(tau) <= t)
+    return tau * v0 + tau * tau * ((vc - v0) / t / 2) + x0;
+  if (val(tau) <= t + tc)
+    return (tau - t) * vc + (x0 + (v0 + vc) / 2 * t);
+  const V s = tau * -1.0 + (2 * t + tc);
+  return s * (-v1) + s * s * ((v1 - vc) / t / 2) + x1;
+}
+
+// As `arc`, with velocity ramps of blendStep(order - 1).
+template <class V>
+V smoothArc(double x0, double v0, double x1, double v1, double t, double tc,
+            int order, const V &tau) {
+  const double vc = coastSpeed(x0, v0, x1, v1, t, tc);
+  if (val(tau) <= t)
+    return tau * v0 + blendIntegral(order - 1, tau * (1 / t)) * ((vc - v0) * t) + x0;
+  if (val(tau) <= t + tc)
+    return (tau - t) * vc + (x0 + (v0 + vc) / 2 * t);
+  const V w = (tau - (t + tc)) * (1 / t);
+  return (w * -vc + vc + (blendIntegral(order - 1, w) * -1.0 + 0.5) * (v1 - vc)) * -t + x1;
 }
 
 struct Rows {
@@ -82,44 +102,65 @@ struct Rows {
   }
 
   Vec2 at(double t) const {
+    double x, y;
+    path(t, t - double(rowAt(t)) * stride(), x, y);
+    return {x, y};
+  }
+
+  Series2 series(double t) const {
+    Series2 out;
+    path(t, Series::line(t - double(rowAt(t)) * stride(), 1), out.x, out.y);
+    return out;
+  }
+
+  // Position at `elapsed` into the row active at `t`.
+  template <class V> void path(double t, const V &elapsed, V &px, V &py) const {
     const unsigned row = rowAt(t);
-    const double elapsed = t - double(row) * stride();
     const Motion m = motion(row);
-    const double duration = r.row_us;
-    if (elapsed <= duration) {
-      double x = start(row) + m.speed * (elapsed - m.in / 2.0);
-      if (elapsed < m.in)
-        x = start(row) + m.speed * elapsed * elapsed / (2.0 * m.in);
-      if (elapsed > duration - m.out)
-        x = end(row) -
-            m.speed * (duration - elapsed) * (duration - elapsed) / (2.0 * m.out);
-      return {x, y(row)};
+    const double duration = r.row_us, e = val(elapsed);
+    if (e <= duration) {
+      if (e < m.in)
+        px = elapsed * elapsed * (m.speed / (2.0 * m.in)) + start(row);
+      else if (e > duration - m.out) {
+        const V left = elapsed * -1.0 + duration;
+        px = left * left * (-m.speed / (2.0 * m.out)) + end(row);
+      } else
+        px = (elapsed - m.in / 2.0) * m.speed + start(row);
+      py = elapsed * 0.0 + y(row);
+      return;
     }
     const unsigned next = (row + 1) % r.rows;
     const double gap = gapAfter(row);
-    const double f = (elapsed - duration) / gap, into = elapsed - duration;
+    const V into = elapsed - duration, f = into * (1 / gap);
     const Turn &turn = turnAfter(row);
+    const double entry = motion(next).speed;
+    if (turn.smooth) {
+      const double t = turn.ramp_us, tc = turn.coast_us;
+      px = smoothArc(end(row), m.speed, start(next), entry, t, tc, turn.smooth, into);
+      py = smoothArc(y(row), 0.0, y(next), 0.0, t, tc, turn.smooth, into);
+      return;
+    }
     if (turn.active()) {
       const double t = turn.ramp_us, tc = turn.coast_us;
-      return {arc(end(row), m.speed, start(next), motion(next).speed, t, tc, into),
-              arc(y(row), 0, y(next), 0, t, tc, into)};
+      px = arc(end(row), m.speed, start(next), entry, t, tc, into);
+      py = arc(y(row), 0.0, y(next), 0.0, t, tc, into);
+      return;
     }
     const double from = end(row), to = start(next);
-    const double entry = motion(next).speed;
     const double ramp = brakeRamp(gapAfter(row));
-    double x = transfer(from, to, m.speed, entry, gap, f);
+    px = transfer(from, to, m.speed, entry, gap, f);
     if (ramp > 0) {
       const double braked = from + m.speed * ramp / 2;
       const double approach = to - entry * ramp / 2;
-      if (into <= ramp)
-        x = transfer(from, braked, m.speed, 0, ramp, into / ramp);
-      else if (into >= gap - ramp)
-        x = transfer(approach, to, 0, entry, ramp, (into - gap + ramp) / ramp);
+      if (val(into) <= ramp)
+        px = transfer(from, braked, m.speed, 0, ramp, into * (1 / ramp));
+      else if (val(into) >= gap - ramp)
+        px = transfer(approach, to, 0, entry, ramp, (into - (gap - ramp)) * (1 / ramp));
       else
-        x = transfer(braked, approach, 0, 0, gap - 2 * ramp,
-                     (into - ramp) / (gap - 2 * ramp));
+        px = transfer(braked, approach, 0, 0, gap - 2 * ramp,
+                      (into - ramp) * (1 / (gap - 2 * ramp)));
     }
-    return {x, transfer(y(row), y(next), 0, 0, gap, f)};
+    py = transfer(y(row), y(next), 0, 0, gap, f);
   }
 
   double nextRowStart(unsigned row) const {
@@ -400,13 +441,30 @@ Vec2 Shape::offset(double t) const {
   case Kind::Ring: {
     const double phi = 2 * PI * t / ring.period_us;
     const double ratio = std::min(std::max(ring.ratio, 0.0), 1.0);
-    const Vec2 p = rotate({ring.amp_rad * std::cos(phi),
+    const Vec2 p = rotate(Vec2{ring.amp_rad * std::cos(phi),
                            ratio * ring.amp_rad * std::sin(phi)},
                           ring.axis_rad);
     return ring.invert ? p * -1.0 : p;
   }
   case Kind::Raster:
     return rotate(Rows{raster}.at(t), raster.axis_rad);
+  default:
+    return {};
+  }
+}
+
+Series2 Shape::series(double t) const {
+  switch (kind) {
+  case Kind::Ring: {
+    Series sine, cosine;
+    sincos(Series::line(2 * PI * t / ring.period_us, 2 * PI / ring.period_us), sine, cosine);
+    const double ratio = std::min(std::max(ring.ratio, 0.0), 1.0);
+    const Series2 p = rotate(Series2{cosine * ring.amp_rad, sine * (ratio * ring.amp_rad)},
+                             ring.axis_rad);
+    return ring.invert ? p * -1.0 : p;
+  }
+  case Kind::Raster:
+    return rotate(Rows{raster}.series(t), raster.axis_rad);
   default:
     return {};
   }

@@ -16,6 +16,41 @@ inline double smoothStep(double u) {
   return u * u * u * (10 - 15 * u + 6 * u * u);
 }
 
+// Step from 0 to 1 whose derivatives of order 1..order vanish at both ends:
+// u^(order+1) * sum_j C(order+j, j) (1-u)^j. Order 2 is smoothStep.
+template <class V> V blendStep(int order, const V &u) {
+  V w = u * -1.0 + 1.0, sum = u * 0.0 + 1.0, power = sum;
+  double binomial = 1;
+  for (int j = 1; j <= order; j++) {
+    binomial = binomial * (order + j) / j;
+    power = power * w;
+    sum = sum + power * binomial;
+  }
+  V lead = u;
+  for (int k = 0; k < order; k++)
+    lead = lead * u;
+  return lead * sum;
+}
+
+// Integral of blendStep from 0 to u; reaches 1/2 at u = 1.
+template <class V> V blendIntegral(int order, const V &u) {
+  constexpr int MOST = 24;
+  double c[MOST] = {}, binomial = 1;
+  for (int j = 0; j <= order; j++) {
+    if (j)
+      binomial = binomial * (order + j) / j;
+    double inner = 1;
+    for (int i = 0; i <= j; i++) {
+      c[order + 2 + i] += binomial * inner / (order + 2 + i);
+      inner = -inner * (j - i) / (i + 1);
+    }
+  }
+  V sum = u * 0.0;
+  for (int k = 2 * order + 2; k >= 1; k--)
+    sum = (sum + c[k]) * u;
+  return sum;
+}
+
 // Integral of smoothStep; contributes half the span at u = 1.
 inline double integratedStep(double u) {
   return u * u * u * u * (2.5 - 3 * u + u * u);
