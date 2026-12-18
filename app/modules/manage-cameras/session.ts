@@ -402,19 +402,21 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
     /** Both mirrors for the hardware legs, holding where they are (at rest
      *  before any command); null without a controller or while another app
      *  holds a mirror. */
-    function holdMirrors(): MotionLease | null {
-      if (!motionNode().connected) return null;
+    /** The mirrors held still for the hardware legs, or why the legs are skipped. */
+    function holdMirrors(): { motion: MotionLease } | { skipped: string } {
+      if (!motionNode().connected) return { skipped: "controller disconnected" };
       let motion: MotionLease | null = null;
       try {
         motion = motionNode().acquire("trigger-test");
         const pose = motion.poseAt(hostNowNs());
         const rest = { x: 0, y: 0 };
         motion.follow("both", { volts: [pose?.left?.volts ?? rest, pose?.right?.volts ?? rest] });
-        return motion;
+        return { motion };
       } catch (err) {
         report("trigger-test", `Hardware legs skipped: ${err instanceof Error ? err.message : err}`, "warning");
         void motion?.release();
-        return null;
+        const holders = [...new Set(Object.values(motionNode().owners()).filter(Boolean))];
+        return { skipped: holders.length ? `mirrors held by ${holders.join(", ")}` : "mirrors unavailable" };
       }
     }
 
@@ -580,14 +582,17 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
             try {
               const pair = pairEntries();
               if (!pair) return;
-              motion = holdMirrors();
+              const held = holdMirrors();
+              motion = "motion" in held ? held.motion : null;
               // Sequential (never overlap two reconfigure flows / triggers).
               const L = await testTriggerCamera(pair.left, motion);
               const R = await testTriggerCamera(pair.right, motion);
               // Center leg iff a Wide Angle camera is assigned (V0.1 cables it).
               const center = centerEntry();
               const C = center ? await testTriggerCamera(center, motion) : undefined;
-              const result: TriggerTestResult = { at: Date.now(), L, R, ...(C && { C }) };
+              const result: TriggerTestResult = {
+                at: Date.now(), L, R, ...(C && { C }), ...("skipped" in held && { hwSkipped: held.skipped }),
+              };
               s.telemetry({ trigger_test: result });
               reportTriggerTestFailures(result);
             } finally {

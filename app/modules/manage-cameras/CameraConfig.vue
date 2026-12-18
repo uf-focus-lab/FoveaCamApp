@@ -388,7 +388,7 @@ async function runTriggerTest() {
   }
 }
 
-type TriggerReadout = { text: string; tone: "muted" | "ok" | "danger"; title: string };
+type TriggerReadout = { text: string; tone: "muted" | "ok" | "warn" | "danger"; title: string };
 const testedAt = (at: number) =>
   ` Tested ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
 const triggerReadout = computed<TriggerReadout>(() => {
@@ -450,9 +450,9 @@ const triggerReadout = computed<TriggerReadout>(() => {
       }
     : {
         text: r.C ? "OK · sw trigger · L R C" : "OK · sw trigger",
-        tone: "ok",
+        tone: "warn",
         title:
-          `${who} produced a frame from a software trigger; the hardware leg was skipped (no controller connected).` +
+          `${who} produced a frame from a software trigger; the hardware leg was skipped (${r.hwSkipped ?? "controller disconnected"}).` +
           testedAt(r.at),
       };
 });
@@ -922,6 +922,9 @@ input.value {
     }
     &.ok {
       color: var(--ok);
+    }
+    &.warn {
+      color: var(--warn);
     }
     &.danger {
       color: var(--danger-text);

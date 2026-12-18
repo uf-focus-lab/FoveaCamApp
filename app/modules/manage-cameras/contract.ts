@@ -103,6 +103,8 @@ export type TriggerTestResult = {
   L: TriggerTestVerdict;
   R: TriggerTestVerdict;
   C?: TriggerTestVerdict;
+  /** Why the hardware legs did not run. */
+  hwSkipped?: string;
 };
 
 export const manageCameras = defineContract({
