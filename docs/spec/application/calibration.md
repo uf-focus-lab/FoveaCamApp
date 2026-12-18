@@ -121,8 +121,10 @@ on the stored one: derived drift = center angle − raw fovea angle, and the ser
 `raw.A2V(r − saved)`. The servo follows volts on the session's motion lease (raw volts with
 the rig's lag, `rawMotionCalibration`); the derived drift reads the modelled mirror pose
 (`poseAt(now)`), which is also published as `telemetry.mirror`. With the mirrors exactly on
-the markers, Update re-derives the stored drift. Update and Clear also write to the
-controller's record store (`writeControllerRecords`, pending the orchestrator's writer). Update writes only `drift_l`/`drift_r` with a key-level store-hub `update`, so other
+the markers, Update re-derives the stored drift. Update and Clear also hand both eyes'
+Steering (the triple's fits and magnification, the new drift; ID = each camera's latest
+extrinsic record) to `saveToController`; a refused controller write is a warning — the
+triple config stands. Update writes only `drift_l`/`drift_r` with a key-level store-hub `update`, so other
 keys of the triple document survive.
 
 ## Marker-projection geometry {#projection-geom}

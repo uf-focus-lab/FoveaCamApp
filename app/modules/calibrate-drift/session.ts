@@ -5,8 +5,18 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { rawMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
-import { read, update } from "@orchestrator/store-hub";
-import { useCoordinateConversions } from "@lib/coordinate-conversions";
+import { list, read, update } from "@orchestrator/store-hub";
+import { useCoordinateConversions, type ExtrinsicConversions } from "@lib/coordinate-conversions";
+import { saveToController, type ControllerResult } from "@orchestrator/controller-calibration";
+import type { SteeringFitInput } from "@lib/controller-calibration";
+import {
+  EXTRINSIC_STORE,
+  isRecordId,
+  orderRecordsLatestFirst,
+  type CalibrationRecord,
+} from "@lib/calibration-records";
+import { getCameraKey } from "@lib/camera-config";
+import { report } from "@orchestrator/diagnostics";
 import { activeController, type Controller } from "@orchestrator/controller";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -29,9 +39,45 @@ import { captureAndRecord, openTriple, wait } from "@orchestrator/triple-app";
 import { calibrateDrift } from "./contract";
 import { gateOnLock } from "./drift-gate";
 
-/** Stores the saved drift in the controller's record store, next to the
- *  triple config, once the orchestrator offers the writer. */
-async function writeControllerRecords(_configPath: string[]): Promise<void> {}
+/** The camera's active extrinsic record ID (the latest bound to it). */
+async function extrinsicRecordId(camera: Parameters<typeof getCameraKey>[0]): Promise<string | null> {
+  const cameraKey = getCameraKey(camera);
+  const ids = (await list(EXTRINSIC_STORE)).filter(isRecordId);
+  const records = await Promise.all(ids.map((id) => read<CalibrationRecord | null>([EXTRINSIC_STORE, id], null)));
+  const bound = records.filter(
+    (r): r is CalibrationRecord =>
+      !!r?.inner && r.inner.kind === "extrinsic" && r.outer.associations.some((a) => a.cameraKey === cameraKey),
+  );
+  return orderRecordsLatestFirst(bound)[0]?.id ?? null;
+}
+
+function steeringFit(c: ExtrinsicConversions): SteeringFitInput | null {
+  const coefficients = (m: object) => "expansions" in m && "parameters" in m;
+  return coefficients(c.A2V) && coefficients(c.V2A) && coefficients(c.A2H) ? (c as unknown as SteeringFitInput) : null;
+}
+
+/** Stores both eyes' steering with the saved drift on the controller; the
+ *  triple config stays the local copy. */
+async function saveDriftToController(triple: CalibratedTriple, drift: DriftPair): Promise<void> {
+  const results: ControllerResult[] = [];
+  for (const role of ["L", "R"] as const) {
+    const camera = triple.leases[role].camera;
+    const conversions = role === "L" ? triple.inputs.LE : triple.inputs.RE;
+    const fit = steeringFit(conversions);
+    const id = await extrinsicRecordId(camera);
+    if (!fit || !id) throw new Error(`no local extrinsic record for ${role}`);
+    results.push({
+      kind: "steering",
+      role,
+      camera: camera.serial,
+      id,
+      fit,
+      drift: drift[role] ?? undefined,
+      magnification: conversions.magnification ?? null,
+    });
+  }
+  await saveToController(results);
+}
 
 type Role = "L" | "C" | "R";
 type DriftPair = { L: Point2d | null; R: Point2d | null };
@@ -255,7 +301,9 @@ export default function calibrateDriftSession(
           const nextR = role !== "L" && canR ? deriveDrift(raw.V2A.R(c.right)) : saved.R;
           saved = { L: nextL, R: nextR };
           await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
-          await writeControllerRecords(triple.configPath);
+          await saveDriftToController(triple, saved).catch((error) =>
+            report("calibrate-drift", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"),
+          );
           s.telemetry({ saved });
         },
         async clearDrift({ role }) {
@@ -265,7 +313,9 @@ export default function calibrateDriftSession(
             R: role !== "L" ? null : saved.R,
           };
           await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
-          await writeControllerRecords(triple.configPath);
+          await saveDriftToController(triple, saved).catch((error) =>
+            report("calibrate-drift", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"),
+          );
           s.telemetry({ saved });
         },
         ...media.commands,

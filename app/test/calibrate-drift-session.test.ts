@@ -21,6 +21,7 @@ const ctl = vi.hoisted(() => ({
   center: { x: 0, y: 0 } as P,
   origins: null as { left: () => P; right: () => P } | null,
   triple: null as unknown,
+  saved: vi.fn(async (_results: unknown[]) => ({})),
 }));
 
 vi.mock("@orchestrator/calibration", () => ({
@@ -32,12 +33,15 @@ vi.mock("@orchestrator/store-hub", () => {
   const key = (p: string | string[]) => (Array.isArray(p) ? p.join("/") : p);
   return {
     read: async (p: string | string[], fallback: unknown) => ctl.disk.get(key(p)) ?? fallback,
+    list: async (dir: string) =>
+      [...ctl.disk.keys()].filter((k) => k.startsWith(`${dir}/`)).map((k) => k.slice(dir.length + 1)),
     update: async (p: string | string[], patch: Record<string, unknown>) => {
       ctl.updates.push({ path: key(p), patch });
       ctl.disk.set(key(p), { ...ctl.disk.get(key(p)), ...patch });
     },
   };
 });
+vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved }));
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: (_l: unknown, _r: unknown, o: { motion: unknown; originLeft: () => P; originRight: () => P }) => {
     ctl.origins = { left: o.originLeft, right: o.originRight };
@@ -112,15 +116,19 @@ function modelMirrors(mirror: { left: P; right: P }) {
   motion.setPose({ controllerUs: 0, left: eye(mirror.left), right: eye(mirror.right) });
 }
 
-const linear = (k: number) => ({ predict: ({ x, y }: P) => ({ x: x * k, y: y * k }) });
+const linear = (k: number) => ({
+  expansions: ["x", "y"],
+  parameters: { x: [k, 0], y: [0, k] },
+  predict: ({ x, y }: P) => ({ x: x * k, y: y * k }),
+});
 const STORED = { drift_l: { x: 0.01, y: -0.02 }, drift_r: { x: -0.03, y: 0.04 } };
 const CONFIG = "triples/abc";
 
 function setup() {
-  const lease = (serial: string) => ({ camera: { serial }, release: () => {} });
+  const lease = (serial: string) => ({ camera: { vendor: "v", model: "m", serial }, release: () => {} });
   const inputs = {
-    LE: { V2A: linear(0.1), A2V: linear(10) },
-    RE: { V2A: linear(0.2), A2V: linear(5) },
+    LE: { V2A: linear(0.1), A2V: linear(10), A2H: linear(1), magnification: 6 },
+    RE: { V2A: linear(0.2), A2V: linear(5), A2H: linear(1) },
     CI: { undistort: null },
     config: { ...STORED },
   };
@@ -175,6 +183,33 @@ describe("calibrate-drift with a stored drift", () => {
     expect((last.patch.drift_r as P).x).toBeCloseTo(STORED.drift_r.x, 12);
     expect((last.patch.drift_r as P).y).toBeCloseTo(STORED.drift_r.y, 12);
     expect(ctl.disk.get(CONFIG)!.zoom_override).toBe(3);
+  });
+
+  it("Update stores each eye's steering with its drift on the controller", async () => {
+    const record = (id: string, serial: string, created: string) =>
+      ctl.disk.set(`calibrate-extrinsic/${id}`, {
+        id,
+        inner: { kind: "extrinsic", dataset: [] },
+        outer: { created, associations: [{ cameraKey: `v_m_${serial}`, tripleHash: "abc", role: serial }] },
+      } as never);
+    record("a".repeat(32), "L", "2026-01-01");
+    record("b".repeat(32), "L", "2026-02-01");
+    record("c".repeat(32), "R", "2026-01-01");
+    const h = setup();
+    await settle();
+    ctl.center = { x: 0.2, y: -0.1 };
+    modelMirrors({ left: h.conv.A2V.L(ctl.center), right: h.conv.A2V.R(ctl.center) });
+
+    await h.call("updateDrift", { role: "ALL" });
+    await settle();
+
+    const results = ctl.saved.mock.calls.at(-1)![0] as Array<Record<string, unknown>>;
+    expect(results.map((r) => [r.kind, r.role, r.camera, r.id, r.magnification])).toEqual([
+      ["steering", "L", "L", "b".repeat(32), 6],
+      ["steering", "R", "R", "c".repeat(32), null],
+    ]);
+    expect((results[0]!.drift as P).x).toBeCloseTo(STORED.drift_l.x, 12);
+    expect((results[1]!.drift as P).y).toBeCloseTo(STORED.drift_r.y, 12);
   });
 
   it("the servo origin is the calibrated pose of the marker", async () => {
