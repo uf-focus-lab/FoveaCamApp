@@ -12,6 +12,9 @@ const BESSEL_REAL = 3.646738595329643;
 const BESSEL_PAIRS = [[3.351956399153533, 1.742661416183199], [2.324674303181645, 3.571022920337976]] as const;
 const BESSEL_CORNER = 2.42741070215263;
 
+/** Time the baseline filter's step response takes to come to rest: three of its delays. */
+export const BASELINE_SETTLE_US = Math.round(3e6 * BESSEL_CORNER / (2 * Math.PI * BASELINE_FILTER_HZ * CORNER_PER_SETTING));
+
 export type Complex = { re: number; im: number };
 export type PlantAxis = { resonanceHz: number; q: number; delayUs: number; filterCornerHz: number };
 

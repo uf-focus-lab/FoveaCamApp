@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
-import { fitAxis, magnitude, provisional, refineBounded, refineRecord, response, type PlantAxis } from "@modules/calibrate-dynamics/plant";
+import { BASELINE_SETTLE_US, fitAxis, magnitude, provisional, refineBounded, refineRecord, response, type PlantAxis } from "@modules/calibrate-dynamics/plant";
 import { blockVisits, fitChannels, measureTones, studyBlocks, type FlashObservation, type RingObservation, type Segment } from "@modules/calibrate-dynamics/study";
 
 const D_PER_VOLT = 65535 / 400;
@@ -123,5 +123,12 @@ describe("mirror plant", () => {
     const ring = blockVisits({ axis: "x", frequencyHz: 40 }, 3, settings, center, cameras, 1_000_000_000n, true);
     expect(ring.visits.map(v => [v.eye, v.dwellUs])).toEqual([["L", 50_000], ["R", 25_000]]);
     expect([...ring.roles.values()].every(r => r.kind === "ring")).toBe(true);
+  });
+});
+
+describe("baseline settle", () => {
+  it("covers three delays of the 72 Hz Bessel corner", () => {
+    expect(BASELINE_SETTLE_US).toBeGreaterThan(15_000);
+    expect(BASELINE_SETTLE_US).toBeLessThan(17_000);
   });
 });

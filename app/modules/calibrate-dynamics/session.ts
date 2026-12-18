@@ -16,7 +16,7 @@ import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, 
 import { FrameEvidence } from "./frame-evidence";
 import { openHardwareRig } from "./hardware-rig";
 import { analyzeFrame } from "./live-camera";
-import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, provisional, refineRecord, response } from "./plant";
+import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, provisional, refineRecord, response } from "./plant";
 import {
   AXES_EXPOSURES, aimPassed, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, PATTERN_GOALS, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
@@ -315,7 +315,7 @@ class Procedure {
   }
 
   private get settle() {
-    return { L: this.timing.L.readoutUs, R: this.timing.R.readoutUs };
+    return { L: Math.max(this.timing.L.readoutUs, BASELINE_SETTLE_US), R: Math.max(this.timing.R.readoutUs, BASELINE_SETTLE_US) };
   }
 
   private scale(eye: View) {
