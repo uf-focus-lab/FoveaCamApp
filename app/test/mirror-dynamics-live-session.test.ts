@@ -25,6 +25,8 @@ const rig = vi.hoisted(() => {
     storedRecord: stored,
     follows: [] as unknown[],
     calibration: null as unknown,
+    profile: "baseline",
+    acquired: [] as unknown[],
   };
 });
 
@@ -33,8 +35,9 @@ vi.mock("@orchestrator/resource-session", () => ({
 }));
 vi.mock("@orchestrator/motion-node", () => ({
   motionNode: () => ({
-    acquire(owner: string) {
+    acquire(owner: string, opts: unknown) {
       rig.calls.push("acquire " + owner);
+      rig.acquired.push(opts);
       let last: Record<string, { x: number; y: number }> = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
       return {
         setCalibration(calibration: unknown) { rig.calibration = calibration; },
@@ -58,7 +61,7 @@ vi.mock("@orchestrator/controller", () => {
     get connected() { return rig.connected; },
     serialNumber: "test-controller",
     firmware: { major: 3, minor: 4, patch: 0 },
-    grant: { profile: "baseline", grant: "refused" },
+    get grant() { return { profile: rig.profile, grant: "refused" }; },
   };
   return { activeController: () => controller };
 });
@@ -119,6 +122,8 @@ afterEach(() => {
   rig.follows.length = 0;
   rig.failRestore = false;
   rig.stored = null;
+  rig.profile = "baseline";
+  rig.acquired.length = 0;
 });
 
 describe("Mirror Dynamics live session", () => {
@@ -136,6 +141,8 @@ describe("Mirror Dynamics live session", () => {
     try {
       await vi.waitFor(() => expect(harness.state.phase).toBe("preview"));
       expect(rig.calibration).toMatchObject({ eyeModels: ["identity", "identity"] });
+      expect(rig.acquired).toEqual([{ profile: "baseline" }]);
+      expect(harness.state.rig?.profile).toBe("baseline");
       expect(rig.follows).toEqual([["L", { volts: { x: 0, y: 0 } }], ["R", { volts: { x: 0, y: 0 } }]]);
       expect(rig.leases.L.camera.gain).toBe(1);
       expect(rig.leases.R.camera.exposure).toBe(1000);
@@ -147,6 +154,16 @@ describe("Mirror Dynamics live session", () => {
     expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "release motion", "close R", "restore R",
       "close L", "restore L", "release L", "release C", "release R"]);
     expect(harness.state.phase).toBe("idle");
+  });
+
+  it("refuses to measure when the controller grants the lifted profile", async () => {
+    rig.profile = "lifted";
+    const harness = startHarness();
+    await vi.waitFor(() => expect(harness.state.message).toContain("baseline profile"));
+    expect(harness.state.rig?.profile).toBe("lifted");
+    expect(harness.state.phase).not.toBe("preview");
+    expect(rig.calls).toContain("release motion");
+    await harness.dispose();
   });
 
   it("shows the controller's mirror records for the leased cameras", async () => {

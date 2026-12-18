@@ -10,8 +10,9 @@ captures the samples directly. No FCAP is required.
 1. Stop other scans and recordings, return the mirrors to neutral and
    connect the configured left, center and right cameras. Each fovea
    selected for measurement needs working trigger and exposure strobe lines.
-   Run the controller on its baseline drive profile so the fit can model
-   its filter.
+   The app asks the controller for its baseline drive profile while it
+   measures; the header shows **Baseline** once granted. If it shows
+   **Lifted**, the run stops.
 2. Fix the rig and one small LED in place, away from bright reflections.
    Place it within the steerable part of the wide image. The app uses
    the rig’s camera calibration to find the LED and aim the mirrors. Set the LED to a steady PWM signal.

@@ -67,6 +67,8 @@ export interface AcquireOptions {
   /** Graph node feeding the controller node, drawn as an edge. */
   from?: string;
   type?: StreamType;
+  /** Requests the baseline profile while this lease energizes the drivers. */
+  profile?: "baseline";
 }
 
 /** A session's hold on the motion node: exclusive per eye, from acquire to
@@ -262,7 +264,7 @@ export class MotionNode {
       const holder = this.eyeOwner[eye];
       if (holder) throw new Error(`The ${eye} mirror is held by ${holder.owner}`);
     }
-    const lease = new MotionLeaseImpl(this, owner, eyes, this.arbiter.acquire(owner));
+    const lease = new MotionLeaseImpl(this, owner, eyes, this.arbiter.acquire(owner, { profile: opts.profile }));
     for (const eye of eyes) this.eyeOwner[eye] = lease;
     this.leases.add(lease);
     if (opts.from !== undefined)

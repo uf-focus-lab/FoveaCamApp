@@ -9,6 +9,7 @@
 // not quiescing and at least one motion lease has asked to energize.
 // spec: docs/spec/orchestration/controller.md#actuation-arbiter
 
+import type { Profile } from "core/Controller";
 import { report } from "./diagnostics.js";
 
 /** What the arbiter needs of a controller. `enabled` reads true from the
@@ -16,7 +17,7 @@ import { report } from "./diagnostics.js";
 export interface Actuator {
   readonly connected: boolean;
   readonly enabled: boolean;
-  enable(): Promise<void>;
+  enable(profile?: Profile): Promise<void>;
   disable(): Promise<void>;
 }
 
@@ -30,6 +31,12 @@ export interface ActuationLease {
   release(): Promise<void>;
 }
 
+export interface ActuationOptions {
+  /** Requests the baseline profile while this lease is energized; the
+   *  controller's grant says what was applied. */
+  profile?: "baseline";
+}
+
 const DISABLE_ATTEMPTS = 2;
 export const REPLY_TIMEOUT_MS = 750;
 
@@ -37,6 +44,9 @@ export class ActuationArbiter {
   private device: Actuator | null = null;
   /** Leases that asked to energize and were not released since. */
   private readonly energized = new Set<ActuationLease>();
+  private readonly baseline = new WeakSet<ActuationLease>();
+  /** The profile the acknowledged ENABLE requested. */
+  private onProfile: Profile | null = null;
   private operatorOn = true;
   private quiesced = false;
   /** ENABLE was acknowledged and no DISABLE was sent since. */
@@ -81,7 +91,7 @@ export class ActuationArbiter {
     });
   }
 
-  acquire(owner: string): ActuationLease {
+  acquire(owner: string, opts: ActuationOptions = {}): ActuationLease {
     let released = false;
     const lease: ActuationLease = {
       owner,
@@ -101,6 +111,7 @@ export class ActuationArbiter {
         if (error) throw error;
       },
     };
+    if (opts.profile === "baseline") this.baseline.add(lease);
     return lease;
   }
 
@@ -134,17 +145,27 @@ export class ActuationArbiter {
     return this.permitted && this.energized.size > 0;
   }
 
+  /** Baseline while any energized lease asks for it, else the default. */
+  private wantedProfile(): Profile | undefined {
+    for (const lease of this.energized) if (this.baseline.has(lease)) return "baseline";
+    return undefined;
+  }
+
   /** One pass toward the wanted state; returns the error of a failed ENABLE
    *  or an unacknowledged DISABLE. A repeated ENABLE is harmless, so anything
-   *  short of an acknowledged one is sent again. */
+   *  short of an acknowledged one is sent again, as is one that requested
+   *  another profile. */
   private async reconcile(): Promise<unknown> {
     const c = this.device;
     if (!c) return null;
     let error: unknown = null;
-    if (this.wanted() && !this.on && c.connected) {
+    const profile = this.wantedProfile();
+    if (this.wanted() && (!this.on || this.onProfile !== (profile ?? null)) && c.connected) {
       try {
-        await bounded(c.enable(), this.replyTimeoutMs);
+        this.on = false;
+        await bounded(profile ? c.enable(profile) : c.enable(), this.replyTimeoutMs);
         this.on = this.device === c;
+        this.onProfile = profile ?? null;
       } catch (e) {
         error = e;
       }

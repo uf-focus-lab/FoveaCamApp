@@ -20,7 +20,9 @@ export type RigIdentity = {
   controllerSerial: string;
   cameraSerials: Record<LiveEye | "C", string>;
   firmware: string;
-  profile: "baseline" | "lifted";
+  /** The profile the controller granted for the run; null before the
+   *  drivers are on. Measurement needs baseline. */
+  profile: "baseline" | "lifted" | null;
 };
 
 export type WideSpot = Spot & { width: number; height: number };

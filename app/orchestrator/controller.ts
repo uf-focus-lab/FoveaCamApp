@@ -190,10 +190,11 @@ export class Controller {
     this.grantListeners.forEach(cb => cb(next));
   }
 
-  /** Enables with the lifted profile requested; the reply's grant is kept. */
-  async enable(): Promise<void> {
+  /** Enables with `profile` requested, lifted by default; the reply's grant
+   *  is kept. */
+  async enable(profile: Profile = REQUESTED_PROFILE): Promise<void> {
     if (!this.connected) throw new Error("Controller not connected");
-    const sent = this.device.enable({ profile: REQUESTED_PROFILE });
+    const sent = this.device.enable({ profile });
     this._enabled = true;
     const generation = ++this.enableGeneration;
     const reply = await sent;

@@ -15,7 +15,8 @@ Source: `app/orchestrator/controller.ts`
   callbacks, sends DISABLE (a surviving controller may still be enabled within
   its lease) and sets the log level. Each step has a 750 ms deadline. A
   mismatch fails the connect.
-- `enable()` always requests the `lifted` profile (`REQUESTED_PROFILE`). The
+- `enable(profile?)` requests `lifted` (`REQUESTED_PROFILE`) unless told
+  `baseline`. The
   reply's `{profile, grant}` is kept as `grant` and announced through
   `onGrant`. The controller grants `lifted` only with a valid mirror record and
   binding; otherwise it falls back to `baseline` and names why.
@@ -96,6 +97,9 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.
+- `acquire(owner, {profile: "baseline"})` makes the lease's energize request
+  the baseline profile (see the [arbiter](#actuation-arbiter)). The grant says
+  what the controller applied; a session that needs baseline checks it.
 - Track IDs are exclusive across leases. `attachTrackSource(id, source)` links a
   native producer to a track and relinks it after a reconnect.
 - Only a lease holding both eyes may set the calibration.
@@ -119,6 +123,11 @@ quiescing and at least one lease asked to energize. Every change runs in one
 chain. ENABLE and each DISABLE attempt are bounded by `REPLY_TIMEOUT_MS`; a
 DISABLE is retried once. A failed ENABLE counts as possibly on and is disabled
 when the lease ends. An unplug while possibly on leaves quiesce unconfirmed.
+
+While any energized lease asked for `baseline`, ENABLE requests baseline;
+otherwise it requests the default. A change of the wanted profile while on
+sends ENABLE again with the new request, so the last baseline lease out
+restores the default for the leases that remain.
 
 ## Motion calibration {#motion-calibration}
 

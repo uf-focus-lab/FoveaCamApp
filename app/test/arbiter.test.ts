@@ -189,4 +189,38 @@ describe("ActuationArbiter", () => {
     await lease.release();
     expect(c.disable).toHaveBeenCalledTimes(1);
   });
+
+  it("requests baseline while a baseline lease is energized and restores the default after", async () => {
+    const arbiter = new ActuationArbiter();
+    const c = makeFakeDevice();
+    arbiter.bind(c);
+    const tour = arbiter.acquire("tour");
+    await tour.energize();
+    expect(c.enable).toHaveBeenLastCalledWith();
+    const study = arbiter.acquire("study", { profile: "baseline" });
+    await study.energize();
+    expect(c.enable).toHaveBeenLastCalledWith("baseline");
+    await study.release();
+    expect(c.enable).toHaveBeenCalledTimes(3);
+    expect(c.enable).toHaveBeenLastCalledWith();
+    expect(c.disable).not.toHaveBeenCalled();
+    await tour.release();
+    expect(c.disable).toHaveBeenCalledTimes(1);
+  });
+
+  it("a baseline lease alone enables with baseline and disables on release", async () => {
+    const arbiter = new ActuationArbiter();
+    const c = makeFakeDevice();
+    arbiter.bind(c);
+    const study = arbiter.acquire("study", { profile: "baseline" });
+    await study.energize();
+    await study.energize();
+    expect(c.enable).toHaveBeenCalledTimes(1);
+    expect(c.enable).toHaveBeenLastCalledWith("baseline");
+    await study.release();
+    expect(c.disable).toHaveBeenCalledTimes(1);
+    const next = arbiter.acquire("tour");
+    await next.energize();
+    expect(c.enable).toHaveBeenLastCalledWith();
+  });
 });

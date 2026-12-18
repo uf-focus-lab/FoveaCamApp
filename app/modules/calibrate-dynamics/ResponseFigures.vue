@@ -13,13 +13,13 @@ const props = defineProps<{
 }>();
 const colors = { Lx: "var(--role-l)", Ly: "#ab9aff", Rx: "var(--role-r)", Ry: "var(--warn)" } as const;
 const end = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)) * 1.1);
-const filterHz = computed(() => (props.result?.rig.profile ?? "baseline") === "baseline" ? BASELINE_FILTER_HZ * CORNER_PER_SETTING : 0);
+const filterHz = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
 
 const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   const rows = props.tones.filter(t => t.eye === eye && t.axis === axis).sort((a, b) => a.frequencyHz - b.frequencyHz);
   const fit = props.result?.channels.find(c => c.eye === eye && c.axis === axis);
   const scale = fit?.gainPxV ?? (rows.find(t => t.h) ? magnitude(rows.find(t => t.h)!.h!) : 1);
-  const plant = fit && { resonanceHz: fit.resonanceHz.value, q: fit.q.value, delayUs: fit.delayUs.value, filterCornerHz: filterHz.value };
+  const plant = fit && { resonanceHz: fit.resonanceHz.value, q: fit.q.value, delayUs: fit.delayUs.value, filterCornerHz: filterHz };
   const curve = plant ? Array.from({ length: 61 }, (_, i) => end.value * i / 60) : [];
   const lag = unwrappedLag(rows);
   const name = eye + " " + axis.toUpperCase();

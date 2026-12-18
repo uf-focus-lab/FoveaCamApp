@@ -9,10 +9,11 @@ the controller.
 
 The session leases the three cameras and reads the records already on the
 controller. It records the rig identity: controller serial, camera serials,
-firmware and the drive profile the controller granted. The fit models the
-controller filter only under the baseline profile, a 5th-order Bessel with
-its corner at 0.6 of the 120 Hz setting. Under a lifted profile the filter
-term is dropped.
+firmware and the drive profile the controller granted. Its motion lease
+requests the baseline profile, and the run refuses to measure unless the
+grant is baseline, checked after energizing and before every block. The
+header shows the granted profile. The fit models the baseline filter, a
+5th-order Bessel with its corner at 0.6 of the 120 Hz setting.
 
 The motion lease starts from an identity calibration in volts
 (`rawMotionCalibration`), so every target and record is in differential

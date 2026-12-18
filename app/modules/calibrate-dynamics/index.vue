@@ -98,6 +98,13 @@ async function control(command: "prepare" | "start" | "stop") {
   }
 }
 
+const profileState = computed(() => {
+  const profile = telemetry.rig?.profile ?? null;
+  if (profile === "baseline") return { text: "Baseline", tone: "ok", title: "Controller granted the baseline profile" };
+  if (profile === "lifted") return { text: "Lifted", tone: "warn", title: "Mirror Dynamics measures only under the baseline profile" };
+  return { text: "Baseline", tone: "", title: "Requested while the mirrors are driven" };
+});
+
 function exportDraft() {
   const draft = result.value;
   if (!draft) return;
@@ -122,6 +129,7 @@ function exportDraft() {
         <UiButton :pressed="study === 'quick'" :disabled="active || showPlots || !!pending"
           @click="settings.study = 'quick'">Quick</UiButton>
       </div>
+      <span v-if="mode === 'live'" class="profile" :class="profileState.tone" :title="profileState.title">{{ profileState.text }}</span>
       <ol v-if="mode === 'live'" class="steps" aria-label="Calibration steps">
         <li v-for="name in ['Align', 'Check', 'Scan', 'Review']" :key="name"
           :aria-current="name === stage ? 'step' : undefined">{{ name }}</li>
@@ -229,6 +237,9 @@ function exportDraft() {
 .mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; --ui-control-height: 28px; }
 .offline { flex: 1; min-height: 0; overflow: auto; }
 .modes, .studies, .actions, .steps, .eyes, .counts { display: flex; align-items: center; gap: 6px; }
+.profile { font: 11px var(--font-mono); min-width: 6em; text-align: center; color: var(--text-muted); }
+.profile.ok { color: var(--ok); }
+.profile.warn { color: var(--warn); }
 .studies { margin-left: 10px; border-left: 1px solid var(--border-strong); padding-left: 14px; }
 .modes { font-size: 12px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--border-strong); }
 .steps { margin: 0 0 0 auto; padding: 0; list-style: none; font-size: 12px; color: var(--text-muted); }

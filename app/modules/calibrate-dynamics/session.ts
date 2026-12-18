@@ -27,6 +27,7 @@ import { blockVisits, fitChannels, flashPulseUs, FLASHES_PER_BLOCK, LIVE_EYES, m
 const PREVIEW_LIMIT_MS = 180_000;
 /** Longest a block may take to gather its exposures. */
 const BLOCK_LIMIT_MS = 20_000;
+const NOT_BASELINE = "The controller did not grant the baseline profile";
 const STREAMS = { L: "L", R: "R" } as const;
 
 function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
@@ -116,19 +117,25 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         const firmware = controller.firmware;
         const rig: RigIdentity = { controllerSerial: controller.serialNumber, cameraSerials: serials,
           firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "unknown",
-          profile: controller.grant.profile === "lifted" ? "lifted" : "baseline" };
+          profile: null };
         s.telemetry({ rig });
         if (triple) s.telemetry({ phase: "aligning", message: "Locating the flashing LED in the wide view." });
         const wideSpot = triple ? await locateWideLed(leases.C, broker, rawPipes, settings, signal) : null;
         s.telemetry({ wideSpot });
 
-        const lease = motionNode().acquire("calibrate-dynamics");
+        const lease = motionNode().acquire("calibrate-dynamics", { profile: "baseline" });
         cleanups.push(() => lease.release());
         let lastFault: LeaseFault | null = null;
         cleanups.push(lease.onFault(f => { lastFault = f; }));
         lease.setCalibration(rawMotionCalibration(controller, serials));
         await lease.energize();
         signal.throwIfAborted();
+        const granted = () => {
+          rig.profile = controller.grant.profile === "baseline" ? "baseline" : "lifted";
+          s.telemetry({ rig: { ...rig } });
+          if (rig.profile !== "baseline") throw new Error(NOT_BASELINE);
+        };
+        granted();
         await steer(lease, NEUTRAL, signal);
 
         let center = NEUTRAL;
@@ -185,8 +192,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         const timing = Object.fromEntries(LIVE_EYES.map(eye =>
           [eye, { readoutUs: cameras[eye].readoutUs + cameras[eye].guardUs, maxPulseUs: cameras[eye].maxPulseUs }])) as
           Record<LiveEye, { readoutUs: number; maxPulseUs: number }>;
-        await acquire(lease, () => lastFault, blocks, center, timing, readers, flashes, rings, settings, signal);
-        rig.profile = controller.grant.profile === "lifted" ? "lifted" : "baseline";
+        await acquire(lease, () => lastFault, blocks, center, timing, readers, flashes, rings, settings, signal, granted);
 
         s.telemetry({ phase: "restoring", message: "Stopping the mirrors and restoring camera settings." });
         lease.halt();
@@ -195,9 +201,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         if (fault) return;
 
         const { tones, issues: toneIssues } = measureTones(blocks, flashes, rings, settings, Protocol.Limits.D_PER_VOLT);
-        // The lifted profile drives without the filter; baseline through the 72 Hz Bessel.
-        const filterHz = rig.profile === "baseline" ? BASELINE_FILTER_HZ : 0;
-        const { channels, issues: fitIssues } = fitChannels(tones, eyes, filterHz * CORNER_PER_SETTING);
+        const { channels, issues: fitIssues } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING);
         const profileHz: [number, number] = [BASELINE_FILTER_HZ, storedRecords.L?.filter.profileHz[1] ?? 0];
         const records: Partial<Record<LiveEye, EyeRecords>> = {};
         const issues = [...toneIssues, ...fitIssues];
@@ -242,6 +246,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       center: typeof NEUTRAL, timing: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>,
       readers: Record<LiveEye, ReturnType<typeof openLiveCamera>>,
       flashes: FlashObservation[], rings: RingObservation[], settings: LiveSettings, signal: AbortSignal,
+      granted: () => void,
     ) {
       const eyes = measurementEyes(settings.eye);
       const records = new Map<number, ExposureRecord>();
@@ -284,6 +289,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       const seq = { L: readers.L.latestSeq(), R: readers.R.latestSeq() };
       try {
         for (const [index, block] of blocks.entries()) {
+          granted();
           for (const eye of eyes) readers[eye].beginSweep();
           for (const kind of ["flash", "ring"] as const) {
             const plan = blockVisits(block, index, settings, { L: center.left, R: center.right }, timing, hostNowNs(), kind === "ring");

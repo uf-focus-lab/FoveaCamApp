@@ -68,7 +68,15 @@ describe("Controller", () => {
     await expect(c.ready).rejects.toThrow(/does not match/);
   });
 
-  it("always asks for the lifted profile and keeps the grant", async () => {
+  it("asks for baseline when requested", async () => {
+    const { c, device, setReply } = await connected();
+    setReply({ profile: "baseline", grant: "notRequested" });
+    await c.enable("baseline");
+    expect(device.enable).toHaveBeenCalledWith({ profile: "baseline" });
+    expect(c.grant.profile).toBe("baseline");
+  });
+
+  it("asks for the lifted profile by default and keeps the grant", async () => {
     const { c, device, setReply } = await connected();
     const grants: unknown[] = [];
     c.onGrant(g => grants.push(g));
