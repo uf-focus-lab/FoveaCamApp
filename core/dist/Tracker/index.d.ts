@@ -235,6 +235,11 @@ declare module "core/Tracker" {
     distanceMm?: number;
     /** Track lifetime carried by `motion_out` samples; default 200. */
     maxAgeMs?: number;
+    /** Rejects a found measurement whose angular step from the last accepted
+     *  one, in `frame` angles, is faster than this (rad/s): no update, no
+     *  publish. Past `maxGapMs` the next measurement re-seeds the filter.
+     *  Needs `frame`; null or unset disables the gate. */
+    maxSpeedRadS?: number | null;
   }
 
   /** Options for {@link createImmPredictor}. Tuning defaults match the TS
@@ -269,7 +274,8 @@ declare module "core/Tracker" {
       AsyncIterable<ImmPrediction> {
     /** Push one tracker measurement; returns the reference-equivalent
      *  (zero-coast) prediction. KEPT alongside the `measure_in` port for the
-     *  conformance tests; production feeds the port. */
+     *  conformance tests; production feeds the port. A measurement the speed
+     *  gate rejects returns the previous result. */
     ingest(measurement: ImmMeasurement): ImmPrediction;
     /** The most recent zero-coast ingest result (NAPI ingest OR the
      *  `measure_in` port — same path), or null before the first measurement.
@@ -284,7 +290,8 @@ declare module "core/Tracker" {
     /** Live rate/delay change. */
     setParams(params: ImmSetParams): void;
     /** Snapshot the native thread meter (out-of-loop safe). */
-    probe(): TrackerMeter;
+    /** `speedRejects`: measurements the speed gate rejected. */
+    probe(): TrackerMeter & { speedRejects: number };
     /** The brick's typed measurement IN port — runtime
      *  tag `"track"`. The disparity-scope session pipes the tracker's
      *  `track_out` here (the JS measurement relay is gone). Lazily created,

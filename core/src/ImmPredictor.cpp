@@ -613,7 +613,7 @@ public:
     return std::make_shared<ImmStream>(t, delaySec, rateHz, std::move(name));
   }
   ImmStream(const Tuning &t, double delaySec, double rateHz, std::string name)
-      : core_(t, delaySec), name_(name),
+      : core_(t, delaySec), maxGapNs_(static_cast<int64_t>(t.maxGapMs * 1e6)), name_(name),
         meter_(std::move(name), {"measure"}, {"predict"}, Arv::steadyNowMs()) {
     setPeriodNs(rateHz);
   }
@@ -629,6 +629,8 @@ public:
   ImmResult::Ptr ingest(const ImmMeasurement &m) {
     std::scoped_lock lock(mutex_);
     meter_.ingest("measure", Arv::steadyNowMs());
+    if (!passesSpeedGate(m))
+      return lastIngest_;
     auto out = core_.ingest(m);
     lastIngest_ = out;
     if (out && out->found && !out->overridden)
@@ -649,6 +651,14 @@ public:
     if (distanceMm) distanceMm_ = *distanceMm;
     if (maxAgeUs) maxAgeUs_ = *maxAgeUs;
   }
+
+  /** Unset disables the gate. */
+  void setMaxSpeed(std::optional<double> radPerSec) {
+    std::scoped_lock lock(mutex_);
+    maxSpeed_ = radPerSec;
+  }
+
+  uint64_t speedRejects() const { return speedRejects_.load(std::memory_order_relaxed); }
 
   Motion::PortSource<Motion::TrackSample::Ptr> *motionOut() { return motionOut_.get(); }
 
@@ -719,6 +729,37 @@ protected:
   }
 
 private:
+  // A found measurement implying an angular step faster than maxSpeed_ from
+  // the last accepted one is rejected; past maxGapNs_ of rejects the next
+  // measurement starts a fresh acquisition. Overrides (drags) restart it too.
+  bool passesSpeedGate(const ImmMeasurement &m) {
+    if (m.overridden) {
+      accepted_.reset();
+      return true;
+    }
+    if (!m.found || !maxSpeed_ || !frame_)
+      return true;
+    const Motion::Vec2 angle{std::atan((m.cx - frame_->cx) / frame_->fx),
+                             std::atan((m.cy - frame_->cy) / frame_->fy)};
+    const auto ts = static_cast<int64_t>(m.deviceTimestamp);
+    if (accepted_) {
+      const int64_t dt = ts - accepted_->atNs;
+      if (std::llabs(dt) > maxGapNs_) {
+        core_.reset();
+      } else if (dt <= 0) {
+        return true;
+      } else {
+        const double step = std::hypot(angle.x - accepted_->angle.x, angle.y - accepted_->angle.y);
+        if (step * NS_PER_SEC / static_cast<double>(dt) > *maxSpeed_) {
+          speedRejects_.fetch_add(1, std::memory_order_relaxed);
+          return false;
+        }
+      }
+    }
+    accepted_ = Accepted{angle, ts};
+    return true;
+  }
+
   void publishTrack(int64_t atNs) {
     Vec3 x, y;
     if (!frame_ || !core_.state(x, y)) return;
@@ -739,8 +780,17 @@ private:
                     std::memory_order_release);
   }
 
+  struct Accepted {
+    Motion::Vec2 angle;
+    int64_t atNs;
+  };
+
   std::mutex mutex_;        // guards core_ + meter_ writes across the threads
   ImmCore core_;
+  const int64_t maxGapNs_;
+  std::optional<double> maxSpeed_;
+  std::optional<Accepted> accepted_;
+  std::atomic<uint64_t> speedRejects_{0};
   std::string name_;         // graph node id (declared BEFORE meter_ — init order)
   Meter::ThreadMeter meter_; // single logical writer per side, mutex-serialized
   ImmResult::Ptr lastIngest_; // most recent zero-coast result (mutex_)
@@ -960,6 +1010,10 @@ public:
       if (o.Has("maxAgeMs") && o.Get("maxAgeMs").IsNumber())
         maxAge = static_cast<uint32_t>(o.Get("maxAgeMs").As<Napi::Number>().DoubleValue() * 1000);
       core()->setTrackOutput(frame, offset, distance, maxAge);
+      if (o.Has("maxSpeedRadS")) {
+        const auto v = o.Get("maxSpeedRadS");
+        core()->setMaxSpeed(v.IsNumber() ? std::optional(v.As<Napi::Number>().DoubleValue()) : std::nullopt);
+      }
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())
@@ -984,7 +1038,9 @@ public:
   FN(probe) {
     auto env = info.Env();
     try {
-      return Arv::meterSnapshotToJs(env, core()->probe());
+      auto o = Arv::meterSnapshotToJs(env, core()->probe()).As<Napi::Object>();
+      o.Set("speedRejects", Napi::Number::New(env, static_cast<double>(core()->speedRejects())));
+      return o;
     }
     JS_EXCEPT(env.Undefined())
   }

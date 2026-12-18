@@ -71,6 +71,13 @@ before it, re-seeds both filters at the measurement; a smaller backward step is
 dropped as out of order. A timestamp domain switch (an uncalibrated camera clock
 becoming calibrated) therefore re-seeds instead of stalling the filter.
 
+With `frame` and `maxSpeedRadS` set, a found measurement whose angular step from
+the last accepted one, in `frame` angles, is faster than `maxSpeedRadS` is
+rejected: no filter update, no `motion_out` sample, and `probe().speedRejects`
+counts it. A measurement more than `maxGapMs` after the last accepted one
+re-seeds the filter cold at its position. An override (drag) clears the
+reference.
+
 ## Core Vision surface {#core-vision}
 
 `core/Vision` keeps only in-memory operations: no image load or save (`load`, `loadSync`

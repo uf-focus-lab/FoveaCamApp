@@ -11,10 +11,11 @@
 // target's rows in batch order; an unarmed id delivers nothing; disarm stops a
 // target's flow; the motion stream receives the samples over links only;
 // teardown with the tracker released before its links, and links before the
-// tracker, exits cleanly.
+// tracker, exits cleanly. The IMM speed gate holds a linked track through a
+// teleport until the gap expires, then re-seeds at the new position.
 
 import assert from "node:assert/strict";
-import { Testing, Aravis, Tracker } from "core";
+import { Testing, Aravis, Tracker, steadyNowNs } from "core";
 import { Device } from "core/Controller";
 import { open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
@@ -120,6 +121,57 @@ function wire(tracker: Tracker.MultiKcfTracker, ids: string[]) {
       f.imm.release();
     }
   } finally {
+    motion.close();
+    device.close();
+    await fake.stop();
+  }
+}
+
+// ---- the speed gate holds the track through a teleport ----
+{
+  const fake = await MotionController.start();
+  const device = new Device(fake.path);
+  await device.verifyVersion();
+  await device.enable();
+  const motion = open(device);
+  const imm = Tracker.createImmPredictor({ name: "imm-80-gate", maxGapMs: 600 });
+  try {
+    imm.setParams({ frame: { fx: 1000, fy: 1000, cx: 500, cy: 400 }, maxAgeMs: 2000, maxSpeedRadS: 0.5 });
+    motion.follow("both", { track: 20 });
+    const unlink = motion.linkTrack(20, imm);
+    const linked = () => motion.probe().loop.inputs.link?.count ?? 0;
+    const voltsX = () => motion.poseAt(steadyNowNs())!.left!.volts.x;
+    let seq = 0;
+    const feed = async (x: number, ms: number) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        imm.ingest({ found: true, center: { x, y: 300 }, seq: seq++, deviceTimestamp: steadyNowNs() });
+        await sleep(17);
+      }
+    };
+    await feed(600, 400);
+    const acceptedAt = Date.now();
+    await sleep(100);
+    assert(Math.abs(voltsX() - Math.atan(0.1)) < 0.01, `on the target: ${voltsX()}`);
+
+    const samples = linked();
+    await feed(800, 250);
+    const rejected = imm.probe().speedRejects;
+    assert(rejected >= 8, `teleport rejected ${rejected}`);
+    assert.equal(linked(), samples, "no sample while rejecting");
+    assert(Math.abs(voltsX() - Math.atan(0.1)) < 0.01, `held through the teleport: ${voltsX()}`);
+
+    await feed(800, acceptedAt + 700 - Date.now());
+    await sleep(150);
+    assert(linked() > samples, "re-seeded after the gap");
+    assert(Math.abs(voltsX() - Math.atan(0.3)) < 0.01, `on the new position: ${voltsX()}`);
+    const settled = imm.probe().speedRejects;
+    await feed(805, 200);
+    assert.equal(imm.probe().speedRejects, settled, "a fresh acquisition tracks normally");
+    report.push(`speed gate: ${rejected} rejected during a teleport, re-seeded after the 600 ms gap`);
+    unlink();
+  } finally {
+    imm.release();
     motion.close();
     device.close();
     await fake.stop();
