@@ -5,16 +5,16 @@
 // -------------------------------------------------------
 #include "Track.h"
 
+#include <algorithm>
+
 namespace Motion {
 
 Vec2 Track::at(double t_us) const {
   const double age = t_us - double(t_ref_us);
   double moved = age;
   if (age > max_age_us) {
-    const double over = age - max_age_us;
-    moved = over >= brake_us
-                ? max_age_us + brake_us / 2.0
-                : max_age_us + over - over * over / (2.0 * brake_us);
+    const double tau = std::min(1.0, (age - max_age_us) / brake_us);
+    moved = max_age_us + brake_us * (tau - tau * tau * tau + tau * tau * tau * tau / 2);
   }
   return direction + velocity * (moved / 1e6);
 }

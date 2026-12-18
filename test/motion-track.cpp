@@ -43,6 +43,12 @@ static void model() {
   const Vec2 rest = a.at(edge + a.brake_us);
   EXPECT(peak(a.at(edge + a.brake_us + 50'000) - rest) < 1e-15);
   EXPECT(peak(rest - (a.direction + a.velocity * ((400'000 + a.brake_us / 2.0) / 1e6))) < 1e-12);
+  // The brake leaves and lands with no step in acceleration.
+  const auto accel = [&](double t) { return (a.at(t + 100) - a.at(t) * 2.0 + a.at(t - 100)) / 1e4; };
+  const double brakeAccel = peak(a.velocity / 1e6) * 1.5 / a.brake_us;
+  for (const double t : {edge, edge + a.brake_us})
+    EXPECT(peak(accel(t)) < brakeAccel * 0.02);
+  EXPECT(peak(accel(edge + a.brake_us / 2.0)) > brakeAccel * 0.9);
 
   const Track b = track({0.012, -0.018}, {-0.1, 0.05}, T0 + 30'000);
   const Window w{T0 + 20'000, T0 + 40'000};

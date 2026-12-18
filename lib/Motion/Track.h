@@ -10,7 +10,7 @@
 namespace Motion {
 
 // Constant-velocity target in the wide angular frame. Past `max_age_us` the
-// prediction brakes to rest over `brake_us`.
+// prediction brakes to rest over `brake_us`, its acceleration continuous.
 struct Track {
   uint32_t id = 0;
   Vec2 direction;    // rad at t_ref_us

@@ -61,9 +61,9 @@ Series2 trackSeries(const Track &track, double t) {
     if (over >= track.brake_us)
       moved = Series::constant(track.max_age_us + track.brake_us / 2.0);
     else {
-      moved = Series::line(track.max_age_us + over - over * over / (2.0 * track.brake_us),
-                           1 - over / track.brake_us);
-      moved.c[2] = -0.5 / track.brake_us;
+      const Series tau = Series::line(over / track.brake_us, 1.0 / track.brake_us);
+      const Series tau3 = tau * tau * tau;
+      moved = (tau - tau3 + tau3 * tau * 0.5) * double(track.brake_us) + double(track.max_age_us);
     }
   }
   return {moved * (track.velocity.x / 1e6) + track.direction.x,
@@ -598,10 +598,14 @@ Fault Lane::reachable(const Reference &ref) const {
 }
 
 Fault Lane::coast(Track &track) const {
+  // The command, not only the pose, stays in range through the brake.
   const auto stops = [&](uint32_t age) {
     Track t = track;
     t.max_age_us = age;
-    return reachable(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us);
+    for (int i = 0; i <= 8; i++)
+      if (!reachable(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us * i / 8.0))
+        return false;
+    return true;
   };
   if (!reachable(Target::tracked(track), double(track.t_ref_us)) || !stops(0))
     return Fault::Range;

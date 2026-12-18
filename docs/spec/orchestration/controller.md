@@ -107,8 +107,12 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - Tracks: a measurement (`setTrack`, `linkTrack`) whose position lies out of
   either lane's range is refused with a plan fault and the previous
   measurement stays. Its coast (`maxAgeUs`, then the brake) is shortened so
-  the brake ends inside the range: a lane follows a track at most to the
-  range, never past it.
+  the command stays inside the range through the brake: a lane follows a
+  track at most to the range, never past it. The brake keeps the
+  acceleration continuous, which a filtered, resonant mirror model can
+  invert at tracking speeds. A fast track caught from rest next to the range
+  can still overshoot it on the catch-up and draw a Range plan fault; the
+  lane holds and retries.
 - Afterwards the planner plans each new program on copies of the lanes from
   where the next replan splices: a follow or scan through its landing and one
   period, a visit list through one round; with a calibration pending, the
@@ -209,10 +213,16 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 
 - A command on an eye the lease does not hold throws. `expose` checks only the
   fovea cameras it names.
-- Every command energizes the drivers if they are not on. A refused ENABLE
-  arrives as an actuation fault `{source: "actuation", kind: "refused"}`.
-- Planner refusals from rest throw with the planner's `code`; later refusals
-  arrive as planner faults.
+- Every accepted command energizes the drivers if they are not on; a command
+  that throws leaves them as they were. A refused ENABLE arrives as an
+  actuation fault `{source: "actuation", kind: "refused"}`.
+- Planner refusals from rest throw with the planner's `code` and `lane`; later
+  refusals arrive as planner faults. `limits()` gives each lane's
+  `{rangeVolts, slewVoltsPerMs}` in the active profile.
+- Callers report a refusal through their session's refusal state, once per
+  run of refusals, and keep the last accepted target. Volts dragged or
+  servoed past the range stop at `rangeVolts` (manual-control split pads,
+  the volts marker servo); angle targets past it are refused.
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.

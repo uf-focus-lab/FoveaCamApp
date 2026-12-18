@@ -132,9 +132,9 @@ for (const profile of ["baseline", "lifted"] as const) {
 
     // ---- tracks: refused where measured out of range, braked inside it when the coast leaves it ----
     const fault = faults.length;
-    motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 8, y: 0 }, atNs: steadyNowNs(), maxAgeUs: 10e6 });
+    motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 20, y: 0 }, atNs: steadyNowNs(), maxAgeUs: 10e6 });
     motion.follow("L", { track: 1 });
-    await sleep(1000);
+    await sleep(600);
     const coasted = motion.poseAt(steadyNowNs())!.left!.volts;
     assert(coasted.x > LIMIT_V * 0.8 && coasted.x <= LIMIT_V, `${profile}: braked within the range: ${json(coasted)}`);
     motion.setTrack(1, { direction: { x: 6, y: 0 }, atNs: steadyNowNs() });
