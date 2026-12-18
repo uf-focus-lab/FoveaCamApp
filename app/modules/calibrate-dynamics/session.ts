@@ -514,7 +514,7 @@ class Procedure {
       const blur = (spot: Spot) => (spot.sxx ?? 0) * e.x * e.x + 2 * (spot.sxy ?? 0) * e.x * e.y + (spot.syy ?? 0) * e.y * e.y;
       const plan = patternSweep({ pwmHz: settings.hz, pxPerV: length / (2 * probeV[eye]),
         dotPx: staticDotPx([blur(g.lowSpot), blur(g.highSpot)]),
-        roomV: rig.envelopeV - Math.max(Math.abs(this.center[eye].x), Math.abs(this.center[eye].y)),
+        roomV: rig.envelopeV - Math.abs(this.center[eye].x),
         slewVPerMs: rig.slewVPerMs, filterGain: baselineGain });
       if ("limit" in plan) unresolved[eye] = plan;
       else sweeps[eye] = plan;

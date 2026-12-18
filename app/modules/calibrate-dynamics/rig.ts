@@ -85,16 +85,31 @@ export interface Rig {
 
 export const NOT_BASELINE = "The controller did not grant the baseline profile";
 
+/** Half extent of a shape on each axis around its centre, in the centre's units. */
+export function shapeExtent(shape: Visit["shape"]): Pt {
+  if (!shape) return { x: 0, y: 0 };
+  const c = Math.abs(Math.cos(shape.axisRad ?? 0)), s = Math.abs(Math.sin(shape.axisRad ?? 0));
+  switch (shape.kind) {
+    case "ring": {
+      const r = shape.ratio ?? 1;
+      return { x: shape.ampRad * Math.hypot(c, r * s), y: shape.ampRad * Math.hypot(s, r * c) };
+    }
+    case "line":
+      return { x: shape.ampRad * c, y: shape.ampRad * s };
+    default:
+      return { x: shape.ampXRad * c + shape.ampYRad * s, y: shape.ampXRad * s + shape.ampYRad * c };
+  }
+}
+
 /** The farthest any visit of `visits` reaches on either axis, volts: its
- *  target plus its shape's amplitude. */
+ *  target plus its shape's extent on that axis. */
 export function visitReach(visits: readonly Visit[]) {
   let reach = 0;
   for (const visit of visits) {
     const at = (visit.target as { volts?: Pt }).volts;
     if (!at) continue;
-    const shape = visit.shape;
-    const amp = !shape ? 0 : "ampRad" in shape ? shape.ampRad : Math.max(shape.ampXRad, shape.ampYRad);
-    reach = Math.max(reach, Math.abs(at.x) + amp, Math.abs(at.y) + amp);
+    const extent = shapeExtent(visit.shape);
+    reach = Math.max(reach, Math.abs(at.x) + extent.x, Math.abs(at.y) + extent.y);
   }
   return reach;
 }
