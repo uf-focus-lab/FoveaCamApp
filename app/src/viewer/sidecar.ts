@@ -202,6 +202,23 @@ export function classifySidecar(text: string | null | undefined): SidecarLoad {
   return { status: "ok", state: coerceValid(o) };
 }
 
+/** A plain copy of `state` that survives structured clone (a MessagePort post):
+ *  reactive array proxies are copied element-wise into ordinary arrays. */
+export function plainSidecarState(state: SidecarState): SidecarState {
+  return {
+    v: state.v,
+    tracks: state.tracks.map((row) => [...row]),
+    disabled: [...state.disabled],
+    threeD: state.threeD,
+    split: state.split,
+    playheadNs: state.playheadNs,
+    panelOpen: state.panelOpen,
+    panelWidth: state.panelWidth,
+    tileOrder: state.tileOrder && [...state.tileOrder],
+    tileSizes: state.tileSizes && [...state.tileSizes],
+  };
+}
+
 export function serializeSidecar(state: SidecarState): string {
   return JSON.stringify(state, null, 2);
 }

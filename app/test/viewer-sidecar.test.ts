@@ -8,12 +8,14 @@
 // absent/ok/corrupt classification, field clamping, and the path derivation.
 
 import { describe, expect, it } from "vitest";
+import { reactive, ref } from "vue";
 import {
   classifySidecar,
   DEFAULT_PANEL_WIDTH,
   DEFAULT_SPLIT,
   MAX_PANEL_WIDTH,
   MIN_PANEL_WIDTH,
+  plainSidecarState,
   serializeSidecar,
   sidecarPathFor,
   type SidecarState,
@@ -233,5 +235,39 @@ describe("sidecar path", () => {
     expect(sidecarPathFor("/data/rec/recording.fcap")).toBe(
       "/data/rec/recording.fcap.ui.json",
     );
+  });
+});
+
+describe("plainSidecarState", () => {
+  it("turns reactive layout state into a structured-cloneable copy", () => {
+    const tracks = ref([["wide"], ["a/L", "a/R"]]);
+    const tileOrder = ref([1, 0]);
+    const tileSizes = reactive([0.4, 0.6]);
+    const live: SidecarState = {
+      v: 1,
+      tracks: tracks.value,
+      disabled: ["a/R"],
+      threeD: "disabled",
+      split: DEFAULT_SPLIT,
+      playheadNs: 42,
+      panelOpen: true,
+      panelWidth: DEFAULT_PANEL_WIDTH,
+      tileOrder: tileOrder.value,
+      tileSizes,
+    };
+    expect(() => structuredClone(live)).toThrow();
+    const plain = plainSidecarState(live);
+    expect(structuredClone(plain)).toEqual({
+      v: 1,
+      tracks: [["wide"], ["a/L", "a/R"]],
+      disabled: ["a/R"],
+      threeD: "disabled",
+      split: DEFAULT_SPLIT,
+      playheadNs: 42,
+      panelOpen: true,
+      panelWidth: DEFAULT_PANEL_WIDTH,
+      tileOrder: [1, 0],
+      tileSizes: [0.4, 0.6],
+    });
   });
 });

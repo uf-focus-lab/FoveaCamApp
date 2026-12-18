@@ -91,6 +91,7 @@ import {
   MIN_PANEL_WIDTH,
   MIN_SPLIT,
   type SidecarLoad,
+  plainSidecarState,
   type SidecarState,
 } from "../viewer/sidecar";
 import {
@@ -466,7 +467,7 @@ const enabledFrameChannels = computed(() => frameChannels.value.filter((c) => !d
 const enabledSet = computed(() => new Set(enabledFrameChannels.value));
 
 function currentSidecarState(): SidecarState {
-  return {
+  return plainSidecarState({
     v: 1,
     tracks: tracks.value,
     disabled: [...disabled.value],
@@ -477,7 +478,7 @@ function currentSidecarState(): SidecarState {
     panelWidth: panelWidth.value,
     tileOrder: tileOrder.value,
     tileSizes: tileSizes.value,
-  };
+  });
 }
 
 /** Persist the current UI state (debounced write-through, worker-side). */
