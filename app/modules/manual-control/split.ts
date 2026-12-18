@@ -8,7 +8,8 @@
 // tiny per-eye override precedence rule (override > unified), unit-testable
 // without a live session. Behavior spec: docs/spec/application/manual-control.md §split.
 
-import type { Pos } from "@lib/controller-codec";
+import type { Eye, Target } from "core/Motion";
+import type { Pos } from "@lib/eyes";
 
 /** Per-eye volt override. `null` = that eye follows the unified target. */
 export type SplitVolts = { l: Pos | null; r: Pos | null };
@@ -18,14 +19,17 @@ export function unifiedSplit(): SplitVolts {
   return { l: null, r: null };
 }
 
-/** Resolve the volts to command: an eye's override WINS over the unified
- *  solution (override > unified). Null-preserving so an eye with no override
- *  keeps tracking the shared target. */
-export function resolveVolts(
-  unified: { l: Pos; r: Pos },
+/** The follow commands for per-eye target angles: an eye's volt override WINS
+ *  over its angle (override > unified); unified eyes move as one pair. */
+export function eyeTargets(
+  angles: { l: Pos; r: Pos },
   split: SplitVolts,
-): { l: Pos; r: Pos } {
-  return { l: split.l ?? unified.l, r: split.r ?? unified.r };
+): { eye: Eye; target: Target }[] {
+  if (!split.l && !split.r) return [{ eye: "both", target: { angles: [angles.l, angles.r] } }];
+  return [
+    { eye: "L", target: split.l ? { volts: split.l } : { angles: angles.l } },
+    { eye: "R", target: split.r ? { volts: split.r } : { angles: angles.r } },
+  ];
 }
 
 /** Booleans the UI reads to mark which eyes are steered independently. */

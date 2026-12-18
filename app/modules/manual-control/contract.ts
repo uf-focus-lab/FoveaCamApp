@@ -5,13 +5,13 @@
 // -------------------------------------------------------
 //
 // Typed boundary for the manual-control session — a calibrated L/C/R triple
-// steering the controller node with NO tracker; also owns capture + recording
+// steering the mirrors through the motion node with NO tracker; also owns capture + recording
 // (the raw camera access lives here). Behavior spec: docs/spec/application/manual-control.md.
 
 import { cmd, defineContract, type FramePayload } from "@lib/orchestrator/protocol";
 import type { Point2d, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
-import { captureCommands, captureTelemetry, type Stat } from "@lib/orchestrator/contracts";
+import type { Pos } from "@lib/eyes";
+import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import { DEFAULT_BASELINE_MM } from "@lib/calibration-data";
 
@@ -81,10 +81,10 @@ export const manualControl = defineContract({
      *  (consumer-gated — selecting one connects its pipe, the rest park). */
     view: "sliced" as CenterView,
     /** Trigger-sync capture INTENT (spec §trigger-sync): the user asks for
-     *  hardware-triggered L/R pairs on the MCU position stream; the intent
-     *  latches and the session engages when preconditions permit (v2 controller
-     *  + native stream + leased triple), surfacing `trigger_blocked` while it
-     *  waits. No pairing/staleness here (manual-control has no match-join). */
+     *  hardware-triggered L/R pairs exposed once the mirrors settle; the intent
+     *  latches and the session engages when preconditions permit (controller
+     *  enabled + mirror calibration loaded + leased triple), surfacing
+     *  `trigger_blocked` while it waits. No pairing/staleness here. */
     trigger_sync: false as boolean,
     // Capture parameters.
     cap_stack: 5, // frames averaged per capture
@@ -101,15 +101,14 @@ export const manualControl = defineContract({
     size: { width: 0, height: 0 } as Size, // center frame size (renderer clamps)
     target: { x: 0, y: 0 } as Point2d, // current steered target (center px)
     target_angle: { x: 0, y: 0 } as Point2d, // ...and in radians (angular)
+    /** Modelled mirror volts per eye. */
     volt: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as { L: Pos; R: Pos },
-    // Per-eye projection of the commanded volts into wide-frame px ({0,0}
+    // Per-eye projection of the mirror pose into wide-frame px ({0,0}
     // uncalibrated) — the fovea-footprint boxes, which separate while split.
     L_PX: { x: 0, y: 0 } as Point2d,
     R_PX: { x: 0, y: 0 } as Point2d,
     // Which eyes are steered independently (spec §split). Both false = unified.
     split: { l: false, r: false } as { l: boolean; r: boolean },
-    // Control-path latency — `c.actuate()` round-trip, throttled like `volt`.
-    perf: { actuateMs: { mean: 0, max: 0 } as Stat },
     /** Trigger-sync readout — non-null exactly while ENGAGED (spec
      *  §trigger-sync); published at the volt-telemetry throttle. */
     trigger: null as TriggerTelemetry | null,

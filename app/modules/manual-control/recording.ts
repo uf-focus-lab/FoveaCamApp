@@ -6,12 +6,10 @@
 //
 // Server-side recording — thin config over the shared
 // `@orchestrator/recording-service`: the L/C/R fovea streams (full-bit-depth
-// `camera/<serial>/raw` pipes) + the per-frame fovea `onFrame` metadata. Recording
-// flows through the RECORDER NODE (its own worker thread); main only advertises,
-// creates/retires, and answers per-frame metadata. Behavior spec:
+// `camera/<serial>/raw` pipes). The recorder node writes the motion exposure
+// records of the fovea streams itself. Behavior spec:
 // docs/spec/application/manual-control.md §capture.
 
-import type { VoltSource } from "@orchestrator/recorder/metadata";
 import {
   type RecorderConnect,
   type RecorderStreamStats,
@@ -26,13 +24,10 @@ import {
   type RawPipeRegistry,
   type RawPipeAcquisition,
 } from "@orchestrator/raw-pipe";
-import { matToArray } from "@lib/mat";
-import type { Pos } from "@lib/controller-codec";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 
 export interface RecordingDeps {
   getTriple(): CalibratedTriple | null;
-  volts(): { L: Pos; R: Pos };
   /** Refcounted registry for the full-bit-depth `camera/<serial>/raw` pipes
    *  (ONE advertise per id ever; native producer). Injected from index.ts. */
   rawPipes: RawPipeRegistry;
@@ -48,27 +43,6 @@ export interface RecordingDeps {
   }): void;
 }
 
-/** A recorded fovea frame's metadata: the commanded voltage at frame arrival
- *  (`live-snapshot`) with its mirror angle and homography. `conv` is captured
- *  from the recording's triple at start, so it stays valid if the triple is
- *  released mid-recording. */
-export function foveaFrameExtras(
-  conv: CalibratedTriple["conv"],
-  mirror: "L" | "R",
-  volt: Pos,
-) {
-  const A = conv.V2A[mirror](volt);
-  const H = conv.A2H[mirror](A);
-  return {
-    volt: { x: volt.x, y: volt.y },
-    "volt.unit": "volt",
-    "volt.source": "live-snapshot" satisfies VoltSource,
-    angle: { x: A.x, y: A.y },
-    "angle.unit": "radian",
-    affine: matToArray(H),
-  };
-}
-
 export interface RecordingController {
   /** True while a recording is running (drain-refusal probe — the
    *  multi-window switch path must not force-drain mid-recording). */
@@ -77,17 +51,9 @@ export interface RecordingController {
   stop(): Promise<boolean>;
 }
 
-/** The three recorded streams → the mirror they carry a fovea binding for
- *  (center has none). Names are the container channel names (unchanged). */
-const STREAM_MIRROR: Record<string, "L" | "R" | null> = {
-  "left-fovea": "L",
-  center: null,
-  "right-fovea": "R",
-};
-
 export function createRecording(deps: RecordingDeps): RecordingController {
-  // Thin config over the shared facility (spec §capture): the L/C/R streams +
-  // the fovea-binding `onFrame`; the facility owns start/stop/poll/telemetry.
+  // Thin config over the shared facility (spec §capture): the L/C/R streams;
+  // the facility owns start/stop/poll/telemetry.
   const service = createRecordingService({
     id: "recorder/manual-control",
     ready: () => deps.getTriple() !== null,
@@ -96,7 +62,6 @@ export function createRecording(deps: RecordingDeps): RecordingController {
     acquire(): RecordingAcquisition {
       const triple = deps.getTriple()!; // `ready()` guaranteed non-null
       const { L, C, R } = triple.leases;
-      const { conv } = triple;
 
       // Refcounted acquire (spec §capture): advertise+attach the raw producers
       // ONCE, shared with any concurrent acquirer instead of clobbering.
@@ -125,16 +90,8 @@ export function createRecording(deps: RecordingDeps): RecordingController {
         nodeOptions: {
           streams,
           connect: deps.connect,
-          // Only the L/R foveae carry a binding — gate the per-frame
-          // notice so the center channel skips the pointless main round-trip.
-          extrasStreams: ["left-fovea", "right-fovea"],
-          // Per NEW frame, the session injects volt/angle/homography
-          // for the L/R foveae (center carries none). Never blocks the write.
-          onFrame: (stream) => {
-            const mirror = STREAM_MIRROR[stream];
-            if (!mirror) return null;
-            return foveaFrameExtras(conv, mirror, deps.volts()[mirror]);
-          },
+          // No per-frame extras: only the fovea exposure lanes post notices.
+          extrasStreams: [],
         },
         release: () => {
           for (const a of [...acquisitions].reverse()) a.release();

@@ -4,27 +4,28 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Manual-control session — a calibrated L/C/R triple + timer-paced actuation
-// with NO KCF tracker; the target is always whatever `steer` last set. A thin
-// coordinator over the shared display worker + controller node. Behavior spec:
+// Manual-control session — a calibrated L/C/R triple steered by hand: the
+// mirrors follow whatever `steer` last set through the motion node, which plans
+// the slew. A thin coordinator over the shared display worker. Behavior spec:
 // docs/spec/application/manual-control.md.
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import { acquireTriple, loadMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { controllerNode, startPacer, type PositionInput } from "@orchestrator/controller-node";
+import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
+import { report } from "@orchestrator/diagnostics";
 import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   ORIGIN_POS,
   radians,
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
-// --- trigger-sync capture (spec §trigger-sync) ---
-import { activeController } from "@orchestrator/controller";
+import { activeController, type Controller } from "@orchestrator/controller";
 import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
-import { createTriggerSync } from "@orchestrator/trigger-sync";
+import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 // --- center-tile native views (spec §views) ---
 import {
   createStereoPipe,
@@ -64,8 +65,7 @@ import { createCaptureHelper, type CaptureHelper } from "@orchestrator/capture-h
 import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
 import { manualControl, coerceView, type CenterView } from "./contract";
 import { createRecording } from "./recording";
-import { slewStep, type SlewPair } from "@lib/slew";
-import { type SplitVolts, unifiedSplit, resolveVolts, splitFlags } from "./split";
+import { type SplitVolts, unifiedSplit, eyeTargets, splitFlags } from "./split";
 import { makeMat, matToArray } from "@lib/mat";
 import {
   createQMatrix,
@@ -75,8 +75,7 @@ import {
 } from "@lib/stereo";
 import { RECT } from "@lib/util/geometry";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
-import { RollingStats } from "@lib/util/rolling";
+import type { Pos } from "@lib/eyes";
 
 export default function manualControlSession(
   broker: PipeBroker,
@@ -93,8 +92,7 @@ export default function manualControlSession(
     let triple: CalibratedTriple | null = null;
     /** Stereo baseline (mm) of the leased rig. */
     let baseline = DEFAULT_BASELINE_MM;
-    let posInput: PositionInput | null = null;
-    let stopActuation: (() => void) | null = null;
+    let lease: MotionLease | null = null;
     let worker: VisionWorkerHandle | null = null;
 
     const now = () => performance.now();
@@ -119,8 +117,21 @@ export default function manualControlSession(
     let distanceOverride: number | null = null;
     let shiftOverride: number | null = null;
 
-    // Latest commanded voltages, mirrored locally for the fovea-wrap homography.
+    // Modelled mirror volts, refreshed from the motion node for the fovea-wrap
+    // homography, the capture snapshot and the pose telemetry.
     const volts: { L: Pos; R: Pos } = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
+
+    function refreshVolts(): boolean {
+      const pose = lease?.poseAt(hostNowNs());
+      let moved = false;
+      for (const [eye, side] of [["L", pose?.left], ["R", pose?.right]] as const) {
+        const v = side?.mirror?.volts ?? side?.volts;
+        if (!v || (v.x === volts[eye].x && v.y === volts[eye].y)) continue;
+        volts[eye] = { x: v.x, y: v.y };
+        moved = true;
+      }
+      return moved;
+    }
 
     // Per-eye "split" volt overrides (spec §split): null = follows the unified
     // solution; a PosView drag pins it (override > unified). Any steer reunifies.
@@ -144,11 +155,57 @@ export default function manualControlSession(
     const distance = (): number => distanceOverride ?? baseDistance();
     const shiftDeg = (): number => shiftOverride ?? baseShiftDeg();
 
-    function targetVolts(): { l: Pos; r: Pos } {
-      if (!triple) return { l: ORIGIN_POS, r: ORIGIN_POS };
+    // --- actuation (spec §actuation) -----------------------------------------
+    // Each target change goes to the planner once; it plans the slew. Angles
+    // need the triple's steering calibration in the motion thread, so nothing
+    // is sent before it lands, and the target is re-sent when the calibration
+    // or the bound controller changes.
+
+    /** The controller the motion calibration was (or is being) loaded for. */
+    let calibratedFor: Controller | null = null;
+    let disposeCalibration: (() => void) | null = null;
+    let calibrated = false;
+    let aimedAt: Controller | null = null;
+
+    function aim(): void {
+      const bound = motionNode().bound;
+      if (!lease || !triple || !calibrated || !bound?.connected) return;
+      aimedAt = bound;
       const A = inverseTriangulate(targetAngle, baseline, distance(), radians(shiftDeg()));
-      const unified = { l: triple.conv.A2V.L(A.l), r: triple.conv.A2V.R(A.r) };
-      return resolveVolts(unified, splitVolts); // override > unified (spec §split)
+      try {
+        for (const { eye, target } of eyeTargets(A, splitVolts)) lease.follow(eye, target);
+      } catch (error) {
+        report("manual-control", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
+      }
+    }
+
+    async function calibrate(): Promise<void> {
+      const controller = activeController();
+      const t = triple;
+      if (!lease || !t || !controller || calibratedFor === controller) return;
+      disposeCalibration?.();
+      disposeCalibration = null;
+      calibratedFor = controller;
+      try {
+        const loaded = await loadMotionCalibration(t, controller, () => {
+          if (calibratedFor === controller) calibratedFor = null;
+        });
+        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
+        disposeCalibration = loaded.dispose;
+        lease.setCalibration(loaded.calibration);
+        calibrated = true;
+        aim();
+      } catch (error) {
+        report("manual-control", `Mirror calibration unavailable: ${(error as Error)?.message ?? error}`);
+      }
+    }
+
+    function releaseCalibration(): void {
+      disposeCalibration?.();
+      disposeCalibration = null;
+      calibratedFor = null;
+      calibrated = false;
+      aimedAt = null;
     }
 
     function setTargetFromPixel(px: Point2d): void {
@@ -160,6 +217,7 @@ export default function manualControlSession(
       targetAngle = triple?.undistort ? triple.undistort.angular([px], false)[0] : { x: 0, y: 0 };
       s.telemetry({ target, target_angle: targetAngle });
       pushParams(sliceAtParam());
+      aim();
     }
 
     function setTargetFromAngle(angle: Point2d, distance_mm?: number, shift_deg?: number): void {
@@ -171,6 +229,7 @@ export default function manualControlSession(
       target = triple?.undistort ? triple.undistort.position([angle], false)[0] : { x: 0, y: 0 };
       s.telemetry({ target, target_angle: targetAngle });
       pushParams(sliceAtParam());
+      aim();
     }
 
     // --- worker params (main computes calibration-derived matrices) -------
@@ -255,6 +314,7 @@ export default function manualControlSession(
     /** The capture shot's calibration-derived transforms + per-resource metadata
      *  (spec §capture). */
     function captureSnapshot(reset: boolean, indexed: boolean): CaptureShot {
+      refreshVolts();
       const und = triple!.undistort!;
       const { conv } = triple!;
       const zoom = Math.max(1, s.state.zoom);
@@ -306,7 +366,6 @@ export default function manualControlSession(
 
     const recording = createRecording({
       getTriple: () => triple,
-      volts: () => volts,
       rawPipes,
       // Connect a raw pipe for the recorder node (refcount++ → gate);
       // inject the JS-side significantBits the native spec drops.
@@ -327,20 +386,42 @@ export default function manualControlSession(
       telemetry: (patch) => s.telemetry(patch),
     });
 
-    // --- actuation -----------------------------------------------------
+    // --- trigger-sync (spec §trigger-sync) ------------------------------------
 
-    let lastVoltEmit = 0;
-    let lastParamPush = 0;
-    const actuateMsStats = new RollingStats(0.9, 2, "ms");
+    function exposePairs(request: PairExposureRequest): () => void {
+      const fire = () => {
+        try {
+          lease?.expose({ cameras: request.cameras, pulseUs: request.pulseUs, afterSettleUs: request.settleUs });
+        } catch (error) {
+          report("manual-control", `Exposure refused: ${(error as Error)?.message ?? error}`, "warning");
+        }
+      };
+      const timer = setInterval(fire, Math.max(1, request.minIntervalMs));
+      return () => clearInterval(timer);
+    }
 
     const triggerSync = createTriggerSync({
       triple: () => triple,
       controller: activeController,
-      poseReady: () => posInput != null,
+      motion: () => lease,
+      expose: exposePairs,
+      poseReady: () => calibrated,
       intent: () => s.state.trigger_sync,
       now,
       publish: patch => s.telemetry(patch),
     });
+
+    // --- pose telemetry ---------------------------------------------------------
+
+    function publishPose(): void {
+      if (!refreshVolts()) return;
+      pushParams(voltParams());
+      // Per-eye footprint from the mirror pose, so the boxes diverge while
+      // split; {0,0} uncalibrated (A2P.C throws — spec §split).
+      const PX = (role: "L" | "R"): Point2d =>
+        triple?.undistort ? triple.conv.A2P.C(triple.conv.V2A[role](volts[role]), false) : { x: 0, y: 0 };
+      s.telemetry({ volt: { L: { ...volts.L }, R: { ...volts.R } }, L_PX: PX("L"), R_PX: PX("R") });
+    }
 
     // --- lifecycle -------------------------------------------------------
 
@@ -566,59 +647,16 @@ export default function manualControlSession(
       monitor.done("capture");
 
       monitor.start("controller");
-      // Push model (spec §actuation): the SESSION owns the 1 ms cadence; each
-      // tick pushes the current target, using the node's synchronous
-      // predicted-volts return for the local mirror + telemetry.
-      const lastActuateMs = 0;
-      posInput = controllerNode().openPosition("manual-control", {
-        from: nodeId.win("manual-control", "display"),
-        initial: { left: { ...volts.L }, right: { ...volts.R } },
-      });
-      // Drag slew (spec §drag-slew): slew the commanded pose toward the target so
-      // each tick is a distinct pose the gate passes, then epsilon-snap + go quiet.
-      let commanded: SlewPair | null = null;
-      let lastPaceAt = 0;
-      stopActuation = startPacer(1, () => {
-        const target = targetVolts();
-        const now = performance.now();
-        const dt = lastPaceAt > 0 ? now - lastPaceAt : 1;
-        lastPaceAt = now;
-        // First tick (or post-reset): command the target directly (no swoop).
-        const t = commanded
-          ? slewStep(commanded, target, dt).pose
-          : { l: { ...target.l }, r: { ...target.r } };
-        commanded = t;
-        const p = posInput!.update({ left: t.l, right: t.r });
-        const v = { L: p.left, R: p.right };
-        volts.L = p.left;
-        volts.R = p.right;
-        actuateMsStats.push(lastActuateMs);
-        if (now - lastParamPush >= VOLT_TELEMETRY_INTERVAL_MS) {
-          lastParamPush = now;
-          pushParams(voltParams());
-        }
-        if (now - lastVoltEmit >= VOLT_TELEMETRY_INTERVAL_MS) {
-          lastVoltEmit = now;
-          // Per-eye pose footprint from the ACTUAL commanded volts so the boxes
-          // diverge while split; DEGRADE {0,0} uncalibrated (A2P.C throws — spec §split).
-          const PX = (role: "L" | "R"): Point2d =>
-            triple?.undistort ? triple.conv.A2P.C(triple.conv.V2A[role](v[role]), false) : { x: 0, y: 0 };
-          s.telemetry({
-            volt: v,
-            L_PX: PX("L"),
-            R_PX: PX("R"),
-            perf: { actuateMs: { mean: actuateMsStats.mean, max: actuateMsStats.max } },
-          });
-          actuateMsStats.resetMax();
-          // Trigger-sync (spec §trigger-sync): the latched intent retries
-          // engagement on this throttle — preconditions are lazy (the MCU
-          // stream id lands only after the first v2 update, a controller
-          // reconnect). Once engaged, the achieved-rate readout publishes here.
-          triggerSync.tick();
-        }
-      });
+      lease = motionNode().acquire("manual-control", { from: nodeId.win("manual-control", "display") });
 
       // --- teardown (LIFO — reverse of drain; spec §teardown) -----------
+      // Releases the mirrors after trigger-sync and the capture drain.
+      scope.defer(async () => {
+        releaseCalibration();
+        const held = lease;
+        lease = null;
+        await held?.release();
+      });
       // Awaited async drain: an in-flight capture must finish (raw pipes release)
       // before the worker + pipes tear down, then stop the capture node's worker.
       scope.defer(async () => {
@@ -631,20 +669,23 @@ export default function manualControlSession(
         triple = null;
         s.telemetry({ ready: false });
       });
-      // Trigger-sync back to free-run (spec §trigger-sync): drains AFTER the
-      // pacer stops (no re-engage race) but BEFORE `triple` clears +
-      // `releaseLeases` — `disableHardwareTrigger` rides `lease.reconfigure` and
-      // needs the live lease. The engage gate closes first so nothing re-arms.
+      // Trigger-sync back to free-run (spec §trigger-sync) while the camera
+      // leases are live; the engage gate closes first so nothing re-arms.
       scope.defer(async () => {
         triggerSync.setActive(false);
         await triggerSync.stop();
       });
-      scope.defer(() => {
-        stopActuation?.(); // drains FIRST — stop pushing immediately
-        stopActuation = null;
-        void posInput?.close(); // terminate the MCU stream + disable-iff-we-enabled
-        posInput = null;
-      });
+      // Telemetry and retry tick: publishes the pose, loads the calibration
+      // for a newly bound controller, re-sends the target after a reconnect
+      // and retries trigger-sync engagement.
+      const ticker = setInterval(() => {
+        void calibrate();
+        if (calibrated && motionNode().bound !== aimedAt) aim();
+        publishPose();
+        triggerSync.tick();
+      }, VOLT_TELEMETRY_INTERVAL_MS);
+      scope.defer(() => clearInterval(ticker));
+      void calibrate();
 
       monitor.done("controller");
       s.telemetry({ ready: true });
@@ -689,6 +730,7 @@ export default function manualControlSession(
           // (spec §split; the release keeps the pin).
           splitVolts[side] = { ...volt };
           publishSplit();
+          aim();
         },
         async previewVolts(queries) {
           if (!triple) return queries.map(() => ({ l: ORIGIN_POS, r: ORIGIN_POS }));

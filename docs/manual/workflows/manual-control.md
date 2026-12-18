@@ -18,7 +18,7 @@ On an uncalibrated rig the views still show live frames but steering is disabled
 Three live columns sit across the top:
 
 - **Left Fovea** (cyan) — the left fovea view, with a voltage bar beneath it
-  showing the mirror's commanded position. A faint trace on the bar previews
+  showing the mirror's position. A faint trace on the bar previews
   where each saved set-point would drive this mirror.
 - **Center Wide** (orange) — two stacked views. The upper one is the selected
   center view, titled after the current **View** mode. The lower one is the
@@ -109,8 +109,8 @@ The right half of the drawer holds:
 
 ## Telemetry you can read
 
-- The **voltage bars** under the L and R views show each mirror's current
-  commanded position inside its travel limits, plus the faint set-point preview
+- The **voltage bars** under the L and R views show where each mirror is
+  modelled to be inside its travel limits, plus the faint set-point preview
   traces. They are draggable (crosshair cursor) to steer that eye independently
   — see *To steer one fovea independently* above; an **⟂ independent** badge
   under a bar means that eye is split off the shared target.
@@ -132,7 +132,7 @@ The right half of the drawer holds:
   timed out reading a frame; abort and retry.
 - **Capture Mode** (drawer) switches the foveas between **Free-run** and
   **Trigger sync**. In trigger sync a single hardware pulse exposes both foveas
-  together, so every frame pair is a true simultaneous stereo pair at a uniform
+  together once the mirrors have settled, so every frame pair is a true simultaneous stereo pair at a uniform
   rate set by the pair's exposure — the per-camera frame-rate setting no longer
   applies (shorten the exposure to go faster). The selector is always available;
   while it is waiting to engage the active option tints amber and the **Status**

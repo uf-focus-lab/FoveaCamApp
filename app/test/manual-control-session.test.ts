@@ -1,0 +1,199 @@
+// manual-control drives the mirrors through the motion node: each target
+// change is one follow once the triple's motion calibration has landed, a
+// split eye follows its pinned volts, a reconnect re-sends the target, and
+// idle releases the mirrors.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Motion } from "core/Motion";
+import { Channel, topic } from "@lib/orchestrator/protocol";
+import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
+import { setActiveController } from "@orchestrator/controller";
+import { createEndpointPair, flush } from "./fake-endpoint";
+import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
+
+const h = vi.hoisted(() => ({
+  triple: null as unknown,
+  loads: 0,
+  pending: null as null | (() => void),
+  pipe: () => ({ pipeId: "p", retire: () => {}, retune: () => {} }),
+}));
+
+const CALIBRATION = { id: "steered", eyeModels: ["identity", "identity"] };
+
+vi.mock("core/Aravis", () => ({ pushHomography: () => true }));
+vi.mock("@orchestrator/calibration", () => ({
+  acquireTriple: async () => h.triple,
+  loadMotionCalibration: async () => {
+    h.loads++;
+    if (h.pending === null) return { calibration: CALIBRATION, dispose: () => {} };
+    await new Promise<void>((resolve) => (h.pending = resolve));
+    return { calibration: CALIBRATION, dispose: () => {} };
+  },
+}));
+vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
+vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, fallback: unknown) => fallback }));
+vi.mock("@orchestrator/anaglyph-style", () => ({
+  readAnaglyphStyle: async () => ({}),
+  subscribeAnaglyphStyle: () => () => {},
+}));
+vi.mock("@orchestrator/undistort-pipe", () => ({
+  advertiseUndistortPipe: () => "undistort/C",
+  advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
+  retireUndistortPipe: () => {},
+}));
+vi.mock("@orchestrator/homography-feeder", () => ({
+  conversionComputeH: () => () => null,
+  startHomographyFeeder: () => () => {},
+}));
+vi.mock("@orchestrator/stereo-pipe", () => ({
+  createStereoPipe: () => h.pipe(),
+  SIGNED_DISPARITY_WINDOW: {},
+  SIGNED_DISPARITY_HEATMAP_RANGE: {},
+}));
+vi.mock("@orchestrator/heatmap-pipe", () => ({ createHeatmapPipe: () => h.pipe() }));
+vi.mock("@orchestrator/composite-pipe", () => ({ createCompositePipe: () => h.pipe() }));
+vi.mock("@orchestrator/vision-worker-host", () => ({
+  createVisionWorker: () => ({ sendParams: () => {}, terminate: () => {} }),
+}));
+vi.mock("@orchestrator/capture-helper", () => ({
+  createCaptureHelper: () => ({ build: () => {}, stop: async () => {}, activeCapture: Promise.resolve() }),
+}));
+vi.mock("@modules/manual-control/recording", () => ({
+  createRecording: () => ({ active: false, start: async () => true, stop: async () => true }),
+}));
+vi.mock("@orchestrator/session-resources", async (orig) => ({
+  ...(await orig<object>()),
+  publishSerials: () => {},
+}));
+vi.mock("@lib/stereo", () => ({
+  inverseTriangulate: (a: { x: number; y: number }) => ({ l: { x: a.x, y: a.y }, r: { x: -a.x, y: a.y } }),
+  vergeToDistance: () => Infinity,
+  createQMatrix: () => [],
+  deriveFoveaIntrinsics: () => ({}),
+}));
+
+import manualControlSession from "@modules/manual-control/session";
+
+let node: MotionNode;
+let motions: FakeMotion[];
+const open: Array<() => Promise<void>> = [];
+const motion = () => motions.at(-1)!;
+
+function setup() {
+  const lease = (serial: string) => ({
+    camera: { serial, getFeatureInt: () => 16 },
+    release: () => {},
+  });
+  const identity = { L: (v: unknown) => v, R: (v: unknown) => v, C: () => ({ x: 0, y: 0 }) };
+  h.triple = {
+    leases: { L: lease("L"), C: lease("C"), R: lease("R") },
+    conv: { A2V: identity, V2A: identity, A2H: identity, A2P: identity },
+    undistort: null,
+    baselineMm: 60,
+    configPath: [],
+  };
+  const broker = {
+    connect: () => ({ shmName: "/c", spec: { width: 4, height: 4, channels: 4, bytesPerFrame: 64 } }),
+    disconnect: () => {},
+  };
+  const session = manualControlSession(broker as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  const [a, b] = createEndpointPair();
+  const server = new Channel(a);
+  const client = new Channel(b);
+  session.attach(server);
+  session.subscribe(server);
+  open.push(async () => {
+    session.unsubscribe(server);
+    await session.drained();
+  });
+  const call = (cmd: string, arg?: unknown) => client.request(topic.command("manual-control", cmd), arg);
+  return { session, server, call };
+}
+
+async function ready() {
+  for (let i = 0; i < 20; i++) await flush();
+  await settle();
+}
+
+beforeEach(() => {
+  motions = [];
+  node = new MotionNode({
+    open: () => {
+      const m = makeFakeMotion();
+      motions.push(m);
+      return m as unknown as Motion;
+    },
+  });
+  setMotionNodeForTest(node);
+  const device = makeFakeDevice();
+  node.bindController(device as never);
+  setActiveController(device as never);
+  h.loads = 0;
+  h.pending = null;
+});
+
+afterEach(async () => {
+  for (const close of open.splice(0)) await close();
+  setActiveController(null);
+  setMotionNodeForTest(null);
+});
+
+describe("manual-control actuation", () => {
+  it("loads the motion calibration and follows each steer as one angle pair", async () => {
+    const { call } = setup();
+    await ready();
+    expect(node.owners()).toEqual({ L: "manual-control", R: "manual-control" });
+    expect(motion().setCalibration).toHaveBeenLastCalledWith(CALIBRATION);
+    motion().follow.mockClear();
+
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0.2 } });
+    expect(motion().follow).toHaveBeenCalledOnce();
+    expect(motion().follow).toHaveBeenCalledWith("both", { angles: [{ x: 0.1, y: 0.2 }, { x: -0.1, y: 0.2 }] });
+  });
+
+  it("sends nothing before the calibration lands, then the latest target", async () => {
+    h.pending = () => {};
+    const { call } = setup();
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
+    expect(motion().follow).not.toHaveBeenCalled();
+    h.pending!();
+    await settle();
+    expect(motion().follow).toHaveBeenCalledWith("both", { angles: [{ x: 0.3, y: 0 }, { x: -0.3, y: 0 }] });
+  });
+
+  it("follows a split eye's pinned volts and the other eye's angle", async () => {
+    const { call } = setup();
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    motion().follow.mockClear();
+    await call("splitEye", { side: "l", volt: { x: 5, y: 6 } });
+    expect(motion().follow.mock.calls).toEqual([
+      ["L", { volts: { x: 5, y: 6 } }],
+      ["R", { angles: { x: -0.1, y: 0 } }],
+    ]);
+  });
+
+  it("re-sends the target to a reconnected controller", async () => {
+    const { call } = setup();
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
+    const device = makeFakeDevice();
+    node.bindController(device as never);
+    setActiveController(device as never);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(h.loads).toBe(2);
+    expect(motion().setCalibration).toHaveBeenLastCalledWith(CALIBRATION);
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
+  });
+
+  it("releases the mirrors when the session idles", async () => {
+    const { session, server } = setup();
+    await ready();
+    session.unsubscribe(server);
+    await session.drained();
+    expect(node.owners()).toEqual({ L: null, R: null });
+    expect(motion().halt).toHaveBeenCalled();
+    expect(node.calibrationId).toBe("identity");
+  });
+});
