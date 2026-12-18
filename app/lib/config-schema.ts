@@ -37,22 +37,6 @@ export function coerceRecordCompression(value: unknown): RecordCompression {
   return value === "zlib" ? "zlib" : "none";
 }
 
-// --- prediction rate (GLOBAL) ------------------------------------------------
-// The native IMM brick's free-running emit rate.
-
-/** Prediction-rate clamp window (Hz). */
-export const PREDICTION_RATE_MIN = 60;
-export const PREDICTION_RATE_MAX = 1000;
-
-/** Default prediction rate (Hz). */
-export const DEFAULT_PREDICTION_RATE_HZ = 600;
-
-// --- serial-latency compensation (GLOBAL) ------------------------------------
-
-/** Serial-latency compensation toggle default = OFF (byte-identical fixed
- *  lookahead behavior until the operator opts in). */
-export const DEFAULT_SERIAL_LATENCY_COMP = false;
-
 /** Auto-close a projection window when ALL panes have terminated
  *  (renderer-only consumer). */
 export const DEFAULT_PROJECTION_AUTO_CLOSE = true;

@@ -9,11 +9,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   APP_CONFIG_PATH,
-  DEFAULT_PREDICTION_RATE_HZ,
   DEFAULT_RECORD_COMPRESSION,
-  DEFAULT_SERIAL_LATENCY_COMP,
-  PREDICTION_RATE_MAX,
-  PREDICTION_RATE_MIN,
   RECORD_COMPRESSIONS,
   coerceRecordCompression,
   DEFAULT_PROFILER_HOVER_CARD_MODE,
@@ -37,16 +33,11 @@ describe("config-schema ↔ @lib/config defaults", () => {
   });
 
   it("builds the renderer defaults from the schema constants (no drift)", () => {
-    expect(APP_CONFIG_DEFAULTS.prediction_rate_hz).toBe(DEFAULT_PREDICTION_RATE_HZ);
-    expect(APP_CONFIG_DEFAULTS.serial_latency_comp).toBe(DEFAULT_SERIAL_LATENCY_COMP);
     expect(APP_CONFIG_DEFAULTS.record_compression).toBe(DEFAULT_RECORD_COMPRESSION);
     expect(APP_CONFIG_DEFAULTS.profiler_hover_card).toBe(DEFAULT_PROFILER_HOVER_CARD_MODE);
   });
 
-  it("pins the prediction-rate window and record-compression union", () => {
-    expect(PREDICTION_RATE_MIN).toBe(60);
-    expect(PREDICTION_RATE_MAX).toBe(1000);
-    expect(DEFAULT_PREDICTION_RATE_HZ).toBe(600);
+  it("pins the record-compression union", () => {
     expect(RECORD_COMPRESSIONS).toEqual(["none", "zlib"]);
     expect(DEFAULT_RECORD_COMPRESSION).toBe("none");
   });

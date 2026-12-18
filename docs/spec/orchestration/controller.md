@@ -39,9 +39,16 @@ Commands: `connect`, `disconnect`, `enable`, `disable`, `setBias`. Connect waits
 for the hardware-clear gate and is serialized with disconnect.
 
 Telemetry: `connected`, `pending`, `enabled`, `disarm`, `safeMode`, `firmware`,
-`bias`, `grant`, and every 500 ms `serialRate`, `serialPressure` and `motion`
-(`MotionStat`: loop workload, clock fit, per-lane queue, held and late counts,
-lane owners, calibration ID). `enable` / `disable` are the operator's switch on
+`bias`, `grant`, `differentialVolts` (`Protocol.Limits.DIFFERENTIAL_VOLTS`, the
+± envelope of voltage views, published at session start), and every 500 ms
+`serialRate`, `serialPressure` and `motion` (`MotionStat`: clock fit, per-lane
+queue, replans, underruns, late-splice retries, planner fault count and the last
+fault's name, planning time and lead, lane owners, calibration ID, and the
+controller maxima since the previous sample: loop gap, tick jitter, late write,
+guard envelope peak per lane (1 at the envelope), tick busy and playback time;
+the tick maxima fold every controller state since the sample, null before
+one). The calibration-store telemetry and commands are in
+[calibration-store](./calibration-store.md#session). `enable` / `disable` are the operator's switch on
 the [actuation arbiter](#actuation-arbiter).
 
 Teardown order on disconnect or unplug: unbind the motion node (DISABLE, then

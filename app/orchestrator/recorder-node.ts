@@ -57,7 +57,12 @@ import {
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_QUEUED_FRAMES,
   EXPOSURE_TOPIC,
+  CALIBRATION_TOPIC,
+  TARGETS_TOPIC,
+  type RecordedRoster,
 } from "./recorder/schema.js";
+import { IDENTITY_CALIBRATION_ID, recordedCalibration } from "@lib/motion-calibration";
+import type { Calibration } from "core/Motion";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -437,8 +442,12 @@ export interface RecorderExposureOptions {
   streams?: Partial<Record<Lane, string>>;
   /** The target an exposure belongs to. Default: its visit ID. */
   targetOf?(record: ExposureRecord): string | null;
-  /** Default: the motion node. */
-  source?: { onExposure(cb: (record: ExposureRecord) => void): () => void };
+  /** Default: the motion node. `calibrationById` resolves the calibration an
+   *  exposure names, for the `motion/calibrations` channel. */
+  source?: {
+    onExposure(cb: (record: ExposureRecord) => void): () => void;
+    calibrationById?(id: string): Calibration | null;
+  };
 }
 
 /** Each eye's raw frame stream by name prefix. */
@@ -472,6 +481,9 @@ export interface RecorderNodeHandle {
   /** Retire a data channel: the channel STAYS in the container; later
    *  `postData` for it is dropped. No pipe to release (data is pushed). */
   removeDataStream(name: string): void;
+  /** Write the full target roster after a change to `motion/targets`. Dropped
+   *  once the container is finalizing. */
+  postRoster(roster: RecordedRoster): void;
   /** Finalize the container (drain: detach every tap, drain the queue
    *  snapshot, write the mcap summary/index, close), disconnect pipes, and
    *  retire the graph node. Resolves with the finalize stats. */
@@ -679,8 +691,32 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   let exposuresClosed = false;
   native.addDataStream(handle, EXPOSURE_TOPIC);
   const exposureSource = options.exposures?.source ?? motionNode();
+  const calibrationsWritten = new Set<string>();
+  let calibrationChannel = false;
+  let rosterChannel = false;
+  const writeCalibration = (calibrationId: string): void => {
+    if (calibrationId === IDENTITY_CALIBRATION_ID || calibrationsWritten.has(calibrationId)) return;
+    calibrationsWritten.add(calibrationId);
+    const calibration = exposureSource.calibrationById?.(calibrationId);
+    if (!calibration) {
+      report(id, `Calibration ${calibrationId} of the exposure records is unknown`, "warning");
+      return;
+    }
+    const recorded = recordedCalibration(calibration);
+    if (!recorded) {
+      report(id, `Calibration ${calibrationId} lacks the homographies recordings need`, "warning");
+      return;
+    }
+    if (!recorded.left && !recorded.right) return;
+    if (!calibrationChannel) {
+      calibrationChannel = true;
+      native.addDataStream(handle, CALIBRATION_TOPIC);
+    }
+    native.postData(handle, CALIBRATION_TOPIC, JSON.stringify(recorded));
+  };
   let stopExposures: (() => void) | null = exposureSource.onExposure(record => {
     try {
+      if (record.calibrationId) writeCalibration(record.calibrationId);
       join.addRecord(record, hostNowNs());
     } catch (error) {
       report(id, `Exposure record dropped: ${String(error)}`, "warning");
@@ -785,6 +821,14 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     removeDataStream(name: string): void {
       if (!dataStreams.delete(name)) return;
       native.removeDataStream(handle, name);
+    },
+    postRoster(roster: RecordedRoster): void {
+      if (finalizing || stopped) return;
+      if (!rosterChannel) {
+        rosterChannel = true;
+        native.addDataStream(handle, TARGETS_TOPIC);
+      }
+      native.postData(handle, TARGETS_TOPIC, JSON.stringify(roster));
     },
     async stop(): Promise<FinalizeStats> {
       if (stopped) return { messageCount: "0", chunkCount: 0, bytes: 0 };

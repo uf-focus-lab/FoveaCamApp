@@ -256,8 +256,25 @@ export type MotionStat = {
   planningMaxUs: number;
   leadUs: number;
   calibrationId: string;
-  /** Controller loop maxima since the previous sample. */
-  controller: { maxLoopGapUs: number; tickJitterUs: number; maxLateWriteUs: number };
+  /** Late splices the stream retried with a raised lead. */
+  lateRetries: number;
+  /** Faults the planner reported, and the last one's name (a PlannerFault
+   *  for a plan fault, else the fault kind). */
+  plannerFaults: number;
+  lastPlannerFault: string | null;
+  /** Controller loop maxima since the previous sample. `envelopePeak` is the
+   *  peak modelled guard envelope use per lane [L, R], 1 at the envelope (0 in
+   *  the baseline profile); tick busy is interrupt entry to exit, playback
+   *  entry to the end of the DAC write and guard step; null before the first
+   *  controller state. */
+  controller: {
+    maxLoopGapUs: number;
+    tickJitterUs: number;
+    maxLateWriteUs: number;
+    envelopePeak: [number, number];
+    maxTickBusyUs: number | null;
+    maxTickPlaybackUs: number | null;
+  };
 };
 
 /** A subject of controller calibration: a camera role or the whole rig. */
@@ -341,6 +358,9 @@ export const controller = defineContract({
     firmware: "" as string,
     /** Bias in volts. */
     bias: 0,
+    /** Largest differential drive voltage per axis (volts, ±); the envelope of
+     *  every voltage view. Null until the session publishes it. */
+    differentialVolts: null as number | null,
     grant: { profile: "baseline", grant: "notRequested" } as ControllerGrant,
     serialRate: {
       txBytesPerSec: 0,

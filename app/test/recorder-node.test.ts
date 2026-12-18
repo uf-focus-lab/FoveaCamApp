@@ -34,7 +34,8 @@ import {
   exposureStreams,
 } from "@orchestrator/recorder-node";
 import type { ExposureRecord } from "core/Motion";
-import { EXPOSURE_TOPIC } from "@orchestrator/recorder/schema";
+import { CALIBRATION_TOPIC, EXPOSURE_TOPIC, TARGETS_TOPIC } from "@orchestrator/recorder/schema";
+import { identityCalibration, motionCalibration } from "@lib/motion-calibration";
 import { exposureRecord } from "./helpers/fake-device";
 
 describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
@@ -871,6 +872,79 @@ describe("createRecorderNode exposure records", () => {
       [1, "left", 4, "50100007"],
       [2, "left", -1, "89990000"],
     ]);
+  });
+
+  const TERMS10 = ["x^{3}", "x^{2} * y", "x * y^{2}", "y^{3}", "x^{2}", "x * y", "y^{2}", "x", "y", ""];
+  const cubic = (s: number) => ({
+    expansions: TERMS10,
+    parameters: { x: TERMS10.map((_, i) => (i === 7 ? s : 0)), y: TERMS10.map((_, i) => (i === 8 ? s : 0)) },
+    predict: (p: { x: number; y: number }) => ({ x: p.x * s, y: p.y * s }),
+  });
+  const a2h = { expansions: ["x", ""], parameters: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [String(i), [0, i]])) };
+  const calibrated = motionCalibration({
+    id: "cal-1",
+    steering: { L: { A2V: cubic(100), V2A: cubic(0.01) }, R: { A2V: cubic(50), V2A: cubic(0.02) } },
+    drift: { L: { x: 0.5, y: -0.5 } },
+    baselineMm: 120,
+    homographies: { L: a2h, R: a2h },
+  });
+
+  function calibrationRecorder(calibrations: ReturnType<typeof motionCalibration>[]) {
+    const { native, state } = fakeNative();
+    const exposures = {
+      ...source(),
+      calibrationById: (id: string) => calibrations.find(c => c.id === id) ?? null,
+    };
+    const node = createRecorderNode({
+      id: "recorder/calibrations", path: "/tmp/rec-calibrations",
+      streams: { "left-raw": { pipeId: "pipe/L" } },
+      connect: fakeConn([]), timestamp: "t", native,
+      exposures: { source: exposures },
+    });
+    const posted = () => state.of("postData").map(c => ({ topic: c.args[1], doc: JSON.parse(c.args[2] as string) }));
+    return { node, state, exposures, posted };
+  }
+
+  it("writes each calibration once, before the first exposure that names it", async () => {
+    const { node, state, exposures, posted } = calibrationRecorder([calibrated]);
+    exposures.emit(exposureRecord({ id: 1, calibrationId: "cal-1" }));
+    exposures.emit(exposureRecord({ id: 2, calibrationId: "cal-1" }));
+    const stopping = node.stop();
+    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+    await stopping;
+    expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC, CALIBRATION_TOPIC]);
+    const docs = posted();
+    expect(docs[0]!.topic).toBe(CALIBRATION_TOPIC);
+    expect(docs.filter(d => d.topic === CALIBRATION_TOPIC)).toHaveLength(1);
+    expect(docs.filter(d => d.topic === EXPOSURE_TOPIC).length).toBeGreaterThan(0);
+    expect(docs[0]!.doc).toEqual({
+      id: "cal-1",
+      left: { v2a: { x: cubic(0.01).parameters.x, y: cubic(0.01).parameters.y }, drift: { x: 0.5, y: -0.5 }, a2h },
+      right: { v2a: { x: cubic(0.02).parameters.x, y: cubic(0.02).parameters.y }, drift: { x: 0, y: 0 }, a2h },
+    });
+  });
+
+  it("writes no calibration for raw volts or an unknown ID", async () => {
+    const { node, state, exposures, posted } = calibrationRecorder([identityCalibration(1200)]);
+    exposures.emit(exposureRecord({ id: 1, calibrationId: "identity" }));
+    exposures.emit(exposureRecord({ id: 2, calibrationId: "missing" }));
+    const stopping = node.stop();
+    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+    await stopping;
+    expect(posted().filter(d => d.topic === CALIBRATION_TOPIC)).toHaveLength(0);
+    expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC]);
+  });
+
+  it("writes roster snapshots until the container finalizes", async () => {
+    const { node, state, posted } = calibrationRecorder([]);
+    node.postRoster({ targets: [{ id: "t1", label: "A" }] });
+    node.postRoster({ targets: [{ id: "t1", label: "A", enabled: false }, { id: "t2", eyes: "L" }] });
+    const stopping = node.stop();
+    node.postRoster({ targets: [] });
+    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+    await stopping;
+    expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC, TARGETS_TOPIC]);
+    expect(posted().filter(d => d.topic === TARGETS_TOPIC).map(d => d.doc.targets.length)).toEqual([1, 2]);
   });
 
   it("finds each eye's stream by name and keeps its notices on", () => {

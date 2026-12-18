@@ -20,6 +20,7 @@ import { localRecordIds, openRoleSerials, storeHubHostCopy } from "../controller
 import { cameraSerialNumber } from "@lib/controller-calibration";
 import type { CameraRole } from "@lib/calibration-codec";
 import type { MotionProbe } from "core/Motion";
+import { Protocol, type ControllerState } from "core/Controller";
 
 const ZERO_RATE = {
   txBytesPerSec: 0,
@@ -34,6 +35,7 @@ export function motionStat(
   probe: MotionProbe,
   owners: Record<"L" | "R", string | null>,
   calibrationId: string,
+  extra: { lastPlannerFault?: string | null; tick?: TickMaxima | null } = {},
 ): MotionStat {
   const lane = (i: 0 | 1, eye: "L" | "R") => {
     const l = probe.lanes[i];
@@ -52,12 +54,36 @@ export function motionStat(
     planningMaxUs: probe.planning.maxUs,
     leadUs: probe.planning.leadUs,
     calibrationId,
+    lateRetries: probe.lateRetries,
+    plannerFaults: probe.faults,
+    lastPlannerFault: extra.lastPlannerFault ?? null,
     controller: {
       maxLoopGapUs: probe.controller.maxLoopGapUs,
       tickJitterUs: probe.controller.tickJitterUs,
       maxLateWriteUs: probe.controller.maxLateWriteUs,
+      envelopePeak: [probe.controller.envelopePeak[0] / 1000, probe.controller.envelopePeak[1] / 1000],
+      maxTickBusyUs: extra.tick?.maxTickBusyUs ?? null,
+      maxTickPlaybackUs: extra.tick?.maxTickPlaybackUs ?? null,
     },
   };
+}
+
+export type TickMaxima = { maxTickBusyUs: number; maxTickPlaybackUs: number };
+
+/** Tick maxima over the controller states since the last `take`. */
+export class TickMaximaFold {
+  private value: TickMaxima | null = null;
+  add(state: Pick<ControllerState, "maxTickBusyUs" | "maxTickPlaybackUs">): void {
+    this.value = {
+      maxTickBusyUs: Math.max(this.value?.maxTickBusyUs ?? 0, state.maxTickBusyUs),
+      maxTickPlaybackUs: Math.max(this.value?.maxTickPlaybackUs ?? 0, state.maxTickPlaybackUs),
+    };
+  }
+  take(): TickMaxima | null {
+    const out = this.value;
+    this.value = null;
+    return out;
+  }
 }
 
 /** The motion thread's controller clock model as a profiler clock row. */
@@ -140,6 +166,7 @@ export function controllerSession(
 ): ServerSession<typeof controller> {
   return defineSession("controller", controller, (s) => {
     const ctrl = () => activeController();
+    s.telemetry({ differentialVolts: Protocol.Limits.DIFFERENTIAL_VOLTS });
     let store: ControllerStore | null = null;
     let local: Set<string> = new Set();
 
@@ -183,6 +210,7 @@ export function controllerSession(
         firmware: c?.firmware ? `${c.firmware.major}.${c.firmware.minor}.${c.firmware.patch}` : "",
         bias: c?.bias ?? 0,
         grant: c?.grant ?? { profile: "baseline", grant: "notRequested" },
+        differentialVolts: Protocol.Limits.DIFFERENTIAL_VOLTS,
       };
     }
 
@@ -191,17 +219,23 @@ export function controllerSession(
     }
 
     let probeTimer: ReturnType<typeof setInterval> | null = null;
+    const ticks = new TickMaximaFold();
+    let stopTicks: (() => void) | null = null;
     let prevStats: { txBytes: number; rxBytes: number; txPackets: number; rxPackets: number } | null = null;
 
     function stopProbe(): void {
       if (probeTimer) clearInterval(probeTimer);
       probeTimer = null;
+      stopTicks?.();
+      stopTicks = null;
+      ticks.take();
       prevStats = null;
       s.telemetry({ serialRate: ZERO_RATE, motion: null });
     }
 
     function startProbe(): void {
       stopProbe();
+      stopTicks = ctrl()?.onState(state => ticks.add(state)) ?? null;
       const dtSec = PROBE_INTERVAL_MS / 1000;
       probeTimer = setInterval(() => {
         const c = ctrl();
@@ -227,7 +261,12 @@ export function controllerSession(
             txSoftFail: cur.txSoftFail,
             ackRttMs: cur.ackRttMs,
           },
-          motion: probe ? motionStat(probe, node().owners(), node().calibrationId) : null,
+          motion: probe
+            ? motionStat(probe, node().owners(), node().calibrationId, {
+                lastPlannerFault: node().lastPlannerFault,
+                tick: ticks.take(),
+              })
+            : null,
           ...status(),
         });
       }, PROBE_INTERVAL_MS);

@@ -159,9 +159,24 @@ and subscribes to the motion node's exposure records for its lifetime.
   the caller names them; their frame notices stay on regardless of the extras
   list.
 - Session metadata carries `formatVersion` (`RECORDING_FORMAT_VERSION`, now
-  `"4"`) and `bindingRevision` / `bindingReassigned` (JSON; `null` until the
-  controller binding is known).
+  `"4"`) and `bindingRevision` / `bindingReassigned` (JSON; the connected
+  controller's binding by default, `null` when none is known).
 - Frames keep their original sensor bytes; exposure records only add messages.
+
+### Calibration and roster channels {#calibration-roster}
+
+- `motion/calibrations` carries one `RecordedCalibration` per calibration ID,
+  written when the first exposure record naming it arrives, so it precedes
+  every exposure that uses it. The calibration comes from the exposure source
+  (`calibrationById`; the motion node keeps the last 16 it applied). Each eye
+  records its V2A cubic, drift and angle → homography regression; the
+  homographies ride on the calibration `motionCalibration` built.
+- Raw volts (`identity`) write nothing. An unknown ID, or a cubic eye without a
+  homography, writes nothing and reports a warning once.
+- `motion/targets` carries one `RecordedRoster` per `postRoster` call: the full
+  roster after a change. Calls after stop are dropped.
+- Both channels open with their first message; a recording without one has no
+  such channel.
 
 ### Counter invariants
 

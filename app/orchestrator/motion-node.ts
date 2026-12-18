@@ -23,6 +23,7 @@ import type {
   ScanProgram,
   Target,
   Track,
+  TrackSource,
   Visit,
 } from "core/Motion";
 import type { Controller } from "./controller.js";
@@ -33,13 +34,15 @@ import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import { registerGraphWiring, type GraphWiring, type WiredNode } from "./graph-topology.js";
 import { registerNativeProbe } from "./native-probes.js";
 import { report } from "./diagnostics.js";
-import { hostNowNs } from "./time-align.js";
 import { identityCalibration } from "@lib/motion-calibration";
 
 export type Lane = "L" | "R";
 const LANES: readonly Lane[] = ["L", "R"];
 
 const IDENTITY_CALIBRATION: Calibration = identityCalibration();
+/** Exposure records name calibrations that may already have been replaced;
+ *  the node keeps the latest few for recordings. */
+const APPLIED_CALIBRATIONS = 16;
 
 /** A refusal that never reached the planner: no controller, or the drivers may
  *  not be energized. */
@@ -51,11 +54,9 @@ export type ActuationRefusal = {
 
 export type LeaseFault = MotionFault | ActuationRefusal;
 
-/** A native brick feeding one track into the motion thread without JS. The
- *  returned function detaches it. */
-export interface NativeTrackSource {
-  linkTrack(motion: Motion, trackId: number): () => void;
-}
+/** A native brick feeding one track into the motion thread without JS: its
+ *  `motion_out` port, or the port itself. */
+export type NativeTrackSource = TrackSource;
 
 /** How the node opens the native stream (core/Motion `open`), injectable. */
 export type MotionOpener = (controller: Controller, options?: Options) => Motion;
@@ -84,15 +85,19 @@ export interface MotionLease {
   /** Throws with a PlannerFault `code` when refused from rest. */
   scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): void;
   visits(list: Visit[], options?: { repeat?: boolean }): void;
-  /** Returns the request ID carried by its exposure record. */
+  /** One-off or repeating; returns the request ID carried by its exposure records. */
   expose(request: ExposeRequest): number;
+  /** Stops one of the lease's requests; triggers not yet on the controller are dropped. */
+  cancelExposure(requestId: number): void;
   /** Returns the update ID carried by exposure records. */
   setTrack(id: number, track: Track): number;
   dropTrack(id: number): void;
   /** Lets a native brick feed track `id`; re-linked on every reconnect. */
   attachTrackSource(id: number, source: NativeTrackSource): () => void;
-  /** Brings the lease's eyes to rest; the other owner's eye keeps moving. */
-  halt(): void;
+  /** Brakes the lease's eyes (default all of them) to rest; the other owner's eye keeps moving. */
+  halt(eye?: Eye): void;
+  /** Stops the eyes on their current pose as a planned stop; exposures go on. */
+  hold(eye: Eye): void;
   /** Commanded and modelled mirror pose at a host time. */
   poseAt(hostNs: bigint | number): Pose | null;
   /** Records touching the lease's eyes or its own requests. */
@@ -126,6 +131,10 @@ export class MotionNode {
   private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
   private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
   private calibration: Calibration = IDENTITY_CALIBRATION;
+  private readonly applied = new Map<string, Calibration>();
+  /** The last planner fault: its PlannerFault name for a plan fault, else its
+   *  kind; null since the controller connected. */
+  lastPlannerFault: string | null = null;
   private unsubscribeGrant: (() => void) | null = null;
   private probeCache: { at: number; probe: MotionProbe } | null = null;
   private readonly open: MotionOpener;
@@ -157,11 +166,15 @@ export class MotionNode {
   bindController(c: Controller): void {
     this.closeMotion();
     this.controller = c;
+    this.lastPlannerFault = null;
     this.arbiter.bind(c);
     const motion = this.open(c, this.options);
     this.motion = motion;
     motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
-    motion.onFault(fault => this.faultListeners.forEach(cb => cb(fault)));
+    motion.onFault(fault => {
+      if (fault.source === "planner") this.lastPlannerFault = fault.detail || fault.kind;
+      this.faultListeners.forEach(cb => cb(fault));
+    });
     motion.setProfile(c.grant.profile === "lifted" ? "lifted" : "baseline");
     motion.setCalibration(this.calibration);
     this.unsubscribeGrant = c.onGrant(grant =>
@@ -298,6 +311,11 @@ export class MotionNode {
     return this.calibration.id ?? "";
   }
 
+  /** A calibration the node applied in this process, by ID. */
+  calibrationById(id: string): Calibration | null {
+    return this.applied.get(id) ?? null;
+  }
+
   // --- lease internals -------------------------------------------------------------
 
   /** @internal */
@@ -317,19 +335,33 @@ export class MotionNode {
       throw new Error("Calibration needs both eyes");
     this.motion?.setCalibration(calibration);
     this.calibration = calibration;
+    this.remember(calibration);
   }
 
-  /** @internal Stops the lease's eyes without touching the other owner's. */
-  rest(lease: MotionLeaseImpl): void {
+  private remember(calibration: Calibration): void {
+    const id = calibration.id ?? "";
+    this.applied.delete(id);
+    this.applied.set(id, calibration);
+    while (this.applied.size > APPLIED_CALIBRATIONS) this.applied.delete(this.applied.keys().next().value!);
+  }
+
+  /** @internal Brakes `eyes` of the lease, both lanes at once when no other
+   *  owner drives. */
+  rest(lease: MotionLeaseImpl, eyes: readonly Lane[] = lease.eyes): void {
+    const motion = this.motion;
+    if (!motion) return;
+    const shared = LANES.some(eye => this.eyeOwner[eye] && this.eyeOwner[eye] !== lease);
+    if (!shared && eyes.length === LANES.length) return motion.halt();
+    for (const eye of eyes) motion.halt(eye);
+  }
+
+  /** @internal Holds the released eyes still while another owner drives. */
+  park(lease: MotionLeaseImpl): void {
     const motion = this.motion;
     if (!motion) return;
     const shared = LANES.some(eye => this.eyeOwner[eye] && this.eyeOwner[eye] !== lease);
     if (!shared) return motion.halt();
-    const pose = motion.poseAt(hostNowNs());
-    for (const eye of lease.eyes) {
-      const held = eye === "L" ? pose?.left : pose?.right;
-      if (held) motion.follow(eye, { volts: held.volts });
-    }
+    for (const eye of lease.eyes) motion.hold(eye);
   }
 
   /** @internal */
@@ -488,13 +520,18 @@ class MotionLeaseImpl implements MotionLease {
     this.node.releaseTrack(this, id);
   }
 
+  cancelExposure(requestId: number): void {
+    if (!this.requests.has(requestId)) return;
+    this.node.liveMotion?.cancelExposure(requestId);
+  }
+
   attachTrackSource(id: number, source: NativeTrackSource): () => void {
     if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
     this.node.claimTrack(this, id);
     this.tracks.add(id);
     this.unlinkSource(id);
     const motion = this.node.liveMotion;
-    this.sources.set(id, { source, unlink: motion ? source.linkTrack(motion, id) : null });
+    this.sources.set(id, { source, unlink: motion ? motion.linkTrack(id, source) : null });
     return () => {
       if (this.sources.get(id)?.source !== source) return;
       this.unlinkSource(id);
@@ -518,7 +555,7 @@ class MotionLeaseImpl implements MotionLease {
   linkSources(motion: Motion): void {
     for (const [id, entry] of this.sources) {
       if (entry.unlink) continue;
-      entry.unlink = entry.source.linkTrack(motion, id);
+      entry.unlink = motion.linkTrack(id, entry.source);
     }
   }
 
@@ -527,9 +564,17 @@ class MotionLeaseImpl implements MotionLease {
     for (const id of this.sources.keys()) this.unlinkSource(id);
   }
 
-  halt(): void {
+  halt(eye?: Eye): void {
     if (this.released) return;
-    this.node.rest(this);
+    const eyes = eye === undefined ? this.eyes : eyesOf(eye);
+    this.own(eyes);
+    this.node.rest(this, eyes);
+  }
+
+  hold(eye: Eye): void {
+    const motion = this.live();
+    this.own(eyesOf(eye));
+    motion.hold(eye);
   }
 
   poseAt(hostNs: bigint | number): Pose | null {
@@ -549,7 +594,7 @@ class MotionLeaseImpl implements MotionLease {
   async release(): Promise<void> {
     if (this.released) return;
     for (const id of [...this.tracks]) this.dropTrack(id);
-    this.node.rest(this);
+    this.node.park(this);
     this.released = true;
     this.unsubscribe.forEach(unsubscribe => unsubscribe());
     this.exposureListeners.clear();

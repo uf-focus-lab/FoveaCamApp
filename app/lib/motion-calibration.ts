@@ -6,6 +6,7 @@
 import type { Bounded, Calibration, EyeModel, MirrorRecord } from "core/Motion";
 import type { MirrorAxisModel, MirrorDynamicsProfile } from "./mirror-dynamics.js";
 import type { Pos } from "./eyes.js";
+import type { RecordedCalibration, RecordedRegression } from "../../docs/schema/fovea.js";
 
 /** A fitted regression as `core/Regression` exposes it. */
 export type FittedMap = {
@@ -109,6 +110,34 @@ export interface MotionCalibrationInputs {
   mirrorRecords?: [MirrorRecord, MirrorRecord] | null;
   /** The rig's measured lag, used only with the ideal plant. */
   lagUs?: number;
+  /** Each eye's angle → fovea-to-wide homography, for recordings. */
+  homographies?: { L: RecordedRegression; R: RecordedRegression };
+}
+
+const homographiesOf = new WeakMap<Calibration, { L: RecordedRegression; R: RecordedRegression }>();
+
+function regression(map: { expansions: readonly string[]; parameters: Record<string, readonly number[]> }): RecordedRegression {
+  return {
+    expansions: [...map.expansions],
+    parameters: Object.fromEntries(Object.entries(map.parameters).map(([k, v]) => [k, [...v]])),
+  };
+}
+
+/** The calibration as recordings carry it; null when an eye runs a cubic model
+ *  without a known homography. Identity eyes record as null. */
+export function recordedCalibration(calibration: Calibration): RecordedCalibration | null {
+  const homographies = homographiesOf.get(calibration);
+  const eye = (i: 0 | 1, side: "L" | "R") => {
+    const model = calibration.eyeModels?.[i];
+    if (!model || model === "identity") return null;
+    const a2h = homographies?.[side];
+    if (!a2h) return undefined;
+    return { v2a: { x: [...model.v2a.x], y: [...model.v2a.y] }, drift: { x: model.drift?.x ?? 0, y: model.drift?.y ?? 0 }, a2h };
+  };
+  const left = eye(0, "L");
+  const right = eye(1, "R");
+  if (left === undefined || right === undefined) return null;
+  return { id: calibration.id ?? "", left, right };
 }
 
 export function motionCalibration(inputs: MotionCalibrationInputs): Calibration {
@@ -127,13 +156,17 @@ export function motionCalibration(inputs: MotionCalibrationInputs): Calibration 
       ],
     };
   else if (inputs.lagUs !== undefined) calibration.lagUs = inputs.lagUs;
+  if (inputs.homographies)
+    homographiesOf.set(calibration, { L: regression(inputs.homographies.L), R: regression(inputs.homographies.R) });
   return calibration;
 }
+
+export const IDENTITY_CALIBRATION_ID = "identity";
 
 /** Raw volts on both eyes, for apps that run before a steering fit exists. */
 export function identityCalibration(lagUs?: number): Calibration {
   return {
-    id: "identity",
+    id: IDENTITY_CALIBRATION_ID,
     eyeModels: ["identity", "identity"],
     ...(lagUs !== undefined ? { lagUs } : {}),
   };

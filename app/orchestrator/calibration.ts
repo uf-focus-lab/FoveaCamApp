@@ -52,6 +52,7 @@ import { cameraConfigPath } from "./camera.js";
 import { read, list, subscribe, subscribeDirectory } from "./store-hub.js";
 import { report, timeSpan } from "./diagnostics.js";
 import { storedCalibrationFor, type StoredConversions } from "./controller-calibration.js";
+import type { RecordedRegression } from "./recorder/schema.js";
 import { matchTriple, retryUntil, type CameraLease } from "./registry.js";
 import type { ServerSession } from "./runtime.js";
 import type { Contract } from "@lib/orchestrator/protocol";
@@ -475,12 +476,18 @@ export async function loadMotionCalibration(
     baselineMm: resolveBaseline(triple.baselineMm),
     mirror: watch.decision.mode === "qualified" ? watch.decision.profile : null,
     mirrorRecords: stored?.mirror ?? null,
+    homographies: { L: homography(LE.A2H), R: homography(RE.A2H) },
     lagUs: baselineMirrorLagUs(controller.serialNumber, {
       L: triple.leases.L.camera.serial,
       R: triple.leases.R.camera.serial,
     }),
   });
   return { calibration, dispose: watch.dispose };
+}
+
+function homography(map: unknown): RecordedRegression {
+  const { expansions, parameters } = map as RecordedRegression;
+  return { expansions, parameters };
 }
 
 /** Raw volts with the rig's measured lag, for apps that run before a steering

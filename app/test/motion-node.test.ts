@@ -153,8 +153,38 @@ describe("MotionNode ownership", () => {
     });
     await left.release();
     expect(motion().halt).not.toHaveBeenCalled();
-    expect(motion().follow).toHaveBeenCalledWith("L", { volts: { x: 3, y: 4 } });
-    expect(motion().follow).not.toHaveBeenCalledWith("R", expect.anything());
+    expect(motion().hold).toHaveBeenCalledWith("L");
+    expect(motion().hold).not.toHaveBeenCalledWith("R");
+  });
+
+  it("halts one eye on its own lane and holds on request", () => {
+    const both = node.acquire("a");
+    both.halt("R");
+    expect(motion().halt).toHaveBeenCalledWith("R");
+    both.halt();
+    expect(motion().halt).toHaveBeenLastCalledWith();
+    both.hold("L");
+    expect(motion().hold).toHaveBeenCalledWith("L");
+  });
+
+  it("halts only its own lane while another owner drives", () => {
+    const left = node.acquire("a", { eyes: "L" });
+    node.acquire("b", { eyes: "R" });
+    left.halt();
+    expect(motion().halt).toHaveBeenCalledWith("L");
+    expect(motion().halt).not.toHaveBeenCalledWith("R");
+    expect(() => left.halt("R")).toThrow(/does not hold the R/);
+    expect(() => left.hold("R")).toThrow(/does not hold the R/);
+  });
+
+  it("cancels only its own exposure requests", () => {
+    const left = node.acquire("a", { eyes: "L" });
+    const right = node.acquire("b", { eyes: "R" });
+    const mine = left.expose({ cameras: ["L"], pulseUs: 1000, rateHz: 100 });
+    right.cancelExposure(mine);
+    expect(motion().cancelExposure).not.toHaveBeenCalled();
+    left.cancelExposure(mine);
+    expect(motion().cancelExposure).toHaveBeenCalledWith(mine);
   });
 
   it("refuses every command after release", async () => {
@@ -186,21 +216,19 @@ describe("MotionNode tracks", () => {
 
   it("links a native track source, relinks it on reconnect and unlinks it on release", async () => {
     const lease = node.acquire("app");
-    const unlinks: string[] = [];
-    const source: NativeTrackSource = {
-      linkTrack: vi.fn((m: Motion, id: number) => {
-        const tag = `${motions.indexOf(m as never)}:${id}`;
-        return () => unlinks.push(tag);
-      }),
-    };
+    const source = { motion_out: {} } as unknown as NativeTrackSource;
     lease.attachTrackSource(3, source);
-    expect(source.linkTrack).toHaveBeenCalledTimes(1);
+    const first = motion();
+    expect(first.linkTrack).toHaveBeenCalledExactlyOnceWith(3, source);
+    const firstUnlink = first.linkTrack.mock.results[0]!.value;
     await node.unbindController();
-    expect(unlinks).toEqual(["0:3"]);
+    expect(firstUnlink).toHaveBeenCalledOnce();
     node.bindController(makeFakeDevice() as never);
-    expect(source.linkTrack).toHaveBeenCalledTimes(2);
+    expect(motion().linkTrack).toHaveBeenCalledExactlyOnceWith(3, source);
+    const secondUnlink = motion().linkTrack.mock.results[0]!.value;
     await lease.release();
-    expect(unlinks).toEqual(["0:3", "1:3"]);
+    expect(secondUnlink).toHaveBeenCalledOnce();
+    expect(firstUnlink).toHaveBeenCalledOnce();
     expect(motion().dropTrack).toHaveBeenCalledWith(3);
   });
 });
@@ -347,6 +375,23 @@ describe("MotionNode refusals and records", () => {
     motion().emitFault(plannerFault({ lane: null, kind: "hostStale" }));
     expect(seenL.map(f => f.kind)).toEqual(["hostStale"]);
     expect(seenR.map(f => f.kind)).toEqual(["plan", "hostStale"]);
+  });
+
+  it("remembers the last planner fault by its PlannerFault name or kind", () => {
+    expect(node.lastPlannerFault).toBeNull();
+    motion().emitFault(plannerFault({ lane: "R", detail: "Slew" }));
+    expect(node.lastPlannerFault).toBe("Slew");
+    motion().emitFault(plannerFault({ lane: null, kind: "hostStale", detail: "" }));
+    expect(node.lastPlannerFault).toBe("hostStale");
+  });
+
+  it("keeps the calibrations it applied by ID", () => {
+    const lease = node.acquire("a");
+    lease.setCalibration(STEERED);
+    lease.setCalibration({ ...STEERED, id: "next" });
+    expect(node.calibrationById("steered")).toBe(STEERED);
+    expect(node.calibrationById("next")?.id).toBe("next");
+    expect(node.calibrationById("other")).toBeNull();
   });
 
   it("routes exposure records to the leases they touch and to every node listener", () => {
