@@ -256,6 +256,7 @@ void attachInterrupt(unsigned pin, void (*isr)(), int mode) {
 
 int Sim::serialFd = -1;
 uint32_t Sim::serialByteNs = 0;
+bool Sim::serialRxOpen = true;
 
 HostSerial Serial;
 
@@ -265,6 +266,8 @@ int HostSerial::available() {
   if (rxHead < rxLen)
     return static_cast<int>(rxLen - rxHead);
   rxHead = rxLen = 0;
+  if (!Sim::serialRxOpen)
+    return 0;
   const ssize_t n = ::read(Sim::serialFd, rxBuf, sizeof(rxBuf));
   if (n > 0)
     rxLen = static_cast<size_t>(n);

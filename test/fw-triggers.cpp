@@ -167,6 +167,10 @@ void refusals() {
   CHECK(queue(id + 3, {{t + 2000, 100, 8}}) == Status::Malformed);
   CHECK(queue(id + 3, {{t + 2000, 0, uint8_t(CAM_L)}}) == Status::Malformed);
   CHECK(queue(id + 3, {{t + 900, 50, uint8_t(CAM_R)}}) == Status::Malformed);
+  // Open times strictly increase, after the kept queue and within a packet.
+  CHECK(queue(id + 3, {{t + 1000, 50, uint8_t(CAM_R)}}) == Status::Malformed);
+  CHECK(queue(id + 3, {{t + 3000, 50, uint8_t(CAM_R)},
+                       {t + 3000, 50, uint8_t(CAM_C)}}) == Status::Malformed);
   Packet::TriggersHeader head{0, id + 3};
   CHECK(status(await(send(Protocol::SET, Protocol::TRIGGERS, &head,
                           sizeof head))) == Status::Malformed);

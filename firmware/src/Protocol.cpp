@@ -98,9 +98,9 @@ HANDLE_SET(Segments) {
   if (auto failure = Motion::append(payload.head, payload.items, now))
     return refuse(seq, PROPERTY, failure);
   const auto lane = Motion::status(payload.head.lane);
-  acknowledge<Prototype>(seq, ::Packet::SegmentsAck{payload.head.lane, now,
-                                                    lane.playing_seq,
-                                                    lane.tail_seq, lane.free});
+  acknowledge<Prototype>(
+      seq, ::Packet::SegmentsAck{payload.head.lane, now, lane.playing_seq,
+                                 lane.tail_seq, lane.free, lane.x, lane.y});
 }
 
 HANDLE_SET(Triggers) {
@@ -118,8 +118,12 @@ template <> void Packet::Halt::Prototype::SET(const Protocol::Sequence &seq) {
   Capture::cancelQueued(Status::Cancelled);
   ::Packet::HaltAck ack{};
   ack.now = Global::now();
-  for (uint8_t lane = 0; lane < ::Packet::LANES; lane++)
-    ack.tail_seq[lane] = Motion::status(lane).tail_seq;
+  for (uint8_t lane = 0; lane < ::Packet::LANES; lane++) {
+    const auto status = Motion::status(lane);
+    ack.tail_seq[lane] = status.tail_seq;
+    ack.x[lane] = status.x;
+    ack.y[lane] = status.y;
+  }
   ack.tail_id = Capture::tail();
   acknowledge<Prototype>(seq, ack);
 }

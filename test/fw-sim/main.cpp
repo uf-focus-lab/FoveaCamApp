@@ -26,8 +26,10 @@
 //   read <cam>                                     emit `level <cam> <level>`
 //   quit                                           exit 0
 //
-// Options: --loop-us <n>  wall-clock sleep between bursts (default 50)
-//          --no-dac       omit the `dac` lines
+// Options: --loop-us <n>         wall-clock sleep between bursts (default 50)
+//          --rx-interval-us <n>  take host bytes from the pty at most once per
+//                                n wall-clock µs, like a USB polling interval
+//          --no-dac              omit the `dac` lines
 //
 // stdout: `pty <path>`, `pin <num> <level>` (enable rail and trigger lines),
 // `dac cs=<L|R|LR> <hex word>` (decoded MEMS bus words), `pwm ...` (filter
@@ -81,6 +83,7 @@ std::mt19937 rng(42);
 
 bool running = true;
 uint64_t loopUs = 50;
+uint64_t rxIntervalUs = 0;
 bool dacLines = true;
 
 int64_t jitter(uint32_t magnitude) {
@@ -210,10 +213,15 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--loop-us") == 0 && i + 1 < argc) {
       loopUs = std::strtoull(argv[++i], nullptr, 10);
+    } else if (std::strcmp(argv[i], "--rx-interval-us") == 0 && i + 1 < argc) {
+      rxIntervalUs = std::strtoull(argv[++i], nullptr, 10);
     } else if (std::strcmp(argv[i], "--no-dac") == 0) {
       dacLines = false;
     } else {
-      std::fprintf(stderr, "usage: %s [--loop-us <n>] [--no-dac]\n", argv[0]);
+      std::fprintf(stderr,
+                   "usage: %s [--loop-us <n>] [--rx-interval-us <n>] "
+                   "[--no-dac]\n",
+                   argv[0]);
       return 2;
     }
   }
@@ -246,15 +254,21 @@ int main(int argc, char **argv) {
   setup();
   for (unsigned i = 0; i < CAMS; i++) driveIdle(i);
 
+  uint64_t lastRx = 0;
   while (running) {
     pumpControl();
     const uint64_t wall =
         start + uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                              Clock::now() - epoch)
                              .count());
+    if (rxIntervalUs) Sim::serialRxOpen = wall - lastRx >= rxIntervalUs;
     for (unsigned n = 0; n < PASSES_PER_BURST && Sim::nowUs() < wall; n++) {
       loop();
       Sim::advanceNs(PASS_NS);
+      if (rxIntervalUs && Sim::serialRxOpen) {
+        Sim::serialRxOpen = false;
+        lastRx = wall;
+      }
     }
     if (loopUs > 0) std::this_thread::sleep_for(std::chrono::microseconds(loopUs));
   }

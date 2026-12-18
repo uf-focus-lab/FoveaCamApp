@@ -6,11 +6,14 @@
 //
 // SEGMENTS on the simulated firmware: arrival checks, playback against an
 // independent evaluator, replacement at every queue position, underrun while
-// moving and at rest, and HALT.
+// moving and at rest, HALT, and the reported tail pose after every brake.
 #include <cstdio>
+
+#include <Arduino.h>
 
 #include "fw-sim/bench.h"
 #include "fw-sim/path.h"
+#include "fw-sim/sim.h"
 
 using namespace Bench;
 using Packet::Segment;
@@ -29,6 +32,8 @@ Status append(uint8_t lane, uint32_t first, uint64_t start,
 }
 
 Packet::LaneStatus lane(uint8_t index) { return state().lanes[index]; }
+
+Dac::Point pose(const Packet::LaneStatus &s) { return {s.x, s.y}; }
 
 // `f` moved to start from where `lane` holds now.
 Path::Function fromHeld(Path::Function f, uint8_t index) {
@@ -74,12 +79,36 @@ void bounded(size_t from) {
   }
 }
 
+// The settled lane holds `expect` on the DAC and reports it as its tail pose;
+// a path appended from exactly there is accepted and plays without a step.
+void resumesFrom(uint8_t index, Dac::Point expect) {
+  const auto s = lane(index);
+  CHECK(s.flags == 0 && s.playing_seq == s.tail_seq);
+  CHECK(pose(s) == expect);
+  CHECK(output(index) == expect);
+  constexpr uint16_t T = 2000;
+  const size_t from = writes.size();
+  Path::Queue q;
+  q.p0 = {double(expect.x), double(expect.y)};
+  q.start = now() + 1000;
+  q.segments = Path::cut(fromHeld(Path::swing(1000, 4 * T), index), 0, 4, T);
+  const auto reply = segments(index, s.tail_seq, q.start, q.segments);
+  CHECK(status(reply) == Status::Ok);
+  const auto ack = as<Packet::SegmentsAck>(reply);
+  CHECK(ack.x == q.segments.back().p3x && ack.y == q.segments.back().p3y);
+  run(q.end() - now() + 300);
+  matches(q, index, from, 1.0);
+  bounded(from);
+  CHECK(output(index) == expect);
+}
+
 void arrival() {
   CHECK(status(segments(0, 0, now() + 1000, {hold({0, 0}, 100)})) ==
         Status::Disabled);
   enable(true);
   const auto s = lane(0);
   CHECK(s.playing_seq == 0 && s.tail_seq == 0 && s.free == L::LANE_SEGMENTS);
+  CHECK(pose(s) == (Dac::Point{0, 0}));
 
   const uint64_t t = now() + 5000;
   CHECK(append(2, 0, t, {hold({0, 0}, 100)}) == Status::Malformed);
@@ -121,6 +150,9 @@ void playback() {
   const auto ack = as<Packet::SegmentsAck>(segments(0, 0, q.start, q.segments));
   CHECK(ack.lane == 0 && ack.playing_seq == 0 && ack.tail_seq == 3 &&
         ack.free == L::LANE_SEGMENTS - 3);
+  CHECK(ack.x == 0 && ack.y == 0);
+  const auto queued = lane(0);
+  CHECK(queued.x == 0 && queued.y == 0);
   run(q.end() - now() + 500);
   matches(q, 0, from, 1.0);
   bounded(from);
@@ -244,11 +276,14 @@ void underrun() {
   first = lane(0).tail_seq;
   start = now() + 1000;
   const auto quarter = Path::cut(f, 4 * T, 2, T);
-  CHECK(append(0, first, start, quarter) == Status::Ok);
+  const auto ack = as<Packet::SegmentsAck>(segments(0, first, start, quarter));
+  CHECK(ack.x == quarter.back().p3x && ack.y == quarter.back().p3y);
   const size_t from = writes.size();
   run(start + 2 * T - now() + 100);
   auto s = lane(0);
   CHECK(s.flags & Packet::LANE_BRAKING);
+  const Dac::Point rest = pose(s);
+  CHECK(rest.x < quarter.back().p3x);
   CHECK(append(0, s.tail_seq, now() + 1000, {hold({0, 0}, 100)}) ==
         Status::Busy);
   run(5000);
@@ -271,10 +306,7 @@ void underrun() {
   CHECK(fault.kind == uint8_t(Packet::FaultKind::Underrun) && fault.lane == 0 &&
         fault.count == 1 && fault.seq == first + 1 && fault.at == start + 2 * T);
   CHECK(fault.value < -700 && fault.value > -850); // d/ms, moving back
-  // The lane accepts a new path from its held pose once at rest.
-  const auto held = output(0);
-  CHECK(append(0, s.tail_seq, now() + 1000, {hold(held, 1000)}) == Status::Ok);
-  run(3000);
+  resumesFrom(0, rest);
   std::puts("underrun at rest silent, moving brakes with one fault: OK");
 }
 
@@ -286,17 +318,66 @@ void halting() {
   CHECK(append(0, first, start, Path::cut(g, 0, 10, T)) == Status::Ok);
   run(start + 2 * T + 700 - now());
   const size_t from = writes.size();
+  const auto moving = output(0);
+  const auto idle = output(1);
   const auto ack = as<Packet::HaltAck>(halt());
   CHECK(ack.tail_seq[0] == first + 2);
+  const Dac::Point rest{ack.x[0], ack.y[0]};
+  CHECK(!(rest == moving));
+  CHECK(ack.x[1] == idle.x && ack.y[1] == idle.y);
   auto s = lane(0);
   CHECK(s.playing_seq == first + 2 && s.tail_seq == first + 2);
   CHECK(s.flags & Packet::LANE_BRAKING);
+  CHECK(pose(s) == rest);
   run(5000);
   bounded(from);
   s = lane(0);
   CHECK(s.flags == 0 && s.free == L::LANE_SEGMENTS);
   CHECK(pushes(Protocol::FAULT).empty());
-  std::puts("HALT brakes and drops the queue: OK");
+  resumesFrom(0, rest);
+  std::puts("HALT brakes to the reported pose and drops the queue: OK");
+}
+
+void lateTick() {
+  constexpr uint16_t T = 2000;
+  const auto g = fromHeld(Path::swing(2000, 10 * T), 0);
+  const uint32_t first = lane(0).tail_seq;
+  const uint64_t start = now() + 1000;
+  CHECK(append(0, first, start, Path::cut(g, 0, 10, T)) == Status::Ok);
+  run(start + 2 * T + 700 - now());
+  const auto moving = output(0);
+  noInterrupts();
+  Sim::advanceNs(300'000);
+  interrupts();
+  auto s = lane(0);
+  CHECK(s.flags & Packet::LANE_BRAKING);
+  const Dac::Point rest = pose(s);
+  CHECK(!(rest == moving));
+  run(5000);
+  bool late = false;
+  for (auto &p : pushes(Protocol::FAULT))
+    late |= as<Packet::Fault>(p.packet).kind ==
+            uint8_t(Packet::FaultKind::LateTick);
+  CHECK(late);
+  s = lane(0);
+  CHECK(s.playing_seq == s.tail_seq && s.free == L::LANE_SEGMENTS);
+  resumesFrom(0, rest);
+  std::puts("LateTick brakes to the reported pose: OK");
+}
+
+void reenable() {
+  constexpr uint16_t T = 2000;
+  const uint32_t first = lane(0).tail_seq;
+  const uint64_t start = now() + 1000;
+  const auto out = Path::cut(fromHeld(Path::swing(1500, 4 * T), 0), 0, 2, T);
+  CHECK(append(0, first, start, out) == Status::Ok);
+  run(start + 2 * T - now() + 300);
+  CHECK(!(output(0) == (Dac::Point{0, 0})));
+  enable(false);
+  enable(true);
+  resumesFrom(0, {0, 0});
+  resumesFrom(1, {0, 0});
+  std::puts("disable and enable rest on d = 0: OK");
 }
 
 } // namespace
@@ -312,4 +393,6 @@ int main() {
   replacement();
   underrun();
   halting();
+  lateTick();
+  reenable();
 }

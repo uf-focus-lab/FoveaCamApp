@@ -22,6 +22,8 @@ namespace Sim {
 extern int serialFd;
 // Simulated time one Serial.read() byte costs.
 extern uint32_t serialByteNs;
+// While false, Serial reads only bytes already taken from the fd.
+extern bool serialRxOpen;
 
 uint64_t nowNs();
 uint64_t nowUs();

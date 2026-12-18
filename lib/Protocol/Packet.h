@@ -89,15 +89,18 @@ enum LaneFlag : uint8_t {
 };
 
 // playing_seq is the segment being played, tail_seq one past the last queued
-// segment; they are equal on an idle lane.
+// segment; they are equal on an idle lane. (x, y) is the tail pose in d: P3 of
+// the last queued segment, else the rest pose of an active brake, else the
+// held pose. It is P0 of the next append on an idle lane.
 PACKED(LaneStatus) {
   uint32_t playing_seq;
   uint32_t tail_seq;
   uint16_t free;
   uint8_t flags; // LaneFlag
+  int16_t x, y;
 };
 END_PACKED
-static_assert(sizeof(LaneStatus) == 11);
+static_assert(sizeof(LaneStatus) == 15);
 
 // GET answers the current state. The MCU also pushes it (SYN, seq 0) when it
 // disarms itself. Loop counters are maxima since the previous GET.
@@ -121,7 +124,7 @@ FIXED_SIZE_PACKET(State, STATE) {
   uint32_t manifest_digest;
 };
 END_PACKED
-static_assert(sizeof(State) == 65);
+static_assert(sizeof(State) == 73);
 
 // ---- ENABLE, BIAS, LOG_LEVEL ------------------------------------------------
 
@@ -186,15 +189,17 @@ typedef Protocol::ArrayPacket<SegmentsHeader, Segment,
     Segments;
 static_assert(Segments::size(Segments::MAX_ITEMS) <= MAX_PAYLOAD);
 
+// (x, y) is the lane's tail pose, as in LaneStatus.
 PACKED(SegmentsAck) {
   uint8_t lane;
   Timestamp now;
   uint32_t playing_seq;
   uint32_t tail_seq;
   uint16_t free;
+  int16_t x, y;
 };
 END_PACKED
-static_assert(sizeof(SegmentsAck) == 19);
+static_assert(sizeof(SegmentsAck) == 23);
 
 // ---- TRIGGERS ---------------------------------------------------------------
 
@@ -232,13 +237,16 @@ static_assert(sizeof(TriggersAck) == 14);
 
 typedef Protocol::EmptyPacket<Protocol::Property::HALT> Halt;
 
+// (x, y) per lane is the tail pose after the halt: the rest pose of the brake
+// it started, else the held pose.
 PACKED(HaltAck) {
   Timestamp now;
   uint32_t tail_seq[LANES];
   uint32_t tail_id;
+  int16_t x[LANES], y[LANES];
 };
 END_PACKED
-static_assert(sizeof(HaltAck) == 20);
+static_assert(sizeof(HaltAck) == 28);
 
 // ---- EXPOSURE ---------------------------------------------------------------
 
@@ -261,7 +269,7 @@ FIXED_SIZE_PACKET(Exposure, EXPOSURE) {
   uint8_t status;  // Protocol::Status
   Timestamp t_trigger, t_release;
   EyeStrobe eyes[LANES];
-  uint16_t max_late_write_us;
+  uint16_t max_late_write_us; // saturates at 65535
 };
 END_PACKED
 static_assert(sizeof(Exposure) == 92);

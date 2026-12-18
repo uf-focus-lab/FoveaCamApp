@@ -38,8 +38,8 @@ const snapshot = () =>
     now: nowUs(),
     grant: 1,
     lanes: [
-      [5, 9, 4092, 1],
-      [0, 0, 4096, 2],
+      [5, 9, 4092, 1, 1200, -800],
+      [0, 0, 4096, 2, -300, 450],
     ],
     triggersFree: 250,
     counters: [120, 3, 7, 1],
@@ -124,20 +124,28 @@ function handle(p: Packet) {
       return reply ? ack(p, reply) : rej(p, 2, "unknown op");
     }
     case Prop.HALT: {
-      const reply = Buffer.alloc(20);
+      const reply = Buffer.alloc(28);
       reply.writeBigUInt64LE(nowUs(), 0);
       reply.writeUInt32LE(9, 8);
       reply.writeUInt32LE(0, 12);
       reply.writeUInt32LE(3, 16);
+      reply.writeInt16LE(1500, 20);
+      reply.writeInt16LE(-300, 22);
+      reply.writeInt16LE(-700, 24);
+      reply.writeInt16LE(450, 26);
       return ack(p, reply);
     }
     case Prop.SEGMENTS: {
-      const reply = Buffer.alloc(19);
+      const count = p.payload[1];
+      const last = 14 + (count - 1) * 14;
+      const reply = Buffer.alloc(23);
       reply[0] = p.payload[0];
       reply.writeBigUInt64LE(nowUs(), 1);
       reply.writeUInt32LE(7, 9);
-      reply.writeUInt32LE(p.payload.readUInt32LE(2) + p.payload[1], 13);
-      reply.writeUInt16LE(4096 - p.payload[1], 17);
+      reply.writeUInt32LE(p.payload.readUInt32LE(2) + count, 13);
+      reply.writeUInt16LE(4096 - count, 17);
+      reply.writeInt16LE(p.payload.readInt16LE(last + 10), 19);
+      reply.writeInt16LE(p.payload.readInt16LE(last + 12), 21);
       return ack(p, reply);
     }
     case Prop.TRIGGERS: {

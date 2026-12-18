@@ -166,6 +166,8 @@ Napi::Object decodeState(Napi::Env env, const Packet::State &s) {
     o.Set("playingSeq", Number::New(env, lane.playing_seq));
     o.Set("tailSeq", Number::New(env, lane.tail_seq));
     o.Set("free", Number::New(env, lane.free));
+    o.Set("x", Number::New(env, lane.x));
+    o.Set("y", Number::New(env, lane.y));
     o.Set("moving", Boolean::New(env, lane.flags & Packet::LANE_MOVING));
     o.Set("braking", Boolean::New(env, lane.flags & Packet::LANE_BRAKING));
     lanes.Set(i, o);
@@ -848,6 +850,14 @@ static FN(__linkSelfTest) {
           tails.Set(i, Number::New(env, uint32_t(r.ack.tail_seq[i])));
         o.Set("tailSeq", tails);
         o.Set("tailId", Number::New(env, r.ack.tail_id));
+        auto poses = Array::New(env, Packet::LANES);
+        for (uint32_t i = 0; i < Packet::LANES; i++) {
+          auto pose = Array::New(env, 2);
+          pose.Set(0u, Number::New(env, r.ack.x[i]));
+          pose.Set(1u, Number::New(env, r.ack.y[i]));
+          poses.Set(i, pose);
+        }
+        o.Set("pose", poses);
         out.Set("halt", o);
       }
       {
@@ -859,6 +869,8 @@ static FN(__linkSelfTest) {
         o.Set("playingSeq", Number::New(env, r.ack.playing_seq));
         o.Set("tailSeq", Number::New(env, r.ack.tail_seq));
         o.Set("free", Number::New(env, r.ack.free));
+        o.Set("x", Number::New(env, r.ack.x));
+        o.Set("y", Number::New(env, r.ack.y));
         out.Set("segments", o);
       }
       {

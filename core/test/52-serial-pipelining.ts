@@ -21,7 +21,9 @@ import { once } from "node:events";
 import { Device } from "core/Controller";
 import { Sim, sleep, withTimeout } from "./support/sim.ts";
 
-const sim = new Sim();
+// Host bytes are taken once per millisecond, like a USB polling interval, so
+// the sequential baseline is bound by round trips rather than throughput.
+const sim = new Sim(["--loop-us", "50", "--rx-interval-us", "1000"]);
 let device: InstanceType<typeof Device> | null = null;
 let frozen = false;
 

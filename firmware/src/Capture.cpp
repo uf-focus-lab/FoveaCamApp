@@ -282,7 +282,8 @@ FLASHMEM Outcome enqueue(const Packet::TriggersHeader &header,
     std::memcpy(&t, items + i * sizeof(Packet::Trigger), sizeof(t));
     if (!supported(t.cameras)) return REFUSE(Malformed, "Invalid camera mask");
     if (t.pulse_us == 0) return REFUSE(Malformed, "Zero trigger pulse");
-    if (t.t_open < lastOpen) return REFUSE(Malformed, "Open times decrease");
+    if (t.t_open <= lastOpen)
+      return REFUSE(Malformed, "Open times do not increase");
     for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
       if ((t.cameras & (1u << c)) && t.t_open < busy[c])
         return REFUSE(Overlap, "Trigger overlaps on a shared camera");

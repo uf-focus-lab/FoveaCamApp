@@ -109,7 +109,7 @@ GET requests carry an empty payload, except STORE.
 
 ## State and power
 
-`State`, 65 bytes:
+`State`, 73 bytes:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ GET requests carry an empty payload, except STORE.
 | now | u64 | Controller time at handling |
 | profile | u8 | 0 baseline, 1 lifted |
 | grant | u8 | Reason for the profile, see below |
-| lanes[2] | 11 bytes each | `playing_seq` u32, `tail_seq` u32, `free` u16, `flags` u8 (1 moving, 2 braking) |
+| lanes[2] | 15 bytes each | `playing_seq` u32, `tail_seq` u32, `free` u16, `flags` u8 (1 moving, 2 braking), `x` i16, `y` i16 |
 | triggers_free | u16 | Free trigger slots |
 | max_loop_gap_us | u32 | Longest main-loop pass |
 | tick_jitter_us | u32 | Largest tick deviation from its period |
@@ -134,6 +134,12 @@ GET requests carry an empty payload, except STORE.
 The four loop counters are maxima since the previous STATE read. `playing_seq`
 is the segment being played and `tail_seq` is one past the last queued
 segment. They are equal on an idle lane.
+
+`x`, `y` is the lane's tail pose in `d`: P3 of the last queued segment; on a
+lane with nothing queued, the rest pose of the active brake, or the held pose
+when no brake is active. A brake's rest pose is fixed when the brake starts and
+is exactly the pose the lane then holds. The tail pose is P0 of the next
+SEGMENTS append on an idle lane.
 
 ### ENABLE
 
@@ -197,8 +203,9 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
   - velocity step at the join with the previous segment, including a
     replacement splice, within the join limit (Join).
 - A refused packet changes nothing.
-- `SegmentsAck`: `lane` u8, `now` u64, `playing_seq` u32, `tail_seq` u32,
-  `free` u16. The host uses it for flow control and clock sync.
+- `SegmentsAck`, 23 bytes: `lane` u8, `now` u64, `playing_seq` u32,
+  `tail_seq` u32, `free` u16, tail pose `x` i16, `y` i16. The host uses it for
+  flow control and clock sync.
 
 ### Playback
 
@@ -216,8 +223,10 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
 ### HALT
 
 Empty SET. Brakes both lanes and drops every queued segment and trigger.
-Dropped triggers report Cancelled. `HaltAck`: `now` u64, `tail_seq` u32 per
-lane, `tail_id` u32.
+Dropped triggers report Cancelled. `HaltAck`, 28 bytes: `now` u64, `tail_seq`
+u32 per lane, `tail_id` u32, tail pose `x` i16 per lane, `y` i16 per lane. A
+lane's tail pose is the rest pose of the brake HALT started, or its held pose
+when it was not moving.
 
 ## Triggers
 
@@ -230,7 +239,9 @@ trigger  u64 t_open, u32 pulse_us, u8 cameras                          // 13 byt
 
 - `first_id` drops every queued trigger with that ID or higher, then appends.
   IDs are consecutive. `first_id` may not exceed `tail_id`.
-- Open times increase. A pulse is nonzero and the mask nonempty.
+- Open times strictly increase, across the kept queue and the packet; a
+  violation is refused with Malformed. A pulse is nonzero and the mask
+  nonempty.
 - Triggers that overlap in time on a shared camera are refused with Overlap.
 - `TriggersAck`: `now` u64, `tail_id` u32 (one past the last queued),
   `free` u16.
@@ -267,7 +278,7 @@ u16 max_late_write_us
 `frame_id` counts fired triggers. Zero timestamps are unavailable. The
 sequence numbers name the segment playing at each strobe edge and the
 positions are the `d` values written at each edge. `max_late_write_us` is the
-longest DAC write delay during the exposure.
+longest DAC write delay during the exposure, saturating at 65,535 µs.
 
 ## Faults
 

@@ -99,7 +99,8 @@ export interface StateFields {
   now?: bigint;
   profile?: number;
   grant?: number;
-  lanes?: [number, number, number, number][];
+  /** Per lane: playing, tail, free, flags, then the tail pose x, y (default 0). */
+  lanes?: [number, number, number, number, number?, number?][];
   triggersFree?: number;
   counters?: [number, number, number, number];
   storeRevision?: number;
@@ -110,7 +111,7 @@ export interface StateFields {
 }
 
 export function state(s: StateFields): Buffer {
-  const b = Buffer.alloc(65);
+  const b = Buffer.alloc(73);
   b[0] = s.enabled ? 1 : 0;
   b[1] = s.disarm ?? 0;
   b[2] = s.safeMode ? 1 : 0;
@@ -120,16 +121,18 @@ export function state(s: StateFields): Buffer {
   b.writeBigUInt64LE(s.now ?? 0n, 7);
   b[15] = s.profile ?? 0;
   b[16] = s.grant ?? 0;
-  (s.lanes ?? [[0, 0, 4096, 0], [0, 0, 4096, 0]]).forEach(([playing, tail, free, flags], i) => {
-    const o = 17 + i * 11;
+  (s.lanes ?? [[0, 0, 4096, 0], [0, 0, 4096, 0]]).forEach(([playing, tail, free, flags, x = 0, y = 0], i) => {
+    const o = 17 + i * 15;
     b.writeUInt32LE(playing, o);
     b.writeUInt32LE(tail, o + 4);
     b.writeUInt16LE(free, o + 8);
     b[o + 10] = flags;
+    b.writeInt16LE(x, o + 11);
+    b.writeInt16LE(y, o + 13);
   });
-  b.writeUInt16LE(s.triggersFree ?? 256, 39);
-  (s.counters ?? [0, 0, 0, 0]).forEach((v, i) => b.writeUInt32LE(v, 41 + i * 4));
-  b.writeUInt32LE(s.storeRevision ?? 0, 57);
-  b.writeUInt32LE(s.manifestDigest ?? 0, 61);
+  b.writeUInt16LE(s.triggersFree ?? 256, 47);
+  (s.counters ?? [0, 0, 0, 0]).forEach((v, i) => b.writeUInt32LE(v, 49 + i * 4));
+  b.writeUInt32LE(s.storeRevision ?? 0, 65);
+  b.writeUInt32LE(s.manifestDigest ?? 0, 69);
   return b;
 }

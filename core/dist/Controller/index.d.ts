@@ -51,6 +51,12 @@ declare module "core/Controller" {
     /** One past the last queued segment; equals playingSeq on an idle lane. */
     tailSeq: number;
     free: number;
+    /**
+     * Tail pose in d: P3 of the last queued segment, else the rest pose of an
+     * active brake, else the held pose. P0 of the next append on an idle lane.
+     */
+    x: number;
+    y: number;
     moving: boolean;
     braking: boolean;
   }
@@ -284,7 +290,14 @@ declare module "core/Controller" {
 
   /** Test only: HALT, SEGMENTS and TRIGGERS through the native link from a foreign thread. */
   export function __linkSelfTest(device: Device): Promise<{
-    halt: { error: ControllerError | null; now: bigint; tailSeq: [number, number]; tailId: number };
+    halt: {
+      error: ControllerError | null;
+      now: bigint;
+      tailSeq: [number, number];
+      tailId: number;
+      /** Per lane, the [x, y] rest pose of the brake HALT started, else the held pose. */
+      pose: [[number, number], [number, number]];
+    };
     segments: {
       error: ControllerError | null;
       lane: number;
@@ -292,6 +305,9 @@ declare module "core/Controller" {
       playingSeq: number;
       tailSeq: number;
       free: number;
+      /** The lane's tail pose. */
+      x: number;
+      y: number;
     };
     triggers: { error: ControllerError | null; now: bigint; tailId: number; free: number };
   }>;

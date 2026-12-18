@@ -56,8 +56,8 @@ try {
   assert.equal(s.profile, "baseline");
   assert.equal(s.grant, "notRequested");
   assert.deepEqual(s.lanes, [
-    { playingSeq: 5, tailSeq: 9, free: 4092, moving: true, braking: false },
-    { playingSeq: 0, tailSeq: 0, free: 4096, moving: false, braking: true },
+    { playingSeq: 5, tailSeq: 9, free: 4092, x: 1200, y: -800, moving: true, braking: false },
+    { playingSeq: 0, tailSeq: 0, free: 4096, x: -300, y: 450, moving: false, braking: true },
   ]);
   assert.equal(s.triggersFree, 250);
   assert.deepEqual(
@@ -114,8 +114,13 @@ try {
   assert.equal(native.halt.error, null);
   assert.deepEqual(native.halt.tailSeq, [9, 0]);
   assert.equal(native.halt.tailId, 3);
+  assert.deepEqual(native.halt.pose, [
+    [1500, -700],
+    [-300, 450],
+  ]);
   assert.equal(native.segments.error, null);
   assert.deepEqual([native.segments.lane, native.segments.tailSeq, native.segments.free], [1, 9, 4094]);
+  assert.deepEqual([native.segments.x, native.segments.y], [-5, -6]);
   assert.equal(native.triggers.error, null);
   assert.deepEqual([native.triggers.tailId, native.triggers.free], [4, 255]);
   const wire = (await fake.query()).received;

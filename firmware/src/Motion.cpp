@@ -35,15 +35,28 @@ DMAMEM Slot rings[Packet::LANES][CAPACITY];
 
 enum class Mode : uint8_t { Rest, Play, Brake };
 
-// Constant deceleration of one axis from `v` at `p`, lasting `T` µs.
+int16_t quantize(float v) {
+  if (v > L::D_MAX) return L::D_MAX;
+  if (v < -L::D_MAX) return -L::D_MAX;
+  return int16_t(v >= 0 ? v + 0.5f : v - 0.5f);
+}
+
+// Constant deceleration of one axis from `v` at `p`, lasting `T` µs and
+// coming to rest at `rest`.
 struct BrakeAxis {
   float p, v, T;
+  int16_t rest;
+
+  static BrakeAxis from(float p, float v) {
+    const float T = (v < 0 ? -v : v) / BRAKE_D_PER_US2;
+    return {p, v, T, quantize(p + v * T * 0.5f)};
+  }
 
   float at(float dt, float &velocity) const {
     const float s = v < 0 ? -1.0f : 1.0f;
     if (dt >= T) {
       velocity = 0;
-      return p + v * T * 0.5f;
+      return rest;
     }
     velocity = v - s * BRAKE_D_PER_US2 * dt;
     return p + v * dt - s * BRAKE_D_PER_US2 * dt * dt * 0.5f;
@@ -70,12 +83,6 @@ constexpr uint8_t laneCameras(uint8_t lane) {
   return lane == Packet::LANE_L ? Packet::CAM_L : Packet::CAM_R;
 }
 
-int16_t quantize(float v) {
-  if (v > L::D_MAX) return L::D_MAX;
-  if (v < -L::D_MAX) return -L::D_MAX;
-  return int16_t(v >= 0 ? v + 0.5f : v - 0.5f);
-}
-
 float limit(float v) {
   return v > SLEW_D_PER_US    ? SLEW_D_PER_US
          : v < -SLEW_D_PER_US ? -SLEW_D_PER_US
@@ -85,8 +92,8 @@ float limit(float v) {
 void startBrake(Lane &l, uint64_t t0, float x, float y, float vx, float vy) {
   vx = limit(vx);
   vy = limit(vy);
-  l.bx = {x, vx, (vx < 0 ? -vx : vx) / BRAKE_D_PER_US2};
-  l.by = {y, vy, (vy < 0 ? -vy : vy) / BRAKE_D_PER_US2};
+  l.bx = BrakeAxis::from(x, vx);
+  l.by = BrakeAxis::from(y, vy);
   l.brakeStart = t0;
   l.mode = Mode::Brake;
 }
@@ -99,8 +106,8 @@ void evaluateBrake(Lane &l, uint64_t t, float &x, float &y) {
   x = x > D ? D : x < -D ? -D : x;
   y = y > D ? D : y < -D ? -D : y;
   if (dt >= l.bx.T && dt >= l.by.T) {
-    l.holdX = quantize(x);
-    l.holdY = quantize(y);
+    l.holdX = l.bx.rest;
+    l.holdY = l.by.rest;
     l.vx = l.vy = 0;
     l.mode = Mode::Rest;
   }
@@ -261,10 +268,20 @@ Packet::LaneStatus status(uint8_t lane) {
   const Lane &l = lanes[lane];
   Irq::Guard masked;
   uint8_t flags = 0;
-  if (l.mode == Mode::Brake) flags |= Packet::LANE_BRAKING | Packet::LANE_MOVING;
+  int16_t x = l.holdX, y = l.holdY;
+  if (l.mode == Mode::Brake) {
+    flags |= Packet::LANE_BRAKING | Packet::LANE_MOVING;
+    x = l.bx.rest;
+    y = l.by.rest;
+  } else if (l.playing != l.tail) {
+    const Packet::Segment &last = rings[lane][(l.tail - 1) % CAPACITY].segment;
+    x = last.p3x;
+    y = last.p3y;
+  }
   if (l.mode == Mode::Play && (l.vx != 0 || l.vy != 0))
     flags |= Packet::LANE_MOVING;
-  return {l.playing, l.tail, uint16_t(CAPACITY - (l.tail - l.playing)), flags};
+  return {l.playing, l.tail, uint16_t(CAPACITY - (l.tail - l.playing)), flags,
+          x, y};
 }
 
 void halt() {
