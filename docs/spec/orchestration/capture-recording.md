@@ -127,6 +127,32 @@ with fakes; the native seam is injected so vitest never loads native core. `SeqR
 stays exported for `capture-node.ts` (its bounded FIFO consumer still reads pipes in
 a JS worker — a legitimate SHM/JS boundary; `core/test/29-raw-pipe.ts` is canonical).
 
+### Exposure records {#exposure-records}
+
+Source: `app/orchestrator/exposure-record.ts`
+
+Every recording opens the data channel `motion/exposures` (`EXPOSURE_TOPIC`)
+and subscribes to the motion node's exposure records for its lifetime.
+
+- Each record becomes one message per fovea eye it names, in the viewer's
+  `MotionExposureRecord` shape (`app/src/viewer/motion-record.ts`): exposure ID,
+  stream `left` / `right`, target (the visit ID), status, trigger and release
+  host times, strobe rise and fall, the command segments that drove the window
+  on the host clock, the intended pose, calibration ID, profile and the track
+  updates it used. Bigints are decimal strings.
+- `sequence` and `logTime` are those of the recorded frame the exposure made:
+  the frame of that eye's stream whose capture time is nearest the strobe rise
+  (the trigger when no strobe was seen), within 1 ms. An exposure without such
+  a frame after 1 s, or still unmatched at stop, is written with sequence `-1`
+  and its trigger time as log time.
+- Eye streams are the first recorded streams named `left…` and `right…` unless
+  the caller names them; their frame notices stay on regardless of the extras
+  list.
+- Session metadata carries `formatVersion` (`RECORDING_FORMAT_VERSION`, now
+  `"4"`) and `bindingRevision` / `bindingReassigned` (JSON; `null` until the
+  controller binding is known).
+- Frames keep their original sensor bytes; exposure records only add messages.
+
 ### Counter invariants
 
 `StreamCounters` are monotonic totals: `written + dropped == ingested`,

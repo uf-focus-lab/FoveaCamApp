@@ -11,24 +11,15 @@
 // pass through) — this schema documents the BLESSED keys, it does not gate them.
 // spec: docs/spec/orchestration/capture-recording.md#recorder-metadata
 
-/** MEMS mirror voltage {x, y} in volts. Structural (Pos-shaped) so the
- *  recorder does not couple to `@lib/controller-codec`. */
+/** MEMS mirror voltage {x, y} in volts. */
 export type Volt = { x: number; y: number };
 
-/** Provenance of a recorded frame's `volt`:
- *  - `"fin-averaged"` — the EXPOSURE-AVERAGED voltage from the CMD_FRAME
- *    FIN (round-half-up mean of the strobe-rise and strobe-fall DAC targets),
- *    i.e. the voltage that actually produced this frame (TRIGGER mode, from the
- *    pairing anchors);
- *  - `"history-interpolated"` — the mirror voltage at the frame's exposure
- *    host-time, LINEARLY INTERPOLATED from the orchestrator's timestamped
- *    actuation history (`orchestrator/mirror-history.ts`). This is the FREE-RUN
- *    provenance: there is no FIN pairing, so the recorder samples the mirror
- *    trajectory at the frame's trusted host-ns instead. Commands (not a
- *    measured exposure average), so it carries the actuation LPF group delay —
- *    honest, and distinct from `"fin-averaged"`;
- *  - `"live-snapshot"` — a controller reading taken at frame arrival (not
- *    bracketed to the exposure window). */
+/** Provenance of a recorded frame's `volt` in legacy recordings:
+ *  - `"fin-averaged"` — the exposure-averaged voltage from the capture reply;
+ *  - `"history-interpolated"` — the commanded voltage at the frame's capture
+ *    time, interpolated from the host's actuation history;
+ *  - `"live-snapshot"` — a controller reading taken at frame arrival.
+ *  Format-4 recordings carry exposure records instead. */
 export type VoltSource = "fin-averaged" | "history-interpolated" | "live-snapshot";
 
 /** Blessed keys of a recorded frame's per-frame telemetry extras (the payload

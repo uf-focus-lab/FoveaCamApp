@@ -15,6 +15,10 @@ export const RAW_FRAME_MESSAGE_ENCODING = "x-fovea-raw";
 export const TELEMETRY_MESSAGE_ENCODING = "json";
 export const DESCRIPTOR_MESSAGE_ENCODING = "json";
 
+/** Data channel of exposure records: one JSON message per eye of every
+ *  triggered exposure, bigint fields as decimal strings. */
+export const EXPOSURE_TOPIC = "motion/exposures";
+
 export const SESSION_METADATA_NAME = "fovea:session";
 export const FINALIZE_METADATA_NAME = "fovea:finalize";
 /** Global singleton written once at start:

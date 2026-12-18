@@ -31,7 +31,11 @@ import {
   type RecorderNative,
   type NativeFinalizeResult,
   type RecorderPipeConnection,
+  exposureStreams,
 } from "@orchestrator/recorder-node";
+import type { ExposureRecord } from "core/Motion";
+import { EXPOSURE_TOPIC } from "@orchestrator/recorder/schema";
+import { exposureRecord } from "./helpers/fake-device";
 
 describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
   function fakeMeter() {
@@ -319,7 +323,13 @@ describe("createRecorderNode (thin native driver)", () => {
     const o = state.createOpts!;
     expect(o.profile).toBe("fovea");
     expect(o.library).toBe("FoveaCamApp");
-    expect(o.session).toEqual({ timestamp: "2026-07-10T00:00:00.000Z", app: "FoveaCamApp" });
+    expect(o.session).toEqual({
+      timestamp: "2026-07-10T00:00:00.000Z",
+      app: "FoveaCamApp",
+      formatVersion: "4",
+      bindingRevision: "null",
+      bindingReassigned: "null",
+    });
     expect(o.sessionMetaName).toBe("fovea:session");
     expect(o.finalizeMetaName).toBe("fovea:finalize");
     expect(o.wideCameraMetaName).toBe("fovea:wide-camera");
@@ -545,7 +555,7 @@ describe("createRecorderNode dynamic streams + data channels", () => {
     expect(state.of("postData")).toHaveLength(0);
 
     node.addDataStream("fovea/1");
-    expect(state.of("addDataStream").map((c) => c.args[1])).toEqual(["fovea/1"]);
+    expect(state.of("addDataStream").map((c) => c.args[1])).toEqual(["motion/exposures", "fovea/1"]);
 
     node.postData("fovea/1", {
       tNs: 1234,
@@ -806,5 +816,65 @@ describe("createRecorderNode stop() + extras round-trip", () => {
       droppedRing: 0,
       bytes: 800,
     });
+  });
+});
+
+describe("createRecorderNode exposure records", () => {
+  function source() {
+    let cb: ((r: ExposureRecord) => void) | null = null;
+    return {
+      onExposure: vi.fn((fn: (r: ExposureRecord) => void) => {
+        cb = fn;
+        return () => {
+          cb = null;
+        };
+      }),
+      emit: (r: ExposureRecord) => cb?.(r),
+      get attached() {
+        return cb !== null;
+      },
+    };
+  }
+
+  const strobed = (id: number, riseNs: bigint): ExposureRecord =>
+    exposureRecord({
+      id,
+      cameras: ["L"],
+      triggerNs: riseNs - 10_000n,
+      left: {
+        riseUs: 0n, riseNs, fallUs: 500n, fallNs: riseNs + 500_000n,
+        segments: [], mirror: [], lagUs: 0, intended: null, trackUpdates: [],
+      } as unknown as ExposureRecord["left"],
+    });
+
+  it("writes one record per eye with the sequence of the frame it exposed", async () => {
+    const { native, state } = fakeNative();
+    const exposures = source();
+    const node = createRecorderNode({
+      id: "recorder/exposures", path: "/tmp/rec-exposures",
+      streams: { "left-raw": { pipeId: "pipe/L" }, center: { pipeId: "pipe/C" } },
+      extrasStreams: ["center"],
+      connect: fakeConn([]), timestamp: "t", native,
+      exposures: { source: exposures },
+    });
+    expect(state.of("addDataStream").map(c => c.args[1])).toContain(EXPOSURE_TOPIC);
+    exposures.emit(strobed(1, 50_000_000n));
+    exposures.emit(strobed(2, 90_000_000n));
+    state.notices.push({ stream: "left-raw", seq: 4, logTimeNs: 50_100_007n, tNs: 50_100_000n });
+    const stopping = node.stop();
+    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+    await stopping;
+    expect(exposures.attached).toBe(false);
+    const posted = state.of("postData").map(c => ({ topic: c.args[1], doc: JSON.parse(c.args[2] as string) }));
+    expect(posted.map(p => p.topic)).toEqual([EXPOSURE_TOPIC, EXPOSURE_TOPIC]);
+    expect(posted.map(p => [p.doc.exposureId, p.doc.stream, p.doc.sequence, p.doc.logTime])).toEqual([
+      [1, "left", 4, "50100007"],
+      [2, "left", -1, "89990000"],
+    ]);
+  });
+
+  it("finds each eye's stream by name and keeps its notices on", () => {
+    expect(exposureStreams(["center", "right-fovea/raw", "left", "left-2"])).toEqual({ L: "left", R: "right-fovea/raw" });
+    expect(exposureStreams(["center"])).toEqual({});
   });
 });

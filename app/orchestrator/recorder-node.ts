@@ -22,6 +22,11 @@ import type { StreamType, ContainerDtype } from "@lib/orchestrator/graph-contrac
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
 import { startRecordingTelemetry } from "./external-telemetry.js";
 import type { InstanceTelemetryClient } from "../lib/telemetry/instance.js";
+import type { ExposureRecord } from "core/Motion";
+import { RECORDING_FORMAT_KEY, RECORDING_FORMAT_VERSION } from "@src/viewer/motion-record";
+import { ExposureJoin, encodeExposureRecord, type Lane } from "./exposure-record.js";
+import { motionNode } from "./motion-node.js";
+import { hostNowNs } from "./time-align.js";
 import {
   FOVEA_EXTENSION,
   FOVEA_PROFILE,
@@ -45,6 +50,7 @@ import {
   JSON_SCHEMA_ENCODING,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_QUEUED_FRAMES,
+  EXPOSURE_TOPIC,
 } from "./recorder/schema.js";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -398,6 +404,10 @@ export interface RecorderNodeOptions {
   onFailed?: (reason: string) => void;
   /** A recording-start selection. The native node owns the watch lifetime. */
   externalTelemetry?: { client: InstanceTelemetryClient; topics: readonly string[] };
+  /** Exposure records, written to the `motion/exposures` data channel. */
+  exposures?: RecorderExposureOptions;
+  /** The controller binding the rig ran under; null until known. */
+  binding?: { revision: number; reassigned: number } | null;
   /** Test seam: the native recorder surface (default: `core.Recorder`). */
   native?: RecorderNative;
   /** mcap chunk threshold (default DEFAULT_CHUNK_BYTES). */
@@ -412,6 +422,23 @@ export interface RecorderNodeOptions {
    *  on disk — the documented contract), release the pipes in order, and
    *  return truncated stats. */
   finalizeDeadlineMs?: number;
+}
+
+export interface RecorderExposureOptions {
+  /** Each eye's raw frame stream. Default: the first stream named `left…` and
+   *  the first named `right…`. */
+  streams?: Partial<Record<Lane, string>>;
+  /** The target an exposure belongs to. Default: its visit ID. */
+  targetOf?(record: ExposureRecord): string | null;
+  /** Default: the motion node. */
+  source?: { onExposure(cb: (record: ExposureRecord) => void): () => void };
+}
+
+/** Each eye's raw frame stream by name prefix. */
+export function exposureStreams(names: readonly string[]): Partial<Record<Lane, string>> {
+  const left = names.find(name => name.startsWith("left"));
+  const right = names.find(name => name.startsWith("right"));
+  return { ...(left ? { L: left } : {}), ...(right ? { R: right } : {}) };
 }
 
 export interface RecorderNodeHandle {
@@ -501,9 +528,11 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const external = externalTelemetry?.topics.length ? externalTelemetry : undefined;
   if (external && !native.appendExternalTelemetry)
     throw new Error("Native recorder does not support external telemetry");
-  // Default (no list): every stream posts notices — backward compatible.
+  const exposureStreamNames = options.exposures?.streams ?? exposureStreams(Object.keys(streams));
+  const exposureLanes = new Set(Object.values(exposureStreamNames));
+  // Default (no list): every stream posts notices.
   const wantsExtras = (name: string): boolean =>
-    extrasStreams === undefined || extrasStreams.includes(name);
+    extrasStreams === undefined || extrasStreams.includes(name) || exposureLanes.has(name);
 
   const filePath = recordingFilePath(path);
 
@@ -568,6 +597,9 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       finalizeMetaName: FINALIZE_METADATA_NAME,
       session: {
         timestamp, app: FOVEA_LIBRARY,
+        [RECORDING_FORMAT_KEY]: RECORDING_FORMAT_VERSION,
+        bindingRevision: JSON.stringify(options.binding?.revision ?? null),
+        bindingReassigned: JSON.stringify(options.binding?.reassigned ?? null),
         ...(options.visitJournal ? { visitJournal: JSON.stringify(options.visitJournal) } : {}),
         ...(external ? { externalTelemetryTopics: JSON.stringify(external.topics) } : {}),
       },
@@ -628,6 +660,24 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   // deterministically (the brick also refuses late admissions; both guard).
   let finalizing = false;
 
+  const join = new ExposureJoin({
+    streams: exposureStreamNames,
+    ...(options.exposures?.targetOf ? { targetOf: options.exposures.targetOf } : {}),
+    post: record => {
+      if (!exposuresClosed) native.postData(handle, EXPOSURE_TOPIC, encodeExposureRecord(record));
+    },
+  });
+  let exposuresClosed = false;
+  native.addDataStream(handle, EXPOSURE_TOPIC);
+  const exposureSource = options.exposures?.source ?? motionNode();
+  let stopExposures: (() => void) | null = exposureSource.onExposure(record => {
+    try {
+      join.addRecord(record, hostNowNs());
+    } catch (error) {
+      report(id, `Exposure record dropped: ${String(error)}`, "warning");
+    }
+  });
+
   let failure: string | null = null;
   const checkFailure = (): void => {
     if (failure !== null) return;
@@ -645,14 +695,17 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     // extras, ride them back on the telemetry channel (correlated by
     // stream+seq, co-clocked via the owning frame's logTimeNs). The frame is
     // ALREADY written natively; this never blocks it.
+    const now = hostNowNs();
     for (const notice of native.takeNotices(handle)) {
       options.onWritten?.(notice);
+      join.addFrame(notice, now);
       dispatchFrame(
         onFrame,
         (m) => native.appendTelemetry(handle, m.seq, m.logTimeNs, m.payload),
         notice,
       );
     }
+    join.flush(now);
   };
   const pollTimer = setInterval(() => {
     try {
@@ -754,6 +807,14 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       } catch {
         /* stats/notices are best-effort on the way down */
       }
+      stopExposures?.();
+      stopExposures = null;
+      try {
+        join.flush(hostNowNs(), true);
+      } catch (error) {
+        report(id, `Exposure records lost at stop: ${String(error)}`, "warning");
+      }
+      exposuresClosed = true;
       // Finalize with the hard deadline: a wedged writer must NEVER hang
       // teardown / hardware quiescence. On expiry: abort (crash-shape
       // container left on disk — the documented contract) and return truncated.
