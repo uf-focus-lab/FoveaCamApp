@@ -1,7 +1,8 @@
 // Manage-cameras teardown: a refresh still opening cameras when the window
 // closes releases them and starts no poll; closing during a trigger test lets
 // the test restore free-run on a live lease before the cameras are released,
-// and the session reports busy while the test runs.
+// and the session reports busy while the test runs. With a controller, the
+// hardware legs expose each camera once while both mirrors hold.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Channel } from "@lib/orchestrator/protocol";
@@ -12,10 +13,18 @@ const ctl = vi.hoisted(() => ({
   roles: {} as Record<string, string>,
   acquireMany: null as null | ((serials: string[]) => Promise<Map<string, unknown>>),
   softwareGate: null as null | Promise<void>,
+  frames: null as null | Record<string, number>,
 }));
 
 const lease = (serial: string) => ({
-  camera: { serial, exposure: 0, frame_rate_range: { min: 0, max: 30 }, softwareTrigger: () => {} },
+  camera: {
+    serial,
+    exposure: 0,
+    frame_rate_range: { min: 0, max: 30 },
+    softwareTrigger: () => {
+      if (ctl.frames) ctl.frames[serial] = (ctl.frames[serial] ?? 0) + 1;
+    },
+  },
   release: () => ctl.events.push(`release:${serial}`),
 });
 
@@ -43,10 +52,22 @@ vi.mock("@orchestrator/camera-trigger", () => ({
   disableHardwareTrigger: async (l: { camera: { serial: string } }) =>
     void ctl.events.push(`free-run:${l.camera.serial}`),
 }));
-vi.mock("@orchestrator/controller", () => ({ activeController: () => null }));
-vi.mock("@orchestrator/native-probes", () => ({ nativeProbes: () => ({}) }));
+vi.mock("@orchestrator/native-probes", () => ({
+  registerNativeProbe: () => () => {},
+  nativeProbes: () =>
+    Object.fromEntries(
+      Object.entries(ctl.frames ?? {}).map(([serial, count]) => [
+        `camera/${serial}/convert`,
+        { outputs: { frame: { count } } },
+      ]),
+    ),
+}));
 
+import type { Motion } from "core/Motion";
+import { nodeId } from "@lib/orchestrator/graph-contract";
+import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import manageCamerasSession from "@modules/manage-cameras/session";
+import { makeFakeDevice, makeFakeMotion, type FakeMotion } from "./helpers/fake-device";
 
 async function settle(n = 12) {
   for (let i = 0; i < n; i++) await flush();
@@ -70,7 +91,11 @@ function setup(roles: Record<string, string>) {
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  ctl.frames = null;
+  setMotionNodeForTest(null);
+});
 
 describe("manage-cameras teardown", () => {
   it("a refresh that outlives the window releases what it opened and starts no poll", async () => {
@@ -143,5 +168,42 @@ describe("manage-cameras teardown", () => {
       "release:A",
       "release:B",
     ]);
+  });
+});
+
+describe("manage-cameras trigger test", () => {
+  it("exposes each fovea camera once while both mirrors hold, then releases them", async () => {
+    expect(nodeId.convert("A")).toBe("camera/A/convert");
+    let motion!: FakeMotion;
+    const node = new MotionNode({
+      open: () => {
+        motion = makeFakeMotion();
+        return motion as unknown as Motion;
+      },
+    });
+    setMotionNodeForTest(node);
+    node.bindController(makeFakeDevice() as never);
+    const serialOf: Record<string, string> = { L: "A", R: "B" };
+    motion.expose.mockImplementation((request: { cameras: string[] }) => {
+      for (const camera of request.cameras) ctl.frames![serialOf[camera]!]! += 1;
+      return 1;
+    });
+    motion.setPose({
+      controllerUs: 0,
+      left: { d: { x: 0, y: 0 }, volts: { x: 3, y: 4 }, rate: { x: 0, y: 0 }, held: true, mirror: null },
+      right: null,
+    });
+    const h = setup({ A: "L", B: "R" });
+    ctl.frames = { A: 0, B: 0 };
+    await h.call("refresh");
+    await h.call("testTrigger");
+
+    expect(motion.follow).toHaveBeenCalledWith("both", { volts: [{ x: 3, y: 4 }, { x: 0, y: 0 }] });
+    expect(motion.expose.mock.calls.map(([request]) => request)).toEqual([
+      { cameras: ["L"], pulseUs: 5000 },
+      { cameras: ["R"], pulseUs: 5000 },
+    ]);
+    expect(node.owners()).toEqual({ L: null, R: null });
+    await h.close();
   });
 });

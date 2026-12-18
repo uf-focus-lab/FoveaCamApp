@@ -39,7 +39,8 @@ import {
   enableHardwareTrigger,
   enableSoftwareTrigger,
 } from "@orchestrator/camera-trigger";
-import { activeController } from "@orchestrator/controller";
+import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
 import { nativeProbes } from "@orchestrator/native-probes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { firstErrorLine } from "@lib/trigger-sync";
@@ -398,9 +399,28 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       );
     }
 
-    /** Self-test one camera — software leg always, hardware leg iff a controller
-     *  is connected. Restores free-run COMPLETELY after each leg, even on throw. */
-    async function testTriggerCamera(e: Entry): Promise<TriggerTestVerdict> {
+    /** Both mirrors for the hardware legs, holding where they are (at rest
+     *  before any command); null without a controller or while another app
+     *  holds a mirror. */
+    function holdMirrors(): MotionLease | null {
+      if (!motionNode().connected) return null;
+      let motion: MotionLease | null = null;
+      try {
+        motion = motionNode().acquire("trigger-test");
+        const pose = motion.poseAt(hostNowNs());
+        const rest = { x: 0, y: 0 };
+        motion.follow("both", { volts: [pose?.left?.volts ?? rest, pose?.right?.volts ?? rest] });
+        return motion;
+      } catch (err) {
+        report("trigger-test", `Hardware legs skipped: ${err instanceof Error ? err.message : err}`, "warning");
+        void motion?.release();
+        return null;
+      }
+    }
+
+    /** Self-test one camera — software leg always, hardware leg iff the
+     *  mirrors are held for it. Restores free-run COMPLETELY after each leg, even on throw. */
+    async function testTriggerCamera(e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
       const { camera } = e.lease;
       const verdict: TriggerTestVerdict = { sw: "skipped", hw: "no-controller" };
       const exposureUs = safe(() => camera.exposure, 0);
@@ -420,19 +440,18 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       } finally {
         await restoreFreeRun(e);
       }
-      // HARDWARE leg: one real MCU pulse on camera Line3, only if a controller
-      // is up and this camera has a controller role.
+      // HARDWARE leg: one real MCU pulse on camera Line3 while both mirrors
+      // hold, only with the mirrors leased and a controller role on this camera.
       // A dead probe means neither leg can observe frames — same verdict.
-      const controller = activeController();
+      const role = e.role === "C" || e.role === "L" || e.role === "R" ? e.role : null;
       if (verdict.sw === "unavailable") verdict.hw = "unavailable";
-      else if (controller?.connected && (e.role === "C" || e.role === "L" || e.role === "R")) {
-        const role = e.role;
+      else if (motion && role) {
         try {
           await enableHardwareTrigger(e.lease); // Line3 in / Line2 ExposureActive
           // Cover the exposure with a 5 ms floor for a clean rising edge.
           const pulseUs = Math.round(Math.max(exposureUs, 5000));
           verdict.hw = await awaitTriggeredFrame(e.serial, exposureUs, () =>
-            controller.capture({ cameras: [role], pulseUs }),
+            motion.expose({ cameras: [role], pulseUs }),
           );
         } catch (err) {
           report(
@@ -557,19 +576,22 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
           // Server-side in-flight latch (the renderer's `testing` ref is
           // per-window): a second call rides the running test.
           triggerTestRun ??= (async () => {
+            let motion: MotionLease | null = null;
             try {
               const pair = pairEntries();
               if (!pair) return;
+              motion = holdMirrors();
               // Sequential (never overlap two reconfigure flows / triggers).
-              const L = await testTriggerCamera(pair.left);
-              const R = await testTriggerCamera(pair.right);
+              const L = await testTriggerCamera(pair.left, motion);
+              const R = await testTriggerCamera(pair.right, motion);
               // Center leg iff a Wide Angle camera is assigned (V0.1 cables it).
               const center = centerEntry();
-              const C = center ? await testTriggerCamera(center) : undefined;
+              const C = center ? await testTriggerCamera(center, motion) : undefined;
               const result: TriggerTestResult = { at: Date.now(), L, R, ...(C && { C }) };
               s.telemetry({ trigger_test: result });
               reportTriggerTestFailures(result);
             } finally {
+              await motion?.release();
               triggerTestRun = null;
             }
           })();
