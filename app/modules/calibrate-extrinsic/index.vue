@@ -9,7 +9,8 @@ You may find the full license in project root directory.
   list; FIN review is SVG-only). Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 -->
 <script setup lang="ts">
-import { useMirrorVoltRange } from "@src/components/controller-session";
+import { useMirrorVoltRange, usePendingWrites } from "@src/components/controller-session";
+import PendingWrites from "@src/components/PendingWrites.vue";
 import { computed, ref, watchEffect } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
@@ -111,9 +112,9 @@ const canRecord = computed(
 );
 
 // The PosView record head follows the LIVE modelled mirror pose (session
-// `mirror` telemetry, fed at a fixed throttle); origin while none is known.
-const ORIGIN = { x: 0, y: 0 };
-const livePos = computed(() => telemetry.mirror ?? { left: ORIGIN, right: ORIGIN });
+// `mirror` telemetry, fed at a fixed throttle); headless while none is known.
+const livePos = computed(() => telemetry.mirror ?? { left: null, right: null });
+const pendingWrites = usePendingWrites();
 /** Differential drive range of one mirror axis (V). */
 const mirrorRange = useMirrorVoltRange();
 
@@ -173,7 +174,6 @@ function bbox(points: Point2d[]): string {
         </StreamView>
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
         <PosView
-          v-if="ctrl.telemetry.connected"
           :pos="livePos.left"
           :lim="mirrorRange"
           :color="THEME.L"
@@ -182,7 +182,7 @@ function bbox(points: Point2d[]): string {
           @select="(p) => (overrideL.value = p)"
         >
           <Line2D
-            :data="[...telemetry.records.map((r) => r.L.voltage), livePos.left]"
+            :data="[...telemetry.records.map((r) => r.L.voltage), ...(livePos.left ? [livePos.left] : [])]"
             :focus="hover_record"
             :focus-color="THEME.L"
           />
@@ -252,7 +252,6 @@ function bbox(points: Point2d[]): string {
         </StreamView>
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
         <PosView
-          v-if="ctrl.telemetry.connected"
           :pos="livePos.right"
           :lim="mirrorRange"
           :color="THEME.R"
@@ -261,7 +260,7 @@ function bbox(points: Point2d[]): string {
           @select="(p) => (overrideR.value = p)"
         >
           <Line2D
-            :data="[...telemetry.records.map((r) => r.R.voltage), livePos.right]"
+            :data="[...telemetry.records.map((r) => r.R.voltage), ...(livePos.right ? [livePos.right] : [])]"
             :focus="hover_record"
             :focus-color="THEME.R"
           />
@@ -376,6 +375,7 @@ function bbox(points: Point2d[]): string {
       >
         Confirm and Save
       </button>
+      <PendingWrites :count="pendingWrites" />
     </NavBack>
   </div>
 
@@ -410,6 +410,7 @@ function bbox(points: Point2d[]): string {
       <span>Back to Summarize</span>
       <div style="flex-grow: 1"></div>
       <button :disabled="telemetry.saved" @click="session.call('confirm', undefined)">Confirm and Save</button>
+      <PendingWrites :count="pendingWrites" />
     </NavBack>
   </div>
 </template>

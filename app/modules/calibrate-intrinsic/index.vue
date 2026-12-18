@@ -21,6 +21,8 @@ import NavBack from "@src/components/NavBack.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import CameraRole from "@src/components/CameraRole.vue";
 import Badge from "@src/components/Badge.vue";
+import PendingWrites from "@src/components/PendingWrites.vue";
+import { usePendingWrites } from "@src/components/controller-session";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import { makeMat } from "@lib/mat";
@@ -90,6 +92,7 @@ const pattern_h = computed<number>({
   get: () => state.pattern_size.height,
   set: (v) => (state.pattern_size = { ...state.pattern_size, height: v }),
 });
+const pendingWrites = usePendingWrites();
 </script>
 
 <template>
@@ -277,6 +280,7 @@ const pattern_h = computed<number>({
                 : "Calibrate"
           }}
         </button>
+        <PendingWrites class="pending" :count="pendingWrites" />
       </div>
     </div>
     <!-- CHECKER projection: white field + black squares projected onto
@@ -437,6 +441,13 @@ const pattern_h = computed<number>({
         width: 0;
         flex-grow: 1;
         height: 2rem;
+      }
+      & > .pending {
+        display: inline-flex;
+        width: auto;
+        flex-grow: 0;
+        height: auto;
+        align-self: center;
       }
     }
   }

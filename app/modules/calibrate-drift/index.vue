@@ -1,12 +1,13 @@
 <!-- Per-fovea drift measurement over the calibrate-drift session; mirror
      position and limits come from the controller session. -->
 <script setup lang="ts">
-import { useMirrorVoltRange } from "@src/components/controller-session";
+import { useMirrorVoltRange, usePendingWrites } from "@src/components/controller-session";
+import PendingWrites from "@src/components/PendingWrites.vue";
 import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
-import { useController, useSession, usePipeFrame, usePidOverride } from "@lib/orchestrator/client";
+import { useSession, usePipeFrame, usePidOverride } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { calibrateDrift } from "./contract";
 import Recording from "@src/record";
@@ -26,7 +27,6 @@ import type { Point2d } from "core/Geometry";
 
 const app_config = await useAppConfig();
 const session = useSession(calibrateDrift, "calibrate-drift");
-const ctrl = useController();
 const { state, telemetry } = session;
 new Recording(session, "calibrate-drift");
 new Capture(session, "calibrate-drift");
@@ -59,8 +59,8 @@ const override = {
   L: usePidOverride<typeof calibrateDrift, Pos>(session, { stateKey: "pidOverrideL", command: "pidOverrideL" }),
   R: usePidOverride<typeof calibrateDrift, Pos>(session, { stateKey: "pidOverrideR", command: "pidOverrideR" }),
 };
-const ORIGIN = { x: 0, y: 0 };
-const eyePos = (role: "L" | "R") => (role === "L" ? telemetry.mirror?.left : telemetry.mirror?.right) ?? ORIGIN;
+const eyePos = (role: "L" | "R") => (role === "L" ? telemetry.mirror?.left : telemetry.mirror?.right) ?? null;
+const pendingWrites = usePendingWrites();
 /** Differential drive range of one mirror axis (V). */
 const mirrorRange = useMirrorVoltRange();
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
@@ -73,7 +73,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <PosView v-if="ctrl.telemetry.connected" class="pad" :pos="eyePos(role)" :lim="mirrorRange"
+        <PosView class="pad" :pos="eyePos(role)" :lim="mirrorRange"
           :color="THEME[role]" :font-size="12" @select="(p) => (override[role].value = p)" />
       </template>
       <template v-else>
@@ -82,6 +82,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
           <UiButton variant="primary" :disabled="!updatable.L || !updatable.R" title="Save both drifts"
             @click="update('ALL')">Save both</UiButton>
           <UiButton :disabled="!updatable.R" title="Save the right drift" @click="update('R')">Save R</UiButton>
+          <PendingWrites :count="pendingWrites" />
         </div>
         <Drift :drift="telemetry.saved.L">Saved L</Drift>
         <Drift :drift="telemetry.saved.R">Saved R</Drift>
@@ -113,7 +114,8 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 }
 .actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: center;
   gap: 8px;
 }
 .options {
