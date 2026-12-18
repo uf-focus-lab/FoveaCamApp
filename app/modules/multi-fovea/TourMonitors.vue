@@ -1,5 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import ProfileMark from "@src/components/ProfileMark.vue";
+import { useControllerGrant } from "@src/components/controller-session";
 import { computed } from "vue";
 import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
 import FrameView from "@src/components/FrameView.vue";
@@ -36,6 +38,7 @@ const scanPulse = computed(() => {
 const rolling = computed(() => props.session.telemetry.rolling);
 const rates = computed(() => props.definition ? tourRates(rolling.value.exposures, props.definition.id) : null);
 const health = computed(() => rolling.value.motion);
+const grant = useControllerGrant();
 const gains = computed(() => props.session.telemetry.foveaGains);
 const feeds = computed(() => mirrors.map(({ eye, color }) => {
   const target = props.definition ?? props.target;
@@ -156,7 +159,7 @@ function toggleLink() {
     </div>
     <div v-if="definition" class="link">
       <UiButton :pressed="linked" :icon="linked ? 'link' : 'unlink'" :disabled="!definition.enabled"
-        :title="linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'"
+        :title="!definition.enabled ? 'Target disabled' : linked ? 'Unlink fovea camera settings' : 'Link fovea camera settings using the last edited eye'"
         aria-label="Link fovea camera settings" @click="toggleLink" />
     </div>
   </section>
@@ -168,10 +171,10 @@ function toggleLink() {
     <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
       <b>{{ rates?.failed ?? 0 }}</b> ✕</span>
     <span v-if="health" :class="{ warn: health.underruns }"
-      :title="['Profile ' + health.profile, 'Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
+      :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
         'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
         'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts].join('\n')">
-      {{ health.profile }} · <b>{{ health.underruns }}</b> ↯</span>
+      <ProfileMark :grant="grant" /> <b>{{ health.underruns }}</b> ↯</span>
   </section>
 </template>
 

@@ -29,7 +29,7 @@ function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
 <template>
   <div v-if="!target.autoSelected" class="modes" :class="{ compact }">
     <UiButton :pressed="target.location.kind === 'track'" :disabled="!canTrack"
-      title="Track motion" aria-label="Track motion" @click="emit('motion', target.location.kind === 'track' ? 'fixed' : 'track')">
+      :title="canTrack ? 'Track motion' : 'No wide region'" aria-label="Track motion" @click="emit('motion', target.location.kind === 'track' ? 'fixed' : 'track')">
       <TargetSymbol mode="track" /><span v-if="!compact">Track</span>
     </UiButton>
     <UiSegmented :options="programs" class="programs" label="Content" :model-value="target.program.kind"

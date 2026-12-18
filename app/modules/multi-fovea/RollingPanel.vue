@@ -48,6 +48,8 @@ watchEffect(() => {
   }
 });
 const reseeding = ref(false);
+const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
+const PROGRAM_TITLE: Record<TargetDefinition["program"]["kind"], string> = { object: "Object", ring: "1D ring", strip: "2D strip" };
 const tour = computed(() => {
   const { phase, available, error: failed, fault } = status.value;
   const reason = error.value || failed;
@@ -91,6 +93,8 @@ const tracks = computed(() => targets.value.map(({ id, location, enabled }) => {
     return status.value.tracks.find(t => t.id === id);
 }));
 const track = computed(() => tracks.value[selected.value]);
+const reseedTitle = computed(() => !track.value ? "No applied track" : reseeding.value ? "Reseeding"
+  : rows.value[selected.value]?.pending ? "Change pending" : "Reseed from the applied patch");
 const assignmentOptions = [
   { value: "stereo", label: "Stereo" },
   { value: "mono", label: "Mono" },
@@ -365,8 +369,8 @@ async function reseed() {
               <b class="target-id">#{{ row.number }}<UiIcon v-if="status.faults[row.id]" name="warning" :size="11"
                 class="skipped" :title="status.faults[row.id]" /></b>
               <span class="summary">
-                <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? row.eyes : 'Off'" />
-                <TargetSymbol :mode="targets[i].program.kind" :title="targets[i].program.kind === 'strip' ? 'Linear scan' : targets[i].program.kind" />
+                <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
+                <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_TITLE[targets[i].program.kind]" />
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
                 <span v-if="row.pending" class="warning">{{ error ? "Not applied" : "Updating" }}</span>
                 <span v-else-if="row.enabled && tracks[i]" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? ''">{{ tracks[i]?.status }}</span>
@@ -419,7 +423,7 @@ async function reseed() {
                 <span v-if="track?.ageMs != null">{{ Math.round(track.ageMs) }} ms</span>
                 <UiButton icon="crosshair" title="Center tracking patch" aria-label="Center tracking patch"
                   :disabled="!region" @click="region && place(centeredBox(region.center, seed, frame))" />
-                <UiButton v-if="running" icon="refresh" title="Reseed from the applied patch" aria-label="Reseed track"
+                <UiButton v-if="running" icon="refresh" :title="reseedTitle" aria-label="Reseed track"
                   :disabled="!track || reseeding || rows[selected].pending" @click="reseed" />
               </div>
             </template>
