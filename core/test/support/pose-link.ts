@@ -78,6 +78,26 @@ export function parityGrid(): { points: number; maxAbs: number; maxRel: number }
   return { points, maxAbs: worst, maxRel: rel };
 }
 
+/** Pose angles are each eye model's own angle of the pose volts, drift included,
+ *  and null under an identity model. */
+export function poseAngles(motion: ReturnType<typeof open>, label: string, report: string[]): void {
+  let worst = 0;
+  for (const [i, m] of MODELS.entries()) {
+    const eye = motion.poseAt(steadyNowNs())?.[i ? "right" : "left"];
+    assert.ok(eye?.angles && eye.mirror?.angles, `${label}: eye ${i} pose has angles`);
+    for (const [angles, volts] of [[eye.angles, eye.volts], [eye.mirror.angles, eye.mirror.volts]] as const) {
+      const t = cubicTerms({ x: angles.x - m.drift.x, y: angles.y - m.drift.y });
+      worst = Math.max(worst, Math.abs(dot(m.a2v.x, t) - volts.x), Math.abs(dot(m.a2v.y, t) - volts.y));
+    }
+  }
+  assert.ok(worst < 1e-6, `${label}: a2v(angles - drift) vs pose volts ${worst}`);
+  motion.setCalibration({ id: "identity", eyeModels: ["identity", "identity"] });
+  const raw = motion.poseAt(steadyNowNs())?.left;
+  assert.equal(raw?.angles, null, `${label}: identity pose angles`);
+  assert.equal(raw?.mirror?.angles ?? null, null, `${label}: identity mirror angles`);
+  report.push(`${label}: pose angles invert the eye model within ${worst.toExponential(1)} V; null under identity`);
+}
+
 const WIDTH = 32, HEIGHT = 24;
 const image = Object.assign(Uint8Array.from({ length: WIDTH * HEIGHT * 4 }, (_, i) => (i * 37) % 251), {
   shape: [HEIGHT, WIDTH] as [number, number],

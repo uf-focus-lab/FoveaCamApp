@@ -212,6 +212,8 @@ struct EyePose {
   // The intended mirror position at the same time.
   bool mirrorValid = false;
   Vec2 mirror, mirrorRate;
+  // Own angles (rad) of `d` and `mirror` under the eye model; empty for a raw model.
+  std::optional<Vec2> angles, mirrorAngles;
 };
 
 struct PoseAt {

@@ -299,12 +299,14 @@ declare module "core/Motion" {
     /** d units. */
     d: Vec2;
     volts: Vec2;
+    /** Own angle (rad) of `d` under the eye model, drift included; null for an identity eye. */
+    angles: Vec2 | null;
     /** d/µs */
     rate: Vec2;
     /** Past the last sent segment: the lane holds its end pose. */
     held: boolean;
     /** Where the planner intends the mirror to be at that time; null before any plan. */
-    mirror: { d: Vec2; volts: Vec2; rate: Vec2 } | null;
+    mirror: { d: Vec2; volts: Vec2; angles: Vec2 | null; rate: Vec2 } | null;
   }
 
   export interface Pose {

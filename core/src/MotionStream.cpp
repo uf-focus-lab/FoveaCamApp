@@ -2898,6 +2898,12 @@ void interpolate(const std::deque<MirrorSample> &samples, double t, EyePose &pos
 std::optional<PoseAt> Stream::poseAt(int64_t hostNs) const {
   if (!clock_.valid())
     return std::nullopt;
+  EyeModel models[2];
+  {
+    std::scoped_lock lk(configMtx_);
+    models[0] = calibration_.eyes[0];
+    models[1] = calibration_.eyes[1];
+  }
   PoseAt out;
   out.controllerUs = clock_.toController(hostNs);
   const double t = out.controllerUs;
@@ -2921,8 +2927,16 @@ std::optional<PoseAt> Stream::poseAt(int64_t hostNs) const {
     pose.d = {q.x, q.y};
     pose.rate = {q.vx, q.vy};
   }
-  for (int e = 0; e < 2; e++)
-    interpolate(mirror_[e], t, out.eyes[e]);
+  for (int e = 0; e < 2; e++) {
+    EyePose &pose = out.eyes[e];
+    interpolate(mirror_[e], t, pose);
+    if (models[e].raw)
+      continue;
+    if (pose.valid)
+      pose.angles = models[e].angle(dToVolts(pose.d));
+    if (pose.mirrorValid)
+      pose.mirrorAngles = models[e].angle(dToVolts(pose.mirror));
+  }
   return out;
 }
 

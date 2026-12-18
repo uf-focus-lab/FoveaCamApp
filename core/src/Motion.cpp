@@ -588,12 +588,14 @@ Napi::Value encodePose(Napi::Env env, const EyePose &p) {
   auto o = Object::New(env);
   o.Set("d", point(env, p.d.x, p.d.y));
   o.Set("volts", point(env, dToVolts(p.d.x), dToVolts(p.d.y)));
+  o.Set("angles", p.angles ? Napi::Value(point(env, p.angles->x, p.angles->y)) : env.Null());
   o.Set("rate", point(env, p.rate.x, p.rate.y));
   o.Set("held", Boolean::New(env, p.held));
   if (p.mirrorValid) {
     auto m = Object::New(env);
     m.Set("d", point(env, p.mirror.x, p.mirror.y));
     m.Set("volts", point(env, dToVolts(p.mirror.x), dToVolts(p.mirror.y)));
+    m.Set("angles", p.mirrorAngles ? Napi::Value(point(env, p.mirrorAngles->x, p.mirrorAngles->y)) : env.Null());
     m.Set("rate", point(env, p.mirrorRate.x, p.mirrorRate.y));
     o.Set("mirror", m);
   } else {
