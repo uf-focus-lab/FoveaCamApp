@@ -5,6 +5,11 @@ import "@src/ui/native-controls.css";
 import { usePipeFrame, useSession } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import StreamView from "@src/components/StreamView.vue";
+import ProfileMark from "@src/components/ProfileMark.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import { useControllerGrant } from "@src/components/controller-session";
+import { profileMarkTitle } from "@src/components/controller-status";
+import type { Status } from "@src/ui/status";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
@@ -70,16 +75,16 @@ const stage = computed(() => showPlots.value ? active.value ? "Scan" : "Review" 
   phase.value === "preview" ? "Check" : "Align");
 
 const saving = ref(false);
+const saveError = ref("");
 async function save() {
   const current = result.value;
   if (!current) return;
   saving.value = true;
-  commandError.value = "";
+  saveError.value = "";
   try {
-    exportDraft();
     await session.call("save", { eyes: [...measurementEyes(current.settings.eye)] });
   } catch (error) {
-    commandError.value = error instanceof Error ? error.message : String(error);
+    saveError.value = error instanceof Error ? error.message : String(error);
   } finally {
     saving.value = false;
   }
@@ -98,12 +103,26 @@ async function control(command: "prepare" | "start" | "stop") {
   }
 }
 
-const profileState = computed(() => {
+const grant = useControllerGrant();
+const BASELINE_ONLY = "Mirror Dynamics measures only under the baseline profile";
+const profileRequirement = computed<{ state: Status; title: string }>(() => {
   const profile = telemetry.rig?.profile ?? null;
-  if (profile === "baseline") return { text: "Baseline", tone: "ok", title: "Controller granted the baseline profile" };
-  if (profile === "lifted") return { text: "Lifted", tone: "warn", title: "Mirror Dynamics measures only under the baseline profile" };
-  return { text: "Baseline", tone: "", title: "Requested while the mirrors are driven" };
+  const base = profileMarkTitle(grant.value) + " · " + BASELINE_ONLY;
+  if (profile === "baseline") return { state: "ok", title: base };
+  if (profile === "lifted") return { state: "warning", title: base };
+  if (active.value) return { state: "pending", title: "Baseline requested · " + BASELINE_ONLY };
+  return { state: "idle", title: base };
 });
+const statusLine = computed(() => {
+  if (commandError.value || phase.value === "fault") return { text: commandError.value || telemetry.message, error: true };
+  if (result.value?.status === "rejected") return { text: telemetry.message, error: true };
+  return { text: telemetry.message, error: false };
+});
+const alignTitle = computed(() =>
+  (autoAlign.value
+    ? "The wide camera finds a single diffuse LED and the mirrors center it in the selected foveas"
+    : "Holds the mirrors at neutral; center the LED in each selected fovea")
+  + (result.value ? " · replaces the previous run" : ""));
 
 function exportDraft() {
   const draft = result.value;
@@ -129,7 +148,9 @@ function exportDraft() {
         <UiButton :pressed="study === 'quick'" :disabled="active || showPlots || !!pending"
           @click="settings.study = 'quick'">Quick</UiButton>
       </div>
-      <span v-if="mode === 'live'" class="profile" :class="profileState.tone" :title="profileState.title">{{ profileState.text }}</span>
+      <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
+        <ProfileMark :grant="grant" /><StateGlyph :state="profileRequirement.state" :title="profileRequirement.title" />
+      </span>
       <ol v-if="mode === 'live'" class="steps" aria-label="Calibration steps">
         <li v-for="name in ['Align', 'Check', 'Scan', 'Review']" :key="name"
           :aria-current="name === stage ? 'step' : undefined">{{ name }}</li>
@@ -157,26 +178,24 @@ function exportDraft() {
         </label>
       </section>
       <div class="actions">
-        <UiButton v-if="hasData && !active" @click="setup = !setup">
+        <UiButton v-if="hasData && !active" :title="showPlots ? 'Alignment replaces this run; export it first to keep it' : undefined"
+          @click="setup = !setup">
           {{ showPlots ? 'New setup' : 'Review last run' }}
         </UiButton>
         <UiButton v-if="!active && !showPlots" variant="primary" :pending="pending === 'prepare'" :disabled="phase === 'fault'"
-          @click="control('prepare')">{{ autoAlign ? (telemetry.message && !result ? 'Retry alignment' : 'Align') : 'Open manual preview' }}</UiButton>
+          :title="alignTitle" @click="control('prepare')">{{ autoAlign ? (telemetry.message && !result ? 'Retry alignment' : 'Align') : 'Open manual preview' }}</UiButton>
         <UiButton v-if="phase === 'preview'" variant="primary" :disabled="!canStart || !!pending" :pending="pending === 'start'"
+          :title="canStart ? 'Keep the rig and LED still during the scan' : 'Waits for LED ready in every selected view'"
           @click="control('start')">Start calibration</UiButton>
         <UiButton v-if="active" variant="danger" :disabled="phase === 'restoring'" :pending="pending === 'stop'"
-          @click="control('stop')">Stop and restore rig</UiButton>
-        <p v-if="commandError || phase === 'fault'" class="error" role="alert">{{ commandError || telemetry.message }}</p>
-        <p v-else-if="setup">Starting alignment replaces the previous run. Export it first to keep its measurements.</p>
-        <p v-else-if="result?.status === 'rejected'" class="error" role="alert">{{ telemetry.message }}</p>
-        <p v-else-if="telemetry.message" role="status">{{ telemetry.message }}</p>
-        <p v-else>{{ autoAlign ? 'The wide camera finds the LED and the mirrors center it in the selected foveas.'
-          : 'Manual preview holds the mirrors at neutral. Center the LED in each selected fovea.' }}</p>
+          title="Stops the drive and restores the camera settings" @click="control('stop')">Stop and restore rig</UiButton>
+        <p :class="{ error: statusLine.error }" :role="statusLine.error ? 'alert' : 'status'">{{ statusLine.text }}</p>
         <UiButton v-if="result" icon="file-export" @click="exportDraft">
           {{ result.status === 'draft' ? 'Export draft and observations' : 'Export rejected observations' }}
         </UiButton>
       </div>
-      <MirrorRecords :stored="telemetry.stored" :result="result" :saved="telemetry.saved" :saving="saving" @save="save" />
+      <MirrorRecords :stored="telemetry.stored" :result="result" :saved="telemetry.saved" :saving="saving" :error="saveError"
+        @save="save" />
       <section v-if="showViews" class="previews" aria-label="LED alignment">
         <article class="preview wide">
           <header><strong>{{ views.C }}</strong><span>{{ telemetry.rig?.cameraSerials.C }}</span></header>
@@ -237,9 +256,7 @@ function exportDraft() {
 .mirror-workbench { display: flex; flex-direction: column; height: 100%; min-height: 0; --ui-control-height: 28px; }
 .offline { flex: 1; min-height: 0; overflow: auto; }
 .modes, .studies, .actions, .steps, .eyes, .counts { display: flex; align-items: center; gap: 6px; }
-.profile { font: 11px var(--font-mono); min-width: 6em; text-align: center; color: var(--text-muted); }
-.profile.ok { color: var(--ok); }
-.profile.warn { color: var(--warn); }
+.profile { display: inline-flex; align-items: center; justify-content: center; gap: 4px; inline-size: 3em; }
 .studies { margin-left: 10px; border-left: 1px solid var(--border-strong); padding-left: 14px; }
 .modes { font-size: 12px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--border-strong); }
 .steps { margin: 0 0 0 auto; padding: 0; list-style: none; font-size: 12px; color: var(--text-muted); }
@@ -263,7 +280,7 @@ function exportDraft() {
 .preview header, .counts { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
 .preview header span, .detail { color: var(--text-muted); }
 .preview-image { height: clamp(150px, 40vh, 500px); margin: 0 !important; }
-.ready { color: var(--role-r); }
+.ready { color: var(--ok); }
 .guide-overlay { pointer-events: none; fill: none; stroke: var(--warn); }
 .guide-overlay rect { stroke-width: 1px; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; }
 .guide-overlay circle { stroke-width: 2px; vector-effect: non-scaling-stroke; }

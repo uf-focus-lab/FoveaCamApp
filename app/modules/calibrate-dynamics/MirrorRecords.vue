@@ -3,6 +3,9 @@
 import { computed } from "vue";
 import type { Bounded } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
+import PendingWrites from "@src/components/PendingWrites.vue";
+import { usePendingWrites } from "@src/components/controller-session";
 import type { DynamicsResult, Record2 } from "./contract";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
@@ -11,14 +14,15 @@ const props = defineProps<{
   result: DynamicsResult | null;
   saved: { at: number; state: "saved" | "pending" } | null;
   saving: boolean;
+  error: string;
 }>();
 const emit = defineEmits<{ save: [] }>();
 
 const fields = [
-  { key: "resonanceHz", label: "f₀", unit: "Hz", digits: 0 },
-  { key: "q", label: "Q", unit: "", digits: 1 },
-  { key: "delayUs", label: "τ", unit: "µs", digits: 0 },
-  { key: "gainRadPerVolt", label: "g", unit: "mrad/V", digits: 2, scale: 1000 },
+  { key: "resonanceHz", label: "f₀", unit: "Hz", digits: 0, title: "Resonance (Hz)" },
+  { key: "q", label: "Q", unit: "", digits: 1, title: "Quality factor" },
+  { key: "delayUs", label: "τ", unit: "µs", digits: 0, title: "Delay (µs)" },
+  { key: "gainRadPerVolt", label: "g", unit: "mrad/V", digits: 2, scale: 1000, title: "Gain (mrad/V)" },
 ] as const;
 
 const interval = (b: Bounded, scale = 1) => typeof b === "number" ? { value: b * scale, min: b * scale, max: b * scale }
@@ -40,18 +44,24 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
         wide: i.max - i.min > 0.2 * Math.abs(i.value) };
     }) })) })) }];
 }));
-const saveTitle = computed(() => !props.saved ? "Write to the controller and export the observations"
-  : (props.saved.state === "pending" ? "Queued until the drivers are off · " : "Saved ")
-    + new Date(props.saved.at).toLocaleTimeString());
+const saveTitle = computed(() => !props.saved ? "Write the records to the controller"
+  : "Saved " + new Date(props.saved.at).toLocaleTimeString());
 const canSave = computed(() => LIVE_EYES.some(eye => props.result?.records[eye]?.refined));
+const pending = usePendingWrites();
 </script>
 
 <template>
-  <section v-if="rows.length" class="records" aria-label="Mirror records">
+  <section class="records" aria-label="Mirror records">
     <table>
       <thead>
-        <tr><th /><th /><th /><th v-for="f in fields" :key="f.key" :title="f.unit">{{ f.label }}</th></tr>
+        <tr><th /><th /><th /><th v-for="f in fields" :key="f.key" :title="f.title">{{ f.label }}</th></tr>
       </thead>
+      <tbody v-if="!rows.length">
+        <tr v-for="(axis, i) in LIVE_AXES" :key="axis" :class="{ first: i === 0 }">
+          <th>{{ i === 0 ? '—' : '' }}</th><th /><th class="axis">{{ axis.toUpperCase() }}</th>
+          <td v-for="f in fields" :key="f.key">—</td>
+        </tr>
+      </tbody>
       <tbody v-for="row in rows" :key="row.eye">
         <template v-for="column in row.columns" :key="column.kind">
           <tr v-for="(a, i) in column.axes" :key="a.axis" :class="{ first: i === 0 }">
@@ -63,8 +73,12 @@ const canSave = computed(() => LIVE_EYES.some(eye => props.result?.records[eye]?
         </template>
       </tbody>
     </table>
-    <UiButton v-if="canSave" class="save" icon="export" :pending="saving"
-      :title="saveTitle" @click="emit('save')">{{ !saved ? 'Save records' : saved.state === 'pending' ? 'Queued' : 'Saved' }}</UiButton>
+    <span class="save-row" :class="{ hidden: !canSave }">
+      <UiButton class="save" icon="export" :pending="saving" :disabled="!canSave"
+        :title="saveTitle" @click="emit('save')">{{ saved ? 'Saved' : 'Save records' }}</UiButton>
+      <StateGlyph :class="{ hidden: !error }" state="fault" :title="error || undefined" />
+      <PendingWrites :count="pending" />
+    </span>
   </section>
 </template>
 
@@ -78,5 +92,7 @@ tr.first > * { border-top: 1px solid var(--border); }
 .right { color: var(--role-r); }
 .kind { text-align: left; }
 .wide { color: var(--warn); }
+.save-row { display: inline-flex; align-items: center; gap: 6px; }
 .save { min-width: 9em; }
+.hidden { visibility: hidden; }
 </style>

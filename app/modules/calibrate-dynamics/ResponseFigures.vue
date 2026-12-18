@@ -11,7 +11,10 @@ const props = defineProps<{
   tones: readonly ToneFit[];
   result: DynamicsResult | null;
 }>();
-const colors = { Lx: "var(--role-l)", Ly: "#ab9aff", Rx: "var(--role-r)", Ry: "var(--warn)" } as const;
+const colors = {
+  Lx: "var(--role-l)", Ly: "color-mix(in srgb, var(--role-l) 55%, white)",
+  Rx: "var(--role-r)", Ry: "color-mix(in srgb, var(--role-r) 55%, white)",
+} as const;
 const end = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)) * 1.1);
 const filterHz = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
 
@@ -72,7 +75,7 @@ const bound = (b: { value: number; min?: number; max?: number }, digits = 0) =>
 header { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; align-items: center; }
 span, thead th { color: var(--text-muted); font-weight: normal; }
 ul { margin: 0; font-size: 11px; line-height: 1.45; color: var(--danger-text); padding-left: 16px; }
-table { width: 100%; border-collapse: collapse; text-align: right; }
+table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
 th, td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 th:first-child { text-align: left; }
 .provisional td { color: var(--warn); }
