@@ -4,56 +4,60 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// One eye's scan profile as a motion-kernel program: the kernel shape, the
-// frame period, the exposure windows (offsets from the phase anchor) and the
-// drawable offset path. spec: docs/spec/application/mirror-link.md#scan-patterns
+// One eye's scan profile as a motion-kernel program, and the scan the planner
+// drew for it: frame period, exposure windows inside the planner's sweeps,
+// valid fraction and the drawable offset path.
+// spec: docs/spec/application/mirror-link.md#scan-patterns
 
 import type { Point2d } from "core/Geometry";
-import type { ScanProgram, Shape } from "core/Motion";
+import type { ScanProgram, ScanTiming, Shape } from "core/Motion";
 import type { ScanMode, ScanProfile, ScanRefusal } from "./contract";
-import { clampWindow, patternOffset, phaseShiftUs, sweepUs, type WindowMarker } from "./scan";
-import { rasterMarkers, rasterPhaseRad, rasterTiming } from "./raster-timing";
-import { zigzagDefinition, zigzagZone } from "./zigzag";
+import { clampWindow, patternOffset, phaseShiftUs, rotate, sweepUs, type WindowMarker } from "./scan";
+import { rasterPhaseRad, rasterTiming } from "./raster-timing";
+import { transfer, zigzagZone } from "./zigzag";
 
 const DEG = Math.PI / 180;
 
+/** What the app asks the kernel for. */
 export type EyeScanPlan = {
   profile: ScanProfile;
   mode: ScanMode;
   shape: Shape;
+  /** Snake/raster: minimum-time turns that keep `periodUs`. */
+  fastest?: { periodUs: number };
   /** Frame period: the exposure pattern repeats every `periodUs`. */
   periodUs: number;
   /** Shape phase zero, after the run's phase reference. */
   phaseUs: number;
-  /** Exposures per period, offsets from the phase anchor. */
-  windows: WindowMarker[];
-  /** Exposed share of the period. */
-  validFraction: number;
   hz: number;
 };
 
-/** The intended offset path over one frame period, in degrees, and its windows. */
+type Sweep = { startUs: number; lengthUs: number };
+
+/** The plan as the planner drew it, in frame time. */
+export type AppliedScan = {
+  plan: EyeScanPlan;
+  timing: ScanTiming;
+  periodUs: number;
+  sweeps: Sweep[];
+  /** Exposures per period, offsets from the phase anchor, inside the sweeps. */
+  windows: WindowMarker[];
+  /** Constant-speed share of the frame period that the windows can use. */
+  validFraction: number;
+};
+
+/** The offset path over one frame period, in degrees, with its windows; `applied` once the planner drew it. */
 export type ScanScope = {
   periodUs: number;
   points: { tOffsetUs: number; x: number; y: number }[];
   markers: WindowMarker[];
+  sweeps: Sweep[];
+  validFraction: number | null;
 };
-
-/** Thrown for a profile the kernel cannot draw at all. */
-export class ScanShapeError extends Error {
-  constructor(message: string, readonly keys: string[]) {
-    super(message);
-  }
-}
-
-export function sawtoothRowUs(p: ScanProfile): number {
-  return sweepUs(p.scan_hz) - p.saw_return_us;
-}
 
 export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
   if (p.scan_mode === "zigzag") {
-    const timing = rasterTiming(p);
-    const windows = rasterMarkers(p);
+    const { periodUs } = rasterTiming(p);
     return {
       profile: p, mode: "zigzag",
       shape: {
@@ -61,30 +65,23 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
         blankUs: p.zigzag_row_blank_us, flybackUs: p.zigzag_flyback_blank_us,
         ampXRad: p.zigzag_amp_x * DEG, ampYRad: p.zigzag_amp_y * DEG,
       },
-      periodUs: timing.periodUs,
-      phaseUs: phaseShiftUs(timing.periodUs, rasterPhaseRad(p)),
-      windows,
-      validFraction: windows.reduce((sum, w) => sum + w.pulseUs, 0) / timing.periodUs,
-      hz: 1e6 / timing.periodUs,
+      fastest: { periodUs },
+      periodUs,
+      phaseUs: phaseShiftUs(periodUs, rasterPhaseRad(p)),
+      hz: 1e6 / periodUs,
     };
   }
   if (p.scan_mode === "sawtooth") {
     const periodUs = sweepUs(p.scan_hz);
-    const rowUs = sawtoothRowUs(p);
-    if (rowUs < 2) throw new ScanShapeError("The return leaves no sweep", ["saw_return_us", "scan_hz"]);
-    const [w0, w1] = clampWindow(p.saw_window);
-    const start = Math.round(w0 * rowUs);
-    const pulse = Math.max(1, Math.round(w1 * rowUs) - start);
     return {
       profile: p, mode: "sawtooth",
       shape: {
-        kind: "raster", rows: 1, rowUs, blankUs: 0, flybackUs: p.saw_return_us,
-        ampXRad: p.scan_amp * DEG, ampYRad: 0,
+        kind: "raster", rows: 1, rowUs: periodUs, blankUs: 0, flybackUs: 0,
+        ampXRad: p.scan_amp * DEG, ampYRad: 0, axisRad: p.scan_axis_deg * DEG,
       },
+      fastest: { periodUs },
       periodUs,
       phaseUs: phaseShiftUs(periodUs, p.scan_phase),
-      windows: [{ tOffsetUs: start, pulseUs: pulse }],
-      validFraction: rowUs / periodUs,
       hz: p.scan_hz,
     };
   }
@@ -98,27 +95,97 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
     // One frame every two orbits: the second orbit covers the readout.
     periodUs: 2 * orbitUs,
     phaseUs: phaseShiftUs(orbitUs, p.scan_phase),
-    windows: [{ tOffsetUs: 0, pulseUs: orbitUs }],
-    validFraction: 0.5,
     hz: p.scan_hz,
   };
 }
 
 export function scanProgram(plan: EyeScanPlan, center: Point2d): ScanProgram {
-  return { shape: plan.shape, center: { angles: { x: center.x, y: center.y } } };
+  return {
+    shape: plan.shape,
+    center: { angles: { x: center.x, y: center.y } },
+    ...(plan.fastest ? { fastest: plan.fastest } : {}),
+  };
 }
 
-/** The offset (rad) at `tUs` into the frame period. */
-export function planOffsetAt(plan: EyeScanPlan, tUs: number): Point2d {
+/** The windows of a drawn scan: the ring's first orbit, the sawtooth's
+ *  `saw_window` of its sweep, the snake's batches from the first row's sweep
+ *  to the last row's. */
+export function appliedScan(plan: EyeScanPlan, timing: ScanTiming): AppliedScan {
   const p = plan.profile;
-  const t = ((tUs % plan.periodUs) + plan.periodUs) % plan.periodUs;
-  if (plan.mode === "zigzag") return zigzagDefinition(p).offsetAt(t / plan.periodUs);
-  if (plan.mode === "sawtooth") {
-    const rowUs = sawtoothRowUs(p), a = p.scan_amp * DEG;
-    if (t <= rowUs) return { x: a * (2 * t / rowUs - 1), y: 0 };
-    return { x: a * (1 - 2 * (t - rowUs) / p.saw_return_us), y: 0 };
+  const periodUs = plan.mode === "ellipse" ? 2 * timing.periodUs : timing.periodUs;
+  const sweeps = timing.sweeps.map(s => ({ startUs: s.startUs, lengthUs: s.lengthUs }));
+  let windows: WindowMarker[] = [];
+  if (plan.mode === "ellipse") {
+    windows = sweeps.map(s => ({ tOffsetUs: s.startUs, pulseUs: s.lengthUs }));
+  } else if (plan.mode === "sawtooth" && sweeps[0]) {
+    const s = sweeps[0];
+    const [w0, w1] = clampWindow(p.saw_window);
+    const start = Math.round(s.startUs + w0 * s.lengthUs);
+    windows = [{ tOffsetUs: start, pulseUs: Math.max(1, Math.round(s.startUs + w1 * s.lengthUs) - start) }];
+  } else if (plan.mode === "zigzag" && sweeps.length) {
+    const batch = p.zigzag_batch_rows || sweeps.length;
+    for (let first = 0; first < sweeps.length; first += batch) {
+      const last = sweeps[Math.min(sweeps.length, first + batch) - 1]!;
+      const start = sweeps[first]!.startUs;
+      windows.push({ tOffsetUs: start, pulseUs: last.startUs + last.lengthUs - start });
+    }
   }
-  return patternOffset("ellipse", t / (plan.periodUs / 2), p.scan_axis_deg, p.scan_amp, p.scan_ratio);
+  return { plan, timing, periodUs, sweeps, windows, validFraction: timing.validFraction * timing.periodUs / periodUs };
+}
+
+/** What the drawing assumes before the planner answers: the authored rows,
+ *  an instant sawtooth return, a whole-orbit ring sweep. */
+export function nominalTiming(plan: EyeScanPlan): ScanTiming {
+  const p = plan.profile;
+  if (plan.mode === "zigzag") {
+    const { rows, strideUs, periodUs } = rasterTiming(p);
+    const rowUs = p.zigzag_row_duration_us;
+    return {
+      periodUs, rows, rowUs, turnUs: p.zigzag_row_blank_us, backUs: periodUs - rows * strideUs + p.zigzag_row_blank_us,
+      sweeps: Array.from({ length: rows }, (_, k) => ({ startUs: k * strideUs, lengthUs: rowUs })),
+      validFraction: rows * rowUs / periodUs, fastest: false,
+    };
+  }
+  const periodUs = plan.mode === "ellipse" ? plan.periodUs / 2 : plan.periodUs;
+  return {
+    periodUs, rows: plan.mode === "ellipse" ? 0 : 1, rowUs: periodUs, turnUs: 0, backUs: 0,
+    sweeps: [{ startUs: 0, lengthUs: periodUs }], validFraction: 1, fastest: false,
+  };
+}
+
+/** The offset (rad) at `tUs` into the frame period of a drawn scan. */
+export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
+  const { plan, sweeps } = scan;
+  const p = plan.profile;
+  const t = ((tUs % scan.periodUs) + scan.periodUs) % scan.periodUs;
+  if (plan.mode === "ellipse")
+    return patternOffset("ellipse", t / scan.timing.periodUs, p.scan_axis_deg, p.scan_amp, p.scan_ratio);
+  const snake = plan.mode === "zigzag";
+  const ax = (snake ? p.zigzag_amp_x : p.scan_amp) * DEG;
+  const ay = snake ? p.zigzag_amp_y * DEG : 0;
+  const rows = sweeps.length;
+  const startX = (k: number) => (snake && k % 2 ? ax : -ax);
+  const rowY = (k: number) => (rows === 1 ? 0 : ay * (2 * k / (rows - 1) - 1));
+  const speed = (k: number) => -2 * startX(k) / Math.max(1, sweeps[k]!.lengthUs);
+  const axis = snake ? 0 : p.scan_axis_deg;
+  for (let k = 0; k < rows; k++) {
+    const s = sweeps[k]!;
+    const elapsed = t - s.startUs;
+    if (elapsed >= 0 && elapsed <= s.lengthUs)
+      return rotate({ x: startX(k) + speed(k) * elapsed, y: rowY(k) }, axis);
+  }
+  // In a turn: from the end of the sweep before `t` to the start of the next.
+  let k = rows - 1;
+  while (k > 0 && sweeps[k]!.startUs > t) k--;
+  if (sweeps[k]!.startUs > t) k = rows - 1;
+  const next = (k + 1) % rows;
+  const endUs = sweeps[k]!.startUs + sweeps[k]!.lengthUs;
+  const gap = ((sweeps[next]!.startUs - endUs) % scan.periodUs + scan.periodUs) % scan.periodUs || scan.periodUs;
+  const f = Math.min(1, ((t - endUs) % scan.periodUs + scan.periodUs) % scan.periodUs / gap);
+  return rotate({
+    x: transfer(-startX(k), startX(next), speed(k), speed(next), gap, f),
+    y: transfer(rowY(k), rowY(next), 0, 0, gap, f),
+  }, axis);
 }
 
 /** Offsets for drawing: the ring as a closed loop, the sawtooth as its
@@ -128,7 +195,7 @@ export function planPath(plan: EyeScanPlan, n: number): { offsets: Point2d[]; cl
   if (plan.mode === "zigzag") return { offsets: zigzagZone(p) ?? [], closed: true, zone: true };
   if (plan.mode === "sawtooth") {
     const a = p.scan_amp * DEG;
-    return { offsets: [{ x: -a, y: 0 }, { x: a, y: 0 }], closed: false, zone: false };
+    return { offsets: [rotate({ x: -a, y: 0 }, p.scan_axis_deg), rotate({ x: a, y: 0 }, p.scan_axis_deg)], closed: false, zone: false };
   }
   const closed = p.scan_ratio > 0;
   const count = Math.max(3, n);
@@ -141,34 +208,42 @@ export function planPath(plan: EyeScanPlan, n: number): { offsets: Point2d[]; cl
 }
 
 /** The exposed stretches of the path, one polyline per window. */
-export function planWindowPaths(plan: EyeScanPlan, n: number): Point2d[][] {
-  if (plan.mode === "zigzag") return [];
-  return plan.windows.map((w) => {
-    const count = Math.max(2, Math.ceil((w.pulseUs / plan.periodUs) * n * 2) + 1);
+export function scanWindowPaths(scan: AppliedScan, n: number): Point2d[][] {
+  if (scan.plan.mode === "zigzag") return [];
+  return scan.windows.map((w) => {
+    const count = Math.max(2, Math.ceil((w.pulseUs / scan.periodUs) * n * 2) + 1);
     return Array.from({ length: count }, (_, i) =>
-      planOffsetAt(plan, w.tOffsetUs + (w.pulseUs * i) / (count - 1)));
+      scanOffsetAt(scan, w.tOffsetUs + (w.pulseUs * i) / (count - 1)));
   });
 }
 
-export function planScope(plan: EyeScanPlan, samples = 96): ScanScope {
-  const knots = plan.mode === "zigzag" ? zigzagDefinition(plan.profile).knotsUs : [];
+/** The scope of a drawn scan; `applied` false draws the nominal timing with no valid fraction. */
+export function scanScope(scan: AppliedScan, applied: boolean, samples = 96): ScanScope {
+  const knots = scan.sweeps.flatMap(s => [s.startUs, s.startUs + s.lengthUs]);
   const times = [...new Set([
-    ...Array.from({ length: samples }, (_, k) => (k * plan.periodUs) / samples),
-    ...knots, plan.periodUs,
+    ...Array.from({ length: samples }, (_, k) => (k * scan.periodUs) / samples),
+    ...knots.filter(t => t <= scan.periodUs), scan.periodUs,
   ])].sort((a, b) => a - b);
   return {
-    periodUs: plan.periodUs,
+    periodUs: scan.periodUs,
     points: times.map((t) => {
-      const o = planOffsetAt(plan, t);
+      const o = scanOffsetAt(scan, t);
       return { tOffsetUs: t, x: o.x / DEG, y: o.y / DEG };
     }),
-    markers: plan.windows.map((w) => ({ ...w })),
+    markers: scan.windows.map((w) => ({ ...w })),
+    sweeps: applied ? scan.sweeps : [],
+    validFraction: applied ? scan.validFraction : null,
   };
+}
+
+/** The idle preview: the plan drawn on its nominal timing. */
+export function nominalScan(plan: EyeScanPlan): AppliedScan {
+  return appliedScan(plan, nominalTiming(plan));
 }
 
 const MODE_KEYS: Record<ScanMode, { range: string[]; timing: string[] }> = {
   ellipse: { range: ["scan_amp"], timing: ["scan_hz", "scan_ratio", "scan_axis_deg"] },
-  sawtooth: { range: ["scan_amp"], timing: ["scan_hz", "saw_return_us"] },
+  sawtooth: { range: ["scan_amp"], timing: ["scan_hz", "scan_axis_deg"] },
   zigzag: {
     range: ["zigzag_amp_x", "zigzag_amp_y"],
     timing: ["zigzag_rows", "zigzag_row_duration_us", "zigzag_row_blank_us", "zigzag_flyback_blank_us"],

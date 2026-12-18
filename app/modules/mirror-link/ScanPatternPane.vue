@@ -6,9 +6,8 @@ import RangeSlider from '@src/ui/RangeSlider.vue';
 import StateGlyph from '@src/components/StateGlyph.vue';
 import { refusedTitle } from '@src/components/controller-status';
 import { DEFAULT_SCAN_PROFILE, type ScanProfile, type ScanRefusal, type ScanScopeTelemetry } from './contract';
-import { SAW_RETURN_US_RANGE, SCAN_AMP_RANGE, SCAN_HZ_DIGITS, sweepUs } from './scan';
+import { SCAN_AMP_RANGE, SCAN_HZ_DIGITS, sweepUs } from './scan';
 import { scanFrequency, scanFrequencyPatch, scanFrequencyRange } from './scan-controls';
-import { eyeScanPlan } from './scan-program';
 import ScanDial from './ScanDial.vue';
 import ScanScope from './ScanScope.vue';
 import ZigzagControls from './ZigzagControls.vue';
@@ -33,9 +32,7 @@ const zigzag = computed(() => state.value.scan_mode === 'zigzag');
 const ring = computed(() => state.value.scan_mode === 'ellipse');
 const sawtooth = computed(() => state.value.scan_mode === 'sawtooth');
 const cameraRate = computed(() => 1e6 / (2 * sweepUs(frequency.value)));
-const validFraction = computed(() => {
-  try { return eyeScanPlan(state.value).validFraction; } catch { return null; }
-});
+const validFraction = computed(() => props.scope?.validFraction ?? null);
 const refusal = computed(() => props.refused ? refusedTitle(props.refused.fault, props.refused.detail) : null);
 const refusedKey = (key: string) => props.refused?.keys.includes(key) ? refusal.value : null;
 const invalid = (key: string) => refusedKey(key) ? 'true' : undefined;
@@ -66,10 +63,9 @@ const frequencyHint = computed(() => {
         </RangeSlider>
         <RangeSlider v-model="state.scan_amp" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_amp') }" :aria-invalid="invalid('scan_amp')" aria-label="Scan amplitude" :min="SCAN_AMP_RANGE.min" :max="amplitudeMax ?? SCAN_AMP_RANGE.max" :neutral="amplitudeDefault ?? .5" :step=".01" :title="refusedKey('scan_amp') ?? 'Half the total scan span in degrees. Right-click restores the calibrated default.'"><span>Amplitude</span><span>{{ state.scan_amp.toFixed(2) }}°</span></RangeSlider>
         <RangeSlider v-if="ring" v-model="state.scan_ratio" tick-marks="both" :class="{ 'ui-refused': refusedKey('scan_ratio') }" :aria-invalid="invalid('scan_ratio')" aria-label="Ring axis ratio" :min="0" :max="1" :neutral="1" :step=".01" :detents="[0]" :title="refusedKey('scan_ratio') ?? 'Minor-to-major radius. Zero is a line.'"><span>Ratio</span><span>{{ state.scan_ratio > 0 ? state.scan_ratio.toFixed(2) : 'line' }}</span></RangeSlider>
-        <RangeSlider v-if="sawtooth" v-model="state.saw_return_us" tick-marks="both" :class="{ 'ui-refused': refusedKey('saw_return_us') }" :aria-invalid="invalid('saw_return_us')" aria-label="Return time" :min="SAW_RETURN_US_RANGE.min" :max="Math.min(SAW_RETURN_US_RANGE.max, sweepUs(frequency) - 2)" :neutral="DEFAULT_SCAN_PROFILE.saw_return_us" :step="10" :digits="0" :title="refusedKey('saw_return_us') ?? 'Flyback time between sweeps · right-click restores default'"><span>Return</span><span>{{ (state.saw_return_us / 1000).toFixed(2) }} ms</span></RangeSlider>
       </div>
       <div class="direction-row">
-        <ScanDial v-model="state.scan_axis_deg" :class="{ hidden: sawtooth }" :refusal="refusedKey('scan_axis_deg')" :mode="state.scan_mode" />
+        <ScanDial v-model="state.scan_axis_deg" :refusal="refusedKey('scan_axis_deg')" :mode="state.scan_mode" />
         <ScanDial v-model="state.scan_phase" />
         <div v-if="sawtooth" class="check-row direction-options" title="Subtract consecutive frames for an emitter that inverts its chips every frame.">
           <span>Alternating</span>
@@ -80,7 +76,7 @@ const frequencyHint = computed(() => {
     <div class="timing-row">
       <span v-if="ring">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</span>
       <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="warning" :title="refusal ?? undefined" />
-      <span class="valid" :class="{ 'ui-refused': refused }" :title="refusal ?? 'Valid window'">{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</span>
+      <span class="valid" :class="{ 'ui-refused': refused }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : 'Valid window')">{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</span>
     </div>
     <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
   </div>

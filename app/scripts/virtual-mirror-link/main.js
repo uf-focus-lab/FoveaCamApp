@@ -11,7 +11,7 @@ import { parsePane } from "@lib/projection/descriptor";
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
 import { reverseScanPatch } from "@modules/mirror-link/scan-controls";
-import { eyeScanPlan, planPath, planScope } from "@modules/mirror-link/scan-program";
+import { eyeScanPlan, nominalScan, planPath, scanScope } from "@modules/mirror-link/scan-program";
 
 async function load(path) {
   const response = await fetch(new URL(path, document.baseURI));
@@ -163,14 +163,15 @@ const volt = replay ? structuredClone(replay.telemetry.volt) : { L: { x: 23, y: 
 function scanState(side) {
   const profile = state.scan_profiles[side];
   const plan = eyeScanPlan(profile);
-  const scope = planScope(plan);
+  const drawn = nominalScan(plan);
+  const scope = scanScope(drawn, true);
   const toVolts = ({ x, y }) => ({ x: volt[side].x + x * 55 * 180 / Math.PI, y: volt[side].y + y * 55 * 180 / Math.PI });
   return {
     plan,
     scan: {
-      mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: plan.periodUs,
-      windows: plan.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
-      valid_fraction: plan.validFraction,
+      mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: drawn.periodUs,
+      windows: drawn.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
+      valid_fraction: drawn.validFraction, fastest: false,
       exposure_mode: "TriggerWidth", exposure_us: { L: 0, R: 0 },
       frame_rate: { L: plan.hz, R: plan.hz }, mismatch: false, mismatch_reason: null,
     },

@@ -39,7 +39,6 @@ export const SCAN_AXIS_RANGE = { min: -180, max: 180 } as const;
 /** Ring minor/major ratio: 0 = a line along the axis, 1 = the circle. */
 export const SCAN_RATIO_RANGE = { min: 0, max: 1 } as const;
 /** Sawtooth return (µs) between the end of one sweep and the start of the next. */
-export const SAW_RETURN_US_RANGE = { min: 100, max: 50_000 } as const;
 
 /** Exposure window bounds as fractions of the sweep. */
 export const WINDOW_MAX = 1;
@@ -60,7 +59,7 @@ export function normalizeAxisDeg(deg: number): number {
   return r > 180 ? r - 360 : r;
 }
 
-function rotate(p: Point2d, deg: number): Point2d {
+export function rotate(p: Point2d, deg: number): Point2d {
   const t = deg * DEG;
   const c = Math.cos(t);
   const s = Math.sin(t);
@@ -194,7 +193,7 @@ export const ZIGZAG_MAX_BATCHES = ZIGZAG_ROWS_RANGE.max;
 
 export const SCAN_PROFILE_KEYS = [
   "scan_mode", "scan_hz", "scan_phase", "scan_axis_deg", "scan_amp", "scan_ratio",
-  "saw_window", "saw_return_us",
+  "saw_window",
   "zigzag_period_us", "zigzag_row_duration_us", "zigzag_row_blank_us", "zigzag_flyback_blank_us",
   "zigzag_batch_rows", "zigzag_ambient", "zigzag_rows", "zigzag_amp_x", "zigzag_amp_y",
   "zigzag_row_phase", "zigzag_phase", "alternating",
@@ -248,7 +247,6 @@ export function normalizeScanProfile(value: unknown, fallback: ScanProfile): Sca
     scan_amp: Math.min(180, Math.max(0, finite(p.scan_amp, fallback.scan_amp))),
     scan_ratio: Math.min(1, Math.max(0, finite(p.scan_ratio, fallback.scan_ratio))),
     saw_window: clampWindow(Array.isArray(saw) && saw.length === 2 ? saw as ScanWindow : fallback.saw_window),
-    saw_return_us: boundedInt(finite(p.saw_return_us, fallback.saw_return_us), SAW_RETURN_US_RANGE.min, SAW_RETURN_US_RANGE.max),
     alternating: typeof p.alternating === "boolean" ? p.alternating : fallback.alternating,
   };
 }

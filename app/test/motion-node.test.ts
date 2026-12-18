@@ -236,6 +236,24 @@ describe("MotionNode tracks", () => {
     expect(firstUnlink).toHaveBeenCalledOnce();
     expect(motion().dropTrack).toHaveBeenCalledWith(3);
   });
+  it("links exposures to a brick, relinks them on reconnect and unlinks on release or on request", async () => {
+    const lease = node.acquire("app");
+    const unlinkFirst = lease.linkExposures("L", "camera/l/raster-stack/1");
+    lease.linkExposures("R", "camera/r/raster-stack/1");
+    const first = motion();
+    expect(first.linkExposures.mock.calls).toEqual([["L", "camera/l/raster-stack/1"], ["R", "camera/r/raster-stack/1"]]);
+    const [left, right] = first.linkExposures.mock.results.map(r => r.value);
+    unlinkFirst();
+    expect(left).toHaveBeenCalledOnce();
+    await node.unbindController();
+    expect(right).toHaveBeenCalledOnce();
+    node.bindController(makeFakeDevice() as never);
+    expect(motion().linkExposures).toHaveBeenCalledExactlyOnceWith("R", "camera/r/raster-stack/1");
+    const relinked = motion().linkExposures.mock.results[0]!.value;
+    await lease.release();
+    expect(relinked).toHaveBeenCalledOnce();
+    expect(left).toHaveBeenCalledOnce();
+  });
 });
 
 describe("MotionNode actuation", () => {

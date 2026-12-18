@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCAN_PROFILE } from '@modules/mirror-link/contract';
-import { eyeScanPlan, planOffsetAt, planPath, planWindowPaths, scanProgram } from '@modules/mirror-link/scan-program';
+import { eyeScanPlan, nominalScan, planPath, scanOffsetAt, scanProgram, scanWindowPaths } from '@modules/mirror-link/scan-program';
 import { rasterTiming, rasterMarkers } from '@modules/mirror-link/raster-timing';
 
 const profile = {
@@ -22,8 +22,8 @@ it.each([0, 1, 2, 3, 13, 32, 64, 128, 255, 256])('derives cadence from actual sh
 });
 
 describe('MirrorLink Snake', () => {
-    it('matches raster row and return boundaries with constant-velocity active motion', () => {
-        const plan = eyeScanPlan(profile), at = (t: number) => planOffsetAt(plan, t);
+    it('draws its nominal rows at constant velocity between the authored row boundaries', () => {
+        const plan = eyeScanPlan(profile), drawn = nominalScan(plan), at = (t: number) => scanOffsetAt(drawn, t);
         const ax = 2 * Math.PI / 180, ay = Math.PI / 180;
         expect(plan.periodUs).toBe(5500);
         for (const [row, t] of [0, 1200, 2400, 3600].entries()) {
@@ -32,22 +32,22 @@ describe('MirrorLink Snake', () => {
             expect(at(t + 500).x).toBeCloseTo(0, 12);
             expect(at(t + 1000).x).toBeCloseTo(direction * ax, 12);
             expect(at(t + 500).y).toBeCloseTo(ay * (2 * row / 3 - 1), 12);
-            expect((at(t + 0.01).x - at(t).x) / 0.01).toBeCloseTo((at(t).x - at(t - 0.01).x) / 0.01, 8);
         }
         expect(at(5500).x).toBeCloseTo(at(0).x, 12);
         expect(at(5500).y).toBeCloseTo(at(0).y, 12);
-        expect(plan.windows).toEqual([{ tOffsetUs: 0, pulseUs: 4600 }]);
+        expect(drawn.windows).toEqual([{ tOffsetUs: 0, pulseUs: 4600 }]);
         const zone = planPath(plan, 2);
         expect(zone.zone).toBe(true);
         expect(Math.max(...zone.offsets.map(o => Math.abs(o.x)))).toBeCloseTo(ax, 12);
-        expect(planWindowPaths(plan, 2)).toEqual([]);
+        expect(scanWindowPaths(drawn, 2)).toEqual([]);
     });
 
-    it('hands the kernel the profile timing as a snake shape', () => {
+    it('asks the kernel for a snake with the fastest turns at the authored period', () => {
         const plan = eyeScanPlan(profile);
         expect(scanProgram(plan, { x: .1, y: -.2 })).toEqual({
             shape: { kind: 'snake', rows: 4, rowUs: 1000, blankUs: 200, flybackUs: 700, ampXRad: 2 * Math.PI / 180, ampYRad: Math.PI / 180 },
             center: { angles: { x: .1, y: -.2 } },
+            fastest: { periodUs: 5500 },
         });
     });
 

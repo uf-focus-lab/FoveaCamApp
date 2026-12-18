@@ -214,17 +214,15 @@ For the other patterns, follow these steps.
 
 1. Pick **Ring** for a circle, ellipse or sinusoidal line. Pick **Sawtooth** for a
    forward sweep with a planned return.
-2. On Ring, drag **Axis** to point the scan; `0°` points right. The dial snaps to
-   whole degrees. Hold **⌘/Ctrl** for finer adjustment. Right-click or press Home on
-   the focused dial to reset it. Sawtooth always sweeps horizontally and has no axis
-   dial.
+2. Drag **Axis** to point the scan; `0°` points right (Sawtooth sweeps that way). The
+   dial snaps to whole degrees. Hold **⌘/Ctrl** for finer adjustment. Right-click or
+   press Home on the focused dial to reset it.
 3. Set **Amplitude** to the Ring radius along its main axis, or to half the Sawtooth
    sweep. Ring **Ratio** sets the minor-to-major radius: 1 is a circle and 0 is a line.
-   Sawtooth shows **Return** in the same place: the time the mirror gets to fly back.
-   A shorter return leaves more of each period for the sweep but needs a faster
-   mirror. Push it too short and **Return** turns red.
-4. Set the frequency and check the scope. The percentage at the right end of the
-   timing row is the share of each period the cameras can expose.
+   The Sawtooth return takes the shortest time the mirror allows.
+4. Set the frequency and check the scope. While scanning, the percentage at the right
+   end of the timing row is the share of each period the cameras can expose, as the
+   mirror's planner drew it; before Start it reads "—".
 
    - **Ring** shows **Orbit frequency** and the corresponding camera FPS. For
      example, 50 Hz means 25 frames/s with a fixed 20 ms exposure.

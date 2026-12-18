@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCAN_PROFILE } from '@modules/mirror-link/contract';
 import { readPreferences } from '@modules/mirror-link/preferences';
 import { normalizeScanProfile, SCAN_HZ_DIGITS, sweepUs } from '@modules/mirror-link/scan';
-import { eyeScanPlan } from '@modules/mirror-link/scan-program';
+import { eyeScanPlan, nominalScan } from '@modules/mirror-link/scan-program';
 import { clampScanProfileHz, defaultZigzagBatchRows, nearestBatchRows, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz, rasterMaxHz, zigzagCadenceWarning } from '@modules/mirror-link/scan-controls';
 
 describe('scan frequency', () => {
@@ -95,12 +95,6 @@ describe('scan frequency', () => {
     expect(prefs.scan_profiles?.L).not.toHaveProperty('zigzag_blank_us');
   });
 
-  it('keeps the sawtooth period longer than its return', () => {
-    const profile = { ...DEFAULT_SCAN_PROFILE, scan_mode: 'sawtooth' as const, saw_return_us: 4_000, scan_hz: 1000 };
-    const capped = clampScanProfileHz(profile, 2000);
-    expect(sweepUs(capped.scan_hz)).toBeGreaterThan(profile.saw_return_us);
-    expect(() => eyeScanPlan(capped)).not.toThrow();
-  });
 });
 
 it('offers row-rate exposure and skips short tails that violate sensor cadence', () => {
@@ -113,7 +107,7 @@ it('offers row-rate exposure and skips short tails that violate sensor cadence',
   expect(rasterMaxHz(120, 162.88)).toBe(120);
   expect(nearestBatchRows(p, 3, 120)).toBe(4);
   expect(nearestBatchRows(p, 17, 162.88, true)).toBe(16);
-  const plan = eyeScanPlan(p);
+  const plan = nominalScan(eyeScanPlan(p));
   expect(plan.periodUs).toBe(1964075);
   expect(plan.windows[0]).toEqual({ tOffsetUs: 0, pulseUs: 32 * 7584 - 2464 });
   expect(plan.windows[7]!.tOffsetUs - plan.windows[0]!.tOffsetUs).toBe(7*242688);

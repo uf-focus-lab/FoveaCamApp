@@ -1,50 +1,68 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // Mirror Link patterns as kernel scan programs (spec docs/spec/application/mirror-link.md
-// §scan-patterns): the shapes, exposure windows and valid fractions the session
-// streams, the refusal → control mapping, and the repeating exposure slots.
+// §scan-patterns): the shapes the session streams, the windows and valid
+// fractions taken from the planner's timing, the refusal → control mapping,
+// and the repeating exposure slots.
 import { describe, expect, it } from "vitest";
+import type { ScanTiming } from "core/Motion";
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from "@modules/mirror-link/contract";
-import { sweepUs } from "@modules/mirror-link/scan";
 import {
-  eyeScanPlan, nextSlotNs, planOffsetAt, planScope, refusalFor, scanProgram, ScanShapeError,
+  appliedScan, eyeScanPlan, nextSlotNs, nominalScan, refusalFor, scanOffsetAt, scanProgram, scanScope,
 } from "@modules/mirror-link/scan-program";
 
 const DEG = Math.PI / 180;
 const profile = (patch: Partial<ScanProfile> = {}): ScanProfile => ({ ...DEFAULT_SCAN_PROFILE, ...patch });
+const timing = (patch: Partial<ScanTiming>): ScanTiming => ({
+  periodUs: 0, rows: 1, rowUs: 0, turnUs: 0, backUs: 0, sweeps: [], validFraction: 0, fastest: true, ...patch,
+});
 
 describe("ring", () => {
-  it("plays one orbit per period and exposes one orbit of each two", () => {
+  it("plays one orbit per period and exposes the first orbit of each two", () => {
     const plan = eyeScanPlan(profile({ scan_mode: "ellipse", scan_hz: 50, scan_amp: 1, scan_ratio: .5, scan_axis_deg: 30, scan_phase: Math.PI }));
     expect(plan.shape).toEqual({ kind: "ring", periodUs: 20_000, ampRad: DEG, ratio: .5, axisRad: 30 * DEG });
+    expect(plan.fastest).toBeUndefined();
     expect(plan.periodUs).toBe(40_000);
-    expect(plan.windows).toEqual([{ tOffsetUs: 0, pulseUs: 20_000 }]);
-    expect(plan.validFraction).toBe(.5);
     expect(plan.phaseUs).toBe(10_000);
+    const drawn = appliedScan(plan, timing({ periodUs: 20_000, rows: 0, sweeps: [{ startUs: 0, lengthUs: 20_000 }], validFraction: 1, fastest: false }));
+    expect(drawn.periodUs).toBe(40_000);
+    expect(drawn.windows).toEqual([{ tOffsetUs: 0, pulseUs: 20_000 }]);
+    expect(drawn.validFraction).toBe(.5);
   });
 });
 
 describe("sawtooth", () => {
-  it("sweeps for the period minus the return and exposes a fraction of the sweep", () => {
-    const plan = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 10, scan_amp: 2, saw_return_us: 1000, saw_window: [.1, .9] }));
-    expect(plan.shape).toEqual({ kind: "raster", rows: 1, rowUs: 99_000, blankUs: 0, flybackUs: 1000, ampXRad: 2 * DEG, ampYRad: 0 });
-    expect(plan.windows).toEqual([{ tOffsetUs: 9900, pulseUs: 79_200 }]);
-    expect(plan.validFraction).toBeCloseTo(.99);
+  const plan = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 10, scan_amp: 2, scan_axis_deg: 90, saw_window: [.1, .9] }));
+  const drawn = appliedScan(plan, timing({ periodUs: 100_000, rowUs: 96_000, backUs: 4000, sweeps: [{ startUs: 1000, lengthUs: 94_000 }], validFraction: .94 }));
+
+  it("asks for the fastest return at the frame period, along its axis", () => {
+    expect(scanProgram(plan, { x: 0, y: 0 }).fastest).toEqual({ periodUs: 100_000 });
+    expect(plan.shape).toMatchObject({ kind: "raster", rows: 1, ampXRad: 2 * DEG, ampYRad: 0, axisRad: 90 * DEG });
   });
 
-  it("is linear across the sweep and returns within the return time", () => {
-    const plan = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 10, scan_amp: 1, saw_return_us: 10_000 }));
-    expect(planOffsetAt(plan, 0).x).toBeCloseTo(-DEG);
-    expect(planOffsetAt(plan, 45_000).x).toBeCloseTo(0);
-    expect(planOffsetAt(plan, 90_000).x).toBeCloseTo(DEG);
-    expect(planOffsetAt(plan, 100_000).x).toBeCloseTo(-DEG);
-    expect(planOffsetAt(plan, 30_000).y).toBe(0);
+  it("puts the window inside the planner's sweep and takes its valid fraction", () => {
+    expect(drawn.windows).toEqual([{ tOffsetUs: 1000 + 9400, pulseUs: 75_200 }]);
+    expect(drawn.validFraction).toBe(.94);
   });
 
-  it("cannot be drawn when the return leaves no sweep", () => {
-    const p = profile({ scan_mode: "sawtooth", scan_hz: 100, saw_return_us: sweepUs(100) });
-    expect(() => eyeScanPlan(p)).toThrow(ScanShapeError);
-    try { eyeScanPlan(p); } catch (e) { expect((e as ScanShapeError).keys).toEqual(["saw_return_us", "scan_hz"]); }
+  it("is linear across the sweep, along the axis, and returns in the rest", () => {
+    expect(scanOffsetAt(drawn, 1000).y).toBeCloseTo(-2 * DEG);
+    expect(scanOffsetAt(drawn, 48_000).y).toBeCloseTo(0);
+    expect(scanOffsetAt(drawn, 95_000).y).toBeCloseTo(2 * DEG);
+    expect(scanOffsetAt(drawn, 30_000).x).toBeCloseTo(0);
+    expect(Math.abs(scanOffsetAt(drawn, 97_500).y)).toBeLessThan(2 * DEG);
+  });
+});
+
+describe("snake", () => {
+  it("batches rows from the first row's sweep to the last row's, at the authored period", () => {
+    const plan = eyeScanPlan(profile({ scan_mode: "zigzag", zigzag_rows: 4, zigzag_batch_rows: 2,
+      zigzag_row_duration_us: 9000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 10_000 }));
+    expect(plan.fastest).toEqual({ periodUs: 50_000 });
+    const sweeps = [0, 1, 2, 3].map(k => ({ startUs: k * 11_000, lengthUs: 10_500 }));
+    const drawn = appliedScan(plan, timing({ periodUs: 50_000, rows: 4, sweeps, validFraction: .84 }));
+    expect(drawn.windows).toEqual([{ tOffsetUs: 0, pulseUs: 21_500 }, { tOffsetUs: 22_000, pulseUs: 21_500 }]);
+    expect(drawn.validFraction).toBe(.84);
   });
 });
 
@@ -54,11 +72,13 @@ describe("programs and scope", () => {
     expect(scanProgram(plan, { x: .01, y: .02 })).toEqual({ shape: plan.shape, center: { angles: { x: .01, y: .02 } } });
   });
 
-  it("plots the offset path in degrees with the exposure windows", () => {
-    const scope = planScope(eyeScanPlan(profile({ scan_mode: "ellipse", scan_hz: 50, scan_amp: 1.5, scan_ratio: 1 })), 8);
-    expect(scope.periodUs).toBe(40_000);
-    expect(Math.max(...scope.points.map(p => Math.hypot(p.x, p.y)))).toBeCloseTo(1.5);
-    expect(scope.markers).toEqual([{ tOffsetUs: 0, pulseUs: 20_000 }]);
+  it("plots the offset path in degrees; the valid band and fraction only once the planner drew it", () => {
+    const plan = eyeScanPlan(profile({ scan_mode: "ellipse", scan_hz: 50, scan_amp: 1.5, scan_ratio: 1 }));
+    const idle = scanScope(nominalScan(plan), false, 8);
+    expect(idle.periodUs).toBe(40_000);
+    expect(Math.max(...idle.points.map(p => Math.hypot(p.x, p.y)))).toBeCloseTo(1.5);
+    expect(idle).toMatchObject({ markers: [{ tOffsetUs: 0, pulseUs: 20_000 }], sweeps: [], validFraction: null });
+    expect(scanScope(nominalScan(plan), true, 8).validFraction).toBe(.5);
   });
 });
 
@@ -68,7 +88,7 @@ describe("refusals", () => {
     expect(refusalFor("Slew", { ...accepted, scan_hz: 300 }, accepted)).toEqual({ fault: "Slew", keys: ["scan_hz"] });
     expect(refusalFor("Range", accepted, null)).toEqual({ fault: "Range", keys: ["scan_amp"] });
     expect(refusalFor("Accel", profile({ scan_mode: "sawtooth" }), null))
-      .toEqual({ fault: "Accel", keys: ["scan_hz", "saw_return_us"] });
+      .toEqual({ fault: "Accel", keys: ["scan_hz", "scan_axis_deg"] });
     expect(refusalFor("Shape", profile({ scan_mode: "zigzag" }), null).keys).toContain("zigzag_rows");
   });
 });

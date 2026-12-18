@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from '@modules/mirror-link/contract';
 import { compassStep, repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile } from '@modules/mirror-link/scope-interaction';
 import { sweepUs } from '@modules/mirror-link/scan';
+import { appliedScan, eyeScanPlan, nominalScan, scanScope } from '@modules/mirror-link/scan-program';
+const idleScope = (p: ScanProfile) => scanScope(nominalScan(eyeScanPlan(p)), false);
 const profile = (patch: Partial<ScanProfile> = {}): ScanProfile => ({ ...DEFAULT_SCAN_PROFILE, ...patch });
 describe('scope exposure editing', () => {
   it('snapshots the getter-only session proxy without sharing its window', () => {
@@ -15,27 +17,30 @@ describe('scope exposure editing', () => {
   });
   it('keeps Ring exposure fixed for one orbit out of each two-orbit frame', () => {
     const ring = profile({ scan_mode: 'ellipse', scan_hz: 50 });
-    expect(scopeMarkers(ring)).toEqual([{ tOffsetUs: 0, pulseUs: 20000 }]);
-    for (const edge of ['start', 'end', 'body'] as const) expect(scopeDragPatch(ring, 0, edge, 4000)).toEqual({});
+    expect(scopeMarkers(idleScope(ring))).toEqual([{ tOffsetUs: 0, pulseUs: 20000 }]);
+    for (const edge of ['start', 'end', 'body'] as const) expect(scopeDragPatch(ring, 0, edge, 4000, 20000)).toEqual({});
   });
-  it('places the Sawtooth window as fractions of the sweep, which excludes the return', () => {
-    const before = profile({ scan_mode: 'sawtooth', scan_hz: 50, saw_return_us: 2000, saw_window: [.1, .6] });
+  it("places the Sawtooth window as fractions of the planner's sweep, which excludes the return", () => {
+    const before = profile({ scan_mode: 'sawtooth', scan_hz: 50, saw_window: [.1, .6] });
     const sweep = sweepUs(50) - 2000;
-    expect(scopeMarkers(before)).toEqual([{ tOffsetUs: .1 * sweep, pulseUs: .5 * sweep }]);
-    expect(scopeDragPatch(before, 0, 'body', -.2 * sweep)).toEqual({ saw_window: [0, .5] });
-    expect(scopeDragPatch(before, 0, 'start', .05 * sweep).saw_window?.[0]).toBeCloseTo(.15);
+    const drawn = appliedScan(eyeScanPlan(before), { periodUs: sweepUs(50), rows: 1, rowUs: sweep, turnUs: 0, backUs: 2000,
+      sweeps: [{ startUs: 0, lengthUs: sweep }], validFraction: sweep / sweepUs(50), fastest: true });
+    expect(scopeMarkers(scanScope(drawn, true))).toEqual([{ tOffsetUs: .1 * sweep, pulseUs: .5 * sweep }]);
+    expect(scopeDragPatch(before, 0, 'body', -.2 * sweep, sweep)).toEqual({ saw_window: [0, .5] });
+    expect(scopeDragPatch(before, 0, 'start', .05 * sweep, sweep).saw_window?.[0]).toBeCloseTo(.15);
   });
   it('clips the window to the sweep and rejects invalid movement', () => {
     const before = profile({ scan_mode: 'sawtooth', saw_window: [0, .6] });
-    expect(scopeDragPatch(before, 0, 'end', 1e8).saw_window).toEqual([0, 1]);
-    expect(scopeDragPatch(before, 0, 'start', NaN)).toEqual({});
-    expect(scopeDragPatch(before, 0, 'end', -1e8).saw_window).toEqual([0, .005]);
+    expect(scopeDragPatch(before, 0, 'end', 1e8, 18000).saw_window).toEqual([0, 1]);
+    expect(scopeDragPatch(before, 0, 'start', NaN, 18000)).toEqual({});
+    expect(scopeDragPatch(before, 0, 'end', -1e8, 18000).saw_window).toEqual([0, .005]);
   });
   it('gives a Timed camera the first window on every Snake batch', () => {
     const snake = profile({ scan_mode: 'zigzag', zigzag_rows: 8, zigzag_batch_rows: 3 });
-    const timed = scopeMarkers(snake, true);
+    const timed = scopeMarkers(idleScope(snake), true);
+    expect(timed).toHaveLength(3);
     expect(new Set(timed.map(m => m.pulseUs)).size).toBe(1);
-    expect(timed.map(m => m.tOffsetUs)).toEqual(scopeMarkers(snake).map(m => m.tOffsetUs));
+    expect(timed.map(m => m.tOffsetUs)).toEqual(scopeMarkers(idleScope(snake)).map(m => m.tOffsetUs));
   });
   it('derives all visible repetitions for large period ratios rather than a fixed cycle list', () => {
     const shown = repeatScopeWindows([{ tOffsetUs: 100, pulseUs: 200 }], 1000, [-100000, 300000]);

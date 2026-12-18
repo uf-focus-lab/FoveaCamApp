@@ -2,7 +2,7 @@
 import type { ScanProfile, ScanWindow } from './contract';
 import { clampWindow, normalizeAxisDeg, WINDOW_MAX, WINDOW_MIN, SCAN_PROFILE_KEYS, type WindowMarker } from './scan';
 import { arrowSlider } from '@src/ui/slider-step';
-import { eyeScanPlan, sawtoothRowUs } from './scan-program';
+import type { ScanScope } from './scan-program';
 
 export type ScopeEdge = 'start' | 'end' | 'body';
 export type ScopePatch = Partial<ScanProfile>;
@@ -17,23 +17,18 @@ export function compassStep(axis: number, direction: -1 | 1, continuous = false)
   return normalizeAxisDeg(continuous ? axis + direction * .1 : arrowSlider(axis, 1, direction));
 }
 
-/** The plan's exposure windows; a Timed camera holds the first window's length. */
-export function scopeMarkers(profile: ScanProfile, timed = false): WindowMarker[] {
-  let windows: WindowMarker[];
-  try {
-    windows = eyeScanPlan(profile).windows;
-  } catch {
-    return [];
-  }
+/** The scope's exposure windows; a Timed camera holds the first window's length. */
+export function scopeMarkers(scope: ScanScope | null, timed = false): WindowMarker[] {
+  const windows = scope?.markers ?? [];
   const pulseUs = windows[0]?.pulseUs ?? 0;
   return timed ? windows.map(w => ({ ...w, pulseUs })) : windows;
 }
 
 /** One drag applied to the pointer-down snapshot. Only the sawtooth's window
- *  is drawn by hand: it is a fraction of the sweep. */
-export function scopeDragPatch(profile: ScanProfile, index: number, edge: ScopeEdge, deltaUs: number): ScopePatch {
+ *  is drawn by hand: it is a fraction of the sweep, `sweepUs` long. */
+export function scopeDragPatch(profile: ScanProfile, index: number, edge: ScopeEdge, deltaUs: number, sweepUs: number): ScopePatch {
   if (!Number.isFinite(deltaUs) || profile.scan_mode !== 'sawtooth' || index !== 0) return {};
-  const sweep = sawtoothRowUs(profile);
+  const sweep = sweepUs;
   if (!(sweep > 0)) return {};
   const [start, end] = clampWindow(profile.saw_window);
   const delta = deltaUs / sweep;

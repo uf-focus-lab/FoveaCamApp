@@ -17,15 +17,14 @@ describe('scan profile persistence', () => {
     });
     it('round-trips every eye setting and sanitizes corrupt stored values', () => {
         const shared = splitScanProfiles({ ...DEFAULT_SCAN_PROFILE, scan_hz: 41.1, scan_phase: 2.3 });
-        shared.R = { ...shared.R, scan_hz: 78.9, scan_mode: 'sawtooth', scan_axis_deg: 33, saw_return_us: 1500, saw_window: [0.2, 0.7] };
+        shared.R = { ...shared.R, scan_hz: 78.9, scan_mode: 'sawtooth', scan_axis_deg: 33, saw_window: [0.2, 0.7] };
         const prefs = readPreferences(JSON.parse(JSON.stringify({ scan_synced: false, scan_profiles: shared })));
         expect(prefs.scan_synced).toBe(false);
         expect(prefs.scan_profiles).toEqual(shared);
-        const invalid = normalizeScanProfile({ scan_hz: NaN, saw_window: 'broken', scan_phase: Infinity, saw_return_us: -4 }, DEFAULT_SCAN_PROFILE);
+        const invalid = normalizeScanProfile({ scan_hz: NaN, saw_window: 'broken', scan_phase: Infinity }, DEFAULT_SCAN_PROFILE);
         expect(invalid.scan_hz).toBe(50);
         expect(invalid.saw_window).toEqual([0, 1]);
         expect(invalid.scan_phase).toBe(0);
-        expect(invalid.saw_return_us).toBeGreaterThanOrEqual(100);
         expect(normalizeScanHz(33.3333333)).toBe(33.33);
     });
     it('reads retired patterns and fields as the defaults', () => {
@@ -33,5 +32,6 @@ describe('scan profile persistence', () => {
         expect(prefs.scan_profiles!.L.scan_mode).toBe(DEFAULT_SCAN_PROFILE.scan_mode);
         expect('scan_fourier' in prefs.scan_profiles!.L).toBe(false);
         expect('scan_invert' in readPreferences({ scan_invert: true })).toBe(false);
+        expect('saw_return_us' in readPreferences({ scan_profiles: { L: { saw_return_us: 1500 }, R: {} } }).scan_profiles!.L).toBe(false);
     });
 });

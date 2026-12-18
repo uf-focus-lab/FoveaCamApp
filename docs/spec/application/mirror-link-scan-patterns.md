@@ -15,8 +15,8 @@ migrate to Ring.
 | Pattern | Kernel shape | Exposure |
 | --- | --- | --- |
 | **Ring** (`ellipse`) | `ring`: two identical orbits per frame | the first orbit (valid 50 %) |
-| **Sawtooth** | `raster` with one row: forward sweep, planned flyback of `saw_return_us` | an editable window of the sweep |
-| **Snake** (`zigzag`) | `snake`: alternate rows, row blank, flyback | all rows, or adjacent-row batches stacked into one image |
+| **Sawtooth** | `raster` with one row along the axis, fastest return | an editable window of the planner's sweep |
+| **Snake** (`zigzag`) | `snake` with fastest turns at the authored period | all rows, or adjacent-row batches stacked into one image |
 
 The planner owns the path between samples, the flyback and every transition. A parameter
 change is another scan call that never stops the scan. A refused program (Range, Slew,

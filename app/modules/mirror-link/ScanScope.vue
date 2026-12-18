@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, onUnmounted, ref } from 'vue';
 import type { ScanProfile, ScanScopeTelemetry } from './contract';
-import { eyeScanPlan, planScope } from './scan-program';
+import { eyeScanPlan, nominalScan, scanScope } from './scan-program';
 import { repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile, type ScopeEdge, type ScopePatch } from './scope-interaction';
 const props = defineProps<{ state: ScanProfile; scope?: ScanScopeTelemetry | null; timed?: boolean; eye?: string; readonly?: boolean; fixedWindow?: boolean }>();
 const emit = defineEmits<{ patch: [ScopePatch] }>();
@@ -13,15 +13,16 @@ const activeHandle = ref<string | null>(null);
 const handleKey = (index: number, cycle: number, edge: ScopeEdge) => `${index}:${cycle}:${edge}`;
 const local = computed<{ scope: ScanScopeTelemetry | null; error: string | null }>(() => {
   if (props.scope) return { scope: props.scope, error: null };
-  try { return { scope: planScope(eyeScanPlan(props.state)), error: null }; } catch (e) { return { scope: null, error: e instanceof Error ? e.message : null }; }
+  try { return { scope: scanScope(nominalScan(eyeScanPlan(props.state)), false), error: null }; } catch (e) { return { scope: null, error: e instanceof Error ? e.message : null }; }
 });
 const shown = computed(() => local.value.scope);
 const shapeError = computed(() => local.value.error);
 const period = computed(() => shown.value?.periodUs ?? 1);
 const x = (t: number) => 34 + (t / period.value + .5) * 154;
-const requested = computed(() => props.readonly ? shown.value?.markers ?? [] : scopeMarkers(props.state, props.timed));
+const requested = computed(() => props.readonly ? shown.value?.markers ?? [] : scopeMarkers(shown.value, props.timed));
+const sweepUs = computed(() => shown.value?.sweeps[0]?.lengthUs ?? period.value);
 const windows = computed(() => repeatScopeWindows(requested.value, period.value));
-const applied = computed(() => props.scope ? repeatScopeWindows(props.scope.markers, period.value) : windows.value);
+const applied = computed(() => repeatScopeWindows((shown.value?.sweeps ?? []).map(s => ({ tOffsetUs: s.startUs, pulseUs: s.lengthUs })), period.value));
 const available = computed(() => !!shown.value?.points.length);
 const extent = computed(() => Math.max(.01, ...((shown.value?.points ?? []).flatMap(p => [Math.abs(p.x), Math.abs(p.y)]))) * 1.12);
 const y = (v: number) => 66 - v / extent.value * 46;
@@ -32,18 +33,18 @@ const trace = (axis: 'x' | 'y') => {
   return data.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(2)} ${y(p.v).toFixed(2)}`).join(' ');
 };
 const ticks = [-.5, 0, .5, 1, 1.5];
-let held: { pointer: number; startX: number; width: number; period: number; profile: ScanProfile; index: number; edge: ScopeEdge } | null = null;
+let held: { pointer: number; startX: number; width: number; period: number; sweep: number; profile: ScanProfile; index: number; edge: ScopeEdge } | null = null;
 function start(e: PointerEvent, index: number, edge: ScopeEdge, cycle: number) {
   if (props.readonly || e.button !== 0 || held || !svg.value) return;
   e.preventDefault(); e.stopPropagation();
-  held = { pointer: e.pointerId, startX: e.clientX, width: svg.value.getBoundingClientRect().width, period: period.value, profile: snapshotScopeProfile(props.state), index, edge };
+  held = { pointer: e.pointerId, startX: e.clientX, width: svg.value.getBoundingClientRect().width, period: period.value, sweep: sweepUs.value, profile: snapshotScopeProfile(props.state), index, edge };
   dragging.value = true;
   activeHandle.value = edge === 'body' ? null : handleKey(index, cycle, edge);
   svg.value.setPointerCapture(e.pointerId);
 }
 function move(e: PointerEvent) {
   if (!held || e.pointerId !== held.pointer || !held.width) return;
-  emit('patch', scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period));
+  emit('patch', scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period, held.sweep));
 }
 function stop(e?: PointerEvent) {
   if (e && held?.pointer !== e.pointerId) return;
@@ -53,7 +54,7 @@ function stop(e?: PointerEvent) {
 function keyboard(e: KeyboardEvent, index: number, edge: ScopeEdge) {
   if (props.readonly || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
   e.preventDefault();
-  emit('patch', scopeDragPatch(props.state, index, edge, (e.key === 'ArrowLeft' ? -1 : 1) * period.value * (e.shiftKey ? .01 : .001)));
+  emit('patch', scopeDragPatch(props.state, index, edge, (e.key === 'ArrowLeft' ? -1 : 1) * period.value * (e.shiftKey ? .01 : .001), sweepUs.value));
 }
 const windowLabel = (index: number) => `Exposure at ${((requested.value[index]?.tOffsetUs ?? 0) / 1000).toFixed(2)} ms`;
 const edgeLabel = (edge: 'start' | 'end', timeUs: number) => `Exposure ${edge}, ${(timeUs / 1000).toFixed(3)} ms`;
@@ -77,7 +78,7 @@ onUnmounted(() => stop());
         <template v-if="fixedWindow">
           <rect v-for="(w, i) in windows" :key="`requested${i}`" :x="x(w.start)" y="12"
             :width="Math.max(1, x(w.end) - x(w.start))" height="104" class="fixed-window"
-            :class="{ adjacent: w.cycle !== 0 }"><title>Requested frame exposure</title></rect>
+            :class="{ adjacent: w.cycle !== 0 }"><title>Frame exposure</title></rect>
         </template>
         <template v-else-if="!readonly">
           <g v-for="(w, i) in windows" :key="i" :class="{ adjacent: w.cycle !== 0 }">

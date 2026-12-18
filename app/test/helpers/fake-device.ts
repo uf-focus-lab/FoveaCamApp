@@ -113,13 +113,14 @@ export function makeFakeMotion() {
     setTrack: vi.fn((id: number) => id * 100),
     dropTrack: vi.fn(),
     follow: vi.fn(),
-    scan: vi.fn(),
+    scan: vi.fn((): { left: unknown; right: unknown } => ({ left: null, right: null })),
     visits: vi.fn(),
     expose: vi.fn(() => nextRequest++),
     cancelExposure: vi.fn(),
     halt: vi.fn(),
     hold: vi.fn(),
     linkTrack: vi.fn((_id: number, _source: unknown) => vi.fn()),
+    linkExposures: vi.fn((_camera: string, _sink: unknown) => vi.fn()),
     linkSetpoint: vi.fn((_eye: string, _source: unknown) => vi.fn()),
     onExposure: vi.fn((cb: ((record: ExposureRecord) => void) | null) => {
       exposureCb = cb;

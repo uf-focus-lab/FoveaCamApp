@@ -23,7 +23,7 @@ import { vergeToDistance } from "@lib/stereo";
 import { scanAngles } from "@modules/mirror-link/scan";
 
 import { mirrorLink } from "@modules/mirror-link/contract";
-import { eyeScanPlan, planOffsetAt } from "@modules/mirror-link/scan-program";
+import { eyeScanPlan, nominalScan, scanOffsetAt } from "@modules/mirror-link/scan-program";
 
 const BASELINE = 200;
 const SEED_PARALLEL_EPS = 1e-9;
@@ -92,8 +92,8 @@ describe("mirror-link pose chain = followTarget", () => {
 
 describe("scan programs are offsets about the vergence ray", () => {
   const offsets = (p: typeof mirrorLink.state.scan_profiles.L, n = 400) => {
-    const plan = eyeScanPlan(p);
-    return Array.from({ length: n }, (_, k) => planOffsetAt(plan, (k * plan.periodUs) / n));
+    const drawn = nominalScan(eyeScanPlan(p));
+    return Array.from({ length: n }, (_, k) => scanOffsetAt(drawn, (k * drawn.periodUs) / n));
   };
   it("centres the ellipse on the vergence ray (the offsets average to zero)", () => {
     const s = offsets({ ...mirrorLink.state.scan_profiles.L, scan_mode: "ellipse", scan_hz: 10, scan_axis_deg: 25, scan_amp: 1.5, scan_ratio: 0.6 });

@@ -30,10 +30,10 @@ Stop as soon as a step disagrees, and keep the tray warnings and the controller 
 
 1. **Ring, defaults.** Start Scan. The hover's `exposures ok` climbs and
    `late`/`missed` stay at 0.
-2. **Sawtooth.** Switch to Sawtooth with Return at its default. The sweep runs
-   along x, and the valid percentage equals sweep / period.
+2. **Sawtooth.** Switch to Sawtooth. The sweep follows the axis dial, the valid
+   percentage is the planner's (fastest return), and the window sits inside the sweep.
 3. **Snake + optical lock** on the LED-strip checker. The lock reaches `locked`.
-4. **Refusals.** Lower Return until the control turns red. The tooltip names
+4. **Refusals.** Raise the amplitude until the control turns red. The tooltip names
    the fault, and the scan keeps running the previous program.
 5. **Live edits.** Drag every control for a minute. There are no stops and no
    exposure gaps.

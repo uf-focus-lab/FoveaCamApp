@@ -60,6 +60,8 @@ export type ScanTelemetry = {
   windows: { t_offset_us: number; pulse_us: number }[];
   /** Exposed share of the period. */
   valid_fraction: number;
+  /** The planner's minimum-time turns drew the sweeps. */
+  fastest: boolean;
   exposure_mode: "TriggerWidth" | "Timed";
   exposure_us: { L: number; R: number };
   frame_rate: { L: number; R: number };
@@ -121,14 +123,12 @@ export type ScanProfile = typeof DEFAULT_ZIGZAG_PROFILE & {
   scan_ratio: number;
   /** Sawtooth: the exposure window as fractions of the sweep. */
   saw_window: ScanWindow;
-  /** Sawtooth: the return from the sweep end to the next sweep start (µs). */
-  saw_return_us: number;
   alternating: boolean;
 };
 export const DEFAULT_SCAN_PROFILE: ScanProfile = {
   ...DEFAULT_ZIGZAG_PROFILE,
   scan_mode: "ellipse", scan_hz: 50, scan_phase: 0, scan_axis_deg: 0,
-  scan_amp: 0.5, scan_ratio: 1, saw_window: [0, 1], saw_return_us: 2000, alternating: false,
+  scan_amp: 0.5, scan_ratio: 1, saw_window: [0, 1], alternating: false,
 };
 
 /** A fraction-of-sweep exposure window `[start, end]`: `0 <= start < end <=
@@ -234,8 +234,6 @@ export const mirrorLink = defineContract({
     scan_ratio: 1,
     /** Sawtooth: the exposure window as fractions of the sweep. */
     saw_window: [0, 1] as ScanWindow,
-    /** Sawtooth return (µs). */
-    saw_return_us: 2000,
     /** Per-eye scan-specific pipe ids (raster stack, alternating difference)
      *  the views bind while the scan runs; null binds the rectify or raw pipe. */
     scanPipes: { L: null, R: null } as { L: string | null; R: string | null },

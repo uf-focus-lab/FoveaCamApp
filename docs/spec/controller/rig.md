@@ -194,8 +194,7 @@ pulse is the exposure window (`ExposureMode = TriggerWidth`, else Timed).
   at ratio 1 at 5 / 20 / 50 / 100 Hz with fixed amplitude and measure the
   realized radius. Above the planner's limits the scan is refused rather than
   attenuated.
-- **Refusals.** Push the Sawtooth Return down, or the amplitude or frequency up,
-  until the planner refuses. The causing control turns red, its tooltip names
+- **Refusals.** Push the amplitude or frequency up until the planner refuses. The causing control turns red, its tooltip names
   the fault (Range / Slew / Accel / Shape), and the previous scan keeps running
   with no pause. The next accepted edit clears the outline.
 - **Live edits.** Drag steer, amplitude, ratio and axis for a minute while

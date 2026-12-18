@@ -145,7 +145,7 @@ kernel program, exposure windows, drawn path). Both are pure and unit-tested
 (`mirror-link-scan.test.ts`, `mirror-link-scan-program.test.ts`).
 
 **Per-eye profiles.** `scan_profiles.L` and `.R` are the canonical `ScanProfile`
-values: mode, frequency, phase, axis, amplitude, Ring ratio, Sawtooth return,
+values: mode, frequency, phase, axis, amplitude, Ring ratio,
 Snake geometry, Alternating and exposure windows. Each eye always runs its own scan.
 `scan_synced` only links edits. Splitting clones the shared settings, and relinking
 copies the last edited eye's profile to both. Legacy shared `scan_*` fields are
@@ -166,22 +166,25 @@ Every offset is in radians in the WIDE angular frame, around the center ray `A0 
 | Pattern | Kernel shape | Frame period | Exposure window | Valid fraction |
 | --- | --- | --- | --- | --- |
 | Ring (`ellipse`) | `ring {periodUs: T, ampRad: a, ratio, axisRad: θ}` | 2T (two orbits) | the first orbit | 0.5 |
-| Sawtooth (`sawtooth`) | `raster {rows: 1, rowUs: T − return, blankUs: 0, flybackUs: return, ampXRad: a, ampYRad: 0}` | T | `saw_window` fractions of the sweep | sweep / T |
-| Snake (`zigzag`) | `snake {rows, rowUs, blankUs, flybackUs, ampXRad, ampYRad}` | N × (D + B) + F | one per batch of rows | active rows / period |
+| Sawtooth (`sawtooth`) | `raster {rows: 1, ampXRad: a, ampYRad: 0, axisRad: θ}`, `fastest: {periodUs: T}` | T | `saw_window` fractions of the planner's sweep | planner |
+| Snake (`zigzag`) | `snake {rows, rowUs, blankUs, flybackUs, ampXRad, ampYRad}`, `fastest: {periodUs: N × (D + B) + F}` | N × (D + B) + F | first to last sweep of each batch | planner |
+
+Sawtooth and Snake ask for the kernel's minimum-time turns at a fixed period: the planner
+lengthens the rows to fill it, so the valid window is as large as the mirror allows.
+`scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`).
+`appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
+fraction from it; nothing is derived from the authored blanks.
 
 - **Ring.** Ratio 1 is a circle, and ratio 0 is a sinusoidal line along the axis.
   The camera runs at `1e6 / 2T` frames per second.
-- **Sawtooth.** There is one forward sweep per period, and the kernel plans the
-  flyback. `saw_return_us` (default 2,000 µs, range 100–50,000 µs, always shorter
-  than the period) is the time the planner may use for the return. A shorter return
-  gives a larger valid fraction but needs more slew. The planner refuses a return
-  the mirror cannot make (§refusals). The kernel raster takes no axis from JS, so
-  the Sawtooth sweeps along wide x only, and its axis dial is hidden.
+- **Sawtooth.** One forward sweep per period along the axis (`0°` sweeps toward +x,
+  as the Ring's major axis), then the planner's minimum-time return.
 - **Snake** (`zigzag`). Alternating horizontal rows run from top to bottom around
   the aimed center. `zigzag_amp_x` and `zigzag_amp_y` are half-spans in degrees,
   initially 40 % of the intrinsic angular fields. For N = `zigzag_rows`,
   D = `zigzag_row_duration_us`, B = `zigzag_row_blank_us` and
-  F = `zigzag_flyback_blank_us`, row k starts at k × (D + B). Defaults are N = 8,
+  F = `zigzag_flyback_blank_us` (the emitter's timing), the frame period is
+  N × (D + B) + F; the mirror's rows and turns inside it are the planner's. Defaults are N = 8,
   D = 14,000 µs, B = 2,000 µs and F = 32,000 µs. The phase is
   `(zigzag_row_phase + zigzag_phase / 2π) × (D + B)`. Profiles allow 1–256 rows and
   periods up to 2 s. Legacy `zigzag_blank_us`/`zigzag_period_us` preferences
@@ -212,7 +215,7 @@ per tick.
 
 **Sanitizing.** Pattern keys are normalized by their watches and written back:
 `scan_amp` to [0, `scan_amp_max`], `scan_ratio` to [0, 1], the axis to (−180, 180],
-`scan_phase` into `[0, 2π)`, `saw_return_us` into its range and every window through
+`scan_phase` into `[0, 2π)` and every window through
 `clampWindow` (`0 ≤ w0 < w1 ≤ 1`, `w1 − w0 ≥ 0.005`). A mode outside
 `ellipse | zigzag | sawtooth` becomes `ellipse`, including retired Triangle and Fourier
 profiles.
@@ -235,10 +238,10 @@ other eye is untouched.
 ### Refusals {#refusals}
 
 A refusal from rest (Start) throws with a planner fault code
-and latches `scan_blocked_kind = refused`. A refusal while running keeps the previous
-program, because the kernel never leaves a running path for one it cannot plan. An
-asynchronous plan fault (`onFault`, kind `plan`) within 500 ms of an edit restores the
-previous program. Both publish `scan_refused[eye] = {fault, keys}`, where `keys` are the
+and latches `scan_blocked_kind = refused`. A refusal while running leaves the running
+scan untouched: a shape refused at once is never sent, and a transition the planner
+refuses later (`onFault`, kind `plan`, `detail` the fault) only takes the session's
+exposures and scan pipes back to the accepted scan. Both publish `scan_refused[eye] = {fault, keys}`, where `keys` are the
 shape keys edited since the accepted program. With no edited keys, Range marks the
 amplitude keys, Shape marks every shape key, and other faults mark the timing keys. The
 next accepted program clears it.
@@ -254,20 +257,23 @@ clear on Stop.
 Sources: `scan-program.ts` (windows) and `exposure.ts` (camera timing, unit-tested with
 a fake camera in `mirror-link-exposure.test.ts`).
 
-**Windows.** Ring exposes the first orbit of its 2T frame. Sawtooth exposes
-`saw_window` fractions of the sweep. Snake exposes rows in groups of
-`zigzag_batch_rows`, where zero means all rows together. A group of m rows starting at
-row k opens at k × (D + B) and lasts m × (D + B) − B. Each window is one repeating
-exposure request:
+**Windows** sit inside the planner's sweeps. Ring exposes the first orbit of its 2T
+frame. Sawtooth exposes `saw_window` fractions of its sweep. Snake exposes rows in groups
+of `zigzag_batch_rows` (zero: all rows), each from its first row's sweep start to its last
+row's sweep end. Each window is one repeating exposure request:
 `{cameras: [eye], pulseUs, atNs: next slot of anchor + offset at or after now + 10 ms,
-everyUs: period}`. The controller fires a slot only while that eye is on its path, so
+everyUs: period, slot: window index, program}`, where `program` is new for every phase
+anchor. The controller fires a slot only while that eye is on its path, so
 a replan never exposes a frame on the transition.
 
 **Raster stack.** Snake with batches (or with ambient removal) binds a native
 `raster-stack` pipe per eye. It joins the latest exposure of each batch into one
-preview frame. The brick infers each frame's batch from its timestamp cadence
-(`RasterCadence`), and any stamp off the cadence (a drop, or a phase-anchor move)
-restarts the stack from that frame. Above eight batches the preview keeps the strongest
+preview frame. The session links the eye's fired exposures into the brick
+(`lease.linkExposures(eye, pipeId)`, unlinked before the brick retires), so each frame's
+batch is its exposure's `slot` and a new `program` (an optical-lock move) continues the
+stack instead of restarting it. Unlinked, the brick falls back to timestamp cadence.
+The Alternating pipe is linked the same way and pairs frames on their exposures'
+planned opens. Above eight batches the preview keeps the strongest
 horizontal band of each frame. For unequal batches, ambient is estimated from the
 second-lowest of four startup samples. `zigzag_ambient` (default true) subtracts a
 morphological background (one exposure) or the exposure-scaled per-pixel minimum (2–8
@@ -719,9 +725,10 @@ and displays the effective exposure count. **Ambient enhancement** controls
 background suppression. Sawtooth's scope supports resizing or translating the nominal forward
 window within the sweep: ←/→ steps by 0.1% of the period (1% with Shift).
 Its commanded voltage trace and the applied timing remain available alongside
-the nominal window. Sawtooth shows a **Return** slider
-(`saw_return_us`) in the Ratio slot, and its axis dial is hidden (the sweep runs along
-x). The timing row ends with the valid fraction in % (`title` "Valid window"). A refused
+the nominal window. Sawtooth has an axis dial like Ring, and no return control (the
+planner's turn is minimum-time). The timing row ends with the planner's valid fraction in %
+(`title` "Valid window"); idle it reads "—" (`title` "Valid window · planned when the scan
+starts"). The scope's applied band is the planner's sweeps. A refused
 program outlines the causing controls in `--danger`, and their `title` is the fault
 name (§refusals).
 
@@ -790,9 +797,9 @@ is `reference + phaseUs × 1000 + lockOffsetNs`. Optical lock changes only
 **Telemetry.** `perf.motion = {running, exposures: {ok, late, missed, other},
 lateness_us, stalled}` counts `lease.onExposure` records (Cancelled is ignored).
 When no OK record arrives for two periods, the session warns once per run.
-`scan_eyes[eye].valid_fraction` is the share of the period inside exposure windows. It
-is computed from the program the app sends, because the planner does not yet return
-its realized timings.
+`scan_eyes[eye].valid_fraction` and `scan_scope[eye].validFraction` are the planner's
+constant-speed share of the frame period (`fastest` says its turns are minimum-time).
+Idle, the scope draws the nominal timing with no valid band and `validFraction: null`.
 
 ### Optical lock {#optical-lock}
 
@@ -801,7 +808,8 @@ convert pipe, and scores the row alignment (`optical-lock.ts`, `observe(cost)`).
 needs at least four batches and twelve rows. After each change the gate waits for the
 first new program plus two periods. Each accepted sample adds the lock delta (search
 span ±300 µs) to `lockOffsetNs` and reissues the eye's scan and exposures on the new
-anchor. The program itself never changes. `snake_feedback[eye]` publishes
+anchor, with a new exposure `program` label: the linked raster stack keeps its batches
+across the step. The program itself never changes. `snake_feedback[eye]` publishes
 `{status, offsetUs, driftUs, cost}`. Turning `snake_lock` off stops that eye's worker and
 keeps its offset. A new Start resets it.
 
@@ -915,7 +923,11 @@ Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
 - **Each pattern with optical lock.** Run Ring, Sawtooth and Snake on the LED-strip
   checker. `exposures ok` climbs and `late`/`missed` stay flat. Snake reaches `locked`
   and stays sharp.
-- **Refusals.** Push Return, amplitude or frequency past the planner's limit. The
+- **Fastest turns.** Sawtooth and Snake read a larger valid % than the authored blanks
+  give, and each exposure window sits inside a constant-speed sweep on the scope.
+- **Sawtooth axis.** Turning the axis dial rotates the sweep on the wide view.
+- **Optical lock.** The Snake stack stays assembled (no restart) through lock steps.
+- **Refusals.** Push amplitude or frequency past the planner's limit. The
   causing control shows the fault, and the previous scan keeps running.
 - **Exposure window.** On a scope, the strobe width matches each window's pulse and
   starts at its offset into the period.

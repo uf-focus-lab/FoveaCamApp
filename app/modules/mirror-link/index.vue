@@ -60,7 +60,7 @@ import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import { scanMaxHz, rasterMaxHz } from "./scan-controls";
-import { eyeScanPlan } from "./scan-program";
+import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import {
@@ -493,9 +493,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     const stopped = telemetry.scan_blocked_kind === "stopped";
     const requestedSummary = (side: 'L' | 'R') => {
       const p = state.scan_profiles[side];
-      let plan: ReturnType<typeof eyeScanPlan> | null = null;
-      try { plan = eyeScanPlan(p); } catch { /* shape refused; summarized below */ }
-      if (!plan) return `${side}: ${patternLabel(p.scan_mode)}, no drawable shape`;
+      const plan = nominalScan(eyeScanPlan(p));
       const count = plan.windows.length;
       return `${side}: ${patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };

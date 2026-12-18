@@ -7,7 +7,6 @@ import type { ScopePatch } from './scope-interaction';
 const FALLBACK_SCAN_MAX_HZ = 100;
 const HZ_SCALE = 10 ** SCAN_HZ_DIGITS;
 /** Shortest sawtooth sweep the kernel draws. */
-const MIN_SWEEP_US = 2;
 
 function knownScanRate(hz?: number | null): number | null {
   return typeof hz === 'number' && Number.isFinite(hz) && hz > 0 ? hz : null;
@@ -71,8 +70,7 @@ export function scanFrequencyRange(profile: ScanProfile, maxHz?: number | null) 
   const orbitsPerFrame = profile.scan_mode === "ellipse" ? 2 : 1;
   const motionHz = cameraHz * orbitsPerFrame;
   const cameraPeriodUs = Math.ceil(minimumCameraPeriodUs(cameraHz) / orbitsPerFrame);
-  const minPeriodUs = profile.scan_mode === "sawtooth"
-    ? Math.max(cameraPeriodUs, profile.saw_return_us + MIN_SWEEP_US) : cameraPeriodUs;
+  const minPeriodUs = cameraPeriodUs;
   // A rounded period can be half a microsecond longer than its ideal value.
   const upper = Math.min(max, motionHz, 1e6 / (minPeriodUs - .5));
   const ticks = Math.floor((upper + upper * Number.EPSILON) * HZ_SCALE);

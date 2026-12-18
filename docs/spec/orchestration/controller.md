@@ -86,7 +86,7 @@ command and whether the drivers may be on.
 ## Motion lease {#motion-lease}
 
 Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
-`attachTrackSource`, `halt`, `setCalibration`, `poseAt`.
+`attachTrackSource`, `linkExposures`, `halt`, `setCalibration`, `poseAt`.
 
 - A command on an eye the lease does not hold throws. `expose` checks only the
   fovea cameras it names.
@@ -102,6 +102,8 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   what the controller applied; a session that needs baseline checks it.
 - Track IDs are exclusive across leases. `attachTrackSource(id, source)` links a
   native producer to a track and relinks it after a reconnect.
+- `linkExposures(camera, sink)` feeds a camera's exposure records to a brick's
+  `exposures` port, relinks after a reconnect, and returns the unlink; `release()` unlinks.
 - Only a lease holding both eyes may set the calibration.
 - `release()` drops the lease's tracks, unlinks its sources and rests its eyes:
   a halt when nobody else drives, otherwise a hold at the current command on

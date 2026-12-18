@@ -38,9 +38,26 @@ import { createDecoderEyeMerger } from "../lib/decoder-transport";
 
 // --- controllable seams (hoisted for the vi.mock factories) -----------------
 
-type Program = { shape: Record<string, any>; center?: { angles: Point2d } };
+type Program = { shape: Record<string, any>; center?: { angles: Point2d }; fastest?: { periodUs: number } };
 type ScanCall = { eye: string; program: Program; phaseAnchorNs: bigint };
-type ExposeCall = { id: number; cameras: string[]; pulseUs: number; atNs: bigint; everyUs: number };
+type ExposeCall = { id: number; cameras: string[]; pulseUs: number; atNs: bigint; everyUs: number; slot?: number; program?: number };
+
+/** The fake planner's minimum-time turns. */
+const TURN_US = 1000, BACK_US = 3000;
+/** What the fake planner draws: a ring sweeps its whole orbit; fastest rows fill the period between fixed turns. */
+function fakeTiming(program: Program) {
+  const shape = program.shape;
+  if (shape.kind === "ring")
+    return { periodUs: shape.periodUs, rows: 0, rowUs: shape.periodUs, turnUs: 0, backUs: 0,
+      sweeps: [{ startUs: 0, lengthUs: shape.periodUs }], validFraction: 1, fastest: false };
+  const rows = shape.rows as number;
+  const periodUs = program.fastest?.periodUs ?? rows * (shape.rowUs + shape.blankUs) + shape.flybackUs;
+  const turnUs = program.fastest ? TURN_US : shape.blankUs;
+  const rowUs = program.fastest ? Math.floor((periodUs - (rows - 1) * TURN_US - BACK_US) / rows) : shape.rowUs;
+  return { periodUs, rows, rowUs, turnUs, backUs: periodUs - rows * rowUs - (rows - 1) * turnUs,
+    sweeps: Array.from({ length: rows }, (_, k) => ({ startUs: k * (rowUs + turnUs), lengthUs: rowUs })),
+    validFraction: rows * rowUs / periodUs, fastest: !!program.fastest };
+}
 
 const ctl = vi.hoisted(() => ({
   preferences: {} as Record<string, unknown>,
@@ -53,6 +70,7 @@ const ctl = vi.hoisted(() => ({
     exposes: [] as ExposeCall[],
     cancelled: [] as number[],
     calibrations: 0,
+    links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
     refuse: null as null | ((call: ScanCall) => string | null),
     exposureCbs: [] as Array<(r: any) => void>,
@@ -95,11 +113,19 @@ vi.mock("@orchestrator/motion-node", () => {
       const code = m.refuse?.(call);
       if (code) throw Object.assign(new Error(`planner refused: ${code}`), { code });
       m.scans.push(call);
+      const timing = fakeTiming(program);
+      return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing };
     },
     expose: (req: Omit<ExposeCall, "id">) => {
       const id = m.nextRequest++;
-      m.exposes.push({ id, cameras: [...req.cameras], pulseUs: req.pulseUs, atNs: req.atNs, everyUs: req.everyUs });
+      m.exposes.push({ id, cameras: [...req.cameras], pulseUs: req.pulseUs, atNs: req.atNs, everyUs: req.everyUs, slot: req.slot, program: req.program });
       return id;
+    },
+    linkExposures: (camera: string, sink: string) => {
+      const link = { camera, sink, unlinked: false };
+      m.links.push(link);
+      ctl.events.push(`link ${camera} ${sink}`);
+      return () => { link.unlinked = true; ctl.events.push(`unlink ${camera} ${sink}`); };
     },
     cancelExposure: (id: number) => void m.cancelled.push(id),
     onExposure: (cb: (r: any) => void) => {
@@ -423,7 +449,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, refuse: null,
+    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], refuse: null,
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -661,7 +687,7 @@ describe("streamed scans", () => {
       expect(call.program.shape).toEqual({ kind: "ring", periodUs: 100_000, ampRad: 0.5 * DEG, ratio: 0.5, axisRad: 30 * DEG });
       expect(call.phaseAnchorNs).toBe(start + LEAD_NS);
       expect(ctl.motion.exposes.filter(e => e.cameras[0] === eye)).toEqual([
-        { id: expect.any(Number), cameras: [eye], pulseUs: 100_000, atNs: start + LEAD_NS, everyUs: 200_000 },
+        { id: expect.any(Number), cameras: [eye], pulseUs: 100_000, atNs: start + LEAD_NS, everyUs: 200_000, slot: 0, program: expect.any(Number) },
       ]);
     }
     expect(h.triple.leases.L.camera.features.ExposureMode).toBe("TriggerWidth");
@@ -723,54 +749,61 @@ describe("streamed scans", () => {
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
   });
 
-  it("puts the previous program back when the planner faults an accepted replan", async () => {
+  it("a replan the planner refuses later leaves the lane on its scan; only the exposures follow it back", async () => {
     const h = await harness();
     await h.call("startScan");
-    const before = h.lastScan("L")!;
     await h.setState("scan_hz", 20);
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(h.lastScan("L")!.program.shape.periodUs).toBe(50_000);
-    h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Accel" });
+    const scans = ctl.motion.scans.length;
+    h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Accel", index: null });
     await settle(30);
-    expect(h.lastScan("L")).toEqual(before);
+    expect(ctl.motion.scans).toHaveLength(scans);
+    expect(ctl.motion.exposes.filter(e => e.cameras[0] === "L").at(-1)).toMatchObject({ everyUs: 200_000, pulseUs: 100_000 });
     expect(h.tele.scan_refused.L).toEqual({ fault: "Accel", keys: ["scan_hz"] });
     expect(h.tele.scan_eyes.L.hz).toBe(10);
     expect(h.tele.scan_eyes.R.hz).toBe(20);
   });
 
-  it("draws the sawtooth as a one-row raster whose return the user sets, its period kept above the return", async () => {
-    const h = await harness({ state: { scan_mode: "sawtooth", scan_amp: 1, saw_return_us: 4000, saw_window: [0.25, 0.75] } });
+  it("draws the sawtooth as a one-row raster with the fastest return, its window inside the planner's sweep", async () => {
+    const h = await harness({ state: { scan_mode: "sawtooth", scan_amp: 1, scan_axis_deg: 30, saw_window: [0.25, 0.75] } });
+    expect(h.tele.scan_scope.L.validFraction).toBeNull();
     expect(await h.call("startScan")).toBe(true);
-    expect(h.lastScan("L")!.program.shape).toEqual({
-      kind: "raster", rows: 1, rowUs: 96_000, blankUs: 0, flybackUs: 4000, ampXRad: DEG, ampYRad: 0,
-    });
-    expect(ctl.motion.exposes.find(e => e.cameras[0] === "L")).toMatchObject({ pulseUs: 48_000, everyUs: 100_000 });
-    expect(h.tele.scan.valid_fraction).toBeCloseTo(0.96);
-    await h.call("stopScan");
-    await h.setState("saw_return_us", 50_000);
-    await h.setState("scan_hz", 25);
-    expect(1e6 / h.session.state.scan_hz).toBeGreaterThan(50_000);
-    expect(await h.call("startScan")).toBe(true);
-    expect(h.lastScan("L")!.program.shape.rowUs).toBeGreaterThanOrEqual(2);
+    const program = h.lastScan("L")!.program;
+    expect(program.fastest).toEqual({ periodUs: 100_000 });
+    expect(program.shape).toMatchObject({ kind: "raster", rows: 1, ampXRad: DEG, ampYRad: 0 });
+    expect(program.shape.axisRad).toBeCloseTo(30 * DEG);
+    const sweepUs = 100_000 - BACK_US;
+    expect(ctl.motion.exposes.find(e => e.cameras[0] === "L")).toMatchObject({ pulseUs: sweepUs / 2, everyUs: 100_000, slot: 0 });
+    expect(h.tele.scan.valid_fraction).toBeCloseTo(sweepUs / 100_000);
+    expect(h.tele.scan.fastest).toBe(true);
+    expect(h.tele.scan_scope.L).toMatchObject({ validFraction: sweepUs / 100_000, sweeps: [{ startUs: 0, lengthUs: sweepUs }] });
+    expect(h.tele.scan_scope.L.markers).toEqual([{ tOffsetUs: sweepUs / 4, pulseUs: sweepUs / 2 }]);
   });
 
   it("streams the snake and stacks its batches through a raster-stack pipe retired on stop", async () => {
     const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 8, zigzag_batch_rows: 2,
       zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 5000 } });
     expect(await h.call("startScan"), h.tele.scan_blocked).toBe(true);
-    expect(h.lastScan("R")!.program.shape).toMatchObject({ kind: "snake", rows: 8, rowUs: 4000, blankUs: 1000, flybackUs: 5000 });
+    expect(h.lastScan("R")!.program).toMatchObject({ shape: { kind: "snake", rows: 8 }, fastest: { periodUs: 45_000 } });
+    // The fake planner draws 4375 µs rows on a 5375 µs stride; each batch runs from its first row's sweep to its last's.
     const right = ctl.motion.exposes.filter(e => e.cameras[0] === "R");
-    expect(right.map(e => e.pulseUs)).toEqual([9000, 9000, 9000, 9000]);
+    expect(right.map(e => e.pulseUs)).toEqual([9750, 9750, 9750, 9750]);
     const periodNs = 45_000_000;
-    expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 10e6, 20e6, 30e6]);
+    expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 10.75e6, 21.5e6, 32.25e6]);
     expect(right.every(e => e.everyUs === 45_000)).toBe(true);
+    expect(right.map(e => e.slot)).toEqual([0, 1, 2, 3]);
+    expect(new Set(right.map(e => e.program)).size).toBe(1);
     expect(h.rasterSeam.attach).toHaveBeenCalledTimes(2);
     const pipes = h.session.state.scanPipes;
     expect(pipes.R).toContain("/raster-stack/");
+    expect(ctl.motion.links.map(l => [l.camera, l.sink])).toEqual([["L", pipes.L], ["R", pipes.R]]);
     await h.call("stopScan");
     expect(h.session.state.scanPipes).toEqual({ L: null, R: null });
     expect(h.rasterSeam.detach).toHaveBeenCalledWith(pipes.R);
+    expect(ctl.motion.links.every(l => l.unlinked)).toBe(true);
+    expect(ctl.events.indexOf(`unlink R ${pipes.R}`)).toBeGreaterThan(-1);
   });
 
   it("optical lock moves only the eye's phase anchor, after the previous exposures drained", async () => {
@@ -789,6 +822,11 @@ describe("streamed scans", () => {
     await settle();
     const moved = h.lastScan("L")!;
     expect(moved.program).toEqual(before.program);
+    const left = ctl.motion.exposes.filter(e => e.cameras[0] === "L");
+    const [first, last] = [left.slice(0, 4), left.slice(-4)];
+    expect(last.map(e => e.slot)).toEqual([0, 1, 2, 3]);
+    expect(last[0]!.program).not.toBe(first[0]!.program);
+    expect(h.rasterSeam.attach).toHaveBeenCalledTimes(2);
     expect(moved.phaseAnchorNs - before.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));
     expect(moved.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
   });
@@ -842,9 +880,11 @@ describe("start / stop", () => {
     Object.defineProperty(h.triple.leases.R.camera, "exposure_range", {
       value: { min: 20, max: 90_000 },
     });
+    const follows = ctl.motion.follows.length;
     expect(await h.call("startScan")).toBe(false);
     expect(h.tele.scan_blocked).toContain("cannot expose one full Ring revolution");
-    expect(ctl.motion.scans).toHaveLength(0);
+    expect(ctl.motion.exposes).toHaveLength(0);
+    expect(ctl.motion.follows.length).toBeGreaterThan(follows);
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
   });
 
@@ -1839,7 +1879,6 @@ describe("linked eye controls", () => {
       scan_mode: "sawtooth",
       scan_phase: 1.7,
       saw_window: [0.12, 0.68],
-      saw_return_us: 3000,
     });
     await h.setState("scan_profiles", edited);
     const right = structuredClone(h.session.state.scan_profiles.R);
