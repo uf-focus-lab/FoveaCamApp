@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   writes: [] as Array<{ path: string; value: unknown }>,
   frameTs: { L: 7_000n as bigint | null, R: null as bigint | null },
   fit: null as unknown,
+  saved: vi.fn(async (_results: unknown[]) => ({})),
 }));
 
 const lease = (serial: string) => ({ camera: { serial, vendor: "v", model: "m" }, release: () => {} });
@@ -66,6 +67,7 @@ vi.mock("@orchestrator/store-hub", () => ({
   read: async (_p: unknown, fallback: unknown) => fallback,
   write: async (p: string[], value: unknown) => void h.writes.push({ path: p.join("/"), value }),
 }));
+vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: h.saved }));
 vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/native-probes", () => ({ registerNativeProbe: () => () => {} }));
 vi.mock("@orchestrator/session-resources", async (orig) => ({
@@ -178,5 +180,28 @@ describe("calibrate-extrinsic actuation", () => {
     await close!();
     close = null;
     expect(node.owners()).toEqual({ L: null, R: null });
+  });
+
+  it("confirm saves both steering fits and the rig values to the controller", async () => {
+    h.fit = {
+      A2V: { predict: (p: P) => p },
+      V2A: { predict: (p: P) => p },
+      magnification: 6,
+    };
+    const { call } = await setup();
+    motion.setPose({ controllerUs: 0, left: eye({ x: 0, y: 0 }, { x: 0, y: 0 }), right: eye({ x: 0, y: 0 }, { x: 0, y: 0 }) });
+    for (let i = 0; i < 10; i++) await call("capture");
+    await call("finalize");
+    await call("confirm");
+
+    const results = h.saved.mock.calls.at(-1)![0] as Array<Record<string, unknown>>;
+    expect(results.map((r) => [r.kind, r.role, r.camera])).toEqual([
+      ["steering", "L", "L"],
+      ["steering", "R", "R"],
+      ["rig", undefined, undefined],
+    ]);
+    expect(h.writes.some((w) => w.path.endsWith(`/${results[0]!.id}`))).toBe(true);
+    expect(results[0]!.fit).toBe(h.fit);
+    expect(results[0]!.magnification).toBe(6);
   });
 });

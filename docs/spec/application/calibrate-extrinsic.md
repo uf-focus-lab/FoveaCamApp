@@ -59,8 +59,10 @@ CAL records live in a scratch doc (`tmp/calibrate-extrinsic`) during the wizard.
 persists each eye's finalized dataset as a calibration-records-v2 RECORD (content-hash id
 over the solve payload) bound to this camera + triple; an identical dataset (same id)
 already on disk just gains the association (idempotent). `loadExtrinsic` resolves the
-latest record bound to the camera. The saved fit also goes to the controller's record store
-(`writeControllerRecords`, pending the orchestrator's writer).
+latest record bound to the camera. `confirm` then hands both eyes' Steering (fits, the triple's
+current drift, measured magnification; ID = the eye's extrinsic record) and the triple's
+Rig values to `saveToController`; a refused controller write (output enabled, no
+controller) is a warning — the local records stand.
 
 ## Capture & recording {#capture}
 

@@ -32,6 +32,8 @@ import {
 } from "@orchestrator/marker-calibration";
 import { read, write } from "@orchestrator/store-hub";
 import { activeController, type Controller } from "@orchestrator/controller";
+import { saveToController } from "@orchestrator/controller-calibration";
+import type { RigInputs } from "@lib/controller-calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { registerNativeProbe } from "@orchestrator/native-probes";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
@@ -58,7 +60,6 @@ import { type Undistort } from "core/Vision";
 import type { EyePose, Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
-import type { ExtrinsicConversions } from "@lib/coordinate-conversions";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
@@ -66,9 +67,8 @@ type Role = "L" | "C" | "R";
 const ORIGIN: Pos = { x: 0, y: 0 };
 const SCRATCH_PATH = ["tmp", "calibrate-extrinsic"];
 
-/** Stores the saved fit in the controller's record store, next to the local
- *  records, once the orchestrator offers the writer. */
-async function writeControllerRecords(_tripleHash: string): Promise<void> {}
+type Fit = Awaited<ReturnType<typeof fitExtrinsicRegression>>;
+type TripleConfig = RigInputs & { drift_l?: Point2d; drift_r?: Point2d };
 
 /** Persist one eye's finalized dataset as a content-hashed record bound to this
  *  camera + triple; identical datasets just gain the association (spec §persistence). */
@@ -77,7 +77,7 @@ async function saveExtrinsicRecord(
   camera: Pick<import("core/Aravis").Camera, "vendor" | "model" | "serial">,
   dataset: import("@lib/camera-config").ExtrinsicDataset,
   tripleHash: string,
-): Promise<void> {
+): Promise<string> {
   const cameraKey = getCameraKey(camera);
   const inner = extrinsicInner(dataset);
   const id = await recordId(inner);
@@ -91,6 +91,7 @@ async function saveExtrinsicRecord(
           associations: [assoc],
         });
   await write([EXTRINSIC_STORE, id], record);
+  return id;
 }
 
 // Config store path for the app-wide marker geometry (mirrors `useAppConfig`'s
@@ -136,8 +137,7 @@ export default function calibrateExtrinsicSession(
     let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
     let records: ExtrinsicRecord[] = [];
     /** Both eyes fitted from exactly `records`; cleared when the records change. */
-    let fit: { records: ExtrinsicRecord[]; L: ExtrinsicConversions; R: ExtrinsicConversions } | null =
-      null;
+    let fit: { records: ExtrinsicRecord[]; L: Fit; R: Fit } | null = null;
 
     // Per-role wall-clock stamp of the last PUBLISHED detection: a frozen
     // tracker (camera loss) stops stamping, the
@@ -633,10 +633,29 @@ export default function calibrateExtrinsicSession(
           const held = leases;
           if (!held || !saving) return;
           // Persist each eye's dataset as a content-hashed record (spec §persistence).
-          const [, tripleHash] = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
-          await saveExtrinsicRecord("L", held.L.camera, createDataSet(saving.records, "L"), tripleHash);
-          await saveExtrinsicRecord("R", held.R.camera, createDataSet(saving.records, "R"), tripleHash);
-          await writeControllerRecords(tripleHash);
+          const configPath = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
+          const tripleHash = configPath[1]!;
+          const ids = {
+            L: await saveExtrinsicRecord("L", held.L.camera, createDataSet(saving.records, "L"), tripleHash),
+            R: await saveExtrinsicRecord("R", held.R.camera, createDataSet(saving.records, "R"), tripleHash),
+          };
+          const config = await read<TripleConfig>(configPath, {});
+          try {
+            await saveToController([
+              ...(["L", "R"] as const).map((role) => ({
+                kind: "steering" as const,
+                role,
+                camera: held[role].camera.serial,
+                id: ids[role],
+                fit: saving[role],
+                drift: role === "L" ? config.drift_l : config.drift_r,
+                magnification: saving[role].magnification,
+              })),
+              { kind: "rig", config },
+            ]);
+          } catch (error) {
+            report("calibrate-extrinsic", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning");
+          }
           if (fit === saving) s.telemetry({ saved: true });
         },
         // Capture — forward to the shared helper.
