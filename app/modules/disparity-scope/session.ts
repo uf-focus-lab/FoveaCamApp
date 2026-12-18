@@ -30,11 +30,6 @@ import {
   retireUndistortPipe,
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
-import {
-  conversionComputeH,
-  startHomographyFeeder,
-} from "@orchestrator/homography-feeder";
-import { pushHomography } from "core/Aravis";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import {
@@ -1328,7 +1323,7 @@ export default function disparityScopeSession(
       monitor.start("undistort");
 
       // Advertise the three undistort pipes (spec §topology): C = intrinsic,
-      // L/R = homography (motion-pose fed). Producer retirers are added once
+      // L/R = homography (linked to the mirror pose). Producer retirers are added once
       // the kernel inputs connect (FIFO teardown; spec §teardown).
       const undistortIds: Record<"L" | "C" | "R", string | null> = {
         L: null,
@@ -1336,6 +1331,7 @@ export default function disparityScopeSession(
         R: null,
       };
       const retirers: (() => void)[] = [];
+      const unlinkPose: Partial<Record<"L" | "R", () => void>> = {};
       if (t.undistort) {
         const idC = advertiseUndistortPipe(
           undistortSeam,
@@ -1345,21 +1341,14 @@ export default function disparityScopeSession(
         undistortIds.C = idC;
         retirers.push(() => retireUndistortPipe(undistortSeam, idC));
       }
-      const computeH = conversionComputeH(t.conv);
       for (const side of ["L", "R"] as const) {
         const pipeId = advertiseHomographyUndistortPipe(
           undistortSeam,
           t.leases[side].camera,
         );
         undistortIds[side] = pipeId;
-        const stopFeeder = startHomographyFeeder({
-          pipeId,
-          side,
-          computeH,
-          push: pushHomography,
-        });
         retirers.push(() => {
-          stopFeeder(); // stop pushing BEFORE the brick detaches
+          unlinkPose[side]?.();
           retireUndistortPipe(undistortSeam, pipeId);
         });
       }
@@ -1573,7 +1562,7 @@ export default function disparityScopeSession(
 
       monitor.start("controller");
       // Producer teardown, consumer-most first (FIFO; spec §teardown): scalers →
-      // slices → undistort bricks + homography feeders.
+      // slices → undistort bricks (each unlinked from its pose first).
       disposers.add(() => {
         stripScale?.retire();
         stripScale = null;
@@ -1743,6 +1732,7 @@ export default function disparityScopeSession(
       }
       lease = motionNode().acquire("disparity-scope");
       disposers.add(lease.onFault(onFault));
+      for (const eye of EYES) unlinkPose[eye] = lease.linkPose(eye, undistortIds[eye]!);
       for (const eye of EYES) {
         const brick = imm[eye];
         if (brick) lease.attachTrackSource(TRACK[eye], brick);

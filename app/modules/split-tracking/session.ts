@@ -39,8 +39,6 @@ import {
   retireUndistortPipe,
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
-import { conversionComputeH, startHomographyFeeder } from "@orchestrator/homography-feeder";
-import { pushHomography } from "core/Aravis";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { registerNativeProbe } from "@orchestrator/native-probes";
@@ -405,29 +403,20 @@ export default function splitTrackingSession(
 
       monitor.start("pipes");
       // Center intrinsic undistort (capture center + wide-frame parity). L/R
-      // homography undistort pipes fed H(mirrorAt) — the fovea views the tracker
-      // taps + the renderer binds. Convert fallback on an uncalibrated fovea cam.
+      // homography undistort pipes warped by the linked mirror pose — the fovea
+      // views the tracker taps + the renderer binds. Convert fallback on an
+      // uncalibrated fovea cam.
       let undistortC: string | null = null;
       if (t.undistort) {
         undistortC = advertiseUndistortPipe(undistortSeam, t.leases.C.camera, t.undistort.calibration);
         scope.defer(() => retireUndistortPipe(undistortSeam, undistortC!));
       }
-      const computeH = conversionComputeH(t.conv);
       const undistortEye: Record<Eye, string | null> = { L: null, R: null };
       for (const eye of EYES) {
         if (t.undistort) {
           const pipeId = advertiseHomographyUndistortPipe(undistortSeam, t.leases[eye].camera);
           undistortEye[eye] = pipeId;
-          const stopFeeder = startHomographyFeeder({
-            pipeId,
-            side: eye,
-            computeH,
-            push: pushHomography,
-          });
-          scope.defer(() => {
-            stopFeeder(); // stop pushing BEFORE the brick detaches
-            retireUndistortPipe(undistortSeam, pipeId);
-          });
+          scope.defer(() => retireUndistortPipe(undistortSeam, pipeId));
         }
         // Fovea view/tracker source: the homography-undistort pipe, else convert.
         const src = undistortEye[eye] ?? nodeId.convert(t.leases[eye].camera.serial);
@@ -510,6 +499,11 @@ export default function splitTrackingSession(
         lease = null;
         await held?.release();
       });
+      // Unlinked before the lease releases and long before the bricks detach.
+      for (const eye of EYES) {
+        const pipeId = undistortEye[eye];
+        if (pipeId) scope.defer(lease.linkPose(eye, pipeId));
+      }
       scope.defer(
         lease.onFault((fault) => {
           if (fault.source === "actuation") return publishBlocked(`mirror output: ${fault.detail}`);

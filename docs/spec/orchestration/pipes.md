@@ -50,13 +50,35 @@ Two variants (per camera):
 - CENTER: classic intrinsic undistort (`{ cal }` — cached remap maps built natively
   from the plain persisted calibration JSON).
 - L/R (mirror-steered fovea cams): `{ homography: true }` — per-frame `warpPerspective`
-  with H looked up from the brick's native ParamRing by the frame's host-ns time; H
-  samples pushed by a session-owned `homography-feeder`. An empty ring passes frames
-  through untouched (metered as `passthrough`).
+  with H of the [pose link](#pose-link). A brick without one uses H samples pushed with
+  `pushHomography` (the brick's ParamRing, looked up by the frame's host-ns time). No H
+  passes the frame through untouched (metered as `passthrough`).
 
 Encoding: id `camera/<serial>/undistort` exactly parallel to `.../convert`;
 pixel format lives in `spec.pixelFormat` (RGBA8 first), NOT in the id. A future second
 format of the same stream is a separate pipe id with an `@<format>` suffix.
+
+### Pose link {#pose-link}
+
+Source: `core/include/MotionPose.h`, `core/include/SteeringMap.h`,
+`core/lib/Aravis/UndistortStream.h`, `Stream::linkPose` in `core/src/MotionStream.cpp`
+
+`MotionLease.linkPose(eye, pipeId)` links a homography undistort brick to one eye of
+the motion stream. Each frame is warped on the brick's thread, with no JS per frame:
+
+- The time is the frame's `deviceTimestamp`, the camera timestamp the camera's owner
+  thread maps to trusted host time. No exposure offset is applied.
+- The pose is the eye's intended mirror pose (`poseAt(t).mirror`) at that time.
+- H is the steering chain of the calibration in force: `v2a(volts) + drift`, then the
+  `a2h` quadratic per element (terms x² xy y² x y 1), in double precision. The motion
+  node hands it over in each eye model's `a2h`, built from the triple's A2H fit when
+  that fit is quadratic, and again with every calibration change. It matches the
+  host's `A2H(V2A(volts))` to double rounding.
+- No pose (lane idle, before the clock is known), no `a2h` (identity or another
+  expansion), a non-finite H, a released link or a closed stream: the frame passes
+  through. A stale H is never used.
+- The link holds a view, not the stream: either side may close first. The lease
+  relinks after a reconnect and unlinks on release.
 
 ## Raw pipe acquisition {#raw-pipe}
 

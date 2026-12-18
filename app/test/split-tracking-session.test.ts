@@ -2,7 +2,7 @@
 // through the motion node once the steering calibration has landed; a manual
 // steer follows volts; the lease is released on idle.
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
@@ -12,6 +12,7 @@ import { createEndpointPair, flush } from "./fake-endpoint";
 
 type Result = { found: boolean; center: { x: number; y: number } | null; bbox: unknown; overridden: boolean };
 
+const retire = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => {
   const trackers: Record<string, { push: (r: unknown) => void }> = {};
   function tracker(_pipe: string, node: string) {
@@ -44,7 +45,6 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("core/Tracker", () => ({ createChainedTracker: h.tracker, createChainedHybridTracker: h.tracker }));
-vi.mock("core/Aravis", () => ({ pushHomography: () => {} }));
 vi.mock("@lib/stereo", () => ({ deriveFoveaIntrinsics: () => ({ f: { x: 1000, y: 500 } }) }));
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
@@ -54,11 +54,7 @@ vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () =
 vi.mock("@orchestrator/undistort-pipe", () => ({
   advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
   advertiseUndistortPipe: () => "undistort/C",
-  retireUndistortPipe: () => {},
-}));
-vi.mock("@orchestrator/homography-feeder", () => ({
-  conversionComputeH: () => () => null,
-  startHomographyFeeder: () => () => {},
+  retireUndistortPipe: (_s: unknown, id: string) => retire(id),
 }));
 vi.mock("@orchestrator/raw-recording", () => ({
   createRawRecording: () => ({ active: false, stop: async () => {} }),
@@ -180,4 +176,22 @@ it("releases the mirrors on idle", async () => {
   await close!();
   close = null;
   expect(node.owners()).toEqual({ L: null, R: null });
+});
+
+it("links each fovea brick to its eye's mirror pose and unlinks it before the brick retires", async () => {
+  retire.mockClear();
+  await setup();
+  expect(motion.linkPose.mock.calls).toEqual([
+    ["L", "undistort/L"],
+    ["R", "undistort/R"],
+  ]);
+  const unlinks = motion.linkPose.mock.results.map((r) => r.value as Mock);
+  await close!();
+  close = null;
+  for (const [i, unlink] of unlinks.entries()) {
+    const retired = retire.mock.calls.findIndex(([id]) => id === `undistort/${"LR"[i]}`);
+    expect(retired).toBeGreaterThanOrEqual(0);
+    expect(unlink).toHaveBeenCalledOnce();
+    expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(retire.mock.invocationCallOrder[retired]!);
+  }
 });

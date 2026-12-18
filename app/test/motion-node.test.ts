@@ -263,6 +263,26 @@ describe("MotionNode tracks", () => {
     expect(relinked).toHaveBeenCalledOnce();
     expect(left).toHaveBeenCalledOnce();
   });
+
+  it("links poses to homography bricks, relinks them on reconnect and unlinks on release or on request", async () => {
+    const lease = node.acquire("app");
+    const unlinkLeft = lease.linkPose("L", "camera/l/undistort");
+    lease.linkPose("R", "camera/r/undistort");
+    const first = motion();
+    expect(first.linkPose.mock.calls).toEqual([["L", "camera/l/undistort"], ["R", "camera/r/undistort"]]);
+    const [left, right] = first.linkPose.mock.results.map(r => r.value);
+    unlinkLeft();
+    unlinkLeft();
+    expect(left).toHaveBeenCalledOnce();
+    await node.unbindController();
+    expect(right).toHaveBeenCalledOnce();
+    node.bindController(makeFakeDevice() as never);
+    expect(motion().linkPose).toHaveBeenCalledExactlyOnceWith("R", "camera/r/undistort");
+    const relinked = motion().linkPose.mock.results[0]!.value;
+    await node.releaseOwner("app");
+    expect(relinked).toHaveBeenCalledOnce();
+    expect(() => lease.linkPose("L", "camera/l/undistort")).toThrow(/released/);
+  });
 });
 
 describe("MotionNode actuation", () => {

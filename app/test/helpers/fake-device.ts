@@ -122,6 +122,7 @@ export function makeFakeMotion() {
     hold: vi.fn(),
     linkTrack: vi.fn((_id: number, _source: unknown) => vi.fn()),
     linkExposures: vi.fn((_camera: string, _sink: unknown) => vi.fn()),
+    linkPose: vi.fn((_eye: string, _sink: unknown) => vi.fn()),
     linkSetpoint: vi.fn((_eye: string, _source: unknown) => vi.fn()),
     onExposure: vi.fn((cb: ((record: ExposureRecord) => void) | null) => {
       exposureCb = cb;

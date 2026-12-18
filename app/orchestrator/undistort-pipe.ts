@@ -8,7 +8,8 @@
 // `camera/<serial>/undistort` SHM pipe (session-scoped — needs the session's center
 // calibration). The native brick chains on the shared converter and is consumer-gated.
 // Two variants: CENTER intrinsic undistort ({ cal }) and L/R per-frame homography
-// warp ({ homography: true }, H from a time-indexed ParamRing fed by homography-feeder).
+// warp ({ homography: true }): H of the linked mirror pose at each frame's time
+// (`MotionLease.linkPose`), else pushed samples (`PushHomography`).
 // spec: docs/spec/orchestration/pipes.md#undistort-pipe
 
 import type { Camera } from "core/Aravis";
@@ -41,6 +42,10 @@ export interface UndistortPipeSeam {
   attach(sourcePipeId: string, pipeId: string, options: UndistortAttachOptions): void;
   detach(pipeId: string): void;
 }
+
+/** `Aravis.pushHomography`'s shape: one H sample for an unlinked homography
+ *  brick at a host time; false for an unknown pipe. */
+export type PushHomography = (pipeId: string, hostNs: bigint, h: Float64Array) => boolean;
 
 // Path-like node id — the single spelling lives in `nodeId` (graph-contract);
 // this alias keeps call-site naming.

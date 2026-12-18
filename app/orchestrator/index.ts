@@ -80,7 +80,7 @@ setFrameTransportFactory(() => createShmFrameTransport(Shm as ShmApi));
 
 // Unified time: the NATIVE steady clock is the single time
 // authority — every JS hostNowNs reading (mirror history, calibration
-// registry ages, homography feeder stamps) joins the owner-applied frame
+// registry ages) joins the owner-applied frame
 // domain. Then arm the clock-metrics push channel: the camera owner threads
 // calibrate autonomously (init + 30s drift) and their rows land in the JS
 // registry through this one gated callback.

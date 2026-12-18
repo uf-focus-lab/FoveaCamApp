@@ -159,6 +159,9 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   restarts on a dropped frame; an alternating brick stamps frames with the
   planned open. Unlinked bricks fall back to frame cadence. Either side may
   close first.
+- `linkPose(eye, sink)` hands a homography undistort brick read access to the
+  eye's intended mirror pose and the calibration's steering of that eye; see
+  [pose link](./pipes.md#pose-link).
 
 ### Lost replies {#motion-lost-replies}
 
@@ -176,7 +179,8 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 ## Motion lease {#motion-lease}
 
 Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
-`attachTrackSource`, `linkExposures`, `halt`, `setCalibration`, `poseAt`.
+`attachTrackSource`, `linkExposures`, `linkPose`, `halt`, `setCalibration`,
+`poseAt`.
 
 - A command on an eye the lease does not hold throws. `expose` checks only the
   fovea cameras it names.
@@ -194,6 +198,9 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   native producer to a track and relinks it after a reconnect.
 - `linkExposures(camera, sink)` feeds a camera's exposure records to a brick's
   `exposures` port, relinks after a reconnect, and returns the unlink; `release()` unlinks.
+- `linkPose(eye, sink)` links a homography undistort brick's `pose` port the
+  same way. It needs no eye ownership. Sessions unlink before the brick
+  detaches.
 - Only a lease holding both eyes may set the calibration.
 - `release()` drops the lease's tracks, cancels its exposure requests, unlinks its sources and rests its eyes:
   a halt when nobody else drives, otherwise a hold at the current command on
@@ -253,15 +260,6 @@ controller or after it was invalidated, and once it is on the lease calls
 the targets; nothing is aimed while a load is in flight. A failed load is not
 retried until the controller changes. manual-control, split-tracking and
 calibrate-distortion use it.
-
-## Homography feeder {#homography-feeder}
-
-Source: `app/orchestrator/homography-feeder.ts`
-
-A 200 Hz timer reads `poseAt(now)` and pushes `{now, H(mirror volts)}` into the
-L/R homography undistort brick's parameter ring. It uses the modelled mirror
-pose, not the command. No pose for both eyes, or `computeH` returning null,
-pushes nothing and the brick passes frames through.
 
 ## PID node {#pid-node}
 

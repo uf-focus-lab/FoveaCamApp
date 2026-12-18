@@ -3,7 +3,7 @@
 // split eye follows its pinned volts, a reconnect re-sends the target, and
 // idle releases the mirrors.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
@@ -11,6 +11,7 @@ import { setActiveController } from "@orchestrator/controller";
 import { createEndpointPair, flush } from "./fake-endpoint";
 import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
 
+const retire = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => ({
   triple: null as unknown,
   loads: 0,
@@ -21,7 +22,6 @@ const h = vi.hoisted(() => ({
 
 const CALIBRATION = { id: "steered", eyeModels: ["identity", "identity"] };
 
-vi.mock("core/Aravis", () => ({ pushHomography: () => true }));
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
   loadMotionCalibration: async () => {
@@ -46,11 +46,7 @@ vi.mock("@orchestrator/anaglyph-style", () => ({
 vi.mock("@orchestrator/undistort-pipe", () => ({
   advertiseUndistortPipe: () => "undistort/C",
   advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
-  retireUndistortPipe: () => {},
-}));
-vi.mock("@orchestrator/homography-feeder", () => ({
-  conversionComputeH: () => () => null,
-  startHomographyFeeder: () => () => {},
+  retireUndistortPipe: (_s: unknown, id: string) => retire(id),
 }));
 vi.mock("@orchestrator/stereo-pipe", () => ({
   createStereoPipe: () => h.pipe(),
@@ -148,6 +144,24 @@ afterEach(async () => {
 });
 
 describe("manual-control actuation", () => {
+  it("links each fovea brick to its eye's mirror pose and unlinks it before the brick retires", async () => {
+    retire.mockClear();
+    setup();
+    await ready();
+    expect(motion().linkPose.mock.calls).toEqual([
+      ["L", "undistort/L"],
+      ["R", "undistort/R"],
+    ]);
+    const unlinks = motion().linkPose.mock.results.map((r) => r.value as Mock);
+    for (const close of open.splice(0)) await close();
+    for (const [i, unlink] of unlinks.entries()) {
+      const retired = retire.mock.calls.findIndex(([id]) => id === `undistort/${"LR"[i]}`);
+      expect(retired).toBeGreaterThanOrEqual(0);
+      expect(unlink).toHaveBeenCalledOnce();
+      expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(retire.mock.invocationCallOrder[retired]!);
+    }
+  });
+
   it("loads the motion calibration and follows each steer as one angle pair", async () => {
     const { call } = setup();
     await ready();

@@ -57,8 +57,6 @@ import {
   retireUndistortPipe,
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
-import { conversionComputeH, startHomographyFeeder } from "@orchestrator/homography-feeder";
-import { pushHomography } from "core/Aravis";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import { type RawPipeRegistry } from "@orchestrator/raw-pipe";
@@ -484,24 +482,15 @@ export default function manualControlSession(
         });
       }
 
-      // L/R mirror-steered HOMOGRAPHY undistort bricks, fed H(mirrorAt(t)) at
-      // ~200 Hz — the renderer binds these for the L/R main views (spec §views).
-      // The kernel keeps consuming the raw CONVERT L/R inputs below.
-      const computeH = conversionComputeH(t.conv);
+      // L/R mirror-steered HOMOGRAPHY undistort bricks, warped by the mirror
+      // pose at each frame's time once the lease links them — the renderer binds
+      // these for the L/R main views (spec §views). The kernel keeps consuming
+      // the raw CONVERT L/R inputs below.
       const homographyIds: Record<"L" | "R", string> = { L: "", R: "" };
       for (const side of ["L", "R"] as const) {
         const pipeId = advertiseHomographyUndistortPipe(undistortSeam, t.leases[side].camera);
         homographyIds[side] = pipeId;
-        const stopFeeder = startHomographyFeeder({
-          pipeId,
-          side,
-          computeH,
-          push: pushHomography,
-        });
-        scope.defer(() => {
-          stopFeeder(); // stop pushing BEFORE the brick detaches
-          retireUndistortPipe(undistortSeam, pipeId);
-        });
+        scope.defer(() => retireUndistortPipe(undistortSeam, pipeId));
       }
       // The L/R UNDISTORTED (homography-warped) sources the STEREO + COMPOSITE
       // center-view bricks want (spec §views); convert fallback on an
@@ -640,6 +629,8 @@ export default function manualControlSession(
         lease = null;
         await held?.release();
       });
+      // Unlinked before the lease releases and long before the bricks detach.
+      for (const side of ["L", "R"] as const) scope.defer(lease.linkPose(side, homographyIds[side]));
       // Awaited async drain: an in-flight capture must finish (raw pipes release)
       // before the worker + pipes tear down, then stop the capture node's worker.
       scope.defer(async () => {

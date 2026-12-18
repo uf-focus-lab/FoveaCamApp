@@ -26,9 +26,9 @@ import { detectionViews, retarget } from "@orchestrator/marker-calibration";
 import {
   advertiseHomographyUndistortPipe,
   retireUndistortPipe,
+  type PushHomography,
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
-import type { PushHomography } from "@orchestrator/homography-feeder";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import { createRawRecording } from "@orchestrator/raw-recording";

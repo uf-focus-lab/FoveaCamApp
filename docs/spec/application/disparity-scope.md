@@ -13,8 +13,9 @@ wires up the graph and forwards final results; it does not micro-manage frames.
 On activate: `acquireTriple` (calibration), then advertise THREE undistort pipes and
 compose the split pipeline out of GENERAL-PURPOSE nodes.
 
-- **Undistort pipes.** C = INTRINSIC undistort. L/R = HOMOGRAPHY undistort, each fed
-  `A2H∘V2A(volts)` by `startHomographyFeeder` (an empty ring passes frames through).
+- **Undistort pipes.** C = INTRINSIC undistort. L/R = HOMOGRAPHY undistort, each
+  linked to its eye's mirror pose by the lease (`linkPose`; see
+  [pose link](../orchestration/pipes.md#pose-link)).
 - **Slice nodes** on the C undistort (the fovea crop brick, reused), live-steered by
   `steerCrops` as target/zoom move: `slice/scope-strip` (target-centered match strip)
   and `slice/scope-tile` (display center tile).
@@ -374,11 +375,11 @@ the stall watchdog through the same consumer.
 
 `disposers` is a `DisposerBag` (FIFO). Consumers dispose before producers: pipe
 disconnects, the kcf → imm links, tracker and IMM release, then scalers (chained on slices/undistorts)
-→ slices (chained on the C source) → the undistort bricks + homography feeders. Retirers
+→ slices (chained on the C source) → the undistort bricks. Retirers
 are added AFTER the kernel inputs are connected so the producer teardown is deferred
 after the consumer disconnects. Native port links pin both endpoints, so a link's
-disposer runs FIRST (added after the brick disposers). Each stop-feeder runs BEFORE its
-brick detaches. `idleSession`: stop trigger-sync, finalize an in-flight recording (while cameras are
+disposer runs FIRST (added after the brick disposers). Each L/R pose link is unlinked
+BEFORE its brick detaches (the lease release unlinks it first; the retirer again). `idleSession`: stop trigger-sync, finalize an in-flight recording (while cameras are
 still leased), drain any in-flight capture shot, release the motion lease (which drops
 the tracks and their native sources before the IMM bricks die), then
 `disposers.dispose()`.

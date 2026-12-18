@@ -19,6 +19,8 @@ export type SteeringFit = { A2V: FittedMap; V2A: FittedMap };
 
 /** Terms of the motion kernel's Cubic2, the expansion of ply [3, 2, 1, 0]. */
 const CUBIC_TERMS = 10;
+/** Terms of the native homography map, the expansion of ply [2, 1, 0]. */
+const QUADRATIC_EXPANSIONS = ["x^{2}", "x * y", "y^{2}", "x", "y", ""];
 
 /** The bessel corner of the driver filter per Hz of filter setting (72 Hz at
  *  the 120 Hz setting). */
@@ -40,6 +42,16 @@ export function eyeModelOf(fit: SteeringFit, drift?: Partial<Pos>): CubicEyeMode
     v2a: cubic(fit.V2A, "V2A"),
     drift: { x: drift?.x ?? 0, y: drift?.y ?? 0 },
   };
+}
+
+/** Each homography element's quadratic in the mirror angle, for the native
+ *  pose link; undefined for a fit of another expansion. */
+export function homographyMapOf(map: RecordedRegression): number[][] | undefined {
+  if (map.expansions.length !== QUADRATIC_EXPANSIONS.length) return undefined;
+  if (map.expansions.some((term, i) => term !== QUADRATIC_EXPANSIONS[i])) return undefined;
+  const rows = Array.from({ length: 9 }, (_, e) => map.parameters[String(e)]);
+  if (!rows.every(row => row?.length === QUADRATIC_EXPANSIONS.length)) return undefined;
+  return rows.map(row => [...row!]);
 }
 
 /** Rad per volt of each axis at rest, from the steering fit. */
@@ -110,7 +122,8 @@ export interface MotionCalibrationInputs {
   mirrorRecords?: [MirrorRecord, MirrorRecord] | null;
   /** The rig's measured lag, used only with the ideal plant. */
   lagUs?: number;
-  /** Each eye's angle → fovea-to-wide homography, for recordings. */
+  /** Each eye's angle → fovea-to-wide homography, for recordings and the
+   *  native pose link. */
   homographies?: { L: RecordedRegression; R: RecordedRegression };
 }
 
@@ -141,10 +154,15 @@ export function recordedCalibration(calibration: Calibration): RecordedCalibrati
 }
 
 export function motionCalibration(inputs: MotionCalibrationInputs): Calibration {
-  const { steering, drift, mirror } = inputs;
+  const { steering, drift, mirror, homographies } = inputs;
+  const eye = (side: "L" | "R"): CubicEyeModel => {
+    const model = eyeModelOf(steering[side], drift?.[side]);
+    const a2h = homographies && homographyMapOf(homographies[side]);
+    return a2h ? { ...model, a2h } : model;
+  };
   const calibration: Calibration = {
     id: inputs.id,
-    eyeModels: [eyeModelOf(steering.L, drift?.L), eyeModelOf(steering.R, drift?.R)],
+    eyeModels: [eye("L"), eye("R")],
     geometry: { baselineMm: inputs.baselineMm },
   };
   if (inputs.mirrorRecords) calibration.mirror = { records: inputs.mirrorRecords };
@@ -156,8 +174,8 @@ export function motionCalibration(inputs: MotionCalibrationInputs): Calibration 
       ],
     };
   else if (inputs.lagUs !== undefined) calibration.lagUs = inputs.lagUs;
-  if (inputs.homographies)
-    homographiesOf.set(calibration, { L: regression(inputs.homographies.L), R: regression(inputs.homographies.R) });
+  if (homographies)
+    homographiesOf.set(calibration, { L: regression(homographies.L), R: regression(homographies.R) });
   return calibration;
 }
 
