@@ -28,6 +28,7 @@ vi.mock("core/Geometry", () => ({ area: vi.fn() }));
 vi.mock("core/Regression", () => ({ default: class {}, RegressionConfig: class {} }));
 
 import { startServo, type MarkerTracker } from "@orchestrator/marker-tracker";
+import { onReport } from "@orchestrator/diagnostics";
 import {
   buildTopology,
   resetTopologyStateForTest,
@@ -42,7 +43,15 @@ class FakeLease {
     const eye = (volts: Pos) => ({ d: { x: 0, y: 0 }, volts: { ...volts }, rate: { x: 0, y: 0 }, held: false, mirror: null });
     return { controllerUs: 0, left: eye(this.pos.left), right: eye(this.pos.right) };
   }
+  rangeVolts = 0;
+  refuseBeyond = Infinity;
+  limits() {
+    const lane = { rangeVolts: this.rangeVolts, slewVoltsPerMs: 8 };
+    return this.rangeVolts ? { L: lane, R: lane } : null;
+  }
   follow(eye: "L" | "R", target: { volts: Pos }) {
+    if (Math.abs(target.volts.x) > this.refuseBeyond || Math.abs(target.volts.y) > this.refuseBeyond)
+      throw Object.assign(new Error("follow refused: Range"), { code: "Range", lane: eye });
     this.sent.push({ eye, volts: { ...target.volts } });
     this.pos[eye === "L" ? "left" : "right"] = { ...target.volts };
   }
@@ -135,6 +144,21 @@ describe("marker servo — numeric equivalence with the original proportional up
     expect(fake.last("L")!.x).toBeCloseTo(3, 10);
     expect(fake.last("L")!.y).toBeCloseTo(-1, 10);
 
+    servo.stop();
+  });
+
+  it("reports the first refusal of a run without a session handler", async () => {
+    fake.refuseBeyond = 1;
+    const seen: string[] = [];
+    onReport((scope, message) => scope === "marker-servo" && seen.push(message));
+    const L = fakeTracker("SER-L");
+    const servo = startServo(asTracker(L), undefined, { motion });
+    L.rel = { x: 0.1, y: 0 };
+    for (let i = 0; i < 5; i++) {
+      L.fire();
+      await settle();
+    }
+    expect(seen).toHaveLength(1);
     servo.stop();
   });
 });
@@ -249,6 +273,21 @@ describe("marker servo — override slot (held pins output, release resumes from
 
     servo.stop();
   });
+
+  it("reports the first refusal of a run without a session handler", async () => {
+    fake.refuseBeyond = 1;
+    const seen: string[] = [];
+    onReport((scope, message) => scope === "marker-servo" && seen.push(message));
+    const L = fakeTracker("SER-L");
+    const servo = startServo(asTracker(L), undefined, { motion });
+    L.rel = { x: 0.1, y: 0 };
+    for (let i = 0; i < 5; i++) {
+      L.fire();
+      await settle();
+    }
+    expect(seen).toHaveLength(1);
+    servo.stop();
+  });
 });
 
 // --- (3) graph wiring registration -------------------------------------------
@@ -297,5 +336,61 @@ describe("marker servo — PID node graph wiring", () => {
     servo.stop();
     const topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
     expect(topo.nodes.find((n) => n.id === "win/cal-y/pid/left")).toBeUndefined();
+  });
+});
+
+// --- (4) range ---------------------------------------------------------------
+
+describe("marker servo — range", () => {
+  it("stops a volts setpoint at the lane's range", async () => {
+    fake.rangeVolts = 2;
+    const L = fakeTracker("SER-L");
+    const servo = startServo(asTracker(L), undefined, { motion });
+    L.rel = { x: 0.1, y: -0.1 };
+    for (let i = 0; i < 5; i++) {
+      L.fire();
+      await settle();
+    }
+    expect(fake.last("L")).toEqual({ x: 2, y: -2 });
+    servo.stop();
+  });
+
+  it("keeps the last accepted setpoint through refusals and hands each to the session", async () => {
+    fake.refuseBeyond = 2.5;
+    const L = fakeTracker("SER-L");
+    const refusals: Array<string | null> = [];
+    const servo = startServo(asTracker(L), undefined, {
+      motion,
+      onRefusal: (eye, error) => refusals.push(error === null ? null : `${eye}:${(error as { code: string }).code}`),
+    });
+    L.rel = { x: 0.1, y: 0 };
+    for (let i = 0; i < 4; i++) {
+      L.fire();
+      await settle();
+    }
+    expect(fake.last("L")!.x).toBeCloseTo(1.6, 10);
+    expect(fake.sent).toHaveLength(1);
+    L.rel = { x: -0.1, y: 0 };
+    L.fire();
+    await settle();
+    // From the accepted 1.6, not a wound-up 3.2 or 4.8.
+    expect(fake.last("L")!.x).toBeCloseTo(0, 10);
+    expect(refusals).toEqual(["L:Range", "L:Range", "L:Range", null]);
+    servo.stop();
+  });
+
+  it("reports the first refusal of a run without a session handler", async () => {
+    fake.refuseBeyond = 1;
+    const seen: string[] = [];
+    onReport((scope, message) => scope === "marker-servo" && seen.push(message));
+    const L = fakeTracker("SER-L");
+    const servo = startServo(asTracker(L), undefined, { motion });
+    L.rel = { x: 0.1, y: 0 };
+    for (let i = 0; i < 5; i++) {
+      L.fire();
+      await settle();
+    }
+    expect(seen).toHaveLength(1);
+    servo.stop();
   });
 });

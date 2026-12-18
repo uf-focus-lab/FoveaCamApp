@@ -446,6 +446,28 @@ describe("MotionNode refusals and records", () => {
       .toThrow(expect.objectContaining({ code: "Range" }));
   });
 
+  it("a refused target never energizes the drivers and keeps the lease usable", async () => {
+    const lease = node.acquire("app");
+    motion().follow.mockImplementationOnce(() => {
+      throw Object.assign(new Error("follow refused: Range (L)"), { code: "Range", lane: "L" });
+    });
+    expect(() => lease.follow("L", { volts: { x: 500, y: 0 } })).toThrow(expect.objectContaining({ code: "Range" }));
+    await settle();
+    expect(device.enable).not.toHaveBeenCalled();
+    lease.follow("L", { volts: VOLTS });
+    await settle();
+    expect(device.enable).toHaveBeenCalledOnce();
+    await lease.release();
+    expect(device.enabled).toBe(false);
+  });
+
+  it("reports each lane's limits from the probe", () => {
+    const lease = node.acquire("app");
+    const limits = (rangeVolts: number) => ({ limits: { rangeVolts, slewVoltsPerMs: 8 } });
+    motion().probe.mockReturnValue({ loop: {}, lanes: [limits(5), limits(170)] } as never);
+    expect(lease.limits()).toEqual({ L: { rangeVolts: 5, slewVoltsPerMs: 8 }, R: { rangeVolts: 170, slewVoltsPerMs: 8 } });
+  });
+
   it("forwards planner faults on the lease's lanes and lane-free faults", () => {
     const left = node.acquire("a", { eyes: "L" });
     const right = node.acquire("b", { eyes: "R" });

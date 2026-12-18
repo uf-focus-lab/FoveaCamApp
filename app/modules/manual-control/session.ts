@@ -26,7 +26,7 @@ import {
 import { activeController } from "@orchestrator/controller";
 import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
-import { eyeRefusals } from "@lib/mirror-refusal";
+import { eyeRefusals, withinRange } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 // --- center-tile native views (spec §views) ---
 import {
@@ -702,7 +702,7 @@ export default function manualControlSession(
         async splitEye({ side, volt }) {
           // Pin one eye to the dragged volt, held until any `steer` reunifies
           // (spec §split; the release keeps the pin).
-          splitVolts[side] = { ...volt };
+          splitVolts[side] = withinRange({ ...volt }, lease?.limits()?.[side === "l" ? "L" : "R"].rangeVolts);
           publishSplit();
           aim();
         },

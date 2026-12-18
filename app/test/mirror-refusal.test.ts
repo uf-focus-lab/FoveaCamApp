@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { eyeRefusals, mirrorRefusal } from "@lib/mirror-refusal";
+import { eyeRefusals, mirrorRefusal, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
 
@@ -24,4 +24,10 @@ it("publishes changes, reports only the first refusal, clears on accept", () => 
   expect(r.current).toEqual({ L: null, R: null });
   r.refuse("both", range);
   expect(first).toHaveBeenCalledTimes(2);
+});
+
+it("stops a volts target at the range, unchanged when the range is unknown", () => {
+  expect(withinRange({ x: 9, y: -0.5 }, 5)).toEqual({ x: 5, y: -0.5 });
+  expect(withinRange({ x: -9, y: 7 }, 5)).toEqual({ x: -5, y: 5 });
+  expect(withinRange({ x: 9, y: 9 }, null)).toEqual({ x: 9, y: 9 });
 });

@@ -197,6 +197,17 @@ describe("manual-control actuation", () => {
     ]);
   });
 
+  it("stops a dragged split eye at the lane's range", async () => {
+    const { call } = setup();
+    await ready();
+    const lane = { limits: { rangeVolts: 5, slewVoltsPerMs: 8 } };
+    motion().probe.mockReturnValue({ loop: {}, lanes: [lane, lane] } as never);
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    motion().follow.mockClear();
+    await call("splitEye", { side: "l", volt: { x: 9, y: -6 } });
+    expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
+  });
+
   it("marks refused mirror targets until the next accepted follow", async () => {
     const { call, telemetry } = setup();
     await ready();

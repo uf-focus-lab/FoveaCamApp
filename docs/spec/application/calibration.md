@@ -69,7 +69,10 @@ target, or back toward the origin when none is visible: one graph-visible
 motion lease follows (`follow`). It runs once per detection, never per tick. The update is
 velocity-form (`ki = kp`), seeded once from the commanded pose. While an eye's override slot
 is engaged its node outputs the pinned pose; on release the integrator reseeds from the last
-override.
+override. A volts setpoint stops at the lane's range; a refused one leaves the setpoint on
+the last accepted one, so the integrator never winds past the range. Refusals go to
+`onRefusal` (calibrate-extrinsic's per-eye `refused` telemetry), else the first of a run is
+reported.
 
 | `space` | Setpoint | Error | `kp` | No target |
 |---|---|---|---|---|

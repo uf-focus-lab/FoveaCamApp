@@ -31,6 +31,7 @@ import type { MotionLease } from "./motion-node.js";
 import type { EyePose } from "core/Motion";
 import { hostNowNs } from "./time-align.js";
 import { PID2D, type PidParams } from "@lib/pid";
+import { withinRange } from "@lib/mirror-refusal";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import {
   createPidNode,
@@ -276,6 +277,9 @@ export interface ServoOptions {
   originRight?: () => Point2d;
   /** Composing window/session id for the servo's graph nodes (`win/<owner>/...`). */
   owner?: string;
+  /** Each eye's planner refusal (the thrown error), and null once a setpoint
+   *  is accepted again. Without it the first refusal of a run is reported. */
+  onRefusal?: (eye: "L" | "R", error: unknown) => void;
 }
 
 export interface Servo {
@@ -384,14 +388,34 @@ export function startServo(
     ensureSeeded();
     const origin = originThunk?.() ?? { x: 0, y: 0 };
     const base = setpoint[side];
-    const next = outputOf(pidNode.step(() => control(base, error(side, tracker, base), origin, pid)));
+    const eye = side === "left" ? "L" : "R";
+    const next = stopAtRange(eye, outputOf(pidNode.step(() => control(base, error(side, tracker, base), origin, pid))));
     if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
-    setpoint[side] = next;
     try {
-      motion.follow(side === "left" ? "L" : "R", space === "angles" ? { angles: next } : { volts: next });
+      motion.follow(eye, space === "angles" ? { angles: next } : { volts: next });
     } catch (error) {
-      report("marker-servo", `Mirror setpoint refused: ${String((error as Error)?.message ?? error)}`);
+      refused(eye, error);
+      return;
     }
+    setpoint[side] = next;
+    if (refusing[eye]) {
+      refusing[eye] = false;
+      opts.onRefusal?.(eye, null);
+    }
+  }
+
+  /** A volts setpoint stops at the lane's range; an angle one past it is
+   *  refused and the setpoint stays where it was accepted. */
+  function stopAtRange(eye: "L" | "R", p: Pos): Pos {
+    return space === "volts" ? withinRange(p, motion.limits()?.[eye].rangeVolts) : p;
+  }
+
+  const refusing = { L: false, R: false };
+  function refused(eye: "L" | "R", error: unknown): void {
+    const first = !refusing[eye];
+    refusing[eye] = true;
+    if (opts.onRefusal) opts.onRefusal(eye, error);
+    else if (first) report("marker-servo", `Mirror setpoint refused: ${String((error as Error)?.message ?? error)}`, "warning");
   }
 
   if (left && pidLeft && nodeLeft)

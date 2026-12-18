@@ -1125,12 +1125,17 @@ export default function disparityScopeSession(
       return { verge: verge.value, panX: pan.value.x, panY: pan.value.y, v_shift: v_shift.value };
     }
 
+    /** Actions refused since their last acceptance: each reports once. */
+    const refusedActions = new Set<string>();
     function runMotion(action: string, fn: (lease: MotionLease) => void): void {
       if (!lease) return;
       try {
         fn(lease);
+        refusedActions.delete(action);
       } catch (error) {
-        report("disparity-scope", `${action} refused: ${(error as Error)?.message ?? error}`, "warning");
+        if (!refusedActions.has(action))
+          report("disparity-scope", `${action} refused: ${(error as Error)?.message ?? error}`, "warning");
+        refusedActions.add(action);
       }
     }
 

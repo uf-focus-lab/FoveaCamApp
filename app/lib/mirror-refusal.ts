@@ -16,6 +16,13 @@ export function mirrorRefusal(error: unknown): MirrorRefusal {
   return { fault: "Refused", detail: error instanceof Error ? error.message : String(error) };
 }
 
+/** A volts target stopped at the lane's range (`rangeVolts`; unchanged when unknown). */
+export function withinRange<P extends { x: number; y: number }>(p: P, rangeVolts: number | null | undefined): P {
+  if (!rangeVolts) return p;
+  const clamp = (v: number) => Math.max(-rangeVolts, Math.min(rangeVolts, v));
+  return { ...p, x: clamp(p.x), y: clamp(p.y) };
+}
+
 const eyesOf = (eye: Eye): ("L" | "R")[] => (eye === "both" ? ["L", "R"] : [eye]);
 
 /**

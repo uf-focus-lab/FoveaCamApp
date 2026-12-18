@@ -227,6 +227,7 @@ export default function calibrateExtrinsicSession(
           motion,
           owner: "calibrate-extrinsic",
           kp: s.state.servoGain,
+          onRefusal: (eye, error) => (error === null ? refusals.accept(eye) : refusals.refuse(eye, error)),
         });
         // Mirror the fresh servo's released override slots into state so a stale
         // engaged echo can't survive a step round-trip (spec §wizard).

@@ -380,6 +380,9 @@ export default function mirrorLinkSession(
     let disposeCalibration: (() => void) | null = null;
     let calibrated = false;
     let aimedAt: Controller | null = null;
+    /** A drag past the range reports once; the mirrors stay on the last
+     *  accepted pose until a target is accepted again. */
+    let aimRefused = false;
 
     function aim(): void {
       const bound = motionNode().bound;
@@ -394,8 +397,10 @@ export default function mirrorLinkSession(
           const A = centerAngles();
           lease.follow("both", { angles: [A.l, A.r] });
         }
+        aimRefused = false;
       } catch (e) {
-        report("mirror-link", `mirror target refused: ${errorLine(e)}`, "warning");
+        if (!aimRefused) report("mirror-link", `mirror target refused: ${errorLine(e)}`, "warning");
+        aimRefused = true;
       }
     }
 

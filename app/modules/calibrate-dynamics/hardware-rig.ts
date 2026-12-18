@@ -99,9 +99,11 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     checkProfile();
     await steer(lease, NEUTRAL, signal);
     const dPerVolt = Protocol.Limits.D_PER_VOLT;
+    const limits = lease.limits();
+    const voltageLimit = Math.min(Protocol.Limits.DIFFERENTIAL_VOLTS, ...(limits ? [limits.L.rangeVolts || Infinity, limits.R.rangeVolts || Infinity] : []));
 
     const rig: Rig = {
-      identity, stored, dPerVolt, voltageLimit: Protocol.Limits.DIFFERENTIAL_VOLTS, baselineMm: triple?.baselineMm ?? 200,
+      identity, stored, dPerVolt, voltageLimit, baselineMm: triple?.baselineMm ?? 200,
       size: { L: readers.L.size, R: readers.R.size, C: wideSize },
       nowNs: hostNowNs,
       steeringGain(eye, axis) {

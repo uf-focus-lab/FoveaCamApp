@@ -49,6 +49,7 @@ vi.mock("@orchestrator/motion-node", () => ({
         },
         poseAt: () => ({ left: { held: true, volts: last.L }, right: { held: true, volts: last.R } }),
         visits() {},
+        limits: () => null,
         halt() { rig.calls.push("halt"); },
         onExposure: () => () => {},
         onFault: () => () => {},

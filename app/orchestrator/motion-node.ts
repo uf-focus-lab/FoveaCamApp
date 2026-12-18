@@ -55,6 +55,7 @@ export type ActuationRefusal = {
 };
 
 export type LeaseFault = MotionFault | ActuationRefusal;
+export type LaneLimits = MotionProbe["lanes"][number]["limits"];
 
 /** A native brick feeding one track into the motion thread without JS: its
  *  `motion_out` port, or the port itself. */
@@ -96,10 +97,15 @@ export interface MotionLease {
   /** Each camera's shortest time from close to next open, kept across
    *  reconnects until the last lease is released. */
   setReadout(readoutUs: Partial<Record<CameraName, number>>): void;
+  /** Throws with a PlannerFault `code` and `lane` for a target out of range;
+   *  a refused request leaves the running program and the drivers as they were. */
   follow(eye: Eye, target: Target): void;
   /** Throws with a PlannerFault `code` when refused from rest; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): ScanResult;
+  /** Throws like follow, with the offending visit's `index`. */
   visits(list: Visit[], options?: { repeat?: boolean }): void;
+  /** Each lane's range and slew in the active profile; null without a stream. */
+  limits(): Record<Lane, LaneLimits> | null;
   /** One-off or repeating; returns the request ID carried by its exposure records. */
   expose(request: ExposeRequest): number;
   /** Stops one of the lease's requests; triggers not yet on the controller are dropped. */
@@ -525,22 +531,28 @@ class MotionLeaseImpl implements MotionLease {
   follow(eye: Eye, target: Target): void {
     const motion = this.live();
     this.own(eyesOf(eye));
-    this.drive();
     motion.follow(eye, target);
+    this.drive();
   }
 
   scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): ScanResult {
     const motion = this.live();
     this.own(eyesOf(eye));
+    const drawn = motion.scan(eye, program, options);
     this.drive();
-    return motion.scan(eye, program, options);
+    return drawn;
   }
 
   visits(list: Visit[], options?: { repeat?: boolean }): void {
     const motion = this.live();
     for (const visit of list) this.own(eyesOf(visit.eye ?? "both"));
-    this.drive();
     motion.visits(list, options);
+    this.drive();
+  }
+
+  limits(): Record<Lane, LaneLimits> | null {
+    const lanes = this.released ? null : this.node.probe()?.lanes;
+    return lanes ? { L: lanes[0]!.limits, R: lanes[1]!.limits } : null;
   }
 
   expose(request: ExposeRequest): number {
