@@ -102,27 +102,24 @@ describe("Multi Tracking targets", () => {
     expect(p.predict(reseeded, 100_000)).toBeUndefined();
   });
 
-  it("fits accelerating motion in both axes on irregular camera timestamps", () => {
+  it("fits accelerating motion in both axes on irregular wide-frame timestamps", () => {
     const target = new TargetRoster().add({ ...fixed("A"), location: tracking });
     const predictor = new TargetPredictor();
     const position = (t: number) => ({ x: 0.12 * t + 1.8 * t * t, y: -0.1 * t + 0.9 * t * t });
     const epochUs = 1_000_000;
     const offsets = [0, 7_000, 19_000, 31_000, 52_000, 69_000];
     for (const offsetUs of offsets) {
-      const atUs = epochUs + offsetUs - (offsetUs >= 52_000 ? 3_000 : 0);
       predictor.observe(target, {
-        generation: target.generation, status: "tracked", atUs, sourceUs: 4_000_000 + offsetUs,
-        generatedAtUs: atUs + 12_000, center: position(offsetUs / 1e6), noiseRad: 0,
+        generation: target.generation, status: "tracked", atUs: epochUs + offsetUs,
+        center: position(offsetUs / 1e6), noiseRad: 0,
       });
     }
-    expect(predictor.snapshot(target)).toMatchObject({
-      atUs: 1_066_000, generatedAtUs: 1_078_000, sourceUs: 4_069_000,
-    });
+    expect(predictor.snapshot(target)).toMatchObject({ atUs: 1_069_000 });
     const expected = position(0.109);
-    const angle = predictor.predict(target, 1_106_000);
+    const angle = predictor.predict(target, 1_109_000);
     expect(angle?.x).toBeCloseTo(expected.x + tracking.aimOffset.x, 8);
     expect(angle?.y).toBeCloseTo(expected.y + tracking.aimOffset.y, 8);
-    expect(predictor.predict(target, 1_146_001)).toBeUndefined();
+    expect(predictor.predict(target, 1_149_001)).toBeUndefined();
   });
 
   it("follows sustained drift smaller than the measurement noise over a fit window", () => {

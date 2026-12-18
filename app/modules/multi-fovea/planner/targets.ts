@@ -5,7 +5,7 @@ import type { TrackingKernel } from "core/Tracker";
 import type { VisitScan } from "./scan";
 import { deepEqual } from "@lib/store-patch";
 import { MAX_MULTI_FOVEA_TARGETS } from "../contract";
-import { scheduledProfile, validateScanProfile } from "./schedule";
+import { scheduledProfile, validateScanProfile } from "./scan";
 import type { Point2d, Rect } from "core/Geometry";
 
 export type FoveaGain = { gainDb: number; autoGain?: boolean };
@@ -32,8 +32,7 @@ export type TargetDefinition = {
     | { kind: "track"; kernel?: TrackingKernel; roi: Rect; aimOffset: Point2d; maxAgeUs: number; maxSpeedRadS: number };
   program:
     | { kind: "object"; exposureUs: number; rightExposureUs?: number }
-    | { kind: "ring" | "strip"; profile: VisitScan;
-        autoAxis?: boolean; autoTiming?: boolean; ringMarginUs?: number };
+    | { kind: "ring" | "strip"; profile: VisitScan; autoAxis?: boolean };
 };
 
 export type Target = Readonly<TargetDefinition & {

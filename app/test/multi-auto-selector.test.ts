@@ -3,15 +3,14 @@ import { expect, it, vi } from "vitest";
 import { reactive, toRaw } from "vue";
 import { AutoSelector } from "@modules/multi-fovea/auto-selector";
 import { steeringField } from "@modules/multi-fovea/planner/field";
-import { rigTargets, type RollingScanDefaults } from "@modules/multi-fovea/planner/defaults";
+import { DEFAULT_ROLLING_SCAN, rigTargets } from "@modules/multi-fovea/planner/defaults";
 import { TargetRoster, type TargetDefinition } from "@modules/multi-fovea/planner/targets";
 
 const frame = { width: 1440, height: 1080 };
 const field = steeringField(frame, { x: 720, y: 540 }, { x: 3200, y: 3200 },
   { L: frame, R: frame }, { L: p => p, R: p => p }, 170);
-const scan = { ring: { scan_amp: 1, scan_hz: 25 }, strip: { scan_amp: 1, scan_hz: 50 } };
-const defaults: RollingScanDefaults = { stereo: scan, L: scan, R: scan };
-const ctx = { field, frame, tracks: [], defaults, stereo: true, baseHz: 50, reseed: vi.fn() };
+const ctx = { field, frame, tracks: [], stereo: true, baseHz: 50, reseed: vi.fn() };
+const amp = DEFAULT_ROLLING_SCAN.scan_amp;
 const ring = { kind: "ring", id: 1, x: 720, y: 540, angleDeg: 0 } as const;
 const strip = { kind: "strip", id: 2, x: 850, y: 540, angleDeg: 30 } as const;
 
@@ -21,7 +20,7 @@ it("tracks moving emitters without restarting the tour or overwriting per-target
   selector.update(targets, [ring, strip], ctx);
   const [a, b] = targets;
   expect(a).toMatchObject({ autoSelected: true, eyes: "stereo", program: {
-    profile: { scan_hz: 50, scan_phase: 0, scan_amp: .5 } } });
+    profile: { scan_hz: 50, scan_phase: 0, scan_amp: amp } } });
   expect(a.autoVergence).toBeFalsy();
   expect(b.autoVergence).toBe(true);
   expect(b.program).toMatchObject({ autoAxis: true, profile: { scan_axis_deg: 30 } });
@@ -34,7 +33,7 @@ it("tracks moving emitters without restarting the tour or overwriting per-target
   a.frequencyOverride = true;
   a.amplitudeOverride = true;
   Object.assign(a.program.profile, { scan_hz: 40, scan_amp: .31, scan_phase: .25 });
-  targets.forEach(t => selector.tune(t, 35, defaults));
+  targets.forEach(t => selector.tune(t, 35));
   selector.update(targets, [ring, strip], ctx);
   expect(a.program.profile).toMatchObject({ scan_hz: 40, scan_amp: .31, scan_phase: .25 });
   expect(b.program.profile.scan_hz).toBe(35);
@@ -42,17 +41,22 @@ it("tracks moving emitters without restarting the tour or overwriting per-target
   expect(targets.map(t => t.id)).toEqual([b.id]);
 });
 
-it("supports a 200 Hz base rate with amplitudes scaled to the scan defaults", () => {
+it("keeps the amplitude independent of the scan rate", () => {
   const selector = new AutoSelector();
   const targets: TargetDefinition[] = [];
   selector.update(targets, [ring, strip], { ...ctx, baseHz: 200 });
-  expect(targets[0].program).toMatchObject({ profile: { scan_hz: 200, scan_amp: .12 } });
-  expect(targets[1].program).toMatchObject({ profile: { scan_hz: 200, scan_amp: .25 } });
-  selector.tune(targets[0], 200);
-  expect(targets[0].program).toMatchObject({ profile: { scan_hz: 200, scan_amp: .02 } });
+  expect(targets.map(t => t.program)).toMatchObject([
+    { profile: { scan_hz: 200, scan_amp: amp } }, { profile: { scan_hz: 200, scan_amp: amp } }]);
+  const [first, second] = targets;
+  if (first.program.kind !== "ring" || second.program.kind !== "strip") throw new Error("Expected scans");
+  second.amplitudeOverride = true;
+  second.program.profile.scan_amp = .84;
+  for (const target of targets) selector.tune(target, 10);
+  expect(first.program.profile).toMatchObject({ scan_hz: 10, scan_amp: amp });
+  expect(second.program.profile).toMatchObject({ scan_hz: 10, scan_amp: .84 });
 });
 
-it("retunes adopted automatic amplitudes and preserves manual values", () => {
+it("retunes adopted automatic rates and preserves manual values", () => {
   const targets: TargetDefinition[] = [];
   new AutoSelector().update(targets, [ring, { ...ring, id: 3, x: 830 }], ctx);
   const manual = targets[1];
@@ -62,25 +66,11 @@ it("retunes adopted automatic amplitudes and preserves manual values", () => {
 
   const adopted = structuredClone(targets);
   const selector = new AutoSelector();
-  adopted.forEach(target => selector.tune(target, 50, defaults));
+  adopted.forEach(target => selector.tune(target, 50));
   expect(adopted).toEqual(targets);
-  adopted.forEach(target => selector.tune(target, 40, defaults));
-  expect(adopted[0].program).toMatchObject({ profile: { scan_hz: 40, scan_amp: .62 } });
+  adopted.forEach(target => selector.tune(target, 40));
+  expect(adopted[0].program).toMatchObject({ profile: { scan_hz: 40, scan_amp: amp } });
   expect(adopted[1].program).toMatchObject({ profile: { scan_hz: 40, scan_amp: .31 } });
-});
-
-it("caps manual amplitudes when the base rate increases and leaves smaller overrides in place", () => {
-  const selector = new AutoSelector();
-  const targets: TargetDefinition[] = [];
-  selector.update(targets, [ring, strip], { ...ctx, baseHz: 10 });
-  const [first, second] = targets;
-  if (first.program.kind !== "ring" || second.program.kind !== "strip") throw new Error("Expected scans");
-  first.amplitudeOverride = second.amplitudeOverride = true;
-  first.program.profile.scan_amp = .84;
-  second.program.profile.scan_amp = .2;
-  for (const target of targets) selector.tune(target, 200, defaults);
-  expect(first.program.profile).toMatchObject({ scan_hz: 200, scan_amp: .12 });
-  expect(second.program.profile).toMatchObject({ scan_hz: 200, scan_amp: .2 });
 });
 
 it("retains manual scans, avoids duplicates and assigns a reachable mono camera", () => {

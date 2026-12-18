@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { CameraLease } from "@orchestrator/registry";
 import type { FoveaGains, FrameGain, VisitGain } from "../contract";
-import type { Eye } from "./rig";
+import type { Eye } from "./visits";
 import type { Target, TargetDefinition } from "./targets";
 
 type Leases = Record<Eye, CameraLease>;
@@ -35,7 +35,7 @@ export class RollingGains {
   private readonly requested: Minimum = {};
   private readonly physical: Record<Eye, number | null> = { L: null, R: null };
 
-  private readonly automatic = new Map<string, { enabledSince: number } & Partial<Record<Eye, { endUs: number; gainDb: number }>>>();
+  private readonly automatic = new Map<string, { enabledSince: number } & Partial<Record<Eye, { exposureId: number; gainDb: number }>>>();
 
   constructor(private readonly leases: Leases, private readonly limits: FoveaGains) {}
 
@@ -69,7 +69,6 @@ export class RollingGains {
     return eyes.some(eye => minimum[eye] !== undefined && this.requested[eye] !== minimum[eye]);
   }
 
-  // Called only after the executor has drained accepted exposures and readout.
   async apply(minimum: Minimum) {
     for (const eye of eyes) {
       const requested = minimum[eye];
@@ -94,13 +93,13 @@ export class RollingGains {
     return { requested: { ...this.requested }, physical: { ...this.physical } };
   }
 
-  observe(target: Target, eye: Eye, endUs: number, frameGain: FrameGain, luma: number) {
+  observe(target: Target, eye: Eye, exposureId: number, frameGain: FrameGain, luma: number) {
     if (!frameGain.auto || frameGain.physicalGainDb === null || !(luma >= 0 && luma <= 1)) return false;
     const previous = this.learned(target) ?? { enabledSince: target.enabledSince };
-    if (previous[eye] && previous[eye].endUs >= endUs) return false;
+    if (previous[eye] && previous[eye].exposureId >= exposureId) return false;
     const { min, max } = this.limits[eye];
     const estimate = luma > 0 ? frameGain.physicalGainDb + 20 * Math.log10(autoTargetLuma / luma) : max;
-    previous[eye] = { endUs, gainDb: Math.max(min, Math.min(max, estimate)) };
+    previous[eye] = { exposureId, gainDb: Math.max(min, Math.min(max, estimate)) };
     this.automatic.set(target.id, previous);
     return true;
   }

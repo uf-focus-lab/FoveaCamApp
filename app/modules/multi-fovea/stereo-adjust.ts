@@ -7,7 +7,7 @@ import type { WideMatchInput, WideRaster } from "./wide-vergence-match";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "./vergence-sync";
 import StereoWorker from "./stereo-adjust.worker.ts?worker&inline";
 
-type Identity = Pick<StereoObservation, "id" | "revision" | "visit" | "run" | "marker">;
+type Identity = Pick<StereoObservation, "id" | "revision" | "exposureId">;
 type Eye = "L" | "R";
 
 export function useStereoAdjustment(session: Session<MultiFoveaContract>,
@@ -72,7 +72,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
   function dispatchObject(id: string) {
     const object = objects.get(id);
     if (!object) return;
-    const { exposure: { revision, visit, run, marker, wideVergence: crop }, eyes } = object;
+    const { exposure: { revision, record: { id: exposureId }, wideVergence: crop }, eyes } = object;
     if (!crop || Object.keys(eyes).length < Object.keys(crop.eyes).length) return;
     const latest = wideFrames.at(-1)?.atUs;
     if (latest === undefined || latest < crop.atUs) return;
@@ -82,7 +82,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
     if (!frame) {
       if (latest > crop.atUs + toleranceUs) {
         objects.delete(id);
-        void session.call("observeStereo", { id, revision, visit, run, marker, match: null }).catch(() => {});
+        void session.call("observeStereo", { id, revision, exposureId, match: null }).catch(() => {});
       }
       return;
     }
@@ -102,7 +102,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
       alignedCrop.center.x += dt * velocity.x;
       alignedCrop.center.y += dt * velocity.y;
     }
-    submit(id, () => send({ id, revision, visit, run, marker },
+    submit(id, () => send({ id, revision, exposureId },
       { crop: alignedCrop, wide: frame.image, eyes, minScore: target(id)?.vergence?.minScore }, [], frame.atUs));
   }
 
@@ -133,8 +133,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
       const { id } = exposure;
       let object = objects.get(id);
       const previous = object?.exposure;
-      if (!object || previous?.revision !== exposure.revision || previous.run !== exposure.run ||
-          previous.visit !== exposure.visit || previous.marker !== exposure.marker) {
+      if (!object || previous?.revision !== exposure.revision || previous.record.id !== exposure.record.id) {
         object = { exposure, eyes: {} };
         objects.set(id, object);
         if (objects.size > 16) objects.delete(objects.keys().next().value!);
@@ -143,8 +142,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
       object.eyes[eye] = { shape: [shape[0], shape[1]], channels, data };
       dispatchObject(id);
     },
-    stereo(id: string, revision: number, left: StreamPayload, right: StreamPayload,
-           visit: number, run: number, marker: number) {
+    stereo(id: string, revision: number, left: StreamPayload, right: StreamPayload, exposureId: number) {
       const [rows, width] = left.shape;
       if (!left.data || !right.data || left.channels !== 4 || right.channels !== 4 ||
           right.shape[0] !== rows || right.shape[1] !== width) return;
@@ -154,7 +152,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
       const start = Math.floor((rows - height) / 2) * width * 4;
       const end = start + height * width * 4;
       const a = left.data.slice(start, end), b = right.data.slice(start, end);
-      submit(id, () => send({ id, revision, visit, run, marker },
+      submit(id, () => send({ id, revision, exposureId },
         { width, height, left: a, right: b, minScore: target(id)?.vergence?.minScore,
           strip, ring, correlationOnly: true }, [a, b]));
     },

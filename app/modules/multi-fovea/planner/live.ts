@@ -1,43 +1,67 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { Protocol } from "core/Controller";
-import { deepEqual } from "@lib/store-patch";
-import { assignMonoEyes } from "./mono";
-import { EventEmitter, once } from "node:events";
-import { BASELINE_LPF_HZ, origin } from "@lib/controller-codec";
-import { mirrorBaseline, type MirrorDynamicsDecision } from "@lib/mirror-dynamics";
-import type { CalibratedTriple, watchMirrorDynamics } from "@orchestrator/calibration";
-import { voltageMaps } from "./dynamics/periodic";
-import { dynamicsStatus, ShadowMonitor, type Comparison } from "./dynamics/shadow";
-import { report, type ReportLevel } from "@orchestrator/diagnostics";
-import type { Controller } from "@orchestrator/controller";
-import { controllerNode } from "@orchestrator/controller-node";
-import type { CameraLease } from "@orchestrator/registry";
-import { hostNowNs, pingControllerOffset } from "@orchestrator/time-align";
-import { probeVisits, type VisitStatus } from "@orchestrator/visit-controller";
-import { STEERING_TIMEOUT_MS, MAX_EXPOSURE_OFFSET_US, type SteeringInput, EXPOSURE_TOLERANCE_US as toleranceUs,
-  idleRolling, type FixedStripAxisInput, type GainObservation, type MultiFoveaResult, type RollingTelemetry, type StereoObservation } from "../contract";
-import { RollingVergence, type StereoProjection } from "./vergence";
-import type { FoveaGains } from "../contract";
-import { checkGains, foveaGains, RollingGains } from "./gains";
-import { previewExposure } from "./associations";
-import type { VisitJournal } from "./journal";
-import type { MultiTrackResult } from "core/Tracker";
-import { RollingTracks, checkTrack, type WideSource, type WideTrackStamp } from "./tracking";
-import { amplitudeCeiling, scanAmplitudeLimit, type ScanLimitRequest } from "./scan-limit";
-import { LoopMonitor, throughExposure } from "./paths";
-import { VisitLoop, type PlannedVisit, type VisitRig } from "./loop";
-import { DEFAULT_TOUR_ORDER_METRICS, type TourOrderMetric } from "./order";
-import { TargetPredictor } from "./prediction";
-import { calibratedMirrorTiming, calibratedMotion, calibratedRig, expectedMirrorTiming, minimumTrackAgeMs, type Eye } from "./rig";
-import { ROLLING_LIMITS } from "./defaults";
-import { armVisitCamera, primeVisitCameras, rearmVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
-import { ramp, heldPose } from "./rig-poses";
-import { runVisitPasses } from "./rolling";
-import { TargetRoster, type Target, type TargetDefinition } from "./targets";
+//
+// A multi-target tour on the motion node. The session keeps the roster, the
+// wide-camera tracks, exposure choices and vergence; the motion planner owns
+// every trajectory. Tracks stream in through setTrack, the tour through visits.
+// spec: docs/spec/application/multi-fovea.md#tour
 
-const eyes = ["L", "R"] as const;
-type Undo = () => Promise<void>;
-const maxSkewUs = 100;
+import type { Point2d } from "core/Geometry";
+import type { ExposureRecord, MotionProbe, Visit } from "core/Motion";
+import type { MultiTrackResult } from "core/Tracker";
+import { Protocol } from "core/Controller";
+import { report, type ReportLevel } from "@orchestrator/diagnostics";
+import type { LeaseFault, MotionLease } from "@orchestrator/motion-node";
+import type { CameraLease } from "@orchestrator/registry";
+import { hostNowNs } from "@orchestrator/time-align";
+import {
+  idleRolling, STEERING_TIMEOUT_MS, type FixedStripAxisInput, type FoveaGains, type GainObservation, type MirrorPaths,
+  type MotionHealth, type MultiFoveaResult, type RollingTelemetry, type SteeringInput, type StereoObservation,
+  type TargetExposure,
+} from "../contract";
+import type { RecordedRoster } from "../../../../docs/schema/fovea";
+import { ROLLING_LIMITS } from "./defaults";
+import { checkGains, foveaGains, RollingGains } from "./gains";
+import { assignMonoEyes } from "./mono";
+import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
+import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
+import { TargetRoster, type Target, type TargetDefinition } from "./targets";
+import { checkTrack, RollingTracks, type WideSource } from "./tracking";
+import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
+import { wideVergenceCrop } from "./vergence-crop";
+import { targetVisit, tourOrder, type Eye, type VisitAim, type VisitContext } from "./visits";
+
+const EYES = ["L", "R"] as const;
+const RECENT_EXPOSURES = 24;
+const TRACK_TELEMETRY_MS = 33;
+const HEALTH_MS = 1_000;
+/** A measured strip axis re-plans the tour once it moves this far. */
+const AXIS_STEP_DEG = 2;
+const AXIS_REPLAN_MS = 250;
+const FIXED_AXIS_FRESH_MS = 500;
+type Undo = () => Promise<void> | void;
+
+export interface LiveRig {
+  leases: Record<Eye, CameraLease>;
+  /** The motion lease, calibrated for this rig; `aim` re-sends the tour after
+   *  a recalibration. `dispose` ends the calibration watch; the caller
+   *  releases the lease. */
+  acquireMotion(aim: () => void): Promise<{ lease: MotionLease; dispose(): void }>;
+  V2A: Record<Eye, (volts: Point2d) => Point2d>;
+  baselineMm: number;
+  gains?: FoveaGains;
+  wide?: WideSource;
+  wideClockReady?(): boolean;
+  stereoProjection?: StereoProjection;
+  autoReorder?(): boolean;
+  probe?(): MotionProbe | null;
+  busy(): string | null;
+  acquirePreviews(): Promise<void>;
+  releasePreviews(): void;
+  publish(status: RollingTelemetry): void;
+  /** The roster changed: targets added, removed, renamed, paused or moved
+   *  between eyes. */
+  roster?(snapshot: RecordedRoster): void;
+}
 
 function rosterRevisions(roster: TargetRoster, previous: RollingTelemetry["eyeEnabledSince"] = {}) {
   const targets = roster.list();
@@ -50,39 +74,7 @@ function rosterRevisions(roster: TargetRoster, previous: RollingTelemetry["eyeEn
   };
 }
 
-interface LiveRig {
-  dynamics?: {
-    inputs: CalibratedTriple["inputs"];
-    watch(controller: Controller, settings: Awaited<ReturnType<Controller["visitSettings"]>>,
-          invalidate: () => void): ReturnType<typeof watchMirrorDynamics>;
-  };
-  controller(): Controller | null;
-  leases: Record<Eye, CameraLease>;
-  A2V: VisitRig["motion"]["A2V"];
-  V2A?: VisitRig["V2A"];
-  autoReorder?: () => boolean;
-  exposureOffsetUs?: () => number | null;
-  baselineMm: number;
-  gains?: FoveaGains;
-  wide?: WideSource;
-  stereoProjection?: StereoProjection;
-  busy(): string | null;
-  acquirePreviews(): Promise<void>;
-  releasePreviews(): void;
-  recording(metadata: Record<string, unknown>): VisitJournal;
-  finishRecording(): Promise<void>;
-  publishScanDefaults?(motion: VisitRig["motion"]): void;
-  publish(status: RollingTelemetry): void;
-}
-
-function checkTrackAge({ id, location, program, eyes }: TargetDefinition, rig?: VisitRig) {
-  if (location.kind !== "track") return;
-  const minMs = minimumTrackAgeMs(program, rig, eyes);
-  if (location.maxAgeUs < minMs * 1000)
-    throw new Error(id + ": set maximum track age to at least " + minMs + " ms for this visit");
-}
-
-function liveRoster(targets: TargetDefinition[], wide?: WideSource, gains?: FoveaGains) {
+export function liveRoster(targets: TargetDefinition[], wide?: WideSource, gains?: FoveaGains) {
   const limits = ROLLING_LIMITS;
   if (!Array.isArray(targets) || targets.length > limits.maxTargets)
     throw new Error(`Expected a list of at most ${limits.maxTargets} targets`);
@@ -98,42 +90,17 @@ function liveRoster(targets: TargetDefinition[], wide?: WideSource, gains?: Fove
       throw new Error("Fixed pose outside forward field of view");
     if (eyes !== "L" && eyes !== "R" && eyes !== "stereo") throw new Error("Invalid eye assignment");
     if (program.kind === "object") {
-      const right = program.rightExposureUs ?? program.exposureUs;
-      if (target.camera?.linked && right !== program.exposureUs) throw new Error("Linked exposures must match");
-      if ([program.exposureUs, right].some(us => us < limits.minExposureUs || us > limits.maxExposureUs))
+      if (program.exposureUs < limits.minExposureUs || program.exposureUs > limits.maxExposureUs)
         throw new Error("Object exposure outside live limits");
     } else {
       if (program.kind !== "ring" && program.kind !== "strip") throw new Error("Invalid scan program");
-      const { scan_hz, scan_amp } = program.profile;
-      if (scan_hz < limits.minHz || scan_hz > limits.maxHz || scan_amp > amplitudeCeiling(wide?.field, eyes))
-        throw new Error("Scan frequency or amplitude outside live limits");
+      const { scan_hz } = program.profile;
+      if (scan_hz < limits.minHz || scan_hz > limits.maxHz) throw new Error("Scan frequency outside live limits");
     }
   }
   const roster = new TargetRoster();
   roster.sync(targets);
   return roster;
-}
-
-function preflight(roster: TargetRoster, rig: VisitRig, limits: VisitStatus) {
-  // Exercise camera timing and program limits before any measurements exist.
-  // The live planner checks actual predicted travel before each reservation.
-  const targets = roster.list();
-  for (const target of targets) checkTrackAge(target, rig);
-  const sample = new TargetRoster();
-  sample.sync(targets.map(t => t.location.kind === "track"
-    ? { ...t, location: { kind: "fixed", angle: { x: 0, y: 0 } } } : t));
-  const loop = new VisitLoop(sample, new TargetPredictor(), {
-    ...rig, autoReorder: undefined, vergenceDistance: undefined, steering: undefined,
-  });
-  while (loop.nextPass <= 2) {
-    const turn = loop.next(0);
-    if (!turn) return; // Empty or all disabled. Enabling a target runs preflight again.
-    if (turn.kind === "skipped") throw new Error(turn.targetId + ": " + turn.reason);
-    const { schedule } = turn;
-    if (schedule.endUs - schedule.startUs > limits.maxDurationUs ||
-        schedule.markers.length > limits.maxMarkers || turn.motion.samples.length > limits.maxSamples)
-      throw new Error(turn.target.id + ": visit exceeds controller capacity");
-  }
 }
 
 function failure(e: unknown, level?: ReportLevel): MultiFoveaResult {
@@ -142,62 +109,112 @@ function failure(e: unknown, level?: ReportLevel): MultiFoveaResult {
   return { ok: false, reason };
 }
 
-function exposureOffset(value: number | null) {
-  if (value !== null && (!Number.isSafeInteger(value) || Math.abs(value) > MAX_EXPOSURE_OFFSET_US))
-    throw new Error(`Exposure offset must be a whole number within ±${MAX_EXPOSURE_OFFSET_US} µs`);
-  return value;
+function refusalName(error: unknown) {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : error instanceof Error ? error.message : String(error);
 }
+
+/** The record without its command segments and mirror samples. */
+function summary(record: ExposureRecord): ExposureRecord {
+  const eye = (e: ExposureRecord["left"]) => e && { ...e, segments: [], mirror: [] };
+  return { ...record, left: eye(record.left), right: eye(record.right) };
+}
+
+function eyeRecord(record: ExposureRecord, eye: Eye) {
+  return eye === "L" ? record.left : record.right;
+}
+
+/** Modelled mirror volts at a controller time, from the record's samples. */
+function mirrorVolts(record: ExposureRecord, eye: Eye, tUs: number): Point2d | undefined {
+  const samples = eyeRecord(record, eye)?.mirror;
+  if (!samples?.length) return;
+  const i = samples.findIndex(s => Number(s.tUs) >= tUs);
+  const scale = Protocol.Limits.D_PER_VOLT;
+  if (i < 0) return { x: samples.at(-1)!.x / scale, y: samples.at(-1)!.y / scale };
+  if (i === 0) return { x: samples[0].x / scale, y: samples[0].y / scale };
+  const a = samples[i - 1], b = samples[i];
+  const r = (tUs - Number(a.tUs)) / (Number(b.tUs) - Number(a.tUs));
+  return { x: (a.x + r * (b.x - a.x)) / scale, y: (a.y + r * (b.y - a.y)) / scale };
+}
+
+type Binding = { id: string; revision: number; generation: number; steered: boolean };
+type Sent = { visits: Visit[]; changed: Set<string> };
+
+type Plan = {
+  lease: MotionLease;
+  roster: TargetRoster;
+  readoutUs: Record<Eye, number>;
+  originNs: bigint;
+  predictor: TargetPredictor;
+  tracks?: RollingTracks;
+  vergence: RollingVergence;
+  gains: RollingGains;
+};
 
 export class RollingSession {
   private state = idleRolling();
-  private shadow?: ShadowMonitor;
-  private comparison?: Comparison;
-
-  mirrorLoop() {
-    const loop = this.loop.read();
-    if (loop && this.comparison?.periodUs === loop.periodUs)
-      loop.predictedXY = this.comparison.result?.preview;
-    return loop;
-  }
-  private orderMetrics = DEFAULT_TOUR_ORDER_METRICS;
-  readonly loop = new LoopMonitor();
-  private readonly latest = new Map<string, PlannedVisit>();
-
-  get startedVisits() { return this.latest.values(); }
-  private readonly edits = new EventEmitter();
+  private plan?: Plan;
   private abort?: AbortController;
   private done?: Promise<void>;
-  private plan?: { roster: TargetRoster; rig: VisitRig; limits: VisitStatus; tracks?: RollingTracks; vergence: RollingVergence; gains: RollingGains };
-  private rejectedEdit?: string;
-  private lastTrackUpdate = 0;
   private closing = false;
-  private steering?: SteeringInput;
-  private readonly fixedStripAxes = new WeakMap<Target, { angleDeg: number; receivedMs: number }>();
+  private rejectedEdit?: string;
+  private lastTrackPublish = 0;
+  private steering?: SteeringInput & { trackId: number };
   private releaseTimer?: ReturnType<typeof setTimeout>;
+  private readonly fixedStripAxes = new WeakMap<Target, { angleDeg: number; receivedMs: number }>();
+  /** Visit IDs of recent lists, by the target each one visits. */
+  private readonly bindings = new Map<number, Binding>();
+  private nextVisitId = 1;
+  private nextTrackId = 1;
+  private readonly trackIds = new Map<string, { generation: number; trackId: number }>();
+  /** The list running on the planner, and one sent but not yet seen running. */
+  private accepted?: Sent;
+  private pending?: Sent & { firstId: number };
+  private planned = new Map<string, { stripAxisDeg?: number; distanceMm: number | null; inTour: boolean }>();
+  private lastReplanMs = 0;
+  private replanTimer?: ReturnType<typeof setTimeout>;
+  /** The newest full record per target and eye, for mirror paths. */
+  private readonly latest = new Map<string, ExposureRecord>();
 
   constructor(private readonly deps: LiveRig) {
-    this.publish({ available: true, orderMetrics: [...this.orderMetrics] });
+    this.publish({ available: true });
   }
 
   get phase() { return this.state.phase; }
 
   private publish(update: Partial<RollingTelemetry>) {
     this.state = { ...this.state, ...update };
-    this.state.loopHz = this.phase === "running" ? this.loop.rateHz : null;
+    if (update.targets || update.phase) this.postRoster();
     this.deps.publish(this.state);
+  }
+
+  private lastRoster = "";
+
+  /** The roster the recorder keeps, as the targets now stand. */
+  rosterSnapshot(): RecordedRoster {
+    const active = this.state.phase === "running" || this.state.phase === "starting";
+    return { targets: active ? this.state.targets.map(({ id, label, enabled, eyes }) => ({
+      id, label, enabled, eyes: eyes === "stereo" ? "both" as const : eyes })) : [] };
+  }
+
+  private postRoster() {
+    const snapshot = this.rosterSnapshot();
+    const key = JSON.stringify(snapshot);
+    if (key === this.lastRoster) return;
+    this.lastRoster = key;
+    this.deps.roster?.(snapshot);
+  }
+
+  /** The target an exposure record belongs to; its ID matches the roster's. */
+  targetOf(record: ExposureRecord): string | null {
+    return record.visitId === null ? null : this.bindings.get(record.visitId)?.id ?? null;
   }
 
   private assignEyes(targets: TargetDefinition[]) {
     if (!Array.isArray(targets) || targets.length > ROLLING_LIMITS.maxTargets)
       throw new Error(`Expected a list of at most ${ROLLING_LIMITS.maxTargets} targets`);
     const tracks = this.tracks();
-    const aims = new Map(targets.map(target => {
-      const previous = this.plan?.roster.get(target.id);
-      const steering = previous && this.plan?.rig.steering?.(previous);
-      const track = tracks.find(track => track.id === target.id);
-      const aim = deepEqual(previous?.location, target.location) ? steering ?? track?.angle : undefined;
-      return [target.id, aim ?? undefined];
-    }));
+    const aims = new Map(targets.map(target => [target.id, tracks.find(track => track.id === target.id)?.angle ?? undefined]));
     const assigned = assignMonoEyes(targets, this.deps.wide?.field, aims, this.deps.autoReorder?.() ?? true);
     const edits = [...assigned].filter(([id, eye]) => targets.find(target => target.id === id)?.eyes !== eye);
     const monoAssignments = edits.length ? Object.fromEntries(edits) : undefined;
@@ -212,58 +229,38 @@ export class RollingSession {
     if (this.closing || this.phase !== "idle") return failure("Rolling session unavailable", "warning");
     const busy = this.deps.busy();
     if (busy) return failure(busy, "warning");
-    const controller = this.deps.controller();
-    if (!controller?.connected)
-      return failure("Connect the controller", "warning");
     let roster: TargetRoster;
     let assignment: ReturnType<RollingSession["assignEyes"]>;
     try {
       assignment = this.assignEyes(targets);
       targets = assignment.targets;
       roster = liveRoster(targets, this.deps.wide, this.deps.gains);
-      for (const target of roster.list()) {
-        // An automatic ring's minimum depends on the controller and armed cameras.
-        if (target.program.kind !== "ring" || !target.program.autoTiming) checkTrackAge(target);
-      }
     } catch (error) { return failure(error, "warning"); }
     this.rejectedEdit = undefined;
     this.abort = new AbortController();
-    this.publish({ ...idleRolling(), available: true, phase: "starting", targets, ...rosterRevisions(roster),
-      triggerDelayUs: undefined, calibratedTriggerDelayUs: undefined, responseDelayUs: undefined, kinetics: undefined });
+    this.publish({ ...idleRolling(), available: true, phase: "starting", targets, ...rosterRevisions(roster) });
     const started = Promise.withResolvers<MultiFoveaResult>();
-    this.done = this.execute(controller, roster, this.abort.signal, result => started.resolve(result.ok ? assignment.result : result));
+    this.done = this.execute(roster, this.abort.signal, result => started.resolve(result.ok ? assignment.result : result));
     return started.promise;
   }
 
-  scanAmplitudeLimit(input: ScanLimitRequest) {
-    const { A2V, baselineMm, leases } = this.deps;
-    const controller = this.deps.controller();
-    const motion = this.plan?.rig.motion ?? calibratedMotion(A2V, baselineMm, controller?.trajectoryVoltageLimit,
-      expectedMirrorTiming(controller?.serialNumber, leases));
-    return scanAmplitudeLimit(input, motion, this.deps.wide?.field);
-  }
-
   update(targets: TargetDefinition[]): MultiFoveaResult {
-    if (this.phase !== "running" || !this.plan) return failure("No active rolling session", "warning");
+    const plan = this.plan;
+    if (this.phase !== "running" || !plan) return failure("No active rolling session", "warning");
     try {
       const assignment = this.assignEyes(targets);
       targets = assignment.targets;
-      preflight(liveRoster(targets, this.deps.wide, this.deps.gains), this.plan.rig, this.plan.limits);
-      this.plan.roster.sync(targets);
+      liveRoster(targets, this.deps.wide, this.deps.gains);
+      plan.roster.sync(targets);
       this.rejectedEdit = undefined;
-      this.latest.clear();
-      this.shadow?.reset(this.state.passes);
-      this.loop.resetPlot(this.state.passes);
       const aim = this.steering;
-      if (aim && this.plan.roster.get(aim.id)?.revision !== aim.revision) this.clearSteering();
-      this.plan.tracks?.sync(this.steering?.id);
-      this.plan.vergence.sync(this.plan.roster);
+      if (aim && plan.roster.get(aim.id)?.revision !== aim.revision) this.clearSteering();
+      this.syncTargets(plan);
       const id = this.state.targetId;
-      const current = id && this.plan.roster.get(id);
-      this.publish({ targets, ...rosterRevisions(this.plan.roster, this.state.eyeEnabledSince), tracks: this.tracks(), lastSkip: null,
-        targetId: current && current.revision === this.state.revisions[current.id] ? current.id : null,
-        vergence: this.plan.vergence.telemetry() });
-      this.edits.emit("roster");
+      const current = id && plan.roster.get(id);
+      this.publish({ targets, ...rosterRevisions(plan.roster, this.state.eyeEnabledSince), tracks: this.tracks(),
+        targetId: current ? current.id : null, vergence: plan.vergence.telemetry() });
+      this.sendTour();
       return assignment.result;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -273,34 +270,18 @@ export class RollingSession {
     }
   }
 
-  setExposureOffset(offsetUs: number | null): MultiFoveaResult {
-    try {
-      exposureOffset(offsetUs);
-      if (this.phase === "idle") return { ok: true };
-      const plan = this.plan;
-      if (this.phase !== "running" || !plan) return failure("Wait for the rolling session to finish changing state");
-      const triggerDelayUs = offsetUs ?? this.state.calibratedTriggerDelayUs ?? 0;
-      if (triggerDelayUs === plan.rig.triggerDelayUs) return { ok: true };
-      preflight(plan.roster, { ...plan.rig, triggerDelayUs }, plan.limits);
-      this.shadow?.reset(this.state.passes);
-      plan.rig.triggerDelayUs = triggerDelayUs;
-      this.publish({ triggerDelayUs });
-      return { ok: true };
-    } catch (error) {
-      return failure(error, "warning");
+  private syncTargets(plan: Plan) {
+    plan.tracks?.sync(this.steering?.id);
+    plan.vergence.sync(plan.roster);
+    for (const [id, track] of this.trackIds) {
+      const target = plan.roster.get(id);
+      if (target?.enabled && target.location.kind === "track" && target.generation === track.generation) continue;
+      plan.lease.dropTrack(track.trackId);
+      this.trackIds.delete(id);
     }
-  }
-
-  setOrderMetrics(metrics: readonly TourOrderMetric[] | null): MultiFoveaResult {
-    if (metrics !== null && (!Array.isArray(metrics) || !metrics.length || metrics.length > DEFAULT_TOUR_ORDER_METRICS.length ||
-        new Set(metrics).size !== metrics.length ||
-        !Array.from(metrics).every(metric => DEFAULT_TOUR_ORDER_METRICS.includes(metric))))
-      return failure("Choose a nonempty ordered list of distinct tour metrics from " + DEFAULT_TOUR_ORDER_METRICS.join(", "));
-    this.shadow?.reset(this.state.passes);
-    this.orderMetrics = metrics === null ? DEFAULT_TOUR_ORDER_METRICS : Object.freeze(metrics.slice());
-    if (this.plan) this.plan.rig.orderMetrics = this.orderMetrics;
-    this.publish({ orderMetrics: [...this.orderMetrics] });
-    return { ok: true };
+    const minimum = plan.gains.minimum(plan.roster.list());
+    if (plan.gains.needsUpdate(minimum))
+      plan.gains.apply(minimum).catch(error => report("multi-fovea", `Could not apply fovea gain (${String(error)})`, "warning"));
   }
 
   steer({ id, revision, angle }: SteeringInput): MultiFoveaResult {
@@ -315,33 +296,40 @@ export class RollingSession {
     if (!Number.isFinite(angle.x) || !Number.isFinite(angle.y) ||
         Math.max(Math.abs(angle.x), Math.abs(angle.y)) >= Math.PI / 2)
       return failure("Invalid steering angle", "warning");
-
     const changed = this.steering?.id !== id;
+    if (changed && this.steering) this.clearSteering();
     this.fixedStripAxes.delete(target);
-    this.shadow?.reset(this.state.passes);
-    this.steering = { id, revision, angle };
+    this.steering = { id, revision, angle, trackId: this.steering?.trackId ?? this.nextTrackId++ };
     clearTimeout(this.releaseTimer);
     this.releaseTimer = setTimeout(() => this.releaseSteering(), STEERING_TIMEOUT_MS);
+    plan.lease.setTrack(this.steering.trackId, {
+      direction: angle, velocity: { x: 0, y: 0 }, distanceMm: this.distanceOf(target, angle) ?? undefined,
+      atNs: hostNowNs(), maxAgeUs: STEERING_TIMEOUT_MS * 1000,
+    });
     if (changed) {
       plan.tracks?.sync(id);
       plan.vergence.setManualTarget(id);
       this.publish({ tracks: this.tracks(), vergence: plan.vergence.telemetry() });
-      this.edits.emit("roster");
+      this.sendTour();
     }
     return { ok: true };
   }
 
   private clearSteering() {
     clearTimeout(this.releaseTimer);
+    const steering = this.steering;
     this.steering = undefined;
+    if (steering) this.plan?.lease.dropTrack(steering.trackId);
     this.plan?.vergence.setManualTarget();
   }
 
   private releaseSteering() {
     this.clearSteering();
-    if (!this.plan) return;
-    this.plan.tracks?.sync();
-    this.publish({ tracks: this.tracks(), vergence: this.plan.vergence.telemetry() });
+    const plan = this.plan;
+    if (!plan) return;
+    plan.tracks?.sync();
+    this.publish({ tracks: this.tracks(), vergence: plan.vergence.telemetry() });
+    this.sendTour();
   }
 
   reseed(id: string): MultiFoveaResult {
@@ -350,14 +338,11 @@ export class RollingSession {
     const target = plan.roster.get(id);
     if (!target?.enabled || target.location.kind !== "track") return failure("Select an active moving target", "warning");
     plan.roster.reseed(id, target.revision, target.location.roi);
-    this.latest.delete(id);
-    this.shadow?.reset(this.state.passes);
-      this.loop.resetPlot(this.state.passes);
     if (this.steering?.id === id) this.clearSteering();
-    plan.tracks.sync(this.steering?.id);
-    plan.vergence.sync(plan.roster);
-    this.publish({ ...rosterRevisions(plan.roster, this.state.eyeEnabledSince), tracks: this.tracks(), lastSkip: null,
+    this.syncTargets(plan);
+    this.publish({ ...rosterRevisions(plan.roster, this.state.eyeEnabledSince), tracks: this.tracks(),
       vergence: plan.vergence.telemetry() });
+    this.sendTour();
     return { ok: true };
   }
 
@@ -371,38 +356,59 @@ export class RollingSession {
       if (!Number.isFinite(angleDeg) || Math.abs(angleDeg) > 180) return failure("Invalid strip axis");
       this.fixedStripAxes.set(target, { angleDeg, receivedMs: performance.now() });
     }
+    this.replanIfMoved(target);
     return { ok: true };
   }
 
-  observeGain({ id, revision, run, visit, marker, eye, luma }: GainObservation): MultiFoveaResult {
+  observeGain({ id, revision, exposureId, eye, luma }: GainObservation): MultiFoveaResult {
     const plan = this.plan;
     if (this.phase !== "running" || !plan) return failure("No active rolling session");
     const target = plan.roster.get(id);
-    const exposure = this.state.exposures.find(e => e.id === id && e.revision === revision && e.run === run &&
-      e.visit === visit && e.marker === marker && e.eyes.includes(eye));
+    const exposure = this.state.exposures.find(e => e.id === id && e.revision === revision &&
+      e.record.id === exposureId && e.eyes.includes(eye));
     const gain = exposure?.gain?.[eye];
     if (!target?.enabled || target.revision !== revision || exposure?.steered || !gain ||
-        !plan.gains.observe(target, eye, exposure.endUs, gain, luma)) return failure("No matching automatic gain exposure");
+        !plan.gains.observe(target, eye, exposureId, gain, luma)) return failure("No matching automatic gain exposure");
     return { ok: true };
   }
 
   observeStereo(observation: StereoObservation): MultiFoveaResult {
-    const vergence = this.plan?.vergence;
-    if (this.phase !== "running" || !vergence?.observe(observation)) return failure("No matching active exposure");
-    this.publish({ vergence: vergence.telemetry() });
+    const plan = this.plan;
+    if (this.phase !== "running" || !plan?.vergence.observe(observation)) return failure("No matching active exposure");
+    this.publish({ vergence: plan.vergence.telemetry() });
+    const target = plan.roster.get(observation.id);
+    if (target) this.replanIfMoved(target);
     return { ok: true };
+  }
+
+  /** Mirror paths of each target's newest exposure, in wide pixels. */
+  mirrorPaths(project: (eye: Eye, angles: Point2d[]) => Point2d[]): MirrorPaths {
+    const paths: MirrorPaths = { L: [], R: [] };
+    for (const [key, record] of this.latest) {
+      const eye = key[0] as Eye, id = key.slice(1);
+      const e = eyeRecord(record, eye);
+      if (!e?.mirror.length) continue;
+      const scale = Protocol.Limits.D_PER_VOLT;
+      const angles = e.mirror.map(s => this.deps.V2A[eye]({ x: s.x / scale, y: s.y / scale }));
+      const open = e.mirror.findIndex(s => s.tUs >= e.riseUs);
+      const close = e.mirror.findLastIndex(s => s.tUs <= e.fallUs);
+      paths[eye].push({ id, points: project(eye, angles),
+        exposure: [Math.max(0, open), close < 0 ? e.mirror.length - 1 : close] });
+    }
+    return paths;
   }
 
   private tracks() {
     return this.plan?.tracks?.telemetry(hostNowNs()) ?? [];
   }
 
-  onTrackBatch(batch: MultiTrackResult, stamp: WideTrackStamp | null, clockIssue?: string | null) {
-    if (!this.plan?.tracks || !this.state.targets.some(t => t.enabled && t.location.kind === "track")) return;
-    this.plan.tracks.observe(batch, stamp, clockIssue);
+  onTrackBatch(batch: MultiTrackResult, clockIssue: string | null) {
+    const plan = this.plan;
+    if (!plan?.tracks || !this.state.targets.some(t => t.enabled && t.location.kind === "track")) return;
+    plan.tracks.observe(batch, clockIssue);
     const now = performance.now();
-    if (now - this.lastTrackUpdate >= 33) {
-      this.lastTrackUpdate = now;
+    if (now - this.lastTrackPublish >= TRACK_TELEMETRY_MS) {
+      this.lastTrackPublish = now;
       this.publish({ tracks: this.tracks() });
     }
   }
@@ -425,222 +431,304 @@ export class RollingSession {
     await this.stop();
   }
 
-  private async execute(controller: Controller, roster: TargetRoster, signal: AbortSignal,
-                      started: (result: MultiFoveaResult) => void) {
+  // ---- tour ---------------------------------------------------------------------
+
+  private distanceOf(target: Target, aim: Point2d): number | null {
+    const auto = this.plan?.vergence.distance(target, Math.abs(aim.x));
+    return auto ?? target.distanceMm;
+  }
+
+  private trackIdOf(target: Target) {
+    const known = this.trackIds.get(target.id);
+    if (known?.generation === target.generation) return known.trackId;
+    const trackId = this.nextTrackId++;
+    this.trackIds.set(target.id, { generation: target.generation, trackId });
+    return trackId;
+  }
+
+  private stripAxisDeg(target: Target): number | undefined {
+    if (target.program.kind !== "strip" || !target.program.autoAxis) return;
+    if (target.location.kind === "fixed") {
+      const observed = this.fixedStripAxes.get(target);
+      return observed && performance.now() - observed.receivedMs <= FIXED_AXIS_FRESH_MS ? observed.angleDeg : undefined;
+    }
+    const estimate = this.plan?.predictor.snapshot(target);
+    const nowUs = Number(hostNowNs() / 1000n);
+    return predictedStripAxis(target, estimate, nowUs, nowUs);
+  }
+
+  private aimOf(target: Target): VisitAim | undefined {
+    const steering = this.steering;
+    if (steering?.id === target.id && steering.revision === target.revision)
+      return { kind: "track", trackId: steering.trackId };
+    if (target.location.kind === "fixed")
+      return { kind: "angles", angle: target.location.angle, distanceMm: this.distanceOf(target, target.location.angle) };
+    // A track joins the tour once it has a measured direction.
+    const estimate = this.plan?.predictor.snapshot(target);
+    if (estimate?.status !== "tracked" || !estimate.center) return;
+    return { kind: "track", trackId: this.trackIdOf(target) };
+  }
+
+  /** Sends the tour when its visits changed. A refused list leaves the
+   *  previous tour running. */
+  private sendTour() {
+    const plan = this.plan;
+    if (!plan) return;
+    clearTimeout(this.replanTimer);
+    this.replanTimer = undefined;
+    this.lastReplanMs = performance.now();
+    const enabled = plan.roster.list().filter(t => t.enabled);
+    const aims = new Map(enabled.map(t => [t.id, t.location.kind === "fixed" ? t.location.angle
+      : plan.predictor.snapshot(t)?.center ?? undefined]));
+    const ctx: VisitContext = {
+      readoutUs: plan.readoutUs, originNs: plan.originNs,
+      aim: target => this.aimOf(target),
+      stripAxisDeg: target => this.stripAxisDeg(target),
+    };
+    const visits: Visit[] = [];
+    const firstId = this.nextVisitId;
+    const planned = new Map<string, { stripAxisDeg?: number; distanceMm: number | null; inTour: boolean }>();
+    const bindings: [number, Binding][] = [];
+    for (const target of tourOrder(enabled, aims, this.deps.autoReorder?.() ?? true)) {
+      const id = this.nextVisitId;
+      const visit = targetVisit(target, id, ctx);
+      const aim = ctx.aim(target);
+      planned.set(target.id, {
+        stripAxisDeg: ctx.stripAxisDeg?.(target),
+        distanceMm: aim?.kind === "angles" ? aim.distanceMm : null,
+        inTour: !!visit,
+      });
+      if (!visit) continue;
+      this.nextVisitId++;
+      visits.push(visit);
+      bindings.push([id, { id: target.id, revision: target.revision, generation: target.generation,
+        steered: this.steering?.id === target.id }]);
+    }
+    const running = new Set(this.accepted?.visits.map(v => {
+      const b = this.bindings.get(v.id!);
+      return b && b.id + "@" + b.revision;
+    }));
+    const changed = new Set(enabled.filter(t => !running.has(t.id + "@" + t.revision)).map(t => t.id));
+    try {
+      if (visits.length) plan.lease.visits(visits, { repeat: true });
+      else plan.lease.halt();
+    } catch (error) {
+      this.refused(changed, refusalName(error));
+      return;
+    }
+    for (const [id, binding] of bindings) this.bindings.set(id, binding);
+    // IDs ascend in insertion order; forget the oldest lists.
+    for (const id of this.bindings.keys()) {
+      if (this.bindings.size <= 256) break;
+      this.bindings.delete(id);
+    }
+    this.planned = planned;
+    const sent = { visits, changed, firstId };
+    if (visits.length) this.pending = sent;
+    else {
+      this.accepted = sent;
+      this.pending = undefined;
+    }
+  }
+
+  private refused(changed: Set<string>, name: string) {
+    const faults = { ...this.state.faults };
+    for (const id of changed) faults[id] = name;
+    this.publish({ faults, fault: changed.size ? this.state.fault : name });
+  }
+
+  /** Re-plans when a measured strip axis or a vergence distance moved. */
+  private replanIfMoved(target: Target) {
+    const used = this.planned.get(target.id);
+    if (!used || this.steering?.id === target.id) return;
+    const axis = this.stripAxisDeg(target);
+    const axisMoved = axis !== undefined && (used.stripAxisDeg === undefined || Math.abs(axis - used.stripAxisDeg) >= AXIS_STEP_DEG);
+    const aim = target.location.kind === "fixed" ? target.location.angle : undefined;
+    const distance = aim ? this.distanceOf(target, aim) : used.distanceMm;
+    if (!axisMoved && distance === used.distanceMm) return;
+    const wait = this.lastReplanMs + AXIS_REPLAN_MS - performance.now();
+    if (wait <= 0) this.sendTour();
+    else this.replanTimer ??= setTimeout(() => this.sendTour(), wait);
+  }
+
+  /** A track measurement: the planner extrapolates from it until the next one. */
+  private trackUpdated(target: Target, estimate: Estimate | undefined) {
+    const plan = this.plan;
+    if (!plan || this.steering?.id === target.id || target.location.kind !== "track") return;
+    if (estimate?.status !== "tracked" || !estimate.center) return;
+    const { aimOffset, maxAgeUs } = target.location;
+    const direction = { x: estimate.center.x + aimOffset.x, y: estimate.center.y + aimOffset.y };
+    const distanceMm = this.distanceOf(target, direction);
+    plan.lease.setTrack(this.trackIdOf(target), {
+      direction, velocity: estimate.velocity, ...(distanceMm !== null && { distanceMm }),
+      atNs: BigInt(estimate.atUs) * 1000n, maxAgeUs,
+    });
+    const used = this.planned.get(target.id);
+    if (used && !used.inTour) this.sendTour();
+    else if (target.program.kind === "strip") this.replanIfMoved(target);
+  }
+
+  // ---- motion records -------------------------------------------------------------
+
+  private exposed(record: ExposureRecord) {
+    const plan = this.plan;
+    if (!plan || record.visitId === null) return;
+    const binding = this.bindings.get(record.visitId);
+    if (!binding) return;
+    const pending = this.pending;
+    let faults = this.state.faults;
+    let fault = this.state.fault;
+    if (pending && record.visitId >= pending.firstId) {
+      this.accepted = pending;
+      this.pending = undefined;
+      faults = {};
+      fault = null;
+    }
+    const target = plan.roster.get(binding.id);
+    const eyes = record.cameras.filter((c): c is Eye => c === "L" || c === "R");
+    const ok = record.status === "Ok";
+    const update: Partial<RollingTelemetry> = {
+      visits: this.state.visits + 1, skipped: this.state.skipped + (ok ? 0 : 1), faults, fault,
+      targetId: binding.id,
+    };
+    if (target && target.revision === binding.revision) {
+      for (const eye of eyes) this.latest.set(eye + target.id, record);
+      const exposure: TargetExposure = {
+        id: target.id, revision: target.revision, record: summary(record), eyes, paired: eyes.length === 2,
+        ...(binding.steered && { steered: true }),
+        gain: plan.gains.forVisit(target),
+      };
+      const angles: ExposureContext["angles"] = {};
+      for (const eye of eyes) {
+        const intended = eyeRecord(record, eye)?.intended;
+        if (intended) angles[eye] = intended.angles;
+      }
+      const clockReady = this.deps.wideClockReady?.() ?? false;
+      if (ok && target.autoVergence && target.program.kind === "object") {
+        const crop = this.objectCrop(plan, target, record, eyes, clockReady);
+        if (crop) exposure.wideVergence = crop;
+      }
+      if (ok) plan.vergence.marker({ exposure, target, angles }, clockReady);
+      update.exposures = [...this.state.exposures.slice(1 - RECENT_EXPOSURES), exposure];
+      update.vergence = plan.vergence.telemetry();
+    }
+    this.publish(update);
+  }
+
+  private objectCrop(plan: Plan, target: Target, record: ExposureRecord, eyes: Eye[], clockReady: boolean) {
+    const { stereoProjection: projection, wide } = this.deps;
+    if (!clockReady || !projection || !wide?.field) return;
+    const midpointUs: Partial<Record<Eye, number>> = {};
+    const mirrorUs: Partial<Record<Eye, number>> = {};
+    for (const eye of eyes) {
+      const e = eyeRecord(record, eye);
+      if (e?.riseNs == null || e.fallNs == null) return;
+      midpointUs[eye] = Number((e.riseNs + e.fallNs) / 2000n);
+      mirrorUs[eye] = Number(e.riseUs + e.fallUs) / 2;
+    }
+    const estimate = plan.predictor.snapshot(target);
+    return wideVergenceCrop({
+      midpointUs,
+      mirrorAngle: eye => {
+        const volts = mirrorVolts(record, eye, mirrorUs[eye]!);
+        return volts && this.deps.V2A[eye](volts);
+      },
+      aim: atUs => predictedAngle(target, estimate, atUs),
+      tracked: target.location.kind === "track",
+    }, projection, wide.field);
+  }
+
+  private faulted(fault: LeaseFault) {
+    const name = fault.source === "actuation" ? fault.detail : fault.detail || fault.kind;
+    const pending = this.pending;
+    if (fault.source === "planner" && fault.kind === "plan" && pending) {
+      // The planner dropped the new list; put the previous tour back.
+      this.pending = undefined;
+      this.refused(pending.changed, name);
+      const previous = this.accepted;
+      try {
+        if (previous?.visits.length) this.plan?.lease.visits(previous.visits, { repeat: true });
+      } catch (error) {
+        this.publish({ fault: refusalName(error) });
+      }
+      return;
+    }
+    this.publish({ fault: name });
+  }
+
+  private health(probe: MotionProbe | null | undefined): MotionHealth | undefined {
+    if (!probe) return;
+    return {
+      profile: probe.profile, lanes: probe.lanes.map(l => l.state), underruns: probe.underruns,
+      lateRetries: probe.lateRetries, replans: probe.replans, restarts: probe.restarts,
+      planningMaxUs: probe.planning.maxUs, leadUs: probe.planning.leadUs,
+    };
+  }
+
+  private async execute(roster: TargetRoster, signal: AbortSignal, started: (result: MultiFoveaResult) => void) {
     const deps = this.deps;
-    const cameras: Undo[] = [], mirrors: Undo[] = [], session: Undo[] = [];
+    const cameras: Undo[] = [], motion: Undo[] = [];
     const errors: string[] = [];
     let previewsHeld = false, fault = false;
     try {
-      const link = controller.visitTransport();
-      const probe = await probeVisits(link);
-      if (!probe.closed) throw new Error("Visit controller already in use");
-      signal.throwIfAborted();
       previewsHeld = true;
       await deps.acquirePreviews();
       signal.throwIfAborted();
-      for (const eye of eyes) {
+      for (const eye of EYES) {
         const lease = deps.leases[eye];
         const old = snapshotVisitCamera(lease.camera);
         cameras.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
       }
       await primeVisitCameras(deps.leases, signal);
       signal.throwIfAborted();
-      if (deps.controller() !== controller || controllerNode().hasPositionInput)
-        throw new Error("Controller changed or streams still active");
-      const limits = await probeVisits(link);
-      if (!limits.closed || limits.run !== probe.run) throw new Error("Visit ownership changed");
+      const L = await armVisitCamera(deps.leases.L);
+      signal.throwIfAborted();
+      const R = await armVisitCamera(deps.leases.R);
+      signal.throwIfAborted();
+      const gains = new RollingGains(deps.leases, deps.gains ?? foveaGains(deps.leases));
+      await gains.apply(gains.minimum(roster.list()));
+      signal.throwIfAborted();
       fault = true;
-      let settings = await controller.visitSettings();
-      if (settings.lpf !== BASELINE_LPF_HZ) {
-        if (!controller.enabled && settings.lpf > BASELINE_LPF_HZ) {
-          await controller.setLPF(BASELINE_LPF_HZ);
-          settings = await controller.visitSettings();
-        }
-        if (settings.lpf !== BASELINE_LPF_HZ)
-          throw new Error("Cannot verify 120 Hz mirror filter");
-      }
+      const { lease, dispose } = await deps.acquireMotion(() => this.sendTour());
+      motion.push(() => lease.release());
+      motion.push(dispose);
       fault = false;
-      let decision: MirrorDynamicsDecision = mirrorBaseline("No paired mirror calibration");
-      let journal: VisitJournal | undefined;
-      const publishDynamics = (comparison?: Comparison) => {
-        this.comparison = comparison;
-        this.publish({ dynamics: dynamicsStatus(decision, comparison) });
-        journal?.setDynamics({ execution: "baseline", decision, comparison });
-      };
-      if (deps.dynamics) {
-        const watch = await deps.dynamics.watch(controller, settings, () => {
-          decision = mirrorBaseline("Mirror calibration expired or changed");
-          this.shadow?.reset(undefined, false);
-          this.shadow = undefined;
-          publishDynamics();
-        });
-        decision = watch.decision;
-        session.push(async () => watch.dispose());
-        if (decision.mode === "inhibited") {
-          fault = true;
-          publishDynamics();
-          throw new Error(decision.reason);
-        }
-      }
       signal.throwIfAborted();
-      const arm = async (eye: Eye) => {
-        signal.throwIfAborted();
-        return armVisitCamera(deps.leases[eye]);
-      };
-      const L = await arm("L"), R = await arm("R");
-      signal.throwIfAborted();
-      const gains = deps.gains ?? foveaGains(deps.leases);
-      const timing = calibratedMirrorTiming(controller.serialNumber, settings.lpf, L.serial, R.serial);
-      const rig = calibratedRig(deps.A2V, deps.baselineMm, { L: L.budget, R: R.budget }, link.dv, timing);
-      const calibratedTriggerDelayUs = timing?.triggerDelayUs;
-      rig.triggerDelayUs = exposureOffset(deps.exposureOffsetUs?.() ?? null) ?? calibratedTriggerDelayUs ?? 0;
-      rig.responseDelayUs = timing?.responseDelayUs;
-      if (timing) rig.motion.handoffAdvanceUs = Math.min(Protocol.Limits.MIRROR_LEAD_US, timing.responseDelayUs);
-      rig.kinetics = timing?.kinetics;
-      rig.V2A = deps.V2A;
-      rig.parallelMonoVisits = true;
-      rig.autoReorder = deps.autoReorder ?? (() => true);
-      rig.orderMetrics = this.orderMetrics;
-      rig.preparationUs = ROLLING_LIMITS.preparationUs;
-      rig.objectSettleUs = ROLLING_LIMITS.objectSettleUs;
-      if (rig.motion.handoffAdvanceUs) rig.shortObjectSettleUs = 3_000;
-      rig.field = deps.wide?.field;
-      preflight(roster, rig, limits);
-      const clock = await pingControllerOffset(() => controller.readTimestamp(), { n: 20 });
-      if (clock.jitterNs > 1_000_000n || eyes.some(eye =>
-        (deps.leases[eye].camera.clockCalibration?.jitterNs ?? 1_000_000n) >= 1_000_000n))
-        throw new Error("Unstable controller or camera clocks");
-      controller.setClockOffsetNs(clock.offsetNs);
-      signal.throwIfAborted();
-      const previous = controller.enabled ? heldPose(limits) : origin;
-      const drive = controllerNode().lease("visit");
-      mirrors.push(() => drive.release());
-      await drive.energize();
-      mirrors.push(async () => {
-        try {
-          const held = await probeVisits(link);
-          if (!held.closed) throw new Error("Cannot confirm visit release");
-          await ramp(controller, heldPose(held), previous, rig);
-        } catch (error) {
-          await drive.release();
-          throw error;
-        }
-      });
-      await ramp(controller, previous, origin, rig);
-      signal.throwIfAborted();
-      rig.orderMetrics = this.orderMetrics;
-      const { A2V: _calibration, ...motion } = rig.motion;
-      journal = deps.recording({ controller: { ...settings, serialNumber: controller.serialNumber },
-        triggerDelayUs: rig.triggerDelayUs, calibratedTriggerDelayUs, responseDelayUs: rig.responseDelayUs, kinetics: rig.kinetics,
-        orderMetrics: rig.orderMetrics, clock, L, R, gains, limits: { ...motion, field: rig.field } });
-      session.push(deps.finishRecording);
-      publishDynamics();
-      const inputs = deps.dynamics?.inputs;
-      if (decision.mode === "qualified" && inputs) {
-        this.shadow = new ShadowMonitor(decision, rig.motion, () => voltageMaps(inputs), publishDynamics);
-      }
-      let offsetNs: bigint | null = controller.clockOffsetNs;
-      journal.setRollingClock({ offsetNs, toleranceUs, maxSkewUs });
       const predictor = new TargetPredictor();
-      const tracks = deps.wide && new RollingTracks(deps.wide, roster, predictor, journal);
-      if (tracks) {
-        session.push(async () => tracks.dispose());
+      const vergence = new RollingVergence(deps.baselineMm, deps.stereoProjection, deps.wide?.field);
+      vergence.sync(roster);
+      const plan: Plan = {
+        lease, roster, predictor, vergence, gains, originNs: hostNowNs(),
+        readoutUs: { L: L.budget.readoutUs + L.budget.guardUs, R: R.budget.readoutUs + R.budget.guardUs },
+      };
+      plan.tracks = deps.wide && new RollingTracks(deps.wide, roster, predictor, (t, e) => this.trackUpdated(t, e));
+      this.plan = plan;
+      const unsubscribe = [lease.onExposure(record => this.exposed(record)), lease.onFault(f => this.faulted(f))];
+      motion.push(() => unsubscribe.forEach(off => off()));
+      if (plan.tracks) {
+        const tracks = plan.tracks;
+        motion.push(() => tracks.dispose());
         tracks.sync();
       }
-      const vergence = new RollingVergence(deps.baselineMm, deps.stereoProjection, journal, rig.field);
-      vergence.sync(roster);
-      rig.steering = target => {
-        const aim = this.steering;
-        if (aim && aim.id === target.id && aim.revision === target.revision)
-          return aim.angle ?? undefined;
-      };
-      rig.vergenceDistance = (target, maxAimX) => vergence.distance(target, maxAimX);
-      rig.fixedStripAxis = target => {
-        const observation = this.fixedStripAxes.get(target);
-        if (observation && performance.now() - observation.receivedMs <= 500) return observation.angleDeg;
-      };
-      const rollingGains = new RollingGains(deps.leases, gains);
-      this.plan = { roster, rig, limits, tracks, vergence, gains: rollingGains };
-      deps.publishScanDefaults?.(rig.motion);
-      this.publish({ vergence: vergence.telemetry(), triggerDelayUs: rig.triggerDelayUs,
-        calibratedTriggerDelayUs, responseDelayUs: rig.responseDelayUs, kinetics: rig.kinetics });
-      const skipReasons = new WeakMap<Target, string>();
-      await runVisitPasses({
-        link, rig, roster, journal, signal, toleranceUs, gains: rollingGains,
-        bankFixedVisits: true,
-        rearmCameras: timing && L.timedSupported && R.timedSupported
-          ? timedUs => rearmVisitCameras(deps.leases, timedUs) : undefined,
-        predictor, passes: 0xffffffff,
-        waitForEdit: () => once(this.edits, "roster", { signal }),
-        onStarted: (turn, atUs, banked, parallel) => {
-          if (signal.aborted) return;
-          const current = controller.clockCalibrated ? controller.clockOffsetNs : null;
-          if (offsetNs !== current) {
-            offsetNs = current;
-            journal.setRollingClock(offsetNs === null ? null : { offsetNs, toleranceUs, maxSkewUs });
-          }
-          const targetId = roster.get(turn.target.id) === turn.target ? turn.target.id : null;
-          if (targetId && !this.steering && !parallel) this.shadow?.start(turn);
-          else this.shadow?.reset(turn.pass);
-          skipReasons.delete(turn.target);
-          if (turn.schedule.directHandoff) {
-            for (const [id, previous] of this.latest) {
-              const sharesEye = turn.target.eyes === "stereo" || previous.target.eyes === "stereo" ||
-                turn.target.eyes === previous.target.eyes;
-              if (sharesEye && previous.schedule.endUs > turn.schedule.startUs &&
-                  previous.schedule.startUs + previous.motion.handoff.tOffsetUs === turn.schedule.startUs)
-                this.latest.set(id, throughExposure(previous));
-            }
-          }
-          if (targetId) this.latest.set(targetId, turn);
-          this.loop.start(turn, atUs, targetId !== null, banked, parallel);
-          const lastSkip = this.state.lastSkip?.targetId === turn.target.id ? null : this.state.lastSkip;
-          this.publish({ phase: "running", targetId, tracks: this.tracks(), activeOrderMetrics: turn.orderMetrics?.slice(),
-            visits: this.state.visits + 1, passes: turn.pass, lastSkip });
-          started({ ok: true });
-        },
-        onMarker: (event, turn) => {
-          if (signal.aborted) return;
-          const exposure = previewExposure(event, turn, offsetNs ?? 0n, maxSkewUs);
-          if (!exposure) return;
-          if (roster.get(exposure.id)?.revision === exposure.revision) {
-            for (const eye of exposure.eyes) this.loop.expose(turn, eye, event.edges[eye]!);
-            if (offsetNs !== null) vergence.marker(exposure, turn, event, rig.responseDelayUs, deps.wide?.clockReady?.());
-          }
-          if (offsetNs === null) return;
-          this.publish({ exposures: [...this.state.exposures.slice(-15), exposure], vergence: vergence.telemetry() });
-        },
-        onSkipped: ({ pass, targetId, reason }) => {
-          if (signal.aborted) return;
-          this.shadow?.reset(pass);
-          this.loop.skipPass(pass);
-          this.latest.delete(targetId);
-          const target = roster.get(targetId);
-          if (target?.enabled && skipReasons.get(target) !== reason) {
-            skipReasons.set(target, reason);
-            report("multi-fovea/visit", [target.label || targetId, reason].join(" · "), "warning");
-          }
-          this.publish({ skipped: this.state.skipped + 1, lastSkip: { targetId, reason }, tracks: this.tracks() });
-        },
-        onIdle: () => {
-          if (signal.aborted) return;
-          this.shadow?.reset();
-          this.loop.reset();
-          this.publish({ phase: "running", targetId: null, tracks: this.tracks(), activeOrderMetrics: undefined });
-          started({ ok: true });
-        },
-      });
+      const timer = setInterval(() => this.publish({ motion: this.health(deps.probe?.()) }), HEALTH_MS);
+      motion.push(() => clearInterval(timer));
+      const enabled = roster.list().filter(t => t.enabled);
+      if (enabled.length) {
+        // A refusal from rest names the fault; nothing is running yet.
+        this.sendTour();
+        if (Object.keys(this.state.faults).length || this.state.fault)
+          throw new Error(Object.values(this.state.faults)[0] ?? this.state.fault ?? "Tour refused");
+      }
+      this.publish({ phase: "running", tracks: this.tracks(), vergence: vergence.telemetry(), motion: this.health(deps.probe?.()) });
+      started({ ok: true });
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
     } catch (error) {
       if (!signal.aborted || !(error instanceof Error && error.name === "AbortError"))
-        errors.push(String(error));
+        errors.push(error instanceof Error ? error.message : String(error));
     } finally {
-      this.shadow?.reset(undefined, false);
-      this.comparison = undefined;
-      this.shadow = undefined;
+      clearTimeout(this.replanTimer);
+      this.replanTimer = undefined;
       this.clearSteering();
-      this.latest.clear();
-      this.loop.reset();
       this.plan = undefined;
       this.publish({ phase: "stopping" });
       const unwind = async (undos: Undo[], faults: boolean) => {
@@ -649,12 +737,15 @@ export class RollingSession {
           catch (error) { fault ||= faults; errors.push(String(error)); }
         }
       };
-      await unwind(mirrors, true);
-      await unwind(session, false);
+      await unwind(motion, true);
       await unwind(cameras, true);
+      this.bindings.clear();
+      this.trackIds.clear();
+      this.latest.clear();
+      this.accepted = this.pending = undefined;
       const error = errors.join(", ") || null;
-      this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null,
-        activeOrderMetrics: undefined, dynamics: undefined, tracks: [], vergence: [], error });
+      this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
+        motion: undefined, error });
       if (previewsHeld && !fault && !this.closing) deps.releasePreviews();
       if (error) report("multi-fovea", error, "error");
       started(failure(error ?? "Stopped before the first visit"));

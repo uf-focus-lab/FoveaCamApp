@@ -1,17 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d, Size } from "core/Geometry";
-import { inverseTriangulate } from "@lib/stereo";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { RollingVergenceTelemetry, StereoObservation, TargetExposure } from "../contract";
-import type { VisitEvent } from "@orchestrator/visit-controller";
-import { wideVergenceCrop } from "./vergence-crop";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "../vergence-sync";
 import { stripVerticalRangePx } from "../stereo-match";
-import type { VisitJournal } from "./journal";
-import type { PlannedVisit } from "./loop";
-import { predictedVisitAngle } from "./prediction";
 import { reach, type RollingField } from "./field";
 import { DEFAULT_VERGENCE, type Target, type TargetRoster } from "./targets";
+import type { Eye } from "./visits";
 
 export type StereoProjection = {
   size: Size;
@@ -34,7 +29,22 @@ export function stereoProjection(t: CalibratedTriple): StereoProjection | undefi
   return { size: left, sizes: { L: left, R: right }, focal: { L: focal(l), R: focal(r) }, homography: t.conv.A2H };
 }
 
-type Pair = { exposure: TargetExposure; turn: PlannedVisit; receivedMs: number };
+/** An exposure of a target and the aim each eye held during it. */
+export type ExposureContext = {
+  exposure: TargetExposure;
+  target: Target;
+  angles: Partial<Record<Eye, Point2d>>;
+};
+
+/** The convergence distance two eye aims share; null when parallel. */
+export function convergedDistance(baselineMm: number, angles: ExposureContext["angles"]): number | null {
+  const { L, R } = angles;
+  if (!L || !R) return null;
+  const disparity = Math.tan(L.x) - Math.tan(R.x);
+  return disparity > 1e-7 ? baselineMm / disparity : null;
+}
+
+type Pair = ExposureContext & { receivedMs: number };
 type EyeEvidence = Partial<Record<"L" | "R", { disparity: number; dy: number }>>;
 
 type State = {
@@ -44,9 +54,9 @@ type State = {
   telemetry: RollingVergenceTelemetry;
   lastWideUs?: number;
   lastWideMatchMs?: number;
-  wideCandidate?: { run: number; atUs: number; measured: number; eyes: EyeEvidence; count: number };
+  wideCandidate?: { atUs: number; measured: number; eyes: EyeEvidence; count: number };
   previousCommand?: { disparity: number; issuedMs: number };
-  candidate?: { run: number; measured: number; verticalErrorMrad: number };
+  candidate?: { measured: number; verticalErrorMrad: number };
 };
 
 export class RollingVergence {
@@ -54,7 +64,7 @@ export class RollingVergence {
   private readonly states = new Map<string, State>();
 
   constructor(private readonly baseline: number, private readonly projection: StereoProjection | undefined,
-              private readonly journal: VisitJournal, private readonly field?: RollingField) {}
+              private readonly field?: RollingField) {}
 
   sync(roster: TargetRoster) {
     for (const id of this.states.keys())
@@ -105,60 +115,54 @@ export class RollingVergence {
     state.wideCandidate = undefined;
   }
 
-  marker(exposure: TargetExposure, turn: PlannedVisit, event?: VisitEvent, responseDelayUs = 0, clockReady = false) {
+  /** An exposure arrived. An object exposure carries its wide crop. */
+  marker(context: ExposureContext, clockReady = false) {
+    const { exposure, target } = context;
     if (exposure.steered || exposure.id === this.pausedId) return;
     const state = this.states.get(exposure.id);
     if (!state || !this.projection || exposure.revision !== state.revision) return;
-    if (turn.target.program.kind === "object") {
-      const expected = turn.schedule.markers[exposure.marker]?.cameras;
-      const crop = event && clockReady && this.field && expected?.length === exposure.eyes.length
-        ? wideVergenceCrop(exposure, turn, event, responseDelayUs, this.projection, this.field) : undefined;
-      if (!crop) {
+    if (target.program.kind === "object") {
+      if (!exposure.wideVergence) {
         state.telemetry = { ...state.telemetry, status: "hold",
           reason: clockReady ? "Object exposure pose unavailable" : "Wide camera clock unavailable" };
         return;
       }
-      exposure.wideVergence = crop;
     } else {
       const sizes = this.projection.sizes;
       if (sizes && (sizes.L.width !== sizes.R.width || sizes.L.height !== sizes.R.height)) {
         state.telemetry = { ...state.telemetry, status: "hold", reason: "Stereo frame dimensions differ" };
         return;
       }
-      if (!exposure.paired) {
+      if (!exposure.paired || !context.angles.L || !context.angles.R) {
         state.telemetry = { ...state.telemetry, status: "hold", reason: "Stereo exposure was not synchronized" };
         return;
       }
     }
-    state.pending.push({ exposure, turn, receivedMs: performance.now() });
+    state.pending.push({ ...context, receivedMs: performance.now() });
     if (state.pending.length > 4) state.pending.shift();
   }
 
   observe(observation: StereoObservation) {
-    const { id, revision, run, visit, marker, match } = observation;
+    const { id, revision, exposureId, match } = observation;
     const state = this.states.get(id);
     if (!state || state.revision !== revision || !this.projection) return false;
-    const i = state.pending.findIndex(({ exposure: e }) => e.run === run && e.visit === visit && e.marker === marker);
+    const i = state.pending.findIndex(({ exposure: e }) => e.record.id === exposureId);
     if (i < 0) return false;
-    const { turn, exposure, receivedMs } = state.pending[i];
+    const { target, exposure, angles, receivedMs } = state.pending[i];
     state.pending.splice(0, i + 1);
     const previous = state.candidate;
     state.candidate = undefined;
     if (performance.now() - receivedMs > 250) return false;
     const { size, focal, homography } = this.projection;
     const { width, height } = size;
-    const usedDistanceMm = turn.vergenceDistanceMm ?? null;
+    const usedDistanceMm = convergedDistance(this.baseline, angles);
     let verticalErrorPx: number | null = null, verticalErrorMrad: number | null = null;
     const publish = (reason: string | null, distanceMm = state.telemetry.distanceMm) => {
       state.telemetry = { id, distanceMm, status: reason ? "hold" : "tracking", reason };
-      if (this.journal.active) this.journal.event({
-        kind: "stereo-vergence", run, visit, marker, id, revision, match, wide: observation.wide,
-        verticalErrorPx, verticalErrorMrad, usedDistanceMm, distanceMm, reason,
-      });
       return true;
     };
     const usedDisparity = this.baseline / (usedDistanceMm ?? Infinity);
-    const { minScore, response, maxStepMrad } = turn.target.vergence ?? DEFAULT_VERGENCE;
+    const { minScore, response, maxStepMrad } = target.vergence ?? DEFAULT_VERGENCE;
     const prior = this.baseline / (state.telemetry.distanceMm ?? Infinity);
     const apply = (measured: number, gain: number) => {
       const limit = maxStepMrad / 1000;
@@ -168,11 +172,11 @@ export class RollingVergence {
       if (Math.abs(step) > 0.00001) {
         state.pending.length = 0;
         state.previousCommand = { disparity: usedDisparity, issuedMs: performance.now() };
-        if (turn.target.program.kind === "object") return publish("Verifying wide correction", distance);
+        if (target.program.kind === "object") return publish("Verifying wide correction", distance);
       }
       return publish(null, distance);
     };
-    if (turn.target.program.kind === "object") {
+    if (target.program.kind === "object") {
       const crop = exposure.wideVergence;
       const wide = observation.wide;
       if (!crop || !wide || !(Math.abs(wide.atUs - crop.atUs) <= (crop.velocityPxPerUs
@@ -213,7 +217,7 @@ export class RollingVergence {
       const measured = measurements.reduce((sum, value) => sum + value, 0) / measurements.length;
       state.lastWideMatchMs = performance.now();
       const candidate = state.wideCandidate;
-      const recent = candidate?.run === run && wide.atUs - candidate.atUs <= 500_000 ? candidate : undefined;
+      const recent = candidate && wide.atUs - candidate.atUs <= 500_000 ? candidate : undefined;
       if (wide.atUs === state.lastWideUs) {
         // Separate shutters may see the same wide frame. Check the second
         // eye for agreement while requiring a fresh frame for confirmation.
@@ -235,7 +239,7 @@ export class RollingVergence {
           return !old || (Math.abs(old.disparity - next.disparity) <= 0.0015 && Math.abs(old.dy - next.dy) <= 2);
         });
       const count = consistent ? recent.count + 1 : 1;
-      state.wideCandidate = { run, atUs: wide.atUs, measured, eyes, count };
+      state.wideCandidate = { atUs: wide.atUs, measured, eyes, count };
       const direct = strong && measurements.length === 2;
       if (!direct && count < (strong ? 2 : 3)) return publish("Confirming wide match");
       const precision = (measurements.length === 2 ? 1 : 2) / focal.x;
@@ -250,17 +254,13 @@ export class RollingVergence {
         ? "Correction limited by current mirror aim" : "Waiting for corrected exposure");
     }
     state.previousCommand = undefined;
-    const strip = turn.target.program.kind === "strip";
+    const strip = target.program.kind === "strip";
     if (!match || !(match.score >= minScore && match.score <= 1 &&
         Math.abs(match.dx) <= width * (strip ? .5 : .75) &&
         Math.abs(match.dy) <= (strip ? stripVerticalRangePx : 96))) return publish("Uncertain stereo match");
-    const pulse = turn.schedule.markers[marker];
-    const center = predictedVisitAngle(turn.target, turn.estimate, turn.schedule.startUs + pulse.tOffsetUs + pulse.pulseUs / 2);
-    if (!center) return publish("Track expired");
     const used = usedDistanceMm ?? Infinity;
-    const angles = inverseTriangulate(center, this.baseline, used);
     const project = (eye: "L" | "R", sign: number) => {
-      const h = homography[eye](eye === "L" ? angles.l : angles.r);
+      const h = homography[eye](angles[eye]!);
       const x = (width + sign * match.dx) / 2, y = (height + sign * match.dy) / 2;
       const w = h[6] * x + h[7] * y + h[8];
       return {
@@ -279,8 +279,8 @@ export class RollingVergence {
     const measured = this.baseline / used + left.x - right.x;
     if (!(measured > -0.001 && measured < 0.06)) return publish("Disparity outside range");
     if (strip || Math.abs(verticalErrorPx) >= 12) {
-      state.candidate = { run, measured, verticalErrorMrad };
-      if (previous?.run !== run || Math.abs(previous.measured - measured) > 0.001 ||
+      state.candidate = { measured, verticalErrorMrad };
+      if (!previous || Math.abs(previous.measured - measured) > 0.001 ||
           Math.abs(previous.verticalErrorMrad - verticalErrorMrad) > 0.25)
         return publish("Confirming stereo match");
     }

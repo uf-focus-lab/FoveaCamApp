@@ -160,7 +160,7 @@ Click a block to focus its stream. Press **`v`** to hide it from the preview and
 
 ### Descriptor overlays
 
-Older recordings with target descriptors show colored target boxes on the center tile. Current Multi Tracking recordings store target assignments in the [visit journal](../../spec/application/multi-fovea.md#visit-journal).
+Older recordings with target descriptors show colored target boxes on the center tile. Current Multi Tracking recordings store target assignments with their [exposure records](../../spec/application/multi-fovea.md#recording).
 
 ### Fovea footprint projections
 

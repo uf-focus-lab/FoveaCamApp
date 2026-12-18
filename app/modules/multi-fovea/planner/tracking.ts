@@ -2,17 +2,13 @@
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { RollingTrackTelemetry } from "../contract";
 import type { MultiTrackResult, ResolvedTrackingKernel, TrackingKernel } from "core/Tracker";
-import type { VisitJournal } from "./journal";
-import { TargetPredictor } from "./prediction";
+import { TargetPredictor, type Estimate } from "./prediction";
 import { ROLLING_LIMITS } from "./defaults";
-import type { TargetDefinition, TargetRoster } from "./targets";
+import type { Target, TargetDefinition, TargetRoster } from "./targets";
 import { angularAxis } from "../strip-axis";
 import { inField, type RollingField } from "./field";
 
-export type WideTrackStamp = { atUs: number; generatedAtUs?: number; offsetNs: bigint };
-
 export interface WideSource {
-  clockReady?(): boolean;
   field?: RollingField;
   size: Size;
   arm(key: string, roi: Rect, kernel: TrackingKernel, fitStripAxis?: boolean): void;
@@ -54,7 +50,8 @@ export class RollingTracks {
     private readonly wide: WideSource,
     private readonly roster: TargetRoster,
     private readonly predictor: TargetPredictor,
-    private readonly journal: VisitJournal,
+    /** A measurement changed the target's estimate. */
+    private readonly updated: (target: Target, estimate: Estimate | undefined) => void = () => {},
   ) {}
 
   sync(pausedId?: string) {
@@ -71,10 +68,6 @@ export class RollingTracks {
       const fitStripAxis = program.kind === "strip";
       this.wide.arm(key, location.roi, location.kernel ?? "auto", fitStripAxis);
       this.slots.set(id, { key, generation, fitStripAxis, bbox: null, reason: null });
-      if (this.journal.active) this.journal.event({
-        kind: "wide-track-arm", id, generation, key, roi: location.roi,
-        kernel: location.kernel ?? "auto", fitStripAxis,
-      });
     }
   }
 
@@ -82,39 +75,28 @@ export class RollingTracks {
     this.wide.disarm(slot.key);
     this.predictor.remove(id);
     this.slots.delete(id);
-    if (this.journal.active) this.journal.event({
-      kind: "wide-track-disarm", id, generation: slot.generation, key: slot.key,
-    });
   }
 
   dispose() {
     for (const [id, slot] of this.slots) this.remove(id, slot);
   }
 
-  observe(batch: MultiTrackResult, stamp: WideTrackStamp | null, clockIssue?: string | null) {
+  /** `batch.deviceTimestamp` is the wide frame's host time; null when the
+   *  wide camera clock is not calibrated. */
+  observe(batch: MultiTrackResult, clockIssue: string | null) {
     const wideNs = batch.deviceTimestamp;
-    const slots = this.journal.active
-      ? Array.from(this.slots, ([id, { key, generation }]) => ({ id, key, generation }))
-      : undefined;
-    // An unstamped frame cannot update the model. A single missing timestamp
-    // can leave the last measured state usable until its existing age limit.
-    if (clockIssue === "Wide frame timestamp missing") {
-      if (slots) this.journal.event({
-        kind: "wide-clock-unavailable", wideSeq: batch.seq, wideNs, reason: clockIssue,
-        sourceRows: batch.targets, slots,
-      });
-      return;
-    }
-    const observations = [];
+    // A single missing timestamp leaves the last estimate usable until its age limit.
+    if (clockIssue === "Wide frame timestamp missing") return;
     for (const [id, slot] of this.slots) {
       const row = batch.targets.find(t => t.id === slot.key);
       if (!row || (wideNs && slot.wideNs && wideNs <= slot.wideNs)) continue;
       const target = this.roster.get(id)!;
       const box = row.ok && row.bbox.width > 0 && row.bbox.height > 0 ? row.bbox : null;
       if (target.location.kind !== "track") continue;
-      if (!stamp || !wideNs) {
+      if (clockIssue || !wideNs) {
         slot.reason = clockIssue ?? "Wide clock unavailable";
         this.predictor.remove(id);
+        this.updated(target, undefined);
       } else {
         const first = !slot.sampleNs || Number(wideNs - slot.sampleNs) > target.location.maxAgeUs * 1000;
         const pixel = box && { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -136,27 +118,20 @@ export class RollingTracks {
           stripLengthRad = Math.hypot(b.x - a.x, b.y - a.y);
         }
         if (!this.predictor.observe(target, {
-          generation: target.generation, atUs: stamp.atUs, sourceUs: Number(wideNs / 1_000n),
-          center, stripAxisDeg, stripLengthRad, generatedAtUs: stamp.generatedAtUs, noiseRad, frameId: "C:" + wideNs,
+          generation: target.generation, atUs: Number(wideNs / 1_000n),
+          center, stripAxisDeg, stripLengthRad, noiseRad,
           // KCF echoes its seed on the first frame. A strip already has a measured center.
           status: !box ? "lost" : first && row.kernel !== "strip" ? "seeded" : "tracked",
         })) continue;
         const accepted = this.predictor.snapshot(target);
         slot.reason = !box ? "Tracking lost" : accepted?.status === "lost" ? "Tracking speed exceeded" : null;
+        this.updated(target, accepted);
       }
       slot.kernel = row.kernel;
       slot.bbox = box;
       slot.wideNs = wideNs;
-      slot.sampleNs = box && stamp ? wideNs : undefined;
-      if (this.journal.active) observations.push({
-        id, revision: target.revision, generation: target.generation, bbox: box,
-        kernel: row.kernel, updateMs: row.updateMs, reason: slot.reason, estimate: this.predictor.snapshot(target),
-      });
+      slot.sampleNs = box && !clockIssue ? wideNs : undefined;
     }
-    if (slots) this.journal.event({
-      kind: "wide-track", wideSeq: batch.seq, wideNs, stamp, clockIssue,
-      sourceRows: batch.targets, slots, observations,
-    });
   }
 
   telemetry(nowNs: bigint): RollingTrackTelemetry[] {

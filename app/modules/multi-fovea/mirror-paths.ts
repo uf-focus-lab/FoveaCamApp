@@ -31,7 +31,8 @@ export function useMirrorPaths(session: Session<MultiFoveaContract>) {
   watch(() => {
     if (!visible.value.length) return;
     const s = session.telemetry.rolling;
-    if (s.phase === "running") return JSON.stringify([s.visits, s.skipped, s.revisions]);
+    // Each exposure adds a record; refresh every few.
+    if (s.phase === "running") return JSON.stringify([Math.floor(s.visits / 8), s.revisions]);
   }, async key => {
     queued = !!key;
     if (!key) paths.value = undefined;

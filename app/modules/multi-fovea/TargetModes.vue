@@ -3,11 +3,11 @@
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import TargetSymbol from "./TargetSymbol.vue";
-import { rigTargets, scanDefaultProfile, type RollingScanDefaults } from "./planner/defaults";
+import { rigTargets } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 
 const props = defineProps<{
-  target: TargetDefinition; compact?: boolean; canTrack: boolean; scanDefaults?: RollingScanDefaults | null;
+  target: TargetDefinition; compact?: boolean; canTrack: boolean;
 }>();
 const emit = defineEmits<{ motion: [mode: "track" | "fixed"]; programChanged: [] }>();
 const programs = [
@@ -20,10 +20,7 @@ function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
   const templates = rigTargets();
   const source = templates.find(t => t.program.kind === kind)!;
   if (templates.some(t => t.label === target.label)) target.label = source.label;
-  const program = source.program;
-  if (program.kind !== "object")
-    Object.assign(program.profile, scanDefaultProfile(props.scanDefaults?.[target.eyes][program.kind]));
-  target.program = program;
+  target.program = source.program;
   if (kind !== "object" && target.eyes !== "stereo") target.autoVergence = false;
   emit("programChanged");
 }

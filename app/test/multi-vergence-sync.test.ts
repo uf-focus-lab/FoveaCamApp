@@ -27,8 +27,8 @@ it("uses the nearest calibrated wide image after a delayed fovea decode", () => 
       frame.value = { data: new Uint8Array(16).fill(i).buffer, channels: 4, shape: [2, 2],
         meta: { deviceTimestamp: BigInt(100_000 + 33_399 * i) * 1000n }, source };
     }
-    const exposure: TargetExposure = { id: "A", revision: 1, run: 1, visit: 1, marker: 0, paired: false,
-      endUs: 123_000, scheduledTriggerUs: 0, pulseUs: 1, eyes: ["L"],
+    const exposure: TargetExposure = { id: "A", revision: 1, paired: false, eyes: ["L"],
+      record: { id: 1, status: "Ok" } as TargetExposure["record"],
       wideVergence: { atUs: 128_000, center: { x: 1, y: 1 }, velocityPxPerUs: { x: .001, y: 0 }, eyes: { L: {
         center: { x: 1, y: 1 }, scale: { x: 1, y: 1 }, inverseHomography: [], toe: 0,
       } } } };
@@ -56,10 +56,10 @@ it("recovers when posting a worker request throws", () => {
   try {
     const adjustment = scope.run(() => useStereoAdjustment(session))!;
     const raster: StreamPayload = { data: new ArrayBuffer(16), channels: 4, shape: [2, 2] };
-    adjustment.stereo("B", 1, raster, raster, 1, 1, 0);
-    adjustment.stereo("B", 1, raster, raster, 2, 1, 0);
+    adjustment.stereo("B", 1, raster, raster, 1);
+    adjustment.stereo("B", 1, raster, raster, 2);
     expect(postMessage).toHaveBeenCalledTimes(2);
-    expect(session.call).toHaveBeenCalledWith("observeStereo", expect.objectContaining({ visit: 1, match: null }));
+    expect(session.call).toHaveBeenCalledWith("observeStereo", expect.objectContaining({ exposureId: 1, match: null }));
   } finally {
     scope.stop();
   }

@@ -13,7 +13,6 @@ import {
   createMultiFoveaRecording,
   type MultiFoveaRecordingDeps,
 } from "../modules/multi-fovea/recording";
-import { VisitJournal } from "../modules/multi-fovea/planner/journal";
 import {
   createRawPipeRegistry,
   type RawPipeSeam,
@@ -52,6 +51,7 @@ function fakeCompress() {
 
 function fakeNodeFactory(incomplete = false) {
   const nodes: RecorderNodeOptions[] = [];
+  const rosters: unknown[] = [];
   const createNode = (options: RecorderNodeOptions): RecorderNodeHandle => {
     nodes.push(options);
     const filePath = options.path + ".fcap";
@@ -65,6 +65,7 @@ function fakeNodeFactory(incomplete = false) {
       addDataStream() {},
       removeDataStream() {},
       postData() {},
+      postRoster(roster) { rosters.push(roster); },
       async stop() {
         const buffers: Buffer[] = [];
         if (!incomplete) {
@@ -81,7 +82,7 @@ function fakeNodeFactory(incomplete = false) {
       },
     };
   };
-  return { createNode, nodes };
+  return { createNode, nodes, rosters };
 }
 
 const camera = (serial: string) => ({
@@ -95,11 +96,11 @@ const camera = (serial: string) => ({
 
 function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
   const { registry } = fakeRegistry();
-  const { createNode, nodes } = fakeNodeFactory();
+  const { createNode, nodes, rosters } = fakeNodeFactory();
   const finished: string[] = [];
   const telemetry: unknown[] = [];
   const deps: MultiFoveaRecordingDeps = {
-    journal: new VisitJournal({ source: "rolling" }),
+    targetOf: record => record.visitId === 4 ? "A" : null,
     cameras: () => ({ L: camera("SL"), C: camera("SC"), R: camera("SR") }),
     wideCamera: () => ({ sensor_size: { width: 640, height: 480 } }),
     rawPipes: registry,
@@ -123,7 +124,7 @@ function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
     createNode,
     ...overrides,
   };
-  return { deps, registry, nodes, finished, telemetry };
+  return { deps, registry, nodes, finished, telemetry, rosters };
 }
 
 async function recordingPath() {
@@ -144,11 +145,10 @@ describe("multi-fovea recording controller", () => {
     expect(registry.refCount("camera/SL/raw12p")).toBe(0);
   });
 
-  it("releases pipes on a failed start and retains the journal for an incomplete retry", async () => {
+  it("releases pipes on a failed start and records on a retry", async () => {
     const base = await recordingPath();
-    const { createNode } = fakeNodeFactory(true);
+    const { createNode } = fakeNodeFactory();
     const { deps, registry, finished } = makeDeps({
-      journalContext: () => ({ wideControls: { fps: 30 } }),
       createNode: vi.fn(createNode).mockImplementationOnce(() => { throw new Error("open failed"); }),
     });
     const rec = createMultiFoveaRecording(deps);
@@ -157,10 +157,21 @@ describe("multi-fovea recording controller", () => {
       expect(registry.refCount("camera/" + serial + "/raw12p")).toBe(0);
     expect(await rec.start(base)).toBe(true);
     await rec.stop();
-    const events = (await readFile(base + ".fcap.visits.jsonl", "utf8")).trim().split("\n").map(s => JSON.parse(s));
-    expect(events[0]).toMatchObject({ source: "rolling", context: { wideControls: { fps: 30 } } });
-    expect(events.at(-1)).toMatchObject({ status: "failed", details: { container: { truncated: true } } });
-    expect(finished).toEqual([]);
+    expect(finished).toEqual([base + ".fcap"]);
+  });
+
+  it("maps exposures to targets and posts the roster on start and on every change", async () => {
+    const { deps, nodes, rosters } = makeDeps();
+    const rec = createMultiFoveaRecording(deps);
+    const roster = { targets: [{ id: "A", label: "Ring", enabled: true, eyes: "both" as const }] };
+    rec.roster(roster);
+    await rec.start(await recordingPath());
+    expect(nodes[0]!.exposures?.targetOf?.({ visitId: 4 } as never)).toBe("A");
+    const paused = { targets: [{ ...roster.targets[0], enabled: false }] };
+    rec.roster(paused);
+    await rec.stop();
+    rec.roster({ targets: [] });
+    expect(rosters).toEqual([roster, paused]);
   });
 
   it("acquires the three raw12p pipes and wires the recorder streams", async () => {

@@ -11,7 +11,7 @@ import { rigTargets } from "./planner/defaults";
 
 const session = useSession(multiFovea, "multi-fovea");
 const { state, telemetry } = session;
-const targets = ref(rigTargets(2_000, telemetry.rollingScanDefaults));
+const targets = ref(rigTargets());
 const center = usePipeFrame(() =>
   state.undistortPipe ?? (state.serials.C ? nodeId.convert(state.serials.C) : null),
 );

@@ -8,18 +8,14 @@ import type { Target } from "./targets";
 
 export type Observation = {
   generation: number;
+  /** Host µs of the wide frame. */
   atUs: number;
-  // Camera time for velocity, independent of controller clock recalibration.
-  sourceUs?: number;
-  // Controller time when the estimate became available, if known.
-  generatedAtUs?: number;
   // Angular span attributable to measurement jitter.
   noiseRad?: number;
   status: "seeded" | "tracked" | "lost";
   center: Point2d | null;
   stripAxisDeg?: number;
   stripLengthRad?: number;
-  frameId?: string;
 };
 
 function angularVelocity(previous: Point2d, current: Point2d, intervalUs: number): Point2d {
@@ -214,14 +210,13 @@ export class TargetPredictor {
   private tracks = new Map<string, Track>();
 
   observe(target: Target, observation: Observation): boolean {
-    const { generation, atUs, sourceUs = atUs, generatedAtUs, noiseRad = FALLBACK_NOISE_RAD, center } = observation;
+    const { generation, atUs, noiseRad = FALLBACK_NOISE_RAD, center } = observation;
     if (!target.enabled || target.location.kind !== "track" || generation !== target.generation ||
-        !Number.isSafeInteger(atUs) || !Number.isSafeInteger(sourceUs) ||
-        (generatedAtUs !== undefined && !Number.isSafeInteger(generatedAtUs))) return false;
+        !Number.isSafeInteger(atUs)) return false;
     const track = this.tracks.get(target.id);
     const previous = track?.estimate;
     if (previous && (generation < previous.generation ||
-        generation === previous.generation && sourceUs <= (previous.sourceUs ?? previous.atUs))) return false;
+        generation === previous.generation && atUs <= previous.atUs)) return false;
     const estimate: Estimate = {
       ...observation, stripLengthRad: undefined, targetId: target.id, center: null, velocity: { x: 0, y: 0 },
       status: observation.status === "seeded" ? "seeded" : "lost",
@@ -232,16 +227,16 @@ export class TargetPredictor {
         !Number.isFinite(center.x) || !Number.isFinite(center.y)) return true;
 
     // Keep the raw sample even on rejection so sustained overspeed cannot look stationary.
-    next.last = { atUs: sourceUs, center: { ...center } };
+    next.last = { atUs, center: { ...center } };
     if (observation.status === "seeded") return true;
     const { maxAgeUs, maxSpeedRadS } = target.location;
     const last = previous?.generation === generation ? track?.last : undefined;
     const newest = next.last;
     const noise = Number.isFinite(noiseRad) && noiseRad >= 0 ? noiseRad : FALLBACK_NOISE_RAD;
-    if (last && sourceUs - last.atUs <= maxAgeUs) {
-      const step = angularVelocity(last.center, center, sourceUs - last.atUs);
+    if (last && atUs - last.atUs <= maxAgeUs) {
+      const step = angularVelocity(last.center, center, atUs - last.atUs);
       if (Math.hypot(step.x, step.y) > maxSpeedRadS) return true;
-      const history = track!.samples.filter(sample => sourceUs - sample.atUs <= maxAgeUs);
+      const history = track!.samples.filter(sample => atUs - sample.atUs <= maxAgeUs);
       if (previous?.status === "tracked") next.samples = history.slice(-(MAX_SAMPLES - 1));
       // A seed or rejected point can gate speed, but never joins the fit history.
       const samples = next.samples.length ? [...next.samples, newest] : [last, newest];
@@ -265,10 +260,10 @@ export class TargetPredictor {
     if (target.program.kind === "strip") {
       const recentAxes = previous?.generation === generation && previous.status === "tracked" ? track?.axes : undefined;
       const lastAxis = recentAxes?.at(-1);
-      const contiguous = lastAxis !== undefined && sourceUs - lastAxis.atUs <= Math.min(maxAgeUs, STRIP_SAMPLE_GAP_US);
+      const contiguous = lastAxis !== undefined && atUs - lastAxis.atUs <= Math.min(maxAgeUs, STRIP_SAMPLE_GAP_US);
       if (stripAxisDeg !== undefined && Number.isFinite(stripAxisDeg)) {
         const reference = contiguous ? lastAxis.angleDeg : target.program.profile.scan_axis_deg;
-        const sample = { atUs: sourceUs, angleDeg: reference + axisDelta(stripAxisDeg, reference),
+        const sample = { atUs, angleDeg: reference + axisDelta(stripAxisDeg, reference),
           lengthRad: observation.stripLengthRad };
         next.axes = contiguous ? [...recentAxes!.slice(-3), sample] : [sample];
         estimate.stripAxis = fitStripAxis(next.axes, atUs);

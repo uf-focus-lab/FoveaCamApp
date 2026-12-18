@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import type { Point2d, Size } from "core/Geometry";
+import type { Size } from "core/Geometry";
 import type { AutoDetection } from "./auto-detect";
 import type { RollingTrackTelemetry } from "./contract";
 import { inField, type RollingField } from "./planner/field";
-import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS, type RollingScanDefault, type RollingScanDefaults } from "./planner/defaults";
+import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 import { centerOf, centeredBox, monoEye, trackAim, widePoint } from "./rolling-view";
 import { angularAxis } from "./strip-axis";
@@ -15,39 +15,7 @@ type Context = {
   reseed: (id: string) => void;
   stereo: boolean;
   baseHz: number;
-  defaults?: RollingScanDefaults | null;
 };
-
-export function autoScanAmplitude(template: RollingScanDefault, hz: number, clipped = false) {
-  if (template.slewAmplitudeHz !== undefined && template.opticalAmplitude !== undefined) {
-    const budget = clipped ? template.clippedSlewAmplitudeHz ?? template.slewAmplitudeHz : template.slewAmplitudeHz;
-    const slewAmplitude = Math.floor(budget * 100 / hz) / 100;
-    return Math.max(.01, Math.min(template.opticalAmplitude, slewAmplitude));
-  }
-  if (hz <= template.scan_hz) return template.scan_amp;
-  return Math.max(.01, Math.floor(template.scan_amp * template.scan_hz / hz * 100) / 100);
-}
-
-export function autoTargetAmplitude(template: RollingScanDefault, hz: number, eyes: TargetDefinition["eyes"],
-                                    field?: RollingField | null, aim?: Point2d | null) {
-  const amplitude = autoScanAmplitude(template, hz);
-  if (!field || !aim || template.clippedSlewAmplitudeHz === undefined) return amplitude;
-  // A circumscribed octagon bounds both circular and linear sweeps.
-  const radius = amplitude * Math.PI / (180 * Math.cos(Math.PI / 8));
-  for (let i = 0; i < 8; i++) {
-    const phase = i * Math.PI / 4;
-    const point = { x: aim.x + radius * Math.cos(phase), y: aim.y + radius * Math.sin(phase) };
-    if (!inField(field, eyes, point)) return autoScanAmplitude(template, hz, true);
-  }
-  return amplitude;
-}
-
-export function amplitudeAtHigherRate(profile: { scan_amp: number; scan_hz: number }, hz: number,
-                                      stationaryLimit: number | undefined, fallback: typeof profile = DEFAULT_ROLLING_SCAN) {
-  // Leave room for the transfer into the sweep and braking after it.
-  const bound = stationaryLimit === undefined ? fallback : { scan_amp: 0.9 * stationaryLimit, scan_hz: profile.scan_hz };
-  return Math.min(profile.scan_amp, autoScanAmplitude(bound, hz));
-}
 
 function distance(target: TargetDefinition, d: AutoDetection, { tracks, field }: Context) {
   if (target.program.kind !== d.kind) return Infinity;
@@ -61,19 +29,14 @@ export class AutoSelector {
   private readonly unbound = new Map<string, number>();
   private readonly matches = new Map<number, { id: string; retryAt: number }>();
 
-  tune(target: TargetDefinition, baseHz: number, defaults?: RollingScanDefaults | null,
-       field?: RollingField | null, aim?: Point2d | null) {
+  /** Rate and amplitude are independent; the planner keeps the amplitude
+   *  true at any rate. */
+  tune(target: TargetDefinition, baseHz: number) {
     const { program } = target;
     if (!target.autoSelected || program.kind === "object") return;
     const { profile } = program;
-    const template = defaults?.[target.eyes][program.kind] ?? DEFAULT_ROLLING_SCAN;
-    if (!target.frequencyOverride) {
-      if (target.amplitudeOverride && baseHz > profile.scan_hz)
-        profile.scan_amp = amplitudeAtHigherRate(profile, baseHz, undefined, template);
-      profile.scan_hz = baseHz;
-    }
-    if (!target.amplitudeOverride)
-      profile.scan_amp = autoTargetAmplitude(template, profile.scan_hz, target.eyes, field, aim);
+    if (!target.frequencyOverride) profile.scan_hz = baseHz;
+    if (!target.amplitudeOverride) profile.scan_amp = DEFAULT_ROLLING_SCAN.scan_amp;
   }
 
   resetBindings() {
@@ -154,7 +117,7 @@ export class AutoSelector {
       const { program } = target;
       if (program.kind === "object") continue;
       if (program.kind === "strip") program.profile.scan_axis_deg = Math.round(angle * 2) / 2;
-      this.tune(target, ctx.baseHz, ctx.defaults, field, aim);
+      this.tune(target, ctx.baseHz);
       targets.push(target);
       this.matches.set(d.id, { id: target.id, retryAt: 0 });
     }

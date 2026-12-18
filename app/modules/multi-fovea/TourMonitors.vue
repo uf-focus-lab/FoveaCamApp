@@ -1,21 +1,18 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed } from "vue";
 import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
 import FrameView from "@src/components/FrameView.vue";
-import UiIcon from "@src/ui/UiIcon.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import VisitSlider from "./VisitSlider.vue";
-import { programTiming } from "./planner/schedule";
 import { ROLLING_LIMITS } from "./planner/defaults";
+import { scanWindowUs, scheduledProfile } from "./planner/scan";
 import type { TargetDefinition } from "./planner/targets";
-import type { MirrorLoop, MultiFoveaContract } from "./contract";
+import type { MultiFoveaContract } from "./contract";
 import type { GalleryTarget } from "./gallery";
-import type { TargetBadge } from "./rolling-view";
-import { voltageLimit } from "./loop-view";
 import { mirrors } from "./mirror-paths";
-import LoopPlots from "./LoopPlots.vue";
+import { tourRates } from "./tour-rates";
 import { assignment, isAutoMono, toggleEye, transferEye } from "./target-assignment";
 
 const props = defineProps<{
@@ -23,27 +20,22 @@ const props = defineProps<{
   target?: GalleryTarget;
   definition?: TargetDefinition;
   foveas: readonly { eye: "L" | "R"; payload: StreamPayload | null }[];
-  pathFocus?: TargetBadge;
 }>();
 type Eye = "L" | "R";
 type Camera = NonNullable<TargetDefinition["camera"]>;
 const otherEye = (eye: Eye): Eye => eye === "L" ? "R" : "L";
 const lastEye = new WeakMap<TargetDefinition, Eye>();
-const showTime = ref(false);
-const showPrediction = ref(false);
-const loop = shallowRef<MirrorLoop | null>(null);
 const program = computed(() => props.definition?.program);
-const linked = computed(() => {
-  const p = program.value;
-  if (p?.kind === "object" && p.rightExposureUs !== undefined && p.rightExposureUs !== p.exposureUs) return false;
-  return props.definition?.camera?.linked ?? true;
-});
+const linked = computed(() => props.definition?.camera?.linked ?? true);
 const scanPulse = computed(() => {
   const scan = program.value;
   if (!scan || scan.kind === "object") return 0;
-  try { return programTiming(scan).marker.pulseUs; }
+  try { return scanWindowUs(scheduledProfile(scan)).pulseUs; }
   catch { return 0; }
 });
+const rolling = computed(() => props.session.telemetry.rolling);
+const rates = computed(() => props.definition ? tourRates(rolling.value.exposures, props.definition.id) : null);
+const health = computed(() => rolling.value.motion);
 const gains = computed(() => props.session.telemetry.foveaGains);
 const feeds = computed(() => mirrors.map(({ eye, color }) => {
   const target = props.definition ?? props.target;
@@ -90,24 +82,16 @@ function setGain(eye: Eye, edit: Partial<Camera[Eye]>) {
   lastEye.set(target, eye);
 }
 
-function exposure(eye: Eye) {
+function exposure() {
   const object = program.value;
-  if (object?.kind !== "object") return scanPulse.value;
-  return eye === "R" ? object.rightExposureUs ?? object.exposureUs : object.exposureUs;
+  return object?.kind === "object" ? object.exposureUs : scanPulse.value;
 }
 
 function setExposure(eye: Eye, value: number) {
   const target = props.definition;
   if (!target || target.program.kind !== "object") return;
   lastEye.set(target, eye);
-  if (linked.value) {
-    target.program.exposureUs = value;
-    delete target.program.rightExposureUs;
-  } else if (eye === "R") target.program.rightExposureUs = value;
-  else {
-    target.program.rightExposureUs ??= target.program.exposureUs;
-    target.program.exposureUs = value;
-  }
+  target.program.exposureUs = value;
 }
 
 function toggleLink() {
@@ -115,29 +99,11 @@ function toggleLink() {
   if (!target) return;
   const source = lastEye.get(target) ?? (target.eyes === "R" ? "R" : "L");
   const camera = target.camera ?? { linked: linked.value, L: cameraSetting("L"), R: cameraSetting("R") };
-  const sourceExposure = exposure(source);
   camera.linked = !linked.value;
   if (camera.linked) copyCamera(camera, source);
   target.camera = camera;
-  if (camera.linked && target.program.kind === "object") {
-    target.program.exposureUs = sourceExposure;
-    delete target.program.rightExposureUs;
-  }
 }
 
-watch(() => {
-  const s = props.session.telemetry.rolling;
-  if (s.phase === "running" && s.targetId !== null) return JSON.stringify([s.passes, s.revisions]);
-}, async (key, _, invalidate) => {
-  if (!key) {
-    loop.value = null;
-    return;
-  }
-  let current = true;
-  invalidate(() => { current = false; });
-  const snapshot = await props.session.call("mirrorLoop", undefined).catch(() => null);
-  if (current) loop.value = snapshot;
-}, { immediate: true });
 </script>
 
 <template>
@@ -170,8 +136,8 @@ watch(() => {
         </div>
         <div v-if="definition" class="settings">
           <VisitSlider caption="Exposure" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"
-            :title="program?.kind === 'object' ? 'Unequal left and right exposures run sequentially and disable auto vergence.' : 'Exposure is set by the scan timing.'"
-            :model-value="exposure(eye)" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
+            :title="program?.kind === 'object' ? 'Both eyes share one exposure' : 'Set by the scan window'"
+            :model-value="exposure()" :min="program?.kind === 'object' ? ROLLING_LIMITS.minExposureUs : 0"
             :max="Math.max(ROLLING_LIMITS.maxExposureUs, scanPulse)"
             :digits="0" :step="100" unit="µs" @update:model-value="setExposure(eye, $event)" />
           <VisitSlider caption="Gain" :label="eye + ' gain'"
@@ -194,18 +160,18 @@ watch(() => {
         aria-label="Link fovea camera settings" @click="toggleLink" />
     </div>
   </section>
-  <section class="paths" aria-label="Mirror paths">
-    <LoopPlots :loop="loop" :focus="pathFocus" :time="false" :prediction="showPrediction" />
-    <div class="path-tools">
-      <button class="disclosure" type="button" :aria-expanded="showTime" @click="showTime = !showTime">
-        <UiIcon :name="showTime ? 'chevron-down' : 'chevron-right'" /> V / t
-      </button>
-      <button v-if="loop?.predictedXY" class="disclosure" type="button" :aria-pressed="showPrediction"
-        title="Simulated optical path mapped to equivalent static voltage. Commands remain unchanged."
-        @click="showPrediction = !showPrediction">Predicted XY</button>
-      <small v-if="loop">±{{ voltageLimit(loop) }} V · {{ (loop.periodUs / 1000).toFixed(1) }} ms</small>
-    </div>
-    <LoopPlots v-if="showTime" :loop="loop" :focus="pathFocus" :time="true" />
+  <section class="rates" aria-label="Tour timing">
+    <span title="Exposures per second of this target">
+      <b>{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>
+    <span title="Longest interval between two exposures of this target">
+      gap <b>{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms</span>
+    <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
+      <b>{{ rates?.failed ?? 0 }}</b> ✕</span>
+    <span v-if="health" :class="{ warn: health.underruns }"
+      :title="['Profile ' + health.profile, 'Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
+        'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
+        'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts].join('\n')">
+      {{ health.profile }} · <b>{{ health.underruns }}</b> ↯</span>
   </section>
 </template>
 
@@ -230,12 +196,8 @@ watch(() => {
 .settings > button { justify-self: start; font-size: 11px; }
 [data-eye="R"] .settings > button { justify-self: end; }
 .link { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; }
-.paths { border-bottom: 1px solid var(--border-strong); }
-.path-tools, .disclosure { display: flex; align-items: center; gap: 6px; }
-.path-tools { justify-content: space-between; min-height: 28px; padding-bottom: 4px; }
-.disclosure { cursor: pointer; border: 0; background: none; padding: 0 2px;
-  font: inherit; font-size: 11px; font-weight: 600; color: var(--text-strong); }
-.disclosure[aria-pressed="true"] { color: var(--accent); }
-.disclosure svg { width: 12px; height: 12px; color: var(--text-muted); }
-small { color: var(--text-muted); font: 11px var(--font-mono); }
+.rates { display: flex; gap: 12px; align-items: center; min-height: 28px; padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: 11px var(--font-mono); }
+.rates b { color: var(--text-strong); font-weight: 600; }
+.rates .warn, .rates .warn b { color: var(--warn); }
 </style>

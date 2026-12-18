@@ -7,7 +7,6 @@ import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrato
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
-import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -27,10 +26,9 @@ import { useTargetFrames } from "./target-frames";
 import { StripOrientation, stripAxis } from "./strip-axis";
 import { useRollingSteering, useRollingSync } from "./rolling-sync";
 import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, trackAim, widePoint, targetBadges, type TargetBadge } from "./rolling-view";
-import { MAX_EXPOSURE_OFFSET_US, type MultiFoveaContract } from "./contract";
-import { suggestedTrackAgeUs } from "./planner/rig";
-import { rigTargets, ROLLING_LIMITS, scanDefaultProfile } from "./planner/defaults";
-import type { ScanAmplitudeRange, ScanLimitRequest } from "./planner/scan-limit";
+import type { MultiFoveaContract } from "./contract";
+import { rigTargets, ROLLING_LIMITS } from "./planner/defaults";
+import { tourRates } from "./tour-rates";
 import type { TargetDefinition } from "./planner/targets";
 import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
 import { assignMonoEyes } from "./planner/mono";
@@ -40,80 +38,27 @@ const targets = defineModel<TargetDefinition[]>({ required: true });
 const { state, telemetry } = props.session;
 const status = computed(() => telemetry.rolling);
 const running = computed(() => status.value.phase === "running");
-const exposureOffsetUs = computed(() => running.value ? status.value.triggerDelayUs ?? 0
-  : props.session.state.exposure_offset_us ?? status.value.calibratedTriggerDelayUs ?? 0);
-const changingExposureOffset = ref(false);
-const exposureOffsetError = ref("");
-const exposureOffsetEdit = ref(0);
-const canSetExposureOffset = computed(() => telemetry.ready && status.value.available &&
-  (status.value.phase === "idle" || running.value) && !changingExposureOffset.value);
-async function setExposureOffset(offsetUs: number | null) {
-  if (!canSetExposureOffset.value) return;
-  changingExposureOffset.value = true;
-  exposureOffsetError.value = "";
-  try {
-    const result = await props.session.call("setExposureOffset", { offsetUs });
-    if (!result.ok) throw new Error(result.reason);
-  } catch (error) {
-    exposureOffsetError.value = error instanceof Error ? error.message : String(error);
-    exposureOffsetEdit.value++;
-  } finally {
-    changingExposureOffset.value = false;
-  }
-}
-const templateScans = new WeakMap<TargetDefinition["program"], ReturnType<typeof scanDefaultProfile>>();
-function rememberScan(target: TargetDefinition) {
-  const { program } = target;
-  if (target.autoSelected || program.kind === "object") return;
-  templateScans.set(program, scanDefaultProfile(program.profile));
-}
-targets.value.forEach(rememberScan);
-watchEffect(() => {
-  const defaults = telemetry.rollingScanDefaults;
-  for (const target of targets.value) {
-    const { program, eyes } = target;
-    if (program.kind === "object") continue;
-    const template = templateScans.get(program);
-    if (!template) continue;
-    const { profile } = program;
-    if (profile.scan_amp !== template.scan_amp || profile.scan_hz !== template.scan_hz) {
-      templateScans.delete(program);
-      continue;
-    }
-    const calibrated = defaults?.[eyes][program.kind];
-    if (!calibrated) continue;
-    const next = scanDefaultProfile(calibrated);
-    if (!deepEqual(template, next)) {
-      templateScans.set(program, next);
-      Object.assign(profile, next);
-    }
-  }
-});
 const { auto_select: autoSelect, auto_select_base_hz: baseHz, auto_select_stereo: stereo } = toRefs(state);
 const selector = new AutoSelector();
 watchEffect(() => {
   if (!autoSelect.value) return;
-  const field = telemetry.rollingRegion;
   for (const t of targets.value) {
     if (!t.autoSelected) continue;
-    const { location } = t;
-    const aim = location.kind === "fixed" ? location.angle :
-      status.value.tracks.find(track => track.id === t.id)?.angle ??
-      (field && trackAim(centerOf(location.roi), location.aimOffset, field));
-    selector.tune(t, baseHz.value, telemetry.rollingScanDefaults, field, aim);
+    selector.tune(t, baseHz.value);
   }
 });
 const reseeding = ref(false);
 const tour = computed(() => {
-  const { phase, available, error: fault } = status.value;
-  const reason = error.value || fault;
+  const { phase, available, error: failed, fault } = status.value;
+  const reason = error.value || failed;
   if (!telemetry.ready && !reason && phase !== "fault")
     return { icon: "play", tone: "", title: "Starting", pending: true, run: undefined };
   if (!telemetry.ready || !available || phase === "fault")
     return { icon: "error", tone: "danger", title: reason || "Tour unavailable", run: undefined };
   if (phase === "stopping") return { icon: "stop", tone: "", title: "Stopping", pending: true, run: undefined };
   if (phase === "running" || phase === "starting")
-    return { icon: "stop", tone: "ok", title: phase === "starting" ? "Starting · Stop tour" : "Stop tour", run: stop };
+    return { icon: "stop", tone: fault ? "warn" : "ok",
+      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault].filter(Boolean).join(" · "), run: stop };
   return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
 });
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
@@ -168,13 +113,6 @@ watchEffect(() => {
     if (eye && t.eyes !== eye) t.eyes = eye;
   }
 });
-// Bring the track horizon up to date before the roster watcher submits a scan edit.
-watch(() => new Map(targets.value.map(target => [target.id, trackAgeBudgetUs(target)])), (budgets, previous) => {
-  for (const target of targets.value) {
-    const budget = budgets.get(target.id);
-    if (budget !== undefined && budget !== previous?.get(target.id)) allowTrackTime(target, budget);
-  }
-}, { immediate: true });
 const { error, held, retry, revert, pending, play, stop } = useRollingSync(props.session, targets);
 useRollingSteering(props.session, () => steeringInput.value);
 const kernels = computed(() => {
@@ -193,37 +131,10 @@ function setKernel(kernel: TrackingKernel | null) {
   loc.kernel = kernel;
 }
 const vergence = computed(() => status.value.vergence?.find(v => v.id === selectedId.value));
-const amplitudeRange = ref<ScanAmplitudeRange>();
-const scanQuery = computed<ScanLimitRequest | undefined>(previous => {
-  const t = current.value;
-  if (!telemetry.ready || !status.value.available || !t || t.program.kind === "object") return;
-  const { scan_mode, scan_hz, scan_ratio, scan_axis_deg, scan_invert } = t.program.profile;
-  const { location } = t;
-  const aim = location.kind === "fixed" ? location.angle : track.value?.angle ??
-    (region.value && trackAim(centerOf(location.roi), location.aimOffset, region.value));
-  if (!aim) return;
-  const center = location.kind === "track"
-    ? { x: Math.round(aim.x * 1000) / 1000, y: Math.round(aim.y * 1000) / 1000 }
-    : { x: aim.x, y: aim.y };
-  const distanceMm = t.autoVergence ? vergence.value?.distanceMm ?? null : t.distanceMm;
-  const query = { eyes: t.eyes, center, distanceMm, profile: { scan_mode, scan_hz, scan_ratio, scan_axis_deg, scan_invert } };
-  return deepEqual(previous, query) ? previous : query;
+const loopHz = computed(() => {
+  const first = status.value.targets.find(t => t.enabled);
+  return first ? tourRates(status.value.exposures, first.id).hz : null;
 });
-let nextEstimateMs = 0;
-watch([scanQuery, () => telemetry.rollingScanDefaults], ([query], [previous], invalidate) => {
-  if (!query || query.profile.scan_mode !== previous?.profile.scan_mode || query.profile.scan_hz !== previous?.profile.scan_hz)
-    amplitudeRange.value = undefined;
-  if (!query) return;
-  let active = true;
-  const read = async () => {
-    nextEstimateMs = performance.now() + 100;
-    const bound = await props.session.call("scanAmplitudeLimit", query).catch(() => null);
-    if (active) amplitudeRange.value = bound ?? undefined;
-  };
-  const timer = setTimeout(read, amplitudeRange.value == null ? 0 : Math.max(0, nextEstimateMs - performance.now()));
-  invalidate(() => { active = false; clearTimeout(timer); });
-}, { immediate: true });
-
 const vergenceLabel = computed(() => {
   if (drag.value) return "Hold";
   const status = vergence.value?.status;
@@ -300,7 +211,7 @@ useAutoDetection(detectorActive, () => region.value ? props.center : null, found
   selector.update(targets.value, found, {
     frame: frame.value, field: region.value, tracks: status.value.tracks,
     reseed: id => { void props.session.call("reseedRolling", { id }).catch(() => {}); },
-    stereo: stereo.value, baseHz: baseHz.value, defaults: telemetry.rollingScanDefaults,
+    stereo: stereo.value, baseHz: baseHz.value,
   });
 }, () => { autoSelect.value = false; });
 watch(() => targets.value.map(t => t.id), ids => {
@@ -346,21 +257,6 @@ watch(() => props.center, payload => {
   });
 });
 
-function trackAgeBudgetUs(target: TargetDefinition) {
-  if (target.location.kind !== "track") return 0;
-  try {
-    return suggestedTrackAgeUs(target, { triggerDelayUs: exposureOffsetUs.value, responseDelayUs: status.value.responseDelayUs, kinetics: status.value.kinetics },
-      telemetry.wideControls?.fps?.value);
-  } catch {
-    return 0; // The exposure window can be temporarily invalid while editing.
-  }
-}
-
-function allowTrackTime(target: TargetDefinition, budgetUs = trackAgeBudgetUs(target)) {
-  const { location } = target;
-  if (location.kind === "track" && location.maxAgeUs < budgetUs) location.maxAgeUs = budgetUs;
-}
-
 function setMotion(mode: "track" | "fixed") {
   const location = current.value.location;
   if (location.kind === mode || !region.value) return;
@@ -372,7 +268,6 @@ function setMotion(mode: "track" | "fixed") {
       kind: "track", aimOffset: { x: 0, y: 0 }, maxAgeUs: 150_000, maxSpeedRadS: ROLLING_LIMITS.maxSpeedRadS,
       roi: centeredBox(widePoint(location.angle, region.value), { width: 64, height: 64 }, frame.value),
     };
-    allowTrackTime(current.value);
   }
 }
 
@@ -397,18 +292,13 @@ function add(angle = { x: 0, y: 0 }) {
   select(target.id);
 }
 
-function programChanged() {
-  rememberScan(current.value);
-  allowTrackTime(current.value);
-}
 
 function reset() {
-  const defaults = rigTargets(2_000, telemetry.rollingScanDefaults);
+  const defaults = rigTargets();
   defaults.forEach(t => { t.id = crypto.randomUUID(); });
   const managed = autoSelect.value ? targets.value.filter(t => t.autoSelected) : [];
   const manual = defaults.slice(0, ROLLING_LIMITS.maxTargets - managed.length);
   targets.value.splice(0, targets.value.length, ...manual, ...managed);
-  targets.value.forEach(rememberScan);
   select(targets.value[0].id);
 }
 
@@ -436,11 +326,8 @@ async function reseed() {
           :paths="overlay" :hovered="hover?.id" :can-add="canAdd" @select="select" @place="place" @drag="drag = $event">
           <template #header>
             <UiButton icon="gallery" aria-label="Target gallery" title="Open target gallery" class="gallery" @click="gallery.open()" />
-            <span v-if="status.dynamics" class="filter" :title="[
-              'Baseline motion · ' + status.dynamics.reason, status.dynamics.revision
-            ].filter(Boolean).join(' · ')">LPF {{ status.dynamics.lpf }}{{ status.dynamics.mode === 'shadow' ? ' · Sim' : '' }}</span>
-            <span class="loop-rate" title="Completed passes per second on the controller clock">
-              Loop rate <span class="rate-value">{{ status.loopHz == null ? '—' : `${status.loopHz.toFixed(1)} Hz` }}</span>
+            <span class="loop-rate" title="Tours per second, from the first target's exposures">
+              Loop rate <span class="rate-value">{{ loopHz == null ? '—' : `${loopHz.toFixed(1)} Hz` }}</span>
             </span>
             <RollingWideControls :session="session" />
             <UiButton v-for="{ eye, label, color } in mirrors" :key="eye" class="path-toggle"
@@ -453,8 +340,8 @@ async function reseed() {
             </UiButton>
           </template>
           <template #tooltip>
-            <TargetModes v-if="current" :key="current.id" compact :target="current" :can-track="!!region" :scan-defaults="telemetry.rollingScanDefaults"
-              @motion="setMotion" @program-changed="programChanged" />
+            <TargetModes v-if="current" :key="current.id" compact :target="current" :can-track="!!region"
+              @motion="setMotion" />
           </template>
         </RollingWide>
       </div>
@@ -475,8 +362,8 @@ async function reseed() {
             <button type="button" class="choose" :aria-pressed="row.id === selectedId" :aria-label="'Target ' + row.number"
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :payload="center" :box="marks[i].box" />
-              <b class="target-id">#{{ row.number }}<UiIcon v-if="status.lastSkip?.targetId === row.id" name="warning" :size="11"
-                class="skipped" :title="status.lastSkip.reason" /></b>
+              <b class="target-id">#{{ row.number }}<UiIcon v-if="status.faults[row.id]" name="warning" :size="11"
+                class="skipped" :title="status.faults[row.id]" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? row.eyes : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="targets[i].program.kind === 'strip' ? 'Linear scan' : targets[i].program.kind" />
@@ -518,25 +405,12 @@ async function reseed() {
           <UiButton icon="reset" title="Restore the last applied targets" @click="revert">Revert</UiButton>
           <UiButton icon="refresh" :title="'Retry · ' + error" @click="retry">Retry</UiButton>
         </div>
-        <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas"
-          :pathFocus="rows.find(r => r.hovered) ?? rows[selected]" />
-        <div class="exposure-offset">
-          <span>Exposure offset</span>
-          <UiNumberField :key="exposureOffsetEdit" label="Tour exposure offset" :model-value="exposureOffsetUs"
-            :min="-MAX_EXPOSURE_OFFSET_US" :max="MAX_EXPOSURE_OFFSET_US" :digits="0" :step="10" unit="µs"
-            :disabled="!canSetExposureOffset" @update:model-value="setExposureOffset" />
-          <UiButton icon="reset" variant="quiet" aria-label="Use default exposure offset"
-            :title="'Use default exposure offset · ' + (status.calibratedTriggerDelayUs ?? 0) + ' µs'"
-            :disabled="!canSetExposureOffset || session.state.exposure_offset_us == null" @click="setExposureOffset(null)" />
-          <span v-if="exposureOffsetError" class="warning" role="alert">{{ exposureOffsetError }}</span>
-        </div>
+        <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas" />
         <fieldset v-if="current" :key="current.id" class="details">
-          <TargetModes :target="current" :can-track="!!region" :scan-defaults="telemetry.rollingScanDefaults" @motion="setMotion" @program-changed="programChanged" />
+          <TargetModes :target="current" :can-track="!!region" @motion="setMotion" />
           <TargetVergence :target="current" :reason="vergence?.reason ?? undefined"
             :status="vergenceLabel" :distance-mm="vergence?.distanceMm" />
-          <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region" :amplitude-range="amplitudeRange"
-            :scan-defaults="telemetry.rollingScanDefaults" :scan-aim="scanQuery?.center"
-            :trigger-delay-us="exposureOffsetUs" :response-delay-us="status.responseDelayUs" :kinetics="status.kinetics">
+          <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region">
             <template #tracking>
               <UiSegmented v-if="current.location.kind === 'track'" label="Tracking kernel" class="kernels"
                 :options="kernels" :model-value="current.location.kernel ?? 'auto'" @update:model-value="setKernel" />
@@ -584,7 +458,7 @@ async function reseed() {
 .path-toggle:is(:hover, [aria-pressed="true"]) { color: var(--trace); border-color: var(--trace);
   background: color-mix(in srgb, var(--trace) 12%, var(--bg-app)); }
 .gallery { order: -1; margin-right: 8px; flex: none; }
-.filter, .loop-rate { flex: none; margin-left: 12px; color: var(--text-muted); font-size: 11px; }
+.loop-rate { flex: none; margin-left: 12px; color: var(--text-muted); font-size: 11px; }
 .loop-rate { margin-right: 8px; }
 .rate-value { display: inline-block; min-width: 7ch; text-align: right; color: var(--text-strong); font: 600 11px var(--font-mono); }
 .target-actions, .config-title, .recovery, .info { display: flex; align-items: center; gap: 6px; }
@@ -637,9 +511,6 @@ b { color: var(--tint); }
 }
 .config-scroll { flex: 1; overflow-y: auto; padding: 5px 16px 16px; }
 .config-scroll > * { max-width: 560px; margin-inline: auto; }
-.exposure-offset { display: grid; grid-template-columns: 1fr minmax(84px, 112px) auto; align-items: center;
-  gap: 6px; padding-block: 9px; border-bottom: 1px solid var(--border); }
-.exposure-offset .warning { grid-column: 1 / -1; }
 .recovery { justify-content: flex-end; padding-top: 8px; }
 .kernels { width: 100%; }
 .kernels :deep(button) { flex: 1; }

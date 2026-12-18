@@ -4,14 +4,40 @@ import { idleRolling, type RollingTelemetry, type TargetExposure } from "@module
 import { TargetFrames } from "@modules/multi-fovea/frame-routing";
 import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 
-function image(us: number, value: number) {
+const PULSE_US = 2_000;
+
+/** A fovea frame: sequence, capture time just after the strobe rise. */
+function image(seq: number, riseUs: number, value: number) {
   return { data: new Uint8Array([value, 0, 0, 255]).buffer, shape: [1, 1], channels: 4,
-    meta: { deviceTimestamp: BigInt(us) * 1000n } };
+    meta: { seq, deviceTimestamp: BigInt(riseUs + 50) * 1000n } };
 }
 
-const first: TargetExposure = { id: "A", revision: 1, run: 7, visit: 1, marker: 0,
-  scheduledTriggerUs: 18_000, pulseUs: 2_000, endUs: 20_000, eyes: ["L", "R"], paired: true };
-const second: TargetExposure = { ...first, id: "B", visit: 2, endUs: 65_000, eyes: ["L"], paired: false };
+function eye(riseUs: number) {
+  return { riseUs: BigInt(riseUs), fallUs: BigInt(riseUs + PULSE_US), riseNs: BigInt(riseUs) * 1000n,
+    fallNs: BigInt(riseUs + PULSE_US) * 1000n, seqAtRise: 0, seqAtFall: 0, atRise: { x: 0, y: 0 }, atFall: { x: 0, y: 0 },
+    segments: [], mirror: [], lagUs: { x: 0, y: 0 }, intended: null, trackUpdates: [] };
+}
+
+/** One exposure of target `id`; `riseUs` per eye on the host clock. */
+function exposure(id: string, exposureId: number, rise: { L?: number; R?: number }, extra: Partial<TargetExposure> = {}): TargetExposure {
+  const cameras = (["L", "R"] as const).filter(e => rise[e] !== undefined);
+  const triggerUs = Math.min(...cameras.map(e => rise[e]!));
+  return {
+    id, revision: 1, eyes: [...cameras], paired: cameras.length === 2,
+    record: {
+      id: exposureId, frameId: exposureId, status: "Ok", cameras: [...cameras], origin: "visit", visitId: exposureId,
+      requestId: null, occurrence: 0, triggerUs: BigInt(triggerUs), releaseUs: BigInt(triggerUs + PULSE_US),
+      triggerNs: BigInt(triggerUs) * 1000n, releaseNs: BigInt(triggerUs + PULSE_US) * 1000n,
+      plannedOpenUs: BigInt(triggerUs), pulseUs: PULSE_US, maxLateWriteUs: 0, calibrationId: "c", profile: "baseline",
+      modelCheck: null, left: rise.L !== undefined ? eye(rise.L) : null, right: rise.R !== undefined ? eye(rise.R) : null,
+    } as TargetExposure["record"],
+    ...extra,
+  };
+}
+
+const first = exposure("A", 1, { L: 20_000, R: 20_000 });
+const second = exposure("B", 2, { L: 65_000 });
+
 function running(exposures: TargetExposure[]): RollingTelemetry {
   const targets = rigTargets();
   targets[0].autoVergence = true;
@@ -19,180 +45,97 @@ function running(exposures: TargetExposure[]): RollingTelemetry {
     eyeEnabledSince: { A: { L: 1, R: 1 }, B: { L: 1 }, C: { R: 1 } }, targetId: "B", exposures };
 }
 
-it("routes delayed frames by exposure even after the next target starts and the pipe recycles its buffer", () => {
+const value = (frames: TargetFrames, id: string, eye: "L" | "R") => {
+  const data = frames.frame(id, eye)?.data;
+  return data ? new Uint8Array(data)[0] : null;
+};
+
+it("routes frames by exposure even when they arrive before their records and the pipe recycles its buffer", () => {
   const adjust = vi.fn();
   const frames = new TargetFrames(new Map(), undefined, adjust);
   frames.sync(running([]));
-  const left = image(20_050, 9);
+  const left = image(10, 20_000, 9);
   frames.receive("L", left);
   new Uint8Array(left.data).fill(0);
   frames.sync(running([first, second]));
-  frames.receive("L", image(65_010, 2));
-  frames.receive("R", image(20_041, 3));
-  expect(new Uint8Array(frames.frame("A", "L")!.data!)[0]).toBe(9);
-  expect(new Uint8Array(frames.frame("B", "L")!.data!)[0]).toBe(2);
+  frames.receive("L", image(11, 65_000, 2));
+  frames.receive("R", image(40, 20_000, 3));
+  expect(value(frames, "A", "L")).toBe(9);
+  expect(value(frames, "B", "L")).toBe(2);
   expect(frames.frame("B", "R")).toBeNull();
-  expect(new Uint8Array(frames.frame("A", "R")!.data!)[0]).toBe(3);
-  expect(adjust).toHaveBeenCalledExactlyOnceWith("A", 1, frames.frame("A", "L"), frames.frame("A", "R"), 1, 7, 0);
+  expect(value(frames, "A", "R")).toBe(3);
+  expect(adjust).toHaveBeenCalledExactlyOnceWith("A", 1, frames.frame("A", "L"), frames.frame("A", "R"), 1);
 });
 
-it("pauses other targets in an enlarged gallery and keeps valid frames across revisions", () => {
-  let focus: string | null = "A";
-  const frames = new TargetFrames(new Map(), () => focus);
-  frames.sync(running([first, second]));
-  frames.receive("L", image(20_000, 1));
-  frames.receive("L", image(65_000, 2));
-  expect(frames.frame("B", "L")).toBeNull();
-  focus = null;
-  const newer: TargetExposure = { ...first, revision: 2, visit: 3, endUs: 100_000 };
-  frames.sync({ ...running([first, second, newer]), revisions: { A: 2, B: 1, C: 1 } });
-  expect(frames.frame("A", "L")).toEqual(image(20_000, 1));
-  frames.receive("R", image(20_020, 3));
-  expect(frames.frame("A", "R")).toEqual(image(20_020, 3));
-  frames.receive("R", image(100_000, 4));
-  frames.receive("R", image(20_030, 5));
-  expect(frames.frame("A", "R")).toEqual(image(100_000, 4));
+it("anchors a frame by its strobe when an earlier exposure lost its frame, and pairs stereo per exposure", () => {
+  const adjust = vi.fn();
+  const frames = new TargetFrames(new Map(), undefined, adjust);
+  const third = exposure("A", 3, { L: 100_000, R: 100_000 });
+  frames.sync(running([first, third]));
+  frames.receive("L", image(5, 20_000, 1));
+  frames.receive("R", image(7, 100_000, 4));
+  expect(value(frames, "A", "R")).toBe(4);
+  expect(adjust).not.toHaveBeenCalled();
+  frames.receive("L", image(6, 100_000, 3));
+  expect(value(frames, "A", "L")).toBe(3);
+  expect(adjust).toHaveBeenCalledExactlyOnceWith("A", 1, frames.frame("A", "L"), frames.frame("A", "R"), 3);
 });
 
 it("clears frames for removed targets, unassigned eyes, disabled targets and stopped sessions", () => {
   const frames = new TargetFrames(new Map());
   const status = running([first, second]);
   frames.sync(status);
-  frames.receive("L", image(20_000, 1));
-  frames.receive("R", image(20_000, 2));
-  frames.receive("L", image(65_000, 3));
+  frames.receive("L", image(1, 20_000, 1));
+  frames.receive("R", image(1, 20_000, 2));
+  frames.receive("L", image(2, 65_000, 3));
 
   status.targets[0].eyes = "R";
   status.targets = status.targets.filter(t => t.id !== "B");
   frames.sync({ ...status, revisions: { A: 2, C: 1 }, eyeEnabledSince: { A: { R: 1 }, C: { R: 1 } } });
   expect(frames.frame("A", "L")).toBeNull();
-  expect(frames.frame("A", "R")).toEqual(image(20_000, 2));
+  expect(value(frames, "A", "R")).toBe(2);
   expect(frames.frame("B", "L")).toBeNull();
-  frames.receive("L", image(20_000, 1));
-  expect(frames.frame("A", "L")).toBeNull();
 
   status.targets[0].enabled = false;
   frames.sync({ ...status, revisions: { A: 3, C: 1 }, eyeEnabledSince: { C: { R: 1 } } });
   expect(frames.frame("A", "R")).toBeNull();
-  status.targets[0].enabled = true;
-  const newest: TargetExposure = { ...first, revision: 4, visit: 3, endUs: 100_000 };
-  frames.sync({ ...status, revisions: { A: 4, C: 1 },
-    eyeEnabledSince: { A: { R: 4 }, C: { R: 1 } }, exposures: [first, newest] });
-  frames.receive("R", image(20_000, 1));
-  expect(frames.frame("A", "R")).toBeNull();
-  frames.receive("R", image(100_000, 4));
-  expect(frames.frame("A", "R")).toEqual(image(100_000, 4));
   frames.sync({ ...status, phase: "stopping" });
   expect(frames.frame("A", "R")).toBeNull();
 });
 
-it("rejects old frames on a reassigned eye even when the intermediate revision is coalesced", () => {
+it("skips exposures that did not open", () => {
   const frames = new TargetFrames(new Map());
-  frames.sync(running([first]));
-  frames.receive("L", image(20_000, 1));
-  frames.receive("R", image(20_000, 2));
-
-  const delayed = { ...first, visit: 2, endUs: 40_000 };
-  const newLeft = { ...first, revision: 3, visit: 3, endUs: 60_000 };
-  const stereoAgain = running([first, delayed, newLeft]);
-  frames.sync({ ...stereoAgain, revisions: { ...stereoAgain.revisions, A: 3 },
-    eyeEnabledSince: { ...stereoAgain.eyeEnabledSince, A: { L: 3, R: 1 } } });
+  const late = exposure("A", 1, { L: 20_000 });
+  late.record.status = "Late";
+  frames.sync(running([late]));
+  frames.receive("L", image(1, 20_000, 1));
   expect(frames.frame("A", "L")).toBeNull();
-  expect(frames.frame("A", "R")).toEqual(image(20_000, 2));
-
-  frames.receive("L", image(40_000, 3));
-  frames.receive("R", image(40_000, 4));
-  expect(frames.frame("A", "L")).toBeNull();
-  expect(frames.frame("A", "R")).toEqual(image(40_000, 4));
-  frames.receive("L", image(60_000, 5));
-  expect(frames.frame("A", "L")).toEqual(image(60_000, 5));
 });
 
-it("never estimates disparity across distinct exposure markers", () => {
-  const adjust = vi.fn();
-  const frames = new TargetFrames(new Map(), undefined, adjust);
-  frames.sync(running([first, { ...first, marker: 1, endUs: 40_000 }]));
-  frames.receive("L", image(20_000, 1));
-  frames.receive("R", image(40_000, 2));
-  expect(adjust).not.toHaveBeenCalled();
-  frames.receive("L", image(40_012, 3));
-  expect(adjust).toHaveBeenCalledOnce();
-});
-
-it("keeps both eyes from sequential markers in one visit when images arrive out of order", () => {
-  const adjust = vi.fn();
-  const frames = new TargetFrames(new Map(), undefined, adjust);
-  const left: TargetExposure = { ...first, eyes: ["L"], paired: false };
-  const right: TargetExposure = { ...left, eyes: ["R"], marker: 1, endUs: 26_000 };
-  frames.sync(running([left]));
-  frames.receive("R", image(26_000, 2));
-  frames.sync(running([left, right]));
-  frames.receive("L", image(20_000, 1));
-  expect(new Uint8Array(frames.frame("A", "L")!.data!)[0]).toBe(1);
-  expect(new Uint8Array(frames.frame("A", "R")!.data!)[0]).toBe(2);
-  expect(adjust).not.toHaveBeenCalled();
-});
-
-it("routes normal and steered exposures through drag and release without applying stale stereo feedback", () => {
-  let dragging: string | null = null;
-  const adjust = vi.fn();
-  const frames = new TargetFrames(new Map(), undefined, adjust, () => dragging);
-  const steered = { ...first, visit: 3, endUs: 100_000, steered: true };
-  const pending = { ...steered, visit: 4, endUs: 140_000 };
-  const newer = { ...first, revision: 2, visit: 5, endUs: 180_000 };
-  const status = running([first, second, steered, pending, newer]);
-  frames.sync(status);
-  frames.receive("L", image(20_000, 1));
-  dragging = "A";
-  frames.receive("R", image(20_000, 1));
-  frames.receive("L", image(65_000, 3));
-  expect(frames.frame("A", "R")).toEqual(image(20_000, 1));
-  expect(frames.frame("B", "L")).toEqual(image(65_000, 3));
-  frames.receive("L", image(100_000, 2));
-  frames.receive("R", image(100_000, 2));
-  expect(frames.frame("A", "L")).toEqual(image(100_000, 2));
-  expect(adjust).not.toHaveBeenCalled();
-
-  dragging = null;
-  frames.sync({ ...status, revisions: { A: 2, B: 1, C: 1 },
-    tracks: [{ id: "A", status: "seeding", bbox: null, angle: null, ageMs: null, reason: null }] });
-  expect(frames.frame("A", "R")).toEqual(image(100_000, 2));
-  frames.receive("L", image(140_000, 4));
-  frames.receive("R", image(140_000, 4));
-  expect(frames.frame("A", "R")).toEqual(image(140_000, 4));
-  expect(adjust).not.toHaveBeenCalled();
-
-  frames.sync({ ...status, revisions: { A: 2, B: 1, C: 1 } });
-  frames.receive("L", image(180_000, 5));
-  frames.receive("R", image(180_000, 5));
-  expect(adjust).toHaveBeenCalledExactlyOnceWith("A", 2, image(180_000, 5), image(180_000, 5), 5, 7, 0);
-  expect(frames.frame("B", "L")).toEqual(image(65_000, 3));
-});
-
-
-it("keeps pixels at capture gain and labels them with the matching visit's display gain", () => {
+it("keeps pixels at capture gain and labels them with the exposure's display gain", () => {
   const gain = { requestedGainDb: 12, physicalGainDb: 4, digitalGainDb: 8 };
   const frames = new TargetFrames(new Map());
   frames.sync(running([{ ...first, gain: { L: gain } }]));
-  const source = image(20_000, 35);
+  const source = image(1, 20_000, 35);
   frames.receive("L", source);
   const frame = frames.frame("A", "L");
   expect(frame?.data).toEqual(source.data);
-  expect(frame?.meta).toMatchObject({ gain, targetExposure: { id: "A", revision: 1, run: 7, visit: 1, marker: 0 } });
-  expect(source.meta).toEqual({ deviceTimestamp: 20_000_000n });
+  expect(frame?.meta).toMatchObject({ gain });
+  expect(source.meta).toEqual({ seq: 1, deviceTimestamp: 20_050_000n });
 });
 
-it("uses the gain and luma of the matched raw frame and drops a decoder result after stopping", () => {
-  const source = { ...image(20_000, 12), shape: [2, 3], channels: 1, data: new ArrayBuffer(6) };
+it("observes the gain of the matched raw frame by exposure and drops a decoder result after stopping", () => {
   const preview = { pipeId: "raw", width: 2, height: 2, blackLevelPct: 1 };
+  const raw = (seq: number, riseUs: number) => ({ ...image(seq, riseUs, 12), shape: [2, 3], channels: 1, data: new ArrayBuffer(6) });
   const gain = { requestedGainDb: 12, physicalGainDb: 0, digitalGainDb: 12, auto: true as const };
   const deliveries: ((data: ArrayBuffer, level: number) => void)[] = [];
   const decode = vi.fn((_eye, _id, _input, deliver) => { deliveries.push(deliver); });
   const observe = vi.fn();
   const frames = new TargetFrames(new Map(), undefined, undefined, undefined, observe, decode);
-  const secondMarker = { ...first, gain: { L: gain }, marker: 1, endUs: 120_000 };
-  const status = running([{ ...first, gain: { L: gain } }, secondMarker]);
+  const later = exposure("A", 9, { L: 120_000 }, { gain: { L: gain } });
+  const status = running([{ ...first, gain: { L: gain } }, later]);
   frames.sync(status);
+  const source = raw(1, 20_000);
   frames.receive("L", source, preview);
   const output = new ArrayBuffer(16);
   expect(decode.mock.calls[0][1]).toBe("A");
@@ -200,25 +143,12 @@ it("uses the gain and luma of the matched raw frame and drops a decoder result a
   expect(decode.mock.calls[0][2].data).not.toBe(source.data);
   expect(frames.frame("A", "L")).toBeNull();
   deliveries[0](output, 0.125);
-  expect(observe).toHaveBeenCalledExactlyOnceWith({ id: "A", revision: 1, run: 7, visit: 1, marker: 0,
-    eye: "L", luma: 0.125 });
+  expect(observe).toHaveBeenCalledExactlyOnceWith({ id: "A", revision: 1, exposureId: 1, eye: "L", luma: 0.125 });
   expect(frames.frame("A", "L")).toMatchObject({ data: output, shape: [2, 2], channels: 4,
     meta: { gain, gainApplied: true, blackLevelPct: 1 } });
-  frames.receive("L", { ...source, meta: { deviceTimestamp: 120_000_000n } }, preview);
+  frames.receive("L", raw(2, 120_000), preview);
   frames.sync({ ...status, phase: "stopping" });
   deliveries[1](output, 0.25);
   expect(observe).toHaveBeenCalledTimes(1);
   expect(frames.frame("A", "L")).toBeNull();
-});
-
-it("joins an armed frame that arrives before the first started visit status", () => {
-  const frames = new TargetFrames(new Map());
-  frames.sync({ ...idleRolling(), phase: "starting" });
-  frames.receive("L", image(20_002, 9)); // Free-running preview before arm.
-  frames.sync({ ...idleRolling(), phase: "starting", triggerDelayUs: 0 });
-  frames.receive("L", image(20_000, 42));
-  frames.sync(running([]));
-  expect(frames.frame("A", "L")).toBeNull();
-  frames.sync(running([first]));
-  expect(frames.frame("A", "L")).toEqual(image(20_000, 42));
 });

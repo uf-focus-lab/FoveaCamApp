@@ -150,12 +150,6 @@ export const APP_REGISTRY = {
     group: "calibration",
   },
   // --- utilities ------------------------------------------------------
-  "multi-planner": {
-    title: "Multi Tracking Planner",
-    session: null,
-    offline: true,
-    group: "utility",
-  },
   "manage-cameras": {
     title: "Manage Cameras",
     session: "manage-cameras",

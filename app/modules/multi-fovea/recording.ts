@@ -4,9 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-import { closeSync, lstatSync, openSync } from "node:fs";
-import { open, rename } from "node:fs/promises";
-import { MCAP_MAGIC } from "@mcap/core";
+import { closeSync, lstatSync, openSync, unlinkSync } from "node:fs";
+import type { ExposureRecord } from "core/Motion";
 import {
   createRecorderNode,
   recordingFilePath,
@@ -16,9 +15,7 @@ import {
   type RecorderStreamStats,
 } from "@orchestrator/recorder-node";
 import { createRecordingService } from "@orchestrator/recording-service";
-import { report } from "@orchestrator/diagnostics";
-import type { VisitJournal } from "./planner/journal";
-import { embedVisitJournal } from "./visit-attachment";
+import type { RecordedRoster } from "../../../docs/schema/fovea";
 import {
   raw12pPipeSpec,
   type RawPipeRegistry,
@@ -37,20 +34,6 @@ import {
 
 export type RecordedStream = "left" | "center" | "right";
 
-// A native disk error can abort the writer and still return its partial counters.
-async function closedContainer(path: string, bytes: number) {
-  const file = await open(path, "r");
-  try {
-    const magic = Buffer.from(MCAP_MAGIC);
-    if (bytes < magic.length * 2 || (await file.stat()).size !== bytes) return false;
-    const tail = Buffer.alloc(magic.length);
-    await file.read(tail, 0, tail.length, bytes - tail.length);
-    return tail.equals(magic);
-  } finally {
-    await file.close();
-  }
-}
-
 /** Per-stream compression switches (default all off) — ENABLES of the app-level
  *  `record_compression` method (spec §recording). */
 export type CompressConfig = Record<RecordedStream, boolean>;
@@ -68,8 +51,8 @@ export interface MultiFoveaRecordingDeps {
   /** Wide camera singleton metadata — intrinsics/distortion from the
    *  calibration triple; null on an uncalibrated rig (record omitted). */
   wideCamera(): Record<string, unknown> | null;
-  journal: VisitJournal;
-  journalContext?(): Record<string, unknown>;
+  /** The target an exposure record belongs to. */
+  targetOf(record: ExposureRecord): string | null;
   /** Refcounted raw-pipe registry. Injected from index.ts. */
   rawPipes: RawPipeRegistry;
   /** Plain broker connect (refcount++ → gate). Wrapped to inject each advert's
@@ -97,91 +80,38 @@ export interface MultiFoveaRecordingController {
   readonly active: boolean;
   start(path: string): Promise<boolean>;
   stop(): Promise<boolean>;
+  /** Record the roster as it stands now. */
+  roster(snapshot: RecordedRoster): void;
 }
 
 export function createMultiFoveaRecording(
   deps: MultiFoveaRecordingDeps,
 ): MultiFoveaRecordingController {
-  const { journal } = deps;
-  let failedStart: Promise<void> | undefined;
-  const readMethod = deps.readMethod ?? readRecordCompression;
-  /** App-level compression method, read at recording START (spec §recording). */
   let method: RecordCompression = "none";
+  const readMethod = deps.readMethod ?? readRecordCompression;
+  let node: RecorderNodeHandle | null = null;
+  let latest: RecordedRoster | null = null;
 
   const service = createRecordingService({
     id: "recorder/multi-fovea",
     createNode(options) {
-      const create = deps.createNode ?? createRecorderNode;
       const container = recordingFilePath(options.path);
       if (lstatSync(container, { throwIfNoEntry: false })) throw new Error(`Recording already exists: ${container}`);
-      const path = container + ".visits.jsonl";
-      const visitJournal = journal.start(path, {
-        streams: options.streams, wideCamera: options.cameraMatrix,
-        ...deps.journalContext?.(),
-      });
-      const notices: Record<string, number> = {};
-      const failed = (err: unknown) => report(options.id, `Incomplete journal ${path}: ${String(err)}`);
-      let node: RecorderNodeHandle;
-      let reserved = false;
+      // Native open truncates. Claim the name exclusively before handing it over.
+      closeSync(openSync(container, "wx", 0o600));
       try {
-        // Native open truncates. Claim the name exclusively before handing it over.
-        closeSync(openSync(container, "wx", 0o600));
-        reserved = true;
-        node = create({
-          ...options, visitJournal,
-          awaitingReadout: () => journal.awaitingReadout(),
-          onWritten({ stream, seq, tNs, logTimeNs }) {
-            notices[stream] = (notices[stream] ?? 0) + 1;
-            journal.recorded(stream, seq, tNs, logTimeNs);
-          },
-        });
+        return (deps.createNode ?? createRecorderNode)(options);
       } catch (error) {
-        const suffix = ".failed-" + visitJournal.recordingId;
-        failedStart = journal.stop("failed", { error: String(error) })
-          .then(async () => {
-            if (reserved) await rename(container, container + suffix);
-            await rename(path, path + suffix);
-          })
-          .catch(failed);
+        unlinkSync(container);
         throw error;
       }
-      return {
-        ...node,
-        async stop() {
-          journal.cutoff();
-          let result;
-          try {
-            result = await node.stop();
-            if (!result.truncated && !await closedContainer(node.filePath, result.bytes).catch(() => false))
-              result = { ...result, truncated: true };
-          } finally {
-            const streams = node.stats();
-            const missing = Object.fromEntries(Object.keys(options.streams).map(name =>
-              [name, streams[name] ? streams[name].frames - (notices[name] ?? 0) : null]));
-            const incomplete = Object.values(missing).some(n => n !== 0);
-            const rawDropped = Object.fromEntries(Object.keys(options.streams).map(name =>
-              [name, streams[name]?.dropped ?? null]));
-            const retention = Object.values(rawDropped).some(n => n === null) ? "unknown"
-              : Object.values(rawDropped).some(n => n !== null && n > 0) ? "drops-observed" : "no-recorder-drops";
-            if (incomplete) failed("missing frame identities");
-            if (retention === "drops-observed")
-              report(options.id, `Raw recording dropped frames: ${JSON.stringify(rawDropped)}`, "warning");
-            try {
-              await journal.stop(!result || result.truncated || incomplete ? "failed" : "complete", {
-                container: result, streams, notices, missing, rawRetention: { status: retention, dropped: rawDropped },
-              });
-              if (result && !result.truncated) {
-                result.bytes = await embedVisitJournal(container, path);
-                if (incomplete) result.truncated = true;
-              }
-            } catch (error) {
-              failed(error);
-              if (result) result.truncated = true;
-            }
-          }
-          return result;
-        },
-      };
+    },
+    onStarted(started) {
+      node = started;
+      if (latest) started.postRoster(latest);
+    },
+    onStopped() {
+      node = null;
     },
     ready: () => deps.cameras() !== null,
     telemetry: deps.telemetry,
@@ -256,6 +186,7 @@ export function createMultiFoveaRecording(
           maxQueuedFrames: 32,
           // Wide camera singleton metadata (omitted uncalibrated; spec §recording).
           cameraMatrix: deps.wideCamera() ?? undefined,
+          exposures: { targetOf: deps.targetOf },
         },
         release,
       };
@@ -267,15 +198,11 @@ export function createMultiFoveaRecording(
       return service.active;
     },
 
-    async start(path) {
-      try {
-        return await service.start(path);
-      } catch (error) {
-        await failedStart;
-        failedStart = undefined;
-        throw error;
-      }
-    },
+    start: path => service.start(path),
     stop: () => service.stop(),
+    roster(snapshot) {
+      latest = snapshot;
+      node?.postRoster(snapshot);
+    },
   };
 }

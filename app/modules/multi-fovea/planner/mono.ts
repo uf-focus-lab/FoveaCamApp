@@ -1,24 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d } from "core/Geometry";
-import { ROLLING_LIMITS } from "./defaults";
 import { inField, type RollingField } from "./field";
-import { localTiming } from "./schedule";
 import type { TargetDefinition } from "./targets";
-
-type Eye = "L" | "R";
-
-function serviceUs(target: TargetDefinition, eyes: Eye) {
-  // Estimate per-mirror work using the same waveform and release timing as
-  // the visit scheduler. Transfers and camera deadlines are resolved later.
-  try {
-    const { entryUs, exitUs, objectSettleUs } = ROLLING_LIMITS;
-    return localTiming({ program: target.program, eyes, entryUs, exitUs, objectSettleUs,
-      stationaryObject: target.location.kind === "fixed" }).durationUs;
-  } catch {
-    // The editor may contain a temporarily invalid timing while it is edited.
-    return 0;
-  }
-}
+import { serviceUs, type Eye } from "./visits";
 
 export function assignMonoEyes(
   roster: readonly TargetDefinition[],
@@ -70,7 +54,7 @@ export function assignMonoEyes(
       continue;
     }
     if (!target.autoEye) {
-      load[eyes] += serviceUs(target, eyes);
+      load[eyes] += serviceUs(target);
       continue;
     }
     const other = eyes === "L" ? "R" : "L";
@@ -82,7 +66,7 @@ export function assignMonoEyes(
     const currentReachable = !field || !aim || inField(field, eyes, aim);
     const otherReachable = !field || !aim || inField(field, other, aim);
     const choices: Eye[] = otherReachable ? currentReachable ? [eyes, other] : [other] : [eyes];
-    flexible.push({ target, eyes, choices, duration: { L: serviceUs(target, "L"), R: serviceUs(target, "R") } });
+    flexible.push({ target, eyes, choices, duration: { L: serviceUs(target), R: serviceUs(target) } });
   }
   assignSegment();
   return result;

@@ -1,31 +1,22 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { computed } from "vue";
-import type { Point2d } from "core/Geometry";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import ScanDial from "@modules/mirror-link/ScanDial.vue";
 import VisitSlider from "./VisitSlider.vue";
-import { scheduledProfile, ringMargin, type MirrorKinetics } from "./planner/schedule";
-import { sweepUs, SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
-import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
-import { demoTargets } from "./planner/simulation";
-import { minimumTrackAgeMs } from "./planner/rig";
-import { DEFAULT_ROLLING_SCAN, ROLLING_LIMITS as limits, type RollingScanDefaults } from "./planner/defaults";
-import { amplitudeAtHigherRate, autoScanAmplitude, autoTargetAmplitude } from "./auto-selector";
+import { SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
+import { MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
+import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS as limits } from "./planner/defaults";
+import { scheduledProfile } from "./planner/scan";
 import { aimRange } from "./rolling-view";
-import type { ScanAmplitudeRange } from "./planner/scan-limit";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
 
 const target = defineModel<TargetDefinition>({ required: true });
-const props = defineProps<{
-  baseHz?: number; amplitudeRange?: ScanAmplitudeRange; triggerDelayUs?: number; responseDelayUs?: number; kinetics?: MirrorKinetics;
-  rolling?: boolean; field?: RollingField | null; canTrack?: boolean; scanDefaults?: RollingScanDefaults | null;
-  scanAim?: Point2d;
-}>();
+const props = defineProps<{ baseHz?: number; rolling?: boolean; field?: RollingField | null; canTrack?: boolean }>();
 const aimBounds = computed(() => {
   const { eyes, location } = target.value;
   if (!props.field || location.kind !== "fixed") return;
@@ -44,70 +35,32 @@ const programs = [
   { label: "Object", value: "object" }, { label: "1D ring", value: "ring" }, { label: "2D strip", value: "strip" },
 ] as const;
 const profile = computed(() => target.value.program.kind === "object" ? null : target.value.program.profile);
-const minAgeMs = computed(() => {
-  if (!props.rolling) return 1;
-  try { return minimumTrackAgeMs(target.value.program, props, target.value.eyes); }
-  catch { return 1; } // An incomplete exposure window can be invalid while editing.
-});
 
 function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
   if (!kind || kind === target.value.program.kind) return;
-  const templates = demoTargets();
+  const templates = rigTargets();
   const source = templates.find(t => t.program.kind === kind)!;
   if (templates.some(t => t.label === target.value.label)) target.value.label = source.label;
   target.value.program = source.program;
 }
 
 const scan = computed(() => target.value.program.kind === "object" ? null : target.value.program);
-const scanDefault = computed(() => scan.value && props.scanDefaults?.[target.value.eyes][scan.value.kind]);
-const defaultHz = computed(() => target.value.autoSelected && props.baseHz != null ? props.baseHz :
-  scanDefault.value?.scan_hz ?? DEFAULT_MULTI_FOVEA_SCAN_HZ);
-const automaticAmplitude = computed(() => target.value.autoSelected && profile.value
-  ? autoTargetAmplitude(scanDefault.value ?? DEFAULT_ROLLING_SCAN, profile.value.scan_hz, target.value.eyes,
-    props.field, props.scanAim) : undefined);
+const defaultHz = computed(() => target.value.autoSelected && props.baseHz != null ? props.baseHz : DEFAULT_ROLLING_SCAN.scan_hz);
 
 function setFrequency(hz: number) {
   const p = profile.value;
   if (!p) return;
-  const calibrated = scanDefault.value;
-  if (props.rolling && !target.value.autoSelected && calibrated &&
-      p.scan_amp === autoScanAmplitude(calibrated, p.scan_hz)) {
-    p.scan_amp = autoScanAmplitude(calibrated, hz);
-  } else if (props.rolling && hz > p.scan_hz && (!target.value.autoSelected || target.value.amplitudeOverride)) {
-    p.scan_amp = amplitudeAtHigherRate(p, hz, props.amplitudeRange?.limit, calibrated ?? DEFAULT_ROLLING_SCAN);
-  }
   if (target.value.autoSelected) target.value.frequencyOverride = hz !== defaultHz.value;
   p.scan_hz = hz;
 }
 
 function setAmplitude(amplitude: number) {
   if (!profile.value || profile.value.scan_amp === amplitude) return;
-  if (target.value.autoSelected) target.value.amplitudeOverride = amplitude !== automaticAmplitude.value;
+  if (target.value.autoSelected) target.value.amplitudeOverride = amplitude !== DEFAULT_ROLLING_SCAN.scan_amp;
   profile.value.scan_amp = amplitude;
-}
-const fiveFov = computed(() => props.amplitudeRange?.fiveFov);
-function setFiveFov() {
-  const next = fiveFov.value;
-  if (!next || !profile.value) return;
-  if (target.value.autoSelected) {
-    target.value.frequencyOverride = next.scan_hz !== defaultHz.value;
-    target.value.amplitudeOverride = true;
-  }
-  Object.assign(profile.value, next);
 }
 
 const effective = computed(() => scan.value && scheduledProfile(scan.value));
-const amplitudeMax = computed(() => props.amplitudeRange?.limit ?? limits.maxAmplitude);
-const amplitudeHint = computed(() => props.amplitudeRange?.limit == null ? "Half of the full scan sweep" :
-  `Half of the full scan sweep · Estimated limit at this aim and rate ${amplitudeMax.value.toFixed(2)}°`);
-const estimatedRingLead = computed(() => scan.value?.kind === "ring" && scan.value.autoTiming && !!props.kinetics);
-const period = computed(() => profile.value ? sweepUs(profile.value.scan_hz) : 0);
-function setRingMargin(value: number) {
-  const s = scan.value;
-  if (s?.kind !== "ring") return;
-  s.autoTiming = false;
-  s.ringMarginUs = value;
-}
 
 function setAxis(angle: number) {
   if (!scan.value) return;
@@ -161,8 +114,7 @@ function setWindow(i: number, percent: number) {
       <div class="row">{{ rolling ? "Age / speed" : "Max age" }}
         <div class="pair">
           <UiNumberField label="Maximum track age" :model-value="target.location.maxAgeUs / 1000"
-            :min="minAgeMs" :max="limits.maxAgeUs / 1000"
-            :title="rolling ? 'Minimum for this visit · ' + minAgeMs + ' ms' : undefined" :digits="0" :step="5" unit="ms"
+            :min="1" :max="limits.maxAgeUs / 1000" :digits="0" :step="5" unit="ms"
             @update:model-value="target.location.maxAgeUs = $event * 1000" />
           <UiNumberField v-if="rolling" v-model="target.location.maxSpeedRadS" label="Maximum angular speed"
             :min="0.01" :max="limits.maxSpeedRadS" :digits="2" :step="0.01" unit="rad/s" />
@@ -185,26 +137,13 @@ function setWindow(i: number, percent: number) {
             @click="setFrequency(defaultHz)" />
         </div>
         <VisitSlider :model-value="profile.scan_amp" @update:model-value="setAmplitude"
-          label="Amplitude" :min="0.01" :max="Math.max(0.01, amplitudeMax)"
-          :title="amplitudeHint" :disabled="amplitudeMax < 0.01"
-          :caption="profile.scan_amp > amplitudeMax ? '≤ ' + amplitudeMax.toFixed(2) + '°' : 'Amplitude'"
+          label="Amplitude" :min="0.01" :max="limits.maxAmplitude" title="Half of the full scan sweep"
           :digits="2" :step="rolling ? 0.01 : 0.1"
-          :neutral="rolling ? Math.min(amplitudeMax, automaticAmplitude ?? scanDefault?.scan_amp ?? 0.1) : 0.5" unit="°" />
+          :neutral="rolling ? DEFAULT_ROLLING_SCAN.scan_amp : 0.5" unit="°" />
         <VisitSlider v-if="profile.scan_mode === 'ellipse' && !target.autoSelected" v-model="profile.scan_ratio" label="Axis ratio"
           :min="0.01" :max="1" :digits="2" :step="0.05" :neutral="1" />
-        <VisitSlider v-if="scan.kind === 'ring' && !target.autoSelected" :model-value="ringMargin(scan, triggerDelayUs, kinetics)"
-          :label="estimatedRingLead ? 'Ring lead' : 'Ring margin'" :caption="estimatedRingLead ? 'Lead' : 'Margin'"
-          :min="1" :max="period" :digits="0" :step="100" unit="µs"
-          :title="estimatedRingLead ? 'Estimated lead before the delayed exposure. Braking starts at shutter close.'
-            : 'Additional circular motion before and after the exposed turn'"
-          @update:model-value="setRingMargin" />
-      </div>
+</div>
       <div class="row dials">
-        <UiButton v-if="rolling" variant="quiet" :disabled="!fiveFov"
-          :title="fiveFov ? 'Set full sweep to five vertical fields of view (±' + fiveFov.scan_amp.toFixed(2) + '°)' : 'No calibrated 5× sweep available'"
-          @click="setFiveFov">
-          5× VFoV<span v-if="fiveFov && fiveFov.scan_hz !== profile.scan_hz"> · {{ fiveFov.scan_hz }} Hz</span>
-        </UiButton>
         <template v-if="target.autoSelected">
           <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined" />
           <span v-if="scan.kind === 'strip'" class="axis">Auto axis · {{ profile.scan_axis_deg.toFixed(1) }}°</span>
@@ -215,10 +154,6 @@ function setWindow(i: number, percent: number) {
           <label v-if="scan.kind === 'strip'">Auto axis <UiToggle label="Auto orientation" :model-value="!!scan.autoAxis"
             title="Scan perpendicular to the bright strip. Turn the dial to override." @update:model-value="scan.autoAxis = $event" /></label>
           <ScanDial v-model="profile.scan_phase" :phase-label="scan.kind === 'ring' ? 'Orbit phase' : undefined" />
-          <label v-if="scan.kind === 'ring'" title="Choose the lead and starting angle for a smooth entry. Turn off to set orbit phase and margin manually.">
-            Auto timing <UiToggle label="Automatic ring timing" :model-value="!!scan.autoTiming"
-              @update:model-value="scan.autoTiming = $event" />
-          </label>
         </template>
       </div>
       <div v-if="scan.kind === 'strip'" class="metrics">

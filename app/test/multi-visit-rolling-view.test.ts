@@ -2,9 +2,6 @@
 import { expect, it } from "vitest";
 import { inField, steeringField } from "@modules/multi-fovea/planner/field";
 import { rigTargets } from "@modules/multi-fovea/planner/defaults";
-import { eyeTrace } from "@modules/multi-fovea/loop-view";
-import { LoopMonitor, mirrorPaths, throughExposure } from "@modules/multi-fovea/planner/paths";
-import { demoRig, runSimulation } from "@modules/multi-fovea/planner/simulation";
 import { targetConnector, aimRange, monoEye, foveaBox, badgePositions, targetBadges, calloutPosition, centerOf, cropWide, fixedAim, seedBox, trackAim, widePoint } from "@modules/multi-fovea/rolling-view";
 
 const frame = { width: 1440, height: 1080 };
@@ -106,61 +103,6 @@ it("keeps the floating fovea inside the wide view and off the neighboring target
   expect(position.top + panel.height).toBeLessThan(size.height);
 });
 
-it("projects each active mirror from its own planned angles, including the transfer and braking endpoints", () => {
-  const visits = runSimulation(demoRig(), rigTargets(), 2).filter(t => t.pass === 2);
-  const planned = visits.filter(t => t.kind === "planned");
-  expect(planned).toHaveLength(3);
-  const project = mirrorPaths((eye, points) => points.map(p => ({ x: p.x + (eye === "L" ? 10 : 20), y: p.y })));
-  const paths = project(planned);
-  for (const [eye, side, index, offset] of [["L", "left", 1, 10], ["R", "right", 2, 20]] as const) {
-    expect(paths[eye]).toHaveLength(2);
-    const samples = planned[index].motion.samples;
-    const { id, points: trace, exposure } = paths[eye][1];
-    expect(id).toBe(planned[index].target.id);
-    const marker = planned[index].schedule.markers[0];
-    expect(exposure.map(i => trace[i])).toEqual([marker.tOffsetUs, marker.tOffsetUs + marker.pulseUs].map(t => {
-      const { x, y } = samples.find(p => p.tOffsetUs === t)!.angles[side];
-      return { x: x + offset, y };
-    }));
-    for (const i of [0, -1]) {
-      const { x, y } = samples.at(i)!.angles[side];
-      expect(trace.at(i)).toEqual({ x: x + offset, y });
-    }
-    expect(trace.length).toBeGreaterThan(3);
-  }
-});
-
-it("highlights separate left and right object pulses on the projected visit", () => {
-  const [target] = rigTargets();
-  target.program = { kind: "object", exposureUs: 2000, rightExposureUs: 4000 };
-  const turns = runSimulation(demoRig(), [target], 1).filter(t => t.kind === "planned");
-  const paths = mirrorPaths((_, points) => points)(turns);
-  const [lOpen, lClose] = paths.L[0].exposure;
-  const [rOpen, rClose] = paths.R[0].exposure;
-  expect(lOpen).toBeLessThan(lClose);
-  expect(lClose).toBeLessThan(rOpen);
-  expect(rOpen).toBeLessThan(rClose);
-});
-
-it("highlights the response-compensated angular interval through an early splice", () => {
-  const rig = demoRig();
-  const [, target] = rigTargets();
-  const delayUs = 5_350;
-  const [visit] = runSimulation({ ...rig, triggerDelayUs: delayUs, kinetics: { ringLeadUs: 3_000 },
-    motion: { ...rig.motion, handoffAdvanceUs: delayUs } }, [target], 1);
-  if (visit?.kind !== "planned") throw new Error("Expected a calibrated ring visit");
-  const [marker] = visit.schedule.markers;
-  const trimmed = throughExposure(visit);
-  const { points, exposure: [open, close] } = mirrorPaths((_, points) => points)([trimmed]).L[0];
-  const expectedOpen = visit.motion.samples.find(sample => sample.tOffsetUs === marker.tOffsetUs - delayUs);
-  expect(trimmed.schedule.markers).toEqual(visit.schedule.markers);
-  expect(visit.motion.handoff.tOffsetUs).toBe(marker.tOffsetUs + marker.pulseUs - delayUs);
-  expect(open).toBeGreaterThanOrEqual(0);
-  expect(close).toBe(points.length - 1);
-  expect(points[open]).toEqual(expectedOpen?.angles.left);
-  expect(points[close]).toEqual(visit.motion.handoff.position.left);
-});
-
 it("links both target strip layouts to the visible box edge with 45-degree bends", () => {
   const view = { x: 14, y: 43, width: 640, height: 480 };
   const box = { x: 584, y: 88, width: 84, height: 63 };
@@ -172,74 +114,4 @@ it("links both target strip layouts to the visible box edge with 45-degree bends
       expect(dx === 0 || dy === 0 || dx === dy).toBe(true);
     });
   }
-});
-
-it("clips the highlighted voltage trace at the strobe edges and leaves unexposed eyes blank", () => {
-  const loop = {
-    periodUs: 20000, samples: [0, 10000, 20000].map(t => ({ t, L: { x: t / 1000, y: 3 }, R: { x: 1, y: 5 } })),
-    exposures: [
-      { id: "ring", eye: "L" as const, startUs: 6500, endUs: 12100 },
-      { id: "stereo", eye: "L" as const, startUs: 1200, endUs: 1800 },
-      { id: "stereo", eye: "R" as const, startUs: 1300, endUs: 1900 },
-    ],
-  };
-  expect(eyeTrace(loop, "L", "ring").windows[0].points.map(p => p.x)).toEqual([6.5, 10, 12.1]);
-  expect(eyeTrace(loop, "R", "ring").windows).toEqual([]);
-  expect(eyeTrace(loop, "L", "stereo").windows).toMatchObject([{ startUs: 1200, endUs: 1800 }]);
-  expect(eyeTrace(loop, "R", "stereo").windows).toMatchObject([{ startUs: 1300, endUs: 1900 }]);
-  expect(eyeTrace(loop, "L", null).windows).toEqual([]);
-});
-
-it("wraps a measured shutter close into the next turn of the voltage plot", () => {
-  const monitor = new LoopMonitor();
-  const visits = runSimulation(demoRig(), rigTargets(), 2).filter(t => t.kind === "planned");
-  const origin = visits[0].schedule.startUs;
-  const boundary = visits[3].schedule.startUs;
-  for (const visit of visits.slice(0, 3)) monitor.start(visit);
-  const target = visits[2].target.id;
-  monitor.expose(visits[2], "R", { riseUs: boundary - 500, fallUs: boundary + 1_250 });
-  monitor.start(visits[3]);
-  const loop = monitor.read()!;
-  const periodUs = boundary - origin;
-  expect(loop.exposures).toEqual([{ id: target, eye: "R", startUs: periodUs - 500, endUs: periodUs + 1_250 }]);
-  const { windows } = eyeTrace(loop, "R", target);
-  expect(windows).toMatchObject([
-    { startUs: periodUs - 500, endUs: periodUs, continuation: false },
-    { startUs: 0, endUs: 1_250, continuation: true },
-  ]);
-  expect(windows.map(w => w.points.map(p => p.t))).toEqual([
-    [periodUs - 500, ...loop.samples.filter(p => p.t > periodUs - 500 && p.t < periodUs).map(p => p.t), periodUs],
-    [0, ...loop.samples.filter(p => p.t > 0 && p.t < 1_250).map(p => p.t), 1_250],
-  ]);
-});
-
-it("drops an interrupted pass and plots one full loop after an edit", () => {
-  const monitor = new LoopMonitor();
-  const turns = runSimulation(demoRig(), rigTargets(), 3).filter(t => t.kind === "planned");
-  monitor.start(turns[0]);
-  monitor.resetPlot(turns[0].pass);
-  for (const t of turns.slice(1, 6)) monitor.start(t);
-  expect(monitor.read()).toBeNull();
-  expect(monitor.rateHz).toBe(1e6 / (turns[3].schedule.startUs - turns[0].schedule.startUs));
-  monitor.start(turns[6], turns[6].schedule.startUs + 400);
-  const loop = monitor.read()!;
-  expect(loop.periodUs).toBe(turns[6].schedule.startUs - turns[3].schedule.startUs);
-  expect(monitor.rateHz).toBe(1e6 / (loop.periodUs + 400));
-  expect(loop.samples[0].t).toBe(0);
-  expect(loop.samples.at(-1)!.t).toBe(loop.periodUs);
-  expect(loop.samples.every(({ t }, i) => !i || t > loop.samples[i - 1].t)).toBe(true);
-  expect(loop.exposures).toEqual([]);
-});
-
-it("times a bank boundary and its internal splices on the same clock", () => {
-  const monitor = new LoopMonitor();
-  const turns = runSimulation(demoRig(), rigTargets(), 4).filter(t => t.kind === "planned");
-  const starts = [turns[0], turns[3], turns[6], turns[9]];
-  monitor.start(starts[0], starts[0].schedule.startUs + 5_350, true, true);
-  monitor.start(starts[1], starts[1].schedule.startUs, true, true);
-  expect(monitor.rateHz).toBe(1e6 / (starts[1].schedule.startUs - starts[0].schedule.startUs));
-  monitor.start(starts[2], starts[2].schedule.startUs + 5_350);
-  expect(monitor.rateHz).toBe(1e6 / (starts[2].schedule.startUs - starts[1].schedule.startUs));
-  monitor.start(starts[3], starts[3].schedule.startUs + 300);
-  expect(monitor.rateHz).toBe(1e6 / (starts[3].schedule.startUs - starts[2].schedule.startUs - 5_050));
 });

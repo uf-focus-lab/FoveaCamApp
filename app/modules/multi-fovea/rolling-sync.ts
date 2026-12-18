@@ -3,8 +3,10 @@ import { computed, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } fro
 import type { Session } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
 import { STEERING_TIMEOUT_MS, type SteeringInput, type MultiFoveaContract } from "./contract";
-import { ROLLING_LIMITS } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
+
+/** Spacing of tour edits while a drag keeps changing the roster. */
+const EDIT_SPACING_MS = 40;
 
 const snapshot = (targets: TargetDefinition[]) => structuredClone(toRaw(targets));
 
@@ -37,12 +39,11 @@ export function useRollingSync(
     const before = telemetry.rolling;
     if (before.phase !== "running" && (before.phase !== "idle" || awaiting.value || held.value)) return;
     if (before.phase === "running") {
-      // A revision during upload discards that visit. Leave room for another
-      // upload during continuous drags, without delaying the first change.
+      // Space continuous edits, without delaying the first change.
       timer = setTimeout(() => {
         timer = undefined;
         void flush();
-      }, 2 * ROLLING_LIMITS.preparationUs / 1000);
+      }, EDIT_SPACING_MS);
     }
     const sent = latest;
     const previous = awaiting.value?.sent ?? before.targets;

@@ -49,8 +49,8 @@ own byte count.
   written once at start: the wide/center camera's intrinsics + distortion.
   The wide camera is static, so there
   are NO per-frame wide extras.
-- Multi Tracking embeds its [visit journal](../application/multi-fovea.md#visit-journal)
-  as JSONL attachments. Use the recorded associations to identify the target for a frame.
+- Multi Tracking records `motion/exposures` and the `motion/targets` roster
+  ([recording](../application/multi-fovea.md#recording)); each exposure names its target.
 - Older recordings can contain `fovea.descriptor/v1` **data channels** — one JSON channel per live target
   (`fovea/<target>`), churned in/out with target arm/disarm. Each doc is
   `{tNs, bbox, frames:{left,center,right}}` where the `frames` values are

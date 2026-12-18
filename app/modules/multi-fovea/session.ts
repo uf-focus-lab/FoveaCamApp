@@ -7,9 +7,10 @@
 import { report } from "@orchestrator/diagnostics";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, loadIntrinsic, watchMirrorDynamics, type CalibratedTriple } from "@orchestrator/calibration";
-import { hostNowNs } from "@orchestrator/time-align";
-import { activeController, hostNsToMcuUs } from "@orchestrator/controller";
+import { acquireTriple, loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
+import { activeController } from "@orchestrator/controller";
+import { motionNode } from "@orchestrator/motion-node";
+import { keepLeaseCalibrated } from "@orchestrator/lease-calibration";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   advertiseUndistortPipe,
@@ -26,23 +27,22 @@ import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { matToArray } from "@lib/mat";
 import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "@orchestrator/camera";
-import { read, subscribe, update } from "@orchestrator/store-hub";
-import { MAX_EXPOSURE_OFFSET_US, multiFovea, type RawFoveaPreview } from "./contract";
+import { subscribe } from "@orchestrator/store-hub";
+import { multiFovea, type RawFoveaPreview } from "./contract";
 import { createMultiFoveaRecording, type RecordingCamera } from "./recording";
-import { VisitJournal } from "./planner/journal";
 import { RollingSession } from "./planner/live";
-import { mirrorPaths } from "./planner/paths";
 import { steeringField } from "./planner/field";
-import { calibratedMotion, expectedMirrorTiming } from "./planner/rig";
-import { rollingScanDefaults } from "./planner/scan-limit";
 import { foveaGains } from "./planner/gains";
 import { verticalScanFov } from "@modules/mirror-link/amplitude";
 import { foveaFootprintOnWide } from "@lib/vergence/display-geometry";
-import { serializedCalibration } from "./planner/metadata";
 import { WideCameraControls } from "./wide-controls";
 import { stereoProjection } from "./planner/vergence";
 import * as Tracker from "core/Tracker";
+import { Protocol } from "core/Controller";
 import { RollingStats } from "@lib/util/rolling";
+
+const CALIBRATION_TICK_MS = 1000;
+const CALIBRATION_WAIT_MS = 5000;
 
 export interface MultiFoveaSessionSeams {
   rawPipes: RawPipeRegistry;
@@ -50,7 +50,6 @@ export interface MultiFoveaSessionSeams {
   finished?: (foveaPath: string) => void;
 }
 
-const preferencesPath = ["multi-fovea"];
 type TrackIterator = ReturnType<Tracker.MultiKcfTracker[typeof Symbol.asyncIterator]>;
 
 export default function multiFoveaSession(
@@ -61,8 +60,6 @@ export default function multiFoveaSession(
   return defineResourceSession("multi-fovea", multiFovea, (s) => {
     let triple: CalibratedTriple | null = null;
     let rolling: RollingSession | null = null;
-    let loadedExposureOffset = false;
-    const projectPaths = mirrorPaths((_, angles) => triple!.undistort!.position(angles, false));
     let wideControls: WideCameraControls | null = null;
     let ready = false;
     const unavailable = { ok: false, reason: "A calibrated triple and rolling controller are required" } as const;
@@ -70,21 +67,6 @@ export default function multiFoveaSession(
     const trackMs = new RollingStats(0.9, 2, "ms");
     let lastTrackEmit = 0;
     let recording: ReturnType<typeof createMultiFoveaRecording> | undefined;
-    let journal: VisitJournal | undefined;
-
-    function recordAction<Payload, Result>(action: string, input: Payload, apply: () => Result,
-                                          kind = "operator-action"): Result {
-      const source = journal?.active ? journal : undefined;
-      const startedNs = process.hrtime.bigint();
-      try {
-        const result = apply();
-        source?.event({ kind, action, input, startedNs, result });
-        return result;
-      } catch (error) {
-        source?.event({ kind, action, input, startedNs, error: String(error) });
-        throw error;
-      }
-    }
 
     function wideCameraMeta(): Record<string, unknown> | null {
       const und = triple?.undistort;
@@ -104,10 +86,9 @@ export default function multiFoveaSession(
       return meta;
     }
 
-    function recorder(source: VisitJournal) {
+    function recorder() {
       return createMultiFoveaRecording({
-        journal: source,
-        journalContext: () => ({ wideControls: wideControls?.snapshot() }),
+        targetOf: record => rolling?.targetOf(record) ?? null,
         cameras: () => {
           if (!triple) return null;
           const cam = (role: "L" | "C" | "R"): RecordingCamera => ({
@@ -144,19 +125,13 @@ export default function multiFoveaSession(
         if (scope.cancelled) return;
         if (next.done) throw new Error("Result stream ended unexpectedly");
         const batch = next.value;
-        const controller = activeController();
         const wide = triple?.leases.C.camera.clockCalibration;
         // Calibrated cameras provide wide timestamps in the host clock domain.
         // Keep a bounded holdover across two missed 30 s refresh periods.
-        const clockIssue = !controller?.clockCalibrated ? "Controller clock unavailable"
-          : !wide || wide.jitterNs >= 1_000_000n ? "Wide camera clock uncalibrated"
+        const clockIssue = !wide || wide.jitterNs >= 1_000_000n ? "Wide camera clock uncalibrated"
           : wide.ageNs > 90_000_000_000n ? "Wide camera clock calibration expired"
           : !batch.deviceTimestamp ? "Wide frame timestamp missing" : null;
-        const stamp = !clockIssue && controller && batch.deviceTimestamp
-          ? { atUs: Number(hostNsToMcuUs(batch.deviceTimestamp, controller.clockOffsetNs)),
-              generatedAtUs: Number(hostNsToMcuUs(hostNowNs(), controller.clockOffsetNs)),
-              offsetNs: controller.clockOffsetNs } : null;
-        rolling?.onTrackBatch(batch, stamp, clockIssue);
+        rolling?.onTrackBatch(batch, clockIssue);
         const elapsed = batch.targets.reduce((sum, row) => sum + row.updateMs, 0);
         if (elapsed <= 0) continue;
         trackMs.push(elapsed);
@@ -208,17 +183,6 @@ export default function multiFoveaSession(
         { id: "controller", label: "Wiring controller" },
       ]);
       monitor.start("lease");
-      if (!loadedExposureOffset) {
-        try {
-          const saved = await read<{ exposure_offset_us?: number | null }>(preferencesPath, {});
-          const offset = saved.exposure_offset_us;
-          if (typeof offset === "number" && Number.isSafeInteger(offset) && Math.abs(offset) <= MAX_EXPOSURE_OFFSET_US)
-            s.setState("exposure_offset_us", offset);
-          loadedExposureOffset = true;
-        } catch (error) {
-          report("multi-fovea", `Could not load exposure offset (${String(error)})`, "warning");
-        }
-      }
       const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
       monitor.done("lease");
@@ -294,11 +258,9 @@ export default function multiFoveaSession(
             width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height"),
           }, zoom(eye) ?? 1);
         };
-        const controller = activeController();
-        const motion = calibratedMotion(t.conv.A2V, resolveBaseline(t.baselineMm), controller?.trajectoryVoltageLimit,
-          expectedMirrorTiming(controller?.serialNumber, t.leases));
+        const baselineMm = resolveBaseline(t.baselineMm);
         const field = steeringField(size, t.undistort.center, t.undistort.focal,
-          { L: footprint("L"), R: footprint("R") }, motion.A2V, motion.voltageLimit);
+          { L: footprint("L"), R: footprint("R") }, t.conv.A2V, Protocol.Limits.DIFFERENTIAL_VOLTS);
         const foveaFov = async (eye: "L" | "R") => {
           const intrinsic = await loadIntrinsic(t.leases[eye].camera).catch(() => null);
           const fov = intrinsic?.undistort?.fov;
@@ -313,13 +275,9 @@ export default function multiFoveaSession(
         field.foveaFov = {};
         if (leftFov.x && leftFov.y) field.foveaFov.L = { x: leftFov.x, y: leftFov.y };
         if (rightFov.x && rightFov.y) field.foveaFov.R = { x: rightFov.x, y: rightFov.y };
-        const L = leftFov.y, R = rightFov.y;
         if (scope.cancelled) return;
         const gains = foveaGains(t.leases);
-        const publishScanDefaults = (next: typeof motion) =>
-          s.telemetry({ rollingScanDefaults: rollingScanDefaults(field, next, { L, R }) });
         s.telemetry({ rollingRegion: field, foveaGains: gains });
-        publishScanDefaults(motion);
         const previewRefs: string[] = [];
         const rawRefs: RawPipeAcquisition[] = [];
         let rawFoveaPreview: Partial<Record<"L" | "R", RawFoveaPreview>> | null = null;
@@ -331,26 +289,41 @@ export default function multiFoveaSession(
         };
         scope.defer(releasePreviews);
         rolling = new RollingSession({
-          controller: activeController,
-          dynamics: { inputs: t.inputs, watch: (controller, settings, invalidate) => watchMirrorDynamics(t, controller, settings, invalidate) },
+          async acquireMotion(aim) {
+            if (!activeController()?.connected) throw new Error("Connect the controller");
+            const lease = motionNode().acquire("multi-fovea", { from: name });
+            const calibration = keepLeaseCalibrated({ owner: "multi-fovea", lease, triple: t, aim });
+            const tick = setInterval(() => calibration.refresh(), CALIBRATION_TICK_MS);
+            const dispose = () => {
+              clearInterval(tick);
+              calibration.dispose();
+            };
+            calibration.refresh();
+            const deadline = performance.now() + CALIBRATION_WAIT_MS;
+            while (!calibration.ready && performance.now() < deadline)
+              await new Promise(resolve => setTimeout(resolve, CALIBRATION_TICK_MS / 10));
+            if (calibration.ready) return { lease, dispose };
+            dispose();
+            await lease.release();
+            throw new Error("Mirror calibration unavailable");
+          },
+          probe: () => motionNode().probe(),
           gains,
           stereoProjection: stereoProjection(t),
           leases: t.leases,
+          wideClockReady: () => {
+            const clock = t.leases.C.camera.clockCalibration;
+            return !!clock && clock.jitterNs < 1_000_000n && clock.ageNs <= 90_000_000_000n;
+          },
           wide: {
             size, field,
-            clockReady: () => {
-              const clock = t.leases.C.camera.clockCalibration;
-              return !!clock && clock.jitterNs < 1_000_000n && clock.ageNs <= 90_000_000_000n;
-            },
             arm: (key, roi, kernel, fitStripAxis) => tracker.arm(key, roi, kernel, fitStripAxis),
             disarm: key => tracker.disarm(key),
             toAngle: point => t.undistort!.angular([point], false)[0],
           },
-          A2V: t.conv.A2V, V2A: t.conv.V2A,
+          V2A: t.conv.V2A,
           autoReorder: () => s.state.auto_reorder !== false,
-          exposureOffsetUs: () => s.state.exposure_offset_us,
-          baselineMm: motion.baselineMm,
-          publishScanDefaults,
+          baselineMm,
           busy,
           async acquirePreviews() {
             rawFoveaPreview = {};
@@ -384,33 +357,21 @@ export default function multiFoveaSession(
             s.telemetry({ rawFoveaPreview });
           },
           releasePreviews,
-          recording(metadata) {
-            journal = new VisitJournal({ source: "rolling", metadata: {
-              ...metadata, rawFoveaPreview, calibration: serializedCalibration(t.inputs), center: t.leases.C.camera.serial,
-              wideClock: t.leases.C.camera.clockCalibration,
-            } });
-            recording = recorder(journal);
-            return journal;
-          },
-          async finishRecording() {
-            try { await recording?.stop(); }
-            finally {
-              recording = undefined;
-              journal = undefined;
-            }
-          },
+          roster: snapshot => recording?.roster(snapshot),
           publish: status => {
             const strips = (status.phase === "starting" || status.phase === "running") &&
               status.targets.some(t => t.enabled && t.program.kind === "strip" && t.location.kind === "track");
-            if (controls.trackStrips(strips)) {
-              const snapshot = controls.snapshot();
-              s.telemetry({ wideControls: snapshot });
-              journal?.event({ kind: "wide-controls", trackingStrips: strips, snapshot });
-            }
+            if (controls.trackStrips(strips)) s.telemetry({ wideControls: controls.snapshot() });
+            if (status.phase === "stopping" && recording?.active)
+              recording.stop().catch(error => report("multi-fovea", `Could not finish recording (${String(error)})`));
             s.telemetry({ rolling: status });
           },
         });
+        recording = recorder();
+        recording.roster(rolling.rosterSnapshot());
         scope.defer(async () => {
+          await recording?.stop();
+          recording = undefined;
           await rolling?.dispose();
           rolling = null;
         });
@@ -429,57 +390,34 @@ export default function multiFoveaSession(
       activate: (scope) => activateSession(scope),
       idle() {
         trackingFailure = null;
-        s.resetTelemetry(["ready", "perf", "rolling", "rollingRegion", "rollingScanDefaults", "wideControls", "foveaGains", "rawFoveaPreview", "size"]);
+        s.resetTelemetry(["ready", "perf", "rolling", "rollingRegion", "wideControls", "foveaGains", "rawFoveaPreview", "size"]);
       },
       commands: {
-        mirrorLoop: () => rolling?.mirrorLoop() ?? null,
-        mirrorPaths: () => projectPaths(rolling?.startedVisits ?? []),
-        setWideControl: input => recordAction("setWideControl", input, () => {
-          const { key, value } = input;
+        mirrorPaths: () => rolling?.mirrorPaths((_, angles) => triple?.undistort?.position(angles, false) ?? [])
+          ?? { L: [], R: [] },
+        setWideControl: ({ key, value }) => {
           const result = wideControls?.set(key, value) ?? { ok: false, reason: "Wide camera is unavailable" } as const;
           if (!result.ok) report("multi-fovea/wide", result.reason);
           const snapshot = wideControls?.snapshot();
           if (snapshot) s.telemetry({ wideControls: snapshot });
-          if (journal?.active) journal.event({ kind: "wide-controls", key, value, result, snapshot });
           return result;
-        }),
+        },
         startRolling: ({ targets }) => {
           if (trackingFailure) return { ok: false, reason: trackingFailure };
           return ready && rolling ? rolling.start(targets) : unavailable;
         },
-        observeGain: input => recordAction("observeGain", input, () =>
-          rolling?.observeGain(input) ?? unavailable, "renderer-observation"),
-        observeStereo: input => recordAction("observeStereo", input, () =>
-          rolling?.observeStereo(input) ?? unavailable, "renderer-observation"),
-        observeFixedStripAxis: input => recordAction("observeFixedStripAxis", input, () =>
-          rolling?.observeFixedStripAxis(input) ?? unavailable, "renderer-observation"),
-        scanAmplitudeLimit: input => rolling?.scanAmplitudeLimit(input) ?? null,
-        updateRolling: input => recordAction("updateRolling", input, () => rolling?.update(input.targets) ?? unavailable),
-        setExposureOffset: input => recordAction("setExposureOffset", input, () => {
-          const { offsetUs } = input;
-          const result = rolling?.setExposureOffset(offsetUs) ?? unavailable;
-          if (result.ok) {
-            s.setState("exposure_offset_us", offsetUs);
-            journal?.event({ kind: "exposure-offset", offsetUs });
-            void update(preferencesPath, { exposure_offset_us: offsetUs }).catch(error =>
-              report("multi-fovea", `Could not save exposure offset (${String(error)})`, "warning"));
-          }
-          return result;
-        }),
-        setOrderMetrics: input => recordAction("setOrderMetrics", input, () =>
-          rolling?.setOrderMetrics(input.metrics) ?? unavailable),
-        steerRolling: input => recordAction("steerRolling", input, () => rolling?.steer(input) ?? unavailable),
-        reseedRolling: input => recordAction("reseedRolling", input, () => rolling?.reseed(input.id) ?? unavailable),
-        stopRolling: () => {
-          journal?.event({ kind: "operator-action", action: "stopRolling" });
-          return rolling?.stop() ?? unavailable;
-        },
+        observeGain: input => rolling?.observeGain(input) ?? unavailable,
+        observeStereo: input => rolling?.observeStereo(input) ?? unavailable,
+        observeFixedStripAxis: input => rolling?.observeFixedStripAxis(input) ?? unavailable,
+        updateRolling: input => rolling?.update(input.targets) ?? unavailable,
+        steerRolling: input => rolling?.steer(input) ?? unavailable,
+        reseedRolling: input => rolling?.reseed(input.id) ?? unavailable,
+        stopRolling: () => rolling?.stop() ?? unavailable,
         async startRecording({ path }) {
           if (!ready || rolling?.phase !== "running" || !recording) return false;
           return recording.start(path);
         },
         async stopRecording() {
-          journal?.event({ kind: "operator-action", action: "stopRecording" });
           await recording?.stop();
         },
       },
