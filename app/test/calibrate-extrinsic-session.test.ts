@@ -1,7 +1,7 @@
 // calibrate-extrinsic drives the mirrors in raw volts through one motion
 // lease: the CAL servo steers it, FIN rests it, PRV follows the preview pose,
 // a capture pairs each eye's frame with the modelled mirror pose at the
-// frame's time, and idle releases it.
+// middle of the frame's exposure, and idle releases it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Motion, Pose } from "core/Motion";
@@ -52,7 +52,7 @@ vi.mock("@orchestrator/marker-calibration", () => {
     otherTargets: [],
     get frame() {
       const ts = h.frameTs[role as "L" | "R"];
-      return ts === undefined ? null : { deviceTimestamp: ts };
+      return ts === undefined ? null : { deviceTimestamp: ts, exposureMidpoint: ts === null ? null : ts - 2_000n };
     },
   });
   return {
@@ -146,12 +146,12 @@ describe("calibrate-extrinsic actuation", () => {
     expect((h.servo!.motion as MotionLease).owner).toBe("calibrate-extrinsic");
   });
 
-  it("pairs each eye's frame with the modelled pose at the frame time", async () => {
+  it("pairs each eye's frame with the modelled pose at the middle of its exposure", async () => {
     const { call } = await setup();
     motion.poseAt.mockImplementation((t: bigint | number) =>
       ({
         controllerUs: 0,
-        left: eye({ x: 9, y: 9 }, t === 7_000n ? { x: 1, y: 2 } : { x: 5, y: 5 }),
+        left: eye({ x: 9, y: 9 }, t === 5_000n ? { x: 1, y: 2 } : { x: 5, y: 5 }),
         right: eye({ x: 9, y: 9 }, { x: 3, y: 4 }),
       }) as Pose,
     );

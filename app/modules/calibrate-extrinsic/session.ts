@@ -540,18 +540,17 @@ export default function calibrateExtrinsicSession(
           const otherTargets = [...C.otherTargets];
           const targetIds = { ...s.state.targetId };
           if (!targetL || !targetC || !targetR || !centerAbsolute) return;
-          // Pair the recorded image with the modelled mirror pose AT THE
-          // DETECTION FRAME's time (its trusted host timestamp), falling back
-          // to the pose now when the frame has no timestamp or the motion
-          // thread has no pose for it.
+          // Pair the recorded image with the modelled mirror pose at the
+          // middle of the detection frame's exposure, falling back to the
+          // pose now when the motion thread has no pose for it.
           const live = mirrorPose(motionNode().poseAt(hostNowNs()));
           if (!live) return;
           const alignedVolt = (frameTs: bigint | null, side: "left" | "right"): Pos => {
             const at = frameTs === null ? null : mirrorPose(motionNode().poseAt(frameTs));
             return (at ?? live)[side];
           };
-          const voltageL = alignedVolt(L.frame?.deviceTimestamp ?? null, "left");
-          const voltageR = alignedVolt(R.frame?.deviceTimestamp ?? null, "right");
+          const voltageL = alignedVolt(L.frame?.exposureMidpoint ?? null, "left");
+          const voltageR = alignedVolt(R.frame?.exposureMidpoint ?? null, "right");
           const angle = undistort.angular([centerAbsolute], true)[0];
           // The wide camera's view of the side markers (spec §capture-measurements),
           // matched by per-eye target id; absent → center fallback.

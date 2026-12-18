@@ -33,8 +33,9 @@ extrinsic data, which is exactly what this tool produces. It uses role-matched c
 ## Capture measurements {#capture-measurements}
 
 Each CAL capture records, per record: the L/R foveae's marker img/obj points + mirror
-voltage (the modelled mirror pose at that eye's frame timestamp, `poseAt(frameTs)`; the pose
-now when the frame has no timestamp or the motion thread has no pose for it), and the center camera's marker + observed wide angle. Plus the measured-
+voltage (the modelled mirror pose at the middle of that eye's frame exposure,
+`poseAt(frame.exposureMidpoint)`, see [exposure midpoint](../orchestration/pipes.md#exposure-midpoint);
+the pose now when the frame has none or the motion thread has no pose for it), and the center camera's marker + observed wide angle. Plus the measured-
 magnification inputs off the center record:
 
 - **`side_pts`** (preferred): the WIDE camera's raw view of the SIDE markers

@@ -51,7 +51,8 @@ Two variants (per camera):
   from the plain persisted calibration JSON).
 - L/R (mirror-steered fovea cams): `{ homography: true }` — per-frame `warpPerspective`
   with H of the [pose link](#pose-link). A brick without one uses H samples pushed with
-  `pushHomography` (the brick's ParamRing, looked up by the frame's host-ns time). No H
+  `pushHomography` (the brick's ParamRing, looked up at the frame's
+  [exposure midpoint](#exposure-midpoint)). No H
   passes the frame through untouched (metered as `passthrough`).
 
 Encoding: id `camera/<serial>/undistort` exactly parallel to `.../convert`;
@@ -66,8 +67,10 @@ Source: `core/include/MotionPose.h`, `core/include/SteeringMap.h`,
 `MotionLease.linkPose(eye, pipeId)` links a homography undistort brick to one eye of
 the motion stream. Each frame is warped on the brick's thread, with no JS per frame:
 
-- The time is the frame's `deviceTimestamp`, the camera timestamp the camera's owner
-  thread maps to trusted host time. No exposure offset is applied.
+- The time is the middle of the frame's exposure. When the frame's `deviceTimestamp`
+  falls within 2 ms of a firmware exposure window of that eye's camera (the rule of the
+  exposure-matched bricks), the window's own middle; otherwise the frame's
+  [exposure midpoint](#exposure-midpoint).
 - The pose is the eye's intended mirror pose (`poseAt(t).mirror`) at that time.
 - H is the steering chain of the calibration in force: `v2a(volts) + drift`, then the
   `a2h` quadratic per element (terms x² xy y² x y 1), in double precision. The motion
@@ -79,6 +82,25 @@ the motion stream. Each frame is warped on the brick's thread, with no JS per fr
   through. A stale H is never used.
 - The link holds a view, not the stream: either side may close first. The lease
   relinks after a reconnect and unlinks on release.
+
+### Exposure midpoint {#exposure-midpoint}
+
+Source: `exposureMidpointNs` in `core/lib/Aravis/Frame.h`, `Camera::refresh_frame_exposure`
+
+A frame's `deviceTimestamp` marks roughly the end of its exposure (rig, fw 4.3.0:
+timestamp − strobe rise ≈ pulse − 75…200 µs). Frames carry the exposure the camera
+applied to them (`exposureUs`, stamped at the source next to the timestamp and
+forwarded unchanged through every brick), and the midpoint is
+`deviceTimestamp − exposureUs / 2`. No fitted constant: the residual wanders about
+±100 µs with the camera clock model.
+
+- `exposureUs` is the camera's Timed `ExposureTime`, cached on the camera on every
+  exposure write and at stream start, never read per frame.
+- 0 (unknown) under `TriggerWidth`, where each trigger pulse is its frame's exposure,
+  and under a continuous auto exposure; the midpoint is then the timestamp. Frames
+  matched to a firmware exposure record take the record's own window instead.
+- Frames keep `deviceTimestamp` unchanged; consumers read the midpoint and never
+  correct it again. JS frames expose `exposureUs` and `exposureMidpoint`.
 
 ## Raw pipe acquisition {#raw-pipe}
 
