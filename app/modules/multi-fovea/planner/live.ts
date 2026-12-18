@@ -456,10 +456,10 @@ export class RollingSession {
 
   private feedParams(target: Target): Omit<TrackFeedParams, "live"> {
     if (target.location.kind !== "track") throw new Error("Expected a tracked target");
-    const { aimOffset, maxAgeUs } = target.location;
+    const { aimOffset, maxAgeUs, maxSpeedRadS } = target.location;
     const center = this.plan?.predictor.snapshot(target)?.center ?? { x: 0, y: 0 };
     const distanceMm = this.distanceOf(target, { x: center.x + aimOffset.x, y: center.y + aimOffset.y });
-    return { offset: aimOffset, distanceMm, maxAgeUs };
+    return { offset: aimOffset, distanceMm, maxAgeUs, maxSpeedRadS };
   }
 
   private stripAxisDeg(target: Target): number | undefined {

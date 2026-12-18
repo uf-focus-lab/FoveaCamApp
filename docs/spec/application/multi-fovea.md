@@ -131,13 +131,15 @@ port feeds that target's IMM brick, and the brick's `motion_out` feeds the
 track through `lease.attachTrackSource`. No JS runs per tracker result. The
 brick maps the filtered center through the wide pinhole (the same angles as
 the wide view) and adds the aim offset, the vergence distance and the
-target's age limit. The session re-sends these parameters only when they
-change: an edit, a vergence step, the distance limit at the field edge, or
-the wide clock gaining or losing calibration. Without a calibrated wide
-clock the brick publishes nothing. A first result or a gap longer than the
-age limit re-seeds the brick at the measurement with zero velocity; an
-innovation beyond the brick's gate re-seeds it the same way. A lost target
-publishes nothing and its track ages out. Disarm, removal, reseed, a drag and
+target's age limit and speed limit. The session re-sends these parameters
+only when they change: an edit, a vergence step, the distance limit at the
+field edge, or the wide clock gaining or losing calibration. Without a
+calibrated wide clock the brick publishes nothing. A first result or a gap
+longer than the age limit re-seeds the brick at the measurement with zero
+velocity. A result implying a step faster than the speed limit is rejected
+and the track holds; once the age limit passes since the last accepted
+result, the next one re-seeds the brick as a fresh acquisition. A lost
+target publishes nothing and its track ages out. Disarm, removal, reseed, a drag and
 stop unlink the track before the brick is released. A tracked target joins
 the list once the session's own estimate, kept for telemetry, strip axes and
 ordering, reports it tracked.
@@ -218,7 +220,8 @@ The session leases all three cameras. The editor reads the undistorted
 center image, with the converted center stream available for preview when
 calibration is missing. One native multi-target tracker processes active
 patches on the calibrated center stream, with one IMM brick per tracked
-target between it and the motion planner. The editor and gallery read the
+target between it and the motion planner. Each brick registers its graph
+node, its edge to the controller and its probe, and unregisters on release. The editor and gallery read the
 full converted left and right frames. The session keeps both streams open
 during the tour so a hidden window cannot stop acquisition.
 

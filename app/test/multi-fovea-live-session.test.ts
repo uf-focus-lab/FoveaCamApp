@@ -187,7 +187,9 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(feeds[0].maxGapUs).toBe(MAX_TRACK_AGE_US);
     const [trackId] = lease.attached.keys();
     expect(lease.attached.get(trackId)).toBe(feeds[0].source);
-    expect(feeds[0].params.at(-1)).toEqual({ live: false, offset: { x: 0.002, y: 0 }, distanceMm: 800, maxAgeUs: MAX_TRACK_AGE_US });
+    expect(feeds[0].params.at(-1)).toEqual({
+      live: false, offset: { x: 0.002, y: 0 }, distanceMm: 800, maxAgeUs: MAX_TRACK_AGE_US, maxSpeedRadS: 0.5,
+    });
 
     const batch = (atNs: bigint, x: number): MultiTrackResult => ({
       deviceTimestamp: atNs,
@@ -206,6 +208,11 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(session.update([shifted]).ok).toBe(true);
     expect(feeds).toHaveLength(1);
     expect(feeds[0].params.at(-1)!.offset).toEqual({ x: -0.003, y: 0.001 });
+
+    const slower = { ...shifted, location: { ...shifted.location, maxSpeedRadS: 0.2 } };
+    expect(session.update([slower]).ok).toBe(true);
+    expect(feeds).toHaveLength(1);
+    expect(feeds[0].params.at(-1)!.maxSpeedRadS).toBe(0.2);
 
     expect(session.reseed("M").ok).toBe(true);
     expect(feeds).toHaveLength(2);

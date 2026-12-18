@@ -15,6 +15,8 @@ export type TrackFeedParams = {
   offset: Point2d;
   distanceMm: number | null;
   maxAgeUs: number;
+  /** A faster angular step is rejected until the age limit passes. */
+  maxSpeedRadS: number;
 };
 
 /** A native filter fed by one armed target's tracker results; its samples

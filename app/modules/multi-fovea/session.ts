@@ -45,6 +45,7 @@ const CALIBRATION_TICK_MS = 1000;
 const CALIBRATION_WAIT_MS = 5000;
 /** Only `motion_out` is consumed; predictions run at the slowest rate. */
 const IMM_PREDICTION_RATE_HZ = 60;
+const MOTION_TRACK = { kind: "analysis", schema: "motion" } as const;
 
 export interface MultiFoveaSessionSeams {
   rawPipes: RawPipeRegistry;
@@ -324,18 +325,26 @@ export default function multiFoveaSession(
             arm: (key, roi, kernel, fitStripAxis) => tracker.arm(key, roi, kernel, fitStripAxis),
             disarm: key => tracker.disarm(key),
             feed: (key, maxGapUs) => {
+              const immId = nodeId.win("multi-fovea", ...key.split("/"), "imm");
               const imm = Tracker.createImmPredictor({
-                rateHz: IMM_PREDICTION_RATE_HZ, maxGapMs: maxGapUs / 1000,
-                name: nodeId.win("multi-fovea", ...key.split("/"), "imm"),
+                rateHz: IMM_PREDICTION_RATE_HZ, maxGapMs: maxGapUs / 1000, name: immId,
               });
               const port = tracker.trackOut(key);
               const link = port.pipe(imm.measure_in);
+              const unwire = registerGraphWiring({
+                nodes: [{ id: immId, kind: "imm", owner: "win/multi-fovea", output: MOTION_TRACK, transport: "native" }],
+                edges: [{ from: immId, to: nodeId.controller(), port: `track ${key}`, type: MOTION_TRACK }],
+              });
+              const unprobe = registerNativeProbe(() => ({ [immId]: multiWorkload(imm.probe()) }));
               return {
                 source: imm,
-                set: ({ live, offset, distanceMm, maxAgeUs }) => imm.setParams({
+                set: ({ live, offset, distanceMm, maxAgeUs, maxSpeedRadS }) => imm.setParams({
                   frame: live ? pinhole : null, offset, distanceMm: distanceMm ?? Infinity, maxAgeMs: maxAgeUs / 1000,
+                  maxSpeedRadS,
                 }),
                 release: () => {
+                  unprobe();
+                  unwire();
                   link.release();
                   port.release();
                   imm.release();
