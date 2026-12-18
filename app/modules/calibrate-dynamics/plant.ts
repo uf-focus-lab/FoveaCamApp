@@ -12,6 +12,10 @@ const BESSEL_REAL = 3.646738595329643;
 const BESSEL_PAIRS = [[3.351956399153533, 1.742661416183199], [2.324674303181645, 3.571022920337976]] as const;
 const BESSEL_CORNER = 2.42741070215263;
 
+/** The mirror the controller assumes on a lane without a record: the
+ *  datasheet resonance behind the driver filter (core Motion). */
+export const NOMINAL_MIRROR = { resonanceHz: 317, q: 13 } as const;
+
 /** Time the baseline filter's step response takes to come to rest: three of its delays. */
 export const BASELINE_SETTLE_US = Math.round(3e6 * BESSEL_CORNER / (2 * Math.PI * BASELINE_FILTER_HZ * CORNER_PER_SETTING));
 

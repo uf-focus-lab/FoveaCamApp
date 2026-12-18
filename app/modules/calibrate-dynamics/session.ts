@@ -16,7 +16,7 @@ import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, 
 import { FrameEvidence } from "./frame-evidence";
 import { openHardwareRig } from "./hardware-rig";
 import { analyzeFrame } from "./live-camera";
-import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, provisional, refineRecord, response } from "./plant";
+import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, NOMINAL_MIRROR, provisional, refineRecord, response } from "./plant";
 import {
   AXES_EXPOSURES, aimPassed, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, PATTERN_GOALS, patternNeedV, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
@@ -59,8 +59,9 @@ const medianPoint = (points: Pt[]): Pt | null => {
   const mid = (k: "x" | "y") => [...points.map(p => p[k])].sort((a, b) => a - b)[Math.floor(points.length / 2)];
   return { x: mid("x"), y: mid("y") };
 };
-/** Mirror amplitude over the commanded one at a sinusoid rate: the baseline filter. */
-const baselineGain = (hz: number) => magnitude(response({ resonanceHz: 0, q: 1, delayUs: 0,
+/** Mirror amplitude over the commanded one at a sinusoid rate: the nominal
+ *  mirror behind the baseline filter. */
+const baselineGain = (hz: number) => magnitude(response({ ...NOMINAL_MIRROR, delayUs: 0,
   filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, hz));
 const cleanSpot = (spots: Spot[]) => spots.length === 1 && !spots[0].rejection ? spots[0] : null;
 

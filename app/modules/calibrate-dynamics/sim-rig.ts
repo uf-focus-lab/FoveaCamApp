@@ -41,10 +41,10 @@ const READOUT_US = 4000;
 /** Exposures one call flies before it reports running out of time. */
 const EXPOSURE_CAP = 600;
 const PLANT: Record<LiveEye, Record<"x" | "y", PlantAxis>> = {
-  L: { x: { resonanceHz: 520, q: 12, delayUs: 60, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING },
-    y: { resonanceHz: 610, q: 14, delayUs: 70, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING } },
-  R: { x: { resonanceHz: 480, q: 10, delayUs: 55, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING },
-    y: { resonanceHz: 560, q: 11, delayUs: 65, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING } },
+  L: { x: { resonanceHz: 320, q: 29, delayUs: 60, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING },
+    y: { resonanceHz: 318, q: 28, delayUs: 70, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING } },
+  R: { x: { resonanceHz: 329, q: 29, delayUs: 55, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING },
+    y: { resonanceHz: 327, q: 28, delayUs: 65, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING } },
 };
 /** Image pixels per drive volt: columns are the x and y drive axes. */
 const GAIN: Record<LiveEye, [[number, number], [number, number]]> = {
