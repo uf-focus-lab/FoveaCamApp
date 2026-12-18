@@ -298,7 +298,6 @@ uint32_t Sim::serialBaud = 115200;
 
 HostSerial Serial;
 
-void HostSerial::begin(unsigned long baud) { (void)baud; }
 
 int HostSerial::available() {
   pump();

@@ -133,7 +133,7 @@ GET requests carry an empty payload, except STORE.
 | now | u64 | Controller time at handling |
 | profile | u8 | 0 baseline, 1 lifted: the running ENABLE's; baseline while disabled |
 | grant | u8 | Reason for the profile, see below; NotRequested while disabled |
-| lanes[2] | 15 bytes each | `playing_seq` u32, `tail_seq` u32, `free` u16, `flags` u8 (1 moving, 2 braking), `x` i16, `y` i16 |
+| lanes[2] | 15 bytes each | `playing_seq` u32, `tail_seq` u32, `free` u16, `flags` u8 (1 moving: commanded speed of at least half a step per millisecond, 2 braking), `x` i16, `y` i16 |
 | triggers_free | u16 | Free trigger slots |
 | max_loop_gap_us | u32 | Longest main-loop pass |
 | tick_jitter_us | u32 | Largest tick deviation from its period |
@@ -576,8 +576,10 @@ and a power-on clear it.
 The USB reboot request of the bootloader (a 134 baud line setting) is handled
 by the USB stack, never by this protocol, and works in every mode. The upload
 targets the Teensy by USB VID:PID 16C0:0483, and once the new firmware's port
-is back it opens the port once at 115200 baud so the host keeps no 134 baud
-line setting ([teensy_port.py](../../../firmware/scripts/teensy_port.py)).
+is back it holds the port open at 115200 baud for 100 ms so the host keeps
+no 134 baud line setting ([teensy_port.py](../../../firmware/scripts/teensy_port.py)).
+The controller never waits for a host: it boots, feeds the watchdog and stays
+disabled whether or not the port is open.
 
 ## Diagnostics
 

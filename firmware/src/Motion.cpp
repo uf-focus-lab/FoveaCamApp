@@ -23,6 +23,8 @@ using Protocol::Status;
 constexpr uint32_t CAPACITY = L::LANE_SEGMENTS;
 constexpr float SLEW_D_PER_US = L::SLEW_D_PER_MS / 1e3f;
 constexpr float BRAKE_D_PER_US2 = L::ACCELERATION_D_PER_MS2 / 1e6f;
+// Slower than half a DAC step per millisecond holds the pose.
+constexpr float STILL_D_PER_US = 0.5f / 1e3f;
 // Bounds the work of one tick when segments are much shorter than a tick.
 constexpr unsigned SEGMENTS_PER_TICK = 64;
 
@@ -295,7 +297,10 @@ Packet::LaneStatus status(uint8_t lane) {
     x = last.p3x;
     y = last.p3y;
   }
-  if (l.mode == Mode::Play && (l.vx != 0 || l.vy != 0))
+  const float speed = (l.vx < 0 ? -l.vx : l.vx) > (l.vy < 0 ? -l.vy : l.vy)
+                          ? (l.vx < 0 ? -l.vx : l.vx)
+                          : (l.vy < 0 ? -l.vy : l.vy);
+  if (l.mode == Mode::Play && speed >= STILL_D_PER_US)
     flags |= Packet::LANE_MOVING;
   return {l.playing, l.tail, uint16_t(CAPACITY - (l.tail - l.playing)), flags,
           x, y};

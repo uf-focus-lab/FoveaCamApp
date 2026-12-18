@@ -85,7 +85,7 @@ enum class Grant : uint8_t {
 };
 
 enum LaneFlag : uint8_t {
-  LANE_MOVING = 1,  // nonzero commanded velocity
+  LANE_MOVING = 1,  // commanded speed of half a DAC step per ms or more
   LANE_BRAKING = 2, // braking after an underrun, HALT or a fault
 };
 

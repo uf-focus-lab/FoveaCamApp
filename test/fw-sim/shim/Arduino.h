@@ -86,10 +86,10 @@ void interrupts();
 // every available(); availableForWrite() is its free space, 0 while
 // Sim::serialTxOpen is false.
 // dtr() follows Sim::serialDtr, baud() Sim::serialBaud. flush() returns at
-// once.
+// once. No begin(): the Teensy's waits up to 2 s for a host to hold the
+// port, so the firmware never calls it.
 class HostSerial {
 public:
-  void begin(unsigned long baud);
   int available();
   int read();
   int availableForWrite();

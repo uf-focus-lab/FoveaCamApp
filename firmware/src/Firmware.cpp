@@ -64,7 +64,8 @@ void quiesce() { Board::enable.write(Board::DISABLE); }
 
 void setup() {
   Boot::start(quiesce);
-  Serial.begin(115200);
+  // No Serial.begin(): it waits up to 2 s for a host to hold the port, and
+  // USB serial runs without it.
   // No SPI.begin(): the MEMS DAC buses are bit-banged GPIO (MEMS.cpp), and
   // LPSPI4 would claim pins 11/12 (MOSI2/SCLK2) and 13 (a camera line).
   Board::init();

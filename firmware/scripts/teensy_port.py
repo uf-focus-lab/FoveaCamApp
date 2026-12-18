@@ -9,8 +9,9 @@
 # never reaches another device. FOVEA_TEENSY_SERIAL picks one Teensy by USB
 # serial number when several are attached.
 #
-# Upload post-action: once the new firmware's port is back, opens it once at
-# 115200, so the host keeps no 134 baud line setting for the next open.
+# Upload post-action: once the new firmware's port is back, holds it open at
+# 115200 for 100 ms, so the host keeps no 134 baud line setting for the next
+# open.
 
 import os
 import time
@@ -23,6 +24,8 @@ Import("env")  # noqa: F821
 
 TEENSY_VID = 0x16C0
 TEENSY_SERIAL_PID = 0x0483
+# Longer than the 15 ms a host must hold DTR before the Teensy core counts it.
+HOLD_S = 0.1
 
 
 def teensy_port():
@@ -55,7 +58,8 @@ def settle(source, target, env):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:
-            serial.Serial(port, 115200, timeout=0).close()
+            with serial.Serial(port, 115200, timeout=0):
+                time.sleep(HOLD_S)
             print(f"Teensy serial port {port} reopened at 115200 baud")
             return
         except (serial.SerialException, OSError):
