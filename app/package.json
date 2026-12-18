@@ -38,7 +38,7 @@
         "package": "node ../scripts/packaging/package.mjs",
         "package:dir": "node ../scripts/packaging/package.mjs --dir"
     },
-    "version": "0.1.0",
+    "version": "4.3.0",
     "description": "FoveaCam Duo camera acquisition and recording",
     "author": "Yuxuan Zhang",
     "license": "MIT"
