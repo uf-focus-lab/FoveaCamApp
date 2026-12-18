@@ -43,7 +43,9 @@ import {
   parseReportInterval,
 } from "./graph-interactions";
 import GraphPanel from "./GraphPanel.vue";
-import { DISARM_REASON, grantTitle } from "../components/controller-status";
+import { DISARM_REASON } from "../components/controller-status";
+import ProfileMark from "../components/ProfileMark.vue";
+import { THEME } from "@lib/camera-config";
 import Sparkline from "../components/Sparkline.vue";
 import TitleBar from "../components/TitleBar.vue";
 import { overlay } from "../components/Overlay.vue";
@@ -92,15 +94,10 @@ const controllerState = computed(() => {
 });
 const controllerTone = computed(() => {
   const t = ctrl.telemetry;
-  if (t.safeMode) return "fault";
+  if (t.safeMode) return "warn";
   return t.connected ? (t.enabled ? "ok" : "") : "dim";
 });
-const profileTone = computed(() => {
-  const { profile, grant } = ctrl.telemetry.grant;
-  if (profile === "lifted") return "ok";
-  return grant === "notRequested" ? "dim" : "warn";
-});
-const grantTooltip = computed(() => grantTitle(ctrl.telemetry.grant));
+const grant = computed(() => (ctrl.telemetry.connected ? ctrl.telemetry.grant : null));
 const disarmTooltip = computed(() => DISARM_REASON[ctrl.telemetry.disarm]);
 const LANE_TONE: Record<MotionLaneStat["state"], string> = {
   idle: "dim",
@@ -544,7 +541,7 @@ watch(activeTab, (t) => {
               >Orchestrator (mean {{ fmt(sys.telemetry.loopLag.mean) }}ms / max
               {{ fmt(sys.telemetry.loopLag.max) }}ms)</label
             >
-            <Sparkline :values="orchLoopLag" color="#0af" />
+            <Sparkline :values="orchLoopLag" color="var(--accent-bright)" />
           </div>
           <div class="stat">
             <label
@@ -563,7 +560,7 @@ watch(activeTab, (t) => {
           <label>state</label>
           <span :class="controllerTone">{{ controllerState }}</span>
           <label>profile</label>
-          <span :class="profileTone" :title="grantTooltip">{{ ctrl.telemetry.grant.profile }}</span>
+          <span class="profile"><ProfileMark :grant="grant" /></span>
           <label>disarm</label>
           <span :class="{ warn: ctrl.telemetry.disarm !== 'none' }" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
           <label>firmware</label>
@@ -624,12 +621,12 @@ watch(activeTab, (t) => {
         <div class="row">
           <div class="stat">
             <label>depth L / R (ms)</label>
-            <Sparkline :values="depthL" color="cyan" />
-            <Sparkline :values="depthR" color="greenyellow" />
+            <Sparkline :values="depthL" :color="THEME.L" />
+            <Sparkline :values="depthR" :color="THEME.R" />
           </div>
           <div class="stat">
             <label>clock residual (µs)</label>
-            <Sparkline :values="clockResidual" color="#0af" />
+            <Sparkline :values="clockResidual" color="var(--accent-bright)" />
           </div>
         </div>
       </section>
@@ -917,12 +914,6 @@ watch(activeTab, (t) => {
     gap: 1rem;
   }
 
-  .stream-pads {
-    display: flex;
-    flex-direction: row;
-    gap: 0.5rem;
-  }
-
   .stat {
     label {
       display: block;
@@ -948,6 +939,11 @@ watch(activeTab, (t) => {
   }
   .fault {
     color: var(--danger-text);
+  }
+
+  .profile {
+    display: inline-flex;
+    align-items: center;
   }
 
   .kv {
