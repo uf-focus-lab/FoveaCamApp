@@ -31,10 +31,23 @@ export type LiveSettings = {
   /** LED PWM. */
   hz: number;
   dutyPct: number;
+  /** Floor of the spot threshold, % of full scale; the frame's noise floor sets it otherwise. */
   thresholdPct: number;
   amplitudeV: number;
+  /** Fovea gain: the start of Aim's search with `autoGain`, else fixed. */
   gainDb: number;
+  autoGain?: boolean;
+  /** Largest |volts| on either axis any commanded position may reach. */
+  aimLimitV?: number;
 };
+
+export const MAX_GAIN_DB = 48;
+export const DEFAULT_AIM_LIMIT_V = 20;
+export const DEFAULT_LIVE_SETTINGS: Required<Omit<LiveSettings, "simFault">> = {
+  study: "quick", source: "rig", autoAlign: true, eye: "both", hz: 1000, dutyPct: 1,
+  thresholdPct: 3, amplitudeV: 0.5, gainDb: 14, autoGain: true, aimLimitV: DEFAULT_AIM_LIMIT_V,
+};
+export const aimLimitOf = (settings: LiveSettings) => settings.aimLimitV ?? DEFAULT_AIM_LIMIT_V;
 
 export type Block = { axis: Axis; frequencyHz: number };
 export type VoltagePair = { left: { x: number; y: number }; right: { x: number; y: number } };
@@ -46,15 +59,17 @@ export function measurementEyes(eye: LiveSettings["eye"]): readonly LiveEye[] {
   throw new Error("Select left, right or both mirrors");
 }
 
-export function validateLiveSettings({ study, source, simFault, eye, hz, dutyPct, thresholdPct, amplitudeV, gainDb }: LiveSettings) {
+export function validateLiveSettings({ study, source, simFault, eye, hz, dutyPct, thresholdPct, amplitudeV, gainDb, aimLimitV }: LiveSettings) {
   measurementEyes(eye);
   if (source !== undefined && source !== "rig" && source !== "sim") throw new Error("Unknown rig source");
   if (simFault !== undefined && !STEPS.includes(simFault)) throw new Error("Unknown simulated fault");
   if (study !== undefined && study !== "response" && study !== "quick") throw new Error("Unknown calibration study");
   if (!(hz >= 200 && hz <= 2000 &&
       dutyPct >= 0.1 && dutyPct <= 10 && thresholdPct > 0 && thresholdPct < 100 &&
-      amplitudeV >= 0.05 && amplitudeV <= MAX_AMPLITUDE_V && gainDb >= 0 && gainDb <= 30))
+      amplitudeV >= 0.05 && amplitudeV <= MAX_AMPLITUDE_V && gainDb >= 0 && gainDb <= MAX_GAIN_DB))
     throw new Error("Check the PWM, threshold, gain and drive amplitude settings");
+  if (aimLimitV !== undefined && !(aimLimitV >= 1 && aimLimitV <= 100 && amplitudeV < aimLimitV))
+    throw new Error("The aim limit must exceed the drive amplitude");
 }
 
 export function studyBlocks(settings: LiveSettings): Block[] {

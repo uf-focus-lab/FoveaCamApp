@@ -8,7 +8,7 @@ import { ExposureJoin } from "@orchestrator/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
 import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
+import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { leaseCalibratedTriple, rawMotionCalibration } from "@orchestrator/calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
@@ -19,8 +19,9 @@ import type { RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
-import { NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
-import { LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
+import { assertPoseWithin, assertWithinEnvelope, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
+import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
+import type { DynamicsRaster } from "./types";
 
 const STREAMS = { L: "L", R: "R" } as const;
 export const AUTO_ALIGN_NEEDS = "Auto-align needs the wide camera's intrinsic calibration and the L/R extrinsic calibration; " +
@@ -78,7 +79,8 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       cleanups.push(readers[eye].close);
       signal.throwIfAborted();
     }
-    const wideSize = { width: leases.C.camera.getFeatureInt("Width"), height: leases.C.camera.getFeatureInt("Height"), max: 1 };
+    const wideSpec = rawPipeSpec(leases.C.camera, undefined, 10);
+    const wideSize = { width: wideSpec.width, height: wideSpec.height, max: 2 ** wideSpec.significantBits - 1 };
     const firmware = controller.firmware;
     const identity: RigIdentity = { controllerSerial: controller.serialNumber, cameraSerials: serials,
       firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "unknown", profile: null };
@@ -106,9 +108,23 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     const dPerVolt = Protocol.Limits.D_PER_VOLT;
     const limits = lease.limits();
     const voltageLimit = Math.min(Protocol.Limits.DIFFERENTIAL_VOLTS, ...(limits ? [limits.L.rangeVolts || Infinity, limits.R.rangeVolts || Infinity] : []));
+    const envelopeV = Math.min(aimLimitOf(settings), voltageLimit);
+    const slews = limits ? [limits.L.slewVoltsPerMs, limits.R.slewVoltsPerMs].filter(v => v > 0) : [];
+    const gainDb = { L: leases.L.camera.gain, R: leases.R.camera.gain };
+    const gainRange = { L: leases.L.camera.gain_range, R: leases.R.camera.gain_range };
 
     const rig: Rig = {
-      identity, stored, dPerVolt, voltageLimit, baselineMm: triple?.baselineMm ?? 200,
+      identity, stored, dPerVolt, voltageLimit, envelopeV, slewVPerMs: slews.length ? Math.min(...slews) : null,
+      gainDb, gainRange, baselineMm: triple?.baselineMm ?? 200,
+      async setGain(eye, db) {
+        const { camera } = leases[eye];
+        const to = Math.min(gainRange[eye].max, Math.max(gainRange[eye].min, db));
+        await leases[eye].reconfigure(() => {
+          if (camera.gain_auto_available && camera.gain_auto !== "Off") camera.gain_auto = "Off";
+          camera.gain = to;
+        });
+        gainDb[eye] = camera.gain;
+      },
       size: { L: readers.L.size, R: readers.R.size, C: wideSize },
       nowNs: hostNowNs,
       steeringGain(eye, axis) {
@@ -128,19 +144,24 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         } catch (error) {
           const message = explain(error);
           if (wideSignal.aborted) throw error;
-          return { spot: null, rejection: /Several flashing/.test(message) ? "multiple" : "none", raster: null, message };
+          const seen = error as { raster?: DynamicsRaster; max?: number };
+          if (seen.max) wideSize.max = seen.max;
+          return { spot: null, rejection: /Several flashing/.test(message) ? "multiple" : "none", raster: seen.raster ?? null, message };
         }
       },
-      aimPose: (wide, distanceMm) => alignmentPose(triple!, wide, distanceMm, rig.voltageLimit, settings.amplitudeV),
-      refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, rig.voltageLimit, settings.amplitudeV),
-      hold: (pose, holdSignal) => steer(lease, pose, holdSignal),
+      aimPose: (wide, distanceMm) => alignmentPose(triple!, wide, distanceMm, envelopeV, settings.amplitudeV),
+      refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, envelopeV, settings.amplitudeV),
+      hold(pose, holdSignal) {
+        assertPoseWithin(pose, envelopeV);
+        return steer(lease, pose, holdSignal);
+      },
       preview: eye => readers[eye].preview(),
       resetPreview() { for (const eye of LIVE_EYES) readers[eye].resetPreview(); },
       async arm(armSignal) {
         await primeVisitCameras(leases, armSignal);
         const timing = {} as Record<LiveEye, EyeTiming>;
         for (const eye of LIVE_EYES) {
-          const { budget } = await armVisitCamera(leases[eye], settings.gainDb);
+          const { budget } = await armVisitCamera(leases[eye], gainDb[eye]);
           timing[eye] = { readoutUs: budget.readoutUs + budget.guardUs, minPulseUs: budget.minPulseUs, maxPulseUs: budget.maxPulseUs };
         }
         await drainPreview(LIVE_EYES.map(eye => readers[eye]), armSignal);
@@ -173,6 +194,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         });
         const seq = { L: readers.L.latestSeq(), R: readers.R.latestSeq() };
         lastFault = null;
+        assertWithinEnvelope(plan.visits, envelopeV);
         try {
           try { lease.visits(plan.visits, { repeat: true }); }
           catch (error) {

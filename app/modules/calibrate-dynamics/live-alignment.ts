@@ -12,6 +12,7 @@ import type { CameraLease } from "@orchestrator/registry";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
 import { exposureMismatch, restoreTiming, snapshotTiming } from "../mirror-link/exposure";
+import { checkEnvelope } from "./aim";
 import { detectSpots, type Spot } from "./analysis";
 import type { LiveEye, LiveSettings, VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
@@ -184,7 +185,9 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
       next++;
     }
     try {
-      return { ...findWideLed(frames), raster: frames[frames.length - 1], max };
+      const raster = frames[frames.length - 1];
+      try { return { ...findWideLed(frames), raster, max }; }
+      catch (error) { throw Object.assign(error as Error, { raster, max }); }
     } catch (error) {
       const fps = camera.frame_rate.toFixed(3);
       const gainDb = camera.gain_available ? ` · ${camera.gain.toFixed(1)} dB` : "";
@@ -194,7 +197,9 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
         const largestGap = Math.max(...phases.map((p, i) => (phases[i + 1] ?? phases[0] + 1) - p));
         sampledPhase = ` · ${Math.round(100 * (1 - largestGap))}% phase coverage`;
       }
-      throw new Error(`${error instanceof Error ? error.message : String(error)} (${fps} fps${gainDb}${sampledPhase})`);
+      const { raster, max: seenMax } = error as { raster?: DynamicsRaster; max?: number };
+      throw Object.assign(new Error(`${error instanceof Error ? error.message : String(error)} (${fps} fps${gainDb}${sampledPhase})`),
+        { raster, max: seenMax });
     }
   } catch (error) {
     problem = error;
@@ -233,26 +238,22 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
   }
 }
 
-function checkPose(eye: LiveEye, volts: Point2d, voltageLimit: number, scanAmplitudeV: number) {
-  if (!(scanAmplitudeV >= 0 && Math.max(Math.abs(volts.x), Math.abs(volts.y)) + scanAmplitudeV <= voltageLimit))
-    throw new Error(eye + " LED aim leaves insufficient voltage range for the calibration sweep");
-  return volts;
-}
+const checkPose = checkEnvelope;
 
 export function alignmentPose(triple: CalibratedTriple, widePixel: Point2d, distanceMm: number | null,
-                              voltageLimit: number, scanAmplitudeV: number): VoltagePair {
+                              envelopeV: number, scanAmplitudeV: number): VoltagePair {
   if (distanceMm !== null && !(Number.isFinite(distanceMm) && distanceMm > 0))
     throw new Error("Enter a positive distance to the LED");
   const angle = triple.conv.P2A.C(widePixel, true);
   const aim = inverseTriangulate(angle, resolveBaseline(triple.baselineMm), distanceMm ?? Infinity);
   return {
-    left: checkPose("L", triple.conv.A2V.L(aim.l), voltageLimit, scanAmplitudeV),
-    right: checkPose("R", triple.conv.A2V.R(aim.r), voltageLimit, scanAmplitudeV),
+    left: checkPose("L", triple.conv.A2V.L(aim.l), envelopeV, scanAmplitudeV),
+    right: checkPose("R", triple.conv.A2V.R(aim.r), envelopeV, scanAmplitudeV),
   };
 }
 
 export function refineAlignment(triple: CalibratedTriple, eye: LiveEye, heldVolts: Point2d,
-                                spot: Point2d, voltageLimit: number, scanAmplitudeV: number): Point2d {
+                                spot: Point2d, envelopeV: number, scanAmplitudeV: number): Point2d {
   const zoom = triple.zoomOverride ?? triple.magnification?.[eye] ?? 1;
   const focal = triple.undistort?.focal;
   if (!focal) throw new Error("Wide camera calibration is required for LED alignment");
@@ -272,5 +273,5 @@ export function refineAlignment(triple: CalibratedTriple, eye: LiveEye, heldVolt
   // fitted maps cannot move a mirror whose measured spot is already centered.
   const base = triple.conv.A2V[eye](from), next = triple.conv.A2V[eye](aim);
   return checkPose(eye, { x: heldVolts.x + next.x - base.x, y: heldVolts.y + next.y - base.y },
-    voltageLimit, scanAmplitudeV);
+    envelopeV, scanAmplitudeV);
 }

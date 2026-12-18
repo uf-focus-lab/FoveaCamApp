@@ -61,7 +61,7 @@ it("projects a raw wide centroid to per-eye aim with working distance and sweep 
   const near = alignmentPose(rig, spot, 1000, 48, 2);
   expect(near.left.x).toBeCloseTo(200 * Math.atan(0.1), 6);
   expect(near.right.x).toBeCloseTo(-near.left.x, 6);
-  expect(() => alignmentPose(rig, spot, 1000, 20, 2)).toThrow(/insufficient voltage/);
+  expect(() => alignmentPose(rig, spot, 1000, 20, 2)).toThrow(/aim limit/);
 });
 
 it("refines using the eye's calibrated orientation and preserves a centered command", () => {

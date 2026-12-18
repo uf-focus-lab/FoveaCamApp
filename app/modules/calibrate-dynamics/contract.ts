@@ -51,6 +51,8 @@ export const calibrateDynamics = defineContract({
     /** Error that ended the run or the last step, verbatim. */
     message: "" as string,
     settings: null as LiveSettings | null,
+    /** Settings of the last run, kept across window opens. */
+    preferred: null as LiveSettings | null,
     rig: null as RigIdentity | null,
     /** Mirror records on the controller for the leased cameras. */
     stored: null as Partial<Record<LiveEye, Record2>> | null,

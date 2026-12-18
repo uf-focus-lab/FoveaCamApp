@@ -10,7 +10,9 @@ import type { DynamicsRaster } from "./types";
 export type FrameAnalysis = {
   spots: Spot[];
   brightest: number;
-  brightestAt: Pt | null;
+  /** Brightest blob above the noise floor alone, when no spot clears the threshold. */
+  faint: Pt | null;
+  noise: { median: number; sigma: number };
   /** Lit-pixel centroid and covariance, or why there is none. */
   spread: { x: number; y: number; sxx: number; syy: number; sxy: number } | null;
   spreadInvalid?: string;
@@ -39,6 +41,14 @@ export interface Rig {
   readonly stored: Record<LiveEye, MirrorRecord | null>;
   readonly dPerVolt: number;
   readonly voltageLimit: number;
+  /** The aim limit within the lane range: no commanded position leaves ±this, volts. */
+  readonly envelopeV: number;
+  /** Lane slew in the granted profile, V/ms, when the stream reports one. */
+  readonly slewVPerMs: number | null;
+  /** Fovea gain in use, dB, and the camera's range. */
+  readonly gainDb: Record<LiveEye, number>;
+  readonly gainRange: Record<LiveEye, { min: number; max: number }>;
+  setGain(eye: LiveEye, db: number): Promise<void>;
   /** Stereo baseline the LED search spaces its disparity steps by. */
   readonly baselineMm: number;
   readonly size: Record<LiveEye | "C", { width: number; height: number; max: number }>;
@@ -61,7 +71,7 @@ export interface Rig {
   arm(signal: AbortSignal): Promise<Record<LiveEye, EyeTiming>>;
   /** Flies the visits on repeat and hands over each exposure with a matched
    *  frame until `done`; false when `limitMs` passes first. Throws on a
-   *  refused list or a drive fault. */
+   *  refused list, a visit leaving the envelope or a drive fault. */
   expose<R extends { eye: LiveEye }>(plan: Plan<R>, take: (exposure: Exposure<R>) => void, done: () => boolean,
                                      signal: AbortSignal, limitMs: number,
                                      observe?: (eye: LiveEye, raster: DynamicsRaster, analysis: FrameAnalysis) => void): Promise<boolean>;
@@ -74,3 +84,29 @@ export interface Rig {
 }
 
 export const NOT_BASELINE = "The controller did not grant the baseline profile";
+
+/** The farthest any visit of `visits` reaches on either axis, volts: its
+ *  target plus its shape's amplitude. */
+export function visitReach(visits: readonly Visit[]) {
+  let reach = 0;
+  for (const visit of visits) {
+    const at = (visit.target as { volts?: Pt }).volts;
+    if (!at) continue;
+    const shape = visit.shape;
+    const amp = !shape ? 0 : "ampRad" in shape ? shape.ampRad : Math.max(shape.ampXRad, shape.ampYRad);
+    reach = Math.max(reach, Math.abs(at.x) + amp, Math.abs(at.y) + amp);
+  }
+  return reach;
+}
+
+export function assertWithinEnvelope(visits: readonly Visit[], envelopeV: number) {
+  const reach = visitReach(visits);
+  if (reach > envelopeV + 1e-9)
+    throw Object.assign(new Error(`Drive reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`), { outside: true });
+}
+
+export function assertPoseWithin(pose: VoltagePair, envelopeV: number) {
+  const reach = Math.max(...[pose.left, pose.right].flatMap(p => [Math.abs(p.x), Math.abs(p.y)]));
+  if (reach > envelopeV + 1e-9)
+    throw Object.assign(new Error(`Aim pose reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`), { outside: true });
+}

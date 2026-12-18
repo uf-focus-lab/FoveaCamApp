@@ -43,25 +43,51 @@ step rail.
 
 | Step | Picture | Pass rule |
 | --- | --- | --- |
-| Aim | Each measured fovea (and the wide view under auto alignment) with a tolerance ring at the centre, the detected spot and a line from the centre to it. Readout Δx, Δy px. | The spot sits inside the ring for 3 consecutive frames with no detector rejection; under auto alignment the wide view isolated one flashing spot. |
-| Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts Hz, duty, n/N. | Measured frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, and a pulse clock fit. |
+| Aim | Each measured fovea (and the wide view under auto alignment) with a tolerance ring at the centre, the detected spot, a line from the centre to it and, outside the ring, an arrowhead at the ring's edge toward the centre. Readouts: commanded pose (V), gain (dB), Δx, Δy px. | The spot sits inside the ring for 3 consecutive frames with no detector rejection; under auto alignment the wide view isolated one flashing spot and the search aimed inside the aim limit. |
+| Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts sweep Hz · V, Hz, duty, n/N. | At least 4 dots expected, measured frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, the mirror moved, and a pulse clock fit. |
 | Axes | Rest position, an arrow per drive axis to its stepped spot and the full drive amplitude as a dashed box. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
 | Scan | A fixed grid of one thumbnail per eye, axis and frequency, outlined pending, running, good or rejected; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
 | Fit | Measured points, the fitted curve, its uncertainty band and the resonance interval per axis. Readouts f₀, Q, τ with intervals; a provisional mark. | Every measured eye has both axes fitted and a record. |
 | Verify | The three verification rings with the new record overlaid, and the same rings before it dashed. Readouts spread %, before and after. | Ring radius spread across the rates ≤ 5 %. |
 
+### Aim limit
+
+**Aim limit** (default 20 V, at most the lane range the stream grants) bounds
+every commanded position on either axis: aim candidates, refinements and
+holds, and each visit's target plus its shape amplitude in every later step.
+Both rigs refuse a hold or a visit list beyond it.
+
+### Spot detection
+
+Each frame sets its own floor: the median of every third pixel plus 8 robust
+sigmas (1.4826 × the median absolute deviation, at least one count). Spots
+are 8-connected regions above the larger of that floor and **Threshold**
+(% of full scale) with at least 4 pixels, so single hot pixels never count.
+Dim means no spot passed but a region of at least 4 pixels rose above the
+noise floor alone; with nothing above the floor the view reads no LED.
+
 ### Aim
 
-Rejections name the detector's reason: no spot, dim (the brightest pixel
-reaches 30 % of the threshold), saturated, several spots or touching the edge.
-The view carries the evidence: every candidate for several spots, the
-brightest pixel when dim, and the touched frame edge. Only a rejection fails
-the step; a valid spot outside the ring is still converging.
+Rejections name the detector's reason: no spot, dim, saturated, several
+spots or touching the edge. The view carries the evidence: every candidate
+for several spots, the faint region when dim, and the touched frame edge.
+Only a rejection fails the step; a valid spot outside the ring is still
+converging.
+
+With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
+**Gain**: saturated −6 dB, dim +6 dB, a spot peak under 20 % of full scale
++4 dB, over 85 % −3 dB, at most one change per 250 ms, within the camera's
+range; no LED leaves it alone. The gain search runs at neutral before
+anything moves and keeps running while the view is live. The gain Aim ends
+with is the one the triggered steps arm.
 The ring radius is 5 % of the shorter image side under auto alignment and
 30 % by hand. In auto alignment the wide camera finds the flashing LED. A
 fovea that sees the LED at neutral stays there; the session steps the other
-mirrors along the wide ray in steps of disparity until each fovea sees the
-LED, then refines each mirror from its own image. Auto alignment needs the wide
+mirrors through poses along the wide ray (11 working distances) that lie
+inside the aim limit, nearest to neutral first, one sample each, until each
+fovea sees the LED, then refines each mirror from its own image. A search
+that finds nothing, or whose LED lies beyond the aim limit, returns to
+neutral at once and fails, naming which. Auto alignment needs the wide
 camera's intrinsic calibration and the L/R extrinsic calibration (steering
 maps and fovea homographies); without them Start fails and says so. Without auto
 alignment the mirrors stay at neutral and the operator moves the LED.
@@ -79,11 +105,20 @@ stays live until **Next**; **Retry** aligns again.
 The foveas switch to triggered exposures. Per eye the session flies, on
 repeat:
 
-- two held exposures of 1.1 PWM periods at the two ends of the sweep, which
-  give the image scale and the static spot blur;
-- one smear: an x sinusoid of the drive amplitude whose rising zero crossing
-  is exposed for 8 PWM periods, pinned to that phase by a code boundary;
-- 96 held half-period flashes for the pulse clock.
+- first, two held exposures of 1.1 PWM periods at ±½ drive amplitude on x,
+  which give the image scale k (px/V) and the static dot length (4 σ along
+  the sweep), and 96 held half-period flashes for the pulse clock;
+- then one smear: an x sinusoid whose rising zero crossing is exposed for
+  ±0.86 rad of phase, pinned to that phase by a code boundary.
+
+The smear is solved, not set by **Drive**. At the crossing the dot pitch is
+2π f A k / f_pwm for a sweep rate f and mirror amplitude A; it must stay at
+least 2.5 static dot lengths at the window edges. A is the smallest that
+shows 5 dots, within the room the aim limit leaves; f follows from the
+pitch, with the baseline filter's gain folded in. Fewer than 4 dots inside
+the aim limit, or a peak rate above the lane's slew, make the dots
+unresolvable: the verdict names the travel or the speed and, for speed, a PWM
+that would part them. A planner refusal of the smear reads as speed.
 
 The intended mirror path of the smear exposure, scaled by the baseline
 filter's magnitude at the sweep rate, maps each dot to the time the LED fired.
@@ -92,9 +127,10 @@ comb keeps the configured period with its phase fitted to the dots; a dot
 within a quarter pitch of a tick matches. Dot length is the extra second
 moment along the sweep over the static blur, √(12 Δσ²), and duty is that
 length over the local pitch. Dots and ticks within 0.1 period of a shutter
-edge are not counted. Failures are distinct: off comb (frequency), long dots
-(duty), not flashing (one region longer than three pitches), missing dots,
-clipped, saturated, and no pulse clock.
+edge are not counted. Failures are distinct: mirror did not move (the dots span less than a
+quarter of the intended travel), off comb (frequency), long dots (duty), not
+flashing (one region longer than three pitches), missing dots, clipped,
+saturated, unresolvable and no pulse clock.
 
 The pulse clock is fitted from the lit and dark half-period flashes as in a
 scan block. Its frequency becomes the one the scan uses.

@@ -23,8 +23,10 @@ to look at its picture again.
    within the steerable part of the wide image. Set the LED to a steady PWM
    signal. **1,000 Hz and 1% duty** gives a 10 µs flash every millisecond.
 3. Enter the LED frequency and duty (200–2,000 Hz, 0.1–10%). Start with the
-   default 0.5 V drive amplitude (0.05–4 V). Select **Both**, **Left** or
-   **Right**, and choose **Frequency response** or **Quick**.
+   default 0.5 V drive amplitude (0.05–4 V). **Aim limit** (default 20 V)
+   caps every mirror command; **Auto gain** lets Aim set the fovea gain.
+   Select **Both**, **Left** or **Right**, and choose **Frequency response**
+   or **Quick**. Settings are kept for the next session.
 4. Choose **Start**.
 
 Development builds add a **Simulated** toggle that runs the procedure on a
@@ -34,13 +36,18 @@ rail, and never saved.
 ## 1 Aim
 
 Each view shows a ring at its centre, the LED spot and a line from the
-centre to the spot, with the offset Δx, Δy in pixels. The ring is amber
+centre to the spot, with the offset Δx, Δy in pixels, the mirror pose
+being commanded in volts and the fovea gain. Outside the ring an amber
+arrowhead on the ring points the way the spot has to move. The ring is amber
 while the spot settles and turns green once it stays inside for three
 frames. With **Auto-align** on, the wide view marks
 the LED it found and the app steers both mirrors onto it.
 
+If the LED lies outside the aim limit, or no mirror pose inside it shows
+the LED, the mirrors return to neutral and the wide view says so.
+
 A red mark names the problem and the picture shows it: **No LED** (nothing
-drawn), **Dim** (a dashed circle at the brightest pixel), **Saturated** (a
+drawn), **Dim** (a dashed circle on the faint blob), **Saturated** (a
 filled spot), **Several spots** (a red × on each) or **At edge** (the touched
 frame edge in red). Fix the LED, gain, threshold or
 reflections and choose **Retry**. With **Auto-align** off, move the LED into
@@ -48,8 +55,9 @@ the ring of each neutral fovea.
 
 ## 2 Pattern
 
-The mirror sweeps slowly across the LED during one exposure, so the LED
-draws a row of dots. Ticks mark where the dots should fall for the
+The mirror sweeps across the LED during one exposure, so the LED draws a
+row of dots. The app picks the sweep rate and amplitude (shown as Hz · V)
+so the dots stay apart whatever the drive amplitude. Ticks mark where the dots should fall for the
 frequency you entered. Every dot under a tick is green; a tick with no dot turns red. Dots are drawn
 as capsules as long as the LED pulse smeared them. The caption also shows
 the pulse clock fitted from separate short exposures.
@@ -64,6 +72,9 @@ points of the duty with every dot present.
 - **Missing dots** (red ticks), **Clipped** (red strip outline), **Saturated**:
   lower the gain or duty, or re-aim.
 - **No pulse clock**: the clock glyph turns red.
+- **Mirror did not move**: the dot ends coincide. Check the drive.
+- **Dots cannot be parted**: the mirror cannot sweep fast or far enough for
+  this LED. Lower the PWM to the frequency shown, or raise the aim limit.
 
 The scan uses the frequency measured here.
 

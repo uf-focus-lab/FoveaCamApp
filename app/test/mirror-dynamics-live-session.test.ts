@@ -33,6 +33,7 @@ const rig = vi.hoisted(() => {
   });
 });
 
+vi.mock("@orchestrator/store-hub", () => ({ read: async () => null, update: async () => {} }));
 vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));

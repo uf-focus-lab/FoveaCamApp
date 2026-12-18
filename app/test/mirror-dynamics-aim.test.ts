@@ -6,7 +6,7 @@ import type { Rig } from "@modules/calibrate-dynamics/rig";
 import { NEUTRAL, type LiveSettings, type VoltagePair } from "@modules/calibrate-dynamics/study";
 
 const view = (spot: { x: number; y: number } | null, inside = false) =>
-  ({ width: 1440, height: 1080, scale: 1, tolerancePx: 54, spot, candidates: [], brightest: null, edge: null,
+  ({ width: 1440, height: 1080, scale: 1, tolerancePx: 54, spot, candidates: [], faint: null, level: 0.5, edge: null,
      rejection: spot ? null : "none", inside, stable: 0 }) as AimView;
 
 function rig(searched: (number | null)[]) {
@@ -41,7 +41,7 @@ describe("aimMirrors", () => {
       poses.push(pose);
       return { L: view({ x: 1100, y: 940 }), R: view(poses.length > 1 ? { x: 700, y: 500 } : null) };
     });
-    expect(searched).toEqual([null]);
+    expect(searched).toHaveLength(11);
     expect(poses[1]).toEqual({ left: NEUTRAL.left, right: { x: -40, y: 15 } });
   });
 });

@@ -24,7 +24,7 @@ export interface Measurement {
 
 // Connect adjacent Bayer blocks so a monochromatic LED forms one region.
 // Centroids and clipping still use the original sensor samples.
-export function detectSpots({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number): Spot[] {
+export function detectSpots({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number, minPixels = 3): Spot[] {
   const cols = Math.ceil(width / 2), rows = Math.ceil(height / 2);
   const mask = new Uint8Array(cols * rows);
   const threshold = Math.max(1, max * thresholdPct / 100);
@@ -69,7 +69,7 @@ export function detectSpots({ width, height, max, pixels }: DynamicsRaster, thre
         }
       }
     }
-    if (count < 3) continue;
+    if (count < minPixels) continue;
     const mx = sx / sum, my = sy / sum;
     spots.push({ x: mx, y: my, peak, rejection: edge ? "edge" : peak === max ? "saturated" : undefined,
       sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my });

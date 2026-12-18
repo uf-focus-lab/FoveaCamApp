@@ -9,27 +9,27 @@ const size = { width: 200, height: 100, scale: 1 };
 
 describe("Aim", () => {
   const spot = (x: number, y: number, rejection?: Spot["rejection"]): Spot => ({ x, y, peak: 900, rejection });
-  const sight = (spots: Spot[], brightest = 900, brightestAt = spots[0] ?? { x: 30, y: 40 }) => ({ spots, brightest, brightestAt });
+  const sight = (spots: Spot[], faint: { x: number; y: number } | null = null) => ({ spots, faint });
   it("passes a spot inside the ring after consecutive frames", () => {
-    let view = judgeSight(sight([spot(102, 51)]), 400, size, 5);
+    let view = judgeSight(sight([spot(102, 51)]), 4095, size, 5);
     expect(view.inside).toBe(true);
-    view = judgeSight(sight([spot(101, 50)]), 400, size, 5, view);
-    view = judgeSight(sight([spot(101, 50)]), 400, size, 5, view);
+    view = judgeSight(sight([spot(101, 50)]), 4095, size, 5, view);
+    view = judgeSight(sight([spot(101, 50)]), 4095, size, 5, view);
     expect(view.stable).toBe(3);
     expect(aimPassed({ views: { L: view }, pose: null }, ["L"], false)).toBe(true);
     expect(aimPassed({ views: { L: view }, pose: null }, ["L"], true)).toBe(false);
   });
   it("names the detector's rejection and keeps its evidence", () => {
-    expect(judgeSight(sight([spot(150, 50)]), 400, size, 5)).toMatchObject({ inside: false, rejection: null });
-    expect(judgeSight(sight([], 50), 400, size, 5)).toMatchObject({ rejection: "none", brightest: null });
-    expect(judgeSight(sight([], 200), 400, size, 5)).toMatchObject({ rejection: "dim", brightest: { x: 30, y: 40 } });
-    expect(judgeSight(sight([spot(100, 50, "saturated")], 4095), 400, size, 5)).toMatchObject({ rejection: "saturated",
+    expect(judgeSight(sight([spot(150, 50)]), 4095, size, 5)).toMatchObject({ inside: false, rejection: null });
+    expect(judgeSight(sight([]), 4095, size, 5)).toMatchObject({ rejection: "none", faint: null });
+    expect(judgeSight(sight([], { x: 30, y: 40 }), 4095, size, 5)).toMatchObject({ rejection: "dim", faint: { x: 30, y: 40 } });
+    expect(judgeSight(sight([spot(100, 50, "saturated")]), 4095, size, 5)).toMatchObject({ rejection: "saturated",
       spot: { x: 100, y: 50 } });
-    const multiple = judgeSight(sight([spot(100, 50), spot(20, 20)]), 400, size, 5);
+    const multiple = judgeSight(sight([spot(100, 50), spot(20, 20)]), 4095, size, 5);
     expect(multiple).toMatchObject({ rejection: "multiple", spot: null });
     expect(multiple.candidates).toEqual([{ x: 100, y: 50 }, { x: 20, y: 20 }]);
-    expect(judgeSight(sight([spot(0, 50, "edge")]), 400, size, 5)).toMatchObject({ rejection: "edge", edge: "left" });
-    expect(judgeSight(sight([spot(120, 99, "edge")]), 400, size, 5).edge).toBe("bottom");
+    expect(judgeSight(sight([spot(0, 50, "edge")]), 4095, size, 5)).toMatchObject({ rejection: "edge", edge: "left" });
+    expect(judgeSight(sight([spot(120, 99, "edge")]), 4095, size, 5).edge).toBe("bottom");
   });
 });
 

@@ -22,20 +22,29 @@ import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
 import type { StepId } from "./procedure";
-import { MAX_AMPLITUDE_V, measurementEyes, studyBlocks, type LiveEye, type LiveSettings } from "./study";
+import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, type LiveEye, type LiveSettings } from "./study";
 
 const session = useSession(calibrateDynamics, "calibrate-dynamics");
 const { telemetry } = session;
 const mode = ref<"live" | "offline">("live");
-const settings = reactive<LiveSettings>({ study: "response", source: "rig", autoAlign: true, hz: 1000, dutyPct: 1,
-  thresholdPct: 12, amplitudeV: 0.5, gainDb: 0, eye: "both" });
+const settings = reactive<LiveSettings>({ ...DEFAULT_LIVE_SETTINGS });
+let restored = false;
+watch(() => telemetry.preferred, preferred => {
+  if (restored || !preferred) return;
+  restored = true;
+  Object.assign(settings, preferred, { source: settings.source });
+}, { immediate: true });
 const eyeChoices = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
 const settingsFields = [
   { key: "hz", caption: "PWM", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz", title: "LED PWM frequency" },
   { key: "dutyPct", caption: "Duty", min: 0.1, max: 10, step: 0.1, digits: 2, unit: "%", title: "LED duty cycle" },
-  { key: "thresholdPct", caption: "Threshold", min: 0.1, max: 99, step: 1, digits: 1, unit: "%", title: "Spot threshold, % of full scale" },
-  { key: "gainDb", caption: "Gain", min: 0, max: 30, step: 1, digits: 1, unit: "dB", title: "Fovea camera gain" },
+  { key: "thresholdPct", caption: "Threshold", min: 0.1, max: 99, step: 1, digits: 1, unit: "%",
+    title: "Lowest spot threshold, % of full scale; the frame's noise floor raises it" },
+  { key: "gainDb", caption: "Gain", min: 0, max: MAX_GAIN_DB, step: 1, digits: 1, unit: "dB",
+    title: "Fovea camera gain; with Auto gain, where Aim starts its search" },
   { key: "amplitudeV", caption: "Drive", min: 0.05, max: MAX_AMPLITUDE_V, step: 0.05, digits: 2, unit: "V", title: "Drive amplitude" },
+  { key: "aimLimitV", caption: "Aim limit", min: 1, max: 100, step: 1, digits: 1, unit: "V",
+    title: "No commanded mirror position leaves ±this on either axis" },
 ] as const;
 
 const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
@@ -166,8 +175,12 @@ function exportDraft() {
         </div>
         <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
           {{ field.caption }}
-          <UiNumberField :model-value="shown[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
+          <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
             :digits="field.digits" :unit="field.unit" :disabled="running || !!pending" @update:model-value="settings[field.key] = $event" />
+        </label>
+        <label class="field" :title="running ? LOCKED : 'Aim sets the fovea gain for an unclipped spot'">Auto gain
+          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :disabled="running || !!pending"
+            @update:model-value="settings.autoGain = $event" />
         </label>
         <label class="field" :title="running ? LOCKED : 'The wide camera finds the LED and the mirrors centre it'">Auto-align
           <UiToggle :model-value="auto" label="Auto-align" :disabled="running || !!pending"
@@ -227,7 +240,7 @@ function exportDraft() {
 .live { min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
   color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
-.controls { display: grid; grid-template-columns: auto repeat(5, minmax(78px, 1fr)) auto auto auto; gap: 10px; align-items: end; }
+.controls { display: grid; grid-template-columns: auto repeat(6, minmax(78px, 1fr)) auto auto auto auto; gap: 10px; align-items: end; }
 .field { display: grid; gap: 4px; color: var(--text-muted); }
 .field > * { color: var(--text-strong); }
 .eyes { gap: 3px; }

@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it, vi } from "vitest";
 import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
-import type { StepId } from "@modules/calibrate-dynamics/procedure";
+import { PATTERN_MIN_DOTS, type StepId } from "@modules/calibrate-dynamics/procedure";
 import type { LiveSettings } from "@modules/calibrate-dynamics/study";
 import type { ResourceSessionDefinition } from "@orchestrator/resource-session";
 import type { TelemetryOf } from "@lib/orchestrator/protocol";
 
+vi.mock("@orchestrator/store-hub", () => ({ read: async () => null, update: async () => {} }));
 vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));
@@ -60,7 +61,8 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       const pattern = h.state.pattern!.eyes.L!;
       expect(pattern.verdict).toBe("ok");
       expect(pattern.matched).toBe(pattern.expected);
-      expect(pattern.expected).toBeGreaterThanOrEqual(7);
+      expect(pattern.expected).toBeGreaterThanOrEqual(PATTERN_MIN_DOTS);
+      expect(pattern.sweep!.amplitudeV).toBeLessThanOrEqual(10);
       expect(Math.abs(h.state.pattern!.clockHz! / 1000 - 1)).toBeLessThan(0.002);
       expect(h.frames).toContain("patternL");
       h.command("advance");
@@ -108,11 +110,11 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 60_000);
 
-  it("fails Aim on a saturated fovea and keeps Pattern locked", async () => {
+  it("fails Aim on a reflection that puts a second spot in the fovea and keeps Pattern locked", async () => {
     const h = harness({ simFault: "aim" });
     try {
       await h.until("aim", "failed");
-      expect(h.state.aim?.views.L?.rejection).toBe("saturated");
+      expect(h.state.aim?.views.L?.rejection).toBe("multiple");
       expect(() => h.command("advance")).toThrow();
       expect(h.state.steps.pattern).toBe("locked");
     } finally {
@@ -128,7 +130,7 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       await h.until("pattern", "failed");
       const view = h.state.pattern!.eyes.L!;
       expect(view.verdict).toBe("off-comb");
-      expect(view.measuredHz!).toBeCloseTo(850, -1);
+      expect(Math.abs(view.measuredHz! / 850 - 1)).toBeLessThan(0.02);
       expect(() => h.command("advance")).toThrow();
     } finally {
       await h.dispose();

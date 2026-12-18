@@ -5,23 +5,36 @@ import type { RigIdentity } from "./contract";
 import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
-import type { EyeTiming, ExposureSide, FrameAnalysis, Rig } from "./rig";
-import { LIVE_EYES, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
+import { checkEnvelope } from "./aim";
+import { assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
+import { aimLimitOf, LIVE_EYES, MAX_GAIN_DB, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
 
 /** A step the simulated rig fails, each the way a real rig most often does:
- *  aim saturates the foveas, the LED flashes 15 % slow, the drive gain
- *  carries the amplitude out of frame, the first block saturates once, no
- *  gain source exists for the record, and the planner ignores the record. */
+ *  a reflection puts a second flashing spot in each fovea, the LED flashes
+ *  15 % slow, the drive gain carries the amplitude out of frame, the first
+ *  block saturates once, no gain source exists for the record, and the
+ *  planner ignores the record. */
 export type SimFault = StepId;
-export type SimOptions = { fault?: SimFault; width?: number; height?: number; paceMs?: number };
+export type SimOptions = {
+  fault?: SimFault; width?: number; height?: number; paceMs?: number;
+  /** The LED dark: frames hold only noise and hot pixels. */
+  ledOff?: boolean;
+  /** Drive volts that centre the LED in each fovea. */
+  led?: Partial<Record<LiveEye, Pt>>;
+  /** Single saturated pixels per frame. */
+  hotPixels?: number;
+};
 
 const MAX = 4095;
 const D_PER_VOLT = 1000;
 const LAG_US = 5350;
 const BACKGROUND = 60;
-/** LED counts of one whole pulse; two pulses in one held exposure stay unclipped. */
+/** LED counts of one whole pulse at REFERENCE_DB; two pulses in one held exposure stay unclipped. */
 const BRIGHT = 1800;
+const REFERENCE_DB = 14;
+/** Read noise at REFERENCE_DB, counts. */
+const NOISE = 3;
 const READOUT_US = 4000;
 /** Exposures one call flies before it reports running out of time. */
 const EXPOSURE_CAP = 600;
@@ -50,12 +63,21 @@ const cdiv = (a: Complex, b: Complex): Complex => {
  *  controller time; every frame passes through the same analysis as a
  *  camera frame. */
 export async function openSimRig(settings: LiveSettings, options: SimOptions = {}): Promise<Rig> {
-  const { fault, paceMs = 0 } = options;
+  const { fault, paceMs = 0, ledOff = false, hotPixels = 0 } = options;
+  const led = { ...LED, ...options.led };
   const width = options.width ?? 320, height = options.height ?? 240;
   const ledHz = settings.hz * (fault === "pattern" ? 0.85 : 1);
   const periodUs = 1e6 / ledHz, onUs = periodUs * settings.dutyPct / 100;
   const ledPhaseUs = 137;
-  const bright = fault === "aim" ? 6 * BRIGHT : BRIGHT;
+  const gainDb: Record<LiveEye, number> = { L: settings.gainDb, R: settings.gainDb };
+  const amplify = (eye: LiveEye) => 10 ** ((gainDb[eye] - REFERENCE_DB) / 20);
+  let seed = 12345;
+  const noise = () => {
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    const u = seed / 2 ** 32;
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    return (u + seed / 2 ** 32 - 1) * 2.45;
+  };
   const gain = Object.fromEntries(LIVE_EYES.map(eye => [eye, GAIN[eye].map(row => row.map(g => g * (fault === "axes" ? 3 : 1)))])) as
     Record<LiveEye, number[][]>;
   let nowUs = 1_000_000;
@@ -68,13 +90,14 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
   const pixels = { L: new Uint16Array(width * height), R: new Uint16Array(width * height) };
   const raster = (eye: LiveEye): DynamicsRaster => ({ width, height, max: MAX, pixels: pixels[eye] });
   const image = (eye: LiveEye, v: Pt): Pt => {
-    const d = { x: v.x - LED[eye].x, y: v.y - LED[eye].y };
+    const d = { x: v.x - led[eye].x, y: v.y - led[eye].y };
     return { x: width / 2 + gain[eye][0][0] * d.x + gain[eye][0][1] * d.y, y: height / 2 + gain[eye][1][0] * d.x + gain[eye][1][1] * d.y };
   };
 
   function clear(eye: LiveEye) {
-    const p = pixels[eye];
-    for (let i = 0; i < p.length; i++) p[i] = BACKGROUND + ((i * 2654435761) >>> 28);
+    const p = pixels[eye], sigma = NOISE * amplify(eye);
+    for (let i = 0; i < p.length; i++) p[i] = Math.max(0, Math.round(BACKGROUND + sigma * noise()));
+    for (let k = 0; k < hotPixels; k++) p[(k * 7919 + 1013) % p.length] = MAX;
   }
   function stamp(eye: LiveEye, at: Pt, counts: number) {
     const p = pixels[eye];
@@ -88,13 +111,20 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     }
   }
   /** Light the LED adds over [rise, fall]: a stamp at each moment of each pulse. */
-  function expose(eye: LiveEye, riseUs: number, fallUs: number, mirrorAt: (t: number) => Pt, counts = bright) {
+  function expose(eye: LiveEye, riseUs: number, fallUs: number, mirrorAt: (t: number) => Pt, scale = 1) {
     clear(eye);
+    if (ledOff) return;
+    const counts = BRIGHT * scale * amplify(eye);
+    const reflection = (v: Pt) => { const at = image(eye, v); return { x: at.x - width / 4, y: at.y }; };
     for (let k = Math.floor((riseUs - ledPhaseUs) / periodUs) - 1; ledPhaseUs + k * periodUs <= fallUs; k++) {
       const start = Math.max(riseUs, ledPhaseUs + k * periodUs - onUs / 2), end = Math.min(fallUs, ledPhaseUs + k * periodUs + onUs / 2);
       if (end <= start) continue;
       const parts = Math.max(1, Math.ceil((end - start) / 20));
-      for (let j = 0; j < parts; j++) stamp(eye, image(eye, mirrorAt(start + (j + 0.5) * (end - start) / parts)), counts * (end - start) / onUs / parts);
+      for (let j = 0; j < parts; j++) {
+        const v = mirrorAt(start + (j + 0.5) * (end - start) / parts), share = counts * (end - start) / onUs / parts;
+        stamp(eye, image(eye, v), share);
+        if (fault === "aim") stamp(eye, reflection(v), share);
+      }
     }
   }
 
@@ -148,11 +178,19 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     return { riseUs, fallUs, segments, mirror };
   }
 
-  const rig: Rig = {
+  /** Every pose held, for tests. */
+  const holds: VoltagePair[] = [];
+  const rig: Rig & { holds: VoltagePair[] } = {
+    holds,
     identity,
     stored: { L: null, R: null },
     dPerVolt: D_PER_VOLT,
     voltageLimit: 10,
+    envelopeV: Math.min(10, aimLimitOf(settings)),
+    slewVPerMs: 50,
+    gainDb,
+    gainRange: { L: { min: 0, max: MAX_GAIN_DB }, R: { min: 0, max: MAX_GAIN_DB } },
+    async setGain(eye, db) { gainDb[eye] = Math.min(MAX_GAIN_DB, Math.max(0, db)); },
     baselineMm: 200,
     size: { L: { width, height, max: MAX }, R: { width, height, max: MAX }, C: { width: 320, height: 240, max: MAX } },
     nowNs: () => BigInt(Math.round(nowUs * 1000)),
@@ -170,14 +208,23 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
         for (let x = WIDE_LED.x - 2; x <= WIDE_LED.x + 2; x++) wide.pixels[y * 320 + x] = 900;
       return { spot: { ...WIDE_LED, peak: 900 }, rejection: null, raster: wide, message: "" };
     },
-    aimPose: () => ({ left: { x: LED.L.x + 0.15, y: LED.L.y - 0.1 }, right: { x: LED.R.x - 0.12, y: LED.R.y + 0.14 } }),
+    aimPose: (_wide, distanceMm) => {
+      const miss = distanceMm === null ? 1 : 0.2;
+      return {
+        left: checkEnvelope("L", { x: led.L.x + 0.15 * miss, y: led.L.y - 0.1 * miss }, rig.envelopeV, settings.amplitudeV),
+        right: checkEnvelope("R", { x: led.R.x - 0.12 * miss, y: led.R.y + 0.14 * miss }, rig.envelopeV, settings.amplitudeV),
+      };
+    },
     refineAim(eye, held, spot) {
       const g = gain[eye], d = { x: spot.x - width / 2, y: spot.y - height / 2 };
       const det = g[0][0] * g[1][1] - g[0][1] * g[1][0];
-      return { x: held.x - (g[1][1] * d.x - g[0][1] * d.y) / det, y: held.y - (-g[1][0] * d.x + g[0][0] * d.y) / det };
+      return checkEnvelope(eye, { x: held.x - (g[1][1] * d.x - g[0][1] * d.y) / det, y: held.y - (-g[1][0] * d.x + g[0][0] * d.y) / det },
+        rig.envelopeV, settings.amplitudeV);
     },
     async hold(to, signal) {
       signal.throwIfAborted();
+      assertPoseWithin(to, rig.envelopeV);
+      holds.push(to);
       pose = to;
       if (paceMs) await sleep(paceMs, undefined, { signal });
     },
@@ -193,6 +240,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
       return { L: timing, R: timing };
     },
     async expose(plan, take, done, signal, limitMs, observe) {
+      assertWithinEnvelope(plan.visits, rig.envelopeV);
       const startUs = nowUs;
       const blocks = [...plan.roles.values()].flatMap(r => "block" in r ? [r.eye + r.block] : []);
       let count = 0;
@@ -212,7 +260,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             const fallUs = riseUs + (visit.dwellUs ?? 0);
             const path = paths(eye, visit, Number(visit.phaseAnchorNs ?? 0n) / 1000);
             const saturate = fault === "scan" && "block" in role && role.block === 0 && eye === "L" && !scanned.has("L0");
-            expose(eye, riseUs, fallUs, path.actual, saturate ? 8 * BRIGHT : bright);
+            expose(eye, riseUs, fallUs, path.actual, saturate ? 8 : 1);
             nowUs = fallUs + READOUT_US;
             const analysis: FrameAnalysis = analyzeFrame(raster(eye), settings.thresholdPct);
             observe?.(eye, raster(eye), analysis);

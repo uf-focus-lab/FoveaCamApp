@@ -30,12 +30,32 @@ function titleOf(view: AimView | null, offset: { x: number; y: number } | null) 
 function edgeLine(edge: FrameEdge, w: number, h: number) {
   return { left: [0, 0, 0, h], right: [w, 0, w, h], top: [0, 0, w, 0], bottom: [0, h, w, h] }[edge];
 }
+/** An arrowhead at the ring's edge pointing from the spot to the centre:
+ *  the way the spot has to move. */
+function towardCentre(view: AimView, center: { x: number; y: number }) {
+  if (!view.spot || view.tolerancePx === null || view.inside) return null;
+  const dx = center.x - view.spot.x, dy = center.y - view.spot.y, n = Math.hypot(dx, dy);
+  if (n <= view.tolerancePx) return null;
+  const ux = dx / n, uy = dy / n, h = Math.max(12, view.tolerancePx * 0.18);
+  const tip = { x: center.x - ux * view.tolerancePx, y: center.y - uy * view.tolerancePx };
+  return `M${tip.x - h * ux + h * 0.55 * uy} ${tip.y - h * uy - h * 0.55 * ux}L${tip.x} ${tip.y}` +
+    `L${tip.x - h * ux - h * 0.55 * uy} ${tip.y - h * uy + h * 0.55 * ux}`;
+}
+const searches: Record<"not-found" | "outside-limit", string> = {
+  "not-found": "LED not found inside the aim limit", "outside-limit": "LED beyond the aim limit",
+};
+const searchFault = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
+  ? searches[props.picture.search] : null);
+const poseOf = (id: View) => id === "C" ? null : props.picture?.pose?.[id === "L" ? "left" : "right"] ?? null;
 const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.eyes].map((id: View) => {
   const view = props.picture?.views[id] ?? null;
   const center = view && { x: view.width / 2, y: view.height / 2 };
   const offset = view?.spot && center ? { x: view.spot.x - center.x, y: view.spot.y - center.y } : null;
   const state = stateOf(view);
-  return { id, view, center, offset, state, title: titleOf(view, offset), edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
+  const searching = id === "C" && searchFault.value;
+  return { id, view, center, offset, state: searching ? "fault" as const : state, title: searching || titleOf(view, offset),
+    toward: view && center ? towardCentre(view, center) : null, pose: poseOf(id), gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
+    edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
     mat: stepFrame(props.session, "aim" + id) };
 }));
 </script>
@@ -45,6 +65,9 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
     <figure v-for="v in views" :key="v.id" :class="v.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[v.id] }">{{ EYE_NAME[v.id] }}</strong>
+        <span v-if="v.id !== 'C'" class="pose" :title="`Commanded mirror pose · aim limit ±${picture?.limitV ?? '—'} V`">
+          {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
+        <span v-if="v.id !== 'C'" class="gain" title="Fovea gain">{{ v.gain?.toFixed(0) ?? '—' }} dB</span>
         <span class="readout" :title="v.id === 'C' ? 'LED in the wide view, px' : 'LED offset from centre, px'">
           Δx {{ v.offset ? signed(v.offset.x, 1) : '—' }} · Δy {{ v.offset ? signed(v.offset.y, 1) : '—' }}
         </span>
@@ -56,16 +79,17 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
           <path class="centre" :d="`M${v.center.x - 6} ${v.center.y}h12M${v.center.x} ${v.center.y - 6}v12`" />
           <line v-if="v.edge" class="edge" :x1="v.edge[0]" :y1="v.edge[1]" :x2="v.edge[2]" :y2="v.edge[3]" />
           <path v-for="(c, i) in v.view.candidates" :key="i" class="candidate" :d="`M${c.x - 6} ${c.y - 6}l12 12m0 -12l-12 12`" />
-          <circle v-if="v.view.brightest" class="brightest" :cx="v.view.brightest.x" :cy="v.view.brightest.y" r="6" />
+          <circle v-if="v.view.faint" class="brightest" :cx="v.view.faint.x" :cy="v.view.faint.y" r="6" />
           <template v-if="v.view.spot">
             <line class="offset" :x1="v.center.x" :y1="v.center.y" :x2="v.view.spot.x" :y2="v.view.spot.y" />
+            <path v-if="v.toward" class="toward" :d="v.toward" />
             <circle :class="['spot', { saturated: v.view.rejection === 'saturated' }]" :cx="v.view.spot.x" :cy="v.view.spot.y"
               :r="v.view.tolerancePx === null ? 10 : 5" />
           </template>
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
-      <p class="reason">{{ v.view?.rejection ? rejections[v.view.rejection] : '' }}</p>
+      <p class="reason">{{ v.id === 'C' && searchFault ? searchFault : v.view?.rejection ? rejections[v.view.rejection] : '' }}</p>
     </figure>
   </section>
 </template>
@@ -77,7 +101,11 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
 .n3 { grid-template-columns: minmax(0, .7fr) repeat(2, minmax(0, 1fr)); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
 figcaption { display: flex; align-items: center; gap: 8px; }
-.readout { margin-left: auto; min-width: 22ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+figcaption strong { margin-right: auto; }
+.pose { min-width: 15ch; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.gain { min-width: 6ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
+.readout { min-width: 22ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }

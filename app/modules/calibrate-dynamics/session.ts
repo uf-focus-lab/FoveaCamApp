@@ -7,6 +7,8 @@ import type { ServerSession } from "@orchestrator/runtime";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { saveToController } from "@orchestrator/controller-calibration";
+import { report } from "@orchestrator/diagnostics";
+import { read, update } from "@orchestrator/store-hub";
 import { aimMirrors } from "./aim";
 import type { Spot } from "./analysis";
 import { fitPulseClock } from "./clock";
@@ -16,24 +18,37 @@ import { openHardwareRig } from "./hardware-rig";
 import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, provisional, refineRecord, response } from "./plant";
 import {
-  AXES_EXPOSURES, aimPassed, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
-  judgeVerify, lockedSteps, PATTERN_GOALS, patternEndsV, patternPeriodUs, patternVisits, spreadPct, STEPS, verifyLowHz, verifyVisits,
+  AXES_EXPOSURES, aimPassed, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
+  judgeVerify, lockedSteps, PATTERN_GOALS, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
+  staticDotPx, type PatternRole, type PatternSweep, type Unresolved, STEPS, verifyLowHz, verifyVisits,
   VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
-import type { EyeTiming, Rig } from "./rig";
+import type { Exposure, EyeTiming, Rig } from "./rig";
 import { openSimRig } from "./sim-rig";
 import {
   blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_EYES, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
-  studyBlocks, validateLiveSettings, type Block, type ChannelFit, type FlashObservation, type LiveEye, type LiveSettings,
+  DEFAULT_LIVE_SETTINGS, studyBlocks, validateLiveSettings, type Block, type ChannelFit, type FlashObservation, type LiveEye, type LiveSettings,
   type RingObservation, type VoltagePair,
 } from "./study";
 
 const AIM_PERIOD_MS = 200;
+/** Frames before a gain change shows. */
+const GAIN_SETTLE_MS = 250;
+const GAIN_ROUNDS = 8;
 const AIM_LIMIT_MS = 180_000;
 const STEP_LIMIT_MS = 20_000;
 /** Longest a block may take to gather its exposures. */
 const BLOCK_LIMIT_MS = 20_000;
+
+const PREFERENCES = ["calibrate-dynamics"];
+
+/** Stored settings that still validate over the defaults, or null. */
+function readPreferences(stored: unknown): LiveSettings | null {
+  if (!stored || typeof stored !== "object") return null;
+  const merged = { ...DEFAULT_LIVE_SETTINGS, ...(stored as Partial<LiveSettings>), source: "rig" as const };
+  try { validateLiveSettings(merged); return merged; } catch { return null; }
+}
 
 type Intent = { kind: "advance" } | { kind: "retry" } | { kind: "rerun"; eye: LiveEye; block: number };
 
@@ -44,6 +59,9 @@ const medianPoint = (points: Pt[]): Pt | null => {
   const mid = (k: "x" | "y") => [...points.map(p => p[k])].sort((a, b) => a - b)[Math.floor(points.length / 2)];
   return { x: mid("x"), y: mid("y") };
 };
+/** Mirror amplitude over the commanded one at a sinusoid rate: the baseline filter. */
+const baselineGain = (hz: number) => magnitude(response({ resonanceHz: 0, q: 1, delayUs: 0,
+  filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, hz));
 const cleanSpot = (spots: Spot[]) => spots.length === 1 && !spots[0].rejection ? spots[0] : null;
 
 /** The mirror record of one eye from its fitted axes. Gain comes from the
@@ -191,6 +209,10 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       activate(scope) {
         available = true;
         fault = false;
+        void read(PREFERENCES, null).then(stored => {
+          const preferred = readPreferences(stored);
+          if (preferred) s.telemetry({ preferred });
+        }).catch(() => {});
         scope.defer(async () => {
           available = false;
           await stop();
@@ -202,6 +224,10 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         prepare(settings) {
           if (!available || run || fault) throw new Error("Mirror calibration is unavailable");
           validateLiveSettings(settings);
+          const { source: _source, simFault: _fault, ...kept } = settings;
+          s.telemetry({ preferred: { ...kept } });
+          void update(PREFERENCES, kept).catch(error =>
+            report("calibrate-dynamics", "Settings could not be saved: " + explain(error), "warning"));
           reset();
           steps = lockedSteps();
           step = "aim";
@@ -301,18 +327,35 @@ class Procedure {
             report: (state: "active" | "passed" | "failed", measuring: boolean) => void): Promise<VoltagePair> {
     const { rig, settings, eyes, signal, s } = this;
     const auto = settings.autoAlign !== false;
-    const picture: AimPicture = { views: {}, pose: null };
-    const publish = () => s.telemetry({ aim: { views: { ...picture.views }, pose: picture.pose } });
+    const autoGain = settings.autoGain !== false;
+    const picture: AimPicture = { views: {}, pose: null, search: null, limitV: rig.envelopeV, gainDb: {} };
+    const publish = () => {
+      for (const eye of eyes) picture.gainDb[eye] = rig.gainDb[eye];
+      s.telemetry({ aim: { ...picture, views: { ...picture.views }, gainDb: { ...picture.gainDb } } });
+    };
     const sample = (eye: LiveEye, fresh = false): AimView | undefined => {
       const raster = rig.preview(eye);
       if (!raster) return fresh ? undefined : picture.views[eye];
       const { width, height } = rig.size[eye];
       const analysis = analyzeFrame(raster, settings.thresholdPct);
-      const view = judgeSight(analysis, raster.max * settings.thresholdPct / 100,
-        { width, height, scale: this.scale(eye) }, aimTolerancePx(width, height, auto), fresh ? undefined : picture.views[eye]);
+      const view = judgeSight(analysis, raster.max, { width, height, scale: this.scale(eye) },
+        aimTolerancePx(width, height, auto), fresh ? undefined : picture.views[eye]);
       this.evidence[eye].observeAlignment(raster.pixels);
       s.frame("aim" + eye, this.evidence[eye].alignmentFrame()!, { tCapture: Date.now() });
       return view;
+    };
+    const tuned: Partial<Record<LiveEye, number>> = {};
+    /** One gain step toward an unclipped spot well above the noise. */
+    const tune = async (eye: LiveEye, view: AimView | undefined) => {
+      if (!autoGain || !view || performance.now() < (tuned[eye] ?? 0)) return false;
+      const step = gainStep(view);
+      const range = rig.gainRange[eye], now = rig.gainDb[eye];
+      const to = Math.min(range.max, Math.max(range.min, now + step));
+      if (!step || Math.abs(to - now) < 0.1) return false;
+      await rig.setGain(eye, to);
+      tuned[eye] = performance.now() + GAIN_SETTLE_MS;
+      picture.views[eye] = undefined;
+      return true;
     };
     /** Keeps the fovea views live while the rig searches or steers. */
     const live = async <T>(work: Promise<T>): Promise<T> => {
@@ -328,30 +371,50 @@ class Procedure {
       }
       return settled;
     };
-    const align = async () => {
-      report("active", true);
-      if (!auto) {
-        await live(rig.hold(NEUTRAL, signal));
-        picture.pose = NEUTRAL;
-        return NEUTRAL;
+    const hold = async (pose: VoltagePair) => {
+      picture.pose = pose;
+      publish();
+      await live(rig.hold(pose, signal));
+    };
+    /** Short gain search at the current pose before anything moves. */
+    const level = async () => {
+      for (let round = 0; round < GAIN_ROUNDS; round++) {
+        await sleep(GAIN_SETTLE_MS, undefined, { signal });
+        rig.resetPreview();
+        await sleep(70, undefined, { signal });
+        let changed = false;
+        for (const eye of eyes) {
+          const view = sample(eye, true);
+          if (view) picture.views[eye] = view;
+          changed = await tune(eye, view) || changed;
+        }
+        publish();
+        if (!changed) return;
       }
+    };
+    const align = async (): Promise<VoltagePair> => {
+      report("active", true);
+      picture.search = null;
+      await hold(NEUTRAL);
+      await level();
+      if (!auto) return NEUTRAL;
+      picture.search = "searching";
       const wide = await live(rig.locateWide(signal));
       const { width, height } = rig.size.C;
       picture.views.C = { width, height, scale: this.scale("C"), tolerancePx: null, spot: wide.spot && { x: wide.spot.x, y: wide.spot.y },
-        candidates: [], brightest: null, edge: null, rejection: wide.rejection, inside: !!wide.spot, stable: wide.spot ? 1 : 0 };
+        candidates: [], faint: null, level: null, edge: null, rejection: wide.rejection, inside: !!wide.spot, stable: wide.spot ? 1 : 0 };
       if (wide.raster) {
         this.evidence.C.observeAlignment(wide.raster.pixels);
         s.frame("aimC", this.evidence.C.alignmentFrame()!, { tCapture: Date.now() });
       }
       publish();
       if (!wide.spot) {
+        picture.search = "not-found";
         s.telemetry({ message: wide.message });
-        await live(rig.hold(NEUTRAL, signal));
         return NEUTRAL;
       }
-      return aimMirrors(rig, wide.spot, settings, rig.baselineMm, async target => {
-        picture.pose = target;
-        await live(rig.hold(target, signal));
+      const found = await aimMirrors(rig, wide.spot, settings, rig.baselineMm, async target => {
+        await hold(target);
         await sleep(100, undefined, { signal });
         rig.resetPreview();
         const views: Partial<Record<LiveEye, AimView>> = {};
@@ -366,9 +429,21 @@ class Procedure {
         }
         return views;
       });
+      picture.search = found.search;
+      if (found.search !== "aimed") await hold(NEUTRAL);
+      return found.pose;
     };
-    this.pose = await align();
-    picture.pose = this.pose;
+    const restart = async () => {
+      this.pose = await align();
+      picture.pose = this.pose;
+      rig.resetPreview();
+    };
+    try {
+      await restart();
+    } catch (error) {
+      await rig.hold(NEUTRAL, AbortSignal.timeout(3_000)).catch(() => {});
+      throw error;
+    }
     const deadline = performance.now() + AIM_LIMIT_MS;
     for (;;) {
       task.abort.signal.throwIfAborted();
@@ -376,31 +451,29 @@ class Procedure {
       for (const eye of eyes) {
         const view = sample(eye);
         if (view) picture.views[eye] = view;
+        await tune(eye, picture.views[eye]);
       }
       const passed = aimPassed(picture, eyes, auto);
       const failed = eyes.some(eye => picture.views[eye]?.rejection) ||
-        (auto && !picture.views.C?.spot);
+        (auto && (!picture.views.C?.spot || picture.search === "not-found" || picture.search === "outside-limit"));
       report(passed ? "passed" : failed ? "failed" : "active", false);
       publish();
       const next = intent();
       if (next === "advance" && passed) return this.pose;
-      if (next === "retry") {
-        this.pose = await align();
-        picture.pose = this.pose;
-        rig.resetPreview();
-      }
+      if (next === "retry") await restart();
       await sleep(AIM_PERIOD_MS, undefined, { signal });
     }
   }
 
   private async pattern() {
     const { rig, settings, eyes, signal, s } = this;
-    const plan = patternVisits(settings, this.center, this.settle, rig.nowNs());
+    const probeV = { L: patternProbeV(this.center.L, rig.envelopeV, settings.amplitudeV),
+      R: patternProbeV(this.center.R, rig.envelopeV, settings.amplitudeV) };
     type Got = { low: Pt[]; high: Pt[]; lowSpot?: Spot; highSpot?: Spot; smears: number;
       smear: { spots: Spot[]; riseUs: number; fallUs: number; mirror: PathSample[]; pixels: Uint16Array } | null; clock: number };
     const got = Object.fromEntries(eyes.map(eye => [eye, { low: [], high: [], smears: 0, smear: null, clock: 0 } as Got])) as Record<LiveEye, Got>;
     const clockRows: { riseUs: number; fallUs: number; lit: boolean }[] = [];
-    await rig.expose(plan, ({ role: { eye, role }, analysis, side: exposure, raster }) => {
+    const take = ({ role: { eye, role }, analysis, side: exposure, raster }: Exposure<{ eye: LiveEye; role: PatternRole }>) => {
       const g = got[eye];
       if (role === "low" || role === "high") {
         const spot = cleanSpot(analysis.spots);
@@ -416,27 +489,65 @@ class Procedure {
         clockRows.push({ riseUs: exposure.riseUs, fallUs: exposure.fallUs,
           lit: analysis.spots.length > 0 && !analysis.spots.some(spot => spot.rejection) });
       }
-    }, () => eyes.every(eye => got[eye].low.length >= PATTERN_GOALS.low && got[eye].high.length >= PATTERN_GOALS.high &&
-      got[eye].smears >= PATTERN_GOALS.smear && got[eye].clock >= PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
+    };
+    await rig.expose(patternProbeVisits(settings, this.center, probeV, this.settle), take,
+      () => eyes.every(eye => got[eye].low.length >= PATTERN_GOALS.low && got[eye].high.length >= PATTERN_GOALS.high &&
+        got[eye].clock >= PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
     let clockHz: number | null = null;
     try { clockHz = fitPulseClock(clockRows, settings.hz, settings.dutyPct).hz; } catch { clockHz = null; }
-    const [lo, hi] = patternEndsV(settings);
-    const sweepGain = magnitude(response({ resonanceHz: 0, q: 1, delayUs: 0,
-      filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, 1e6 / patternPeriodUs(settings.hz)));
+
     const views: Partial<Record<LiveEye, PatternView>> = {};
+    const sweeps: Partial<Record<LiveEye, PatternSweep>> = {};
+    const unresolved: Partial<Record<LiveEye, Unresolved>> = {};
+    const scale = {} as Record<LiveEye, { low: Spot; high: Spot }>;
     for (const eye of eyes) {
       const g = got[eye], size = rig.size[eye];
       const low = medianPoint(g.low), high = medianPoint(g.high);
-      if (!low || !high || !g.smear || !g.lowSpot || !g.highSpot) {
+      if (!low || !high || !g.lowSpot || !g.highSpot) {
         views[eye] = { box: { x: 0, y: 0, width: size.width, height: size.height }, ticks: [], dots: [], ends: null,
-          measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict: "missing" };
+          measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict: "missing", sweep: null, unresolved: null };
         continue;
       }
-      const view = judgePattern({ hz: settings.hz, dutyPct: settings.dutyPct, size, sweepGain,
-        low: { spot: { ...g.lowSpot, ...low }, volts: this.center[eye].x + lo },
-        high: { spot: { ...g.highSpot, ...high }, volts: this.center[eye].x + hi },
+      scale[eye] = { low: { ...g.lowSpot, ...low }, high: { ...g.highSpot, ...high } };
+      const span = { x: high.x - low.x, y: high.y - low.y }, length = Math.hypot(span.x, span.y);
+      const e = { x: span.x / (length || 1), y: span.y / (length || 1) };
+      const blur = (spot: Spot) => (spot.sxx ?? 0) * e.x * e.x + 2 * (spot.sxy ?? 0) * e.x * e.y + (spot.syy ?? 0) * e.y * e.y;
+      const plan = patternSweep({ pwmHz: settings.hz, pxPerV: length / (2 * probeV[eye]),
+        dotPx: staticDotPx([blur(g.lowSpot), blur(g.highSpot)]),
+        roomV: rig.envelopeV - Math.max(Math.abs(this.center[eye].x), Math.abs(this.center[eye].y)),
+        slewVPerMs: rig.slewVPerMs, filterGain: baselineGain });
+      if ("limit" in plan) unresolved[eye] = plan;
+      else sweeps[eye] = plan;
+    }
+    if (Object.keys(sweeps).length) {
+      const live = eyes.filter(eye => sweeps[eye]);
+      try {
+        await rig.expose(patternSmearVisits(sweeps, this.center, this.settle, rig.nowNs()), take,
+          () => live.every(eye => got[eye].smears >= PATTERN_GOALS.smear), signal, STEP_LIMIT_MS);
+      } catch (error) {
+        if (!(error as { refused?: boolean }).refused) throw error;
+        for (const eye of live) {
+          unresolved[eye] = { limit: "speed", suggestedHz: Math.floor(0.7 * settings.hz / 10) * 10 };
+          delete sweeps[eye];
+        }
+      }
+    }
+    for (const eye of eyes) {
+      if (views[eye]) continue;
+      const g = got[eye], size = rig.size[eye], sweep = sweeps[eye];
+      const ends = scale[eye];
+      if (!sweep || !g.smear) {
+        const box = { x: 0, y: 0, width: size.width, height: size.height };
+        views[eye] = { box, ticks: [], dots: [], ends: [ends.low, ends.high], measuredHz: null, dutyPct: null, matched: 0,
+          expected: 0, verdict: unresolved[eye] ? "unresolvable" : "missing", sweep: sweep ?? null, unresolved: unresolved[eye] ?? null };
+        continue;
+      }
+      const view = judgePattern({ hz: settings.hz, dutyPct: settings.dutyPct, size, sweepGain: baselineGain(sweep.hz),
+        low: { spot: ends.low, volts: this.center[eye].x - probeV[eye] },
+        high: { spot: ends.high, volts: this.center[eye].x + probeV[eye] },
         smear: { spots: g.smear.spots, riseUs: g.smear.riseUs, fallUs: g.smear.fallUs, mirror: g.smear.mirror } });
-      views[eye] = view.verdict === "ok" && clockHz === null ? { ...view, verdict: "clock" } : view;
+      const withSweep = { ...view, sweep };
+      views[eye] = view.verdict === "ok" && clockHz === null ? { ...withSweep, verdict: "clock" } : withSweep;
       s.frame("pattern" + eye, this.evidence[eye].crop(g.smear.pixels, view.box), { tCapture: Date.now() });
     }
     const picture: PatternPicture = { eyes: views, clockHz };

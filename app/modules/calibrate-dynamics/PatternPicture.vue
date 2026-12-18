@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import type { PatternDot, PatternPicture, PatternVerdict, Pt } from "./procedure";
+import type { PatternDot, PatternPicture, PatternVerdict, PatternView, Pt } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -12,8 +12,17 @@ const props = defineProps<{ session: DynamicsSession; picture: PatternPicture | 
 
 const verdicts: Record<PatternVerdict, string> = {
   ok: "", clipped: "Clipped", saturated: "Saturated", continuous: "Not flashing", "off-comb": "Off comb",
-  "long-dots": "Long dots", missing: "Missing dots", clock: "No pulse clock",
+  "long-dots": "Long dots", missing: "Missing dots", clock: "No pulse clock", still: "Mirror did not move",
+  unresolvable: "Dots cannot be parted",
 };
+function reason(view: PatternView | null) {
+  if (!view || view.verdict === "ok") return "";
+  const text = verdicts[view.verdict];
+  const u = view.unresolved;
+  if (!u) return text;
+  return text + (u.limit === "travel" ? " · too little travel inside the aim limit"
+    : u.suggestedHz ? ` · PWM ≤ ${u.suggestedHz} Hz` : " · sweep too fast");
+}
 const strips = computed(() => props.eyes.map(eye => {
   const view = props.picture?.eyes[eye] ?? null;
   const ends = view?.ends;
@@ -45,12 +54,14 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
             <small>{{ hzError(s.view?.measuredHz ?? null) === null ? '—' : signed(hzError(s.view!.measuredHz)!, 1) }}%</small>
           </span>
           <span class="duty" :title="`Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
+          <span class="sweep" :title="s.view?.sweep ? `Smear sweep · ${s.view.sweep.dots} dots expected` : 'Smear sweep'">
+            {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
           <span class="clock" :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
             <StateGlyph :state="clockState" :size="12" />{{ picture?.clockHz?.toFixed(1) ?? '—' }} Hz clk
           </span>
         </span>
-        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : verdicts[s.view.verdict]) : undefined" />
+        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : reason(s.view)) : undefined" />
       </figcaption>
       <FrameView class="strip" :mat="s.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[s.eye]">
         <g v-if="s.view" class="overlay">
@@ -66,7 +77,7 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
-      <p class="reason">{{ s.view && s.view.verdict !== 'ok' ? verdicts[s.view.verdict] : '' }}</p>
+      <p class="reason">{{ reason(s.view) }}</p>
     </figure>
   </section>
 </template>
@@ -80,6 +91,7 @@ figcaption { display: flex; align-items: center; gap: 8px; }
 .hz { min-width: 17ch; }
 .duty { min-width: 11ch; }
 .count { min-width: 5ch; }
+.sweep { min-width: 15ch; color: var(--text-muted); }
 .clock { min-width: 15ch; display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--text-muted); }
 small { color: var(--text-muted); font-size: 11px; }
 .strip { height: clamp(90px, 16vh, 200px); margin: 0 !important; background: var(--bg-canvas); }
