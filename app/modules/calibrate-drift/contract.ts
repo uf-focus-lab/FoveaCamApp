@@ -15,7 +15,7 @@ import {
   pidOverrideState,
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
 /** Live per-camera detection overlay — a generic point list (the matched
@@ -55,6 +55,8 @@ export const calibrateDrift = defineContract({
     center_angle: null as Point2d | null,
     /** Live-derived drift (what "Update Drift" would write), per fovea. */
     derived: { L: null, R: null } as Record<"L" | "R", Point2d | null>,
+    /** Modelled mirror volts per eye; null before any plan. */
+    mirror: null as { left: Pos; right: Pos } | null,
     /** Currently-saved drift (the triple config's `drift_l`/`drift_r`). */
     saved: { L: null, R: null } as Record<"L" | "R", Point2d | null>,
     // Recording.

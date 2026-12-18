@@ -4,10 +4,12 @@
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import type { CalibratedTriple } from "@orchestrator/calibration";
+import { rawMotionCalibration, type CalibratedTriple } from "@orchestrator/calibration";
 import { read, update } from "@orchestrator/store-hub";
 import { useCoordinateConversions } from "@lib/coordinate-conversions";
-import { activeController } from "@orchestrator/controller";
+import { activeController, type Controller } from "@orchestrator/controller";
+import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
 import { DisposerBag } from "@orchestrator/session-resources";
@@ -19,6 +21,7 @@ import {
   stopTriple,
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
+import type { EyePose } from "core/Motion";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -26,9 +29,9 @@ import { captureAndRecord, openTriple, wait } from "@orchestrator/triple-app";
 import { calibrateDrift } from "./contract";
 import { gateOnLock } from "./drift-gate";
 
-function activeControllerPos(): { left: Point2d; right: Point2d } | null {
-  return activeController()?.pos ?? null;
-}
+/** Stores the saved drift in the controller's record store, next to the
+ *  triple config, once the orchestrator offers the writer. */
+async function writeControllerRecords(_configPath: string[]): Promise<void> {}
 
 type Role = "L" | "C" | "R";
 type DriftPair = { L: Point2d | null; R: Point2d | null };
@@ -44,6 +47,8 @@ export default function calibrateDriftSession(
     let raw: ReturnType<typeof useCoordinateConversions> | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let servo: Servo | null = null;
+    let motion: MotionLease | null = null;
+    let calibratedFor: Controller | null = null;
     let saved: DriftPair = { L: null, R: null };
     const media = captureAndRecord("calibrate-drift", s, { broker, rawPipes, compress },
       "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)");
@@ -53,6 +58,26 @@ export default function calibrateDriftSession(
       const c = trackers.C.centerAbsolute;
       if (!c) return null;
       return triple.undistort.angular([c], true)[0];
+    }
+
+    /** The modelled mirror volts of both eyes now; null before any plan. */
+    function mirrorPos(): { left: Point2d; right: Point2d } | null {
+      if (!motion || !motionNode().connected) return null;
+      const pose = motion.poseAt(hostNowNs());
+      const volts = (eye: EyePose | null | undefined) => eye?.mirror?.volts ?? eye?.volts ?? null;
+      const left = volts(pose?.left);
+      const right = volts(pose?.right);
+      return left && right ? { left, right } : null;
+    }
+
+    /** Raw volts with the rig's lag, re-applied for a newly active controller. */
+    function calibrate(): void {
+      const controller = activeController();
+      if (!motion || !triple || !controller || calibratedFor === controller) return;
+      calibratedFor = controller;
+      motion.setCalibration(
+        rawMotionCalibration(controller, { L: triple.leases.L.camera.serial, R: triple.leases.R.camera.serial }),
+      );
     }
 
     function removeDrift(r: Point2d, d: Point2d | null): Point2d {
@@ -84,8 +109,9 @@ export default function calibrateDriftSession(
       const prevR = servo?.override.right?.engaged ? servo.override.right.value : null;
       servo?.stop();
       servo = null;
-      if (!trackers) return;
+      if (!trackers || !motion) return;
       servo = startServo(trackers.L, trackers.R, {
+        motion,
         kp: s.state.servoGain,
         owner: "calibrate-drift",
         originLeft: () => {
@@ -158,6 +184,14 @@ export default function calibrateDriftSession(
       monitor.done("trackers");
 
       monitor.start("servo");
+      motion = motionNode().acquire("calibrate-drift");
+      scope.defer(async () => {
+        const held = motion;
+        motion = null;
+        calibratedFor = null;
+        await held?.release();
+      });
+      calibrate();
       startDriftServo();
       scope.defer(() => {
         servo?.stop();
@@ -167,13 +201,15 @@ export default function calibrateDriftSession(
 
       s.telemetry({ ready: true });
 
-      // Publish live derived drift at a modest rate (it needs the actuated mirror
-      // position, which only changes on the servo's own tick).
+      // Publish the mirror pose and the live derived drift at a modest rate;
+      // applies the raw calibration for a newly active controller.
       const timer = setInterval(() => {
+        calibrate();
         if (!raw) return;
-        const c = activeControllerPos();
+        const c = mirrorPos();
         // Gate each eye on its tracker's live lock — unlocked → meaningless → null.
         s.telemetry({
+          mirror: c,
           derived: {
             L: gateOnLock(c ? deriveDrift(raw.V2A.L(c.left)) : null, trackers?.L),
             R: gateOnLock(c ? deriveDrift(raw.V2A.R(c.right)) : null, trackers?.R),
@@ -193,7 +229,7 @@ export default function calibrateDriftSession(
     return {
       activate: (scope) => activateSession(scope),
       idle() {
-        s.resetTelemetry(["ready", "detection", "center_angle", "derived"]);
+        s.resetTelemetry(["ready", "detection", "center_angle", "derived", "mirror"]);
       },
       commands: {
         async setTargetId({ role, id }) {
@@ -210,7 +246,7 @@ export default function calibrateDriftSession(
         },
         async updateDrift({ role }) {
           if (!triple || !raw) return;
-          const c = activeControllerPos();
+          const c = mirrorPos();
           if (!c) return;
           // Commit only an eye whose tracker is locked; else keep the saved value.
           const canL = !!trackers?.L.target;
@@ -219,6 +255,7 @@ export default function calibrateDriftSession(
           const nextR = role !== "L" && canR ? deriveDrift(raw.V2A.R(c.right)) : saved.R;
           saved = { L: nextL, R: nextR };
           await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
+          await writeControllerRecords(triple.configPath);
           s.telemetry({ saved });
         },
         async clearDrift({ role }) {
@@ -228,6 +265,7 @@ export default function calibrateDriftSession(
             R: role !== "L" ? null : saved.R,
           };
           await update(triple.configPath, { drift_l: saved.L, drift_r: saved.R });
+          await writeControllerRecords(triple.configPath);
           s.telemetry({ saved });
         },
         ...media.commands,

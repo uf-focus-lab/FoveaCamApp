@@ -58,7 +58,10 @@ const override = {
   L: usePidOverride<typeof calibrateDrift, Pos>(session, { stateKey: "pidOverrideL", command: "pidOverrideL" }),
   R: usePidOverride<typeof calibrateDrift, Pos>(session, { stateKey: "pidOverrideR", command: "pidOverrideR" }),
 };
-const eyePos = (role: "L" | "R") => (role === "L" ? ctrl.telemetry.pos.left : ctrl.telemetry.pos.right);
+const ORIGIN = { x: 0, y: 0 };
+const eyePos = (role: "L" | "R") => (role === "L" ? telemetry.mirror?.left : telemetry.mirror?.right) ?? ORIGIN;
+/** Differential drive range of one mirror axis (V). */
+const MIRROR_RANGE_V = 170;
 const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role });
 </script>
 
@@ -69,7 +72,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <PosView v-if="ctrl.telemetry.connected" class="pad" :pos="eyePos(role)" :lim="ctrl.telemetry.dv"
+        <PosView v-if="ctrl.telemetry.connected" class="pad" :pos="eyePos(role)" :lim="MIRROR_RANGE_V"
           :color="THEME[role]" :font-size="12" @select="(p) => (override[role].value = p)" />
       </template>
       <template v-else>

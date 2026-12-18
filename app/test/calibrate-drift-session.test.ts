@@ -3,7 +3,11 @@
 // on the marker re-derives that same drift, the servo origin removes it once,
 // and Update writes only the drift keys.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Motion } from "core/Motion";
+import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
+import { setActiveController } from "@orchestrator/controller";
+import { makeFakeDevice, makeFakeMotion, type FakeMotion } from "./helpers/fake-device";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { useCoordinateConversions } from "@lib/coordinate-conversions";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -13,7 +17,7 @@ type P = { x: number; y: number };
 const ctl = vi.hoisted(() => ({
   disk: new Map<string, Record<string, unknown>>(),
   updates: [] as Array<{ path: string; patch: Record<string, unknown> }>,
-  pos: null as { left: P; right: P } | null,
+  servoMotion: null as unknown,
   center: { x: 0, y: 0 } as P,
   origins: null as { left: () => P; right: () => P } | null,
   triple: null as unknown,
@@ -21,6 +25,7 @@ const ctl = vi.hoisted(() => ({
 
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => ctl.triple,
+  rawMotionCalibration: () => ({ id: "identity", eyeModels: ["identity", "identity"], lagUs: 1000 }),
 }));
 vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/store-hub", () => {
@@ -33,12 +38,10 @@ vi.mock("@orchestrator/store-hub", () => {
     },
   };
 });
-vi.mock("@orchestrator/controller", () => ({
-  activeController: () => (ctl.pos ? { pos: ctl.pos } : null),
-}));
 vi.mock("@orchestrator/marker-tracker", () => ({
-  startServo: (_l: unknown, _r: unknown, o: { originLeft: () => P; originRight: () => P }) => {
+  startServo: (_l: unknown, _r: unknown, o: { motion: unknown; originLeft: () => P; originRight: () => P }) => {
     ctl.origins = { left: o.originLeft, right: o.originRight };
+    ctl.servoMotion = o.motion;
     return { override: { left: null, right: null }, stop: () => {} };
   },
 }));
@@ -75,6 +78,39 @@ vi.mock("@orchestrator/capture-helper", () => ({
 }));
 
 import calibrateDriftSession from "@modules/calibrate-drift/session";
+
+let node: MotionNode;
+let motion: FakeMotion;
+
+beforeEach(() => {
+  node = new MotionNode({
+    open: () => {
+      motion = makeFakeMotion();
+      return motion as unknown as Motion;
+    },
+  });
+  setMotionNodeForTest(node);
+  const device = makeFakeDevice();
+  node.bindController(device as never);
+  setActiveController(device as never);
+});
+
+afterEach(() => {
+  setActiveController(null);
+  setMotionNodeForTest(null);
+});
+
+/** The motion thread models each mirror at `mirror` volts. */
+function modelMirrors(mirror: { left: P; right: P }) {
+  const eye = (volts: P) => ({
+    d: { x: 0, y: 0 },
+    volts: { x: 99, y: 99 },
+    rate: { x: 0, y: 0 },
+    held: true,
+    mirror: { d: { x: 0, y: 0 }, volts, rate: { x: 0, y: 0 } },
+  });
+  motion.setPose({ controllerUs: 0, left: eye(mirror.left), right: eye(mirror.right) });
+}
 
 const linear = (k: number) => ({ predict: ({ x, y }: P) => ({ x: x * k, y: y * k }) });
 const STORED = { drift_l: { x: 0.01, y: -0.02 }, drift_r: { x: -0.03, y: 0.04 } };
@@ -126,7 +162,7 @@ describe("calibrate-drift with a stored drift", () => {
     expect(h.tele.ready).toBe(true);
     ctl.center = { x: 0.2, y: -0.1 };
     // The calibrated conversion puts each mirror exactly on the marker.
-    ctl.pos = { left: h.conv.A2V.L(ctl.center), right: h.conv.A2V.R(ctl.center) };
+    modelMirrors({ left: h.conv.A2V.L(ctl.center), right: h.conv.A2V.R(ctl.center) });
 
     await h.call("updateDrift", { role: "ALL" });
     await settle();
@@ -152,5 +188,13 @@ describe("calibrate-drift with a stored drift", () => {
     expect(left.y).toBeCloseTo(want.left.y, 12);
     expect(right.x).toBeCloseTo(want.right.x, 12);
     expect(right.y).toBeCloseTo(want.right.y, 12);
+  });
+
+  it("the servo steers the session's motion lease in raw volts", async () => {
+    setup();
+    await settle();
+    expect(node.owners()).toEqual({ L: "calibrate-drift", R: "calibrate-drift" });
+    expect((ctl.servoMotion as { owner: string }).owner).toBe("calibrate-drift");
+    expect(motion.setCalibration).toHaveBeenLastCalledWith(expect.objectContaining({ id: "identity", lagUs: 1000 }));
   });
 });

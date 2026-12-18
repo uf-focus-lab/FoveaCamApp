@@ -118,8 +118,11 @@ Source: `app/modules/calibrate-drift/session.ts`
 Calibrate-drift builds its own drift-free conversions
 (`useCoordinateConversions({ ...inputs, config: {} })`), so the derived drift does not depend
 on the stored one: derived drift = center angle − raw fovea angle, and the servo origin is
-`raw.A2V(r − saved)`. With the mirrors exactly on the markers, Update re-derives the stored
-drift. Update writes only `drift_l`/`drift_r` with a key-level store-hub `update`, so other
+`raw.A2V(r − saved)`. The servo follows volts on the session's motion lease (raw volts with
+the rig's lag, `rawMotionCalibration`); the derived drift reads the modelled mirror pose
+(`poseAt(now)`), which is also published as `telemetry.mirror`. With the mirrors exactly on
+the markers, Update re-derives the stored drift. Update and Clear also write to the
+controller's record store (`writeControllerRecords`, pending the orchestrator's writer). Update writes only `drift_l`/`drift_r` with a key-level store-hub `update`, so other
 keys of the triple document survive.
 
 ## Marker-projection geometry {#projection-geom}
