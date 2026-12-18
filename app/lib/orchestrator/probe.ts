@@ -43,6 +43,12 @@ export function cameraListChanged(a: ProbeCamera[], b: ProbeCamera[]): boolean {
   return false;
 }
 
+/** Whether a fresh enumeration must be posted. `undefined` = nothing posted
+ *  yet, so the first result goes out even when it is empty. */
+export function shouldPostCameras(posted: ProbeCamera[] | undefined, next: ProbeCamera[]): boolean {
+  return posted === undefined || cameraListChanged(posted, next);
+}
+
 /** The Welcome window's connection status line. Welcome doesn't depend on an
  *  orchestrator; the status reflects the probe. `probing` is false until the
  *  first snapshot arrives. */

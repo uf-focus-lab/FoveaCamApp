@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   cameraListChanged,
+  shouldPostCameras,
   sortedCameras,
   welcomeStatus,
   type ProbeCamera,
@@ -44,6 +45,20 @@ describe("cameraListChanged", () => {
     const a = [cam("A", { role: "L" }), cam("B", { role: "R" })];
     const b = [cam("B", { role: "R" }), cam("A", { role: "L" })];
     expect(cameraListChanged(a, b)).toBe(false);
+  });
+});
+
+describe("shouldPostCameras", () => {
+  it("posts the first enumeration even when it found no cameras", () => {
+    expect(shouldPostCameras(undefined, [])).toBe(true);
+  });
+  it("stays silent on an unchanged list, empty or not", () => {
+    expect(shouldPostCameras([], [])).toBe(false);
+    expect(shouldPostCameras([cam("1")], [cam("1")])).toBe(false);
+  });
+  it("posts a change", () => {
+    expect(shouldPostCameras([], [cam("1")])).toBe(true);
+    expect(shouldPostCameras([cam("1")], [])).toBe(true);
   });
 });
 

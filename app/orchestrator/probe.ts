@@ -13,13 +13,13 @@
 
 import { getCameraKey } from "@lib/camera-config";
 import { read } from "./store-hub.js";
-import { cameraListChanged, type ProbeCamera } from "@lib/orchestrator/probe.js";
+import { shouldPostCameras, type ProbeCamera } from "@lib/orchestrator/probe.js";
 
 const INTERVAL_MS = 2000;
 
 let paused = false;
 let inFlight = false;
-let last: ProbeCamera[] = [];
+let last: ProbeCamera[] | undefined;
 
 /** Read a saved role for a device without opening it — cheap store-hub read
  *  (vendor/model/serial only). Omitted (undefined) if none is stored. */
@@ -60,9 +60,7 @@ async function tick(): Promise<void> {
   inFlight = true;
   try {
     const cameras = await enumerate();
-    // Only post on a real change (identity or displayed fields) — a 2s tick
-    // that found nothing new is silent, no needless Welcome churn.
-    if (cameraListChanged(last, cameras)) {
+    if (shouldPostCameras(last, cameras)) {
       last = cameras;
       try {
         process.parentPort.postMessage({ type: "probe:cameras", cameras });
@@ -81,7 +79,7 @@ process.parentPort.on("message", (e) => {
   const data = e.data as { type?: string } | null;
   if (data?.type === "probe:pause") {
     paused = true;
-    last = []; // force a fresh post on resume
+    last = undefined;
   } else if (data?.type === "probe:resume") {
     paused = false;
     void tick(); // enumerate immediately so Welcome updates without a 2s wait

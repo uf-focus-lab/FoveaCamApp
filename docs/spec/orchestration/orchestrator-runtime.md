@@ -142,6 +142,9 @@ is its OWN tiny entry (not the orchestrator binary in a flag-mode) so it pulls i
 session graph. Main PAUSES it while a hardware app instance is alive (Aravis is per-process
 exclusive) and RESUMES it back at the Welcome screen.
 
+It posts the first enumeration after start or resume, even an empty one, so Welcome can tell
+"probed, none" from "not probed yet"; after that it posts only on a change.
+
 ## Diagnostics (report / span) {#diagnostics}
 
 Source: `app/orchestrator/diagnostics.ts`
