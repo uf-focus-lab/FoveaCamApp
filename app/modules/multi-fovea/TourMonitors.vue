@@ -182,18 +182,18 @@ function toggleLink() {
   </section>
   <section class="rates" aria-label="Tour timing">
     <span title="Exposures per second of this target">
-      <b>{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>
+      <b class="w4">{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>
     <span title="Longest interval between two exposures of this target">
-      gap <b>{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms</span>
+      gap <b class="w4">{{ rates?.maxGapMs == null ? "—" : rates.maxGapMs.toFixed(0) }}</b> ms</span>
     <span :class="{ warn: rates?.failed }" :title="'Exposures not Ok · ' + (rates?.failed ?? 0)">
-      <b>{{ rates?.failed ?? 0 }}</b> ✕</span>
+      <b class="w3">{{ rates?.failed ?? 0 }}</b> ✕</span>
     <span :class="{ warn: rates?.skipped }" :title="'Skipped past the code-boundary deadline · ' + (rates?.skipped ?? 0)">
-      <b>{{ rates?.skipped ?? 0 }}</b> ⤼</span>
+      <b class="w3">{{ rates?.skipped ?? 0 }}</b> ⤼</span>
     <span v-if="health" :class="{ warn: health.underruns }"
       :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
         'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
         'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts].join('\n')">
-      <ProfileMark :grant="grant" /> <b>{{ health.underruns }}</b> ↯</span>
+      <ProfileMark :grant="grant" /> <b class="w3">{{ health.underruns }}</b> ↯</span>
   </section>
 </template>
 
@@ -221,5 +221,8 @@ function toggleLink() {
 .rates { display: flex; gap: 12px; align-items: center; min-height: 28px; padding-bottom: 4px; font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--border-strong); color: var(--text-muted); font: 11px var(--font-mono); }
 .rates b { color: var(--text-strong); font-weight: 600; }
+.rates b { display: inline-block; text-align: end; }
+.rates .w4 { min-inline-size: 4ch; }
+.rates .w3 { min-inline-size: 3ch; }
 .rates .warn, .rates .warn b { color: var(--warn); }
 </style>

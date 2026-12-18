@@ -61,7 +61,8 @@ const tour = computed(() => {
   if (phase === "stopping") return { icon: "stop", tone: "", title: "Stopping", pending: true, run: undefined };
   if (phase === "running" || phase === "starting")
     return { icon: "stop", tone: fault ? "warn" : "ok",
-      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault].filter(Boolean).join(" · "), run: stop };
+      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault && targetFaultTitle({ fault, keys: [] })]
+        .filter(Boolean).join(" · "), run: stop };
   return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
 });
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
