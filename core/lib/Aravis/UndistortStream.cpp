@@ -7,6 +7,7 @@
 // attachBrick("undistort", id, { inputs: [convertId], params })
 //   params = { cal } (intrinsic) | { homography: true, ringCapacity?, transparentBorder? }
 // Aravis.pushHomography(pipeId, hostNs, h: Float64Array[9])
+// Testing.traceUndistort(pipeId, capacity), Testing.undistortTrace(pipeId)
 
 #include <napi-helper.h>
 
@@ -68,6 +69,57 @@ FN(undistortStall) {
       return Boolean::New(env, false);
     brick->stream->stall(info[1].As<Napi::Number>().DoubleValue());
     return Boolean::New(env, true);
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+FN(traceUndistort) {
+  auto env = info.Env();
+  try {
+    auto brick = Bricks::find<UndistortBrick>(info[0].As<Napi::String>().Utf8Value());
+    if (!brick)
+      return Boolean::New(env, false);
+    brick->stream->trace(static_cast<size_t>(info[1].As<Napi::Number>().Uint32Value()));
+    return Boolean::New(env, true);
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+FN(undistortTrace) {
+  auto env = info.Env();
+  try {
+    auto brick = Bricks::find<UndistortBrick>(info[0].As<Napi::String>().Utf8Value());
+    if (!brick)
+      return env.Null();
+    const auto applied = brick->stream->takeTrace();
+    auto out = Napi::Array::New(env, applied.size());
+    static const char *SOURCES[] = {"none", "pose", "ring"};
+    for (uint32_t i = 0; i < applied.size(); i++) {
+      const auto &a = applied[i];
+      auto o = Napi::Object::New(env);
+      o.Set("hostNs", BigInt::New(env, a.hostNs));
+      o.Set("source", String::New(env, SOURCES[static_cast<int>(a.source)]));
+      if (a.pose) {
+        o.Set("controllerUs", Number::New(env, a.pose->controllerUs));
+        auto v = Napi::Object::New(env);
+        v.Set("x", Number::New(env, a.pose->volts.x));
+        v.Set("y", Number::New(env, a.pose->volts.y));
+        o.Set("volts", v);
+      } else {
+        o.Set("controllerUs", env.Null());
+        o.Set("volts", env.Null());
+      }
+      if (a.source != UndistortStream::HSource::None) {
+        auto h = Napi::Array::New(env, a.h.size());
+        for (uint32_t k = 0; k < a.h.size(); k++)
+          h.Set(k, Number::New(env, a.h[k]));
+        o.Set("h", h);
+      } else {
+        o.Set("h", env.Null());
+      }
+      out.Set(i, o);
+    }
+    return out;
   }
   JS_EXCEPT(env.Undefined())
 }

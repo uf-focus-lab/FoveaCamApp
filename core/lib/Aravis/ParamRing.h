@@ -5,22 +5,17 @@
 // -------------------------------------------------------
 #pragma once
 
-// The native mirror/H ring — a fixed-capacity history of time-stamped
-// parameter vectors (v1: a
-// 3×3 homography as 9 doubles, row-major). The JS actuation loop WRITES at up
-// to ~1 kHz via the `pushHomography` NAPI; the undistort thread READS by the
-// frame's host-ns time: the nearest entry ≤ hostNs, linearly interpolated
-// toward the next entry when the query falls between two samples (linear
-// interp of H entries is the accepted v1 — the step between 1 kHz samples is
-// tiny; renormalization is the caller's follow-up if ever needed).
+// A fixed-capacity history of time-stamped 3×3 homographies (9 doubles,
+// row-major) for an undistort brick without a pose link. JS writes through the
+// `pushHomography` NAPI; the undistort thread reads by the frame's host-ns
+// time: the nearest entry ≤ hostNs, linearly interpolated toward the next
+// entry when the query falls between two samples.
 //
-// Concurrency: ONE writer (the NAPI/JS thread) + ONE reader (the undistort
-// thread), guarded by a plain mutex — at 1 kHz writes / camera-rate reads the
-// critical sections are tens of ns; a seqlock buys nothing here.
+// Concurrency: one writer (the NAPI/JS thread) and one reader (the undistort
+// thread), guarded by a plain mutex.
 //
-// Entries are assumed pushed in non-decreasing hostNs order (the writer is a
-// single sequential loop). An out-of-order push is accepted but clamps to the
-// previous timestamp (monotonicity preserved).
+// Entries are assumed pushed in non-decreasing hostNs order. An out-of-order
+// push is accepted but clamps to the previous timestamp.
 
 #include <algorithm>
 #include <array>

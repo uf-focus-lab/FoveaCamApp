@@ -24,6 +24,16 @@ int16_t rangeD(double bias_volts, double limit_volts);
 
 // Full cubic in two variables, terms x³ x²y xy² y³ x² xy y² x y 1 (the
 // Regression expansion of ply [3, 2, 1, 0]).
+template <class T> double cubic(const T (&c)[10], Vec2 p) {
+  const double x = p.x, y = p.y;
+  const double terms[10] = {x * x * x, x * x * y, x * y * y, y * y * y, x * x,
+                            x * y,     y * y,     x,         y,         1};
+  double sum = 0;
+  for (int i = 0; i < 10; i++)
+    sum += double(c[i]) * terms[i];
+  return sum;
+}
+
 struct Cubic2 {
   float x[10] = {}, y[10] = {};
 

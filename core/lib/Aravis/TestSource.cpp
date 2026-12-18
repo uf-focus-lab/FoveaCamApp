@@ -5,7 +5,9 @@
 // -------------------------------------------------------
 //
 // Testing.createSource(id)                 frames arrive through pushFrame
-// Testing.createSource(id, image, fps)     the same RGBA8/Mono8 image every tick
+// Testing.createSource(id, image, fps, hostClock?)  the same RGBA8/Mono8 image
+//                                          every tick, stamped with tick counts
+//                                          or with host time
 // Testing.pushFrame(id, { deviceTimestamp, width?, height?, buffer?,
 //                         texture?, shift?, originX?, originY? })
 // Testing.releaseSource(id)
@@ -36,8 +38,8 @@ class PushStream : public ::Stream<ConvertedFrame::Ptr> {
 public:
   using Ptr = std::shared_ptr<PushStream>;
   PushStream() = default;
-  PushStream(cv::Mat image, PixelFormat format, double fps)
-      : image_(std::move(image)), format_(format),
+  PushStream(cv::Mat image, PixelFormat format, double fps, bool hostClock)
+      : image_(std::move(image)), format_(format), hostClock_(hostClock),
         period_(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(1.0 / fps))) {}
   ~PushStream() {
@@ -72,14 +74,15 @@ protected:
     auto cf = ConvertedFrame::create();
     cf->mat = image_;
     cf->format = format_;
-    cf->deviceTimestamp = ++ticks_;
     cf->systemTimestamp = static_cast<uint64_t>(steadyNowNs());
+    cf->deviceTimestamp = hostClock_ ? cf->systemTimestamp : ++ticks_;
     return cf;
   }
 
 private:
   const cv::Mat image_;
   const PixelFormat format_ = RGBA8;
+  const bool hostClock_ = false;
   const std::chrono::steady_clock::duration period_{};
   std::chrono::steady_clock::time_point next_{};
   uint64_t ticks_ = 0;
@@ -134,7 +137,8 @@ FN(createSource) {
       JS_ASSERT(image.type() == CV_8UC4 || image.type() == CV_8UC1, TypeError,
                 "createSource: image must be RGBA8 or Mono8", env.Undefined());
       const PixelFormat format = image.type() == CV_8UC4 ? RGBA8 : Mono8;
-      source = std::make_shared<PushStream>(std::move(image), format, fps);
+      const bool hostClock = info.Length() > 3 && info[3].ToBoolean().Value();
+      source = std::make_shared<PushStream>(std::move(image), format, fps, hostClock);
     } else {
       source = std::make_shared<PushStream>();
     }

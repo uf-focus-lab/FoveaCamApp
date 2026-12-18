@@ -272,6 +272,36 @@ EyeModel eyeModelOf(const Napi::Value &value) {
   return model;
 }
 
+// The eye model's volts → homography chain at double precision: `v2a`,
+// `drift` and `a2h`, 9 rows, one per homography element, of the 6 quadratic
+// terms x² xy y² x y 1; null without an `a2h`.
+std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const EyeModel &model) {
+  if (model.raw || !value.IsObject())
+    return nullptr;
+  const auto o = value.As<Object>();
+  const auto a2h = o.Get("a2h");
+  if (a2h.IsUndefined() || a2h.IsNull())
+    return nullptr;
+  if (!a2h.IsArray() || a2h.As<Array>().Length() != 9)
+    fail("a2h must list 9 rows");
+  auto map = std::make_shared<SteeringMap>();
+  const auto v2a = object(o.Get("v2a"), "v2a");
+  for (uint32_t axis = 0; axis < 2; axis++) {
+    const auto list = v2a.Get(axis ? "y" : "x").As<Array>();
+    for (uint32_t i = 0; i < 10; i++)
+      map->v2a[axis][i] = number(list.Get(i), "v2a");
+  }
+  map->drift = model.drift;
+  for (uint32_t e = 0; e < 9; e++) {
+    const auto row = a2h.As<Array>().Get(e);
+    if (!row.IsArray() || row.As<Array>().Length() != SteeringMap::TERMS)
+      fail("a2h rows must list 6 coefficients");
+    for (uint32_t k = 0; k < SteeringMap::TERMS; k++)
+      map->a2h[e][k] = number(row.As<Array>().Get(k), "a2h");
+  }
+  return map;
+}
+
 ::Calibration::Bounded boundedOf(const Napi::Value &value, const char *what) {
   if (value.IsNumber()) {
     const float v = float(number(value, what));
@@ -709,6 +739,7 @@ public:
                                INSTANCE_METHOD(MotionObject, linkTrack),
                                INSTANCE_METHOD(MotionObject, linkSetpoint),
                                INSTANCE_METHOD(MotionObject, linkExposures),
+                               INSTANCE_METHOD(MotionObject, linkPose),
                                INSTANCE_METHOD(MotionObject, onExposure),
                                INSTANCE_METHOD(MotionObject, onFault),
                                INSTANCE_METHOD(MotionObject, poseAt),
@@ -808,8 +839,11 @@ private:
       if (models.IsArray()) {
         if (models.As<Array>().Length() != 2)
           fail("eyeModels must list the L and R models");
-        for (uint32_t e = 0; e < 2; e++)
-          c.eyes[e] = eyeModelOf(models.As<Array>().Get(e));
+        for (uint32_t e = 0; e < 2; e++) {
+          const auto model = models.As<Array>().Get(e);
+          c.eyes[e] = eyeModelOf(model);
+          c.steering[e] = steeringOf(model, c.eyes[e]);
+        }
       } else if (!models.IsUndefined() && !models.IsNull()) {
         fail("eyeModels must be [left, right] or null");
       }
@@ -1098,6 +1132,17 @@ private:
     JS_EXCEPT(env.Undefined())
   }
 
+  FN(linkPose) {
+    auto env = info.Env();
+    try {
+      const uint8_t eye = eyesOf(info[0]);
+      if (eye != LEFT && eye != RIGHT)
+        fail("pose links one eye, L or R");
+      return unlinker(env, stream().linkPose(eye, *inPortOf(info[1], "pose")));
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
   Napi::Value subscribe(const CallbackInfo &info, Napi::FunctionReference Bridge::*slot) {
     auto env = info.Env();
     auto &ref = (*bridge_).*slot;
@@ -1329,6 +1374,22 @@ static FN(__testSetpointSource) {
   JS_EXCEPT(env.Undefined())
 }
 
+// The native steering chain of one eye model at `volts`; null without an a2h.
+static FN(__steeringHomography) {
+  auto env = info.Env();
+  try {
+    const auto map = steeringOf(info[0], eyeModelOf(info[0]));
+    if (!map)
+      return env.Null();
+    const auto h = map->homography(vec2(info[1], "volts"));
+    auto out = Array::New(env, h.size());
+    for (uint32_t i = 0; i < h.size(); i++)
+      out.Set(i, Number::New(env, h[i]));
+    return out;
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
 static FN(open) {
   auto env = info.Env();
   auto &ctor = motionConstructor.get(env);
@@ -1345,4 +1406,6 @@ void exportMotionModule(Napi::Env env, Napi::Object &exports) {
   exports.Set("__testTrackSource", Function::New<__testTrackSource>(env, "__testTrackSource"));
   exports.Set("__testSetpointSource",
               Function::New<__testSetpointSource>(env, "__testSetpointSource"));
+  exports.Set("__steeringHomography",
+              Function::New<__steeringHomography>(env, "__steeringHomography"));
 }

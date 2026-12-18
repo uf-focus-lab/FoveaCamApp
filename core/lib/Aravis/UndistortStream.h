@@ -7,14 +7,23 @@
 
 // Undistorts the converter's frames. INTRINSIC remaps with maps built once
 // from the persisted calibration (center camera); HOMOGRAPHY warps each frame
-// with the H sample nearest its trusted timestamp (mirror-steered cameras),
-// passing frames through until samples arrive. The input is a bounded FIFO:
-// every converted frame, in order; overload sheds at the camera edge.
+// (mirror-steered cameras) with H of the linked mirror pose at the frame's
+// trusted timestamp, or without a pose link with the pushed H sample nearest
+// it, and passes frames through when neither gives one. The input is a
+// bounded FIFO: every converted frame, in order; overload sheds at the camera
+// edge.
 // spec: docs/spec/orchestration/pipes.md#undistort-pipe
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <deque>
+#include <mutex>
+#include <optional>
 #include <thread>
+#include <vector>
 
+#include <MotionPose.h>
 #include <Vision.h>
 
 #include "Chain.h"
@@ -38,9 +47,10 @@ public:
   }
   UndistortStream(Source source, size_t ringCapacity, std::string name,
                   bool transparentBorder = false)
-      : FrameBrick(std::move(source), std::move(name), "undistorted", {},
+      : FrameBrick(std::move(source), name, "undistorted", {},
                    ChannelKind::fifo(kFifoCapacity)),
-        homography_(true), transparentBorder_(transparentBorder), ring_(ringCapacity) {}
+        homography_(true), transparentBorder_(transparentBorder), ring_(ringCapacity),
+        pose_(Motion::PoseInbox::create(std::move(name))) {}
   ~UndistortStream() override {
     interrupt();
     shutdown();
@@ -52,6 +62,30 @@ public:
   }
   void stall(double ms) { stallMs_.store(ms, std::memory_order_release); }
 
+  std::shared_ptr<PortPipe::InPort> inPort(const std::string &name) const {
+    return homography_ && name == "pose" ? pose_->port() : nullptr;
+  }
+
+  // Test only: the homography each frame got, the last `capacity` frames.
+  enum class HSource : uint8_t { None, Pose, Ring };
+  struct Applied {
+    int64_t hostNs = 0;
+    HSource source = HSource::None;
+    std::optional<Motion::PoseSample> pose;
+    Motion::Homography h{};
+  };
+  void trace(size_t capacity) {
+    std::scoped_lock lk(traceMtx_);
+    traceCapacity_ = capacity;
+    applied_.clear();
+  }
+  std::vector<Applied> takeTrace() {
+    std::scoped_lock lk(traceMtx_);
+    std::vector<Applied> out(applied_.begin(), applied_.end());
+    applied_.clear();
+    return out;
+  }
+
 protected:
   bool render(const NoParams &, const OwnedFrame &in,
               BrickOutput &out) override {
@@ -59,8 +93,7 @@ protected:
       if (in.mat.size() != map1_.size())
         return false;
       cv::remap(in.mat, buf_, map1_, map2_, cv::INTER_LINEAR);
-    } else if (ParamRing::Params h;
-               ring_.lookup(static_cast<int64_t>(in.deviceTimestamp), h)) {
+    } else if (Motion::Homography h; homographyOf(static_cast<int64_t>(in.deviceTimestamp), h)) {
       const cv::Mat H(3, 3, CV_64F, h.data());
       if (transparentBorder_) {
         // Match Vision.wrapPerspective: pixels the warp skips remain zero.
@@ -80,11 +113,45 @@ protected:
   }
 
 private:
+  // Linked: H of the mirror pose at `hostNs`, none without a pose or a
+  // steering map. Unlinked: the pushed sample nearest `hostNs`.
+  bool homographyOf(int64_t hostNs, Motion::Homography &h) {
+    Applied a{hostNs};
+    if (const auto view = pose_->view()) {
+      a.pose = view->at(hostNs);
+      if (a.pose && a.pose->steering) {
+        h = a.pose->steering->homography(a.pose->volts);
+        if (std::all_of(h.begin(), h.end(), [](double v) { return std::isfinite(v); }))
+          a.source = HSource::Pose;
+      }
+    } else if (ring_.lookup(hostNs, h)) {
+      a.source = HSource::Ring;
+    }
+    const bool found = a.source != HSource::None;
+    if (found)
+      a.h = h;
+    record(std::move(a));
+    return found;
+  }
+
+  void record(Applied a) {
+    std::scoped_lock lk(traceMtx_);
+    if (!traceCapacity_)
+      return;
+    if (applied_.size() == traceCapacity_)
+      applied_.pop_front();
+    applied_.push_back(std::move(a));
+  }
+
   const bool homography_;
   const bool transparentBorder_ = false;
   cv::Mat map1_, map2_; // built at attach, read-only after
   ParamRing ring_;      // homography history: JS writer, brick-thread reader
+  const Motion::PoseInbox::Ptr pose_ = Motion::PoseInbox::create("");
   std::atomic<double> stallMs_{0};
+  std::mutex traceMtx_;
+  size_t traceCapacity_ = 0;
+  std::deque<Applied> applied_;
 };
 
 } // namespace Arv

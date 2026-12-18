@@ -21,8 +21,14 @@ declare module "core/Motion" {
     x: number[];
     y: number[];
   }
-  /** Angle (rad) to differential volts of one eye; "identity" or null treats angles as volts. */
-  export type EyeModel = { a2v: Cubic2; v2a: Cubic2; drift?: Vec2 } | "identity" | null;
+  /** Angle (rad) to the fovea-to-wide homography: one row per element of the 3×3 (row-major), each the 6 terms x² xy y² x y 1. */
+  export type HomographyMap = number[][];
+  /**
+   * Angle (rad) to differential volts of one eye; "identity" or null treats
+   * angles as volts. With `a2h`, a linked pose port also gets the eye's
+   * volts → homography chain (`v2a` plus `drift`, then `a2h`).
+   */
+  export type EyeModel = { a2v: Cubic2; v2a: Cubic2; drift?: Vec2; a2h?: HomographyMap } | "identity" | null;
   export interface Geometry {
     baselineMm?: number;
     shiftRad?: number;
@@ -135,6 +141,11 @@ declare module "core/Motion" {
     occurrence: number;
     slot: number | null;
     program: number | null;
+  }
+
+  /** The payload of a "motion-pose" port, native only: read access to one eye's intended mirror pose at any host time. */
+  export interface PoseView {
+    readonly __poseView: never;
   }
 
   /** One period of a scan as the planner draws it; times from the period start. */
@@ -485,6 +496,14 @@ declare module "core/Motion" {
      * exposure. Unlinks like linkTrack; either side may close first.
      */
     linkExposures(camera: CameraName, sink: string | InPort<ExposureEvent>): () => void;
+    /**
+     * Lets a native brick (the pipe ID of a homography undistort brick, or an
+     * IN port of tag "motion-pose") read the intended mirror pose of `eye` at
+     * each frame's own time, with the calibration's steering of that eye, on
+     * the brick's thread with no JS per frame. Unlinks like linkTrack; either
+     * side may close first, and the brick then passes frames through.
+     */
+    linkPose(eye: "L" | "R", sink: string | InPort<PoseView>): () => void;
     onExposure(cb: ((record: ExposureRecord) => void) | null): void;
     onFault(cb: ((fault: MotionFault) => void) | null): void;
     /** Commanded pose at a host time, from the sent path, and the intended mirror pose; null before the clock is known. */
@@ -521,4 +540,6 @@ declare module "core/Motion" {
       | { direction: Vec2 }
     ),
   ): TestSource & { readonly setpoint_out: OutPort<SetpointSample> };
+  /** Test only: the native volts → homography chain of an eye model with `a2h`, 3×3 row-major; null without one. */
+  export function __steeringHomography(eyeModel: EyeModel, volts: Vec2): number[] | null;
 }

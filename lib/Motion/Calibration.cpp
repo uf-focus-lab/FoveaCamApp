@@ -19,18 +19,7 @@ int16_t rangeD(double bias_volts, double limit_volts) {
   return d > 32767 ? 32767 : int16_t(d);
 }
 
-static double expand(const float c[10], double x, double y) {
-  const double terms[10] = {x * x * x, x * x * y, x * y * y, y * y * y, x * x,
-                            x * y,     y * y,     x,         y,         1};
-  double sum = 0;
-  for (int i = 0; i < 10; i++)
-    sum += double(c[i]) * terms[i];
-  return sum;
-}
-
-Vec2 Cubic2::operator()(Vec2 p) const {
-  return {expand(x, p.x, p.y), expand(y, p.x, p.y)};
-}
+Vec2 Cubic2::operator()(Vec2 p) const { return {cubic(x, p), cubic(y, p)}; }
 
 Vec2 EyeModel::volts(Vec2 angle) const {
   return raw ? angle : a2v(angle - drift);

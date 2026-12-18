@@ -2656,6 +2656,24 @@ void Stream::setReadout(const PerCamera &readoutUs) {
   post([readoutUs](Planner &p) { p.setReadout(readoutUs); });
 }
 
+Stream::LinkPtr Stream::adopt(const std::function<LinkPtr()> &connect) {
+  std::scoped_lock lk(linksMtx_);
+  {
+    std::scoped_lock ck(inlet_->mtx);
+    if (!inlet_->stream)
+      throw std::runtime_error("motion is closed");
+  }
+  std::erase_if(links_, [](const LinkPtr &l) {
+    if (l->stats().open)
+      return false;
+    l->release();
+    return true;
+  });
+  LinkPtr link = connect();
+  links_.push_back(link);
+  return link;
+}
+
 template <class P>
 Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
                              const std::string &port,
@@ -2672,21 +2690,7 @@ Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
     if (inlet->stream && item)
       deliver(*inlet->stream, item);
   });
-  std::scoped_lock lk(linksMtx_);
-  {
-    std::scoped_lock ck(inlet_->mtx);
-    if (!inlet_->stream)
-      throw std::runtime_error("motion is closed");
-  }
-  std::erase_if(links_, [](const LinkPtr &l) {
-    if (l->stats().open)
-      return false;
-    l->release();
-    return true;
-  });
-  LinkPtr link = source.connect(*in, {});
-  links_.push_back(link);
-  return link;
+  return adopt([&] { return source.connect(*in, {}); });
 }
 
 Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) {
@@ -2744,21 +2748,77 @@ Stream::LinkPtr Stream::linkExposures(uint8_t camera, const PortPipe::InPort &si
   const auto &queue = exposureOut_[c];
   auto out = PortPipe::makeOutPort<ExposureEvent::Ptr>(
       "motion", std::string("exposures/") + "CLR"[c], EXPOSURE_TAG, queue, queue.get());
-  std::scoped_lock lk(linksMtx_);
-  {
-    std::scoped_lock ck(inlet_->mtx);
-    if (!inlet_->stream)
-      throw std::runtime_error("motion is closed");
+  return adopt([&] { return out->connect(sink, {PortPipe::LinkOptions::Type::Fifo, 64}); });
+}
+
+namespace {
+
+// A pose view handed to a brick once; releasing the link closes the view.
+// Open while the brick still holds the view.
+class PoseLink : public PortPipe::Link {
+public:
+  PoseLink(PoseView::Ptr view, std::string from, std::string to, std::string portName)
+      : view_(std::move(view)) {
+    fromId = std::move(from);
+    toId = std::move(to);
+    port = std::move(portName);
+    tag = POSE_TAG;
+    type = PortPipe::LinkOptions::Type::Latest;
+    PortPipe::registerLink(this);
   }
-  std::erase_if(links_, [](const LinkPtr &l) {
-    if (l->stats().open)
-      return false;
-    l->release();
-    return true;
+  ~PoseLink() override { release(); }
+
+  PortPipe::LinkStats stats() const override {
+    PortPipe::LinkStats s;
+    s.open = !released_.load(std::memory_order_acquire) && view_.use_count() > 1;
+    s.written = s.delivered = view_->served();
+    return s;
+  }
+
+  void release() override {
+    if (released_.exchange(true, std::memory_order_acq_rel))
+      return;
+    PortPipe::unregisterLink(this);
+    view_->close();
+  }
+
+private:
+  const PoseView::Ptr view_;
+  std::atomic<bool> released_{false};
+};
+
+} // namespace
+
+Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
+  if (eye != LEFT && eye != RIGHT)
+    throw std::invalid_argument("motion pose: one eye, L or R");
+  if (sink.tag != POSE_TAG)
+    throw std::invalid_argument(std::string("motion pose feeds a \"") + POSE_TAG + "\" port, not \"" +
+                                sink.tag + "\" (" + sink.nodeId + ":" + sink.name + ")");
+  if (sink.payload != std::type_index(typeid(PoseView::Ptr)))
+    throw std::invalid_argument("motion pose: payload type mismatch with " + sink.nodeId + ":" +
+                                sink.name);
+  const int e = eye == LEFT ? 0 : 1;
+  auto inlet = inlet_;
+  auto view = std::make_shared<PoseView>([inlet, e](int64_t hostNs) -> std::optional<PoseSample> {
+    std::scoped_lock lk(inlet->mtx);
+    const Stream *s = inlet->stream;
+    if (!s)
+      return std::nullopt;
+    const auto pose = s->poseAt(hostNs);
+    if (!pose || !pose->eyes[e].mirrorValid)
+      return std::nullopt;
+    PoseSample out;
+    out.controllerUs = pose->controllerUs;
+    out.volts = dToVolts(pose->eyes[e].mirror);
+    std::scoped_lock ck(s->configMtx_);
+    out.steering = s->calibration_.steering[e];
+    return out;
   });
-  LinkPtr link = out->connect(sink, {PortPipe::LinkOptions::Type::Fifo, 64});
-  links_.push_back(link);
-  return link;
+  return adopt([&]() -> LinkPtr {
+    (*std::static_pointer_cast<std::function<void(const PoseView::Ptr &)>>(sink.sink))(view);
+    return std::make_shared<PoseLink>(view, "motion", sink.nodeId, std::string("pose/") + "LR"[e]);
+  });
 }
 
 namespace {

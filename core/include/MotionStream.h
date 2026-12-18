@@ -24,6 +24,7 @@
 #include "ControllerLink.h"
 #include "MotionClock.h"
 #include "MotionPorts.h"
+#include "MotionPose.h"
 #include "ThreadMeter.h"
 
 namespace PortPipe {
@@ -122,6 +123,8 @@ struct CalibrationInput {
   // How far an ideal plant's mirror trails its command; 0 with a mirror
   // model, which carries its own lag.
   uint32_t lagUs = 0;
+  // Per eye, volts to the fovea-to-wide homography; null without one.
+  std::shared_ptr<const SteeringMap> steering[2];
   std::string id;
   uint64_t generation = 0;
 };
@@ -336,6 +339,9 @@ public:
   // A brick's IN port (EXPOSURE_TAG) receiving an event for every exposure
   // of `camera` that fired, on its link thread.
   LinkPtr linkExposures(uint8_t camera, const PortPipe::InPort &sink);
+  // A brick's IN port (POSE_TAG) reading the intended mirror pose of `eye`
+  // (LEFT or RIGHT) at any host time, with the steering map in force.
+  LinkPtr linkPose(uint8_t eye, const PortPipe::InPort &sink);
   // Halts, stops the thread and leaves both lanes at rest. Idempotent.
   void close();
 
@@ -368,6 +374,8 @@ private:
   void post(std::function<void(Planner &)> command, Source source = Source::Call);
   uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source);
   void submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source);
+  // Keeps the link `connect` makes while the stream is open; drops closed ones.
+  LinkPtr adopt(const std::function<LinkPtr()> &connect);
   template <class P>
   LinkPtr link(const PortPipe::OutPort &source, const char *tag, const std::string &port,
                std::function<void(Stream &, const P &)> deliver);
