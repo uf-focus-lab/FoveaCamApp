@@ -14,7 +14,7 @@ import {
   pidOverrideState,
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d, Point3d, Size } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
 export type TrackerRecord = { img_pts: Point2d[]; obj_pts: Point3d[] };
@@ -84,9 +84,9 @@ export const calibrateExtrinsic = defineContract({
      *  tracker holds no target (intrinsics are guaranteed loaded while the
      *  session runs — activation fails closed without them). */
     center_angle: null as Point2d | null,
-    /** LIVE mirror pose during CAL (the PosView record head) — fed at a fixed
-     *  throttle from the controller's applied pose, so the head tracks servo
-     *  motion + drags in realtime. Null = no controller bound. */
+    /** LIVE modelled mirror pose (the PosView record head) — fed at a fixed
+     *  throttle from the motion node, so the head tracks servo motion + drags
+     *  in realtime. Null = no controller bound. */
     mirror: null as { left: Pos; right: Pos } | null,
     /** FIN fit-quality stats — null until a finalize ran. */
     fin: null as FinStats | null,

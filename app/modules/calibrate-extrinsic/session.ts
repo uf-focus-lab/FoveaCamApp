@@ -11,8 +11,15 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
-import { loadIntrinsic, fitExtrinsicRegression, tripleConfigPath } from "@orchestrator/calibration";
-import { controllerNode, startPacer, type PositionInput } from "@orchestrator/controller-node";
+import {
+  fitExtrinsicRegression,
+  loadIntrinsic,
+  rawMotionCalibration,
+  tripleConfigPath,
+} from "@orchestrator/calibration";
+import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
+import { report } from "@orchestrator/diagnostics";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
 import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
@@ -24,8 +31,7 @@ import {
   stopTriple,
 } from "@orchestrator/marker-calibration";
 import { read, write } from "@orchestrator/store-hub";
-import { activeController } from "@orchestrator/controller";
-import { mirrorHistory } from "@orchestrator/mirror-history";
+import { activeController, type Controller } from "@orchestrator/controller";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { registerNativeProbe } from "@orchestrator/native-probes";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
@@ -49,8 +55,9 @@ import {
   type CalibrationRecord,
 } from "@lib/calibration-records";
 import { type Undistort } from "core/Vision";
+import type { EyePose, Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/controller-codec";
+import type { Pos } from "@lib/eyes";
 import type { ExtrinsicConversions } from "@lib/coordinate-conversions";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
@@ -58,6 +65,10 @@ import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 type Role = "L" | "C" | "R";
 const ORIGIN: Pos = { x: 0, y: 0 };
 const SCRATCH_PATH = ["tmp", "calibrate-extrinsic"];
+
+/** Stores the saved fit in the controller's record store, next to the local
+ *  records, once the orchestrator offers the writer. */
+async function writeControllerRecords(_tripleHash: string): Promise<void> {}
 
 /** Persist one eye's finalized dataset as a content-hashed record bound to this
  *  camera + triple; identical datasets just gain the association (spec §persistence). */
@@ -120,8 +131,8 @@ export default function calibrateExtrinsicSession(
     });
     let trackers: Record<Role, MarkerTracker> | null = null;
     let servo: Servo | null = null;
-    let previewInput: PositionInput | null = null;
-    let previewStop: (() => void) | null = null;
+    let motion: MotionLease | null = null;
+    let calibratedFor: Controller | null = null;
     let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
     let records: ExtrinsicRecord[] = [];
     /** Both eyes fitted from exactly `records`; cleared when the records change. */
@@ -166,11 +177,36 @@ export default function calibrateExtrinsicSession(
       servo?.stop();
       servo = null;
     }
-    function stopPreview(): void {
-      previewStop?.();
-      previewStop = null;
-      void previewInput?.close(); // terminate the MCU stream + disable-iff-we-enabled
-      previewInput = null;
+
+    /** Raw volts: the fit does not exist yet. The rig's lag comes with the
+     *  controller, so a newly active controller re-applies it. */
+    function calibrate(): void {
+      const controller = activeController();
+      if (!motion || !leases || !controller || calibratedFor === controller) return;
+      calibratedFor = controller;
+      motion.setCalibration(
+        rawMotionCalibration(controller, { L: leases.L.camera.serial, R: leases.R.camera.serial }),
+      );
+      if (s.state.step === "PRV") follow(previewVolt);
+    }
+
+    function follow(target: { l: Pos; r: Pos }): void {
+      if (!motion || !motionNode().connected) return;
+      try {
+        motion.follow("both", { volts: [target.l, target.r] });
+      } catch (error) {
+        report("calibrate-extrinsic", `Mirror target refused: ${(error as Error)?.message ?? error}`, "warning");
+      }
+    }
+
+    function mirrorVolts(eye: EyePose | null | undefined): Pos | null {
+      return eye?.mirror?.volts ?? eye?.volts ?? null;
+    }
+
+    function mirrorPose(pose: Pose | null): { left: Pos; right: Pos } | null {
+      const left = mirrorVolts(pose?.left);
+      const right = mirrorVolts(pose?.right);
+      return left && right ? { left, right } : null;
     }
 
     /** Switch actuation to match the wizard step (spec §wizard). Called at
@@ -178,10 +214,10 @@ export default function calibrateExtrinsicSession(
      *  `step` call it directly since `s.setState` doesn't fire `watch` server-side. */
     function enterStep(step: "CAL" | "FIN" | "PRV"): void {
       stopServo();
-      stopPreview();
-      if (!trackers) return;
+      if (!trackers || !motion) return;
       if (step === "CAL") {
         servo = startServo(trackers.L, trackers.R, {
+          motion,
           owner: "calibrate-extrinsic",
           kp: s.state.servoGain,
         });
@@ -190,13 +226,9 @@ export default function calibrateExtrinsicSession(
         s.setState("pidOverrideL", { engaged: false, value: null });
         s.setState("pidOverrideR", { engaged: false, value: null });
       } else if (step === "PRV") {
-        // Push the drag-computed `previewVolt` to the controller node (spec §wizard).
-        previewInput = controllerNode().openPosition("calibrate-extrinsic-preview", {
-          initial: { left: previewVolt.l, right: previewVolt.r },
-        });
-        previewStop = startPacer(1, () => {
-          previewInput!.update({ left: previewVolt.l, right: previewVolt.r });
-        });
+        follow(previewVolt); // the drag-computed preview pose (spec §wizard)
+      } else {
+        motion.halt();
       }
     }
 
@@ -244,8 +276,8 @@ export default function calibrateExtrinsicSession(
         { id: "lease", label: "Leasing cameras" },
         { id: "intrinsic", label: "Loading center intrinsics" },
         { id: "records", label: "Loading records" },
+        { id: "actuation", label: "Leasing mirrors" },
         { id: "trackers", label: "Starting trackers" },
-        { id: "actuation", label: "Starting actuation" },
       ]);
       monitor.start("lease");
       const matched = await retryUntil(matchTriple, { signal: scope.signal });
@@ -319,15 +351,26 @@ export default function calibrateExtrinsicSession(
         }),
       );
 
-      // LIVE mirror pose telemetry: the PosView record head tracks the applied
-      // pose (kept live by applyStreamedPos on v2 / the awaited actuate on v1)
-      // at a fixed throttle; deduped so an idle mirror publishes nothing.
-      // Doubles as the detection-freshness ticker.
+      monitor.start("actuation");
+      motion = motionNode().acquire("calibrate-extrinsic");
+      scope.defer(async () => {
+        const held = motion;
+        motion = null;
+        calibratedFor = null;
+        await held?.release();
+      });
+      calibrate();
+      monitor.done("actuation");
+
+      // LIVE mirror pose telemetry: the PosView record head tracks the modelled
+      // mirror pose at a fixed throttle; deduped so an idle mirror publishes
+      // nothing. Doubles as the detection-freshness ticker and applies the raw
+      // calibration for a newly active controller.
       {
         let lastSent = "";
         const ticker = setInterval(() => {
-          const c = activeController();
-          const mirror = c?.connected ? c.pos : null;
+          calibrate();
+          const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
           const key = mirror
             ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
             : "";
@@ -383,16 +426,11 @@ export default function calibrateExtrinsicSession(
       );
       scope.defer(() => s.setState("configPath", []));
       scope.defer(() => taps.dispose());
-      // Drains FIRST: stop whichever actuation `enterStep` currently has active.
-      scope.defer(() => {
-        stopServo();
-        stopPreview();
-      });
+      // Stops the servo before the trackers and the motion lease go.
+      scope.defer(() => stopServo());
       monitor.done("trackers");
 
-      monitor.start("actuation");
       enterStep(s.state.step);
-      monitor.done("actuation");
 
       // --- capture (DEGRADED — no undistort) ---------------------------------
       const capCenterId = nodeId.convert(leases.C.camera.serial);
@@ -494,20 +532,15 @@ export default function calibrateExtrinsicSession(
           const otherTargets = [...C.otherTargets];
           const targetIds = { ...s.state.targetId };
           if (!targetL || !targetC || !targetR || !centerAbsolute) return;
-          // Pair the recorded image with the mirror pose AT THE DETECTION
-          // FRAME's time, not "whatever the stream reached by now" (worse at
-          // high stream rates). The controller-node's JS path records every
-          // applied pose into the mirror-history ring with host-steady stamps;
-          // each eye's frame carries the trusted owner-applied timestamp in the
-          // same domain when clock-calibrated. A sample farther than 1 s
-          // (uncalibrated camera clock, empty ring) falls back to the live pose.
-          const livePos = activeController()?.pos;
-          if (!livePos) return;
+          // Pair the recorded image with the modelled mirror pose AT THE
+          // DETECTION FRAME's time (its trusted host timestamp), falling back
+          // to the pose now when the frame has no timestamp or the motion
+          // thread has no pose for it.
+          const live = mirrorPose(motionNode().poseAt(hostNowNs()));
+          if (!live) return;
           const alignedVolt = (frameTs: bigint | null, side: "left" | "right"): Pos => {
-            if (frameTs === null) return livePos[side];
-            const at = mirrorHistory.mirrorAt(frameTs);
-            if (!at || at.ageNs > 1_000_000_000n) return livePos[side];
-            return at[side];
+            const at = frameTs === null ? null : mirrorPose(motionNode().poseAt(frameTs));
+            return (at ?? live)[side];
           };
           const voltageL = alignedVolt(L.frame?.deviceTimestamp ?? null, "left");
           const voltageR = alignedVolt(R.frame?.deviceTimestamp ?? null, "right");
@@ -587,6 +620,7 @@ export default function calibrateExtrinsicSession(
           const l = fit.L.A2V.predict(angle);
           const r = fit.R.A2V.predict(angle);
           previewVolt = { l, r };
+          if (s.state.step === "PRV") follow(previewVolt);
           // Round-trip each volt back through V2A → angle → pixel for the overlay.
           const cursor_l = undistort.position([fit.L.V2A.predict(l)], true)[0];
           const cursor_r = undistort.position([fit.R.V2A.predict(r)], true)[0];
@@ -602,6 +636,7 @@ export default function calibrateExtrinsicSession(
           const [, tripleHash] = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
           await saveExtrinsicRecord("L", held.L.camera, createDataSet(saving.records, "L"), tripleHash);
           await saveExtrinsicRecord("R", held.R.camera, createDataSet(saving.records, "R"), tripleHash);
+          await writeControllerRecords(tripleHash);
           if (fit === saving) s.telemetry({ saved: true });
         },
         // Capture — forward to the shared helper.

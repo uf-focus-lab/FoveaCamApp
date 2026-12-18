@@ -109,10 +109,12 @@ const canRecord = computed(
     telemetry.detection.R && telemetry.detectionFresh.R,
 );
 
-// The PosView record head follows the LIVE applied mirror pose
-// (session `mirror` telemetry, fed at a fixed throttle) — falls back to the
-// controller session's last-published pose when the CAL feed isn't running.
-const livePos = computed(() => telemetry.mirror ?? ctrl.telemetry.pos);
+// The PosView record head follows the LIVE modelled mirror pose (session
+// `mirror` telemetry, fed at a fixed throttle); origin while none is known.
+const ORIGIN = { x: 0, y: 0 };
+const livePos = computed(() => telemetry.mirror ?? { left: ORIGIN, right: ORIGIN });
+/** Differential drive range of one mirror axis (V). */
+const MIRROR_RANGE_V = 170;
 
 const hover_record = ref<number | null>(null);
 
@@ -172,7 +174,7 @@ function bbox(points: Point2d[]): string {
         <PosView
           v-if="ctrl.telemetry.connected"
           :pos="livePos.left"
-          :lim="ctrl.telemetry.dv"
+          :lim="MIRROR_RANGE_V"
           :color="THEME.L"
           style="width: 100%"
           :font-size="12"
@@ -251,7 +253,7 @@ function bbox(points: Point2d[]): string {
         <PosView
           v-if="ctrl.telemetry.connected"
           :pos="livePos.right"
-          :lim="ctrl.telemetry.dv"
+          :lim="MIRROR_RANGE_V"
           :color="THEME.R"
           style="width: 100%"
           :font-size="12"
@@ -379,7 +381,7 @@ function bbox(points: Point2d[]): string {
   <div v-else-if="state.step === 'PRV'" class="cameras">
     <div class="view">
       <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L" />
-      <PosView :pos="telemetry.preview.pos.L" :lim="ctrl.telemetry.dv" :color="THEME.L" style="width: 100%" />
+      <PosView :pos="telemetry.preview.pos.L" :lim="MIRROR_RANGE_V" :color="THEME.L" style="width: 100%" />
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C" @mouse="onPrvCursor">
@@ -401,7 +403,7 @@ function bbox(points: Point2d[]): string {
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R" />
-      <PosView :pos="telemetry.preview.pos.R" :lim="ctrl.telemetry.dv" :color="THEME.R" style="width: 100%" />
+      <PosView :pos="telemetry.preview.pos.R" :lim="MIRROR_RANGE_V" :color="THEME.R" style="width: 100%" />
     </div>
     <NavBack @back="session.call('setStep', { step: 'FIN' })">
       <span>Back to Summarize</span>

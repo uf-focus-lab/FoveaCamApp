@@ -12,7 +12,7 @@ The app is a three-step wizard: **CAL** (collect poses), **FIN** (review and fit
 
 The CAL screen shows all three camera previews side by side (**L**, **C**, **R**), each with green marker-detection dots overlaid. While the center marker is locked, the wide (**C**) preview draws a crosshair through it with the marker's wide-camera **angle readout** in degrees (computed through the undistort mapping). Below each preview a marker input reads **✓ Marker ID to Track:** (or **✗** when that camera currently sees nothing) with the marker ID to lock onto. When using TeleCanvas, the app projects the target markers and crosshair to the display.
 
-While CAL is active, a continuous visual servo keeps both mirrors pointed at their tracked markers, so the previews stay locked on as you move the target. Under each of the Left and Right previews is a position pad (**PosView**) showing that mirror's current drive voltage, with a trail of the voltages you have already recorded.
+While CAL is active, a continuous visual servo keeps both mirrors pointed at their tracked markers, so the previews stay locked on as you move the target. Under each of the Left and Right previews is a position pad (**PosView**) showing that mirror's current voltage, with a trail of the voltages you have already recorded.
 
 1. Confirm each camera has locked its marker — the input shows **✓** and dots sit on the marker.
 2. If you need to nudge a mirror off the servo's choice, drag on that eye's position pad to pin the mirror at the dragged pose; release to hand control back to the servo.

@@ -6,18 +6,25 @@ Code carries tight one-line pointers here.
 
 ## Wizard state machine {#wizard}
 
-Three steps, `state.step` switching the actuation mode (`enterStep`, called at activation
-and on every `step` change — `s.setState` does NOT fire `watch` for server-initiated
-changes, so command handlers that change `step` also call it directly):
+The session holds one motion lease on both mirrors from activation to idle, in raw volts
+(`rawMotionCalibration`: identity eye models with the rig's lag, re-applied when another
+controller becomes active) — the steering fit does not exist yet. Three steps,
+`state.step` switching the actuation mode (`enterStep`, called at activation and on every
+`step` change — `s.setState` does NOT fire `watch` for server-initiated changes, so command
+handlers that change `step` also call it directly):
 
-- **CAL** (capture): `startServo` — tracker-driven visual servo with manual override via
-  drag. A fresh servo's per-eye override slots start released, mirrored into contract
-  state so a stale engaged echo can't survive a step round-trip.
-- **FIN** (review/regression-fit): no actuation (static review). `finalize` fits both
+- **CAL** (capture): `startServo` on the lease — tracker-driven visual servo following
+  volts, with manual override via drag. A fresh servo's per-eye override slots start
+  released, mirrored into contract state so a stale engaged echo can't survive a step
+  round-trip.
+- **FIN** (review/regression-fit): the lease halts (static review). `finalize` fits both
   eyes' regressions (`fitExtrinsicRegression` over `createDataSet`).
-- **PRV** (interactive test): a paced position input pushes the drag-computed
-  `previewVolt` to the controller node — testing the just-fitted regressions (no volt
-  mirroring). `setStep("PRV")` is gated on both regressions being fitted.
+- **PRV** (interactive test): each `setPreviewTarget` is one follow of the drag-computed
+  `previewVolt` — testing the just-fitted regressions. `setStep("PRV")` is gated on both
+  regressions being fitted.
+
+`telemetry.mirror` is the modelled mirror pose (`poseAt(now)`), published every 100 ms
+when it changed.
 
 This tool deliberately does NOT use `leaseCalibratedTriple()` — that requires EXISTING
 extrinsic data, which is exactly what this tool produces. It uses role-matched cameras
@@ -26,7 +33,8 @@ extrinsic data, which is exactly what this tool produces. It uses role-matched c
 ## Capture measurements {#capture-measurements}
 
 Each CAL capture records, per record: the L/R foveae's marker img/obj points + mirror
-voltage, and the center camera's marker + observed wide angle. Plus the measured-
+voltage (the modelled mirror pose at that eye's frame timestamp, `poseAt(frameTs)`; the pose
+now when the frame has no timestamp or the motion thread has no pose for it), and the center camera's marker + observed wide angle. Plus the measured-
 magnification inputs off the center record:
 
 - **`side_pts`** (preferred): the WIDE camera's raw view of the SIDE markers
@@ -51,7 +59,8 @@ CAL records live in a scratch doc (`tmp/calibrate-extrinsic`) during the wizard.
 persists each eye's finalized dataset as a calibration-records-v2 RECORD (content-hash id
 over the solve payload) bound to this camera + triple; an identical dataset (same id)
 already on disk just gains the association (idempotent). `loadExtrinsic` resolves the
-latest record bound to the camera.
+latest record bound to the camera. The saved fit also goes to the controller's record store
+(`writeControllerRecords`, pending the orchestrator's writer).
 
 ## Capture & recording {#capture}
 
@@ -66,5 +75,6 @@ the shared raw pipes; `busy()` refuses a mid-recording/mid-capture drain.
 Resource-scoped (FIFO/LIFO defers). Two-stage acquire (`matchTriple` then center-intrinsic
 load) releases IMMEDIATELY on either failure — the lease only becomes scope-owned once both
 succeed. A match failure freezes the progress monitor at "Leasing cameras", a missing center
-intrinsic at "Loading center intrinsics". The servo/preview toggle per step drains FIRST;
-an in-flight recording finalizes before the leases release (LIFO); the lease releases LAST.
+intrinsic at "Loading center intrinsics". The servo stops before the
+trackers, the pose ticker stops before the motion lease releases; an in-flight recording
+finalizes before the camera leases release (LIFO); the camera lease releases LAST.
