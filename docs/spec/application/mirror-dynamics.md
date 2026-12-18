@@ -58,9 +58,10 @@ The view carries the evidence: every candidate for several spots, the
 brightest pixel when dim, and the touched frame edge. Only a rejection fails
 the step; a valid spot outside the ring is still converging.
 The ring radius is 5 % of the shorter image side under auto alignment and
-30 % by hand. In auto alignment the wide camera finds the flashing LED. The
-session steps the mirrors along the wide ray in steps of disparity until each
-fovea sees the LED, then refines each mirror from its own image. Auto alignment needs the wide
+30 % by hand. In auto alignment the wide camera finds the flashing LED. A
+fovea that sees the LED at neutral stays there; the session steps the other
+mirrors along the wide ray in steps of disparity until each fovea sees the
+LED, then refines each mirror from its own image. Auto alignment needs the wide
 camera's intrinsic calibration and the L/R extrinsic calibration (steering
 maps and fovea homographies); without them Start fails and says so. Without auto
 alignment the mirrors stay at neutral and the operator moves the LED.

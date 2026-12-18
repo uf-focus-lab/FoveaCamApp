@@ -54,19 +54,22 @@ export async function steer(lease: Pick<MotionLease, "follow" | "poseAt">, to: V
   }
 }
 
-/** Steers each selected mirror onto the LED the wide view found: a search
- *  along the wide ray in steps of disparity until each fovea sees it, then
- *  refinement from each fovea's own image until it sits inside the ring. */
+/** Steers each selected mirror onto the LED the wide view found: a fovea
+ *  that already sees it at neutral stays there, the others search along the
+ *  wide ray in steps of disparity until they see it, then each mirror is
+ *  refined from its own image until the spot sits inside the ring. */
 export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, baselineMm: number,
                                  sample: (pose: VoltagePair) => Promise<Views>) {
   const eyes = measurementEyes(settings.eye);
   const locked = new Set<LiveEye>();
   let target = NEUTRAL;
-  for (let i = 0; i <= 10 && locked.size < eyes.length; i++) {
-    const range = i === 0 ? null : baselineMm / (2 * Math.tan(0.01 * i));
-    const candidate = rig.aimPose(wide, range);
-    target = { ...target };
-    for (const eye of eyes) if (!locked.has(eye)) target[side[eye]] = candidate[side[eye]];
+  for (let i = -1; i <= 10 && locked.size < eyes.length; i++) {
+    if (i >= 0) {
+      const range = i === 0 ? null : baselineMm / (2 * Math.tan(0.01 * i));
+      const candidate = rig.aimPose(wide, range);
+      target = { ...target };
+      for (const eye of eyes) if (!locked.has(eye)) target[side[eye]] = candidate[side[eye]];
+    }
     const views = await sample(target);
     for (const eye of eyes) if (views[eye]?.spot && !views[eye]!.rejection) locked.add(eye);
   }
