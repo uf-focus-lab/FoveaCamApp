@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -12,20 +13,17 @@
 #include <vector>
 
 #include <Buffer/Buffer.h>
-#include <type_name.h> // type_name<Payload>() in FixedSizePacket::inflate
 
 namespace Protocol {
 
-// Methods occupy the header's upper nibble. GET/SET are requests; ACK/REJ/FIN
-// are responses. FIN completes a CMD_CAPTURE after its ACK; every other
-// request resolves on ACK alone. SYN is a push from the MCU.
+// Methods occupy the header's upper nibble. GET/SET are requests; ACK/REJ are
+// responses. SYN is a push from the MCU.
 #define FOVEA_PROTOCOL_METHODS(X)                                              \
   X(NOP, 0x00)                                                                 \
   X(GET, 0x10)                                                                 \
   X(SET, 0x20)                                                                 \
   X(ACK, 0x30)                                                                 \
   X(REJ, 0x40)                                                                 \
-  X(FIN, 0x50)                                                                 \
   X(SYN, 0xF0)
 
 typedef enum Method : uint8_t {
@@ -37,18 +35,18 @@ typedef enum Method : uint8_t {
 // Properties occupy the header's lower nibble.
 #define FOVEA_PROTOCOL_PROPERTIES(X)                                           \
   X(NONE, 0x00)                                                                \
-  X(SYS_INFO, 0x01)                                                            \
-  X(SYS_VERSION, 0x02)                                                         \
-  X(SYS_RESET, 0x03)                                                           \
-  X(SYS_ENABLE, 0x04)                                                          \
-  X(CFG_LOG, 0x05)                                                             \
-  X(CFG_LPF, 0x06)                                                             \
-  X(CFG_BIAS, 0x07)                                                            \
-  X(CMD_POSE, 0x08)                                                            \
-  X(CMD_CAPTURE, 0x09)                                                         \
-  X(SYS_STATE, 0x0A)                                                           \
-  X(SYS_TIMESTAMP, 0x0C)                                                       \
-  X(CMD_TRAJECTORY, 0x0E)                                                      \
+  X(VERSION, 0x01)                                                             \
+  X(STATE, 0x02)                                                               \
+  X(ENABLE, 0x03)                                                              \
+  X(BIAS, 0x04)                                                                \
+  X(LOG_LEVEL, 0x05)                                                           \
+  X(SEGMENTS, 0x06)                                                            \
+  X(TRIGGERS, 0x07)                                                            \
+  X(HALT, 0x08)                                                                \
+  X(EXPOSURE, 0x09)                                                            \
+  X(FAULT, 0x0A)                                                               \
+  X(STORE, 0x0B)                                                               \
+  X(BIND, 0x0C)                                                                \
   X(LOG, 0x0F)
 
 typedef enum Property : uint8_t {
@@ -89,8 +87,8 @@ template <typename Int> inline constexpr uint8_t u8(Int v, unsigned shift) {
 #define END_PACKED
 #endif
 
-// Sequence 0 marks a silent request: the MCU acts but sends no ACK, FIN or
-// REJ. SYN pushes ignore it.
+// Sequence 0 marks a silent request: the MCU acts but sends no ACK or REJ.
+// SYN pushes ignore it.
 typedef uint16_t Sequence;
 
 PACKED(Header) {
@@ -101,23 +99,31 @@ PACKED(Header) {
 END_PACKED
 static_assert(sizeof(Header) == 4, "Protocol::Header size incorrect");
 
-// First payload byte of every REJ; the reason text follows.
-enum class RejectCode : uint8_t {
-  Malformed, // wrong length, checksum or field encoding
-  Unknown,   // unknown property, operation or id
-  Disabled,  // needs the drivers enabled
-  Busy,      // a resource is in use; retry later
-  Owned,     // another owner (pose, scan, visit run) holds the resource
-  Range,     // a value outside the limits or the voltage envelope
-  Late,      // a deadline already passed
-  Full,      // no capacity left
-  Timeout,   // the cameras never completed an exposure
-  Stale,     // refers to state that is no longer current
-  Closed,    // the visit run no longer accepts commands
+// First payload byte of every REJ (the reason text follows) and the outcome
+// field of EXPOSURE.
+enum class Status : uint8_t {
+  Ok,           // completed
+  Malformed,    // wrong length, checksum or field encoding
+  Unknown,      // unknown property, operation, record or role
+  Disabled,     // needs the drivers enabled, or cancelled by a disarm
+  Busy,         // needs the drivers disabled, or a resource is in use
+  Range,        // a value outside the limits of the active profile
+  Late,         // a deadline is too close or already passed
+  Full,         // no capacity left
+  Timeout,      // a strobe never completed
+  Stale,        // names a revision or index that is no longer current
+  Slew,         // a control-polygon leg exceeds the slew cap
+  Acceleration, // a segment exceeds the acceleration cap
+  Join,         // velocity step at the join with the previous segment
+  Gap,          // sequence or start time does not continue the queue
+  Cancelled,    // dropped by HALT, an underrun or a replacement
+  Throttled,    // rate-limited command repeated too soon
+  SafeMode,     // refused while the controller runs in safe mode
+  Storage,      // the record store failed or the record is invalid
+  Overlap,      // a trigger shares a camera with an overlapping trigger
 };
 
-void reject(const Sequence &seq, Property p, RejectCode code,
-            const char *reason);
+void reject(const Sequence &seq, Property p, Status code, const char *reason);
 
 /**
  * @brief Layout (size = n):
@@ -181,6 +187,22 @@ public:
     setData(buffer.data, buffer.size * sizeof(T));
   }
   /**
+   * @brief Set the payload to one packed struct.
+   */
+  template <typename T> void setPayload(const T &value) {
+    setData(&value, sizeof(T));
+  }
+  /**
+   * @brief Copy the payload into one packed struct.
+   *
+   * @return false unless the payload is exactly sizeof(T) bytes.
+   */
+  template <typename T> bool payload(T &out) const {
+    if (dataSize() != sizeof(T)) return false;
+    std::memcpy(&out, data(), sizeof(T));
+    return true;
+  }
+  /**
    * @brief Get pointer to payload data.
    * @return uint8_t*
    */
@@ -229,14 +251,11 @@ public:
     static inline RawPacket REJ(uint16_t seq) {
       return {Method::REJ, PROPERTY, seq};
     }
-    static inline RawPacket FIN(uint16_t seq) {
-      return {Method::FIN, PROPERTY, seq};
-    }
     static inline RawPacket SYN(uint16_t seq) {
       return {Method::SYN, PROPERTY, seq};
     }
   };
-  static inline void reject(const Sequence &seq, RejectCode code,
+  static inline void reject(const Sequence &seq, Status code,
                             const char *reason) {
     Protocol::reject(seq, P, code, reason);
   }
@@ -252,8 +271,7 @@ public:
   }
   static Payload inflate(const RawPacket &packet) {
     if (packet.dataSize() != sizeof(Payload))
-      CRASH(runtime_error,
-            "Protocol::inflate: Packet too short for " + type_name<Payload>());
+      CRASH(runtime_error, "Protocol::inflate: payload size mismatch");
     Payload payload;
     std::memcpy(&payload, packet.data(), sizeof(payload));
     return payload;
@@ -275,9 +293,7 @@ class StringPacket : public Protocol::Packet<P> {
 public:
   using Prototype = StringPacket<P>;
   using Inflated = const std::string;
-  static constexpr bool validate(const Protocol::RawPacket &packet) {
-    return true;
-  }
+  static constexpr bool validate(const Protocol::RawPacket &) { return true; }
   static const Inflated inflate(Protocol::RawPacket &packet) {
     return {reinterpret_cast<const char *>(packet.data()), packet.dataSize()};
   }
@@ -285,6 +301,58 @@ public:
     packet.setData(reinterpret_cast<const uint8_t *>(data.data()), data.size());
   }
   static void GET(const Sequence &seq);
+  static void SET(const Sequence &seq, Inflated);
+};
+
+// SET with no payload.
+template <Property P> class EmptyPacket : public Packet<P> {
+public:
+  using Prototype = EmptyPacket<P>;
+  static bool validate(const RawPacket &packet) {
+    return packet.dataSize() == 0;
+  }
+  static void SET(const Sequence &seq);
+};
+
+// A fixed header whose `count` field (1..MaxItems) gives the number of
+// fixed-size items that follow it.
+template <typename Head, typename Item, Property P, size_t MaxItems>
+class ArrayPacket : public Packet<P> {
+public:
+  using Prototype = ArrayPacket<Head, Item, P, MaxItems>;
+  static constexpr size_t MAX_ITEMS = MaxItems;
+  static constexpr size_t size(size_t count) {
+    return sizeof(Head) + count * sizeof(Item);
+  }
+  struct View {
+    Head head;
+    const uint8_t *items;
+    Item item(size_t i) const {
+      Item out;
+      std::memcpy(&out, items + i * sizeof(Item), sizeof(Item));
+      return out;
+    }
+  };
+  using Inflated = const View &;
+  static bool validate(const RawPacket &packet) {
+    if (packet.dataSize() < sizeof(Head)) return false;
+    Head head;
+    std::memcpy(&head, packet.data(), sizeof(Head));
+    return head.count >= 1 && head.count <= MaxItems &&
+           packet.dataSize() == size(head.count);
+  }
+  static View inflate(const RawPacket &packet) {
+    View view{};
+    std::memcpy(&view.head, packet.data(), sizeof(Head));
+    view.items = packet.data() + sizeof(Head);
+    return view;
+  }
+  static void deflate(const Head &head, const Item *items, RawPacket &packet) {
+    packet.resize(sizeof(Header) + size(head.count));
+    std::memcpy(packet.data(), &head, sizeof(Head));
+    std::memcpy(packet.data() + sizeof(Head), items,
+                head.count * sizeof(Item));
+  }
   static void SET(const Sequence &seq, Inflated);
 };
 

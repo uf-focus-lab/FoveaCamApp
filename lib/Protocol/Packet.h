@@ -7,15 +7,35 @@
 
 #include <cstddef>
 #include <cstring>
+#include <string>
 
 #include <COBS/TX.h>
 
+#include "Calibration.h"
 #include "Limits.h"
 #include "Protocol.h"
 
-// Wire layouts of protocol v3, shared by the firmware and the host.
+// Wire layouts of protocol v4, shared by the firmware and the host.
 // Spec: docs/spec/controller/serial-protocol.md
 namespace Packet {
+
+constexpr size_t MAX_PAYLOAD = COBS::MaxPacketSize - sizeof(Protocol::Header);
+static_assert(MAX_PAYLOAD == 250);
+
+// MCU clock, µs.
+typedef uint64_t Timestamp;
+typedef uint32_t Microseconds;
+
+enum Lane : uint8_t { LANE_L = 0, LANE_R = 1, LANES = 2 };
+constexpr uint8_t NO_LANE = 0xFF;
+
+// Bit i is Board::camera[i].
+typedef enum CameraMask : uint8_t {
+  CAM_NONE = 0,
+  CAM_C = 1,
+  CAM_L = 2,
+  CAM_R = 4,
+} CameraMask;
 
 namespace Log {
 
@@ -29,61 +49,106 @@ inline Protocol::RawPacket create(std::string message) {
 
 } // namespace Log
 
-namespace System {
+// ---- VERSION ----------------------------------------------------------------
 
-typedef Protocol::StringPacket<Protocol::Property::SYS_INFO> Info;
-
-FIXED_SIZE_PACKET(Version, SYS_VERSION) {
+FIXED_SIZE_PACKET(Version, VERSION) {
   uint8_t major;
   uint8_t minor;
   uint8_t patch;
 };
 END_PACKED
+static_assert(sizeof(Version) == 3);
 
-// REBOOT disarms, acknowledges and restarts the MCU. MEMS re-initialises the
-// DACs in place and re-commits the current target.
-FIXED_SIZE_PACKET(Reset, SYS_RESET) {
-  typedef enum Type : uint8_t { REBOOT = 0, MEMS = 1 } Type;
-  Type type;
+// ---- STATE ------------------------------------------------------------------
+
+enum class Disarm : uint8_t {
+  None = 0,
+  Host = 1,     // ENABLE off
+  Lease = 2,    // no acknowledged request within Limits::LEASE_US
+  Crash = 3,    // firmware crash, now in safe mode
+  Watchdog = 4, // booted from a watchdog reset
+  Fault = 5,    // guard or tick fault
+};
+
+enum class Profile : uint8_t { Baseline = 0, Lifted = 1 };
+
+// Why the active profile is what it is.
+enum class Grant : uint8_t {
+  Granted = 0,
+  NotRequested = 1,
+  NoMirrorRecord = 2, // a valid Mirror record is missing for L or R
+  NoBind = 3,         // no BIND in this connection
+  BindMismatch = 4,   // a BIND role did not match
+  StoreIgnored = 5,   // after Limits::WATCHDOG_RESETS_SAFE watchdog resets
+  Unsupported = 6,    // the firmware has no lifted profile
+};
+
+enum LaneFlag : uint8_t {
+  LANE_MOVING = 1,  // nonzero commanded velocity
+  LANE_BRAKING = 2, // braking after an underrun, HALT or a fault
+};
+
+// playing_seq is the segment being played, tail_seq one past the last queued
+// segment; they are equal on an idle lane.
+PACKED(LaneStatus) {
+  uint32_t playing_seq;
+  uint32_t tail_seq;
+  uint16_t free;
+  uint8_t flags; // LaneFlag
 };
 END_PACKED
-
-FIXED_SIZE_PACKET(Enable, SYS_ENABLE) { uint8_t enable; };
-END_PACKED
-
-// GET: the MCU clock in µs, stamped when the request is handled.
-FIXED_SIZE_PACKET(Timestamp, SYS_TIMESTAMP) { uint64_t microseconds; };
-END_PACKED
-
-// Who drives the DAC.
-typedef enum Owner : uint8_t { POSE = 0, PERIODIC = 1, VISIT = 2 } Owner;
-
-// Why the MCU last disarmed itself.
-typedef enum Disarm : uint8_t {
-  NONE = 0,
-  HOST = 1,     // SYS_ENABLE off
-  LEASE = 2,    // no host request within Limits::LEASE_US
-  REBOOT = 3,   // SYS_RESET REBOOT
-  ENVELOPE = 4, // a playback sample left the voltage envelope
-  CRASH = 5,
-} Disarm;
+static_assert(sizeof(LaneStatus) == 11);
 
 // GET answers the current state. The MCU also pushes it (SYN, seq 0) when it
-// disarms itself.
-FIXED_SIZE_PACKET(State, SYS_STATE) {
+// disarms itself. Loop counters are maxima since the previous GET.
+FIXED_SIZE_PACKET(State, STATE) {
   uint8_t enabled;
-  uint8_t owner;      // Owner
-  uint32_t run;       // visit run id, 0 when none
-  uint8_t lastDisarm; // Disarm
+  uint8_t disarm; // Disarm, the latest reason
+  uint8_t safe_mode;
+  uint8_t store_ignored;
+  uint8_t watchdog_resets; // consecutive
+  uint16_t bias;
+  Timestamp now;
+  uint8_t profile; // Profile
+  uint8_t grant;   // Grant
+  LaneStatus lanes[LANES];
+  uint16_t triggers_free;
+  Microseconds max_loop_gap_us;
+  Microseconds tick_jitter_us;
+  Microseconds max_late_write_us;
+  uint32_t tx_dropped;
+  uint32_t store_revision;
+  uint32_t manifest_digest;
 };
 END_PACKED
-static_assert(sizeof(State) == 7);
+static_assert(sizeof(State) == 65);
 
-} // namespace System
+// ---- ENABLE, BIAS, LOG_LEVEL ------------------------------------------------
 
-namespace Config {
+// SET. Enabling re-initialises the DACs. Profile is ignored when disabling.
+FIXED_SIZE_PACKET(Enable, ENABLE) {
+  uint8_t enable;
+  uint8_t profile; // Profile requested
+};
+END_PACKED
+static_assert(sizeof(Enable) == 2);
 
-FIXED_SIZE_PACKET(Log, CFG_LOG) {
+PACKED(EnableReply) {
+  uint8_t enabled;
+  uint8_t profile; // Profile granted
+  uint8_t grant;   // Grant
+};
+END_PACKED
+static_assert(sizeof(EnableReply) == 3);
+
+// SET, only while disabled. DAC code within Limits::BIAS_MIN..BIAS_MAX. ACK
+// echoes.
+FIXED_SIZE_PACKET(Bias, BIAS) { uint16_t bias; };
+END_PACKED
+static_assert(sizeof(Bias) == 2);
+
+// SET. ACK echoes.
+FIXED_SIZE_PACKET(LogLevel, LOG_LEVEL) {
   typedef enum Level : uint8_t {
     OFF = 0,
     ERR = 1,
@@ -94,218 +159,287 @@ FIXED_SIZE_PACKET(Log, CFG_LOG) {
   Level level;
 };
 END_PACKED
+static_assert(sizeof(LogLevel) == 1);
 
-// Only Limits::LPF_HZ, and only while disabled.
-FIXED_SIZE_PACKET(LPF, CFG_LPF) { uint16_t frequency; };
-END_PACKED
+// ---- SEGMENTS ---------------------------------------------------------------
 
-// Neutral bias as a DAC code, only while disabled.
-FIXED_SIZE_PACKET(Bias, CFG_BIAS) { uint16_t voltage; };
-END_PACKED
-
-} // namespace Config
-
-namespace Command {
-
-PACKED(MirrorPosition) { uint16_t ch[4]; };
-END_PACKED
-
-typedef uint32_t Microseconds;
-// MCU clock, µs.
-typedef uint64_t Timestamp;
-
-// Bit i is Board::camera[i].
-typedef enum CameraMask : uint8_t {
-  CAM_NONE = 0,
-  CAM_C = 1,
-  CAM_L = 2,
-  CAM_R = 4,
-} CameraMask;
-
-// SET: the one host pose target. Sequence 0 is silent and the latest wins at
-// the next loop pass; a nonzero sequence is acknowledged after the DAC write.
-FIXED_SIZE_PACKET(Pose, CMD_POSE) {
-  MirrorPosition left;
-  MirrorPosition right;
+// Cubic Bézier in d units; P0 is the previous segment's P3.
+PACKED(Segment) {
+  uint16_t duration_us;
+  int16_t p1x, p1y, p2x, p2y, p3x, p3y;
 };
 END_PACKED
-static_assert(sizeof(Pose) == 16);
+static_assert(sizeof(Segment) == 14);
 
-// SET: one capture. ACK carries CaptureAccepted, FIN carries CaptureResult,
-// REJ may come at either phase. The trigger waits until `settle` µs after the
-// last committed pose change. Allowed while the drivers are disabled.
-FIXED_SIZE_PACKET(Capture, CMD_CAPTURE) {
-  uint8_t cameras;    // CameraMask, nonzero
-  Microseconds pulse; // trigger pulse width
-  Microseconds settle;
+PACKED(SegmentsHeader) {
+  uint8_t lane; // Lane
+  uint8_t count;
+  uint32_t first_seq;
+  Timestamp t_start;
 };
 END_PACKED
-static_assert(sizeof(Capture) == 9);
+static_assert(sizeof(SegmentsHeader) == 14);
 
-PACKED(CaptureAccepted) { uint8_t queue_position; };
-END_PACKED
+typedef Protocol::ArrayPacket<SegmentsHeader, Segment,
+                              Protocol::Property::SEGMENTS,
+                              Protocol::Limits::SEGMENTS_PER_PACKET>
+    Segments;
+static_assert(Segments::size(Segments::MAX_ITEMS) <= MAX_PAYLOAD);
 
-// Timestamps are latched at the physical edges. Positions average the DAC
-// target latched at exposure start and at exposure finish.
-PACKED(CaptureResult) {
-  uint32_t frame_id;    // MCU capture counter, shared by every capture origin
-  Timestamp t_trigger;  // trigger rise
-  Timestamp t_exposure; // first requested strobe asserted
-  MirrorPosition left;
-  MirrorPosition right;
+PACKED(SegmentsAck) {
+  uint8_t lane;
+  Timestamp now;
+  uint32_t playing_seq;
+  uint32_t tail_seq;
+  uint16_t free;
 };
 END_PACKED
-static_assert(sizeof(CaptureAccepted) == 1);
-static_assert(sizeof(CaptureResult) == 36);
-static_assert(offsetof(CaptureResult, t_trigger) == 4);
-static_assert(offsetof(CaptureResult, t_exposure) == 12);
-static_assert(offsetof(CaptureResult, left) == 20);
-static_assert(offsetof(CaptureResult, right) == 28);
+static_assert(sizeof(SegmentsAck) == 19);
 
-// ---- CMD_TRAJECTORY: periodic tables (ops 0-8) and visits (ops 9-17) --------
+// ---- TRIGGERS ---------------------------------------------------------------
 
-// A table sample: the target `t_offset` µs into the period. Offsets increase
-// strictly; the last may equal the period as a one-sided endpoint. For CUBIC,
-// each pair of records holds (start, P0, P1) and (end, P2, P3) for one eye.
-PACKED(TrajectorySample) {
-  Microseconds t_offset;
-  MirrorPosition left;
-  MirrorPosition right;
+PACKED(Trigger) {
+  Timestamp t_open;
+  uint32_t pulse_us;
+  uint8_t cameras; // CameraMask
 };
 END_PACKED
-static_assert(sizeof(TrajectorySample) == 20);
+static_assert(sizeof(Trigger) == 13);
 
-PACKED(TrajectoryBegin) {
-  uint8_t op; // BEGIN or BEGIN_UNIFORM
-  uint8_t id;
-  uint16_t sample_count;
-  Microseconds period;
-  uint8_t flags; // Trajectory::Flag, exactly one eye
+PACKED(TriggersHeader) {
+  uint8_t count;
+  uint32_t first_id;
 };
 END_PACKED
-PACKED(TrajectoryData) {
-  uint8_t op; // DATA or DATA_UNIFORM; samples follow
-  uint8_t id;
-  uint16_t first_index;
+static_assert(sizeof(TriggersHeader) == 5);
+
+typedef Protocol::ArrayPacket<TriggersHeader, Trigger,
+                              Protocol::Property::TRIGGERS,
+                              Protocol::Limits::TRIGGERS_PER_PACKET>
+    Triggers;
+static_assert(Triggers::size(Triggers::MAX_ITEMS) <= MAX_PAYLOAD);
+
+// tail_id is one past the last queued trigger.
+PACKED(TriggersAck) {
+  Timestamp now;
+  uint32_t tail_id;
+  uint16_t free;
+};
+END_PACKED
+static_assert(sizeof(TriggersAck) == 14);
+
+// ---- HALT -------------------------------------------------------------------
+
+typedef Protocol::EmptyPacket<Protocol::Property::HALT> Halt;
+
+PACKED(HaltAck) {
+  Timestamp now;
+  uint32_t tail_seq[LANES];
+  uint32_t tail_id;
+};
+END_PACKED
+static_assert(sizeof(HaltAck) == 20);
+
+// ---- EXPOSURE ---------------------------------------------------------------
+
+// Strobe edges of one eye with the segment playing and the d value written at
+// each edge. Zero timestamps are unavailable.
+PACKED(EyeStrobe) {
+  Timestamp strobe_rise, strobe_fall;
+  uint32_t seq_at_rise, seq_at_fall;
+  int16_t x_rise, y_rise, x_fall, y_fall;
+};
+END_PACKED
+static_assert(sizeof(EyeStrobe) == 32);
+
+// SYN, one per completed or failed trigger. Status is a Protocol::Status:
+// Ok, Late, Timeout, Cancelled or Disabled.
+FIXED_SIZE_PACKET(Exposure, EXPOSURE) {
+  uint32_t id;
+  uint32_t frame_id;
+  uint8_t cameras; // CameraMask
+  uint8_t status;  // Protocol::Status
+  Timestamp t_trigger, t_release;
+  EyeStrobe eyes[LANES];
+  uint16_t max_late_write_us;
+};
+END_PACKED
+static_assert(sizeof(Exposure) == 92);
+static_assert(offsetof(Exposure, t_trigger) == 10);
+static_assert(offsetof(Exposure, eyes) == 26);
+static_assert(offsetof(Exposure, max_late_write_us) == 90);
+
+// ---- FAULT ------------------------------------------------------------------
+
+enum class FaultKind : uint8_t {
+  Underrun = 1,     // queue emptied while moving; value: velocity, d/ms
+  LateSplice = 2,   // a replacement reached the reader; value: lead, µs
+  RefusedWrite = 3, // Guard::admit refused a value; value: requested step, d
+  LateTick = 4,     // value: lateness, µs
+  Guard = 5,        // guard intervention in the lifted profile
+  StoreRecord = 6,  // a stored record was skipped; value: manifest index
+  TxDropped = 7,    // value: dropped packets
+};
+
+// SYN, rate-limited. `count` coalesces repeats of the same kind and lane since
+// the previous push; the other fields describe the first of them.
+FIXED_SIZE_PACKET(Fault, FAULT) {
+  uint8_t kind; // FaultKind
+  uint8_t lane; // Lane or NO_LANE
+  uint16_t count;
+  Timestamp at;
+  uint32_t seq;
+  int32_t value;
+};
+END_PACKED
+static_assert(sizeof(Fault) == 20);
+
+// ---- STORE ------------------------------------------------------------------
+
+// GET: LIST, READ. SET: WRITE, COMMIT, DELETE, FORMAT, RELOAD.
+enum class StoreOp : uint8_t {
+  List = 0,
+  Read = 1,
+  Write = 2,
+  Commit = 3,
+  Delete = 4,
+  Format = 5,
+  Reload = 6,
+};
+
+enum class RecordStatus : uint8_t {
+  Ok = 0,
+  BadCrc = 1,
+  UnknownSchema = 2,
+  BadLength = 3,
+};
+
+PACKED(StoreList) {
+  uint8_t op;
+  uint8_t first;
+};
+END_PACKED
+
+PACKED(StoreEntry) {
+  Calibration::Header header;
+  uint8_t status; // RecordStatus
+};
+END_PACKED
+static_assert(sizeof(StoreEntry) == 31);
+
+// `count` StoreEntry follow.
+PACKED(StoreListReply) {
+  uint8_t op;
+  uint32_t revision;
+  uint32_t digest;
+  uint8_t total;
+  uint8_t first;
   uint8_t count;
 };
 END_PACKED
-// cameras == 0 clears the marker.
-PACKED(TrajectoryMark) {
-  uint8_t op;
-  uint8_t id;
-  uint8_t marker;
-  Microseconds t_offset;
-  uint8_t cameras;
-  Microseconds pulse;
-};
-END_PACKED
-PACKED(TrajectoryStart) {
-  uint8_t op;
-  uint8_t id;
-  Timestamp t_start; // phase 0 of cycle 0; 0 = now
-  uint32_t cycles;   // 0 = forever
-};
-END_PACKED
-PACKED(TrajectoryTrim) {
-  uint8_t op;
-  uint8_t id;
-  uint32_t cycle;
-  int32_t delay_ns; // one-shot phase delay during this cycle's flyback
-};
-END_PACKED
-static_assert(sizeof(TrajectoryTrim) == 10);
-// COMMIT, STOP, DELETE.
-PACKED(TrajectoryRef) {
-  uint8_t op;
-  uint8_t id;
-};
-END_PACKED
-static_assert(sizeof(TrajectoryBegin) == 9);
-static_assert(sizeof(TrajectoryData) == 5);
-static_assert(sizeof(TrajectoryMark) == 12);
-static_assert(sizeof(TrajectoryStart) == 14);
-static_assert(sizeof(TrajectoryRef) == 2);
+static_assert(sizeof(StoreListReply) == 12);
+static_assert(sizeof(StoreListReply) +
+                  Protocol::Limits::STORE_LIST_ENTRIES * sizeof(StoreEntry) <=
+              MAX_PAYLOAD);
 
-// SYN push for a periodic table: one per marker crossing and one per run end
-// (marker NO_MARKER). The result is complete only for OK; STROBE_TIMEOUT and
-// a marker's CANCELLED keep frame_id and the latched timestamps; BUSY carries
-// the marker's due time in t_trigger; ENDED and the run's CANCELLED carry the
-// end time in t_trigger.
-PACKED(TrajectoryFrame) {
-  typedef enum Status : uint8_t {
-    OK = 0,
-    STROBE_TIMEOUT = 1,
-    BUSY = 2,
-    CANCELLED = 3,
-    ENDED = 4,
-  } Status;
-  static constexpr uint16_t NO_MARKER = 0xFFFF;
-  uint8_t id;
-  uint16_t marker;
-  uint32_t cycle; // ENDED: the cycle budget; run CANCELLED: 0
-  uint8_t status;
-  CaptureResult result;
+// Reads record bytes (header then payload) of manifest entry `index`.
+PACKED(StoreRead) {
+  uint8_t op;
+  uint32_t revision;
+  uint8_t index;
+  uint16_t offset;
 };
 END_PACKED
-static_assert(sizeof(TrajectoryFrame) == 44);
-static_assert(offsetof(TrajectoryFrame, result) == 8);
+static_assert(sizeof(StoreRead) == 8);
 
-// Op-tagged and variable-size: byte 0 is the op, byte 1 the table id (visit
-// ops carry a run key instead). Every op is acknowledged; the ACK echoes the
-// op's fixed header.
-class Trajectory : public Protocol::Packet<Protocol::Property::CMD_TRAJECTORY> {
+// `count` record bytes follow.
+PACKED(StoreReadReply) {
+  uint8_t op;
+  uint32_t revision;
+  uint8_t index;
+  uint16_t offset;
+  uint16_t total;
+  uint8_t count;
+};
+END_PACKED
+static_assert(sizeof(StoreReadReply) == 11);
+static_assert(sizeof(StoreReadReply) + Protocol::Limits::STORE_CHUNK_BYTES <=
+              MAX_PAYLOAD);
+
+// Stages record bytes; `count` bytes follow. ACK echoes this header.
+PACKED(StoreWrite) {
+  uint8_t op;
+  uint16_t offset;
+  uint8_t count;
+};
+END_PACKED
+static_assert(sizeof(StoreWrite) == 4);
+static_assert(sizeof(StoreWrite) + Protocol::Limits::STORE_CHUNK_BYTES <=
+              MAX_PAYLOAD);
+
+// Commits the first `length` staged bytes as one record, replacing the
+// record of the same kind and subject.
+PACKED(StoreCommit) {
+  uint8_t op;
+  uint16_t length;
+};
+END_PACKED
+static_assert(sizeof(StoreCommit) == 3);
+
+PACKED(StoreDelete) {
+  uint8_t op;
+  uint8_t id[Calibration::ID_BYTES];
+};
+END_PACKED
+static_assert(sizeof(StoreDelete) == 17);
+
+PACKED(StoreFormat) {
+  uint8_t op;
+  uint32_t magic;
+};
+END_PACKED
+static_assert(sizeof(StoreFormat) == 5);
+constexpr uint32_t STORE_FORMAT_MAGIC = 0x464D5421; // "!TMF" little-endian
+
+// Clears the watchdog store-ignore and re-reads the store.
+PACKED(StoreReload) { uint8_t op; };
+END_PACKED
+
+// ACK of COMMIT, DELETE, FORMAT and RELOAD.
+PACKED(StoreAck) {
+  uint8_t op;
+  uint32_t revision;
+  uint32_t digest;
+};
+END_PACKED
+static_assert(sizeof(StoreAck) == 9);
+
+// Op-tagged and variable-size: byte 0 is a StoreOp.
+class Store : public Protocol::Packet<Protocol::Property::STORE> {
 public:
-  using Prototype = Trajectory;
-  typedef enum Op : uint8_t {
-    BEGIN = 0,
-    DATA = 1,
-    MARK = 2,
-    COMMIT = 3,
-    START = 4,
-    STOP = 5,
-    DELETE = 6,
-    BEGIN_UNIFORM = 7, // one eye on the rounded uniform grid
-    DATA_UNIFORM = 8,  // packed MirrorPosition samples
-    TRIM = 18, // tags 9–17 belong to queued visits
-  } Op;
-  typedef enum Flag : uint8_t {
-    STEP = 1, // hold each sample instead of interpolating
-    LEFT_ONLY = 2,
-    RIGHT_ONLY = 4,
-    CUBIC = 8, // paired timestamped records holding cubic Bézier controls
-  } Flag;
-  static constexpr uint8_t CHUNK_SAMPLES =
-      static_cast<uint8_t>((COBS::MaxPacketSize - sizeof(Protocol::Header) -
-                            sizeof(TrajectoryData)) /
-                           sizeof(TrajectorySample));
-  static constexpr uint8_t UNIFORM_CHUNK_SAMPLES =
-      static_cast<uint8_t>((COBS::MaxPacketSize - sizeof(Protocol::Header) -
-                            sizeof(TrajectoryData)) /
-                           sizeof(MirrorPosition));
-
+  using Prototype = Store;
   struct View {
     const uint8_t *data;
     size_t size;
-    Op op() const { return static_cast<Op>(data[0]); }
-    uint8_t id() const { return data[1]; }
-    template <typename T> T as() const {
-      T out{};
-      std::memcpy(&out, data, sizeof(T) <= size ? sizeof(T) : size);
-      return out;
+    StoreOp op() const { return static_cast<StoreOp>(data[0]); }
+    template <typename T> bool as(T &out) const {
+      if (size < sizeof(T)) return false;
+      std::memcpy(&out, data, sizeof(T));
+      return true;
     }
   };
   using Inflated = const View &;
 
-  // Fixed header size of a periodic op, 0 for anything else.
+  // Fixed request header size of an op, 0 for an unknown op.
   static constexpr size_t headerSize(uint8_t op) {
-    return op == BEGIN || op == BEGIN_UNIFORM ? sizeof(TrajectoryBegin)
-           : op == DATA || op == DATA_UNIFORM ? sizeof(TrajectoryData)
-           : op == MARK                       ? sizeof(TrajectoryMark)
-           : op == TRIM                       ? sizeof(TrajectoryTrim)
-           : op == START                      ? sizeof(TrajectoryStart)
-           : op == COMMIT || op == STOP || op == DELETE ? sizeof(TrajectoryRef)
-                                                        : 0;
+    return op == uint8_t(StoreOp::List)     ? sizeof(StoreList)
+           : op == uint8_t(StoreOp::Read)   ? sizeof(StoreRead)
+           : op == uint8_t(StoreOp::Write)  ? sizeof(StoreWrite)
+           : op == uint8_t(StoreOp::Commit) ? sizeof(StoreCommit)
+           : op == uint8_t(StoreOp::Delete) ? sizeof(StoreDelete)
+           : op == uint8_t(StoreOp::Format) ? sizeof(StoreFormat)
+           : op == uint8_t(StoreOp::Reload) ? sizeof(StoreReload)
+                                            : 0;
   }
   static bool validate(const Protocol::RawPacket &packet) {
     return packet.dataSize() >= 1;
@@ -313,128 +447,30 @@ public:
   static View inflate(const Protocol::RawPacket &packet) {
     return {packet.data(), packet.dataSize()};
   }
+  static void GET(const Protocol::Sequence &seq, Inflated payload);
   static void SET(const Protocol::Sequence &seq, Inflated payload);
 };
 
-static_assert(Trajectory::CHUNK_SAMPLES == Protocol::Limits::CHUNK_SAMPLES);
-static_assert(Trajectory::UNIFORM_CHUNK_SAMPLES ==
-              Protocol::Limits::UNIFORM_CHUNK_SAMPLES);
+// ---- BIND -------------------------------------------------------------------
 
-} // namespace Command
+// SET. Serials are indexed by Calibration::Subject L, R, C. With `reassign`,
+// only while disabled: the binding takes the new serial for `role`.
+FIXED_SIZE_PACKET(Bind, BIND) {
+  uint32_t serials[Calibration::ROLES];
+  uint8_t reassign;
+  uint8_t role; // Calibration::Subject
+};
+END_PACKED
+static_assert(sizeof(Bind) == 14);
 
-// Visit runs: bounded, queued stereo motion with markers (CMD_TRAJECTORY ops
-// 9-17). Spec: docs/spec/controller/serial-protocol.md#visits
-namespace Visit {
-using Command::Microseconds;
-using Command::MirrorPosition;
-using Command::Timestamp;
+enum class BindResult : uint8_t { Match = 0, Mismatch = 1, Absent = 2 };
 
-enum Op : uint8_t {
-  STATUS = 9,
-  BEGIN,
-  DATA,
-  MARK,
-  SEAL,
-  QUEUE_NEXT,
-  STOP,
-  DISCARD,
-  REUSE
-};
-static_assert(unsigned(Command::Trajectory::TRIM) > unsigned(REUSE));
-enum StatusFlag : uint8_t { CLOSED = 1, STOPPING = 2 };
-enum EventKind : uint8_t { STARTED, FINISHED, CANCELLED, FAULT, MARKER };
-enum Error : uint8_t {
-  OK,
-  LATE,
-  STROBE,
-  BUSY,
-  PULSE,
-  INCOMPLETE,
-  DISABLED,
-  STOPPED
-};
-constexpr uint8_t EVENT_TAG = 0xf0;
-
-PACKED(Key) {
-  uint8_t op;
-  uint32_t run, visit;
+PACKED(BindReply) {
+  uint8_t results[Calibration::ROLES]; // BindResult
+  uint8_t reassigned;                  // 1 << role
+  uint32_t revision;
 };
 END_PACKED
-// STOP names only the run.
-PACKED(RunKey) {
-  uint8_t op;
-  uint32_t run;
-};
-END_PACKED
-PACKED(Begin) {
-  Key key;
-  uint32_t predecessor;
-  Timestamp start;
-  Microseconds duration;
-  uint16_t tolerance, count;
-  uint8_t markers;
-};
-END_PACKED
-// `count` TrajectorySamples follow.
-PACKED(Data) {
-  Key key;
-  uint16_t first;
-  uint8_t count;
-};
-END_PACKED
-PACKED(Reuse) {
-  Key key;
-  uint32_t source, digest;
-};
-END_PACKED
-PACKED(Mark) {
-  Key key;
-  uint8_t marker, cameras;
-  Microseconds offset, pulse;
-};
-END_PACKED
-// SEAL and QUEUE_NEXT.
-PACKED(Seal) {
-  Key key;
-  uint32_t digest;
-};
-END_PACKED
-// ACK of STATUS, SEAL, QUEUE_NEXT, STOP and DISCARD.
-PACKED(Status) {
-  uint8_t op, flags, fault, reserved;
-  uint32_t run, active, queued, staged, finished, accepted, events;
-  Timestamp now;
-  MirrorPosition left, right;
-};
-END_PACKED
-PACKED(Edges) { Timestamp rise, fall; };
-END_PACKED
-// SYN push, first byte EVENT_TAG.
-PACKED(Event) {
-  uint8_t tag, kind, status, marker;
-  uint32_t run, visit, frameId;
-  Timestamp at, trigger, release;
-  Edges eyes[2];
-  MirrorPosition left, right;
-};
-END_PACKED
-static_assert(sizeof(Key) == 9 && sizeof(RunKey) == 5);
-static_assert(sizeof(Begin) == 30 && sizeof(Data) == 12 &&
-              sizeof(Reuse) == 17 && sizeof(Mark) == 19 && sizeof(Seal) == 13);
-static_assert(sizeof(Status) == 56 && sizeof(Event) == 88);
-static_assert(sizeof(Data) +
-                  Protocol::Limits::VISIT_CHUNK_SAMPLES *
-                      sizeof(Command::TrajectorySample) +
-                  sizeof(Protocol::Header) <=
-              COBS::MaxPacketSize);
-
-// FNV-1a over every BEGIN, DATA, REUSE and MARK payload of one visit, the
-// digest SEAL and QUEUE_NEXT must name.
-constexpr uint32_t DIGEST_SEED = 0x811c9dc5;
-inline uint32_t digest(uint32_t hash, const uint8_t *bytes, size_t size) {
-  for (size_t i = 0; i < size; ++i) hash = (hash ^ bytes[i]) * 0x01000193u;
-  return hash;
-}
-} // namespace Visit
+static_assert(sizeof(BindReply) == 8);
 
 } // namespace Packet

@@ -1,0 +1,224 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "Limits.h"
+
+// Calibration records kept in the controller's store. Every record is a
+// Header followed by `length` payload bytes. Little-endian, float32 values.
+// Spec: docs/spec/controller/serial-protocol.md#calibration-records
+namespace Calibration {
+
+enum class Kind : uint16_t {
+  None = 0,
+  Mirror = 1,
+  Steering = 2,
+  Camera = 3,
+  Rig = 4,
+  Binding = 5,
+};
+
+// Camera roles L, R, C double as record subjects; Rig names the whole rig.
+enum class Subject : uint8_t { L = 0, R = 1, C = 2, Rig = 3 };
+constexpr uint8_t ROLES = 3;
+
+constexpr size_t ID_BYTES = 16;
+
+#pragma pack(push, 1)
+
+struct Header {
+  uint16_t kind; // Kind
+  uint8_t schema;
+  uint8_t subject; // Subject
+  uint16_t length; // payload bytes
+  uint8_t id[ID_BYTES];
+  uint32_t camera_serial; // 0 for Rig subjects
+  uint32_t crc32;         // over the header up to this field, then the payload
+};
+static_assert(sizeof(Header) == 30);
+static_assert(offsetof(Header, crc32) == 26);
+
+struct Bounded {
+  float value, min, max;
+};
+static_assert(sizeof(Bounded) == 12);
+
+struct MirrorAxis {
+  Bounded resonance_hz;
+  Bounded q;
+  Bounded gain_rad_per_volt;
+  Bounded tilt_limit_rad;
+};
+static_assert(sizeof(MirrorAxis) == 48);
+
+// Subject L or R. Volts are differential.
+struct Mirror {
+  static constexpr Kind KIND = Kind::Mirror;
+  static constexpr uint8_t SCHEMA = 1;
+  MirrorAxis x, y;
+  float filter_hz;
+  float voltage_limit;
+  float slew_volts_per_ms;
+  float lag_us;
+};
+static_assert(sizeof(Mirror) == 112);
+
+// Bivariate cubic in (x, y). Term order: x^3, x^2 y, x y^2, y^3, x^2, x y,
+// y^2, x, y, 1.
+struct Cubic {
+  static constexpr size_t TERMS = 10;
+  float x[TERMS], y[TERMS];
+};
+static_assert(sizeof(Cubic) == 80);
+
+// Bivariate quadratic per homography element (row-major 3x3). Term order:
+// x^2, x y, y^2, x, y, 1.
+struct HomographyMap {
+  static constexpr size_t TERMS = 6;
+  float h[9][TERMS];
+};
+static_assert(sizeof(HomographyMap) == 216);
+
+// Subject L or R. Angles in the extrinsic fit's angle space, volts
+// differential. Magnification 0 means unmeasured.
+struct Steering {
+  static constexpr Kind KIND = Kind::Steering;
+  static constexpr uint8_t SCHEMA = 1;
+  Cubic angle_to_volts;
+  Cubic volts_to_angle;
+  float drift_x, drift_y;
+  float magnification;
+  HomographyMap angle_to_homography;
+};
+static_assert(sizeof(Steering) == 388);
+
+// Subject L, R or C. Pinhole intrinsics and OpenCV k1, k2, p1, p2, k3.
+struct Camera {
+  static constexpr Kind KIND = Kind::Camera;
+  static constexpr uint8_t SCHEMA = 1;
+  float width, height;
+  float fx, fy, cx, cy;
+  float distortion[5];
+};
+static_assert(sizeof(Camera) == 44);
+
+// Subject Rig. Zoom override 0 means none.
+struct Rig {
+  static constexpr Kind KIND = Kind::Rig;
+  static constexpr uint8_t SCHEMA = 1;
+  float baseline_mm;
+  float zoom_override;
+  float settle_us;
+  float delay_compensation_ms;
+  float trigger_delay_us;
+  float response_delay_us;
+  float ring_lead_us;
+};
+static_assert(sizeof(Rig) == 28);
+
+// Records named by a Binding, one per slot. An all-zero ID leaves the slot
+// out of the calibration.
+enum class Slot : uint8_t {
+  MirrorL,
+  MirrorR,
+  SteeringL,
+  SteeringR,
+  CameraL,
+  CameraR,
+  CameraC,
+  Rig,
+  COUNT,
+};
+
+// Subject Rig. Serials and the reassigned bits (1 << role) are indexed by
+// Subject L, R, C.
+struct Binding {
+  static constexpr Kind KIND = Kind::Binding;
+  static constexpr uint8_t SCHEMA = 1;
+  uint32_t serials[ROLES];
+  uint32_t revision;
+  uint8_t reassigned;
+  uint8_t reserved[3];
+  uint8_t records[size_t(Slot::COUNT)][ID_BYTES];
+};
+static_assert(sizeof(Binding) == 148);
+
+#pragma pack(pop)
+
+static_assert(sizeof(Header) + sizeof(Steering) <=
+              Protocol::Limits::STORE_RECORD_BYTES);
+static_assert(sizeof(Header) + sizeof(Binding) <=
+              Protocol::Limits::STORE_RECORD_BYTES);
+
+constexpr Slot slot(Kind kind, Subject subject) {
+  switch (kind) {
+  case Kind::Mirror:
+    return subject == Subject::L   ? Slot::MirrorL
+           : subject == Subject::R ? Slot::MirrorR
+                                   : Slot::COUNT;
+  case Kind::Steering:
+    return subject == Subject::L   ? Slot::SteeringL
+           : subject == Subject::R ? Slot::SteeringR
+                                   : Slot::COUNT;
+  case Kind::Camera:
+    return subject == Subject::L   ? Slot::CameraL
+           : subject == Subject::R ? Slot::CameraR
+           : subject == Subject::C ? Slot::CameraC
+                                   : Slot::COUNT;
+  case Kind::Rig: return subject == Subject::Rig ? Slot::Rig : Slot::COUNT;
+  default: return Slot::COUNT;
+  }
+}
+
+// CRC-32/ISO-HDLC (zlib): reflected 0xEDB88320, init and final XOR all ones.
+// Feed `state` from crc32Begin() and finish with crc32End().
+constexpr uint32_t crc32Begin() { return 0xFFFFFFFFu; }
+constexpr uint32_t crc32End(uint32_t state) { return ~state; }
+inline uint32_t crc32Update(uint32_t state, const void *data, size_t size) {
+  const auto *bytes = static_cast<const uint8_t *>(data);
+  for (size_t i = 0; i < size; ++i) {
+    state ^= bytes[i];
+    for (int bit = 0; bit < 8; ++bit)
+      state = (state >> 1) ^ (0xEDB88320u & (0u - (state & 1u)));
+  }
+  return state;
+}
+inline uint32_t crc32(const void *data, size_t size) {
+  return crc32End(crc32Update(crc32Begin(), data, size));
+}
+
+inline uint32_t checksum(const Header &header, const void *payload) {
+  uint32_t state =
+      crc32Update(crc32Begin(), &header, offsetof(Header, crc32));
+  return crc32End(crc32Update(state, payload, header.length));
+}
+
+// Bounds and CRC only; a record of an unknown kind or schema can be valid.
+inline bool valid(const Header &header, const void *payload, size_t size) {
+  return header.kind != uint16_t(Kind::None) &&
+         header.subject <= uint8_t(Subject::Rig) && header.length == size &&
+         sizeof(Header) + size <= Protocol::Limits::STORE_RECORD_BYTES &&
+         checksum(header, payload) == header.crc32;
+}
+
+template <typename T> constexpr bool is(const Header &header) {
+  return header.kind == uint16_t(T::KIND) && header.schema == T::SCHEMA &&
+         header.length == sizeof(T);
+}
+
+// Fills kind, schema, length and crc32; the caller sets subject, id and
+// camera_serial first.
+template <typename T> void seal(Header &header, const T &payload) {
+  header.kind = uint16_t(T::KIND);
+  header.schema = T::SCHEMA;
+  header.length = sizeof(T);
+  header.crc32 = checksum(header, &payload);
+}
+
+} // namespace Calibration
