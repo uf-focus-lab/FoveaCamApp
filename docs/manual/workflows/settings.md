@@ -142,9 +142,10 @@ default (shown inline as *app default: N mm*). Applies to Disparity Scope's
 vergence limits **on the next session start**, and to the **Extrinsic / Drift /
 Distortion** marker spacing **live**.
 
-**Settle time** controls the trigger hold after a stream switch in Manual
-Control and Disparity Scope. **Delay compensation** sets the tracking lead
-or lag in Disparity Scope. Both settings apply on the next session start.
+**Settle time** is how long the mirrors must have held still before each
+trigger-sync exposure in Manual Control and Disparity Scope; it applies on the
+next session start. **Delay compensation** (ms, signed) is stored with the rig
+settings and in the controller's rig record.
 
 ### Device settings: Export / Import / Clear
 

@@ -136,7 +136,8 @@ The drawer's columns, left to right:
   back). Pausing or resuming during an auto-tune run aborts the run first.
 
   The **PID Debug** panel reads out live Status, Pan X / Y, Verge, commanded
-  Distance, V-Shift, and the actuation round-trip in ms. The ↺
+  Distance and V-Shift. A warning glyph beside the status marks a refused
+  mirror command or planner fault; hover it for the name. The ↺
   **reset** zeroes the loop state — under auto the eyes re-converge fresh;
   under a manual hold it zeroes your corrections (with a tracker following,
   the eyes re-center on its target; otherwise they re-aim, parallel, at the
@@ -168,8 +169,7 @@ the app engages the trigger when the preconditions permit — and keeps trying
 without further action from you (with one exception: a detected hardware
 fault, below). While intent is on but not yet engaged the
 selected option's outline tints to the warning color, and the reason —
-**no controller connected**, **controller firmware is not v2-capable
-(CMD_FRAME unavailable)**, and so on — lands in the title-bar **error tray**
+**no controller connected**, **mirror output is disabled**, and so on — lands in the title-bar **error tray**
 as a warning: one row whose message always shows the latest reason (the
 count ticks up as the reason changes, and real errors always sort above
 warnings in the panel). The **Status** line under the selector stays
@@ -184,18 +184,17 @@ compact:
 
 Flipping the selector before the controller connects — or a controller detach
 mid-session — needs no re-toggle; the mode engages (or re-engages) by itself
-once it can. If the firmware predates v2 the mode waits indefinitely — flash
-v2 firmware, or flip back to **Free-run** to clear the notice.
+once it can. Flip back to **Free-run** to clear the notice.
 
 While engaged, a transient **pair skew** status word means an L/R pair
 straddled two trigger slots and was discarded; persistent skew shows up as
 rejects and timeouts in the Status hover.
 
-**Hardware trigger fault.** If, right after engaging, the firmware rejects
-every frame with one repeated reason and no frame ever arrives (the signature
+**Hardware trigger fault.** If, right after engaging, every exposure fails
+with one repeated reason (for example a strobe timeout) and no frame arrives (the signature
 of a trigger pulse that never reaches the cameras — a wiring fault), the app
 detects it within about half a second: an **error** lands in the title-bar
-tray naming the firmware's reason, and the cameras are automatically restored
+tray naming the reason, and the cameras are automatically restored
 to free-run so the views recover instead of freezing. In this one case the
 app does **not** keep retrying — the intent stays remembered, but re-engaging
 would just fault again. Fix the wiring (the
@@ -230,7 +229,7 @@ hardware.*
   names it).
 - **tune + polish** — relay first, then a joint optimization (CMA-ES): the
   target is stepped sideways repeatedly and each candidate gain set is scored
-  on tracking error, overshoot, and actuation effort. Budget-capped; takes
+  on tracking error, overshoot, and control effort. Budget-capped; takes
   minutes.
 - **abort** (shown while running) — stops the experiment and restores the
   pre-tune gains and pose. Any takeover (dragging the view, moving a Vergence
@@ -242,13 +241,6 @@ The status line tracks progress (axis and cycles during relay, evaluations and
 best cost during polish). On completion the new gains land in the PID columns,
 and the loop stays **held** at the pre-tune pose — drag on the view or re-enable
 the tracker to resume closed-loop control with the new gains.
-
-> **Delay compensation.** A per-triple **Delay compensation** value (set in
-> [Settings → Device config](./settings.md#per-triple-settings)) chains a motion
-> predictor after the tracker so the mirrors act on the target's *estimated*
-> position a few milliseconds ahead (positive **leads**, to offset tracking-chain
-> latency) or behind (negative **lags**). It is read at session start, so change
-> it in Settings and re-enter Disparity Scope to apply it.
 
 ## The Debugger sub-window
 

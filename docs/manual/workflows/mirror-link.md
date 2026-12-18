@@ -186,7 +186,7 @@ The camera closes for the final row blank and flyback.
   separate clocks.
 
 The scope shows the mirror's angular offset in degrees and the camera exposures.
-The controller plans the path between rows, the turns and the flyback. If a setting
+The motion planner plans the path between rows, the turns and the flyback. If a setting
 is beyond what the mirror can do, the control that caused it turns red. Its tooltip
 names the reason (**Range**, **Slew**, **Accel** or **Shape**), and the previous scan
 keeps running. Check optical speed using evenly spaced flashes. If their spacing
@@ -243,13 +243,13 @@ For the other patterns, follow these steps.
    the row to see what it is waiting for. The path goes solid. The status line next to
    the button shows the running mode, frequency, windows and valid percentage. Hover
    it for the exposure counts.
-6. Adjust settings while it runs. The scan never pauses for an edit: the controller
-   moves smoothly onto the new path, and the other eye is untouched. A setting the
+6. Adjust settings while it runs. The scan never pauses for an edit: the planner
+   moves the mirror smoothly onto the new path, and the other eye is untouched. A setting the
    mirror cannot reach turns its control red and leaves the running scan as it was.
 7. Press **Stop Scan** to end both eyes' scans. The cameras return to preview and
    the mirrors return to the aiming center.
 
-At high frequency the controller refuses a path the mirror cannot follow, instead
+At high frequency the planner refuses a path the mirror cannot follow, instead
 of letting it shrink. Pick the highest frequency that is accepted.
 
 The position pads under the fovea views draw the commanded path in volt space. The

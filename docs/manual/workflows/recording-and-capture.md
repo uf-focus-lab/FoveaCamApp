@@ -64,7 +64,7 @@ The method is read **when a recording starts**, so changing it applies to your *
 
 Lossless zlib is not free: at full-rate 12-bit capture on all three cameras it may not keep up, in which case the recorder drops frames rather than stall — watch the **drops** column in the record-button hover (see [Reading the recording stats](#reading-the-recording-stats)). When you need every frame guaranteed, record with compression set to **None**.
 
-[Tracking - Multi](./multi-fovea.md) saves the wide and both fovea streams together with the visit journal in the same `.fcap` file.
+Every recording also stores the controller's exposure records for the fovea streams, so each hardware-triggered fovea frame keeps its exposure times and mirror path. [Tracking - Multi](./multi-fovea.md) adds the target roster, which the Viewer uses to sort frames into one track per target.
 
 ---
 

@@ -27,7 +27,7 @@ The title bar shows the file name and a compact path (your home folder shown as 
 
 ## Reviewing Multi Tracking recordings
 
-When the embedded visit journal provides verified frame assignments, the Viewer
+When the recording's exposure records place frames on targets, the Viewer
 shows the wide feed alongside one tile per target. Stereo targets show left and
 right together by default. A mono target shows its recorded eye. The matching
 timeline rows share the target tile's color. Use the enlarge button or
