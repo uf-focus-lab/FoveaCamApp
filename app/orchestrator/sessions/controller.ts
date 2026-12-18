@@ -14,7 +14,11 @@ import { motionNode, type MotionNode } from "../motion-node.js";
 import { report, timeSpan } from "../diagnostics.js";
 import { clearCalibration, setCalibration } from "../time-align.js";
 import { awaitHardwareClear } from "../hardware-gate.js";
-import { controller, type MotionStat } from "@lib/orchestrator/contracts";
+import { controller, type MotionStat, type StoredRecordDetail } from "@lib/orchestrator/contracts";
+import { ControllerStore, setActiveControllerStore, type HostCopy, type StoreSnapshot } from "../controller-store.js";
+import { localRecordIds, openRoleSerials, storeHubHostCopy } from "../controller-calibration.js";
+import { cameraSerialNumber } from "@lib/controller-calibration";
+import type { CameraRole } from "@lib/calibration-codec";
 import type { MotionProbe } from "core/Motion";
 
 const ZERO_RATE = {
@@ -101,11 +105,72 @@ export async function quiesceController(node: MotionNode = motionNode()): Promis
   return disarmed;
 }
 
+/** What the session reads besides the controller, injectable for tests. */
+export type ControllerSessionDeps = {
+  hostCopy: HostCopy;
+  roles(): Promise<Record<CameraRole, number | null>>;
+  localIds(): Promise<Set<string>>;
+};
+
+const DEFAULT_DEPS: ControllerSessionDeps = {
+  hostCopy: storeHubHostCopy,
+  roles: () => openRoleSerials(),
+  localIds: localRecordIds,
+};
+
+/** The renderer-facing view of a store snapshot. */
+export function storeTelemetry(snap: StoreSnapshot | null, local: ReadonlySet<string> = new Set()) {
+  if (!snap) return { calibration: { state: "unknown" as const, role: null, reason: null }, binding: null, store: null };
+  return {
+    calibration: snap.validity,
+    binding: snap.binding,
+    store: {
+      revision: snap.revision,
+      digest: snap.digest,
+      safeMode: snap.safeMode,
+      storeIgnored: snap.storeIgnored,
+      records: snap.records.map(({ decoded: _decoded, ...r }) => ({ ...r, local: local.has(r.id) })),
+    },
+  };
+}
+
 export function controllerSession(
   node: () => MotionNode = motionNode,
+  deps: ControllerSessionDeps = DEFAULT_DEPS,
 ): ServerSession<typeof controller> {
   return defineSession("controller", controller, (s) => {
     const ctrl = () => activeController();
+    let store: ControllerStore | null = null;
+    let local: Set<string> = new Set();
+
+    function publishStore(): void {
+      s.telemetry(storeTelemetry(store?.snapshot() ?? null, local));
+    }
+
+    async function openStore(c: Controller): Promise<void> {
+      const opened = new ControllerStore(c, { hostCopy: deps.hostCopy });
+      store = opened;
+      setActiveControllerStore(opened);
+      opened.onChange(publishStore);
+      await refreshStore(opened);
+    }
+
+    async function refreshStore(target: ControllerStore): Promise<void> {
+      try {
+        local = await deps.localIds().catch(() => local);
+        await target.sync(true);
+        await target.bind(await deps.roles());
+      } catch (error) {
+        report("controller", `Controller calibration store: ${String((error as Error)?.message ?? error)}`, "warning");
+      } finally {
+        if (store === target) publishStore();
+      }
+    }
+
+    function requireStore(): ControllerStore {
+      if (!store) throw new Error("Controller not connected");
+      return store;
+    }
 
     function status() {
       const c = ctrl();
@@ -174,10 +239,13 @@ export function controllerSession(
       if (await node().unbindController()) announcePort(null);
       else report("controller", "Mirror disable on disconnect was not acknowledged");
       setActiveController(null);
+      setActiveControllerStore(null);
+      store = null;
       clearCalibration("controller");
       c.close();
       stopProbe();
       publish();
+      publishStore();
     }
 
     return {
@@ -227,6 +295,7 @@ export function controllerSession(
                 );
                 publish();
                 startProbe();
+                await openStore(c);
                 return true;
               });
             } finally {
@@ -258,6 +327,25 @@ export function controllerSession(
           const applied = await c.setBias(volts);
           publish();
           return applied;
+        },
+        async refreshStore() {
+          await refreshStore(requireStore());
+        },
+        async readRecord(id): Promise<StoredRecordDetail | null> {
+          const snap = requireStore().snapshot();
+          const r = snap.records.find(r => r.id === id);
+          if (!r) return null;
+          const { decoded, ...info } = r;
+          return { ...info, local: local.has(r.id), payload: (decoded?.payload as Record<string, unknown> | undefined) ?? null };
+        },
+        async reassignCamera({ role, serial }) {
+          await requireStore().reassign(role, cameraSerialNumber(serial));
+        },
+        async restoreStore() {
+          await requireStore().restore();
+        },
+        async formatStore() {
+          await requireStore().format();
         },
       },
     };

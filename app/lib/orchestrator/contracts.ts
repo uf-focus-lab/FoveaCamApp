@@ -260,6 +260,67 @@ export type MotionStat = {
   controller: { maxLoopGapUs: number; tickJitterUs: number; maxLateWriteUs: number };
 };
 
+/** A subject of controller calibration: a camera role or the whole rig. */
+export type CalibrationSubject = "L" | "R" | "C" | "rig";
+
+/** Validity of the calibration stored on the controller for the open
+ *  cameras: one state, with the failing or reassigned role and the reason. */
+export type ControllerCalibrationState = {
+  state: "unknown" | "valid" | "reassigned" | "invalid";
+  role: CalibrationSubject | null;
+  reason: string | null;
+};
+
+/** One record of the controller's store manifest. */
+export type StoredRecordInfo = {
+  index: number;
+  /** mirror, steering, camera, rig, binding; a number for a kind this host
+   *  does not know. */
+  kind: string | number;
+  subject: CalibrationSubject | number;
+  schema: number;
+  /** 32 hex digits. */
+  id: string;
+  /** Bound camera serial; 0 for rig records. */
+  cameraSerial: number;
+  status: "ok" | "badCrc" | "unknownSchema" | "badLength" | "unknown";
+  /** Named by the binding record. */
+  bound: boolean;
+  /** The host holds a copy it can restore. */
+  hostCopy: boolean;
+  /** A local calibration record with the same ID exists (raw data backs it). */
+  local: boolean;
+};
+
+/** The binding record against the cameras sent with the last BIND. */
+export type ControllerBinding = {
+  revision: number;
+  /** Bit per role L, R, C. */
+  reassigned: number;
+  roles: {
+    role: "L" | "R" | "C";
+    /** Serial in the binding record. */
+    bound: number | null;
+    /** Serial of the open camera. */
+    open: number | null;
+    result: "match" | "mismatch" | "absent" | "unknown" | null;
+    reassigned: boolean;
+  }[];
+};
+
+export type ControllerStoreInfo = {
+  revision: number;
+  digest: number;
+  safeMode: boolean;
+  storeIgnored: boolean;
+  records: StoredRecordInfo[];
+};
+
+/** A stored record decoded, for display. Payload fields follow
+ *  lib/Protocol/Calibration.h in snake case; binding record IDs are hex
+ *  strings, null for an empty slot. */
+export type StoredRecordDetail = StoredRecordInfo & { payload: Record<string, unknown> | null };
+
 /**
  * MEMS mirror controller (serial). A global singleton: the orchestrator owns
  * the device; renderers connect and enable through commands and read status
@@ -295,6 +356,9 @@ export const controller = defineContract({
       ackRttMs: { p50: 0, p95: 0, max: 0, count: 0, baselineP50: 0 },
     },
     motion: null as MotionStat | null,
+    calibration: { state: "unknown", role: null, reason: null } as ControllerCalibrationState,
+    binding: null as ControllerBinding | null,
+    store: null as ControllerStoreInfo | null,
   },
   frames: [] as const,
   commands: {
@@ -308,6 +372,18 @@ export const controller = defineContract({
     disable: cmd(),
     /** Volts; only while disabled. Returns the applied volts. */
     setBias: cmd<number, number>(),
+    /** Re-read the store and BIND the open cameras again. */
+    refreshStore: cmd(),
+    /** One stored record decoded; null for an unknown ID. */
+    readRecord: cmd<string, StoredRecordDetail | null>(),
+    /** Bind `serial` as the camera of `role`, keeping the stored record IDs.
+     *  Only while disabled. */
+    reassignCamera: cmd<{ role: "L" | "R" | "C"; serial: string }, void>(),
+    /** Write back the newest host copy of the binding and the records it
+     *  names. Only while disabled. */
+    restoreStore: cmd(),
+    /** Erase the controller's store. Only while disabled. */
+    formatStore: cmd(),
   },
 });
 

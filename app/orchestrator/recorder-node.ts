@@ -26,6 +26,12 @@ import type { ExposureRecord } from "core/Motion";
 import { RECORDING_FORMAT_KEY, RECORDING_FORMAT_VERSION } from "@src/viewer/motion-record";
 import { ExposureJoin, encodeExposureRecord, type Lane } from "./exposure-record.js";
 import { motionNode } from "./motion-node.js";
+import { activeControllerStore } from "./controller-store.js";
+
+function currentBinding(): { revision: number; reassigned: number } | null {
+  const binding = activeControllerStore()?.snapshot().binding;
+  return binding ? { revision: binding.revision, reassigned: binding.reassigned } : null;
+}
 import { hostNowNs } from "./time-align.js";
 import {
   FOVEA_EXTENSION,
@@ -406,7 +412,8 @@ export interface RecorderNodeOptions {
   externalTelemetry?: { client: InstanceTelemetryClient; topics: readonly string[] };
   /** Exposure records, written to the `motion/exposures` data channel. */
   exposures?: RecorderExposureOptions;
-  /** The controller binding the rig ran under; null until known. */
+  /** The controller binding the rig ran under. Default: the connected
+   *  controller's; null when none is known. */
   binding?: { revision: number; reassigned: number } | null;
   /** Test seam: the native recorder surface (default: `core.Recorder`). */
   native?: RecorderNative;
@@ -528,6 +535,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const external = externalTelemetry?.topics.length ? externalTelemetry : undefined;
   if (external && !native.appendExternalTelemetry)
     throw new Error("Native recorder does not support external telemetry");
+  const binding = options.binding !== undefined ? options.binding : currentBinding();
   const exposureStreamNames = options.exposures?.streams ?? exposureStreams(Object.keys(streams));
   const exposureLanes = new Set(Object.values(exposureStreamNames));
   // Default (no list): every stream posts notices.
@@ -598,8 +606,8 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       session: {
         timestamp, app: FOVEA_LIBRARY,
         [RECORDING_FORMAT_KEY]: RECORDING_FORMAT_VERSION,
-        bindingRevision: JSON.stringify(options.binding?.revision ?? null),
-        bindingReassigned: JSON.stringify(options.binding?.reassigned ?? null),
+        bindingRevision: JSON.stringify(binding?.revision ?? null),
+        bindingReassigned: JSON.stringify(binding?.reassigned ?? null),
         ...(options.visitJournal ? { visitJournal: JSON.stringify(options.visitJournal) } : {}),
         ...(external ? { externalTelemetryTopics: JSON.stringify(external.topics) } : {}),
       },

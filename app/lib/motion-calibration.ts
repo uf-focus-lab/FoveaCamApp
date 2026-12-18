@@ -104,6 +104,9 @@ export interface MotionCalibrationInputs {
   baselineMm: number;
   /** A qualified mirror-dynamics profile; without it the plant is ideal. */
   mirror?: MirrorDynamicsProfile | null;
+  /** Mirror records read from the controller; they take precedence over a
+   *  profile. */
+  mirrorRecords?: [MirrorRecord, MirrorRecord] | null;
   /** The rig's measured lag, used only with the ideal plant. */
   lagUs?: number;
 }
@@ -115,7 +118,8 @@ export function motionCalibration(inputs: MotionCalibrationInputs): Calibration 
     eyeModels: [eyeModelOf(steering.L, drift?.L), eyeModelOf(steering.R, drift?.R)],
     geometry: { baselineMm: inputs.baselineMm },
   };
-  if (mirror)
+  if (inputs.mirrorRecords) calibration.mirror = { records: inputs.mirrorRecords };
+  else if (mirror)
     calibration.mirror = {
       records: [
         mirrorRecordOf(mirror, "L", steeringGain(steering.L)),

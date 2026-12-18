@@ -50,7 +50,8 @@ import { baselineMirrorLagUs } from "@lib/mirror-timing";
 import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "./camera.js";
 import { read, list, subscribe, subscribeDirectory } from "./store-hub.js";
-import { timeSpan } from "./diagnostics.js";
+import { report, timeSpan } from "./diagnostics.js";
+import { storedCalibrationFor, type StoredConversions } from "./controller-calibration.js";
 import { matchTriple, retryUntil, type CameraLease } from "./registry.js";
 import type { ServerSession } from "./runtime.js";
 import type { Contract } from "@lib/orchestrator/protocol";
@@ -225,10 +226,28 @@ export async function loadConversions(
   C: Camera,
   R: Camera,
 ) {
-  const [CI, LE, RE, config] = await timeSpan("calibration.loadConversions", () =>
-    Promise.all([loadIntrinsic(C), loadExtrinsic(L), loadExtrinsic(R), loadConfig(L, C, R)]),
+  const stored = await storedFor({ L, C, R });
+  const [CI, LE, RE, local] = await timeSpan("calibration.loadConversions", () =>
+    Promise.all([
+      stored?.CI ? { undistort: stored.CI.undistort, date: null, rms: null } : loadIntrinsic(C),
+      stored?.LE ?? loadExtrinsic(L),
+      stored?.RE ?? loadExtrinsic(R),
+      loadConfig(L, C, R),
+    ]),
   );
+  const config = { ...local, ...stored?.config };
   return { CI, LE, RE, config } satisfies ConversionInputs;
+}
+
+/** Valid controller records first: a failed lookup falls back to local
+ *  records. */
+async function storedFor(cameras: Record<Role, Pick<Camera, "serial">>): Promise<StoredConversions | null> {
+  try {
+    return await storedCalibrationFor({ L: cameras.L.serial, C: cameras.C.serial, R: cameras.R.serial });
+  } catch (error) {
+    report("calibration", `Controller calibration unavailable: ${String((error as Error)?.message ?? error)}`, "warning");
+    return null;
+  }
 }
 
 const posFinite = (v: unknown): number | null =>
@@ -438,7 +457,11 @@ export async function loadMotionCalibration(
   controller: Pick<Controller, "serialNumber" | "firmware" | "bias">,
   onInvalidated: () => void = () => {},
 ): Promise<{ calibration: Calibration; dispose(): void }> {
-  const watch = await watchMirrorDynamics(triple, controller, mirrorSettings(controller), onInvalidated);
+  const { L, C, R } = triple.leases;
+  const stored = await storedFor({ L: L.camera, C: C.camera, R: R.camera });
+  const watch = stored?.mirror
+    ? { decision: mirrorBaseline("Mirror records come from the controller"), dispose() {} }
+    : await watchMirrorDynamics(triple, controller, mirrorSettings(controller), onInvalidated);
   const { LE, RE, config } = triple.inputs;
   // The loaded fits are core Regressions, which carry their expansion.
   const steering = (fit: typeof LE) => ({
@@ -451,6 +474,7 @@ export async function loadMotionCalibration(
     drift: { L: config.drift_l, R: config.drift_r },
     baselineMm: resolveBaseline(triple.baselineMm),
     mirror: watch.decision.mode === "qualified" ? watch.decision.profile : null,
+    mirrorRecords: stored?.mirror ?? null,
     lagUs: baselineMirrorLagUs(controller.serialNumber, {
       L: triple.leases.L.camera.serial,
       R: triple.leases.R.camera.serial,
