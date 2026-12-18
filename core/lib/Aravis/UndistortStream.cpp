@@ -97,7 +97,9 @@ FN(undistortTrace) {
     for (uint32_t i = 0; i < applied.size(); i++) {
       const auto &a = applied[i];
       auto o = Napi::Object::New(env);
+      o.Set("stampNs", BigInt::New(env, a.stampNs));
       o.Set("hostNs", BigInt::New(env, a.hostNs));
+      o.Set("exposed", Boolean::New(env, a.exposed));
       o.Set("source", String::New(env, SOURCES[static_cast<int>(a.source)]));
       if (a.pose) {
         o.Set("controllerUs", Number::New(env, a.pose->controllerUs));

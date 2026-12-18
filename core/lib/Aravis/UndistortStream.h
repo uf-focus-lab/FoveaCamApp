@@ -69,7 +69,8 @@ public:
   // Test only: the homography each frame got, the last `capacity` frames.
   enum class HSource : uint8_t { None, Pose, Ring };
   struct Applied {
-    int64_t hostNs = 0;
+    int64_t stampNs = 0, hostNs = 0;
+    bool exposed = false;
     HSource source = HSource::None;
     std::optional<Motion::PoseSample> pose;
     Motion::Homography h{};
@@ -93,7 +94,7 @@ protected:
       if (in.mat.size() != map1_.size())
         return false;
       cv::remap(in.mat, buf_, map1_, map2_, cv::INTER_LINEAR);
-    } else if (Motion::Homography h; homographyOf(static_cast<int64_t>(in.deviceTimestamp), h)) {
+    } else if (Motion::Homography h; homographyOf(in, h)) {
       const cv::Mat H(3, 3, CV_64F, h.data());
       if (transparentBorder_) {
         // Match Vision.wrapPerspective: pixels the warp skips remain zero.
@@ -113,18 +114,24 @@ protected:
   }
 
 private:
-  // Linked: H of the mirror pose at `hostNs`, none without a pose or a
-  // steering map. Unlinked: the pushed sample nearest `hostNs`.
-  bool homographyOf(int64_t hostNs, Motion::Homography &h) {
-    Applied a{hostNs};
+  // Linked: H of the mirror pose at the middle of the frame's exposure, none
+  // without a pose or a steering map. Unlinked: the pushed sample nearest it.
+  bool homographyOf(const OwnedFrame &in, Motion::Homography &h) {
+    const Motion::FrameTime frame{static_cast<int64_t>(in.deviceTimestamp),
+                                  static_cast<int64_t>(in.exposureMidpoint())};
+    Applied a{frame.stampNs, frame.midpointNs};
     if (const auto view = pose_->view()) {
-      a.pose = view->at(hostNs);
+      a.pose = view->at(frame);
+      if (a.pose) {
+        a.hostNs = a.pose->hostNs;
+        a.exposed = a.pose->exposed;
+      }
       if (a.pose && a.pose->steering) {
         h = a.pose->steering->homography(a.pose->volts);
         if (std::all_of(h.begin(), h.end(), [](double v) { return std::isfinite(v); }))
           a.source = HSource::Pose;
       }
-    } else if (ring_.lookup(hostNs, h)) {
+    } else if (ring_.lookup(frame.midpointNs, h)) {
       a.source = HSource::Ring;
     }
     const bool found = a.source != HSource::None;

@@ -92,6 +92,8 @@ public:
                            INSTANCE_GETTER(FrameObject, system_timestamp), //
                            INSTANCE_GETTER(FrameObject, deviceTimestamp), //
                            INSTANCE_GETTER(FrameObject, systemTimestamp), //
+                           INSTANCE_GETTER(FrameObject, exposureUs), //
+                           INSTANCE_GETTER(FrameObject, exposureMidpoint), //
                            INSTANCE_GETTER(FrameObject, raw),        //
                            INSTANCE_GETTER(FrameObject, raw_format), //
                        });
@@ -161,6 +163,12 @@ private:
 
   GET(systemTimestamp) {
     return BigInt::New(env, core()->system_timestamp);
+  }
+
+  GET(exposureUs) { return Number::New(env, core()->exposure_us); }
+
+  GET(exposureMidpoint) {
+    return BigInt::New(env, core()->exposure_midpoint());
   }
 
   GET(raw) { return convert(env, core()->raw); }

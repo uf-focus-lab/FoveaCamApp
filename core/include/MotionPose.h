@@ -22,9 +22,20 @@ namespace Motion {
 
 constexpr const char *POSE_TAG = "motion-pose";
 
+// When a frame was exposed, as its source stamped it: the device timestamp
+// (trusted host time, the end of the exposure) and the middle of the
+// exposure the camera reported for it.
+struct FrameTime {
+  int64_t stampNs = 0, midpointNs = 0;
+};
+
 // The intended mirror pose of one eye at a trusted host time, and the
 // steering map of the calibration in force; null when it has none.
+// `hostNs` is the middle of the frame's exposure: of the firmware exposure
+// window that holds the frame when `exposed`, else the frame's midpoint.
 struct PoseSample {
+  int64_t hostNs = 0;
+  bool exposed = false;
   double controllerUs = 0;
   Vec2 volts;
   std::shared_ptr<const SteeringMap> steering;
@@ -34,14 +45,14 @@ struct PoseSample {
 class PoseView {
 public:
   using Ptr = std::shared_ptr<PoseView>;
-  using Reader = std::function<std::optional<PoseSample>(int64_t)>;
+  using Reader = std::function<std::optional<PoseSample>(const FrameTime &)>;
 
   explicit PoseView(Reader reader) : reader_(std::move(reader)) {}
 
-  std::optional<PoseSample> at(int64_t hostNs) const {
+  std::optional<PoseSample> at(const FrameTime &frame) const {
     if (!open_.load(std::memory_order_acquire))
       return std::nullopt;
-    auto sample = reader_(hostNs);
+    auto sample = reader_(frame);
     if (sample)
       served_.fetch_add(1, std::memory_order_relaxed);
     return sample;

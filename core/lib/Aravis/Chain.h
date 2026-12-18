@@ -218,6 +218,7 @@ public:
     cf->format = out.format;
     cf->deviceTimestamp = lead.deviceTimestamp; // stamped once at the source
     cf->systemTimestamp = lead.systemTimestamp;
+    cf->exposureUs = lead.exposureUs;
     cf->convertMs = processMs;
     cf->originX = out.originX;
     cf->originY = out.originY;

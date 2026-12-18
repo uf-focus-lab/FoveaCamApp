@@ -38,8 +38,8 @@ class PushStream : public ::Stream<ConvertedFrame::Ptr> {
 public:
   using Ptr = std::shared_ptr<PushStream>;
   PushStream() = default;
-  PushStream(cv::Mat image, PixelFormat format, double fps, bool hostClock)
-      : image_(std::move(image)), format_(format), hostClock_(hostClock),
+  PushStream(cv::Mat image, PixelFormat format, double fps, bool hostClock, uint32_t exposureUs)
+      : image_(std::move(image)), format_(format), hostClock_(hostClock), exposureUs_(exposureUs),
         period_(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(1.0 / fps))) {}
   ~PushStream() {
@@ -76,6 +76,7 @@ protected:
     cf->format = format_;
     cf->systemTimestamp = static_cast<uint64_t>(steadyNowNs());
     cf->deviceTimestamp = hostClock_ ? cf->systemTimestamp : ++ticks_;
+    cf->exposureUs = exposureUs_;
     return cf;
   }
 
@@ -83,6 +84,7 @@ private:
   const cv::Mat image_;
   const PixelFormat format_ = RGBA8;
   const bool hostClock_ = false;
+  const uint32_t exposureUs_ = 0;
   const std::chrono::steady_clock::duration period_{};
   std::chrono::steady_clock::time_point next_{};
   uint64_t ticks_ = 0;
@@ -138,7 +140,8 @@ FN(createSource) {
                 "createSource: image must be RGBA8 or Mono8", env.Undefined());
       const PixelFormat format = image.type() == CV_8UC4 ? RGBA8 : Mono8;
       const bool hostClock = info.Length() > 3 && info[3].ToBoolean().Value();
-      source = std::make_shared<PushStream>(std::move(image), format, fps, hostClock);
+      const uint32_t exposureUs = info.Length() > 4 && info[4].IsNumber() ? info[4].As<Number>().Uint32Value() : 0;
+      source = std::make_shared<PushStream>(std::move(image), format, fps, hostClock, exposureUs);
     } else {
       source = std::make_shared<PushStream>();
     }
@@ -179,6 +182,7 @@ FN(pushFrame) {
     cf->format = RGBA8;
     cf->deviceTimestamp = convert<uint64_t>(o.Get("deviceTimestamp"));
     cf->systemTimestamp = cf->deviceTimestamp;
+    cf->exposureUs = optionalU32(o, "exposureUs", 0);
     cf->originX = optionalU32(o, "originX", 0);
     cf->originY = optionalU32(o, "originY", 0);
     source->push(cf);

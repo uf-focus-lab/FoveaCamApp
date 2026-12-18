@@ -39,6 +39,14 @@ inline std::string status(int status) {
 }
 #undef CASE
 
+// The middle of the exposure behind a frame: its device timestamp marks the
+// end of the exposure, so half the exposure before it. Without a known
+// exposure, the timestamp itself.
+// spec: docs/spec/orchestration/pipes.md#pose-link
+inline uint64_t exposureMidpointNs(uint64_t deviceTimestamp, uint32_t exposureUs) {
+  return deviceTimestamp - uint64_t(exposureUs) * 500;
+}
+
 class Frame : public Shared<Frame> {
   static inline const cv::Mat fromArvBuffer(ArvBuffer *buffer) {
     if (buffer == nullptr)
@@ -80,13 +88,14 @@ public:
   // where device timestamps enter the system, so every outward consumer (JS
   // Frame.deviceTimestamp, SHM slot headers, OwnedFrame taps, KCF results)
   // sees pre-calibrated time. 0 = uncalibrated passthrough (raw counter).
-  inline Frame(ArvBuffer *buffer, int64_t clockOffsetNs = 0)
+  // `exposureUs` = the camera's exposure for this frame, 0 when unknown.
+  inline Frame(ArvBuffer *buffer, int64_t clockOffsetNs = 0, uint32_t exposureUs = 0)
       : raw(fromArvBuffer(buffer)), format(getPixelFormat(buffer)),
         device_timestamp(static_cast<uint64_t>(
             static_cast<int64_t>(arv_buffer_get_timestamp(buffer)) +
             clockOffsetNs)),
         system_timestamp(arv_buffer_get_system_timestamp(buffer)),
-        timestamp(device_timestamp) {};
+        timestamp(device_timestamp), exposure_us(exposureUs) {};
 
   const cv::Mat raw;
   const PixelFormat format;
@@ -98,6 +107,10 @@ public:
   const uint64_t system_timestamp;
   // Back-compat alias for device_timestamp.
   const uint64_t timestamp;
+  const uint32_t exposure_us;
+  inline uint64_t exposure_midpoint() const {
+    return exposureMidpointNs(device_timestamp, exposure_us);
+  }
   const std::string tag =
       std::to_string(width()) + "×" + std::to_string(height()) + " " +
       convert<std::string>(format) + " @ " + std::to_string(timestamp);

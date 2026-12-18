@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { Device } from "core/Controller";
 import { open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
-import { calibration, parityGrid, poseLinkScenario } from "./support/pose-link.ts";
+import { calibration, exposureMidpoints, parityGrid, poseLinkScenario } from "./support/pose-link.ts";
 
 if (process.platform === "win32") {
   console.log("82-pose-link: skipped (requires openpty)");
@@ -32,6 +32,7 @@ await device.enable();
 const motion = open(device);
 try {
   motion.setCalibration(calibration({ lagUs: 1500 }));
+  await exposureMidpoints(motion, "fake", report);
   await poseLinkScenario(motion, "fake", report);
 } finally {
   motion.close();

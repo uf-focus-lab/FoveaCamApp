@@ -46,6 +46,7 @@ void Stream::start() {
   arv_camera_set_acquisition_mode(
       camera->get(), ARV_ACQUISITION_MODE_CONTINUOUS, &Error::error);
   Error::check("arv_camera_set_acquisition_mode");
+  camera->refresh_frame_exposure();
   arv_camera_start_acquisition(camera->get(), &Error::error);
   Error::check("arv_camera_start_acquisition");
   stream = std::move(created);
@@ -112,7 +113,7 @@ Frame::Ptr Stream::iterate() {
            Arv::status(arv_buffer_get_status(buffer)).c_str());
     return nullptr;
   }
-  return Frame::create(buffer, clockOffsetNs);
+  return Frame::create(buffer, clockOffsetNs, camera->get_frame_exposure_us());
 }
 
 } // namespace Arv

@@ -55,6 +55,12 @@ constexpr int64_t RETRY_MAX_NS = 2'000'000'000;
 constexpr int64_t RETRY_CLEAN_NS = 2'000'000'000;
 // Fitted past a brake's landing so the lane ends at rest.
 constexpr uint64_t REST_US = 5000;
+// The exposure windows kept per eye, and how far from a window a frame's
+// stamp may fall and still be that window's frame (the exposure-matched
+// bricks' rule).
+constexpr size_t POSE_WINDOWS = 64;
+constexpr int64_t POSE_MATCH_NS = 2'000'000;
+
 // How far ahead the triggers of a repeating exposure are scheduled.
 constexpr uint64_t REPEAT_HORIZON_US = 100'000;
 
@@ -2303,6 +2309,8 @@ struct Stream::Planner {
       e->occurrence = rec.occurrence;
       e->slot = rec.slot;
       e->program = rec.program;
+      if (eye >= 0)
+        s.recordWindow(eye, {e->openNs, e->closeNs});
       s.exposureOut_[c]->push(std::move(e));
     }
   }
@@ -2789,6 +2797,32 @@ private:
 
 } // namespace
 
+void Stream::recordWindow(int eye, ExposureWindow w) {
+  std::scoped_lock lk(windowsMtx_);
+  auto &windows = windows_[eye];
+  if (windows.size() == POSE_WINDOWS)
+    windows.pop_front();
+  windows.push_back(w);
+}
+
+std::pair<int64_t, bool> Stream::exposureMidpoint(int eye, const FrameTime &frame) const {
+  std::scoped_lock lk(windowsMtx_);
+  const ExposureWindow *best = nullptr;
+  int64_t bestDistance = POSE_MATCH_NS + 1;
+  for (const auto &w : windows_[eye]) {
+    const int64_t d = frame.stampNs < w.openNs    ? w.openNs - frame.stampNs
+                      : frame.stampNs > w.closeNs ? frame.stampNs - w.closeNs
+                                                  : 0;
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = &w;
+    }
+  }
+  if (best)
+    return {best->openNs + (best->closeNs - best->openNs) / 2, true};
+  return {frame.midpointNs, false};
+}
+
 Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
   if (eye != LEFT && eye != RIGHT)
     throw std::invalid_argument("motion pose: one eye, L or R");
@@ -2800,15 +2834,18 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
                                 sink.name);
   const int e = eye == LEFT ? 0 : 1;
   auto inlet = inlet_;
-  auto view = std::make_shared<PoseView>([inlet, e](int64_t hostNs) -> std::optional<PoseSample> {
+  auto view = std::make_shared<PoseView>([inlet, e](const FrameTime &frame) -> std::optional<PoseSample> {
     std::scoped_lock lk(inlet->mtx);
     const Stream *s = inlet->stream;
     if (!s)
       return std::nullopt;
+    const auto [hostNs, exposed] = s->exposureMidpoint(e, frame);
     const auto pose = s->poseAt(hostNs);
     if (!pose || !pose->eyes[e].mirrorValid)
       return std::nullopt;
     PoseSample out;
+    out.hostNs = hostNs;
+    out.exposed = exposed;
     out.controllerUs = pose->controllerUs;
     out.volts = dToVolts(pose->eyes[e].mirror);
     std::scoped_lock ck(s->configMtx_);

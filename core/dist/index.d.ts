@@ -82,10 +82,11 @@ declare module "core" {
     export namespace Testing {
         function enableFakeCamera(): void;
         /** `hostClock` stamps each ticked frame with host time instead of a tick count. */
-        function createSource(id: string, image?: import("core/Vision").Mat, fps?: number, hostClock?: boolean): boolean;
+        function createSource(id: string, image?: import("core/Vision").Mat, fps?: number, hostClock?: boolean, exposureUs?: number): boolean;
         function releaseSource(id: string): boolean;
         function pushFrame(id: string, frame: {
             deviceTimestamp: bigint;
+            exposureUs?: number;
             width?: number;
             height?: number;
             texture?: boolean;
@@ -98,9 +99,13 @@ declare module "core" {
         function undistortStall(id: string, ms: number): boolean;
         /** Keeps the homography of the last `capacity` frames of an undistort brick. */
         function traceUndistort(id: string, capacity: number): boolean;
-        /** Takes the kept homographies: the pose behind a pose-linked one, `h` null when the frame passed through. */
+        /** Takes the kept homographies: the pose behind a pose-linked one, `h` null when the frame passed through.
+         *  `stampNs` is the frame's timestamp, `hostNs` the middle of its exposure the pose was read at,
+         *  `exposed` whether a firmware exposure window gave it. */
         function undistortTrace(id: string): {
+            stampNs: bigint;
             hostNs: bigint;
+            exposed: boolean;
             source: "none" | "pose" | "ring";
             controllerUs: number | null;
             volts: { x: number; y: number } | null;

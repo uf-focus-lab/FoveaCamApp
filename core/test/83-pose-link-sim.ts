@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Device } from "core/Controller";
 import { open } from "core/Motion";
-import { calibration, poseLinkScenario } from "./support/pose-link.ts";
+import { calibration, exposureMidpoints, poseLinkScenario } from "./support/pose-link.ts";
 import { Sim, withTimeout } from "./support/sim.ts";
 
 const binary = process.env.FOVEA_FW_SIM ?? fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
@@ -33,6 +33,7 @@ try {
   await device.enable();
   motion = open(device);
   motion.setCalibration(calibration());
+  await exposureMidpoints(motion, "sim", report);
   await poseLinkScenario(motion, "sim", report);
 } finally {
   motion?.close();

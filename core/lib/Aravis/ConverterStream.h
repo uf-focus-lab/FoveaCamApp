@@ -41,6 +41,7 @@ struct ConvertedFrame : Shared<ConvertedFrame> {
   PixelFormat format = RGBA8; // stamped so in-process taps carry the frame typing
   uint64_t deviceTimestamp = 0;
   uint64_t systemTimestamp = 0;
+  uint32_t exposureUs = 0; // the source's exposure, 0 when unknown
   double convertMs = 0;
   // Fovea crop origin in SOURCE coords, frame-bound (a JS rect echo races); 0/0
   // for full-frame. Flows through FrameInfo into the v4 slot header.
@@ -57,6 +58,8 @@ struct OwnedFrame : Shared<OwnedFrame> {
   PixelFormat format = RGBA8;
   uint64_t deviceTimestamp = 0;
   uint64_t systemTimestamp = 0;
+  uint32_t exposureUs = 0;
+  uint64_t exposureMidpoint() const { return exposureMidpointNs(deviceTimestamp, exposureUs); }
   // Monotonic per-tap sequence — downstream meters latest-wins drops from the
   // gaps (`seq - lastSeq - 1` frames were overwritten unconsumed).
   uint64_t seq = 0;
@@ -194,6 +197,7 @@ protected:
     of->format = cf->format;
     of->deviceTimestamp = cf->deviceTimestamp;
     of->systemTimestamp = cf->systemTimestamp;
+    of->exposureUs = cf->exposureUs;
     of->originX = cf->originX;
     of->originY = cf->originY;
     of->upstreamMs = cf->convertMs;
@@ -291,6 +295,7 @@ protected:
     cf->format = target_;
     cf->deviceTimestamp = frame->device_timestamp;
     cf->systemTimestamp = frame->system_timestamp;
+    cf->exposureUs = frame->exposure_us;
     cf->convertMs = convertMs;
     meter_.emit("converted", steadyNowMs());
     return cf;

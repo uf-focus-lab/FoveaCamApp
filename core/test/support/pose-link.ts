@@ -9,7 +9,7 @@
 // simulator tests share.
 import assert from "node:assert/strict";
 import { Aravis, Pipe, Testing, steadyNowNs } from "core";
-import { type Calibration, type EyeModel, type Vec2, __steeringHomography, open } from "core/Motion";
+import { type Calibration, type ExposureRecord, type EyeModel, type Vec2, __steeringHomography, open } from "core/Motion";
 import { sleep, waitUntil } from "./sim.ts";
 
 type Motion = ReturnType<typeof open>;
@@ -84,16 +84,21 @@ const image = Object.assign(Uint8Array.from({ length: WIDTH * HEIGHT * 4 }, (_, 
   channels: 4,
 });
 
-/** A homography undistort brick on a 250 fps host-clocked synthetic camera. */
+/** The camera exposure the synthetic frames carry; their stamp marks its end. */
+const EXPOSURE_US = 3000;
+const halfExposureNs = (us: number) => BigInt(us * 500);
+
+/** A homography undistort brick on a 250 fps host-clocked synthetic camera,
+ *  or on frames pushed one by one. */
 export class PoseBrick {
   readonly source: string;
   readonly pipe: string;
   private epoch: number | null = null;
 
-  constructor(name: string) {
+  constructor(name: string, camera = true) {
     this.source = `test/${name}/source`;
     this.pipe = `test/${name}/undistort`;
-    assert.equal(Testing.createSource(this.source, image, 250, true), true);
+    assert.equal(camera ? Testing.createSource(this.source, image, 250, true, EXPOSURE_US) : Testing.createSource(this.source), true);
     Pipe.advertise({ id: this.pipe, width: WIDTH, height: HEIGHT, channels: 4, pixelFormat: "RGBA8", dtype: "U8", stride: WIDTH * 4, bytesPerFrame: image.byteLength, ringDepth: 4 });
     assert.equal(Aravis.attachBrick("undistort", this.pipe, { inputs: [this.source], params: { homography: true } }), true);
     this.epoch = Pipe.connect(this.pipe).epoch;
@@ -102,6 +107,14 @@ export class PoseBrick {
 
   take(): Applied[] {
     return Testing.undistortTrace(this.pipe) ?? [];
+  }
+
+  /** Pushes one frame stamped `stampNs` and returns what the brick applied to it. */
+  async push(stampNs: bigint, exposureUs: number): Promise<Applied> {
+    assert.equal(Testing.pushFrame(this.source, { buffer: image, width: WIDTH, height: HEIGHT, deviceTimestamp: stampNs, exposureUs }), true);
+    let found: Applied | undefined;
+    await waitUntil(() => (found = this.take().find((a) => a.stampNs === stampNs)) !== undefined, 2000, `frame at ${stampNs}`);
+    return found!;
   }
 
   detach() {
@@ -122,6 +135,51 @@ const busy = (ms: number) => {
   const until = Date.now() + ms;
   while (Date.now() < until);
 };
+
+/** The firmware window that holds `r`'s left frame, as the stream reads it. */
+function windowOf(r: ExposureRecord): [bigint, bigint] {
+  const eye = r.left;
+  if (eye?.riseNs && eye.fallNs) return [eye.riseNs, eye.fallNs];
+  return [r.triggerNs!, r.releaseNs ?? r.triggerNs! + BigInt(r.pulseUs) * 1000n];
+}
+
+/** Frames matched to a firmware exposure take the middle of its window;
+ *  frames clear of every window take the camera's midpoint. */
+export async function exposureMidpoints(motion: Motion, label: string, report: string[]) {
+  const brick = new PoseBrick(`pose-${label}-exposed`, false);
+  const unlink = motion.linkPose("L", brick.pipe);
+  try {
+    motion.follow("both", { volts: { x: 0, y: 0 } });
+    await sleep(300);
+    const records: ExposureRecord[] = [];
+    motion.onExposure((r) => records.push(r));
+    const PULSE = 4000, COUNT = 6;
+    const id = motion.expose({ cameras: ["L"], pulseUs: PULSE, atNs: steadyNowNs() + 100_000_000n, everyUs: 20_000, count: COUNT, always: true });
+    await waitUntil(() => records.filter((r) => r.requestId === id).length >= COUNT, 3000, `${COUNT} exposures`);
+    motion.onExposure(null);
+    const fired = records.filter((r) => r.requestId === id && r.triggerNs !== null);
+    assert(fired.length >= COUNT - 1, `fired exposures: ${fired.length}`);
+    let matched = 0;
+    for (const r of fired) {
+      const [open, close] = windowOf(r);
+      const inside = await brick.push(close - 150_000n, PULSE);
+      assert.equal(inside.source, "pose");
+      assert(inside.exposed, `frame at ${inside.stampNs} matched the window ${open}..${close}`);
+      assert.equal(inside.hostNs, open + (close - open) / 2n, "pose at the middle of the firmware window");
+      const clear = await brick.push(close + 5_000_000n, PULSE);
+      assert.equal(clear.source, "pose");
+      assert(!clear.exposed, "a frame clear of every window is unmatched");
+      assert.equal(clear.hostNs, clear.stampNs - halfExposureNs(PULSE), "pose at the camera's midpoint");
+      matched++;
+    }
+    const unknown = await brick.push(windowOf(fired[0]!)[1] + 8_000_000n, 0);
+    assert(!unknown.exposed && unknown.hostNs === unknown.stampNs, "without a known exposure, the stamp");
+    report.push(`${label} pose link: ${matched} frames matched to firmware windows read at the window middle; unmatched frames at stamp - exposure/2`);
+  } finally {
+    unlink();
+    brick.release();
+  }
+}
 
 /** The checks of one linked pair of bricks during a fast scan, and the
  *  link lifetimes; `motion` is closed at the end. */
@@ -158,6 +216,7 @@ export async function poseLinkScenario(motion: Motion, label: string, report: st
       assert(applied.length > 200, `${eyes[i]} frames during the scan: ${applied.length}`);
       for (const a of applied) {
         assert.equal(a.source, "pose", `frame at ${a.hostNs} took its homography from the pose`);
+        assert(!a.exposed && a.hostNs === a.stampNs - halfExposureNs(EXPOSURE_US), "pose at the middle of the camera's exposure");
         frames++;
         if (a.hostNs >= stallFrom && a.hostNs <= stallTo) stalled++;
         chain = Math.max(chain, maxAbs(a.h!, hostHomography(MODELS[i]!, a.volts!)));

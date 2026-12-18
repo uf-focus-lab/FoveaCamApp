@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <arv.h>
@@ -206,11 +207,13 @@ public:
   inline void set_feature(const char *name, const char *value) const {
     arv_camera_set_string(get(), name, value, &Error::error);
     Error::check("arv_camera_set_string");
+    exposure_feature_written(name);
   }
   inline void set_feature_int(const char *name, int64_t value) const {
     arv_camera_set_integer(get(), name, static_cast<gint64>(value),
                            &Error::error);
     Error::check("arv_camera_set_integer");
+    exposure_feature_written(name);
   }
   /* Boolean GenICam node access (e.g. LineInverter, an ArvGcBoolean that
    * `arv_camera_set_string` refuses with "Not a ArvGcString"). */
@@ -222,6 +225,7 @@ public:
   inline void set_feature_bool(const char *name, bool value) const {
     arv_camera_set_boolean(get(), name, value ? TRUE : FALSE, &Error::error);
     Error::check("arv_camera_set_boolean");
+    exposure_feature_written(name);
   }
   inline void execute_feature(const char *name) const {
     arv_camera_execute_command(get(), name, &Error::error);
@@ -232,13 +236,25 @@ public:
   ARV_CAMERA_IS(bool, exposure_auto_available, exposure_auto_available);
 
   ARV_CAMERA_GET(double, exposure, exposure_time);
-  ARV_CAMERA_SET(double, exposure, exposure_time);
+  inline void set_exposure(double value) const {
+    arv_camera_set_exposure_time(get(), value, &Error::error);
+    Error::check("arv_camera_set_exposure_time");
+    refresh_frame_exposure();
+  }
   ARV_CAMERA_BOUNDS(double, exposure, exposure_time);
 
   ARV_CAMERA_GET(ArvAuto, exposure_auto, exposure_time_auto);
-  ARV_CAMERA_SET(ArvAuto, exposure_auto, exposure_time_auto);
+  inline void set_exposure_auto(ArvAuto value) const {
+    arv_camera_set_exposure_time_auto(get(), value, &Error::error);
+    Error::check("arv_camera_set_exposure_time_auto");
+    refresh_frame_exposure();
+  }
 
-  ARV_CAMERA_SET(ArvExposureMode, exposure_mode, exposure_mode);
+  inline void set_exposure_mode(ArvExposureMode value) const {
+    arv_camera_set_exposure_mode(get(), value, &Error::error);
+    Error::check("arv_camera_set_exposure_mode");
+    refresh_frame_exposure();
+  }
   // Aravis has no arv_camera_get_exposure_mode; read the SFNC node directly.
   inline ArvExposureMode get_exposure_mode() const {
     return convert<ArvExposureMode>(get_feature("ExposureMode"));
@@ -299,7 +315,22 @@ public:
    * ClockCalibration.cpp. */
   inline std::mutex &clock_cal_mutex() const { return clock_cal_mutex_; }
 
+  /* The Timed exposure (µs) the next frames are stamped with; 0 when no
+   * single value applies (TriggerWidth: each pulse is its frame's exposure;
+   * a continuous auto exposure). Re-read on every exposure write and at
+   * stream start, never per frame. */
+  inline uint32_t get_frame_exposure_us() const {
+    return frame_exposure_us_.load(std::memory_order_acquire);
+  }
+  void refresh_frame_exposure() const noexcept;
+
 private:
+  inline void exposure_feature_written(const char *name) const {
+    if (std::string_view(name).starts_with("Exposure"))
+      refresh_frame_exposure();
+  }
+
+  mutable std::atomic<uint32_t> frame_exposure_us_{0};
   mutable std::atomic<int64_t> clock_offset_ns_{0};
   mutable std::mutex clock_cal_mutex_;
   // Declared LAST: constructed after the device is fully open, destroyed

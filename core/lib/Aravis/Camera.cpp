@@ -1,3 +1,4 @@
+#include <cmath>
 #include <iostream>
 #include <sstream>
 
@@ -65,6 +66,28 @@ Camera::Camera(std::string id)
 // device handle goes away.
 Camera::~Camera() = default;
 
+void Camera::refresh_frame_exposure() const noexcept {
+  const auto applied = [this]() -> uint32_t {
+    try {
+      if (get_exposure_mode() != ARV_EXPOSURE_MODE_TIMED)
+        return 0;
+    } catch (...) {
+    }
+    try {
+      if (get_exposure_auto() == ARV_AUTO_CONTINUOUS)
+        return 0;
+    } catch (...) {
+    }
+    try {
+      const double us = get_exposure();
+      return std::isfinite(us) && us > 0 ? static_cast<uint32_t>(std::lround(us)) : 0;
+    } catch (...) {
+      return 0;
+    }
+  };
+  frame_exposure_us_.store(applied(), std::memory_order_release);
+}
+
 Frame::Ptr Camera::grab(uint64_t timeout) const {
   auto buffer = arv_camera_acquisition(get(), timeout, &Error::error);
   Error::check("arv_camera_acquisition");
@@ -74,7 +97,7 @@ Frame::Ptr Camera::grab(uint64_t timeout) const {
   }
   // Owner-applied dt (unified-time): stamp with the camera's calibrated
   // clock offset — see Frame.h / ClockCalibration.h.
-  auto frame = Frame::create(buffer, get_clock_offset_ns());
+  auto frame = Frame::create(buffer, get_clock_offset_ns(), get_frame_exposure_us());
   /* Destroy the buffer */
   g_clear_object(&buffer);
   return frame;

@@ -160,6 +160,10 @@ declare module "core/Aravis" {
     readonly deviceTimestamp: bigint;
     /** Host system timestamp from `arv_buffer_get_system_timestamp`. */
     readonly systemTimestamp: bigint;
+    /** The camera's exposure for this frame, µs; 0 when unknown. */
+    readonly exposureUs: number;
+    /** Middle of the exposure: `deviceTimestamp` marks its end. */
+    readonly exposureMidpoint: bigint;
     /** Native-style alias for `deviceTimestamp`. */
     readonly device_timestamp: bigint;
     /** Native-style alias for `systemTimestamp`. */

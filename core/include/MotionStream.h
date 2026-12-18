@@ -401,6 +401,16 @@ private:
   std::deque<SentSegment> ring_[2];
   std::deque<MirrorSample> mirror_[2];
 
+  struct ExposureWindow {
+    int64_t openNs, closeNs;
+  };
+  // Recent exposure windows of each eye's camera, for the pose link.
+  mutable std::mutex windowsMtx_;
+  std::deque<ExposureWindow> windows_[2];
+  void recordWindow(int eye, ExposureWindow w);
+  // The middle of the exposure behind `frame` and whether a window gave it.
+  std::pair<int64_t, bool> exposureMidpoint(int eye, const FrameTime &frame) const;
+
   mutable std::mutex metricsMtx_;
   Metrics metrics_;
   std::unique_ptr<Meter::ThreadMeter> meter_;
