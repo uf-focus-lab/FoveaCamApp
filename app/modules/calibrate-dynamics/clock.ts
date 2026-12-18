@@ -75,17 +75,14 @@ export function interiorPulse(clock: ReturnType<typeof fitPulseClock>, dutyPct: 
 
 export async function recoverPulses(source: DynamicsSource, settings: PulseSettings) {
   const { hz, dutyPct, thresholdPct } = settings;
-  const run = source.frames[0]?.run;
-  if (run == null || source.frames.some(f => !f.timeline || f.run !== run ||
-    ![f.timeline.startedUs, f.timeline.plannedStartUs, f.timeline.waveformUs, f.timeline.periodUs].every(Number.isSafeInteger) ||
-    f.durationUs >= (1 - dutyPct / 100) * 1e6 / hz))
-    throw new Error("Select one fully timed run with exposures shorter than a pulse period");
+  if (!source.frames.length || source.frames.some(f => !f.strobe || f.durationUs >= (1 - dutyPct / 100) * 1e6 / hz))
+    throw new Error("Select a recording with strobed exposures shorter than a pulse period");
   const rows = [];
   for (const [index, frame] of source.frames.entries()) {
     const spots = detectSpots(await source.load(index), thresholdPct);
     if (spots.length > 1 || spots[0]?.rejection)
-      throw new Error("Expected one isolated, unclipped LED at visit " + frame.visit + " " + frame.eye);
-    const { riseUs, fallUs } = frame.timeline!;
+      throw new Error("Expected one isolated, unclipped LED at exposure " + frame.exposureId + " " + frame.eye);
+    const { riseUs, fallUs } = frame.strobe!;
     rows.push({ frame, riseUs, fallUs, lit: spots.length > 0, spot: spots[0] });
   }
   const clock = fitPulseClock(rows, hz, dutyPct);
@@ -93,11 +90,11 @@ export async function recoverPulses(source: DynamicsSource, settings: PulseSetti
     if (!spot) return [];
     const pulse = interiorPulse(clock, dutyPct, riseUs, fallUs);
     if (!pulse) return [];
-    const { eye, visit, marker, frameSeq, timeline, targetId } = frame;
-    return [{ eye, visit, marker, frameSeq, targetId, timeline, ...pulse, ...spot }];
+    const { eye, exposureId, frameSeq, targetId, strobe } = frame;
+    return [{ eye, exposureId, frameSeq, targetId, strobe, ...pulse, ...spot }];
   });
   if (!samples.length) throw new Error("No unambiguous interior pulses");
-  return { schema: "fovea.mirror-pulses/v1", source: source.name, run, settings, clock, samples };
+  return { schema: "fovea.mirror-pulses/v2", source: source.name, settings, clock, samples };
 }
 
 export type PulseBatch = Awaited<ReturnType<typeof recoverPulses>>;

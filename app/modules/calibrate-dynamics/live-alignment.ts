@@ -12,9 +12,8 @@ import type { CameraLease } from "@orchestrator/registry";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
 import { exposureMismatch, restoreTiming, snapshotTiming } from "../mirror-link/exposure";
-import type { VoltagePair } from "../mirror-link/periodic";
 import { detectSpots, type Spot } from "./analysis";
-import type { LiveEye, LiveSettings } from "./live-plan";
+import type { LiveEye, LiveSettings, VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
 
 const frameCount = 5;

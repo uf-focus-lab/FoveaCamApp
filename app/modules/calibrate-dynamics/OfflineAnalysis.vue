@@ -23,7 +23,7 @@ const eye = computed(() => frame.value.eye);
 const frames = computed(() => source.value.frames.flatMap((entry, i) => entry.eye === eye.value ? [i] : []));
 const ordinal = computed(() => frames.value.indexOf(index.value));
 const counterpart = computed(() => source.value.frames.findIndex(f =>
-  f.eye !== eye.value && f.run === frame.value.run && f.visit === frame.value.visit && f.marker === frame.value.marker));
+  f.eye !== eye.value && f.exposureId === frame.value.exposureId));
 const eyes = computed(() => (["L", "R"] as const).map(value =>
   ({ value, label: value, disabled: value !== eye.value && counterpart.value < 0 })));
 const axes = [{ label: "X", value: "x" }, { label: "Y", value: "y" }] as const;
@@ -201,7 +201,7 @@ function save() {
     timeOrigin: indexed.value ? "exposure-open" : "first-pulse", commandOrigin: "exposure-open",
     rejected: rejected.value, ...analysis.value,
   };
-  download(data, ["mirror-dynamics", synthetic.value ? "demo" : "fcap", eye.value, frame.value.visit, frame.value.frameSeq].join("-"));
+  download(data, ["mirror-dynamics", synthetic.value ? "demo" : "fcap", eye.value, frame.value.exposureId, frame.value.frameSeq].join("-"));
 }
 
 function download(data: unknown, name: string) {
@@ -228,7 +228,7 @@ function download(data: unknown, name: string) {
           @click="index = frames[ordinal - 1]" />
         <select v-model="index" aria-label="Recorded exposure">
           <option v-for="(f, i) in source.frames" :key="i" :value="i">
-            {{ f.eye }} · Visit {{ f.visit }} · {{ f.targetId }} · {{ f.sweep ?? ('M' + f.marker) }} · #{{ f.frameSeq }}
+            {{ f.eye }} · Exposure {{ f.exposureId }} · {{ f.targetId }} · #{{ f.frameSeq }}
           </option>
         </select>
         <UiButton icon="chevron-right" aria-label="Next exposure" :disabled="ordinal === frames.length - 1"
@@ -257,7 +257,6 @@ function download(data: unknown, name: string) {
       <div class="capture">
         <div class="row caption">
           <strong>{{ eye === 'L' ? 'Left' : 'Right' }} Fovea</strong>
-          <span v-if="frame.pass">Pass {{ frame.pass }}</span>
           <span class="push">{{ (frame.durationUs / 1000).toFixed(3) }} ms</span>
           <span v-if="raster">{{ raster.width }} × {{ raster.height }}</span>
         </div>

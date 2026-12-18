@@ -7,9 +7,14 @@ import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CameraLease } from "@orchestrator/registry";
 import type { ShmFrame, VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
-import { detectSpots } from "./analysis";
+import { detectSpots, spread, type Spot } from "./analysis";
 import { FrameEvidence } from "./frame-evidence";
-import type { LiveDetection, LiveSettings } from "./live-plan";
+import type { LiveSettings } from "./study";
+
+/** One triggered frame: its sequence and sensor time, the LED spot of a short
+ *  exposure and the lit-pixel spread of a long one. */
+export type LiveFrame = { seq: number; atNs: bigint; spot?: Spot; invalid?: string;
+  spread?: { sxx: number; syy: number; sxy: number }; ringInvalid?: string };
 
 export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry: RawPipeRegistry) {
   const { camera } = lease;
@@ -66,23 +71,23 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
             ? "Move the LED inward" : ready ? "LED ready" : "Checking spot");
           return { width, height, spot, message, ready };
         },
-        collect(after: bigint, settings: LiveSettings): LiveDetection[] {
+        /** Triggered frames after `after`, with both the spot and the spread. */
+        collect(after: bigint, settings: LiveSettings): LiveFrame[] {
           evidence.beginBatch();
           const end = reader.latestSeq(handle);
-          const found: LiveDetection[] = [];
-          // Only eight frames per visit. Starting from the arm fence also
-          // excludes late/free-running frames from before TriggerWidth mode.
-          if (end - after > 12n) throw new Error("Unexpected camera frames during triggered acquisition");
+          const found: LiveFrame[] = [];
           for (let seq = after + 1n; seq <= end; seq++) {
             const frame = reader.readSeqInto(handle, dst, seq);
             if (frame && "closed" in frame) throw new Error("Calibration camera disconnected");
             if (!frame || "gone" in frame || "notYet" in frame) continue;
             const atNs = frame.meta.deviceTimestamp;
-            if (atNs && atNs !== frame.meta.systemTimestamp) {
-              const detection = analyze(frame, settings);
-              evidence.observeScan(pixels, detection.invalid ? undefined : detection.spot?.peak);
-              found.push({ atNs, ...detection });
-            }
+            // A calibrated sensor clock stamps triggered frames in host time.
+            if (!atNs || atNs === frame.meta.systemTimestamp) continue;
+            const detection = analyze(frame, settings);
+            const lit = spread({ width, height, max, pixels }, settings.thresholdPct);
+            evidence.observeScan(pixels, detection.invalid ? undefined : detection.spot?.peak);
+            found.push({ seq: Number(seq), atNs, ...detection, spread: "spread" in lit ? lit.spread : undefined,
+              ringInvalid: "invalid" in lit ? lit.invalid : undefined });
           }
           return found;
         },

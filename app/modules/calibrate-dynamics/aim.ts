@@ -1,46 +1,33 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
-import { origin } from "@lib/controller-codec";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { Controller } from "@orchestrator/controller";
-import { probeVisits } from "@orchestrator/visit-controller";
-import { heldPose } from "../multi-fovea/planner/rig-poses";
+import type { MotionLease } from "@orchestrator/motion-node";
+import { hostNowNs } from "@orchestrator/time-align";
 import type { Sight, WideSpot } from "./contract";
 import { alignmentPose, refineAlignment } from "./live-alignment";
-import { atCenter, calibrationRail, LIVE_AXES, measurementEyes, type LiveEye, type LiveSettings } from "./live-plan";
+import { measurementEyes, NEUTRAL, type LiveEye, type LiveSettings, type VoltagePair } from "./study";
 
-type Center = typeof origin;
 type Sights = Partial<Record<LiveEye, Sight>>;
 const side = { L: "left", R: "right" } as const;
+/** Pose agreement in volts. */
+const AT_POSE_V = 0.01;
 
-export async function steer(controller: Controller, to: Center, check: () => void) {
-  const link = controller.visitTransport();
-  check();
-  const status = await probeVisits(link);
-  const settings = await controller.visitSettings();
-  if (!status.closed || !controller.enabled || settings.lpf !== 120 ||
-      settings.bias !== link.bias || settings.dv !== link.dv)
-    throw new Error("Cannot steer outside the idle 120 Hz configuration");
-  const from = heldPose(status);
-  const range = calibrationRail(link);
-  let steps = 1;
-  for (const eye of ["left", "right"] as const) for (const axis of LIVE_AXES) {
-    if (!(Math.abs(to[eye][axis]) <= range && Math.abs(from[eye][axis]) <= range + 0.01))
-      throw new Error("Aim outside the mirror range");
-    steps = Math.max(steps, Math.ceil(Math.abs(to[eye][axis] - from[eye][axis]) / 0.25));
+/** Holds the mirrors at `to`, in identity calibration, once the planner has
+ *  them there. */
+export async function steer(lease: MotionLease, to: VoltagePair, signal: AbortSignal) {
+  lease.follow("L", { volts: to.left });
+  lease.follow("R", { volts: to.right });
+  const deadline = performance.now() + 1_000;
+  for (;;) {
+    await sleep(10, undefined, { signal });
+    const pose = lease.poseAt(hostNowNs());
+    const at = (eye: "left" | "right") => {
+      const p = pose?.[eye];
+      return !!p && p.held && Math.abs(p.volts.x - to[eye].x) <= AT_POSE_V && Math.abs(p.volts.y - to[eye].y) <= AT_POSE_V;
+    };
+    if (at("left") && at("right")) return;
+    if (performance.now() > deadline) throw new Error("Mirror aim could not be confirmed");
   }
-  if (atCenter(status, link, to)) return;
-  for (let i = 1; i <= steps; i++) {
-    await sleep(2);
-    check();
-    if (!controller.enabled) throw new Error("Mirror output disabled during alignment");
-    const point = (eye: keyof Center) => ({
-      x: from[eye].x + i / steps * (to[eye].x - from[eye].x),
-      y: from[eye].y + i / steps * (to[eye].y - from[eye].y),
-    });
-    await controller.actuate(i === steps ? to : { left: point("left"), right: point("right") });
-  }
-  if (!atCenter(await probeVisits(link), link, to)) throw new Error("Mirror aim could not be confirmed");
 }
 
 export function centered(sight?: Sight) {
@@ -50,12 +37,12 @@ export function centered(sight?: Sight) {
 
 export async function aimMirrors(
   triple: CalibratedTriple, wide: WideSpot, settings: LiveSettings, rail: number,
-  sample: (pose: Center, message: string) => Promise<Sights>,
+  sample: (pose: VoltagePair, message: string) => Promise<Sights>,
 ) {
   const eyes = measurementEyes(settings.eye);
   const locked = new Set<LiveEye>();
   const baseline = triple.baselineMm ?? 200;
-  let target = origin;
+  let target = NEUTRAL;
   // One wide ray gives bearing only. Search in steps of angular disparity,
   // keeping an eye on the same LED as soon as it acquires it.
   for (let i = 0; i <= 10 && locked.size < eyes.length; i++) {

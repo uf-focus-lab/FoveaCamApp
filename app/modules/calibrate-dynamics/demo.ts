@@ -21,7 +21,7 @@ function example(eye: DynamicsFrame["eye"], index: number): DynamicsFrame {
     const v = (us - 8000) / 3200 + 0.16 * Math.sin(us * Math.PI / 6000 + index);
     return { us, x: eye === "L" ? v : 0, y: eye === "R" ? v : 0 };
   });
-  return { eye, visit: index + 1, marker: 0, frameSeq: index, targetId: "PWM", pass: index + 1, durationUs, command };
+  return { eye, exposureId: index + 1, frameSeq: index, targetId: "PWM", durationUs, command };
 }
 
 function render(frame: DynamicsFrame) {

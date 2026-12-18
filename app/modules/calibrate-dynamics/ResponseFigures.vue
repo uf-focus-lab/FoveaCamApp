@@ -1,108 +1,79 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { LIVE_AXES, type LiveEye } from "./live-plan";
-import type { ResponseDraft } from "./contract";
-import type { FrequencyBlock } from "./frequency-plan";
-import type { Trace } from "./response";
+import type { DynamicsResult } from "./contract";
+import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, response, unwrappedLag } from "./plant";
+import { LIVE_AXES, type LiveEye, type ToneFit } from "./study";
 import ResponsePlot from "./ResponsePlot.vue";
 
 const props = defineProps<{
   eyes: readonly LiveEye[];
-  block: number;
-  plan?: FrequencyBlock;
-  traces: readonly Trace[];
-  response: ResponseDraft | null;
+  tones: readonly ToneFit[];
+  result: DynamicsResult | null;
 }>();
+const colors = { Lx: "var(--role-l)", Ly: "#ab9aff", Rx: "var(--role-r)", Ry: "var(--warn)" } as const;
+const end = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)) * 1.1);
+const filterHz = computed(() => (props.result?.rig.profile ?? "baseline") === "baseline" ? BASELINE_FILTER_HZ * CORNER_PER_SETTING : 0);
 
-const selected = computed(() => props.eyes.map(eye => {
-  const matches = (trace: Trace) => trace.block === props.block && trace.eye === eye;
-  const timed = props.response?.traces.find(matches);
-  const trace = timed ?? props.traces.find(matches);
+const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
+  const rows = props.tones.filter(t => t.eye === eye && t.axis === axis).sort((a, b) => a.frequencyHz - b.frequencyHz);
+  const fit = props.result?.channels.find(c => c.eye === eye && c.axis === axis);
+  const scale = fit?.gainPxV ?? (rows.find(t => t.h) ? magnitude(rows.find(t => t.h)!.h!) : 1);
+  const plant = fit && { resonanceHz: fit.resonanceHz.value, q: fit.q.value, delayUs: fit.delayUs.value, filterCornerHz: filterHz.value };
+  const curve = plant ? Array.from({ length: 61 }, (_, i) => end.value * i / 60) : [];
+  const lag = unwrappedLag(rows);
+  const name = eye + " " + axis.toUpperCase();
+  const color = colors[(eye + axis) as keyof typeof colors];
   return {
-    eye, trace, timed: !!timed,
-    axes: LIVE_AXES.map(axis => ({
-      name: eye + " " + axis.toUpperCase(),
-      color: eye === "L" ? "var(--role-l)" : "var(--role-r)",
-      dots: trace?.measured.map(p => ({ x: p.ms, y: p[axis] })) ?? [],
-      line: trace?.predicted.map(p => ({ x: p.ms, y: p[axis] })) ?? [],
-    })),
+    name, color, fit,
+    gain: { name, color,
+      dots: rows.flatMap(t => [
+        ...(t.h ? [{ x: t.frequencyHz, y: magnitude(t.h) / scale, title: t.frequencyHz + " Hz · " + t.flashes + " flashes" }] : []),
+        ...(t.ringPxV !== null ? [{ x: t.frequencyHz, y: t.ringPxV / scale, title: t.frequencyHz + " Hz · ring" }] : []),
+      ]),
+      line: plant ? curve.map(f => ({ x: f, y: magnitude(response(plant, f)) })) : [] },
+    phase: { name, color,
+      dots: rows.flatMap((t, i) => lag[i] === null ? [] : [{ x: t.frequencyHz, y: lag[i]! * 180 / Math.PI }]),
+      line: plant ? curve.map(f => {
+        const h = response(plant, f);
+        return { x: f, y: -Math.atan2(h.im, h.re) * 180 / Math.PI };
+      }) : [] },
   };
-}));
-const heldOut = computed(() => props.plan && (props.plan.waveform === "triangle" || props.plan.angleDeg % 90 !== 0));
-const regression = computed(() => {
-  const channels = props.response?.channels;
-  if (!channels?.length) return;
-  const end = Math.max(...channels.flatMap(c => c.points.map(p => p.frequencyHz ** 2)));
-  return { end, series: channels.map(c => ({
-    name: c.eye + " " + c.axis.toUpperCase(),
-    color: c.eye === "L" ? c.axis === "x" ? "var(--role-l)" : "#ab9aff" : c.axis === "x" ? "var(--role-r)" : "var(--warn)",
-    dots: c.points.map(p => ({ x: p.frequencyHz ** 2, y: p.delayUs,
-      title: p.frequencyHz + " Hz · " + p.delayUs.toFixed(1) + " µs · " + p.excessUs.toFixed(1) + " µs above intercept · " + p.gainPxV.toFixed(2) + " px/V" })),
-    line: [0, end].map(x => ({ x, y: c.interceptUs + x * c.slopeUsPerHz2 })),
-    channel: c,
-  })) };
-});
+})));
+const bound = (b: { value: number; min?: number; max?: number }, digits = 0) =>
+  b.value.toFixed(digits) + " [" + (b.min ?? b.value).toFixed(digits) + ", " + (b.max ?? b.value).toFixed(digits) + "]";
 </script>
 
 <template>
   <section class="analysis" aria-label="Measured mirror response">
-    <header>
-      <strong>{{ heldOut ? 'Held-out sweep' : 'Reference sweep' }} · position (px) vs. cycle time (ms)</strong>
-      <span>{{ selected.every(p => p.timed) ? 'PWM clock' : 'Exposure midpoint' }}</span>
-    </header>
-    <div class="plots" :class="{ single: eyes.length === 1 }">
-      <div v-for="{ eye, trace, axes } in selected" :key="eye">
-        <div class="caption">
-          <strong>{{ eye === 'L' ? 'Left' : 'Right' }} · {{ trace?.measured.length ?? 0 }} spots</strong>
-          <span v-if="trace?.rmsPx != null">{{ trace.rmsPx.toFixed(2) }} px RMS</span>
-        </div>
-        <figure v-for="s in axes" :key="s.name">
-          <figcaption>{{ s.name.slice(-1) }}</figcaption>
-          <ResponsePlot :title="s.name + ' position (px) vs. time (ms)'" :end="1000 / (plan?.frequencyHz ?? 1)" :series="[s]" />
-        </figure>
-      </div>
-    </div>
-    <p>● Measured
-      <template v-if="selected.some(t => t.trace?.predicted.length)">
-        &nbsp; ━ {{ heldOut ? 'Predicted motion with aligned mean position' : 'Fitted motion' }}
-        <template v-if="plan?.waveform === 'triangle'"> · first and third harmonics</template>
-      </template>
-    </p>
-    <template v-if="regression">
-      <header><strong>Effective optical delay (µs) vs. frequency² (Hz²)</strong></header>
-      <ResponsePlot class="regression" title="Optical delay regression" :series="regression.series" :end="regression.end" />
-      <table>
-        <thead><tr><th>Axis</th><th>Intercept (µs)</th><th>Slope (µs/Hz²)</th><th>RMS (µs)</th></tr></thead>
-        <tbody>
-          <tr v-for="{ name, color, channel } in regression.series" :key="name">
-            <th :style="{ color }">● {{ name }}</th>
-            <td>{{ channel.interceptUs.toFixed(1) }}</td><td>{{ channel.slopeUsPerHz2.toFixed(4) }}</td>
-            <td>{{ channel.rmsUs.toFixed(1) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p>The intercept includes the filter and mirror response at low frequency. Hover over a point for gain and delay relative to the intercept.</p>
-    </template>
-    <ul v-if="response?.issues.length">
-      <li v-for="(issue, i) of response.issues" :key="i">{{ issue }}</li>
+    <header><strong>|H| relative to rest</strong><span>● flashes and rings ━ fit</span></header>
+    <ResponsePlot title="Gain against drive frequency (Hz)" :end="end" :series="series.map(s => s.gain)" />
+    <header><strong>Phase lag (°)</strong></header>
+    <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" :series="series.map(s => s.phase)" />
+    <table v-if="result?.channels.length">
+      <thead><tr><th>Axis</th><th>Resonance (Hz)</th><th>Q</th><th>Delay (µs)</th><th>RMS (px/V)</th></tr></thead>
+      <tbody>
+        <tr v-for="s in series.filter(s => s.fit)" :key="s.name" :class="{ provisional: s.fit!.provisional }"
+          :title="s.fit!.provisional ? 'Resonance not resolved below the filter corner' : undefined">
+          <th :style="{ color: s.color }">● {{ s.name }}</th>
+          <td>{{ bound(s.fit!.resonanceHz) }}</td><td>{{ bound(s.fit!.q, 1) }}</td>
+          <td>{{ bound(s.fit!.delayUs) }}</td><td>{{ s.fit!.rms.toFixed(2) }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <ul v-if="result?.issues.length">
+      <li v-for="(issue, i) of result.issues" :key="i">{{ issue }}</li>
     </ul>
   </section>
 </template>
 
 <style scoped>
 .analysis { display: grid; gap: 8px; min-width: 0; }
-header, .caption { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; align-items: center; }
-span, p, thead th { color: var(--text-muted); font-weight: normal; }
-.plots { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.plots.single { grid-template-columns: 1fr; }
-.caption { padding-bottom: 4px; }
-figure { margin: 0; padding: 4px 5px 6px; background: var(--bg-panel-alt); position: relative; }
-figcaption { position: absolute; right: 20px; top: 14px; font-size: 11px; color: var(--text-muted); }
-.regression { height: clamp(60px, 10vh, 160px); }
-p, ul { margin: 0; font-size: 11px; line-height: 1.45; }
-ul { color: var(--danger-text); padding-left: 16px; }
+header { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; align-items: center; }
+span, thead th { color: var(--text-muted); font-weight: normal; }
+ul { margin: 0; font-size: 11px; line-height: 1.45; color: var(--danger-text); padding-left: 16px; }
 table { width: 100%; border-collapse: collapse; text-align: right; }
-th, td { padding: 2px 4px; border-bottom: 1px solid var(--border); }
+th, td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 th:first-child { text-align: left; }
+.provisional td { color: var(--warn); }
 </style>

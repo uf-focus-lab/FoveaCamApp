@@ -193,3 +193,23 @@ export function measure(spots: Spot[], frame: DynamicsFrame, settings: Measureme
   const fit = fitDelay(samples, frame, settings, pitch);
   return fit ? result("", fit) : result("Delay unresolved. Check timing and scale.");
 }
+
+/** Covariance of the lit pixels, weighted by brightness above threshold: a
+ *  long exposure of a sinusoid of amplitude A gives a variance of A²/2 along
+ *  its direction. Null when nothing is lit or the light touches the edge. */
+export function spread({ width, height, max, pixels }: DynamicsRaster, thresholdPct: number) {
+  const threshold = Math.max(1, max * thresholdPct / 100);
+  let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const value = pixels[y * width + x];
+      if (value < threshold) continue;
+      if (!x || !y || x === width - 1 || y === height - 1) return { invalid: "Light touches the frame edge" } as const;
+      const w = value - threshold + 1;
+      sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
+    }
+  }
+  if (!sum) return { invalid: "No light in the ring exposure" } as const;
+  const mx = sx / sum, my = sy / sum;
+  return { spread: { sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my } } as const;
+}

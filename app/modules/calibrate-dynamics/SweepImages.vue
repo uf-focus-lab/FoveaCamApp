@@ -5,7 +5,7 @@ import { payloadToMat, type Session } from "@lib/orchestrator/client";
 import UiButton from "@src/ui/UiButton.vue";
 import FrameView from "@src/components/FrameView.vue";
 import type { calibrateDynamics } from "./contract";
-import type { LiveEye } from "./live-plan";
+import type { LiveEye } from "./study";
 
 const props = defineProps<{
   session: Session<typeof calibrateDynamics>;
@@ -54,7 +54,7 @@ const images = computed(() => props.eyes.map(eye => {
       <UiButton class="prev" icon="chevron-right" aria-label="Previous sweep" :disabled="!block" @click="select(block - 1)" />
       <select :value="block" aria-label="Recorded sweep" @change="select(Number(($event.target as HTMLSelectElement).value))">
         <option v-for="(b, i) in blocks" :key="i" :value="i" :disabled="i > latest">
-          {{ i + 1 }} · {{ b.angleDeg }}° · {{ b.waveform }} · {{ b.frequencyHz }} Hz · ±{{ b.amplitudeV.toFixed(2) }} V
+          {{ i + 1 }} · {{ b.axis.toUpperCase() }} · {{ b.frequencyHz }} Hz
         </option>
       </select>
       <UiButton icon="chevron-right" aria-label="Next sweep" :disabled="block >= latest" @click="select(block + 1)" />

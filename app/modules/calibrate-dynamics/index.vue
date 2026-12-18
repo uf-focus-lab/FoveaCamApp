@@ -9,25 +9,24 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import OfflineAnalysis from "./OfflineAnalysis.vue";
-import LiveSweeps from "./LiveSweeps.vue";
 import SweepImages from "./SweepImages.vue";
 import StudyPlan from "./StudyPlan.vue";
 import ResponseFigures from "./ResponseFigures.vue";
+import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
-import { LIVE_EYES, MAX_AMPLITUDE_V, measurementEyes, SWEEP_US, VISITS_PER_AXIS, type LiveEye, type LiveSettings } from "./live-plan";
-import { VISITS_PER_BLOCK } from "./frequency-plan";
+import { FLASHES_PER_BLOCK, LIVE_EYES, MAX_AMPLITUDE_V, measurementEyes, RINGS_PER_BLOCK, type LiveEye, type LiveSettings } from "./study";
 
 const session = useSession(calibrateDynamics, "calibrate-dynamics");
 const { telemetry } = session;
 const mode = ref<"live" | "offline">("live");
-const settings = reactive<LiveSettings>({ study: "response", autoAlign: true, hz: 1000, dutyPct: 1, thresholdPct: 12, amplitudeV: 2, gainDb: 0, eye: "both" });
+const settings = reactive<LiveSettings>({ study: "response", autoAlign: true, hz: 1000, dutyPct: 1, thresholdPct: 12, amplitudeV: 0.5, gainDb: 0, eye: "both" });
 const eyes = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
 const settingsFields = [
   { key: "hz", caption: "PWM frequency", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz" },
   { key: "dutyPct", caption: "Duty cycle", min: 0.1, max: 10, step: 0.1, digits: 2, unit: "%" },
   { key: "thresholdPct", caption: "Threshold", min: 0.1, max: 99, step: 1, digits: 1, unit: "%" },
   { key: "gainDb", caption: "Camera gain", min: 0, max: 30, step: 1, digits: 1, unit: "dB" },
-  { key: "amplitudeV", caption: "Scan amplitude", min: 0.25, max: MAX_AMPLITUDE_V, step: 0.25, digits: 2, unit: "V" },
+  { key: "amplitudeV", caption: "Drive amplitude", min: 0.05, max: MAX_AMPLITUDE_V, step: 0.05, digits: 2, unit: "V" },
 ] as const;
 const pending = ref("");
 const commandError = ref("");
@@ -38,25 +37,14 @@ const displayedSettings = computed(() => active.value ? telemetry.settings ?? se
   !setup.value && result.value ? result.value.settings : settings);
 const measurementEye = computed(() => displayedSettings.value.eye ?? "both");
 const measuredEyes = computed(() => measurementEyes(measurementEye.value));
-const timingResult = computed(() => telemetry.draft ?? telemetry.rejected);
-const result = computed(() => telemetry.response ?? timingResult.value);
-const observations = computed(() => timingResult.value?.observations ?? telemetry.observations);
-const hasData = computed(() => !!telemetry.progress || !!result.value || !!observations.value.length);
+const result = computed(() => telemetry.result);
+const hasData = computed(() => !!telemetry.progress || !!result.value || !!telemetry.tones.length);
 const showPlots = computed(() => phase.value === "scanning" || (!setup.value && hasData.value));
-const study = computed(() => displayedSettings.value.study ?? "timing");
-const responseStudy = computed(() => !!telemetry.response || (!timingResult.value &&
-  (telemetry.blocks.length > 2 || !!telemetry.traces.length || (active.value && study.value === "response"))));
+const study = computed(() => displayedSettings.value.study ?? "response");
 const block = ref(0);
 watch(() => telemetry.preparedAt, () => { block.value = 0; setup.value = false; });
 const latest = computed(() => telemetry.progress?.block ?? 0);
-const plotEyes = computed(() => {
-  if (!active.value && !result.value && telemetry.traces.length)
-    return LIVE_EYES.filter(eye => telemetry.traces.some(row => row.eye === eye));
-  if (result.value) return measurementEyes(result.value.settings.eye);
-  if (!active.value && observations.value.length)
-    return LIVE_EYES.filter(eye => observations.value.some(row => row.eye === eye));
-  return measuredEyes.value;
-});
+const plotEyes = computed(() => result.value ? measurementEyes(result.value.settings.eye) : measuredEyes.value);
 const showViews = computed(() => phase.value === "preparing" || phase.value === "aligning" || phase.value === "preview");
 const canStart = computed(() => phase.value === "preview" && measuredEyes.value.every(eye => telemetry.sights[eye]?.ready));
 const autoAlign = computed(() => displayedSettings.value.autoAlign !== false);
@@ -75,11 +63,27 @@ const preview = (eye: LiveEye | "C") => usePipeFrame(() => {
 });
 const payloads = reactive({ C: preview("C"), L: preview("L"), R: preview("R") });
 const progress = computed(() => telemetry.progress);
-const planned = computed(() => progress.value?.planned ?? (responseStudy.value ? VISITS_PER_BLOCK : VISITS_PER_AXIS) * 8);
 const count = computed(() => progress.value?.blocks ?? telemetry.blocks.length);
-const completed = computed(() => latest.value * planned.value + (progress.value?.complete ?? 0));
+const goal = computed(() => progress.value?.kind === "ring" ? RINGS_PER_BLOCK : FLASHES_PER_BLOCK);
+const done = (eye: LiveEye) => Math.min(goal.value, progress.value?.[progress.value.kind === "ring" ? "rings" : "flashes"][eye] ?? 0);
 const stage = computed(() => showPlots.value ? active.value ? "Scan" : "Review" :
   phase.value === "preview" ? "Check" : "Align");
+
+const saving = ref(false);
+async function save() {
+  const current = result.value;
+  if (!current) return;
+  saving.value = true;
+  commandError.value = "";
+  try {
+    exportDraft();
+    await session.call("save", { eyes: [...measurementEyes(current.settings.eye)] });
+  } catch (error) {
+    commandError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    saving.value = false;
+  }
+}
 
 async function control(command: "prepare" | "start" | "stop") {
   pending.value = command;
@@ -115,8 +119,8 @@ function exportDraft() {
       <div v-if="mode === 'live'" class="studies" role="group" aria-label="Calibration study">
         <UiButton :pressed="study === 'response'" :disabled="active || showPlots || !!pending"
           @click="settings.study = 'response'">Frequency response</UiButton>
-        <UiButton :pressed="study === 'timing'" :disabled="active || showPlots || !!pending"
-          @click="settings.study = 'timing'">Quick timing</UiButton>
+        <UiButton :pressed="study === 'quick'" :disabled="active || showPlots || !!pending"
+          @click="settings.study = 'quick'">Quick</UiButton>
       </div>
       <ol v-if="mode === 'live'" class="steps" aria-label="Calibration steps">
         <li v-for="name in ['Align', 'Check', 'Scan', 'Review']" :key="name"
@@ -156,8 +160,7 @@ function exportDraft() {
           @click="control('stop')">Stop and restore rig</UiButton>
         <p v-if="commandError || phase === 'fault'" class="error" role="alert">{{ commandError || telemetry.message }}</p>
         <p v-else-if="setup">Starting alignment replaces the previous run. Export it first to keep its measurements.</p>
-        <p v-else-if="telemetry.response?.status === 'rejected'" class="error" role="alert">{{ telemetry.message }}</p>
-        <p v-else-if="telemetry.rejected" class="error" role="alert">Rejected · {{ telemetry.rejected.reason }}</p>
+        <p v-else-if="result?.status === 'rejected'" class="error" role="alert">{{ telemetry.message }}</p>
         <p v-else-if="telemetry.message" role="status">{{ telemetry.message }}</p>
         <p v-else>{{ autoAlign ? 'The wide camera finds the LED and the mirrors center it in the selected foveas.'
           : 'Manual preview holds the mirrors at neutral. Center the LED in each selected fovea.' }}</p>
@@ -165,6 +168,7 @@ function exportDraft() {
           {{ result.status === 'draft' ? 'Export draft and observations' : 'Export rejected observations' }}
         </UiButton>
       </div>
+      <MirrorRecords :stored="telemetry.stored" :result="result" :saved="telemetry.saved" :saving="saving" @save="save" />
       <section v-if="showViews" class="previews" aria-label="LED alignment">
         <article class="preview wide">
           <header><strong>{{ views.C }}</strong><span>{{ telemetry.rig?.cameraSerials.C }}</span></header>
@@ -199,21 +203,20 @@ function exportDraft() {
       <template v-else-if="showPlots">
         <section v-if="!result" class="progress" aria-label="Acquisition progress">
           <div class="counts">
-            <strong>Sweep {{ latest + 1 }} / {{ count }} · {{ completed }} / {{ planned * count }} exposures</strong>
-            <span v-for="eye in plotEyes" :key="eye">{{ views[eye] }} · {{ progress?.lit[eye] ?? 0 }}
-              flashes in {{ progress?.matched[eye] ?? 0 }} timed frames</span>
+            <strong>{{ telemetry.blocks[latest]?.frequencyHz ?? '—' }} Hz {{ telemetry.blocks[latest]?.axis.toUpperCase() }}
+              · {{ latest + 1 }} / {{ count }}</strong>
+            <span v-for="eye in plotEyes" :key="eye" :title="progress?.kind === 'ring' ? 'Long ring exposures' : 'Timed flashes'">
+              {{ eye }} {{ progress?.kind === 'ring' ? '◯' : '•' }} {{ done(eye) }} / {{ goal }}</span>
           </div>
-          <progress :value="completed" :max="planned * count" aria-label="Study progress" />
-          <p class="warning">{{ progress?.lastRejection ? 'Latest rejected frame · ' + progress.lastRejection : '' }}</p>
+          <progress :value="latest + (plotEyes.reduce((n, eye) => n + done(eye), 0) / (goal * plotEyes.length) || 0)" :max="count"
+            aria-label="Study progress" />
+          <p class="warning" :title="progress?.lastRejection">{{ progress?.lastRejection ?? '' }}</p>
         </section>
         <div class="review">
           <SweepImages :key="telemetry.preparedAt" v-model="block" :session="session" :eyes="plotEyes"
             :scanning="phase === 'scanning'" :latest="latest" />
           <div class="figures">
-            <ResponseFigures v-if="responseStudy" :eyes="plotEyes" :block="block" :plan="telemetry.blocks[block]"
-              :traces="telemetry.traces" :response="telemetry.response" />
-            <LiveSweeps v-else :eyes="plotEyes" :observations="observations" :draft="telemetry.draft"
-              :sweep-us="timingResult?.sweepUs ?? SWEEP_US" :scanning="phase === 'scanning'" :block="block" />
+            <ResponseFigures :eyes="plotEyes" :tones="result?.tones ?? telemetry.tones" :result="result" />
           </div>
         </div>
       </template>

@@ -2,101 +2,45 @@
 import { McapIndexedReader } from "@mcap/core";
 import { parseDecodeProps, splitCodecs, stripRowPadding, unpack12p } from "@lib/fcap-raw";
 import { pixelFormatSpec } from "../../../docs/schema/pixel-formats";
-import { visitAttachments } from "../multi-fovea/visit-data";
-import type { PlannedVisit } from "../multi-fovea/planner/loop";
-import type { VisitEvent } from "@orchestrator/visit-controller";
+import { EXPOSURE_TOPIC } from "../../../docs/schema/fovea";
+import { parseExposureRecord } from "@src/viewer/motion-reader";
+import { D_PER_VOLT } from "@src/viewer/recorded-calibration";
+import type { MotionExposureRecord } from "@src/viewer/motion-record";
 import type { DynamicsFrame, DynamicsRaster, DynamicsSource } from "./types";
 
-type Association = {
-  kind: "association"; run: number; visit: number; marker: number; eye: "L" | "R";
-  targetId: string; revision: number; stream: string; frameSeq: number | null; logTimeNs: string | null;
-};
-type JournalRow =
-  | { kind: "checkpoint"; recordingId: string; source: string; schema: string; runId: string;
-      rolling?: { run: number }; recentPlans: PlannedVisit[]; recentEvents: VisitEvent[] }
-  | { kind: "rolling"; run: number }
-  | PlannedVisit | VisitEvent | Association
-  | { kind: "end"; status: string; droppedEvents: number };
+const EYE = { left: "L", right: "R" } as const;
+/** Command samples per exposure, from a mirror lag before opening to closing. */
+const STEP_NS = 50_000n;
 
-async function indexedFrames(reader: McapIndexedReader) {
-  let identity: { recordingId: string; runId: string } | undefined;
-  for await (const meta of reader.readMetadata({ name: "fovea:session" })) {
-    const journal = meta.metadata.get("visitJournal");
-    if (journal) identity = JSON.parse(journal);
-  }
-  if (!identity) throw new Error("Open a rolling tour recording with an embedded visit journal.");
-  const plans = new Map<number, PlannedVisit>();
-  const starts = new Map<number, number>();
-  const markers = new Map<string, VisitEvent>();
-  const frames: { frame: DynamicsFrame; stream: string; time: bigint }[] = [];
-  let run: number | undefined;
-  let checkpoint = false, complete = false;
-
-  function accept(row: JournalRow) {
-    switch (row.kind) {
-      case "checkpoint":
-        if (row.schema !== "fovea.visits/v1" || row.source !== "rolling" ||
-            row.recordingId !== identity?.recordingId || row.runId !== identity?.runId)
-          throw new Error("A matching rolling tour journal is required.");
-        checkpoint = true;
-        run = row.rolling?.run;
-        for (const plan of row.recentPlans) accept(plan);
-        for (const event of row.recentEvents) accept(event);
-        break;
-      case "rolling":
-        plans.clear();
-        starts.clear();
-        markers.clear();
-        run = row.run;
-        break;
-      case "planned":
-        plans.set(row.visit, row);
-        break;
-      case "started":
-        if (row.run === run && !row.status) starts.set(row.visit, row.atUs);
-        break;
-      case "marker":
-        if (row.run === run && !row.status) markers.set(row.visit + "/" + row.marker, row);
-        break;
-      case "association": {
-        if (row.run !== run || row.frameSeq === null || row.logTimeNs === null) return;
-        const plan = plans.get(row.visit);
-        const marker = markers.get(row.visit + "/" + row.marker);
-        const edge = marker?.edges[row.eye];
-        const stream = row.eye === "L" ? "left" : "right";
-        if (!plan || plan.target.id !== row.targetId || plan.target.revision !== row.revision ||
-            !marker || marker.invalidReason || !edge || ![marker.triggerUs, marker.triggerEndUs, edge.riseUs, edge.fallUs].every(Number.isSafeInteger) ||
-            marker.triggerEndUs <= marker.triggerUs || edge.riseUs < marker.triggerUs || edge.fallUs <= edge.riseUs || row.stream !== stream) return;
-        // The controller interpolates against the scheduled epoch even when its first tick is late.
-        const start = plan.schedule.startUs - edge.riseUs;
-        const pulse = plan.schedule.markers[row.marker];
-        if (!pulse) return;
-        const frame: DynamicsFrame = {
-          run: row.run, visit: row.visit, marker: row.marker,
-          sweep: "sweep" in pulse && (pulse.sweep === "rise" || pulse.sweep === "fall") ? pulse.sweep : undefined,
-          eye: row.eye, frameSeq: row.frameSeq, targetId: row.targetId, pass: plan.pass,
-          durationUs: edge.fallUs - edge.riseUs,
-          timeline: {
-            plannedStartUs: plan.schedule.startUs, startedUs: starts.get(row.visit),
-            waveformUs: plan.schedule.waveformUs, periodUs: plan.schedule.periodUs, axisDeg: plan.schedule.profile?.scan_axis_deg,
-            triggerUs: marker.triggerUs, triggerEndUs: marker.triggerEndUs, ...edge,
-          },
-          strobeDelayUs: edge.riseUs - marker.triggerUs, endDelayUs: edge.fallUs - marker.triggerEndUs,
-          command: plan.motion.samples.map(p => ({ us: start + p.tOffsetUs, x: p[stream].x, y: p[stream].y })),
-        };
-        frames.push({ frame, stream, time: BigInt(row.logTimeNs) });
-        break;
-      }
-      case "end":
-        complete = row.status === "complete" && !row.droppedEvents;
+/** Commanded volts over the exposure, timed from the strobe's rise. */
+function command(record: MotionExposureRecord, riseNs: bigint) {
+  const out: DynamicsFrame["command"] = [];
+  for (const s of record.segments) {
+    for (let t = 0n; t < BigInt(Math.round(s.durationNs)); t += STEP_NS) {
+      const u = Number(t) / s.durationNs, v = 1 - u;
+      const at = (k: "x" | "y") => (v * v * v * s.p0[k] + 3 * v * v * u * s.p1[k] + 3 * v * u * u * s.p2[k] + u * u * u * s.p3[k])
+        / D_PER_VOLT;
+      out.push({ us: Number(s.startNs + t - riseNs) / 1000, x: at("x"), y: at("y") });
     }
   }
+  return out;
+}
 
-  const decoder = new TextDecoder();
-  for await (const part of visitAttachments(reader)) {
-    for (const line of decoder.decode(part).split("\n")) if (line) accept(JSON.parse(line));
+async function indexedFrames(reader: McapIndexedReader) {
+  const frames: { frame: DynamicsFrame; stream: string; time: bigint }[] = [];
+  const topic = [...reader.channelsById.values()].find(c => c.topic === EXPOSURE_TOPIC);
+  if (!topic) throw new Error("Open a recording with motion exposure records.");
+  for await (const msg of reader.readMessages({ topics: [EXPOSURE_TOPIC], validateCrcs: true })) {
+    const record = parseExposureRecord(msg.data);
+    const { riseNs, fallNs } = record?.strobe ?? {};
+    if (!record || record.status !== "Ok" || record.sequence < 0 || riseNs == null || fallNs == null || fallNs <= riseNs) continue;
+    frames.push({ stream: record.stream, time: record.logTime, frame: {
+      eye: EYE[record.stream], exposureId: record.exposureId, frameSeq: record.sequence,
+      targetId: record.targetId ?? "", durationUs: Number(fallNs - riseNs) / 1000,
+      strobe: { riseUs: Number(riseNs) / 1000, fallUs: Number(fallNs) / 1000 },
+      command: command(record, riseNs),
+    } });
   }
-  if (!checkpoint || !complete) throw new Error("The visit journal is incomplete.");
   if (!frames.length) throw new Error("No fovea frames with verified exposure timing.");
   return frames;
 }

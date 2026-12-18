@@ -3,20 +3,13 @@ import type { PulseSettings, PulseBatch } from "./clock";
 
 export interface DynamicsFrame {
   eye: "L" | "R";
-  run?: number;
-  visit: number;
-  marker: number;
-  sweep?: "rise" | "fall";
+  /** Both eyes of a stereo exposure share it. */
+  exposureId: number;
   frameSeq: number;
   targetId: string;
-  pass?: number;
   durationUs: number;
-  strobeDelayUs?: number;
-  endDelayUs?: number;
-  timeline?: {
-    plannedStartUs: number; waveformUs: number; periodUs: number; axisDeg?: number;
-    startedUs?: number; triggerUs: number; triggerEndUs: number; riseUs: number; fallUs: number;
-  };
+  /** Strobe edges, host µs. */
+  strobe?: { riseUs: number; fallUs: number };
   /** Differential command volts, timed from measured exposure opening. */
   command: { us: number; x: number; y: number }[];
 }

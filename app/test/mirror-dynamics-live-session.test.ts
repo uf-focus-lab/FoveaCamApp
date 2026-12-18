@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { channels, origin } from "@lib/controller-codec";
 import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
 import type { ResourceSessionDefinition } from "@orchestrator/resource-session";
 import type { TelemetryOf } from "@lib/orchestrator/protocol";
@@ -16,47 +15,60 @@ const rig = vi.hoisted(() => {
     async reconfigure(fn: () => void) { fn(); },
     release() { calls.push("release " + serial); },
   });
+  const stored = { x: { resonanceHz: { value: 317, min: 200, max: 600 }, q: 20, gainRadPerVolt: 0.001, delayUs: 40, tiltLimitRad: 0.1 } };
   return {
     calls,
     leases: { L: camera("L"), C: camera("C"), R: camera("R") },
     connected: true,
-    enabled: false,
-    lpf: 120,
     failRestore: false,
+    stored: null as unknown,
+    storedRecord: stored,
+    follows: [] as unknown[],
+    calibration: null as unknown,
   };
 });
 
 vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));
-vi.mock("@orchestrator/controller-node", async () => {
-  const { ActuationArbiter } = await import("@orchestrator/actuation");
-  const { activeController } = await import("@orchestrator/controller");
-  return { controllerNode: () => ({
-    statsSnapshot: () => ({ trajectories: [] }),
-    lease(kind: "visit") {
-      const arbiter = new ActuationArbiter();
-      arbiter.bind(activeController()!);
-      return arbiter.acquire(kind);
+vi.mock("@orchestrator/motion-node", () => ({
+  motionNode: () => ({
+    acquire(owner: string) {
+      rig.calls.push("acquire " + owner);
+      let last: Record<string, { x: number; y: number }> = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
+      return {
+        setCalibration(calibration: unknown) { rig.calibration = calibration; },
+        async energize() { rig.calls.push("energize"); },
+        follow(eye: "L" | "R", target: { volts: { x: number; y: number } }) {
+          rig.follows.push([eye, target]);
+          last = { ...last, [eye]: target.volts };
+        },
+        poseAt: () => ({ left: { held: true, volts: last.L }, right: { held: true, volts: last.R } }),
+        visits() {},
+        halt() { rig.calls.push("halt"); },
+        onExposure: () => () => {},
+        onFault: () => () => {},
+        async release() { rig.calls.push("release motion"); },
+      };
     },
-  }) };
-});
+  }),
+}));
 vi.mock("@orchestrator/controller", () => {
   const controller = {
     get connected() { return rig.connected; },
-    get enabled() { return rig.enabled; },
-    connected: true,
     serialNumber: "test-controller",
-    streamSnapshot: () => [],
-    visitTransport: () => ({ bias: 90, dv: 170 }),
-    visitSettings: async () => ({ lpf: rig.lpf, firmware: { major: 2, minor: 6, patch: 0 } }),
-    async enable() { rig.enabled = true; rig.calls.push("enable"); },
-    async disable() { rig.enabled = false; rig.calls.push("disable"); },
+    firmware: { major: 3, minor: 4, patch: 0 },
+    grant: { profile: "baseline", grant: "refused" },
   };
   return { activeController: () => controller };
 });
 vi.mock("@orchestrator/calibration", () => ({
   leaseCalibratedTriple: async () => ({ leases: rig.leases }),
+  rawMotionCalibration: () => ({ id: "identity", eyeModels: ["identity", "identity"] }),
+}));
+vi.mock("@orchestrator/controller-calibration", () => ({
+  storedCalibrationFor: async () => rig.stored,
+  saveToController: vi.fn(async () => ({})),
 }));
 vi.mock("@modules/calibrate-dynamics/live-alignment", () => ({
   locateWideLed: async () => { throw new Error("No flashing LED in the wide view"); },
@@ -64,12 +76,6 @@ vi.mock("@modules/calibrate-dynamics/live-alignment", () => ({
 vi.mock("@orchestrator/registry", () => ({
   matchTriple: async () => { rig.calls.push("lease"); return rig.leases; },
   retryUntil: (fn: () => unknown) => fn(),
-}));
-vi.mock("@orchestrator/visit-controller", () => ({
-  probeVisits: async () => ({
-    closed: true, run: 0, fault: 0,
-    pose: [...channels(origin.left, 90, 170), ...channels(origin.right, 90, 170)],
-  }),
 }));
 vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
   snapshotVisitCamera: (camera: typeof rig.leases.L.camera) => ({ ...camera }),
@@ -83,13 +89,14 @@ vi.mock("@modules/calibrate-dynamics/live-camera", () => ({
   openLiveCamera: (lease: typeof rig.leases.L) => ({
     alignmentFrame: () => undefined,
     preview: () => ({ message: "LED ready", ready: true }),
+    resetPreview() {},
     close: () => rig.calls.push("close " + lease.camera.serial),
   }),
 }));
 
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
 
-const settings = { hz: 1000, dutyPct: 1, thresholdPct: 10, gainDb: 1, amplitudeV: 2 };
+const settings = { hz: 1000, dutyPct: 1, thresholdPct: 10, gainDb: 1, amplitudeV: 0.5 };
 
 function startHarness(autoAlign = false) {
   const state = { ...calibrateDynamics.telemetry };
@@ -97,48 +104,60 @@ function startHarness(autoAlign = false) {
   const fake = {
     resetTelemetry() { Object.assign(state, calibrateDynamics.telemetry); },
     telemetry(patch: Partial<TelemetryOf<typeof calibrateDynamics>>) { Object.assign(state, patch); },
+    frame() {},
   };
   const make = calibrateDynamicsSession({} as never, {} as never) as unknown as
     (session: typeof fake) => ResourceSessionDefinition<typeof calibrateDynamics>;
   const def = make(fake);
   def.activate({ defer: cb => cleanups.push(async () => { await cb(); }) } as Parameters<typeof def.activate>[0], {} as never);
   def.commands.prepare({ ...settings, autoAlign }, {} as never);
-  return { state, dispose: async () => { for (const cb of cleanups.reverse()) await cb(); } };
+  return { state, def, dispose: async () => { for (const cb of cleanups.reverse()) await cb(); } };
 }
 
 afterEach(() => {
   rig.calls.length = 0;
-  rig.enabled = false;
-  rig.lpf = 120;
+  rig.follows.length = 0;
   rig.failRestore = false;
+  rig.stored = null;
 });
 
-describe("Mirror Dynamics live restoration", () => {
-  it("restores cameras without enabling mirrors when wide LED acquisition fails", async () => {
+describe("Mirror Dynamics live session", () => {
+  it("restores cameras without acquiring the mirrors when wide LED acquisition fails", async () => {
     const harness = startHarness(true);
     await vi.waitFor(() => expect(harness.state.message).toContain("No flashing LED"));
     expect(harness.state.phase).toBe("idle");
-    expect(rig.calls).not.toContain("enable");
+    expect(rig.calls).not.toContain("energize");
     expect(rig.calls).toContain("release C");
     await harness.dispose();
   });
 
-  it("restores both cameras and releases every lease when the app closes during preview", async () => {
+  it("holds the mirrors at neutral in raw volts and releases the lease and cameras when the app closes", async () => {
     const harness = startHarness();
     try {
       await vi.waitFor(() => expect(harness.state.phase).toBe("preview"));
-      expect(rig.enabled).toBe(true);
+      expect(rig.calibration).toMatchObject({ eyeModels: ["identity", "identity"] });
+      expect(rig.follows).toEqual([["L", { volts: { x: 0, y: 0 } }], ["R", { volts: { x: 0, y: 0 } }]]);
       expect(rig.leases.L.camera.gain).toBe(1);
       expect(rig.leases.R.camera.exposure).toBe(1000);
     } finally {
       await harness.dispose();
     }
-    expect(rig.enabled).toBe(false);
     expect(rig.leases.L.camera.gain).toBe(5);
     expect(rig.leases.R.camera.exposure).toBe(30_000);
-    expect(rig.calls).toEqual(["lease", "enable", "disable", "close R", "restore R",
+    expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "release motion", "close R", "restore R",
       "close L", "restore L", "release L", "release C", "release R"]);
     expect(harness.state.phase).toBe("idle");
+  });
+
+  it("shows the controller's mirror records for the leased cameras", async () => {
+    rig.stored = { mirror: [rig.storedRecord, rig.storedRecord] };
+    const harness = startHarness();
+    try {
+      await vi.waitFor(() => expect(harness.state.phase).toBe("preview"));
+      expect(harness.state.stored).toEqual({ L: rig.storedRecord, R: rig.storedRecord });
+    } finally {
+      await harness.dispose();
+    }
   });
 
   it("reports incomplete restoration and still releases all other hardware", async () => {
@@ -153,13 +172,13 @@ describe("Mirror Dynamics live restoration", () => {
     expect(harness.state.message).toContain("Camera disappeared");
     expect(rig.calls).toContain("restore L");
     expect(rig.calls).toContain("release R");
+    expect(rig.calls).toContain("release motion");
   });
 
-  it("does not acquire cameras or enable the controller when the 120 Hz filter cannot be verified", async () => {
-    rig.lpf = 250;
-    const harness = startHarness();
-    await vi.waitFor(() => expect(harness.state.message).toContain("verified 120 Hz"));
+  it("refuses to save without a measurement", async () => {
+    const harness = startHarness(true);
+    await vi.waitFor(() => expect(harness.state.phase).toBe("idle"));
+    await expect(harness.def.commands.save({ eyes: ["L"] }, {} as never)).rejects.toThrow("No measurement");
     await harness.dispose();
-    expect(rig.calls).toEqual([]);
   });
 });

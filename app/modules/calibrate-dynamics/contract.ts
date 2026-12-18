@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
-import type { origin } from "@lib/controller-codec";
-import type { FrequencyBlock } from "./frequency-plan";
-import type { ResponseObservation, ResponseResult, Trace } from "./response";
-import type { Axis, Spot } from "./analysis";
-import type { LiveEstimate, LiveObservation } from "./live-estimate";
-import type { LiveEye, LiveSettings } from "./live-plan";
+import type { MirrorRecord } from "core/Motion";
+import type { Spot } from "./analysis";
+import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
+
+/** An interface as the plain object type telemetry carries. */
+type Plain<T> = T extends object ? { [K in keyof T]: Plain<T[K]> } : T;
+export type Record2 = Plain<MirrorRecord>;
 
 export type Sight = {
   width: number;
@@ -19,58 +20,52 @@ export type RigIdentity = {
   controllerSerial: string;
   cameraSerials: Record<LiveEye | "C", string>;
   firmware: string;
-  lpfHz: 120;
+  profile: "baseline" | "lifted";
 };
 
 export type WideSpot = Spot & { width: number; height: number };
 
-export type Measurement = {
-  center: typeof origin;
-  wideSpot: WideSpot | null;
+/** One eye's mirror record: what the controller held, what this run
+ *  measured, and the two combined. */
+export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; refined: Record2 | null; provisional: boolean };
+
+export type DynamicsResult = {
+  schema: "fovea.mirror-dynamics/v2";
+  status: "draft" | "rejected";
   measured: string;
   rig: RigIdentity;
   settings: LiveSettings;
-  sweepUs: number;
-  observations: LiveObservation[];
-};
-
-export type ResponseDraft = Omit<Measurement, "sweepUs" | "observations"> & ResponseResult & {
-  schema: "fovea.mirror-frequency-response/v1";
-  status: "draft" | "rejected";
-  blocks: FrequencyBlock[];
-  observations: ResponseObservation[];
-};
-
-export type LiveDraft = LiveEstimate & Measurement & {
-  schema: "fovea.mirror-dynamics-live-draft/v1";
-  status: "draft";
-};
-
-export type RejectedMeasurement = Measurement & {
-  schema: "fovea.mirror-dynamics-observations/v1";
-  status: "rejected";
-  reason: string;
+  center: VoltagePair;
+  wideSpot: WideSpot | null;
+  blocks: Block[];
+  tones: ToneFit[];
+  channels: ChannelFit[];
+  issues: string[];
+  records: Partial<Record<LiveEye, EyeRecords>>;
+  observations: { flashes: FlashObservation[]; rings: RingObservation[] };
 };
 
 export const calibrateDynamics = defineContract({
   state: {},
   telemetry: {
-    center: null as typeof origin | null,
+    center: null as VoltagePair | null,
     wideSpot: null as WideSpot | null,
     preparedAt: 0 as number,
-    blocks: [] as FrequencyBlock[],
-    traces: [] as Trace[],
-    response: null as ResponseDraft | null,
-    observations: [] as LiveObservation[],
+    blocks: [] as Block[],
+    tones: [] as ToneFit[],
+    result: null as DynamicsResult | null,
+    /** Mirror records on the controller for the leased cameras. */
+    stored: null as Partial<Record<LiveEye, Record2>> | null,
     settings: null as LiveSettings | null,
     phase: "idle" as "idle" | "preparing" | "aligning" | "preview" | "scanning" | "restoring" | "fault",
     message: "" as string,
     rig: null as RigIdentity | null,
     sights: {} as Partial<Record<LiveEye, Sight>>,
-    progress: null as { axis: Axis; block: number; blocks: number; complete: number; planned: number;
-      lit: Record<LiveEye, number>; matched: Record<LiveEye, number>; lastRejection?: string } | null,
-    rejected: null as RejectedMeasurement | null,
-    draft: null as LiveDraft | null,
+    progress: null as { block: number; blocks: number; kind: "flash" | "ring";
+      flashes: Record<LiveEye, number>; rings: Record<LiveEye, number>; lastRejection?: string } | null,
+    /** When the controller last took this result's records. */
+    /** The last save: written, or deferred until the drivers are off. */
+    saved: null as { at: number; state: "saved" | "pending" } | null,
   },
   frames: ["alignmentL", "alignmentR",
     ...Array.from({ length: 24 }, (_, i) => [`trail${i}L`, `trail${i}R`, `scan${i}L`, `scan${i}R`] as const).flat()] as const,
@@ -78,5 +73,7 @@ export const calibrateDynamics = defineContract({
     prepare: cmd<LiveSettings>(),
     start: cmd(),
     stop: cmd(),
+    /** Writes the refined records of these eyes to the controller. */
+    save: cmd<{ eyes: LiveEye[] }, void>(),
   },
 });

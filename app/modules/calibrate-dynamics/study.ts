@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import type { Visit } from "core/Motion";
+import type { Axis, Spot } from "./analysis";
+import { fitPulseClock, interiorPulse } from "./clock";
+import { fitAxis, type AxisFit, type Complex, type Tone } from "./plant";
+
+export const LIVE_EYES = ["L", "R"] as const;
+export const LIVE_AXES = ["x", "y"] as const;
+export type LiveEye = typeof LIVE_EYES[number];
+export const MAX_AMPLITUDE_V = 4;
+/** Timed flashes per eye, axis and frequency. */
+export const FLASHES_PER_BLOCK = 48;
+/** Long ring exposures per eye, axis and frequency. */
+export const RINGS_PER_BLOCK = 3;
+/** Phase anchors per drive period. */
+const PHASES = 8;
+
+export const STUDY_HZ = {
+  response: [10, 20, 30, 45, 60, 80, 100, 130, 160],
+  quick: [10, 40, 80],
+} as const;
+
+export type LiveSettings = {
+  study?: "response" | "quick";
+  autoAlign?: boolean;
+  eye?: LiveEye | "both";
+  /** LED PWM. */
+  hz: number;
+  dutyPct: number;
+  thresholdPct: number;
+  amplitudeV: number;
+  gainDb: number;
+};
+
+export type Block = { axis: Axis; frequencyHz: number };
+export type VoltagePair = { left: { x: number; y: number }; right: { x: number; y: number } };
+export const NEUTRAL: VoltagePair = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
+
+export function measurementEyes(eye: LiveSettings["eye"]): readonly LiveEye[] {
+  if (eye === undefined || eye === "both") return LIVE_EYES;
+  if (eye === "L" || eye === "R") return [eye];
+  throw new Error("Select left, right or both mirrors");
+}
+
+export function validateLiveSettings({ study, eye, hz, dutyPct, thresholdPct, amplitudeV, gainDb }: LiveSettings) {
+  measurementEyes(eye);
+  if (study !== undefined && study !== "response" && study !== "quick") throw new Error("Unknown calibration study");
+  if (!(hz >= 200 && hz <= 2000 &&
+      dutyPct >= 0.1 && dutyPct <= 10 && thresholdPct > 0 && thresholdPct < 100 &&
+      amplitudeV >= 0.05 && amplitudeV <= MAX_AMPLITUDE_V && gainDb >= 0 && gainDb <= 30))
+    throw new Error("Check the PWM, threshold, gain and drive amplitude settings");
+}
+
+export function studyBlocks(settings: LiveSettings): Block[] {
+  return STUDY_HZ[settings.study ?? "response"].flatMap(frequencyHz =>
+    LIVE_AXES.map(axis => ({ axis, frequencyHz })));
+}
+
+/** One flash per exposure: half a PWM period. */
+export const flashPulseUs = (settings: LiveSettings) => Math.round(0.5e6 / settings.hz);
+
+/** Whole drive periods in one long exposure, or 0 when one period exceeds
+ *  the camera's longest pulse. */
+export function ringPeriods(frequencyHz: number, maxPulseUs: number) {
+  const periodUs = 1e6 / frequencyHz;
+  return Math.min(4, Math.floor(maxPulseUs / periodUs));
+}
+
+export type VisitRole = { eye: LiveEye; kind: "flash" | "ring"; block: number };
+
+/** A drive sinusoid along one axis about each eye's aim, in identity
+ *  calibration: angles are volts. Flash visits step the drive phase so timed
+ *  flashes cover the period; a ring visit exposes whole periods. */
+export function blockVisits(
+  block: Block, index: number, settings: LiveSettings, center: Record<LiveEye, { x: number; y: number }>,
+  cameras: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>, originNs: bigint, ring: boolean,
+) {
+  const periodUs = Math.round(1e6 / block.frequencyHz);
+  const shape = { kind: "ring" as const, periodUs, ampRad: settings.amplitudeV, ratio: 0,
+    axisRad: block.axis === "x" ? 0 : Math.PI / 2 };
+  const visits: Visit[] = [];
+  const roles = new Map<number, VisitRole>();
+  let id = index * 64;
+  for (const eye of measurementEyes(settings.eye)) {
+    const settleUs = cameras[eye].readoutUs;
+    const target = { volts: center[eye] };
+    if (ring) {
+      const periods = ringPeriods(block.frequencyHz, cameras[eye].maxPulseUs);
+      if (!periods) continue;
+      visits.push({ id, eye, target, shape, settleUs, dwellUs: periods * periodUs, cameras: [eye], phaseAnchorNs: originNs });
+      roles.set(id++, { eye, kind: "ring", block: index });
+      continue;
+    }
+    for (let k = 0; k < PHASES; k++) {
+      // Odd sevenths of a sector keep the flash phases off the PWM lattice.
+      const offsetUs = Math.round(periodUs * (k + (k * 3 % 7) / 7) / PHASES);
+      visits.push({ id, eye, target, shape, settleUs, dwellUs: flashPulseUs(settings), cameras: [eye],
+        phaseAnchorNs: originNs - BigInt(offsetUs) * 1000n });
+      roles.set(id++, { eye, kind: "flash", block: index });
+    }
+  }
+  return { visits, roles };
+}
+
+/** Commanded path segment, controller µs, d units. */
+export type Segment = { tUs: number; durationUs: number; p0: Pt; p1: Pt; p2: Pt; p3: Pt };
+type Pt = { x: number; y: number };
+
+export type FlashObservation = {
+  eye: LiveEye; block: number; exposureId: number;
+  riseUs: number; fallUs: number; spot?: Spot; invalid?: string;
+  segments: Segment[];
+};
+
+export type RingObservation = {
+  eye: LiveEye; block: number; exposureId: number; periods: number;
+  /** Covariance of lit pixels, px². */
+  spread: { sxx: number; syy: number; sxy: number } | null;
+  invalid?: string;
+};
+
+function bezier(s: Segment, t: number) {
+  const u = Math.min(1, Math.max(0, (t - s.tUs) / s.durationUs)), v = 1 - u;
+  const b = [v * v * v, 3 * v * v * u, 3 * v * u * u, u * u * u];
+  const d = [-3 * v * v, 3 * v * v - 6 * u * v, 6 * u * v - 3 * u * u, 3 * u * u];
+  const at = (k: "x" | "y") => b[0] * s.p0[k] + b[1] * s.p1[k] + b[2] * s.p2[k] + b[3] * s.p3[k];
+  const rate = (k: "x" | "y") => (d[0] * s.p0[k] + d[1] * s.p1[k] + d[2] * s.p2[k] + d[3] * s.p3[k]) / s.durationUs;
+  return { x: at("x"), y: at("y"), rx: rate("x"), ry: rate("y") };
+}
+
+/** Commanded drive and its rate (per µs) at controller time `t`. */
+export function commandAt(segments: Segment[], t: number) {
+  const s = segments.find(g => t >= g.tUs && t <= g.tUs + g.durationUs);
+  return s ? bezier(s, t) : null;
+}
+
+export type ToneFit = { eye: LiveEye; axis: Axis; frequencyHz: number; h: Complex | null; ringPxV: number | null;
+  flashes: number; rmsPx: number | null };
+type ImageTone = Omit<ToneFit, "h"> & { image: { a: Pt; b: Pt } | null };
+
+const solve3 = (m: number[][], v: number[]) => {
+  const det = (a: number[][]) => a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) -
+    a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+  const d = det(m);
+  if (!Number.isFinite(d) || Math.abs(d) < 1e-12) return null;
+  return [0, 1, 2].map(c => det(m.map((row, r) => row.map((x, j) => j === c ? v[r] : x))) / d);
+};
+
+/** Spot position against drive and drive rate: p = c + a u + b u'/ω, per
+ *  image axis. The drive's response is a u + b u'/ω along the image direction
+ *  of the lowest frequency. */
+function flashTone(rows: { spot: Spot; u: number; v: number }[]) {
+  if (rows.length < 12) return null;
+  const n = rows.length;
+  const m = [[n, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (const { u, v } of rows) {
+    m[0][1] += u; m[0][2] += v; m[1][1] += u * u; m[1][2] += u * v; m[2][2] += v * v;
+  }
+  m[1][0] = m[0][1]; m[2][0] = m[0][2]; m[2][1] = m[1][2];
+  // Coverage: the drive and its rate must both vary.
+  const varU = m[1][1] / n - (m[0][1] / n) ** 2, varV = m[2][2] / n - (m[0][2] / n) ** 2;
+  const amplitude2 = (varU + varV) || 1;
+  if (varU < 0.1 * amplitude2 || varV < 0.1 * amplitude2) return null;
+  const fit = (k: "x" | "y") => solve3(m, [
+    rows.reduce((s, r) => s + r.spot[k], 0),
+    rows.reduce((s, r) => s + r.spot[k] * r.u, 0),
+    rows.reduce((s, r) => s + r.spot[k] * r.v, 0)]);
+  const x = fit("x"), y = fit("y");
+  if (!x || !y) return null;
+  const rms = Math.sqrt(rows.reduce((s, r) =>
+    s + (r.spot.x - x[0] - x[1] * r.u - x[2] * r.v) ** 2 + (r.spot.y - y[0] - y[1] * r.u - y[2] * r.v) ** 2, 0) / n);
+  return { a: { x: x[1], y: y[1] }, b: { x: x[2], y: y[2] }, rms };
+}
+
+/** Per-frequency response of each measured eye and axis, from timed flashes
+ *  and long ring exposures. */
+export function measureTones(blocks: Block[], flashes: FlashObservation[], rings: RingObservation[],
+                             settings: LiveSettings, dPerVolt: number) {
+  const tones: ImageTone[] = [];
+  const issues: string[] = [];
+  const eyes = measurementEyes(settings.eye);
+  for (const [index, block] of blocks.entries()) {
+    const rows = flashes.filter(f => f.block === index && !f.invalid);
+    let clock: ReturnType<typeof fitPulseClock> | null = null;
+    try { clock = fitPulseClock(rows.map(r => ({ ...r, lit: !!r.spot })), settings.hz, settings.dutyPct); }
+    catch (error) { issues.push(block.frequencyHz + " Hz " + block.axis.toUpperCase() + " · " + String((error as Error).message)); }
+    const w = 2 * Math.PI * block.frequencyHz;
+    for (const eye of eyes) {
+      const timed = clock ? rows.filter(r => r.eye === eye && r.spot && !r.spot.rejection).flatMap(r => {
+        const pulse = interiorPulse(clock!, settings.dutyPct, r.riseUs, r.fallUs);
+        const command = pulse && commandAt(r.segments, pulse.pulseUs);
+        if (!command) return [];
+        const u = (block.axis === "x" ? command.x : command.y) / dPerVolt;
+        const rate = (block.axis === "x" ? command.rx : command.ry) / dPerVolt * 1e6;
+        return [{ spot: r.spot!, u, v: rate / w }];
+      }) : [];
+      const tone = flashTone(timed);
+      const ringRows = rings.filter(r => r.eye === eye && r.block === index && r.spread && !r.invalid);
+      const ringPx = ringRows.map(r => Math.sqrt(2 * (r.spread!.sxx + r.spread!.syy)));
+      ringPx.sort((a, b) => a - b);
+      const ringPxV = ringPx.length ? ringPx[Math.floor(ringPx.length / 2)] / settings.amplitudeV : null;
+      tones.push({ eye, axis: block.axis, frequencyHz: block.frequencyHz, ringPxV, flashes: timed.length,
+        rmsPx: tone?.rms ?? null, image: tone && { a: tone.a, b: tone.b } });
+    }
+  }
+  return { tones: project(tones), issues };
+}
+
+/** Projects each tone onto its axis's image direction at the lowest timed
+ *  frequency, so phase and optical inversion are consistent across rates. */
+function project(tones: ImageTone[]) {
+  const out: ToneFit[] = [];
+  for (const eye of LIVE_EYES) for (const axis of LIVE_AXES) {
+    const rows = tones.filter(t => t.eye === eye && t.axis === axis).sort((a, b) => a.frequencyHz - b.frequencyHz);
+    const reference = rows.find(t => t.image)?.image!.a;
+    const norm = reference && Math.hypot(reference.x, reference.y);
+    for (const { image: raw, ...t } of rows) {
+      let h: Complex | null = null;
+      if (raw && norm) {
+        const e = { x: reference!.x / norm, y: reference!.y / norm };
+        const alpha = raw.a.x * e.x + raw.a.y * e.y, beta = raw.b.x * e.x + raw.b.y * e.y;
+        // y = G cos(φ - θ) = G cosθ u - G sinθ u'/ω: h = G e^{-jθ} = α + jβ.
+        h = { re: alpha, im: beta };
+      }
+      out.push({ ...t, h });
+    }
+  }
+  return out;
+}
+
+export type ChannelFit = AxisFit & { eye: LiveEye; axis: Axis };
+
+/** Fits each eye and axis through the driver filter of the measured
+ *  profile (corner 0: no filter). */
+export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCornerHz: number) {
+  const channels: ChannelFit[] = [];
+  const issues: string[] = [];
+  for (const eye of eyes) for (const axis of LIVE_AXES) {
+    const rows: Tone[] = tones.filter(t => t.eye === eye && t.axis === axis);
+    try { channels.push({ eye, axis, ...fitAxis(rows, filterCornerHz) }); }
+    catch (error) { issues.push(eye + " " + axis.toUpperCase() + " · " + (error as Error).message); }
+  }
+  return { channels, issues };
+}
