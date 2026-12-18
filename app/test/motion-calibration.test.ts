@@ -1,0 +1,141 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// Host calibration records → the motion thread's calibration: cubic eye
+// models, the steering gain, mirror records with their bounds, and the ideal
+// plant with the rig lag when no mirror profile qualifies.
+
+import { describe, expect, it } from "vitest";
+import {
+  BESSEL_CORNER_PER_SETTING,
+  eyeModelOf,
+  identityCalibration,
+  mirrorRecordOf,
+  motionCalibration,
+  steeringGain,
+  type FittedMap,
+  type SteeringFit,
+} from "@lib/motion-calibration";
+import type { MirrorDynamicsProfile } from "@lib/mirror-dynamics";
+import { baselineMirrorLagUs } from "@lib/mirror-timing";
+
+const TERMS = ["x^3", "x^2*y", "x*y^2", "y^3", "x^2", "x*y", "y^2", "x", "y", "1"];
+
+/** A linear fit `scale * v` written as a cubic. */
+function linear(scale: Partial<Record<"x" | "y", number>>): FittedMap {
+  const row = (s: number, at: number) => TERMS.map((_, i) => (i === at ? s : 0));
+  const sx = scale.x ?? 1, sy = scale.y ?? 1;
+  return {
+    expansions: TERMS,
+    parameters: { x: row(sx, 7), y: row(sy, 8) },
+    predict: v => ({ x: sx * v.x, y: sy * v.y }),
+  };
+}
+
+const fit = (gain: number): SteeringFit => ({
+  V2A: linear({ x: gain, y: 2 * gain }),
+  A2V: linear({ x: 1 / gain, y: 1 / (2 * gain) }),
+});
+
+const axis = {
+  resonanceHz: 900,
+  q: 4,
+  resonanceBoundsHz: [850, 950] as const,
+  qBounds: [3, 5] as const,
+  delayUs: 20,
+  timingUncertaintyUs: 30,
+  residualRad: 1e-4,
+};
+
+const profile = {
+  eyes: {
+    L: { x: axis, y: { ...axis, resonanceHz: 800 } },
+    R: { x: axis, y: axis },
+  },
+  limits: {
+    voltageLimit: 85,
+    maxSlewVoltsPerMs: 40,
+    maxTimingErrorUs: 50,
+    maxErrorRad: 1e-3,
+    maxMechanicalTiltRad: 0.1,
+    settlingUs: 2000,
+  },
+} as unknown as MirrorDynamicsProfile;
+
+describe("motion calibration", () => {
+  it("copies the cubic coefficients and the drift into an eye model", () => {
+    const model = eyeModelOf(fit(0.01), { x: 0.5 });
+    expect(model.v2a.x[7]).toBe(0.01);
+    expect(model.a2v.y[8]).toBe(50);
+    expect(model.drift).toEqual({ x: 0.5, y: 0 });
+  });
+
+  it("refuses a fit that is not a full two-variable cubic", () => {
+    const short: SteeringFit = { ...fit(1), V2A: { ...linear({}), expansions: ["x", "y", "1"] } };
+    expect(() => eyeModelOf(short)).toThrow(/V2A is not a full cubic/);
+  });
+
+  it("measures rad per volt of each axis at rest", () => {
+    expect(steeringGain(fit(0.01))).toEqual({ x: 0.01, y: 0.02 });
+  });
+
+  it("bounds a mirror record by the profile's fit bounds and timing uncertainty", () => {
+    const record = mirrorRecordOf(profile, "L", { x: 0.01, y: 0.02 });
+    expect(record.x).toEqual({
+      resonanceHz: { value: 900, min: 850, max: 950 },
+      q: { value: 4, min: 3, max: 5 },
+      gainRadPerVolt: 0.01,
+      delayUs: { value: 20, min: 0, max: 50 },
+      tiltLimitRad: 0.1,
+    });
+    expect(record.y.resonanceHz).toMatchObject({ value: 800 });
+    expect(record.y.gainRadPerVolt).toBe(0.02);
+    expect(record.filter).toEqual({
+      model: "bessel5",
+      measuredHz: 120,
+      profileHz: [120, 0],
+      cornerPerSetting: BESSEL_CORNER_PER_SETTING,
+    });
+    expect(record.voltageLimit).toBe(85);
+    expect(record.slewVoltsPerMs).toBe(40);
+  });
+
+  it("plans on mirror records when a profile qualifies and ignores the lag", () => {
+    const calibration = motionCalibration({
+      id: "abc",
+      steering: { L: fit(0.01), R: fit(0.02) },
+      baselineMm: 120,
+      mirror: profile,
+      lagUs: 5350,
+    });
+    expect(calibration.id).toBe("abc");
+    expect(calibration.geometry).toEqual({ baselineMm: 120 });
+    expect(calibration.mirror?.records[1].x.gainRadPerVolt).toBe(0.02);
+    expect(calibration.lagUs).toBeUndefined();
+  });
+
+  it("plans the ideal plant behind the rig lag without a profile", () => {
+    const calibration = motionCalibration({
+      id: "abc",
+      steering: { L: fit(0.01), R: fit(0.01) },
+      baselineMm: 120,
+      lagUs: 5350,
+    });
+    expect(calibration.mirror).toBeUndefined();
+    expect(calibration.lagUs).toBe(5350);
+  });
+
+  it("drives raw volts before a steering fit exists", () => {
+    expect(identityCalibration()).toEqual({ id: "identity", eyeModels: ["identity", "identity"] });
+    expect(identityCalibration(10).lagUs).toBe(10);
+  });
+
+  it("knows the lag of the measured rig only", () => {
+    expect(baselineMirrorLagUs("19160280", { L: "24044020", R: "24155467" })).toBe(5350);
+    expect(baselineMirrorLagUs("19160280", { L: "24155467", R: "24044020" })).toBeUndefined();
+    expect(baselineMirrorLagUs(undefined, { L: "24044020", R: "24155467" })).toBeUndefined();
+  });
+});

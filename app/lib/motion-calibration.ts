@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+//
+// Host calibration records → the motion thread's calibration.
+// spec: docs/spec/orchestration/controller.md#motion-calibration
+
+import type { Bounded, Calibration, EyeModel, MirrorRecord } from "core/Motion";
+import type { MirrorAxisModel, MirrorDynamicsProfile } from "./mirror-dynamics.js";
+import type { Pos } from "./eyes.js";
+
+/** A fitted regression as `core/Regression` exposes it. */
+export type FittedMap = {
+  expansions: readonly string[];
+  parameters: Record<"x" | "y", readonly number[]>;
+  predict(input: Pos): Pos;
+};
+
+export type SteeringFit = { A2V: FittedMap; V2A: FittedMap };
+
+/** Terms of the motion kernel's Cubic2, the expansion of ply [3, 2, 1, 0]. */
+const CUBIC_TERMS = 10;
+
+/** The bessel corner of the driver filter per Hz of filter setting (72 Hz at
+ *  the 120 Hz setting). */
+export const BESSEL_CORNER_PER_SETTING = 0.6;
+const BASELINE_FILTER_HZ = 120;
+
+function cubic(map: FittedMap, name: string): { x: number[]; y: number[] } {
+  const { x, y } = map.parameters;
+  if (map.expansions.length !== CUBIC_TERMS || x.length !== CUBIC_TERMS || y.length !== CUBIC_TERMS)
+    throw new Error(`${name} is not a full cubic in two variables`);
+  return { x: [...x], y: [...y] };
+}
+
+export type CubicEyeModel = Exclude<EyeModel, "identity" | null>;
+
+export function eyeModelOf(fit: SteeringFit, drift?: Partial<Pos>): CubicEyeModel {
+  return {
+    a2v: cubic(fit.A2V, "A2V"),
+    v2a: cubic(fit.V2A, "V2A"),
+    drift: { x: drift?.x ?? 0, y: drift?.y ?? 0 },
+  };
+}
+
+/** Rad per volt of each axis at rest, from the steering fit. */
+export function steeringGain(fit: Pick<SteeringFit, "V2A">, stepVolts = 1): Pos {
+  const at = (x: number, y: number) => fit.V2A.predict({ x, y });
+  const px = at(stepVolts, 0), nx = at(-stepVolts, 0);
+  const py = at(0, stepVolts), ny = at(0, -stepVolts);
+  return {
+    x: Math.abs(px.x - nx.x) / (2 * stepVolts),
+    y: Math.abs(py.y - ny.y) / (2 * stepVolts),
+  };
+}
+
+type Bound = Exclude<Bounded, number>;
+
+function bounded(value: number, [min, max]: readonly [number, number]): Bound {
+  return { value, min, max };
+}
+
+function axisOf(model: MirrorAxisModel, gain: number, tiltLimitRad: number) {
+  const delay = Math.max(0, model.delayUs);
+  return {
+    resonanceHz: bounded(model.resonanceHz, model.resonanceBoundsHz),
+    q: bounded(model.q, model.qBounds),
+    gainRadPerVolt: gain,
+    delayUs: {
+      value: delay,
+      min: Math.max(0, delay - model.timingUncertaintyUs),
+      max: delay + model.timingUncertaintyUs,
+    },
+    tiltLimitRad,
+  };
+}
+
+/** One eye of a qualified mirror-dynamics profile as a controller mirror
+ *  record. The profile was measured on the baseline filter only, so its lifted
+ *  setting drives without the filter. */
+export function mirrorRecordOf(
+  profile: MirrorDynamicsProfile,
+  side: "L" | "R",
+  gain: Pos,
+): MirrorRecord {
+  const eye = profile.eyes[side];
+  const tilt = profile.limits.maxMechanicalTiltRad;
+  return {
+    x: axisOf(eye.x, gain.x, tilt),
+    y: axisOf(eye.y, gain.y, tilt),
+    filter: {
+      model: "bessel5",
+      measuredHz: BASELINE_FILTER_HZ,
+      profileHz: [BASELINE_FILTER_HZ, 0],
+      cornerPerSetting: BESSEL_CORNER_PER_SETTING,
+    },
+    voltageLimit: profile.limits.voltageLimit,
+    slewVoltsPerMs: profile.limits.maxSlewVoltsPerMs,
+  };
+}
+
+export interface MotionCalibrationInputs {
+  id: string;
+  steering: { L: SteeringFit; R: SteeringFit };
+  drift?: { L?: Partial<Pos>; R?: Partial<Pos> };
+  baselineMm: number;
+  /** A qualified mirror-dynamics profile; without it the plant is ideal. */
+  mirror?: MirrorDynamicsProfile | null;
+  /** The rig's measured lag, used only with the ideal plant. */
+  lagUs?: number;
+}
+
+export function motionCalibration(inputs: MotionCalibrationInputs): Calibration {
+  const { steering, drift, mirror } = inputs;
+  const calibration: Calibration = {
+    id: inputs.id,
+    eyeModels: [eyeModelOf(steering.L, drift?.L), eyeModelOf(steering.R, drift?.R)],
+    geometry: { baselineMm: inputs.baselineMm },
+  };
+  if (mirror)
+    calibration.mirror = {
+      records: [
+        mirrorRecordOf(mirror, "L", steeringGain(steering.L)),
+        mirrorRecordOf(mirror, "R", steeringGain(steering.R)),
+      ],
+    };
+  else if (inputs.lagUs !== undefined) calibration.lagUs = inputs.lagUs;
+  return calibration;
+}
+
+/** Raw volts on both eyes, for apps that run before a steering fit exists. */
+export function identityCalibration(lagUs?: number): Calibration {
+  return {
+    id: "identity",
+    eyeModels: ["identity", "identity"],
+    ...(lagUs !== undefined ? { lagUs } : {}),
+  };
+}

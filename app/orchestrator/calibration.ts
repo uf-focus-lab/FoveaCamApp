@@ -42,7 +42,12 @@ import {
   type MirrorDynamicsDecision,
   type MirrorDynamicsProfile,
 } from "@lib/mirror-dynamics";
+import { Protocol, type FirmwareVersion } from "core/Controller";
+import type { Calibration } from "core/Motion";
 import type { Controller } from "./controller.js";
+import { motionCalibration, identityCalibration, type FittedMap } from "@lib/motion-calibration";
+import { baselineMirrorLagUs } from "@lib/mirror-timing";
+import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "./camera.js";
 import { read, list, subscribe, subscribeDirectory } from "./store-hub.js";
 import { timeSpan } from "./diagnostics.js";
@@ -343,11 +348,23 @@ export function mirrorStaticHash({ inputs, baselineMm }: Pick<CalibratedTriple, 
   }));
 }
 
-/** Pin one shadow model for the run. A replacement can qualify only on a fresh lookup. */
+/** The controller settings a mirror-dynamics profile is bound to. */
+export type MirrorSettings = { firmware: FirmwareVersion | null; bias: number; dv: number; lpf: number };
+
+export function mirrorSettings(controller: Pick<Controller, "firmware" | "bias">): MirrorSettings {
+  return {
+    firmware: controller.firmware,
+    bias: controller.bias,
+    dv: Protocol.Limits.DIFFERENTIAL_VOLTS,
+    lpf: Protocol.Limits.BASELINE_FILTER_HZ,
+  };
+}
+
+/** Pin one mirror model for the run. A replacement can qualify only on a fresh lookup. */
 export async function watchMirrorDynamics(
   triple: CalibratedTriple,
   controller: Pick<Controller, "serialNumber">,
-  settings: Awaited<ReturnType<Controller["visitSettings"]>>,
+  settings: MirrorSettings,
   onInvalidated: () => void,
 ): Promise<{ decision: MirrorDynamicsDecision; dispose(): void }> {
   const { firmware, bias, dv, lpf } = settings;
@@ -409,4 +426,44 @@ export async function watchMirrorDynamics(
   }
   if (decision.mode !== "qualified") dispose();
   return { decision, dispose };
+}
+
+/** The motion thread's calibration for a calibrated triple: steering fits,
+ *  drift, baseline, and the mirror model of a qualified mirror-dynamics
+ *  profile, else the ideal plant with the rig's measured lag. `onInvalidated`
+ *  fires when the pinned mirror profile stops qualifying.
+ *  @remarks spec: docs/spec/orchestration/controller.md#motion-calibration */
+export async function loadMotionCalibration(
+  triple: CalibratedTriple,
+  controller: Pick<Controller, "serialNumber" | "firmware" | "bias">,
+  onInvalidated: () => void = () => {},
+): Promise<{ calibration: Calibration; dispose(): void }> {
+  const watch = await watchMirrorDynamics(triple, controller, mirrorSettings(controller), onInvalidated);
+  const { LE, RE, config } = triple.inputs;
+  // The loaded fits are core Regressions, which carry their expansion.
+  const steering = (fit: typeof LE) => ({
+    A2V: fit.A2V as unknown as FittedMap,
+    V2A: fit.V2A as unknown as FittedMap,
+  });
+  const calibration = motionCalibration({
+    id: await mirrorStaticHash(triple),
+    steering: { L: steering(LE), R: steering(RE) },
+    drift: { L: config.drift_l, R: config.drift_r },
+    baselineMm: resolveBaseline(triple.baselineMm),
+    mirror: watch.decision.mode === "qualified" ? watch.decision.profile : null,
+    lagUs: baselineMirrorLagUs(controller.serialNumber, {
+      L: triple.leases.L.camera.serial,
+      R: triple.leases.R.camera.serial,
+    }),
+  });
+  return { calibration, dispose: watch.dispose };
+}
+
+/** Raw volts with the rig's measured lag, for apps that run before a steering
+ *  fit exists. */
+export function rawMotionCalibration(
+  controller: Pick<Controller, "serialNumber">,
+  cameras?: { L: string; R: string },
+): Calibration {
+  return identityCalibration(cameras ? baselineMirrorLagUs(controller.serialNumber, cameras) : undefined);
 }
