@@ -10,22 +10,47 @@ type Views = Partial<Record<LiveEye, AimView>>;
 const side = { L: "left", R: "right" } as const;
 /** Pose agreement in volts. */
 const AT_POSE_V = 0.01;
+/** Time the modelled mirror must stay at the target: about five decay times
+ *  of a Q 12 resonance near 500 Hz. */
+export const SETTLE_MS = 40;
+export const STEER_TIMEOUT_MS = 1_500;
 
-/** Holds the mirrors at `to`, in identity calibration, once the planner has
- *  them there. */
-export async function steer(lease: MotionLease, to: VoltagePair, signal: AbortSignal) {
+const fmt = (p: Pt) => `(${p.x.toFixed(3)}, ${p.y.toFixed(3)}) V`;
+
+/** Holds the mirrors at `to`, in identity calibration, once both the command
+ *  and the modelled mirror sit there for `SETTLE_MS`. A live follow streams
+ *  holding segments without end, so `held` never applies. */
+export async function steer(lease: Pick<MotionLease, "follow" | "poseAt">, to: VoltagePair, signal: AbortSignal,
+                            timeoutMs = STEER_TIMEOUT_MS) {
   lease.follow("L", { volts: to.left });
   lease.follow("R", { volts: to.right });
-  const deadline = performance.now() + 1_000;
+  const start = performance.now();
+  let since: number | null = null;
+  let last: Record<"left" | "right", { command: Pt; mirror: Pt } | null> = { left: null, right: null };
   for (;;) {
     await sleep(10, undefined, { signal });
+    const now = performance.now();
     const pose = lease.poseAt(hostNowNs());
+    last = { left: null, right: null };
     const at = (eye: "left" | "right") => {
       const p = pose?.[eye];
-      return !!p && p.held && Math.abs(p.volts.x - to[eye].x) <= AT_POSE_V && Math.abs(p.volts.y - to[eye].y) <= AT_POSE_V;
+      if (!p) return false;
+      const mirror = p.mirror?.volts ?? p.volts;
+      last[eye] = { command: p.volts, mirror };
+      const near = (v: Pt) => Math.abs(v.x - to[eye].x) <= AT_POSE_V && Math.abs(v.y - to[eye].y) <= AT_POSE_V;
+      return near(p.volts) && near(mirror);
     };
-    if (at("left") && at("right")) return;
-    if (performance.now() > deadline) throw new Error("Mirror aim could not be confirmed");
+    const arrived = [at("left"), at("right")];
+    if (arrived.every(Boolean)) {
+      since ??= now;
+      if (now - since >= SETTLE_MS) return;
+    } else since = null;
+    if (now - start > timeoutMs) {
+      const eye = arrived[0] ? "right" : "left";
+      const seen = last[eye];
+      throw new Error(`${eye === "left" ? "L" : "R"} mirror did not settle at ${fmt(to[eye])} within ${timeoutMs / 1000} s · ` +
+        (seen ? `command ${fmt(seen.command)}, mirror ${fmt(seen.mirror)}` : "no pose from the controller"));
+    }
   }
 }
 

@@ -6,6 +6,7 @@ import type { TelemetryOf } from "@lib/orchestrator/protocol";
 
 const rig = vi.hoisted(() => {
   const calls: string[] = [];
+  const state = {};
   const camera = (serial: string) => ({
     camera: {
       serial, getExposureMode: () => "Timed", getFeatureInt: () => 64,
@@ -16,7 +17,7 @@ const rig = vi.hoisted(() => {
     release() { calls.push("release " + serial); },
   });
   const stored = { x: { resonanceHz: { value: 317, min: 200, max: 600 }, q: 20, gainRadPerVolt: 0.001, delayUs: 40, tiltLimitRad: 0.1 } };
-  return {
+  return Object.assign(state, {
     calls,
     leases: { L: camera("L"), C: camera("C"), R: camera("R") },
     connected: true,
@@ -27,7 +28,9 @@ const rig = vi.hoisted(() => {
     calibration: null as unknown,
     profile: "baseline",
     acquired: [] as unknown[],
-  };
+    /** Volts the modelled mirror sticks at, as if a lane never got there. */
+    stuck: null as { x: number; y: number } | null,
+  });
 });
 
 vi.mock("@orchestrator/resource-session", () => ({
@@ -47,7 +50,12 @@ vi.mock("@orchestrator/motion-node", () => ({
           rig.follows.push([eye, target]);
           last = { ...last, [eye]: target.volts };
         },
-        poseAt: () => ({ left: { held: true, volts: last.L }, right: { held: true, volts: last.R } }),
+        // A live follow streams holding segments without end: never `held`.
+        poseAt: () => {
+          const eye = (v: { x: number; y: number }, stuck: boolean) =>
+            ({ held: false, volts: v, mirror: { volts: stuck && rig.stuck ? rig.stuck : v, rate: { x: 0, y: 0 } } });
+          return { left: eye(last.L, true), right: eye(last.R, false) };
+        },
         visits() {},
         limits: () => null,
         halt() { rig.calls.push("halt"); },
@@ -68,7 +76,7 @@ vi.mock("@orchestrator/controller", () => {
   return { activeController: () => controller };
 });
 vi.mock("@orchestrator/calibration", () => ({
-  leaseCalibratedTriple: async () => ({ leases: rig.leases }),
+  leaseCalibratedTriple: async () => ({ leases: rig.leases, undistort: { focal: { x: 1000, y: 1000 } } }),
   rawMotionCalibration: () => ({ id: "identity", eyeModels: ["identity", "identity"] }),
 }));
 vi.mock("@orchestrator/controller-calibration", () => ({
@@ -126,6 +134,9 @@ afterEach(() => {
   rig.stored = null;
   rig.profile = "baseline";
   rig.acquired.length = 0;
+  rig.stuck = null;
+  rig.leases.R.camera.gain_range = { min: 0, max: 30 };
+  for (const lease of Object.values(rig.leases)) Object.assign(lease.camera, { exposure: 30_000, gain: 5 });
 });
 
 describe("Mirror Dynamics live session", () => {
@@ -199,6 +210,39 @@ describe("Mirror Dynamics live session", () => {
     expect(rig.calls).toContain("restore L");
     expect(rig.calls).toContain("release R");
     expect(rig.calls).toContain("release motion");
+  });
+
+  it("names the eye, target and pose when a mirror never settles, and restores the cameras", async () => {
+    rig.stuck = { x: 0.2, y: -0.1 };
+    const harness = startHarness();
+    await vi.waitFor(() => expect(harness.state.phase).toBe("idle"), { timeout: 5_000 });
+    expect(harness.state.steps.aim).toBe("failed");
+    expect(harness.state.message).toMatch(/L mirror did not settle at \(0\.000, 0\.000\) V within 1\.5 s · command \(0\.000, 0\.000\) V, mirror \(0\.200, -0\.100\) V/);
+    expect(rig.leases.L.camera.gain).toBe(5);
+    expect(rig.leases.R.camera.exposure).toBe(30_000);
+    expect(rig.calls).toEqual(expect.arrayContaining(["restore L", "restore R", "release motion", "release L", "release C", "release R"]));
+    await harness.dispose();
+  });
+
+  it("restores the cameras already configured when a later camera refuses its setup", async () => {
+    rig.leases.R.camera.gain_range = { min: 0, max: 0.5 };
+    const harness = startHarness();
+    await vi.waitFor(() => expect(harness.state.phase).toBe("idle"));
+    expect(harness.state.message).toContain("R camera cannot set this gain");
+    expect(rig.calls).toEqual(expect.arrayContaining(["restore L", "restore R", "release L", "release C", "release R"]));
+    expect(rig.calls).not.toContain("acquire calibrate-dynamics");
+    expect(rig.leases.L.camera.gain).toBe(5);
+    await harness.dispose();
+  });
+
+  it("restores the rig on Stop", async () => {
+    const harness = startHarness();
+    await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
+    await harness.def.commands.stop(undefined, {} as never);
+    expect(harness.state.phase).toBe("idle");
+    expect(rig.leases.L.camera.gain).toBe(5);
+    expect(rig.calls).toEqual(expect.arrayContaining(["halt", "release motion", "restore L", "restore R", "release C"]));
+    await harness.dispose();
   });
 
   it("refuses to save without a measurement", async () => {

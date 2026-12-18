@@ -61,7 +61,7 @@ export function snapshotVisitCamera(camera: Camera) {
     const timing = snapshotTiming(camera);
     try {
       camera.setFeature("LineSelector", "Line2");
-      return { timing, line, selector, trigger: camera.trigger_source,
+      return { timing, line, selector, trigger: camera.trigger_source, format: camera.pixel_format,
         gain: camera.gain_available ? camera.gain : undefined,
         auto: camera.gain_auto_available ? camera.gain_auto : undefined,
         mode: camera.getFeature("LineMode"), source: camera.getFeature("LineSource"),
@@ -110,7 +110,27 @@ export function restoreVisitCamera(camera: Camera, old: ReturnType<typeof snapsh
     if (old.gain !== undefined) camera.gain = old.gain;
   });
   restore(() => { if (old.auto !== undefined) camera.gain_auto = old.auto; });
-  if (errors.length) throw new Error(errors.join(", "));
+  restore(() => { if (camera.pixel_format !== old.format) camera.pixel_format = old.format; });
+  errors.push(...restoreMismatches(camera, old));
+  if (errors.length) throw new Error(camera.serial + " not restored: " + errors.join(", "));
+}
+
+/** Readback of what restoreVisitCamera wrote, against the snapshot. */
+function restoreMismatches(camera: Camera, old: ReturnType<typeof snapshotVisitCamera>) {
+  const wrong: string[] = [];
+  const check = (name: string, ok: () => boolean) => {
+    try { if (!ok()) wrong.push(name); }
+    catch (error) { wrong.push(name + ": " + String(error).split("\n")[0]); }
+  };
+  check("TriggerMode", () => camera.getFeature("TriggerMode") === "Off");
+  check("PixelFormat", () => camera.pixel_format === old.format);
+  check("ExposureAuto", () => camera.exposure_auto === old.timing.exposure_auto);
+  if (old.timing.exposure_auto === "Off")
+    check("ExposureTime", () => !exposureMismatch(camera.exposure, old.timing.exposure));
+  if (old.auto !== undefined) check("GainAuto", () => camera.gain_auto === old.auto);
+  if (old.gain !== undefined && (old.auto === undefined || old.auto === "Off"))
+    check("Gain", () => Math.abs(camera.gain - old.gain!) <= 0.1);
+  return wrong;
 }
 
 export async function primeVisitCameras(leases: Record<Eye, CameraLease>, signal: AbortSignal) {

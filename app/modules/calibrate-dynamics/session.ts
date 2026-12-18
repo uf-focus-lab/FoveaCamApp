@@ -314,14 +314,28 @@ class Procedure {
       s.frame("aim" + eye, this.evidence[eye].alignmentFrame()!, { tCapture: Date.now() });
       return view;
     };
+    /** Keeps the fovea views live while the rig searches or steers. */
+    const live = async <T>(work: Promise<T>): Promise<T> => {
+      let pending = true;
+      const settled = work.finally(() => { pending = false; });
+      while (pending) {
+        for (const eye of eyes) {
+          const view = sample(eye);
+          if (view) picture.views[eye] = view;
+        }
+        publish();
+        await Promise.race([settled.catch(() => {}), sleep(100, undefined, { signal })]);
+      }
+      return settled;
+    };
     const align = async () => {
       report("active", true);
       if (!auto) {
-        await rig.hold(NEUTRAL, signal);
+        await live(rig.hold(NEUTRAL, signal));
         picture.pose = NEUTRAL;
         return NEUTRAL;
       }
-      const wide = await rig.locateWide(signal);
+      const wide = await live(rig.locateWide(signal));
       const { width, height } = rig.size.C;
       picture.views.C = { width, height, scale: this.scale("C"), tolerancePx: null, spot: wide.spot && { x: wide.spot.x, y: wide.spot.y },
         candidates: [], brightest: null, edge: null, rejection: wide.rejection, inside: !!wide.spot, stable: wide.spot ? 1 : 0 };
@@ -332,12 +346,12 @@ class Procedure {
       publish();
       if (!wide.spot) {
         s.telemetry({ message: wide.message });
-        await rig.hold(NEUTRAL, signal);
+        await live(rig.hold(NEUTRAL, signal));
         return NEUTRAL;
       }
       return aimMirrors(rig, wide.spot, settings, rig.baselineMm, async target => {
         picture.pose = target;
-        await rig.hold(target, signal);
+        await live(rig.hold(target, signal));
         await sleep(100, undefined, { signal });
         rig.resetPreview();
         const views: Partial<Record<LiveEye, AimView>> = {};

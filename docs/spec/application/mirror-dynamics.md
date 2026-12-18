@@ -19,7 +19,11 @@ The motion lease starts from an identity calibration in volts
 (`rawMotionCalibration`), so every target and record is in differential
 drive volts. Cleanup halts, steers to neutral, restores the cameras and
 releases the lease on every path: Stop, a failed step, closing the window and
-the end of Verify.
+the end of Verify. Each fovea's restore writes back what it found at lease time (trigger,
+line, timing, exposure and gain with their auto modes, pixel format) and reads
+it back; a mismatch fails the run naming the camera and features. The state
+found at lease time is the camera's stored configuration, which the app applies
+when it opens a camera.
 
 The rig sits behind one interface (`rig.ts`): the hardware rig
 (`hardware-rig.ts`) and a simulated rig (`sim-rig.ts`, **Simulated** in the
@@ -56,8 +60,17 @@ the step; a valid spot outside the ring is still converging.
 The ring radius is 5 % of the shorter image side under auto alignment and
 30 % by hand. In auto alignment the wide camera finds the flashing LED. The
 session steps the mirrors along the wide ray in steps of disparity until each
-fovea sees the LED, then refines each mirror from its own image. Without auto
-alignment the mirrors stay at neutral and the operator moves the LED. The view
+fovea sees the LED, then refines each mirror from its own image. Auto alignment needs the wide
+camera's intrinsic calibration and the L/R extrinsic calibration (steering
+maps and fovea homographies); without them Start fails and says so. Without auto
+alignment the mirrors stay at neutral and the operator moves the LED.
+
+A steer follows the target in volts and has arrived once both the command and
+the planner's modelled mirror pose sit within 0.01 V of it for 40 ms (about
+five decay times of the resonance). A live follow never reports `held`. A
+steer that has not arrived in 1.5 s fails naming the eye, the target and the
+command and mirror poses. The fovea views stay live while the rig searches
+and steers. The view
 stays live until **Next**; **Retry** aligns again.
 
 ### Pattern

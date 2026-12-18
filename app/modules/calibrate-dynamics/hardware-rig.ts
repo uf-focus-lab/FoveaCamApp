@@ -23,6 +23,8 @@ import { NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Ri
 import { LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
 
 const STREAMS = { L: "L", R: "R" } as const;
+export const AUTO_ALIGN_NEEDS = "Auto-align needs the wide camera's intrinsic calibration and the L/R extrinsic calibration; " +
+  "calibrate them, or turn Auto-align off and place the LED by hand";
 
 function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
 
@@ -50,11 +52,14 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     const controller = activeController();
     if (!controller?.connected || !controller.serialNumber) throw new Error("Connect the controller");
     const auto = settings.autoAlign !== false;
-    const triple = auto ? await leaseCalibratedTriple() : null;
-    if (auto && !triple) throw new Error("Auto alignment needs a calibrated camera triple");
+    const triple = auto ? await leaseCalibratedTriple().catch(error => {
+      throw new Error(AUTO_ALIGN_NEEDS + " · " + explain(error));
+    }) : null;
+    if (auto && !triple) throw new Error("Connect the configured L/C/R camera rig");
     const leases = triple?.leases ?? await retryUntil(matchTriple);
     if (!leases) throw new Error("Connect the configured L/C/R camera rig");
     cleanups.push(() => { for (const lease of Object.values(leases)) lease.release(); });
+    if (triple && !triple.undistort?.focal) throw new Error(AUTO_ALIGN_NEEDS + " · the wide camera has no intrinsic calibration");
     signal.throwIfAborted();
     const serials = { C: leases.C.camera.serial, L: leases.L.camera.serial, R: leases.R.camera.serial };
     const records = await storedCalibrationFor(serials).catch(error => {
