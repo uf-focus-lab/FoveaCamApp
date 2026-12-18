@@ -64,6 +64,7 @@ import {
   type OverlayState,
 } from "@lib/calibration-overlay";
 import CalibrationVisualizer from "../components/CalibrationVisualizer.vue";
+import ControllerCalibration from "./ControllerCalibration.vue";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faArrowsRotate, faChevronDown } from "./icons";
@@ -1141,6 +1142,8 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
+
+        <ControllerCalibration />
 
         <!-- Full calibration-data inventory. Camera-bound intrinsic/extrinsic
              docs can't be reverse-mapped from a triple hash, so the WHOLE

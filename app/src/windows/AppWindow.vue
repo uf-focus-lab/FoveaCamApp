@@ -14,6 +14,7 @@ You may find the full license in project root directory.
 import { computed, defineAsyncComponent, onUnmounted, ref, watch } from "vue";
 import TitleBar from "../components/TitleBar.vue";
 import Controller from "../components/Controller.vue";
+import CalibrationState from "../components/CalibrationState.vue";
 import Loading from "../components/Loading.vue";
 import ErrorBoundary from "../components/ErrorBoundary.vue";
 import SessionStatus from "../components/SessionStatus.vue";
@@ -253,6 +254,7 @@ onUnmounted(() => {
     <!-- Dismissible error tray: process-wide reports,
          command rejections, and recorder truncations, not console-only. -->
     <ErrorTray />
+    <CalibrationState v-if="!meta?.offline" />
     <Controller v-if="!meta?.offline" />
   </TitleBar>
 </template>

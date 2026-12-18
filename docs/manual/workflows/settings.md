@@ -217,6 +217,27 @@ window, so you can compare the stored calibration against the live scene. The
 toggle is a shared, live setting: flip it in Settings and it appears on the
 calibration window immediately (and flips off the same way).
 
+### Controller calibration {#controller-calibration}
+
+The **Controller** section shows the calibration stored on the connected
+controller. Its glyph is the same validity state the title bar shows: a check
+when every camera matches the binding and every bound record is good, a warning
+when a camera was reassigned and not recalibrated, an error when anything fails.
+The tooltip names the failing camera and the reason.
+
+- **Binding**: one row per camera role with the bound serial, the open camera's
+  serial when it differs, and the match result. To reassign a role to the camera
+  now open, click its swap icon and confirm the old → new serial. The stored
+  records stay; the role reads *reassigned* until you calibrate it again.
+- **Records**: kind, subject, ID, camera serial and status of every stored record,
+  with dots for *named by the binding*, *host copy kept* and *local calibration
+  record with this ID*. Click a row to see its stored values.
+- **Refresh** reads the store again, **Restore** writes back the newest host copy
+  of the binding and its records, **Format** erases the store.
+
+Reassign, Restore and Format need a connected controller with the mirror drivers
+off.
+
 ### Legacy calibration inventory
 
 The **Calibration data** inventory lower down lists stored **Triple** documents
