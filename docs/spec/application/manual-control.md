@@ -73,10 +73,11 @@ state binding; the server never refuses the write); ENGAGEMENT is a live state m
   reason surfaces on `telemetry.trigger_blocked`.
 - **Engage** (`createTriggerSync`, `@orchestrator/trigger-sync`) serializes on a FIFO op chain so
   a fast OFF→ON toggle can't interleave enables with in-flight disables: `enableHardwareTrigger` L
-  then R (revert-on-failure), an epoch guard against disengage-during-await, then the session's
-  repeating pair exposure (`cameras: ["L","R"]`, pulse, `afterSettleUs` = the settle time,
-  interval from `pairTriggerBudget`). A camera timing change restarts the exposure with a new
-  budget. Exposure records and faults of the lease feed the counters; a `TriggerRateWindow` gives
+  then R (revert-on-failure), an epoch guard against disengage-during-await, then one native
+  repeating pair exposure on the lease (`cameras: ["L","R"]`, pulse, `afterSettleUs` = the settle
+  time, `everyUs` from `pairTriggerBudget`); stopping it cancels the request. A camera timing
+  change restarts the exposure with a new budget; a reconnected controller disengages and the
+  retry re-engages on it. Exposure records and faults of the lease feed the counters; a `TriggerRateWindow` gives
   the achieved Hz on ≥1 s maturity windows.
 - **Telemetry** (`telemetry.trigger`, non-null exactly while engaged) publishes on the pose tick.
   `trigger_blocked` is published on TRANSITIONS only + duplicated to the title-bar tray as a

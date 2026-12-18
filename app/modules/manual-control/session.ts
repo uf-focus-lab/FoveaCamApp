@@ -389,15 +389,20 @@ export default function manualControlSession(
     // --- trigger-sync (spec §trigger-sync) ------------------------------------
 
     function exposePairs(request: PairExposureRequest): () => void {
-      const fire = () => {
-        try {
-          lease?.expose({ cameras: request.cameras, pulseUs: request.pulseUs, afterSettleUs: request.settleUs });
-        } catch (error) {
-          report("manual-control", `Exposure refused: ${(error as Error)?.message ?? error}`, "warning");
-        }
-      };
-      const timer = setInterval(fire, Math.max(1, request.minIntervalMs));
-      return () => clearInterval(timer);
+      const held = lease;
+      if (!held) return () => {};
+      try {
+        const id = held.expose({
+          cameras: request.cameras,
+          pulseUs: request.pulseUs,
+          afterSettleUs: request.settleUs,
+          everyUs: Math.max(1, request.minIntervalMs) * 1000,
+        });
+        return () => held.cancelExposure(id);
+      } catch (error) {
+        report("manual-control", `Exposure refused: ${(error as Error)?.message ?? error}`, "warning");
+        return () => {};
+      }
     }
 
     const triggerSync = createTriggerSync({

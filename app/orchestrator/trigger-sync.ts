@@ -104,6 +104,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   let engaging = false;
   let live: {
     triple: CalibratedTriple;
+    controller: { connected: boolean; enabled: boolean };
     motion: MotionLease;
     budget: PairTriggerBudget;
     stopExposures: () => void;
@@ -235,7 +236,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
       live.stopExposures = opts.expose(request());
     };
     live = {
-      triple, motion, budget,
+      triple, controller, motion, budget,
       stopExposures: () => {},
       frames: 0, rejects: 0, timeouts: 0,
       unsubs: [onExposure, onFault, ...eyes.map(eye => subscribe(cameraConfigPath(triple.leases[eye].camera), refresh))],
@@ -248,7 +249,7 @@ export function createTriggerSync(opts: TriggerSyncOptions) {
   function tick(): void {
     if (live) {
       const controller = opts.controller();
-      if (opts.intent() && live.motion === opts.motion() && controller?.connected &&
+      if (opts.intent() && live.motion === opts.motion() && controller === live.controller && controller.connected &&
           controller.enabled && live.triple === opts.triple() && opts.poseReady())
         publishTelemetry();
       else void stop("controller or camera pair detached");

@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   loads: 0,
   pending: null as null | (() => void),
   pipe: () => ({ pipeId: "p", retire: () => {}, retune: () => {} }),
+  expose: null as null | ((request: unknown) => () => void),
 }));
 
 const CALIBRATION = { id: "steered", eyeModels: ["identity", "identity"] };
@@ -28,6 +29,12 @@ vi.mock("@orchestrator/calibration", () => ({
     if (h.pending === null) return { calibration: CALIBRATION, dispose: () => {} };
     await new Promise<void>((resolve) => (h.pending = resolve));
     return { calibration: CALIBRATION, dispose: () => {} };
+  },
+}));
+vi.mock("@orchestrator/trigger-sync", () => ({
+  createTriggerSync: (opts: { expose: (request: unknown) => () => void }) => {
+    h.expose = opts.expose;
+    return { tick: () => {}, setActive: () => {}, stop: async () => {} };
   },
 }));
 vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
@@ -185,6 +192,17 @@ describe("manual-control actuation", () => {
     expect(h.loads).toBe(2);
     expect(motion().setCalibration).toHaveBeenLastCalledWith(CALIBRATION);
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
+  });
+
+  it("exposes trigger-sync pairs as one native repeating request", async () => {
+    setup();
+    await ready();
+    const stop = h.expose!({ cameras: ["L", "R"], pulseUs: 2000, settleUs: 300, minIntervalMs: 25, postExposureMs: 1 });
+    expect(motion().expose).toHaveBeenCalledOnce();
+    expect(motion().expose).toHaveBeenCalledWith({ cameras: ["L", "R"], pulseUs: 2000, afterSettleUs: 300, everyUs: 25_000 });
+    const id = motion().expose.mock.results[0]!.value;
+    stop();
+    expect(motion().cancelExposure).toHaveBeenCalledWith(id);
   });
 
   it("releases the mirrors when the session idles", async () => {
