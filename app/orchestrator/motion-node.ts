@@ -106,8 +106,8 @@ export interface MotionLease {
   visits(list: Visit[], options?: { repeat?: boolean }): void;
   /** Each lane's range and slew in the active profile; null without a stream. */
   limits(): Record<Lane, LaneLimits> | null;
-  /** Largest |command| on either axis of each lane's accepted program, volts; null when released. */
-  commandPeaks(): Record<Lane, number> | null;
+  /** Largest |command| on either axis of each lane's accepted program, volts, with that program's revision; null when released. */
+  commandPeaks(): Record<Lane, { volts: number; revision: number }> | null;
   /** One-off or repeating; returns the request ID carried by its exposure records. */
   expose(request: ExposeRequest): number;
   /** Stops one of the lease's requests; triggers not yet on the controller are dropped. */
@@ -557,11 +557,11 @@ class MotionLeaseImpl implements MotionLease {
     return lanes ? { L: lanes[0]!.limits, R: lanes[1]!.limits } : null;
   }
 
-  commandPeaks(): Record<Lane, number> | null {
+  commandPeaks(): Record<Lane, { volts: number; revision: number }> | null {
     const lanes = this.released ? null : this.node.probe()?.lanes;
     const peak = (i: 0 | 1) => {
-      const v = lanes![i]!.program.commandPeakVolts;
-      return Math.max(Math.abs(v.x), Math.abs(v.y));
+      const { commandPeakVolts: v, revision } = lanes![i]!.program;
+      return { volts: Math.max(Math.abs(v.x), Math.abs(v.y)), revision };
     };
     return lanes ? { L: peak(0), R: peak(1) } : null;
   }

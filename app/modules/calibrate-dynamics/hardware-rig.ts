@@ -208,6 +208,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         lastFault = null;
         assertWithinEnvelope(visits, envelopeV);
         try {
+          const before = lease.commandPeaks();
           try { lease.visits(visits, { repeat: true }); }
           catch (error) {
             throw Object.assign(new Error("Drive refused · " + ((error as { code?: string }).code ?? explain(error))), { refused: true });
@@ -226,7 +227,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
             }
             join.flush(now);
             const lanes = lease.commandPeaks();
-            if (lanes) for (const eye of LIVE_EYES) peak[eye] = Math.max(peak[eye], lanes[eye]);
+            // Until a lane accepts this plan's program its peak is the last plan's.
+            if (lanes) for (const eye of LIVE_EYES)
+              if (!before || lanes[eye].revision !== before[eye].revision) peak[eye] = Math.max(peak[eye], lanes[eye].volts);
             commandListener?.({ ...peak });
             assertCommandWithin(peak, envelopeV);
             const failure = lastFault as LeaseFault | null;
