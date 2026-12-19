@@ -3,28 +3,14 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { DETECT_LEVEL, PATTERN_DUTY_TOLERANCE_PP, PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternVerdict, type PatternView, type Pt } from "./procedure";
+import { PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternView, type Pt } from "./procedure";
+import { patternReadouts, patternReason } from "./pattern-readouts";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: PatternPicture | null; eyes: readonly LiveEye[];
   hz: number; dutyPct: number }>();
 
-const verdicts: Record<PatternVerdict, string> = {
-  ok: "", clipped: "Clipped", saturated: "Saturated", continuous: "Not flashing", "off-comb": "Off comb",
-  "long-dots": "Long dots", missing: "Missing dots", clock: "No pulse clock", still: "Mirror did not move",
-  unresolvable: "Dots cannot be parted", "too-bright": "LED too bright for slow rings", "too-dim": "LED too dim for the pulse clock",
-  "no-pitch": "Dot pitch not measured",
-};
-function reason(view: PatternView | null) {
-  if (!view || view.verdict === "ok") return "";
-  const text = verdicts[view.verdict];
-  if (view.verdict === "no-pitch" && view.swingCheck?.reason) return text + " · " + view.swingCheck.reason;
-  const u = view.unresolved;
-  if (!u) return text;
-  return text + (u.limit === "travel" ? " · too little travel inside the aim limit"
-    : u.suggestedHz ? ` · PWM ≤ ${u.suggestedHz} Hz` : " · sweep too fast");
-}
 const strips = computed(() => props.eyes.map(eye => {
   const view = props.picture?.eyes[eye] ?? null;
   const ends = view?.ends;
@@ -79,35 +65,7 @@ function hzTitle(view: PatternView | null | undefined) {
     gain ? `sweep gain ${gain.model.toFixed(3)} modelled` + (gain.measured ? ` · ${gain.measured.toFixed(3)} measured` : "") : null,
   ].filter(Boolean).join(" · ");
 }
-/** The frequency that decides the verdict: on an off-comb fail the one
- *  outside tolerance (the dot pitch first), else the one reported. */
-function headline(view: PatternView | null | undefined) {
-  const off = (hz: number | null | undefined) => hz != null && Math.abs(hz / props.hz - 1) > PATTERN_HZ_TOLERANCE;
-  if (view?.verdict === "no-pitch") return { hz: null, source: "pitch" as const, failed: true };
-  if (view?.verdict === "off-comb" && off(view.smearHz)) return { hz: view.smearHz!, source: "pitch" as const, failed: true };
-  if (view?.measuredHz != null) return { hz: view.measuredHz, source: "clock" as const, failed: view.verdict === "off-comb" };
-  return { hz: view?.smearHz ?? null, source: "pitch" as const, failed: view?.verdict === "off-comb" };
-}
-const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
-const SOURCE = { clock: { glyph: "◔", title: "From the pulse clock" }, pitch: { glyph: "⋯", title: "From the dot pitch" } };
-/** Duty as the operator checks it: a measured duty as measured; a bound
- *  as a bound, checked when it already rules out long dots. The tooltip
- *  states the pulse brightness against the camera's range. */
-const sig = (v: number) => String(Number(v.toPrecision(2)));
-function duty(view: PatternView | null | undefined) {
-  const w = view?.dutyWindow, set = props.dutyPct;
-  const range = w ? ` · this LED's pulses: slowest ring's turning point ${sig(set / w.max)}× full scale at the least gain,` +
-    ` one pulse ${sig(DETECT_LEVEL * set / w.min * 100)}% of full scale at the highest; at the set duty that supports ${sig(w.min)}–${sig(w.max)}%` : "";
-  if (view?.verdict === "too-bright" || view?.verdict === "too-dim")
-    return { text: set.toFixed(2) + "%", check: false, muted: false, failed: true, title: `Set ${set}%` + range };
-  if (!view || view.dutyPct === null) return { text: "—", check: false, muted: true, failed: false, title: "Dot length over pitch" + range };
-  if (!view.dutyAtMost) return { text: view.dutyPct.toFixed(2) + "%", check: false, muted: false, failed: view.verdict === "long-dots",
-    title: `Dot length over pitch · set ${set}% · passes within +${PATTERN_DUTY_TOLERANCE_PP} points` + range };
-  const decisive = view.dutyPct <= set + PATTERN_DUTY_TOLERANCE_PP;
-  const title = `Dots too short to measure against the still dot: duty ≤ ${view.dutyPct.toFixed(1)}% · set ${set}%` +
-    (decisive ? " · rules out long dots" : "") + range;
-  return { text: "≤ " + view.dutyPct.toFixed(1) + "%", check: decisive, muted: true, failed: false, title };
-}
+const readouts = (view: PatternView | null | undefined) => patternReadouts(view, props.hz, props.dutyPct, props.picture?.clockHz);
 </script>
 
 <template>
@@ -115,15 +73,15 @@ function duty(view: PatternView | null | undefined) {
     <figure v-for="s in strips" :key="s.eye" :class="[s.state, s.view?.verdict]">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
-        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : reason(s.view)) : undefined" />
+        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : patternReason(s.view)) : undefined" />
         <span class="readouts">
-          <span :class="['hz', { failed: headline(s.view).failed }]"
-            :title="`${headline(s.view).hz?.toFixed(2) ?? '—'} Hz against the set ${hz} Hz · pass within ±${100 * PATTERN_HZ_TOLERANCE}% · ` + hzTitle(s.view)">
-            <span class="source" :title="SOURCE[headline(s.view).source].title">{{ SOURCE[headline(s.view).source].glyph }}</span>
-            Δ {{ hzError(headline(s.view).hz) === null ? '—' : signed(hzError(headline(s.view).hz)!, 1) }}%
-          </span>
-          <span :class="['duty', { muted: duty(s.view).muted, failed: duty(s.view).failed }]" :title="duty(s.view).title">
-            {{ duty(s.view).text }}<StateGlyph :class="{ hidden: !duty(s.view).check }" state="ok" :size="11" /></span>
+          <span :class="['hz', { failed: readouts(s.view).clock.failed }]"
+            :title="`Pulse clock ${readouts(s.view).clock.hz?.toFixed(2) ?? '—'} Hz against the set ${hz} Hz · pass within ±${100 * PATTERN_HZ_TOLERANCE}% · ` + hzTitle(s.view)">
+            ◔ Δ {{ readouts(s.view).clock.text }}</span>
+          <span :class="['hz', { failed: readouts(s.view).pitch.failed }]" :title="readouts(s.view).pitch.title">
+            ⋯ Δ {{ readouts(s.view).pitch.text }}</span>
+          <span :class="['duty', { muted: readouts(s.view).duty.muted, failed: readouts(s.view).duty.failed }]" :title="readouts(s.view).duty.title">
+            {{ readouts(s.view).duty.text }}<StateGlyph :class="{ hidden: !readouts(s.view).duty.check }" state="ok" :size="11" /></span>
           <span class="sweep" :title="sweepTitle(s.view)">
             {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + signed(s.view.sweep.centerV, 2) + ' ± ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
@@ -160,14 +118,14 @@ function duty(view: PatternView | null | undefined) {
           <line class="aim" :x1="s.room.aim" y1="0" :x2="s.room.aim" y2="12"><title>{{ s.room.titles.aim }}</title></line>
         </template>
       </svg>
-      <p class="reason">{{ reason(s.view) }}</p>
+      <p class="reason">{{ patternReason(s.view) }}</p>
     </figure>
   </section>
 </template>
 
 <style scoped>
 .hz.failed, .duty.failed, .clock.failed { color: var(--danger-text); }
-.hz .source { color: var(--text-muted); margin-right: 2px; }
+
 .duty.muted { color: var(--text-muted); }
 .duty { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
 .hidden { visibility: hidden; }

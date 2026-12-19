@@ -100,12 +100,20 @@ grid spanning ±1.2 × the limit in volts is mapped back to pixels, and the
 ones in frame the steering maps accept are hulled, so a small limit still
 gets its region and none means the eye reaches nothing in view; one or two
 points are drawn as they are. Each outline is labelled
-with its eye and the limit ("L ±5 V"), and one smaller than 14 screen px is
+with its eye and the limit ("L ±5 V"), L at its top-left and R at its
+bottom-right, and their dashes fall in each other's gaps, so coinciding
+regions keep both colours and both labels; one smaller than 14 screen px is
 drawn as a ring of that size around it, so a small limit never leaves a
 speck. The eyes' regions need not overlap: with both selected the LED must sit in
-both. The wide tile's caption lists every measured eye's need for the LED at
-infinity ("L 27.1 V ▲ · R 14.5 V"), the ones past the limit marked. It is drawn from the moment Aim starts, before
-the wide search's first verdict.
+both. The wide tile's caption lists every measured eye's need: the volts
+(max |V| on either axis) of the pose its aim uses ("L 27.1 V ▲ · R 14.5 V").
+An aimed eye's need is its own refined pose; an eye left unaimed takes its
+pose at the distance an aimed eye places the LED (the working distance
+whose pose lies nearest the aimed eye's refined pose, on a 100-step
+grid); with no eye aimed the need is the span over the searched distances
+("L 16.8–27.1 V"). ▲ marks exactly the eyes the search left unaimed past the
+limit, the same ones the footer names. It is drawn from the moment Aim
+starts, before the wide search's first verdict.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
 **Gain**: saturated −6 dB, dim +6 dB, a spot peak under 20 % of full scale
@@ -119,14 +127,17 @@ The ring radius is 5 % of the shorter image side under auto alignment and
 30 % by hand. In auto alignment the wide camera finds the flashing LED. A
 fovea that sees the LED at neutral stays there; the session steps the other
 mirrors through poses along the wide ray (11 working distances) that lie
-inside the aim limit, nearest to neutral first, one sample each, until each
-fovea sees the LED, then refines each mirror from its own image. A search
-that finds nothing, or whose LED lies beyond the aim limit, returns to
-neutral at once and fails, naming which; beyond the limit it names each
-measured eye that cannot reach and the volts it would need ("L needs
-24 V"): the need of the pose for an LED at infinity, the wide ray's own
-direction, taken from that pose alone before any search, so neither the
-limit nor where the search or refinement stopped changes it. An eye the run does not measure never refuses a pose: with only R
+inside the aim limit for that eye, nearest to neutral first, one sample
+each, until each fovea sees the LED; an eye flies its side of a pose only
+while that side lies inside the limit, so one eye's refusal never stops
+the other's search. Each eye that sees the LED is then refined from its own
+image. An eye that never sees it, or whose refinement leaves the limit,
+returns to neutral and fails the search, naming which; the eyes that can
+reach stay aimed, held at their refined pose. Beyond the limit the footer
+names each unaimed eye and the volts its aim pose needs ("L needs 27.1 V"),
+the caption's value: the pose its aim would use at the LED's distance, so
+parallax counts and neither the limit nor where the search stopped
+changes it. An eye the run does not measure never refuses a pose: with only R
 selected, a pose L cannot reach is still flown for R. The wide stage has its own
 verdicts on the wide tile: no LED, several flashing spots (each marked) or
 a flickering scene; the measured contrast is in the tile's tooltip. Every
@@ -262,8 +273,11 @@ without records, the nominal mirror's response, a few % off a real mirror)
 only places the dots against the comb. The frequency is the pulse clock's
 alone, never the pitch; without a clock the verdict is no pulse clock. An
 eye without a measured pitch never passes: its verdict is **Dot pitch not
-measured**, with the swing's reason, and its frequency readout shows ⋯ Δ —
-in red. The
+measured**, with the swing's reason, and its pitch readout shows ⋯ Δ —
+in red. Each eye's header carries both errors against the set PWM: ◔ Δ
+the pulse clock's, ⋯ Δ the dot pitch's, each red past tolerance. A duty
+bound without ✓ says in its tooltip why: the bound exceeds the set duty
+plus the tolerance, so it can neither rule out long dots nor show them. The
 pitch and the clock must each sit within 3 % of the setting. The sweep gain
 actually reached (tooltip) is the measured swing over the probe scale and
 commanded amplitude, else the smear's reading against a locked clock. The
@@ -283,7 +297,10 @@ saturated, unresolvable, no pulse clock, LED too bright for slow rings
 and LED too dim for the pulse clock.
 
 The pulse clock is fitted from the lit and dark half-period flashes as in a
-scan block. A flash whose window cuts a pulse leaves a spot either side
+scan block. Only light within a tenth of the frame's shorter side of where
+Aim last saw the LED counts as lit: a dim blob elsewhere in a dark frame
+(the rig shows such blobs at 3–10 % of full scale) is not a pulse. A
+flash whose window cuts a pulse leaves a spot either side
 of the threshold and does not count
 for or against a clock. Its frequency becomes the one the scan uses; when
 it does not lock, the clock readout's tooltip names why.
@@ -360,7 +377,17 @@ with the issue in its tooltip.
 ### Fit
 
 Per block, a pulse clock is fit from lit and dark shutter intervals and
-clipped pulses are rejected. A flash position p is regressed on the
+clipped pulses are rejected. A flash counts only the spots inside the
+eye's trail window (the window rings are read in: the still dot ± twice
+the drive's reach plus 40 px); a blob outside it is neither lit nor a
+second region. On the run-10 rig, L's dark flashes held dim blobs far from
+the LED; counted as lit they broke the block clocks ("Pulse clock disagrees
+with observed illumination"). A Fit that fails (any measured eye without a
+record) compares nothing: no verdicts, no Keep | Replace, nothing to save,
+and its table strikes every fitted value through in red, the failure in
+each tooltip. In the Fit table a value on the edge of its search range
+(f₀ 100–1500 Hz, Q 0.5–100) is amber with ⇥, a delay on its zero bound
+amber with ⊥, the reason in the tooltip. A flash position p is regressed on the
 commanded drive u and its rate u′/ω; projecting onto the lowest-frequency
 image direction gives the complex response h in pixels per volt. A ring's
 spread gives |h| from the lit-pixel covariance above the one-pulse still
@@ -476,6 +503,10 @@ back), with every changed value bold, its old value in the tooltip, and each
 axis's verdict beside it. Before a save, Saved as shows what a save writes
 under the current choices, with each axis's verdict and, for a conflict,
 Keep and Replace.
+
+Once Verify passes each axis's mark reads ✓: Verify flew the record and
+settled it; the fit's own verdict stays in the tooltip ("Verified on the
+rig · fit: cannot confirm · …").
 
 **Save records** unlocks when Verify passes and there is something to
 write. With nothing to write the slot reads **✓ Records stand** only once

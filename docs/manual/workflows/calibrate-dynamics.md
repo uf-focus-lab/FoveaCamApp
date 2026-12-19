@@ -46,16 +46,19 @@ steers both mirrors onto it. The wide view's check means one flashing LED
 was found; alignment is judged in the fovea views.
 A dashed outline on the wide view, one per eye in its colour, shows where
 an LED can sit for that mirror to reach it under the aim limit, labelled
-with the eye and the limit (**L ±5 V**); a region too small to see is drawn
-as a small ring. It appears as soon as Aim starts; with both eyes the LED
-must sit inside both. The wide view's caption lists the volts each eye
-needs for the LED, ▲ marking those past the limit.
+with the eye and the limit (**L ±5 V** at the top-left, **R** at the
+bottom-right, so both stay readable where the outlines coincide); a region
+too small to see is drawn as a small ring. It appears as soon as Aim
+starts; with both eyes the LED must sit inside both. The wide view's
+caption lists the volts of the pose each eye's aim uses, parallax included;
+before any eye has aimed it shows the range over working distances
+(**L 16.8–27.1 V**). ▲ marks the eyes that could not aim past the limit.
 
-If the LED lies outside the aim limit, or no mirror pose inside it shows
-the LED, the mirrors return to neutral and the wide view says so; past the
-limit it names each eye that cannot reach and the volts it would need
-(**L needs 24 V**), the same whatever the limit.
-Select only the other eye to measure it alone. The wide
+An eye that can reach the LED is aimed even when the other cannot. An eye
+whose LED lies outside the aim limit, or that no pose inside it lets see
+the LED, returns to neutral and its tile says so; past the limit the footer
+names it and the volts it would need (**L needs 27.1 V**), the same
+whatever the limit. Select only the other eye to measure it alone. The wide
 view also names **No LED**, **Several spots** (each marked) or **Scene
 flickers**. An amber pose means the drive will not fit under the aim limit
 there: pick another LED position or raise the limit.
@@ -86,18 +89,18 @@ frequency you entered. Every dot under a tick is green; a tick with no dot turns
 as capsules as long as the LED pulse smeared them. The caption also shows
 the pulse clock fitted from separate short exposures.
 
-Readouts: **Δ**, the frequency's error against the one you entered, with a
-small mark for its source (◔ the pulse clock, ⋯ the dot pitch); duty; dots
-matched against dots expected; and the pulse clock. The frequency is the
-pulse clock's, never the dot pitch's; when the dots fall off the comb the
-pitch shows instead, in red, so the failing number is the one shown. Hover
-it for both readings and the sweep gain the mirror reached; hover the sweep
+Readouts: **◔ Δ**, the pulse clock's error against the frequency you
+entered, and **⋯ Δ**, the dot pitch's, each red past 3 %; duty; dots
+matched against dots expected; and the pulse clock. The pulse clock counts
+only light near where Aim saw the LED, so a faint stray blob elsewhere in
+the frame does not upset it. Hover the readouts for both readings and the sweep gain the mirror reached; hover the sweep
 for the probe's pixels per volt and its ± spread, and the swing check. The
 dot pitch is timed on the swing the camera measured over whole sweep
 periods, from where its pulses land, never on a model of the mirror. An eye
 without a dot pitch fails Pattern with **Dot pitch not measured** (⋯ Δ — in
 red), and the sweep tooltip says why. When the dots are too short to measure, the duty shows the bound
-**≤ N%** in grey, with a check when that bound already rules out long dots.
+**≤ N%** in grey, with a check when that bound already rules out long dots;
+without the check its tooltip says the bound is too loose to decide.
 Hover it for how bright this LED's pulses are (the slowest ring's turning
 point against full scale, one pulse against what the clock needs) and the
 duties that brightness supports. The LED may not emit the duty you set: a
@@ -213,6 +216,11 @@ a check. **Provisional…** beside it saves after Fit
 without a passed Verify, after a confirmation. If the drivers are on, the write waits and the button shows
 **Queued**. **Export** writes the observations and step results as JSON.
 
+A Fit that fails offers nothing to keep, replace or save: its table shows
+the fitted values struck through in red. In the Fit table a value at the
+edge of its search (**⇥**, such as Q 100) or a delay at zero (**⊥**) is
+amber: a limit of the search, not a measurement.
+
 **Mirror records** shows one row per eye, controller f₀ against what a save
 leaves; expand it for the full table, Controller · Measured · Saved as, per
 axis, with a mark beside each axis:
@@ -226,6 +234,8 @@ axis, with a mark beside each axis:
 - **– no evidence** (hatched bar): the study cannot bound f₀ (its interval
   reaches the search edge or lies far past the highest rate measured, as
   in Quick). The stored axis is kept; it is never a conflict.
+- **✓ verified**: once Verify passes every axis reads ✓; hover it for what
+  the fit alone said.
 - **Conflicts** (red): the stored f₀ lies outside the measured interval.
   Choose **Keep** (the stored axis stays) or **Replace** (the fit's measured
   values are written, after a confirmation) in the Keep | Replace switch.

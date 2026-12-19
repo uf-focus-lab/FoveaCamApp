@@ -47,6 +47,8 @@ const COMMAND_PUBLISH_MS = 200;
 /** Samples per side of the volts grid that outlines an eye's reach, and
  *  the wide-pixel step its local map is measured over. */
 const REACH_GRID = 32, REACH_PROBE_PX = 10;
+/** Pattern's clock frames count light this close to where Aim saw the LED, share of the frame's shorter side. */
+const CLOCK_SPOT_SHARE = 0.1;
 
 function convexHull(points: Pt[]): Pt[] {
   const p = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -390,6 +392,8 @@ class Procedure {
   private rings: RingObservation[] = [];
   /** Each eye's spot at the aim and its pixels per drive volt, from Axes. */
   private trail: Partial<Record<LiveEye, { rest: Pt; pxPerV: { x: Pt; y: Pt } }>> = {};
+  /** Where each fovea saw the LED when Aim passed. */
+  private aimSpot: Partial<Record<LiveEye, Pt>> = {};
   /** The aim spot and image px per volt Pattern's probes measured. */
   private probe: Partial<Record<LiveEye, { spot: Pt; pxPerV: number }>> = {};
   /** The wide reach under this run's aim limit, once computed. */
@@ -540,6 +544,8 @@ class Procedure {
     const align = async (): Promise<VoltagePair> => {
       report("active", true);
       picture.search = null;
+      picture.unaimed = [];
+      delete picture.needs;
       await hold(NEUTRAL);
       await level();
       if (!auto) return NEUTRAL;
@@ -585,7 +591,9 @@ class Procedure {
       });
       picture.search = found.search;
       picture.needs = found.needs;
-      if (found.search !== "aimed") await hold(NEUTRAL);
+      picture.unaimed = found.unaimed;
+      // An eye that can reach stays aimed when another cannot.
+      await hold(found.pose);
       return found.pose;
     };
     const restart = async () => {
@@ -623,7 +631,10 @@ class Procedure {
       report(passed ? "passed" : failing >= AIM_STABLE_CHECKS ? "failed" : "active", false);
       const next = intent();
       if (next === "advance") advancing = true;
-      if (advancing && passed) return this.pose;
+      if (advancing && passed) {
+        for (const eye of eyes) if (picture.views[eye]?.spot) this.aimSpot[eye] = { ...picture.views[eye]!.spot! };
+        return this.pose;
+      }
       if (next === "retry") { advancing = false; await restart(); }
       await sleep(AIM_PERIOD_MS, undefined, { signal });
     }
@@ -667,8 +678,11 @@ class Procedure {
           pixels: frame.pixels.slice() };
       } else {
         g.clock++;
-        clockRows.push({ riseUs: exposure.riseUs, fallUs: exposure.fallUs,
-          lit: analysis.spots.length > 0 && !analysis.spots.some(spot => spot.rejection) });
+        // Only light at the aimed LED counts: a dim blob elsewhere in a dark frame is not a pulse.
+        const at = this.aimSpot[eye];
+        const size = rig.size[eye], radius = CLOCK_SPOT_SHARE * Math.min(size.width, size.height);
+        const near = analysis.spots.filter(spot => !at || Math.hypot(spot.x - at.x, spot.y - at.y) <= radius);
+        clockRows.push({ riseUs: exposure.riseUs, fallUs: exposure.fallUs, lit: near.length > 0 && !near.some(spot => spot.rejection) });
       }
     };
     await rig.expose(patternProbeVisits(settings, this.center, probeV, this.readout), take,
@@ -958,15 +972,27 @@ class Procedure {
 
   /** A ring exposure's light within twice the drive's reach of the aim spot:
    *  the lit scene elsewhere in a long exposure is not the trail. */
-  private ringSpread(eye: LiveEye, raster: DynamicsRaster | null, analysis: FrameAnalysis): SpreadResult {
+  /** The window around the still dot that a trail of the drive amplitude stays inside. */
+  private trailWindow(eye: LiveEye) {
     const trail = this.trail[eye];
-    if (trail && !raster) return { invalid: "Frame overwritten before it was read" };
-    if (!trail || !raster) return analysis.spread ? { spread: analysis.spread } : { invalid: analysis.spreadInvalid ?? "No ring exposure" };
+    if (!trail) return null;
     const a = this.settings.amplitudeV, k = trail.pxPerV;
     const reach = { x: a * (Math.abs(k.x.x) + Math.abs(k.y.x)), y: a * (Math.abs(k.x.y) + Math.abs(k.y.y)) };
     const half = { x: 2 * reach.x + RING_MARGIN_PX, y: 2 * reach.y + RING_MARGIN_PX };
-    return windowSpread(raster, { x0: trail.rest.x - half.x, y0: trail.rest.y - half.y, x1: trail.rest.x + half.x, y1: trail.rest.y + half.y },
-      this.settings.thresholdPct);
+    return { x0: trail.rest.x - half.x, y0: trail.rest.y - half.y, x1: trail.rest.x + half.x, y1: trail.rest.y + half.y };
+  }
+
+  /** Spots inside the trail window: a dim blob elsewhere in a dark frame is not the LED. */
+  private onTrail<S extends Pt>(eye: LiveEye, spots: S[]) {
+    const w = this.trailWindow(eye);
+    return w ? spots.filter(s => s.x >= w.x0 && s.x <= w.x1 && s.y >= w.y0 && s.y <= w.y1) : spots;
+  }
+
+  private ringSpread(eye: LiveEye, raster: DynamicsRaster | null, analysis: FrameAnalysis): SpreadResult {
+    const w = this.trailWindow(eye);
+    if (w && !raster) return { invalid: "Frame overwritten before it was read" };
+    if (!w || !raster) return analysis.spread ? { spread: analysis.spread } : { invalid: analysis.spreadInvalid ?? "No ring exposure" };
+    return windowSpread(raster, w, this.settings.thresholdPct);
   }
 
   private async useFlashGain(eyes: readonly LiveEye[]) {
@@ -1149,8 +1175,9 @@ class Procedure {
           if (lit.spread) c.rests++;
           return;
         }
-        const spot = analysis.spots.length === 1 ? analysis.spots[0] : undefined;
-        const invalid = analysis.spots.length > 1 ? "Multiple bright regions" : spot?.rejection === "edge"
+        const spots = this.onTrail(role.eye, analysis.spots);
+        const spot = spots.length === 1 ? spots[0] : undefined;
+        const invalid = spots.length > 1 ? "Multiple bright regions" : spot?.rejection === "edge"
           ? "LED touches the frame edge" : spot?.rejection === "saturated" ? "LED is saturated" : undefined;
         if (spot?.rejection === "edge") c.edge++;
         if (spot?.rejection === "saturated") c.saturated++;
@@ -1230,7 +1257,10 @@ class Procedure {
         axes: axes ?? null,
         provisional: !stored && !!measured && (provisional(measured) || channels.some(c => c.eye === eye && c.provisional)) };
     }
-    this.result = { schema: "fovea.mirror-dynamics/v3", status: eyes.every(eye => records[eye]?.measured) ? "draft" : "rejected",
+    const status = eyes.every(eye => records[eye]?.measured) ? "draft" as const : "rejected" as const;
+    // A failed Fit stands against nothing: no comparison, nothing to keep or replace.
+    if (status === "rejected") for (const eye of eyes) if (records[eye]) records[eye] = { ...records[eye]!, axes: null, refined: null };
+    this.result = { schema: "fovea.mirror-dynamics/v3", status,
       measured: new Date().toISOString(), rig: { ...rig.identity }, settings: this.settings, measuredHz: this.hz,
       center: this.pose, blocks, tones, channels, issues, records,
       observations: { flashes: this.flashes, rings: this.rings } };

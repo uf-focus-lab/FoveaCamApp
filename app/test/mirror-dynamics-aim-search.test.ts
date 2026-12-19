@@ -61,26 +61,46 @@ describe("Aim search limit", () => {
   it("never commands past the aim limit and ends at neutral when the LED lies beyond it", async () => {
     const rig = await openSimRig({ ...settings, aimLimitV: 5 }, { width: 256, height: 192, led: { L: { x: 7, y: 2 } } });
     const found = await aimMirrors(rig, { x: 0, y: 0 }, { ...settings, aimLimitV: 5 }, 200, sample(rig));
-    expect(found).toMatchObject({ pose: NEUTRAL, search: "outside-limit", needs: { L: expect.any(Number) } });
+    expect(found).toMatchObject({ pose: NEUTRAL, search: "outside-limit", unaimed: ["L"] });
+    expect(found.needs.L!.hi).toBeGreaterThan(5);
     for (const pose of rig.holds) expect(Math.max(Math.abs(pose.left.x), Math.abs(pose.left.y))).toBeLessThanOrEqual(5);
     await rig.close();
   });
 
-  it("states each measured eye's need for the LED at infinity whatever the limit", async () => {
-    const needs = [];
+  it("aims every eye that can reach and states the need of the pose the aim uses, whatever the limit", async () => {
+    const both = { ...settings, eye: "both" as const };
+    const sampleBoth = (rig: Awaited<ReturnType<typeof openSimRig>>) => async (pose: typeof NEUTRAL) => {
+      await rig.hold(pose, AbortSignal.timeout(1000));
+      const views: Partial<Record<LiveEye, ReturnType<typeof judgeSight>>> = {};
+      for (const eye of ["L", "R"] as const) {
+        const raster = rig.preview(eye)!;
+        views[eye] = judgeSight(analyzeFrame(raster, settings.thresholdPct), raster.max,
+          { width: 256, height: 192, scale: 1 }, aimTolerancePx(256, 192, true));
+      }
+      return views;
+    };
+    const runs = [];
     for (const aimLimitV of [5, 25]) {
-      const rig = await openSimRig({ ...settings, eye: "both", aimLimitV }, { width: 256, height: 192, led: { L: { x: 7, y: 2 }, R: { x: -3, y: 1 } } });
-      needs.push((await aimMirrors(rig, { x: 0, y: 0 }, { ...settings, eye: "both", aimLimitV }, 200, sample(rig))).needs);
+      const rig = await openSimRig({ ...both, aimLimitV }, { width: 256, height: 192, led: { L: { x: 7, y: 2 }, R: { x: -3, y: 1 } } });
+      runs.push(await aimMirrors(rig, { x: 0, y: 0 }, { ...both, aimLimitV }, 200, sampleBoth(rig)));
       await rig.close();
     }
-    expect(needs[0]).toEqual({ L: expect.any(Number), R: expect.any(Number) });
-    expect(needs[1]).toEqual(needs[0]);
+    const [tight, loose] = runs;
+    expect(tight.unaimed).toEqual(["L"]);
+    expect(tight.pose.left).toEqual(NEUTRAL.left);
+    expect(Math.abs(tight.pose.right.x - -3)).toBeLessThan(0.3);
+    expect(loose.unaimed).toEqual([]);
+    // Once an eye is aimed the LED's distance is known: one value, not a span.
+    for (const run of runs) for (const eye of ["L", "R"] as const) expect(run.needs[eye]!.lo).toBe(run.needs[eye]!.hi);
+    expect(tight.needs.L!.lo).toBeCloseTo(loose.needs.L!.lo, 0);
+    expect(tight.needs.L!.lo).toBeGreaterThan(5);
   });
 
-  it("ends at neutral when no candidate shows the LED", async () => {
+  it("ends at neutral when no candidate shows the LED, its need a span over the searched distances", async () => {
     const rig = await openSimRig(settings, { width: 256, height: 192, ledOff: true });
-    expect(await aimMirrors(rig, { x: 0, y: 0 }, settings, 200, sample(rig))).toEqual({ pose: NEUTRAL, search: "not-found",
-      needs: { L: expect.any(Number) } });
+    const found = await aimMirrors(rig, { x: 0, y: 0 }, settings, 200, sample(rig));
+    expect(found).toMatchObject({ pose: NEUTRAL, search: "not-found", unaimed: ["L"] });
+    expect(found.needs.L!.hi).toBeGreaterThan(found.needs.L!.lo);
     await rig.close();
   });
 

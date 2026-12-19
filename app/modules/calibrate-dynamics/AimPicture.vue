@@ -47,11 +47,18 @@ const searches: Record<"not-found" | "outside-limit", string> = {
 };
 const situations: Record<AimSituation, string> = { "several-leds": "Several LEDs", "not-flashing": "LED not flashing" };
 const situation = computed(() => props.picture?.situation ? situations[props.picture.situation] : null);
-/** Each measured eye's volts for the LED at infinity, and whether the limit refuses it. */
-const needs = computed(() => (Object.entries(props.picture?.needs ?? {}) as [LiveEye, number][])
-  .map(([eye, v]) => ({ eye, volts: Math.ceil(v * 10) / 10, over: props.picture?.limitV != null && v > props.picture.limitV })));
-const needText = computed(() => needs.value.filter(n => n.over).map(n => `${n.eye} needs ${n.volts} V`).join(" · ") +
+/** Each measured eye's need for the pose its aim uses; ▲ on an eye left unaimed past the limit. */
+const needs = computed(() => (Object.entries(props.picture?.needs ?? {}) as [LiveEye, { lo: number; hi: number }][])
+  .map(([eye, { lo, hi }]) => {
+    const v = (x: number) => (Math.ceil(x * 10) / 10).toFixed(1);
+    return { eye, text: lo === hi ? v(lo) : `${v(lo)}–${v(hi)}`, known: lo === hi,
+      over: !!props.picture?.unaimed?.includes(eye) && props.picture.limitV != null && hi > props.picture.limitV };
+  }));
+const needText = computed(() => needs.value.filter(n => n.over).map(n => `${n.eye} needs ${n.text} V`).join(" · ") +
   (needs.value.some(n => n.over) ? ` · limit ±${props.picture?.limitV} V` : ""));
+const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean }) => `${EYE_NAME[n.eye]}: volts of the pose its aim uses` +
+  (n.known ? "" : " · span over the searched distances: the LED's distance is unknown until an eye aims") +
+  (n.over ? ` · past the ±${props.picture?.limitV} V aim limit` : "");
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
   ? (props.picture.search === "outside-limit" && needText.value ? needText.value : searches[props.picture.search]) : null));
 /** Aim failed on the wide view's verdict: the foveas have nothing to judge. */
@@ -78,6 +85,9 @@ function reasonOf(id: View, view: AimView | null, room: AimRoom | null | undefin
   const evidence = props.picture?.situation === "several-leds" ? (view?.candidates.length ?? 0) > 1 : true;
   if (situation.value && evidence) return situation.value;
   if (id === "C" && searchFault.value && !situation.value) return searchFault.value;
+  const need = id !== "C" ? needs.value.find(n => n.eye === id) : undefined;
+  if (id !== "C" && props.picture?.unaimed?.includes(id))
+    return need?.over ? `Beyond the aim limit · needs ${need.text} V` : "LED not found inside the aim limit";
   if (view?.rejection && !(view.rejection === "multiple" && (view.candidates.length ?? 0) < 2)) return rejections[view.rejection];
   return room?.short ? "Near the aim limit" : "";
 }
@@ -92,8 +102,11 @@ function outline(eye: LiveEye, hull: Pt[], scale: number) {
   const r = Math.max(min, Math.hypot(box.x1 - box.x0, box.y1 - box.y0) / 2);
   const path = small ? `M${c.x - r} ${c.y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`
     : "M" + hull.map(p => `${p.x} ${p.y}`).join("L") + "Z";
-  const top = small ? c.y - r : box.y0;
-  return { eye, path, small, label: { x: small ? c.x : box.x0, y: top - 4 / scale, size: 12 / scale, anchor: small ? "middle" : "start" } };
+  // L labels its outline's top-left, R its bottom-right: coinciding regions keep both legible.
+  const pad = 4 / scale, size = 12 / scale;
+  const label = eye === "L" ? { x: small ? c.x - r : box.x0, y: (small ? c.y - r : box.y0) - pad, size, anchor: "start" }
+    : { x: small ? c.x + r : box.x1, y: (small ? c.y + r : box.y1) + pad + size, size, anchor: "end" };
+  return { eye, path, small, label };
 }
 const poseOf = (id: View) => id === "C" ? null : props.picture?.pose?.[id === "L" ? "left" : "right"] ?? null;
 const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.eyes].map((id: View) => {
@@ -124,8 +137,9 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
         <span class="readouts">
           <span v-if="v.id !== 'C'" :class="['pose', { short: v.room?.short }]" :title="poseTitle(v.room, v.gain)">
             {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
-          <span v-if="v.id === 'C' && needs.length" class="needs" :title="`Volts each mirror needs to aim at the LED at infinity · aim limit ±${picture?.limitV} V`">
-            <span v-for="n in needs" :key="n.eye" :class="{ over: n.over }" :style="n.over ? undefined : { color: EYE_COLOR[n.eye] }">{{ n.eye }} {{ n.volts }} V{{ n.over ? " ▲" : "" }}</span>
+          <span v-if="v.id === 'C' && needs.length" class="needs">
+            <span v-for="n in needs" :key="n.eye" :class="{ over: n.over }" :style="n.over ? undefined : { color: EYE_COLOR[n.eye] }"
+              :title="needTitle(n)">{{ n.eye }} {{ n.text }} V{{ n.over ? " ▲" : "" }}</span>
           </span>
           <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px">
             x {{ v.view?.spot ? v.view.spot.x.toFixed(0) : '—' }} · y {{ v.view?.spot ? v.view.spot.y.toFixed(0) : '—' }}
@@ -137,7 +151,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
       </figcaption>
       <FrameView class="frame" :mat="v.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[v.id]">
         <g v-if="v.view && v.center" class="overlay" :transform="`scale(${v.view.scale})`">
-          <g v-for="r in v.reach" :key="r.eye" :class="['reach', { small: r.small }]" :style="{ stroke: EYE_COLOR[r.eye], fill: EYE_COLOR[r.eye] }">
+          <g v-for="r in v.reach" :key="r.eye" :class="['reach', r.eye, { small: r.small }]" :style="{ stroke: EYE_COLOR[r.eye], fill: EYE_COLOR[r.eye] }">
             <title>What the {{ EYE_NAME[r.eye] }} mirror reaches under the ±{{ picture?.limitV }} V aim limit{{ r.small ? ' · a region smaller than the ring' : '' }}</title>
             <path :d="r.path" />
             <text :x="r.label.x" :y="r.label.y" :font-size="r.label.size" :text-anchor="r.label.anchor">{{ r.eye }} ±{{ picture?.limitV }} V</text>
@@ -179,8 +193,11 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .readout { flex: 0 1 auto; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
 .frame > :deep(.centered) { top: 0; transform: translate(-50%, 0); }
-.reach path { fill: none; stroke-width: 1.5px; stroke-dasharray: 6 4; }
+.reach path { fill: none; stroke-width: 1.5px; stroke-dasharray: 5 5; }
 .reach.small path { stroke-dasharray: 3 3; }
+/* R's dashes fall in L's gaps: coinciding outlines show both colours. */
+.reach.R path { stroke-dashoffset: 5; }
+.reach.R.small path { stroke-dashoffset: 3; }
 .reach text { stroke: none; font-weight: 600; paint-order: stroke; }
 .needs { display: flex; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .needs .over { color: var(--danger-text); }

@@ -113,20 +113,24 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
       // A conflict whose own interval is wide contradicts the stored f₀ without replacing it by a precise one.
       const loose = comparison.verdict === "conflicts" && comparison.halfWidthPct > 100 * CONFIRM_HALF_WIDTH
         ? `±${comparison.halfWidthPct.toFixed(0)}%` : null;
-      fate = { state: neutral ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : comparison.verdict === "unconfirmed" ? "?" : "",
-        title: v.title + " · " + detail + (choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : ""),
-        conflict: comparison.verdict === "conflicts", loose };
+      const chosen = choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : "";
+      // Verify flew the record on the rig: that settles the axis whatever the fit alone could say.
+      fate = props.verified ? { state: "ok", mark: "", title: "Verified on the rig · fit: " + v.title + " · " + detail + chosen,
+        conflict: comparison.verdict === "conflicts", loose }
+        : { state: neutral ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : comparison.verdict === "unconfirmed" ? "?" : "",
+          title: v.title + " · " + detail + chosen, conflict: comparison.verdict === "conflicts", loose };
     } else fate = { state: null, mark: "", title: "", conflict: false, loose: null };
     const gap = (f: Field) => comparison?.gaps[f.key as Param] ?? null;
     const writes = !!comparison && !savedHere.value && writesAxis(comparison, choice ?? undefined);
-    return { axis, unchanged, fate, choice, noEvidence: comparison?.verdict === "no-evidence" || comparison?.verdict === "unconfirmed",
+    return { axis, unchanged, fate, choice,
+      noEvidence: !props.verified && (comparison?.verdict === "no-evidence" || comparison?.verdict === "unconfirmed"),
       columns: { controller: fields.map(f => cell(controller, axis, f, null)),
         measured: fields.map(f => cell(measured, axis, f, null, gap(f))),
         saved: fields.map(f => cell(savedAs, axis, f, controller, writes ? gap(f) : null,
           controller ? "kept as stored" : f.key === "resonanceHz" || f.key === "q" ? "the nominal mirror's" : null)) } };
   }) }];
 }));
-const hasRecords = computed(() => LIVE_EYES.some(eye => props.result?.records[eye]?.measured));
+const hasRecords = computed(() => props.result?.status !== "rejected" && LIVE_EYES.some(eye => props.result?.records[eye]?.measured));
 const changes = computed(() => LIVE_EYES.some(eye => written(eye)));
 const SIM = "Simulated run · not saved";
 const resolved = computed(() => !unresolved.value.length);

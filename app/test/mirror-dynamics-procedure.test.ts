@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { patternReadouts, patternReason } from "@modules/calibrate-dynamics/pattern-readouts";
 import { describe, expect, it, vi } from "vitest";
 import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
 import { PATTERN_MIN_DOTS, type StepId } from "@modules/calibrate-dynamics/procedure";
@@ -315,6 +316,40 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 60_000);
 
+  it("locks the pulse clock and fits every Scan block when dark frames hold a dim blob far from the LED", async () => {
+    const h = harness({}, { darkStray: true, width: 640, height: 480 });
+    try {
+      for (const step of ["aim", "pattern", "axes", "scan"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      expect(Math.abs(h.state.pattern!.clockHz! / 1000 - 1)).toBeLessThan(0.002);
+      await vi.waitFor(() => expect(["passed", "failed"]).toContain(h.state.steps.fit), { timeout: 30_000 });
+      expect(h.state.result?.issues ?? []).toEqual([]);
+      expect(h.state.steps.fit).toBe("passed");
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
+
+  it("fails Pattern when the swing goes unread, the pitch readout saying why", async () => {
+    const h = harness({}, { swingLoss: true });
+    try {
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "failed");
+      const view = h.state.pattern!.eyes.L!;
+      expect(view).toMatchObject({ verdict: "no-pitch", smearHz: null });
+      expect(patternReason(view)).toBe("Dot pitch not measured · No swing exposure arrived");
+      const shown = patternReadouts(view, 1000, base.dutyPct ?? 1, h.state.pattern!.clockHz);
+      expect(shown.pitch).toMatchObject({ text: "—", failed: true });
+      expect(shown.pitch.title).toMatch(/not measured · No swing exposure arrived/);
+      expect(shown.clock.failed).toBe(false);
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
+
   it("fails Fit without a gain source, then fails Verify when the planner ignores the record", async () => {
     const fit = harness({ simFault: "fit" });
     try {
@@ -324,6 +359,9 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       }
       await fit.until("fit", "failed");
       expect(fit.state.result?.issues.join()).toMatch(/gain/);
+      // A failed Fit offers nothing to keep or replace.
+      expect(fit.state.result?.status).toBe("rejected");
+      for (const records of Object.values(fit.state.result!.records)) expect(records).toMatchObject({ axes: null, refined: null });
     } finally {
       await fit.dispose();
     }

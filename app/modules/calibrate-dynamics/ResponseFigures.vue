@@ -7,6 +7,7 @@ import type { ScanCell } from "./procedure";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, response, unwrappedLag, type PlantAxis } from "./plant";
 import ResponsePlot from "./ResponsePlot.vue";
 import ResonanceStrip, { type ResonanceRow } from "./ResonanceStrip.vue";
+import { Q_SEARCH, RESONANCE_SEARCH_HZ } from "./records";
 import { AXIS_COLOR } from "./step-frame";
 import { LIVE_AXES, type ChannelFit, type LiveEye, type ToneFit } from "./study";
 
@@ -49,10 +50,12 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   const stored = records?.stored?.[axis].resonanceHz;
   const verdict = fit ? records?.axes?.[axis].verdict ?? "none" : null;
   const provisional = !!fit && (fit.provisional || !!records?.provisional);
+  const failed = props.result?.status === "rejected";
   return {
-    name, color, fit, verdict, provisional,
-    // Only a conflict, or a wide fit with nothing stored to check, needs attention.
-    attention: verdict === "conflicts" ? "fault" as const : verdict === "none" && provisional ? "warning" as const : null,
+    name, color, fit, verdict, provisional, failed, bounds: fit ? boundsOf(fit) : {},
+    // A failed Fit, a conflict, or a wide fit with nothing stored to check needs attention.
+    attention: failed && fit ? "fault" as const : verdict === "conflicts" ? "fault" as const
+      : verdict === "none" && provisional ? "warning" as const : null,
     stored: stored === undefined ? null : typeof stored === "number" ? stored : stored.value,
     gain: { name, color,
       dots: rows.flatMap(t => [
@@ -67,10 +70,26 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   };
 })));
 const resonances = computed<ResonanceRow[]>(() => series.value.map(s => ({ name: s.name, color: s.color, stored: s.stored,
-  verdict: s.verdict, provisional: s.provisional, fit: s.fit ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
+  verdict: s.verdict, provisional: s.provisional, fit: s.fit && !s.failed ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
     hi: s.fit.resonanceHz.max ?? s.fit.resonanceHz.value } : null })));
 const bound = (b: { value: number; min?: number; max?: number }, digits = 0) => b.value.toFixed(digits);
-const attentionTitle = (state: "fault" | "warning" | null) => [state === "fault"
+/** A fitted value on the edge of its search range or bound: a limit of the search, not a measurement. */
+const DELAY_BOUND_US = 1, EDGE = 1.02;
+type Bounds = Partial<Record<"resonanceHz" | "q" | "delayUs", string>>;
+function boundsOf(fit: ChannelFit): Bounds {
+  const out: Bounds = {};
+  const edge = (b: { min?: number; max?: number; value: number }, [lo, hi]: readonly [number, number]) =>
+    (b.min ?? b.value) <= lo * EDGE || (b.max ?? b.value) >= hi / EDGE;
+  if (edge(fit.resonanceHz, RESONANCE_SEARCH_HZ)) out.resonanceHz = `at the search edge (${RESONANCE_SEARCH_HZ.join("–")} Hz)`;
+  if (edge(fit.q, Q_SEARCH)) out.q = `at the search edge (${Q_SEARCH.join("–")})`;
+  if (fit.delayUs.value <= DELAY_BOUND_US) out.delayUs = "at its zero bound";
+  return out;
+}
+const cellTitle = (s: { fit?: ChannelFit; failed: boolean; bounds: Bounds }, key: keyof Bounds, digits: number) =>
+  s.fit && [interval(s.fit[key], digits), s.bounds[key], s.failed ? "Fit failed: not a measurement" : ""].filter(Boolean).join(" · ");
+const attentionTitle = (state: "fault" | "warning" | null) => [props.result?.status === "rejected"
+  ? "Fit failed: these values are not a measurement"
+  : state === "fault"
   ? "Conflicts with the stored record: the stored f₀ lies outside the measured interval"
   : "Provisional: an interval reaches the search edge, spans more than a fifth of its value, or rings and flashes disagree",
   ...(props.result?.issues ?? [])].join("\n");
@@ -94,9 +113,9 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
       <tbody>
         <tr v-for="s in series" :key="s.name" :class="s.attention">
           <th :style="{ color: s.color }">{{ s.name }}</th>
-          <td :title="s.fit && interval(s.fit.resonanceHz)">{{ s.fit ? bound(s.fit.resonanceHz) : '—' }}</td>
-          <td :title="s.fit && interval(s.fit.q, 1)">{{ s.fit ? bound(s.fit.q, 1) : '—' }}</td>
-          <td :title="s.fit && interval(s.fit.delayUs)">{{ s.fit ? bound(s.fit.delayUs) : '—' }}</td>
+          <td v-for="[key, digits] in ([['resonanceHz', 0], ['q', 1], ['delayUs', 0]] as const)" :key="key"
+            :class="{ edge: s.bounds[key], failed: s.failed }" :title="cellTitle(s, key, digits)">{{ s.fit ? bound(s.fit[key], digits) : '—' }}<sup
+            :class="{ hidden: !s.bounds[key] }">{{ key === 'delayUs' ? '⊥' : '⇥' }}</sup></td>
           <td><StateGlyph :class="{ hidden: !s.attention }"
             :state="s.attention ?? 'warning'" :title="attentionTitle(s.attention)" :size="12" /></td>
         </tr>
@@ -116,5 +135,8 @@ th, td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: 
 th:first-child { text-align: left; }
 .warning td { color: var(--warn); }
 .fault td { color: var(--danger-text); }
+td.edge { color: var(--warn); }
+td.failed { color: var(--danger-text); text-decoration: line-through; }
+sup { font-size: 9px; margin-left: 1px; }
 .hidden { visibility: hidden; }
 </style>

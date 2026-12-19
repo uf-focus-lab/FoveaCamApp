@@ -36,6 +36,10 @@ export type SimOptions = {
   psfSkew?: Partial<Record<LiveEye, number>>;
   /** Still-dot frames of scan blocks from this index on are overwritten before they are read. */
   restLossFromBlock?: number;
+  /** A dim blob far from the LED in every fovea frame the LED leaves dark, as on the rig. */
+  darkStray?: boolean;
+  /** Pattern's swing frames are overwritten before they are read: the dot pitch goes unmeasured. */
+  swingLoss?: boolean;
   /** µs a shutter longer than 25 ms closes before its dwell ends. */
   longShutterTrimUs?: number;
   /** The dot as a sum of round Gaussians (σ px, share of the light), with a
@@ -186,9 +190,11 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     if (ledOff) return;
     const counts = BRIGHT * (options.brightness ?? 1) * scale * amplify(eye);
     const reflection = (v: Pt) => { const at = image(eye, v); return { x: at.x - width / 4, y: at.y }; };
+    let lit = false;
     for (let k = Math.floor((riseUs - ledPhaseUs) / periodUs) - 1; ledPhaseUs + k * periodUs <= fallUs; k++) {
       const start = Math.max(riseUs, ledPhaseUs + k * periodUs - onUs / 2), end = Math.min(fallUs, ledPhaseUs + k * periodUs + onUs / 2);
       if (end <= start) continue;
+      lit ||= end - start > onUs / 4;
       const parts = Math.max(1, Math.ceil((end - start) / 20));
       for (let j = 0; j < parts; j++) {
         const v = mirrorAt(start + (j + 0.5) * (end - start) / parts), share = counts * (end - start) / onUs / parts;
@@ -197,6 +203,10 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
       }
     }
     develop(eye);
+    if (options.darkStray && !lit) {
+      const p = pixels[eye], at = { x: Math.round(width * 0.9), y: Math.round(height * 0.1) };
+      for (let y = at.y - 3; y <= at.y + 3; y++) for (let x = at.x - 3; x <= at.x + 3; x++) p[y * width + x] = BACKGROUND + 600;
+    }
   }
 
   /** Commanded, reported and actual paths of one visit, volts against controller µs. */
@@ -366,8 +376,9 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             nowUs = fallUs + READOUT_US;
             const analysis: FrameAnalysis = analyzeFrame(raster(eye), settings.thresholdPct);
             observe?.(eye, raster(eye), analysis);
-            const lost = options.restLossFromBlock !== undefined && "kind" in role && role.kind === "rest" &&
-              (role as unknown as { block: number }).block >= options.restLossFromBlock;
+            const lost = (options.restLossFromBlock !== undefined && "kind" in role && role.kind === "rest" &&
+              (role as unknown as { block: number }).block >= options.restLossFromBlock) ||
+              (!!options.swingLoss && "role" in role && (role as { role: string }).role === "swing");
             take({ exposureId: ++count, role, analysis, raster: () => lost ? null : raster(eye),
               side: side(path.command, path.reported, riseUs, fallUs) });
             if (count % 16 === 0) await sleep(paceMs, undefined, { signal });

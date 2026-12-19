@@ -98,8 +98,11 @@ export type AimPicture = {
    *  under the aim limit for an LED at infinity, wide-image px; null
    *  without auto alignment. */
   wideReach: Partial<Record<LiveEye, Pt[]>> | null;
-  /** Volts each measured eye would need where the aim limit refused the LED. */
-  needs?: Partial<Record<LiveEye, number>>;
+  /** Volts each measured eye's aim pose needs (`lo` = `hi` once the LED's
+   *  distance is known, else the span over the searched distances). */
+  needs?: Partial<Record<LiveEye, { lo: number; hi: number }>>;
+  /** Eyes the search could not aim; the others stay aimed. */
+  unaimed?: LiveEye[];
 };
 /** Several LEDs: any camera sees more than one. Not flashing: the wide
  *  flicker search finds nothing while a fovea sees a steady spot. */
