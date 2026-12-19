@@ -56,17 +56,25 @@ frame edge in red). Fix the LED, gain, threshold or
 reflections and choose **Retry**. With **Auto-align** off, move the LED into
 the ring of each neutral fovea.
 
+When the cameras disagree about one cause, every tile names it:
+**Several LEDs** (any camera sees more than one) or **LED not flashing**
+(the foveas see a steady spot the wide flicker search cannot find).
+
 ## 2 Pattern
 
 The mirror sweeps across the LED during one exposure, so the LED draws a
-row of dots. The app picks the sweep rate and amplitude (shown as Hz · V)
+row of dots. The app picks the sweep rate and amplitude (shown as Hz ·
+centre ± amplitude V, the commanded x span)
 so the dots stay apart whatever the drive amplitude. Ticks mark where the dots should fall for the
 frequency you entered. Every dot under a tick is green; a tick with no dot turns red. Dots are drawn
 as capsules as long as the LED pulse smeared them. The caption also shows
 the pulse clock fitted from separate short exposures.
 
 Readouts: measured frequency and its error, duty, and dots matched against
-dots expected. It passes within 3% of the frequency and 10 percentage
+dots expected. The frequency is the pulse clock's once it locks; hover it
+for the dot-pitch reading and the sweep gain the mirror reached. A duty
+shown as **≤ N%** means the dots are too short to measure against the still
+dot. It passes within 3% of the frequency and 10 percentage
 points of the duty with every dot present.
 
 - **Off comb**: the dots drift away from the ticks. The frequency is wrong.
@@ -83,8 +91,11 @@ The scan uses the frequency measured here.
 
 ## 3 Axes
 
-The mirror steps along x, then along y. Arrows show each step from the
-rest spot; the dashed box shows how far the full drive amplitude reaches.
+The mirror steps along x, then along y. The picture is zoomed onto the rest
+spot so the dashed box, how far the full drive amplitude reaches, fills
+most of it. Arrows show each step from the rest spot; the dashed lines show
+the directions the steering calibration expects. Red shading marks any part
+of the zoomed view beyond the frame edge.
 Readouts: pixels per volt on each axis and the angle between them.
 
 It fails when a step is not seen, points the wrong way, the axes are far
@@ -94,7 +105,8 @@ the largest amplitude that fits: lower **Drive** and start again.
 
 ## 4 Scan
 
-A grid shows one thumbnail per eye, axis and frequency, outlined grey
+A grid shows one zoomed trail per eye, axis and frequency, all of one eye
+at the same scale so the streak shortens as the frequency rises, outlined grey
 (waiting), pulsing blue (running), green with a check (good) or red
 (rejected). The response plot
 fills point by point. Keep the rig and LED still.
@@ -106,20 +118,25 @@ amplitude.
 
 ## 5 Fit
 
-The plots show the measured points, the fitted curve and its uncertainty
-band, and the resonance as a dashed line. The table lists f₀, Q and τ; hover
+The plots show the measured points and the fitted curve over the measured
+range. Below them, the f₀ strip draws each axis's resonance interval as a
+bar with a tick at the fit, the controller's stored value as a hollow
+diamond, and the highest measured frequency as a dashed line: an interval
+past it is extrapolated. The table lists f₀, Q and τ; hover
 a value for its interval. A warning mark means the fit is **provisional**:
-an interval is wide or reaches the search edge. Repeat with a larger
+an interval is wide or reaches the search edge, or rings and flashes
+disagree on the gain. Repeat with a larger
 amplitude or **Frequency response** to narrow it.
 
 ## 6 Verify
 
 The app applies the new records to the planner for this run only and draws
-a circle at three rates, light and thin to dark and thick, each labelled
+a circle at three rates, zoomed so the largest ring fills most of the view, light and thin to dark and thick, each labelled
 with its rate. The solid rings use the new records;
 the dashed rings use the records already on the controller, or none. With
 good records the solid rings lie on top of each other. The readout is the
-radius spread across the rates, with the dashed rings' spread beside it. It
+radius spread across the rates, before → after, with a meter of both against
+the 5% pass line. It
 passes at 5% or less. A rate with no ring shows as a red dotted circle.
 
 ## Save
@@ -130,7 +147,10 @@ stay provisional for the next run to refine. If the drivers are on, the write wa
 **Queued**. **Export** writes the observations and step results as JSON.
 
 **Mirror records** compares the record on the controller with the new
-measurement and the record that will be saved.
+measurement and the record that will be saved (merged with the
+controller's). After a save it reads the controller back: **Before**,
+**Measured** and **Controller**, with every changed value in bold and its old
+value in the tooltip.
 
 **Stop** ends the run at any step. If restoring the rig fails, **Start**
 stays disabled with the reason; check the rig, then close and reopen Mirror

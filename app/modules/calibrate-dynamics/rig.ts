@@ -5,6 +5,7 @@ import type { RigIdentity } from "./contract";
 import type { PathSample, Pt } from "./procedure";
 import type { LiveEye, Segment, VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
+import { magnitude, response, type PlantAxis } from "./plant";
 
 /** What one triggered frame shows, independent of the visit it belongs to. */
 export type FrameAnalysis = {
@@ -120,6 +121,24 @@ export function assertWithinEnvelope(visits: readonly Visit[], envelopeV: number
   const reach = visitReach(visits);
   if (reach > envelopeV + 1e-9)
     throw Object.assign(new Error(`Drive reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`), { outside: true });
+}
+
+/** The farthest a commanded path reached on either axis, volts: a Bézier
+ *  stays inside its control points' hull. */
+export function commandedReach(side: ExposureSide, dPerVolt: number) {
+  let reach = 0;
+  for (const s of side.segments) for (const p of [s.p0, s.p1, s.p2, s.p3]) reach = Math.max(reach, Math.abs(p.x), Math.abs(p.y));
+  return reach / dPerVolt;
+}
+
+/** Refuses a ring whose command, raised by the plant inverse of `record`
+ *  to make the mirror trace the intended amplitude, would pass the limit. */
+export function assertCompensatedWithin(center: Pt, amplitudeV: number, hz: number, axes: PlantAxis[], envelopeV: number) {
+  const boost = Math.max(1, ...axes.map(axis => 1 / magnitude(response(axis, hz))));
+  const reach = Math.max(Math.abs(center.x), Math.abs(center.y)) + amplitudeV * boost;
+  if (reach > envelopeV + 1e-9)
+    throw Object.assign(new Error(`Compensated drive at ${hz} Hz reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`),
+      { outside: true, refused: true });
 }
 
 export function assertPoseWithin(pose: VoltagePair, envelopeV: number) {

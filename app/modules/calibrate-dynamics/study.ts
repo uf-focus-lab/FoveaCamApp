@@ -2,7 +2,7 @@
 import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
 import { fitPulseClock, interiorPulse } from "./clock";
-import { fitAxis, type AxisFit, type Complex, type Tone } from "./plant";
+import { fitAxis, RING_FLASH_AGREEMENT, type AxisFit, type Complex, type Tone } from "./plant";
 import { STEPS, type StepId } from "./procedure";
 
 export const LIVE_EYES = ["L", "R"] as const;
@@ -278,7 +278,12 @@ export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCo
   const issues: string[] = [];
   for (const eye of eyes) for (const axis of LIVE_AXES) {
     const rows: Tone[] = tones.filter(t => t.eye === eye && t.axis === axis);
-    try { channels.push({ eye, axis, ...fitAxis(rows, filterCornerHz) }); }
+    try {
+      const fit = fitAxis(rows, filterCornerHz);
+      channels.push({ eye, axis, ...fit });
+      if (fit.ringRatio !== null && Math.abs(fit.ringRatio - 1) > RING_FLASH_AGREEMENT)
+        issues.push(`${eye} ${axis.toUpperCase()} · Rings read ${(100 * fit.ringRatio).toFixed(0)} % of the flashes' gain`);
+    }
     catch (error) { issues.push(eye + " " + axis.toUpperCase() + " · " + (error as Error).message); }
   }
   return { channels, issues };

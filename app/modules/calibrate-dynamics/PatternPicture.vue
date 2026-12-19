@@ -55,9 +55,18 @@ function roomBar(view: PatternView | null) {
 }
 function sweepTitle(view: PatternView | null) {
   const scale = view?.pxPerV ? ` · probe ${signed(view.pxPerV.x, 1)}, ${signed(view.pxPerV.y, 1)} px/V` : "";
-  return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + scale;
+  const span = view?.sweep ? ` · commanded x ${signed(view.sweep.centerV - view.sweep.amplitudeV, 2)} to ${signed(view.sweep.centerV + view.sweep.amplitudeV, 2)} V` : "";
+  return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + span + scale;
 }
 const clockState = computed(() => !props.picture ? "idle" as const : props.picture.clockHz ? "ok" as const : "fault" as const);
+function hzTitle(view: PatternView | null | undefined) {
+  const gain = view?.sweepGain;
+  return [`set ${props.hz} Hz`,
+    view?.smearHz ? `dot pitch ${view.smearHz.toFixed(1)} Hz` : null,
+    props.picture?.clockHz ? `pulse clock ${props.picture.clockHz.toFixed(2)} Hz` : null,
+    gain ? `sweep gain ${gain.model.toFixed(3)} modelled` + (gain.measured ? ` · ${gain.measured.toFixed(3)} measured` : "") : null,
+  ].filter(Boolean).join(" · ");
+}
 const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
 </script>
 
@@ -67,13 +76,14 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
       <figcaption>
         <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
         <span class="readouts">
-          <span class="hz" :title="`Measured from the dot pitch · set ${hz} Hz`">
+          <span class="hz" :title="hzTitle(s.view)">
             {{ s.view?.measuredHz?.toFixed(1) ?? '—' }} Hz
             <small>{{ hzError(s.view?.measuredHz ?? null) === null ? '—' : signed(hzError(s.view!.measuredHz)!, 1) }}%</small>
           </span>
-          <span class="duty" :title="`Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
+          <span class="duty" :title="s.view?.dutyAtMost ? `Dots too short to resolve against the still dot · set ${dutyPct}%`
+            : `Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyAtMost ? '≤ ' : '' }}{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
           <span class="sweep" :title="sweepTitle(s.view)">
-            {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
+            {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + signed(s.view.sweep.centerV, 2) + ' ± ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
           <span class="clock" :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
             <StateGlyph :state="clockState" :size="12" />{{ picture?.clockHz?.toFixed(1) ?? '—' }} Hz clk
@@ -122,7 +132,7 @@ figcaption { display: flex; align-items: center; gap: 8px; }
 .hz { min-width: 17ch; }
 .duty { min-width: 11ch; }
 .count { min-width: 5ch; }
-.sweep { min-width: 15ch; color: var(--text-muted); }
+.sweep { min-width: 22ch; color: var(--text-muted); }
 .clock { min-width: 15ch; display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--text-muted); }
 small { color: var(--text-muted); font-size: 11px; }
 .strip { height: clamp(90px, 16vh, 200px); margin: 0 !important; background: var(--bg-canvas); }

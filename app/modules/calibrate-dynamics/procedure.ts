@@ -24,6 +24,25 @@ const median = (values: number[]) => {
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : NaN;
 };
 
+// ---- Zoom ---------------------------------------------------------------
+
+/** A sensor window shown enlarged: its box in sensor pixels and the size
+ *  of the published image. The box may reach past the frame; that part is dark. */
+export type Zoom = { x: number; y: number; width: number; height: number; outWidth: number; outHeight: number };
+
+/** A box centred on `center` holding ±`half` sensor pixels on each axis at
+ *  the published aspect `outWidth`:`outHeight`. */
+export function zoomAround(center: Pt, half: Pt, outWidth: number, outHeight: number): Zoom {
+  const aspect = outWidth / outHeight;
+  const width = Math.max(8, 2 * half.x, 2 * half.y * aspect), height = width / aspect;
+  return { x: Math.round(center.x - width / 2), y: Math.round(center.y - height / 2), width: Math.round(width),
+    height: Math.round(height), outWidth, outHeight };
+}
+
+/** A sensor point in the published image of `zoom`. */
+export const zoomed = (zoom: Zoom, p: Pt): Pt =>
+  ({ x: (p.x - zoom.x) * zoom.outWidth / zoom.width, y: (p.y - zoom.y) * zoom.outHeight / zoom.height });
+
 // ---- Aim ----------------------------------------------------------------
 
 /** Tolerance ring radius as a fraction of the shorter image side: the
@@ -72,7 +91,21 @@ export type AimPicture = {
   /** Volts left between each eye's pose and the aim limit on each axis;
    *  `short` when the drive of Axes, Scan and Verify will not fit. */
   room: Partial<Record<LiveEye, AimRoom>>;
+  /** One verdict over every camera when they disagree on the same cause. */
+  situation: AimSituation | null;
 };
+/** Several LEDs: any camera sees more than one. Not flashing: the wide
+ *  flicker search finds nothing while a fovea sees a steady spot. */
+export type AimSituation = "several-leds" | "not-flashing";
+
+export function aimSituation(picture: Pick<AimPicture, "views">, eyes: readonly LiveEye[], wideSearched: boolean): AimSituation | null {
+  const views = [picture.views.C, ...eyes.map(eye => picture.views[eye])];
+  if (views.some(v => v?.rejection === "multiple")) return "several-leds";
+  const wide = picture.views.C;
+  if (wideSearched && wide && !wide.spot && wide.rejection !== "busy" && eyes.some(eye => picture.views[eye]?.spot))
+    return "not-flashing";
+  return null;
+}
 export type AimRoom = { x: number; y: number; needV: number; short: boolean };
 
 /** Room each axis leaves under the limit at `pose` for a drive of `needV`. */
@@ -144,8 +177,9 @@ export const PATTERN_MIN_DOTS = 4;
 /** Held exposures for the pulse clock, as in a scan block. */
 export const PATTERN_CLOCK_FLASHES = 96;
 export const PATTERN_GOALS = { low: 2, high: 2, smear: 2, clock: PATTERN_CLOCK_FLASHES } as const;
-/** Measured frequency within this fraction of the setting; the smear scale
- *  is static, the drive gain at the smear rate stays within 1 %. */
+/** Measured frequency within this fraction of the setting. The smear's
+ *  own reading carries the modelled sweep gain's error; the pulse clock,
+ *  when it locks, is exact. */
 export const PATTERN_HZ_TOLERANCE = 0.03;
 /** Measured duty above the setting by more than this many percentage
  *  points: long dots. Dot length is resolved to about one blur width. */
@@ -197,8 +231,16 @@ export type PatternView = {
   dots: PatternDot[];
   /** Static exposures at the ends of the sweep, strip pixels. */
   ends: [Pt, Pt] | null;
+  /** The pulse clock when it locked, else the smear's own reading. */
   measuredHz: number | null;
+  /** The smear's reading through the modelled sweep gain. */
+  smearHz: number | null;
+  /** Sweep gain modelled, and measured where the clock fixes the rate. */
+  sweepGain: { model: number; measured: number | null } | null;
+  /** Measured duty; when `dutyAtMost`, only a bound: the dots are no
+   *  longer than the static dot's resolution allows to see. */
   dutyPct: number | null;
+  dutyAtMost: boolean;
   matched: number;
   expected: number;
   verdict: PatternVerdict;
@@ -347,8 +389,10 @@ const along = (s: Spot, e: Pt) => (s.sxx ?? 0) * e.x * e.x + 2 * (s.sxy ?? 0) * 
 export type PatternInput = {
   hz: number; dutyPct: number;
   /** Mirror amplitude over the intended amplitude at the sweep rate: the
-   *  baseline filter's magnitude. */
+   *  nominal mirror's magnitude. */
   sweepGain: number;
+  /** The pulse clock fitted from held flashes, when it locked. */
+  clockHz?: number | null;
   /** Static ends: their spots and held volts along x. */
   low: { spot: Spot; volts: number }; high: { spot: Spot; volts: number };
   smear: { spots: Spot[]; riseUs: number; fallUs: number; mirror: PathSample[] };
@@ -357,7 +401,7 @@ export type PatternInput = {
 
 /** Dots of a smear against the comb the configured PWM predicts along the
  *  intended mirror path; the static ends give the image scale. */
-export function judgePattern({ hz, dutyPct, sweepGain, low, high, smear: raw, size }: PatternInput): PatternView {
+export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high, smear: raw, size }: PatternInput): PatternView {
   const middle = (raw.mirror[0].x + raw.mirror.at(-1)!.x) / 2;
   const smear = { ...raw, mirror: raw.mirror.map(m => ({ ...m, x: middle + sweepGain * (m.x - middle) })) };
   const span = sub(high.spot, low.spot);
@@ -374,7 +418,8 @@ export function judgePattern({ hz, dutyPct, sweepGain, low, high, smear: raw, si
     const b = box([low.spot, high.spot, ...smear.spots]);
     const local = (p: Pt) => ({ x: p.x - b.x, y: p.y - b.y });
     return { box: b, ticks: [], dots: smear.spots.map(s => ({ ...local(s), lengthPx: 0, matched: false, rejection: s.rejection })),
-      ends: [local(low.spot), local(high.spot)], measuredHz: null, dutyPct: null, matched: 0, expected: 0, verdict,
+      ends: [local(low.spot), local(high.spot)], measuredHz: null, smearHz: null, sweepGain: null, dutyPct: null, dutyAtMost: false,
+      matched: 0, expected: 0, verdict,
       sweep: null, unresolved: null, room: null, pxPerV: null };
   };
   const travelV = high.volts - low.volts;
@@ -429,7 +474,10 @@ export function judgePattern({ hz, dutyPct, sweepGain, low, high, smear: raw, si
   const n = timed.length, si = index.reduce((s, k) => s + k, 0), st = timed.reduce((s, d) => s + d.t, 0);
   const sii = index.reduce((s, k) => s + k * k, 0), sit = timed.reduce((s, d, i) => s + index[i] * d.t, 0);
   const measuredPeriod = n > 1 && n * sii - si * si > 0 ? (n * sit - si * st) / (n * sii - si * si) : unit;
-  const measuredHz = 1e6 / measuredPeriod;
+  const smearHz = 1e6 / measuredPeriod;
+  // The smear reads the rate through the modelled gain; a locked clock is exact.
+  const measuredHz = clockHz ?? smearHz;
+  const sweepGainMeasured = clockHz === null ? null : sweepGain * clockHz / smearHz;
   // The comb keeps the configured period; only its phase is fitted.
   const k = timed.map(d => Math.round((d.t - timed[0].t) / periodUs));
   const phase = timed.reduce((s, d, i) => s + d.t - k[i] * periodUs, 0) / timed.length;
@@ -442,19 +490,35 @@ export function judgePattern({ hz, dutyPct, sweepGain, low, high, smear: raw, si
     return u === null ? [] : [{ ...position(u), hit: timed.some(d => near(d, t)) }];
   });
   const matched = timed.filter(d => tickTimes.some(t => near(d, t)));
-  const dutyPctMeasured = median(timed.flatMap(d => d.duty === null ? [] : [100 * d.duty]));
+  const duty = measuredDuty(timed.map(d => along(d.spot, e)), [along(low.spot, e), along(high.spot, e)], pitchPx);
   const verdict: PatternVerdict = tickTimes.length < PATTERN_MIN_DOTS ? "unresolvable"
-    : Math.abs(measuredHz / hz - 1) > PATTERN_HZ_TOLERANCE ? "off-comb"
-    : dutyPctMeasured > dutyPct + PATTERN_DUTY_TOLERANCE_PP ? "long-dots"
+    : Math.abs(smearHz / hz - 1) > PATTERN_HZ_TOLERANCE || Math.abs(measuredHz / hz - 1) > PATTERN_HZ_TOLERANCE ? "off-comb"
+    : !duty.atMost && duty.pct > dutyPct + PATTERN_DUTY_TOLERANCE_PP ? "long-dots"
     : matched.length < tickTimes.length ? "missing" : "ok";
   const b = box([low.spot, high.spot, ...tickPoints, ...timed.map(d => d.spot)]);
   const local = (p: Pt) => ({ x: p.x - b.x, y: p.y - b.y });
   return {
     box: b, ticks: tickPoints.map(p => ({ ...local(p), hit: p.hit })),
     dots: timed.map(d => ({ ...local(d.spot), lengthPx: d.lengthPx, matched: matched.includes(d) })),
-    ends: [local(low.spot), local(high.spot)], measuredHz, dutyPct: Number.isFinite(dutyPctMeasured) ? dutyPctMeasured : null,
+    ends: [local(low.spot), local(high.spot)], measuredHz, smearHz, sweepGain: { model: sweepGain, measured: sweepGainMeasured },
+    dutyPct: Number.isFinite(duty.pct) ? duty.pct : null, dutyAtMost: duty.atMost,
     matched: matched.length, expected: tickTimes.length, verdict, sweep: null, unresolved: null, room: null, pxPerV: null,
   };
+}
+
+/** Duty from the dots' spread along the sweep above the static dot's: a
+ *  dot of length L adds L²/12. The noise of that excess is the scatter of
+ *  the dots' and the static ends' spreads; an excess within three of its
+ *  noise is no length at all, and the duty is then only bounded. */
+export function measuredDuty(dotVar: number[], staticVar: number[], pitchPx: number) {
+  const still = staticVar.reduce((a, b) => a + b, 0) / staticVar.length;
+  const excess = dotVar.map(v => v - still);
+  const mid = median(excess);
+  const scatter = 1.4826 * median(excess.map(v => Math.abs(v - mid)));
+  const ends = staticVar.length > 1 ? Math.abs(staticVar[0] - staticVar[1]) / 2 : 0;
+  const noise = Math.max(scatter / Math.sqrt(Math.max(1, excess.length)), ends, 0.01 * still);
+  const pct = (variance: number) => 100 * Math.sqrt(12 * Math.max(0, variance)) / pitchPx;
+  return mid > 3 * noise ? { pct: pct(mid), atMost: false } : { pct: pct(Math.max(0, mid) + 3 * noise), atMost: true };
 }
 
 // ---- Axes ---------------------------------------------------------------
@@ -484,6 +548,8 @@ export type AxesView = {
   /** Corners of the full drive amplitude about rest. */
   box: Pt[] | null;
   verdict: AxesVerdict;
+  /** The window the picture shows, centred on rest. */
+  zoom: Zoom | null;
   /** Largest drive amplitude whose box fits, volts; null when it fits. */
   fitsAmplitudeV: number | null;
 };
@@ -509,7 +575,8 @@ export function judgeAxes(input: {
   expected: { x: Pt; y: Pt } | null; size: { width: number; height: number; scale: number };
 }): AxesView {
   const { rest, x, y, stepV, amplitudeV, expected, size } = input;
-  const base = { ...size, rest, x, y, expected, pxPerV: { x: null, y: null }, angleDeg: null, box: null, fitsAmplitudeV: null };
+  const base = { ...size, rest, x, y, expected, pxPerV: { x: null, y: null }, angleDeg: null, box: null, fitsAmplitudeV: null,
+    zoom: null };
   if (!rest || !x || !y) return { ...base, verdict: "missing" };
   const vx = sub(x, rest), vy = sub(y, rest);
   if (norm(vx) < AXES_MIN_STEP_PX || norm(vy) < AXES_MIN_STEP_PX) return { ...base, verdict: "missing" };
@@ -568,6 +635,8 @@ export type VerifyView = {
   after: VerifyRing[]; before: VerifyRing[];
   spreadPct: number | null; beforeSpreadPct: number | null;
   verdict: VerifyVerdict;
+  /** The window the picture shows, centred on the rings. */
+  zoom: Zoom | null;
 };
 export type VerifyPicture = { eyes: Partial<Record<LiveEye, VerifyView>>; frequencies: number[]; before: "stored" | "uncompensated" };
 
@@ -594,7 +663,7 @@ export function judgeVerify(after: VerifyRing[], frequencies: number[], refused:
 export function verifyVisits(settings: LiveSettings, hz: number, center: Record<LiveEye, Pt>,
                              timing: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>, originNs: bigint) {
   const visits: Visit[] = [];
-  const roles = new Map<number, { eye: LiveEye }>();
+  const roles = new Map<number, { eye: LiveEye; rest: boolean }>();
   const periodUs = Math.round(1e6 / hz);
   let id = 0;
   for (const eye of measurementEyes(settings.eye)) {
@@ -602,7 +671,10 @@ export function verifyVisits(settings: LiveSettings, hz: number, center: Record<
     if (!periods) continue;
     visits.push({ id, eye, cameras: [eye], settleUs: timing[eye].readoutUs, dwellUs: periods * periodUs, phaseAnchorNs: originNs,
       target: { volts: center[eye] }, shape: { kind: "ring", periodUs, ampRad: settings.amplitudeV, ratio: 1, axisRad: 0 } });
-    roles.set(id++, { eye });
+    roles.set(id++, { eye, rest: false });
+    // The still dot held as long: its own spread comes off the ring's.
+    visits.push({ id, eye, cameras: [eye], settleUs: timing[eye].readoutUs, dwellUs: periods * periodUs, target: { volts: center[eye] } });
+    roles.set(id++, { eye, rest: true });
   }
   return { visits, roles };
 }

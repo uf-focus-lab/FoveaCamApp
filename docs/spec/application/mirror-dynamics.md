@@ -43,12 +43,12 @@ step rail.
 
 | Step | Picture | Pass rule |
 | --- | --- | --- |
-| Aim | Each measured fovea (and the wide view under auto alignment) with a tolerance ring at the centre, the detected spot, a line from the centre to it and, outside the ring, an arrowhead at the ring's edge toward the centre. Readouts: commanded pose (V), gain (dB), Δx, Δy px. | The spot sits inside the ring for 3 consecutive frames with no detector rejection; under auto alignment the wide view isolated one flashing spot and the search aimed inside the aim limit. |
-| Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts sweep Hz · V, Hz, duty, n/N. | At least 4 dots expected, measured frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, the mirror moved, and a pulse clock fit. |
-| Axes | Rest position, an arrow per drive axis to its stepped spot and the full drive amplitude as a dashed box. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
-| Scan | A fixed grid of one thumbnail per eye, axis and frequency, outlined pending, running, good or rejected; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
-| Fit | Measured points, the fitted curve, its uncertainty band and the resonance interval per axis. Readouts f₀, Q, τ with intervals; a provisional mark. | Every measured eye has both axes fitted and a record. |
-| Verify | The three verification rings with the new record overlaid, and the same rings before it dashed. Readouts spread %, before and after. | Ring radius spread across the rates ≤ 5 %. |
+| Aim | Each measured fovea (and the wide view under auto alignment) with a tolerance ring at the centre, the detected spot, a line from the centre to it and, outside the ring, an arrowhead at the ring's edge toward the centre. Readouts: commanded pose (V), gain (dB), Δx, Δy px. | The spot sits inside the ring for 3 consecutive frames with no detector rejection or situation; under auto alignment the wide view isolated one flashing spot and the search aimed inside the aim limit. |
+| Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts sweep Hz · commanded x centre ± amplitude V, Hz, duty, n/N. | At least 4 dots expected, frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, the mirror moved, and a pulse clock fit. |
+| Axes | A zoomed window on the rest spot in which the drive box fills about 60 %: rest, an arrow per drive axis to its stepped spot, the expected directions dashed and the full drive amplitude as a dashed box; any part of the window past the sensor edge is shaded red. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
+| Scan | A grid of one zoomed trail per eye, axis and frequency, outlined pending, running, good or rejected; every cell of an eye shows the same window on the aim at the same scale, so a streak shrinks with frequency. All rows and columns fit the stage; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
+| Fit | Gain and phase over the measured range only: points and the fitted curve. Under them one f₀ strip: per eye and axis the resonance interval as a bar with a tick at the fit, the stored record's resonance as a hollow diamond and the highest measured frequency as a dashed line. Readouts f₀, Q, τ with intervals; a provisional mark. | Every measured eye has both axes fitted and a record. |
+| Verify | A zoomed window on the rings in which the largest fills about 65 %: the three rings with the new record, labelled by rate, and the same rings before it dashed. Readouts spread % before → after and a meter of both against the 5 % line. | Ring radius spread across the rates ≤ 5 %. |
 
 ### Aim limit
 
@@ -77,7 +77,10 @@ Rejections name the detector's reason: no spot, dim, saturated, several
 spots or touching the edge. The view carries the evidence: every candidate
 for several spots, the faint region when dim, and the touched frame edge.
 Only a rejection fails the step; a valid spot outside the ring is still
-converging.
+converging. When the cameras disagree on one cause, one situation names it
+on every tile: several LEDs when any camera sees more than one, and LED not
+flashing when the wide flicker search finds nothing while a fovea sees a
+steady spot.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
 **Gain**: saturated −6 dB, dim +6 dB, a spot peak under 20 % of full scale
@@ -135,13 +138,19 @@ the aim limit, or a peak rate above the lane's slew, make the dots
 unresolvable: the verdict names the travel or the speed and, for speed, a PWM
 that would part them. A planner refusal of the smear reads as speed.
 
-The intended mirror path of the smear exposure, scaled by the baseline
-filter's magnitude at the sweep rate, maps each dot to the time the LED fired.
-The measured period is the regression of those times on pulse index. The
+The intended mirror path of the smear exposure, scaled by the nominal
+mirror's magnitude at the sweep rate, maps each dot to the time the LED fired.
+The smear's period is the regression of those times on pulse index; it
+carries the modelled gain's error (about 1 %), so the frequency shown is the
+pulse clock's whenever it locks, the smear's otherwise. Both must sit within
+3 % of the setting. With a locked clock the smear's reading also gives the
+sweep gain actually reached (tooltip). The
 comb keeps the configured period with its phase fitted to the dots; a dot
 within a quarter pitch of a tick matches. Dot length is the extra second
 moment along the sweep over the static blur, √(12 Δσ²), and duty is that
-length over the local pitch. Dots and ticks within 0.1 period of a shutter
+length over the local pitch. An excess within three of its noise (the
+scatter of the dots' and the two static ends' moments) is no length: the
+duty then reads as a bound, ≤ N %. Dots and ticks within 0.1 period of a shutter
 edge are not counted. Failures are distinct: mirror did not move (the dots span less than a
 quarter of the intended travel), off comb (frequency), long dots (duty), not
 flashing (one region longer than three pitches), missing dots, clipped,
@@ -191,8 +200,13 @@ Per block, a pulse clock is fit from lit and dark shutter intervals and
 clipped pulses are rejected. A flash position p is regressed on the
 commanded drive u and its rate u′/ω; projecting onto the lowest-frequency
 image direction gives the complex response h in pixels per volt. A ring's
-spread gives |h| from the lit-pixel covariance, √(2(σxx+σyy)) divided by
-the amplitude; each tone takes the median over its rings.
+spread gives |h| from the lit-pixel covariance above a still dot held as
+long, √(2(σxx+σyy − σ²still)) divided by the amplitude; each tone takes the
+median over its rings. Ring and rest spreads are taken inside a window around
+the aim and above that window's own background: the median of its border,
+lit where the brighter of 6 robust sigmas of the border or **Threshold** of
+the range above it is passed, each pixel weighted by its level above the
+background.
 
 Each axis is fit to the kernel's plant: the filter, a second-order resonance
 (ζ = 0.5/Q) and a pure delay ≥ 0. The search is a zooming log grid over
@@ -200,9 +214,9 @@ Each axis is fit to the kernel's plant: the filter, a second-order resonance
 solved by least squares. Flash and ring residuals each have their own
 variance, floored at 0.5 % of the gain to absorb model error. Bounds are the
 extent of cells within Δχ² = 9 of the best, widened by the finest grid step.
-A bound that reaches the search edge marks the axis provisional. The band
-drawn is the envelope of the model over the corners of the f₀, Q and τ
-intervals.
+A bound that reaches the search edge marks the axis provisional, and so do
+rings and flashes that disagree on the gain by more than 5 % (the fit's issue
+names the ratio).
 
 ### Verify
 
@@ -212,8 +226,12 @@ identity eye models stay). An eye measured alone pairs its record with the
 other eye's stored record, else its own. The session drives a circle of the
 drive amplitude at three rates: the lowest of 10, 20 and 30 Hz whose period
 fits the camera's longest pulse, 40 Hz, and the first of 80, 60 and 45 Hz the
-planner accepts. Each rate takes two ring exposures; the median radius
-√(σxx+σyy) counts. The same rates then run with the controller's stored
+planner accepts. Each rate takes two ring exposures and two still exposures
+held as long; the median ring covariance less the still dot's gives the
+radius √(σxx+σyy). With a record the plant inverse raises the command by
+1/|H(f)|: a rate whose raised command would pass the aim limit is refused
+before it flies, and any exposure whose commanded Bézier control points
+report a position past the limit fails the step. The same rates then run with the controller's stored
 records, or without a mirror model when none are stored, for the dashed
 "before" rings. The identity calibration returns afterwards.
 
@@ -230,6 +248,11 @@ the controller, overlapping intervals narrow to their intersection and
 disjoint ones keep the new measurement. The tilt, voltage and slew limits
 stay as stored. A record with any interval wider than 20 % of its value
 stays provisional; repeated runs refine it.
+
+After a write the session reads the controller's records back: the table
+then shows Before (what the save replaced), Measured and Controller (read
+back), with every changed value bold and its old value in the tooltip.
+Before a save, Saved as shows the merged record against the controller's.
 
 **Save records** unlocks when Verify passes. A confirmed override writes the
 records after Fit without a passed Verify, marked provisional, so repeated

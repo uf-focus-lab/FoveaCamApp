@@ -22,6 +22,11 @@ export type RigIdentity = {
 
 /** One eye's mirror record: what the controller held, what this run
  *  measured, and the two combined. */
+/** A save: written, or deferred until the drivers are off; `before` is the
+ *  controller's records it replaced, and `readBack` whether `stored` now
+ *  holds what the controller returned after the write. */
+export type Saved = { at: number; state: "saved" | "pending"; provisional: boolean;
+  before: Partial<Record<LiveEye, Record2>> | null; readBack: boolean };
 export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; refined: Record2 | null; provisional: boolean };
 
 export type DynamicsResult = {
@@ -70,13 +75,15 @@ export const calibrateDynamics = defineContract({
     result: null as DynamicsResult | null,
     verify: null as VerifyPicture | null,
     /** The last save: written, or deferred until the drivers are off. */
-    saved: null as { at: number; state: "saved" | "pending"; provisional: boolean } | null,
+    saved: null as Saved | null,
   },
   frames: ["aimL", "aimR", "aimC", "patternL", "patternR", "axesL", "axesR", "verifyL", "verifyR",
     ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat()] as const,
   commands: {
     /** Leases the rig and starts Aim. */
     prepare: cmd<LiveSettings>(),
+    /** Keeps valid settings as the next session's start. */
+    remember: cmd<LiveSettings>(),
     /** Runs the next step once the current one passed. */
     advance: cmd(),
     /** Runs the current step again. */

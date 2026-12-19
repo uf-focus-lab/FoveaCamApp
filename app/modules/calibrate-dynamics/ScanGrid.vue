@@ -30,7 +30,8 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 
 <template>
   <section class="scan" aria-label="Scan blocks">
-    <div class="grid" :style="{ gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))` }">
+    <div class="grid" :style="{ gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))`,
+      gridTemplateRows: `auto repeat(${rows.length}, minmax(0, 1fr))` }">
       <span />
       <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
       <template v-for="row in rows" :key="row.eye + row.axis">
@@ -50,10 +51,11 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 </template>
 
 <style scoped>
-.grid { display: grid; gap: 4px; align-items: center; }
+.scan { height: 100%; min-height: 0; }
+.grid { display: grid; gap: 4px; align-items: stretch; height: 100%; min-height: 0; }
 .hz { text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.axis { padding-right: 4px; }
-.cell { position: relative; padding: 0; aspect-ratio: 4 / 3; border: 0; border-radius: 3px; background: var(--bg-canvas);
+.axis { padding-right: 4px; align-self: center; }
+.cell { position: relative; padding: 0; min-height: 0; min-width: 0; border: 0; border-radius: 3px; background: var(--bg-canvas);
   box-shadow: inset 0 0 0 1.5px var(--border); cursor: default; overflow: hidden; }
 .cell.running { box-shadow: inset 0 0 0 1.5px var(--accent-bright); animation: pulse 1s ease-in-out infinite alternate; }
 @keyframes pulse { to { box-shadow: inset 0 0 0 3px var(--accent-bright); } }

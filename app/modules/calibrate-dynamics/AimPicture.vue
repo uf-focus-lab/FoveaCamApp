@@ -4,7 +4,7 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
-import { AIM_STABLE_FRAMES, type AimPicture, type AimRejection, type AimRoom, type AimView, type FrameEdge, type View } from "./procedure";
+import { AIM_STABLE_FRAMES, type AimPicture, type AimSituation, type AimRejection, type AimRoom, type AimView, type FrameEdge, type View } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -45,8 +45,10 @@ function towardCentre(view: AimView, center: { x: number; y: number }) {
 const searches: Record<"not-found" | "outside-limit", string> = {
   "not-found": "LED not found inside the aim limit", "outside-limit": "LED beyond the aim limit",
 };
-const searchFault = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
-  ? searches[props.picture.search] : null);
+const situations: Record<AimSituation, string> = { "several-leds": "Several LEDs", "not-flashing": "LED not flashing" };
+const situation = computed(() => props.picture?.situation ? situations[props.picture.situation] : null);
+const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
+  ? searches[props.picture.search] : null));
 function poseTitle(room: AimRoom | null | undefined) {
   const limit = `aim limit ±${props.picture?.limitV ?? "—"} V`;
   if (!room) return "Commanded mirror pose · " + limit;
@@ -59,7 +61,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
   const center = view && { x: view.width / 2, y: view.height / 2 };
   const offset = view?.spot && center ? { x: view.spot.x - center.x, y: view.spot.y - center.y } : null;
   const state = stateOf(view);
-  const searching = id === "C" && searchFault.value;
+  const searching = situation.value ?? (id === "C" && searchFault.value);
   return { id, view, center, offset, state: searching ? "fault" as const : state, title: searching || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
     toward: view && center ? towardCentre(view, center) : null, pose: poseOf(id), room: id === "C" ? null : props.picture?.room?.[id] ?? null, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
     edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
@@ -96,8 +98,9 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
-      <p :class="['reason', { warn: !v.view?.rejection && v.room?.short }]">{{ v.id === 'C' && searchFault ? searchFault
-        : v.view?.rejection ? rejections[v.view.rejection] : v.room?.short ? 'Near the aim limit' : '' }}</p>
+      <p :class="['reason', { warn: !situation && !v.view?.rejection && v.room?.short }]">{{ situation
+        ?? (v.id === 'C' && searchFault ? searchFault
+        : v.view?.rejection ? rejections[v.view.rejection] : v.room?.short ? 'Near the aim limit' : '') }}</p>
     </figure>
   </section>
 </template>

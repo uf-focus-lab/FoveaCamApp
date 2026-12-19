@@ -88,9 +88,15 @@ export type AxisFit = {
   /** Low-frequency gain, px/V. */
   gainPxV: number;
   rms: number;
-  /** The resonance or Q bound reaches the edge of the searched range. */
+  /** Ring gain over flash gain at the best fit; null without both. */
+  ringRatio: number | null;
+  /** The resonance or Q bound reaches the edge of the searched range, or
+   *  rings and flashes disagree on the gain. */
   provisional: boolean;
 };
+
+/** Rings and flashes measure the same amplitude within this fraction. */
+export const RING_FLASH_AGREEMENT = 0.05;
 
 const RESONANCE_HZ: readonly [number, number] = [100, 1500];
 const Q_RANGE: readonly [number, number] = [0.5, 100];
@@ -141,7 +147,7 @@ function residual(tones: Tone[], plant: PlantAxis) {
     if (t.h) flashError += (t.h.re - gain * shifted[i].re) ** 2 + (t.h.im - gain * shifted[i].im) ** 2;
     if (t.ringPxV !== null) ringError += (t.ringPxV - ringGain * magnitude(model[i])) ** 2;
   }
-  return { flashError, ringError, gain, delayUs };
+  return { flashError, ringError, gain, ringGain: den > 0 && ringDen > 0 ? ringGain : null, delayUs };
 }
 
 /** Resonance, Q and delay of one axis, each with a two-sigma interval. The
@@ -194,9 +200,11 @@ export function fitAxis(tones: Tone[], filterCornerHz: number): AxisFit {
   const resonanceHz = widen(span("resonanceHz"), steps.f0, RESONANCE_HZ), q = widen(span("q"), steps.q, Q_RANGE);
   const delayUs = span("delayUs");
   const edge = (b: { min: number; max: number }, [lo, hi]: readonly [number, number]) => b.min <= lo * 1.001 || b.max >= hi * 0.999;
-  return { resonanceHz, q, delayUs,
+  const ringRatio = best.ringGain === null ? null : Math.abs(best.ringGain / best.gain);
+  return { resonanceHz, q, delayUs, ringRatio,
     gainPxV: Math.abs(best.gain), rms: Math.sqrt((best.flashError + best.ringError) / dof),
-    provisional: edge(resonanceHz, RESONANCE_HZ) || edge(q, Q_RANGE) };
+    provisional: edge(resonanceHz, RESONANCE_HZ) || edge(q, Q_RANGE) ||
+      (ringRatio !== null && Math.abs(ringRatio - 1) > RING_FLASH_AGREEMENT) };
 }
 
 /** Lags of the tones' phase, unwrapped from the lowest frequency up. */

@@ -5,8 +5,7 @@ type Point = { x: number; y: number; title?: string };
 const props = defineProps<{
   title: string;
   end: number;
-  series: { name: string; color: string; dots: Point[]; line: Point[]; band?: { x: number; lo: number; hi: number }[];
-    mark?: { lo: number; value: number; hi: number } }[];
+  series: { name: string; color: string; dots: Point[]; line: Point[] }[];
 }>();
 const limits = computed(() => {
   const ys = props.series.flatMap(s => [...s.dots, ...s.line].map(p => p.y));
@@ -18,8 +17,6 @@ const limits = computed(() => {
 const x = (v: number) => 100 * v / props.end;
 const y = (v: number) => Math.max(-2, Math.min(102, 50 - 46 * (v - limits.value!.mid) / limits.value!.span));
 const path = (points: Point[]) => points.map(p => x(p.x) + "," + y(p.y)).join(" ");
-const area = (band: { x: number; lo: number; hi: number }[]) =>
-  [...band.map(b => x(b.x) + "," + y(b.hi)), ...[...band].reverse().map(b => x(b.x) + "," + y(b.lo))].join(" ");
 </script>
 
 <template>
@@ -35,11 +32,6 @@ const area = (band: { x: number; lo: number; hi: number }[]) =>
       </g>
       <g v-for="s in series" :key="s.name" :style="{ color: s.color }">
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%">
-          <rect v-if="s.mark && s.mark.lo < end" class="span" :x="x(s.mark.lo)" y="0"
-            :width="Math.max(.3, x(Math.min(s.mark.hi, end)) - x(s.mark.lo))" height="100" />
-          <line v-if="s.mark && s.mark.value <= end" class="mark" :x1="x(s.mark.value)" :x2="x(s.mark.value)" y1="0" y2="100"
-            vector-effect="non-scaling-stroke" />
-          <polygon v-if="s.band?.length" class="band" :points="area(s.band)" />
           <polyline v-if="s.line.length" :points="path(s.line)" vector-effect="non-scaling-stroke" />
         </svg>
         <circle v-for="(p, i) in s.dots" :key="i" :cx="x(p.x) + '%'" :cy="y(p.y) + '%'" r="2.5">
@@ -57,9 +49,6 @@ svg { position: absolute; inset: 0; display: block; overflow: visible; }
 text { fill: var(--text-muted); font: 10px var(--font-mono); }
 line { stroke: var(--border-strong); }
 polyline { stroke: currentColor; stroke-width: 1.5; fill: none; }
-.band { fill: currentColor; opacity: .18; stroke: none; }
-.span { fill: currentColor; opacity: .1; }
-.mark { stroke: currentColor; stroke-width: 1; stroke-dasharray: 3 3; }
 circle { fill: currentColor; stroke: var(--bg-panel-alt); stroke-width: .65; }
 span { position: absolute; inset: 0; }
 </style>

@@ -22,18 +22,33 @@ import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
 import type { StepId } from "./procedure";
-import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, type LiveEye, type LiveSettings } from "./study";
+import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
+  type LiveSettings } from "./study";
 
 const session = useSession(calibrateDynamics, "calibrate-dynamics");
 const { telemetry } = session;
 const mode = ref<"live" | "offline">("live");
 const settings = reactive<LiveSettings>({ ...DEFAULT_LIVE_SETTINGS });
 let restored = false;
+/** The settings last restored or remembered: an edit is any change from them. */
+let adopted = JSON.stringify(settings);
 watch(() => telemetry.preferred, preferred => {
   if (restored || !preferred) return;
   restored = true;
   Object.assign(settings, preferred, { source: settings.source });
+  adopted = JSON.stringify(settings);
 }, { immediate: true });
+// Every valid edit is kept at once, so a setting never reverts with the next session.
+let rememberTimer: ReturnType<typeof setTimeout> | undefined;
+watch(settings, () => {
+  if (running.value || JSON.stringify(settings) === adopted) return;
+  adopted = JSON.stringify(settings);
+  clearTimeout(rememberTimer);
+  rememberTimer = setTimeout(() => {
+    try { validateLiveSettings(settings); } catch { return; }
+    void session.call("remember", { ...settings }).catch(() => {});
+  }, REMEMBER_DELAY_MS);
+}, { deep: true });
 const eyeChoices = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
 const settingsFields = [
   { key: "hz", caption: "PWM", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz", title: "LED PWM frequency" },
@@ -47,6 +62,7 @@ const settingsFields = [
     title: "No commanded mirror position leaves ±this on either axis" },
 ] as const;
 
+const REMEMBER_DELAY_MS = 300;
 const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
 const shown = computed(() => running.value || !telemetry.settings ? (telemetry.settings ?? settings) : settings);
 const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
@@ -257,7 +273,9 @@ function exportDraft() {
 .stage { flex: none; height: clamp(360px, 52vh, 640px); overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
-.split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; overflow: auto; }
+.split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px;
+  overflow: auto; }
+.split > * { min-height: 0; }
 .records { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 8px;
   border-top: 1px solid var(--border-strong); }
 @media (max-width: 1500px) {

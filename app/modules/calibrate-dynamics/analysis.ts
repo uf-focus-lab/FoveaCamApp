@@ -215,12 +215,25 @@ export function spread(raster: DynamicsRaster, thresholdPct: number): SpreadResu
   return windowSpread(raster, { x0: 0, y0: 0, x1: raster.width - 1, y1: raster.height - 1 }, thresholdPct);
 }
 
-/** `spread` of the light inside `window` alone; light on its border means
- *  the trail runs past it. */
+/** Noise floors above the window's background that count as lit. */
+const LIT_SIGMAS = 6;
+
+/** `spread` of the light inside `window` alone, above the window's own
+ *  background: the median of its border, with the border's spread as the
+ *  noise. Light on the border means the trail runs past it. */
 export function windowSpread({ width, height, max, pixels }: DynamicsRaster, window: Window, thresholdPct: number): SpreadResult {
-  const threshold = Math.max(1, max * thresholdPct / 100);
   const x0 = Math.max(0, Math.floor(window.x0)), y0 = Math.max(0, Math.floor(window.y0));
   const x1 = Math.min(width - 1, Math.ceil(window.x1)), y1 = Math.min(height - 1, Math.ceil(window.y1));
+  const border: number[] = [];
+  for (let x = x0; x <= x1; x++) border.push(pixels[y0 * width + x], pixels[y1 * width + x]);
+  for (let y = y0 + 1; y < y1; y++) border.push(pixels[y * width + x0], pixels[y * width + x1]);
+  border.sort((a, b) => a - b);
+  const background = border[border.length >> 1];
+  const deviations = border.map(v => Math.abs(v - background)).sort((a, b) => a - b);
+  const noise = 1.4826 * deviations[deviations.length >> 1];
+  let peak = background;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) peak = Math.max(peak, pixels[y * width + x]);
+  const threshold = background + Math.max(1, LIT_SIGMAS * noise, (max - background) * thresholdPct / 100);
   let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
@@ -228,11 +241,11 @@ export function windowSpread({ width, height, max, pixels }: DynamicsRaster, win
       if (value < threshold) continue;
       if (x === x0 || y === y0 || x === x1 || y === y1)
         return { invalid: !x || !y || x === width - 1 || y === height - 1 ? "Light touches the frame edge" : "Light runs past the ring window" };
-      const w = value - threshold + 1;
+      const w = value - background;
       sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
     }
   }
-  if (!sum) return { invalid: "No light in the ring exposure" };
+  if (!sum || peak < threshold) return { invalid: "No light in the ring exposure" };
   const mx = sx / sum, my = sy / sum;
   return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my } };
 }

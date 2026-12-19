@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
-  aimPassed, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, spreadPct, type PatternInput,
+  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct,
+  zoomAround, zoomed, type AimView, type PatternInput,
 } from "@modules/calibrate-dynamics/procedure";
 
 const size = { width: 200, height: 100, scale: 1 };
@@ -60,6 +61,46 @@ describe("Pattern", () => {
     expect(judgePattern(input(pulses(1000).filter((_, k) => k !== 3 && k !== 4))).verdict).toBe("missing");
     expect(judgePattern(input([...pulses(1000).slice(1), dot(500, 0, "saturated")])).verdict).toBe("saturated");
     expect(judgePattern(input([...pulses(1000).slice(1), dot(500, 0, "edge")])).verdict).toBe("clipped");
+  });
+  it("reports a locked pulse clock and the sweep gain the smear implies", () => {
+    // The mirror swung 2 % short of the model: the smear alone reads 2 % fast.
+    const view = judgePattern({ ...input(pulses(1000 / 1.02)), clockHz: 1000.01 });
+    expect(view.verdict).toBe("ok");
+    expect(view.smearHz!).toBeCloseTo(1020, 0);
+    expect(view.measuredHz).toBe(1000.01);
+    expect(view.sweepGain!.measured!).toBeCloseTo(1000.01 / 1020, 3);
+  });
+  it("bounds a duty too short to resolve instead of reading zero", () => {
+    const view = judgePattern(input(pulses(1000)));
+    expect(view.dutyAtMost).toBe(true);
+    expect(view.dutyPct!).toBeGreaterThan(0);
+    const long = measuredDuty(Array(8).fill(1.5 + 2.25 ** 2 / 12), [1.5, 1.5], 7.5);
+    expect(long.atMost).toBe(false);
+    expect(long.pct).toBeCloseTo(30, 0);
+  });
+});
+
+describe("Zoom", () => {
+  it("frames a window around a point and maps sensor points into it", () => {
+    const zoom = zoomAround({ x: 100, y: 50 }, { x: 20, y: 5 }, 480, 360);
+    expect(zoom.width / zoom.height).toBeCloseTo(4 / 3, 1);
+    expect(zoomed(zoom, { x: 100, y: 50 }).x).toBeCloseTo(240, 0);
+    expect(zoomed(zoom, { x: zoom.x, y: zoom.y })).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe("Aim situation", () => {
+  const view = (spot: { x: number; y: number } | null, rejection: AimView["rejection"] = null) =>
+    ({ width: 100, height: 100, scale: 1, tolerancePx: null, spot, candidates: [], faint: null, level: null, edge: null,
+      rejection, inside: !!spot, stable: 0 }) as AimView;
+  it("names several LEDs whichever camera sees them", () => {
+    expect(aimSituation({ views: { C: view({ x: 1, y: 1 }), L: view({ x: 1, y: 1 }, "multiple") } }, ["L"], true)).toBe("several-leds");
+    expect(aimSituation({ views: { C: view(null, "multiple"), L: view({ x: 1, y: 1 }) } }, ["L"], true)).toBe("several-leds");
+  });
+  it("names a steady LED the flicker search cannot see", () => {
+    expect(aimSituation({ views: { C: view(null, "none"), L: view({ x: 1, y: 1 }, "saturated") } }, ["L"], true)).toBe("not-flashing");
+    expect(aimSituation({ views: { C: view(null, "busy"), L: view({ x: 1, y: 1 }) } }, ["L"], true)).toBeNull();
+    expect(aimSituation({ views: { L: view({ x: 1, y: 1 }) } }, ["L"], false)).toBeNull();
   });
 });
 

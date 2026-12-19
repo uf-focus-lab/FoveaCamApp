@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { makeMat } from "@lib/mat";
+import type { Zoom } from "./procedure";
 
 const maxPreviewSide = 480;
 
@@ -18,6 +19,7 @@ export class FrameEvidence {
   private sweepActive = false;
   private hasTrail = false;
   private batchPeak = -1;
+  private window: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null = null;
 
   constructor(private readonly width: number, private readonly height: number, private readonly max: number) {
     this.step = Math.max(1, Math.ceil(Math.max(width, height) / maxPreviewSide));
@@ -38,7 +40,9 @@ export class FrameEvidence {
     this.hasAlignment = true;
   }
 
-  beginSweep() {
+  /** Starts a sweep; with `zoom`, also keeps a sensor-resolution peak of that window. */
+  beginSweep(zoom?: Zoom | null) {
+    this.window = zoom ? { zoom, peak: new Uint16Array(zoom.width * zoom.height), seen: false } : null;
     this.sweepActive = true;
     this.trail.fill(0);
     this.hasTrail = false;
@@ -56,6 +60,7 @@ export class FrameEvidence {
       if (this.sample[i] > this.trail[i]) this.trail[i] = this.sample[i];
     }
     this.hasTrail = true;
+    if (this.window) this.peakWindow(pixels, this.window);
     // Prefer a verified LED spot over ambient highlights when choosing a
     // representative image. The image itself is always one actual exposure.
     const score = spotPeak === undefined ? peak : this.max + spotPeak;
@@ -80,6 +85,27 @@ export class FrameEvidence {
     return makeMat(bytes, [box.height, box.width], 1);
   }
 
+  /** The sweep's window peak, enlarged to the zoom's published size. */
+  windowFrame() {
+    const w = this.window;
+    if (!w?.seen) return undefined;
+    const { zoom, peak } = w;
+    const bytes = new Uint8Array(zoom.outWidth * zoom.outHeight);
+    const sx = zoom.width / zoom.outWidth, sy = zoom.height / zoom.outHeight;
+    for (let v = 0; v < zoom.outHeight; v++) {
+      const fy = Math.max(0, Math.min(zoom.height - 1, (v + 0.5) * sy - 0.5)), y0 = Math.floor(fy), ty = fy - y0;
+      const y1 = Math.min(zoom.height - 1, y0 + 1);
+      for (let u = 0; u < zoom.outWidth; u++) {
+        const fx = Math.max(0, Math.min(zoom.width - 1, (u + 0.5) * sx - 0.5)), x0 = Math.floor(fx), tx = fx - x0;
+        const x1 = Math.min(zoom.width - 1, x0 + 1);
+        const top = peak[y0 * zoom.width + x0] * (1 - tx) + peak[y0 * zoom.width + x1] * tx;
+        const bottom = peak[y1 * zoom.width + x0] * (1 - tx) + peak[y1 * zoom.width + x1] * tx;
+        bytes[v * zoom.outWidth + u] = this.display[Math.min(this.max, Math.round(top * (1 - ty) + bottom * ty))];
+      }
+    }
+    return makeMat(bytes, [zoom.outHeight, zoom.outWidth], 1);
+  }
+
   alignmentFrame() {
     return this.hasAlignment ? this.image(this.alignment) : undefined;
   }
@@ -96,6 +122,17 @@ export class FrameEvidence {
     const bytes = new Uint8Array(pixels.length);
     for (let i = 0; i < bytes.length; i++) bytes[i] = this.display[Math.min(this.max, pixels[i])];
     return makeMat(bytes, [this.rows, this.columns], 1);
+  }
+
+  private peakWindow(pixels: Uint16Array, w: { zoom: Zoom; peak: Uint16Array; seen: boolean }) {
+    const { zoom, peak } = w;
+    const y0 = Math.max(0, zoom.y), y1 = Math.min(this.height, zoom.y + zoom.height);
+    const x0 = Math.max(0, zoom.x), x1 = Math.min(this.width, zoom.x + zoom.width);
+    for (let y = y0; y < y1; y++) {
+      const row = y * this.width, out = (y - zoom.y) * zoom.width - zoom.x;
+      for (let x = x0; x < x1; x++) if (pixels[row + x] > peak[out + x]) peak[out + x] = pixels[row + x];
+    }
+    w.seen = true;
   }
 
   // Every source pixel belongs to one disjoint block. Taking its peak

@@ -7,13 +7,13 @@ import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
-import type { DynamicsResult, Record2 } from "./contract";
+import type { DynamicsResult, Record2, Saved } from "./contract";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
 const props = defineProps<{
   stored: Partial<Record<LiveEye, Record2>> | null;
   result: DynamicsResult | null;
-  saved: { at: number; state: "saved" | "pending"; provisional: boolean } | null;
+  saved: Saved | null;
   saving: boolean;
   error: string;
   /** Verify passed: the records may be saved. */
@@ -35,19 +35,33 @@ const fields = [
 const interval = (b: Bounded, scale = 1) => typeof b === "number" ? { value: b * scale, min: b * scale, max: b * scale }
   : { value: b.value * scale, min: (b.min ?? b.value) * scale, max: (b.max ?? b.value) * scale };
 
+type Column = { kind: string; title: string; record: Record2 | null; was?: Record2 | null };
 const rows = computed(() => LIVE_EYES.flatMap(eye => {
   const records = props.result?.records[eye];
-  const stored = records?.stored ?? props.stored?.[eye] ?? null;
-  const columns = [
-    { kind: "Controller", record: stored },
-    ...(records ? [{ kind: "Measured", record: records.measured }, { kind: "Saved as", record: records.refined }] : []),
+  const before = props.saved?.before?.[eye] ?? null;
+  const readBack = props.saved?.readBack ? props.stored?.[eye] ?? null : null;
+  // After a save the controller column is read back and compared with what it replaced.
+  const columns: Column[] = readBack ? [
+    { kind: "Before", title: "Controller records the save replaced", record: before },
+    ...(records ? [{ kind: "Measured", title: "This run's fit alone", record: records.measured }] : []),
+    { kind: "Controller", title: "Read back from the controller after the save", record: readBack, was: before },
+  ] : [
+    { kind: "Controller", title: "Stored on the controller", record: records?.stored ?? props.stored?.[eye] ?? null },
+    ...(records ? [{ kind: "Measured", title: "This run's fit alone", record: records.measured },
+      { kind: "Saved as", title: "The fit merged with the controller's record: overlapping intervals narrow to their intersection",
+        record: records.refined, was: records.stored }] : []),
   ];
   if (!columns.some(c => c.record)) return [];
-  return [{ eye, provisional: !!records?.provisional, columns: columns.map(({ kind, record }) => ({ kind,
+  return [{ eye, provisional: !!records?.provisional, columns: columns.map(({ kind, title, record, was }) => ({ kind, title,
     axes: LIVE_AXES.map(axis => ({ axis, cells: fields.map(f => {
       if (!record) return null;
-      const i = interval(record[axis][f.key] as Bounded, "scale" in f ? f.scale : 1);
-      return { text: i.value.toFixed(f.digits), title: f.label + " " + i.min.toFixed(f.digits) + " – " + i.max.toFixed(f.digits) + " " + f.unit,
+      const scale = "scale" in f ? f.scale : 1;
+      const i = interval(record[axis][f.key] as Bounded, scale);
+      const old = was ? interval(was[axis][f.key] as Bounded, scale) : null;
+      const range = (b: { min: number; max: number }) => b.min.toFixed(f.digits) + " – " + b.max.toFixed(f.digits);
+      const changed = !!old && (old.value.toFixed(f.digits) !== i.value.toFixed(f.digits) || range(old) !== range(i));
+      return { text: i.value.toFixed(f.digits), changed,
+        title: f.label + " " + range(i) + " " + f.unit + (old && changed ? ` · was ${old.value.toFixed(f.digits)} (${range(old)})` : ""),
         wide: i.max - i.min > 0.2 * Math.abs(i.value) };
     }) })) })) }];
 }));
@@ -80,9 +94,10 @@ const pending = usePendingWrites();
         <template v-for="column in row.columns" :key="column.kind">
           <tr v-for="(a, i) in column.axes" :key="a.axis" :class="{ first: i === 0 }">
             <th v-if="i === 0" :rowspan="2" :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
-            <th v-if="i === 0" :rowspan="2" class="kind">{{ column.kind }}</th>
+            <th v-if="i === 0" :rowspan="2" class="kind" :title="column.title">{{ column.kind }}</th>
             <th class="axis">{{ a.axis.toUpperCase() }}</th>
-            <td v-for="(cell, k) in a.cells" :key="k" :title="cell?.title" :class="{ wide: cell?.wide }">{{ cell?.text ?? '—' }}</td>
+            <td v-for="(cell, k) in a.cells" :key="k" :title="cell?.title" :class="{ wide: cell?.wide, changed: cell?.changed }">
+              {{ cell?.text ?? '—' }}</td>
           </tr>
         </template>
       </tbody>
@@ -109,6 +124,8 @@ tr.first > * { border-top: 1px solid var(--border); }
 .right { color: var(--role-r); }
 .kind { text-align: left; }
 .wide { color: var(--warn); }
+.changed { font-weight: 600; color: var(--text-strong); box-shadow: inset 2px 0 0 var(--accent); }
+.changed.wide { color: var(--warn); }
 .save-row { display: inline-flex; align-items: center; gap: 6px; }
 .save { min-width: 9em; }
 .provisional-mark { color: var(--warn); }

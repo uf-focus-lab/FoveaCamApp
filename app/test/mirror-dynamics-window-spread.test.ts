@@ -19,6 +19,14 @@ describe("windowSpread", () => {
     expect(lit.spread!.sxx).toBeCloseTo(32 / 3);
   });
 
+  it("measures above the window's own background", () => {
+    const frame = raster(trail);
+    for (let i = 0; i < frame.pixels.length; i++) frame.pixels[i] += 690 + (i % 7);
+    const lit = windowSpread(frame, { x0: 20, y0: 16, x1: 44, y1: 32 }, 3);
+    expect(lit.spread!.x).toBeCloseTo(32, 1);
+    expect(lit.spread!.sxx).toBeCloseTo(32 / 3, 0);
+  });
+
   it("refuses a trail that runs past the window", () => {
     expect(windowSpread(raster(trail), { x0: 32, y0: 16, x1: 44, y1: 32 }, 3).invalid).toBe("Light runs past the ring window");
   });

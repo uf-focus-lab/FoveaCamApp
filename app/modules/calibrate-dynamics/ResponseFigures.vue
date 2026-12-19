@@ -5,6 +5,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import type { DynamicsResult } from "./contract";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, response, unwrappedLag, type PlantAxis } from "./plant";
 import ResponsePlot from "./ResponsePlot.vue";
+import ResonanceStrip, { type ResonanceRow } from "./ResonanceStrip.vue";
 import { AXIS_COLOR } from "./step-frame";
 import { LIVE_AXES, type ChannelFit, type LiveEye, type ToneFit } from "./study";
 
@@ -12,16 +13,12 @@ const props = defineProps<{
   eyes: readonly LiveEye[];
   tones: readonly ToneFit[];
   result: DynamicsResult | null;
-  /** Extends the frequency axis to the fitted resonance and draws the fit's bounds. */
+  /** Draws the fitted curves and each axis's resonance interval against the stored value. */
   fit?: boolean;
 }>();
 const filterHz = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
-const measuredEnd = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)) * 1.1);
-const end = computed(() => {
-  if (!props.fit) return measuredEnd.value;
-  const resonance = Math.max(0, ...(props.result?.channels ?? []).map(c => c.resonanceHz.max ?? c.resonanceHz.value));
-  return Math.min(4 * measuredEnd.value, Math.max(measuredEnd.value, 1.15 * resonance));
-});
+const highestHz = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)));
+const end = computed(() => highestHz.value * 1.1);
 const grid = computed(() => Array.from({ length: 81 }, (_, i) => end.value * i / 80));
 
 /** Lag of a curve, continuous from the lowest frequency. */
@@ -34,19 +31,6 @@ function lagCurve(plant: PlantAxis) {
   });
 }
 
-/** Envelope of the model over the corners of the fitted intervals. */
-function band(fit: ChannelFit) {
-  const range = (b: ChannelFit["resonanceHz"]) => [b.min ?? b.value, b.value, b.max ?? b.value];
-  const plants = range(fit.resonanceHz).flatMap(resonanceHz => range(fit.q).flatMap(q =>
-    [fit.delayUs.min ?? fit.delayUs.value, fit.delayUs.max ?? fit.delayUs.value].map(delayUs =>
-      ({ resonanceHz, q, delayUs, filterCornerHz: filterHz }))));
-  const gains = plants.map(p => grid.value.map(f => magnitude(response(p, f))));
-  const lags = plants.map(lagCurve);
-  const envelope = (curves: number[][]) => grid.value.map((x, i) => ({ x,
-    lo: Math.min(...curves.map(c => c[i])), hi: Math.max(...curves.map(c => c[i])) }));
-  return { gain: envelope(gains), lag: envelope(lags) };
-}
-
 const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   const rows = props.tones.filter(t => t.eye === eye && t.axis === axis).sort((a, b) => a.frequencyHz - b.frequencyHz);
   const fit = props.result?.channels.find(c => c.eye === eye && c.axis === axis);
@@ -55,25 +39,27 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   const lag = unwrappedLag(rows);
   const name = eye + " " + axis.toUpperCase();
   const color = AXIS_COLOR[eye][axis];
-  const bounds = props.fit && fit ? band(fit) : null;
-  const mark = props.fit && fit ? { lo: fit.resonanceHz.min ?? fit.resonanceHz.value, value: fit.resonanceHz.value,
-    hi: fit.resonanceHz.max ?? fit.resonanceHz.value } : undefined;
   const lagLine = plant ? lagCurve(plant) : [];
+  const stored = props.result?.records[eye]?.stored?.[axis].resonanceHz;
   return {
     name, color, fit, provisional: !!fit && (fit.provisional || !!props.result?.records[eye]?.provisional),
-    gain: { name, color, mark, band: bounds?.gain,
+    stored: stored === undefined ? null : typeof stored === "number" ? stored : stored.value,
+    gain: { name, color,
       dots: rows.flatMap(t => [
         ...(t.h ? [{ x: t.frequencyHz, y: magnitude(t.h) / scale, title: t.frequencyHz + " Hz · " + t.flashes + " flashes" }] : []),
         ...(t.ringPxV !== null ? [{ x: t.frequencyHz, y: t.ringPxV / scale, title: t.frequencyHz + " Hz · ring" }] : []),
       ]),
       line: plant ? grid.value.map(f => ({ x: f, y: magnitude(response(plant, f)) })) : [] },
-    phase: { name, color, mark, band: bounds?.lag,
+    phase: { name, color,
       dots: rows.flatMap((t, i) => lag[i] === null ? [] : [{ x: t.frequencyHz, y: lag[i]! * 180 / Math.PI }]),
       line: lagLine.map((y, i) => ({ x: grid.value[i], y })) },
   };
 })));
+const resonances = computed<ResonanceRow[]>(() => series.value.map(s => ({ name: s.name, color: s.color, stored: s.stored,
+  provisional: s.provisional, fit: s.fit ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
+    hi: s.fit.resonanceHz.max ?? s.fit.resonanceHz.value } : null })));
 const bound = (b: { value: number; min?: number; max?: number }, digits = 0) => b.value.toFixed(digits);
-const provisionalTitle = computed(() => ["Provisional: an interval reaches the search edge or spans more than a fifth of its value",
+const provisionalTitle = computed(() => ["Provisional: an interval reaches the search edge, spans more than a fifth of its value, or rings and flashes disagree",
   ...(props.result?.issues ?? [])].join("\n"));
 const interval = (b: { value: number; min?: number; max?: number }, digits = 0) =>
   (b.min ?? b.value).toFixed(digits) + " – " + (b.max ?? b.value).toFixed(digits);
@@ -85,6 +71,10 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
     <ResponsePlot title="Gain against drive frequency (Hz)" :end="end" :series="series.map(s => s.gain)" />
     <header><strong title="Phase lag (°)">∠</strong></header>
     <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" :series="series.map(s => s.phase)" />
+    <template v-if="fit">
+      <header><strong title="Resonance interval per axis · ◇ stored · dashed line: highest measured frequency">f₀</strong></header>
+      <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
+    </template>
     <table>
       <thead><tr><th /><th title="Resonance (Hz)">f₀</th><th title="Quality factor">Q</th><th title="Delay (µs)">τ</th><th /></tr></thead>
       <tbody>
