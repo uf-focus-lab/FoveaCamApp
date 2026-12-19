@@ -233,13 +233,20 @@ export function measureTones(blocks: Block[], flashes: FlashObservation[], rings
         return [{ spot: r.spot!, u, v: rate / w }];
       }) : [];
       const tone = flashTone(timed);
-      const variances = (rest: boolean) => rings
-        .filter(r => r.eye === eye && r.block === index && r.spread && !r.invalid && !!r.rest === rest)
-        .map(r => r.spread!.sxx + r.spread!.syy).sort((a, b) => a - b);
-      const ringVar = variances(false), dotVar = variances(true);
-      // A sinusoid's variance is half its squared amplitude, over the still dot's.
-      const ringPxV = ringVar.length && dotVar.length
-        ? Math.sqrt(2 * Math.max(0, median(ringVar) - median(dotVar))) / settings.amplitudeV : null;
+      const spreads = (rest: boolean) => rings
+        .filter(r => r.eye === eye && r.block === index && r.spread && !r.invalid && !!r.rest === rest).map(r => r.spread!);
+      const still = spreads(true);
+      const stillAlong = (u: { x: number; y: number }) =>
+        median(still.map(c => c.sxx * u.x * u.x + 2 * c.sxy * u.x * u.y + c.syy * u.y * u.y).sort((a, b) => a - b));
+      // Along the trail a sinusoid's variance is half its squared amplitude,
+      // over the still dot's; across it the moving dot is no wider.
+      const amplitudes = still.length ? spreads(false).map(c => {
+        const angle = Math.atan2(2 * c.sxy, c.sxx - c.syy) / 2;
+        const u = { x: Math.cos(angle), y: Math.sin(angle) };
+        const along = c.sxx * u.x * u.x + 2 * c.sxy * u.x * u.y + c.syy * u.y * u.y;
+        return Math.sqrt(2 * Math.max(0, along - stillAlong(u)));
+      }).sort((a, b) => a - b) : [];
+      const ringPxV = amplitudes.length ? median(amplitudes) / settings.amplitudeV : null;
       tones.push({ eye, axis: block.axis, frequencyHz: block.frequencyHz, ringPxV, flashes: timed.length,
         rmsPx: tone?.rms ?? null, image: tone && { a: tone.a, b: tone.b } });
     }
