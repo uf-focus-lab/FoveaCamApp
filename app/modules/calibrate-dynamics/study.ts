@@ -96,11 +96,14 @@ export function ringPeriods(frequencyHz: number, maxPulseUs: number) {
   return Math.floor(Math.min(maxPulseUs, RING_EXPOSURE_US) / periodUs);
 }
 
-export type VisitRole = { eye: LiveEye; kind: "flash" | "ring"; block: number };
+const median = (sorted: number[]) => sorted[Math.floor(sorted.length / 2)];
+
+export type VisitRole = { eye: LiveEye; kind: "flash" | "ring" | "rest"; block: number };
 
 /** A drive sinusoid along one axis about each eye's aim, in identity
  *  calibration: angles are volts. Flash visits step the drive phase so timed
- *  flashes cover the period; a ring visit exposes whole periods. */
+ *  flashes cover the period; a ring visit exposes whole periods, and a rest
+ *  visit holds the aim as long, for the still dot's own spread. */
 export function blockVisits(
   block: Block, index: number, settings: LiveSettings, center: Record<LiveEye, { x: number; y: number }>,
   cameras: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>, originNs: bigint, ring: boolean,
@@ -119,6 +122,8 @@ export function blockVisits(
       if (!periods) continue;
       visits.push({ id, eye, target, shape, settleUs, dwellUs: periods * periodUs, cameras: [eye], phaseAnchorNs: originNs });
       roles.set(id++, { eye, kind: "ring", block: index });
+      visits.push({ id, eye, target, settleUs, dwellUs: periods * periodUs, cameras: [eye] });
+      roles.set(id++, { eye, kind: "rest", block: index });
       continue;
     }
     for (let k = 0; k < PHASES; k++) {
@@ -148,6 +153,8 @@ export type RingObservation = {
   /** Covariance of lit pixels, px². */
   spread: { sxx: number; syy: number; sxy: number } | null;
   invalid?: string;
+  /** Held at the aim for as long: the still dot. */
+  rest?: boolean;
 };
 
 function bezier(s: Segment, t: number) {
@@ -226,10 +233,13 @@ export function measureTones(blocks: Block[], flashes: FlashObservation[], rings
         return [{ spot: r.spot!, u, v: rate / w }];
       }) : [];
       const tone = flashTone(timed);
-      const ringRows = rings.filter(r => r.eye === eye && r.block === index && r.spread && !r.invalid);
-      const ringPx = ringRows.map(r => Math.sqrt(2 * (r.spread!.sxx + r.spread!.syy)));
-      ringPx.sort((a, b) => a - b);
-      const ringPxV = ringPx.length ? ringPx[Math.floor(ringPx.length / 2)] / settings.amplitudeV : null;
+      const variances = (rest: boolean) => rings
+        .filter(r => r.eye === eye && r.block === index && r.spread && !r.invalid && !!r.rest === rest)
+        .map(r => r.spread!.sxx + r.spread!.syy).sort((a, b) => a - b);
+      const ringVar = variances(false), dotVar = variances(true);
+      // A sinusoid's variance is half its squared amplitude, over the still dot's.
+      const ringPxV = ringVar.length && dotVar.length
+        ? Math.sqrt(2 * Math.max(0, median(ringVar) - median(dotVar))) / settings.amplitudeV : null;
       tones.push({ eye, axis: block.axis, frequencyHz: block.frequencyHz, ringPxV, flashes: timed.length,
         rmsPx: tone?.rms ?? null, image: tone && { a: tone.a, b: tone.b } });
     }

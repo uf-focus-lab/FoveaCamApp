@@ -121,8 +121,9 @@ describe("mirror plant", () => {
       shape: { kind: "ring", periodUs: 25_000, ampRad: 0.5, ratio: 0, axisRad: Math.PI / 2 } });
     expect(new Set(flash.visits.map(v => v.phaseAnchorNs)).size).toBe(16 / 2);
     const ring = blockVisits({ axis: "x", frequencyHz: 40 }, 3, settings, center, cameras, 1_000_000_000n, true);
-    expect(ring.visits.map(v => [v.eye, v.dwellUs])).toEqual([["L", 50_000], ["R", 25_000]]);
-    expect([...ring.roles.values()].every(r => r.kind === "ring")).toBe(true);
+    expect(ring.visits.map(v => [v.eye, v.dwellUs, !!v.shape])).toEqual(
+      [["L", 50_000, true], ["L", 50_000, false], ["R", 25_000, true], ["R", 25_000, false]]);
+    expect([...ring.roles.values()].map(r => r.kind)).toEqual(["ring", "rest", "ring", "rest"]);
   });
 });
 

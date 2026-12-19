@@ -660,8 +660,8 @@ class Procedure {
       if (!runEyes.length) continue;
       this.flashes = this.flashes.filter(f => f.block !== index || !runEyes.includes(f.eye));
       this.rings = this.rings.filter(r => r.block !== index || !runEyes.includes(r.eye));
-      const counts = Object.fromEntries(runEyes.map(eye => [eye, { flashes: 0, rings: 0, edge: 0, saturated: 0 }])) as
-        Record<LiveEye, { flashes: number; rings: number; edge: number; saturated: number }>;
+      const counts = Object.fromEntries(runEyes.map(eye => [eye, { flashes: 0, rings: 0, rests: 0, edge: 0, saturated: 0 }])) as
+        Record<LiveEye, { flashes: number; rings: number; rests: number; edge: number; saturated: number }>;
       for (const eye of runEyes) {
         Object.assign(cellOf(eye, index), { state: "running", reason: null, flashes: 0, rings: 0 });
         this.evidence[eye].beginSweep();
@@ -674,9 +674,9 @@ class Procedure {
         const waiting = runEyes.filter(eye => !short.has(eye) && plan.visits.some(v => v.eye === eye));
         if (!waiting.length) continue;
         const goal = kind === "flash" ? FLASHES_PER_BLOCK : RINGS_PER_BLOCK;
-        const tally = (eye: LiveEye) => kind === "flash" ? counts[eye].flashes : counts[eye].rings;
+        const tally = (eye: LiveEye) => kind === "flash" ? counts[eye].flashes : counts[eye].rests ? counts[eye].rings : 0;
         const complete = await rig.expose(plan, ({ exposureId, role, side: exposure, analysis, raster }) => {
-          if (role.kind !== kind || !counts[role.eye]) return;
+          if ((role.kind === "rest" ? "ring" : role.kind) !== kind || !counts[role.eye]) return;
           const c = counts[role.eye];
           const spot = analysis.spots.length === 1 ? analysis.spots[0] : undefined;
           if (kind === "flash") {
@@ -690,8 +690,9 @@ class Procedure {
           } else {
             const periods = Math.round((exposure.fallUs - exposure.riseUs) * block.frequencyHz / 1e6);
             const lit = this.ringSpread(role.eye, raster(), analysis);
-            this.rings.push({ eye: role.eye, block: index, exposureId, periods, spread: lit.spread ?? null, invalid: lit.invalid });
-            if (lit.spread) c.rings++;
+            const rest = role.kind === "rest";
+            this.rings.push({ eye: role.eye, block: index, exposureId, periods, spread: lit.spread ?? null, invalid: lit.invalid, rest });
+            if (lit.spread) c[rest ? "rests" : "rings"]++;
           }
           Object.assign(cellOf(role.eye, index), { flashes: c.flashes, rings: c.rings });
         }, () => waiting.every(eye => tally(eye) >= goal), signal, BLOCK_LIMIT_MS,
