@@ -138,7 +138,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
     let busy = false;
     let result: DynamicsResult | null = null;
     const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
-      "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved"]);
+      "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels"]);
 
     const mark = (id: StepId, state: typeof steps[StepId]) => {
       steps = { ...steps, [id]: state };
