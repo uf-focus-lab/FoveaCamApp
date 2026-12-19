@@ -873,10 +873,9 @@ class Procedure {
       this.publishCells();
       const scoped = { ...settings, eye: runEyes.length === 2 ? "both" as const : runEyes[0] };
       const short = new Set<LiveEye>();
-      const reject = (eye: LiveEye) => {
+      const reject = (eye: LiveEye, reason = cellReason(counts[eye], { flashes: FLASHES_PER_BLOCK, rings: RINGS_PER_BLOCK })) => {
         short.add(eye);
-        Object.assign(cellOf(eye, index), { state: "rejected",
-          reason: cellReason(counts[eye], { flashes: FLASHES_PER_BLOCK, rings: RINGS_PER_BLOCK }) });
+        Object.assign(cellOf(eye, index), { state: "rejected", reason });
       };
       // Flashes and the still dot: one pulse each, at the gain Aim chose.
       await this.useFlashGain(runEyes);
@@ -921,8 +920,7 @@ class Procedure {
           live => live.every(eye => counts[eye].rings >= RINGS_PER_BLOCK), BLOCK_LIMIT_MS, 1e6 / block.frequencyHz, true,
           `${block.axis} ${block.frequencyHz} Hz`);
         if (!complete) for (const eye of ringEyes) if (counts[eye].rings < RINGS_PER_BLOCK) {
-          if (clipped.has(eye)) counts[eye].saturated += counts[eye].flashes + 1;
-          reject(eye);
+          reject(eye, clipped.has(eye) ? "saturated" : undefined);
         }
         this.publishCells();
       }
