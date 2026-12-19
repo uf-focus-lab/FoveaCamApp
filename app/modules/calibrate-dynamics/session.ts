@@ -736,6 +736,7 @@ class Procedure {
    *  the lit scene elsewhere in a long exposure is not the trail. */
   private ringSpread(eye: LiveEye, raster: DynamicsRaster | null, analysis: FrameAnalysis): SpreadResult {
     const trail = this.trail[eye];
+    if (trail && !raster) return { invalid: "Frame overwritten before it was read" };
     if (!trail || !raster) return analysis.spread ? { spread: analysis.spread } : { invalid: analysis.spreadInvalid ?? "No ring exposure" };
     const a = this.settings.amplitudeV, k = trail.pxPerV;
     const reach = { x: a * (Math.abs(k.x.x) + Math.abs(k.y.x)), y: a * (Math.abs(k.x.y) + Math.abs(k.y.y)) };
