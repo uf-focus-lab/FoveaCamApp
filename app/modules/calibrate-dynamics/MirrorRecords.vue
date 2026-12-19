@@ -149,7 +149,7 @@ const pending = usePendingWrites();
                 <template v-if="a.verdict.verdict === 'conflicts' && !saved">
                   <UiButton variant="quiet" :pressed="a.verdict.choice === 'keep'" title="Keep the stored axis"
                     @click="choose(row.eye, a.axis, 'keep')">Keep</UiButton>
-                  <ConfirmPopover icon="arrow-swap" :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`"
+                  <ConfirmPopover icon="reverse" :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`"
                     @confirm="choose(row.eye, a.axis, 'replace')" />
                   <span :class="['choice', { hidden: a.verdict.choice !== 'replace' }]">replace</span>
                 </template>
@@ -160,7 +160,7 @@ const pending = usePendingWrites();
       </tbody>
     </table>
     <span class="save-row" :class="{ hidden: !hasRecords }">
-      <UiButton class="save" :variant="canSave ? 'primary' : 'default'" icon="export" :pending="saving" :disabled="!canSave"
+      <UiButton class="save" :variant="canSave ? 'primary' : 'default'" icon="file-export" :pending="saving" :disabled="!canSave"
         :title="saveTitle" @click="save(false)">{{ saved && !saved.provisional ? 'Saved' : 'Save records' }}</UiButton>
       <ConfirmPopover icon="warning" action="Overwrite controller records without Verify?" :disabled="!canOverride"
         :disabled-reason="overrideReason" @confirm="save(true)" />
