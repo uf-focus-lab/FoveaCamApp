@@ -332,6 +332,52 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 60_000);
 
+  it("Response study: the resonance ladder recovers the plant's f₀ within 0.2 % and Q within 5 %, and Fit takes them", async () => {
+    const h = harness({ study: "response" });
+    try {
+      for (const step of ["aim", "pattern", "axes", "scan"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      const plant = { x: { f0: 320, q: 29 }, y: { f0: 318, q: 28 } };
+      for (const axis of ["x", "y"] as const) {
+        const ladder = h.state.resonance.find(l => l.eye === "L" && l.axis === axis)!;
+        expect(ladder.issue).toBeNull();
+        expect(ladder.tones.filter(t => t.state === "ok").length).toBeGreaterThanOrEqual(20);
+        expect(Math.abs(ladder.fit!.resonanceHz.value / plant[axis].f0 - 1)).toBeLessThan(0.002);
+        expect(Math.abs(ladder.fit!.q.value / plant[axis].q - 1)).toBeLessThan(0.05);
+        expect(ladder.fit!.resonanceHz.min).toBeLessThanOrEqual(plant[axis].f0);
+        expect(ladder.fit!.resonanceHz.max).toBeGreaterThanOrEqual(plant[axis].f0);
+      }
+      expect(h.frames).toContain("resLx1");
+      await h.until("fit", "passed");
+      const channel = h.state.result!.channels.find(c => c.eye === "L" && c.axis === "x")!;
+      expect(Math.abs(channel.resonanceHz.value / 320 - 1)).toBeLessThan(0.002);
+      expect(channel.delayUs.max! - channel.delayUs.min!).toBeGreaterThanOrEqual(30);
+    } finally {
+      await h.dispose();
+    }
+  }, 120_000);
+
+  it("marks ladder tones the planner refuses, after one retry at 0.8 of the amplitude", async () => {
+    const h = harness({ study: "response" }, { accelCapVPerMs2: 4.5 });
+    try {
+      for (const step of ["aim", "pattern", "axes"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      await vi.waitFor(() => expect(h.state.resonance.find(l => l.axis === "y")?.tones.length).toBeGreaterThan(0), { timeout: 90_000 });
+      const tones = h.state.resonance.find(l => l.eye === "L" && l.axis === "x")!.tones;
+      // 0.9 × 6.4 V/ms² and its 0.8 retry both pass a 4.5 cap only where the 2 V cap binds.
+      const refused = tones.filter(t => t.state === "refused");
+      expect(refused.length).toBeGreaterThan(0);
+      for (const t of refused) expect(t.amplitudePx).toBeNull();
+      expect(tones.filter(t => t.state === "ok").every(t => t.ampV * (2 * Math.PI * t.hz / 1e3) ** 2 <= 4.5)).toBe(true);
+    } finally {
+      await h.dispose();
+    }
+  }, 120_000);
+
   it("fails Pattern when the swing goes unread, the pitch readout saying why", async () => {
     const h = harness({}, { swingLoss: true });
     try {

@@ -10,7 +10,7 @@ import { saveToController, storedCalibrationFor } from "@orchestrator/controller
 import { report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
 import { aimMirrors, type Outside } from "./aim";
-import { bandSpread, SATURATED, spreadOfSums, windowSpread, type MomentSums, type SpreadResult, type Spot } from "./analysis";
+import { bandSpread, SATURATED, spreadOfSums, windowSpread, type Axis, type MomentSums, type SpreadResult, type Spot } from "./analysis";
 import { fitPulseClock } from "./clock";
 import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, type Record2, type RingLevel } from "./contract";
 import { FrameEvidence } from "./frame-evidence";
@@ -29,8 +29,10 @@ import {
 import { assertCompensatedWithin, commandMarginV, type Exposure, type ExposureSide, type Plan, type EyeTiming, type FrameAnalysis, type Rig } from "./rig";
 import type { DynamicsRaster } from "./types";
 import { openSimRig } from "./sim-rig";
+import { aliased, coarsePeak, fineTones, fitLadder, fitStreak, LADDER, LADDER_MAX_V, LADDER_MIN_PX, ladderAmplitudeV, ladderShape,
+  pulseStep, type LadderAxis, type LadderTone } from "./resonance";
 import {
-  blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_EYES, onePulseUs, RING_EXPOSURE_US, RING_RESOLVE_RATIO, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
+  blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_AXES, LIVE_EYES, onePulseUs, RING_EXPOSURE_US, RING_RESOLVE_RATIO, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
   DEFAULT_LIVE_SETTINGS, studyBlocks, validateLiveSettings, type Block, type ChannelFit, type FlashObservation, type LiveEye, type LiveSettings,
   type Arc, type RingObservation, type RingTiming, type VoltagePair,
 } from "./study";
@@ -80,6 +82,10 @@ type SwingWindow = { center: Pt; box: { x0: number; y0: number; x1: number; y1: 
  *  the sweep: wide enough for the lens's halo, the same for the still dot
  *  and the swing so the halo cancels. */
 const HALO_ALONG_PX = 60, HALO_ACROSS_PX = 40;
+/** A ladder still dot brighter than this share of full scale is levelled down; dimmer than `LADDER_DIM`, up. */
+const LADDER_CLIP = 0.9, LADDER_DIM = 0.15;
+/** A tone with less room than this under the aim limit is not flown, V. */
+const LADDER_MIN_V = 0.05;
 const along = (c: Lit, e: Pt) => c.sxx * e.x * e.x + 2 * c.sxy * e.x * e.y + c.syy * e.y * e.y;
 /** Fraction of a ring exposure's pulses that stack on its brightest point,
  *  for the first ring gain; levelling corrects it. */
@@ -177,7 +183,8 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
     let busy = false;
     let result: DynamicsResult | null = null;
     const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
-      "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels"]);
+      "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
+      "resonanceThumbs"]);
 
     const mark = (id: StepId, state: typeof steps[StepId]) => {
       steps = { ...steps, [id]: state };
@@ -408,6 +415,10 @@ class Procedure {
   /** The arc length that last left a ring unclipped at the least gain, µs. */
   private ringArcUs: Record<LiveEye, number | null> = { L: null, R: null };
   private ringLevels: RingLevel[] = [];
+  /** The resonance ladder per eye and axis, Response study only. */
+  private ladder: LadderAxis[] = [];
+  /** The tone each published streak thumbnail shows, per eye and axis. */
+  private ladderThumbs: Record<string, (number | null)[]> = {};
 
   constructor(private readonly rig: Rig, private readonly settings: LiveSettings, private readonly eyes: readonly LiveEye[],
               private readonly evidence: Record<View, FrameEvidence>, private readonly signal: AbortSignal,
@@ -1234,14 +1245,193 @@ class Procedure {
       this.publishCells();
       s.telemetry({ tones });
     }
+    if (!only && settings.study === "response") await this.resonanceLadder();
     return this.cells.every(cell => cell.state === "good");
+  }
+
+  /** The resonance ladder of each measured eye, one axis after the other:
+   *  a single-axis sinusoid about the aim, uncompensated, at 0.9 of the
+   *  planner's acceleration cap, from 200 Hz up in 10 Hz steps, then in
+   *  2 Hz steps ±15 Hz about each eye's coarse peak. Each tone is read from
+   *  the streak its exposure's LED pulses leave, against a still dot of the
+   *  same length and gain. */
+  private async resonanceLadder() {
+    const { rig, eyes, signal, s } = this;
+    rig.useMirror(null);
+    this.ladder = eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis, tones: [], fit: null, issue: null, gainDb: null, pulses: null })));
+    const entry = (eye: LiveEye, axis: Axis) => this.ladder.find(l => l.eye === eye && l.axis === axis)!;
+    const publish = () => s.telemetry({ resonance: this.ladder.map(l => ({ ...l, tones: [...l.tones] })) });
+    publish();
+    const clockHz = this.hz;
+    for (const axis of LIVE_AXES) {
+      const live = eyes.filter(eye => {
+        const trail = this.trail[eye];
+        if (trail) return true;
+        entry(eye, axis).issue = "No image scale from Axes";
+        return false;
+      });
+      if (!live.length) continue;
+      const geometry = Object.fromEntries(live.map(eye => {
+        const k = this.trail[eye]!.pxPerV[axis], norm = Math.hypot(k.x, k.y);
+        const { width, height } = rig.size[eye];
+        // Room for the largest streak a Q 50 mirror through the filter can draw, plus the dot's halo.
+        const peakPx = norm * LADDER_MAX_V * ladderShape(330, 330, 50);
+        const reachPx = Math.round(Math.min(0.45 * Math.min(width, height), Math.max(24, peakPx + HALO_ACROSS_PX)));
+        return [eye, { e: { x: k.x / norm, y: k.y / norm }, reachPx, center: this.trail[eye]!.rest }];
+      })) as Record<LiveEye, { e: Pt; reachPx: number; center: Pt }>;
+      const profileOf = (eye: LiveEye, raster: DynamicsRaster, analysis: FrameAnalysis) => {
+        const g = geometry[eye];
+        return swingProfile(raster, g.center, g.e, g.reachPx, HALO_ACROSS_PX / 2, analysis.noise.median);
+      };
+      const peakOf = (eye: LiveEye, raster: DynamicsRaster) => {
+        const g = geometry[eye], r = g.reachPx;
+        let peak = 0;
+        for (let y = Math.max(0, Math.floor(g.center.y - r)); y <= Math.min(raster.height - 1, g.center.y + r); y++)
+          for (let x = Math.max(0, Math.floor(g.center.x - r)); x <= Math.min(raster.width - 1, g.center.x + r); x++)
+            peak = Math.max(peak, raster.pixels[y * raster.width + x]);
+        return peak / raster.max;
+      };
+      // The still dot, levelled: the exposure's stacked pulses stay below full scale.
+      const flash = this.flashGain ?? rig.gainDb;
+      const level = Object.fromEntries(live.map(eye => [eye, {
+        pulses: LADDER.pulses as number,
+        gainDb: Math.max(rig.gainRange[eye].min, flash[eye] - 20 * Math.log10(LADDER.pulses)) }])) as
+        Record<LiveEye, { pulses: number; gainDb: number }>;
+      const dwellOf = (eye: LiveEye) => Math.round(level[eye].pulses * 1e6 / clockHz);
+      const still: Partial<Record<LiveEye, Float64Array>> = {};
+      for (let round = 0; round < 6 && live.some(eye => !still[eye]); round++) {
+        const pending = live.filter(eye => !still[eye] && !entry(eye, axis).issue);
+        if (!pending.length) break;
+        for (const eye of pending) if (rig.gainDb[eye] !== level[eye].gainDb) await rig.setGain(eye, level[eye].gainDb);
+        const plan: Plan<{ eye: LiveEye }> = { visits: [], roles: new Map() };
+        for (const [i, eye] of pending.entries()) {
+          plan.visits.push({ id: i, eye, cameras: [eye], settleUs: this.settledTiming[eye].readoutUs, dwellUs: dwellOf(eye),
+            target: { volts: this.center[eye] } });
+          plan.roles.set(i, { eye });
+        }
+        const frames = Object.fromEntries(pending.map(eye => [eye, [] as { profile: Float64Array; peak: number }[]])) as
+          Record<LiveEye, { profile: Float64Array; peak: number }[]>;
+        await rig.expose(plan, ({ role: { eye }, raster, analysis }) => {
+          const frame = raster();
+          if (frame) frames[eye].push({ profile: profileOf(eye, frame, analysis), peak: peakOf(eye, frame) });
+        }, () => pending.every(eye => frames[eye].length >= LADDER.framesPerTone), signal, STEP_LIMIT_MS);
+        for (const eye of pending) {
+          const got = frames[eye], l = level[eye];
+          if (!got.length) { entry(eye, axis).issue = "No still-dot exposure arrived"; continue; }
+          const peak = Math.max(...got.map(f => f.peak));
+          if (peak >= LADDER_CLIP) {
+            if (l.gainDb > rig.gainRange[eye].min + 0.1) l.gainDb = Math.max(rig.gainRange[eye].min, l.gainDb - 6);
+            else if (l.pulses > LADDER.minPulses) l.pulses = Math.max(LADDER.minPulses, Math.floor(l.pulses / 2));
+            else entry(eye, axis).issue = `LED too bright for the ladder: ${LADDER.minPulses} pulses clip at the least gain`;
+            continue;
+          }
+          if (peak < LADDER_DIM && l.gainDb < flash[eye] - 0.1) { l.gainDb = Math.min(flash[eye], l.gainDb + 6); continue; }
+          const sum = new Float64Array(got[0].profile.length);
+          for (const f of got) f.profile.forEach((v, i) => { sum[i] += v; });
+          let total = 0;
+          for (const v of sum) total += v;
+          still[eye] = sum.map(v => v / total / l.pulses);
+          Object.assign(entry(eye, axis), { gainDb: l.gainDb, pulses: l.pulses });
+        }
+      }
+      for (const eye of live) if (!still[eye] && !entry(eye, axis).issue) entry(eye, axis).issue = "Still dot did not level";
+      const ready = live.filter(eye => still[eye]);
+      publish();
+      const flyTone = async (hzOf: Partial<Record<LiveEye, number>>, fine: boolean) => {
+        const flying = ready.filter(eye => hzOf[eye] !== undefined);
+        const tones = Object.fromEntries(flying.map(eye => {
+          const hz = hzOf[eye]!, ampV = ladderAmplitudeV(hz, this.center[eye][axis], rig.envelopeV);
+          const tone: LadderTone = { hz, ampV, amplitudePx: null, sdPx: null, frames: 0, fine,
+            state: aliased(hz, clockHz) ? "aliased" : ampV < LADDER_MIN_V ? "refused" : "ok" };
+          entry(eye, axis).tones.push(tone);
+          return [eye, tone];
+        })) as Record<LiveEye, LadderTone>;
+        const run = flying.filter(eye => tones[eye].state === "ok");
+        for (let attempt = 0; attempt < 2 && run.length; attempt++) {
+          const reads = Object.fromEntries(run.map(eye => [eye, [] as number[]])) as Record<LiveEye, number[]>;
+          const thumbs: Partial<Record<LiveEye, DynamicsRaster>> = {};
+          const plan: Plan<{ eye: LiveEye }> = { visits: [], roles: new Map() };
+          const originNs = rig.nowNs();
+          let id = 0;
+          for (const eye of run) {
+            const tone = tones[eye], periodUs = Math.round(1e6 / tone.hz);
+            const shape = { kind: "ring" as const, periodUs, ampRad: tone.ampV, ratio: 0, axisRad: axis === "x" ? 0 : Math.PI / 2 };
+            for (let k = 0; k < LADDER.framesPerTone + 1; k++) {
+              plan.visits.push({ id, eye, cameras: [eye], target: { volts: this.center[eye] }, shape, phaseAnchorNs: originNs,
+                settleUs: k === 0 ? LADDER.settleUs : this.settledTiming[eye].readoutUs, dwellUs: dwellOf(eye) });
+              plan.roles.set(id++, { eye });
+            }
+          }
+          for (const eye of run) if (rig.gainDb[eye] !== level[eye].gainDb) await rig.setGain(eye, level[eye].gainDb);
+          try {
+            await rig.expose(plan, ({ role: { eye }, raster, analysis }) => {
+              const frame = raster();
+              if (!frame || !reads[eye]) return;
+              const t = tones[eye], g = geometry[eye];
+              const read = fitStreak(profileOf(eye, frame, analysis), still[eye]!, level[eye].pulses, pulseStep(t.hz, clockHz), g.reachPx - 3);
+              reads[eye].push(read.amplitudePx);
+              thumbs[eye] = { ...frame, pixels: frame.pixels.slice() };
+            }, () => run.every(eye => reads[eye].length >= LADDER.framesPerTone), signal, STEP_LIMIT_MS);
+          } catch (error) {
+            if (!(error as { refused?: boolean }).refused) throw error;
+            // The planner refused the list: once more at 0.8 of the amplitude, then the tone stays refused.
+            for (const eye of run) {
+              if (attempt === 0) tones[eye].ampV *= 0.8; else tones[eye].state = "refused";
+            }
+            if (attempt === 0) continue;
+            break;
+          }
+          for (const eye of run) {
+            const values = [...reads[eye]].sort((a, b) => a - b), t = tones[eye];
+            t.frames = values.length;
+            if (!values.length) { t.state = "lost"; continue; }
+            const median = values[values.length >> 1];
+            const mad = values.map(v => Math.abs(v - median)).sort((a, b) => a - b)[values.length >> 1];
+            t.amplitudePx = median;
+            t.sdPx = 1.4826 * mad / Math.sqrt(values.length);
+            if (median < LADDER_MIN_PX) t.state = "faint";
+            if (thumbs[eye]) this.ladderThumb(eye, axis, thumbs[eye]!, geometry[eye], t);
+          }
+          break;
+        }
+        publish();
+      };
+      for (const hz of LADDER.coarseHz) await flyTone(Object.fromEntries(ready.map(eye => [eye, hz])), false);
+      const peaks = Object.fromEntries(ready.map(eye => [eye, coarsePeak(entry(eye, axis).tones)])) as Record<LiveEye, number | null>;
+      const fine = Object.fromEntries(ready.map(eye => [eye, peaks[eye] === null ? [] : fineTones(peaks[eye]!)])) as Record<LiveEye, number[]>;
+      const steps = Math.max(0, ...ready.map(eye => fine[eye].length));
+      for (let i = 0; i < steps; i++)
+        await flyTone(Object.fromEntries(ready.flatMap(eye => fine[eye][i] === undefined ? [] : [[eye, fine[eye][i]]])), true);
+      for (const eye of ready) {
+        const l = entry(eye, axis);
+        try { l.fit = fitLadder(l.tones); }
+        catch (error) { l.issue = (error as Error).message; }
+      }
+      publish();
+    }
+    await this.useFlashGain(eyes);
+  }
+
+  /** Three streaks per eye and axis: the lowest tone, the coarse peak and the highest. */
+  private ladderThumb(eye: LiveEye, axis: Axis, raster: DynamicsRaster, g: { reachPx: number; center: Pt }, tone: LadderTone) {
+    const tones = this.ladder.find(l => l.eye === eye && l.axis === axis)!.tones.filter(t => !t.fine);
+    const slot = tone.fine ? null : tone === tones[0] ? 0 : tone.hz === LADDER.coarseHz[LADDER.coarseHz.length - 1] ? 2
+      : tone.amplitudePx! / tone.ampV >= Math.max(...tones.filter(t => t.amplitudePx !== null).map(t => t.amplitudePx! / t.ampV)) ? 1 : null;
+    if (slot === null) return;
+    const side = Math.min(2 * g.reachPx + 1, raster.width, raster.height);
+    const box = { x: Math.max(0, Math.min(raster.width - side, Math.round(g.center.x - side / 2))),
+      y: Math.max(0, Math.min(raster.height - side, Math.round(g.center.y - side / 2))), width: side, height: side };
+    this.s.frame(`res${eye}${axis}${slot}`, this.evidence[eye].crop(raster.pixels, box), { tCapture: Date.now() });
+    const thumbs = this.ladderThumbs[`${eye}${axis}`] ??= [null, null, null];
+    thumbs[slot] = tone.hz;
+    this.s.telemetry({ resonanceThumbs: { ...this.ladderThumbs } });
   }
 
   private fit() {
     const { rig, eyes, blocks, s } = this;
     const settings = this.scanSettings;
     const { tones, issues: toneIssues } = measureTones(blocks, this.flashes, this.rings, settings, rig.dPerVolt);
-    const { channels, issues: fitIssues } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING);
+    const { channels, issues: fitIssues } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING, this.ladder);
     const profileHz: [number, number] = [BASELINE_FILTER_HZ, rig.stored.L?.filter.profileHz[1] ?? 0];
     const records: Partial<Record<LiveEye, EyeRecords>> = {};
     const issues = [...toneIssues, ...fitIssues];

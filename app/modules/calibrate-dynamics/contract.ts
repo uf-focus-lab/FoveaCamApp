@@ -6,6 +6,7 @@ import {
   type VerifyPicture,
 } from "./procedure";
 import type { AxisChoices, RecordComparison } from "./records";
+import type { LadderAxis } from "./resonance";
 import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
 
 /** An interface as the plain object type telemetry carries. */
@@ -88,9 +89,14 @@ export const calibrateDynamics = defineContract({
     command: null as { peakV: Record<LiveEye, number>; limitV: number; over: boolean } | null,
     /** Each ring levelling round: the gain and exposure it flew, its brightest ring and most full-scale pixels in a measured one. */
     ringLevels: [] as RingLevel[],
+    /** The resonance ladder per eye and axis (Response study). */
+    resonance: [] as LadderAxis[],
+    /** The tone each streak thumbnail `res<eye><axis><slot>` shows: lowest, coarse peak, highest. */
+    resonanceThumbs: {} as Record<string, (number | null)[]>,
   },
   frames: ["aimL", "aimR", "aimC", "patternL", "patternR", "axesL", "axesR", "verifyL", "verifyR",
-    ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat()] as const,
+    ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat(),
+    ...(["L", "R"] as const).flatMap(eye => (["x", "y"] as const).flatMap(axis => [0, 1, 2].map(slot => `res${eye}${axis}${slot}` as const)))] as const,
   commands: {
     /** Leases the rig and starts Aim. */
     prepare: cmd<LiveSettings>(),

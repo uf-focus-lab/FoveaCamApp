@@ -18,6 +18,7 @@ import PatternPicture from "./PatternPicture.vue";
 import AxesPicture from "./AxesPicture.vue";
 import ScanGrid from "./ScanGrid.vue";
 import ResponseFigures from "./ResponseFigures.vue";
+import ResonanceLadder from "./ResonanceLadder.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
@@ -92,7 +93,7 @@ const chips = computed(() => {
   const v = shown.value;
   return [
     { text: eyeChoices.find(c => c.id === (v.eye ?? "both"))!.label, title: "Foveas measured" },
-    { text: (v.study ?? "response") === "quick" ? "Quick" : "Response", title: (v.study ?? "response") === "quick" ? "10, 40 and 80 Hz" : "10–160 Hz in nine steps" },
+    { text: (v.study ?? "response") === "quick" ? "Quick" : "Response", title: (v.study ?? "response") === "quick" ? "10, 40 and 80 Hz" : "10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz" },
     ...settingsFields.map(f => ({ text: (f.key === "aimLimitV" ? "≤" : "") + (v[f.key] ?? DEFAULT_LIVE_SETTINGS[f.key])!.toFixed(f.digits) + " " + f.unit,
       title: f.caption + " · " + f.title })),
     { text: v.autoGain !== false ? "auto gain" : "fixed gain", title: v.autoGain !== false ? "Aim sets the fovea gain" : "Gain as set" },
@@ -212,7 +213,7 @@ function exportDraft() {
       <UiButton :pressed="mode === 'live'" @click="mode = 'live'">Live calibration</UiButton>
       <UiButton :pressed="mode === 'offline'" :disabled="running || !!pending" @click="mode = 'offline'">Recording and demo</UiButton>
       <div v-if="mode === 'live'" class="studies" role="group" aria-label="Calibration study">
-        <UiButton :pressed="study === 'response'" :disabled="running || !!pending" title="10–160 Hz in nine steps"
+        <UiButton :pressed="study === 'response'" :disabled="running || !!pending" title="10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz"
           @click="settings.study = 'response'">Frequency response</UiButton>
         <UiButton :pressed="study === 'quick'" :disabled="running || !!pending" title="10, 40 and 80 Hz"
           @click="settings.study = 'quick'">Quick</UiButton>
@@ -279,7 +280,13 @@ function exportDraft() {
           :hz="shown.hz" :duty-pct="shown.dutyPct" />
         <AxesPicture v-else-if="viewing === 'axes'" :session="session" :picture="telemetry.axes" :eyes="eyes" />
         <div v-else-if="viewing === 'scan'" class="split">
-          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
+          <div v-if="study === 'response'" class="scan-column">
+            <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
+              :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
+            <ResonanceLadder :session="session" :ladder="telemetry.resonance" :eyes="eyes" :stored="telemetry.stored"
+              :thumbs="telemetry.resonanceThumbs" />
+          </div>
+          <ScanGrid v-else :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
             :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
           <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :result="null" :cells="telemetry.cells" />
         </div>
@@ -338,6 +345,7 @@ function exportDraft() {
 .stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
+.scan-column { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; min-height: 0; overflow: auto; }
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px;
   overflow: auto; }
 .split > * { min-height: 0; }

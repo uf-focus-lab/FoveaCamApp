@@ -2,7 +2,8 @@
 import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
 import { fitPulseClock, interiorPulse } from "./clock";
-import { fitAxis, RING_FLASH_AGREEMENT, type AxisFit, type Complex, type Tone } from "./plant";
+import { fitAxis, fitAxisAt, RING_FLASH_AGREEMENT, type AxisFit, type Complex, type Tone } from "./plant";
+import type { LadderAxis } from "./resonance";
 import { STEPS, type StepId } from "./procedure";
 
 export const LIVE_EYES = ["L", "R"] as const;
@@ -317,13 +318,16 @@ export type ChannelFit = AxisFit & { eye: LiveEye; axis: Axis };
 
 /** Fits each eye and axis through the driver filter of the measured
  *  profile (corner 0: no filter). */
-export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCornerHz: number) {
+export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCornerHz: number,
+                            ladder: readonly LadderAxis[] = []) {
   const channels: ChannelFit[] = [];
   const issues: string[] = [];
   for (const eye of eyes) for (const axis of LIVE_AXES) {
     const rows: Tone[] = tones.filter(t => t.eye === eye && t.axis === axis);
+    // The ladder's f₀ and Q, when it fitted them; the tones give gain and delay.
+    const measured = ladder.find(l => l.eye === eye && l.axis === axis)?.fit;
     try {
-      const fit = fitAxis(rows, filterCornerHz);
+      const fit = measured ? fitAxisAt(rows, filterCornerHz, measured.resonanceHz, measured.q) : fitAxis(rows, filterCornerHz);
       channels.push({ eye, axis, ...fit });
       if (fit.ringRatio !== null && Math.abs(fit.ringRatio - 1) > RING_FLASH_AGREEMENT)
         issues.push(`${eye} ${axis.toUpperCase()} · Rings read ${(100 * fit.ringRatio).toFixed(0)} % of the flashes' gain`);

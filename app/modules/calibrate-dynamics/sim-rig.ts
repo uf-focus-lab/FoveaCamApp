@@ -36,6 +36,8 @@ export type SimOptions = {
   psfSkew?: Partial<Record<LiveEye, number>>;
   /** Still-dot frames of scan blocks from this index on are overwritten before they are read. */
   restLossFromBlock?: number;
+  /** The planner's acceleration cap, V/ms²: a ring past it refuses the list. */
+  accelCapVPerMs2?: number;
   /** A dim blob far from the LED in every fovea frame the LED leaves dark, as on the rig. */
   darkStray?: boolean;
   /** Pattern's swing frames are overwritten before they are read: the dot pitch goes unmeasured. */
@@ -60,6 +62,8 @@ const REFERENCE_DB = 14;
 /** Read noise at REFERENCE_DB, counts. */
 const NOISE = 3;
 const READOUT_US = 4000;
+/** The planner's acceleration cap on a commanded sinusoid, V/ms². */
+const SIM_ACCEL_V_PER_MS2 = 7;
 /** Exposures one call flies before it reports running out of time. */
 const EXPOSURE_CAP = 600;
 const PLANT: Record<LiveEye, Record<"x" | "y", PlantAxis>> = {
@@ -332,6 +336,12 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     },
     async expose(plan, take, done, signal, limitMs, observe) {
       assertWithinEnvelope(plan.visits, rig.envelopeV);
+      // Like the planner: a sinusoid past its acceleration cap refuses the list.
+      for (const visit of plan.visits) {
+        const shape = visit.shape?.kind === "ring" ? visit.shape : null;
+        if (shape && shape.ampRad * (2 * Math.PI * 1e3 / shape.periodUs) ** 2 > (options.accelCapVPerMs2 ?? SIM_ACCEL_V_PER_MS2))
+          throw Object.assign(new Error("Drive refused · Accel"), { refused: true });
+      }
       const startUs = nowUs;
       // Each eye's mirror: the steady path of its current visit plus the
       // filter's decaying step from wherever the previous visit left it.

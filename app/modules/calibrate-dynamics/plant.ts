@@ -230,3 +230,34 @@ export function provisional(record: MirrorRecord) {
     return i.max - i.min > 0.2 * i.value;
   }));
 }
+
+/** Exposure timing the trusted timestamps cannot vouch for, µs: the
+ *  strobe's latency and the join's tolerance. A delay interval is never
+ *  narrower than this either side. */
+export const DELAY_FLOOR_US = 15;
+
+/** An axis whose f₀ and Q the resonance ladder measured: the gain and the
+ *  delay are fitted from the tones with the resonance held there. Only the
+ *  flashes' phase carries the delay (the ladder reads magnitudes): its
+ *  interval spans the delays fitted at the corners of the ladder's f₀ and Q
+ *  intervals, widened by twice the flash phase scatter over the tones'
+ *  rates and by DELAY_FLOOR_US. */
+export function fitAxisAt(tones: Tone[], filterCornerHz: number, resonanceHz: { value: number; min: number; max: number },
+                          q: { value: number; min: number; max: number }): AxisFit {
+  const usable = tones.filter(t => t.h || t.ringPxV !== null);
+  if (!usable.length) throw new Error("No measured frequency for the gain");
+  const at = (f0: number, qq: number) => residual(usable, { resonanceHz: f0, q: qq, delayUs: 0, filterCornerHz });
+  const best = at(resonanceHz.value, q.value);
+  const corners = [resonanceHz.min, resonanceHz.max].flatMap(f0 => [q.min, q.max].map(qq => at(f0, qq).delayUs));
+  const phased = usable.filter(t => t.h);
+  const flashes = phased.length * 2;
+  const sw = phased.reduce((s, t) => s + (2 * Math.PI * t.frequencyHz) ** 2, 0);
+  const phaseVar = best.gain > 0 && flashes > 1 ? best.flashError / (best.gain ** 2 * Math.max(1, flashes - 2)) : 0;
+  const sigmaUs = sw > 0 ? 1e6 * Math.sqrt(phaseVar / sw) : 0;
+  const spread = 2 * sigmaUs + DELAY_FLOOR_US;
+  const delayUs = { value: best.delayUs, min: Math.max(0, Math.min(...corners, best.delayUs) - spread), max: Math.max(...corners, best.delayUs) + spread };
+  const ringRatio = best.ringGain === null ? null : Math.abs(best.ringGain / best.gain);
+  return { resonanceHz: { ...resonanceHz }, q: { ...q }, delayUs, ringRatio, gainPxV: Math.abs(best.gain),
+    rms: Math.sqrt((best.flashError + best.ringError) / Math.max(1, flashes + usable.length - 2)),
+    provisional: ringRatio !== null && Math.abs(ringRatio - 1) > RING_FLASH_AGREEMENT };
+}

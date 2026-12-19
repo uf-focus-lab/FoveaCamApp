@@ -167,6 +167,20 @@ again. If the
 planner refuses the drive, the step fails with the refusal; lower the
 amplitude.
 
+### Resonance ladder
+
+With **Frequency response**, Scan ends with the resonance ladder: each
+mirror is driven along one axis at 200–340 Hz in 10 Hz steps, then in 2 Hz
+steps around its peak, x then y, about a minute per axis. Each axis gets a
+panel beside the grid: the response (image amplitude per volt) against
+frequency, the fitted curve, the resonance f₀ as a band and line, the stored
+f₀ dashed, and three streak thumbnails (lowest tone, peak, highest). The
+caption reads **f₀ · Q · ◇** stored. A ✕ marks a tone the planner refused;
+a grey tick one the LED's PWM aliases or that never arrived; a hollow grey
+dot one too small (under 1 px) to fit. The default 1 kHz LED works for every
+tone; keep the LED and the rig still. Hover a panel for the intervals, the
+gain and the exposure it used.
+
 ## 5 Fit
 
 The plots show the measured points and the fitted curve over the measured
@@ -175,6 +189,10 @@ bar with a tick at the fit, the controller's stored value as a hollow
 diamond, and the highest measured frequency as a dashed line. The strip runs
 to twice the stored resonance; a bar that runs further ends in an open
 chevron. The table lists f₀, Q and τ; hover a value for its interval.
+
+After **Frequency response** f₀ and Q come from the resonance ladder (to
+about ±0.1–0.3 %), and the gain and τ from the scan blocks; τ's interval
+includes the ladder's f₀ and Q uncertainty and 15 µs of exposure timing.
 
 Each axis's mark compares the fit with the stored record: a green check when
 the stored value lies inside the measured interval (a **Quick** run usually

@@ -374,7 +374,91 @@ issue that names a block ("40 Hz Y · …") marks its cells with a warning
 glyph, one that names an eye and axis marks the row label with !, each
 with the issue in its tooltip.
 
+### Resonance ladder
+
+**Frequency response** ends Scan with a resonance ladder per measured eye
+and axis, x then y, both eyes flown together. The blocks below 160 Hz see
+the resonance only through its low-frequency tail; the ladder measures it
+where it is.
+
+- **Drive.** The baseline profile, identity calibration (no mirror records:
+  the command is uncompensated) and a single-axis sinusoid (ring, ratio 0)
+  about the aim.
+- **Amplitude.** 0.9 of the planner's acceleration cap at the tone,
+  6.4 V/ms² / (2πf)² (the controller's 8 V/ms² less its fit margin: the rig
+  took 1.4 V and refused 1.6 V at 328 Hz), at most 2 V, and at most what the
+  aim limit leaves around the aim less 0.02 V, so neither the aim limit nor
+  the command gauge is passed. About 1.36 V at 328 Hz; the 2 V cap binds
+  below about 265 Hz. A tone with less than 0.05 V of room is not flown. A
+  list the planner refuses flies once more at 0.8 of the amplitude, then the
+  tone is marked refused (✕) and the ladder goes on.
+- **Tones.** 200–340 Hz in 10 Hz steps, then 2 Hz steps ±15 Hz about each
+  eye's coarse peak (largest |H| among the read tones). Each tone flies five
+  read exposures after a 250 ms ring-up (five decay times of a Q 50 mirror
+  near 300 Hz).
+- **Exposure.** A whole number of LED periods at the locked pulse clock:
+  20 pulses (20 ms at 1 kHz), down to 6 when the still dot clips at the
+  least gain. The gain starts at the flash gain less 20 log₁₀ 20 dB and is
+  levelled on the still dot: down 6 dB while it passes 90 % of full scale,
+  then fewer pulses; up 6 dB below 15 %. The still dot is five exposures of
+  the same length and gain at the aim.
+- **Amplitude read.** The streak's profile along the axis's image
+  direction (from Axes), summed ±20 px across it above the frame's median,
+  is fitted with the pulses' places: pulse k sits at c + u sin(sk) +
+  v cos(sk), s = 2π f / f_clock, each pulse the still dot's profile over the
+  pulse count, shifted with Catmull–Rom interpolation (a linear blend keeps
+  only a shift's first moment and loses the amplitude below a pixel).
+  Brightness and background are solved exactly; c, u, v by
+  Levenberg–Marquardt from the best of a phase × amplitude grid, with hops
+  out of side minima. Amplitude = √(u² + v²). The tone's amplitude is the
+  median over its frames, its error 1.48 MAD / √n.
+- **Aliasing.** Only the pulses' relative phases enter, and they follow from
+  the clock alone: the absolute phase is free. At 1 kHz PWM a tone at
+  333.3 Hz puts every pulse on three phases, 250 Hz on four; both read
+  exactly (sim: within 1 % noiseless, ≤ 6 % at 1 px and ≤ 3.5 % from 3 px
+  with noise, per frame). A tone whose pulse step has |sin s| < 0.3 (its
+  pulses on one or two phases: near f_clock/2 multiples) is not read and is
+  marked aliased; at 1 kHz none of 200–345 Hz is. No Pattern gate is needed
+  at 1 kHz; PWM rates whose multiples of a half fall inside the ladder lose
+  those tones only.
+- **Fit.** |H| = amplitude / command, px/V, fitted to
+  G · Bessel5(0.6 × 120 Hz) · 1/|1 − (f/f₀)² + j f/(f₀Q)| over the tones of at
+  least 1 px (smaller ones show hollow, unfitted). Weights are each tone's
+  frame scatter, floored at 3 % of its value. A grid of f₀ (0.5 Hz, then
+  0.02 Hz about the best) and Q (log, 3–150), G solved linearly. Intervals:
+  Δχ² = 4 scaled by the reduced χ² (≥ 1), floored at ±0.1 % of f₀ and ±3 % of
+  Q. A Q interval on 3 or 150 marks the Q readout amber with ⇥ (search edge).
+  G is the Axes px/V through the filter.
+
+On the rig (run 9 probe, 10 kHz LED) the same model gave R x 328.4 / Q 31.1,
+R y 326.8 / 29.6, L x 316.4 / 31.8, L y 316.4 / 30.3, three ladders agreeing
+within 0.2 Hz; the realistic uncertainty is ±0.3 Hz and ±1 in Q. The sim
+plant (L x 320 / 29, y 318 / 28) is recovered within 0.2 % and 5 % at 1 kHz
+PWM.
+
+The ladder's picture, beside the Scan grid, is one panel per eye and axis:
+|H| against 195–350 Hz, each read tone a dot with its error bar (fine tones
+hollow-ringed, faint ones grey), refused tones ✕ and aliased or lost ones a
+grey tick on the axis, the fitted curve, the f₀ interval as a band with a
+line at f₀, the stored f₀ dashed, and three streak thumbnails: the lowest
+tone, the coarse peak and the highest coarse tone. The caption reads
+f₀ · Q · ◇ stored f₀; its glyph is red with the issue when the ladder could
+not fit, amber when an interval touches an edge.
+
 ### Fit
+
+When the ladder fitted an axis, its f₀ and Q (with their intervals) are the
+axis's; the blocks give the gain and the delay with the resonance held
+there. The delay τ is a phase measurement: only the flashes carry phase (the
+ladder reads magnitudes, the pulses' absolute phase is free), so τ comes from
+the flash tones' lag after the filter and the ladder's resonance. Its
+interval spans the delays fitted at the corners of the ladder's f₀ and Q
+intervals, widened by twice the flash phase scatter over √Σω² and by 15 µs of
+exposure timing the trusted timestamps cannot vouch for (strobe latency,
+join tolerance); a delay that fits below 0 is held at 0 and marked ⊥. With
+ladder intervals of ±0.1–0.3 %, consistent, refines and conflicts are
+meaningful against a stored f₀; Quick has no ladder and keeps its
+cannot-confirm verdicts.
 
 Per block, a pulse clock is fit from lit and dark shutter intervals and
 clipped pulses are rejected. A flash counts only the spots inside the
