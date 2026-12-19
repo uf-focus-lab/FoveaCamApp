@@ -34,6 +34,14 @@ struct Visit {
   uint32_t code_period_us = 0;
   uint64_t code_anchor_us = 0;
   uint32_t deadline_us = NO_DEADLINE;
+  // Per eye (L, R), what a raster visit draws: the shape with its turns
+  // (none: `ref.shape`) and its first row's sweep, in mirror time from the
+  // period start.
+  Shape shape[2];
+  Shape::Sweep sweep[2] = {};
+  // The raster's period starts where the tour lands it, not on `ref`'s
+  // anchor.
+  bool free_phase = false;
 };
 
 struct Exposure {
@@ -45,6 +53,8 @@ struct Exposure {
   uint8_t cameras = 0;
   uint32_t pulse_us[CAMERAS] = {0, 0, 0};
   bool skipped = false;
+  // The anchor a raster visit is drawn from.
+  uint64_t phase_anchor_us = 0;
 };
 
 // Ordered visits on both lanes. The eyes of a visit land together; an eye
@@ -54,14 +64,17 @@ struct Exposure {
 // judged ideal lane a held visit opens once the nominal plant, driven by the
 // planned command, keeps the target within the exposed tolerance through the
 // window; any other visit opens one nominal lag after landing, its command
-// led by that lag.
+// led by that lag. A raster visit lands on its first row's start, the
+// transfer being its flyback, and its window opens on that row's sweep: the
+// sweep's start, or the first code boundary after it.
 class Tour {
 public:
   Tour(Lane &left, Lane &right);
 
   // Plan `visits` from `at_us`. Exposures opening at or after `at_us` are
   // dropped; firstDropped() names the first.
-  // A visit with an undrawable shape refuses the whole list.
+  // A visit with an undrawable shape, or a raster visit whose period one of
+  // its lanes cannot draw, refuses the whole list.
   Fault start(std::vector<Visit> visits, bool repeat, uint64_t at_us);
   Fault extend(uint64_t until_us);
   std::vector<Exposure> take();
@@ -69,6 +82,9 @@ public:
   const std::vector<Exposure> &planned() const { return planned_; }
 
   // Shortest time from a camera's close to its next open, per camera.
+  // Whether free-phase visits search their entry phase; a trial checks
+  // that a tour draws, not how fast.
+  void setSearch(bool on) { search_ = on; }
   void setReadout(const PerCamera &readout_us);
   // Trigger time from which each camera may open again, after every
   // planned exposure; seed() carries it into a tour on new lanes.
@@ -89,10 +105,23 @@ private:
                    uint64_t from_us, uint32_t dwell_us);
   // False when the visit is skipped.
   bool plan(const Visit &v);
+  bool planRow(const Visit &v);
+  // Eye `e`'s reference of `v`, a raster's period starting at `anchor_us`.
+  static Reference refOf(const Visit &v, int e, uint64_t anchor_us);
+  // Earliest period start of raster visit `v` eye `e` lands on, leaving at
+  // `leave_us`.
+  uint64_t rowLanding(const Visit &v, int e, uint64_t leave_us);
+  // When eye `e`'s window of `dwell_us` opens after its period start, mirror
+  // time.
+  static int64_t rowOpen(const Visit &v, int e, uint32_t dwell_us);
   void occupy(const Exposure &x, PerCamera &busy) const;
 
   Lane &left_, &right_;
   std::vector<Visit> visits_;
+  // Entry phase found per free-phase visit, by id: a repeating tour enters
+  // each visit from the same one, so the search runs on its first plan.
+  std::map<uint32_t, unsigned> entry_;
+  bool search_ = true;
   bool repeat_ = false;
   size_t next_ = 0;
   uint64_t free_[2] = {0, 0};
