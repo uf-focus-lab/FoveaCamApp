@@ -33,6 +33,8 @@ export type Saved = { at: number; state: "saved" | "pending"; provisional: boole
 export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; refined: Record2 | null; provisional: boolean;
   axes: RecordComparison | null };
 /** Save the picked eyes; `choices` answers every conflicting axis. */
+export type RingLevel = { label: string; round: number; eye: LiveEye; gainDb: number; exposureUs: number;
+  peak: number | null; fullPx: number; measured: number; clipped: boolean };
 export type SaveRequest = { eyes: LiveEye[]; provisional?: boolean; choices?: AxisChoices };
 
 export type DynamicsResult = {
@@ -84,6 +86,8 @@ export const calibrateDynamics = defineContract({
     saved: null as Saved | null,
     /** Largest |command| the planner reported for the running step, volts, against the aim limit. */
     command: null as { peakV: Record<LiveEye, number>; limitV: number } | null,
+    /** Each ring levelling round: the gain and exposure it flew, its brightest ring and most full-scale pixels in a measured one. */
+    ringLevels: [] as RingLevel[],
   },
   frames: ["aimL", "aimR", "aimC", "patternL", "patternR", "axesL", "axesR", "verifyL", "verifyR",
     ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat()] as const,
