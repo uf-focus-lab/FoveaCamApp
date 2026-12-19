@@ -39,8 +39,8 @@ function niceStep(raw: number) {
 const VERDICT: Record<AxisVerdict, { state: Status; text: string }> = {
   none: { state: "idle", text: "Nothing stored · writes the fit" },
   "no-evidence": { state: "idle", text: "No evidence: the study cannot bound f₀ · stored kept" },
-  check: { state: "ok", text: "Checks the stored record · keeps it" },
-  consistent: { state: "ok", text: "Consistent with the stored record · keeps it" },
+  unconfirmed: { state: "idle", text: "Cannot confirm: interval wider than ±2% · stored kept" },
+  consistent: { state: "ok", text: "Consistent with the stored record within ±2% · keeps it" },
   refines: { state: "ok", text: "Refines the stored record · writes the fit" },
   conflicts: { state: "fault", text: "Conflicts with the stored record · choose Keep or Replace" },
 };
@@ -79,7 +79,7 @@ const title = (r: ResonanceRow) => [
       </svg>
       <span v-if="r.stored !== null" :class="['stored', r.verdict]" :title="`Stored f₀ ${hz(r.stored)} Hz`"
         :style="{ left: `calc(var(--name) + (100% - var(--name) - var(--glyph)) * ${x(r.stored) / 100})` }" />
-      <span v-if="r.verdict === 'no-evidence'" class="none-mark" :title="VERDICT['no-evidence'].text">–</span>
+      <span v-if="r.verdict === 'no-evidence' || r.verdict === 'unconfirmed'" class="none-mark" :title="VERDICT[r.verdict].text">{{ r.verdict === 'no-evidence' ? '–' : '?' }}</span>
       <StateGlyph v-else :class="{ hidden: stateOf(r) === 'idle' }" :state="stateOf(r)" :size="12" :title="r.verdict ? VERDICT[r.verdict].text : undefined" />
     </div>
     <div class="row ticks" aria-hidden="true">

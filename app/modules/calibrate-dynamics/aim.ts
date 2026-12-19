@@ -64,21 +64,32 @@ const usable = (view: AimView | undefined) => !!view?.spot && view.rejection !==
  *  own image until the spot sits inside the ring. A search that fails ends
  *  at neutral. */
 export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, baselineMm: number,
-                                 sample: (pose: VoltagePair) => Promise<Views>): Promise<{ pose: VoltagePair; search: AimSearch }> {
+                                 sample: (pose: VoltagePair) => Promise<Views>):
+  Promise<{ pose: VoltagePair; search: AimSearch; needs: Partial<Record<LiveEye, number>> }> {
   const eyes = measurementEyes(settings.eye);
   const locked = new Set<LiveEye>();
   const see = (views: Views) => { for (const eye of eyes) if (usable(views[eye])) locked.add(eye); };
   let target = NEUTRAL;
   see(await sample(target));
   let beyond = 0;
+  // The least each measured eye would need where the limit refused every pose.
+  const needs: Partial<Record<LiveEye, number>> = {};
+  const refused = (error: unknown) => {
+    if (!(error as { outside?: boolean }).outside) throw error;
+    for (const [eye, v] of Object.entries((error as Outside).needs ?? {}) as [LiveEye, number][])
+      if (eyes.includes(eye)) needs[eye] = Math.min(needs[eye] ?? Infinity, v);
+  };
   if (locked.size < eyes.length) {
     const candidates: VoltagePair[] = [];
     for (let i = 0; i <= 10; i++) {
       const range = i === 0 ? null : baselineMm / (2 * Math.tan(0.01 * i));
       try { candidates.push(rig.aimPose(wide, range)); }
       catch (error) {
-        if (!(error as { outside?: boolean }).outside) throw error;
-        beyond++;
+        refused(error);
+        // An eye this run does not measure may lie beyond the limit.
+        const pose = (error as Outside).pose;
+        if (pose && !eyes.some(eye => (error as Outside).needs[eye] !== undefined)) candidates.push(pose);
+        else beyond++;
       }
     }
     const reach = (pose: VoltagePair) => Math.max(...eyes.filter(eye => !locked.has(eye))
@@ -91,30 +102,50 @@ export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, bas
       see(await sample(target));
     }
   }
-  if (locked.size !== eyes.length) return { pose: NEUTRAL, search: beyond ? "outside-limit" : "not-found" };
+  const short = () => Object.fromEntries(eyes.filter(eye => !locked.has(eye) && needs[eye] !== undefined).map(eye => [eye, needs[eye]!]));
+  if (locked.size !== eyes.length) return { pose: NEUTRAL, search: beyond ? "outside-limit" : "not-found", needs: short() };
   for (let pass = 0; pass < 6; pass++) {
     const views = await sample(target);
     if (eyes.every(eye => views[eye]?.inside)) break;
     const next = { ...target };
     for (const eye of eyes) {
       const view = views[eye];
-      if (!usable(view)) return { pose: NEUTRAL, search: "not-found" };
+      if (!usable(view)) return { pose: NEUTRAL, search: "not-found", needs: {} };
       if (view!.inside) continue;
       try { next[side[eye]] = rig.refineAim(eye, target[side[eye]], view!.spot!); }
       catch (error) {
-        if ((error as { outside?: boolean }).outside) return { pose: NEUTRAL, search: "outside-limit" };
-        throw error;
+        refused(error);
+        return { pose: NEUTRAL, search: "outside-limit", needs: { [eye]: needs[eye] } };
       }
     }
     target = next;
   }
-  return { pose: target, search: "aimed" };
+  return { pose: target, search: "aimed", needs: {} };
 }
+
+/** An aim the limit refuses: the pose found and the volts each refused eye needs. */
+export type Outside = Error & { outside: true; pose?: VoltagePair; needs: Partial<Record<LiveEye, number>> };
+const needOf = (volts: Pt, amplitudeV: number) => Math.max(Math.abs(volts.x), Math.abs(volts.y)) + amplitudeV;
 
 /** Throws, marked `outside`, when `pose` plus the drive amplitude leaves the envelope. */
 export function checkEnvelope(eye: LiveEye, volts: Pt, envelopeV: number, amplitudeV: number) {
-  if (!(Math.max(Math.abs(volts.x), Math.abs(volts.y)) + amplitudeV <= envelopeV))
+  const need = needOf(volts, amplitudeV);
+  if (!(need <= envelopeV))
     throw Object.assign(new Error(`${eye} aim (${volts.x.toFixed(2)}, ${volts.y.toFixed(2)}) V and the ${amplitudeV} V drive leave the ${envelopeV} V aim limit`),
-      { outside: true });
+      { outside: true as const, needs: { [eye]: need } });
   return volts;
+}
+
+/** Both eyes' pose, or a throw, marked `outside`, that carries the pose
+ *  and the volts every eye past the envelope would need. */
+export function checkPoseWithin(pose: VoltagePair, envelopeV: number, amplitudeV: number): VoltagePair {
+  const needs: Partial<Record<LiveEye, number>> = {};
+  for (const eye of ["L", "R"] as const) {
+    const need = needOf(pose[side[eye]], amplitudeV);
+    if (!(need <= envelopeV)) needs[eye] = need;
+  }
+  const over = Object.entries(needs);
+  if (over.length) throw Object.assign(new Error(over.map(([eye, v]) => `${eye} needs ${v!.toFixed(1)} V`).join(", ") +
+    ` · aim limit ${envelopeV} V`), { outside: true as const, pose, needs });
+  return pose;
 }

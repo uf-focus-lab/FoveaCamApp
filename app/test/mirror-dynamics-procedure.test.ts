@@ -176,6 +176,25 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 30_000);
 
+  it("reads the dot pitch within 0.5% when the swing's shutter closes before its whole periods", async () => {
+    const h = harness({ eye: "both" }, { longShutterTrimUs: 7000 });
+    try {
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "passed");
+      for (const eye of ["L", "R"] as const) {
+        const view = h.state.pattern!.eyes[eye]!;
+        // Its path holds over 2% more than a steady swing's variance: uncorrected, the pitch would read 1% off.
+        expect(view.swingCheck!.periods).toBeLessThan(3.9);
+        expect(view.swingCheck!.pathShare!).toBeGreaterThan(1.01);
+        expect(Math.abs(view.smearHz! / 1000 - 1)).toBeLessThan(0.005);
+        expect(Math.abs(view.swingCheck!.dotsRatio! - 1)).toBeLessThan(0.005);
+      }
+    } finally {
+      await h.dispose();
+    }
+  }, 30_000);
+
   it("splits a slow ring that clips at the least gain over one period into arcs", async () => {
     const h = harness({}, { brightness: 2.5 });
     try {
@@ -238,6 +257,21 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       expect(rejected).toEqual([expect.objectContaining({ eye: "L", block: 0, reason: "saturated" })]);
       h.command("rerun", { eye: "L", block: 0 });
       await h.until("scan", "passed");
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
+
+  it("measures a block whose still-dot frames are lost with another block's still dot, never failing it for rings", async () => {
+    const h = harness({}, { restLossFromBlock: 2 });
+    try {
+      for (const step of ["aim", "pattern", "axes"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      await h.until("scan", "passed");
+      expect(h.state.cells.every(cell => cell.state === "good")).toBe(true);
+      expect(h.state.cells.filter(c => c.block >= 2).every(c => c.rings > 0 || c.ringUnresolved)).toBe(true);
     } finally {
       await h.dispose();
     }

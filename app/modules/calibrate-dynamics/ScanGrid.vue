@@ -14,6 +14,8 @@ const emit = defineEmits<{ rerun: [{ eye: LiveEye; block: number }] }>();
 const reasons: Record<CellReason, string> = {
   clipped: "Clipped", saturated: "Saturated", "few-flashes": "Too few flashes", "few-rings": "Too few rings",
 };
+/** The cell's own words: short enough for the narrowest cell. */
+const labels: Record<CellReason, string> = { clipped: "Clipped", saturated: "Saturated", "few-flashes": "Flashes", "few-rings": "Rings" };
 const frequencies = computed(() => [...new Set(props.blocks.map(b => b.frequencyHz))]);
 const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis,
   cells: frequencies.value.map(frequencyHz => {
@@ -37,13 +39,13 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
       <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
       <template v-for="row in rows" :key="row.eye + row.axis">
         <span class="axis" :style="{ color: AXIS_COLOR[row.eye][row.axis] }">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}</span>
-        <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state]" :title="c.title"
+        <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state, { flashes: c.flashesOnly && c.state === 'good' }]" :title="c.title"
           :disabled="!(canRerun && c.state === 'rejected')" :aria-label="c.title"
           @click="emit('rerun', { eye: row.eye, block: c.block })">
           <FrameView class="thumb" :mat="c.mat" :fullscreen="false" :overlay="false">
             <template #empty><span class="empty" /></template>
           </FrameView>
-          <span v-if="c.reason" class="reason">{{ reasons[c.reason] }}</span>
+          <span v-if="c.reason" class="reason">{{ labels[c.reason] }}</span>
           <span v-else-if="c.flashesOnly" class="flashes-only">flashes</span>
           <StateGlyph v-if="c.state !== 'pending'" class="badge" :state="c.state === 'good' ? 'ok' : c.state === 'running' ? 'pending' : 'fault'" :size="11" />
         </button>
@@ -64,13 +66,14 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 @media (prefers-reduced-motion: reduce) { .cell.running { animation: none; box-shadow: inset 0 0 0 3px var(--accent-bright); } }
 .badge { position: absolute; top: 3px; right: 3px; padding: 1px; border-radius: 50%; background: var(--bg-canvas); }
 .cell.good { box-shadow: inset 0 0 0 1.5px var(--ok); }
-.cell.rejected { box-shadow: inset 0 0 0 2px var(--danger); }
+.cell.rejected { box-shadow: none; outline: 2px dashed var(--danger); outline-offset: -2px; }
+.cell.flashes { box-shadow: none; outline: 1.5px dotted var(--ok); outline-offset: -1.5px; }
 .cell:not(:disabled) { cursor: pointer; }
 .cell:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--danger), 0 0 0 2px var(--tint-4); }
 .thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none;
   background: var(--bg-canvas) !important; outline: none !important; }
 .empty { position: absolute; inset: 0; }
 .flashes-only { position: absolute; inset: auto 0 0; padding: 1px 3px; color: var(--text-muted); font-size: 10px; text-align: center; }
-.reason { position: absolute; inset: auto 0 0; padding: 1px 3px; background: var(--danger-bg); color: var(--danger-text);
-  font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reason { position: absolute; inset: auto 0 0; padding: 1px 2px; background: var(--danger-bg); color: var(--danger-text);
+  font-size: 10px; text-align: center; white-space: nowrap; }
 </style>

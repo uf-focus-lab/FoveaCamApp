@@ -45,10 +45,12 @@ the LED it found, reads its position in wide-camera pixels, and the app
 steers both mirrors onto it. The wide view's check means one flashing LED
 was found; alignment is judged in the fovea views.
 A dashed outline on the wide view shows where an LED can sit for the
-mirrors to reach it under the aim limit.
+mirrors to reach it under the aim limit. It appears as soon as Aim starts.
 
 If the LED lies outside the aim limit, or no mirror pose inside it shows
-the LED, the mirrors return to neutral and the wide view says so. The wide
+the LED, the mirrors return to neutral and the wide view says so; past the
+limit it names the eye and the volts it would need (**L needs 24 V**).
+Select only the other eye to measure it alone. The wide
 view also names **No LED**, **Several spots** (each marked) or **Scene
 flickers**. An amber pose means the drive will not fit under the aim limit
 there: pick another LED position or raise the limit.
@@ -87,10 +89,13 @@ pitch's, in red, so the failing number is the one shown. Hover it for both
 readings and the sweep gain the mirror reached; hover the sweep for the
 probe's pixels per volt and its ± spread. The dot pitch is timed on the
 swing the camera measured over whole sweep periods, not on a model of the
-mirror. The duty shows the value you entered with a check when the dots
-are too short to measure but short enough to rule out long dots, and
-**≤ N%** in grey when they cannot decide. Hover it for the duties this LED
-brightness supports. It passes within 3% of the frequency and 10
+mirror. When the dots are too short to measure, the duty shows the bound
+**≤ N%** in grey, with a check when that bound already rules out long dots.
+Hover it for how bright this LED's pulses are (the slowest ring's turning
+point against full scale, one pulse against what the clock needs) and the
+duties that brightness supports. The LED may not emit the duty you set: a
+pattern table with 1% rows emits 0.1% as 1%; the range then reflects the
+light it actually emits. It passes within 3% of the frequency and 10
 percentage points of the duty with every dot present.
 
 - **Off comb**: the dots drift away from the ticks. The frequency is wrong.
@@ -142,8 +147,11 @@ full-scale pixels in red. At fast rates a trail only a few pixels long
 cannot be told from the still dot: the cell reads **flashes** and the fit
 uses its flashes alone. That is not a failure.
 
-A red cell names its reason: **Clipped**, **Saturated**, **Too few
-flashes** or **Too few rings**. Click it to measure that cell again. If the
+A rejected cell (red, dashed outline) names its reason: **Clipped**,
+**Saturated**, **Flashes** (too few) or **Rings** (too few). A cell measured
+from flashes alone has a dotted outline. A cell whose ring would be too
+short to read never flies rings, so it cannot fail for them. Click a cell
+to measure it again. If the
 planner refuses the drive, the step fails with the refusal; lower the
 amplitude.
 
@@ -197,18 +205,26 @@ without a passed Verify, after a confirmation. If the drivers are on, the write 
 leaves; expand it for the full table, Controller · Measured · Saved as, per
 axis, with a mark beside each axis:
 
-- **✓ check or consistent**: the stored f₀ lies inside the measured
-  interval. The stored axis is kept.
-- **✓ refines**: a narrower interval that still holds the stored f₀. The
-  measured axis is written.
+- **✓ consistent**: the stored f₀ lies inside a measured interval no wider
+  than ±2%. The stored axis is kept.
+- **✓ refines**: a narrower interval, within ±2%, that still holds the
+  stored f₀. The axis's measured values are written.
+- **? cannot confirm**: the stored f₀ lies inside the interval, but the
+  interval is wider than ±2%. The stored axis is kept.
 - **– no evidence** (hatched bar): the study cannot bound f₀ (its interval
   reaches the search edge or lies far past the highest rate measured, as
   in Quick). The stored axis is kept; it is never a conflict.
 - **Conflicts** (red): the stored f₀ lies outside the measured interval.
-  Choose **Keep** (the stored axis stays) or **Replace** (the fit is
-  written, after a confirmation) in the Keep | Replace switch. Save waits
-  until every conflict has an answer.
+  Choose **Keep** (the stored axis stays) or **Replace** (the fit's measured
+  values are written, after a confirmation) in the Keep | Replace switch.
+  Save waits until every conflict has an answer.
 - No mark: nothing is stored, so the fit is written.
+
+A save writes only values that are measurements. A measured value pinned at
+its search limit (Q at 100, an f₀ interval at its edge, delay 0) or without
+an interval is amber in Measured; in Saved as it stays as stored (or the
+nominal mirror's, with nothing stored), muted and dotted. Hover either for
+the reason.
 
 After a save the columns keep their names: Controller is the record before
 the save and Saved as is read back from the controller, marked ✓ where it

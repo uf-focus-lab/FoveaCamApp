@@ -135,7 +135,10 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       steeringGain(eye, axis) {
         if (!triple) return undefined;
         const at = (v: number) => triple.conv.V2A[eye]({ x: axis === "x" ? v : 0, y: axis === "y" ? v : 0 })[axis];
-        return Math.abs(at(1) - at(-1)) / 2;
+        const value = Math.abs(at(1) - at(-1)) / 2;
+        // The steering map's local slope across the aim range bounds the gain.
+        const slopes = [-0.8, -0.4, 0, 0.4, 0.8].map(f => Math.abs(at(f * envelopeV + 0.5) - at(f * envelopeV - 0.5)));
+        return { value, min: Math.min(value, ...slopes), max: Math.max(value, ...slopes) };
       },
       expectedSteps(eye, pose) {
         if (!triple) return null;

@@ -10,7 +10,8 @@ import { usePendingWrites } from "@src/components/controller-session";
 import type { Status } from "@src/ui/status";
 import type { DynamicsResult, Record2, Saved } from "./contract";
 import KeepReplace from "./KeepReplace.vue";
-import { RESONANCE_SEARCH_HZ, recordToWrite, unresolvedAxes, type AxisChoice, type AxisChoices, type AxisVerdict } from "./records";
+import { PARAM_NAME, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type AxisChoices, type AxisComparison,
+  type AxisVerdict, type Param } from "./records";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
 const props = defineProps<{
@@ -49,8 +50,8 @@ const unresolved = computed(() => LIVE_EYES.flatMap(eye => {
 const VERDICT: Record<AxisVerdict, { state: Status; title: string }> = {
   none: { state: "idle", title: "Nothing stored · the fit is written" },
   "no-evidence": { state: "idle", title: "No evidence: the study cannot bound f₀ · stored kept" },
-  check: { state: "ok", title: "Checks the stored record: its f₀ lies inside the measured interval, which is too wide to refine it · kept" },
-  consistent: { state: "ok", title: "Consistent: the stored f₀ lies inside the measured interval · kept" },
+  unconfirmed: { state: "idle", title: "Cannot confirm: the stored f₀ lies inside the measured interval, which is wider than ±2% · stored kept" },
+  consistent: { state: "ok", title: "Consistent: the stored f₀ lies inside a measured interval within ±2% · kept" },
   refines: { state: "ok", title: "Refines: a narrower interval that holds the stored f₀ · written" },
   conflicts: { state: "fault", title: "Conflicts: the stored f₀ lies outside the measured interval" },
 };
@@ -74,19 +75,17 @@ const range = (b: { min: number; max: number }, digits: number) => b.min.toFixed
 const sameAxis = (a: Record2 | null, b: Record2 | null, axis: "x" | "y") =>
   !!a && !!b && fields.every(f => JSON.stringify(a[axis][f.key]) === JSON.stringify(b[axis][f.key]));
 
-function cell(record: Record2 | null, axis: "x" | "y", f: Field, kind: string, was: Record2 | null) {
+/** One value of a column. `gap`: in Measured, why the value is no
+ *  measurement; in Saved as, why a written axis keeps it as stored. */
+function cell(record: Record2 | null, axis: "x" | "y", f: Field, was: Record2 | null, gap: string | null = null, kept: string | null = null) {
   if (!record) return null;
   const scale = "scale" in f ? f.scale : 1;
   const i = interval(record[axis][f.key] as Bounded, scale);
   const old = was ? interval(was[axis][f.key] as Bounded, scale) : null;
   const changed = !!old && (old.value.toFixed(f.digits) !== i.value.toFixed(f.digits) || range(old, f.digits) !== range(i, f.digits));
-  // Only a resonance interval at the search edge is a fit that did not converge.
-  const edge = kind === "measured" && f.key === "resonanceHz" &&
-    (i.min <= RESONANCE_SEARCH_HZ[0] * 1.02 || i.max >= RESONANCE_SEARCH_HZ[1] / 1.02);
-  const searchEdge = kind === "measured" && ((f.key === "q" && i.value >= 99.9) || (f.key === "delayUs" && i.value <= 0));
-  return { text: i.value.toFixed(f.digits), changed, warn: edge || searchEdge,
+  return { text: i.value.toFixed(f.digits), changed, warn: !!gap && !kept, kept: !!gap && !!kept,
     title: f.label + " " + range(i, f.digits) + " " + f.unit + (old && changed ? ` · was ${old.value.toFixed(f.digits)} (${range(old, f.digits)})` : "")
-      + (edge ? " · interval reaches the search edge" : searchEdge ? " · at the search edge" : "") };
+      + (gap ? (kept ? ` · ${kept}: the fit's ${PARAM_NAME[f.key as Param]} ${gap}` : ` · not a measurement: ${gap}`) : "") };
 }
 
 /** Whether `saved` describes this result's save. */
@@ -109,14 +108,18 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
     } else if (comparison) {
       const v = VERDICT[comparison.verdict];
       const detail = `measured ${range(comparison.measured, 0)} Hz` + (comparison.stored ? ` · stored ${comparison.stored.value.toFixed(0)} Hz` : "");
-      fate = { state: comparison.verdict === "no-evidence" ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : "",
+      const neutral = comparison.verdict === "no-evidence" || comparison.verdict === "unconfirmed";
+      fate = { state: neutral ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : comparison.verdict === "unconfirmed" ? "?" : "",
         title: v.title + " · " + detail + (choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : ""),
         conflict: comparison.verdict === "conflicts" };
     } else fate = { state: null, mark: "", title: "", conflict: false };
-    return { axis, unchanged, fate, choice, noEvidence: comparison?.verdict === "no-evidence",
-      columns: { controller: fields.map(f => cell(controller, axis, f, "controller", null)),
-        measured: fields.map(f => cell(measured, axis, f, "measured", null)),
-        saved: fields.map(f => cell(savedAs, axis, f, "saved", controller)) } };
+    const gap = (f: Field) => comparison?.gaps[f.key as Param] ?? null;
+    const writes = !!comparison && !savedHere.value && writesAxis(comparison, choice ?? undefined);
+    return { axis, unchanged, fate, choice, noEvidence: comparison?.verdict === "no-evidence" || comparison?.verdict === "unconfirmed",
+      columns: { controller: fields.map(f => cell(controller, axis, f, null)),
+        measured: fields.map(f => cell(measured, axis, f, null, gap(f))),
+        saved: fields.map(f => cell(savedAs, axis, f, controller, writes ? gap(f) : null,
+          controller ? "kept as stored" : f.key === "resonanceHz" || f.key === "q" ? "the nominal mirror's" : null)) } };
   }) }];
 }));
 const hasRecords = computed(() => LIVE_EYES.some(eye => props.result?.records[eye]?.measured));
@@ -127,6 +130,7 @@ const canSave = computed(() => hasRecords.value && changes.value && resolved.val
 const canOverride = computed(() => hasRecords.value && changes.value && resolved.value && props.fitted && !props.verified &&
   !props.sim && !props.saving);
 const UNRESOLVED = () => "Choose Keep or Replace for " + unresolved.value.join(", ");
+
 /** The save slot shows one of: the Save button, "Records stand", or "Saved hh:mm". */
 const slot = computed<"save" | "stand" | "saved">(() => savedHere.value && props.saved!.state === "saved" ? "saved"
   : hasRecords.value && !changes.value && resolved.value ? "stand" : "save");
@@ -166,9 +170,8 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
                 <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-                <KeepReplace :class="{ hidden: !a.fate.conflict }" :choice="a.choice"
-                  :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" :disabled="!a.fate.conflict"
-                  @choose="choose(row.eye, a.axis, $event)" />
+                <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice"
+                  :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" @choose="choose(row.eye, a.axis, $event)" /></span>
               </span>
             </span>
           </td>
@@ -188,14 +191,13 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
           <th class="axis">{{ a.axis.toUpperCase() }}</th>
           <template v-for="c in COLUMNS" :key="c.kind">
             <td v-for="(v, k) in a.columns[c.kind]" :key="k" :title="v?.title"
-              :class="{ warn: v?.warn, changed: v?.changed, start: k === 0 }">{{ v?.text ?? '—' }}</td>
+              :class="{ warn: v?.warn, kept: v?.kept, changed: v?.changed, start: k === 0 }">{{ v?.text ?? '—' }}</td>
           </template>
           <td class="fate">
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
             <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-            <KeepReplace :class="{ hidden: !a.fate.conflict }" :choice="a.choice"
-              :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" :disabled="!a.fate.conflict"
-              @choose="choose(row.eye, a.axis, $event)" />
+            <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice"
+              :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" @choose="choose(row.eye, a.axis, $event)" /></span>
           </td>
         </tr>
       </tbody>
@@ -253,4 +255,7 @@ td.fate > * + * { margin-left: 4px; }
 .provisional { padding-inline: 8px; }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
+/* Room for Keep | Replace on every row, filled on a conflict only. */
+.choice-slot { display: inline-block; inline-size: calc(14ch + 4px); }
+.kept { color: var(--text-muted); text-decoration: underline dotted; }
 </style>

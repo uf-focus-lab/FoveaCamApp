@@ -223,6 +223,56 @@ export const SATURATED = "Saturated";
 /** Pixel bounds, inclusive. */
 export type Window = { x0: number; y0: number; x1: number; y1: number };
 
+/** A pixel this many noise floors up and this many times its brightest
+ *  neighbour's light is a hot pixel, not light. */
+const HOT_PIXEL_SIGMAS = 8, HOT_PIXEL_RATIO = 4;
+/** Noise floors that mark light in a band, and the reach around it counted. */
+const BAND_LIT_SIGMAS = 4, BAND_SUPPORT_PX = 20;
+/** Pixels of background strip read around a band. */
+export const BAND_STRIP_PX = 8;
+
+/** Moments of the light inside `box` above a background read from a strip
+ *  just outside it: every pixel within a halo's reach of light four noise
+ *  floors up, at its level. A dot's halo then weighs the same wherever it
+ *  falls, so the spread of a trail is the spread of its pulses plus the
+ *  still dot's, both read this way. */
+export function bandSpread({ width, height, max, pixels }: DynamicsRaster, box: Window, strip = BAND_STRIP_PX): SpreadResult {
+  const x0 = Math.floor(box.x0), y0 = Math.floor(box.y0), x1 = Math.ceil(box.x1), y1 = Math.ceil(box.y1);
+  if (x0 - strip < 0 || y0 - strip < 0 || x1 + strip >= width || y1 + strip >= height)
+    return { invalid: "Light runs past the frame" };
+  const border: number[] = [];
+  for (let y = y0 - strip; y <= y1 + strip; y++) for (let x = x0 - strip; x <= x1 + strip; x++)
+    if (y < y0 || y > y1 || x < x0 || x > x1) border.push(pixels[y * width + x]);
+  border.sort((a, b) => a - b);
+  const background = border[border.length >> 1];
+  const deviations = border.map(v => Math.abs(v - background)).sort((a, b) => a - b);
+  const noise = Math.max(1, 1.4826 * deviations[deviations.length >> 1]);
+  const w0 = x1 - x0 + 1, h0 = y1 - y0 + 1, lit = new Uint8Array(w0 * h0);
+  const hot = (i: number) => pixels[i] - background > HOT_PIXEL_SIGMAS * noise &&
+    pixels[i] - background > HOT_PIXEL_RATIO * Math.max(0, Math.max(pixels[i - 1], pixels[i + 1], pixels[i - width], pixels[i + width]) - background);
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = y * width + x;
+    if (pixels[i] - background >= BAND_LIT_SIGMAS * noise && !hot(i)) lit[(y - y0) * w0 + (x - x0)] = 1;
+  }
+  // Every pixel near light counts, at its level above the background: the
+  // halo far past any threshold weighs the same for every dot.
+  const support = dilate(dilate(lit, w0, h0, BAND_SUPPORT_PX, 1), w0, h0, BAND_SUPPORT_PX, w0);
+  let peak = background, saturatedPx = 0, sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = y * width + x, value = pixels[i];
+    if (!support[(y - y0) * w0 + (x - x0)] || hot(i)) continue;
+    if (value > peak) peak = value;
+    if (value >= max) saturatedPx++;
+    const w = value - background;
+    sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
+  }
+  if (saturatedPx > SATURATED_PX) return { invalid: SATURATED, peak, saturatedPx, background };
+  if (!(sum > 0)) return { invalid: "No light in the band", peak, saturatedPx, background };
+  const mx = sx / sum, my = sy / sum;
+  return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my }, peak, saturatedPx,
+    background, sums: { sum, sx, sy, sxx, syy, sxy } };
+}
+
 /** Centroid and covariance of the lit pixels, weighted by brightness above threshold: a
  *  long exposure of a sinusoid of amplitude A gives a variance of A²/2 along
  *  its direction. Null when nothing is lit or the light touches the edge. */

@@ -96,6 +96,8 @@ export type AimPicture = {
   /** The wide-view outline of what the mirrors can reach under the aim
    *  limit at the LED's depth, wide-image px; null without auto alignment. */
   wideReach: Pt[] | null;
+  /** Volts each measured eye would need where the aim limit refused the LED. */
+  needs?: Partial<Record<LiveEye, number>>;
 };
 /** Several LEDs: any camera sees more than one. Not flashing: the wide
  *  flicker search finds nothing while a fovea sees a steady spot. */
@@ -300,6 +302,7 @@ export type PatternView = {
   room: SweepRoom | null;
   /** Image travel per x volt from the held probes, signed along sensor x. */
   pxPerV: Pt | null;
+  swingCheck?: SwingCheck | null;
   /** That travel's standard error, % of it. */
   probeSpreadPct?: number | null;
   /** The LED duties this brightness supports, %. */
@@ -475,6 +478,90 @@ function interpolate(path: PathSample[], t: number, key: "x" | "y") {
   return b.tUs === a.tUs ? a[key] : a[key] + (b[key] - a[key]) * (t - a.tUs) / (b.tUs - a.tUs);
 }
 
+/** Time-uniform mean and variance of a path over [riseUs, fallUs], or
+ *  null where the path does not cover the window. */
+export function pathMoments(path: PathSample[], riseUs: number, fallUs: number, key: "x" | "y" = "x") {
+  const steps = 1000;
+  let sum = 0, squares = 0;
+  for (let i = 0; i < steps; i++) {
+    const v = interpolate(path, riseUs + (i + 0.5) * (fallUs - riseUs) / steps, key);
+    if (v === null) return null;
+    sum += v; squares += v * v;
+  }
+  const mean = sum / steps;
+  return { mean, variance: Math.max(0, squares / steps - mean * mean) };
+}
+
+/** Amplitude of the `hz` sinusoid in a path's samples over [riseUs, fallUs]. */
+export function pathAmplitude(path: PathSample[], hz: number, riseUs: number, fallUs: number, key: "x" | "y" = "x") {
+  const w = 2 * Math.PI * hz / 1e6;
+  const rows = path.filter(p => p.tUs >= riseUs && p.tUs <= fallUs).map(p => [1, Math.sin(w * p.tUs), Math.cos(w * p.tUs), p[key]]);
+  if (rows.length < 4) return null;
+  const m = [0, 1, 2].map(i => [0, 1, 2].map(j => rows.reduce((a, r) => a + r[i] * r[j], 0)));
+  const v = [0, 1, 2].map(i => rows.reduce((a, r) => a + r[i] * r[3], 0));
+  const coef = solveLinear(m, v);
+  return coef ? Math.hypot(coef[1], coef[2]) : null;
+}
+
+function solveLinear(m: number[][], v: number[]) {
+  const a = m.map((row, i) => [...row, v[i]]), n = v.length;
+  for (let c = 0; c < n; c++) {
+    let pivot = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[pivot][c])) pivot = r;
+    if (Math.abs(a[pivot][c]) < 1e-12) return null;
+    [a[c], a[pivot]] = [a[pivot], a[c]];
+    for (let r = 0; r < n; r++) if (r !== c) {
+      const f = a[r][c] / a[c][c];
+      for (let k = c; k <= n; k++) a[r][k] -= f * a[c][k];
+    }
+  }
+  return a.map((row, i) => row[n] / row[i]);
+}
+
+/** Image amplitude of the smear's sinusoid from whole-swing exposures. Each
+ *  swing's spread along the sweep, less the still dot's, over the variance
+ *  its reported mirror path has over the same shutter window, is the image
+ *  scale at the sweep rate; times the smear's own path amplitude it is the
+ *  smear's image amplitude. A window of whole steady periods reduces to
+ *  √(2 Δσ²); one that is not (a shorter shutter, a landing) is corrected by
+ *  its path. Without paths the whole-period form stands. */
+export function swingAmplitude(swings: { along: number; side: { riseUs: number; fallUs: number; mirror: PathSample[] } }[],
+                               stillAlong: number, smear: { riseUs: number; fallUs: number; mirror: PathSample[] }, hz: number) {
+  const smearAmplitude = pathAmplitude(smear.mirror, hz, smear.riseUs - 0.5e6 / hz, smear.fallUs + 0.5e6 / hz);
+  const reads = swings.flatMap(({ along, side }) => {
+    const excess = along - stillAlong;
+    if (!(excess > 0)) return [];
+    const path = pathMoments(side.mirror, side.riseUs, side.fallUs);
+    const whole = Math.sqrt(2 * excess);
+    const scale = path && path.variance > 0 && smearAmplitude ? Math.sqrt(excess / path.variance) : null;
+    return [{ amplitudePx: scale ? scale * smearAmplitude! : whole,
+      pathShare: path && smearAmplitude ? path.variance / (smearAmplitude * smearAmplitude / 2) : null,
+      periods: (side.fallUs - side.riseUs) * hz / 1e6 }];
+  }).sort((a, b) => a.amplitudePx - b.amplitudePx);
+  return reads.length ? reads[reads.length >> 1] : null;
+}
+
+/** Image amplitude of a sinusoid through dots one `periodUs` apart, at
+ *  `hz`, by least squares over its phase: a check on the swing when the
+ *  pulse clock is known. */
+export function dotsAmplitude(along: number[], periodUs: number, hz: number) {
+  if (along.length < 4) return null;
+  const w = 2 * Math.PI * hz / 1e6, mid = (along.length - 1) / 2;
+  let best: { error: number; amplitude: number } | null = null;
+  for (let i = -400; i <= 400; i++) {
+    const t0 = i * periodUs / 400;
+    const u = along.map((_, k) => Math.sin(w * (t0 + (k - mid) * periodUs)));
+    const n = u.length, su = u.reduce((a, b) => a + b, 0), sp = along.reduce((a, b) => a + b, 0);
+    const suu = u.reduce((a, b) => a + b * b, 0), sup = u.reduce((a, b, k) => a + b * along[k], 0);
+    const det = n * suu - su * su;
+    if (Math.abs(det) < 1e-12) continue;
+    const amplitude = (n * sup - su * sp) / det, offset = (sp - amplitude * su) / n;
+    const error = u.reduce((a, b, k) => a + (along[k] - offset - amplitude * b) ** 2, 0);
+    if (!best || error < best.error) best = { error, amplitude };
+  }
+  return best && Math.abs(best.amplitude);
+}
+
 /** Time at which a monotone path passes `u`, or null outside it. */
 function timeAt(path: PathSample[], u: number) {
   for (let i = 1; i < path.length; i++) {
@@ -502,6 +589,10 @@ export type PatternInput = {
    *  not on the modelled mirror path. */
   swing?: { center: Pt; amplitudePx: number; hz: number; commandedV: number } | null;
 };
+/** How the swing reading stands, for the record: shutter periods, the
+ *  share of a steady swing's variance its reported path holds over them,
+ *  and the dots' own amplitude over the swing's at the locked clock. */
+export type SwingCheck = { amplitudePx: number; periods: number; pathShare: number | null; dotsRatio: number | null };
 
 /** Dots of a smear against the comb the configured PWM predicts along the
  *  intended mirror path; the static ends give the image scale. */
@@ -601,20 +692,25 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   const tickTimes: number[] = [];
   for (let j = first; j <= last; j++) tickTimes.push(phase + j * periodUs);
   const near = (d: { t: number }, t: number) => Math.abs(d.t - t) <= TICK_MATCH * periodUs;
+  // A tick inside the guards may be met by a dot just past them: a timing
+  // error near the shutter edge must not read as a missing pulse.
+  const anyTimed = dots.filter(d => d.t !== null) as (typeof dots[number] & { t: number })[];
+  const hit = (t: number) => anyTimed.some(d => near(d, t));
   const tickPoints = tickTimes.flatMap(t => {
     if (swing) {
       const at = swing.amplitudePx * Math.sin(2 * Math.PI * swing.hz * (t - middleUs) / 1e6);
-      return [{ x: swing.center.x + e.x * at, y: swing.center.y + e.y * at, hit: timed.some(d => near(d, t)) }];
+      return [{ x: swing.center.x + e.x * at, y: swing.center.y + e.y * at, hit: hit(t) }];
     }
     const u = interpolate(smear.mirror, t, "x");
-    return u === null ? [] : [{ ...position(u), hit: timed.some(d => near(d, t)) }];
+    return u === null ? [] : [{ ...position(u), hit: hit(t) }];
   });
   const matched = timed.filter(d => tickTimes.some(t => near(d, t)));
+  const ticksHit = tickTimes.filter(hit).length;
   const duty = measuredDuty(timed.map(d => along(d.spot, e)), [along(low.spot, e), along(high.spot, e)], pitchPx);
   const verdict: PatternVerdict = tickTimes.length < PATTERN_MIN_DOTS ? "unresolvable"
     : Math.abs(smearHz / hz - 1) > PATTERN_HZ_TOLERANCE || Math.abs(measuredHz / hz - 1) > PATTERN_HZ_TOLERANCE ? "off-comb"
     : !duty.atMost && duty.pct > dutyPct + PATTERN_DUTY_TOLERANCE_PP ? "long-dots"
-    : matched.length < tickTimes.length ? "missing" : "ok";
+    : ticksHit < tickTimes.length ? "missing" : "ok";
   const b = box([low.spot, high.spot, ...tickPoints, ...timed.map(d => d.spot)]);
   const local = (p: Pt) => ({ x: p.x - b.x, y: p.y - b.y });
   return {
@@ -622,7 +718,10 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
     dots: timed.map(d => ({ ...local(d.spot), lengthPx: d.lengthPx, matched: matched.includes(d) })),
     ends: [local(low.spot), local(high.spot)], measuredHz, smearHz, sweepGain: { model: sweepGain, measured: sweepGainMeasured },
     dutyPct: Number.isFinite(duty.pct) ? duty.pct : null, dutyAtMost: duty.atMost,
-    matched: matched.length, expected: tickTimes.length, verdict, sweep: null, unresolved: null, room: null, pxPerV: null,
+    matched: ticksHit, expected: tickTimes.length, verdict, sweep: null, unresolved: null, room: null, pxPerV: null,
+    swingCheck: swing ? { amplitudePx: swing.amplitudePx, periods: 0, pathShare: null,
+      dotsRatio: clockHz === null ? null : (dotsAmplitude(timed.map(d => dot(sub(d.spot, swing.center), e)), 1e6 / clockHz, swing.hz) ?? NaN)
+        / swing.amplitudePx || null } : null,
   };
 }
 

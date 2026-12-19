@@ -5,7 +5,7 @@ import type { RigIdentity } from "./contract";
 import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, NOMINAL_MIRROR, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
-import { checkEnvelope } from "./aim";
+import { checkEnvelope, checkPoseWithin } from "./aim";
 import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, MAX_GAIN_DB, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
@@ -34,6 +34,10 @@ export type SimOptions = {
   brightness?: number;
   /** The dot's spread on +x over that on −x (1: symmetric). */
   psfSkew?: Partial<Record<LiveEye, number>>;
+  /** Still-dot frames of scan blocks from this index on are overwritten before they are read. */
+  restLossFromBlock?: number;
+  /** µs a shutter longer than 50 ms closes before its dwell ends. */
+  longShutterTrimUs?: number;
 };
 
 const MAX = 4095;
@@ -232,7 +236,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     baselineMm: 200,
     size: { L: { width, height, max: MAX }, R: { width, height, max: MAX }, C: { width: 320, height: 240, max: MAX } },
     nowNs: () => BigInt(Math.round(nowUs * 1000)),
-    steeringGain: () => fault === "fit" ? undefined : 0.004,
+    steeringGain: () => fault === "fit" ? undefined : { value: 0.004, min: 0.00396, max: 0.00404 },
     expectedSteps: eye => {
       const col = (k: 0 | 1) => {
         const v = { x: GAIN[eye][0][k], y: GAIN[eye][1][k] }, n = Math.hypot(v.x, v.y);
@@ -253,10 +257,8 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     },
     aimPose: (_wide, distanceMm) => {
       const miss = distanceMm === null ? 1 : 0.2;
-      return {
-        left: checkEnvelope("L", { x: led.L.x + 0.15 * miss, y: led.L.y - 0.1 * miss }, rig.envelopeV, 0),
-        right: checkEnvelope("R", { x: led.R.x - 0.12 * miss, y: led.R.y + 0.14 * miss }, rig.envelopeV, 0),
-      };
+      return checkPoseWithin({ left: { x: led.L.x + 0.15 * miss, y: led.L.y - 0.1 * miss },
+        right: { x: led.R.x - 0.12 * miss, y: led.R.y + 0.14 * miss } }, rig.envelopeV, 0);
     },
     refineAim(eye, held, spot) {
       const g = gain[eye], d = { x: spot.x - width / 2, y: spot.y - height / 2 };
@@ -312,7 +314,8 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             const left = { x: was.x - steady.x, y: was.y - steady.y };
             if (!visit.shape && !visit.codePeriodUs)
               riseUs = Math.max(riseUs, departUs + heldFromUs(corner, Math.hypot(left.x, left.y), visit.dwellUs ?? 0));
-            const fallUs = riseUs + (visit.dwellUs ?? 0);
+            const dwellUs = visit.dwellUs ?? 0;
+            const fallUs = riseUs + dwellUs - (dwellUs > 50_000 ? options.longShutterTrimUs ?? 0 : 0);
             const actual = (t: number) => {
               const rest = 1 - filterStep(corner, t - departUs), at = path.actual(t);
               return { x: at.x + left.x * rest, y: at.y + left.y * rest };
@@ -329,7 +332,9 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             nowUs = fallUs + READOUT_US;
             const analysis: FrameAnalysis = analyzeFrame(raster(eye), settings.thresholdPct);
             observe?.(eye, raster(eye), analysis);
-            take({ exposureId: ++count, role, analysis, raster: () => raster(eye),
+            const lost = options.restLossFromBlock !== undefined && "kind" in role && role.kind === "rest" &&
+              (role as unknown as { block: number }).block >= options.restLossFromBlock;
+            take({ exposureId: ++count, role, analysis, raster: () => lost ? null : raster(eye),
               side: side(path.command, path.reported, riseUs, fallUs) });
             if (count % 16 === 0) await sleep(paceMs, undefined, { signal });
             signal.throwIfAborted();

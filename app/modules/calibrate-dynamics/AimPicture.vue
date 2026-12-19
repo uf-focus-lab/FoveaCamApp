@@ -47,8 +47,11 @@ const searches: Record<"not-found" | "outside-limit", string> = {
 };
 const situations: Record<AimSituation, string> = { "several-leds": "Several LEDs", "not-flashing": "LED not flashing" };
 const situation = computed(() => props.picture?.situation ? situations[props.picture.situation] : null);
+/** Beyond the limit, the eyes that cannot reach and what they would need. */
+const needText = computed(() => Object.entries(props.picture?.needs ?? {})
+  .map(([eye, v]) => `${eye} needs ${Math.ceil(v! * 10) / 10} V`).join(" · "));
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
-  ? searches[props.picture.search] : null));
+  ? (props.picture.search === "outside-limit" && needText.value ? needText.value : searches[props.picture.search]) : null));
 /** Aim failed on the wide view's verdict: the foveas have nothing to judge. */
 const wideFailed = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit" ||
   !!props.picture?.views.C?.rejection);

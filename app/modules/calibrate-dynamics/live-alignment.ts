@@ -12,7 +12,7 @@ import type { CameraLease } from "@orchestrator/registry";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
 import { exposureMismatch, restoreTiming, snapshotTiming } from "../mirror-link/exposure";
-import { checkEnvelope } from "./aim";
+import { checkEnvelope, checkPoseWithin } from "./aim";
 import { detectSpots, type Spot } from "./analysis";
 import type { LiveEye, LiveSettings, VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
@@ -262,10 +262,7 @@ export function alignmentPose(triple: CalibratedTriple, widePixel: Point2d, dist
     throw new Error("Enter a positive distance to the LED");
   const angle = triple.conv.P2A.C(widePixel, true);
   const aim = inverseTriangulate(angle, resolveBaseline(triple.baselineMm), distanceMm ?? Infinity);
-  return {
-    left: checkPose("L", triple.conv.A2V.L(aim.l), envelopeV, scanAmplitudeV),
-    right: checkPose("R", triple.conv.A2V.R(aim.r), envelopeV, scanAmplitudeV),
-  };
+  return checkPoseWithin({ left: triple.conv.A2V.L(aim.l), right: triple.conv.A2V.R(aim.r) }, envelopeV, scanAmplitudeV);
 }
 
 export function refineAlignment(triple: CalibratedTriple, eye: LiveEye, heldVolts: Point2d,

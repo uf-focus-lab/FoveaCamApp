@@ -61,14 +61,14 @@ describe("Aim search limit", () => {
   it("never commands past the aim limit and ends at neutral when the LED lies beyond it", async () => {
     const rig = await openSimRig({ ...settings, aimLimitV: 5 }, { width: 256, height: 192, led: { L: { x: 7, y: 2 } } });
     const found = await aimMirrors(rig, { x: 0, y: 0 }, { ...settings, aimLimitV: 5 }, 200, sample(rig));
-    expect(found).toEqual({ pose: NEUTRAL, search: "outside-limit" });
+    expect(found).toMatchObject({ pose: NEUTRAL, search: "outside-limit", needs: { L: expect.any(Number) } });
     for (const pose of rig.holds) expect(Math.max(Math.abs(pose.left.x), Math.abs(pose.left.y))).toBeLessThanOrEqual(5);
     await rig.close();
   });
 
   it("ends at neutral when no candidate shows the LED", async () => {
     const rig = await openSimRig(settings, { width: 256, height: 192, ledOff: true });
-    expect(await aimMirrors(rig, { x: 0, y: 0 }, settings, 200, sample(rig))).toEqual({ pose: NEUTRAL, search: "not-found" });
+    expect(await aimMirrors(rig, { x: 0, y: 0 }, settings, 200, sample(rig))).toEqual({ pose: NEUTRAL, search: "not-found", needs: {} });
     await rig.close();
   });
 

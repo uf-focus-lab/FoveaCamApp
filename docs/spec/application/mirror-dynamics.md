@@ -94,7 +94,9 @@ spot. The wide tile reads the LED's position in its own pixels; its ✓ means
 one flashing LED was isolated, not that anything is aligned. The wide tile
 also outlines, dashed, the LED positions whose aim pose (at infinity) stays
 inside the aim limit: the convex hull of a 25 × 25 grid of wide pixels the
-steering maps accept.
+steering maps accept, a 73 × 73 grid when the coarse one holds fewer than
+12 points (a small limit). It is drawn from the moment Aim starts, before
+the wide search's first verdict.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
 **Gain**: saturated −6 dB, dim +6 dB, a spot peak under 20 % of full scale
@@ -111,7 +113,10 @@ mirrors through poses along the wide ray (11 working distances) that lie
 inside the aim limit, nearest to neutral first, one sample each, until each
 fovea sees the LED, then refines each mirror from its own image. A search
 that finds nothing, or whose LED lies beyond the aim limit, returns to
-neutral at once and fails, naming which. The wide stage has its own
+neutral at once and fails, naming which; beyond the limit it names each
+measured eye that cannot reach and the volts it would need ("L needs
+24 V"). An eye the run does not measure never refuses a pose: with only R
+selected, a pose L cannot reach is still flown for R. The wide stage has its own
 verdicts on the wide tile: no LED, several flashing spots (each marked) or
 a flickering scene; the measured contrast is in the tile's tooltip. Every
 pose of the search runs the gain search before it is judged. Auto alignment needs the wide
@@ -152,10 +157,31 @@ repeat:
   sweep rate is moved (by at most a few %) so those 4 periods hold a whole
   number of LED periods coprime to 4: the swing then samples the sinusoid
   at equally spaced phases, and its spread along the probe direction, less
-  the still dot's, is exactly half the image swing's square. The first swing
+  the still dot's, is half the image swing's square. The first swing
   of each eye follows the probe's hold and may still ring, so it is not
   used; a clipped swing lowers that eye's gain 6 dB and flies again (three
   rounds, then the model path is used).
+
+Spreads of the swing and the still dot are measured the same way
+(`bandSpread`): a box around the light, 60 px past the reach along the
+sweep and 40 px across, its background and noise from the median and MAD
+of an 8 px strip outside it. Pixels 4 noise units over background, grown by
+20 px, are the support; the moments sum only those, so a dim PSF wing is
+kept and far noise is not. A pixel over 8 noise units and 4× its brightest
+neighbour is a hot pixel and dropped. The still dot is the median of the
+probe's low and high end spots.
+
+The swing's amplitude is read against the reported mirror path over the
+swing's actual shutter window, not the 4 periods asked for: amplitude =
+√((σ²_swing − σ²_still) / var_path) × A_path, where var_path is the
+time-uniform variance of the path between the strobe edges and A_path the
+path's sinusoid amplitude fitted over the smear. A shutter that closes
+early, or a path that moves less than asked, then scales out. Without a
+path it falls back to √(2 Δσ²). Each eye's sweep tooltip states the check
+(`swingCheck`): periods exposed, the path share (var_path over A_path²/2,
+1 for whole periods) and the dots' own amplitude over the swing's — the
+dots fitted with the locked clock's period (offset, amplitude and phase),
+1 when the swing reads true.
 
 **Brightness window.** From the probe spots' median peak at the Aim gain,
 Pattern states the LED duties this pulse brightness supports at the set
@@ -165,7 +191,15 @@ slowest ring's turning point, where the pulses within one dot σ of the apex
 pile up (half their peaks summed), stays under full scale at the least gain.
 A set duty above the window fails Pattern as **LED too bright for slow
 rings**; with no clock and a duty below it, **LED too dim for the pulse
-clock**. Both fail before Scan flies anything.
+clock**. Both fail before Scan flies anything; too dim only when the clock does not
+lock. The window is stated in brightness terms (the slow ring's turning
+point against full scale at the least gain, one pulse against 5 % at the
+highest) and in duties, both to two significant digits: it scales the
+measured pulse by the set duty, so an LED whose pattern table cannot emit
+the set duty (a 1 % row resolution emits 0.1 % as a whole row) reads the
+light it actually emits. A duty that measures only as a bound shows ≤ N %,
+muted, with ✓ when that bound already rules out long dots — never the set
+value.
 
 The smear's swing may be centred off the aim, toward the middle of the
 range, just far enough for the whole swing to fit the aim limit less the
@@ -196,7 +230,10 @@ the smear's otherwise. Both must sit within
 probe scale and commanded amplitude, else the smear's reading against a
 locked clock. The
 comb keeps the configured period with its phase fitted to the dots; a dot
-within a quarter pitch of a tick matches. Dot length is the extra second
+within a quarter pitch of a tick matches. Every timed dot can hit a tick,
+also one past the shutter guard, so a percent of timing scale that moves an
+edge dot over the guard never reads as missing dots; missing dots means a
+tick inside the guards that no dot hits. Dot length is the extra second
 moment along the sweep over the static blur, √(12 Δσ²), and duty is that
 length over the local pitch. An excess within three of its noise (the
 scatter of the dots' and the two static ends' moments) is no length: the
@@ -252,8 +289,18 @@ or 20 s pass:
   60 %, 6 dB a round, 12 dB when too dim to measure at all. The flashes'
   gain returns for the next block.
 
+The still dot is one per eye at a pose: a block whose own still-dot frames
+are lost (overwritten at high rates) borrows another block's, so its flash
+phase ends on flashes alone. Once the flashes are in, the block's trail
+amplitude (from its own flashes, |h| × drive) is set against the still dot;
+a ring below the resolve ratio (see Fit) would be unreadable, so the cell is
+marked flashes-only and flies no rings — it can never fail for too few rings.
+
 A block short of its goal when time runs out rejects its cell with the most
 common frame rejection: clipped, saturated, too few flashes or too few rings.
+A rejected cell has a dashed outline, a flashes-only cell a dotted one, so
+the state reads without colour; its reason is a short word under the cell
+(Clipped, Saturated, Flashes, Rings).
 A cell whose rings still clip after levelling reads saturated and shows its
 clipped exposures, full-scale pixels in red; a good cell's picture comes
 from measured (unsaturated) rings only. A tone whose trail is too short
@@ -344,18 +391,30 @@ Each axis's measured f₀ interval is set against the stored record's f₀
 | --- | --- | --- |
 | None | nothing stored | writes the fit |
 | No evidence | the interval reaches the f₀ search edge (100 or 1500 Hz) or past 4× the highest tone the study measured on that axis (Quick's 80 Hz: past 320 Hz) | keeps the stored axis; never a conflict |
-| Check | the interval holds the stored f₀ but is wider than twice the stored interval and half the stored value | keeps the stored axis |
-| Consistent | the interval holds the stored f₀ and is no narrower than the stored one | keeps the stored axis |
-| Refines | the interval holds the stored f₀ and is narrower than the stored one | writes the measured axis |
+| Cannot confirm | the interval holds the stored f₀ but its half-width is over 2 % of f₀ (the planner's tolerance) | keeps the stored axis |
+| Consistent | the interval holds the stored f₀ within ±2 % and is no narrower than the stored one | keeps the stored axis |
+| Refines | the interval holds the stored f₀ within ±2 % and is narrower than the stored one | writes the axis's measured parameters |
 | Conflicts | the stored f₀ lies outside the interval | the operator chooses Keep or Replace per axis; Save stays locked until every conflict is answered |
 
-A written axis is the measured one whole (f₀, Q, delay, gain), with the
-stored tilt limit; a kept axis stays as stored. Voltage and slew limits stay
-as stored. An eye where nothing changes is not written. Check, consistent and
-refines read ✓; no evidence reads a hatched bar with a neutral mark; a
-conflict reads red until answered. Provisional (an
-interval wider than 20 % of its value) only marks an axis with nothing
-stored.
+Each parameter of a measured axis is a measurement or not (`paramGaps`):
+f₀ is not when its interval reaches the search edge or past the band; Q
+when its interval reaches 0.5 or 100; delay when it sits at its zero bound;
+gain when it has no interval. The gain's interval is the steering map's
+local slope over ±0.8 of the aim limit. A written axis (refines, replace,
+nothing stored) takes only the parameters that are measurements, each other
+one as stored, and the stored tilt limit; a kept axis stays as stored.
+With nothing stored, f₀ and Q that are not measurements take the nominal
+mirror (317 Hz, Q 13), and the record is provisional. Voltage and slew
+limits stay as stored. An eye where nothing changes is not written.
+
+Consistent and refines read ✓; cannot confirm reads ? and no evidence – ,
+both neutral, never ✓; no evidence also hatches its bar; a conflict reads
+red until answered. In the table a measured value that is not a measurement
+is amber with its reason in the tooltip; in Saved as a parameter kept from
+the stored record (or the nominal mirror) is muted and dotted-underlined,
+its tooltip naming why. Keep | Replace appears on conflict rows only; other
+rows keep its width empty. Provisional (an interval wider than 20 % of its
+value) only marks an axis with nothing stored.
 
 The f₀ strip spans 0 to twice the larger of the stored resonances and the
 nominal 317 Hz; an interval past it ends in an open chevron, its true bounds

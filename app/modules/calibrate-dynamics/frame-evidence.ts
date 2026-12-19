@@ -2,6 +2,9 @@
 import { makeMat } from "@lib/mat";
 import type { Zoom } from "./procedure";
 
+/** Noise spreads above the background a plain frame cuts to black. */
+const NOISE_CUT = 4;
+
 const maxPreviewSide = 480;
 
 /** Working images for a single camera. The trail keeps one sensor-depth
@@ -113,11 +116,19 @@ export class FrameEvidence {
     return makeMat(bytes, [box.height, box.width], 1);
   }
 
-  /** The sweep's window peak, enlarged to the zoom's published size. */
-  windowFrame() {
+  /** The sweep's window peak, enlarged to the zoom's published size. With
+   *  `plain`, the peak-held noise floor is cut to black so only light shows. */
+  windowFrame(plain = false) {
     const w = this.window;
     if (!w?.seen) return undefined;
-    const { zoom, peak } = w;
+    const { zoom } = w;
+    let peak = w.peak;
+    if (plain) {
+      const sorted = Uint16Array.from(peak).sort(), background = sorted[sorted.length >> 1];
+      const spread = Math.max(1, sorted[Math.floor(sorted.length * 0.84)] - background);
+      const floor = background + NOISE_CUT * spread, scale = this.max / Math.max(1, this.max - floor);
+      peak = Uint16Array.from(peak, v => Math.min(this.max, Math.max(0, Math.round((v - floor) * scale))));
+    }
     const bytes = new Uint8Array(zoom.outWidth * zoom.outHeight);
     const sx = zoom.width / zoom.outWidth, sy = zoom.height / zoom.outHeight;
     for (let v = 0; v < zoom.outHeight; v++) {

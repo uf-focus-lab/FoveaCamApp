@@ -264,9 +264,11 @@ export function measureTones(blocks: Block[], flashes: FlashObservation[], rings
         return [{ spot: r.spot!, u, v: rate / w }];
       }) : [];
       const tone = flashTone(timed);
-      const spreads = (rest: boolean) => rings
-        .filter(r => r.eye === eye && r.block === index && r.spread && !r.invalid && !!r.rest === rest).map(r => r.spread!);
-      const still = spreads(true);
+      const spreads = (rest: boolean, block: number | null = index) => rings
+        .filter(r => r.eye === eye && (block === null || r.block === block) && r.spread && !r.invalid && !!r.rest === rest)
+        .map(r => r.spread!);
+      // The still dot is the same in every block: a block without its own borrows the others'.
+      const own = spreads(true), still = own.length ? own : spreads(true, null);
       const stillAlong = (u: { x: number; y: number }) =>
         median(still.map(c => c.sxx * u.x * u.x + 2 * c.sxy * u.x * u.y + c.syy * u.y * u.y).sort((a, b) => a - b));
       // Along the trail a sinusoid's variance is half its squared amplitude,

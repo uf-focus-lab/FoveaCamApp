@@ -16,6 +16,7 @@ function confirm() {
 </script>
 
 <template>
+  <span class="keep-replace-root">
   <div class="ui-segmented keep-replace" role="radiogroup" :aria-label="action">
     <button type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'keep' }"
       :aria-checked="props.choice === 'keep'" :disabled="disabled" title="Keep the stored axis"
@@ -26,9 +27,11 @@ function confirm() {
   <UiPopover v-model:open="open" :anchor="replace" :label="action">
     <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirm">{{ action }}</button>
   </UiPopover>
+  </span>
 </template>
 
 <style scoped>
+.keep-replace-root { display: inline-flex; }
 .keep-replace { --ui-control-height: 20px; font-size: 11px; }
 .keep-replace button { inline-size: 7ch; padding-inline: 0; justify-content: center; }
 </style>

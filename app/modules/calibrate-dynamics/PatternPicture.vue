@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { PATTERN_DUTY_TOLERANCE_PP, PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternVerdict, type PatternView, type Pt } from "./procedure";
+import { DETECT_LEVEL, PATTERN_DUTY_TOLERANCE_PP, PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternVerdict, type PatternView, type Pt } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -83,19 +83,22 @@ function headline(view: PatternView | null | undefined) {
 const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
 const SOURCE = { clock: { glyph: "◔", title: "From the pulse clock" }, pitch: { glyph: "⋯", title: "From the dot pitch" } };
 /** Duty as the operator checks it: a measured duty as measured; a bound
- *  that already rules out long dots as the set duty, checked; a bound too
- *  loose to decide alone, muted. */
+ *  as a bound, checked when it already rules out long dots. The tooltip
+ *  states the pulse brightness against the camera's range. */
+const sig = (v: number) => String(Number(v.toPrecision(2)));
 function duty(view: PatternView | null | undefined) {
-  const range = view?.dutyWindow ? ` · supported ${view.dutyWindow.min.toFixed(2)}–${view.dutyWindow.max.toFixed(2)}% at this brightness` : "";
+  const w = view?.dutyWindow, set = props.dutyPct;
+  const range = w ? ` · this LED's pulses: slowest ring's turning point ${sig(set / w.max)}× full scale at the least gain,` +
+    ` one pulse ${sig(DETECT_LEVEL * set / w.min * 100)}% of full scale at the highest; at the set duty that supports ${sig(w.min)}–${sig(w.max)}%` : "";
   if (view?.verdict === "too-bright" || view?.verdict === "too-dim")
-    return { text: props.dutyPct.toFixed(2) + "%", check: false, muted: false, failed: true, title: `Set ${props.dutyPct}%` + range };
+    return { text: set.toFixed(2) + "%", check: false, muted: false, failed: true, title: `Set ${set}%` + range };
   if (!view || view.dutyPct === null) return { text: "—", check: false, muted: true, failed: false, title: "Dot length over pitch" + range };
   if (!view.dutyAtMost) return { text: view.dutyPct.toFixed(2) + "%", check: false, muted: false, failed: view.verdict === "long-dots",
-    title: `Dot length over pitch · set ${props.dutyPct}% · passes within +${PATTERN_DUTY_TOLERANCE_PP} points` + range };
-  const decisive = view.dutyPct <= props.dutyPct + PATTERN_DUTY_TOLERANCE_PP;
-  const title = `Dots too short to measure against the still dot: duty ≤ ${view.dutyPct.toFixed(1)}% · set ${props.dutyPct}%` + range;
-  return decisive ? { text: props.dutyPct.toFixed(2) + "%", check: true, muted: false, failed: false, title: title + " · rules out long dots" }
-    : { text: "≤ " + view.dutyPct.toFixed(1) + "%", check: false, muted: true, failed: false, title };
+    title: `Dot length over pitch · set ${set}% · passes within +${PATTERN_DUTY_TOLERANCE_PP} points` + range };
+  const decisive = view.dutyPct <= set + PATTERN_DUTY_TOLERANCE_PP;
+  const title = `Dots too short to measure against the still dot: duty ≤ ${view.dutyPct.toFixed(1)}% · set ${set}%` +
+    (decisive ? " · rules out long dots" : "") + range;
+  return { text: "≤ " + view.dutyPct.toFixed(1) + "%", check: decisive, muted: true, failed: false, title };
 }
 </script>
 
