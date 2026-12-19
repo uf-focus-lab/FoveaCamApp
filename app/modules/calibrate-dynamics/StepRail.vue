@@ -12,6 +12,8 @@ const props = defineProps<{
   busy: boolean;
   /** Each settled step's verdict, as its tooltip. */
   verdicts: Partial<Record<StepId, string>>;
+  /** Passed steps that confirmed nothing: marked with a question, not a tick. */
+  unconfirmed?: StepId[];
   sim: boolean;
 }>();
 const emit = defineEmits<{ view: [StepId] }>();
@@ -35,10 +37,11 @@ const title = (id: StepId, i: number) => {
 <template>
   <ol class="rail" :class="{ sim }" aria-label="Calibration steps">
     <li v-for="(id, i) in STEPS" :key="id">
-      <button type="button" :class="[steps[id], { viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
+      <button type="button" :class="[steps[id], { unconfirmed: unconfirmed?.includes(id), viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
         :aria-current="step === id ? 'step' : undefined" :aria-pressed="viewing === id" @click="emit('view', id)">
         <span class="index">{{ i + 1 }}</span>
         <UiIcon v-if="steps[id] === 'locked'" class="lock" name="lock" :size="12" />
+        <span v-else-if="steps[id] === 'passed' && unconfirmed?.includes(id)" class="question">?</span>
         <StateGlyph v-else-if="steps[id] !== 'active' || (busy && id === step)" :state="glyph(id)" :size="12" />
         <span v-else class="dot" />
         <span class="name">{{ names[id] }}</span>
@@ -61,6 +64,7 @@ button:not(:disabled):hover { background: var(--tint-3); }
 button:disabled { cursor: default; color: var(--text-faint); }
 button.active { color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--accent-bright); }
 button.passed { color: var(--text); box-shadow: inset 0 -2px 0 var(--ok); }
+button.passed.unconfirmed { box-shadow: inset 0 -2px 0 var(--text-muted); }
 button.failed { color: var(--danger-text); box-shadow: inset 0 -2px 0 var(--danger); }
 button.viewing { background: var(--tint-2); }
 button.viewing .name { font-weight: 700; color: var(--text-bright); }
@@ -69,6 +73,7 @@ button { position: relative; }
 button.current::after { content: ""; position: absolute; inset: auto 8px 5px; block-size: 1px; background: var(--accent-bright); }
 .index { color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .lock { color: var(--text-faint); }
+.question { inline-size: 12px; text-align: center; font-weight: 700; color: var(--text-muted); flex: none; }
 .dot { inline-size: 7px; block-size: 7px; margin: 0 2.5px; border-radius: 50%; background: var(--accent-bright); flex: none; }
 .sim-mark { display: flex; align-items: center; gap: 4px; padding: 0 6px; color: var(--warn); font: 700 11px var(--font-mono); }
 .hidden { visibility: hidden; }

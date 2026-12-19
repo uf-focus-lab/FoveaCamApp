@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
+import type { DynamicsRaster } from "./types";
 import { measurementEyes, PWM_PHASE_STEP, ringPeriods, ringVisits, type Arc, type LiveEye, type LiveSettings, type RingTiming, type VoltagePair } from "./study";
 
 export const STEPS = ["aim", "pattern", "axes", "scan", "fit", "verify"] as const;
@@ -227,7 +228,7 @@ const DOT_SIGMAS = 4;
 /** low and high are the probe's ends, step its inner offsets. */
 export type PatternRole = "low" | "high" | "step" | "smear" | "swing" | "clock";
 export type PatternVerdict = "ok" | "clipped" | "saturated" | "continuous" | "off-comb" | "long-dots" | "missing" | "clock" |
-  "still" | "unresolvable" | "too-bright" | "too-dim";
+  "still" | "unresolvable" | "too-bright" | "too-dim" | "no-pitch";
 
 /** The LED duties, at the pulse brightness Pattern saw, the run can measure:
  *  above `min` one pulse clears detection at the camera's highest gain, so
@@ -524,27 +525,96 @@ function solveLinear(m: number[][], v: number[]) {
   return a.map((row, i) => row[n] / row[i]);
 }
 
-/** Image amplitude of the smear's sinusoid from whole-swing exposures. Each
- *  swing's spread along the sweep, less the still dot's, over the variance
- *  its reported mirror path has over the same shutter window, is the image
- *  scale at the sweep rate; times the smear's own path amplitude it is the
- *  smear's image amplitude. A window of whole steady periods reduces to
- *  √(2 Δσ²); one that is not (a shorter shutter, a landing) is corrected by
- *  its path. Without paths the whole-period form stands. */
+/** Image amplitude of the smear's sinusoid from whole-swing exposures.
+ *  With `pulseAmplitudePx`, the swing's amplitude fitted from its pulse
+ *  places, scaled by the smear's path amplitude over the swing's. Without
+ *  it, each swing's spread along the sweep less the still dot's, over the
+ *  variance its reported mirror path has over the same shutter window, is
+ *  the image scale; a window of whole steady periods reduces to √(2 Δσ²).
+ *  Without paths the image amplitude stands. */
 export function swingAmplitude(swings: { along: number; side: { riseUs: number; fallUs: number; mirror: PathSample[] } }[],
-                               stillAlong: number, smear: { riseUs: number; fallUs: number; mirror: PathSample[] }, hz: number) {
+                               stillAlong: number, smear: { riseUs: number; fallUs: number; mirror: PathSample[] }, hz: number,
+                               pulseAmplitudePx: number | null = null) {
   const smearAmplitude = pathAmplitude(smear.mirror, hz, smear.riseUs - 0.5e6 / hz, smear.fallUs + 0.5e6 / hz);
   const reads = swings.flatMap(({ along, side }) => {
     const excess = along - stillAlong;
-    if (!(excess > 0)) return [];
+    if (!(excess > 0) && pulseAmplitudePx === null) return [];
     const path = pathMoments(side.mirror, side.riseUs, side.fallUs);
-    const whole = Math.sqrt(2 * excess);
+    const swingPath = pathAmplitude(side.mirror, hz, side.riseUs, side.fallUs);
+    const periods = (side.fallUs - side.riseUs) * hz / 1e6;
+    const pathShare = path && smearAmplitude ? path.variance / (smearAmplitude * smearAmplitude / 2) : null;
+    if (pulseAmplitudePx !== null)
+      return [{ amplitudePx: swingPath && smearAmplitude ? pulseAmplitudePx * smearAmplitude / swingPath : pulseAmplitudePx, pathShare, periods }];
     const scale = path && path.variance > 0 && smearAmplitude ? Math.sqrt(excess / path.variance) : null;
-    return [{ amplitudePx: scale ? scale * smearAmplitude! : whole,
-      pathShare: path && smearAmplitude ? path.variance / (smearAmplitude * smearAmplitude / 2) : null,
-      periods: (side.fallUs - side.riseUs) * hz / 1e6 }];
+    return [{ amplitudePx: scale ? scale * smearAmplitude! : Math.sqrt(2 * excess), pathShare, periods }];
   }).sort((a, b) => a.amplitudePx - b.amplitudePx);
   return reads.length ? reads[reads.length >> 1] : null;
+}
+
+/** A swing's light summed across the sweep: bin i holds the light, above
+ *  `background`, at `i - reach` px along `e` from `center`, within `across` px of the line. */
+export function swingProfile({ width, height, pixels }: DynamicsRaster, center: Pt, e: Pt, reach: number, across: number,
+                             background: number, into?: Float64Array) {
+  const bins = into ?? new Float64Array(2 * Math.ceil(reach) + 1);
+  const r = (bins.length - 1) / 2, extent = Math.abs(e.x) * r + Math.abs(e.y) * across + Math.abs(e.y) * r + Math.abs(e.x) * across;
+  const x0 = Math.max(0, Math.floor(center.x - extent)), x1 = Math.min(width - 1, Math.ceil(center.x + extent));
+  const y0 = Math.max(0, Math.floor(center.y - extent)), y1 = Math.min(height - 1, Math.ceil(center.y + extent));
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const dx = x - center.x, dy = y - center.y;
+    if (Math.abs(-dx * e.y + dy * e.x) > across) continue;
+    const i = Math.round(dx * e.x + dy * e.y + r);
+    if (i >= 0 && i < bins.length) bins[i] += pixels[y * width + x] - background;
+  }
+  return bins;
+}
+
+/** Misfit share above which a swing's light is not on the locked pulse grid. */
+export const SWING_GRID_RESIDUAL = 0.2;
+
+/** A swing locked at `pulses` LED pulses per sweep period lays every pulse
+ *  on one of `pulses` fixed phases, at c + A sin(φ + 2πk / pulses) along
+ *  the sweep. A, c, φ and the dot width are fitted to the swing's profile
+ *  by least squares on equal Gaussian dots, their height solved exactly;
+ *  only the dots' places decide A, so neither the halo, the background nor
+ *  the sensor's response bias it. `residual` is the misfit's share of the
+ *  profile: large when the pulses are off that grid. */
+export function swingPulseFit(profile: Float64Array, pulses: number, guess: { center: number; amplitude: number; sigma: number }) {
+  const r = (profile.length - 1) / 2, n = profile.length;
+  const s = new Float64Array(n);
+  for (let i = 0; i < n; i++) s[i] = ((profile[i - 1] ?? profile[i]) + profile[i] + (profile[i + 1] ?? profile[i])) / 3;
+  let ss = 0;
+  for (const v of s) ss += v * v;
+  const model = new Float64Array(n);
+  const misfit = (c: number, a: number, phi: number, sigma: number) => {
+    model.fill(0);
+    const reach = 4 * sigma;
+    for (let k = 0; k < pulses; k++) {
+      const q = c + a * Math.sin(phi + 2 * Math.PI * k / pulses) + r;
+      for (let i = Math.max(0, Math.floor(q - reach)); i <= Math.min(n - 1, Math.ceil(q + reach)); i++)
+        model[i] += Math.exp(-0.5 * ((i - q) / sigma) ** 2);
+    }
+    let mm = 0, ms = 0;
+    for (let i = 0; i < n; i++) { mm += model[i] * model[i]; ms += model[i] * s[i]; }
+    return mm > 0 ? ss - ms * ms / mm : ss;
+  };
+  let best = { error: Infinity, c: guess.center, a: guess.amplitude, phi: 0, sigma: guess.sigma };
+  for (let p = 0; p < 24; p++) for (let j = -10; j <= 10; j++) {
+    const phi = p * 2 * Math.PI / pulses / 24, a = guess.amplitude * (1 + 0.005 * j);
+    const error = misfit(guess.center, a, phi, guess.sigma);
+    if (error < best.error) best = { error, c: guess.center, a, phi, sigma: guess.sigma };
+  }
+  const step = { c: 1, a: 1, phi: 0.02, sigma: 0.5 };
+  for (let round = 0; round < 80 && step.a > 1e-3; round++) {
+    let improved = false;
+    for (const key of ["c", "a", "phi", "sigma"] as const) for (const sign of [1, -1]) {
+      const trial = { ...best, [key]: best[key] + sign * step[key] };
+      if (trial.sigma <= 0.5) continue;
+      const error = misfit(trial.c, trial.a, trial.phi, trial.sigma);
+      if (error < best.error) { best = { ...trial, error }; improved = true; }
+    }
+    if (!improved) for (const key of ["c", "a", "phi", "sigma"] as const) step[key] /= 2;
+  }
+  return { amplitudePx: Math.abs(best.a), sigmaPx: best.sigma, residual: ss > 0 ? Math.sqrt(best.error / ss) : 1 };
 }
 
 /** Image amplitude of a sinusoid through dots one `periodUs` apart, at
@@ -602,7 +672,11 @@ export type SwingCheck = {
   /** Why no swing was read; the pitch is then not measured. */
   reason?: string | null;
   /** The swing's brightest pixel, % of full scale. */
-  peakPct?: number | null; amplitudePx: number | null; periods: number; pathShare: number | null; dotsRatio: number | null };
+  peakPct?: number | null; amplitudePx: number | null; periods: number; pathShare: number | null; dotsRatio: number | null;
+  /** How the amplitude was read: from the pulses' places on the locked grid, or from the light's spread. */
+  method?: "pulses" | "spread";
+  /** The pulse fit's misfit share of the swing's profile. */
+  gridResidual?: number | null };
 
 /** Dots of a smear against the comb the configured PWM predicts along the
  *  intended mirror path; the static ends give the image scale. */
@@ -723,7 +797,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   const verdict: PatternVerdict = tickTimes.length < PATTERN_MIN_DOTS ? "unresolvable"
     : [smearHz, measuredHz].some(f => f !== null && Math.abs(f / hz - 1) > PATTERN_HZ_TOLERANCE) ? "off-comb"
     : !duty.atMost && duty.pct > dutyPct + PATTERN_DUTY_TOLERANCE_PP ? "long-dots"
-    : ticksHit < tickTimes.length ? "missing" : "ok";
+    : ticksHit < tickTimes.length ? "missing" : smearHz === null ? "no-pitch" : "ok";
   const b = box([low.spot, high.spot, ...tickPoints, ...timed.map(d => d.spot)]);
   const local = (p: Pt) => ({ x: p.x - b.x, y: p.y - b.y });
   return {

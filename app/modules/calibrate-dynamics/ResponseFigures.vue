@@ -106,7 +106,9 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 </template>
 
 <style scoped>
-.analysis { display: grid; gap: 6px; min-width: 0; align-content: start; }
+/* The plots give way first: the f₀ strip and the table always show every row. */
+.analysis { display: grid; gap: 6px; min-width: 0; height: 100%; min-height: 0;
+  grid-template-rows: auto minmax(40px, 1fr) auto minmax(40px, 1fr) auto auto auto; }
 header { display: flex; gap: 4px; align-items: center; }
 thead th { color: var(--text-muted); font-weight: normal; }
 table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }

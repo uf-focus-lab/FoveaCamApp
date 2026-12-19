@@ -156,9 +156,14 @@ const STEP_VERDICT: Record<StepId, () => string | undefined> = {
   pattern: () => Object.values(telemetry.pattern?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
   axes: () => Object.values(telemetry.axes?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
   scan: () => { const n = telemetry.cells.filter(c => c.state === "rejected").length; return n ? n + " rejected" : undefined; },
-  fit: () => telemetry.result?.issues[0],
+  fit: () => telemetry.result?.issues[0] ?? (fitConfirmsNothing.value ? "no axis confirmed · Verify decides" : undefined),
   verify: () => Object.values(telemetry.verify?.eyes ?? {}).map(v => v.spreadPct === null ? v.verdict : v.spreadPct.toFixed(1) + "% spread")[0],
 };
+/** Fit passed without confirming any axis: every one cannot be confirmed or has no evidence. */
+const fitConfirmsNothing = computed(() => {
+  const verdicts = Object.values(telemetry.result?.records ?? {}).flatMap(r => r?.measured && r.axes ? [r.axes.x.verdict, r.axes.y.verdict] : []);
+  return verdicts.length > 0 && verdicts.every(v => v === "unconfirmed" || v === "no-evidence");
+});
 const verdicts = computed(() => Object.fromEntries(Object.entries(STEP_VERDICT).map(([id, f]) => [id, f()])) as Partial<Record<StepId, string>>);
 
 const saving = ref(false);
@@ -218,7 +223,7 @@ function exportDraft() {
     </nav>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
-      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts"
+      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []"
         :sim="sim" @view="view" />
       <section class="controls" :class="{ collapsed: running }" aria-label="Live calibration settings">
         <div v-if="running" class="chips" :title="LOCKED">

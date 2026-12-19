@@ -64,7 +64,7 @@ const label = (v: number, last: boolean, unit?: string) => String(+v.toFixed(2))
 </template>
 
 <style scoped>
-.graph { position: relative; margin: 7px 22px 16px 39px; height: clamp(65px, 12vh, 210px); }
+.graph { position: relative; margin: 7px 22px 16px 39px; min-height: 40px; max-height: 210px; }
 svg { position: absolute; inset: 0; display: block; overflow: visible; }
 text { fill: var(--text-muted); font: 10px var(--font-mono); }
 line { stroke: var(--border-strong); }

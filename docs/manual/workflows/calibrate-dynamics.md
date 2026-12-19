@@ -45,8 +45,11 @@ the LED it found, reads its position in wide-camera pixels, and the app
 steers both mirrors onto it. The wide view's check means one flashing LED
 was found; alignment is judged in the fovea views.
 A dashed outline on the wide view, one per eye in its colour, shows where
-an LED can sit for that mirror to reach it under the aim limit. It appears
-as soon as Aim starts; with both eyes the LED must sit inside both.
+an LED can sit for that mirror to reach it under the aim limit, labelled
+with the eye and the limit (**L ±5 V**); a region too small to see is drawn
+as a small ring. It appears as soon as Aim starts; with both eyes the LED
+must sit inside both. The wide view's caption lists the volts each eye
+needs for the LED, ▲ marking those past the limit.
 
 If the LED lies outside the aim limit, or no mirror pose inside it shows
 the LED, the mirrors return to neutral and the wide view says so; past the
@@ -91,8 +94,9 @@ pitch shows instead, in red, so the failing number is the one shown. Hover
 it for both readings and the sweep gain the mirror reached; hover the sweep
 for the probe's pixels per volt and its ± spread, and the swing check. The
 dot pitch is timed on the swing the camera measured over whole sweep
-periods, never on a model of the mirror: a swing too bright to read leaves
-no pitch, and the sweep tooltip says why. When the dots are too short to measure, the duty shows the bound
+periods, from where its pulses land, never on a model of the mirror. An eye
+without a dot pitch fails Pattern with **Dot pitch not measured** (⋯ Δ — in
+red), and the sweep tooltip says why. When the dots are too short to measure, the duty shows the bound
 **≤ N%** in grey, with a check when that bound already rules out long dots.
 Hover it for how bright this LED's pulses are (the slowest ring's turning
 point against full scale, one pulse against what the clock needs) and the
@@ -201,8 +205,11 @@ the limit, and that step fails naming the eye.
 ## Save
 
 **Save records** unlocks when Verify passes and the run changes something.
-When nothing would change it is replaced by **✓ Records stand**, and after a
-save by **✓ Saved hh:mm**. **Provisional…** beside it saves after Fit
+When nothing would change it is replaced by **✓ Records stand** once Verify
+passes, and before that by **? Records unconfirmed** (hover for how many axes
+the fit confirmed); after a save it reads **✓ Saved hh:mm**. A Fit that
+confirms no axis (every one **?** or **–**) shows **?** on the step rail, not
+a check. **Provisional…** beside it saves after Fit
 without a passed Verify, after a confirmation. If the drivers are on, the write waits and the button shows
 **Queued**. **Export** writes the observations and step results as JSON.
 

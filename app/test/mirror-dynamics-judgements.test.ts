@@ -48,9 +48,9 @@ describe("Pattern", () => {
   const pulses = (periodUs: number, lengthPx = 0) =>
     Array.from({ length: 8 }, (_, k) => 500 + k * periodUs).filter(t => t < 8000).map(t => dot(t, lengthPx));
 
-  it("matches every dot under its tick", () => {
+  it("matches every dot under its tick and never passes without a dot pitch", () => {
     const view = judgePattern({ ...input(pulses(1000)), clockHz: 1000 });
-    expect(view).toMatchObject({ verdict: "ok", matched: 8, expected: 8 });
+    expect(view).toMatchObject({ verdict: "no-pitch", matched: 8, expected: 8, smearHz: null });
     expect(view.measuredHz!).toBeCloseTo(1000, 0);
     expect(view.ticks).toHaveLength(8);
   });
@@ -65,7 +65,7 @@ describe("Pattern", () => {
   it("takes the frequency from the pulse clock alone and never a pitch through the model", () => {
     // The mirror swung 2 % short of the model: timed on the model the smear would read 2 % fast.
     const view = judgePattern({ ...input(pulses(1000 / 1.02)), clockHz: 1000.01 });
-    expect(view.verdict).toBe("ok");
+    expect(view.verdict).toBe("no-pitch");
     expect(view.smearHz).toBeNull();
     expect(judgePattern(input(pulses(1000))).measuredHz).toBeNull();
     expect(view.measuredHz).toBe(1000.01);

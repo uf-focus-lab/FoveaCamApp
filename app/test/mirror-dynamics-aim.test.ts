@@ -30,7 +30,8 @@ describe("aimMirrors", () => {
       const inside = poses.length > 3;
       return { L: view({ x: 1100, y: 940 }, inside), R: view({ x: 150, y: 925 }, inside) };
     });
-    expect(searched).toEqual([]);
+    // Only the infinity pose, for each eye's need; no search.
+    expect(searched).toEqual([null]);
     expect(poses.slice(0, 3)).toEqual([NEUTRAL, NEUTRAL, { left: { x: 1, y: 1 }, right: { x: 1, y: 1 } }]);
   });
 

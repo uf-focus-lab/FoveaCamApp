@@ -75,18 +75,25 @@ export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, bas
   // What each measured eye needs for the LED at infinity, the wide ray's
   // own direction: a property of the LED, never of the limit.
   const needs: Partial<Record<LiveEye, number>> = {};
-  const refused = (error: unknown, record = true) => {
-    if (!(error as { outside?: boolean }).outside) throw error;
-    if (record) for (const [eye, v] of Object.entries((error as Outside).needs ?? {}) as [LiveEye, number][])
-      if (eyes.includes(eye)) needs[eye] = v;
+  const record = (pose: VoltagePair | undefined) => {
+    if (pose) for (const eye of eyes) needs[eye] = needOf(pose[side[eye]], 0);
   };
+  const refused = (error: unknown) => {
+    if (!(error as { outside?: boolean }).outside) throw error;
+  };
+  const poseAt = (range: number | null) => { try { return { pose: rig.aimPose(wide, range) }; } catch (error) { return { error }; } };
+  const infinity = poseAt(null);
+  if ("error" in infinity) refused(infinity.error);
+  record(infinity.pose ?? (infinity.error as Outside | undefined)?.pose);
   if (locked.size < eyes.length) {
     const candidates: VoltagePair[] = [];
     for (let i = 0; i <= 10; i++) {
       const range = i === 0 ? null : baselineMm / (2 * Math.tan(0.01 * i));
-      try { candidates.push(rig.aimPose(wide, range)); }
-      catch (error) {
-        refused(error, i === 0);
+      const found = range === null ? infinity : poseAt(range);
+      if (found.pose) candidates.push(found.pose);
+      else {
+        const error = found.error;
+        refused(error);
         // An eye this run does not measure may lie beyond the limit.
         const pose = (error as Outside).pose;
         if (pose && !eyes.some(eye => (error as Outside).needs[eye] !== undefined)) candidates.push(pose);
@@ -103,25 +110,24 @@ export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, bas
       see(await sample(target));
     }
   }
-  const short = () => ({ ...needs });
-  if (locked.size !== eyes.length) return { pose: NEUTRAL, search: beyond ? "outside-limit" : "not-found", needs: short() };
+  if (locked.size !== eyes.length) return { pose: NEUTRAL, search: beyond ? "outside-limit" : "not-found", needs };
   for (let pass = 0; pass < 6; pass++) {
     const views = await sample(target);
     if (eyes.every(eye => views[eye]?.inside)) break;
     const next = { ...target };
     for (const eye of eyes) {
       const view = views[eye];
-      if (!usable(view)) return { pose: NEUTRAL, search: "not-found", needs: {} };
+      if (!usable(view)) return { pose: NEUTRAL, search: "not-found", needs };
       if (view!.inside) continue;
       try { next[side[eye]] = rig.refineAim(eye, target[side[eye]], view!.spot!); }
       catch (error) {
         refused(error);
-        return { pose: NEUTRAL, search: "outside-limit", needs: { [eye]: needs[eye] } };
+        return { pose: NEUTRAL, search: "outside-limit", needs };
       }
     }
     target = next;
   }
-  return { pose: target, search: "aimed", needs: {} };
+  return { pose: target, search: "aimed", needs };
 }
 
 /** An aim the limit refuses: the pose found and the volts each refused eye needs. */

@@ -190,6 +190,7 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       for (const eye of ["L", "R"] as const) {
         const view = h.state.pattern!.eyes[eye]!;
         expect(view.sweepGain!.measured! / view.sweepGain!.model).toBeCloseTo(0.97, 2);
+        expect(view.swingCheck!.method).toBe("pulses");
         expect(Math.abs(view.smearHz! / 1000 - 1)).toBeLessThan(0.003);
       }
     } finally {

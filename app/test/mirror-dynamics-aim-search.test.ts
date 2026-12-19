@@ -66,9 +66,21 @@ describe("Aim search limit", () => {
     await rig.close();
   });
 
+  it("states each measured eye's need for the LED at infinity whatever the limit", async () => {
+    const needs = [];
+    for (const aimLimitV of [5, 25]) {
+      const rig = await openSimRig({ ...settings, eye: "both", aimLimitV }, { width: 256, height: 192, led: { L: { x: 7, y: 2 }, R: { x: -3, y: 1 } } });
+      needs.push((await aimMirrors(rig, { x: 0, y: 0 }, { ...settings, eye: "both", aimLimitV }, 200, sample(rig))).needs);
+      await rig.close();
+    }
+    expect(needs[0]).toEqual({ L: expect.any(Number), R: expect.any(Number) });
+    expect(needs[1]).toEqual(needs[0]);
+  });
+
   it("ends at neutral when no candidate shows the LED", async () => {
     const rig = await openSimRig(settings, { width: 256, height: 192, ledOff: true });
-    expect(await aimMirrors(rig, { x: 0, y: 0 }, settings, 200, sample(rig))).toEqual({ pose: NEUTRAL, search: "not-found", needs: {} });
+    expect(await aimMirrors(rig, { x: 0, y: 0 }, settings, 200, sample(rig))).toEqual({ pose: NEUTRAL, search: "not-found",
+      needs: { L: expect.any(Number) } });
     await rig.close();
   });
 

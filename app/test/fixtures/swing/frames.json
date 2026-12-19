@@ -1,0 +1,122 @@
+{
+ "source": ".worker-logs/2026-12-18-rig/s16-swing (rig run 9)",
+ "frames": [
+  {
+   "file": "p1-3-L.u16.gz",
+   "attempt": "p1#3",
+   "eye": "L",
+   "width": 421,
+   "height": 63,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 180.832,
+   "reportedPitchHz": 1012.444,
+   "clockHz": 1000.0061,
+   "fittedAmplitudePx": 178.74
+  },
+  {
+   "file": "p1-4-L.u16.gz",
+   "attempt": "p1#4",
+   "eye": "L",
+   "width": 421,
+   "height": 65,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 180.968,
+   "reportedPitchHz": 1015.818,
+   "clockHz": 1000.0018,
+   "fittedAmplitudePx": 178.93
+  },
+  {
+   "file": "p1-5-L.u16.gz",
+   "attempt": "p1#5",
+   "eye": "L",
+   "width": 423,
+   "height": 65,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 182.303,
+   "reportedPitchHz": 1013.386,
+   "clockHz": 1000.0072,
+   "fittedAmplitudePx": 180.23
+  },
+  {
+   "file": "p2-1-R.u16.gz",
+   "attempt": "p2#1",
+   "eye": "R",
+   "width": 475,
+   "height": 84,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 176.942,
+   "reportedPitchHz": 988.601,
+   "clockHz": 1000.006,
+   "fittedAmplitudePx": 178.73
+  },
+  {
+   "file": "p2-4-R.u16.gz",
+   "attempt": "p2#4",
+   "eye": "R",
+   "width": 478,
+   "height": 84,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 178.323,
+   "reportedPitchHz": 987.983,
+   "clockHz": 1000.0045,
+   "fittedAmplitudePx": 179.53
+  },
+  {
+   "file": "p2-5-R.u16.gz",
+   "attempt": "p2#5",
+   "eye": "R",
+   "width": 433,
+   "height": 84,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 182.047,
+   "reportedPitchHz": 996.052,
+   "clockHz": 1000.0029,
+   "fittedAmplitudePx": 183.31
+  },
+  {
+   "file": "fr1-0-R.u16.gz",
+   "attempt": "fr1#0",
+   "eye": "R",
+   "width": 488,
+   "height": 84,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 182.546,
+   "reportedPitchHz": 989.57,
+   "clockHz": 1000.0,
+   "fittedAmplitudePx": 184.23
+  },
+  {
+   "file": "fr1-1-L.u16.gz",
+   "attempt": "fr1#1",
+   "eye": "L",
+   "width": 445,
+   "height": 63,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 193.954,
+   "reportedPitchHz": 1016.505,
+   "clockHz": 1000.0043,
+   "fittedAmplitudePx": 191.35
+  },
+  {
+   "file": "fr3-L.u16.gz",
+   "attempt": "fr3",
+   "eye": "L",
+   "width": 410,
+   "height": 67,
+   "max": 4095,
+   "pulses": 18,
+   "reportedAmplitudePx": 169.88,
+   "reportedPitchHz": 989.482,
+   "clockHz": 1000.0019,
+   "fittedAmplitudePx": 171.39
+  }
+ ]
+}

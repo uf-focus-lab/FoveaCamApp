@@ -25,6 +25,10 @@ import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type Liv
 import type { DynamicsRaster } from "./types";
 
 const STREAMS = { L: "L", R: "R" } as const;
+/** How long a frame waits for its exposure record. */
+const JOIN_HOLD_NS = 1_000_000_000n;
+/** Frames held per eye for records still on their way; the observed lag is 5–24. */
+const HELD_FRAMES = 48;
 export const AUTO_ALIGN_NEEDS = "Auto-align needs the wide camera's intrinsic calibration and the L/R extrinsic calibration; " +
   "calibrate them, or turn Auto-align off and place the LED by hand";
 
@@ -186,19 +190,28 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         visitIdBase += Math.max(0, ...plan.visits.map((visit, i) => visit.id ?? i)) + 1;
         const recordsById = new Map<number, ExposureRecord>();
         const frames: Record<LiveEye, Map<number, LiveFrame>> = { L: new Map(), R: new Map() };
+        const drop = (eye: LiveEye, sequence: number) => {
+          const frame = frames[eye].get(sequence);
+          if (!frame) return;
+          frames[eye].delete(sequence);
+          readers[eye].release(frame);
+        };
         const join = new ExposureJoin({
           streams: STREAMS,
+          holdNs: JOIN_HOLD_NS,
           post({ exposureId, stream, sequence }) {
             const eye: LiveEye = stream === "left" ? "L" : "R";
             const record = recordsById.get(exposureId);
             const frame = frames[eye].get(sequence);
-            frames[eye].delete(sequence);
             const side = record && (eye === "L" ? record.left : record.right);
             const role = record?.visitId != null ? plan.roles.get(record.visitId - base) : undefined;
-            if (!record || !side || !role || role.eye !== eye || record.status !== "Ok" || !frame) return;
-            const exposure: Exposure<typeof role> = { exposureId, role, side: sideOf(side, dPerVolt), analysis: frame.analysis,
-              raster: () => readers[eye].reread(frame.seq) };
-            take(exposure);
+            try {
+              if (!record || !side || !role || role.eye !== eye || record.status !== "Ok" || !frame) return;
+              const raster = readers[eye].rasterOf(frame);
+              take({ exposureId, role, side: sideOf(side, dPerVolt), analysis: frame.analysis, raster: () => raster });
+            } finally {
+              drop(eye, sequence);
+            }
           },
         });
         const off = lease.onExposure(record => {
@@ -226,7 +239,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
                 frames[eye].set(frame.seq, frame);
                 join.addFrame({ stream: eye, seq: frame.seq, logTimeNs: frame.atNs, tNs: frame.atNs }, now);
               }
-              while (frames[eye].size > 64) frames[eye].delete(frames[eye].keys().next().value!);
+              // A frame the join forgot never posts: its pixels go back with it.
+              for (const [sequence, frame] of frames[eye])
+                if (frames[eye].size > HELD_FRAMES || frame.atNs + JOIN_HOLD_NS < now) drop(eye, sequence); else break;
             }
             join.flush(now);
             const lanes = lease.commandPeaks();
@@ -244,6 +259,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         } finally {
           off();
           lease.halt();
+          for (const eye of LIVE_EYES) for (const sequence of [...frames[eye].keys()]) drop(eye, sequence);
         }
       },
       useMirror(pair: [MirrorRecord, MirrorRecord] | null) {

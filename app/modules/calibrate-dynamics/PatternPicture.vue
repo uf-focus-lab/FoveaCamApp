@@ -14,10 +14,12 @@ const verdicts: Record<PatternVerdict, string> = {
   ok: "", clipped: "Clipped", saturated: "Saturated", continuous: "Not flashing", "off-comb": "Off comb",
   "long-dots": "Long dots", missing: "Missing dots", clock: "No pulse clock", still: "Mirror did not move",
   unresolvable: "Dots cannot be parted", "too-bright": "LED too bright for slow rings", "too-dim": "LED too dim for the pulse clock",
+  "no-pitch": "Dot pitch not measured",
 };
 function reason(view: PatternView | null) {
   if (!view || view.verdict === "ok") return "";
   const text = verdicts[view.verdict];
+  if (view.verdict === "no-pitch" && view.swingCheck?.reason) return text + " · " + view.swingCheck.reason;
   const u = view.unresolved;
   if (!u) return text;
   return text + (u.limit === "travel" ? " · too little travel inside the aim limit"
@@ -65,6 +67,7 @@ function sweepTitle(view: PatternView | null) {
   const c = view?.swingCheck;
   const swing = !c ? "" : c.amplitudePx === null ? ` · no swing: ${c.reason ?? "not read"}, pitch not measured`
     : ` · swing ${c.amplitudePx.toFixed(1)} px over ${c.periods.toFixed(2)} periods` + (c.peakPct != null ? `, peak ${c.peakPct.toFixed(0)}%` : "")
+      + (c.method === "pulses" ? ", from the pulse places" : c.method === "spread" ? ", from the light's spread" + (c.gridResidual != null ? ` (pulses off the grid, misfit ${c.gridResidual.toFixed(2)})` : "") : "")
       + (c.dotsRatio ? ` · dots/swing ${c.dotsRatio.toFixed(3)}` : "");
   return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + span + scale + swing;
 }
@@ -80,6 +83,7 @@ function hzTitle(view: PatternView | null | undefined) {
  *  outside tolerance (the dot pitch first), else the one reported. */
 function headline(view: PatternView | null | undefined) {
   const off = (hz: number | null | undefined) => hz != null && Math.abs(hz / props.hz - 1) > PATTERN_HZ_TOLERANCE;
+  if (view?.verdict === "no-pitch") return { hz: null, source: "pitch" as const, failed: true };
   if (view?.verdict === "off-comb" && off(view.smearHz)) return { hz: view.smearHz!, source: "pitch" as const, failed: true };
   if (view?.measuredHz != null) return { hz: view.measuredHz, source: "clock" as const, failed: view.verdict === "off-comb" };
   return { hz: view?.smearHz ?? null, source: "pitch" as const, failed: view?.verdict === "off-comb" };

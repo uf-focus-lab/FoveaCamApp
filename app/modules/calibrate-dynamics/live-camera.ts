@@ -51,8 +51,9 @@ export function analyzeFrame(raster: DynamicsRaster, thresholdPct: number): Fram
   return lit.spread ? { ...base, spread: { ...lit.spread } } : { ...base, spread: null, spreadInvalid: lit.invalid };
 }
 
-/** One triggered frame: its sequence, sensor time and analysis. */
-export type LiveFrame = { seq: number; atNs: bigint; analysis: FrameAnalysis };
+/** One triggered frame: its sequence, sensor time, analysis and a copy of
+ *  its pixels that stays valid until handed back with `release`. */
+export type LiveFrame = { seq: number; atNs: bigint; analysis: FrameAnalysis; pixels: Uint16Array };
 
 export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry: RawPipeRegistry) {
   const { camera } = lease;
@@ -78,6 +79,7 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
         return raster;
       };
       let previewSeq = 0n;
+      const spare: Uint16Array[] = [];
       return {
         size: { width, height, max },
         latestSeq: () => reader.latestSeq(handle),
@@ -103,16 +105,16 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
             if (!atNs || atNs === frame.meta.systemTimestamp) continue;
             const analysis = analyzeFrame(accept(frame), thresholdPct);
             observe?.(raster, analysis);
-            found.push({ seq: Number(seq), atNs, analysis });
+            const held = spare.pop() ?? new Uint16Array(n);
+            held.set(pixels);
+            found.push({ seq: Number(seq), atNs, analysis, pixels: held });
           }
           return found;
         },
-        /** A frame still in the ring, read again; the raster is reused. */
-        reread(seq: number): DynamicsRaster | null {
-          const frame = reader.readSeqInto(handle, dst, BigInt(seq));
-          if (!frame || "closed" in frame || "gone" in frame || "notYet" in frame) return null;
-          return accept(frame);
-        },
+        /** A collected frame's pixels, as a raster. */
+        rasterOf(frame: LiveFrame): DynamicsRaster { return { width, height, max, pixels: frame.pixels }; },
+        /** Hands a collected frame's pixels back for reuse. */
+        release(frame: LiveFrame) { spare.push(frame.pixels); },
         close() {
           try { reader.close(handle); }
           finally {

@@ -50,7 +50,7 @@ step rail.
 | Pattern | The recorded smear strip with a comb of ticks at the predicted pulse positions, matched dots in the ok colour. Readouts sweep Hz · commanded x centre ± amplitude V, Hz, duty, n/N. | At least 4 dots expected, frequency within 3 % of the setting, duty no more than 10 percentage points above it, every expected dot present, nothing clipped or saturated, the mirror moved, and a pulse clock fit. |
 | Axes | A zoomed window on the rest spot in which the drive box fills about 60 %: rest, an arrow per drive axis to its stepped spot, the expected directions dashed and the full drive amplitude as a dashed box; any part of the window past the sensor edge is shaded red. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
 | Scan | A grid of one zoomed trail per eye, axis and frequency, outlined pending, running, good or rejected; every cell of an eye shows the same window on the aim at the same scale, so a streak shrinks with frequency. All rows and columns fit the stage; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
-| Fit | Gain and phase over the measured range only: points and the fitted curve. Under them one f₀ strip: per eye and axis the resonance interval as a bar with a tick at the fit, the stored record's resonance as a hollow diamond and the highest measured frequency as a dashed line. Readouts f₀, Q, τ with intervals; a provisional mark. | Every measured eye has both axes fitted and a record. |
+| Fit | Gain and phase over the measured range only: points and the fitted curve. Under them one f₀ strip: per eye and axis the resonance interval as a bar with a tick at the fit, the stored record's resonance as a hollow diamond and the highest measured frequency as a dashed line. Readouts f₀, Q, τ with intervals; a provisional mark. The plots shrink first (to 40 px): the strip and the table keep every row at 1100 × 720. | Every measured eye has both axes fitted and a record. |
 | Verify | A zoomed window on the rings in which the largest fills about 65 %: the three rings with the new record, labelled by rate, and the same rings before it dashed. Readouts spread % before → after and a meter of both against the 5 % line. | Ring radius spread across the rates ≤ 5 %. |
 
 ### Aim limit
@@ -93,11 +93,18 @@ when the wide flicker search finds nothing while a fovea sees a steady
 spot. The wide tile reads the LED's position in its own pixels; its ✓ means
 one flashing LED was isolated, not that anything is aligned. The wide tile
 also outlines, dashed and in each measured eye's colour, the LED positions
-whose aim pose (at infinity) keeps that eye inside the aim limit: the convex
-hull of a 25 × 25 grid of wide pixels the steering maps accept, a 73 × 73
-grid when the coarse one holds fewer than 12 points (a small limit). The
-eyes' regions need not overlap: with both selected the LED must sit in
-both. It is drawn from the moment Aim starts, before
+whose aim pose (at infinity) keeps that eye inside the aim limit. The eye's
+volts are close to linear in the wide pixel: from the pixel its mirror aims
+at with zero volts (Newton steps on a 10 px finite-difference map), a 33 × 33
+grid spanning ±1.2 × the limit in volts is mapped back to pixels, and the
+ones in frame the steering maps accept are hulled, so a small limit still
+gets its region and none means the eye reaches nothing in view; one or two
+points are drawn as they are. Each outline is labelled
+with its eye and the limit ("L ±5 V"), and one smaller than 14 screen px is
+drawn as a ring of that size around it, so a small limit never leaves a
+speck. The eyes' regions need not overlap: with both selected the LED must sit in
+both. The wide tile's caption lists every measured eye's need for the LED at
+infinity ("L 27.1 V ▲ · R 14.5 V"), the ones past the limit marked. It is drawn from the moment Aim starts, before
 the wide search's first verdict.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
@@ -118,7 +125,8 @@ that finds nothing, or whose LED lies beyond the aim limit, returns to
 neutral at once and fails, naming which; beyond the limit it names each
 measured eye that cannot reach and the volts it would need ("L needs
 24 V"): the need of the pose for an LED at infinity, the wide ray's own
-direction, so it does not depend on the limit. An eye the run does not measure never refuses a pose: with only R
+direction, taken from that pose alone before any search, so neither the
+limit nor where the search or refinement stopped changes it. An eye the run does not measure never refuses a pose: with only R
 selected, a pose L cannot reach is still flown for R. The wide stage has its own
 verdicts on the wide tile: no LED, several flashing spots (each marked) or
 a flickering scene; the measured contrast is in the tile's tooltip. Every
@@ -159,9 +167,7 @@ repeat:
   after it, on the same sinusoid, a swing exposure of up to 4 whole periods.
   The sweep rate is moved (by at most a few %) so one period holds a whole
   number (at least 5) of LED periods: a swing of any whole number of periods
-  then samples the sinusoid at equally spaced phases, and its spread along
-  the probe direction, less the still dot's, is half the image swing's
-  square. The first swing of each eye follows the probe's hold and may still
+  then lays every pulse on one of that number of fixed phases. The first swing of each eye follows the probe's hold and may still
   ring, so it is not used. The swing is levelled on its own, the smear
   keeping the flash gain: a clipped swing drops 12 dB, one whose brightest
   pixel passes 60 % of full scale drops to 40 %; at the least gain it halves
@@ -177,16 +183,34 @@ of an 8 px strip outside it. Pixels 4 noise units over background, grown by
 20 px, are the support; the moments sum only those, so a dim PSF wing is
 kept and far noise is not. A pixel over 8 noise units and 4× its brightest
 neighbour is a hot pixel and dropped. The still dot is the median of the
-probe's low and high end spots.
+probe's spots, its inner steps included, that lie wholly inside the frame.
 
-The swing's amplitude is read against the reported mirror path over the
-swing's actual shutter window, not the 4 periods asked for: amplitude =
-√((σ²_swing − σ²_still) / var_path) × A_path, where var_path is the
-time-uniform variance of the path between the strobe edges and A_path the
-path's sinusoid amplitude fitted over the smear. A shutter that closes
-early, or a path that moves less than asked, then scales out. Without a
-path it falls back to √(2 Δσ²). The modelled amplitude cancels in that
-ratio: only the share of a steady swing's variance the window holds enters.
+Every triggered frame is copied out of the camera ring as it is collected
+and held, with its analysis, until its exposure record joins it (records
+lag 5–24 frames on the rig; the ring holds 12): every measurement a step
+takes from an exposure's pixels reads that held copy, never the ring again.
+A frame whose record never comes is dropped after the join's 1 s hold, and
+at most 48 are held per eye.
+
+The swing's amplitude is read from its pulses' places. With n LED pulses
+per sweep period every pulse lies at c + A sin(φ + 2πk/n) along the probe
+direction; the light summed across the line (±40 px) gives a profile, and
+A, c, φ and a dot width are fitted to it by least squares on n equal
+Gaussian dots, their height solved exactly. Only the dots' places decide A,
+so neither the halo, the background, the Bayer pattern nor the sensor's
+response biases it. On the run-9 rig swings this read held the dot pitch to
++0.21 % ± 0.23 % (L, 18 attempts) and +0.06 % ± 0.35 % (R, 11) of the pulse
+clock, where the spread read gave +0.68 % ± 0.72 % and −0.35 % ± 0.55 %;
+the spread had tracked the dots/swing ratio (r −0.97), the pulse read is
+stable to 0.05 % between frames of one attempt. The fitted image amplitude
+is carried to the smear by the ratio of the reported path's sinusoid
+amplitudes over the smear and over the swing. When the fit's misfit is more
+than 0.2 of the profile the pulses are off the grid (an LED off its
+setting), and the spread read stands: amplitude = √((σ²_swing − σ²_still) /
+var_path) × A_path, where var_path is the time-uniform variance of the path
+between the strobe edges and A_path the path's sinusoid amplitude fitted
+over the smear; without a path √(2 Δσ²). The sweep tooltip names which read
+was used and, for the spread, the misfit.
 Each eye's sweep tooltip states the check (`swingCheck`): amplitude,
 periods exposed, the swing's peak (% of full scale), the path share
 (var_path over A_path²/2, 1 for whole periods) and the dots' own amplitude
@@ -236,7 +260,10 @@ the regression of those times on pulse index: the dot pitch. Without a
 measured swing there is no pitch: the reported mirror path (on a lane
 without records, the nominal mirror's response, a few % off a real mirror)
 only places the dots against the comb. The frequency is the pulse clock's
-alone, never the pitch; without a clock the verdict is no pulse clock. The
+alone, never the pitch; without a clock the verdict is no pulse clock. An
+eye without a measured pitch never passes: its verdict is **Dot pitch not
+measured**, with the swing's reason, and its frequency readout shows ⋯ Δ —
+in red. The
 pitch and the clock must each sit within 3 % of the setting. The sweep gain
 actually reached (tooltip) is the measured swing over the probe scale and
 commanded amplitude, else the smear's reading against a locked clock. The
@@ -451,7 +478,11 @@ under the current choices, with each axis's verdict and, for a conflict,
 Keep and Replace.
 
 **Save records** unlocks when Verify passes and there is something to
-write. A confirmed override writes the records after Fit without a passed
+write. With nothing to write the slot reads **✓ Records stand** only once
+Verify passed; before that **? Records unconfirmed**, neutral, its tooltip
+counting the axes the fit confirmed (consistent or refines). A Fit whose
+every axis is unconfirmed or without evidence marks its rail step **?**
+with a grey underline, never a check: Verify decides. A confirmed override writes the records after Fit without a passed
 Verify, marked provisional.
 Each sends `{kind: "mirror", role, camera, record}` for each selected eye
 whose record changes, through `saveToController`; an eye that stands is not

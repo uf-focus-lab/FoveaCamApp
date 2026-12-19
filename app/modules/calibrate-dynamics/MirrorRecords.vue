@@ -135,9 +135,16 @@ const canOverride = computed(() => hasRecords.value && changes.value && resolved
   !props.sim && !props.saving);
 const UNRESOLVED = () => "Choose Keep or Replace for " + unresolved.value.join(", ");
 
-/** The save slot shows one of: the Save button, "Records stand", or "Saved hh:mm". */
-const slot = computed<"save" | "stand" | "saved">(() => savedHere.value && props.saved!.state === "saved" ? "saved"
-  : hasRecords.value && !changes.value && resolved.value ? "stand" : "save");
+/** The save slot shows one of: the Save button, "Records stand" once Verify
+ *  passed, "Records unconfirmed" before it, or "Saved hh:mm". */
+const slot = computed<"save" | "stand" | "unconfirmed" | "saved">(() => savedHere.value && props.saved!.state === "saved" ? "saved"
+  : hasRecords.value && !changes.value && resolved.value ? props.verified ? "stand" : "unconfirmed" : "save");
+const confirmedAxes = computed(() => LIVE_EYES.flatMap(eye => LIVE_AXES.map(axis => props.result?.records[eye]?.axes?.[axis]?.verdict))
+  .filter(v => v !== undefined));
+const unconfirmedTitle = computed(() => {
+  const n = confirmedAxes.value.filter(v => v === "consistent" || v === "refines").length;
+  return `Nothing to write · ${n} of ${confirmedAxes.value.length} axes confirmed by the fit · the stored records stand once Verify passes`;
+});
 const savedTime = computed(() => props.saved ? new Date(props.saved.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 const savedTitle = computed(() => props.saved ? (props.saved.provisional ? "Saved provisional, without Verify, " : "Saved ")
   + new Date(props.saved.at).toLocaleTimeString() + (props.saved.readBack ? " · read back from the controller" : "") : "");
@@ -216,8 +223,10 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
       <span class="slot" :class="{ hidden: !hasRecords && !saved }">
         <UiButton v-if="slot === 'save'" class="save" :variant="canSave ? 'primary' : 'default'" icon="file-export" :pending="saving"
           :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records</UiButton>
-        <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write: the stored records stand">
+        <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write · Verify passed: the stored records stand">
           <StateGlyph state="ok" :size="12" />Records stand</span>
+        <span v-else-if="slot === 'unconfirmed'" class="chip neutral" :title="unconfirmedTitle">
+          <span class="mark">?</span>Records unconfirmed</span>
         <span v-else class="chip quiet" :title="savedTitle"><StateGlyph state="ok" :size="12" />Saved {{ savedTime }}</span>
       </span>
       <button ref="provisionalTrigger" type="button" class="ui-control ui-button ui-button--quiet provisional"
@@ -255,11 +264,12 @@ td.fate > * + * { margin-left: 4px; }
 .axis-pair .num { inline-size: 4ch; text-align: right; }
 .axis-pair.faded .num { opacity: .55; }
 .save-row { display: inline-flex; align-items: center; gap: 6px; }
-.slot { display: inline-flex; min-width: 9.5em; }
-.save { min-width: 9.5em; }
-.chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 9.5em; height: var(--ui-control-height, 28px);
+.slot { display: inline-flex; min-width: 11.5em; }
+.save { min-width: 11.5em; }
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 11.5em; height: var(--ui-control-height, 28px);
   border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }
+.chip.neutral { color: var(--text-muted); }
 .provisional { padding-inline: 8px; }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }

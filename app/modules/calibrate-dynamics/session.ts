@@ -22,7 +22,7 @@ import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, 
 import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
-  staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
+  staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingProfile, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
   VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
@@ -44,9 +44,9 @@ const AXES_FILL = 0.6, VERIFY_FILL = 0.65, CELL_FILL = 0.6;
 /** Image px per drive volt when nothing measured it yet. */
 const DEFAULT_PX_PER_V = 30;
 const COMMAND_PUBLISH_MS = 200;
-/** Samples per wide-image side when outlining the reach under the aim
- *  limit, coarse to fine, and the points a drawn outline needs. */
-const REACH_GRIDS = [24, 72], REACH_MIN_POINTS = 12;
+/** Samples per side of the volts grid that outlines an eye's reach, and
+ *  the wide-pixel step its local map is measured over. */
+const REACH_GRID = 32, REACH_PROBE_PX = 10;
 
 function convexHull(points: Pt[]): Pt[] {
   const p = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -73,7 +73,7 @@ const RING_PREDICT_MARGIN = 0.5;
  *  the spread weighs most. A clipped one drops SWING_CLIPPED_DB. */
 const SWING_PEAK_MAX = 0.6, SWING_PEAK_TARGET = 0.4, SWING_CLIPPED_DB = 12;
 type Lit = { x: number; y: number; sxx: number; syy: number; sxy: number };
-type SwingWindow = { center: Pt; box: { x0: number; y0: number; x1: number; y1: number }; e: Pt; still: number };
+type SwingWindow = { center: Pt; box: { x0: number; y0: number; x1: number; y1: number }; e: Pt; still: number; reachPx: number };
 /** Margins a band spread keeps around the outermost light, along and across
  *  the sweep: wide enough for the lens's halo, the same for the still dot
  *  and the swing so the halo cancels. */
@@ -645,7 +645,7 @@ class Procedure {
         const spot = cleanSpot(analysis.spots);
         if (!spot) return;
         g.points.push({ offsetV: offsetV!, spot });
-        const frame = role === "step" ? null : raster();
+        const frame = raster();
         const still = frame && bandSpread(frame, { x0: spot.x - HALO_ALONG_PX, x1: spot.x + HALO_ALONG_PX,
           y0: spot.y - HALO_ACROSS_PX, y1: spot.y + HALO_ACROSS_PX }).spread;
         if (still) stillBand[eye].push(still);
@@ -654,7 +654,10 @@ class Procedure {
         if (!w || !frame || (swingSeen[eye] = (swingSeen[eye] ?? 0) + 1) === 1) return;
         const lit = bandSpread(frame, w.box);
         if (lit.invalid === SATURATED) swingClipped.add(eye);
-        else if (lit.spread) swingLit[eye]!.push({ along: along(lit.spread, w.e), center: lit.spread, side: exposure, peak: lit.peak! / frame.max });
+        else if (lit.spread) {
+          swingLit[eye]!.push({ along: along(lit.spread, w.e), center: lit.spread, side: exposure, peak: lit.peak! / frame.max });
+          swingProfiles[eye] = swingProfile(frame, w.center, w.e, w.reachPx, HALO_ACROSS_PX, lit.background ?? 0, swingProfiles[eye]);
+        }
       } else if (role === "smear") {
         // The smear keeps the flash gain: levelling the swing must not dim its dots.
         const frame = analysis.spots.length && (flashGainDb[eye] === undefined || rig.gainDb[eye] === flashGainDb[eye]) ? raster() : null;
@@ -690,6 +693,8 @@ class Procedure {
     const swingWindow: Partial<Record<LiveEye, SwingWindow>> = {};
     const swings: Partial<Record<LiveEye, { center: Pt; amplitudePx: number; hz: number; commandedV: number }>> = {};
     const swingSeen: Partial<Record<LiveEye, number>> = {};
+    /** Each eye's swing light along the sweep, summed over the round's swings. */
+    const swingProfiles: Partial<Record<LiveEye, Float64Array>> = {};
     const swingLit: Partial<Record<LiveEye, { along: number; center: Pt; side: ExposureSide; peak: number }[]>> = {};
     const swingChecks: Partial<Record<LiveEye, Omit<SwingCheck, "amplitudePx" | "dotsRatio">>> = {};
     /** The gain the smears fly at: the swing levels its own below it. */
@@ -745,7 +750,7 @@ class Procedure {
         const sweep = sweeps[eye]!, reachPx = 1.2 * baselineGain(sweep.hz) * sweep.amplitudeV * pxPerV, at = fit.at(sweep.centerV - aimV);
         swingWindow[eye] = { center: at, box: { x0: at.x - Math.abs(e.x) * reachPx - HALO_ALONG_PX, x1: at.x + Math.abs(e.x) * reachPx + HALO_ALONG_PX,
           y0: at.y - Math.abs(e.y) * reachPx - HALO_ACROSS_PX, y1: at.y + Math.abs(e.y) * reachPx + HALO_ACROSS_PX }, e,
-          still: stills[stills.length >> 1] };
+          still: stills[stills.length >> 1], reachPx: reachPx + HALO_ALONG_PX };
       }
       const sweep = sweeps[eye];
       const neededAt = smearCentre(aimV, limitV, Math.min(neededV, limitV));
@@ -758,13 +763,17 @@ class Procedure {
       Object.assign(flashGainDb, start);
       // Swings still levelling, by the whole periods they expose.
       const periods: Partial<Record<LiveEye, number>> = Object.fromEntries(live.filter(eye => swingWindow[eye]).map(eye => [eye, SWING_PERIODS]));
+      for (const eye of live) if (!swingWindow[eye])
+        swingChecks[eye] = { periods: 0, pathShare: null, peakPct: null, reason: "No still dot to read the swing against" };
       const accepted = new Set<LiveEye>(), peakOf: Partial<Record<LiveEye, number>> = {};
       const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
       try {
         // The swing flies right after its smear on the same sinusoid; the
         // first of each eye only follows the probe's hold and may still ring.
         for (let round = 0; round < SWING_ROUNDS && (round === 0 || Object.keys(periods).length); round++) {
-          for (const eye of Object.keys(periods) as LiveEye[]) { swingSeen[eye] = 0; swingClipped.delete(eye); swingLit[eye] = []; }
+          for (const eye of Object.keys(periods) as LiveEye[]) {
+            swingSeen[eye] = 0; swingClipped.delete(eye); swingLit[eye] = []; delete swingProfiles[eye];
+          }
           await rig.expose(patternSmearVisits(sweeps, this.center, this.settle, rig.nowNs(), periods), take,
             () => live.every(eye => got[eye].smears >= PATTERN_GOALS.smear &&
               (!periods[eye] || swingClipped.has(eye) || swingLit[eye]!.length >= SWING_FRAMES)), signal, STEP_LIMIT_MS);
@@ -790,12 +799,20 @@ class Procedure {
         for (const eye of accepted) {
           const w = swingWindow[eye]!;
           const smear = got[eye].smear, list = swingLit[eye] ?? [];
-          const read = smear && list.length ? swingAmplitude(list, w.still, smear, sweeps[eye]!.hz) : null;
+          const center = { x: median(list.map(c => c.center.x)), y: median(list.map(c => c.center.y)) };
+          const spreadRead = smear && list.length ? swingAmplitude(list, w.still, smear, sweeps[eye]!.hz) : null;
+          const profile = swingProfiles[eye];
+          const grid = profile && spreadRead ? swingPulseFit(profile, Math.round((clockHz ?? settings.hz) / sweeps[eye]!.hz), {
+            center: (center.x - w.center.x) * w.e.x + (center.y - w.center.y) * w.e.y,
+            amplitude: Math.sqrt(2 * Math.max(0, median(list.map(c => c.along)) - w.still)) || spreadRead.amplitudePx,
+            sigma: Math.min(30, Math.max(1.5, Math.sqrt(w.still))) }) : null;
+          const onGrid = grid && grid.residual <= SWING_GRID_RESIDUAL ? grid : null;
+          const read = onGrid ? swingAmplitude(list, w.still, smear!, sweeps[eye]!.hz, onGrid.amplitudePx) : spreadRead;
           const peakPct = 100 * median(list.map(c => c.peak));
           if (!read) { swingChecks[eye] = { periods: 0, pathShare: null, peakPct, reason: "Swing no wider than the still dot" }; continue; }
-          swings[eye] = { center: { x: median(list.map(c => c.center.x)), y: median(list.map(c => c.center.y)) },
-            amplitudePx: read.amplitudePx, hz: sweeps[eye]!.hz, commandedV: sweeps[eye]!.amplitudeV };
-          swingChecks[eye] = { periods: read.periods, pathShare: read.pathShare, peakPct, reason: null };
+          swings[eye] = { center, amplitudePx: read.amplitudePx, hz: sweeps[eye]!.hz, commandedV: sweeps[eye]!.amplitudeV };
+          swingChecks[eye] = { periods: read.periods, pathShare: read.pathShare, peakPct, reason: null,
+            method: onGrid ? "pulses" : "spread", gridResidual: grid?.residual ?? null };
         }
       } catch (error) {
         if (!(error as { refused?: boolean }).refused) throw error;
@@ -879,30 +896,48 @@ class Procedure {
   }
 
   /** Per measured eye, the wide-view outline of the LED positions whose aim
-   *  pose for that eye stays inside the aim limit: the convex hull of a
-   *  grid, made finer until each region holds enough points to draw. The
+   *  pose for that eye stays inside the aim limit. The eye's volts are close
+   *  to linear in the wide pixel: from the pixel its mirror aims at with no
+   *  volts, a grid spanning ±1.2 × the limit in volts is mapped back to
+   *  pixels and the accepted ones hulled, so a small limit still yields a
+   *  region and an empty one means the eye reaches nothing in view. The
    *  eyes' regions need not overlap. */
   private wideReach(): Partial<Record<LiveEye, Pt[]>> | null {
     if (this.reach !== undefined) return this.reach;
     const { width, height } = this.rig.size.C;
-    const eyes = this.eyes;
-    let inside: Record<LiveEye, Pt[]> = { L: [], R: [] };
-    for (const grid of REACH_GRIDS) {
-      inside = { L: [], R: [] };
-      for (let j = 0; j <= grid; j++) for (let i = 0; i <= grid; i++) {
-        const at = { x: i * width / grid, y: j * height / grid };
-        try {
-          this.rig.aimPose(at, null);
-          for (const eye of eyes) inside[eye].push(at);
-        } catch (error) {
-          // Beyond the limit for some eye, or outside the calibration.
-          const out = error as Partial<Outside>;
-          if (out.outside && out.pose) for (const eye of eyes) if (out.needs?.[eye] === undefined) inside[eye].push(at);
-        }
+    const limitV = this.rig.envelopeV;
+    const sideOf = (eye: LiveEye) => eye === "L" ? "left" as const : "right" as const;
+    const at = (p: Pt) => {
+      try { return { pose: this.rig.aimPose(p, null), refused: {} as Partial<Record<LiveEye, number>> }; }
+      catch (error) {
+        const out = error as Partial<Outside>;
+        return out.outside && out.pose ? { pose: out.pose, refused: out.needs ?? {} } : null;
       }
-      if (eyes.every(eye => inside[eye].length >= REACH_MIN_POINTS)) break;
+    };
+    const hulls: Partial<Record<LiveEye, Pt[]>> = {};
+    for (const eye of this.eyes) {
+      const volts = (p: Pt) => at(p)?.pose[sideOf(eye)] ?? null;
+      let p = { x: width / 2, y: height / 2 }, jacobian: number[] | null = null;
+      for (let step = 0; step < 4; step++) {
+        const v = volts(p), vx = volts({ x: p.x + REACH_PROBE_PX, y: p.y }), vy = volts({ x: p.x, y: p.y + REACH_PROBE_PX });
+        if (!v || !vx || !vy) break;
+        const j = [(vx.x - v.x) / REACH_PROBE_PX, (vy.x - v.x) / REACH_PROBE_PX, (vx.y - v.y) / REACH_PROBE_PX, (vy.y - v.y) / REACH_PROBE_PX];
+        const det = j[0] * j[3] - j[1] * j[2];
+        if (!(Math.abs(det) > 1e-12)) break;
+        jacobian = [j[3] / det, -j[1] / det, -j[2] / det, j[0] / det];
+        p = { x: p.x - (jacobian[0] * v.x + jacobian[1] * v.y), y: p.y - (jacobian[2] * v.x + jacobian[3] * v.y) };
+      }
+      if (!jacobian) continue;
+      const inside: Pt[] = [];
+      for (let j = 0; j <= REACH_GRID; j++) for (let i = 0; i <= REACH_GRID; i++) {
+        const u = (2 * i / REACH_GRID - 1) * 1.2 * limitV, w = (2 * j / REACH_GRID - 1) * 1.2 * limitV;
+        const q = { x: p.x + jacobian[0] * u + jacobian[1] * w, y: p.y + jacobian[2] * u + jacobian[3] * w };
+        if (q.x < 0 || q.y < 0 || q.x > width || q.y > height) continue;
+        const found = at(q);
+        if (found && found.refused[eye] === undefined) inside.push(q);
+      }
+      if (inside.length) hulls[eye] = inside.length >= 3 ? convexHull(inside) : inside;
     }
-    const hulls = Object.fromEntries(eyes.filter(eye => inside[eye].length >= 3).map(eye => [eye, convexHull(inside[eye])]));
     return this.reach = Object.keys(hulls).length ? hulls : null;
   }
 
