@@ -84,15 +84,16 @@ export const PWM_PHASE_STEP = (Math.sqrt(5) - 1) / 2;
 /** One flash per exposure: half a PWM period. */
 export const flashPulseUs = (settings: LiveSettings) => Math.round(0.5e6 / settings.hz);
 
-/** Longest ring exposure: over a longer one the lit scene around the trail
- *  builds past the threshold. */
+/** Ring exposure length at every rate: the trail then holds as many flashes
+ *  at any rate, so its blur widens every ring alike; a longer one lets the
+ *  lit strip around the trail pass the threshold. */
 export const RING_EXPOSURE_US = 100_000;
 
-/** Whole drive periods in one long exposure, or 0 when one period exceeds
- *  the camera's longest pulse or the longest ring exposure. */
+/** Whole drive periods filling the ring exposure, or 0 when one period
+ *  exceeds it or the camera's longest pulse. */
 export function ringPeriods(frequencyHz: number, maxPulseUs: number) {
   const periodUs = 1e6 / frequencyHz;
-  return Math.min(4, Math.floor(Math.min(maxPulseUs, RING_EXPOSURE_US) / periodUs));
+  return Math.floor(Math.min(maxPulseUs, RING_EXPOSURE_US) / periodUs);
 }
 
 export type VisitRole = { eye: LiveEye; kind: "flash" | "ring"; block: number };
