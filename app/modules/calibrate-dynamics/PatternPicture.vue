@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import type { PatternDot, PatternPicture, PatternVerdict, PatternView, Pt } from "./procedure";
+import { PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternVerdict, type PatternView, type Pt } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -54,7 +54,8 @@ function roomBar(view: PatternView | null) {
     span: room.spanV && band(room.spanV), needed: band(room.neededSpanV), short, title };
 }
 function sweepTitle(view: PatternView | null) {
-  const scale = view?.pxPerV ? ` · probe ${signed(view.pxPerV.x, 1)}, ${signed(view.pxPerV.y, 1)} px/V` : "";
+  const spread = view?.probeSpreadPct != null ? ` ± ${view.probeSpreadPct.toFixed(2)}%` : "";
+  const scale = view?.pxPerV ? ` · probe ${signed(view.pxPerV.x, 1)}, ${signed(view.pxPerV.y, 1)} px/V${spread}` : "";
   const span = view?.sweep ? ` · commanded x ${signed(view.sweep.centerV - view.sweep.amplitudeV, 2)} to ${signed(view.sweep.centerV + view.sweep.amplitudeV, 2)} V` : "";
   return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + span + scale;
 }
@@ -67,6 +68,14 @@ function hzTitle(view: PatternView | null | undefined) {
     gain ? `sweep gain ${gain.model.toFixed(3)} modelled` + (gain.measured ? ` · ${gain.measured.toFixed(3)} measured` : "") : null,
   ].filter(Boolean).join(" · ");
 }
+/** The frequency that decides the verdict: on an off-comb fail the one
+ *  outside tolerance (the dot pitch first), else the one reported. */
+function headline(view: PatternView | null | undefined) {
+  const off = (hz: number | null | undefined) => hz != null && Math.abs(hz / props.hz - 1) > PATTERN_HZ_TOLERANCE;
+  if (view?.verdict === "off-comb" && off(view.smearHz)) return { hz: view.smearHz!, source: "pitch", failed: true };
+  const clocked = !!props.picture?.clockHz && view?.measuredHz === props.picture.clockHz;
+  return { hz: view?.measuredHz ?? null, source: clocked ? "clk" : "pitch", failed: view?.verdict === "off-comb" };
+}
 const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
 </script>
 
@@ -76,9 +85,9 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
       <figcaption>
         <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
         <span class="readouts">
-          <span class="hz" :title="hzTitle(s.view)">
-            {{ s.view?.measuredHz?.toFixed(1) ?? '—' }} Hz
-            <small>{{ hzError(s.view?.measuredHz ?? null) === null ? '—' : signed(hzError(s.view!.measuredHz)!, 1) }}%</small>
+          <span :class="['hz', { failed: headline(s.view).failed }]" :title="hzTitle(s.view) + ` · pass within ±${100 * PATTERN_HZ_TOLERANCE}%`">
+            {{ headline(s.view).hz?.toFixed(1) ?? '—' }} Hz <small class="source">{{ headline(s.view).source }}</small>
+            <small>{{ hzError(headline(s.view).hz) === null ? '—' : signed(hzError(headline(s.view).hz)!, 1) }}% of {{ hz }}</small>
           </span>
           <span class="duty" :title="s.view?.dutyAtMost ? `Dots too short to resolve against the still dot · set ${dutyPct}%`
             : `Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyAtMost ? '≤ ' : '' }}{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
@@ -124,12 +133,14 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
 </template>
 
 <style scoped>
+.hz.failed { color: var(--danger-text); }
+.hz .source { color: var(--text-muted); }
 .pattern { display: grid; gap: 12px; align-content: start; height: 100%; }
 figure { margin: 0; display: grid; gap: 6px; }
 figcaption { display: flex; align-items: center; gap: 8px; }
 .readouts { margin-left: auto; display: flex; gap: 14px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; }
-.hz { min-width: 17ch; }
+.hz { min-width: 27ch; }
 .duty { min-width: 11ch; }
 .count { min-width: 5ch; }
 .sweep { min-width: 22ch; color: var(--text-muted); }

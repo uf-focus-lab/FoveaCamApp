@@ -52,6 +52,9 @@ export interface Rig {
   readonly gainDb: Record<LiveEye, number>;
   readonly gainRange: Record<LiveEye, { min: number; max: number }>;
   setGain(eye: LiveEye, db: number): Promise<void>;
+  /** Largest |command| on either axis the planner reported for each eye's
+   *  running program, volts; `cb` hears it while programs run. */
+  watchCommand(cb: ((peak: Record<LiveEye, number>) => void) | null): void;
   /** Stereo baseline the LED search spaces its disparity steps by. */
   readonly baselineMm: number;
   readonly size: Record<LiveEye | "C", { width: number; height: number; max: number }>;
@@ -123,14 +126,6 @@ export function assertWithinEnvelope(visits: readonly Visit[], envelopeV: number
     throw Object.assign(new Error(`Drive reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`), { outside: true });
 }
 
-/** The farthest a commanded path reached on either axis, volts: a Bézier
- *  stays inside its control points' hull. */
-export function commandedReach(side: ExposureSide, dPerVolt: number) {
-  let reach = 0;
-  for (const s of side.segments) for (const p of [s.p0, s.p1, s.p2, s.p3]) reach = Math.max(reach, Math.abs(p.x), Math.abs(p.y));
-  return reach / dPerVolt;
-}
-
 /** Refuses a ring whose command, raised by the plant inverse of `record`
  *  to make the mirror trace the intended amplitude, would pass the limit. */
 export function assertCompensatedWithin(center: Pt, amplitudeV: number, hz: number, axes: PlantAxis[], envelopeV: number) {
@@ -139,6 +134,14 @@ export function assertCompensatedWithin(center: Pt, amplitudeV: number, hz: numb
   if (reach > envelopeV + 1e-9)
     throw Object.assign(new Error(`Compensated drive at ${hz} Hz reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`),
       { outside: true, refused: true });
+}
+
+/** Rounding a reported command may show past the limit, volts. */
+export const COMMAND_SLACK_V = 0.01;
+export function assertCommandWithin(peak: Record<LiveEye, number>, envelopeV: number) {
+  for (const eye of ["L", "R"] as const) if (peak[eye] > envelopeV + COMMAND_SLACK_V)
+    throw Object.assign(new Error(`${eye === "L" ? "Left" : "Right"} command reached ${peak[eye].toFixed(2)} V, beyond the ${envelopeV} V aim limit`),
+      { outside: true });
 }
 
 export function assertPoseWithin(pose: VoltagePair, envelopeV: number) {

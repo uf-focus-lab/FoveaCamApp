@@ -20,7 +20,7 @@ import type { RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
-import { assertPoseWithin, assertWithinEnvelope, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
+import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
 import type { DynamicsRaster } from "./types";
 
@@ -114,7 +114,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     const gainDb = { L: leases.L.camera.gain, R: leases.R.camera.gain };
     const gainRange = { L: leases.L.camera.gain_range, R: leases.R.camera.gain_range };
 
+    let commandListener: ((peak: Record<LiveEye, number>) => void) | null = null;
     const rig: Rig = {
+      watchCommand(cb) { commandListener = cb; },
       identity, stored, dPerVolt, voltageLimit, envelopeV, slewVPerMs: slews.length ? Math.min(...slews) : null,
       gainDb, gainRange, baselineMm: triple?.baselineMm ?? 200,
       async setGain(eye, db) {
@@ -197,6 +199,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
           join.addRecord(record, hostNowNs());
         });
         const seq = { L: readers.L.latestSeq(), R: readers.R.latestSeq() };
+        const peak: Record<LiveEye, number> = { L: 0, R: 0 };
         lastFault = null;
         assertWithinEnvelope(plan.visits, envelopeV);
         try {
@@ -217,6 +220,10 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
               while (frames[eye].size > 64) frames[eye].delete(frames[eye].keys().next().value!);
             }
             join.flush(now);
+            const lanes = lease.commandPeaks();
+            if (lanes) for (const eye of LIVE_EYES) peak[eye] = Math.max(peak[eye], lanes[eye]);
+            commandListener?.({ ...peak });
+            assertCommandWithin(peak, envelopeV);
             const failure = lastFault as LeaseFault | null;
             if (failure?.source === "actuation") throw new Error("Mirror output " + failure.kind + " · " + failure.detail);
             if (failure && failure.kind === "plan") throw new Error("Drive fault · " + failure.detail);

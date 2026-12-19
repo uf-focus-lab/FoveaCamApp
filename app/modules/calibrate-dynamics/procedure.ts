@@ -125,6 +125,14 @@ export function nearestEdge(p: Pt, width: number, height: number): FrameEdge {
 }
 
 /** One fovea frame against the tolerance ring. */
+/** Spots seen within `px` of a spot in the previous frame: a lit LED stays,
+ *  noise moves. Without a previous frame every spot counts. */
+export function persistentSpots<S extends Pt>(spots: S[], previous: Pt[] | undefined, px = PERSIST_PX) {
+  if (!previous) return spots;
+  return spots.filter(s => previous.some(q => Math.hypot(q.x - s.x, q.y - s.y) <= px));
+}
+export const PERSIST_PX = 4;
+
 export function judgeSight({ spots, faint }: Sight, full: number,
                            size: { width: number; height: number; scale: number }, tolerancePx: number,
                            previous?: AimView): AimView {
@@ -176,7 +184,10 @@ export const PATTERN_TARGET_DOTS = 5;
 export const PATTERN_MIN_DOTS = 4;
 /** Held exposures for the pulse clock, as in a scan block. */
 export const PATTERN_CLOCK_FLASHES = 96;
-export const PATTERN_GOALS = { low: 2, high: 2, smear: 2, clock: PATTERN_CLOCK_FLASHES } as const;
+export const PATTERN_GOALS = { probe: 3, smear: 2, clock: PATTERN_CLOCK_FLASHES } as const;
+/** Probe offsets, as fractions of the probe reach: swept up then down so
+ *  any hysteresis averages out. */
+export const PROBE_STEPS = [-1, -0.5, 0, 0.5, 1, 1, 0.5, 0, -0.5, -1] as const;
 /** Measured frequency within this fraction of the setting. The smear's
  *  own reading carries the modelled sweep gain's error; the pulse clock,
  *  when it locks, is exact. */
@@ -195,7 +206,8 @@ const STILL_FRACTION = 0.25;
 /** Static dot length over the blur's sigma along the sweep. */
 const DOT_SIGMAS = 4;
 
-export type PatternRole = "low" | "high" | "smear" | "clock";
+/** low and high are the probe's ends, step its inner offsets. */
+export type PatternRole = "low" | "high" | "step" | "smear" | "clock";
 export type PatternVerdict = "ok" | "clipped" | "saturated" | "continuous" | "off-comb" | "long-dots" | "missing" | "clock" |
   "still" | "unresolvable";
 export type PatternDot = Pt & { lengthPx: number; matched: boolean; rejection?: Spot["rejection"] };
@@ -249,6 +261,8 @@ export type PatternView = {
   room: SweepRoom | null;
   /** Image travel per x volt from the held probes, signed along sensor x. */
   pxPerV: Pt | null;
+  /** That travel's standard error, % of it. */
+  probeSpreadPct?: number | null;
 };
 export type PatternPicture = { eyes: Partial<Record<LiveEye, PatternView>>; clockHz: number | null };
 
@@ -257,7 +271,28 @@ export const heldExposureUs = (hz: number) => Math.ceil(1.1e6 / hz);
 /** Held offsets either side of the aim that give the image scale: half the
  *  drive, which the Axes box will span anyway, volts. */
 export const patternProbeV = (center: Pt, envelopeV: number, amplitudeV: number) =>
-  Math.max(0, Math.min(amplitudeV / 2, envelopeV - Math.abs(center.x)));
+  Math.max(0, Math.min(amplitudeV, envelopeV - Math.abs(center.x)));
+
+/** The image line through held probe spots against their offsets: the
+ *  position at offset u, the image travel per volt and its standard error
+ *  as a percentage of the travel. */
+export function fitProbe(points: { offsetV: number; spot: Pt }[]) {
+  const n = points.length;
+  if (n < 3) return null;
+  const mu = points.reduce((s, p) => s + p.offsetV, 0) / n;
+  const suu = points.reduce((s, p) => s + (p.offsetV - mu) ** 2, 0);
+  if (!(suu > 0)) return null;
+  const line = (k: "x" | "y") => {
+    const mean = points.reduce((s, p) => s + p.spot[k], 0) / n;
+    const slope = points.reduce((s, p) => s + (p.offsetV - mu) * (p.spot[k] - mean), 0) / suu;
+    return { mean, slope, residual: points.reduce((s, p) => s + (p.spot[k] - mean - slope * (p.offsetV - mu)) ** 2, 0) };
+  };
+  const x = line("x"), y = line("y");
+  const pxPerV = { x: x.slope, y: y.slope }, travel = Math.hypot(x.slope, y.slope);
+  const sigma = Math.sqrt((x.residual + y.residual) / Math.max(1, 2 * n - 4));
+  return { pxPerV, at: (u: number): Pt => ({ x: x.mean + x.slope * (u - mu), y: y.mean + y.slope * (u - mu) }),
+    spreadPct: travel > 0 ? 100 * sigma / Math.sqrt(suu) / travel : null };
+}
 
 /** Fraction of the swing the exposed window covers either side of the crossing. */
 const WINDOW_SPAN = Math.sin(PATTERN_HALF_SPAN_RAD);
@@ -321,14 +356,16 @@ export function patternSweep({ pwmHz, pxPerV, dotPx, roomV, slewVPerMs, filterGa
   return { hz: 1e6 / periodUs, amplitudeV, periodUs, exposureUs: Math.round(2 * phi * periodUs / (2 * Math.PI)), dots };
 }
 
-type PatternPlan = { visits: Visit[]; roles: Map<number, { eye: LiveEye; role: PatternRole }> };
+export type PatternVisitRole = { eye: LiveEye; role: PatternRole; offsetV?: number };
+type PatternPlan = { visits: Visit[]; roles: Map<number, PatternVisitRole> };
 
 function patternPlan() {
   const plan: PatternPlan = { visits: [], roles: new Map() };
   let id = 0;
-  const add = (eye: LiveEye, role: PatternRole, settleUs: number, visit: Omit<Visit, "id" | "eye" | "cameras" | "settleUs">) => {
+  const add = (eye: LiveEye, role: PatternRole, settleUs: number, visit: Omit<Visit, "id" | "eye" | "cameras" | "settleUs">,
+               offsetV?: number) => {
     plan.visits.push({ id, eye, cameras: [eye], settleUs, ...visit });
-    plan.roles.set(id++, { eye, role });
+    plan.roles.set(id++, offsetV === undefined ? { eye, role } : { eye, role, offsetV });
   };
   return { plan, add };
 }
@@ -340,8 +377,11 @@ export function patternProbeVisits(settings: LiveSettings, center: Record<LiveEy
   const { plan, add } = patternPlan();
   for (const eye of measurementEyes(settings.eye)) {
     const at = (dx: number) => ({ volts: { x: center[eye].x + dx, y: center[eye].y } });
-    add(eye, "low", settleUs[eye], { target: at(-probeV[eye]), dwellUs: heldExposureUs(settings.hz) });
-    add(eye, "high", settleUs[eye], { target: at(probeV[eye]), dwellUs: heldExposureUs(settings.hz) });
+    for (const k of PROBE_STEPS) {
+      const offsetV = k * probeV[eye];
+      add(eye, k === -1 ? "low" : k === 1 ? "high" : "step", settleUs[eye], { target: at(offsetV), dwellUs: heldExposureUs(settings.hz) },
+        offsetV);
+    }
     for (let k = 0; k < 8; k++)
       add(eye, "clock", settleUs[eye] + Math.round((k * PWM_PHASE_STEP % 1) * 1e6 / settings.hz),
         { target: at(0), dwellUs: Math.round(0.5e6 / settings.hz) });
@@ -661,7 +701,7 @@ export function judgeVerify(after: VerifyRing[], frequencies: number[], refused:
 export function verifyVisits(settings: LiveSettings, hz: number, center: Record<LiveEye, Pt>,
                              timing: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>, originNs: bigint) {
   const visits: Visit[] = [];
-  const roles = new Map<number, { eye: LiveEye; rest: boolean }>();
+  const roles = new Map<number, { eye: LiveEye }>();
   const periodUs = Math.round(1e6 / hz);
   let id = 0;
   for (const eye of measurementEyes(settings.eye)) {
@@ -669,10 +709,7 @@ export function verifyVisits(settings: LiveSettings, hz: number, center: Record<
     if (!periods) continue;
     visits.push({ id, eye, cameras: [eye], settleUs: timing[eye].readoutUs, dwellUs: periods * periodUs, phaseAnchorNs: originNs,
       target: { volts: center[eye] }, shape: { kind: "ring", periodUs, ampRad: settings.amplitudeV, ratio: 1, axisRad: 0 } });
-    roles.set(id++, { eye, rest: false });
-    // The still dot held as long: its own spread comes off the ring's.
-    visits.push({ id, eye, cameras: [eye], settleUs: timing[eye].readoutUs, dwellUs: periods * periodUs, target: { volts: center[eye] } });
-    roles.set(id++, { eye, rest: true });
+    roles.set(id++, { eye });
   }
   return { visits, roles };
 }

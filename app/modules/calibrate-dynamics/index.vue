@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import "@src/ui/native-controls.css";
 import { useSession } from "@lib/orchestrator/client";
 import ProfileMark from "@src/components/ProfileMark.vue";
@@ -21,6 +21,7 @@ import ResponseFigures from "./ResponseFigures.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
+import type { AxisChoices } from "./records";
 import type { StepId } from "./procedure";
 import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
   type LiveSettings } from "./study";
@@ -44,11 +45,24 @@ watch(settings, () => {
   if (running.value || JSON.stringify(settings) === adopted) return;
   adopted = JSON.stringify(settings);
   clearTimeout(rememberTimer);
-  rememberTimer = setTimeout(() => {
-    try { validateLiveSettings(settings); } catch { return; }
-    void session.call("remember", { ...settings }).catch(() => {});
-  }, REMEMBER_DELAY_MS);
+  rememberTimer = setTimeout(rememberNow, REMEMBER_DELAY_MS);
 }, { deep: true });
+function rememberNow() {
+  rememberTimer = undefined;
+  try { validateLiveSettings(settings); } catch { return; }
+  void session.call("remember", { ...settings }).catch(() => {});
+}
+/** A window closed right after an edit still keeps it. */
+function flushRemember() {
+  if (rememberTimer === undefined) return;
+  clearTimeout(rememberTimer);
+  rememberNow();
+}
+window.addEventListener("beforeunload", flushRemember);
+onBeforeUnmount(() => {
+  window.removeEventListener("beforeunload", flushRemember);
+  flushRemember();
+});
 const eyeChoices = [{ id: "both", label: "Both" }, { id: "L", label: "Left" }, { id: "R", label: "Right" }] as const;
 const settingsFields = [
   { key: "hz", caption: "PWM", min: 200, max: 2000, step: 10, digits: 1, unit: "Hz", title: "LED PWM frequency" },
@@ -63,6 +77,11 @@ const settingsFields = [
 ] as const;
 
 const REMEMBER_DELAY_MS = 300;
+const commandPeak = computed(() => telemetry.command ? Math.max(...eyes.value.map(eye => telemetry.command!.peakV[eye])) : null);
+const commandNear = computed(() => !!telemetry.command && commandPeak.value! > 0.9 * telemetry.command.limitV);
+const commandTitle = computed(() => telemetry.command
+  ? `Largest commanded |volts| this step · ${eyes.value.map(eye => `${eye} ${telemetry.command!.peakV[eye].toFixed(2)}`).join(" · ")} · aim limit ±${telemetry.command.limitV} V`
+  : "Largest commanded |volts| this step, from the planner");
 const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
 const shown = computed(() => running.value || !telemetry.settings ? (telemetry.settings ?? settings) : settings);
 const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
@@ -127,13 +146,13 @@ const verdicts = computed(() => Object.fromEntries(Object.entries(STEP_VERDICT).
 
 const saving = ref(false);
 const saveError = ref("");
-async function save(provisional: boolean) {
+async function save(provisional: boolean, choices?: AxisChoices) {
   const result = telemetry.result;
   if (!result) return;
   saving.value = true;
   saveError.value = "";
   try {
-    await session.call("save", { eyes: [...measurementEyes(result.settings.eye)], provisional });
+    await session.call("save", { eyes: [...measurementEyes(result.settings.eye)], provisional, choices });
   } catch (error) {
     saveError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -209,6 +228,8 @@ function exportDraft() {
         </label>
         </div>
         <div class="actions">
+          <span class="command" :class="{ hidden: !running, near: commandNear }" :title="commandTitle">
+            cmd {{ commandPeak === null ? '—' : commandPeak.toFixed(2) }}/{{ telemetry.command?.limitV ?? shown.aimLimitV }} V</span>
           <UiButton v-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
           <UiButton v-else class="primary" variant="primary" icon="chevron-right" :class="{ hidden: atVerify }" :pending="pending === 'advance'"
@@ -265,6 +286,8 @@ function exportDraft() {
 .field > * { color: var(--text-strong); }
 .eyes { gap: 3px; }
 .actions { justify-content: flex-end; }
+.command { min-width: 15ch; text-align: right; color: var(--text-muted); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
+.command.near { color: var(--warn); }
 .hidden { visibility: hidden; }
 .message { display: flex; align-items: center; gap: 6px; min-height: 1.4em; color: var(--text-muted); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }

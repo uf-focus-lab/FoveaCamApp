@@ -76,16 +76,23 @@ noise floor alone; with nothing above the floor the view reads no LED.
 Rejections name the detector's reason: no spot, dim, saturated, several
 spots or touching the edge. The view carries the evidence: every candidate
 for several spots, the faint region when dim, and the touched frame edge.
-Only a rejection fails the step; a valid spot outside the ring is still
-converging. When the cameras disagree on one cause, one situation names it
-on every tile: several LEDs when any camera sees more than one, and LED not
-flashing when the wide flicker search finds nothing while a fovea sees a
-steady spot.
+Only a fovea spot that persists counts: a spot must reappear within 4 px
+of a spot in the previous frame, so sensor noise, which moves, never reads
+as an LED. Only a rejection fails the step; a valid spot outside the ring is
+still converging. A rejection or situation becomes a verdict after it holds
+for three checks with no gain change settling; until then Aim stays active.
+When the cameras disagree on one cause, one situation names it on every
+tile: several LEDs when any camera sees more than one, and LED not flashing
+when the wide flicker search finds nothing while a fovea sees a steady
+spot. The wide tile reads the LED's position in its own pixels; its ✓ means
+one flashing LED was isolated, not that anything is aligned.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
 **Gain**: saturated −6 dB, dim +6 dB, a spot peak under 20 % of full scale
 +4 dB, over 85 % −3 dB, at most one change per 250 ms, within the camera's
-range; no LED leaves it alone. The gain search runs at neutral before
+range and at most 6 dB above the gain Aim started with; no LED leaves it
+alone. Once Aim reads passed the gain holds: a change would restart the
+stability count the pass rests on. The gain search runs at neutral before
 anything moves and keeps running while the view is live. The gain Aim ends
 with is the one the triggered steps arm.
 The ring radius is 5 % of the shorter image side under auto alignment and
@@ -109,16 +116,26 @@ five decay times of the resonance). A live follow never reports `held`. A
 steer that has not arrived in 1.5 s fails naming the eye, the target and the
 command and mirror poses. The fovea views stay live while the rig searches
 and steers. The view
-stays live until **Next**; **Retry** aligns again.
+stays live until **Next**; **Retry** aligns again. **Next** is accepted only
+while Aim reads passed and then stays pending: a frame that drops the pass
+afterwards delays the advance to the next passing check, it never discards
+it.
 
 ### Pattern
 
 The foveas switch to triggered exposures. Per eye the session flies, on
 repeat:
 
-- first, two held exposures of 1.1 PWM periods at ±½ drive amplitude on x,
-  which give the image scale k (px/V) and the static dot length (4 σ along
-  the sweep), and 96 held half-period flashes for the pulse clock;
+- first, held exposures of 1.1 PWM periods at x offsets of −1, −½, 0, ½ and
+  1 times the probe reach, swept up then down (the reach is the drive
+  amplitude, less where the aim limit leaves less room), and 96 held
+  half-period flashes for the pulse clock. A line fit of spot against
+  offset gives the image scale k (px/V) and its standard error, shown as
+  the probe's ± in the sweep tooltip; offsets whose spot left the frame
+  narrow the reach to the symmetric span still seen. The end spots give the
+  static dot length (4 σ along the sweep). Pattern runs on the identity
+  calibration with no mirror record, so the probe and smear read the raw,
+  uncompensated drive;
 - then one smear: an x sinusoid whose rising zero crossing is exposed for
   ±0.86 rad of phase, pinned to that phase by a code boundary.
 
@@ -184,11 +201,23 @@ or 20 s pass:
 - **Flashes.** Eight visits per eye, each a ring of ratio 0: a sinusoid along
   the axis with staggered phase anchors. The exposure is one LED pulse wide,
   so each frame holds one centroid. The goal is 48 lit flashes per eye.
+  The same list holds the aim for one LED period, which holds exactly one
+  pulse: the still dot, at the flashes' gain, 3 frames per eye.
 - **Rings.** One visit per eye exposing whole periods of the same sinusoid,
   at most four, within the camera's longest pulse. The goal is 3 frames.
+  Rings stack many pulses, so they fly at their own gain: the flash gain
+  less 20 log₁₀ of 0.15 × the pulse count, then levelled over up to five
+  rounds. A ring with any measurement window over 3 px at full scale is
+  saturated and never measured: the gain drops 9 dB, and at the camera's
+  least gain the exposure halves (fewer whole periods). A ring whose peak
+  stays under 30 % of the range above background raises the gain toward
+  60 %, 6 dB a round, 12 dB when too dim to measure at all. The flashes'
+  gain returns for the next block.
 
 A block short of its goal when time runs out rejects its cell with the most
 common frame rejection: clipped, saturated, too few flashes or too few rings.
+A cell whose rings still clip after levelling reads saturated. The cell
+picture comes from measured (unsaturated) rings only.
 The next block still runs. Exposure records from the lease and camera frames
 meet in the shared `ExposureJoin`. Only `Ok` records with a matched frame
 count. Each flash carries its controller strobe edges and the commanded
@@ -201,13 +230,16 @@ Per block, a pulse clock is fit from lit and dark shutter intervals and
 clipped pulses are rejected. A flash position p is regressed on the
 commanded drive u and its rate u′/ω; projecting onto the lowest-frequency
 image direction gives the complex response h in pixels per volt. A ring's
-spread gives |h| from the lit-pixel covariance above a still dot held as
-long, √(2(σxx+σyy − σ²still)) divided by the amplitude; each tone takes the
+spread gives |h| from the lit-pixel covariance above the one-pulse still
+dot: √(2(σ²along − σ²still,along)) divided by the amplitude, both variances
+taken along the trail's direction so the dot's width across the trail
+cancels; each tone takes the
 median over its rings. Ring and rest spreads are taken inside a window around
 the aim and above that window's own background: the median of its border,
 lit where the brighter of 6 robust sigmas of the border or **Threshold** of
 the range above it is passed, each pixel weighted by its level above the
-background.
+background. Every measurement window counts its full-scale pixels; more
+than 3 rejects the frame as saturated.
 
 Each axis is fit to the kernel's plant: the filter, a second-order resonance
 (ζ = 0.5/Q) and a pure delay ≥ 0. The search is a zooming log grid over
@@ -227,12 +259,19 @@ identity eye models stay). An eye measured alone pairs its record with the
 other eye's stored record, else its own. The session drives a circle of the
 drive amplitude at three rates: the lowest of 10, 20 and 30 Hz whose period
 fits the camera's longest pulse, 40 Hz, and the first of 80, 60 and 45 Hz the
-planner accepts. Each rate takes two ring exposures and two still exposures
-held as long; the median ring covariance less the still dot's gives the
-radius √(σxx+σyy). With a record the plant inverse raises the command by
+planner accepts. Each rate takes two ring exposures, levelled as Scan's rings are; the still
+dot is two one-pulse exposures at the aim at the flashes' gain, taken once.
+The median ring covariance less the still dot's gives the radius
+√(σxx+σyy). With a record the plant inverse raises the command by
 1/|H(f)|: a rate whose raised command would pass the aim limit is refused
 before it flies, and any exposure whose commanded Bézier control points
-report a position past the limit fails the step. The same rates then run with the controller's stored
+report a position past the limit fails the step.
+Every program the session runs (Pattern's smear, Scan, Verify) also reads
+the planner's reported command peak (`commandPeakVolts`, the largest
+|command| per axis of the lane's accepted program, from
+`MotionLease.commandPeaks`) while it flies; past the aim limit the step
+fails naming the eye and the peak. The header shows the step's peak
+against the limit while a step runs, amber above 90 %. The same rates then run with the controller's stored
 records, or without a mirror model when none are stored, for the dashed
 "before" rings. The identity calibration returns afterwards.
 
@@ -244,20 +283,40 @@ loss: the baseline filter alone shrinks an 80 Hz ring by about a third.
 
 The measured record takes its gain from the triple's steering calibration,
 else from the stored record. It takes its voltage and slew limits from the
-stored record, else from the protocol limits. When a record is already on
-the controller, overlapping intervals narrow to their intersection and
-disjoint ones keep the new measurement. The tilt, voltage and slew limits
-stay as stored. A record with any interval wider than 20 % of its value
-stays provisional; repeated runs refine it.
+stored record, else from the protocol limits.
+
+Each axis's measured f₀ interval is set against the stored record's f₀
+(`records.ts`), never blended with it:
+
+| Verdict | When | Save |
+| --- | --- | --- |
+| None | nothing stored | writes the fit |
+| Check | the interval holds the stored f₀ but is wider than twice the stored interval and half the stored value (a study that cannot bound f₀, e.g. Quick) | keeps the stored axis |
+| Consistent | the interval holds the stored f₀ and is no narrower than the stored one | keeps the stored axis |
+| Refines | the interval holds the stored f₀ and is narrower than the stored one | writes the measured axis |
+| Conflicts | the stored f₀ lies outside the interval | the operator chooses Keep or Replace per axis; Save stays locked until every conflict is answered |
+
+A written axis is the measured one whole (f₀, Q, delay, gain), with the
+stored tilt limit; a kept axis stays as stored. Voltage and slew limits stay
+as stored. An eye where nothing changes is not written. Check, consistent and
+refines read ✓; a conflict reads red until answered. Provisional (an
+interval wider than 20 % of its value) only marks an axis with nothing
+stored.
+
+The f₀ strip spans 0 to twice the larger of the stored resonances and the
+nominal 317 Hz; an interval past it ends in an open chevron, its true bounds
+in the tooltip.
 
 After a write the session reads the controller's records back: the table
 then shows Before (what the save replaced), Measured and Controller (read
-back), with every changed value bold and its old value in the tooltip.
-Before a save, Saved as shows the merged record against the controller's.
+back), with every changed value bold, its old value in the tooltip, and each
+axis's verdict beside it. Before a save, Saved as shows what a save writes
+under the current choices, with each axis's verdict and, for a conflict,
+Keep and Replace.
 
-**Save records** unlocks when Verify passes. A confirmed override writes the
-records after Fit without a passed Verify, marked provisional, so repeated
-runs can refine them.
+**Save records** unlocks when Verify passes and there is something to
+write. A confirmed override writes the records after Fit without a passed
+Verify, marked provisional.
 Each sends `{kind: "mirror", role, camera, record}` for each selected eye
 through `saveToController`. While the drivers are on, the controller store
 defers the write and the button shows **Queued**. **Export** writes the

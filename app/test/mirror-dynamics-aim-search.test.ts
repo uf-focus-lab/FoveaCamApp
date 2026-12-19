@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { aimMirrors } from "@modules/calibrate-dynamics/aim";
 import { analyzeFrame } from "@modules/calibrate-dynamics/live-camera";
 import { BASELINE_SETTLE_US } from "@modules/calibrate-dynamics/plant";
-import { aimTolerancePx, gainStep, judgeSight, patternProbeVisits, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
+import { aimTolerancePx, fitProbe, gainStep, judgeSight, patternProbeVisits, persistentSpots, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
   PATTERN_HALF_SPAN_RAD, smearCentre, smearRoom } from "@modules/calibrate-dynamics/procedure";
 import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
 import { NEUTRAL, type LiveEye, type LiveSettings } from "@modules/calibrate-dynamics/study";
@@ -129,17 +129,42 @@ describe("Held probe timing on the simulated plant", () => {
     await rig.arm(AbortSignal.timeout(1000));
     const center = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
     const plan = patternProbeVisits(settings, center, { L: 0.25, R: 0.25 }, { L: settleUs, R: settleUs });
-    const got: Record<"low" | "high", { x: number; y: number }[]> = { low: [], high: [] };
+    const points: { offsetV: number; spot: { x: number; y: number } }[] = [];
     await rig.expose(plan, ({ role, analysis }) => {
-      if ((role.role === "low" || role.role === "high") && analysis.spots.length === 1) got[role.role].push(analysis.spots[0]);
-    }, () => got.low.length >= 4 && got.high.length >= 4, AbortSignal.timeout(5000), 5000);
+      if (role.role !== "clock" && role.role !== "smear" && analysis.spots.length === 1)
+        points.push({ offsetV: role.offsetV!, spot: analysis.spots[0] });
+    }, () => points.length >= 30, AbortSignal.timeout(5000), 5000);
     await rig.close();
-    const mean = (ps: { x: number; y: number }[]) => ps.reduce((a, p) => a + p.x, 0) / ps.length;
-    return (mean(got.high) - mean(got.low)) / 0.5;
+    return fitProbe(points)!;
   }
 
-  it("reads the true scale after only the readout: a held window opens once the mirror holds", async () => {
-    expect(Math.abs(await probeScale(BASELINE_SETTLE_US) / 110 - 1)).toBeLessThan(0.01);
-    expect(Math.abs(await probeScale(4000) / 110 - 1)).toBeLessThan(0.01);
+  it("reads the true scale to 0.3% after only the readout: a held window opens once the mirror holds", async () => {
+    for (const settleUs of [BASELINE_SETTLE_US, 4000]) {
+      const fit = await probeScale(settleUs);
+      expect(Math.abs(fit.pxPerV.x / 110 - 1)).toBeLessThan(0.003);
+      expect(fit.spreadPct!).toBeLessThan(0.3);
+    }
+  });
+});
+
+describe("Probe line fit", () => {
+  it("recovers the travel per volt and widens its spread with scatter", () => {
+    const at = (u: number, e = 0) => ({ offsetV: u, spot: { x: 100 + 80 * u + e, y: 50 - 4 * u } });
+    const clean = fitProbe([-0.5, -0.25, 0, 0.25, 0.5].map(u => at(u)))!;
+    expect(clean.pxPerV.x).toBeCloseTo(80, 9);
+    expect(clean.pxPerV.y).toBeCloseTo(-4, 9);
+    expect(clean.at(0.5).x).toBeCloseTo(140, 9);
+    const noisy = fitProbe([-0.5, -0.25, 0, 0.25, 0.5].map((u, i) => at(u, i % 2 ? 0.5 : -0.5)))!;
+    expect(noisy.spreadPct!).toBeGreaterThan(clean.spreadPct!);
+    expect(fitProbe([at(0), at(0), at(0)])).toBeNull();
+  });
+});
+
+describe("Spot persistence", () => {
+  it("keeps a spot seen in the previous frame and drops noise that moved", () => {
+    const led = { x: 40, y: 30 }, noise = { x: 5, y: 2 };
+    expect(persistentSpots([led, noise], undefined)).toHaveLength(2);
+    expect(persistentSpots([{ x: 41, y: 31 }, noise], [led, { x: 120, y: 3 }])).toEqual([{ x: 41, y: 31 }]);
+    expect(persistentSpots([led], [])).toEqual([]);
   });
 });

@@ -204,7 +204,12 @@ export function measure(spots: Spot[], frame: DynamicsFrame, settings: Measureme
 
 type Spread = { x: number; y: number; sxx: number; syy: number; sxy: number };
 
-export type SpreadResult = { spread: Spread; invalid?: undefined } | { spread?: undefined; invalid: string };
+/** A measurement and its light: the brightest pixel and how many sit at full scale. */
+export type SpreadResult = ({ spread: Spread; invalid?: undefined } | { spread?: undefined; invalid: string }) &
+  { peak?: number; saturatedPx?: number; background?: number };
+/** Pixels at full scale a spread measurement tolerates: hot pixels, not a clipped trail. */
+export const SATURATED_PX = 3;
+export const SATURATED = "Saturated";
 /** Pixel bounds, inclusive. */
 export type Window = { x0: number; y0: number; x1: number; y1: number };
 
@@ -231,8 +236,14 @@ export function windowSpread({ width, height, max, pixels }: DynamicsRaster, win
   const background = border[border.length >> 1];
   const deviations = border.map(v => Math.abs(v - background)).sort((a, b) => a - b);
   const noise = 1.4826 * deviations[deviations.length >> 1];
-  let peak = background;
-  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) peak = Math.max(peak, pixels[y * width + x]);
+  let peak = background, saturatedPx = 0;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const value = pixels[y * width + x];
+    if (value > peak) peak = value;
+    if (value >= max) saturatedPx++;
+  }
+  // A clipped trail under-weights its brightest part: never measure one.
+  if (saturatedPx > SATURATED_PX) return { invalid: SATURATED, peak, saturatedPx, background };
   const threshold = background + Math.max(1, LIT_SIGMAS * noise, (max - background) * thresholdPct / 100);
   let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
   for (let y = y0; y <= y1; y++) {
@@ -240,12 +251,13 @@ export function windowSpread({ width, height, max, pixels }: DynamicsRaster, win
       const value = pixels[y * width + x];
       if (value < threshold) continue;
       if (x === x0 || y === y0 || x === x1 || y === y1)
-        return { invalid: !x || !y || x === width - 1 || y === height - 1 ? "Light touches the frame edge" : "Light runs past the ring window" };
+        return { invalid: !x || !y || x === width - 1 || y === height - 1 ? "Light touches the frame edge" : "Light runs past the ring window",
+          peak, saturatedPx, background };
       const w = value - background;
       sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
     }
   }
-  if (!sum || peak < threshold) return { invalid: "No light in the ring exposure" };
+  if (!sum || peak < threshold) return { invalid: "No light in the ring exposure", peak, saturatedPx, background };
   const mx = sx / sum, my = sy / sum;
-  return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my } };
+  return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my }, peak, saturatedPx, background };
 }

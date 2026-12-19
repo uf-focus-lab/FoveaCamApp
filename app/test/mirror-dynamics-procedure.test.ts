@@ -149,6 +149,18 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 30_000);
 
+  it("keeps Next pressed while Aim passes until a flickering view reads passed again", async () => {
+    const h = harness({}, { flicker: 8 });
+    try {
+
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "passed");
+    } finally {
+      await h.dispose();
+    }
+  }, 30_000);
+
   it("fails Axes when the drive amplitude leaves the frame and states the amplitude that fits", async () => {
     const h = harness({ simFault: "axes" });
     try {

@@ -22,7 +22,7 @@ function stateOf(view: AimView | null): Status {
 function titleOf(view: AimView | null, offset: { x: number; y: number } | null) {
   if (!view) return "Waiting for a frame";
   if (view.rejection) return rejections[view.rejection];
-  if (view.tolerancePx === null) return "LED found";
+  if (view.tolerancePx === null) return "One flashing LED isolated in the wide view; alignment is judged in the foveas";
   const r = offset ? Math.hypot(offset.x, offset.y).toFixed(0) : "—";
   const ring = `r ${r}/${view.tolerancePx.toFixed(0)} px`;
   return view.stable >= AIM_STABLE_FRAMES ? "Centred · " + ring : `Centring · ${view.stable}/${AIM_STABLE_FRAMES} frames · ${ring}`;
@@ -77,7 +77,10 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
         <span v-if="v.id !== 'C'" :class="['pose', { short: v.room?.short }]" :title="poseTitle(v.room)">
           {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
         <span v-if="v.id !== 'C'" class="gain" title="Fovea gain">{{ v.gain?.toFixed(0) ?? '—' }} dB</span>
-        <span class="readout" :title="v.id === 'C' ? 'LED in the wide view, px' : 'LED offset from centre, px'">
+        <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px">
+          x {{ v.view?.spot ? v.view.spot.x.toFixed(0) : '—' }} · y {{ v.view?.spot ? v.view.spot.y.toFixed(0) : '—' }}
+        </span>
+        <span v-else class="readout" title="LED offset from centre, px">
           Δx {{ v.offset ? signed(v.offset.x, 1) : '—' }} · Δy {{ v.offset ? signed(v.offset.y, 1) : '—' }}
         </span>
         <StateGlyph :state="v.state" :title="v.title" />

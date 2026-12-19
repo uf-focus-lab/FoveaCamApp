@@ -41,7 +41,9 @@ being commanded in volts and the fovea gain. Outside the ring an amber
 arrowhead on the ring points the way the spot has to move. The ring is amber
 while the spot settles and turns green once it stays inside for three
 frames. With **Auto-align** on, the wide view marks
-the LED it found and the app steers both mirrors onto it.
+the LED it found, reads its position in wide-camera pixels, and the app
+steers both mirrors onto it. The wide view's check means one flashing LED
+was found; alignment is judged in the fovea views.
 
 If the LED lies outside the aim limit, or no mirror pose inside it shows
 the LED, the mirrors return to neutral and the wide view says so. The wide
@@ -59,6 +61,11 @@ the ring of each neutral fovea.
 When the cameras disagree about one cause, every tile names it:
 **Several LEDs** (any camera sees more than one) or **LED not flashing**
 (the foveas see a steady spot the wide flicker search cannot find).
+A spot counts only when it stays in place from one frame to the next, and a
+problem is named only once it lasts; while the gain is still settling Aim
+stays blue. **Auto gain** never climbs more than 6 dB above where it started,
+and holds once Aim passes. **Next** clicked while Aim is green is kept even
+if a later frame flickers: the step advances on the next green check.
 
 ## 2 Pattern
 
@@ -70,9 +77,13 @@ frequency you entered. Every dot under a tick is green; a tick with no dot turns
 as capsules as long as the LED pulse smeared them. The caption also shows
 the pulse clock fitted from separate short exposures.
 
-Readouts: measured frequency and its error, duty, and dots matched against
-dots expected. The frequency is the pulse clock's once it locks; hover it
-for the dot-pitch reading and the sweep gain the mirror reached. A duty
+Readouts: measured frequency, its source (**clk** for the pulse clock,
+**pitch** for the dot pitch) and its error against the frequency you
+entered, duty, and dots matched against dots expected. The frequency is
+the pulse clock's once it locks; when the dots fall off the comb it is the
+dot pitch's, in red, so the failing number is the one shown. Hover it for
+both readings and the sweep gain the mirror reached; hover the sweep for
+the probe's pixels per volt and its ± spread. A duty
 shown as **≤ N%** means the dots are too short to measure against the still
 dot. It passes within 3% of the frequency and 10 percentage
 points of the duty with every dot present.
@@ -111,6 +122,11 @@ at the same scale so the streak shortens as the frequency rises, outlined grey
 (rejected). The response plot
 fills point by point. Keep the rig and LED still.
 
+Each ring exposure picks its own gain so the trail stays below full scale,
+and the still dot is one short LED pulse, so the trails read as thin lines.
+A ring that still clips at the least gain is shortened; one that never
+stops clipping marks its cell **Saturated**.
+
 A red cell names its reason: **Clipped**, **Saturated**, **Too few
 flashes** or **Too few rings**. Click it to measure that cell again. If the
 planner refuses the drive, the step fails with the refusal; lower the
@@ -121,12 +137,15 @@ amplitude.
 The plots show the measured points and the fitted curve over the measured
 range. Below them, the f₀ strip draws each axis's resonance interval as a
 bar with a tick at the fit, the controller's stored value as a hollow
-diamond, and the highest measured frequency as a dashed line: an interval
-past it is extrapolated. The table lists f₀, Q and τ; hover
-a value for its interval. A warning mark means the fit is **provisional**:
-an interval is wide or reaches the search edge, or rings and flashes
-disagree on the gain. Repeat with a larger
-amplitude or **Frequency response** to narrow it.
+diamond, and the highest measured frequency as a dashed line. The strip runs
+to twice the stored resonance; a bar that runs further ends in an open
+chevron. The table lists f₀, Q and τ; hover a value for its interval.
+
+Each axis's mark compares the fit with the stored record: a green check when
+the stored value lies inside the measured interval (a **Quick** run usually
+only checks the stored record this way), red when it lies outside
+(**Conflicts**). An amber mark appears only with nothing stored and a wide
+interval (**provisional**): repeat with **Frequency response** to narrow it.
 
 ## 6 Verify
 
@@ -138,19 +157,36 @@ good records the solid rings lie on top of each other. The readout is the
 radius spread across the rates, before → after, with a meter of both against
 the 5% pass line. It
 passes at 5% or less. A rate with no ring shows as a red dotted circle.
+The rings fly at their own gain, as in Scan, so each one reads as a thin
+circle.
+
+While any step runs, the header shows **cmd**: the largest command the
+planner sent this step against the aim limit, amber near it. A step whose
+command passes the limit fails and names the eye.
 
 ## Save
 
-**Save records** unlocks when Verify passes. The warning button beside it
-saves after Fit without a passed Verify, after a confirmation; the records
-stay provisional for the next run to refine. If the drivers are on, the write waits and the button shows
+**Save records** unlocks when Verify passes and the run changes something.
+The warning button beside it saves after Fit without a passed Verify, after
+a confirmation. If the drivers are on, the write waits and the button shows
 **Queued**. **Export** writes the observations and step results as JSON.
 
-**Mirror records** compares the record on the controller with the new
-measurement and the record that will be saved (merged with the
-controller's). After a save it reads the controller back: **Before**,
-**Measured** and **Controller**, with every changed value in bold and its old
-value in the tooltip.
+**Mirror records** shows, per eye and axis, the controller's record, this
+run's fit and what a save writes, with a mark beside each axis:
+
+- **✓ check or consistent**: the stored f₀ lies inside the measured
+  interval. The stored axis is kept.
+- **✓ refines**: a narrower interval that still holds the stored f₀. The
+  measured axis is written.
+- **Conflicts** (red): the stored f₀ lies outside the measured interval.
+  Choose **Keep** (the stored axis stays) or **Replace** (the fit is
+  written, after a confirmation). Save waits until every conflict has an
+  answer.
+- No mark: nothing is stored, so the fit is written.
+
+After a save the table reads the controller back: **Before**, **Measured**
+and **Controller**, with every changed value in bold and its old value in
+the tooltip.
 
 **Stop** ends the run at any step. If restoring the rig fails, **Start**
 stays disabled with the reason; check the rig, then close and reopen Mirror

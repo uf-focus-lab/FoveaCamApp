@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
-import { spread, windowSpread } from "@modules/calibrate-dynamics/analysis";
+import { SATURATED, spread, windowSpread } from "@modules/calibrate-dynamics/analysis";
 
 function raster(lit: [number, number, number][]) {
   const width = 64, height = 48, pixels = new Uint16Array(width * height);
@@ -25,6 +25,15 @@ describe("windowSpread", () => {
     const lit = windowSpread(frame, { x0: 20, y0: 16, x1: 44, y1: 32 }, 3);
     expect(lit.spread!.x).toBeCloseTo(32, 1);
     expect(lit.spread!.sxx).toBeCloseTo(32 / 3, 0);
+  });
+
+  it("refuses a window whose light clipped at full scale", () => {
+    const blob: [number, number, number][] = [];
+    for (let x = 28; x < 34; x++) blob.push([x, 24, 4095]);
+    const lit = windowSpread(raster(blob), { x0: 20, y0: 16, x1: 44, y1: 32 }, 3);
+    expect(lit.invalid).toBe(SATURATED);
+    expect(lit.saturatedPx).toBe(6);
+    expect(windowSpread(raster(trail), { x0: 20, y0: 16, x1: 44, y1: 32 }, 3).spread).toBeTruthy();
   });
 
   it("refuses a trail that runs past the window", () => {

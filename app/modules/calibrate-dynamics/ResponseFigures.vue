@@ -40,9 +40,14 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   const name = eye + " " + axis.toUpperCase();
   const color = AXIS_COLOR[eye][axis];
   const lagLine = plant ? lagCurve(plant) : [];
-  const stored = props.result?.records[eye]?.stored?.[axis].resonanceHz;
+  const records = props.result?.records[eye];
+  const stored = records?.stored?.[axis].resonanceHz;
+  const verdict = fit ? records?.axes?.[axis].verdict ?? "none" : null;
+  const provisional = !!fit && (fit.provisional || !!records?.provisional);
   return {
-    name, color, fit, provisional: !!fit && (fit.provisional || !!props.result?.records[eye]?.provisional),
+    name, color, fit, verdict, provisional,
+    // Only a conflict, or a wide fit with nothing stored to check, needs attention.
+    attention: verdict === "conflicts" ? "fault" as const : verdict === "none" && provisional ? "warning" as const : null,
     stored: stored === undefined ? null : typeof stored === "number" ? stored : stored.value,
     gain: { name, color,
       dots: rows.flatMap(t => [
@@ -56,11 +61,13 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   };
 })));
 const resonances = computed<ResonanceRow[]>(() => series.value.map(s => ({ name: s.name, color: s.color, stored: s.stored,
-  provisional: s.provisional, fit: s.fit ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
+  verdict: s.verdict, provisional: s.provisional, fit: s.fit ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
     hi: s.fit.resonanceHz.max ?? s.fit.resonanceHz.value } : null })));
 const bound = (b: { value: number; min?: number; max?: number }, digits = 0) => b.value.toFixed(digits);
-const provisionalTitle = computed(() => ["Provisional: an interval reaches the search edge, spans more than a fifth of its value, or rings and flashes disagree",
-  ...(props.result?.issues ?? [])].join("\n"));
+const attentionTitle = (state: "fault" | "warning" | null) => [state === "fault"
+  ? "Conflicts with the stored record: the stored f₀ lies outside the measured interval"
+  : "Provisional: an interval reaches the search edge, spans more than a fifth of its value, or rings and flashes disagree",
+  ...(props.result?.issues ?? [])].join("\n");
 const interval = (b: { value: number; min?: number; max?: number }, digits = 0) =>
   (b.min ?? b.value).toFixed(digits) + " – " + (b.max ?? b.value).toFixed(digits);
 </script>
@@ -72,19 +79,19 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
     <header><strong title="Phase lag (°)">∠</strong></header>
     <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" :series="series.map(s => s.phase)" />
     <template v-if="fit">
-      <header><strong title="Resonance interval per axis · ◇ stored · dashed line: highest measured frequency">f₀</strong></header>
+      <header><strong title="Resonance interval per axis · ◇ stored · dashed line: highest measured frequency · › runs past the scale">f₀</strong></header>
       <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
     </template>
     <table>
       <thead><tr><th /><th title="Resonance (Hz)">f₀</th><th title="Quality factor">Q</th><th title="Delay (µs)">τ</th><th /></tr></thead>
       <tbody>
-        <tr v-for="s in series" :key="s.name" :class="{ provisional: s.provisional }">
+        <tr v-for="s in series" :key="s.name" :class="s.attention">
           <th :style="{ color: s.color }">{{ s.name }}</th>
           <td :title="s.fit && interval(s.fit.resonanceHz)">{{ s.fit ? bound(s.fit.resonanceHz) : '—' }}</td>
           <td :title="s.fit && interval(s.fit.q, 1)">{{ s.fit ? bound(s.fit.q, 1) : '—' }}</td>
           <td :title="s.fit && interval(s.fit.delayUs)">{{ s.fit ? bound(s.fit.delayUs) : '—' }}</td>
-          <td><StateGlyph :class="{ hidden: !s.provisional }"
-            state="warning" :title="provisionalTitle" :size="12" /></td>
+          <td><StateGlyph :class="{ hidden: !s.attention }"
+            :state="s.attention ?? 'warning'" :title="attentionTitle(s.attention)" :size="12" /></td>
         </tr>
       </tbody>
     </table>
@@ -98,6 +105,7 @@ thead th { color: var(--text-muted); font-weight: normal; }
 table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
 th, td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 th:first-child { text-align: left; }
-.provisional td { color: var(--warn); }
+.warning td { color: var(--warn); }
+.fault td { color: var(--danger-text); }
 .hidden { visibility: hidden; }
 </style>

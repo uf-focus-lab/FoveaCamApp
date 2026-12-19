@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import type { Bounded, MirrorAxis, MirrorRecord } from "core/Motion";
+import type { Bounded, MirrorRecord } from "core/Motion";
 
 /** The driver filter setting of the baseline profile, and the Bessel corner
  *  per Hz of setting (lib/Motion/Mirror.h). */
@@ -221,33 +221,6 @@ export function unwrappedLag(tones: Tone[]) {
 type Interval = { value: number; min: number; max: number };
 const interval = (b: Bounded): Interval => typeof b === "number" ? { value: b, min: b, max: b }
   : { value: b.value, min: b.min ?? b.value, max: b.max ?? b.value };
-
-/** Combine an earlier record's value with a new measurement: overlapping
- *  intervals narrow to their intersection; disjoint ones keep the new one. */
-export function refineBounded(previous: Bounded, measured: Bounded): Bounded & object {
-  const a = interval(previous), b = interval(measured);
-  const min = Math.max(a.min, b.min), max = Math.min(a.max, b.max);
-  if (min > max) return b;
-  const weight = (i: Interval) => 1 / Math.max(i.max - i.min, 1e-9) ** 2;
-  const value = (a.value * weight(a) + b.value * weight(b)) / (weight(a) + weight(b));
-  return { value: Math.min(max, Math.max(min, value)), min, max };
-}
-
-export function refineAxis(previous: MirrorAxis, measured: MirrorAxis): MirrorAxis {
-  return {
-    resonanceHz: refineBounded(previous.resonanceHz, measured.resonanceHz),
-    q: refineBounded(previous.q, measured.q),
-    gainRadPerVolt: measured.gainRadPerVolt,
-    delayUs: refineBounded(previous.delayUs, measured.delayUs),
-    tiltLimitRad: previous.tiltLimitRad,
-  };
-}
-
-export function refineRecord(previous: MirrorRecord | null, measured: MirrorRecord): MirrorRecord {
-  if (!previous) return measured;
-  return { ...measured, x: refineAxis(previous.x, measured.x), y: refineAxis(previous.y, measured.y),
-    voltageLimit: previous.voltageLimit, slewVoltsPerMs: previous.slewVoltsPerMs };
-}
 
 /** A record is provisional while a resonance or Q interval spans more than
  *  a fifth of its value. */

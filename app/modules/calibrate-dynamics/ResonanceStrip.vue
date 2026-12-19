@@ -2,6 +2,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import type { Status } from "@src/ui/status";
+import { NOMINAL_MIRROR } from "./plant";
+import type { AxisVerdict } from "./records";
 
 export type ResonanceRow = {
   name: string;
@@ -10,30 +13,44 @@ export type ResonanceRow = {
   fit: { lo: number; value: number; hi: number } | null;
   /** The controller's stored resonance, Hz. */
   stored: number | null;
+  /** The fit against the stored record; null before the fit. */
+  verdict: AxisVerdict | null;
+  /** Nothing stored and the fit's interval is wide. */
   provisional: boolean;
 };
 
 const props = defineProps<{ rows: readonly ResonanceRow[]; measuredEnd: number }>();
 
+// Twice the resonance in question: bars and stored marks stay comparable however wide an interval runs.
 const span = computed(() => {
-  const values = props.rows.flatMap(r => [...(r.fit ? [r.fit.lo, r.fit.hi] : []), ...(r.stored !== null ? [r.stored] : [])]);
-  values.push(props.measuredEnd);
-  const step = niceStep(Math.max(...values) * 1.05 / 4);
-  return { end: Math.max(step, Math.ceil(Math.max(...values) * 1.05 / step) * step), step };
+  const top = 2 * Math.max(NOMINAL_MIRROR.resonanceHz, ...props.rows.flatMap(r => r.stored !== null ? [r.stored] : []));
+  const step = niceStep(top / 4);
+  return { end: Math.ceil(top / step) * step, step };
 });
 const ticks = computed(() => Array.from({ length: Math.round(span.value.end / span.value.step) + 1 }, (_, i) => i * span.value.step));
 const x = (hz: number) => 100 * Math.max(0, Math.min(hz, span.value.end)) / span.value.end;
+const beyond = (hz: number) => hz > span.value.end;
 
 function niceStep(raw: number) {
   const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-9)));
   return [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw) ?? 10 * p;
 }
+const VERDICT: Record<AxisVerdict, { state: Status; text: string }> = {
+  none: { state: "idle", text: "Nothing stored · writes the fit" },
+  check: { state: "ok", text: "Checks the stored record · keeps it" },
+  consistent: { state: "ok", text: "Consistent with the stored record · keeps it" },
+  refines: { state: "ok", text: "Refines the stored record · writes the fit" },
+  conflicts: { state: "fault", text: "Conflicts with the stored record · choose Keep or Replace" },
+};
+const stateOf = (r: ResonanceRow): Status => r.verdict === null ? "idle"
+  : r.verdict === "none" ? (r.provisional ? "warning" : "idle") : VERDICT[r.verdict].state;
 const hz = (v: number) => v.toFixed(0);
 const title = (r: ResonanceRow) => [
   r.name,
   r.fit ? `f₀ ${hz(r.fit.value)} Hz · interval ${hz(r.fit.lo)}–${hz(r.fit.hi)} Hz` : "No fit",
-  r.stored !== null ? `stored ${hz(r.stored)} Hz` + (r.fit ? (r.stored >= r.fit.lo && r.stored <= r.fit.hi ? " · inside" : " · outside") : "") : "Nothing stored",
-  ...(r.provisional ? ["Provisional"] : []),
+  r.stored !== null ? `stored ${hz(r.stored)} Hz` : "Nothing stored",
+  ...(r.verdict ? [VERDICT[r.verdict].text] : []),
+  ...(r.verdict === "none" && r.provisional ? ["Provisional"] : []),
 ].join(" · ");
 </script>
 
@@ -45,13 +62,15 @@ const title = (r: ResonanceRow) => [
         <line class="axis" x1="0" y1="6" x2="100" y2="6" />
         <line class="measured" :x1="x(measuredEnd)" :x2="x(measuredEnd)" y1="0" y2="12"><title>Highest measured frequency</title></line>
         <template v-if="r.fit">
-          <rect :class="['bar', { provisional: r.provisional }]" :x="x(r.fit.lo)" y="3"
+          <rect :class="['bar', r.verdict, { provisional: r.verdict === 'none' && r.provisional }]" :x="x(r.fit.lo)" y="3"
             :width="Math.max(.4, x(r.fit.hi) - x(r.fit.lo))" height="6" :style="{ color: r.color }" />
-          <line class="value" :x1="x(r.fit.value)" :x2="x(r.fit.value)" y1="1" y2="11" :style="{ color: r.color }" />
+          <path v-if="beyond(r.fit.hi)" :class="['open', r.verdict]" d="M97 1L100 6L97 11" :style="{ color: r.color }" />
+          <line v-if="!beyond(r.fit.value)" class="value" :x1="x(r.fit.value)" :x2="x(r.fit.value)" y1="1" y2="11"
+            :style="{ color: r.color }" />
         </template>
       </svg>
-      <span v-if="r.stored !== null" class="stored" :style="{ left: `calc(var(--name) + (100% - var(--name) - var(--glyph)) * ${x(r.stored) / 100})` }" />
-      <StateGlyph :class="{ hidden: !r.provisional }" state="warning" :size="12" />
+      <span v-if="r.stored !== null" :class="['stored', r.verdict]" :style="{ left: `calc(var(--name) + (100% - var(--name) - var(--glyph)) * ${x(r.stored) / 100})` }" />
+      <StateGlyph :class="{ hidden: stateOf(r) === 'idle' }" :state="stateOf(r)" :size="12" />
     </div>
     <div class="row ticks" aria-hidden="true">
       <span class="name" />
@@ -73,6 +92,10 @@ const title = (r: ResonanceRow) => [
 .axis { stroke: var(--border-strong); stroke-width: 1px; }
 .measured { stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 3 2; }
 .bar { fill: currentColor; opacity: .45; stroke: currentColor; stroke-width: 1px; }
+.bar.conflicts { fill: var(--danger); stroke: var(--danger); opacity: .5; }
+.open { fill: none; stroke: currentColor; stroke-width: 1.5px; }
+.open.conflicts { stroke: var(--danger); }
+.stored.conflicts { border-color: var(--danger); }
 .bar.provisional { fill: var(--warn); stroke: var(--warn); stroke-dasharray: 3 2; opacity: .35; }
 .value { stroke: currentColor; stroke-width: 2px; }
 .stored { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; transform: rotate(45deg);

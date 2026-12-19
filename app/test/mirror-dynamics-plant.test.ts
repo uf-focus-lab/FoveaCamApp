@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
-import { BASELINE_SETTLE_US, fitAxis, magnitude, provisional, refineBounded, refineRecord, response, type PlantAxis } from "@modules/calibrate-dynamics/plant";
+import { BASELINE_SETTLE_US, fitAxis, magnitude, response, type PlantAxis } from "@modules/calibrate-dynamics/plant";
 import { blockVisits, fitChannels, measureTones, studyBlocks, type FlashObservation, type RingObservation, type Segment } from "@modules/calibrate-dynamics/study";
 
 const D_PER_VOLT = 65535 / 400;
@@ -93,37 +93,20 @@ describe("mirror plant", () => {
     expect(fit.resonanceHz.max! - fit.resonanceHz.min!).toBeGreaterThan(100);
   });
 
-  it("narrows an overlapping record and replaces a disjoint one", () => {
-    expect(refineBounded({ value: 300, min: 200, max: 600 }, { value: 330, min: 280, max: 380 }))
-      .toEqual({ value: expect.any(Number), min: 280, max: 380 });
-    expect(refineBounded({ value: 300, min: 290, max: 310 }, { value: 400, min: 390, max: 410 }))
-      .toEqual({ value: 400, min: 390, max: 410 });
-    const axis = { resonanceHz: { value: 320, min: 300, max: 340 }, q: { value: 15, min: 14, max: 16 },
-      gainRadPerVolt: 0.002, delayUs: { value: 50, min: 40, max: 60 }, tiltLimitRad: 0.1 };
-    const measured = { x: axis, y: axis, filter: { model: "bessel5" as const, measuredHz: 120, profileHz: [120, 0] as [number, number] },
-      voltageLimit: 170, slewVoltsPerMs: 100 };
-    const previous = { ...measured, x: { ...axis, resonanceHz: { value: 310, min: 150, max: 900 }, tiltLimitRad: 0.08 }, voltageLimit: 150 };
-    const refined = refineRecord(previous, measured);
-    expect(refined.x.tiltLimitRad).toBe(0.08);
-    expect(refined.voltageLimit).toBe(150);
-    expect(refined.x.resonanceHz).toMatchObject({ min: 300, max: 340 });
-    expect(provisional(refined)).toBe(false);
-    expect(provisional(previous)).toBe(true);
-  });
-
-  it("steps the flash phase across the period and exposes whole periods for rings", () => {
+  it("steps the flash phase across the period, holds the still dot for one pulse and exposes whole periods for rings", () => {
     const settings = { hz: 1000, dutyPct: 1, amplitudeV: 0.5, thresholdPct: 10, gainDb: 0, eye: "both" as const };
     const center = { L: { x: 1, y: 2 }, R: { x: -1, y: 0 } };
     const cameras = { L: { readoutUs: 9_000, maxPulseUs: 60_000 }, R: { readoutUs: 9_000, maxPulseUs: 30_000 } };
     const flash = blockVisits({ axis: "y", frequencyHz: 40 }, 3, settings, center, cameras, 1_000_000_000n, false);
-    expect(flash.visits).toHaveLength(16);
-    expect(flash.visits[0]).toMatchObject({ eye: "L", target: { volts: { x: 1, y: 2 } }, dwellUs: 500, cameras: ["L"],
+    expect(flash.visits).toHaveLength(18);
+    expect(flash.visits.filter(v => !v.shape).map(v => [v.eye, v.dwellUs])).toEqual([["L", 1000], ["R", 1000]]);
+    expect(flash.visits.find(v => v.shape)).toMatchObject({ eye: "L", target: { volts: { x: 1, y: 2 } }, dwellUs: 500, cameras: ["L"],
       shape: { kind: "ring", periodUs: 25_000, ampRad: 0.5, ratio: 0, axisRad: Math.PI / 2 } });
-    expect(new Set(flash.visits.map(v => v.phaseAnchorNs)).size).toBe(16 / 2);
+    expect(new Set(flash.visits.filter(v => v.shape).map(v => v.phaseAnchorNs)).size).toBe(16 / 2);
     const ring = blockVisits({ axis: "x", frequencyHz: 40 }, 3, settings, center, cameras, 1_000_000_000n, true);
     expect(ring.visits.map(v => [v.eye, v.dwellUs, !!v.shape])).toEqual(
-      [["L", 50_000, true], ["L", 50_000, false], ["R", 25_000, true], ["R", 25_000, false]]);
-    expect([...ring.roles.values()].map(r => r.kind)).toEqual(["ring", "rest", "ring", "rest"]);
+      [["L", 50_000, true], ["R", 25_000, true]]);
+    expect([...ring.roles.values()].map(r => r.kind)).toEqual(["ring", "ring"]);
   });
 });
 

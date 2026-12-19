@@ -5,6 +5,7 @@ import {
   lockedSteps, type AimPicture, type AxesPicture, type PatternPicture, type ScanCell, type StepId, type StepState,
   type VerifyPicture,
 } from "./procedure";
+import type { AxisChoices, RecordComparison } from "./records";
 import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
 
 /** An interface as the plain object type telemetry carries. */
@@ -20,14 +21,19 @@ export type RigIdentity = {
   profile: "baseline" | "lifted" | null;
 };
 
-/** One eye's mirror record: what the controller held, what this run
- *  measured, and the two combined. */
 /** A save: written, or deferred until the drivers are off; `before` is the
  *  controller's records it replaced, and `readBack` whether `stored` now
  *  holds what the controller returned after the write. */
 export type Saved = { at: number; state: "saved" | "pending"; provisional: boolean;
   before: Partial<Record<LiveEye, Record2>> | null; readBack: boolean };
-export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; refined: Record2 | null; provisional: boolean };
+/** One eye's records: stored on the controller, measured by this run, and
+ *  `refined`, what a save writes with every conflict kept (null when it
+ *  changes nothing). `axes` places each axis's measured f₀ against the
+ *  stored one. */
+export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; refined: Record2 | null; provisional: boolean;
+  axes: RecordComparison | null };
+/** Save the picked eyes; `choices` answers every conflicting axis. */
+export type SaveRequest = { eyes: LiveEye[]; provisional?: boolean; choices?: AxisChoices };
 
 export type DynamicsResult = {
   schema: "fovea.mirror-dynamics/v3";
@@ -76,6 +82,8 @@ export const calibrateDynamics = defineContract({
     verify: null as VerifyPicture | null,
     /** The last save: written, or deferred until the drivers are off. */
     saved: null as Saved | null,
+    /** Largest |command| the planner reported for the running step, volts, against the aim limit. */
+    command: null as { peakV: Record<LiveEye, number>; limitV: number } | null,
   },
   frames: ["aimL", "aimR", "aimC", "patternL", "patternR", "axesL", "axesR", "verifyL", "verifyR",
     ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat()] as const,
@@ -93,6 +101,6 @@ export const calibrateDynamics = defineContract({
     stop: cmd(),
     /** Writes the refined records of these eyes to the controller: after
      *  Verify passed, or after Fit with `provisional`. */
-    save: cmd<{ eyes: LiveEye[]; provisional?: boolean }, void>(),
+    save: cmd<SaveRequest, void>(),
   },
 });

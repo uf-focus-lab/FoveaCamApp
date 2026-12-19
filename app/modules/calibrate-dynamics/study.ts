@@ -100,10 +100,15 @@ const median = (sorted: number[]) => sorted[Math.floor(sorted.length / 2)];
 
 export type VisitRole = { eye: LiveEye; kind: "flash" | "ring" | "rest"; block: number };
 
+/** An exposure holding exactly one LED pulse's light: whatever the phase,
+ *  the pulse parts it cuts at both ends add up to one pulse. */
+export const onePulseUs = (hz: number) => Math.round(1e6 / hz);
+
 /** A drive sinusoid along one axis about each eye's aim, in identity
  *  calibration: angles are volts. Flash visits step the drive phase so timed
- *  flashes cover the period; a ring visit exposes whole periods, and a rest
- *  visit holds the aim as long, for the still dot's own spread. */
+ *  flashes cover the period, with rest visits holding the aim for one LED
+ *  pulse, the still dot's shape at the flashes' gain; a ring visit exposes
+ *  whole periods. */
 export function blockVisits(
   block: Block, index: number, settings: LiveSettings, center: Record<LiveEye, { x: number; y: number }>,
   cameras: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>, originNs: bigint, ring: boolean,
@@ -122,10 +127,10 @@ export function blockVisits(
       if (!periods) continue;
       visits.push({ id, eye, target, shape, settleUs, dwellUs: periods * periodUs, cameras: [eye], phaseAnchorNs: originNs });
       roles.set(id++, { eye, kind: "ring", block: index });
-      visits.push({ id, eye, target, settleUs, dwellUs: periods * periodUs, cameras: [eye] });
-      roles.set(id++, { eye, kind: "rest", block: index });
       continue;
     }
+    visits.push({ id, eye, target, settleUs, dwellUs: onePulseUs(settings.hz), cameras: [eye] });
+    roles.set(id++, { eye, kind: "rest", block: index });
     for (let k = 0; k < PHASES; k++) {
       // Odd sevenths of a sector keep the flash phases off the PWM lattice.
       const offsetUs = Math.round(periodUs * (k + (k * 3 % 7) / 7) / PHASES);

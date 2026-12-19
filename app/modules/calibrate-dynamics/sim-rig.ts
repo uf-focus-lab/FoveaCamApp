@@ -6,7 +6,7 @@ import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, NOMINAL_MIRROR, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
 import { checkEnvelope } from "./aim";
-import { assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
+import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, MAX_GAIN_DB, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
 
@@ -26,6 +26,8 @@ export type SimOptions = {
   hotPixels?: number;
   /** Flashing sources the wide camera sees; default one, none when the LED is dark. */
   wideLeds?: number;
+  /** Every n-th fovea preview misses the LED pulse. */
+  flicker?: number;
 };
 
 const MAX = 4095;
@@ -87,6 +89,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
   const led = { ...LED, ...options.led };
   const width = options.width ?? 320, height = options.height ?? 240;
   const ledHz = settings.hz * (fault === "pattern" ? 0.85 : 1);
+  let previews = 0;
   const periodUs = 1e6 / ledHz, onUs = periodUs * settings.dutyPct / 100;
   const ledPhaseUs = 137;
   const gainDb: Record<LiveEye, number> = { L: settings.gainDb, R: settings.gainDb };
@@ -103,6 +106,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
   let nowUs = 1_000_000;
   let pose: VoltagePair = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
   let model: [MirrorRecord, MirrorRecord] | null = null;
+  let commandListener: ((peak: Record<LiveEye, number>) => void) | null = null;
   /** Eye and block pairs already flown once. */
   const scanned = new Set<string>();
   const identity: RigIdentity = { controllerSerial: "SIM", cameraSerials: { L: "SIM-L", C: "SIM-C", R: "SIM-R" },
@@ -260,7 +264,9 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     preview(eye) {
       nowUs += 1e6 / 30;
       const at = eye === "L" ? pose.left : pose.right;
-      expose(eye, nowUs, nowUs + 1e6 / settings.hz, () => at);
+      previews++;
+      if (!options.flicker || previews % options.flicker) expose(eye, nowUs, nowUs + 1e6 / settings.hz, () => at);
+      else expose(eye, nowUs, nowUs, () => at);
       return raster(eye);
     },
     resetPreview() {},
@@ -276,6 +282,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
       const mirror: Record<LiveEye, (t: number) => Pt> = { L: () => pose.left, R: () => pose.right };
       const corner = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
       const blocks = [...plan.roles.values()].flatMap(r => "block" in r ? [r.eye + r.block] : []);
+      const peak: Record<LiveEye, number> = { L: 0, R: 0 };
       let count = 0;
       try {
         for (;;) {
@@ -301,6 +308,12 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
               return { x: at.x + left.x * rest, y: at.y + left.y * rest };
             };
             mirror[eye] = actual;
+            for (let t = riseUs; t <= fallUs; t += 100) {
+              const c = path.command(t);
+              peak[eye] = Math.max(peak[eye], Math.abs(c.x), Math.abs(c.y));
+            }
+            commandListener?.({ ...peak });
+            assertCommandWithin(peak, rig.envelopeV);
             const saturate = fault === "scan" && "block" in role && role.block === 0 && eye === "L" && !scanned.has("L0");
             expose(eye, riseUs, fallUs, actual, saturate ? 8 : 1);
             nowUs = fallUs + READOUT_US;
@@ -317,6 +330,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
       }
     },
     useMirror(pair) { model = pair; },
+    watchCommand(cb) { commandListener = cb; },
     checkProfile() {},
     async close() { pose = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } }; },
   };
