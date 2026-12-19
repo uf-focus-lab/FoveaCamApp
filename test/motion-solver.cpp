@@ -1530,7 +1530,129 @@ static void turnCost() {
     }
 }
 
+
+
+// The rig's records per eye (L, R), lifted, ±2% resonance, ±25% Q.
+static LaneConfig eyeConfig(int eye) {
+  const double fs[2][2] = {{319.64, 317.71}, {328.67, 327.34}}, qs[2][2] = {{29.65, 27.85}, {28.69, 27.79}};
+  LaneConfig c;
+  for (int a = 0; a < 2; a++) {
+    Mirror::Plant m;
+    m.filter_corner_hz = 600;
+    m.resonance_hz = float(fs[eye][a]);
+    m.q = float(qs[eye][a]);
+    m.delay_us = float(REC_DELAY_US);
+    m.gain = float(1.0 / 1100 / D_PER_VOLT);
+    c.plant[a] = m;
+    c.spread[a] = {float(fs[eye][a] * 0.98), float(fs[eye][a] * 1.02), float(qs[eye][a] * 0.75), float(qs[eye][a] * 1.25)};
+  }
+  c.limits.range_d = int16_t(120 * D_PER_VOLT);
+  return c;
+}
+// A repeating tour over the rig's five emitters per eye, each visit one row
+// of a ±20 V line with the fastest turns entered from its transfer; the
+// planned exposures in a second and the first fault.
+static size_t lineTour(Fault &fault, bool code) {
+  const double xs[2][5] = {{-26.66, 0.44, 27.62, 54.49, 82.35}, {-58.46, -31.26, -3.59, 24.28, 51.78}};
+  const LaneConfig cfg[2] = {eyeConfig(0), eyeConfig(1)};
+  Lane left(cfg[0]), right(cfg[1]);
+  left.reset({int16_t(std::lround(0.44 * D_PER_VOLT)), int16_t(std::lround(15 * D_PER_VOLT))}, T0, 1);
+  right.reset({int16_t(std::lround(-3.59 * D_PER_VOLT)), int16_t(std::lround(15 * D_PER_VOLT))}, T0, 1);
+  std::vector<Visit> visits;
+  for (int k = 0; k < 5; k++)
+    for (int e = 0; e < 2; e++) {
+      Visit v;
+      v.id = uint32_t(visits.size());
+      v.eyes = uint8_t(1 << e);
+      v.cameras = uint8_t(e ? CAMERA_BIT_R : CAMERA_BIT_L);
+      Shape shape = Shape::rasterScan(1, 13776, 0, 8000, 20, 0);
+      shape.raster.axis_rad = PI / 2;
+      v.ref = {Target::volts({xs[e][k], 15}), shape, 0};
+      Reference r = v.ref;
+      const Fault f = Lane(cfg[e]).fastest(r);
+      const auto sw = Lane(cfg[e]).sweeps(r, 0, 8);
+      v.shape[e] = r.shape;
+      v.sweep[e] = sw[0];
+      v.free_phase = true;
+      if (code) { v.code_period_us = 12300; v.code_anchor_us = T0 + 777; }
+      v.dwell_us = 12300;
+      v.pulse_us[e ? 2 : 1] = 12300;
+      EXPECT(f == Fault::None);
+      visits.push_back(v);
+    }
+  Tour tour(left, right);
+  tour.setReadout({0, 8500, 8500});
+  tour.start(visits, true, T0 + 1000);
+  fault = Fault::None;
+  for (uint64_t until = T0 + 10'000; until < T0 + 1'000'000 && fault == Fault::None; until += 10'000)
+    fault = tour.extend(until);
+  return tour.planned().size();
+}
+// A repeating tour of ring visits over `n` targets per eye `spacing` volts
+// apart: the mean interval between one eye's windows, µs.
+static double ringTour(uint32_t T, double radius, int n, double spacing, bool free) {
+  const LaneConfig cfg[2] = {eyeConfig(0), eyeConfig(1)};
+  Lane left(cfg[0]), right(cfg[1]);
+  left.reset({0, int16_t(std::lround(15 * D_PER_VOLT))}, T0, 1);
+  right.reset({0, int16_t(std::lround(15 * D_PER_VOLT))}, T0, 1);
+  std::vector<Visit> visits;
+  for (int k = 0; k < n; k++)
+    for (int e = 0; e < 2; e++) {
+      Visit v;
+      v.id = uint32_t(visits.size());
+      v.eyes = uint8_t(1 << e);
+      v.cameras = uint8_t(e ? CAMERA_BIT_R : CAMERA_BIT_L);
+      v.ref = {Target::volts({(k - (n - 1) / 2.0) * spacing, 15}),
+               Shape::ellipse({T, radius, 1, PI / 2, false}), 0};
+      v.dwell_us = T;
+      v.pulse_us[e ? 2 : 1] = T;
+      v.free_phase = free;
+      visits.push_back(v);
+    }
+  Tour tour(left, right);
+  tour.setReadout({0, 6139, 6139});
+  tour.start(visits, true, T0 + 1000);
+  for (uint64_t until = T0 + 10'000; until < T0 + 600'000; until += 10'000)
+    if (tour.extend(until) != Fault::None)
+      return 0;
+  uint64_t first = 0, last = 0;
+  int count = 0;
+  for (const Exposure &x : tour.planned())
+    if ((x.eyes & 1) && x.window.open_us > T0 + 200'000) {
+      first = first ? first : x.window.open_us;
+      last = x.window.open_us;
+      count++;
+    }
+  return count > 1 ? double(last - first) / (count - 1) : 0;
+}
+
+static void emitterTours() {
+  printf("  tours over the rig's emitters (records, lifted):\n");
+  for (bool code : {false, true}) {
+    Fault f;
+    const size_t n = lineTour(f, code);
+    printf("    line visits%s: %zu exposures in 1 s, fault %d\n", code ? " on the code clock" : "", n,
+           int(f));
+    EXPECT(f == Fault::None);
+    EXPECT(n >= (code ? 50u : 70u));
+  }
+  printf("    ring visits, per eye between windows: fixed entry / free entry\n");
+  for (const auto &c : std::vector<std::array<double, 4>>{{12300, 6.8, 2, 27}, {12300, 6.8, 5, 27}, {18450, 8.6, 2, 27}}) {
+    const double fixed = ringTour(uint32_t(c[0]), c[1], int(c[2]), c[3], false),
+                 free = ringTour(uint32_t(c[0]), c[1], int(c[2]), c[3], true);
+    printf("      T %5.0f us r %.1f V, %d targets %2.0f V apart: %6.2f / %6.2f ms\n", c[0], c[1], int(c[2]), c[3],
+           fixed / 1e3, free / 1e3);
+    EXPECT(free > 0 && free < fixed);
+    if (c[2] == 2 && c[0] == 12300)
+      EXPECT(free < 1.9 * c[0]);
+  }
+}
 int main(int argc, char **argv) {
+  if (argc > 1 && std::string(argv[1]) == "emitters") {
+    emitterTours();
+    printf("motion-solver emitters: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
   if (argc > 1 && std::string(argv[1]) == "track") {
     trackSteps();
     printf("motion-solver track: %d checks, %d failures\n", checks, failures);
@@ -1589,6 +1711,7 @@ int main(int argc, char **argv) {
   sawWindows();
   robustFlybacks();
   eyeRecords();
+  emitterTours();
   scanLandings();
   figures();
   trackSteps();
