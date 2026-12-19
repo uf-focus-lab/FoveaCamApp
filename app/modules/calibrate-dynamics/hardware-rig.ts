@@ -93,6 +93,8 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       await steer(lease, NEUTRAL, AbortSignal.timeout(2_000)).catch(() => {});
     });
     let lastFault: LeaseFault | null = null;
+    // Each plan flies under fresh visit ids, so a late exposure of the last plan never takes a role in this one.
+    let visitIdBase = 0;
     cleanups.push(lease.onFault(f => { lastFault = f; }));
     const identityCalibration = rawVolts();
     lease.setCalibration(identityCalibration);
@@ -176,6 +178,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       async expose(plan, take, done, exposeSignal, limitMs, observe) {
         checkProfile();
         const eyes = measurementEyes(settings.eye);
+        const base = visitIdBase;
+        const visits = plan.visits.map((visit, i) => ({ ...visit, id: (visit.id ?? i) + base }));
+        visitIdBase += Math.max(0, ...plan.visits.map((visit, i) => visit.id ?? i)) + 1;
         const recordsById = new Map<number, ExposureRecord>();
         const frames: Record<LiveEye, Map<number, LiveFrame>> = { L: new Map(), R: new Map() };
         const join = new ExposureJoin({
@@ -186,7 +191,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
             const frame = frames[eye].get(sequence);
             frames[eye].delete(sequence);
             const side = record && (eye === "L" ? record.left : record.right);
-            const role = record?.visitId != null ? plan.roles.get(record.visitId) : undefined;
+            const role = record?.visitId != null ? plan.roles.get(record.visitId - base) : undefined;
             if (!record || !side || !role || role.eye !== eye || record.status !== "Ok" || !frame) return;
             const exposure: Exposure<typeof role> = { exposureId, role, side: sideOf(side, dPerVolt), analysis: frame.analysis,
               raster: () => readers[eye].reread(frame.seq) };
@@ -201,9 +206,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         const seq = { L: readers.L.latestSeq(), R: readers.R.latestSeq() };
         const peak: Record<LiveEye, number> = { L: 0, R: 0 };
         lastFault = null;
-        assertWithinEnvelope(plan.visits, envelopeV);
+        assertWithinEnvelope(visits, envelopeV);
         try {
-          try { lease.visits(plan.visits, { repeat: true }); }
+          try { lease.visits(visits, { repeat: true }); }
           catch (error) {
             throw Object.assign(new Error("Drive refused · " + ((error as { code?: string }).code ?? explain(error))), { refused: true });
           }
