@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include <Motion/Response.h>
 #include <Motion/Tour.h>
 
 #include "ControllerLink.h"
@@ -255,6 +256,9 @@ struct LaneMetrics {
   // counts the programs the lane accepted.
   std::string program = "idle";
   uint64_t revision = 0;
+  // Largest |command| per axis along the segments planned for the program
+  // so far.
+  Vec2 commandPeakVolts;
   std::optional<ScanTiming> timing;
   // The range and slew the planner holds the lane to in the active profile.
   double rangeVolts = 0, slewVoltsPerMs = 0;

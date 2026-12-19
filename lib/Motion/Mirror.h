@@ -151,6 +151,14 @@ class Forward {
 
 public:
   static constexpr int STATES = MAX_ORDER;
+  static constexpr int HISTORY = MAX_DELAY_TICKS + 2;
+  // What step() changes: restoring it rewinds the model.
+  struct State {
+    float x[STATES];
+    float history[HISTORY];
+    int newest;
+    float held;
+  };
 
   // False when the delay exceeds MAX_DELAY_TICKS.
   bool configure(const Plant &p, float tick_us) {
@@ -259,6 +267,24 @@ public:
   }
 
   float output() const { return gain_ * (n_ ? x_[position_[sections_ - 1]] : held_); }
+  State state() const {
+    State s;
+    for (int i = 0; i < STATES; i++)
+      s.x[i] = x_[i];
+    for (int i = 0; i < HISTORY; i++)
+      s.history[i] = history_[i];
+    s.newest = newest_;
+    s.held = held_;
+    return s;
+  }
+  void restore(const State &s) {
+    for (int i = 0; i < STATES; i++)
+      x_[i] = s.x[i];
+    for (int i = 0; i < HISTORY; i++)
+      history_[i] = s.history[i];
+    newest_ = s.newest;
+    held_ = s.held;
+  }
   // Tilt rate per µs; 0 for a rigid unfiltered mirror.
   float rate() const {
     if (mirror_ >= 0)
@@ -353,7 +379,6 @@ private:
   float phi_[STATES][STATES] = {}, old_[STATES] = {}, new_[STATES] = {};
   float x_[STATES] = {};
   // Written values, newest at newest_, older at increasing indices.
-  static constexpr int HISTORY = MAX_DELAY_TICKS + 2;
   float history_[HISTORY] = {};
   int newest_ = 0;
   int span_[STATES] = {};

@@ -641,6 +641,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     auto program = Object::New(env);
     program.Set("kind", String::New(env, l.program));
     program.Set("revision", Number::New(env, double(l.revision)));
+    program.Set("commandPeakVolts", point(env, l.commandPeakVolts.x, l.commandPeakVolts.y));
     program.Set("timing", l.timing ? Napi::Value(encodeTiming(env, *l.timing)) : env.Null());
     lo.Set("program", program);
     auto limits = Object::New(env);

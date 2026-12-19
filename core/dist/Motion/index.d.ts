@@ -231,15 +231,24 @@ declare module "core/Motion" {
     fallNs: bigint | null;
     seqAtRise: number;
     seqAtFall: number;
-    /** d written at the strobe edges. */
+    /** Command written at the strobe edges, d. */
     atRise: Vec2;
     atFall: Vec2;
-    /** Commanded path from one mirror lag before opening to closing. */
+    /** Commanded path, the drive the controller plays, from one mirror lag before opening to closing. */
     segments: ExposureSegment[];
-    /** Intended mirror path in d over the window, every 200 µs of controller time, one sample past each end. */
+    /**
+     * Modelled mirror path in d over the window, every 200 µs of controller
+     * time, one sample past each end. On a lane with a mirror record: the path
+     * the plant inverse makes that record follow, the intended one. Without
+     * a record the command is uncompensated: the datasheet mirror's (317 Hz,
+     * Q 13, behind the driver filter) response to the command, in magnitude
+     * and phase; a shape's amplitude falls short of the intended one by the
+     * gain of that response at its rate.
+     */
     mirror: (Vec2 & { tUs: bigint })[];
     /** Mirror behind command on a constant-velocity path, µs per d axis. */
     lagUs: Vec2;
+    /** The reference (target plus shape) at the window's middle. */
     intended: { angles: Vec2; volts: Vec2 } | null;
     /** IDs returned by setTrack for the track updates that shaped this exposure. */
     trackUpdates: number[];
@@ -304,7 +313,7 @@ declare module "core/Motion" {
     rate: Vec2;
     /** Past the last sent segment: the lane holds its end pose. */
     held: boolean;
-    /** Where the planner intends the mirror to be at that time; null before any plan. */
+    /** The modelled mirror at that time, as ExposureEye.mirror: intended with a mirror record, the datasheet mirror's response to the command without; null before any plan. */
     mirror: { d: Vec2; volts: Vec2; angles: Vec2 | null; rate: Vec2 } | null;
   }
 
@@ -355,7 +364,13 @@ declare module "core/Motion" {
       /** Mirror behind command on a constant-velocity path, µs per d axis. */
       lagUs: Vec2;
       /** The accepted program; `revision` counts the programs the lane accepted, `timing` is the drawn scan's. */
-      program: { kind: "idle" | "follow" | "scan" | "tour"; revision: number; timing: ScanTiming | null };
+      program: {
+        kind: "idle" | "follow" | "scan" | "tour";
+        revision: number;
+        timing: ScanTiming | null;
+        /** Largest |command| per axis along the segments planned for this revision so far, volts: what the drive is asked for. Without a mirror record it stays within the targets and shapes, transfer overshoot aside; with one, the plant inverse may exceed them. */
+        commandPeakVolts: Vec2;
+      };
       /** What the planner holds the lane to in the active profile: the protocol's, capped by the calibration's limits and the Mirror record's voltage limit (both profiles) and slew (lifted). */
       limits: { rangeVolts: number; slewVoltsPerMs: number };
     }[];
@@ -514,7 +529,7 @@ declare module "core/Motion" {
     linkPose(eye: "L" | "R", sink: string | InPort<PoseView>): () => void;
     onExposure(cb: ((record: ExposureRecord) => void) | null): void;
     onFault(cb: ((fault: MotionFault) => void) | null): void;
-    /** Commanded pose at a host time, from the sent path, and the intended mirror pose; null before the clock is known. */
+    /** Commanded pose at a host time, from the sent path, and the modelled mirror pose; null before the clock is known. */
     poseAt(hostNs: bigint | number): Pose | null;
     probe(): MotionProbe;
     /** Halts, stops the thread and leaves both lanes at rest. Idempotent. */

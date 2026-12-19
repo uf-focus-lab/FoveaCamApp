@@ -71,7 +71,7 @@ the motion stream. Each frame is warped on the brick's thread, with no JS per fr
   falls within 2 ms of a firmware exposure window of that eye's camera (the rule of the
   exposure-matched bricks), the window's own middle; otherwise the frame's
   [exposure midpoint](#exposure-midpoint).
-- The pose is the eye's intended mirror pose (`poseAt(t).mirror`) at that time.
+- The pose is the eye's modelled mirror pose (`poseAt(t).mirror`) at that time.
 - H is the steering chain of the calibration in force: `v2a(volts) + drift`, then the
   `a2h` quadratic per element (terms x² xy y² x y 1), in double precision. The motion
   node hands it over in each eye model's `a2h`, built from the triple's A2H fit when

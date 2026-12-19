@@ -179,6 +179,18 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   `pulseUs` and strobe edges, `status`, and labels `slot` / `program`: a
   request's own labels, or for a visit its list index and the list's
   generation.
+- Per eye, `segments` is the commanded path and `atRise` / `atFall` the
+  command at the strobe edges; `intended` is the reference, target plus
+  shape, at the window's middle.
+- `mirror`, like `poseAt(t).mirror`, is the modelled mirror. With a mirror
+  record the planner inverts the plant, and it is the path the record
+  follows: the intended one. Without one the command is uncompensated, and
+  it is the datasheet mirror's response to the command, in magnitude and
+  phase.
+- The probe's `program.commandPeakVolts` is the largest |command| per axis
+  along the segments planned for the lane's program. Without a mirror record
+  it stays within the targets and shapes, transfer overshoot aside; with one,
+  the inverse can exceed them.
 - `linkExposures(camera, sink)` sends an `ExposureEvent` for every exposure of
   that camera that fired to a native brick (a pipe ID of a raster-stack or
   alternating brick, or an IN port of tag `motion-exposure`), with open and
@@ -189,7 +201,7 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   planned open. Unlinked bricks fall back to frame cadence. Either side may
   close first.
 - `linkPose(eye, sink)` hands a homography undistort brick read access to the
-  eye's intended mirror pose and the calibration's steering of that eye; see
+  eye's modelled mirror pose and the calibration's steering of that eye; see
   [pose link](./pipes.md#pose-link).
 
 ### Lost replies {#motion-lost-replies}

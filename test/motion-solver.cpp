@@ -8,7 +8,9 @@
 // filter and mirror, and the mirror is compared with the intended path
 // inside the windows. Profiles: baseline (120 Hz setting), lifted (5 kHz
 // setting) and filter-free, datasheet mirror 317 Hz, Q 13.
+#include <Motion/Response.h>
 #include <Motion/Tour.h>
+#include <complex>
 #include <chrono>
 #include <cstdio>
 #include <map>
@@ -141,19 +143,19 @@ struct Command {
 };
 
 // Mirror position and rate, per µs from `from`.
-struct Response {
+struct Played {
   double from;
   std::vector<Vec2> at, rate;
   Vec2 operator()(double t) const { return at[size_t(std::lround(t - from))]; }
   Vec2 speed(double t) const { return rate[size_t(std::lround(t - from))]; }
 };
 
-static Response simulate(const Command &u, const Physical &p, double from, double until) {
+static Played simulate(const Command &u, const Physical &p, double from, double until) {
   Axis x{p}, y{p};
   const Vec2 start = u(from - p.delay_us);
   x.rest(start.x);
   y.rest(start.y);
-  Response r{from};
+  Played r{from};
   for (double t = from; t <= until; t += 1) {
     r.at.push_back(Vec2{x.m, y.m} * p.gain);
     r.rate.push_back(Vec2{x.dm, y.dm} * p.gain);
@@ -166,7 +168,7 @@ static Response simulate(const Command &u, const Physical &p, double from, doubl
 
 // Worst distance between mirror and intended path over [open, close).
 template <class Intended>
-static double windowError(const Response &r, const Intended &path, double open, double close) {
+static double windowError(const Played &r, const Intended &path, double open, double close) {
   double worst = 0;
   for (double t = open; t < close; t += 1)
     worst = std::max(worst, peak(r(t) - path(t)));
@@ -176,7 +178,7 @@ static double windowError(const Response &r, const Intended &path, double open, 
 // Amplitude the mirror would ring at about the intended path: deviation
 // and its rate over the resonance.
 template <class Intended>
-static double residual(const Response &r, const Intended &path, double t, const Physical &p) {
+static double residual(const Played &r, const Intended &path, double t, const Physical &p) {
   const Vec2 e = r(t) - path(t);
   const Vec2 v = r.speed(t) - (path(t + 1) - path(t - 1)) / 2.0;
   const double w = 2 * PI * p.resonance_hz * 1e-6;
@@ -214,7 +216,7 @@ static RingRun ring(const Profile &profile, double amp, double hz, const Physica
   out.fault = lane.extend(uint64_t(close) + 20'000);
   if (out.fault != Fault::None)
     return out;
-  const Response r = simulate(Command(lane.history(), {0, 0}), plant, double(T0), close + 1);
+  const Played r = simulate(Command(lane.history(), {0, 0}), plant, double(T0), close + 1);
   const auto path = [&](double t) { return lane.reference(ref, t); };
   out.error = windowError(r, path, open, close);
   out.residual = residual(r, path, open, plant);
@@ -296,7 +298,7 @@ static SweepRun sweep(const Profile &profile, double amp, double hz, const Physi
   out.fault = lane.extend(uint64_t(close) + P + 20'000);
   if (out.fault != Fault::None)
     return out;
-  const Response r = simulate(Command(lane.history(), {0, 0}), plant, double(T0), close + P);
+  const Played r = simulate(Command(lane.history(), {0, 0}), plant, double(T0), close + P);
   const auto path = [&](double t) { return lane.reference(ref, t); };
   out.error = windowError(r, path, open, close);
   out.residual = residual(r, path, open, plant);
@@ -372,7 +374,7 @@ static JumpRun jump(const Profile &profile, const Physical &plant) {
     out.fault = lane.extend(uint64_t(close) + 20'000);
   if (out.fault != Fault::None)
     return out;
-  const Response r = simulate(Command(lane.history(), lane.history().front().p0), plant,
+  const Played r = simulate(Command(lane.history(), lane.history().front().p0), plant,
                               double(T0), close + 1);
   const auto path = [&](double t) { return lane.reference(ref, t); };
   out.error = windowError(r, path, open, close);
@@ -514,7 +516,7 @@ static HeldRun held(const LaneConfig &c, const Physical &plant, uint32_t dwell_u
   tour.start(visits, true, T0);
   const uint64_t span = 400'000;
   EXPECT(tour.extend(T0 + span + 100'000) == Fault::None);
-  const Response r = simulate(Command(left.history(), {0, 0}), plant, double(T0),
+  const Played r = simulate(Command(left.history(), {0, 0}), plant, double(T0),
                               double(T0 + span) + 1);
   HeldRun out;
   double sum[2] = {}, n[2] = {};
@@ -571,6 +573,58 @@ static void heldTours() {
     }
 }
 
+// ---- the reported mirror of an uncompensated lane ------------------------------
+
+// Fundamental of `y` over whole periods of `hz`, as a complex amplitude.
+template <class Signal>
+static std::complex<double> fundamental(Signal y, double from, double periods, double hz,
+                                        double step) {
+  const double w = 2 * PI * hz * 1e-6, span = periods * 1e6 / hz;
+  std::complex<double> sum = 0;
+  int n = 0;
+  for (double t = from; t < from + span; t += step, n++)
+    sum += y(t) * std::exp(std::complex<double>(0, -w * t));
+  return 2.0 * sum / double(n);
+}
+
+// A ring on an ideal lane: the Played the stream reports as the mirror
+// against the RK4 plant, both driven by the played command.
+static void reported() {
+  printf("  uncompensated ring, reported mirror against the RK4 plant (nominal mirror):\n");
+  printf("      Hz |  |H| reported  |H| plant   ratio   phase error %%cycle\n");
+  const Mirror::Plant nominal = Mirror::nominal(Protocol::Limits::BASELINE_FILTER_HZ);
+  for (const double hz : {10.0, 40.0, 55.0, 80.0}) {
+    LaneConfig c;
+    c.nominal[0] = c.nominal[1] = nominal;
+    Lane lane(c);
+    lane.reset({0, 0}, T0, 1);
+    const uint32_t P = uint32_t(std::lround(1e6 / hz));
+    const Reference ref{Target::volts({0, 0}), Shape::ellipse({P, 2.0, 1, 0, false}), T0};
+    lane.follow(ref, T0);
+    const double from = double(T0) + 300'000, periods = std::ceil(hz / 5), until = from + periods * P;
+    EXPECT(lane.extend(uint64_t(until) + 20'000) == Fault::None);
+    const Command u(lane.history(), {0, 0});
+    const Played plant = simulate(u, {72, 317, 13}, double(T0), until + 1);
+    Motion::Response response;
+    const Mirror::Plant both[2] = {nominal, nominal};
+    EXPECT(response.configure(both, uint32_t(TICK_US), 200));
+    std::map<uint64_t, double> reportedX;
+    for (const auto &[t, y] : response.sample(uint64_t(T0), uint64_t(until) + 1, 0,
+                                              [&](double t) { return u(t); }))
+      reportedX[t] = y.x;
+    const auto command = fundamental([&](double t) { return u(t).x; }, from, periods, hz, 50);
+    const auto truth = fundamental([&](double t) { return plant(t).x; }, from, periods, hz, 50);
+    const auto modelled = fundamental([&](double t) { return reportedX.at(uint64_t(t)); }, from,
+                                      periods, hz, 200);
+    const auto h = modelled / command, g = truth / command;
+    const double ratio = std::abs(h) / std::abs(g);
+    const double phase = std::remainder(std::arg(h) - std::arg(g), 2 * PI) / (2 * PI) * 100;
+    printf("    %4.0f |  %11.4f  %9.4f  %6.4f  %8.3f\n", hz, std::abs(h), std::abs(g), ratio, phase);
+    EXPECT(std::fabs(ratio - 1) <= 0.01);
+    EXPECT(std::fabs(phase) <= 1);
+  }
+}
+
 // ---- the stage itself --------------------------------------------------------
 
 static void stage() {
@@ -610,6 +664,11 @@ static void stage() {
 
 int main(int argc, char **argv) {
   const auto start = std::chrono::steady_clock::now();
+  if (argc > 1 && std::string(argv[1]) == "reported") {
+    reported();
+    printf("motion-solver reported: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
   if (argc > 1 && std::string(argv[1]) == "held") {
     heldTours();
     printf("motion-solver held: %d checks, %d failures\n", checks, failures);
@@ -623,6 +682,7 @@ int main(int argc, char **argv) {
   robustness(4);
   tours();
   heldTours();
+  reported();
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   printf("motion-solver: %d checks, %d failures (%.1f s)\n", checks, failures, s);
   return failures ? 1 : 0;
