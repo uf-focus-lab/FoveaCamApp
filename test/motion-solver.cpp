@@ -672,6 +672,8 @@ struct SawRun {
   Fault fault = Fault::None;
   // Declared across the record's spread, and for the record alone.
   Span spread, declared, truth;
+  // Worst distance of the reported mirror from RK4 over two periods, d.
+  double reported = 0;
   // Worst deviation from the line inside the declared sweep, d, and when
   // after its start the mirror holds the tolerance for good, µs.
   double worst = 0, late = 0;
@@ -717,9 +719,20 @@ static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const P
   const auto dev = [&](double phi) {
     return peak(r(base + phi) - (ya + (yb - ya) * ((phi - a) / (b - a))));
   };
-  if (getenv("SAWDEBUG"))
+  {
+    // The reported mirror, the plant's response to the command as sent,
+    // against RK4 through the sweep, the flyback and the re-join.
+    Response reported;
+    reported.configure(rig.record ? c.plant : c.nominal, uint32_t(TICK_US), 200);
+    const Command cmd(lane.history(), {0, 0});
+    for (const auto &[t, y] : reported.sample(uint64_t(base - P), uint64_t(base + P), 400'000,
+                                              [&](double t) { return cmd(t); }))
+      out.reported = std::max(out.reported, peak(y - r(double(t))));
+  }
+  if (getenv("SAWDEBUG")) {
     for (double phi = -0.3 * P; phi <= 1.0 * P; phi += P / 80)
       printf("      phi %8.0f dev %8.3f\n", phi, dev(phi));
+  }
   bool running = false;
   double runFrom = 0, bestFrom = 0, bestTo = 0;
   // The row and half the gap on each side.
@@ -757,14 +770,14 @@ static void sawWindows() {
   printf("  sawtooth along x, 70 %% sweep, the rig's L x record (tolerance 2 d): declared\n"
          "  sweep against where the plant holds the line\n");
   printf("    plant                  V    Hz |  declared start/len   true start/len   "
-         "declared/true  across spread\n");
+         "declared/true  across spread  reported vs RK4 d\n");
   for (const Rig &rig : RIGS)
     for (const double amp : {1.0, 3.0})
       for (const double hz : {10.0, 40.0, 80.0, 160.0}) {
         if (const char *only = getenv("SAWONLY")) {
           char key[64];
           snprintf(key, sizeof key, "%s/%g/%g", rig.name, amp, hz);
-          if (std::string(key) != only)
+          if (std::string(key).rfind(only, 0) != 0)
             continue;
         }
         const SawRun s = saw(rig, rigConfig(rig), amp, hz, rigPlant(rig), 2.0);
@@ -778,17 +791,17 @@ static void sawWindows() {
           ds -= P;
         while (ds + s.declared.length < s.truth.start)
           ds += P;
-        printf("    %-20s %4.0f  %4.0f | %8.0f %8.0f   %8.0f %8.0f   %5.3f / %5.3f  %5.3f\n",
+        printf("    %-20s %4.0f  %4.0f | %8.0f %8.0f   %8.0f %8.0f   %5.3f / %5.3f  %5.3f   %5.3f\n",
                rig.name, amp, hz, ds, s.declared.length, s.truth.start, s.truth.length,
-               s.declared.length / P, s.truth.length / P, s.spread.length / P);
+               s.declared.length / P, s.truth.length / P, s.spread.length / P, s.reported);
         EXPECT(s.spread.length <= s.declared.length);
         // Declared within the truth, give or take the sampling of each.
         EXPECT(s.declared.length == 0 ||
                (ds >= s.truth.start - 60 &&
                 ds + s.declared.length <= s.truth.start + s.truth.length + 60));
         EXPECT(s.worst <= 2.0 || s.declared.length == 0);
-        if (rig.record)
-          EXPECT(s.declared.length >= s.truth.length - 0.05 * P);
+        EXPECT(s.declared.length >= s.truth.length - 0.05 * P);
+        EXPECT(s.reported <= 0.2);
       }
 }
 
@@ -980,6 +993,345 @@ static void trackSteps() {
   }
 }
 
+// ---- record requirements -----------------------------------------------------
+
+// Mirror deviation over one steady period of a command fitted to the record
+// and played through `plant`: from the row line for a sawtooth, from the
+// ring point for a ring; per µs of phase from the anchor.
+struct Steady {
+  Fault fault = Fault::None;
+  uint32_t P = 0;
+  std::vector<double> dev;
+};
+
+static Reference requireRef(bool ring, double amp_v, double hz, uint64_t anchor) {
+  const uint32_t P = uint32_t(std::lround(1e6 / hz));
+  if (ring)
+    return {Target::volts({0, 0}), Shape::ellipse({P, amp_v, 1, 0, false}), anchor};
+  return {Target::volts({0, 0}), Shape::rasterScan(1, uint32_t(0.7 * P), 0, uint32_t(0.3 * P), amp_v, 0),
+          anchor};
+}
+
+static Steady steady(const Rig &rig, bool ring, double amp_v, double hz, const std::vector<Physical> &plants) {
+  LaneConfig c = rigConfig(rig);
+  for (Mirror::Spread &w : c.spread)
+    w = {};
+  Lane lane(c);
+  const uint64_t anchor = T0 + 400'000;
+  Reference ref = requireRef(ring, amp_v, hz, anchor);
+  Steady out;
+  out.P = ref.shape.period();
+  if (!ring && (out.fault = lane.fastest(ref, out.P)) != Fault::None)
+    return out;
+  lane.reset({0, 0}, T0, 1);
+  if ((out.fault = lane.follow(ref, T0)) == Fault::None)
+    out.fault = lane.extend(anchor + 3 * out.P);
+  if (out.fault != Fault::None)
+    return out;
+  const Command cmd(lane.history(), {0, 0});
+  const double base = double(anchor) + out.P;
+  const Shape::Sweep row = ring ? Shape::Sweep{0, out.P} : ref.shape.sweeps()[0];
+  const double a = row.start_us, b = double(row.start_us) + row.length_us;
+  const Vec2 ya = lane.reference(ref, anchor + a), yb = lane.reference(ref, anchor + b);
+  out.dev.assign(out.P, 0);
+  for (const Physical &plant : plants) {
+    const Played r = simulate(cmd, plant, double(T0), base + out.P);
+    for (uint32_t phi = 0; phi < out.P; phi++) {
+      const Vec2 want = ring ? lane.reference(ref, base + phi)
+                             : ya + (yb - ya) * ((double(phi) - a) / (b - a));
+      out.dev[phi] = std::max(out.dev[phi], peak(r(base + phi) - want));
+    }
+  }
+  return out;
+}
+
+// Longest run of phases, wrapping a ring, where `ok`, as a fraction of P.
+template <class Ok>
+static double longestRun(uint32_t P, bool wrap, const Ok &ok) {
+  uint32_t best = 0, run = 0;
+  for (uint32_t k = 0; k < (wrap ? 2 * P : P); k++) {
+    run = ok(k % P) ? run + 1 : 0;
+    best = std::max(best, run);
+  }
+  return std::min<double>(best, P) / P;
+}
+
+static Physical varied(const Rig &rig, double hz, double q, double delay) {
+  Physical p = rigPlant(rig);
+  p.resonance_hz *= hz;
+  p.q *= q;
+  p.delay_us += delay;
+  return p;
+}
+
+static void requirements() {
+  printf("  valid fraction of P (tolerance %.1f d) when the plant may sit anywhere within the record's\n"
+         "  half-width, all corners held (the record itself exact: 'exact')\n", WINDOW_ERROR_D);
+  struct Dim {
+    const char *name;
+    std::vector<double> widths;
+    int which;
+  };
+  const Dim dims[] = {{"f0 %", {0.25, 0.5, 1, 2}, 0}, {"Q %", {5, 10, 25}, 1}, {"tau us", {5, 10, 20}, 2}};
+  struct Case {
+    const Rig *rig;
+    bool ring;
+    double amp, hz;
+  };
+  const Case cases[] = {{&RIGS[2], false, 1, 40}, {&RIGS[2], false, 1, 80}, {&RIGS[2], false, 3, 40},
+                        {&RIGS[2], false, 3, 80}, {&RIGS[1], false, 1, 40}, {&RIGS[2], true, 1, 40},
+                        {&RIGS[2], true, 1, 80},  {&RIGS[2], true, 3, 40},  {&RIGS[2], true, 3, 80},
+                        {&RIGS[1], true, 1, 40}};
+  printf("    %-16s %-8s %-3s %-4s | exact |", "plant", "shape", "V", "Hz");
+  for (const Dim &d : dims)
+    for (double w : d.widths)
+      printf(" %s±%-4g", d.name[0] == 'f' ? "f" : d.name[0] == 'Q' ? "Q" : "t", w);
+  printf("| corners  RSS (f .5%%, Q 10%%, tau 10)\n");
+  for (const Case &k : cases) {
+    const Rig &rig = *k.rig;
+    const auto run = [&](const std::vector<Physical> &plants) {
+      const Steady s = steady(rig, k.ring, k.amp, k.hz, plants);
+      return s;
+    };
+    const Steady exact = run({rigPlant(rig)});
+    printf("    %-16s %-8s %-3g %-4g |", rig.name, k.ring ? "ring" : "sawtooth", k.amp, k.hz);
+    if (exact.fault != Fault::None) {
+      printf(" refused (fault %d)\n", int(exact.fault));
+      continue;
+    }
+    const auto frac = [&](const Steady &s) {
+      return longestRun(s.P, k.ring, [&](uint32_t i) { return s.dev[i] <= WINDOW_ERROR_D; });
+    };
+    printf(" %.3f |", frac(exact));
+    for (const Dim &d : dims)
+      for (double w : d.widths) {
+        std::vector<Physical> plants{rigPlant(rig)};
+        for (double sign : {-1.0, 1.0}) {
+          const double f = d.which == 0 ? 1 + sign * w / 100 : 1, q = d.which == 1 ? 1 + sign * w / 100 : 1;
+          plants.push_back(varied(rig, f, q, d.which == 2 ? sign * w : 0));
+        }
+        printf("  %.3f ", frac(run(plants)));
+      }
+    // All eight corners against the tolerance-aware sum: the nominal
+    // deviation plus the root sum of each dimension's worst change.
+    std::vector<Physical> corners;
+    for (int c = 0; c < 8; c++)
+      corners.push_back(varied(rig, c & 1 ? 1.005 : 0.995, c & 2 ? 1.1 : 0.9, c & 4 ? 10 : -10));
+    const Steady all = run(corners);
+    std::vector<double> sum(exact.P, 0);
+    const double widths[3][2][3] = {{{0.995, 1, 0}, {1.005, 1, 0}}, {{1, 0.9, 0}, {1, 1.1, 0}},
+                                    {{1, 1, -10}, {1, 1, 10}}};
+    for (const auto &dim : widths) {
+      std::vector<double> change(exact.P, 0);
+      for (const auto &v : dim) {
+        const Steady one = run({varied(rig, v[0], v[1], v[2])});
+        for (uint32_t i = 0; i < exact.P; i++)
+          change[i] = std::max(change[i], std::fabs(one.dev[i] - exact.dev[i]));
+      }
+      for (uint32_t i = 0; i < exact.P; i++)
+        sum[i] += change[i] * change[i];
+    }
+    printf("|  %.3f   %.3f\n", frac(all), longestRun(exact.P, k.ring, [&](uint32_t i) {
+             return exact.dev[i] + std::sqrt(sum[i]) <= WINDOW_ERROR_D;
+           }));
+  }
+}
+
+// ---- robust flyback ----------------------------------------------------------
+
+// The record's resonance alone, driven by the exact inverse of the model's
+// resonance applied to `want`, against the line: the error an f0 or Q
+// mismatch leaves, everything else common to both.
+static void shapedFlyback() {
+  printf("  sawtooth flyback, record lifted, the model's inverse played through a resonance off by\n"
+         "  df0: valid fraction of P (2 d), the reference unshaped / ZV / ZVD shaped at the model f0\n");
+  const double zeta = 0.5 / REC_Q, wd = 2 * PI * REC_HZ * std::sqrt(1 - zeta * zeta) * 1e-6;
+  const double K = std::exp(-zeta * PI / std::sqrt(1 - zeta * zeta)), half = PI / wd;
+  struct Shaper {
+    const char *name;
+    std::vector<std::pair<double, double>> taps;
+  };
+  const Shaper shapers[] = {{"none", {{0, 1}}},
+                            {"ZV", {{0, 1 / (1 + K)}, {half, K / (1 + K)}}},
+                            {"ZVD", {{0, 1 / ((1 + K) * (1 + K))}, {half, 2 * K / ((1 + K) * (1 + K))},
+                                     {2 * half, K * K / ((1 + K) * (1 + K))}}}};
+  printf("    flyback cost: ZV %.0f us, ZVD %.0f us per period\n", half, 2 * half);
+  printf("    V  Hz  shaper |");
+  const double errors[] = {-2, -1, -0.5, -0.25, 0, 0.25, 0.5, 1, 2};
+  for (double e : errors)
+    printf(" %+5.2f%%", e);
+  printf(" | peak drive accel / limit\n");
+  const Rig &rig = RIGS[2];
+  for (const double amp : {1.0, 3.0})
+    for (const double hz : {40.0, 80.0}) {
+      LaneConfig c = rigConfig(rig);
+      Lane lane(c);
+      Reference ref = requireRef(false, amp, hz, T0);
+      const uint32_t P = ref.shape.period();
+      if (lane.fastest(ref, P) != Fault::None)
+        continue;
+      const Shape::Sweep row = ref.shape.sweeps()[0];
+      const double ra = row.start_us, rb = double(row.start_us) + row.length_us;
+      const double xa = lane.reference(ref, T0 + ra).x, xb = lane.reference(ref, T0 + rb).x;
+      const auto plain = [&](double t) { return lane.reference(ref, T0 + std::fmod(t, P)).x; };
+      for (const Shaper &sh : shapers) {
+        double centroid = 0;
+        for (const auto &[t, w] : sh.taps)
+          centroid += t * w;
+        const auto want = [&](double t) {
+          double y = 0;
+          for (const auto &[at, w] : sh.taps)
+            y += w * plain(t - at + 100.0 * P);
+          return y;
+        };
+        const double wm = 2 * PI * REC_HZ * 1e-6, h = 1;
+        // The drive: the model's resonance inverted, per µs.
+        const auto drive = [&](double t) {
+          const double y0 = want(t), yp = want(t + h), ym = want(t - h);
+          return y0 + ((yp - ym) / (2 * h)) / (wm * REC_Q) + ((yp - 2 * y0 + ym) / (h * h)) / (wm * wm);
+        };
+        double accel = 0;
+        for (double t = 0; t < P; t += 1) {
+          const double a = (drive(t + 5) - 2 * drive(t) + drive(t - 5)) / 25;
+          accel = std::max(accel, std::fabs(a));
+        }
+        printf("    %g  %-3g %-6s |", amp, hz, sh.name);
+        for (double e : errors) {
+          const double wt = wm * (1 + e / 100);
+          double m = drive(0), dm = 0;
+          const int settle = int(std::ceil(400'000.0 / P)) * int(P);
+          std::vector<double> dev(P);
+          for (int t = 0; t < settle + int(P); t++) {
+            if (t >= settle) {
+              const double phi = t - settle, at = phi - centroid;
+              const double line = xa + (xb - xa) * ((at - ra) / (rb - ra));
+              dev[size_t(phi)] = std::fabs(m - line);
+            }
+            const auto f = [&](double tt, double mm, double vv, double &dmm, double &dvv) {
+              dmm = vv;
+              dvv = wt * wt * (drive(tt) - mm) - wt / REC_Q * vv;
+            };
+            double k1m, k1v, k2m, k2v, k3m, k3v, k4m, k4v;
+            f(t, m, dm, k1m, k1v);
+            f(t + 0.5, m + 0.5 * k1m, dm + 0.5 * k1v, k2m, k2v);
+            f(t + 0.5, m + 0.5 * k2m, dm + 0.5 * k2v, k3m, k3v);
+            f(t + 1, m + k3m, dm + k3v, k4m, k4v);
+            m += (k1m + 2 * k2m + 2 * k3m + k4m) / 6;
+            dm += (k1v + 2 * k2v + 2 * k3v + k4v) / 6;
+          }
+          printf("  %.3f", longestRun(P, false, [&](uint32_t i) { return dev[i] <= WINDOW_ERROR_D; }));
+        }
+        printf(" | %.2f\n", accel / c.limits.accel());
+      }
+    }
+}
+
+// Rings near the record's resonance, where the inverse is most sensitive:
+// declared across the spread against the plant at the spread's corners.
+static void resonantRings() {
+  printf("  rings near f0 (%.1f Hz), record lifted: declared valid fraction vs held at all four f0/Q\n"
+         "  corners of the record's spread (f0 +-2 %%, Q +-25 %%) and at the record itself\n", REC_HZ);
+  const Rig &rig = RIGS[2];
+  for (const double amp : {1.0, 3.0, 6.0})
+    for (const double hz : {200.0, 280.0, 300.0, 320.0, 340.0, 400.0}) {
+      Lane lane(rigConfig(rig));
+      Reference ref = requireRef(true, amp, hz, T0 + 400'000);
+      std::vector<Physical> corners;
+      for (int c = 0; c < 4; c++)
+        corners.push_back(varied(rig, c & 1 ? 1.02 : 0.98, c & 2 ? 1.25 : 0.75, 0));
+      const Steady all = steady(rig, true, amp, hz, corners), exact = steady(rig, true, amp, hz, {rigPlant(rig)});
+      printf("    %g V %5g Hz |", amp, hz);
+      if (all.fault != Fault::None) {
+        printf(" refused (fault %d)\n", int(all.fault));
+        continue;
+      }
+      const std::vector<Shape::Sweep> declared = lane.sweeps(ref, 0);
+      const auto frac = [&](const Steady &s) {
+        return longestRun(s.P, true, [&](uint32_t i) { return s.dev[i] <= WINDOW_ERROR_D; });
+      };
+      double worst = 0;
+      for (double d : all.dev)
+        worst = std::max(worst, d);
+      printf(" declared %.3f  held at corners %.3f  at record %.3f  worst at corners %.1f d\n",
+             declared.empty() ? 0.0 : double(declared[0].length_us) / all.P, frac(all), frac(exact), worst);
+    }
+}
+
+// The flyback of an uncompensated sawtooth: the datasheet model's mirror
+// speed against the rig's (the record plant) under the same command.
+static void flybackSpeed() {
+  printf("  uncompensated sawtooth flyback, baseline: peak mirror speed, rig plant / datasheet model\n");
+  const Rig &rig = RIGS[0];
+  for (const double amp : {1.0, 3.0})
+    for (const double hz : {10.0, 20.0, 40.0}) {
+      LaneConfig c = rigConfig(rig);
+      Lane lane(c);
+      const uint64_t anchor = T0 + 400'000;
+      Reference ref = requireRef(false, amp, hz, anchor);
+      const uint32_t P = ref.shape.period();
+      if (lane.fastest(ref, P) != Fault::None)
+        continue;
+      lane.reset({0, 0}, T0, 1);
+      if (lane.follow(ref, T0) != Fault::None || lane.extend(anchor + 3 * P) != Fault::None)
+        continue;
+      const Command cmd(lane.history(), {0, 0});
+      const double base = double(anchor) + P;
+      Physical real{rig.corner_hz, REC_HZ, REC_Q, 1, REC_DELAY_US - HOLD_US};
+      const Played rr = simulate(cmd, real, double(T0), base + P), rm = simulate(cmd, rigPlant(rig), double(T0), base + P);
+      double vr = 0, vm = 0;
+      for (double t = base; t < base + P; t += 1) {
+        vr = std::max(vr, -rr.speed(t).x);
+        vm = std::max(vm, -rm.speed(t).x);
+      }
+      printf("    %g V %4g Hz | flyback %5u us | peak speed model %.3f rig %.3f V/ms  ratio %.3f\n", amp, hz,
+             ref.shape.raster.flyback_us, vm * 1000 / D_PER_VOLT, vr * 1000 / D_PER_VOLT, vr / vm);
+    }
+}
+
+// ---- turn cost ---------------------------------------------------------------
+
+// The fastest sawtooth each lane fits against the time-optimal flyback the
+// same envelope allows a rigid drive: bang-bang acceleration with the slew
+// cap, plus half a damped period to cancel the ringing it starts.
+static void turnCost() {
+  printf("  sawtooth, 70 %% row: fastest rate the lane fits, its flyback, and the rigid time-optimal\n"
+         "  flyback under the same slew/accel (+ half a damped period on a record lane)\n");
+  printf("    plant              V  | rate Hz  flyback us  row us | rigid us  +ZV us | blend / optimal\n");
+  for (const Rig &rig : RIGS)
+    for (const double amp : {1.0, 3.0}) {
+      LaneConfig c = rigConfig(rig);
+      for (Mirror::Spread &w : c.spread)
+        w = {};
+      const auto fits = [&](double hz, Reference &out) {
+        Lane lane(c);
+        out = requireRef(false, amp, hz, T0);
+        return lane.fastest(out, out.shape.period()) == Fault::None;
+      };
+      double lo = 1, hi = 1000;
+      Reference ref;
+      if (!fits(lo, ref))
+        continue;
+      while (hi - lo > 0.5) {
+        const double mid = (lo + hi) / 2;
+        (fits(mid, ref) ? lo : hi) = mid;
+      }
+      fits(lo, ref);
+      const Raster &r = ref.shape.raster;
+      const double A = 2 * amp * D_PER_VOLT, v = A / r.row_us;
+      const double a = c.turn_margin * c.limits.accel(), vmax = c.turn_margin * c.limits.slew();
+      // Displacement -A from +v back to +v: decelerate, coast at -vmax if
+      // needed, accelerate.
+      double T = 2 * (v + std::sqrt(v * v + a * A)) / a;
+      if (std::sqrt(v * v + a * A) > vmax) {
+        const double ramp = (v + vmax) / a, moved = 2 * (v * v - vmax * vmax) / (2 * a);
+        T = 2 * ramp + (A + moved) / vmax;
+      }
+      const double zv = rig.record ? 0.5 / REC_HZ * 1e6 : 0;
+      printf("    %-18s %g  | %7.1f  %9u  %7u | %8.0f  %6.0f | %.2f\n", rig.name, amp, lo, r.flyback_us,
+             r.row_us, T, T + zv, r.flyback_us / (T + zv));
+    }
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && std::string(argv[1]) == "track") {
     trackSteps();
@@ -989,6 +1341,15 @@ int main(int argc, char **argv) {
   if (argc > 1 && std::string(argv[1]) == "figure") {
     figures();
     printf("motion-solver figure: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
+  if (argc > 1 && std::string(argv[1]) == "require") {
+    requirements();
+    shapedFlyback();
+    turnCost();
+    resonantRings();
+    flybackSpeed();
+    printf("motion-solver require: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
   }
   if (argc > 1 && std::string(argv[1]) == "saw") {

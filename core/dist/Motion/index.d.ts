@@ -170,7 +170,9 @@ declare module "core/Motion" {
     /**
      * Per row, in mirror time: where the modelled mirror holds the row's line
      * within 2 d (on a lane with a mirror record, across the record's range of
-     * resonance and Q; without one, under the datasheet mirror). Length 0 where
+     * resonance and Q; without one, the datasheet mirror under the
+     * uncompensated command, which holds for the rig's mirror only as far as
+     * it matches the datasheet). Length 0 where
      * it never does at that rate and amplitude. The first row's may start
      * before the period (negative). A ring is one sweep over the period.
      */
@@ -255,12 +257,14 @@ declare module "core/Motion" {
     segments: ExposureSegment[];
     /**
      * Modelled mirror path in d over the window, every 200 µs of controller
-     * time, one sample past each end. On a lane with a mirror record: the path
-     * the plant inverse makes that record follow, the intended one. Without
-     * a record the command is uncompensated: the datasheet mirror's (317 Hz,
-     * Q 13, behind the driver filter) response to the command, in magnitude
-     * and phase; a shape's amplitude falls short of the intended one by the
-     * gain of that response at its rate.
+     * time, one sample past each end: a plant's response to the command as
+     * sent, in magnitude and phase. On a lane with a mirror record, the
+     * record's: the intended path wherever the inverse holds it, and where
+     * the command cannot (a flyback, a brake, a replacement) what the record
+     * does instead. Without a record the command is uncompensated: the
+     * datasheet mirror's (317 Hz,
+     * Q 13, behind the driver filter); a shape's amplitude falls short of the
+     * intended one by the gain of that response at its rate.
      */
     mirror: (Vec2 & { tUs: bigint })[];
     /** Mirror behind command on a constant-velocity path, µs per d axis. */
@@ -335,7 +339,7 @@ declare module "core/Motion" {
     rate: Vec2;
     /** Past the last sent segment: the lane holds its end pose. */
     held: boolean;
-    /** The modelled mirror at that time, as ExposureEye.mirror: intended with a mirror record, the datasheet mirror's response to the command without; null before any plan. */
+    /** The modelled mirror at that time, as ExposureEye.mirror: the record's response to the command with a mirror record, the datasheet mirror's without; null before any plan. */
     mirror: { d: Vec2; volts: Vec2; angles: Vec2 | null; rate: Vec2 } | null;
   }
 

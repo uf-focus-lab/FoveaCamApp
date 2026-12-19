@@ -134,6 +134,17 @@ inline Plant nominal(float filter_setting_hz) {
 // A plant's delay counts the half tick a drive written every tick is held
 // over on average. Stepped from tick-start samples, the hold supplies that
 // half tick itself.
+// The plant's tilt in drive units (d): unit gain at rest.
+inline Plant inDrive(Plant p) {
+  p.gain = 1;
+  return p;
+}
+
+// Time for the plant's ringing to fall below a thousandth, µs.
+inline double settleUs(const Plant &p) {
+  return p.rigid() ? 0 : 7 * 2.0 * p.q / (2 * PI * p.resonance_hz * 1e-6);
+}
+
 inline Plant stepped(Plant p, float tick_us) {
   p.delay_us = p.delay_us > tick_us / 2 ? p.delay_us - tick_us / 2 : 0;
   return p;

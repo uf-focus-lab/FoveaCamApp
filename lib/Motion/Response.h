@@ -8,13 +8,14 @@
 #include "Mirror.h"
 #include "Types.h"
 #include <array>
+#include <cstdint>
 #include <deque>
 #include <utility>
 #include <vector>
 
 namespace Motion {
 
-// The tilt a plant makes of a command written every tick, per d axis,
+// The tilt, in d, a plant makes of a command written every tick, per axis,
 // sampled on a grid and rewindable to any sample it kept. The plant's delay
 // counts the hold (Mirror::stepped).
 class Response {
@@ -26,8 +27,8 @@ public:
     tick_us_ = tick_us;
     step_us_ = step_us;
     marks_.clear();
-    on_ = axis_[0].configure(Mirror::stepped(plant[0], float(tick_us)), float(tick_us)) &&
-          axis_[1].configure(Mirror::stepped(plant[1], float(tick_us)), float(tick_us));
+    on_ = axis_[0].configure(Mirror::stepped(Mirror::inDrive(plant[0]), float(tick_us)), float(tick_us)) &&
+          axis_[1].configure(Mirror::stepped(Mirror::inDrive(plant[1]), float(tick_us)), float(tick_us));
     return on_;
   }
   bool configured() const { return on_; }
@@ -35,15 +36,17 @@ public:
 
   // Samples on the grid within [from, until) under `command(t)` for t below
   // the last of them, resumed from the latest kept state within `warm_us`
-  // before `from`, else after `warm_us` of `command` from rest. `command`
-  // covers that past as it was played.
+  // before `from` and before `changed_us`, where `command` may first differ
+  // from what earlier samples saw; else after `warm_us` of `command` from
+  // rest. `command` covers that past as it was played.
   template <class Command>
-  std::vector<Sample> sample(uint64_t from, uint64_t until, uint64_t warm_us, Command command) {
+  std::vector<Sample> sample(uint64_t from, uint64_t until, uint64_t warm_us, Command command,
+                             uint64_t changed_us = UINT64_MAX) {
     std::vector<Sample> out;
     if (!on_)
       return out;
     from = (from + step_us_ - 1) / step_us_ * step_us_;
-    while (!marks_.empty() && marks_.back().t_us >= from)
+    while (!marks_.empty() && marks_.back().t_us >= std::min(from, changed_us))
       marks_.pop_back();
     if (!marks_.empty() && marks_.back().t_us + warm_us < from)
       marks_.clear();

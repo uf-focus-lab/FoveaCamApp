@@ -43,6 +43,13 @@ constexpr uint64_t HEAD_HORIZON_US = 8000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
 constexpr uint64_t RING_KEEP_US = 5'000'000;
+// The reported mirror starts from rest this long before its first sample,
+// and keeps its states this long behind.
+constexpr uint64_t WARM_US = 250'000, KEEP_US = 300'000;
+// A first guess of what a recalibrating replan takes, µs.
+constexpr double RECALIBRATE_COST_US = 10'000;
+// Longer than the reported mirror's warm-up.
+constexpr uint64_t WRITTEN_KEEP_US = 1'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
 constexpr uint64_t REF_KEEP_US = 5'000'000;
 constexpr uint64_t TRIGGER_KEEP_US = 10'000'000;
@@ -193,7 +200,8 @@ Vec2 commandAt(const std::deque<SentSegment> &ring, double t) {
   if (next == ring.begin())
     return {double(ring.front().p0.x), double(ring.front().p0.y)};
   const SentSegment &g = *std::prev(next);
-  const Sample q = evaluate(g.p0, g.segment, float(t - double(g.tUs)));
+  const Sample q =
+      evaluate(g.p0, g.segment, float(std::min(t - double(g.tUs), double(g.segment.duration_us))));
   return {q.x, q.y};
 }
 
@@ -345,6 +353,11 @@ struct Stream::Planner {
     std::vector<MirrorSample> mirror;
   };
 
+  struct TimingJob {
+    std::atomic<bool> done{false};
+    ScanTiming timing;
+  };
+
   struct LaneCtl {
     std::unique_ptr<Lane> lane;
     std::unique_ptr<Lane> snapshot;
@@ -370,8 +383,11 @@ struct Stream::Planner {
     bool headInFlight = false;
     uint64_t headReplacement = 0;
     bool replan = false, reapply = false, recalibrate = false;
-    // On an uncompensated lane, the nominal plant under the command.
+    // The reported mirror: the lane's plant under the written command.
     Response response;
+    // The response under the plant a pending recalibration brings, warmed
+    // on the written command before the replan's deadline starts.
+    Response next;
     bool resync = true;
     int64_t resyncSinceNs = 0;
     // The pose the controller holds, from its ACK or STATE.
@@ -400,8 +416,10 @@ struct Stream::Planner {
     // program was accepted.
     Vec2 commandPeak;
     std::optional<ScanTiming> timing;
-    // The scan whose timing waits for the lane's next quiet service.
-    std::optional<Reference> timingDue;
+    // The drawn scan's timing, computed off the planner thread.
+    std::shared_ptr<TimingJob> timingJob;
+    // Every segment queued for sending, as the latest replacement left them.
+    std::deque<SentSegment> written;
   };
 
   // A replacement planned on copies of the lanes: the first fault, its lane
@@ -484,6 +502,9 @@ struct Stream::Planner {
   int64_t grantedNs = 0;
   uint32_t leadUs;
   double planCostUs = 0;
+  // A replan that recalibrates a lane brakes it under the old plant and
+  // starts the new one: its own, longer, estimate.
+  double recalibrateCostUs = RECALIBRATE_COST_US;
   PlanningMetrics planning;
   double planningSumUs = 0;
   bool started = false, halting = false, enabled = false;
@@ -541,7 +562,41 @@ struct Stream::Planner {
   // a plant's response to the command.
   uint64_t mirrorLead(int e) const {
     const Lane &lane = *lanes[e].lane;
-    return lane.judged() ? 0 : lane.earliest() - lane.tail().t_us + commandLead();
+    return forwarded(e) ? 0 : lane.earliest() - lane.tail().t_us + commandLead();
+  }
+
+  // The reported mirror is a plant's response to the command: the record's
+  // on a compensated lane, the nominal one on an uncompensated lane.
+  bool forwarded(int e) const {
+    const Lane &lane = *lanes[e].lane;
+    return lane.judged() || lane.modelled();
+  }
+
+  // The command written for time t, the lane's rest before any.
+  Vec2 writtenAt(int e, double t) const {
+    const LaneCtl &l = lanes[e];
+    if (l.written.empty()) {
+      const Point16 p = l.lane->tail().p;
+      return {double(p.x), double(p.y)};
+    }
+    return commandAt(l.written, t);
+  }
+
+  // Readies `next` for each lane about to recalibrate.
+  void warmRecalibrated() {
+    for (int e = 0; e < 2; e++) {
+      LaneCtl &l = lanes[e];
+      if (!l.recalibrate)
+        continue;
+      const LaneConfig c = config(e);
+      const Lane probe(c);
+      l.next.reset();
+      if (!(probe.judged() || probe.modelled()) || !s.clock_.valid())
+        continue;
+      l.next.configure(probe.modelled() ? c.plant : c.nominal, L::TICK_US, MIRROR_STEP_US);
+      const uint64_t t = uint64_t(std::max(0.0, now()));
+      l.next.sample(t, t + MIRROR_STEP_US, WARM_US, [&](double u) { return writtenAt(e, u); });
+    }
   }
 
   // Where the lane means the mirror to be: the path its plant inverse
@@ -550,29 +605,21 @@ struct Stream::Planner {
     return lanes[e].lane->mirror(tMirror - commandLead());
   }
 
-  Vec2 sentCommand(int e, double t) const {
-    std::scoped_lock lk(s.ringMtx_);
-    const auto &ring = s.ring_[e];
-    if (ring.empty()) {
-      const Point16 p = lanes[e].lane->tail().p;
-      return {double(p.x), double(p.y)};
-    }
-    return commandAt(ring, t);
-  }
-
-  // The reported mirror path on the grid within [from, until): the
-  // intended path on a compensated lane; on an uncompensated one, the
-  // nominal plant's tilt under `command(t)`, which covers the past as sent.
+  // The reported mirror path on the grid within [from, until): the plant's
+  // tilt under `command(t)`, which covers the past as sent (`forwarded`);
+  // otherwise the intended path.
   template <class Command>
-  std::vector<MirrorSample> reportedMirror(int e, uint64_t from, uint64_t until, Command command) {
-    constexpr uint64_t WARM_US = 60'000, KEEP_US = 250'000;
+  std::vector<MirrorSample> reportedMirror(int e, uint64_t from, uint64_t until, uint64_t changed,
+                                           Command command) {
     LaneCtl &l = lanes[e];
-    if (l.lane->judged() && !l.response.configured())
-      l.response.configure(config(e).nominal, L::TICK_US, MIRROR_STEP_US);
-    if (!l.lane->judged() || !l.response.configured())
+    if (forwarded(e) && !l.response.configured()) {
+      const LaneConfig c = config(e);
+      l.response.configure(l.lane->modelled() ? c.plant : c.nominal, L::TICK_US, MIRROR_STEP_US);
+    }
+    if (!forwarded(e) || !l.response.configured())
       return sampleMirror(from, until, [&](double t) { return intendedMirror(e, t); });
     std::vector<MirrorSample> out;
-    for (const auto &[t, y] : l.response.sample(from, until, WARM_US, command))
+    for (const auto &[t, y] : l.response.sample(from, until, WARM_US, command, changed))
       out.push_back({t, y});
     l.response.forget(from > KEEP_US ? from - KEEP_US : 0);
     return out;
@@ -1032,6 +1079,8 @@ struct Stream::Planner {
     while (ring.size() > 1 && ring.back().tUs >= t0)
       ring.pop_back();
     SentSegment &last = ring.back();
+    // Ring segments from here on change below.
+    const uint64_t kept = last.tUs;
     const uint64_t end = last.tUs + last.segment.duration_us;
     const uint32_t seq = last.seq;
     Vec2 p, v;
@@ -1092,15 +1141,26 @@ struct Stream::Planner {
       p0 = g.p3();
       from = to;
     }
+    {
+      auto &w = lanes[e].written;
+      while (!w.empty() && w.back().tUs >= kept)
+        w.pop_back();
+      for (const SentSegment &g : ring)
+        if (g.tUs >= kept)
+          w.push_back(g);
+    }
     auto &mirror = s.mirror_[e];
-    const bool judged = lanes[e].lane->judged();
+    const bool judged = forwarded(e);
     const uint64_t changes = judged ? t0 : t0 + uint64_t(std::max(0.0, std::min(lag.x, lag.y)));
     while (!mirror.empty() && mirror.back().tUs >= changes)
       mirror.pop_back();
-    const double tail = std::max(0.0, std::max(lag.x, lag.y)) * (judged ? 4 : 1);
+    double tail = std::max(0.0, std::max(lag.x, lag.y)) * (judged ? 4 : 1);
+    if (lanes[e].lane->modelled())
+      for (const Mirror::Plant &a : config(e).plant)
+        tail = std::max(tail, Mirror::settleUs(a));
     const uint64_t settled = t0 + uint64_t(from + tail);
     const std::vector<MirrorSample> braked =
-        judged ? reportedMirror(e, changes, settled + MIRROR_STEP_US,
+        judged ? reportedMirror(e, changes, settled + MIRROR_STEP_US, t0,
                                 [&](double t) { return commandAt(ring, t); })
                : sampleMirror(changes, settled + MIRROR_STEP_US, [&](double t) {
                    return Vec2{commandAt(ring, t - lag.x).x, commandAt(ring, t - lag.y).y};
@@ -1370,15 +1430,22 @@ struct Stream::Planner {
     sampleDepth(n);
   }
 
-  // One lane's scan timing per service, after its sends.
   void timeDue() {
     for (LaneCtl &l : lanes)
-      if (l.timingDue) {
-        l.timing = scanTiming(Lane(l.lane->config()), *l.timingDue, commandLead(),
-                              l.applied.fastestPeriodUs.has_value());
-        l.timingDue.reset();
-        return;
+      if (l.timingJob && l.timingJob->done.load(std::memory_order_acquire)) {
+        l.timing = l.timingJob->timing;
+        l.timingJob.reset();
       }
+  }
+
+  void startTiming(LaneCtl &l, const Reference &ref) {
+    auto job = std::make_shared<TimingJob>();
+    l.timingJob = job;
+    std::thread([job, config = l.lane->config(), ref, lead = commandLead(),
+                 fastest = l.program.fastestPeriodUs.has_value()] {
+      job->timing = scanTiming(Lane(config), ref, lead, fastest);
+      job->done.store(true, std::memory_order_release);
+    }).detach();
   }
 
   void restart(int64_t host) {
@@ -1401,6 +1468,7 @@ struct Stream::Planner {
         continue;
       const uint64_t t0 = uint64_t(std::ceil(n)) + leadUs;
       l.lane = std::make_unique<Lane>(config(e));
+      l.response.reset();
       l.lane->reset(*l.rest, t0, l.tail);
       l.sentEndUs = 0;
       l.resync = false;
@@ -1591,13 +1659,13 @@ struct Stream::Planner {
       l.commandPeak = {};
     }
     l.timing.reset();
-    l.timingDue.reset();
+    l.timingJob.reset();
     if (l.program.kind == Program::Kind::Scan) {
       const auto &t = l.program.timed;
       if (t && t->generation == calibration.generation && t->profile == profile)
         l.timing = t->timing;
       else
-        l.timingDue = ref;
+        startTiming(l, ref);
     }
     l.applied = l.program;
     l.requested = false;
@@ -1635,12 +1703,12 @@ struct Stream::Planner {
     uint64_t end = braked.t_start_us;
     for (const Segment &g : braked.segments)
       end += g.duration_us;
-    Lane &old = *l.lane;
+    write(l, braked);
     std::vector<MirrorSample> mirror =
-        reportedMirror(e, braked.t_start_us + lead, end + lead, [&](double t) {
-          return t < double(braked.t_start_us) ? sentCommand(e, t) : old.at(t);
-        });
-    l.response.reset();
+        reportedMirror(e, braked.t_start_us + lead, end + lead, braked.t_start_us,
+                       [&](double t) { return writtenAt(e, t); });
+    l.response = std::move(l.next);
+    l.next.reset();
     auto fresh = std::make_unique<Lane>(config(e));
     fresh->reset(tail.p, tail.t_us, tail.next_seq);
     l.lane = std::move(fresh);
@@ -1735,7 +1803,7 @@ struct Stream::Planner {
           l.revision++;
           l.commandPeak = {};
           l.timing.reset();
-          l.timingDue.reset();
+          l.timingJob.reset();
         }
     }
     visitsRequested = false;
@@ -1748,10 +1816,12 @@ struct Stream::Planner {
       if (l.replan && l.reapply && !touring && l.program.fastestPeriodUs)
         l.prepared = prepare(e, l.preparedFault);
     }
+    warmRecalibrated();
     const double prepareUs = elapsedUs(prepareStart);
     const int64_t stamped = hostNow();
     const double n = s.clock_.toController(stamped);
-    const uint32_t lead = leadUs + uint32_t(planCostUs);
+    const bool recalibrating = lanes[0].recalibrate || lanes[1].recalibrate;
+    const uint32_t lead = leadUs + uint32_t(recalibrating ? recalibrateCostUs : planCostUs);
     bool affected[2] = {lanes[0].replan || touring, lanes[1].replan || touring};
     uint64_t at[2] = {0, 0};
     for (int e = 0; e < 2; e++) {
@@ -1821,7 +1891,10 @@ struct Stream::Planner {
     }
     flush();
     const double cost = elapsedUs(stamped);
-    planCostUs = std::max(cost, planCostUs * 0.75);
+    if (recalibrating)
+      recalibrateCostUs = std::max(cost * 1.5, recalibrateCostUs * 0.75);
+    else
+      planCostUs = std::max(cost, planCostUs * 0.75);
     planning.count++;
     planning.lastUs = cost;
     planning.maxUs = std::max(planning.maxUs, cost);
@@ -1919,6 +1992,24 @@ struct Stream::Planner {
       refill(n);
   }
 
+  // `r` in place of what was queued from its start.
+  static void write(LaneCtl &l, const Replacement &r) {
+    auto &w = l.written;
+    if (w.empty() && !r.segments.empty())
+      w.push_back({0, r.t_start_us, r.p0, Segment{1, r.p0.x, r.p0.y, r.p0.x, r.p0.y, r.p0.x, r.p0.y}});
+    while (w.size() > 1 && w.back().tUs >= r.t_start_us)
+      w.pop_back();
+    uint64_t t = r.t_start_us;
+    Point16 p0 = r.p0;
+    for (const Segment &g : r.segments) {
+      w.push_back({0, t, p0, g});
+      t += g.duration_us;
+      p0 = g.p3();
+    }
+    while (w.size() > 1 && w.front().tUs + WRITTEN_KEEP_US < w.back().tUs)
+      w.pop_front();
+  }
+
   void enqueue(int e, Replacement r, bool head) {
     LaneCtl &l = lanes[e];
     std::vector<MirrorSample> mirror;
@@ -1941,10 +2032,9 @@ struct Stream::Planner {
       end += g.duration_us;
     const uint64_t from =
         mirror.empty() ? r.t_start_us + lead : mirror.back().tUs + MIRROR_STEP_US;
-    Lane &lane = *l.lane;
-    for (const MirrorSample &m : reportedMirror(e, from, end + lead, [&](double t) {
-           return t < double(r.t_start_us) ? sentCommand(e, t) : lane.at(t);
-         }))
+    write(l, r);
+    for (const MirrorSample &m : reportedMirror(e, from, end + lead, r.t_start_us,
+                                                [&](double t) { return writtenAt(e, t); }))
       mirror.push_back(m);
     Point16 q = r.p0;
     for (const Segment &g : r.segments) {

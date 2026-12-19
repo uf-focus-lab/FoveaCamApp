@@ -415,6 +415,21 @@ uint32_t Lane::transferTime(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v
   return config_.max_transfer_us;
 }
 
+void Lane::leaving(size_t prev, uint64_t at, Vec2 &x, Vec2 &v) const {
+  if (at == tail_.t_us) {
+    x = {double(tail_.p.x), double(tail_.p.y)};
+    v = tail_.velocity();
+    return;
+  }
+  struct {
+    const Lane *lane;
+    size_t before;
+    Vec2 at(double t) const { return lane->value(before, t); }
+  } path{this, prev};
+  x = value(prev, double(at));
+  v = detail::rate(path, double(at), -1);
+}
+
 void Lane::prime(size_t i) {
   Piece &p = pieces_[i];
   if (p.primed)
@@ -430,16 +445,8 @@ void Lane::prime(size_t i) {
     return;
   }
   const double t = double(p.begin_us);
-  Vec2 x{double(tail_.p.x), double(tail_.p.y)}, v = tail_.velocity();
-  if (p.begin_us != tail_.t_us) {
-    struct {
-      const Lane *lane;
-      size_t before;
-      Vec2 at(double t) const { return lane->value(before, t); }
-    } path{this, i - 1};
-    x = value(i - 1, t);
-    v = detail::rate(path, t, -1);
-  }
+  Vec2 x, v;
+  leaving(i - 1, p.begin_us, x, v);
   if (p.ref.target.kind == Target::Kind::Code && p.smooth)
     p.ref.target.value = stop(x, v, p.begin_us);
   p.blend = false;
@@ -704,7 +711,9 @@ Fault Lane::drawable(const Reference &ref) const {
   return Fault::None;
 }
 
-constexpr double FIT_RIPPLE_D = 0.25;
+// What another alignment of the fitted segments may add at the mirror: an
+// inverted plant passes the fit's ripple, a filtered one smooths it away.
+constexpr double FIT_RIPPLE_D = 0.25, FILTERED_RIPPLE_D = 0.02;
 
 std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) const {
   const uint32_t P = ref.shape.period();
@@ -742,8 +751,7 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) c
   double settle = 0;
   for (const auto &p : plants)
     for (const Mirror::Plant &a : p)
-      if (!a.rigid())
-        settle = std::max(settle, 7 * 2.0 * a.q / (2 * Mirror::PI * a.resonance_hz * 1e-6));
+      settle = std::max(settle, Mirror::settleUs(a));
   const double tick = Protocol::Limits::TICK_US;
   // The command as this lane fits it, from rest on the reference: the
   // transfer, then the settling, before the period judged.
@@ -756,7 +764,8 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) c
   const double landed = double(drawn.landing(double(t0)));
   const double anchor0 = double(r.phase_anchor_us) + lead_us;
   const double first = anchor0 + std::ceil((landed + settle + 2 * tick - anchor0) / P) * P;
-  const double from = first - std::ceil((settle + 2 * tick) / P) * P;
+  // On the tick grid the command is sampled on.
+  const double from = std::floor((first - std::ceil((settle + 2 * tick) / P) * P) / tick) * tick;
   if (drawn.extend(uint64_t(first + P + 2 * tick)) != Fault::None)
     return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
   const int n = int(std::ceil((first + P + tick - from) / tick));
@@ -802,7 +811,7 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) c
   for (size_t v = 0; v < plants.size(); v++) {
     Mirror::Forward f[2];
     for (int a = 0; a < 2; a++)
-      if (!f[a].configure(Mirror::stepped(plants[v][a], float(tick)), float(tick)))
+      if (!f[a].configure(Mirror::stepped(Mirror::inDrive(plants[v][a]), float(tick)), float(tick)))
         return {};
     f[0].reset(float(command[0].x));
     f[1].reset(float(command[0].y));
@@ -823,8 +832,7 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) c
   }
   // The longest run within tolerance about each row's constant-speed part.
   std::vector<Shape::Sweep> out;
-  // Another alignment of the fitted segments ripples differently.
-  const double tol = config_.tolerance.sweep_d - FIT_RIPPLE_D;
+  const double tol = config_.tolerance.sweep_d - (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
   for (unsigned row = 0; row < rows.size(); row++) {
     const double mid = rows[row].start_us + rows[row].length_us / 2.0;
     double bestFrom = mid, bestTo = mid, runFrom = -1;
@@ -850,8 +858,10 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) c
       bestFrom -= P;
       bestTo -= P;
     }
-    const double begin = std::ceil(bestFrom);
-    const double length = std::min<double>(P, std::floor(bestTo) - begin);
+    // Sampled every tick: the run's ends are trusted a tick in.
+    const bool whole = ring && bestTo - bestFrom + 2 * tick >= P;
+    const double begin = std::ceil(bestFrom + (whole ? 0 : tick));
+    const double length = std::min<double>(P, std::floor(bestTo - (whole ? 0 : tick)) - begin);
     if (ring && length + tick >= P)
       out.push_back({0, P});
     else
@@ -921,7 +931,9 @@ uint32_t Lane::transferTo(const Reference &ref, uint64_t at) {
     return onRow(r, at, blendTime(r, at, active(t)));
   }
   bool blend = false;
-  return onRow(ref, at, transferTime(ref, at, this->at(t), rate(t, -1), false, active(t), &blend));
+  Vec2 x, v;
+  leaving(active(t), at, x, v);
+  return onRow(ref, at, transferTime(ref, at, x, v, false, active(t), &blend));
 }
 
 uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {

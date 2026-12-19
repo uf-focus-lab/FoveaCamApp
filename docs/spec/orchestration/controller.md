@@ -142,9 +142,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 `rows`, `rowUs`, `turnUs` (between rows), `backUs` (after the last row),
 `sweeps`, `validFraction` and `fastest`. Each sweep (`{startUs, lengthUs}`,
 mirror time from the period start) is where the modelled mirror holds its
-row's line within 2 d: on a lane with a mirror record, the plant inverse of
-the command as fitted, across the record's resonance and Q range; without
-one, the datasheet mirror under the command. A rate or amplitude the mirror
+row's line within 2 d, in the steady state the command settles into: on a
+lane with a mirror record, the record's response to the command as fitted,
+across its resonance and Q range; without one, the datasheet mirror's
+response to the uncompensated command, sampled on the controller's tick
+grid. Without a record the sweeps describe the datasheet mirror, not the
+rig's: they hold for it only as far as its resonance, Q and delay match. A
+rate or amplitude the mirror
 cannot sweep linearly gives sweeps of length 0. The first row's sweep may
 start before the period; a sweep may run past its end. A ring is one sweep.
 `validFraction` sums the sweeps over the period. `fastest` replaces the
@@ -195,11 +199,12 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 - Per eye, `segments` is the commanded path and `atRise` / `atFall` the
   command at the strobe edges; `intended` is the reference, target plus
   shape, at the window's middle.
-- `mirror`, like `poseAt(t).mirror`, is the modelled mirror. With a mirror
-  record the planner inverts the plant, and it is the path the record
-  follows: the intended one. Without one the command is uncompensated, and
-  it is the datasheet mirror's response to the command, in magnitude and
-  phase.
+- `mirror`, like `poseAt(t).mirror`, is the modelled mirror: a plant's
+  response to the command as sent, in magnitude and phase. With a mirror
+  record it is the record's; the planner inverts that plant, so it matches
+  `intended` wherever the command can hold it, and shows the record's own
+  path through flybacks, brakes and replacements. Without one the command is
+  uncompensated, and it is the datasheet mirror's.
 - The probe's `program.commandPeakVolts` is the largest |command| per axis
   along the segments planned for the lane's program. Without a mirror record
   it stays within the targets and shapes, transfer overshoot aside; with one,

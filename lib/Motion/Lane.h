@@ -222,6 +222,9 @@ private:
   };
 
   size_t active(double t_us) const;
+  // The state a transfer begun at `at` leaves piece `prev` from: the
+  // emitted tail when it is there, else the planned path.
+  void leaving(size_t prev, uint64_t at, Vec2 &x, Vec2 &v) const;
   bool reachable(const Target &target, double t_us, double margin_d = 0) const;
   Fault reachable(const Reference &ref) const;
   void schedule(Piece p);
