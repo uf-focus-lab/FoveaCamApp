@@ -55,6 +55,14 @@ double numberOr(const Object &o, const char *key, double fallback) {
   return v.IsUndefined() || v.IsNull() ? fallback : number(v, key);
 }
 
+// A request's `sweepToleranceD`, 0 when absent.
+double sweepTolerance(const Object &o) {
+  const double d = numberOr(o, "sweepToleranceD", 0);
+  if (d < 0)
+    fail("sweepToleranceD must not be negative");
+  return d;
+}
+
 uint32_t wholeMicros(double d, const char *key) {
   if (d < 0 || d > UINT32_MAX || d != std::floor(d))
     fail(std::string(key) + " must be a whole number of microseconds");
@@ -982,8 +990,10 @@ private:
         fastest = 0;
       if (fastest && shape.kind != Shape::Kind::Raster)
         fail("fastest applies to snake and raster shapes");
+      const double tolerance = sweepTolerance(program);
       for (int e = 0; e < 2; e++) {
         programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
+        programs[e].sweepToleranceD = tolerance;
       }
       refuse("scan", stream().scan(eyes, programs));
       auto timing = Object::New(env);
@@ -1037,6 +1047,10 @@ private:
             fail("deadlineUs needs codePeriodUs");
           v.deadlineUs = micros(o, "deadlineUs", 0);
         }
+        v.fastest = o.Get("fastest").ToBoolean().Value();
+        if (v.fastest && v.shape.kind != Shape::Kind::Raster)
+          fail("fastest applies to snake and raster shapes");
+        v.sweepToleranceD = sweepTolerance(o);
         out.push_back(std::move(v));
       }
       const bool repeat =

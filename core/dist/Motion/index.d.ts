@@ -189,6 +189,8 @@ declare module "core/Motion" {
     center?: Target;
     /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps that period by lengthening the rows. */
     fastest?: boolean | { periodUs: number };
+    /** Distance from the drawn path, d, within which timing() declares a sweep; default 2 d (≈ 0.012 V). Larger values declare more of a fast row whose turns lag along it. */
+    sweepToleranceD?: number;
   }
 
   export interface Visit {
@@ -197,7 +199,12 @@ declare module "core/Motion" {
     eye?: Eye;
     target: { volts: Vec2 } | { angles: Vec2; distanceMm?: number } | { track: number };
     shape?: Shape;
+    /** Fixes the shape's phase. Without it a periodic shape is entered at whatever phase lands soonest (a ring window then starts anywhere on the ring and lasts `dwellUs`), and a raster visit lands on its first row's start with its window on the declared sweep. */
     phaseAnchorNs?: bigint | number;
+    /** Raster only: minimum-time turns as ScanProgram.fastest; the transfer into the row is a commanded turn landing on the row at sweep speed, so a one-row line visit has no flyback of its own. */
+    fastest?: boolean;
+    /** Raster only: as ScanProgram.sweepToleranceD, for where the window opens. */
+    sweepToleranceD?: number;
     settleUs?: number;
     /** Exposure window; 0 visits without a trigger unless `pulseUs` is given. */
     dwellUs?: number;

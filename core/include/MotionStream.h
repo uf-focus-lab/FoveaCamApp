@@ -86,6 +86,9 @@ struct Program {
   int64_t phaseAnchorNs = 0;
   // Raster turns at the lane's limits; a nonzero period is kept.
   std::optional<uint32_t> fastestPeriodUs;
+  // How far the mirror may be from a row's line inside its sweep, d; 0: the
+  // lane's.
+  double sweepToleranceD = 0;
   // `shape` with those turns, valid for one calibration and profile.
   struct Prepared {
     uint64_t generation;
@@ -119,6 +122,18 @@ struct VisitRequest {
   uint32_t codePeriodUs = 0;
   int64_t codeAnchorNs = 0;
   uint32_t deadlineUs = NO_DEADLINE;
+  // A raster's minimum-time turns at each lane's limits.
+  bool fastest = false;
+  double sweepToleranceD = 0;
+  // Per eye (L, R): what a raster visit draws, valid for one calibration and
+  // profile: the shape with its turns and its first row's sweep.
+  struct Drawn {
+    uint64_t generation;
+    Profile profile;
+    Shape shape;
+    Shape::Sweep sweep;
+  };
+  std::optional<Drawn> drawn[2];
 };
 
 // One trigger, or with `everyUs` one every `everyUs` from the first until
@@ -164,7 +179,9 @@ struct CalibrationInput {
 LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye);
 // How far the command of an unmodelled profile leads the mirror.
 uint32_t leadOf(const CalibrationInput &calibration, Profile profile);
-ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest);
+// `toleranceD`: the sweep tolerance, 0 for the lane's.
+ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
+                      double toleranceD = 0);
 
 struct SentSegment {
   uint32_t seq;
@@ -416,7 +433,7 @@ private:
   void run();
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
   // fastest turns when asked for.
-  Program::Timed timed(int e, const Reference &ref, bool fastest) const;
+  Program::Timed timed(int e, const Reference &ref, bool fastest, double toleranceD = 0) const;
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> *prepared) const;
   Target resolve(const Aim &aim) const;

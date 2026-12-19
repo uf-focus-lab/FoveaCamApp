@@ -142,7 +142,15 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   `slewVoltsPerMs`.
 - A replacement is refilled to the buffer depth in doubling horizons, each
   sent before the next is fitted, so a long refill of dense segments never
-  leaves the controller on the head alone.
+  leaves the controller on the head alone. A tour's refill grows by one head
+  horizon (8 ms) at a time, as a visit's first plan may take longer than
+  the head holds.
+- A replan splices one lead plus the longer of its own planning cost and the
+  trials of the calls it applies ahead; a queue that would end before the
+  splice is drawn on to it first. Before a call's trial the queues are drawn
+  to their depth, so a long trial never lets them run dry.
+- A lane the planner faulted on goes on with the brake its fault pinned until
+  its retry, so its queue never ends moving.
 
 ### Scan timing {#motion-scan-timing}
 
@@ -207,9 +215,30 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 | `pulseUs` | One number, or `[left, right]`. Each camera gets its own trigger of its pulse, the longest opening first and the next 1 µs later; the window lasts the longest pulse or `dwellUs`. C pulses for the whole window. |
 | `codePeriodUs`, `codeAnchorNs` | The window opens on the first boundary `codeAnchorNs + k·codePeriodUs` (host ns; default anchor `phaseAnchorNs`) after the eyes have settled and the cameras are free. |
 | `deadlineUs` | Longest wait for that boundary. Past it the visit is skipped this round. Without it the visit waits. Needs `codePeriodUs`. |
+| `fastest` | Raster only: minimum-time turns, as `scan`'s `fastest`. |
+| `sweepToleranceD` | Raster only: distance from the drawn path (d, default 2) within which the row's sweep is declared, as `scan`'s. |
 
 - The eyes of a visit land together; an eye free earlier leaves earlier, and a
   mono visit leaves the other eye free.
+- Without `phaseAnchorNs` a periodic shape is entered at a free phase: the
+  first plan of a visit tries eight phases of its period, counted from the
+  shape the lane leaves, and lands on the soonest; later rounds try the phase
+  found and its two neighbours. A ring window opens as soon as the eye has
+  landed and its cameras are free, wherever on the ring that is, and the
+  eye leaves from where it closes. Only `codePeriodUs` makes a window wait
+  for a phase. A call's trial plans one phase per visit: it checks that the
+  tour draws, not how fast.
+- A raster visit lands on the start of its first row; with `fastest` on a
+  modelled lane its transfer is a commanded turn from the line the lane is
+  on (a landed row) onto that row at sweep speed, lasting as long as the
+  landing asks, so a one-row line visit has no flyback of its own. Its window
+  opens on the row's declared sweep (centred on it when the sweep is longer
+  than the window), on the code clock when asked.
+- The command never leaves a window open where a replacement splices: a
+  replacement starts at the close of every window open at the splice and of
+  every visit trigger kept. Triggers the controller may fire before a
+  withdrawal reaches it (those opening within the lead and 1 ms of the
+  splice) are kept.
 - `setReadout({C, L, R})` sets each camera's shortest time from close to next
   open. A visit's window waits until its cameras are free, so one eye's
   readout overlaps the other eye's visit. A request (`expose`) opening inside

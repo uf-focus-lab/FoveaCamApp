@@ -502,6 +502,8 @@ struct Stream::Planner {
   int64_t grantedNs = 0;
   uint32_t leadUs;
   double planCostUs = 0;
+  // Cost of the trials of requests the next replan applies.
+  double trialCostUs = 0;
   // A replan that recalibrates a lane brakes it under the old plant and
   // starts the new one: its own, longer, estimate.
   double recalibrateCostUs = RECALIBRATE_COST_US;
@@ -1446,8 +1448,9 @@ struct Stream::Planner {
     auto job = std::make_shared<TimingJob>();
     l.timingJob = job;
     std::thread([job, config = l.lane->config(), ref, lead = commandLead(),
-                 fastest = l.program.fastestPeriodUs.has_value()] {
-      job->timing = scanTiming(Lane(config), ref, lead, fastest);
+                 fastest = l.program.fastestPeriodUs.has_value(),
+                 tolerance = l.program.sweepToleranceD] {
+      job->timing = scanTiming(Lane(config), ref, lead, fastest, tolerance);
       job->done.store(true, std::memory_order_release);
     }).detach();
   }
@@ -1511,10 +1514,21 @@ struct Stream::Planner {
 
   // ---- trials -----------------------------------------------------------------
 
+  // A trial plans what the replan applying it will: its cost is the
+  // replan's lead.
   template <class F> Trial timed(F trial) {
+    // A trial holds the planner: the queues are drawn to their depth first
+    // so they do not run dry behind it.
+    if (!anyHead()) {
+      refill(now());
+      flush();
+    }
     const int64_t start = hostNow();
     const Trial t = trial();
-    planning.trialMaxUs = std::max(planning.trialMaxUs, elapsedUs(start));
+    const double cost = elapsedUs(start);
+    planning.trialMaxUs = std::max(planning.trialMaxUs, cost);
+    if (t.fault == Fault::None)
+      trialCostUs = std::max(trialCostUs, cost);
     return t;
   }
 
@@ -1621,6 +1635,7 @@ struct Stream::Planner {
       return {};
     const uint64_t from = std::max(at[0], at[1]);
     Tour tour(left, right);
+    tour.setSearch(false);
     const std::vector<Visit> visits = visitsOf(list, 0, repeatTour);
     if (const Fault f = tour.start(visits, repeatTour, from); f != Fault::None)
       return {f, -1, -1};
@@ -1650,6 +1665,14 @@ struct Stream::Planner {
   // snapshot taken before the splice.
   bool apply(int e, uint64_t at) {
     LaneCtl &l = lanes[e];
+    // The command never leaves a window open at the splice, nor one of a
+    // visit trigger kept: the new program starts at its close.
+    for (const Window &w : l.lane->windows())
+      if (w.open_us < at && w.close_us > at)
+        at = w.close_us;
+    for (const Trigger &t : triggerPlan)
+      if (t.origin == ExposureRecord::Origin::Visit && (eyesOf(t.cameras) & (1 << e)))
+        at = std::max(at, commandWindow(t.openUs, t.pulseUs).close_us);
     Fault f = l.preparedFault;
     Reference ref = l.prepared ? *l.prepared : referenceOf(l.program);
     l.prepared.reset();
@@ -1752,6 +1775,20 @@ struct Stream::Planner {
 
   std::vector<Visit> rotatedVisits() const { return visitsOf(visitTable, rotation, repeat); }
 
+  // What eye `e` draws of raster visit `v`: as the call found it, or found
+  // again here after a recalibration.
+  VisitRequest::Drawn drawnOf(const VisitRequest &v, int e) const {
+    if (const auto &d = v.drawn[e]; d && d->generation == calibration.generation && d->profile == profile)
+      return *d;
+    const Lane lane(config(e));
+    Reference ref{targetOf(v.aim), v.shape, anchorUs(v.phaseAnchorNs)};
+    if (v.fastest && lane.fastest(ref) != Fault::None)
+      ref.shape = v.shape;
+    const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref, commandLead(), v.sweepToleranceD);
+    return {calibration.generation, profile, ref.shape,
+            sweeps.empty() ? Shape::Sweep{0, 0} : sweeps[0]};
+  }
+
   std::vector<Visit> visitsOf(const std::vector<VisitRequest> &table, size_t from,
                               bool repeatTour) const {
     std::vector<Visit> out;
@@ -1773,22 +1810,49 @@ struct Stream::Planner {
       visit.code_anchor_us =
           anchorFrom(v.codeAnchorNs ? v.codeAnchorNs : v.phaseAnchorNs, s.clock_);
       visit.deadline_us = v.deadlineUs;
+      visit.free_phase = !v.phaseAnchorNs;
+      if (v.shape.kind == Shape::Kind::Raster) {
+        for (int e = 0; e < 2; e++)
+          if (v.eyes & (1 << e)) {
+            const VisitRequest::Drawn d = drawnOf(v, e);
+            visit.shape[e] = d.shape;
+            visit.sweep[e] = d.sweep;
+          }
+      }
       out.push_back(visit);
     }
     return out;
   }
 
-  // Drops visit triggers opening on the path replanned from `at`; returns
-  // the visit index of the last kept trigger of the current tour.
+  // Drops visit triggers opening on the path replanned from `at`, but not
+  // those the controller may fire before it hears; returns the visit index of the last
+  // kept trigger of the current tour.
+  // Drops visit triggers opening on the path replanned from `at`, but not
+  // those the controller may fire before it hears; returns the visit index of the last
+  // kept trigger of the current tour.
+  // Whether `t` is on the controller's queue already: a sync may freeze
+  // it before it could be withdrawn.
+  bool sent(const Trigger &t) const {
+    return std::any_of(triggerQueue.begin(), triggerQueue.end(),
+                       [&](const Trigger &q) { return q.key == t.key; });
+  }
+
   std::optional<size_t> dropVisitTriggers(uint64_t at) {
     const uint64_t cut = at + commandLead();
+    // A trigger on the controller's queue is withdrawn by a sync that lands
+    // up to a lead after the replan: one that may fire before stays.
+    const uint64_t sentCut = std::max<uint64_t>(cut, at + leadUs + TRIGGER_FREEZE_US);
+    const auto sent = [&](const Trigger &t) {
+      return std::any_of(triggerQueue.begin(), triggerQueue.end(),
+                         [&](const Trigger &q) { return q.key == t.key; });
+    };
     std::optional<size_t> last;
     uint64_t lastOpen = 0;
     const auto keep = [&](std::vector<Trigger> &list) {
       std::vector<Trigger> kept;
       for (Trigger &t : list) {
         const bool tourOwned = t.origin == ExposureRecord::Origin::Visit;
-        if (tourOwned && t.openUs >= cut)
+        if (tourOwned && t.openUs >= (sent(t) ? sentCut : cut))
           continue;
         if (tourOwned && t.visitGen == visitGen && (!last || t.openUs >= lastOpen)) {
           last = t.visitIndex;
@@ -1805,6 +1869,12 @@ struct Stream::Planner {
 
   void restartTour(uint64_t at) {
     const std::optional<size_t> last = dropVisitTriggers(at);
+    // The tour restarts behind every window it keeps.
+    for (const Trigger &t : triggerPlan) {
+      const Window w = commandWindow(t.openUs, t.pulseUs);
+      if (t.origin == ExposureRecord::Origin::Visit && w.open_us >= at)
+        at = std::max(at, w.close_us);
+    }
     if (last && !visitTable.empty())
       rotation = repeat ? (*last + 1) % visitTable.size() : *last + 1;
     for (int e = 0; e < 2; e++)
@@ -1845,15 +1915,35 @@ struct Stream::Planner {
     const int64_t stamped = hostNow();
     const double n = s.clock_.toController(stamped);
     const bool recalibrating = lanes[0].recalibrate || lanes[1].recalibrate;
-    const uint32_t lead = leadUs + uint32_t(recalibrating ? recalibrateCostUs : planCostUs);
+    const uint32_t lead =
+        leadUs + uint32_t(std::max(recalibrating ? recalibrateCostUs : planCostUs, trialCostUs));
     bool affected[2] = {lanes[0].replan || touring, lanes[1].replan || touring};
     uint64_t at[2] = {0, 0};
+    // A queue that would end moving before the splice, or at rest after
+    // what is sent now arrives, is drawn on to it first, so the controller
+    // never runs past what it holds while the replan lands; the head then
+    // follows that packet, a lead later.
+    bool drawn = false;
+    for (int e = 0; e < 2; e++) {
+      LaneCtl &l = lanes[e];
+      const uint64_t past = uint64_t(n) + lead + leadUs + l.lane->config().fit.max_us;
+      const Tail &tail = l.lane->tail();
+      if (affected[e] && !l.resync && tail.t_us < past &&
+          (tail.join.moving() || double(tail.t_us) > n + leadUs)) {
+        l.lane->extend(past);
+        enqueue(e, l.lane->take(), false);
+        drawn = true;
+      }
+    }
+    if (drawn)
+      flush();
+    const uint32_t spliceLead = drawn ? lead + leadUs : lead;
     for (int e = 0; e < 2; e++) {
       if (!affected[e])
         continue;
       LaneCtl &l = lanes[e];
       l.snapshot = std::make_unique<Lane>(*l.lane);
-      if (l.lane->splice(uint64_t(n), lead, at[e]) != Fault::None) {
+      if (l.lane->splice(uint64_t(n), spliceLead, at[e]) != Fault::None) {
         markResync(e, "splice behind playback");
         affected[e] = false;
       }
@@ -1914,6 +2004,7 @@ struct Stream::Planner {
         enqueue(e, l.lane->take(), true);
     }
     flush();
+    trialCostUs = 0;
     const double cost = elapsedUs(stamped);
     if (recalibrating)
       recalibrateCostUs = std::max(cost * 1.5, recalibrateCostUs * 0.75);
@@ -1936,7 +2027,10 @@ struct Stream::Planner {
   // refill of dense segments never holds back the motion behind the head.
   void refill(double n) {
     const uint64_t deepest = std::max(s.options_.periodicDepthUs, s.options_.trackedDepthUs);
-    for (uint64_t ahead = 2 * HEAD_HORIZON_US;; ahead *= 2) {
+    // A tour's first plan of a visit may take longer than a head horizon
+    // holds: its refill is sent a head horizon at a time.
+    uint64_t ahead = 2 * HEAD_HORIZON_US;
+    for (;;) {
       extend(n, {}, ahead);
       for (int e = 0; e < 2; e++)
         if (!lanes[e].resync)
@@ -1944,14 +2038,21 @@ struct Stream::Planner {
       if (ahead >= deepest)
         return;
       flush();
+      ahead = touring ? ahead + HEAD_HORIZON_US : 2 * ahead;
     }
   }
 
   void extend(double n, std::optional<uint64_t> until = {}, uint64_t ahead = UINT64_MAX) {
     const auto within = [&](uint64_t depth) { return uint64_t(n) + std::min<uint64_t>(depth, ahead); };
+    // A lane the planner faulted on goes on with the brake its fault pinned
+    // until its retry, so its queue never runs dry while moving.
+    if (touring && (lanes[0].faulted || lanes[1].faulted)) {
+      for (int e = 0; e < 2; e++)
+        if (!lanes[e].resync && !resting(e))
+          lanes[e].lane->extend(until.value_or(within(depth(e))));
+      return;
+    }
     if (touring) {
-      if (lanes[0].faulted || lanes[1].faulted)
-        return;
       planFailed(-1, tour->extend(until.value_or(within(s.options_.trackedDepthUs))));
       for (const Exposure &x : tour->take())
         planExposure(x);
@@ -1959,9 +2060,11 @@ struct Stream::Planner {
     }
     for (int e = 0; e < 2; e++) {
       Lane &lane = *lanes[e].lane;
-      if (lanes[e].resync || lanes[e].faulted || (!active(e) && resting(e)))
+      if (lanes[e].resync || ((!active(e) || lanes[e].faulted) && resting(e)))
         continue;
-      planFailed(e, lane.extend(until.value_or(within(depth(e)))));
+      const Fault f = lane.extend(until.value_or(within(depth(e))));
+      if (!lanes[e].faulted)
+        planFailed(e, f);
     }
   }
 
@@ -2006,7 +2109,7 @@ struct Stream::Planner {
     bool due = false;
     for (int e = 0; e < 2; e++) {
       const LaneCtl &l = lanes[e];
-      if (l.resync || l.faulted || (!active(e) && resting(e)))
+      if (l.resync || ((!active(e) || l.faulted) && resting(e)))
         continue;
       const double refill = depth(e) / 4.0;
       if (double(l.lane->tail().t_us) < n + depth(e) - refill)
@@ -2313,9 +2416,11 @@ struct Stream::Planner {
     t.slot = x.visit_id;
     t.program = uint32_t(visitGen);
     stamp(t);
-    const Reference ref{targetOf(v.aim), v.shape, anchorUs(v.phaseAnchorNs)};
     for (int e = 0; e < 2; e++)
       if (x.eyes & (1 << e)) {
+        Reference ref{targetOf(v.aim), v.shape, x.phase_anchor_us};
+        if (v.shape.kind == Shape::Kind::Raster)
+          ref.shape = drawnOf(v, e).shape;
         t.hasRef[e] = true;
         t.ref[e] = ref;
         t.update[e] = updateOf(v.aim);
@@ -2871,7 +2976,8 @@ Target Stream::resolve(const Aim &aim) const {
   return aim.target;
 }
 
-ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest) {
+ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
+                      double toleranceD) {
   const Shape &shape = ref.shape;
   ScanTiming t;
   t.periodUs = shape.period();
@@ -2883,7 +2989,7 @@ ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, b
     t.turnUs = r.rows > 1 ? r.blank_us : 0;
     t.backUs = r.blank_us + r.flyback_us;
   }
-  t.sweeps = lane.sweeps(ref, leadUs);
+  t.sweeps = lane.sweeps(ref, leadUs, toleranceD);
   double valid = 0;
   for (const Shape::Sweep &w : t.sweeps)
     valid += w.length_us;
@@ -2894,12 +3000,13 @@ ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, b
 // The memo key of a scan request; none for a tracked target, whose path
 // moves with the track.
 std::optional<std::vector<double>> scanKey(int e, uint64_t generation, Profile profile,
-                                           const Reference &ref, std::optional<uint32_t> period) {
+                                           const Reference &ref, std::optional<uint32_t> period,
+                                           double toleranceD = 0) {
   const Target &t = ref.target;
   if (t.kind == Target::Kind::Track)
     return std::nullopt;
   std::vector<double> k{double(e), double(generation), double(profile), period ? double(*period) : -1,
-                        double(t.kind)};
+                        toleranceD, double(t.kind)};
   if (t.kind != Target::Kind::Volts && t.kind != Target::Kind::Code)
     k.insert(k.end(), {t.value.x, t.value.y, t.distance_mm});
   const Shape &s = ref.shape;
@@ -2987,7 +3094,7 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
   return {};
 }
 
-Program::Timed Stream::timed(int e, const Reference &ref, bool fastest) const {
+Program::Timed Stream::timed(int e, const Reference &ref, bool fastest, double toleranceD) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -2995,7 +3102,7 @@ Program::Timed Stream::timed(int e, const Reference &ref, bool fastest) const {
     calibration = calibration_;
     profile = profile_;
   }
-  const auto key = scanKey(e, calibration.generation, profile, ref, std::nullopt);
+  const auto key = scanKey(e, calibration.generation, profile, ref, std::nullopt, toleranceD);
   if (key) {
     std::scoped_lock lk(scansMtx_);
     if (const auto it = scans_.find(*key); it != scans_.end() && it->second.timing) {
@@ -3005,7 +3112,7 @@ Program::Timed Stream::timed(int e, const Reference &ref, bool fastest) const {
     }
   }
   const Lane lane(laneConfig(calibration, profile, e));
-  const ScanTiming t = scanTiming(lane, ref, leadOf(calibration, profile), fastest);
+  const ScanTiming t = scanTiming(lane, ref, leadOf(calibration, profile), fastest, toleranceD);
   if (key) {
     std::scoped_lock lk(scansMtx_);
     if (scans_.size() >= SCAN_MEMOS)
@@ -3058,7 +3165,7 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
     if (const Refusal r = check(e, ref, p.fastestPeriodUs, &p.prepared); r.fault != Fault::None)
       return r;
     p.timed = timed(e, {ref.target, p.prepared ? p.prepared->shape : p.shape, ref.phase_anchor_us},
-                    p.fastestPeriodUs.has_value());
+                    p.fastestPeriodUs.has_value(), p.sweepToleranceD);
   }
   std::array<Program, 2> copy{programs[0], programs[1]};
   post([eyes, copy](Planner &p) {
@@ -3071,16 +3178,27 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
 Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat) {
   for (size_t i = 0; i < list.size(); i++)
     for (int e = 0; e < 2; e++) {
-      const VisitRequest &v = list[i];
+      VisitRequest &v = list[i];
       if (!(v.eyes & (1 << e)))
         continue;
       const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_)};
-      Refusal r = v.shape.kind == Shape::Kind::None ? Refusal{reach(e, ref.target), e}
-                                                     : check(e, ref, std::nullopt, nullptr);
+      std::optional<Program::Prepared> prepared;
+      Refusal r = v.shape.kind == Shape::Kind::None
+                      ? Refusal{reach(e, ref.target), e}
+                      : check(e, ref, v.fastest ? std::optional<uint32_t>(0) : std::nullopt,
+                              &prepared);
       if (r.fault != Fault::None) {
         r.index = int32_t(i);
         return r;
       }
+      if (v.shape.kind != Shape::Kind::Raster)
+        continue;
+      const Shape shape = prepared ? prepared->shape : v.shape;
+      const Program::Timed t =
+          timed(e, {ref.target, shape, ref.phase_anchor_us}, v.fastest, v.sweepToleranceD);
+      v.drawn[e] = VisitRequest::Drawn{t.generation, t.profile, shape,
+                                       t.timing.sweeps.empty() ? Shape::Sweep{0, 0}
+                                                               : t.timing.sweeps[0]};
     }
   post([list = std::move(list), repeat](Planner &p) mutable {
     p.setVisits(std::move(list), repeat);
