@@ -1,0 +1,34 @@
+<!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script setup lang="ts">
+import { ref, useTemplateRef } from "vue";
+import UiPopover from "@src/ui/UiPopover.vue";
+import type { AxisChoice } from "./records";
+
+/** One conflicting axis's answer: Keep at once, Replace behind a confirm. */
+const props = defineProps<{ choice: AxisChoice | null; action: string; disabled?: boolean }>();
+const emit = defineEmits<{ choose: [AxisChoice] }>();
+const open = ref(false);
+const replace = useTemplateRef<HTMLButtonElement>("replace");
+function confirm() {
+  open.value = false;
+  emit("choose", "replace");
+}
+</script>
+
+<template>
+  <div class="ui-segmented keep-replace" role="radiogroup" :aria-label="action">
+    <button type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'keep' }"
+      :aria-checked="props.choice === 'keep'" :disabled="disabled" title="Keep the stored axis"
+      @click="emit('choose', 'keep')">Keep</button>
+    <button ref="replace" type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'replace' }"
+      :aria-checked="props.choice === 'replace'" :disabled="disabled" :title="action">Replace</button>
+  </div>
+  <UiPopover v-model:open="open" :anchor="replace" :label="action">
+    <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirm">{{ action }}</button>
+  </UiPopover>
+</template>
+
+<style scoped>
+.keep-replace { --ui-control-height: 20px; font-size: 11px; }
+.keep-replace button { inline-size: 7ch; padding-inline: 0; justify-content: center; }
+</style>

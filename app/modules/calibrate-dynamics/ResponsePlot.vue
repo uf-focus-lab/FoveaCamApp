@@ -5,32 +5,52 @@ type Point = { x: number; y: number; title?: string };
 const props = defineProps<{
   title: string;
   end: number;
-  series: { name: string; color: string; dots: Point[]; line: Point[] }[];
+  /** Unit printed after the last tick of each axis. */
+  xUnit?: string;
+  yUnit?: string;
+  /** Preferred y tick steps, e.g. 90 for degrees. */
+  ySteps?: readonly number[];
+  series: { name: string; color: string; dots: Point[]; line: Point[]; hollow?: boolean }[];
 }>();
+
+/** The smallest of 1, 2, 2.5, 5 × 10ⁿ (or a preferred step) at least `raw`. */
+function niceStep(raw: number, preferred?: readonly number[]) {
+  const fit = preferred?.find(s => s >= raw);
+  if (fit) return fit;
+  const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-9)));
+  return [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw) ?? 10 * p;
+}
+const xTicks = computed(() => {
+  const step = niceStep(props.end / 3);
+  return Array.from({ length: Math.floor(props.end / step + 1e-9) + 1 }, (_, i) => i * step);
+});
 const limits = computed(() => {
-  const ys = props.series.flatMap(s => [...s.dots, ...s.line].map(p => p.y));
+  const ys = props.series.flatMap(s => [...s.dots, ...s.line].map(p => p.y)).filter(Number.isFinite);
   if (!ys.length) return;
   const lo = Math.min(...ys), hi = Math.max(...ys);
-  const mid = Math.round((lo + hi) / 2), span = Math.max(1, Math.ceil(Math.max(hi - mid, mid - lo)));
-  return { mid, span, ticks: [mid - span, mid, mid + span] };
+  const step = niceStep(Math.max(hi - lo, 1e-6) / 2, props.ySteps);
+  const from = Math.floor(lo / step) * step, to = Math.max(from + step, Math.ceil(hi / step) * step);
+  const ticks = Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => +(from + i * step).toFixed(6));
+  return { from, to, ticks };
 });
 const x = (v: number) => 100 * v / props.end;
-const y = (v: number) => Math.max(-2, Math.min(102, 50 - 46 * (v - limits.value!.mid) / limits.value!.span));
+const y = (v: number) => Math.max(-2, Math.min(102, 96 - 92 * (v - limits.value!.from) / (limits.value!.to - limits.value!.from)));
 const path = (points: Point[]) => points.map(p => x(p.x) + "," + y(p.y)).join(" ");
+const label = (v: number, last: boolean, unit?: string) => String(+v.toFixed(2)) + (last && unit ? " " + unit : "");
 </script>
 
 <template>
   <div class="graph">
     <svg v-if="limits" width="100%" height="100%" role="img" :aria-label="title">
-      <g v-for="v in limits.ticks" :key="v">
+      <g v-for="(v, i) in limits.ticks" :key="v">
         <line x2="100%" :y1="y(v) + '%'" :y2="y(v) + '%'" />
-        <text x="-6" :y="y(v) + '%'" dy=".35em" text-anchor="end">{{ v }}</text>
+        <text x="-6" :y="y(v) + '%'" dy=".35em" text-anchor="end">{{ label(v, i === limits.ticks.length - 1, yUnit) }}</text>
       </g>
-      <g v-for="fraction in [0, .5, 1]" :key="fraction">
-        <line :x1="100 * fraction + '%'" :x2="100 * fraction + '%'" y2="100%" />
-        <text :x="100 * fraction + '%'" y="100%" dy="14" text-anchor="middle">{{ +(fraction * end).toFixed(1) }}</text>
+      <g v-for="(v, i) in xTicks" :key="v">
+        <line :x1="x(v) + '%'" :x2="x(v) + '%'" y2="100%" />
+        <text :x="x(v) + '%'" y="100%" dy="14" text-anchor="middle">{{ label(v, i === xTicks.length - 1, xUnit) }}</text>
       </g>
-      <g v-for="s in series" :key="s.name" :style="{ color: s.color }">
+      <g v-for="s in series" :key="s.name" :style="{ color: s.color }" :class="{ hollow: s.hollow }">
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%">
           <polyline v-if="s.line.length" :points="path(s.line)" vector-effect="non-scaling-stroke" />
         </svg>
@@ -44,11 +64,12 @@ const path = (points: Point[]) => points.map(p => x(p.x) + "," + y(p.y)).join(" 
 </template>
 
 <style scoped>
-.graph { position: relative; margin: 7px 15px 16px 39px; height: clamp(65px, 12vh, 210px); }
+.graph { position: relative; margin: 7px 22px 16px 39px; height: clamp(65px, 12vh, 210px); }
 svg { position: absolute; inset: 0; display: block; overflow: visible; }
 text { fill: var(--text-muted); font: 10px var(--font-mono); }
 line { stroke: var(--border-strong); }
 polyline { stroke: currentColor; stroke-width: 1.5; fill: none; }
 circle { fill: currentColor; stroke: var(--bg-panel-alt); stroke-width: .65; }
+.hollow circle { fill: var(--bg-panel-alt); stroke: currentColor; stroke-width: 1.25; r: 2.25; }
 span { position: absolute; inset: 0; }
 </style>

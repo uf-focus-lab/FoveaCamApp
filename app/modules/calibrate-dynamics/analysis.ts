@@ -206,7 +206,17 @@ type Spread = { x: number; y: number; sxx: number; syy: number; sxy: number };
 
 /** A measurement and its light: the brightest pixel and how many sit at full scale. */
 export type SpreadResult = ({ spread: Spread; invalid?: undefined } | { spread?: undefined; invalid: string }) &
-  { peak?: number; saturatedPx?: number; background?: number };
+  { peak?: number; saturatedPx?: number; background?: number; sums?: MomentSums };
+/** Light-weighted pixel sums a spread is made of; sums of exposures that
+ *  together cover a whole period add up to that period's. */
+export type MomentSums = { sum: number; sx: number; sy: number; sxx: number; syy: number; sxy: number };
+export function spreadOfSums(parts: MomentSums[]) {
+  const t = parts.reduce((a, b) => ({ sum: a.sum + b.sum, sx: a.sx + b.sx, sy: a.sy + b.sy, sxx: a.sxx + b.sxx, syy: a.syy + b.syy,
+    sxy: a.sxy + b.sxy }));
+  if (!(t.sum > 0)) return null;
+  const mx = t.sx / t.sum, my = t.sy / t.sum;
+  return { x: mx, y: my, sxx: t.sxx / t.sum - mx * mx, syy: t.syy / t.sum - my * my, sxy: t.sxy / t.sum - mx * my };
+}
 /** Pixels at full scale a spread measurement tolerates: hot pixels, not a clipped trail. */
 export const SATURATED_PX = 3;
 export const SATURATED = "Saturated";
@@ -226,7 +236,12 @@ const LIT_SIGMAS = 6;
 /** `spread` of the light inside `window` alone, above the window's own
  *  background: the median of its border, with the border's spread as the
  *  noise. Light on the border means the trail runs past it. */
-export function windowSpread({ width, height, max, pixels }: DynamicsRaster, window: Window, thresholdPct: number): SpreadResult {
+/** Pixels around the lit ones a spread also weighs, so a dot's tails count
+ *  the same whether it stands alone or overlaps others. */
+export const TAIL_PX = 3;
+
+export function windowSpread({ width, height, max, pixels }: DynamicsRaster, window: Window, thresholdPct: number,
+                             tailPx = TAIL_PX): SpreadResult {
   const x0 = Math.max(0, Math.floor(window.x0)), y0 = Math.max(0, Math.floor(window.y0));
   const x1 = Math.min(width - 1, Math.ceil(window.x1)), y1 = Math.min(height - 1, Math.ceil(window.y1));
   const border: number[] = [];
@@ -245,19 +260,50 @@ export function windowSpread({ width, height, max, pixels }: DynamicsRaster, win
   // A clipped trail under-weights its brightest part: never measure one.
   if (saturatedPx > SATURATED_PX) return { invalid: SATURATED, peak, saturatedPx, background };
   const threshold = background + Math.max(1, LIT_SIGMAS * noise, (max - background) * thresholdPct / 100);
-  let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  const w0 = x1 - x0 + 1, h0 = y1 - y0 + 1;
+  const lit = new Uint8Array(w0 * h0);
+  let any = false;
   for (let y = y0; y <= y1; y++) {
     for (let x = x0; x <= x1; x++) {
-      const value = pixels[y * width + x];
-      if (value < threshold) continue;
+      if (pixels[y * width + x] < threshold) continue;
       if (x === x0 || y === y0 || x === x1 || y === y1)
         return { invalid: !x || !y || x === width - 1 || y === height - 1 ? "Light touches the frame edge" : "Light runs past the ring window",
           peak, saturatedPx, background };
-      const w = value - background;
+      lit[(y - y0) * w0 + (x - x0)] = 1;
+      any = true;
+    }
+  }
+  // Every pixel within tailPx of a lit one weighs its level above the
+  // background: the moments are then linear in the light, tails included.
+  const support = dilate(dilate(lit, w0, h0, tailPx, 1), w0, h0, tailPx, w0);
+  let sum = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (!support[(y - y0) * w0 + (x - x0)]) continue;
+      const w = pixels[y * width + x] - background;
       sum += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y;
     }
   }
-  if (!sum || peak < threshold) return { invalid: "No light in the ring exposure", peak, saturatedPx, background };
+  if (!any || !(sum > 0) || peak < threshold) return { invalid: "No light in the ring exposure", peak, saturatedPx, background };
   const mx = sx / sum, my = sy / sum;
-  return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my }, peak, saturatedPx, background };
+  return { spread: { x: mx, y: my, sxx: sxx / sum - mx * mx, syy: syy / sum - my * my, sxy: sxy / sum - mx * my }, peak, saturatedPx, background,
+    sums: { sum, sx, sy, sxx, syy, sxy } };
+}
+
+/** One-axis dilation of a mask: `stride` 1 along rows, the row width along columns. */
+function dilate(mask: Uint8Array, width: number, height: number, radius: number, stride: number) {
+  const out = new Uint8Array(mask.length);
+  const lines = stride === 1 ? height : width, length = stride === 1 ? width : height;
+  for (let line = 0; line < lines; line++) {
+    const base = stride === 1 ? line * width : line;
+    let last = -Infinity;
+    for (let i = 0; i < length; i++) if (mask[base + i * stride]) last = i;
+      else if (i - last <= radius) out[base + i * stride] = 1;
+    let next = Infinity;
+    for (let i = length - 1; i >= 0; i--) {
+      if (mask[base + i * stride]) { next = i; out[base + i * stride] = 1; }
+      else if (next - i <= radius) out[base + i * stride] = 1;
+    }
+  }
+  return out;
 }

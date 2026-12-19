@@ -161,6 +161,52 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 30_000);
 
+  it("reads the dot pitch within 0.5% when the real swing falls short of the model and the dot is skewed", async () => {
+    const h = harness({ eye: "both" }, { swingGain: { L: 1.005, R: 0.987 }, psfSkew: { R: 1.5 } });
+    try {
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "passed");
+      for (const eye of ["L", "R"] as const) {
+        const view = h.state.pattern!.eyes[eye]!;
+        expect(Math.abs(view.smearHz! / 1000 - 1)).toBeLessThan(0.005);
+      }
+    } finally {
+      await h.dispose();
+    }
+  }, 30_000);
+
+  it("splits a slow ring that clips at the least gain over one period into arcs", async () => {
+    const h = harness({}, { brightness: 2.5 });
+    try {
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "passed");
+      h.command("advance");
+      await h.until("axes", "passed");
+      h.command("advance");
+      await h.until("scan", "passed");
+      expect(h.state.ringLevels.some(level => level.arcs > 1 && !level.clipped && level.measured > 0)).toBe(true);
+      expect(h.state.cells.every(cell => cell.state === "good")).toBe(true);
+    } finally {
+      await h.dispose();
+    }
+  }, 60_000);
+
+  it("fails Pattern early, naming the duty window, when the slow rings would clip at any gain", async () => {
+    const h = harness({}, { brightness: 8 });
+    try {
+      await h.until("aim", "passed");
+      h.command("advance");
+      await h.until("pattern", "failed");
+      const view = h.state.pattern!.eyes.L!;
+      expect(view.verdict).toBe("too-bright");
+      expect(view.dutyWindow!.max).toBeLessThan(1);
+    } finally {
+      await h.dispose();
+    }
+  }, 30_000);
+
   it("fails Axes when the drive amplitude leaves the frame and states the amplitude that fits", async () => {
     const h = harness({ simFault: "axes" });
     try {

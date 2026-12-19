@@ -20,6 +20,8 @@ export class FrameEvidence {
   private hasTrail = false;
   private batchPeak = -1;
   private window: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null = null;
+  /** The window's peak over rejected (clipped) exposures only. */
+  private clipped: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null = null;
 
   constructor(private readonly width: number, private readonly height: number, private readonly max: number) {
     this.step = Math.max(1, Math.ceil(Math.max(width, height) / maxPreviewSide));
@@ -43,6 +45,7 @@ export class FrameEvidence {
   /** Starts a sweep; with `zoom`, also keeps a sensor-resolution peak of that window. */
   beginSweep(zoom?: Zoom | null) {
     this.window = zoom ? { zoom, peak: new Uint16Array(zoom.width * zoom.height), seen: false } : null;
+    this.clipped = zoom ? { zoom, peak: new Uint16Array(zoom.width * zoom.height), seen: false } : null;
     this.sweepActive = true;
     this.trail.fill(0);
     this.hasTrail = false;
@@ -68,6 +71,31 @@ export class FrameEvidence {
       this.batchPeak = score;
       this.scan.set(this.sample);
     }
+  }
+
+  /** A clipped exposure, kept apart so a measured picture never shows it. */
+  observeClipped(pixels: Uint16Array) {
+    if (this.sweepActive && this.clipped) this.peakWindow(pixels, this.clipped);
+  }
+
+  /** The clipped exposures' window, full-scale pixels tinted red (RGBA). */
+  clippedFrame() {
+    const w = this.clipped;
+    if (!w?.seen) return undefined;
+    const { zoom, peak } = w;
+    const bytes = new Uint8Array(zoom.outWidth * zoom.outHeight * 4);
+    const sx = zoom.width / zoom.outWidth, sy = zoom.height / zoom.outHeight;
+    for (let v = 0; v < zoom.outHeight; v++) {
+      const y = Math.min(zoom.height - 1, Math.floor((v + 0.5) * sy));
+      for (let u = 0; u < zoom.outWidth; u++) {
+        const value = peak[y * zoom.width + Math.min(zoom.width - 1, Math.floor((u + 0.5) * sx))], o = 4 * (v * zoom.outWidth + u);
+        const g = this.display[Math.min(this.max, value)];
+        if (value >= this.max) { bytes[o] = 255; bytes[o + 1] = 64; bytes[o + 2] = 64; }
+        else { bytes[o] = g; bytes[o + 1] = g; bytes[o + 2] = g; }
+        bytes[o + 3] = 255;
+      }
+    }
+    return makeMat(bytes, [zoom.outHeight, zoom.outWidth], 4);
   }
 
   /** Published image pixels per sensor pixel. */

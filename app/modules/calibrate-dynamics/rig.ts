@@ -128,12 +128,21 @@ export function assertWithinEnvelope(visits: readonly Visit[], envelopeV: number
 
 /** Refuses a ring whose command, raised by the plant inverse of `record`
  *  to make the mirror trace the intended amplitude, would pass the limit. */
+/** Headroom a plan keeps under the aim limit, volts: the planner's
+ *  transfer into a drive overshoots its steady command, by up to a quarter
+ *  of a compensated drive's swing on the rig. */
+export const commandMarginV = (swingV: number, compensated: boolean) =>
+  PLAN_MARGIN_V + (compensated ? COMPENSATED_OVERSHOOT : UNCOMPENSATED_OVERSHOOT) * swingV;
+const PLAN_MARGIN_V = 0.02, COMPENSATED_OVERSHOOT = 0.25, UNCOMPENSATED_OVERSHOOT = 0.01;
+
+/** Refuses, before it flies, a compensated drive whose command would pass
+ *  the aim limit less the planner's overshoot margin. */
 export function assertCompensatedWithin(center: Pt, amplitudeV: number, hz: number, axes: PlantAxis[], envelopeV: number) {
   const boost = Math.max(1, ...axes.map(axis => 1 / magnitude(response(axis, hz))));
-  const reach = Math.max(Math.abs(center.x), Math.abs(center.y)) + amplitudeV * boost;
-  if (reach > envelopeV + 1e-9)
-    throw Object.assign(new Error(`Compensated drive at ${hz} Hz reaches ${reach.toFixed(2)} V, beyond the ${envelopeV} V aim limit`),
-      { outside: true, refused: true });
+  const aim = Math.max(Math.abs(center.x), Math.abs(center.y)), swing = amplitudeV * boost, margin = commandMarginV(swing, true);
+  if (aim + swing + margin > envelopeV + 1e-9)
+    throw Object.assign(new Error(`No room under the aim limit at ${hz} Hz: aim ${aim.toFixed(2)} V + compensated drive ` +
+      `${swing.toFixed(2)} V + margin ${margin.toFixed(2)} V > ${envelopeV} V`), { outside: true, refused: true });
 }
 
 /** Rounding a reported command may show past the limit, volts. */

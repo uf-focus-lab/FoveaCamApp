@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { assertCompensatedWithin } from "@modules/calibrate-dynamics/rig";
 import { describe, expect, it } from "vitest";
 import type { Visit } from "core/Motion";
 import { assertWithinEnvelope, visitReach } from "@modules/calibrate-dynamics/rig";
@@ -23,3 +24,12 @@ describe("visitReach", () => {
     expect(visitReach([line])).toBeCloseTo(2);
   });
 });
+
+describe("compensated drive room", () => {
+  const flat = { resonanceHz: 5000, q: 1, delayUs: 0, filterCornerHz: 0 };
+  it("refuses, before flying, a drive whose planned overshoot would cross the aim limit, naming the numbers", () => {
+    expect(() => assertCompensatedWithin({ x: -17.7, y: 0 }, 2, 10, [flat], 20)).toThrow(/No room under the aim limit at 10 Hz: aim 17\.70 V/);
+    expect(() => assertCompensatedWithin({ x: -16, y: 0 }, 2, 10, [flat], 20)).not.toThrow();
+  });
+});
+

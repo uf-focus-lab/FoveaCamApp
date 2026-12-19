@@ -116,3 +116,22 @@ describe("baseline settle", () => {
     expect(BASELINE_SETTLE_US).toBeLessThan(17_000);
   });
 });
+
+describe("ring tones", () => {
+  const settings = { hz: 1000, dutyPct: 1, amplitudeV: 0.5, thresholdPct: 10, gainDb: 0, eye: "L" as const } as never;
+  const ring = (sxx: number, rest = false, exposureId = 0): RingObservation =>
+    ({ eye: "L", block: 0, exposureId, periods: 4, spread: { sxx, syy: 4, sxy: 0 }, ...(rest ? { rest: true } : {}) });
+  const blocks = [{ axis: "x" as const, frequencyHz: 120 }];
+
+  it("reads a trail long against the still dot", () => {
+    const { tones } = measureTones(blocks, [], [ring(4, true), ring(4 + 0.5 * 30 ** 2, false, 1)], settings, 1000);
+    expect(tones[0].ringPxV).toBeCloseTo(30 / 0.5, 6);
+    expect(tones[0].ringUnresolved).toBeUndefined();
+  });
+
+  it("drops a trail about the still dot's size and says so", () => {
+    const { tones } = measureTones(blocks, [], [ring(4, true), ring(6, false, 1)], settings, 1000);
+    expect(tones[0].ringPxV).toBeNull();
+    expect(tones[0].ringUnresolved).toBe(true);
+  });
+});

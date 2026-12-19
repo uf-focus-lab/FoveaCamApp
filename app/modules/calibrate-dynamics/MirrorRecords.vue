@@ -1,15 +1,16 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, reactive, watch } from "vue";
+import { computed, reactive, ref, useTemplateRef, watch } from "vue";
 import type { Bounded, MirrorRecord } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
-import ConfirmPopover from "@src/ui/ConfirmPopover.vue";
+import UiPopover from "@src/ui/UiPopover.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
 import type { Status } from "@src/ui/status";
 import type { DynamicsResult, Record2, Saved } from "./contract";
-import { recordToWrite, unresolvedAxes, type AxisChoice, type AxisChoices, type AxisVerdict } from "./records";
+import KeepReplace from "./KeepReplace.vue";
+import { RESONANCE_SEARCH_HZ, recordToWrite, unresolvedAxes, type AxisChoice, type AxisChoices, type AxisVerdict } from "./records";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
 const props = defineProps<{
@@ -26,6 +27,7 @@ const props = defineProps<{
   sim: boolean;
 }>();
 const emit = defineEmits<{ save: [provisional: boolean, choices: AxisChoices] }>();
+const expanded = ref(false);
 
 /** The operator's Keep or Replace for each conflicting axis of this result. */
 const choices = reactive<AxisChoices>({});
@@ -46,22 +48,12 @@ const unresolved = computed(() => LIVE_EYES.flatMap(eye => {
 }));
 const VERDICT: Record<AxisVerdict, { state: Status; title: string }> = {
   none: { state: "idle", title: "Nothing stored · the fit is written" },
+  "no-evidence": { state: "idle", title: "No evidence: the study cannot bound f₀ · stored kept" },
   check: { state: "ok", title: "Checks the stored record: its f₀ lies inside the measured interval, which is too wide to refine it · kept" },
   consistent: { state: "ok", title: "Consistent: the stored f₀ lies inside the measured interval · kept" },
   refines: { state: "ok", title: "Refines: a narrower interval that holds the stored f₀ · written" },
   conflicts: { state: "fault", title: "Conflicts: the stored f₀ lies outside the measured interval" },
 };
-function verdictOf(eye: LiveEye, axis: "x" | "y") {
-  const comparison = props.result?.records[eye]?.axes?.[axis];
-  if (!comparison || !props.result?.records[eye]?.measured) return null;
-  const choice = choices[eye]?.[axis] ?? null;
-  const v = VERDICT[comparison.verdict];
-  const range = (i: { min: number; max: number }) => `${i.min.toFixed(0)}–${i.max.toFixed(0)} Hz`;
-  const detail = `measured ${range(comparison.measured)}` + (comparison.stored ? ` · stored ${comparison.stored.value.toFixed(0)} Hz` : "");
-  const state: Status = comparison.verdict === "conflicts" && choice ? "warning" : v.state;
-  return { verdict: comparison.verdict, state, choice,
-    title: v.title + " · " + detail + (choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : "") };
-}
 
 const fields = [
   { key: "resonanceHz", label: "f₀", unit: "Hz", digits: 0, title: "Resonance (Hz)" },
@@ -69,42 +61,64 @@ const fields = [
   { key: "delayUs", label: "τ", unit: "µs", digits: 0, title: "Delay (µs)" },
   { key: "gainRadPerVolt", label: "g", unit: "mrad/V", digits: 2, scale: 1000, title: "Gain (mrad/V)" },
 ] as const;
+type Field = typeof fields[number];
+const COLUMNS = [
+  { kind: "controller", label: "Controller", title: "Stored on the controller when this run started" },
+  { kind: "measured", label: "Measured", title: "This run's fit alone" },
+  { kind: "saved", label: "Saved as", title: "What a save writes: a refining or replaced axis from the fit, every other axis as stored · after a save, read back from the controller" },
+] as const;
 
 const interval = (b: Bounded, scale = 1) => typeof b === "number" ? { value: b * scale, min: b * scale, max: b * scale }
   : { value: b.value * scale, min: (b.min ?? b.value) * scale, max: (b.max ?? b.value) * scale };
+const range = (b: { min: number; max: number }, digits: number) => b.min.toFixed(digits) + " – " + b.max.toFixed(digits);
+const sameAxis = (a: Record2 | null, b: Record2 | null, axis: "x" | "y") =>
+  !!a && !!b && fields.every(f => JSON.stringify(a[axis][f.key]) === JSON.stringify(b[axis][f.key]));
 
-type Column = { kind: string; title: string; record: Record2 | null; was?: Record2 | null; verdicts?: boolean };
+function cell(record: Record2 | null, axis: "x" | "y", f: Field, kind: string, was: Record2 | null) {
+  if (!record) return null;
+  const scale = "scale" in f ? f.scale : 1;
+  const i = interval(record[axis][f.key] as Bounded, scale);
+  const old = was ? interval(was[axis][f.key] as Bounded, scale) : null;
+  const changed = !!old && (old.value.toFixed(f.digits) !== i.value.toFixed(f.digits) || range(old, f.digits) !== range(i, f.digits));
+  // Only a resonance interval at the search edge is a fit that did not converge.
+  const edge = kind === "measured" && f.key === "resonanceHz" &&
+    (i.min <= RESONANCE_SEARCH_HZ[0] * 1.02 || i.max >= RESONANCE_SEARCH_HZ[1] / 1.02);
+  const searchEdge = kind === "measured" && ((f.key === "q" && i.value >= 99.9) || (f.key === "delayUs" && i.value <= 0));
+  return { text: i.value.toFixed(f.digits), changed, warn: edge || searchEdge,
+    title: f.label + " " + range(i, f.digits) + " " + f.unit + (old && changed ? ` · was ${old.value.toFixed(f.digits)} (${range(old, f.digits)})` : "")
+      + (edge ? " · interval reaches the search edge" : searchEdge ? " · at the search edge" : "") };
+}
+
+/** Whether `saved` describes this result's save. */
+const savedHere = computed(() => !!props.saved && !!props.result);
 const rows = computed(() => LIVE_EYES.flatMap(eye => {
   const records = props.result?.records[eye];
-  const before = props.saved?.before?.[eye] ?? null;
-  const readBack = props.saved?.readBack ? props.stored?.[eye] ?? null : null;
-  // After a save the controller column is read back and compared with what it replaced.
-  const columns: Column[] = readBack ? [
-    { kind: "Before", title: "Controller records the save replaced", record: before },
-    ...(records ? [{ kind: "Measured", title: "This run's fit alone", record: records.measured }] : []),
-    { kind: "Controller", title: "Read back from the controller after the save", record: readBack, was: before, verdicts: true },
-  ] : [
-    { kind: "Controller", title: "Stored on the controller", record: records?.stored ?? props.stored?.[eye] ?? null },
-    ...(records ? [{ kind: "Measured", title: "This run's fit alone", record: records.measured },
-      { kind: "Saved as", title: "What a save writes: a refining or replaced axis from the fit, every other axis as stored",
-        record: written(eye) ?? records.stored, was: records.stored, verdicts: true }] : []),
-  ];
-  if (!columns.some(c => c.record)) return [];
-  return [{ eye, provisional: !!records?.provisional, columns: columns.map(({ kind, title, record, was, verdicts }) => ({ kind, title,
-    axes: LIVE_AXES.map(axis => ({ axis, verdict: verdicts ? verdictOf(eye, axis) : null, cells: fields.map(f => {
-      if (!record) return null;
-      const scale = "scale" in f ? f.scale : 1;
-      const i = interval(record[axis][f.key] as Bounded, scale);
-      const old = was ? interval(was[axis][f.key] as Bounded, scale) : null;
-      const range = (b: { min: number; max: number }) => b.min.toFixed(f.digits) + " – " + b.max.toFixed(f.digits);
-      const changed = !!old && (old.value.toFixed(f.digits) !== i.value.toFixed(f.digits) || range(old) !== range(i));
-      return { text: i.value.toFixed(f.digits), changed,
-        title: f.label + " " + range(i) + " " + f.unit + (old && changed ? ` · was ${old.value.toFixed(f.digits)} (${range(old)})` : ""),
-        wide: i.max - i.min > 0.2 * Math.abs(i.value) };
-    }) })) })) }];
+  const controller = records ? records.stored : props.stored?.[eye] ?? null;
+  const measured = records?.measured ?? null;
+  const readBack = savedHere.value && props.saved!.readBack ? props.stored?.[eye] ?? null : null;
+  const savedAs = readBack ?? (records ? written(eye) ?? records.stored : null);
+  if (!controller && !measured && !savedAs) return [];
+  return [{ eye, provisional: !!records?.provisional, axes: LIVE_AXES.map(axis => {
+    const comparison = records?.measured ? records.axes?.[axis] ?? null : null;
+    const unchanged = !!savedAs && sameAxis(savedAs, controller, axis);
+    const choice = choices[eye]?.[axis] ?? null;
+    let fate: { state: Status | null; mark: string; title: string; conflict: boolean };
+    if (savedHere.value) {
+      fate = unchanged ? { state: null, mark: "=", title: "Unchanged on the controller", conflict: false }
+        : { state: "ok", mark: "", title: "Written to the controller", conflict: false };
+    } else if (comparison) {
+      const v = VERDICT[comparison.verdict];
+      const detail = `measured ${range(comparison.measured, 0)} Hz` + (comparison.stored ? ` · stored ${comparison.stored.value.toFixed(0)} Hz` : "");
+      fate = { state: comparison.verdict === "no-evidence" ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : "",
+        title: v.title + " · " + detail + (choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : ""),
+        conflict: comparison.verdict === "conflicts" };
+    } else fate = { state: null, mark: "", title: "", conflict: false };
+    return { axis, unchanged, fate, choice, noEvidence: comparison?.verdict === "no-evidence",
+      columns: { controller: fields.map(f => cell(controller, axis, f, "controller", null)),
+        measured: fields.map(f => cell(measured, axis, f, "measured", null)),
+        saved: fields.map(f => cell(savedAs, axis, f, "saved", controller)) } };
+  }) }];
 }));
-const savedTitle = computed(() => props.saved && (props.saved.provisional ? "Saved provisional " : "Saved ") +
-  new Date(props.saved.at).toLocaleTimeString());
 const hasRecords = computed(() => LIVE_EYES.some(eye => props.result?.records[eye]?.measured));
 const changes = computed(() => LIVE_EYES.some(eye => written(eye)));
 const SIM = "Simulated run · not saved";
@@ -113,58 +127,95 @@ const canSave = computed(() => hasRecords.value && changes.value && resolved.val
 const canOverride = computed(() => hasRecords.value && changes.value && resolved.value && props.fitted && !props.verified &&
   !props.sim && !props.saving);
 const UNRESOLVED = () => "Choose Keep or Replace for " + unresolved.value.join(", ");
-const saveTitle = computed(() => props.sim ? SIM : props.saved ? savedTitle.value!
-  : !resolved.value ? UNRESOLVED() : hasRecords.value && !changes.value ? "Nothing to write: the stored records stand"
+/** The save slot shows one of: the Save button, "Records stand", or "Saved hh:mm". */
+const slot = computed<"save" | "stand" | "saved">(() => savedHere.value && props.saved!.state === "saved" ? "saved"
+  : hasRecords.value && !changes.value && resolved.value ? "stand" : "save");
+const savedTime = computed(() => props.saved ? new Date(props.saved.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+const savedTitle = computed(() => props.saved ? (props.saved.provisional ? "Saved provisional, without Verify, " : "Saved ")
+  + new Date(props.saved.at).toLocaleTimeString() + (props.saved.readBack ? " · read back from the controller" : "") : "");
+const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED()
   : canSave.value ? "Write the verified records to the controller" : "Unlocks when Verify passes");
 const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save records"
   : !props.fitted ? "Available once Fit passes" : !resolved.value ? UNRESOLVED()
   : !changes.value ? "Nothing to write" : props.saving ? "Saving" : "");
 const save = (provisional: boolean) => emit("save", provisional, JSON.parse(JSON.stringify(choices)) as AxisChoices);
 const pending = usePendingWrites();
+const provisionalOpen = ref(false);
+const provisionalTrigger = useTemplateRef<HTMLButtonElement>("provisionalTrigger");
+const PROVISIONAL_ACTION = "Overwrite controller records without Verify?";
+function confirmProvisional() {
+  provisionalOpen.value = false;
+  save(true);
+}
+const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
 </script>
 
 <template>
   <section class="records" aria-label="Mirror records">
-    <table>
-      <thead>
-        <tr><th /><th /><th /><th v-for="f in fields" :key="f.key" :title="f.title">{{ f.label }}</th><th /></tr>
-      </thead>
-      <tbody v-if="!rows.length">
-        <tr v-for="(axis, i) in LIVE_AXES" :key="axis" :class="{ first: i === 0 }">
-          <th>{{ i === 0 ? '—' : '' }}</th><th /><th class="axis">{{ axis.toUpperCase() }}</th>
-          <td v-for="f in fields" :key="f.key">—</td><td />
+    <table v-if="!expanded" class="compact">
+      <tbody title="Resonance per axis: stored on the controller → what a save writes (= unchanged), Hz">
+        <tr v-if="!rows.length"><th>—</th><td class="pair" /></tr>
+        <tr v-for="row in rows" :key="row.eye">
+          <th :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
+          <td class="pair">
+            <span v-for="a in row.axes" :key="a.axis" class="axis-pair" :class="{ faded: a.noEvidence }">
+              <span class="axis">{{ a.axis.toUpperCase() }}</span>
+              <span class="num" :title="a.columns.controller[0]?.title">{{ f0(a.columns.controller[0]) }}</span>
+              <span class="mark" :title="a.unchanged ? 'Unchanged' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.unchanged ? '=' : '→' }}</span>
+              <span class="num" :class="{ changed: a.columns.saved[0]?.changed }" :title="a.columns.saved[0]?.title">{{ f0(a.columns.saved[0]) }}</span>
+              <span class="fate">
+                <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
+                <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
+                <KeepReplace :class="{ hidden: !a.fate.conflict }" :choice="a.choice"
+                  :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" :disabled="!a.fate.conflict"
+                  @choose="choose(row.eye, a.axis, $event)" />
+              </span>
+            </span>
+          </td>
         </tr>
       </tbody>
+    </table>
+    <table v-else class="full">
+      <thead>
+        <tr><th /><th /><th v-for="c in COLUMNS" :key="c.kind" :colspan="fields.length" class="group" :title="c.title">{{ c.label }}</th><th /></tr>
+        <tr><th /><th />
+          <template v-for="c in COLUMNS" :key="c.kind"><th v-for="f in fields" :key="f.key" :title="f.title" :class="{ start: f.key === 'resonanceHz' }">{{ f.label }}</th></template>
+          <th /></tr>
+      </thead>
       <tbody v-for="row in rows" :key="row.eye">
-        <template v-for="column in row.columns" :key="column.kind">
-          <tr v-for="(a, i) in column.axes" :key="a.axis" :class="{ first: i === 0 }">
-            <th v-if="i === 0" :rowspan="2" :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
-            <th v-if="i === 0" :rowspan="2" class="kind" :title="column.title">{{ column.kind }}</th>
-            <th class="axis">{{ a.axis.toUpperCase() }}</th>
-            <td v-for="(cell, k) in a.cells" :key="k" :title="cell?.title" :class="{ wide: cell?.wide, changed: cell?.changed }">
-              {{ cell?.text ?? '—' }}</td>
-            <td class="verdict">
-              <span v-if="a.verdict" class="verdict-cell">
-                <StateGlyph :state="a.verdict.state" :title="a.verdict.title" :size="12" />
-                <template v-if="a.verdict.verdict === 'conflicts' && !saved">
-                  <UiButton variant="quiet" :pressed="a.verdict.choice === 'keep'" title="Keep the stored axis"
-                    @click="choose(row.eye, a.axis, 'keep')">Keep</UiButton>
-                  <ConfirmPopover icon="reverse" :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`"
-                    @confirm="choose(row.eye, a.axis, 'replace')" />
-                  <span :class="['choice', { hidden: a.verdict.choice !== 'replace' }]">replace</span>
-                </template>
-              </span>
-            </td>
-          </tr>
-        </template>
+        <tr v-for="(a, i) in row.axes" :key="a.axis" :class="{ first: i === 0, faded: a.noEvidence }">
+          <th v-if="i === 0" :rowspan="2" :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
+          <th class="axis">{{ a.axis.toUpperCase() }}</th>
+          <template v-for="c in COLUMNS" :key="c.kind">
+            <td v-for="(v, k) in a.columns[c.kind]" :key="k" :title="v?.title"
+              :class="{ warn: v?.warn, changed: v?.changed, start: k === 0 }">{{ v?.text ?? '—' }}</td>
+          </template>
+          <td class="fate">
+            <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
+            <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
+            <KeepReplace :class="{ hidden: !a.fate.conflict }" :choice="a.choice"
+              :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" :disabled="!a.fate.conflict"
+              @choose="choose(row.eye, a.axis, $event)" />
+          </td>
+        </tr>
       </tbody>
     </table>
-    <span class="save-row" :class="{ hidden: !hasRecords }">
-      <UiButton class="save" :variant="canSave ? 'primary' : 'default'" icon="file-export" :pending="saving" :disabled="!canSave"
-        :title="saveTitle" @click="save(false)">{{ saved && !saved.provisional ? 'Saved' : 'Save records' }}</UiButton>
-      <ConfirmPopover icon="warning" action="Overwrite controller records without Verify?" :disabled="!canOverride"
-        :disabled-reason="overrideReason" @confirm="save(true)" />
-      <span class="provisional-mark" :class="{ hidden: !saved?.provisional }" :title="savedTitle ?? undefined">provisional</span>
+    <span class="save-row">
+      <UiButton variant="quiet" :icon="expanded ? 'chevron-up' : 'chevron-down'" :title="expanded ? 'Show resonance only' : 'Show every field'"
+        @click="expanded = !expanded" />
+      <span class="slot" :class="{ hidden: !hasRecords && !saved }">
+        <UiButton v-if="slot === 'save'" class="save" :variant="canSave ? 'primary' : 'default'" icon="file-export" :pending="saving"
+          :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records</UiButton>
+        <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write: the stored records stand">
+          <StateGlyph state="ok" :size="12" />Records stand</span>
+        <span v-else class="chip quiet" :title="savedTitle"><StateGlyph state="ok" :size="12" />Saved {{ savedTime }}</span>
+      </span>
+      <button ref="provisionalTrigger" type="button" class="ui-control ui-button ui-button--quiet provisional"
+        :class="{ hidden: slot !== 'save' }" :disabled="!canOverride" :title="canOverride ? PROVISIONAL_ACTION : overrideReason">Provisional…</button>
+      <UiPopover v-model:open="provisionalOpen" :anchor="provisionalTrigger" :label="PROVISIONAL_ACTION">
+        <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirmProvisional">{{ PROVISIONAL_ACTION }}</button>
+      </UiPopover>
+      <span class="provisional-mark" :class="{ hidden: !saved?.provisional }" :title="savedTitle">provisional</span>
       <StateGlyph :class="{ hidden: !error }" state="fault" :title="error || undefined" />
       <PendingWrites :count="pending" />
     </span>
@@ -175,19 +226,31 @@ const pending = usePendingWrites();
 .records { display: flex; gap: 12px; align-items: flex-start; font: 11px var(--font-mono); font-variant-numeric: tabular-nums; }
 table { border-collapse: collapse; }
 th, td { padding: 1px 6px; text-align: right; white-space: nowrap; }
-thead th, .kind, .axis { color: var(--text-muted); font-weight: normal; }
+thead th, .axis, .mark { color: var(--text-muted); font-weight: normal; }
 tr.first > * { border-top: 1px solid var(--border); }
+.group { text-align: left; border-bottom: 1px solid var(--border); }
+.start { border-left: 1px solid var(--border); }
 .left { color: var(--role-l); }
 .right { color: var(--role-r); }
-.kind { text-align: left; }
-.wide { color: var(--warn); }
-.verdict { text-align: left; }
-.verdict-cell { display: inline-flex; align-items: center; gap: 4px; }
-.choice { color: var(--warn); }
+.warn { color: var(--warn); }
+.fate { display: inline-flex; align-items: center; gap: 4px; min-width: calc(12px + 14ch + 8px); text-align: left; height: 20px; }
+td.fate { display: table-cell; }
+td.fate > * { vertical-align: middle; }
+td.fate > * + * { margin-left: 4px; }
+.mark { display: inline-block; inline-size: 12px; text-align: center; }
 .changed { font-weight: 600; color: var(--text-strong); box-shadow: inset 2px 0 0 var(--accent); }
-.changed.wide { color: var(--warn); }
+.faded > * { opacity: .55; }
+.compact td.pair { text-align: left; padding: 0; }
+.axis-pair { display: inline-flex; align-items: center; gap: 4px; margin-right: 14px; height: 22px; }
+.axis-pair .num { inline-size: 4ch; text-align: right; }
+.axis-pair.faded .num { opacity: .55; }
 .save-row { display: inline-flex; align-items: center; gap: 6px; }
-.save { min-width: 9em; }
+.slot { display: inline-flex; min-width: 9.5em; }
+.save { min-width: 9.5em; }
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 9.5em; height: var(--ui-control-height, 28px);
+  border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
+.chip.quiet { border-color: transparent; color: var(--text-muted); }
+.provisional { padding-inline: 8px; }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
 </style>

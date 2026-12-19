@@ -98,7 +98,28 @@ export function ringPeriods(frequencyHz: number, maxPulseUs: number) {
 
 const median = (sorted: number[]) => sorted[Math.floor(sorted.length / 2)];
 
-export type VisitRole = { eye: LiveEye; kind: "flash" | "ring" | "rest"; block: number };
+/** One of `of` arcs that together cover a drive period; their moment sums add up to one whole-period ring. */
+export type Arc = { index: number; of: number };
+export type VisitRole = { eye: LiveEye; kind: "flash" | "ring" | "rest"; block: number; arc?: Arc };
+/** Ring timing of one eye: its longest exposure, and the arcs a period splits into when one period would clip. */
+export type RingTiming = { readoutUs: number; maxPulseUs: number; arcs?: number };
+
+/** Ring visits for one eye: whole periods in one exposure, or, split into
+ *  arcs, each arc's exposure pinned to its own phase of the period. */
+export function ringVisits(eye: LiveEye, base: Omit<Visit, "id" | "eye" | "dwellUs" | "cameras">, periodUs: number,
+                           timing: RingTiming, originNs: bigint, nextId: () => number) {
+  const arcs = timing.arcs ?? 1;
+  if (arcs > 1) return Array.from({ length: arcs }, (_, index) => {
+    const startUs = Math.round(index * periodUs / arcs);
+    return { visit: { ...base, id: nextId(), eye, cameras: [eye], dwellUs: Math.round((index + 1) * periodUs / arcs) - startUs,
+      phaseAnchorNs: originNs, codePeriodUs: periodUs, codeAnchorNs: originNs + BigInt(startUs * 1000) } as Visit,
+      arc: { index, of: arcs } as Arc };
+  });
+  const periods = Math.floor(Math.min(timing.maxPulseUs, RING_EXPOSURE_US) / periodUs);
+  if (!periods) return [];
+  return [{ visit: { ...base, id: nextId(), eye, cameras: [eye], dwellUs: periods * periodUs, phaseAnchorNs: originNs } as Visit,
+    arc: undefined }];
+}
 
 /** An exposure holding exactly one LED pulse's light: whatever the phase,
  *  the pulse parts it cuts at both ends add up to one pulse. */
@@ -111,7 +132,7 @@ export const onePulseUs = (hz: number) => Math.round(1e6 / hz);
  *  whole periods. */
 export function blockVisits(
   block: Block, index: number, settings: LiveSettings, center: Record<LiveEye, { x: number; y: number }>,
-  cameras: Record<LiveEye, { readoutUs: number; maxPulseUs: number }>, originNs: bigint, ring: boolean,
+  cameras: Record<LiveEye, RingTiming>, originNs: bigint, ring: boolean,
 ) {
   const periodUs = Math.round(1e6 / block.frequencyHz);
   const shape = { kind: "ring" as const, periodUs, ampRad: settings.amplitudeV, ratio: 0,
@@ -123,10 +144,10 @@ export function blockVisits(
     const settleUs = cameras[eye].readoutUs;
     const target = { volts: center[eye] };
     if (ring) {
-      const periods = ringPeriods(block.frequencyHz, cameras[eye].maxPulseUs);
-      if (!periods) continue;
-      visits.push({ id, eye, target, shape, settleUs, dwellUs: periods * periodUs, cameras: [eye], phaseAnchorNs: originNs });
-      roles.set(id++, { eye, kind: "ring", block: index });
+      for (const { visit, arc } of ringVisits(eye, { target, shape, settleUs }, periodUs, cameras[eye], originNs, () => id++)) {
+        visits.push(visit);
+        roles.set(visit.id!, arc ? { eye, kind: "ring", block: index, arc } : { eye, kind: "ring", block: index });
+      }
       continue;
     }
     visits.push({ id, eye, target, settleUs, dwellUs: onePulseUs(settings.hz), cameras: [eye] });
@@ -178,7 +199,12 @@ export function commandAt(segments: Segment[], t: number) {
 }
 
 export type ToneFit = { eye: LiveEye; axis: Axis; frequencyHz: number; h: Complex | null; ringPxV: number | null;
-  flashes: number; rmsPx: number | null };
+  flashes: number; rmsPx: number | null;
+  /** The ring trail was too short against the still dot to read: the fit uses the flashes alone. */
+  ringUnresolved?: boolean };
+/** A ring trail resolves when its along-trail variance above the still dot's
+ *  is at least this many times the still dot's own. */
+export const RING_RESOLVE_RATIO = 1;
 type ImageTone = Omit<ToneFit, "h"> & { image: { a: Pt; b: Pt } | null };
 
 const solve3 = (m: number[][], v: number[]) => {
@@ -245,15 +271,19 @@ export function measureTones(blocks: Block[], flashes: FlashObservation[], rings
         median(still.map(c => c.sxx * u.x * u.x + 2 * c.sxy * u.x * u.y + c.syy * u.y * u.y).sort((a, b) => a - b));
       // Along the trail a sinusoid's variance is half its squared amplitude,
       // over the still dot's; across it the moving dot is no wider.
-      const amplitudes = still.length ? spreads(false).map(c => {
+      const excess = still.length ? spreads(false).map(c => {
         const angle = Math.atan2(2 * c.sxy, c.sxx - c.syy) / 2;
         const u = { x: Math.cos(angle), y: Math.sin(angle) };
-        const along = c.sxx * u.x * u.x + 2 * c.sxy * u.x * u.y + c.syy * u.y * u.y;
-        return Math.sqrt(2 * Math.max(0, along - stillAlong(u)));
-      }).sort((a, b) => a - b) : [];
-      const ringPxV = amplitudes.length ? median(amplitudes) / settings.amplitudeV : null;
+        const along = c.sxx * u.x * u.x + 2 * c.sxy * u.x * u.y + c.syy * u.y * u.y, dot = stillAlong(u);
+        return { amplitude: Math.sqrt(2 * Math.max(0, along - dot)), resolved: along - dot >= RING_RESOLVE_RATIO * dot };
+      }).sort((a, b) => a.amplitude - b.amplitude) : [];
+      // A trail about the still dot's size reads its length as noise: such
+      // a tone keeps its flashes and drops its ring.
+      const middle = excess.length ? excess[excess.length >> 1] : null;
+      const resolved = !!middle?.resolved;
+      const ringPxV = resolved ? middle!.amplitude / settings.amplitudeV : null;
       tones.push({ eye, axis: block.axis, frequencyHz: block.frequencyHz, ringPxV, flashes: timed.length,
-        rmsPx: tone?.rms ?? null, image: tone && { a: tone.a, b: tone.b } });
+        rmsPx: tone?.rms ?? null, image: tone && { a: tone.a, b: tone.b }, ...(excess.length && !resolved ? { ringUnresolved: true } : {}) });
     }
   }
   return { tones: project(tones), issues };

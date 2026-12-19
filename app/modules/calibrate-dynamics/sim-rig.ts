@@ -28,6 +28,12 @@ export type SimOptions = {
   wideLeds?: number;
   /** Every n-th fovea preview misses the LED pulse. */
   flicker?: number;
+  /** The real mirror's swing over the nominal plant's at every rate (1: as modelled). */
+  swingGain?: Partial<Record<LiveEye, number>>;
+  /** LED pulse brightness over the default. */
+  brightness?: number;
+  /** The dot's spread on +x over that on −x (1: symmetric). */
+  psfSkew?: Partial<Record<LiveEye, number>>;
 };
 
 const MAX = 4095;
@@ -90,6 +96,8 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
   const width = options.width ?? 320, height = options.height ?? 240;
   const ledHz = settings.hz * (fault === "pattern" ? 0.85 : 1);
   let previews = 0;
+  const skew: Record<LiveEye, number> = { L: options.psfSkew?.L ?? 1, R: options.psfSkew?.R ?? 1 };
+  const swingGain: Record<LiveEye, number> = { L: options.swingGain?.L ?? 1, R: options.swingGain?.R ?? 1 };
   const periodUs = 1e6 / ledHz, onUs = periodUs * settings.dutyPct / 100;
   const ledPhaseUs = 137;
   const gainDb: Record<LiveEye, number> = { L: settings.gainDb, R: settings.gainDb };
@@ -127,10 +135,11 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     const p = pixels[eye];
     for (let y = Math.floor(at.y) - 4; y <= at.y + 4; y++) {
       if (y < 0 || y >= height) continue;
-      for (let x = Math.floor(at.x) - 4; x <= at.x + 4; x++) {
+      for (let x = Math.floor(at.x) - 4; x <= at.x + 4 * skew[eye]; x++) {
         if (x < 0 || x >= width) continue;
         const i = y * width + x;
-        p[i] = Math.min(MAX, p[i] + Math.round(counts * Math.exp(-((x - at.x) ** 2 + (y - at.y) ** 2) / 2.9)));
+        const sx = x >= at.x ? skew[eye] : 1;
+        p[i] = Math.min(MAX, p[i] + Math.round(counts * Math.exp(-(((x - at.x) / sx) ** 2 + (y - at.y) ** 2) / 2.9)));
       }
     }
   }
@@ -138,7 +147,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
   function expose(eye: LiveEye, riseUs: number, fallUs: number, mirrorAt: (t: number) => Pt, scale = 1) {
     clear(eye);
     if (ledOff) return;
-    const counts = BRIGHT * scale * amplify(eye);
+    const counts = BRIGHT * (options.brightness ?? 1) * scale * amplify(eye);
     const reflection = (v: Pt) => { const at = image(eye, v); return { x: at.x - width / 4, y: at.y }; };
     for (let k = Math.floor((riseUs - ledPhaseUs) / periodUs) - 1; ledPhaseUs + k * periodUs <= fallUs; k++) {
       const start = Math.max(riseUs, ledPhaseUs + k * periodUs - onUs / 2), end = Math.min(fallUs, ledPhaseUs + k * periodUs + onUs / 2);
@@ -175,7 +184,8 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     };
     const leadUs = ideal ? LAG_US : 0;
     const command = { x: cdiv(c.x, compensate("x")), y: cdiv(c.y, compensate("y")) };
-    const actual = { x: cmul(command.x, response(PLANT[eye].x, hz)), y: cmul(command.y, response(PLANT[eye].y, hz)) };
+    const real = { re: swingGain[eye], im: 0 };
+    const actual = { x: cmul(cmul(command.x, response(PLANT[eye].x, hz)), real), y: cmul(cmul(command.y, response(PLANT[eye].y, hz)), real) };
     // Like the core: a lane without records reports the nominal mirror's response to its command.
     const nominal = response({ ...NOMINAL_MIRROR, delayUs: 0, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, hz);
     const reported = model ? c : { x: cmul(command.x, nominal), y: cmul(command.y, nominal) };

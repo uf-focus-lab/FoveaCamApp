@@ -23,7 +23,10 @@ the end of Verify. Each fovea's restore writes back what it found at lease time 
 line, timing, exposure and gain with their auto modes, pixel format) and reads
 it back; a mismatch fails the run naming the camera and features. The state
 found at lease time is the camera's stored configuration, which the app applies
-when it opens a camera.
+when it opens a camera. Opening a camera clears its trigger (the crash
+backstop), so the registry remembers the FrameStart trigger source a camera
+was armed on when it opened and re-arms it on the last release: a camera
+found on Line3 is left on Line3 when the app lets it go.
 
 The rig sits behind one interface (`rig.ts`): the hardware rig
 (`hardware-rig.ts`) and a simulated rig (`sim-rig.ts`, **Simulated** in the
@@ -76,7 +79,10 @@ noise floor alone; with nothing above the floor the view reads no LED.
 Rejections name the detector's reason: no spot, dim, saturated, several
 spots or touching the edge. The view carries the evidence: every candidate
 for several spots, the faint region when dim, and the touched frame edge.
-Only a fovea spot that persists counts: a spot must reappear within 4 px
+Spots within a tenth of the shorter image side of a brighter one are its
+bloom or glare and merge into it, in the foveas and among the wide view's
+flicker candidates (one merged wide candidate is the LED). Only a fovea spot
+that persists counts: a spot must reappear within 4 px
 of a spot in the previous frame, so sensor noise, which moves, never reads
 as an LED. Only a rejection fails the step; a valid spot outside the ring is
 still converging. A rejection or situation becomes a verdict after it holds
@@ -85,7 +91,10 @@ When the cameras disagree on one cause, one situation names it on every
 tile: several LEDs when any camera sees more than one, and LED not flashing
 when the wide flicker search finds nothing while a fovea sees a steady
 spot. The wide tile reads the LED's position in its own pixels; its ✓ means
-one flashing LED was isolated, not that anything is aligned.
+one flashing LED was isolated, not that anything is aligned. The wide tile
+also outlines, dashed, the LED positions whose aim pose (at infinity) stays
+inside the aim limit: the convex hull of a 25 × 25 grid of wide pixels the
+steering maps accept.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
 **Gain**: saturated −6 dB, dim +6 dB, a spot peak under 20 % of full scale
@@ -135,12 +144,32 @@ repeat:
   narrow the reach to the symmetric span still seen. The end spots give the
   static dot length (4 σ along the sweep). Pattern runs on the identity
   calibration with no mirror record, so the probe and smear read the raw,
-  uncompensated drive;
+  uncompensated drive. A clock that does not lock flies up to two more
+  batches of clock flashes before it reads no pulse clock;
 - then one smear: an x sinusoid whose rising zero crossing is exposed for
-  ±0.86 rad of phase, pinned to that phase by a code boundary.
+  ±0.86 rad of phase, pinned to that phase by a code boundary, and right
+  after it, on the same sinusoid, a swing exposure of 4 whole periods. The
+  sweep rate is moved (by at most a few %) so those 4 periods hold a whole
+  number of LED periods coprime to 4: the swing then samples the sinusoid
+  at equally spaced phases, and its spread along the probe direction, less
+  the still dot's, is exactly half the image swing's square. The first swing
+  of each eye follows the probe's hold and may still ring, so it is not
+  used; a clipped swing lowers that eye's gain 6 dB and flies again (three
+  rounds, then the model path is used).
+
+**Brightness window.** From the probe spots' median peak at the Aim gain,
+Pattern states the LED duties this pulse brightness supports at the set
+PWM (duty tooltip): above the least, one pulse reaches 5 % of full scale at
+the camera's highest gain, so the clock can lock; below the most, the
+slowest ring's turning point, where the pulses within one dot σ of the apex
+pile up (half their peaks summed), stays under full scale at the least gain.
+A set duty above the window fails Pattern as **LED too bright for slow
+rings**; with no clock and a duty below it, **LED too dim for the pulse
+clock**. Both fail before Scan flies anything.
 
 The smear's swing may be centred off the aim, toward the middle of the
-range, just far enough for the whole swing to fit the aim limit, as long as
+range, just far enough for the whole swing to fit the aim limit less the
+planner's overshoot margin (0.02 V + 1 % of the swing), as long as
 the exposed window stays in frame (frame edge less two dot lengths along
 the probe direction). A bar under each strip draws x from −1.1 to +1.1
 times the limit: limit marks, the aim, the in-frame band, the swing, and the
@@ -155,14 +184,17 @@ the aim limit, or a peak rate above the lane's slew, make the dots
 unresolvable: the verdict names the travel or the speed and, for speed, a PWM
 that would part them. A planner refusal of the smear reads as speed.
 
-The smear exposure's mirror path, as the core reports it (on a lane without
-records, the nominal mirror's response to the command, magnitude and phase),
-maps each dot to the time the LED fired.
-The smear's period is the regression of those times on pulse index; it
-carries the modelled gain's error (about 1 %), so the frequency shown is the
-pulse clock's whenever it locks, the smear's otherwise. Both must sit within
-3 % of the setting. With a locked clock the smear's reading also gives the
-sweep gain actually reached (tooltip). The
+With a measured swing, each dot's place along the probe direction gives its
+phase on that swing, arcsin((p − centre)/amplitude), and so the time the LED
+fired, with no image scale or plant model involved. Without one, the smear
+exposure's mirror path as the core reports it (on a lane without records,
+the nominal mirror's response, whose gain can be off by about 1 %) maps
+each dot to its time. The smear's period is the regression of those times
+on pulse index. The frequency shown is the pulse clock's whenever it locks,
+the smear's otherwise. Both must sit within
+3 % of the setting. The sweep gain actually reached (tooltip) is the measured swing over the
+probe scale and commanded amplitude, else the smear's reading against a
+locked clock. The
 comb keeps the configured period with its phase fitted to the dots; a dot
 within a quarter pitch of a tick matches. Dot length is the extra second
 moment along the sweep over the static blur, √(12 Δσ²), and duty is that
@@ -172,7 +204,8 @@ duty then reads as a bound, ≤ N %. Dots and ticks within 0.1 period of a shutt
 edge are not counted. Failures are distinct: mirror did not move (the dots span less than a
 quarter of the intended travel), off comb (frequency), long dots (duty), not
 flashing (one region longer than three pitches), missing dots, clipped,
-saturated, unresolvable and no pulse clock.
+saturated, unresolvable, no pulse clock, LED too bright for slow rings
+and LED too dim for the pulse clock.
 
 The pulse clock is fitted from the lit and dark half-period flashes as in a
 scan block. Its frequency becomes the one the scan uses.
@@ -209,15 +242,22 @@ or 20 s pass:
   less 20 log₁₀ of 0.15 × the pulse count, then levelled over up to five
   rounds. A ring with any measurement window over 3 px at full scale is
   saturated and never measured: the gain drops 9 dB, and at the camera's
-  least gain the exposure halves (fewer whole periods). A ring whose peak
+  least gain the exposure halves (fewer whole periods). Once one period
+  still clips at the least gain, the period splits into 2, 4 or 8 arcs,
+  each exposure pinned by a code boundary to its own phase of the period;
+  the arcs' light-weighted pixel sums add up to one whole-period ring. The
+  arc length that left a ring unclipped carries to the next rate. A ring
+  whose peak
   stays under 30 % of the range above background raises the gain toward
   60 %, 6 dB a round, 12 dB when too dim to measure at all. The flashes'
   gain returns for the next block.
 
 A block short of its goal when time runs out rejects its cell with the most
 common frame rejection: clipped, saturated, too few flashes or too few rings.
-A cell whose rings still clip after levelling reads saturated. The cell
-picture comes from measured (unsaturated) rings only.
+A cell whose rings still clip after levelling reads saturated and shows its
+clipped exposures, full-scale pixels in red; a good cell's picture comes
+from measured (unsaturated) rings only. A tone whose trail is too short
+against the still dot (see Fit) reads "flashes" on its cell, not a failure.
 The next block still runs. Exposure records from the lease and camera frames
 meet in the shared `ExposureJoin`. Only `Ok` records with a matched frame
 count. Each flash carries its controller strobe edges and the commanded
@@ -238,8 +278,14 @@ median over its rings. Ring and rest spreads are taken inside a window around
 the aim and above that window's own background: the median of its border,
 lit where the brighter of 6 robust sigmas of the border or **Threshold** of
 the range above it is passed, each pixel weighted by its level above the
-background. Every measurement window counts its full-scale pixels; more
-than 3 rejects the frame as saturated.
+background. Every pixel within 3 px of a lit one counts with its level above
+the background, so a dot's tails weigh the same whether it stands alone or
+overlaps others (thresholding alone over-weights a trail's turning points,
+where dots pile up). Every measurement window counts its full-scale pixels;
+more than 3 rejects the frame as saturated. A ring whose along-trail
+variance above the still dot's is less than the still dot's own cannot be
+read (fast rates, trails of a few px): the tone keeps its flashes and drops
+its ring.
 
 Each axis is fit to the kernel's plant: the filter, a second-order resonance
 (ζ = 0.5/Q) and a pure delay ≥ 0. The search is a zooming log grid over
@@ -253,7 +299,11 @@ names the ratio).
 
 ### Verify
 
-The planner takes the candidate records for this lease only
+The planner takes the records Save could leave on the controller, for this
+lease only: per axis, the measured one when Save could write it (nothing
+stored, refines, or a conflict the operator may replace) and the stored one
+otherwise, so a study with no evidence on an axis verifies the stored
+record that stays
 (`MotionLease.setCalibration` with `mirror: { records: [L, R] }`; the
 identity eye models stay). An eye measured alone pairs its record with the
 other eye's stored record, else its own. The session drives a circle of the
@@ -263,15 +313,17 @@ planner accepts. Each rate takes two ring exposures, levelled as Scan's rings ar
 dot is two one-pulse exposures at the aim at the flashes' gain, taken once.
 The median ring covariance less the still dot's gives the radius
 √(σxx+σyy). With a record the plant inverse raises the command by
-1/|H(f)|: a rate whose raised command would pass the aim limit is refused
-before it flies, and any exposure whose commanded Bézier control points
+1/|H(f)|, and the planner's transfer into the drive overshoots that by up to
+a quarter of the compensated swing: a rate whose aim + compensated swing +
+margin (0.02 V + 25 % of the swing) would pass the aim limit is refused
+before it flies (**No room under the aim limit at f Hz** with the numbers), and any exposure whose commanded Bézier control points
 report a position past the limit fails the step.
 Every program the session runs (Pattern's smear, Scan, Verify) also reads
 the planner's reported command peak (`commandPeakVolts`, the largest
 |command| per axis of the lane's accepted program, from
 `MotionLease.commandPeaks`) while it flies; past the aim limit the step
-fails naming the eye and the peak. The header shows the step's peak
-against the limit while a step runs, amber above 90 %. The same rates then run with the controller's stored
+fails naming the eye and the peak. The header gauge shows the step's peak
+against the limit on steps that send programs, red only past the limit. The same rates then run with the controller's stored
 records, or without a mirror model when none are stored, for the dashed
 "before" rings. The identity calibration returns afterwards.
 
@@ -291,7 +343,8 @@ Each axis's measured f₀ interval is set against the stored record's f₀
 | Verdict | When | Save |
 | --- | --- | --- |
 | None | nothing stored | writes the fit |
-| Check | the interval holds the stored f₀ but is wider than twice the stored interval and half the stored value (a study that cannot bound f₀, e.g. Quick) | keeps the stored axis |
+| No evidence | the interval reaches the f₀ search edge (100 or 1500 Hz) or past 4× the highest tone the study measured on that axis (Quick's 80 Hz: past 320 Hz) | keeps the stored axis; never a conflict |
+| Check | the interval holds the stored f₀ but is wider than twice the stored interval and half the stored value | keeps the stored axis |
 | Consistent | the interval holds the stored f₀ and is no narrower than the stored one | keeps the stored axis |
 | Refines | the interval holds the stored f₀ and is narrower than the stored one | writes the measured axis |
 | Conflicts | the stored f₀ lies outside the interval | the operator chooses Keep or Replace per axis; Save stays locked until every conflict is answered |
@@ -299,7 +352,8 @@ Each axis's measured f₀ interval is set against the stored record's f₀
 A written axis is the measured one whole (f₀, Q, delay, gain), with the
 stored tilt limit; a kept axis stays as stored. Voltage and slew limits stay
 as stored. An eye where nothing changes is not written. Check, consistent and
-refines read ✓; a conflict reads red until answered. Provisional (an
+refines read ✓; no evidence reads a hatched bar with a neutral mark; a
+conflict reads red until answered. Provisional (an
 interval wider than 20 % of its value) only marks an axis with nothing
 stored.
 

@@ -22,8 +22,9 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
     const state = cell?.state ?? "pending";
     const title = `${frequencyHz} Hz ${axis.toUpperCase()} · ${cell?.flashes ?? 0}/${FLASHES_PER_BLOCK} flashes · ` +
       `${cell?.rings ?? 0}/${RINGS_PER_BLOCK} rings` + (cell?.reason ? " · " + reasons[cell.reason] : "") +
+      (cell?.ringUnresolved ? " · trail too short against the still dot: fit from flashes only" : "") +
       (state !== "rejected" ? "" : props.canRerun ? " · click to re-run" : " · re-run after the step finishes");
-    return { block, state, title, reason: cell?.reason ?? null,
+    return { block, state, title, reason: cell?.reason ?? null, flashesOnly: !!cell?.ringUnresolved,
       mat: state === "pending" ? null : stepFrame(props.session, "cell" + block + eye) };
   }) }))));
 </script>
@@ -43,7 +44,8 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
             <template #empty><span class="empty" /></template>
           </FrameView>
           <span v-if="c.reason" class="reason">{{ reasons[c.reason] }}</span>
-          <StateGlyph v-if="c.state === 'good' || c.state === 'running'" class="badge" :state="c.state === 'good' ? 'ok' : 'pending'" :size="11" />
+          <span v-else-if="c.flashesOnly" class="flashes-only">flashes</span>
+          <StateGlyph v-if="c.state !== 'pending'" class="badge" :state="c.state === 'good' ? 'ok' : c.state === 'running' ? 'pending' : 'fault'" :size="11" />
         </button>
       </template>
     </div>
@@ -65,8 +67,10 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 .cell.rejected { box-shadow: inset 0 0 0 2px var(--danger); }
 .cell:not(:disabled) { cursor: pointer; }
 .cell:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--danger), 0 0 0 2px var(--tint-4); }
-.thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none; }
+.thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none;
+  background: var(--bg-canvas) !important; outline: none !important; }
 .empty { position: absolute; inset: 0; }
+.flashes-only { position: absolute; inset: auto 0 0; padding: 1px 3px; color: var(--text-muted); font-size: 10px; text-align: center; }
 .reason { position: absolute; inset: auto 0 0; padding: 1px 3px; background: var(--danger-bg); color: var(--danger-text);
   font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

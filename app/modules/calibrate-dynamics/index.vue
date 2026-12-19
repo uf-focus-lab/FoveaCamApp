@@ -78,10 +78,27 @@ const settingsFields = [
 
 const REMEMBER_DELAY_MS = 300;
 const commandPeak = computed(() => telemetry.command ? Math.max(...eyes.value.map(eye => telemetry.command!.peakV[eye])) : null);
-const commandNear = computed(() => !!telemetry.command && commandPeak.value! > 0.9 * telemetry.command.limitV);
-const commandTitle = computed(() => telemetry.command
-  ? `Largest commanded |volts| this step · ${eyes.value.map(eye => `${eye} ${telemetry.command!.peakV[eye].toFixed(2)}`).join(" · ")} · aim limit ±${telemetry.command.limitV} V`
-  : "Largest commanded |volts| this step, from the planner");
+const commandLimit = computed(() => telemetry.command?.limitV ?? shown.value.aimLimitV ?? DEFAULT_LIVE_SETTINGS.aimLimitV ?? 20);
+/** Fraction of the gauge the peak fills; the limit tick sits at 80 %. */
+const commandFill = computed(() => commandPeak.value === null ? 0 : Math.min(1, 0.8 * commandPeak.value / commandLimit.value));
+/** Steps that fly programs; the others send nothing to the drive. */
+const SENDING: readonly StepId[] = ["pattern", "axes", "scan", "verify"];
+const commandShown = computed(() => running.value && !!telemetry.step && SENDING.includes(telemetry.step));
+const commandTitle = computed(() => "Drive command: the largest |volts| the planner sent this step, against the aim limit" + (telemetry.command
+  ? ` · ${eyes.value.map(eye => `${eye} ${telemetry.command!.peakV[eye].toFixed(2)} V`).join(" · ")} · limit ±${telemetry.command.limitV} V`
+    + (telemetry.command.over ? " · past the limit" : "")
+  : ""));
+const chips = computed(() => {
+  const v = shown.value;
+  return [
+    { text: eyeChoices.find(c => c.id === (v.eye ?? "both"))!.label, title: "Foveas measured" },
+    { text: (v.study ?? "response") === "quick" ? "Quick" : "Response", title: (v.study ?? "response") === "quick" ? "10, 40 and 80 Hz" : "10–160 Hz in nine steps" },
+    ...settingsFields.map(f => ({ text: (f.key === "aimLimitV" ? "≤" : "") + (v[f.key] ?? DEFAULT_LIVE_SETTINGS[f.key])!.toFixed(f.digits) + " " + f.unit,
+      title: f.caption + " · " + f.title })),
+    { text: v.autoGain !== false ? "auto gain" : "fixed gain", title: v.autoGain !== false ? "Aim sets the fovea gain" : "Gain as set" },
+    { text: v.autoAlign !== false ? "auto-align" : "by hand", title: v.autoAlign !== false ? "The wide camera finds the LED" : "The mirrors stay at neutral" },
+  ];
+});
 const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
 const shown = computed(() => running.value || !telemetry.settings ? (telemetry.settings ?? settings) : settings);
 const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
@@ -203,7 +220,11 @@ function exportDraft() {
     <main v-if="mode === 'live'" class="live">
       <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts"
         :sim="sim" @view="view" />
-      <section class="controls" aria-label="Live calibration settings">
+      <section class="controls" :class="{ collapsed: running }" aria-label="Live calibration settings">
+        <div v-if="running" class="chips" :title="LOCKED">
+          <span v-for="chip in chips" :key="chip.title" class="chip" :title="chip.title + ' · ' + LOCKED">{{ chip.text }}</span>
+        </div>
+        <template v-else>
         <div class="eyes" role="group" aria-label="Foveas to measure">
           <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
             :disabled="running || !!pending" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
@@ -227,9 +248,13 @@ function exportDraft() {
             @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
         </label>
         </div>
+        </template>
         <div class="actions">
-          <span class="command" :class="{ hidden: !running, near: commandNear }" :title="commandTitle">
-            cmd {{ commandPeak === null ? '—' : commandPeak.toFixed(2) }}/{{ telemetry.command?.limitV ?? shown.aimLimitV }} V</span>
+          <span class="command" :class="{ hidden: !commandShown, over: telemetry.command?.over }" :title="commandTitle" role="meter"
+            :aria-valuenow="commandPeak ?? 0" :aria-valuemax="commandLimit" aria-label="Drive command against the aim limit">
+            <span class="gauge"><span class="fill" :style="{ inlineSize: 100 * commandFill + '%' }" /><span class="limit" /></span>
+            <span class="value">{{ commandPeak === null ? '—' : commandPeak.toFixed(1) }}</span>
+          </span>
           <UiButton v-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
           <UiButton v-else class="primary" variant="primary" icon="chevron-right" :class="{ hidden: atVerify }" :pending="pending === 'advance'"
@@ -250,10 +275,11 @@ function exportDraft() {
         <AxesPicture v-else-if="viewing === 'axes'" :session="session" :picture="telemetry.axes" :eyes="eyes" />
         <div v-else-if="viewing === 'scan'" class="split">
           <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" @rerun="rerun" />
-          <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :result="null" />
+          <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :result="null" :cells="telemetry.cells" />
         </div>
         <div v-else-if="viewing === 'fit'" class="split">
-          <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :result="telemetry.result" fit />
+          <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :result="telemetry.result" fit
+            :cells="telemetry.cells" />
           <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" @rerun="rerun" />
         </div>
         <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" />
@@ -276,7 +302,7 @@ function exportDraft() {
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: 4px; inline-size: 3em; margin-left: auto; }
 .studies { margin-left: 10px; border-left: 1px solid var(--border-strong); padding-left: 14px; }
 .modes { font-size: 12px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--border-strong); }
-.live { min-height: 0; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
+.live { min-height: 0; overflow: auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
   color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
 .controls { display: grid; grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)) auto auto; gap: 10px; align-items: end; }
@@ -286,29 +312,38 @@ function exportDraft() {
 .field > * { color: var(--text-strong); }
 .eyes { gap: 3px; }
 .actions { justify-content: flex-end; }
-.command { min-width: 15ch; text-align: right; color: var(--text-muted); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
-.command.near { color: var(--warn); }
+.command { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font: 11px var(--font-mono);
+  font-variant-numeric: tabular-nums; }
+.gauge { position: relative; inline-size: 48px; block-size: 6px; border-radius: 2px; background: var(--tint-2); overflow: hidden; }
+.gauge .fill { position: absolute; inset: 0 auto 0 0; background: var(--text-muted); }
+.gauge .limit { position: absolute; inset: 0 auto 0 80%; inline-size: 1px; background: var(--text-bright); }
+.command .value { inline-size: 4ch; text-align: right; }
+.command.over { color: var(--danger-text); }
+.command.over .fill { background: var(--danger); }
+.controls.collapsed { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.chips { display: flex; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text-strong); }
+.chip { padding: 2px 7px; border: 1px solid var(--border); border-radius: 3px; background: var(--tint-1); }
 .hidden { visibility: hidden; }
 .message { display: flex; align-items: center; gap: 6px; min-height: 1.4em; color: var(--text-muted); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
 .primary { min-width: 7.5em; }
-.stage { flex: none; height: clamp(360px, 52vh, 640px); overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
+.stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px;
   overflow: auto; }
 .split > * { min-height: 0; }
-.records { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 8px;
+.records { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 6px;
   border-top: 1px solid var(--border-strong); }
 @media (max-width: 1500px) {
-  .controls { grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)); }
-  .controls .switches { grid-column: 1 / span 3; }
-  .controls .actions { grid-column: 4 / -1; }
+  .controls:not(.collapsed) { grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)); }
+  .controls:not(.collapsed) .switches { grid-column: 1 / span 3; }
+  .controls:not(.collapsed) .actions { grid-column: 4 / -1; }
 }
 @media (max-width: 1000px) {
-  .controls { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .controls .eyes, .controls .actions { grid-column: span 2; }
+  .controls:not(.collapsed) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .controls:not(.collapsed) .eyes, .controls:not(.collapsed) .actions { grid-column: span 2; }
   .split { grid-template-columns: 1fr; }
 }
 </style>

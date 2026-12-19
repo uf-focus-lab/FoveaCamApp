@@ -49,21 +49,47 @@ const situations: Record<AimSituation, string> = { "several-leds": "Several LEDs
 const situation = computed(() => props.picture?.situation ? situations[props.picture.situation] : null);
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
   ? searches[props.picture.search] : null));
-function poseTitle(room: AimRoom | null | undefined) {
+/** Aim failed on the wide view's verdict: the foveas have nothing to judge. */
+const wideFailed = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit" ||
+  !!props.picture?.views.C?.rejection);
+function poseTitle(room: AimRoom | null | undefined, gain: number | null) {
   const limit = `aim limit ±${props.picture?.limitV ?? "—"} V`;
-  if (!room) return "Commanded mirror pose · " + limit;
+  const gainText = gain === null ? "" : ` · gain ${gain.toFixed(0)} dB`;
+  if (!room) return "Commanded mirror pose · " + limit + gainText;
   const left = `${room.x.toFixed(1)} V left on x, ${room.y.toFixed(1)} V on y`;
-  return `Commanded mirror pose · ${limit} · ${left}` + (room.short ? ` · the ±${room.needV} V drive will not fit` : "");
+  return `Commanded mirror pose · ${limit} · ${left}` + (room.short ? ` · the ±${room.needV} V drive will not fit` : "") + gainText;
+}
+/** Whether a point lies inside a polygon (even-odd). */
+function inside(p: { x: number; y: number }, poly: readonly { x: number; y: number }[]) {
+  let hit = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) hit = !hit;
+  }
+  return hit;
+}
+/** The tile's own text: a situation only where its evidence is drawn. */
+function reasonOf(id: View, view: AimView | null, room: AimRoom | null | undefined) {
+  const evidence = props.picture?.situation === "several-leds" ? (view?.candidates.length ?? 0) > 1 : true;
+  if (situation.value && evidence) return situation.value;
+  if (id === "C" && searchFault.value && !situation.value) return searchFault.value;
+  if (view?.rejection && !(view.rejection === "multiple" && (view.candidates.length ?? 0) < 2)) return rejections[view.rejection];
+  return room?.short ? "Near the aim limit" : "";
 }
 const poseOf = (id: View) => id === "C" ? null : props.picture?.pose?.[id === "L" ? "left" : "right"] ?? null;
 const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.eyes].map((id: View) => {
   const view = props.picture?.views[id] ?? null;
   const center = view && { x: view.width / 2, y: view.height / 2 };
   const offset = view?.spot && center ? { x: view.spot.x - center.x, y: view.spot.y - center.y } : null;
-  const state = stateOf(view);
-  const searching = situation.value ?? (id === "C" && searchFault.value);
-  return { id, view, center, offset, state: searching ? "fault" as const : state, title: searching || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
-    toward: view && center ? towardCentre(view, center) : null, pose: poseOf(id), room: id === "C" ? null : props.picture?.room?.[id] ?? null, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
+  const room = id === "C" ? null : props.picture?.room?.[id] ?? null;
+  const reason = reasonOf(id, view, room);
+  const evidence = !!reason && reason !== "Near the aim limit";
+  const reach = id === "C" ? props.picture?.wideReach ?? null : null;
+  const state: Status = evidence ? "fault" : id !== "C" && wideFailed.value ? "idle" : situation.value ? "idle" : stateOf(view);
+  return { id, view, center, offset, state, reason, reach, reachPath: reach?.length ? "M" + reach.map(p => `${p.x} ${p.y}`).join("L") + "Z" : null,
+    spotOut: !!(reach?.length && view?.spot && !inside(view.spot, reach)),
+    title: (evidence ? reason : "") || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
+    toward: view && center && !wideFailed.value ? towardCentre(view, center) : null, pose: poseOf(id), room, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
     edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
     mat: stepFrame(props.session, "aim" + id) };
 }));
@@ -74,19 +100,21 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
     <figure v-for="v in views" :key="v.id" :class="v.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[v.id] }">{{ EYE_NAME[v.id] }}</strong>
-        <span v-if="v.id !== 'C'" :class="['pose', { short: v.room?.short }]" :title="poseTitle(v.room)">
-          {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
-        <span v-if="v.id !== 'C'" class="gain" title="Fovea gain">{{ v.gain?.toFixed(0) ?? '—' }} dB</span>
-        <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px">
-          x {{ v.view?.spot ? v.view.spot.x.toFixed(0) : '—' }} · y {{ v.view?.spot ? v.view.spot.y.toFixed(0) : '—' }}
-        </span>
-        <span v-else class="readout" title="LED offset from centre, px">
-          Δx {{ v.offset ? signed(v.offset.x, 1) : '—' }} · Δy {{ v.offset ? signed(v.offset.y, 1) : '—' }}
-        </span>
         <StateGlyph :state="v.state" :title="v.title" />
+        <span class="readouts">
+          <span v-if="v.id !== 'C'" :class="['pose', { short: v.room?.short }]" :title="poseTitle(v.room, v.gain)">
+            {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
+          <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px">
+            x {{ v.view?.spot ? v.view.spot.x.toFixed(0) : '—' }} · y {{ v.view?.spot ? v.view.spot.y.toFixed(0) : '—' }}
+          </span>
+          <span v-else class="readout" title="LED offset from centre, px">
+            Δ {{ v.offset ? signed(v.offset.x, 1) : '—' }}, {{ v.offset ? signed(v.offset.y, 1) : '—' }}
+          </span>
+        </span>
       </figcaption>
       <FrameView class="frame" :mat="v.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[v.id]">
         <g v-if="v.view && v.center" class="overlay" :transform="`scale(${v.view.scale})`">
+          <path v-if="v.reachPath" class="reach" :d="v.reachPath"><title>What the mirrors reach under the ±{{ picture?.limitV }} V aim limit</title></path>
           <circle v-if="v.view.tolerancePx !== null" class="ring" :cx="v.center.x" :cy="v.center.y" :r="v.view.tolerancePx" />
           <path class="centre" :d="`M${v.center.x - 6} ${v.center.y}h12M${v.center.x} ${v.center.y - 6}v12`" />
           <line v-if="v.edge" class="edge" :x1="v.edge[0]" :y1="v.edge[1]" :x2="v.edge[2]" :y2="v.edge[3]" />
@@ -95,39 +123,42 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
           <template v-if="v.view.spot">
             <line class="offset" :x1="v.center.x" :y1="v.center.y" :x2="v.view.spot.x" :y2="v.view.spot.y" />
             <path v-if="v.toward" class="toward" :d="v.toward" />
-            <circle :class="['spot', { saturated: v.view.rejection === 'saturated' }]" :cx="v.view.spot.x" :cy="v.view.spot.y"
+            <circle :class="['spot', { saturated: v.view.rejection === 'saturated', out: v.spotOut }]" :cx="v.view.spot.x" :cy="v.view.spot.y"
               :r="v.view.tolerancePx === null ? 10 : 5" />
           </template>
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
-      <p :class="['reason', { warn: !situation && !v.view?.rejection && v.room?.short }]">{{ situation
-        ?? (v.id === 'C' && searchFault ? searchFault
-        : v.view?.rejection ? rejections[v.view.rejection] : v.room?.short ? 'Near the aim limit' : '') }}</p>
+      <p :class="['reason', { warn: v.reason === 'Near the aim limit' }]">{{ v.reason }}</p>
     </figure>
   </section>
 </template>
 
 <style scoped>
-.aim { display: grid; gap: 12px; height: 100%; min-height: 0; }
+.aim { display: grid; gap: 24px; height: 100%; min-height: 0; }
+figure + figure { position: relative; }
+figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .n3 { grid-template-columns: minmax(0, .7fr) repeat(2, minmax(0, 1fr)); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 8px; }
-figcaption strong { margin-right: auto; }
-.pose, .gain, .readout { white-space: nowrap; }
+figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.readouts { display: flex; gap: 10px; justify-content: flex-end; margin-left: auto; min-width: 0; overflow: hidden; }
+.pose, .readout { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pose.short { color: var(--warn); }
 .reason.warn { color: var(--warn); }
-.pose { min-width: 17ch; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
-.gain { min-width: 6ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.pose { flex: 0 1 auto; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
-.readout { min-width: 22ch; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.readout { flex: 0 1 auto; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
+.frame > :deep(.centered) { top: 0; transform: translate(-50%, 0); }
+.reach { stroke: var(--text-muted); stroke-width: 1.5px; stroke-dasharray: 6 4; }
+.spot.out { stroke: var(--danger); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
 .ring { stroke: var(--warn); stroke-width: 2px; }
+.idle .ring { stroke: var(--text-muted); }
 .ok .ring { stroke: var(--ok); }
 .fault .ring { stroke: var(--danger); }
 .centre { stroke: var(--text-muted); stroke-width: 1px; }

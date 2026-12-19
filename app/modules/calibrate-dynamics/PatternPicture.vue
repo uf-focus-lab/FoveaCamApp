@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternVerdict, type PatternView, type Pt } from "./procedure";
+import { PATTERN_DUTY_TOLERANCE_PP, PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternVerdict, type PatternView, type Pt } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -13,7 +13,7 @@ const props = defineProps<{ session: DynamicsSession; picture: PatternPicture | 
 const verdicts: Record<PatternVerdict, string> = {
   ok: "", clipped: "Clipped", saturated: "Saturated", continuous: "Not flashing", "off-comb": "Off comb",
   "long-dots": "Long dots", missing: "Missing dots", clock: "No pulse clock", still: "Mirror did not move",
-  unresolvable: "Dots cannot be parted",
+  unresolvable: "Dots cannot be parted", "too-bright": "LED too bright for slow rings", "too-dim": "LED too dim for the pulse clock",
 };
 function reason(view: PatternView | null) {
   if (!view || view.verdict === "ok") return "";
@@ -50,8 +50,13 @@ function roomBar(view: PatternView | null) {
   const title = `Sweep on x · aim ${signed(room.aimV, 2)} V · ` +
     (room.spanV ? `swing ${signed(room.spanV[0], 2)}…${signed(room.spanV[1], 2)} V` : "no swing fits") +
     ` · needs ±${room.neededV.toFixed(2)} V · limit ±${room.limitV} V`;
+  const v2 = (v: number) => signed(v, 2);
   return { limit: [at(-room.limitV), at(room.limitV)], aim: at(clampV(room.aimV)), frame: band(room.frameV),
-    span: room.spanV && band(room.spanV), needed: band(room.neededSpanV), short, title };
+    span: room.spanV && band(room.spanV), needed: band(room.neededSpanV), short, title,
+    titles: { limit: `Aim limit ±${room.limitV} V`, aim: `Aim ${v2(room.aimV)} V`,
+      frame: `In frame: ${v2(room.frameV[0])}…${v2(room.frameV[1])} V`,
+      needed: `Swing the dots need: ${v2(room.neededSpanV[0])}…${v2(room.neededSpanV[1])} V` + (short ? " · does not fit" : ""),
+      span: room.spanV ? `Sweep: ${v2((room.spanV[0] + room.spanV[1]) / 2)} ± ${((room.spanV[1] - room.spanV[0]) / 2).toFixed(2)} V` : "" } };
 }
 function sweepTitle(view: PatternView | null) {
   const spread = view?.probeSpreadPct != null ? ` ± ${view.probeSpreadPct.toFixed(2)}%` : "";
@@ -59,7 +64,6 @@ function sweepTitle(view: PatternView | null) {
   const span = view?.sweep ? ` · commanded x ${signed(view.sweep.centerV - view.sweep.amplitudeV, 2)} to ${signed(view.sweep.centerV + view.sweep.amplitudeV, 2)} V` : "";
   return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + span + scale;
 }
-const clockState = computed(() => !props.picture ? "idle" as const : props.picture.clockHz ? "ok" as const : "fault" as const);
 function hzTitle(view: PatternView | null | undefined) {
   const gain = view?.sweepGain;
   return [`set ${props.hz} Hz`,
@@ -72,11 +76,27 @@ function hzTitle(view: PatternView | null | undefined) {
  *  outside tolerance (the dot pitch first), else the one reported. */
 function headline(view: PatternView | null | undefined) {
   const off = (hz: number | null | undefined) => hz != null && Math.abs(hz / props.hz - 1) > PATTERN_HZ_TOLERANCE;
-  if (view?.verdict === "off-comb" && off(view.smearHz)) return { hz: view.smearHz!, source: "pitch", failed: true };
+  if (view?.verdict === "off-comb" && off(view.smearHz)) return { hz: view.smearHz!, source: "pitch" as const, failed: true };
   const clocked = !!props.picture?.clockHz && view?.measuredHz === props.picture.clockHz;
-  return { hz: view?.measuredHz ?? null, source: clocked ? "clk" : "pitch", failed: view?.verdict === "off-comb" };
+  return { hz: view?.measuredHz ?? null, source: clocked ? "clock" as const : "pitch" as const, failed: view?.verdict === "off-comb" };
 }
 const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
+const SOURCE = { clock: { glyph: "◔", title: "From the pulse clock" }, pitch: { glyph: "⋯", title: "From the dot pitch" } };
+/** Duty as the operator checks it: a measured duty as measured; a bound
+ *  that already rules out long dots as the set duty, checked; a bound too
+ *  loose to decide alone, muted. */
+function duty(view: PatternView | null | undefined) {
+  const range = view?.dutyWindow ? ` · supported ${view.dutyWindow.min.toFixed(2)}–${view.dutyWindow.max.toFixed(2)}% at this brightness` : "";
+  if (view?.verdict === "too-bright" || view?.verdict === "too-dim")
+    return { text: props.dutyPct.toFixed(2) + "%", check: false, muted: false, failed: true, title: `Set ${props.dutyPct}%` + range };
+  if (!view || view.dutyPct === null) return { text: "—", check: false, muted: true, failed: false, title: "Dot length over pitch" + range };
+  if (!view.dutyAtMost) return { text: view.dutyPct.toFixed(2) + "%", check: false, muted: false, failed: view.verdict === "long-dots",
+    title: `Dot length over pitch · set ${props.dutyPct}% · passes within +${PATTERN_DUTY_TOLERANCE_PP} points` + range };
+  const decisive = view.dutyPct <= props.dutyPct + PATTERN_DUTY_TOLERANCE_PP;
+  const title = `Dots too short to measure against the still dot: duty ≤ ${view.dutyPct.toFixed(1)}% · set ${props.dutyPct}%` + range;
+  return decisive ? { text: props.dutyPct.toFixed(2) + "%", check: true, muted: false, failed: false, title: title + " · rules out long dots" }
+    : { text: "≤ " + view.dutyPct.toFixed(1) + "%", check: false, muted: true, failed: false, title };
+}
 </script>
 
 <template>
@@ -84,26 +104,29 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
     <figure v-for="s in strips" :key="s.eye" :class="[s.state, s.view?.verdict]">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
+        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : reason(s.view)) : undefined" />
         <span class="readouts">
-          <span :class="['hz', { failed: headline(s.view).failed }]" :title="hzTitle(s.view) + ` · pass within ±${100 * PATTERN_HZ_TOLERANCE}%`">
-            {{ headline(s.view).hz?.toFixed(1) ?? '—' }} Hz <small class="source">{{ headline(s.view).source }}</small>
-            <small>{{ hzError(headline(s.view).hz) === null ? '—' : signed(hzError(headline(s.view).hz)!, 1) }}% of {{ hz }}</small>
+          <span :class="['hz', { failed: headline(s.view).failed }]"
+            :title="`${headline(s.view).hz?.toFixed(2) ?? '—'} Hz against the set ${hz} Hz · pass within ±${100 * PATTERN_HZ_TOLERANCE}% · ` + hzTitle(s.view)">
+            <span class="source" :title="SOURCE[headline(s.view).source].title">{{ SOURCE[headline(s.view).source].glyph }}</span>
+            Δ {{ hzError(headline(s.view).hz) === null ? '—' : signed(hzError(headline(s.view).hz)!, 1) }}%
           </span>
-          <span class="duty" :title="s.view?.dutyAtMost ? `Dots too short to resolve against the still dot · set ${dutyPct}%`
-            : `Dot length over pitch · set ${dutyPct}%`">{{ s.view?.dutyAtMost ? '≤ ' : '' }}{{ s.view?.dutyPct?.toFixed(1) ?? '—' }}% duty</span>
+          <span :class="['duty', { muted: duty(s.view).muted, failed: duty(s.view).failed }]" :title="duty(s.view).title">
+            {{ duty(s.view).text }}<StateGlyph :class="{ hidden: !duty(s.view).check }" state="ok" :size="11" /></span>
           <span class="sweep" :title="sweepTitle(s.view)">
             {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + signed(s.view.sweep.centerV, 2) + ' ± ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
-          <span class="clock" :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
-            <StateGlyph :state="clockState" :size="12" />{{ picture?.clockHz?.toFixed(1) ?? '—' }} Hz clk
+          <span :class="['clock', { failed: !!picture && !picture.clockHz }]"
+            :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
+            ◔ {{ picture?.clockHz?.toFixed(1) ?? (picture ? 'none' : '—') }}
           </span>
         </span>
-        <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : reason(s.view)) : undefined" />
       </figcaption>
       <FrameView class="strip" :mat="s.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[s.eye]">
         <g v-if="s.view" class="overlay">
           <rect v-if="s.view.verdict === 'clipped'" class="clip-box" x="0" y="0" :width="s.view.box.width" :height="s.view.box.height" />
-          <rect v-for="(p, i) in s.view.ends ?? []" :key="'e' + i" class="end" :x="p.x - 3" :y="p.y - 3" width="6" height="6" />
+          <path v-for="(p, i) in s.view.ends ?? []" :key="'e' + i" class="end" :d="`M${p.x - 5} ${p.y}h10M${p.x} ${p.y - 5}v10`">
+            <title>Held probe spot</title></path>
           <g v-for="(p, i) in s.view.ticks" :key="'t' + i" :class="['tick', { miss: !p.hit }]">
             <path :d="s.tick(p, 1)" /><path :d="s.tick(p, -1)" />
           </g>
@@ -118,13 +141,12 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
         <title>{{ s.room?.title ?? 'Sweep on x' }}</title>
         <template v-if="s.room">
           <line class="axis" x1="0" y1="6" x2="200" y2="6" />
-          <rect class="frame-band" :x="s.room.frame.x" y="3" :width="s.room.frame.width" height="6" />
-          <rect :class="['needed', { short: s.room.short }]" :x="s.room.needed.x" y="2" :width="s.room.needed.width" height="8" />
-          <rect v-if="s.room.span" class="span" :x="s.room.span.x" y="4" :width="s.room.span.width" height="4"
-            :style="{ fill: EYE_COLOR[s.eye] }" />
-          <line class="limit" :x1="s.room.limit[0]" y1="0" :x2="s.room.limit[0]" y2="12" />
-          <line class="limit" :x1="s.room.limit[1]" y1="0" :x2="s.room.limit[1]" y2="12" />
-          <line class="aim" :x1="s.room.aim" y1="0" :x2="s.room.aim" y2="12" />
+          <rect class="frame-band" :x="s.room.frame.x" y="3" :width="s.room.frame.width" height="6"><title>{{ s.room.titles.frame }}</title></rect>
+          <rect :class="['needed', { short: s.room.short }]" :x="s.room.needed.x" y="2" :width="s.room.needed.width" height="8"><title>{{ s.room.titles.needed }}</title></rect>
+          <rect v-if="s.room.span" class="span" :x="s.room.span.x" y="4" :width="s.room.span.width" height="4"><title>{{ s.room.titles.span }}</title></rect>
+          <line class="limit" :x1="s.room.limit[0]" y1="0" :x2="s.room.limit[0]" y2="12"><title>{{ s.room.titles.limit }}</title></line>
+          <line class="limit" :x1="s.room.limit[1]" y1="0" :x2="s.room.limit[1]" y2="12"><title>{{ s.room.titles.limit }}</title></line>
+          <line class="aim" :x1="s.room.aim" y1="0" :x2="s.room.aim" y2="12"><title>{{ s.room.titles.aim }}</title></line>
         </template>
       </svg>
       <p class="reason">{{ reason(s.view) }}</p>
@@ -133,39 +155,42 @@ const hzError = (measured: number | null) => measured === null ? null : 100 * (m
 </template>
 
 <style scoped>
-.hz.failed { color: var(--danger-text); }
-.hz .source { color: var(--text-muted); }
+.hz.failed, .duty.failed, .clock.failed { color: var(--danger-text); }
+.hz .source { color: var(--text-muted); margin-right: 2px; }
+.duty.muted { color: var(--text-muted); }
+.duty { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
+.hidden { visibility: hidden; }
 .pattern { display: grid; gap: 12px; align-content: start; height: 100%; }
 figure { margin: 0; display: grid; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 8px; }
-.readouts { margin-left: auto; display: flex; gap: 14px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
-.readouts > span { text-align: right; }
-.hz { min-width: 27ch; }
-.duty { min-width: 11ch; }
+figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.readouts { margin-left: auto; display: flex; gap: 14px; min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.readouts > span { text-align: right; white-space: nowrap; }
+.hz { min-width: 10ch; }
+.duty { min-width: 9ch; }
 .count { min-width: 5ch; }
 .sweep { min-width: 22ch; color: var(--text-muted); }
-.clock { min-width: 15ch; display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--text-muted); }
+.clock { min-width: 8ch; color: var(--text-muted); }
 small { color: var(--text-muted); font-size: 11px; }
 .strip { height: clamp(90px, 16vh, 200px); margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
-.tick path { stroke: var(--accent-bright); stroke-width: 1.5px; }
+.tick path { stroke: var(--text-bright); stroke-width: 1.5px; }
 .tick.miss path { stroke: var(--danger); stroke-width: 2px; }
-.capsule { stroke: var(--ok); stroke-width: 7px; stroke-linecap: round; opacity: .55; }
+.capsule { stroke: var(--accent); stroke-width: 7px; stroke-linecap: round; opacity: .55; }
 .capsule.off, .capsule.bad { stroke: var(--danger); }
 .clipped-end { stroke: var(--danger); stroke-width: 2px; }
 .clip-box { stroke: var(--danger); stroke-width: 3px; }
-.fault.off-comb .tick path { stroke: var(--warn); }
-.end { stroke: var(--text-muted); stroke-width: 1px; }
+.fault.off-comb .tick path { stroke: var(--danger); stroke-dasharray: 2 2; }
+.end { stroke: var(--text-bright); stroke-width: 1px; }
 .reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
 .room { width: 100%; height: 12px; display: block; }
 .room * { vector-effect: non-scaling-stroke; }
 .room .axis { stroke: var(--border-strong); stroke-width: 1px; }
-.room .frame-band { fill: var(--text-muted); opacity: .18; }
+.room .frame-band { fill: none; stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 2 2; }
 .room .needed { fill: none; stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 3 2; }
 .room .needed.short { stroke: var(--danger); stroke-width: 1.5px; }
-.room .span { opacity: .75; }
-.room .limit { stroke: var(--danger); stroke-width: 2px; }
-.room .aim { stroke: var(--text-strong); stroke-width: 2px; }
+.room .span { fill: var(--text-strong); opacity: .6; }
+.room .limit { stroke: var(--text-bright); stroke-width: 2px; }
+.room .aim { stroke: var(--accent-bright); stroke-width: 2px; }
 </style>

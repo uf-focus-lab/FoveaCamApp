@@ -109,6 +109,8 @@ function input() {
   const next = parseDecimal(draft.value);
   if (next === undefined || validate(next)) return;
   const value = inDisplayUnit(clamp(round(inSourceUnit(next), props.digits), props.min, sourceMax.value));
+  // A draft finer than `digits` shows what the model took, so the field never shows a value it did not emit.
+  if (Number(format(value)) !== next) draft.value = format(value);
   if (value === props.modelValue) return;
   echo = value;
   emit('update:modelValue', value);

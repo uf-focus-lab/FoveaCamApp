@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { aimMirrors } from "@modules/calibrate-dynamics/aim";
 import { analyzeFrame } from "@modules/calibrate-dynamics/live-camera";
 import { BASELINE_SETTLE_US } from "@modules/calibrate-dynamics/plant";
-import { aimTolerancePx, fitProbe, gainStep, judgeSight, patternProbeVisits, persistentSpots, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
+import { aimTolerancePx, apexPulses, dutyWindow, fitProbe, lockSweepToPulses, mergeBloom, SWING_PERIODS, gainStep, judgeSight, patternProbeVisits, persistentSpots, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
   PATTERN_HALF_SPAN_RAD, smearCentre, smearRoom } from "@modules/calibrate-dynamics/procedure";
 import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
 import { NEUTRAL, type LiveEye, type LiveSettings } from "@modules/calibrate-dynamics/study";
@@ -168,3 +168,32 @@ describe("Spot persistence", () => {
     expect(persistentSpots([led], [])).toEqual([]);
   });
 });
+
+describe("LED brightness window", () => {
+  it("bounds the duty by the clock's detection at the highest gain and the slow ring's turning point at the least", () => {
+    const apex = apexPulses(1000, 10, 60, 3);
+    expect(apex).toBeGreaterThan(1);
+    expect(apex).toBeLessThan(100);
+    const window = dutyWindow({ dutyPct: 1, pulseLevel: 0.5, gainDb: 10, gainRange: { min: 0, max: 30 }, apex })!;
+    expect(window.min).toBeCloseTo(1 * 0.05 / (0.5 * 10), 6);
+    expect(window.max).toBeCloseTo(1 / (0.5 / Math.sqrt(10) * apex * 0.5), 6);
+  });
+});
+
+describe("Sweep locked to the pulses", () => {
+  it("fits a whole number of LED periods, coprime to the swing's periods, in its whole periods", () => {
+    const locked = lockSweepToPulses({ hz: 54.75, amplitudeV: 0.3, periodUs: 18265, exposureUs: 5000, dots: 5 }, 1003.2);
+    const pulses = SWING_PERIODS * locked.periodUs * 1003.2 / 1e6;
+    expect(Math.abs(pulses - Math.round(pulses))).toBeLessThan(0.01);
+    expect(Math.round(pulses) % 2).toBe(1);
+    expect(Math.abs(locked.hz / 54.75 - 1)).toBeLessThan(0.03);
+  });
+});
+
+describe("Bloom merge", () => {
+  it("keeps the brightest spot of a cluster and separate sources apart", () => {
+    const spots = [{ x: 10, y: 10, peak: 100 }, { x: 30, y: 12, peak: 900 }, { x: 200, y: 10, peak: 500 }];
+    expect(mergeBloom(spots, 40)).toEqual([{ x: 30, y: 12, peak: 900 }, { x: 200, y: 10, peak: 500 }]);
+  });
+});
+

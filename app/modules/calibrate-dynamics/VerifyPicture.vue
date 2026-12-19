@@ -44,6 +44,8 @@ const panels = computed(() => props.eyes.map(eye => {
   const state = !view ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
   return { eye, view, missing, placeholder, state, meter: meter(raw), mat: stepFrame(props.session, "verify" + eye) };
 }));
+const regressed = (view: VerifyView | null) => !!view && view.spreadPct !== null && view.beforeSpreadPct !== null &&
+  view.spreadPct > view.beforeSpreadPct;
 const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before: the controller's records" : "Before: uncompensated");
 </script>
 
@@ -52,29 +54,28 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
     <figure v-for="p in panels" :key="p.eye" :class="p.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
-        <span class="rates">
-          <span v-for="(hz, i) in rates" :key="hz" :class="{ missing: p.missing.includes(hz) }"
-            :style="{ color: rateColor(i, rates.length) }" :title="p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz'">
-            <svg width="16" height="8" aria-hidden="true"><line x1="1" y1="4" x2="15" y2="4" :style="style(hz)" /></svg>{{ hz }}
-          </span>
+        <StateGlyph :state="p.state" :title="p.view ? (p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
+        <span class="rates" title="Drive rates, Hz · light and thin to dark and thick">
+          <span v-for="hz in rates" :key="hz" :class="{ missing: p.missing.includes(hz) }"
+            :title="p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz'">{{ hz }}</span>
         </span>
-        <span class="readouts">
-          <span class="before" :title="beforeTitle + ' · ring radius spread'">{{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}%</span>
-          <span class="to" aria-hidden="true">→</span>
-          <strong class="after" :title="`Ring radius spread with the new records · pass ≤ ${VERIFY_SPREAD_PCT}%`">
-            {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}%</strong>
-          <svg class="meter" viewBox="0 0 100 12" preserveAspectRatio="none" role="img"
-            :aria-label="`Spread before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}%, after ${p.view?.spreadPct?.toFixed(1) ?? '—'}%, pass ≤ ${VERIFY_SPREAD_PCT}%`">
-            <title>{{ `Spread · before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}% (dashed) · after ${p.view?.spreadPct?.toFixed(1) ?? '—'}% (solid) · pass ≤ ${VERIFY_SPREAD_PCT}%` }}</title>
+        <span class="readouts" :class="{ hidden: !p.view }">
+          <svg class="meter" viewBox="0 0 160 14" role="img"
+            :aria-label="`Spread after ${p.view?.spreadPct?.toFixed(1) ?? '—'}%, before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}%, pass ≤ ${VERIFY_SPREAD_PCT}%`">
+            <title>{{ `Ring radius spread · after ${p.view?.spreadPct?.toFixed(1) ?? '—'}% (bar) · ${beforeTitle.toLowerCase()} ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}% (hollow tick) · pass ≤ ${VERIFY_SPREAD_PCT}%` }}</title>
             <template v-if="p.meter">
-              <rect class="track" x="0" y="0" :width="p.meter.pass" height="12" />
-              <rect v-if="p.meter.before !== null" class="m-before" x="0" y="1" :width="Math.max(1, p.meter.before)" height="4" />
-              <rect v-if="p.meter.after !== null" :class="['m-after', p.state]" x="0" y="7" :width="Math.max(1, p.meter.after)" height="4" />
-              <line class="pass" :x1="p.meter.pass" :x2="p.meter.pass" y1="0" y2="12" />
+              <rect class="track" x="0" y="3" width="160" height="8" />
+              <rect v-if="p.meter.after !== null" :class="['m-after', p.state]" x="0" y="3" :width="Math.max(1.5, 1.6 * p.meter.after)" height="8" />
+              <line class="pass" :x1="1.6 * p.meter.pass" :x2="1.6 * p.meter.pass" y1="0" y2="14" />
+              <path v-if="p.meter.before !== null" class="m-before"
+                :d="`M${1.6 * p.meter.before - 3} 0L${1.6 * p.meter.before + 3} 0L${1.6 * p.meter.before} 5Z`" />
             </template>
           </svg>
+          <strong :class="['after', p.state]" :title="`Ring radius spread with the new records · pass ≤ ${VERIFY_SPREAD_PCT}%`">
+            {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}% <small>/ {{ VERIFY_SPREAD_PCT }}</small></strong>
+          <small class="before" :title="beforeTitle + ' · ring radius spread'">{{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}%<span
+            :class="{ hidden: !regressed(p.view) }" title="Wider than before">↑</span></small>
         </span>
-        <StateGlyph :state="p.state" :title="p.view ? (p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
       </figcaption>
       <FrameView class="frame" :mat="p.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
         <g v-if="p.view" class="overlay">
@@ -86,7 +87,7 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
             :style="{ fill: style(r.hz).stroke }">{{ r.hz }}</text>
           <circle v-if="p.placeholder" class="placeholder" :cx="p.placeholder.x" :cy="p.placeholder.y" :r="p.placeholder.r" />
         </g>
-        <template #empty><span class="empty" /></template>
+        <template #empty><span class="empty"><StateGlyph state="idle" :size="16" /></span></template>
       </FrameView>
       <p class="reason">{{ p.view && p.view.verdict !== 'ok' ? verdicts[p.view.verdict] + (p.missing.length ? ' · ' + p.missing.join(', ') + ' Hz' : '') : '' }}</p>
     </figure>
@@ -94,27 +95,28 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
 </template>
 
 <style scoped>
-.verify { display: grid; gap: 12px; height: 100%; min-height: 0; }
+.verify { display: grid; gap: 24px; height: 100%; min-height: 0; }
+figure + figure { position: relative; }
+figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
+.hidden { visibility: hidden; }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 10px; }
-.rates { display: flex; gap: 8px; font-variant-numeric: tabular-nums; }
-.rates > span { display: inline-flex; align-items: center; gap: 3px; }
-.rates .missing { text-decoration: line-through; color: var(--danger-text) !important; }
-.readouts { margin-left: auto; display: flex; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; }
-.readouts > * { min-width: 6ch; text-align: right; }
-.readouts .before { color: var(--text-muted); border-bottom: 1px dashed currentColor; }
-.readouts .to { min-width: 0; color: var(--text-muted); }
-.meter { width: 90px; height: 12px; align-self: center; }
-.meter * { vector-effect: non-scaling-stroke; }
-.meter .track { fill: var(--ok); opacity: .12; }
-.meter .m-before { fill: none; stroke: var(--text-muted); stroke-dasharray: 3 2; stroke-width: 1px; }
+figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rates { display: flex; gap: 6px; min-width: 0; overflow: hidden; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.rates .missing { text-decoration: line-through; color: var(--danger-text); }
+.readouts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; font-variant-numeric: tabular-nums; }
+.readouts .after { min-width: 10ch; text-align: right; }
+.readouts .after.fault { color: var(--danger-text); }
+.readouts .before { min-width: 6ch; color: var(--text-muted); }
+.meter { width: 160px; height: 14px; overflow: visible; }
+.meter .track { fill: var(--tint-2); }
+.meter .m-before { fill: none; stroke: var(--text-bright); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }
 .meter .m-after.fault { fill: var(--danger); }
-.meter .pass { stroke: var(--text-strong); stroke-width: 1.5px; }
+.meter .pass { stroke: var(--text-bright); stroke-width: 1.5px; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
-.empty { position: absolute; inset: 0; }
+.empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
 .before { stroke-dasharray: 5 4; opacity: .7; }

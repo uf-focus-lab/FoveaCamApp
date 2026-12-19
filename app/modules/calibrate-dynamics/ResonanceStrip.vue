@@ -20,6 +20,7 @@ export type ResonanceRow = {
 };
 
 const props = defineProps<{ rows: readonly ResonanceRow[]; measuredEnd: number }>();
+const hatchId = "f0-hatch-" + Math.random().toString(36).slice(2, 8);
 
 // Twice the resonance in question: bars and stored marks stay comparable however wide an interval runs.
 const span = computed(() => {
@@ -37,6 +38,7 @@ function niceStep(raw: number) {
 }
 const VERDICT: Record<AxisVerdict, { state: Status; text: string }> = {
   none: { state: "idle", text: "Nothing stored · writes the fit" },
+  "no-evidence": { state: "idle", text: "No evidence: the study cannot bound f₀ · stored kept" },
   check: { state: "ok", text: "Checks the stored record · keeps it" },
   consistent: { state: "ok", text: "Consistent with the stored record · keeps it" },
   refines: { state: "ok", text: "Refines the stored record · writes the fit" },
@@ -60,17 +62,25 @@ const title = (r: ResonanceRow) => [
       <span class="name" :style="{ color: r.color }">{{ r.name }}</span>
       <svg class="track" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true">
         <line class="axis" x1="0" y1="6" x2="100" y2="6" />
-        <line class="measured" :x1="x(measuredEnd)" :x2="x(measuredEnd)" y1="0" y2="12"><title>Highest measured frequency</title></line>
+        <defs>
+          <pattern :id="hatchId" width="2" height="2" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="2" class="hatch" />
+          </pattern>
+        </defs>
+        <line class="measured" :x1="x(measuredEnd)" :x2="x(measuredEnd)" y1="0" y2="12"><title>Highest measured frequency {{ hz(measuredEnd) }} Hz</title></line>
         <template v-if="r.fit">
           <rect :class="['bar', r.verdict, { provisional: r.verdict === 'none' && r.provisional }]" :x="x(r.fit.lo)" y="3"
-            :width="Math.max(.4, x(r.fit.hi) - x(r.fit.lo))" height="6" :style="{ color: r.color }" />
-          <path v-if="beyond(r.fit.hi)" :class="['open', r.verdict]" d="M97 1L100 6L97 11" :style="{ color: r.color }" />
-          <line v-if="!beyond(r.fit.value)" class="value" :x1="x(r.fit.value)" :x2="x(r.fit.value)" y1="1" y2="11"
-            :style="{ color: r.color }" />
+            :width="Math.max(.4, x(r.fit.hi) - x(r.fit.lo))" height="6"
+            :style="{ color: r.color, ...(r.verdict === 'no-evidence' ? { fill: `url(#${hatchId})` } : {}) }"><title>Fitted interval {{ hz(r.fit.lo) }}–{{ hz(r.fit.hi) }} Hz</title></rect>
+          <path v-if="beyond(r.fit.hi)" :class="['open', r.verdict]" d="M97 1L100 6L97 11" :style="{ color: r.color }"><title>Interval runs past the scale</title></path>
+          <line v-if="!beyond(r.fit.value)" :class="['value', r.verdict]" :x1="x(r.fit.value)" :x2="x(r.fit.value)" y1="1" y2="11"
+            :style="{ color: r.color }"><title>Fitted f₀ {{ hz(r.fit.value) }} Hz</title></line>
         </template>
       </svg>
-      <span v-if="r.stored !== null" :class="['stored', r.verdict]" :style="{ left: `calc(var(--name) + (100% - var(--name) - var(--glyph)) * ${x(r.stored) / 100})` }" />
-      <StateGlyph :class="{ hidden: stateOf(r) === 'idle' }" :state="stateOf(r)" :size="12" />
+      <span v-if="r.stored !== null" :class="['stored', r.verdict]" :title="`Stored f₀ ${hz(r.stored)} Hz`"
+        :style="{ left: `calc(var(--name) + (100% - var(--name) - var(--glyph)) * ${x(r.stored) / 100})` }" />
+      <span v-if="r.verdict === 'no-evidence'" class="none-mark" :title="VERDICT['no-evidence'].text">–</span>
+      <StateGlyph v-else :class="{ hidden: stateOf(r) === 'idle' }" :state="stateOf(r)" :size="12" :title="r.verdict ? VERDICT[r.verdict].text : undefined" />
     </div>
     <div class="row ticks" aria-hidden="true">
       <span class="name" />
@@ -98,6 +108,10 @@ const title = (r: ResonanceRow) => [
 .stored.conflicts { border-color: var(--danger); }
 .bar.provisional { fill: var(--warn); stroke: var(--warn); stroke-dasharray: 3 2; opacity: .35; }
 .value { stroke: currentColor; stroke-width: 2px; }
+.bar.no-evidence { opacity: .3; stroke-dasharray: 2 2; }
+.value.no-evidence, .open.no-evidence { opacity: .35; }
+.hatch { stroke: currentColor; stroke-width: 1px; vector-effect: none; }
+.none-mark { text-align: center; color: var(--text-muted); }
 .stored { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; transform: rotate(45deg);
   border: 1.5px solid var(--text-bright); background: var(--bg-canvas); pointer-events: none; }
 .hidden { visibility: hidden; }

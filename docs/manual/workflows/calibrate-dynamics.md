@@ -44,6 +44,8 @@ frames. With **Auto-align** on, the wide view marks
 the LED it found, reads its position in wide-camera pixels, and the app
 steers both mirrors onto it. The wide view's check means one flashing LED
 was found; alignment is judged in the fovea views.
+A dashed outline on the wide view shows where an LED can sit for the
+mirrors to reach it under the aim limit.
 
 If the LED lies outside the aim limit, or no mirror pose inside it shows
 the LED, the mirrors return to neutral and the wide view says so. The wide
@@ -77,23 +79,32 @@ frequency you entered. Every dot under a tick is green; a tick with no dot turns
 as capsules as long as the LED pulse smeared them. The caption also shows
 the pulse clock fitted from separate short exposures.
 
-Readouts: measured frequency, its source (**clk** for the pulse clock,
-**pitch** for the dot pitch) and its error against the frequency you
-entered, duty, and dots matched against dots expected. The frequency is
-the pulse clock's once it locks; when the dots fall off the comb it is the
-dot pitch's, in red, so the failing number is the one shown. Hover it for
-both readings and the sweep gain the mirror reached; hover the sweep for
-the probe's pixels per volt and its ± spread. A duty
-shown as **≤ N%** means the dots are too short to measure against the still
-dot. It passes within 3% of the frequency and 10 percentage
-points of the duty with every dot present.
+Readouts: **Δ**, the frequency's error against the one you entered, with a
+small mark for its source (◔ the pulse clock, ⋯ the dot pitch); duty; dots
+matched against dots expected; and the pulse clock. The frequency is the
+pulse clock's once it locks; when the dots fall off the comb it is the dot
+pitch's, in red, so the failing number is the one shown. Hover it for both
+readings and the sweep gain the mirror reached; hover the sweep for the
+probe's pixels per volt and its ± spread. The dot pitch is timed on the
+swing the camera measured over whole sweep periods, not on a model of the
+mirror. The duty shows the value you entered with a check when the dots
+are too short to measure but short enough to rule out long dots, and
+**≤ N%** in grey when they cannot decide. Hover it for the duties this LED
+brightness supports. It passes within 3% of the frequency and 10
+percentage points of the duty with every dot present.
 
 - **Off comb**: the dots drift away from the ticks. The frequency is wrong.
 - **Long dots**: the duty is higher than entered.
 - **Not flashing**: one continuous streak. The LED is on steadily.
 - **Missing dots** (red ticks), **Clipped** (red strip outline), **Saturated**:
   lower the gain or duty, or re-aim.
-- **No pulse clock**: the clock glyph turns red.
+- **No pulse clock**: the clock reads **none** in red, after up to three
+  batches of clock flashes.
+- **LED too bright for slow rings**: at the least gain the slowest ring's
+  turning point would still clip. Lower the duty (or the LED current) into
+  the range the duty tooltip gives.
+- **LED too dim for the pulse clock**: even the highest gain cannot see one
+  pulse. Raise the duty into the range the duty tooltip gives.
 - **Mirror did not move**: the dot ends coincide. Check the drive.
 - **Dots cannot be parted**: the mirror cannot sweep fast or far enough for
   this LED. Lower the PWM to the frequency shown, or raise the aim limit.
@@ -124,8 +135,12 @@ fills point by point. Keep the rig and LED still.
 
 Each ring exposure picks its own gain so the trail stays below full scale,
 and the still dot is one short LED pulse, so the trails read as thin lines.
-A ring that still clips at the least gain is shortened; one that never
-stops clipping marks its cell **Saturated**.
+A ring that still clips at the least gain is shortened, then split into
+arcs of the period exposed one by one and added up; one that never stops
+clipping marks its cell **Saturated** and shows its clipped frame with the
+full-scale pixels in red. At fast rates a trail only a few pixels long
+cannot be told from the still dot: the cell reads **flashes** and the fit
+uses its flashes alone. That is not a failure.
 
 A red cell names its reason: **Clipped**, **Saturated**, **Too few
 flashes** or **Too few rings**. Click it to measure that cell again. If the
@@ -149,44 +164,55 @@ interval (**provisional**): repeat with **Frequency response** to narrow it.
 
 ## 6 Verify
 
-The app applies the new records to the planner for this run only and draws
+The app applies to the planner, for this run only, the records a save could
+leave on the controller (an axis this study has no evidence for keeps its
+stored record), and draws
 a circle at three rates, zoomed so the largest ring fills most of the view, light and thin to dark and thick, each labelled
 with its rate. The solid rings use the new records;
 the dashed rings use the records already on the controller, or none. With
-good records the solid rings lie on top of each other. The readout is the
-radius spread across the rates, before → after, with a meter of both against
-the 5% pass line. It
-passes at 5% or less. A rate with no ring shows as a red dotted circle.
+good records the solid rings lie on top of each other. The headline is a
+meter of the radius spread across the rates against the 5% line, read as
+**x.x% / 5**; the spread with the stored records is the hollow tick and the
+small number beside it. It passes at 5% or less. A rate with no ring shows
+as a red dotted circle. A rate whose compensated drive plus the planner's
+overshoot margin would pass the aim limit is not flown: the step says **No
+room under the aim limit** with the numbers.
 The rings fly at their own gain, as in Scan, so each one reads as a thin
 circle.
 
-While any step runs, the header shows **cmd**: the largest command the
-planner sent this step against the aim limit, amber near it. A step whose
-command passes the limit fails and names the eye.
+On steps that drive the mirrors (Pattern, Axes, Scan, Verify) the header
+shows a small gauge: the largest command the planner sent this step against
+the aim limit (hover for both eyes). It turns red only when a command passed
+the limit, and that step fails naming the eye.
 
 ## Save
 
 **Save records** unlocks when Verify passes and the run changes something.
-The warning button beside it saves after Fit without a passed Verify, after
-a confirmation. If the drivers are on, the write waits and the button shows
+When nothing would change it is replaced by **✓ Records stand**, and after a
+save by **✓ Saved hh:mm**. **Provisional…** beside it saves after Fit
+without a passed Verify, after a confirmation. If the drivers are on, the write waits and the button shows
 **Queued**. **Export** writes the observations and step results as JSON.
 
-**Mirror records** shows, per eye and axis, the controller's record, this
-run's fit and what a save writes, with a mark beside each axis:
+**Mirror records** shows one row per eye, controller f₀ against what a save
+leaves; expand it for the full table, Controller · Measured · Saved as, per
+axis, with a mark beside each axis:
 
 - **✓ check or consistent**: the stored f₀ lies inside the measured
   interval. The stored axis is kept.
 - **✓ refines**: a narrower interval that still holds the stored f₀. The
   measured axis is written.
+- **– no evidence** (hatched bar): the study cannot bound f₀ (its interval
+  reaches the search edge or lies far past the highest rate measured, as
+  in Quick). The stored axis is kept; it is never a conflict.
 - **Conflicts** (red): the stored f₀ lies outside the measured interval.
   Choose **Keep** (the stored axis stays) or **Replace** (the fit is
-  written, after a confirmation). Save waits until every conflict has an
-  answer.
+  written, after a confirmation) in the Keep | Replace switch. Save waits
+  until every conflict has an answer.
 - No mark: nothing is stored, so the fit is written.
 
-After a save the table reads the controller back: **Before**, **Measured**
-and **Controller**, with every changed value in bold and its old value in
-the tooltip.
+After a save the columns keep their names: Controller is the record before
+the save and Saved as is read back from the controller, marked ✓ where it
+was written and = where it is unchanged.
 
 **Stop** ends the run at any step. If restoring the rig fails, **Start**
 stays disabled with the reason; check the rig, then close and reopen Mirror

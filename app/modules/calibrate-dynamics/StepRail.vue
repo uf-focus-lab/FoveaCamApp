@@ -35,7 +35,7 @@ const title = (id: StepId, i: number) => {
 <template>
   <ol class="rail" :class="{ sim }" aria-label="Calibration steps">
     <li v-for="(id, i) in STEPS" :key="id">
-      <button type="button" :class="[steps[id], { viewing: viewing === id }]" :disabled="!viewable(id)" :title="title(id, i)"
+      <button type="button" :class="[steps[id], { viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
         :aria-current="step === id ? 'step' : undefined" :aria-pressed="viewing === id" @click="emit('view', id)">
         <span class="index">{{ i + 1 }}</span>
         <UiIcon v-if="steps[id] === 'locked'" class="lock" name="lock" :size="12" />
@@ -44,16 +44,16 @@ const title = (id: StepId, i: number) => {
         <span class="name">{{ names[id] }}</span>
       </button>
     </li>
-    <li class="sim-mark" :class="{ hidden: !sim }" title="Simulated rig · nothing is saved">
+    <li v-if="sim" class="sim-mark" title="Simulated rig · nothing is saved">
       <StateGlyph state="warning" :size="12" /><span>SIM</span>
     </li>
   </ol>
 </template>
 
 <style scoped>
-.rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)) auto; gap: 3px; margin: 0; padding: 2px; list-style: none;
+.rail { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; margin: 0; padding: 2px; list-style: none;
   border: 1px solid transparent; border-radius: 4px; }
-.rail.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
+.rail.sim { grid-template-columns: repeat(6, minmax(0, 1fr)) auto; border-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
 button { inline-size: 100%; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: 3px;
   background: var(--tint-1); color: var(--text-muted); font: 12px var(--font-mono); cursor: pointer;
   box-shadow: inset 0 -2px 0 transparent, inset 0 2px 0 transparent; }
@@ -66,6 +66,7 @@ button.viewing { background: var(--tint-2); }
 button.viewing .name { font-weight: 700; color: var(--text-bright); }
 button.viewing::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 2px; background: var(--text-bright); border-radius: 3px 3px 0 0; }
 button { position: relative; }
+button.current::after { content: ""; position: absolute; inset: auto 8px 5px; block-size: 1px; background: var(--accent-bright); }
 .index { color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .lock { color: var(--text-faint); }
 .dot { inline-size: 7px; block-size: 7px; margin: 0 2.5px; border-radius: 50%; background: var(--accent-bright); flex: none; }

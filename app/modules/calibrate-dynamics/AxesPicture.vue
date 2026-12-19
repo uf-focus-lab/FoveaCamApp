@@ -50,6 +50,8 @@ const panels = computed(() => props.eyes.map(eye => {
     <figure v-for="p in panels" :key="p.eye" :class="p.view ? (p.view.verdict === 'ok' ? 'ok' : 'fault') : 'idle'">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
+        <StateGlyph :state="p.view ? (p.view.verdict === 'ok' ? 'ok' : 'fault') : 'idle'"
+          :title="p.view ? (p.view.verdict === 'ok' ? 'Axes pass' : verdicts[p.view.verdict]) : undefined" />
         <span class="readouts">
           <span class="direction" :title="p.view?.expected === null ? 'Direction unchecked · no steering calibration' : 'Direction checked against the steering calibration'">
             <StateGlyph :state="!p.view ? 'idle' : p.view.expected === null ? 'idle' : p.view.verdict === 'direction' ? 'fault' : 'ok'" :size="12" />dir</span>
@@ -59,8 +61,6 @@ const panels = computed(() => props.eyes.map(eye => {
           <span class="fits" :class="{ hidden: p.view?.fitsAmplitudeV == null }" title="Largest drive amplitude that keeps the box in frame">
             ≤ {{ p.view?.fitsAmplitudeV?.toFixed(2) ?? '—' }} V</span>
         </span>
-        <StateGlyph :state="p.view ? (p.view.verdict === 'ok' ? 'ok' : 'fault') : 'idle'"
-          :title="p.view ? (p.view.verdict === 'ok' ? 'Axes pass' : verdicts[p.view.verdict]) : undefined" />
       </figcaption>
       <FrameView class="frame" :mat="p.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
         <g v-if="p.drawn" class="overlay">
@@ -85,13 +85,15 @@ const panels = computed(() => props.eyes.map(eye => {
 </template>
 
 <style scoped>
-.axes { display: grid; gap: 12px; height: 100%; min-height: 0; }
+.axes { display: grid; gap: 24px; height: 100%; min-height: 0; }
+figure + figure { position: relative; }
+figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
-figcaption { display: flex; align-items: center; gap: 8px; }
-.readouts { margin-left: auto; display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
-.readouts > span { text-align: right; }
+figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.readouts { margin-left: auto; display: flex; gap: 12px; min-width: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
+.readouts > span { text-align: right; white-space: nowrap; }
 .direction { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); }
 .px { min-width: 13ch; }
 .angle { min-width: 8ch; }
@@ -101,7 +103,7 @@ figcaption { display: flex; align-items: center; gap: 8px; }
 .empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
-.box { stroke: var(--ok); stroke-width: 2px; stroke-dasharray: 8 5; }
+.box { stroke: var(--text-bright); stroke-width: 1.5px; stroke-dasharray: 8 5; opacity: .8; }
 .outside { fill: var(--danger); fill-opacity: .18; stroke: var(--danger); stroke-width: 1.5px; }
 .fault .box { stroke: var(--danger); }
 .expected { stroke-width: 1px; stroke-dasharray: 2 3; opacity: .6; }

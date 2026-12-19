@@ -3,6 +3,7 @@
 import { computed } from "vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { DynamicsResult } from "./contract";
+import type { ScanCell } from "./procedure";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, response, unwrappedLag, type PlantAxis } from "./plant";
 import ResponsePlot from "./ResponsePlot.vue";
 import ResonanceStrip, { type ResonanceRow } from "./ResonanceStrip.vue";
@@ -15,7 +16,11 @@ const props = defineProps<{
   result: DynamicsResult | null;
   /** Draws the fitted curves and each axis's resonance interval against the stored value. */
   fit?: boolean;
+  /** Scan cells: a rejected cell's tones are not drawn. */
+  cells?: readonly ScanCell[];
 }>();
+const rejected = (t: ToneFit) => !!props.cells?.some(c => c.state === "rejected" && c.eye === t.eye && c.axis === t.axis &&
+  c.frequencyHz === t.frequencyHz);
 const filterHz = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
 const highestHz = computed(() => Math.max(10, ...props.tones.map(t => t.frequencyHz)));
 const end = computed(() => highestHz.value * 1.1);
@@ -32,7 +37,7 @@ function lagCurve(plant: PlantAxis) {
 }
 
 const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
-  const rows = props.tones.filter(t => t.eye === eye && t.axis === axis).sort((a, b) => a.frequencyHz - b.frequencyHz);
+  const rows = props.tones.filter(t => t.eye === eye && t.axis === axis && !rejected(t)).sort((a, b) => a.frequencyHz - b.frequencyHz);
   const fit = props.result?.channels.find(c => c.eye === eye && c.axis === axis);
   const scale = fit?.gainPxV ?? (rows.find(t => t.h) ? magnitude(rows.find(t => t.h)!.h!) : 1);
   const plant = fit && { resonanceHz: fit.resonanceHz.value, q: fit.q.value, delayUs: fit.delayUs.value, filterCornerHz: filterHz };
@@ -51,13 +56,14 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
     stored: stored === undefined ? null : typeof stored === "number" ? stored : stored.value,
     gain: { name, color,
       dots: rows.flatMap(t => [
-        ...(t.h ? [{ x: t.frequencyHz, y: magnitude(t.h) / scale, title: t.frequencyHz + " Hz · " + t.flashes + " flashes" }] : []),
-        ...(t.ringPxV !== null ? [{ x: t.frequencyHz, y: t.ringPxV / scale, title: t.frequencyHz + " Hz · ring" }] : []),
+        ...(t.h && magnitude(t.h) > 0 ? [{ x: t.frequencyHz, y: magnitude(t.h) / scale, title: t.frequencyHz + " Hz · " + t.flashes + " flashes" }] : []),
+        ...(t.ringPxV !== null && t.ringPxV > 0 ? [{ x: t.frequencyHz, y: t.ringPxV / scale, title: t.frequencyHz + " Hz · ring" }] : []),
       ]),
+      hollow: eye === "R",
       line: plant ? grid.value.map(f => ({ x: f, y: magnitude(response(plant, f)) })) : [] },
     phase: { name, color,
       dots: rows.flatMap((t, i) => lag[i] === null ? [] : [{ x: t.frequencyHz, y: lag[i]! * 180 / Math.PI }]),
-      line: lagLine.map((y, i) => ({ x: grid.value[i], y })) },
+      line: lagLine.map((y, i) => ({ x: grid.value[i], y })), hollow: eye === "R" },
   };
 })));
 const resonances = computed<ResonanceRow[]>(() => series.value.map(s => ({ name: s.name, color: s.color, stored: s.stored,
@@ -75,14 +81,15 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 <template>
   <section class="analysis" aria-label="Measured mirror response">
     <header><strong title="Gain relative to rest">|H|</strong></header>
-    <ResponsePlot title="Gain against drive frequency (Hz)" :end="end" :series="series.map(s => s.gain)" />
+    <ResponsePlot title="Gain against drive frequency (Hz)" :end="end" x-unit="Hz" :series="series.map(s => s.gain)" />
     <header><strong title="Phase lag (°)">∠</strong></header>
-    <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" :series="series.map(s => s.phase)" />
+    <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" x-unit="Hz" y-unit="°" :y-steps="[15, 30, 45, 90, 180, 360]"
+      :series="series.map(s => s.phase)" />
     <template v-if="fit">
-      <header><strong title="Resonance interval per axis · ◇ stored · dashed line: highest measured frequency · › runs past the scale">f₀</strong></header>
+      <header><strong title="Resonance per axis · bar: fitted interval · thick tick: fitted f₀ · ◇ stored · dashed line: highest measured frequency · › interval runs past the scale · hatched: no evidence">f₀</strong></header>
       <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
     </template>
-    <table>
+    <table v-if="fit">
       <thead><tr><th /><th title="Resonance (Hz)">f₀</th><th title="Quality factor">Q</th><th title="Delay (µs)">τ</th><th /></tr></thead>
       <tbody>
         <tr v-for="s in series" :key="s.name" :class="s.attention">
