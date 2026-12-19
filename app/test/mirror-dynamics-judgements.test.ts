@@ -32,14 +32,6 @@ describe("Aim", () => {
     expect(judgeSight(sight([spot(0, 50, "edge")]), 4095, size, 5)).toMatchObject({ rejection: "edge", edge: "left" });
     expect(judgeSight(sight([spot(120, 99, "edge")]), 4095, size, 5).edge).toBe("bottom");
   });
-  it("counts spots clipped by the frame edge as LEDs only when nothing else is lit", () => {
-    const row = [spot(20, 0, "edge"), spot(60, 0, "edge"), spot(140, 0, "edge")];
-    expect(judgeSight(sight([...row, spot(100, 50)]), 4095, size, 5)).toMatchObject({ rejection: null, spot: { x: 100, y: 50 } });
-    expect(judgeSight(sight(row), 4095, size, 5)).toMatchObject({ rejection: "none", spot: null, candidates: [] });
-    const two = judgeSight(sight([...row, spot(100, 50), spot(40, 60)]), 4095, size, 5);
-    expect(two).toMatchObject({ rejection: "multiple" });
-    expect(two.candidates).toEqual([{ x: 100, y: 50 }, { x: 40, y: 60 }]);
-  });
 });
 
 describe("Pattern", () => {

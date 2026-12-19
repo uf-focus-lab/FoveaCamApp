@@ -129,18 +129,15 @@ export function judgeSight({ spots, faint }: Sight, full: number,
                            size: { width: number; height: number; scale: number }, tolerancePx: number,
                            previous?: AimView): AimView {
   const { width, height } = size;
-  // Spots clipped by the frame edge only compete when nothing else is lit.
-  const whole = spots.filter(s => s.rejection !== "edge");
-  const competing = whole.length ? whole : spots;
-  const one = competing.length === 1 ? competing[0] : null;
-  const rejection: AimRejection | null = whole.length > 1 ? "multiple" : competing.length > 1 ? "none" : !one
+  const one = spots.length === 1 ? spots[0] : null;
+  const rejection: AimRejection | null = spots.length > 1 ? "multiple" : !one
     ? faint ? "dim" : "none"
     : one.rejection === "edge" ? "edge" : one.rejection === "saturated" ? "saturated" : null;
   const spot = one && { x: one.x, y: one.y };
   const inside = !rejection && !!spot && Math.hypot(spot.x - width / 2, spot.y - height / 2) <= tolerancePx;
   return {
     ...size, tolerancePx, spot, rejection, inside,
-    candidates: rejection === "multiple" ? whole.map(({ x, y }) => ({ x, y })) : [],
+    candidates: rejection === "multiple" ? spots.map(({ x, y }) => ({ x, y })) : [],
     faint: rejection === "dim" ? faint : null,
     level: one ? one.peak / full : null,
     edge: rejection === "edge" && spot ? nearestEdge(spot, width, height) : null,
