@@ -134,6 +134,11 @@ struct Rows {
     const V into = elapsed - duration, f = into * (1 / gap);
     const Turn &turn = turnAfter(row);
     const double entry = motion(next).speed;
+    if (turn.commanded) {
+      px = transfer(end(row), start(next), m.speed, entry, gap, f);
+      py = transfer(y(row), y(next), 0, 0, gap, f);
+      return;
+    }
     if (turn.smooth) {
       const double t = turn.ramp_us, tc = turn.coast_us;
       px = smoothArc(end(row), m.speed, start(next), entry, t, tc, turn.smooth, into);
@@ -167,9 +172,9 @@ struct Rows {
     return (row + 1.0) * stride() + (row + 1u == r.rows ? r.flyback_us : 0);
   }
 
-  double rowStart(double t) const {
+  double rowStart(double t, double room) const {
     const unsigned row = rowAt(t);
-    return t - double(row) * stride() < r.row_us ? t : nextRowStart(row);
+    return t - double(row) * stride() + room < r.row_us ? t : nextRowStart(row);
   }
 
   const Turn &turnAfter(unsigned row) const {
@@ -202,7 +207,13 @@ struct Rows {
       }
       const uint32_t gap = gapAfter(row), brake = brakeRamp(gap);
       const Turn &turn = turnAfter(row);
-      if (turn.active()) {
+      if (turn.commanded) {
+        const double from = row * s + r.row_us;
+        const double length = 2.0 * turn.ramp_us + turn.coast_us;
+        for (int i = 0; i < turn.shaper.taps; i++)
+          for (double k : {0.0, double(turn.ramp_us), length - turn.ramp_us, length})
+            out.push_back(uint32_t(std::lround(from + turn.shaper.at_us[i] + k)));
+      } else if (turn.active()) {
         const uint32_t from = row * s + r.row_us;
         if (!turn.parabola) {
           out.push_back(from + turn.ramp_us);
@@ -472,8 +483,8 @@ Series2 Shape::series(double t) const {
   }
 }
 
-double Shape::rowStart(double t) const {
-  return kind == Kind::Raster ? Rows{raster}.rowStart(t) : t;
+double Shape::rowStart(double t, double room_us) const {
+  return kind == Kind::Raster ? Rows{raster}.rowStart(t, room_us) : t;
 }
 
 bool Shape::blank(double t) const {

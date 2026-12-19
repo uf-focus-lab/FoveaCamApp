@@ -650,6 +650,8 @@ static LaneConfig rigConfig(const Rig &r) {
     m.resonance_hz = float(REC_HZ);
     m.q = float(REC_Q);
     m.delay_us = float(REC_DELAY_US);
+    // As a record gives it: tilt per drive unit.
+    m.gain = float(1.0 / 1100 / D_PER_VOLT);
     (r.record ? c.plant[a] : c.nominal[a]) =
         r.record ? m : Mirror::nominal(float(r.corner_hz / Mirror::CORNER_PER_SETTING));
     if (r.record)
@@ -677,6 +679,10 @@ struct SawRun {
   // Worst deviation from the line inside the declared sweep, d, and when
   // after its start the mirror holds the tolerance for good, µs.
   double worst = 0, late = 0;
+  // Worst deviation inside the sweep declared across the spread, d.
+  double worstSpread = 0;
+  // Speed along the row, d/µs.
+  double rate = 0;
 };
 
 // A sawtooth along x: one raster row of 70 % of the period, flyback 30 %,
@@ -695,6 +701,7 @@ static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const P
   out.fault = lane.fastest(ref, P);
   if (out.fault != Fault::None)
     return out;
+  out.rate = 2 * amp_v * D_PER_VOLT / ref.shape.raster.row_us;
   const std::vector<Shape::Sweep> spread = lane.sweeps(ref, lead);
   out.spread = {double(spread[0].start_us), double(spread[0].length_us)};
   LaneConfig alone = c;
@@ -750,19 +757,26 @@ static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const P
     }
   }
   out.truth = {bestFrom, bestTo - bestFrom};
-  double start = out.declared.start;
-  while (start > mid)
-    start -= P;
-  if (start + out.declared.length < mid)
-    start += P;
-  double settled = start;
-  for (double phi = start; phi < start + out.declared.length; phi += 1) {
-    const double d = dev(phi);
-    out.worst = std::max(out.worst, d);
-    if (d > hold_d)
-      settled = phi + 1;
-  }
-  out.late = settled - start;
+  // Worst deviation inside a declared span, and when the mirror holds
+  // `hold_d` for good after its start.
+  const auto inside = [&](const Span &span, double &worst, double &late) {
+    double start = span.start;
+    while (start > mid)
+      start -= P;
+    if (start + span.length < mid)
+      start += P;
+    double settled = start;
+    for (double phi = start; phi < start + span.length; phi += 1) {
+      const double d = dev(phi);
+      worst = std::max(worst, d);
+      if (d > hold_d)
+        settled = phi + 1;
+    }
+    late = settled - start;
+  };
+  inside(out.declared, out.worst, out.late);
+  double unused = 0;
+  inside(out.spread, out.worstSpread, unused);
   return out;
 }
 
@@ -805,6 +819,83 @@ static void sawWindows() {
       }
 }
 
+// A fastest sawtooth along y near the top of the range, followed from rest
+// at every phase of its period: the landing never lands so close to a turn
+// that the two cannot be fitted together, so a scan accepted at one phase
+// draws at any other.
+static void scanLandings() {
+  const Rig *rigs[] = {&RIGS[0], &RIGS[2]};
+  for (const Rig *rig : rigs)
+    for (const double amp : {1.0, 3.0}) {
+      const LaneConfig c = rigConfig(*rig);
+      Lane lane(c);
+      const Target centre = Target::volts({-3.27, 14.14});
+      const uint32_t P = 25'000;
+      Shape s = Shape::rasterScan(1, uint32_t(0.7 * P), 0, uint32_t(0.3 * P), amp, 0);
+      s.raster.axis_rad = PI / 2;
+      Reference ref{centre, s, T0 + 40'000};
+      const Vec2 at = lane.reference({centre}, double(T0));
+      lane.reset({int16_t(std::lround(at.x)), int16_t(std::lround(at.y))}, T0, 0);
+      EXPECT(lane.fastest(ref, P) == Fault::None);
+      int refused = 0, tried = 0;
+      for (uint32_t off = 0; off < P + 40'000; off += rig->record ? 499 : 97, tried++) {
+        Lane run = lane;
+        Fault f = run.follow(ref, T0 + off);
+        if (f == Fault::None)
+          f = run.extend(run.landing(double(T0 + off)) + P + 8000);
+        refused += f != Fault::None;
+      }
+      printf("  sawtooth along y at 14 V, %s, %g V 40 Hz: followed from rest at %d phases, %d refused\n",
+             rig->name, amp, tried, refused);
+      EXPECT(refused == 0);
+    }
+}
+
+static Physical varied(const Rig &rig, double hz, double q, double delay);
+
+// Commanded flybacks on the rig's lifted record: the sweep declared across
+// the record's spread is long enough, and the mirror holds the line inside it
+// at every corner of that spread and, but for the row speed times the
+// difference, at a delay 20 µs off the record's.
+static void robustFlybacks() {
+  printf("  sawtooth, record lifted: declared share of P across the spread / worst deviation d in it\n"
+         "  when the plant sits at a corner of the record\n");
+  struct Case {
+    double amp, hz, least;
+  };
+  const Case cases[] = {{1, 40, 0.80}, {1, 80, 0.60}, {3, 40, 0.70}, {3, 80, 0.36}};
+  struct Corner {
+    const char *name;
+    double hz, q, delay;
+  };
+  const Corner corners[] = {{"exact", 1, 1, 0},         {"f-2% Q-25%", 0.98, 0.75, 0}, {"f-2% Q+25%", 0.98, 1.25, 0},
+                            {"f+2% Q-25%", 1.02, 0.75, 0}, {"f+2% Q+25%", 1.02, 1.25, 0}, {"t-20us", 1, 1, -20},
+                            {"t+20us", 1, 1, 20}};
+  printf("    V   Hz |");
+  for (const Corner &k : corners)
+    printf(" %12s", k.name);
+  printf("\n");
+  const Rig &rig = RIGS[2];
+  for (const Case &k : cases) {
+    printf("    %g  %3g |", k.amp, k.hz);
+    for (const Corner &corner : corners) {
+      const SawRun s = saw(rig, rigConfig(rig), k.amp, k.hz, varied(rig, corner.hz, corner.q, corner.delay), 2.0);
+      const double P = 1e6 / k.hz;
+      if (s.fault != Fault::None) {
+        printf("      refused");
+        EXPECT(false);
+        continue;
+      }
+      printf("  %5.3f/%5.2f", s.spread.length / P, s.worstSpread);
+      EXPECT(s.spread.length >= k.least * P);
+      // A delay off the record's moves the mirror along the row by its
+      // speed times the difference, outside what the record declares.
+      EXPECT(s.worstSpread <= 2.0 + s.rate * std::fabs(corner.delay));
+    }
+    printf("\n");
+  }
+}
+
 // Residual ringing of a planned sawtooth when the plant differs from the
 // record: worst deviation in the sweep declared for the record (px) and how
 // far into it the mirror first holds 0.5 px for good (µs; the sweep's
@@ -827,10 +918,9 @@ static void sensitivity() {
   for (const Rig &rig : RIGS) {
     if (!rig.record)
       continue;
-    // The declared sweep without spread, so the table shows the plant alone.
-    LaneConfig c = rigConfig(rig);
-    for (Mirror::Spread &w : c.spread)
-      w = {};
+    // Planned and declared with the record's spread, as the rig's records
+    // carry it.
+    const LaneConfig c = rigConfig(rig);
     for (const Change &ch : changes) {
       printf("    %-18s %-13s |", rig.name, ch.name);
       for (const double hz : {40.0, 80.0}) {
@@ -1013,10 +1103,7 @@ static Reference requireRef(bool ring, double amp_v, double hz, uint64_t anchor)
 }
 
 static Steady steady(const Rig &rig, bool ring, double amp_v, double hz, const std::vector<Physical> &plants) {
-  LaneConfig c = rigConfig(rig);
-  for (Mirror::Spread &w : c.spread)
-    w = {};
-  Lane lane(c);
+  Lane lane(rigConfig(rig));
   const uint64_t anchor = T0 + 400'000;
   Reference ref = requireRef(ring, amp_v, hz, anchor);
   Steady out;
@@ -1293,15 +1380,23 @@ static void flybackSpeed() {
 // The fastest sawtooth each lane fits against the time-optimal flyback the
 // same envelope allows a rigid drive: bang-bang acceleration with the slew
 // cap, plus half a damped period to cancel the ringing it starts.
+// Rigid time-optimal flyback under the lane's slew/accel: displacement -A
+// from +v back to +v, decelerating, coasting at -vmax if needed, accelerating.
+static double rigidFlyback(const LaneConfig &c, double A, double v) {
+  const double a = c.turn_margin * c.limits.accel(), vmax = c.turn_margin * c.limits.slew();
+  if (std::sqrt(v * v + a * A) <= vmax)
+    return 2 * (v + std::sqrt(v * v + a * A)) / a;
+  const double ramp = (v + vmax) / a, moved = 2 * (v * v - vmax * vmax) / (2 * a);
+  return 2 * ramp + (A + moved) / vmax;
+}
+
 static void turnCost() {
   printf("  sawtooth, 70 %% row: fastest rate the lane fits, its flyback, and the rigid time-optimal\n"
-         "  flyback under the same slew/accel (+ half a damped period on a record lane)\n");
-  printf("    plant              V  | rate Hz  flyback us  row us | rigid us  +ZV us | blend / optimal\n");
+         "  flyback under the same slew/accel\n");
+  printf("    plant              V  | rate Hz  flyback us  row us | rigid us | flyback / rigid\n");
   for (const Rig &rig : RIGS)
     for (const double amp : {1.0, 3.0}) {
-      LaneConfig c = rigConfig(rig);
-      for (Mirror::Spread &w : c.spread)
-        w = {};
+      const LaneConfig c = rigConfig(rig);
       const auto fits = [&](double hz, Reference &out) {
         Lane lane(c);
         out = requireRef(false, amp, hz, T0);
@@ -1317,18 +1412,34 @@ static void turnCost() {
       }
       fits(lo, ref);
       const Raster &r = ref.shape.raster;
-      const double A = 2 * amp * D_PER_VOLT, v = A / r.row_us;
-      const double a = c.turn_margin * c.limits.accel(), vmax = c.turn_margin * c.limits.slew();
-      // Displacement -A from +v back to +v: decelerate, coast at -vmax if
-      // needed, accelerate.
-      double T = 2 * (v + std::sqrt(v * v + a * A)) / a;
-      if (std::sqrt(v * v + a * A) > vmax) {
-        const double ramp = (v + vmax) / a, moved = 2 * (v * v - vmax * vmax) / (2 * a);
-        T = 2 * ramp + (A + moved) / vmax;
+      const double T = rigidFlyback(c, 2 * amp * D_PER_VOLT, 2 * amp * D_PER_VOLT / r.row_us);
+      const uint32_t back = r.back.duration() - r.blank_us;
+      printf("    %-18s %g  | %7.1f  %9u  %7u | %8.0f | %.2f\n", rig.name, amp, lo, back, r.row_us, T,
+             back / T);
+    }
+  printf("  commanded flyback, record lifted: its base arc against the rigid time-optimal flyback,\n"
+         "  the input shaper, and the nominal mirror's settling past the shaper\n");
+  printf("    V   Hz | flyback us | arc us  rigid us  arc/rigid | shaper us  settling us\n");
+  const Rig &lifted = RIGS[2];
+  for (const double amp : {1.0, 3.0})
+    for (const double hz : {40.0, 80.0}) {
+      const LaneConfig c = rigConfig(lifted);
+      Reference ref = requireRef(false, amp, hz, T0);
+      if (Lane(c).fastest(ref, ref.shape.period()) != Fault::None) {
+        printf("    %g  %3g | refused\n", amp, hz);
+        continue;
       }
-      const double zv = rig.record ? 0.5 / REC_HZ * 1e6 : 0;
-      printf("    %-18s %g  | %7.1f  %9u  %7u | %8.0f  %6.0f | %.2f\n", rig.name, amp, lo, r.flyback_us,
-             r.row_us, T, T + zv, r.flyback_us / (T + zv));
+      const Raster &r = ref.shape.raster;
+      const Turn &t = r.back;
+      const double T = rigidFlyback(c, 2 * amp * D_PER_VOLT, 2 * amp * D_PER_VOLT / r.row_us);
+      const double arc = 2.0 * t.ramp_us + t.coast_us;
+      printf("    %g  %3g | %10u | %6.0f  %8.0f  %9.2f | %9.0f  %10.0f\n", amp, hz, t.duration() - r.blank_us,
+             arc, T, arc / T, t.commanded ? t.shaper.length() : 0.0,
+             t.commanded ? t.settle_us - t.shaper.length() : 0.0);
+      EXPECT(t.commanded);
+      // At 80 Hz the fitted cubics' shortest span keeps the kinks of the
+      // shaper's copies of the arc apart, not the caps.
+      EXPECT(arc <= (hz < 60 ? 1.3 : 1.6) * T);
     }
 }
 
@@ -1384,6 +1495,8 @@ int main(int argc, char **argv) {
   heldTours();
   reported();
   sawWindows();
+  robustFlybacks();
+  scanLandings();
   figures();
   trackSteps();
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

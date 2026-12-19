@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Series.h"
+#include "Swing.h"
 #include "Types.h"
 #include <algorithm>
 #include <vector>
@@ -33,12 +34,25 @@ struct Turn {
   // Nonzero: the velocity ramps are blendStep(smooth - 1) instead, so the
   // turn joins the rows with `smooth` continuous derivatives.
   uint8_t smooth = 0;
+  // The ramps and coast are the command's own on a modelled lane: a
+  // parabolic bang-bang convolved with `shaper`, the mirror reaching the
+  // next row `settle_us` after the bang-bang ends. The lane plans its path.
+  bool commanded = false;
+  Shaper shaper;
+  uint32_t settle_us = 0;
   static Turn smoothed(uint32_t ramp_us, uint32_t coast_us, uint8_t order) {
     Turn t{ramp_us, coast_us};
     t.smooth = order;
     return t;
   }
-  uint32_t duration() const { return 2 * ramp_us + coast_us; }
+  static Turn swung(uint32_t ramp_us, uint32_t coast_us, const Shaper &shaper, uint32_t settle_us) {
+    Turn t{ramp_us, coast_us};
+    t.commanded = true;
+    t.shaper = shaper;
+    t.settle_us = settle_us;
+    return t;
+  }
+  uint32_t duration() const { return 2 * ramp_us + coast_us + settle_us; }
   bool active() const { return ramp_us > 0; }
   // The shortest segment the turn is fitted with.
   uint32_t shortest() const {
@@ -99,8 +113,9 @@ struct Shape {
   Vec2 offset(double t) const;
   // Exact Taylor series of the offset about `t`, within one period.
   Series2 series(double t) const;
-  // `t`, or the start of the next row when `t` is in a blank.
-  double rowStart(double t) const;
+  // `t`, or the start of the next row when `t` is in a blank or within
+  // `room_us` of its row's end.
+  double rowStart(double t, double room_us = 0) const;
   bool blank(double t) const;
   // Times within (0, period) where the offset is only C1.
   std::vector<uint32_t> knots() const;

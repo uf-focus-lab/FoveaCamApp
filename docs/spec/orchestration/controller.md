@@ -123,10 +123,14 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   `planning.trialMaxUs` is the longest such trial.
 - A scan or shaped visit is accepted only after its call draws it from the
   lane's commanded pose through its landing and a period (at most 200 ms) at
-  the lane's limits. A follow or scan refused at the real splice after that
-  puts back the lanes from before the splice, with a plan fault whose
-  `keptRevision` is the revision the lane keeps; a tour it would have
-  replaced resumes from its next visit.
+  the lane's limits. The real splice lands at another phase of the period, so
+  it draws the scan again from there, through its landing and a period,
+  before sending it. A follow or scan refused at the real splice puts back
+  the lanes from before the splice, with a plan fault whose `keptRevision` is
+  the revision the lane keeps; a tour it would have replaced resumes from its
+  next visit. A landing never falls within 1 ms of a row's end (four of the
+  fitted cubics' shortest spans): it moves to the next row, so the landing
+  and the turn after it are never fitted together.
 - Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V, 8 V/ms), capped by
   the calibration's `limits` and by each Mirror record's `voltageLimit` in
   both profiles and `slewVoltsPerMs` in the lifted profile. Probe
@@ -151,9 +155,25 @@ rig's: they hold for it only as far as its resonance, Q and delay match. A
 rate or amplitude the mirror
 cannot sweep linearly gives sweeps of length 0. The first row's sweep may
 start before the period; a sweep may run past its end. A ring is one sweep.
-`validFraction` sums the sweeps over the period. `fastest` replaces the
-raster gaps with minimum-time turns at the lane's limits; `{periodUs}` keeps
-that period by lengthening the rows. `axisRad` rotates a snake or raster.
+`validFraction` sums the sweeps over the period. The 2 d tolerance is the
+planner's (`Tolerance::sweep_d`); at the rig's 31 px/V it is about 0.4 px.
+The record's spread covers resonance and Q, not delay: a mirror whose delay
+differs from the record's by δ sits δ × the row speed along its row from
+where the sweep expects it (20 µs at a 3 V, 40 Hz sawtooth: about 1.1 d).
+`fastest` replaces the raster gaps with minimum-time turns at the lane's
+limits; `{periodUs}` keeps that period by lengthening the rows. On a lane
+with a mirror record a fastest turn is the command's own: a time-optimal
+parabolic bang-bang between the rows' command lines under the slew,
+acceleration and range caps (less the fitted cubics' rounding), convolved
+with a ZV, ZVD or ZVDD input shaper tuned to the record's resonance and Q.
+The shaper's taps are positive, so the shaped command keeps the caps. The
+order is the one giving the shortest turn whose residual ringing, at every
+corner of the record's resonance and Q range (5 % and Q halved or doubled
+for a record without one), stays within 0.5 d; the next row starts once the
+record's mirror is within 1 d of it. Where no shaped turn fits, the turns are
+blends of the mirror path. `scan()` keeps the fastest turns and the timing it
+found per eye, calibration, profile, requested period and shape, so a scan
+that moves only a volts centre reuses them. `axisRad` rotates a snake or raster.
 A ring's `cycles: [x, y]` (integers 1–16, default `[1, 1]`) and `phaseRad`
 make it a Lissajous figure, x `cos 2π·x·φ`, y `sin(2π·y·φ + phase)`; `[1, 2]`
 is a figure eight.

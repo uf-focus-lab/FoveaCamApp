@@ -91,7 +91,7 @@ for (const profile of ["baseline", "lifted"] as const) {
       ),
     ];
     const snake = { kind: "snake" as const, rows: 4, rowUs: 4000, blankUs: 1000, flybackUs: 3000, ampXRad: 0.5, ampYRad: 0.25 };
-    const quick = thrown(() => motion.scan("R", { shape: snake, fastest: { periodUs: 20_000 } }));
+    const quick = thrown(() => motion.scan("R", { shape: snake, fastest: { periodUs: 10_000 } }));
     const quickest = motion.scan("R", { shape: snake, fastest: true }).right!.periodUs;
     assert.equal(quick.lane, "R");
     assert.equal((quick as Refused & { shortestPeriodUs: number }).shortestPeriodUs, quickest, quick.message);

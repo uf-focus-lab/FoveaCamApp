@@ -187,7 +187,7 @@ declare module "core/Motion" {
     shape: Shape;
     /** Volts, angles or a track; default the origin. */
     center?: Target;
-    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits; `periodUs` keeps that period by lengthening the rows. */
+    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps that period by lengthening the rows. */
     fastest?: boolean | { periodUs: number };
   }
 

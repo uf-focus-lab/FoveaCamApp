@@ -13,6 +13,8 @@
 #include "Track.h"
 #include <array>
 #include <deque>
+#include <map>
+#include <memory>
 #include <vector>
 
 namespace Motion {
@@ -261,7 +263,25 @@ private:
   // Give `r` the smoothed turn of `duration` with the most headroom, for
   // the row gaps or the back gap; false when none fits.
   bool turnFor(const Reference &ref, Raster &r, bool back, uint32_t duration) const;
-  Fault fastestBlend(Reference &ref, uint32_t period_us) const;
+  // Fastest turns on a modelled lane: blends of the mirror path, or
+  // commanded turns when `swung`.
+  Fault fastestBlend(Reference &ref, uint32_t period_us, bool swung) const;
+  // The commanded turn of a gap after `row` with the fewest microseconds
+  // whose ringing stays within the tolerance at every plant the record
+  // allows; `floor_us` the shortest gap. False when none fits.
+  // `settled` carries each shaper order's settling to the next call as its first guess.
+  bool swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor_us,
+                std::map<int, uint32_t> *settled = nullptr) const;
+  // The command lines a gap after `row` starting at `t_us` turns between,
+  // per axis: the row's from the gap start, the next row's from the gap
+  // end; `row_line` receives the row's offset and rate there.
+  void gapLines(const Reference &ref, const Raster &r, unsigned row, double t_us,
+                Swing::Ends (&out)[2], Vec2 *row_line = nullptr) const;
+  // Mirror path through a commanded gap at `t_us`; false when `t_us` is in
+  // none.
+  bool swingSeries(const Reference &ref, double t_us, Series2 &out) const;
+  // The plants a commanded turn's ringing is judged at, per axis.
+  std::vector<std::array<Mirror::Plant, 2>> corners() const;
   Vec2 decay(const Piece &p, double t_us) const;
   // What a transfer landing at `land_us` converges to: before landing on a
   // raster, the landing row extended back in time, so no blank is inherited.
@@ -296,6 +316,8 @@ private:
   uint32_t unsent_ = 0;
   uint16_t hint_ = 0;
   Fault fault_ = Fault::None;
+  // Commanded turns by their lines, phases and shaper.
+  mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
 };
 
 } // namespace Motion

@@ -1640,9 +1640,16 @@ struct Stream::Planner {
     if (f == Fault::None)
       f = l.program.kind == Program::Kind::Idle ? (l.lane->hold(at), Fault::None)
                                                 : l.lane->follow(ref, at);
-    // The head a requested program is sent with must draw too.
+    // The head a requested program is sent with must draw too, and so must
+    // its landing and a period from where it is spliced now, as its call
+    // checked from where it was then.
     if (f == Fault::None && l.requested && l.snapshot)
       f = l.lane->extend(at + HEAD_HORIZON_US);
+    if (f == Fault::None && l.requested && l.snapshot && ref.shape.kind != Shape::Kind::None) {
+      Lane ahead(*l.lane);
+      f = ahead.extend(ahead.landing(double(at)) +
+                       std::min<uint64_t>(ref.shape.period(), CHECK_SPAN_US) + HEAD_HORIZON_US);
+    }
     if (f != Fault::None && l.requested && l.snapshot) {
       fault("plan", e, faultName(f), int32_t(f), 0, -1, l.revision);
       l.program = l.applied;
@@ -2867,6 +2874,38 @@ ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, b
   return t;
 }
 
+// The memo key of a scan request; none for a tracked target, whose path
+// moves with the track.
+std::optional<std::vector<double>> scanKey(int e, uint64_t generation, Profile profile,
+                                           const Reference &ref, std::optional<uint32_t> period) {
+  const Target &t = ref.target;
+  if (t.kind == Target::Kind::Track)
+    return std::nullopt;
+  std::vector<double> k{double(e), double(generation), double(profile), period ? double(*period) : -1,
+                        double(t.kind)};
+  if (t.kind != Target::Kind::Volts && t.kind != Target::Kind::Code)
+    k.insert(k.end(), {t.value.x, t.value.y, t.distance_mm});
+  const Shape &s = ref.shape;
+  k.push_back(double(s.kind));
+  if (s.kind == Shape::Kind::Ring) {
+    const Ring &g = s.ring;
+    k.insert(k.end(), {double(g.period_us), g.amp_rad, g.ratio, g.axis_rad, double(g.invert),
+                       double(g.cycles_x), double(g.cycles_y), g.phase_rad});
+  } else if (s.kind == Shape::Kind::Raster) {
+    const Raster &r = s.raster;
+    k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
+                       r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional), double(r.ramp_us)});
+    for (const Turn &turn : {r.turn, r.back})
+      k.insert(k.end(), {double(turn.ramp_us), double(turn.coast_us), double(turn.parabola),
+                         double(turn.smooth), double(turn.commanded), double(turn.shaper.taps),
+                         turn.shaper.length(), double(turn.settle_us)});
+  }
+  return k;
+}
+
+// Memo entries kept before the memo starts over.
+constexpr size_t SCAN_MEMOS = 256;
+
 Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
                       std::optional<Program::Prepared> *prepared) const {
   CalibrationInput calibration;
@@ -2884,16 +2923,42 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
   if (const std::optional<PoseAt> pose = poseAt(host); pose && pose->eyes[e].valid)
     from = {int16_t(std::lround(pose->eyes[e].d.x)), int16_t(std::lround(pose->eyes[e].d.y))};
   lane.reset(from, t0, 0);
+  // The lane's fastest turns for `period`, found once per key.
+  const auto quickest = [&](Reference &r, uint32_t period) {
+    const auto key = scanKey(e, calibration.generation, profile, r, period);
+    if (key) {
+      std::scoped_lock lk(scansMtx_);
+      if (const auto it = scans_.find(*key); it != scans_.end() && (it->second.shape || it->second.fault != Fault::None)) {
+        if (it->second.shape)
+          r.shape = *it->second.shape;
+        return it->second.fault;
+      }
+    }
+    const Fault f = lane.fastest(r, period);
+    if (key) {
+      std::scoped_lock lk(scansMtx_);
+      if (scans_.size() >= SCAN_MEMOS)
+        scans_.clear();
+      ScanMemo &memo = scans_[*key];
+      memo.fault = f;
+      if (f == Fault::None)
+        memo.shape = r.shape;
+    }
+    return f;
+  };
   const auto refused = [&](Fault f) {
     Refusal r{f, e};
-    if (Reference quickest = ref;
-        ref.shape.kind == Shape::Kind::Raster && lane.fastest(quickest, 0) == Fault::None)
-      r.shortestPeriodUs = quickest.shape.period();
+    if (Reference shortest = ref;
+        ref.shape.kind == Shape::Kind::Raster && quickest(shortest, 0) == Fault::None)
+      r.shortestPeriodUs = shortest.shape.period();
     return r;
   };
   if (fastest) {
-    if (const Fault f = lane.fastest(ref, *fastest); f != Fault::None)
+    const Reference asked = ref;
+    if (const Fault f = quickest(ref, *fastest); f != Fault::None) {
+      ref = asked;
       return refused(f);
+    }
     *prepared = Program::Prepared{calibration.generation, profile, ref.shape};
   }
   if (const Fault f = lane.follow(ref, t0); f != Fault::None)
@@ -2913,9 +2978,24 @@ Program::Timed Stream::timed(int e, const Reference &ref, bool fastest) const {
     calibration = calibration_;
     profile = profile_;
   }
+  const auto key = scanKey(e, calibration.generation, profile, ref, std::nullopt);
+  if (key) {
+    std::scoped_lock lk(scansMtx_);
+    if (const auto it = scans_.find(*key); it != scans_.end() && it->second.timing) {
+      ScanTiming t = *it->second.timing;
+      t.fastest = fastest;
+      return {calibration.generation, profile, t};
+    }
+  }
   const Lane lane(laneConfig(calibration, profile, e));
-  return {calibration.generation, profile,
-          scanTiming(lane, ref, leadOf(calibration, profile), fastest)};
+  const ScanTiming t = scanTiming(lane, ref, leadOf(calibration, profile), fastest);
+  if (key) {
+    std::scoped_lock lk(scansMtx_);
+    if (scans_.size() >= SCAN_MEMOS)
+      scans_.clear();
+    scans_[*key].timing = t;
+  }
+  return {calibration.generation, profile, t};
 }
 
 Fault Stream::reach(int e, const Target &target) const {

@@ -69,6 +69,10 @@ Series2 trackSeries(const Track &track, double t) {
           moved * (track.velocity.y / 1e6) + track.direction.y};
 }
 
+// Ringing a turn may leave at any plant the record allows, and how close
+// the nominal mirror is to the next row where a commanded turn ends, d.
+constexpr double SWING_RINGING_D = 0.5, SWING_SETTLED_D = 1.0;
+
 } // namespace
 
 Lane::Lane(const LaneConfig &config) : config_(config) {
@@ -200,6 +204,8 @@ Series2 Lane::series(size_t i, double t) const {
 }
 
 Series2 Lane::referenceSeries(const Reference &r, double t) const {
+  if (Series2 swung; model_ && swingSeries(r, t, swung))
+    return swung;
   return pointSeries(r.target,
                      shaped(r) ? r.shape.series(phase(t, r.phase_anchor_us, r.shape.period()))
                                : Series2{},
@@ -941,7 +947,10 @@ uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) co
     return transfer;
   const double land = double(begin) + transfer;
   const double local = phase(land, ref.phase_anchor_us, ref.shape.period());
-  return transfer + uint32_t(std::ceil(ref.shape.rowStart(local) - local));
+  // A landing this close to the row's end would fit into one segment with
+  // the turn.
+  const double room = 4.0 * config_.fit.min_us;
+  return transfer + uint32_t(std::ceil(ref.shape.rowStart(local, room) - local));
 }
 
 void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l,
@@ -978,8 +987,15 @@ void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l
 Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
   if (ref.shape.kind != Shape::Kind::Raster)
     return Fault::Shape;
-  if (model_)
-    return fastestBlend(ref, period_us);
+  if (model_) {
+    // Commanded turns where they fit, blends of the mirror path otherwise.
+    Reference swung = ref;
+    if (fastestBlend(swung, period_us, true) == Fault::None) {
+      ref = swung;
+      return Fault::None;
+    }
+    return fastestBlend(ref, period_us, false);
+  }
   const Raster &r = ref.shape.raster;
   const double t = double(ref.phase_anchor_us), h = 1e-6;
   const double reach = 1.5 * r.amp_x_rad, rise = r.amp_y_rad;
@@ -1113,14 +1129,14 @@ bool Lane::smoothGaps(Shape &shape) const {
   const uint32_t back = r.blank_us + r.flyback_us;
   if ((r.rows > 1 && r.blank_us < 2) || back < 2)
     return false;
-  if (r.rows > 1 && !r.turn.smooth)
+  if (r.rows > 1 && !r.turn.smooth && !r.turn.commanded)
     r.turn = Turn::smoothed(r.blank_us / 2, r.blank_us - r.blank_us / 2 * 2, smooth_);
-  if (!r.back.smooth)
+  if (!r.back.smooth && !r.back.commanded)
     r.back = Turn::smoothed(back / 2, back - back / 2 * 2, smooth_);
   return true;
 }
 
-Fault Lane::fastestBlend(Reference &ref, uint32_t period_us) const {
+Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
   const Raster base = ref.shape.raster;
   const unsigned rows = base.rows;
   // Shortest duration from 2 µs on that fits, searched outward from `from`.
@@ -1144,11 +1160,23 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us) const {
   };
   // Shortest turns for rows of `row_us`, the back gap lasting at least
   // `back_us`; false when none.
+  std::map<int, uint32_t> settled[2];
   const auto turns = [&](uint32_t row_us, uint32_t back_us, Raster &out) {
     Raster r = base;
     r.row_us = row_us;
     r.blank_us = 0;
     r.turn = {};
+    if (swung) {
+      r.blank_us = rows > 1 ? 1 : 0;
+      r.flyback_us = 1;
+      r.back = {};
+      if (rows > 1 && !swingFor(ref, r, false, 0, &settled[0]))
+        return false;
+      if (!swingFor(ref, r, true, std::max(back_us, r.blank_us + 1), &settled[1]))
+        return false;
+      out = r;
+      return true;
+    }
     if (rows > 1) {
       const uint32_t inner = least(512, [&](uint32_t d) {
         Raster probe = r;
@@ -1185,13 +1213,26 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us) const {
     }
   } else {
     uint32_t row_us = period_us / rows;
+    // Turns lengthen as the rows shorten: the first estimate is the
+    // longest the rows can be.
+    uint32_t longest = 0;
     for (int k = 0; k < 4; k++) {
-      if (!turns(row_us, 0, out))
-        return Fault::Slew;
+      if (!turns(row_us, 0, out)) {
+        if (!k)
+          return Fault::Slew;
+        row_us = longest;
+        break;
+      }
       const uint64_t used = length(out) - uint64_t(rows) * row_us;
-      if (used >= period_us)
-        return Fault::Accel;
+      if (used >= period_us) {
+        if (!k)
+          return Fault::Accel;
+        row_us = longest;
+        break;
+      }
       row_us = uint32_t((period_us - used) / rows);
+      if (!k)
+        longest = row_us;
     }
     const auto fits = [&](uint32_t row) {
       Raster probe;
@@ -1209,9 +1250,23 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us) const {
       }
       row_us = lo;
     }
-    turns(row_us, 0, out);
-    const uint32_t back = uint32_t(period_us - length(out) + out.blank_us + out.flyback_us);
-    if (!turnFor(ref, out, true, back))
+    // The flyback takes up what the rows and turns leave of the period;
+    // rows shorten while a commanded flyback cannot settle within it.
+    bool exact = false;
+    for (int k = 0; k < 8 && !exact && row_us > 1; k++) {
+      if (!turns(row_us, 0, out))
+        return Fault::Accel;
+      const uint32_t back = uint32_t(period_us - length(out) + out.blank_us + out.flyback_us);
+      if (swung ? !swingFor(ref, out, true, back, &settled[1]) : !turnFor(ref, out, true, back))
+        return Fault::Accel;
+      const uint64_t total = length(out);
+      exact = total == period_us;
+      if (total < period_us)
+        return Fault::Accel;
+      if (!exact)
+        row_us -= std::min<uint32_t>(row_us - 1, uint32_t((total - period_us + rows - 1) / rows) + 1);
+    }
+    if (!exact)
       return Fault::Accel;
   }
   const Reference result{ref.target, Shape::grid(out), ref.phase_anchor_us};
@@ -1219,6 +1274,199 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us) const {
     return f;
   ref.shape = result.shape;
   return Fault::None;
+}
+
+// Without a record's range: this fraction of the resonance either way, and Q
+// halved or doubled.
+constexpr double GENEROUS_F0 = 0.05, GENEROUS_Q = 2;
+
+std::vector<std::array<Mirror::Plant, 2>> Lane::corners() const {
+  std::vector<std::array<Mirror::Plant, 2>> out;
+  for (int corner = 0; corner < 4; corner++) {
+    std::array<Mirror::Plant, 2> p{Mirror::inDrive(config_.plant[0]), Mirror::inDrive(config_.plant[1])};
+    for (int a = 0; a < 2; a++) {
+      Mirror::Plant &m = p[a];
+      if (m.rigid())
+        continue;
+      const Mirror::Spread &w = config_.spread[a];
+      const bool hi = corner & 1, sharp = corner & 2;
+      m.resonance_hz = w.resonance_lo > 0 ? (hi ? w.resonance_hi : w.resonance_lo)
+                                          : m.resonance_hz * float(hi ? 1 + GENEROUS_F0 : 1 - GENEROUS_F0);
+      m.q = w.q_lo > 0 ? (sharp ? w.q_hi : w.q_lo) : m.q * float(sharp ? GENEROUS_Q : 1 / GENEROUS_Q);
+    }
+    out.push_back(p);
+  }
+  return out;
+}
+
+void Lane::gapLines(const Reference &ref, const Raster &r, unsigned row, double t,
+                    Swing::Ends (&out)[2], Vec2 *rowLine) const {
+  const Shape shape = Shape::grid(r);
+  const bool last = row + 1u == r.rows;
+  const double stride = double(r.row_us) + r.blank_us;
+  const double gap = r.blank_us + (last ? r.flyback_us : 0);
+  const double end = row * stride + r.row_us;
+  const Series2 a = shape.series(end), b = shape.series(last ? 0 : end + gap);
+  const Vec2 o0 = a.value(), r0 = a.derivative(1), o1 = b.value(), r1 = b.derivative(1);
+  if (rowLine) {
+    rowLine[0] = o0;
+    rowLine[1] = r0;
+  }
+  const Series2 from = pointSeries(ref.target, Series2::line(o0, r0), t);
+  const Series2 to = pointSeries(ref.target, Series2::line(o1, r1), t + gap);
+  for (int axis = 0; axis < 2; axis++) {
+    Vec2 c[5], d[5];
+    inverse(from, axis, c);
+    inverse(to, axis, d);
+    const double c0 = axis ? c[0].y : c[0].x, c1 = axis ? c[1].y : c[1].x;
+    const double d0 = axis ? d[0].y : d[0].x, d1 = axis ? d[1].y : d[1].x;
+    out[axis] = {{c0, c1, 0}, {d0, d1, 0}};
+  }
+}
+
+bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
+  if (!shaped(ref) || ref.shape.kind != Shape::Kind::Raster)
+    return false;
+  const Raster &r = ref.shape.raster;
+  const double phi = phase(t, ref.phase_anchor_us, ref.shape.period());
+  const double stride = double(r.row_us) + r.blank_us;
+  const unsigned row = unsigned(std::min<double>(r.rows - 1, std::floor(phi / stride)));
+  const double into = phi - row * stride - r.row_us;
+  const bool last = row + 1u == r.rows;
+  const Turn &turn = last ? r.back : r.turn;
+  if (into < 0 || !turn.commanded)
+    return false;
+  const double gap = r.blank_us + (last ? r.flyback_us : 0);
+  Swing::Ends ends[2];
+  Vec2 line[2];
+  gapLines(ref, r, row, t - into, ends, line);
+  std::vector<double> key{double(turn.ramp_us), double(turn.coast_us), double(turn.shaper.taps),
+                          turn.shaper.length(), gap};
+  for (const Swing::Ends &e : ends)
+    for (double v : {e.from.value, e.from.rate, e.to.value, e.to.rate})
+      key.push_back(std::round(v * 1e6) / 1e6);
+  std::shared_ptr<Swing> &swing = swings_[key];
+  if (!swing) {
+    if (swings_.size() > 512) {
+      swings_.clear();
+      return swingSeries(ref, t, out);
+    }
+    swing = std::make_shared<Swing>();
+    Swing::Arc arcs[2];
+    Mirror::Plant plants[2];
+    for (int a = 0; a < 2; a++) {
+      const Swing::Line to{ends[a].to.value, ends[a].to.rate, gap};
+      arcs[a] = Swing::arc(ends[a].from, to, turn.ramp_us, turn.coast_us, turn.shaper);
+      plants[a] = Mirror::inDrive(config_.plant[a]);
+      plants[a].delay_us = 0;
+    }
+    swing->build(arcs, turn.shaper, plants, gap + 1);
+  }
+  out = pointSeries(ref.target, Series2::line(line[0] + line[1] * into, line[1]), t);
+  out.x = out.x + swing->mirror(0, into);
+  out.y = out.y + swing->mirror(1, into);
+  return true;
+}
+
+bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
+                    std::map<int, uint32_t> *settled) const {
+  const unsigned rows = r.rows;
+  std::vector<unsigned> probes;
+  if (back)
+    probes = {rows - 1u};
+  else
+    for (unsigned row : {0u, rows / 2, rows >= 2 ? rows - 2 : 0u})
+      if (row + 1 < rows && std::find(probes.begin(), probes.end(), row) == probes.end())
+        probes.push_back(row);
+  std::vector<Swing::Ends> ends;
+  for (unsigned row : probes) {
+    Swing::Ends e[2];
+    gapLines(ref, r, row, double(ref.phase_anchor_us), e);
+    ends.push_back(e[0]);
+    ends.push_back(e[1]);
+  }
+  const Limits &caps = config_.limits;
+  const double T = config_.fit.min_us;
+  const Swing::Limits l{config_.turn_margin * caps.slew() - 3 / T,
+                        config_.turn_margin * caps.accel() - 9 / (T * T),
+                        caps.range_d - (config_.tolerance.exposed_d + 2), T};
+  // The shaper is tuned to the record's own resonance, the axes' mean.
+  double hz = 0, q = 0;
+  int tuned = 0;
+  for (const Mirror::Plant &p : config_.plant)
+    if (!p.rigid())
+      hz += p.resonance_hz, q += p.q, tuned++;
+  const std::vector<std::array<Mirror::Plant, 2>> plants = corners();
+  const auto ringing = [&](const Shaper &shaper, uint32_t length, uint32_t ramp, double gap) {
+    double worst = 0;
+    for (const Swing::Ends &e : ends) {
+      const Swing::Line to{e.to.value, e.to.rate, gap};
+      const Swing::Arc arc = Swing::arc(e.from, to, ramp, length - 2 * ramp, shaper);
+      for (const auto &corner : plants)
+        for (const Mirror::Plant &p : corner)
+          if (!p.rigid())
+            worst = std::max(worst, Swing::ringing(arc, p) * shaper.residual(p.resonance_hz, p.q));
+    }
+    return worst;
+  };
+  // Settling of the nominal mirror after the shaped command ends, from the
+  // end of the base arc.
+  const auto settling = [&](const Shaper &shaper, uint32_t length, uint32_t ramp, double gap) {
+    Swing swing;
+    Swing::Arc arcs[2];
+    Mirror::Plant nominal[2];
+    for (int a = 0; a < 2; a++) {
+      const Swing::Line to{ends[size_t(a)].to.value, ends[size_t(a)].to.rate, gap};
+      arcs[a] = Swing::arc(ends[size_t(a)].from, to, ramp, length - 2 * ramp, shaper);
+      nominal[a] = Mirror::inDrive(config_.plant[a]);
+      nominal[a].delay_us = 0;
+    }
+    swing.build(arcs, shaper, nominal, length + shaper.length());
+    return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D))) - length;
+  };
+  bool found = false;
+  Turn best;
+  for (int order = 0; order < (tuned ? Shaper::MOST : 1); order++) {
+    const Shaper shaper = tuned ? Shaper::of(order, hz / tuned, q / tuned) : Shaper{};
+    // A settling found for a neighbouring design is the first guess; the
+    // design's own settling decides.
+    const uint32_t least = uint32_t(std::ceil(shaper.length()));
+    uint32_t settle = std::max(least, settled && settled->count(order) ? settled->at(order) : 0u);
+    uint32_t length = 0, ramp = 0, own = 0;
+    bool fits = false;
+    for (int pass = 0; pass < 4 && !fits; pass++) {
+      if (!Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp))
+        break;
+      const uint32_t padded = std::max(settle, floor > length ? floor - length : 0u);
+      if (!Swing::fits(ends, shaper, l, length, ramp, padded - shaper.length()))
+        break;
+      const double gap = double(length) + padded;
+      if (ringing(shaper, length, ramp, gap) > SWING_RINGING_D)
+        break;
+      own = std::max(least, settling(shaper, length, ramp, gap));
+      fits = own <= padded;
+      settle = fits ? padded : own;
+    }
+    if (!fits)
+      continue;
+    if (settled)
+      (*settled)[order] = own;
+    const Turn turn = Turn::swung(ramp, length - 2 * ramp, shaper, settle);
+    if (!found || turn.duration() < best.duration()) {
+      best = turn;
+      found = true;
+    }
+  }
+  if (!found)
+    return false;
+  if (back) {
+    r.back = best;
+    r.flyback_us = best.duration() - r.blank_us;
+  } else {
+    r.turn = best;
+    r.blank_us = best.duration();
+  }
+  return true;
 }
 
 void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const {

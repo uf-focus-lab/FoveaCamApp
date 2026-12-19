@@ -429,6 +429,18 @@ private:
   std::unique_ptr<Planner> planner_;
   ClockModel clock_;
 
+  // What scan() found for an eye, calibration, profile, requested period and
+  // shape: the fastest turns or their refusal, and the timing. Keyed without
+  // a Volts centre, which moves the drawn path without changing its turns or
+  // sweeps.
+  struct ScanMemo {
+    std::optional<Shape> shape;
+    Fault fault = Fault::None;
+    std::optional<ScanTiming> timing;
+  };
+  mutable std::mutex scansMtx_;
+  mutable std::map<std::vector<double>, ScanMemo> scans_;
+
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
