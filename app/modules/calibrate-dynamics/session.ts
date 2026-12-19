@@ -758,11 +758,13 @@ class Procedure {
 
   /** Flies ring exposures at the ring gain until `enough`. A clipped ring is
    *  never measured: its eye's gain drops (at the lowest gain, its exposure
-   *  halves) and the plan flies again; a dim one raises the gain for the next.
-   *  Returns whether `enough` was met, and which eyes stayed clipped. */
+   *  halves, down to one `periodUs`) and the plan flies again; a dim one
+   *  raises the gain for the next. An eye still clipped at the lowest gain and
+   *  shortest exposure stops flying. Returns whether `enough` was met for
+   *  every eye, and which eyes stayed clipped. */
   private async levelledRings<R extends { eye: LiveEye }>(eyes: readonly LiveEye[], plan: () => Plan<R>, eyeOf: (role: R) => LiveEye | null,
                                  accept: (eye: LiveEye, lit: SpreadResult & { spread: object }, exposure: Exposure<R>) => void,
-                                 enough: () => boolean, limitMs: number, shown = true, label = "") {
+                                 enough: (eyes: readonly LiveEye[]) => boolean, limitMs: number, periodUs: number, shown = true, label = "") {
     const { rig, signal } = this;
     const flash = this.flashGain ?? rig.gainDb;
     for (const eye of eyes) {
@@ -770,15 +772,18 @@ class Procedure {
       const pulses = this.ringUs[eye] * this.hz / 1e6;
       this.ringGain[eye] = Math.max(rig.gainRange[eye].min, flash[eye] - 20 * Math.log10(Math.max(1, RING_STACK * pulses)));
     }
-    const clipped = new Set<LiveEye>(), unseen = new Set<LiveEye>();
+    const clipped = new Set<LiveEye>(), unseen = new Set<LiveEye>(), stuck = new Set<LiveEye>();
+    const result = (complete: boolean) => ({ complete: complete && !stuck.size, clipped: new Set([...clipped, ...stuck]) });
     for (let round = 0; round < RING_LEVEL_ROUNDS; round++) {
-      for (const eye of eyes) if (rig.gainDb[eye] !== this.ringGain[eye]) await rig.setGain(eye, this.ringGain[eye]!);
+      const live = eyes.filter(eye => !stuck.has(eye));
+      if (!live.length) return result(false);
+      for (const eye of live) if (rig.gainDb[eye] !== this.ringGain[eye]) await rig.setGain(eye, this.ringGain[eye]!);
       clipped.clear();
       const peaks: Partial<Record<LiveEye, number>> = {}, accepted = new Set<LiveEye>(), dark = new Map<LiveEye, number>();
-      const flown = Object.fromEntries(eyes.map(eye => [eye, { gainDb: this.ringGain[eye]!, exposureUs: this.ringUs[eye], fullPx: 0, measured: 0 }]));
+      const flown = Object.fromEntries(live.map(eye => [eye, { gainDb: this.ringGain[eye]!, exposureUs: this.ringUs[eye], fullPx: 0, measured: 0 }]));
       const finished = await rig.expose(plan(), exposure => {
         const eye = eyeOf(exposure.role);
-        if (!eye || !eyes.includes(eye)) return;
+        if (!eye || !live.includes(eye)) return;
         const raster = exposure.raster();
         const lit = this.ringSpread(eye, raster, exposure.analysis);
         if (lit.invalid === SATURATED) { clipped.add(eye); return; }
@@ -793,14 +798,14 @@ class Procedure {
         if (raster) { let full = 0; for (const v of raster.pixels) if (v >= raster.max) full++; flown[eye].fullPx = Math.max(flown[eye].fullPx, full); }
         if (shown && raster) this.evidence[eye].observeScan(raster.pixels);
         accept(eye, lit, exposure);
-      }, () => enough() || clipped.size > 0 || eyes.some(eye => !accepted.has(eye) && (dark.get(eye) ?? 0) >= RING_DARK_TRIES),
+      }, () => enough(live) || clipped.size > 0 || live.some(eye => !accepted.has(eye) && (dark.get(eye) ?? 0) >= RING_DARK_TRIES),
       signal, limitMs);
-      const complete = finished && enough();
-      this.ringLevels = [...this.ringLevels, ...eyes.map(eye => ({ label, round, eye, ...flown[eye], peak: peaks[eye] ?? null,
+      const complete = finished && enough(live);
+      this.ringLevels = [...this.ringLevels, ...live.map(eye => ({ label, round, eye, ...flown[eye], peak: peaks[eye] ?? null,
         clipped: clipped.has(eye) }))].slice(-200);
       this.s.telemetry({ ringLevels: this.ringLevels });
       unseen.clear();
-      for (const eye of eyes) {
+      for (const eye of live) {
         const peak = peaks[eye];
         if (clipped.has(eye) || peak === undefined || peak >= RING_PEAK.low) continue;
         // A ring too dim to measure flies again brighter; a dim measured one brightens the next.
@@ -809,14 +814,16 @@ class Procedure {
         this.ringGain[eye] = Math.min(rig.gainRange[eye].max,
           this.ringGain[eye]! + Math.min(accepted.has(eye) ? RING_RAISE_DB : 2 * RING_RAISE_DB, raise));
       }
-      if (!clipped.size && (complete || !unseen.size)) return { complete, clipped };
+      if (!clipped.size && (complete || !unseen.size)) return result(complete);
       for (const eye of clipped) {
         if (this.ringGain[eye]! > rig.gainRange[eye].min + 0.5)
           this.ringGain[eye] = Math.max(rig.gainRange[eye].min, this.ringGain[eye]! - RING_LOWER_DB);
-        else this.ringUs[eye] = Math.round(this.ringUs[eye] / 2);
+        else if (this.ringUs[eye] / 2 >= periodUs) this.ringUs[eye] = Math.round(this.ringUs[eye] / 2);
+        else stuck.add(eye);
       }
+      for (const eye of stuck) clipped.delete(eye);
     }
-    return { complete: false, clipped };
+    return result(false);
   }
 
   /** A window on the rest spot whose drive ring fills `fill` of it, at
@@ -911,7 +918,8 @@ class Procedure {
             counts[eye].rings++;
             Object.assign(cellOf(eye, index), { flashes: counts[eye].flashes, rings: counts[eye].rings });
           },
-          () => ringEyes.every(eye => counts[eye].rings >= RINGS_PER_BLOCK), BLOCK_LIMIT_MS, true, `${block.axis} ${block.frequencyHz} Hz`);
+          live => live.every(eye => counts[eye].rings >= RINGS_PER_BLOCK), BLOCK_LIMIT_MS, 1e6 / block.frequencyHz, true,
+          `${block.axis} ${block.frequencyHz} Hz`);
         if (!complete) for (const eye of ringEyes) if (counts[eye].rings < RINGS_PER_BLOCK) {
           if (clipped.has(eye)) counts[eye].saturated += counts[eye].flashes + 1;
           reject(eye);
@@ -992,7 +1000,7 @@ class Procedure {
       rig.useMirror(model);
       const rings = Object.fromEntries(eyes.map(eye => [eye, [] as Lit[]])) as Record<LiveEye, Lit[]>;
       await this.levelledRings(eyes, () => verifyVisits(settings, hz, this.center, this.ringTiming, rig.nowNs()), role => role.eye,
-        (eye, lit) => { rings[eye].push(lit.spread as Lit); }, () => eyes.every(eye => rings[eye].length >= VERIFY_RINGS), STEP_LIMIT_MS, composite,
+        (eye, lit) => { rings[eye].push(lit.spread as Lit); }, live => live.every(eye => rings[eye].length >= VERIFY_RINGS), STEP_LIMIT_MS, 1e6 / hz, composite,
         `verify ${hz} Hz ${model ? "compensated" : "plain"}`);
       return Object.fromEntries(eyes.map(eye => {
         const rests = still[eye];
