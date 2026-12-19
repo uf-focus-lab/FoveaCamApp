@@ -758,7 +758,7 @@ class Procedure {
 
   /** Flies ring exposures at the ring gain until `enough`. A clipped ring is
    *  never measured: its eye's gain drops (at the lowest gain, its exposure
-   *  halves, down to one `periodUs`) and the plan flies again; a dim one
+   *  halves, down to one `periodUs`, where every call starts it at least) and the plan flies again; a dim one
    *  raises the gain for the next. An eye still clipped at the lowest gain and
    *  shortest exposure stops flying. Returns whether `enough` was met for
    *  every eye, and which eyes stayed clipped. */
@@ -767,6 +767,7 @@ class Procedure {
                                  enough: (eyes: readonly LiveEye[]) => boolean, limitMs: number, periodUs: number, shown = true, label = "") {
     const { rig, signal } = this;
     const flash = this.flashGain ?? rig.gainDb;
+    for (const eye of eyes) this.ringUs[eye] = Math.max(this.ringUs[eye], Math.ceil(periodUs));
     for (const eye of eyes) {
       if (this.ringGain[eye] !== undefined) continue;
       const pulses = this.ringUs[eye] * this.hz / 1e6;
