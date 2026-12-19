@@ -138,8 +138,9 @@ the aim limit, or a peak rate above the lane's slew, make the dots
 unresolvable: the verdict names the travel or the speed and, for speed, a PWM
 that would part them. A planner refusal of the smear reads as speed.
 
-The intended mirror path of the smear exposure, scaled by the nominal
-mirror's magnitude at the sweep rate, maps each dot to the time the LED fired.
+The smear exposure's mirror path, as the core reports it (on a lane without
+records, the nominal mirror's response to the command, magnitude and phase),
+maps each dot to the time the LED fired.
 The smear's period is the regression of those times on pulse index; it
 carries the modelled gain's error (about 1 %), so the frequency shown is the
 pulse clock's whenever it locks, the smear's otherwise. Both must sit within

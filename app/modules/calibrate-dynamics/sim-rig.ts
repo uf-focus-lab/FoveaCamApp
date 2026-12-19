@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { MirrorRecord, Visit } from "core/Motion";
 import type { RigIdentity } from "./contract";
 import { analyzeFrame } from "./live-camera";
-import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, response, type Complex, type PlantAxis } from "./plant";
+import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, NOMINAL_MIRROR, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
 import { checkEnvelope } from "./aim";
 import { assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
@@ -148,13 +148,13 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     }
   }
 
-  /** Commanded, intended and actual paths of one visit, volts against controller µs. */
+  /** Commanded, reported and actual paths of one visit, volts against controller µs. */
   function paths(eye: LiveEye, visit: Visit, anchorUs: number) {
     const target = (visit.target as { volts: Pt }).volts;
     const shape = visit.shape?.kind === "ring" ? visit.shape : null;
     if (!shape) {
       const held = () => target;
-      return { command: held, intended: held, actual: held };
+      return { command: held, reported: held, actual: held };
     }
     const { periodUs: p, ampRad: a, ratio = 0, axisRad: theta = 0 } = shape;
     const w = 2 * Math.PI / p;
@@ -172,18 +172,22 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     const leadUs = ideal ? LAG_US : 0;
     const command = { x: cdiv(c.x, compensate("x")), y: cdiv(c.y, compensate("y")) };
     const actual = { x: cmul(command.x, response(PLANT[eye].x, hz)), y: cmul(command.y, response(PLANT[eye].y, hz)) };
+    // Like the core: a lane without records reports the nominal mirror's response to its command.
+    const nominal = response({ ...NOMINAL_MIRROR, delayUs: 0, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, hz);
+    const reported = model ? c : { x: cmul(command.x, nominal), y: cmul(command.y, nominal) };
+    const reportedLeadUs = model ? 0 : leadUs;
     const wave = (z: Complex, t: number) => {
       const phase = w * (t - anchorUs);
       return z.re * Math.cos(phase) - z.im * Math.sin(phase);
     };
     return {
       command: (t: number) => ({ x: target.x + wave(command.x, t + leadUs), y: target.y + wave(command.y, t + leadUs) }),
-      intended: (t: number) => ({ x: target.x + wave(c.x, t), y: target.y + wave(c.y, t) }),
+      reported: (t: number) => ({ x: target.x + wave(reported.x, t + reportedLeadUs), y: target.y + wave(reported.y, t + reportedLeadUs) }),
       actual: (t: number) => ({ x: target.x + wave(actual.x, t + leadUs), y: target.y + wave(actual.y, t + leadUs) }),
     };
   }
 
-  function side(command: (t: number) => Pt, intended: (t: number) => Pt, riseUs: number, fallUs: number): ExposureSide {
+  function side(command: (t: number) => Pt, reported: (t: number) => Pt, riseUs: number, fallUs: number): ExposureSide {
     const segments: Segment[] = [];
     const step = 100;
     for (let t = riseUs - LAG_US - step; t < fallUs + step; t += step) {
@@ -194,7 +198,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
         p1: { x: p0.x + r0.x * step / 3, y: p0.y + r0.y * step / 3 }, p2: { x: p3.x - r3.x * step / 3, y: p3.y - r3.y * step / 3 } });
     }
     const mirror: PathSample[] = [];
-    for (let t = riseUs - 200; t <= fallUs + 200; t += 200) mirror.push({ tUs: t, ...intended(t) });
+    for (let t = riseUs - 200; t <= fallUs + 200; t += 200) mirror.push({ tUs: t, ...reported(t) });
     return { riseUs, fallUs, segments, mirror };
   }
 
@@ -303,7 +307,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             const analysis: FrameAnalysis = analyzeFrame(raster(eye), settings.thresholdPct);
             observe?.(eye, raster(eye), analysis);
             take({ exposureId: ++count, role, analysis, raster: () => raster(eye),
-              side: side(path.command, path.intended, riseUs, fallUs) });
+              side: side(path.command, path.reported, riseUs, fallUs) });
             if (count % 16 === 0) await sleep(paceMs, undefined, { signal });
             signal.throwIfAborted();
           }

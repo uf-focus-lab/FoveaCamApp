@@ -388,8 +388,8 @@ const along = (s: Spot, e: Pt) => (s.sxx ?? 0) * e.x * e.x + 2 * (s.sxy ?? 0) * 
 
 export type PatternInput = {
   hz: number; dutyPct: number;
-  /** Mirror amplitude over the intended amplitude at the sweep rate: the
-   *  nominal mirror's magnitude. */
+  /** Mirror amplitude over the commanded amplitude at the sweep rate, as
+   *  modelled; the smear's mirror path already carries it. */
   sweepGain: number;
   /** The pulse clock fitted from held flashes, when it locked. */
   clockHz?: number | null;
@@ -401,9 +401,7 @@ export type PatternInput = {
 
 /** Dots of a smear against the comb the configured PWM predicts along the
  *  intended mirror path; the static ends give the image scale. */
-export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high, smear: raw, size }: PatternInput): PatternView {
-  const middle = (raw.mirror[0].x + raw.mirror.at(-1)!.x) / 2;
-  const smear = { ...raw, mirror: raw.mirror.map(m => ({ ...m, x: middle + sweepGain * (m.x - middle) })) };
+export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high, smear, size }: PatternInput): PatternView {
   const span = sub(high.spot, low.spot);
   const lengthPx = norm(span);
   const box = (points: Pt[]): Box => {
