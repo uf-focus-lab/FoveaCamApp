@@ -61,8 +61,8 @@ Series2 trackSeries(const Track &track, double t) {
       moved = Series::constant(track.max_age_us + track.brake_us / 2.0);
     else {
       const Series tau = Series::line(over / track.brake_us, 1.0 / track.brake_us);
-      const Series tau3 = tau * tau * tau;
-      moved = (tau - tau3 + tau3 * tau * 0.5) * double(track.brake_us) + double(track.max_age_us);
+      moved = (tau - blendIntegral(BRAKE_ORDER, tau)) * double(track.brake_us) +
+              double(track.max_age_us);
     }
   }
   return {moved * (track.velocity.x / 1e6) + track.direction.x,
@@ -586,7 +586,7 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   return Fault::None;
 }
 
-bool Lane::reachable(const Target &target, double t_us) const {
+bool Lane::reachable(const Target &target, double t_us, double margin_d) const {
   const Reference centre{target};
   Vec2 d = reference(centre, t_us);
   if (model_) {
@@ -596,7 +596,7 @@ bool Lane::reachable(const Target &target, double t_us) const {
     inverse(y, 1, c);
     d = c[0];
   }
-  return peak(d) <= config_.limits.range_d;
+  return peak(d) <= config_.limits.range_d - margin_d;
 }
 
 Fault Lane::reachable(const Reference &ref) const {
@@ -606,23 +606,29 @@ Fault Lane::reachable(const Reference &ref) const {
 }
 
 Fault Lane::coast(Track &track) const {
-  // The command, not only the pose, stays in range through the brake.
-  const auto stops = [&](uint32_t age) {
+  // The command, not only the pose, stays in range through the brake, with
+  // room for the fitted cubics and their rounding.
+  const double room = config_.tolerance.exposed_d + 2;
+  const auto stops = [&](uint32_t age, double margin) {
     Track t = track;
     t.max_age_us = age;
-    for (int i = 0; i <= 8; i++)
-      if (!reachable(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us * i / 8.0))
+    for (int i = 0; i <= 16; i++)
+      if (!reachable(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us * i / 16.0, margin))
         return false;
     return true;
   };
-  if (!reachable(Target::tracked(track), double(track.t_ref_us)) || !stops(0))
+  if (!reachable(Target::tracked(track), double(track.t_ref_us)) || !stops(0, 0))
     return Fault::Range;
-  if (stops(track.max_age_us))
+  if (stops(track.max_age_us, room))
     return Fault::None;
+  if (!stops(0, room)) {
+    track.max_age_us = 0;
+    return Fault::None;
+  }
   uint32_t lo = 0, hi = track.max_age_us;
   while (hi - lo > 100) {
     const uint32_t mid = lo + (hi - lo) / 2;
-    (stops(mid) ? lo : hi) = mid;
+    (stops(mid, room) ? lo : hi) = mid;
   }
   track.max_age_us = lo;
   return Fault::None;
@@ -696,6 +702,162 @@ Fault Lane::drawable(const Reference &ref) const {
         return f;
   }
   return Fault::None;
+}
+
+constexpr double FIT_RIPPLE_D = 0.25;
+
+std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) const {
+  const uint32_t P = ref.shape.period();
+  if (ref.shape.kind == Shape::Kind::None)
+    return {};
+  const bool ring = ref.shape.kind == Shape::Kind::Ring;
+  Reference r = ref;
+  if (model_ && !ring)
+    smoothGaps(r.shape);
+  const std::vector<Shape::Sweep> rows =
+      ring ? std::vector<Shape::Sweep>{{0, P}} : r.shape.sweeps();
+  if (!shaped(r) || (!model_ && !judged_))
+    return rows;
+  // The plants a sweep must suit, per axis.
+  std::vector<std::array<Mirror::Plant, 2>> plants;
+  const Mirror::Plant *base = model_ ? config_.plant : config_.nominal;
+  plants.push_back({base[0], base[1]});
+  if (model_)
+    for (int corner = 0; corner < 4; corner++) {
+      std::array<Mirror::Plant, 2> p{base[0], base[1]};
+      bool spread = false;
+      for (int a = 0; a < 2; a++) {
+        const Mirror::Spread &w = config_.spread[a];
+        if (w.resonance_lo > 0)
+          p[a].resonance_hz = corner & 1 ? w.resonance_hi : w.resonance_lo;
+        if (w.q_lo > 0)
+          p[a].q = corner & 2 ? w.q_hi : w.q_lo;
+        spread = spread || w.any();
+      }
+      if (spread)
+        plants.push_back(p);
+    }
+  // Long enough for the slowest plant's ringing to fall below a
+  // thousandth, in whole periods.
+  double settle = 0;
+  for (const auto &p : plants)
+    for (const Mirror::Plant &a : p)
+      if (!a.rigid())
+        settle = std::max(settle, 7 * 2.0 * a.q / (2 * Mirror::PI * a.resonance_hz * 1e-6));
+  const double tick = Protocol::Limits::TICK_US;
+  // The command as this lane fits it, from rest on the reference: the
+  // transfer, then the settling, before the period judged.
+  Lane drawn(config_);
+  const uint64_t t0 = r.phase_anchor_us;
+  const Vec2 rest = reference(r, double(t0));
+  drawn.reset({int16_t(std::lround(rest.x)), int16_t(std::lround(rest.y))}, t0, 0);
+  if (drawn.follow(r, t0) != Fault::None)
+    return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
+  const double landed = double(drawn.landing(double(t0)));
+  const double anchor0 = double(r.phase_anchor_us) + lead_us;
+  const double first = anchor0 + std::ceil((landed + settle + 2 * tick - anchor0) / P) * P;
+  const double from = first - std::ceil((settle + 2 * tick) / P) * P;
+  if (drawn.extend(uint64_t(first + P + 2 * tick)) != Fault::None)
+    return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
+  const int n = int(std::ceil((first + P + tick - from) / tick));
+  std::vector<Vec2> command(size_t(n) + 1);
+  {
+    const auto &h = drawn.history();
+    size_t i = 0;
+    for (int k = 0; k <= n; k++) {
+      const double t = std::floor((from + k * tick) / tick) * tick;
+      while (i + 1 < h.size() && double(h[i + 1].t_us) <= t)
+        i++;
+      const Emitted &g = h[i];
+      const double into = std::min(t - double(g.t_us), double(g.segment.duration_us));
+      const Sample q = evaluate(g.p0, g.segment, float(into));
+      command[size_t(k)] = {q.x, q.y};
+    }
+  }
+  const double anchor = first;
+  // Worst deviation from the row lines over the plants, per mirror time
+  // of the last period.
+  const auto line = [&](unsigned row, double phi) {
+    if (ring)
+      return point(r.target, r.shape.offset(phi), double(r.phase_anchor_us) + phi);
+    const Shape::Sweep &w = rows[row];
+    const double a = w.start_us, b = double(w.start_us) + w.length_us;
+    const Vec2 oa = r.shape.offset(a), ob = r.shape.offset(b);
+    const Vec2 o = oa + (ob - oa) * ((phi - a) / (b - a));
+    return point(r.target, o, double(r.phase_anchor_us) + phi);
+  };
+  const Raster &q = r.shape.raster;
+  const double stride = double(q.row_us) + q.blank_us;
+  // Past half its gap, a phase belongs to the next row; past half the back
+  // gap, to the first row of the next period.
+  const double wrap =
+      ring ? P : (q.rows - 1) * stride + q.row_us + (double(q.blank_us) + q.flyback_us) / 2;
+  const auto rowOf = [&](double phi) {
+    if (ring || phi > wrap)
+      return 0u;
+    const unsigned row = unsigned(std::min<double>(q.rows - 1, std::floor(phi / stride)));
+    return row + 1u < q.rows && phi > row * stride + q.row_us + q.blank_us / 2.0 ? row + 1u : row;
+  };
+  std::vector<std::pair<double, double>> worst;
+  for (size_t v = 0; v < plants.size(); v++) {
+    Mirror::Forward f[2];
+    for (int a = 0; a < 2; a++)
+      if (!f[a].configure(Mirror::stepped(plants[v][a], float(tick)), float(tick)))
+        return {};
+    f[0].reset(float(command[0].x));
+    f[1].reset(float(command[0].y));
+    size_t at = 0;
+    for (int k = 0; k < n; k++) {
+      const Vec2 y{f[0].step(float(command[size_t(k)].x)), f[1].step(float(command[size_t(k)].y))};
+      const double m = from + (k + 1) * tick;
+      if (m < anchor || m >= anchor + P)
+        continue;
+      const double phi = m - anchor;
+      const double dev = peak(y - line(rowOf(phi), phi > wrap ? phi - P : phi));
+      if (v == 0)
+        worst.push_back({phi, dev});
+      else
+        worst[at].second = std::max(worst[at].second, dev);
+      at++;
+    }
+  }
+  // The longest run within tolerance about each row's constant-speed part.
+  std::vector<Shape::Sweep> out;
+  // Another alignment of the fitted segments ripples differently.
+  const double tol = config_.tolerance.sweep_d - FIT_RIPPLE_D;
+  for (unsigned row = 0; row < rows.size(); row++) {
+    const double mid = rows[row].start_us + rows[row].length_us / 2.0;
+    double bestFrom = mid, bestTo = mid, runFrom = -1;
+    // Twice round the period, so a run across its start is whole.
+    for (size_t i = 0; i < 2 * worst.size(); i++) {
+      const auto &[phi0, dev] = worst[i % worst.size()];
+      const double phi = phi0 + (i >= worst.size() ? double(P) : 0);
+      const bool ours = rowOf(phi0) == row && dev <= tol;
+      if (ours && runFrom < 0)
+        runFrom = phi;
+      const bool last = i + 1 == 2 * worst.size();
+      if ((!ours || last) && runFrom >= 0) {
+        const double runTo = ours ? phi : phi - tick;
+        if (runTo - runFrom > bestTo - bestFrom) {
+          bestFrom = runFrom;
+          bestTo = runTo;
+        }
+        runFrom = -1;
+      }
+    }
+    // Nearest the row: the first row's sweep may begin before the period.
+    while (bestFrom - rows[row].start_us > P / 2.0) {
+      bestFrom -= P;
+      bestTo -= P;
+    }
+    const double begin = std::ceil(bestFrom);
+    const double length = std::min<double>(P, std::floor(bestTo) - begin);
+    if (ring && length + tick >= P)
+      out.push_back({0, P});
+    else
+      out.push_back({int32_t(begin), uint32_t(std::max(0.0, length))});
+  }
+  return out;
 }
 
 void Lane::hold(uint64_t at) {

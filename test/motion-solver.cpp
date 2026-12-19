@@ -625,6 +625,218 @@ static void reported() {
   }
 }
 
+// ---- declared sweeps against the plant ---------------------------------------
+
+// The rig's L x record: lane model and physical plant, the delay counting
+// the hold. Without a record, the lane is ideal and judged by the nominal
+// mirror.
+struct Rig {
+  const char *name;
+  double corner_hz;
+  bool record;
+};
+const Rig RIGS[] = {{"no record, baseline", 72, false},
+                    {"record, baseline", 72, true},
+                    {"record, lifted", 600, true}};
+constexpr double REC_HZ = 319.64, REC_Q = 29.65, REC_DELAY_US = 25;
+// Rig scale, px per volt, for the residual table.
+constexpr double PX_PER_V = 31.4;
+
+static LaneConfig rigConfig(const Rig &r) {
+  LaneConfig c;
+  for (int a = 0; a < 2; a++) {
+    Mirror::Plant m;
+    m.filter_corner_hz = float(r.corner_hz);
+    m.resonance_hz = float(REC_HZ);
+    m.q = float(REC_Q);
+    m.delay_us = float(REC_DELAY_US);
+    (r.record ? c.plant[a] : c.nominal[a]) =
+        r.record ? m : Mirror::nominal(float(r.corner_hz / Mirror::CORNER_PER_SETTING));
+    if (r.record)
+      c.spread[a] = {float(REC_HZ * 0.98), float(REC_HZ * 1.02), float(REC_Q * 0.75),
+                     float(REC_Q * 1.25)};
+  }
+  return c;
+}
+
+static Physical rigPlant(const Rig &r) {
+  return r.record ? Physical{r.corner_hz, REC_HZ, REC_Q, 1, REC_DELAY_US - HOLD_US}
+                  : Physical{r.corner_hz};
+}
+
+struct Span {
+  double start = 0, length = 0;
+};
+
+struct SawRun {
+  Fault fault = Fault::None;
+  // Declared across the record's spread, and for the record alone.
+  Span spread, declared, truth;
+  // Worst deviation from the line inside the declared sweep, d, and when
+  // after its start the mirror holds the tolerance for good, µs.
+  double worst = 0, late = 0;
+};
+
+// A sawtooth along x: one raster row of 70 % of the period, flyback 30 %,
+// at the lane's limits for that period, as the rig scans it.
+static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const Physical &plant,
+                  double tolerance_d, double hold_d = 0) {
+  hold_d = hold_d > 0 ? hold_d : tolerance_d;
+  c.tolerance.sweep_d = tolerance_d;
+  Lane lane(c);
+  const uint32_t P = uint32_t(std::lround(1e6 / hz));
+  const uint64_t anchor = T0 + 400'000;
+  const uint32_t lead = rig.record ? 0 : uint32_t(std::ceil(lane.lag().x));
+  Reference ref{Target::volts({0, 0}),
+                Shape::rasterScan(1, uint32_t(0.7 * P), 0, uint32_t(0.3 * P), amp_v, 0), anchor};
+  SawRun out;
+  out.fault = lane.fastest(ref, P);
+  if (out.fault != Fault::None)
+    return out;
+  const std::vector<Shape::Sweep> spread = lane.sweeps(ref, lead);
+  out.spread = {double(spread[0].start_us), double(spread[0].length_us)};
+  LaneConfig alone = c;
+  for (Mirror::Spread &w : alone.spread)
+    w = {};
+  const std::vector<Shape::Sweep> declared = Lane(alone).sweeps(ref, lead);
+  out.declared = {double(declared[0].start_us), double(declared[0].length_us)};
+  Reference drawn = ref;
+  drawn.phase_anchor_us = anchor - lead;
+  lane.reset({0, 0}, T0, 1);
+  out.fault = lane.follow(drawn, T0);
+  if (out.fault == Fault::None)
+    out.fault = lane.extend(anchor + 3 * P);
+  if (out.fault != Fault::None)
+    return out;
+  const Played r = simulate(Command(lane.history(), {0, 0}), plant, double(T0), anchor + 2.0 * P);
+  const Shape::Sweep row = ref.shape.sweeps()[0];
+  const double a = row.start_us, b = double(row.start_us) + row.length_us;
+  const Vec2 ya = lane.reference(ref, anchor + a), yb = lane.reference(ref, anchor + b);
+  // Period k after the anchor, mirror time; phases from -30 % of P.
+  const double base = double(anchor) + P;
+  const auto dev = [&](double phi) {
+    return peak(r(base + phi) - (ya + (yb - ya) * ((phi - a) / (b - a))));
+  };
+  if (getenv("SAWDEBUG"))
+    for (double phi = -0.3 * P; phi <= 1.0 * P; phi += P / 80)
+      printf("      phi %8.0f dev %8.3f\n", phi, dev(phi));
+  bool running = false;
+  double runFrom = 0, bestFrom = 0, bestTo = 0;
+  // The row and half the gap on each side.
+  const double gap = double(P) - ref.shape.raster.row_us;
+  const double lo = -gap / 2, hi = ref.shape.raster.row_us + gap / 2, mid = (lo + hi) / 2;
+  for (double phi = lo; phi <= hi; phi += 1) {
+    const bool ok = dev(phi) <= tolerance_d;
+    if (ok && !running)
+      runFrom = phi, running = true;
+    if (running && (!ok || phi + 1 > hi)) {
+      const double to = ok ? phi : phi - 1;
+      if (to - runFrom > bestTo - bestFrom)
+        bestFrom = runFrom, bestTo = to;
+      running = false;
+    }
+  }
+  out.truth = {bestFrom, bestTo - bestFrom};
+  double start = out.declared.start;
+  while (start > mid)
+    start -= P;
+  if (start + out.declared.length < mid)
+    start += P;
+  double settled = start;
+  for (double phi = start; phi < start + out.declared.length; phi += 1) {
+    const double d = dev(phi);
+    out.worst = std::max(out.worst, d);
+    if (d > hold_d)
+      settled = phi + 1;
+  }
+  out.late = settled - start;
+  return out;
+}
+
+static void sawWindows() {
+  printf("  sawtooth along x, 70 %% sweep, the rig's L x record (tolerance 2 d): declared\n"
+         "  sweep against where the plant holds the line\n");
+  printf("    plant                  V    Hz |  declared start/len   true start/len   "
+         "declared/true  across spread\n");
+  for (const Rig &rig : RIGS)
+    for (const double amp : {1.0, 3.0})
+      for (const double hz : {10.0, 40.0, 80.0, 160.0}) {
+        if (const char *only = getenv("SAWONLY")) {
+          char key[64];
+          snprintf(key, sizeof key, "%s/%g/%g", rig.name, amp, hz);
+          if (std::string(key) != only)
+            continue;
+        }
+        const SawRun s = saw(rig, rigConfig(rig), amp, hz, rigPlant(rig), 2.0);
+        if (s.fault != Fault::None) {
+          printf("    %-20s %4.0f  %4.0f | refused (fault %d)\n", rig.name, amp, hz, int(s.fault));
+          continue;
+        }
+        const double P = 1e6 / hz;
+        double ds = s.declared.start;
+        while (ds > s.truth.start + s.truth.length)
+          ds -= P;
+        while (ds + s.declared.length < s.truth.start)
+          ds += P;
+        printf("    %-20s %4.0f  %4.0f | %8.0f %8.0f   %8.0f %8.0f   %5.3f / %5.3f  %5.3f\n",
+               rig.name, amp, hz, ds, s.declared.length, s.truth.start, s.truth.length,
+               s.declared.length / P, s.truth.length / P, s.spread.length / P);
+        EXPECT(s.spread.length <= s.declared.length);
+        // Declared within the truth, give or take the sampling of each.
+        EXPECT(s.declared.length == 0 ||
+               (ds >= s.truth.start - 60 &&
+                ds + s.declared.length <= s.truth.start + s.truth.length + 60));
+        EXPECT(s.worst <= 2.0 || s.declared.length == 0);
+        if (rig.record)
+          EXPECT(s.declared.length >= s.truth.length - 0.05 * P);
+      }
+}
+
+// Residual ringing of a planned sawtooth when the plant differs from the
+// record: worst deviation in the sweep declared for the record (px) and how
+// far into it the mirror first holds 0.5 px for good (µs; the sweep's
+// length: never).
+static void sensitivity() {
+  printf("  sawtooth 3 V (1 V baseline), record differs from the plant: worst deviation in the declared\n"
+         "  sweep px / held within 0.5 px from us into it (%.1f px/V)\n", PX_PER_V);
+  struct Change {
+    const char *name;
+    double hz, q, delay;
+  };
+  const Change changes[] = {{"exact", 1, 1, 0},          {"f0 +1%", 1.01, 1, 0},
+                            {"f0 -1%", 0.99, 1, 0},      {"f0 +2%", 1.02, 1, 0},
+                            {"f0 -2%", 0.98, 1, 0},      {"f0 +5%", 1.05, 1, 0},
+                            {"Q +25%", 1, 1.25, 0},      {"Q -25%", 1, 0.75, 0},
+                            {"Q +50%", 1, 1.5, 0},       {"Q -50%", 1, 0.5, 0},
+                            {"delay +20 us", 1, 1, 20},  {"delay -20 us", 1, 1, -20},
+                            {"delay +50 us", 1, 1, 50},  {"delay -50 us", 1, 1, -50}};
+  printf("    plant              change        |    40 Hz          80 Hz\n");
+  for (const Rig &rig : RIGS) {
+    if (!rig.record)
+      continue;
+    // The declared sweep without spread, so the table shows the plant alone.
+    LaneConfig c = rigConfig(rig);
+    for (Mirror::Spread &w : c.spread)
+      w = {};
+    for (const Change &ch : changes) {
+      printf("    %-18s %-13s |", rig.name, ch.name);
+      for (const double hz : {40.0, 80.0}) {
+        Physical plant = rigPlant(rig);
+        plant.resonance_hz *= ch.hz;
+        plant.q *= ch.q;
+        plant.delay_us += ch.delay;
+        const double hold = 0.5 / PX_PER_V * D_PER_VOLT;
+        const SawRun s = saw(rig, c, rig.corner_hz < 100 ? 1 : 3, hz, plant, 2.0, hold);
+        if (s.fault != Fault::None)
+          printf("   refused     ");
+        else
+          printf("  %5.2f / %5.0f", s.worst / D_PER_VOLT * PX_PER_V, s.late);
+      }
+      printf("\n");
+    }
+  }
+}
+
 // ---- the stage itself --------------------------------------------------------
 
 static void stage() {
@@ -662,11 +874,138 @@ static void stage() {
   EXPECT(f == Fault::None);
 }
 
+// A figure eight (Lissajous 1:2) of ±amp V on both axes: the declared
+// sweep against where the RK4 plant holds the figure within 2 d.
+struct FigureRun {
+  Fault fault = Fault::None;
+  Span declared;
+  double worst = 0, held = 0;
+};
+
+static FigureRun figure(const Rig &rig, double amp_v, double hz) {
+  LaneConfig c = rigConfig(rig);
+  for (Mirror::Spread &w : c.spread)
+    w = {};
+  Lane lane(c);
+  const uint32_t P = uint32_t(std::lround(1e6 / hz));
+  const uint64_t anchor = T0 + 400'000;
+  const uint32_t lead = rig.record ? 0 : uint32_t(std::ceil(lane.lag().x));
+  Ring eight{P, amp_v, 1, 0, false};
+  eight.cycles_y = 2;
+  const Reference ref{Target::volts({0, 0}), Shape::ellipse(eight), anchor};
+  FigureRun out;
+  const std::vector<Shape::Sweep> declared = lane.sweeps(ref, lead);
+  out.declared = {double(declared[0].start_us), double(declared[0].length_us)};
+  Reference drawn = ref;
+  drawn.phase_anchor_us = anchor - lead;
+  lane.reset({int16_t(std::lround(amp_v * D_PER_VOLT)), 0}, T0, 1);
+  if ((out.fault = lane.follow(drawn, T0)) == Fault::None)
+    out.fault = lane.extend(anchor + 4 * P);
+  if (out.fault != Fault::None)
+    return out;
+  const Played r = simulate(Command(lane.history(), lane.history().front().p0), rigPlant(rig),
+                            double(T0), anchor + 3.0 * P);
+  const double base = double(anchor) + 2.0 * P;
+  int held = 0, n = 0;
+  for (double phi = 0; phi < P; phi += 1, n++) {
+    const double d = peak(r(base + phi) - lane.reference(ref, base + phi));
+    out.worst = std::max(out.worst, d);
+    held += d <= 2.0;
+  }
+  out.held = double(held) / n;
+  return out;
+}
+
+static void figures() {
+  printf("  figure eight (Lissajous 1:2), +-amp on both axes: declared sweep / share of\n"
+         "  the period the plant holds within 2 d, worst d\n");
+  for (const Rig &rig : RIGS)
+    for (double amp : {1.0, 3.0})
+      for (double hz : {10.0, 40.0, 80.0}) {
+        const FigureRun f = figure(rig, amp, hz);
+        if (f.fault != Fault::None) {
+          printf("    %-20s %2.0f V %3.0f Hz | refused (fault %d)\n", rig.name, amp, hz, int(f.fault));
+          continue;
+        }
+        const double P = 1e6 / hz, fraction = f.declared.length / P;
+        printf("    %-20s %2.0f V %3.0f Hz | declared %.3f  held %.3f  worst %6.2f d\n", rig.name, amp,
+               hz, fraction, f.held, f.worst);
+        // Declared whole: the plant holds the whole figure.
+        if (fraction >= 1)
+          EXPECT(f.worst <= 2.0);
+        // On a record, the fit's ripple, which moves with the segments'
+        // alignment, is all that keeps the declaration short of the plant.
+        if (rig.record && f.held >= 1)
+          EXPECT(fraction >= 0.5);
+      }
+}
+
+// A held track steps to 100 V/s, reverses 15 ms later and stops 60 ms on:
+// each measurement is a legal stream for the rig's records.
+static void trackSteps() {
+  printf("  track at rest, then 100 V/s, reversed after 15 ms (rig's records):\n");
+  const double V = 100;
+  for (const Rig &rig : RIGS) {
+    if (!rig.record)
+      continue;
+    Lane lane(rigConfig(rig));
+    // A raw eye model: the track in volts.
+    const double x0 = 11, y0 = 13.9;
+    lane.reset({int16_t(std::lround(x0 * D_PER_VOLT)), int16_t(std::lround(y0 * D_PER_VOLT))}, T0, 1);
+    Track t;
+    t.id = 11;
+    Fault f = Fault::None;
+    const auto measure = [&](double x, double vx, uint64_t at, uint32_t age) {
+      Track m = t;
+      m.direction = {x, y0};
+      m.velocity = {vx, 0};
+      m.t_ref_us = at;
+      m.max_age_us = age;
+      return m;
+    };
+    const Track hold = measure(x0, 0, T0, 500'000);
+    if ((f = lane.follow({Target::tracked(hold)}, T0)) == Fault::None)
+      f = lane.extend(T0 + 250'000);
+    const uint64_t s0 = T0 + 250'000, s1 = s0 + 15'000;
+    if (f == Fault::None) {
+      lane.retrack(measure(x0, V, s0, 60'000), s0);
+      f = lane.extend(s1);
+    }
+    if (f == Fault::None) {
+      lane.retrack(measure(x0 + V * 0.015, -V, s1, 60'000), s1);
+      f = lane.extend(s1 + 200'000);
+    }
+    printf("    %-20s fault %d\n", rig.name, int(f));
+    EXPECT(f == Fault::None);
+  }
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && std::string(argv[1]) == "track") {
+    trackSteps();
+    printf("motion-solver track: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
+  if (argc > 1 && std::string(argv[1]) == "figure") {
+    figures();
+    printf("motion-solver figure: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
+  if (argc > 1 && std::string(argv[1]) == "saw") {
+    sawWindows();
+    printf("motion-solver saw: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
   const auto start = std::chrono::steady_clock::now();
   if (argc > 1 && std::string(argv[1]) == "reported") {
     reported();
     printf("motion-solver reported: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
+  if (argc > 1 && std::string(argv[1]) == "windows") {
+    sawWindows();
+    sensitivity();
+    printf("motion-solver windows: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
   }
   if (argc > 1 && std::string(argv[1]) == "held") {
@@ -683,6 +1022,9 @@ int main(int argc, char **argv) {
   tours();
   heldTours();
   reported();
+  sawWindows();
+  figures();
+  trackSteps();
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   printf("motion-solver: %d checks, %d failures (%.1f s)\n", checks, failures, s);
   return failures ? 1 : 0;

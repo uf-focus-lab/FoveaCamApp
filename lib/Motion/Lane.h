@@ -11,6 +11,7 @@
 #include "Profile.h"
 #include "Shape.h"
 #include "Track.h"
+#include <array>
 #include <deque>
 #include <vector>
 
@@ -52,6 +53,9 @@ struct Tolerance {
   double blank_d = 3.0;
   // The judged mirror of a held window on an ideal lane.
   double held_d = 0.5;
+  // The mirror within this of a row's line: the row's sweep. The modelled
+  // mirror keeps the exposed tolerance clear for the fitted command.
+  double sweep_d = 2.0;
 };
 
 struct LaneConfig {
@@ -81,6 +85,9 @@ struct LaneConfig {
   // throughout, and no segment spans more than two thirds of a resonance
   // period.
   Mirror::Plant plant[2];
+  // The range of each modelled plant's resonance and Q: a sweep holds
+  // within its tolerance across it.
+  Mirror::Spread spread[2];
   // The plant an ideal lane's mirror is judged by: a held visit's window
   // opens once this plant, driven by the command, holds the target within
   // the exposed tolerance, and its mirror trails the command by this plant's
@@ -171,6 +178,14 @@ public:
   // Command time from which the command may leave a path whose mirror
   // window closes at `close_us`.
   uint64_t departure(uint64_t close_us) const { return close_us - lead_us_; }
+  // Where the modelled mirror holds each row's line within the sweep
+  // tolerance, in mirror time from the period start: on a modelled lane,
+  // across the plant's spread; on a judged one, under the nominal plant,
+  // whose command leads by `lead_us`. A row without one has a sweep of no
+  // length at its middle; the first row's may begin before the period. A
+  // ring is one sweep, where the mirror holds the ring itself: the whole
+  // period when it does throughout.
+  std::vector<Shape::Sweep> sweeps(const Reference &ref, uint32_t lead_us = 0) const;
   // Fault::None when one period of `ref` keeps the command within the caps
   // and its target, a track where measured, within the range.
   Fault drawable(const Reference &ref) const;
@@ -207,7 +222,7 @@ private:
   };
 
   size_t active(double t_us) const;
-  bool reachable(const Target &target, double t_us) const;
+  bool reachable(const Target &target, double t_us, double margin_d = 0) const;
   Fault reachable(const Reference &ref) const;
   void schedule(Piece p);
   void insert(Piece p);

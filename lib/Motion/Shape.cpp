@@ -441,8 +441,8 @@ Vec2 Shape::offset(double t) const {
   case Kind::Ring: {
     const double phi = 2 * PI * t / ring.period_us;
     const double ratio = std::min(std::max(ring.ratio, 0.0), 1.0);
-    const Vec2 p = rotate(Vec2{ring.amp_rad * std::cos(phi),
-                           ratio * ring.amp_rad * std::sin(phi)},
+    const Vec2 p = rotate(Vec2{ring.amp_rad * std::cos(ring.cycles_x * phi),
+                               ratio * ring.amp_rad * std::sin(ring.cycles_y * phi + ring.phase_rad)},
                           ring.axis_rad);
     return ring.invert ? p * -1.0 : p;
   }
@@ -456,8 +456,10 @@ Vec2 Shape::offset(double t) const {
 Series2 Shape::series(double t) const {
   switch (kind) {
   case Kind::Ring: {
-    Series sine, cosine;
-    sincos(Series::line(2 * PI * t / ring.period_us, 2 * PI / ring.period_us), sine, cosine);
+    const double w = 2 * PI / ring.period_us;
+    Series sine, cosine, unused;
+    sincos(Series::line(ring.cycles_x * w * t, ring.cycles_x * w), unused, cosine);
+    sincos(Series::line(ring.cycles_y * w * t + ring.phase_rad, ring.cycles_y * w), sine, unused);
     const double ratio = std::min(std::max(ring.ratio, 0.0), 1.0);
     const Series2 p = rotate(Series2{cosine * ring.amp_rad, sine * (ratio * ring.amp_rad)},
                              ring.axis_rad);
@@ -488,7 +490,7 @@ std::vector<Shape::Sweep> Shape::sweeps() const {
   const Rows rows{raster};
   for (unsigned row = 0; row < raster.rows; row++) {
     const auto m = rows.motion(row);
-    out.push_back({row * rows.stride() + m.in, raster.row_us - m.in - m.out});
+    out.push_back({int32_t(row * rows.stride() + m.in), raster.row_us - m.in - m.out});
   }
   return out;
 }
@@ -500,6 +502,9 @@ std::vector<uint32_t> Shape::knots() const {
 const char *Shape::invalid() const {
   switch (kind) {
   case Kind::Ring:
+    if (ring.cycles_x < 1 || ring.cycles_y < 1 || ring.cycles_x > Ring::MAX_CYCLES ||
+        ring.cycles_y > Ring::MAX_CYCLES)
+      return "Ring cycles must be 1 to 16 per axis";
     return ring.period_us < 2 ? "Ring period must be at least 2 us" : nullptr;
   case Kind::Raster:
     return Rows{raster}.invalid();

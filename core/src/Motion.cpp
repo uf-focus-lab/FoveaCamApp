@@ -221,9 +221,22 @@ Shape shapeOf(const Napi::Value &value) {
   const std::string kind = o.Get("kind").ToString().Utf8Value();
   Shape shape;
   if (kind == "ring") {
-    shape = Shape::ellipse({micros(o, "periodUs", 0), number(o.Get("ampRad"), "ampRad"),
-                            numberOr(o, "ratio", 1), numberOr(o, "axisRad", 0),
-                            o.Get("invert").ToBoolean().Value()});
+    Ring ring{micros(o, "periodUs", 0), number(o.Get("ampRad"), "ampRad"), numberOr(o, "ratio", 1),
+              numberOr(o, "axisRad", 0), o.Get("invert").ToBoolean().Value()};
+    if (o.Has("cycles")) {
+      const auto cycles = o.Get("cycles");
+      if (!cycles.IsArray() || cycles.As<Napi::Array>().Length() != 2)
+        fail("cycles must be [x, y]");
+      const auto a = cycles.As<Napi::Array>();
+      for (uint32_t i = 0; i < 2; i++) {
+        const double n = number(a.Get(i), "cycles");
+        if (n < 1 || n > Ring::MAX_CYCLES || n != std::floor(n))
+          fail("cycles must be integers from 1 to 16");
+        (i ? ring.cycles_y : ring.cycles_x) = uint8_t(n);
+      }
+    }
+    ring.phase_rad = numberOr(o, "phaseRad", 0);
+    shape = Shape::ellipse(ring);
   } else if (kind == "line") {
     shape = Shape::line(number(o.Get("ampRad"), "ampRad"), micros(o, "sweepUs", 0),
                         micros(o, "turnUs", 0), numberOr(o, "axisRad", 0));
@@ -380,6 +393,8 @@ void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
       c.plants[p][e][0] = Mirror::plant(m[e], m[e].x, settings[p]);
       c.plants[p][e][1] = Mirror::plant(m[e], m[e].y, settings[p]);
     }
+    c.spreads[e][0] = Mirror::spread(m[e].x);
+    c.spreads[e][1] = Mirror::spread(m[e].y);
     const float range = m[e].voltage_limit * L::D_PER_VOLT;
     for (auto &profile : c.limits)
       if (range < profile[e].range_d)
@@ -589,6 +604,7 @@ Object encodeFault(Napi::Env env, const FaultRecord &f) {
   o.Set("value", Number::New(env, f.value));
   o.Set("detail", String::New(env, f.detail));
   o.Set("index", f.index < 0 ? env.Null() : Number::New(env, f.index));
+  o.Set("keptRevision", f.kept ? Number::New(env, double(*f.kept)) : env.Null());
   return o;
 }
 
@@ -975,9 +991,7 @@ private:
       for (int e = 0; e < 2; e++) {
         const Program &p = programs[e];
         timing.Set(names[e], eyes & (1 << e)
-                                 ? Napi::Value(encodeTiming(
-                                       env, scanTiming(p.prepared ? p.prepared->shape : p.shape,
-                                                       p.fastestPeriodUs.has_value())))
+                                 ? Napi::Value(encodeTiming(env, p.timed->timing))
                                  : env.Null());
       }
       return timing;

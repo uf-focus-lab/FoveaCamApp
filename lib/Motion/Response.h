@@ -14,8 +14,9 @@
 
 namespace Motion {
 
-// The tilt a plant makes of a command held over each tick, per d axis,
-// sampled on a grid and rewindable to any sample it kept.
+// The tilt a plant makes of a command written every tick, per d axis,
+// sampled on a grid and rewindable to any sample it kept. The plant's delay
+// counts the hold (Mirror::stepped).
 class Response {
 public:
   using Sample = std::pair<uint64_t, Vec2>;
@@ -25,8 +26,8 @@ public:
     tick_us_ = tick_us;
     step_us_ = step_us;
     marks_.clear();
-    on_ = axis_[0].configure(plant[0], float(tick_us)) &&
-          axis_[1].configure(plant[1], float(tick_us));
+    on_ = axis_[0].configure(Mirror::stepped(plant[0], float(tick_us)), float(tick_us)) &&
+          axis_[1].configure(Mirror::stepped(plant[1], float(tick_us)), float(tick_us));
     return on_;
   }
   bool configured() const { return on_; }

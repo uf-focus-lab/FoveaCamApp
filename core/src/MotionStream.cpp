@@ -40,6 +40,8 @@ constexpr int64_t STATE_RETRY_NS = 2'000'000;
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr uint32_t MAX_LEAD_US = 50'000;
 constexpr uint64_t HEAD_HORIZON_US = 8000;
+// The most of a period a program call draws before it is accepted.
+constexpr uint64_t CHECK_SPAN_US = 200'000;
 constexpr uint64_t RING_KEEP_US = 5'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
 constexpr uint64_t REF_KEEP_US = 5'000'000;
@@ -288,6 +290,8 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
   c.limits = calibration.limits[p][e];
   c.plant[0] = calibration.plants[p][e][0];
   c.plant[1] = calibration.plants[p][e][1];
+  c.spread[0] = calibration.spreads[e][0];
+  c.spread[1] = calibration.spreads[e][1];
   c.nominal[0] = c.nominal[1] = nominalPlant(profile);
   c.blend_periods = calibration.blendPeriods;
   return c;
@@ -396,6 +400,8 @@ struct Stream::Planner {
     // program was accepted.
     Vec2 commandPeak;
     std::optional<ScanTiming> timing;
+    // The scan whose timing waits for the lane's next quiet service.
+    std::optional<Reference> timingDue;
   };
 
   // A replacement planned on copies of the lanes: the first fault, its lane
@@ -1360,7 +1366,19 @@ struct Stream::Planner {
     pruneOffPath();
     flush();
     syncTriggers();
+    timeDue();
     sampleDepth(n);
+  }
+
+  // One lane's scan timing per service, after its sends.
+  void timeDue() {
+    for (LaneCtl &l : lanes)
+      if (l.timingDue) {
+        l.timing = scanTiming(Lane(l.lane->config()), *l.timingDue, commandLead(),
+                              l.applied.fastestPeriodUs.has_value());
+        l.timingDue.reset();
+        return;
+      }
   }
 
   void restart(int64_t host) {
@@ -1558,7 +1576,7 @@ struct Stream::Planner {
     if (f == Fault::None && l.requested && l.snapshot)
       f = l.lane->extend(at + HEAD_HORIZON_US);
     if (f != Fault::None && l.requested && l.snapshot) {
-      fault("plan", e, faultName(f), int32_t(f));
+      fault("plan", e, faultName(f), int32_t(f), 0, -1, l.revision);
       l.program = l.applied;
       *l.lane = *l.snapshot;
       l.requested = false;
@@ -1573,8 +1591,14 @@ struct Stream::Planner {
       l.commandPeak = {};
     }
     l.timing.reset();
-    if (l.program.kind == Program::Kind::Scan)
-      l.timing = scanTiming(ref.shape, l.program.fastestPeriodUs.has_value());
+    l.timingDue.reset();
+    if (l.program.kind == Program::Kind::Scan) {
+      const auto &t = l.program.timed;
+      if (t && t->generation == calibration.generation && t->profile == profile)
+        l.timing = t->timing;
+      else
+        l.timingDue = ref;
+    }
     l.applied = l.program;
     l.requested = false;
     l.refs.push_back({at, ref, updateOf(l.program.aim)});
@@ -1711,6 +1735,7 @@ struct Stream::Planner {
           l.revision++;
           l.commandPeak = {};
           l.timing.reset();
+          l.timingDue.reset();
         }
     }
     visitsRequested = false;
@@ -2506,9 +2531,11 @@ struct Stream::Planner {
   // ---- faults, host gate, metrics -------------------------------------------
 
   void fault(const std::string &kind, int lane, const std::string &detail,
-             int32_t value = 0, uint32_t seq = 0, int32_t index = -1) {
+             int32_t value = 0, uint32_t seq = 0, int32_t index = -1,
+             std::optional<uint64_t> kept = std::nullopt) {
     FaultRecord rec;
     rec.index = index;
+    rec.kept = kept;
     rec.kind = kind;
     rec.lane = lane;
     rec.detail = detail;
@@ -2730,7 +2757,8 @@ Target Stream::resolve(const Aim &aim) const {
   return aim.target;
 }
 
-ScanTiming scanTiming(const Shape &shape, bool fastest) {
+ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest) {
+  const Shape &shape = ref.shape;
   ScanTiming t;
   t.periodUs = shape.period();
   t.fastest = fastest;
@@ -2740,10 +2768,8 @@ ScanTiming scanTiming(const Shape &shape, bool fastest) {
     t.rowUs = r.row_us;
     t.turnUs = r.rows > 1 ? r.blank_us : 0;
     t.backUs = r.blank_us + r.flyback_us;
-    t.sweeps = shape.sweeps();
-  } else if (shape.kind == Shape::Kind::Ring) {
-    t.sweeps = {{0, t.periodUs}};
   }
+  t.sweeps = lane.sweeps(ref, leadUs);
   double valid = 0;
   for (const Shape::Sweep &w : t.sweeps)
     valid += w.length_us;
@@ -2761,9 +2787,13 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
     profile = profile_;
   }
   Lane lane(laneConfig(calibration, profile, e));
-  const uint64_t t0 =
-      clock_.valid() ? uint64_t(std::max(0.0, clock_.toController(hostNow()))) : 0;
-  lane.reset({}, t0, 0);
+  const int64_t host = hostNow();
+  const uint64_t t0 = clock_.valid() ? uint64_t(std::max(0.0, clock_.toController(host))) : 0;
+  // From where the lane is commanded now, through the transfer and a period.
+  Point16 from{};
+  if (const std::optional<PoseAt> pose = poseAt(host); pose && pose->eyes[e].valid)
+    from = {int16_t(std::lround(pose->eyes[e].d.x)), int16_t(std::lround(pose->eyes[e].d.y))};
+  lane.reset(from, t0, 0);
   const auto refused = [&](Fault f) {
     Refusal r{f, e};
     if (Reference quickest = ref;
@@ -2778,7 +2808,24 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
   }
   if (const Fault f = lane.follow(ref, t0); f != Fault::None)
     return refused(f);
+  const uint64_t landed = std::max<uint64_t>(lane.landing(double(t0) + 1), t0);
+  const uint64_t drawn = landed + std::min<uint64_t>(ref.shape.period(), CHECK_SPAN_US) + HEAD_HORIZON_US;
+  if (const Fault f = lane.extend(drawn); f != Fault::None)
+    return refused(f);
   return {};
+}
+
+Program::Timed Stream::timed(int e, const Reference &ref, bool fastest) const {
+  CalibrationInput calibration;
+  Profile profile;
+  {
+    std::scoped_lock lk(configMtx_);
+    calibration = calibration_;
+    profile = profile_;
+  }
+  const Lane lane(laneConfig(calibration, profile, e));
+  return {calibration.generation, profile,
+          scanTiming(lane, ref, leadOf(calibration, profile), fastest)};
 }
 
 Fault Stream::reach(int e, const Target &target) const {
@@ -2823,6 +2870,8 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
     const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
     if (const Refusal r = check(e, ref, p.fastestPeriodUs, &p.prepared); r.fault != Fault::None)
       return r;
+    p.timed = timed(e, {ref.target, p.prepared ? p.prepared->shape : p.shape, ref.phase_anchor_us},
+                    p.fastestPeriodUs.has_value());
   }
   std::array<Program, 2> copy{programs[0], programs[1]};
   post([eyes, copy](Planner &p) {

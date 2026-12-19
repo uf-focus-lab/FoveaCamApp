@@ -62,6 +62,22 @@ struct Aim {
   std::optional<uint32_t> track;
 };
 
+// One period of a scan as the planner draws it. Times are from the period
+// start in mirror time. A sweep is where the modelled mirror holds a row's
+// line (Lane::sweeps); it may run on past the period's end. A ring is one
+// sweep.
+struct ScanTiming {
+  uint32_t periodUs = 0;
+  uint16_t rows = 0;
+  uint32_t rowUs = 0;
+  // Gap between rows, and after the last row before the period repeats.
+  uint32_t turnUs = 0, backUs = 0;
+  std::vector<Shape::Sweep> sweeps;
+  double validFraction = 0;
+  // The turns are the kernel's minimum-time turns.
+  bool fastest = false;
+};
+
 struct Program {
   enum class Kind : uint8_t { Idle, Follow, Scan };
   Kind kind = Kind::Idle;
@@ -77,6 +93,13 @@ struct Program {
     Shape shape;
   };
   std::optional<Prepared> prepared;
+  // The timing of `shape` as drawn, valid for one calibration and profile.
+  struct Timed {
+    uint64_t generation;
+    Profile profile;
+    ScanTiming timing;
+  };
+  std::optional<Timed> timed;
 };
 
 struct VisitRequest {
@@ -129,6 +152,8 @@ struct CalibrationInput {
   Limits limits[PROFILES][2] = {{baselineLimits(), baselineLimits()},
                                 {baselineLimits(), baselineLimits()}};
   Mirror::Plant plants[PROFILES][2][2];
+  // Per eye and d axis, the record's range of resonance and Q.
+  Mirror::Spread spreads[2][2];
   double blendPeriods = 0;
   // Per eye, volts to the fovea-to-wide homography; null without one.
   std::shared_ptr<const SteeringMap> steering[2];
@@ -137,6 +162,9 @@ struct CalibrationInput {
 };
 
 LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye);
+// How far the command of an unmodelled profile leads the mirror.
+uint32_t leadOf(const CalibrationInput &calibration, Profile profile);
+ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest);
 
 struct SentSegment {
   uint32_t seq;
@@ -212,6 +240,8 @@ struct FaultRecord {
   std::string detail;
   // The refused visit's index in its list; -1 when none applies.
   int32_t index = -1;
+  // A requested program refused when drawn: the revision the lane keeps.
+  std::optional<uint64_t> kept;
 };
 
 struct EyePose {
@@ -231,20 +261,6 @@ struct PoseAt {
   EyePose eyes[2];
 };
 
-// One period of a scan as the planner draws it. Times are from the period
-// start; a sweep is the constant-speed part of a row, a ring is one sweep.
-struct ScanTiming {
-  uint32_t periodUs = 0;
-  uint16_t rows = 0;
-  uint32_t rowUs = 0;
-  // Gap between rows, and after the last row before the period repeats.
-  uint32_t turnUs = 0, backUs = 0;
-  std::vector<Shape::Sweep> sweeps;
-  double validFraction = 0;
-  // The turns are the kernel's minimum-time turns.
-  bool fastest = false;
-};
-ScanTiming scanTiming(const Shape &shape, bool fastest);
 
 struct LaneMetrics {
   std::string state;
@@ -400,6 +416,7 @@ private:
   void run();
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
   // fastest turns when asked for.
+  Program::Timed timed(int e, const Reference &ref, bool fastest) const;
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> *prepared) const;
   Target resolve(const Aim &aim) const;

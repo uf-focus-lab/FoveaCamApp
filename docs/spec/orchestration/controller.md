@@ -108,11 +108,12 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   either lane's range is refused with a plan fault and the previous
   measurement stays. Its coast (`maxAgeUs`, then the brake) is shortened so
   the command stays inside the range through the brake: a lane follows a
-  track at most to the range, never past it. The brake keeps the
-  acceleration continuous, which a filtered, resonant mirror model can
-  invert at tracking speeds. A fast track caught from rest next to the range
-  can still overshoot it on the catch-up and draw a Range plan fault; the
-  lane holds and retries.
+  track at most to the range, never past it. The brake's velocity is
+  a blendStep of order 8, smooth through every derivative the stiffest
+  mirror model inverts (a baseline Bessel filter and the resonance). The
+  coast keeps the exposed tolerance plus 2 d inside the range for the fitted
+  cubics. A fast track caught from rest next to the range can still overshoot
+  it on the catch-up and draw a Range plan fault; the lane holds and retries.
 - Afterwards the planner plans each new program on copies of the lanes from
   where the next replan splices: a follow or scan through its landing and one
   period, a visit list through one round; with a calibration pending, the
@@ -120,9 +121,12 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
   offending visit) and the accepted program, a tour included, goes on.
   `planning.trialMaxUs` is the longest such trial.
-- A follow or scan refused at the real splice after passing its trial puts
-  back the lanes from before the splice; a tour it would have replaced resumes
-  from its next visit.
+- A scan or shaped visit is accepted only after its call draws it from the
+  lane's commanded pose through its landing and a period (at most 200 ms) at
+  the lane's limits. A follow or scan refused at the real splice after that
+  puts back the lanes from before the splice, with a plan fault whose
+  `keptRevision` is the revision the lane keeps; a tour it would have
+  replaced resumes from its next visit.
 - Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V, 8 V/ms), capped by
   the calibration's `limits` and by each Mirror record's `voltageLimit` in
   both profiles and `slewVoltsPerMs` in the lifted profile. Probe
@@ -136,10 +140,19 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 
 `scan()` returns `{left, right}` `ScanTiming` per requested eye: `periodUs`,
 `rows`, `rowUs`, `turnUs` (between rows), `backUs` (after the last row),
-`sweeps` (`{startUs, lengthUs}` constant-speed parts from the period start; a
-ring is one sweep), `validFraction` and `fastest`. `fastest` replaces the
+`sweeps`, `validFraction` and `fastest`. Each sweep (`{startUs, lengthUs}`,
+mirror time from the period start) is where the modelled mirror holds its
+row's line within 2 d: on a lane with a mirror record, the plant inverse of
+the command as fitted, across the record's resonance and Q range; without
+one, the datasheet mirror under the command. A rate or amplitude the mirror
+cannot sweep linearly gives sweeps of length 0. The first row's sweep may
+start before the period; a sweep may run past its end. A ring is one sweep.
+`validFraction` sums the sweeps over the period. `fastest` replaces the
 raster gaps with minimum-time turns at the lane's limits; `{periodUs}` keeps
 that period by lengthening the rows. `axisRad` rotates a snake or raster.
+A ring's `cycles: [x, y]` (integers 1–16, default `[1, 1]`) and `phaseRad`
+make it a Lissajous figure, x `cos 2π·x·φ`, y `sin(2π·y·φ + phase)`; `[1, 2]`
+is a figure eight.
 
 ### Visits {#motion-visits}
 

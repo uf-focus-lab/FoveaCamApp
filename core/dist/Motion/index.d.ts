@@ -114,7 +114,18 @@ declare module "core/Motion" {
 
   /** Amplitudes (`ampRad`, `ampXRad`, `ampYRad`) are in the center's own units: volts around a `volts` target, radians around angles, a direction or a track. */
   export type Shape =
-    | { kind: "ring"; periodUs: number; ampRad: number; ratio?: number; axisRad?: number; invert?: boolean }
+    | {
+        kind: "ring";
+        periodUs: number;
+        ampRad: number;
+        ratio?: number;
+        axisRad?: number;
+        invert?: boolean;
+        /** Cycles per period on x and y, integers 1..16; default [1, 1], an ellipse. [1, 2] is a figure eight. */
+        cycles?: [number, number];
+        /** Phase of y against x, rad; default 0. */
+        phaseRad?: number;
+      }
     | { kind: "line"; ampRad: number; sweepUs: number; turnUs?: number; axisRad?: number }
     | {
         kind: "snake" | "raster";
@@ -156,7 +167,13 @@ declare module "core/Motion" {
     /** Gap between rows, and after the last row before the period repeats (the flyback). */
     turnUs: number;
     backUs: number;
-    /** The constant-speed part of each row; a ring is one sweep over the period. */
+    /**
+     * Per row, in mirror time: where the modelled mirror holds the row's line
+     * within 2 d (on a lane with a mirror record, across the record's range of
+     * resonance and Q; without one, under the datasheet mirror). Length 0 where
+     * it never does at that rate and amplitude. The first row's may start
+     * before the period (negative). A ring is one sweep over the period.
+     */
     sweeps: { startUs: number; lengthUs: number }[];
     /** Sum of the sweeps over the period. */
     validFraction: number;
@@ -301,6 +318,11 @@ declare module "core/Motion" {
     detail: string;
     /** A refused visit list: the offending visit's index. */
     index: number | null;
+    /**
+     * A program accepted by its call but refused when the planner drew it
+     * from the lane's state then: the revision of the program the lane keeps.
+     */
+    keptRevision: number | null;
   }
 
   export interface EyePose {

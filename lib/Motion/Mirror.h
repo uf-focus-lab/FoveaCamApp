@@ -118,7 +118,8 @@ inline void response(const Plant &p, double hz, double &re, double &im) {
 }
 
 // The datasheet mirror behind the controller's driver filter at
-// `filter_setting_hz`, for a mirror without a record.
+// `filter_setting_hz`, for a mirror without a record. Its delay is the half
+// tick the drive is held over.
 constexpr float NOMINAL_RESONANCE_HZ = 317;
 constexpr float NOMINAL_Q = 13;
 inline Plant nominal(float filter_setting_hz) {
@@ -126,8 +127,24 @@ inline Plant nominal(float filter_setting_hz) {
   p.resonance_hz = NOMINAL_RESONANCE_HZ;
   p.q = NOMINAL_Q;
   p.filter_corner_hz = filter_setting_hz * CORNER_PER_SETTING;
+  p.delay_us = Protocol::Limits::TICK_US / 2.0f;
   return p;
 }
+
+// A plant's delay counts the half tick a drive written every tick is held
+// over on average. Stepped from tick-start samples, the hold supplies that
+// half tick itself.
+inline Plant stepped(Plant p, float tick_us) {
+  p.delay_us = p.delay_us > tick_us / 2 ? p.delay_us - tick_us / 2 : 0;
+  return p;
+}
+
+// The range a record gives a plant's resonance and Q; zero where it gives
+// none.
+struct Spread {
+  float resonance_lo = 0, resonance_hi = 0, q_lo = 0, q_hi = 0;
+  bool any() const { return resonance_lo > 0 || q_lo > 0; }
+};
 
 // Plant of one axis from a stored record, driven through the record's filter
 // model at `filter_setting_hz`.
@@ -141,6 +158,10 @@ inline Plant plant(const Calibration::Mirror &m, const Calibration::MirrorAxis &
   if (m.filter.model == uint8_t(Calibration::FilterModel::Bessel5))
     p.filter_corner_hz = filter_setting_hz * m.filter.corner_per_setting;
   return p;
+}
+
+inline Spread spread(const Calibration::MirrorAxis &axis) {
+  return {axis.resonance_hz.min, axis.resonance_hz.max, axis.q.min, axis.q.max};
 }
 
 class Bank;

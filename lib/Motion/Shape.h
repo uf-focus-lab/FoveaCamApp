@@ -12,11 +12,16 @@
 
 namespace Motion {
 
-// Ellipse R(axis) * (amp cos 2πφ, ratio * amp sin 2πφ).
+// R(axis) * (amp cos 2π·cycles_x·φ, ratio * amp sin(2π·cycles_y·φ + phase)):
+// an ellipse at one cycle per axis, a Lissajous figure otherwise (1:2 is a
+// figure eight).
 struct Ring {
   uint32_t period_us;
   double amp_rad, ratio, axis_rad;
   bool invert;
+  uint8_t cycles_x = 1, cycles_y = 1;
+  double phase_rad = 0;
+  static constexpr uint8_t MAX_CYCLES = 16;
 };
 
 // A gap between rows as constant acceleration for `ramp_us`, a coast and
@@ -102,7 +107,8 @@ struct Shape {
   // The constant-speed part of each row, from the period start; empty for
   // a ring.
   struct Sweep {
-    uint32_t start_us, length_us;
+    int32_t start_us;
+    uint32_t length_us;
   };
   std::vector<Sweep> sweeps() const;
   // Null when the shape is drawable.

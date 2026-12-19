@@ -125,8 +125,14 @@ try {
       assert(t.fastest && t.rows === 4 && t.rowUs === 6000 && t.sweeps.length === 4);
       assert.equal(t.periodUs, 4 * t.rowUs + 3 * t.turnUs + t.backUs);
       assert(t.turnUs > 1 && t.backUs >= t.turnUs, `minimum-time turns: ${json(t)}`);
-      t.sweeps.forEach((w, i) => assert(w.startUs === i * (t.rowUs + t.turnUs) && w.lengthUs === t.rowUs));
-      assert(Math.abs(t.validFraction - (4 * t.rowUs) / t.periodUs) < 1e-12);
+      // Where the modelled mirror holds each row's line: about the row,
+      // never into the next.
+      t.sweeps.forEach((w, i) => {
+        const row = i * (t.rowUs + t.turnUs);
+        assert(w.lengthUs > 0.5 * t.rowUs && w.startUs >= row - t.turnUs && w.startUs + w.lengthUs <= row + t.rowUs + t.turnUs, `row ${i}: ${json(w)}`);
+      });
+      const valid = t.sweeps.reduce((sum, w) => sum + w.lengthUs, 0) / t.periodUs;
+      assert(Math.abs(t.validFraction - valid) < 1e-12);
     }
     await sleep(300);
     const lanes = motion.probe().lanes;

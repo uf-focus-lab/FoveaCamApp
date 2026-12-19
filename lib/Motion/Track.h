@@ -10,7 +10,10 @@
 namespace Motion {
 
 // Constant-velocity target in the wide angular frame. Past `max_age_us` the
-// prediction brakes to rest over `brake_us`, its acceleration continuous.
+// prediction brakes to rest over `brake_us`, its velocity a blendStep of
+// BRAKE_ORDER: smooth enough to invert the stiffest mirror model.
+constexpr int BRAKE_ORDER = 8;
+
 struct Track {
   uint32_t id = 0;
   Vec2 direction;    // rad at t_ref_us
