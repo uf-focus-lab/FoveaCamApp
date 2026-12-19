@@ -75,6 +75,10 @@ public:
   // The shortest base arc for `ends`, its ramp; false when none fits.
   static bool fastest(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
                       double after_us, uint32_t &length_us, uint32_t &ramp_us);
+  // The shortest base arc for `ends`, at least `least_us` long, whose turn
+  // with the coast after it lasts `gap_us`; false when none fits.
+  static bool within(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
+                     double gap_us, uint32_t least_us, uint32_t &length_us, uint32_t &ramp_us);
 
   // Mode ringing the base arc leaves through a plant whose resonance is
   // `hz`, `q`, before shaping, d.
@@ -100,6 +104,8 @@ private:
     Arc arc;
     int n = 0, out = 0;
     double M[MOST][MOST] = {};
+    // exp(M · STEP_US): the state over one whole step.
+    double step[MOST][MOST] = {};
     double slowest = 0, lag = 0;
     std::vector<double> s;
     std::vector<std::array<double, MOST>> z;

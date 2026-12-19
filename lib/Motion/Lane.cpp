@@ -195,6 +195,13 @@ Series2 Lane::series(size_t i, double t) const {
     return out;
   }
   const double land = double(p.begin_us) + p.transfer_us;
+  if (p.swung && t < land) {
+    const double into = t - double(p.begin_us);
+    Series2 out = Series2::line(p.swung->from + p.swung->rate * into, p.swung->rate);
+    out.x = out.x + p.swung->swing.mirror(0, into);
+    out.y = out.y + p.swung->swing.mirror(1, into);
+    return out;
+  }
   const Series2 next = approachSeries(p.ref, t, land);
   if (!p.blend || i == 0 || t >= land)
     return next;
@@ -444,6 +451,11 @@ void Lane::prime(size_t i) {
   if (model_) {
     if (p.ref.target.kind == Target::Kind::Code && p.smooth)
       p.ref.target.value = stopBlend(i - 1, p.begin_us);
+    if (p.swung) {
+      p.blend = false;
+      p.primed = true;
+      return;
+    }
     p.blend = true;
     if (!p.sized)
       p.transfer_us = blendTime(p.ref, p.begin_us, i - 1);
@@ -606,7 +618,12 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   if (const Fault f = drawable(r); f != Fault::None)
     return f;
   leave = std::max(leave, earliest());
-  schedule({leave, r, true, uint32_t(land > leave ? land - leave : 0)});
+  Piece p{leave, r, true, uint32_t(land > leave ? land - leave : 0)};
+  if (model_ && p.transfer_us && phase(double(land), r.phase_anchor_us, r.shape.period()) < 1) {
+    primeUntil(double(leave));
+    p.swung = swungOnto(r, leave, p.transfer_us);
+  }
+  schedule(p);
   return Fault::None;
 }
 
@@ -658,7 +675,49 @@ Fault Lane::coast(Track &track) const {
   return Fault::None;
 }
 
+// What drawable() depends on: the target and the shape, not the anchor;
+// none for a track, which moves.
+std::optional<std::vector<double>> drawnKey(const Reference &ref) {
+  const Target &t = ref.target;
+  if (t.kind == Target::Kind::Track)
+    return std::nullopt;
+  std::vector<double> k{double(t.kind), t.value.x, t.value.y, t.distance_mm,
+                        double(ref.shape.kind)};
+  if (ref.shape.kind == Shape::Kind::Ring) {
+    const Ring &g = ref.shape.ring;
+    k.insert(k.end(), {double(g.period_us), g.amp_rad, g.ratio, g.axis_rad, double(g.invert),
+                       double(g.cycles_x), double(g.cycles_y), g.phase_rad});
+  } else if (ref.shape.kind == Shape::Kind::Raster) {
+    const Raster &r = ref.shape.raster;
+    k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
+                       r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional),
+                       double(r.ramp_us)});
+    for (const Turn &turn : {r.turn, r.back}) {
+      k.insert(k.end(), {double(turn.ramp_us), double(turn.coast_us), double(turn.parabola),
+                         double(turn.smooth), double(turn.commanded), double(turn.settle_us),
+                         double(turn.shaper.taps)});
+      for (int i = 0; i < turn.shaper.taps; i++)
+        k.insert(k.end(), {turn.shaper.at_us[i], turn.shaper.weight[i]});
+    }
+  }
+  return k;
+}
+
 Fault Lane::drawable(const Reference &ref) const {
+  const std::optional<std::vector<double>> key = drawnKey(ref);
+  if (key)
+    if (const auto it = drawn_->find(*key); it != drawn_->end())
+      return it->second;
+  const Fault f = drawableNow(ref);
+  if (key) {
+    if (drawn_->size() > 512)
+      drawn_->clear();
+    (*drawn_)[*key] = f;
+  }
+  return f;
+}
+
+Fault Lane::drawableNow(const Reference &ref) const {
   if (const Fault f = reachable(ref); f != Fault::None)
     return f;
   if (!shaped(ref))
@@ -732,7 +791,8 @@ Fault Lane::drawable(const Reference &ref) const {
 // inverted plant passes the fit's ripple, a filtered one smooths it away.
 constexpr double FIT_RIPPLE_D = 0.25, FILTERED_RIPPLE_D = 0.02;
 
-std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) const {
+std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
+                                       double tolerance_d) const {
   const uint32_t P = ref.shape.period();
   if (ref.shape.kind == Shape::Kind::None)
     return {};
@@ -849,7 +909,8 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us) c
   }
   // The longest run within tolerance about each row's constant-speed part.
   std::vector<Shape::Sweep> out;
-  const double tol = config_.tolerance.sweep_d - (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
+  const double tol = (tolerance_d > 0 ? tolerance_d : config_.tolerance.sweep_d) -
+                     (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
   for (unsigned row = 0; row < rows.size(); row++) {
     const double mid = rows[row].start_us + rows[row].length_us / 2.0;
     double bestFrom = mid, bestTo = mid, runFrom = -1;
@@ -938,19 +999,53 @@ void Lane::unexpose(uint64_t from) {
     windows_.pop_back();
 }
 
-uint32_t Lane::transferTo(const Reference &ref, uint64_t at) {
+uint32_t Lane::transferBelow(const Reference &ref, uint64_t at, uint32_t below) {
+  at = std::max(at, earliest());
+  primeUntil(double(at));
+  if (model_ && below > 1) {
+    Reference r = ref;
+    smoothGaps(r.shape);
+    if (!blendFits(r, at, active(double(at)), below - 1))
+      return 0;
+  }
+  const uint32_t T = transferTo(ref, at);
+  return T < below ? T : 0;
+}
+
+uint32_t Lane::transferTo(const Reference &ref, uint64_t at, bool row) {
   at = std::max(at, earliest());
   const double t = double(at);
   primeUntil(t);
   if (model_) {
     Reference r = ref;
     smoothGaps(r.shape);
-    return onRow(r, at, blendTime(r, at, active(t)));
+    if (!row)
+      if (const auto swung = swungOnto(r, at, 0))
+        return swung->turn.duration();
+    const uint32_t T = blendTime(r, at, active(t));
+    return row ? onRow(r, at, T) : T;
   }
   bool blend = false;
   Vec2 x, v;
   leaving(active(t), at, x, v);
-  return onRow(ref, at, transferTime(ref, at, x, v, false, active(t), &blend));
+  const uint32_t T = transferTime(ref, at, x, v, false, active(t), &blend);
+  return row ? onRow(ref, at, T) : T;
+}
+
+const Reference &Lane::following(uint64_t at) {
+  primeUntil(double(at));
+  return pieces_[active(double(at))].ref;
+}
+
+uint64_t Lane::onLine(uint64_t at) {
+  at = std::max(at, earliest());
+  primeUntil(double(at));
+  const Piece &p = pieces_[active(double(at))];
+  at = std::max(at, p.begin_us + p.transfer_us);
+  if (!shaped(p.ref) || p.ref.shape.kind != Shape::Kind::Raster)
+    return at;
+  const double local = phase(double(at), p.ref.phase_anchor_us, p.ref.shape.period());
+  return at + uint64_t(std::ceil(p.ref.shape.rowStart(local) - local));
 }
 
 uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {
@@ -1396,6 +1491,37 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
     ends.push_back(e[0]);
     ends.push_back(e[1]);
   }
+  Turn best;
+  if (!swingOf(ends, floor, settled, best))
+    return false;
+  if (back) {
+    r.back = best;
+    r.flyback_us = best.duration() - r.blank_us;
+  } else {
+    r.turn = best;
+    r.blank_us = best.duration();
+  }
+  return true;
+}
+
+Swing Lane::swingAlong(const Swing::Ends (&ends)[2], const Turn &turn, double gap,
+                       double until) const {
+  Swing swing;
+  Swing::Arc arcs[2];
+  Mirror::Plant nominal[2];
+  const uint32_t length = 2 * turn.ramp_us + turn.coast_us;
+  for (int a = 0; a < 2; a++) {
+    const Swing::Line to{ends[a].to.value, ends[a].to.rate, gap};
+    arcs[a] = Swing::arc(ends[a].from, to, turn.ramp_us, length - 2 * turn.ramp_us, turn.shaper);
+    nominal[a] = Mirror::inDrive(config_.plant[a]);
+    nominal[a].delay_us = 0;
+  }
+  swing.build(arcs, turn.shaper, nominal, until);
+  return swing;
+}
+
+bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
+                   std::map<int, uint32_t> *settled, Turn &best) const {
   const Limits &caps = config_.limits;
   const double T = config_.fit.min_us;
   const Swing::Limits l{config_.turn_margin * caps.slew() - 3 / T,
@@ -1439,20 +1565,12 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
   // Settling of the nominal mirror after the shaped command ends, from the
   // end of the base arc.
   const auto settling = [&](const Shaper &shaper, uint32_t length, uint32_t ramp, double gap) {
-    Swing swing;
-    Swing::Arc arcs[2];
-    Mirror::Plant nominal[2];
-    for (int a = 0; a < 2; a++) {
-      const Swing::Line to{ends[size_t(a)].to.value, ends[size_t(a)].to.rate, gap};
-      arcs[a] = Swing::arc(ends[size_t(a)].from, to, ramp, length - 2 * ramp, shaper);
-      nominal[a] = Mirror::inDrive(config_.plant[a]);
-      nominal[a].delay_us = 0;
-    }
-    swing.build(arcs, shaper, nominal, length + shaper.length());
+    const Swing::Ends pair[2] = {ends[0], ends[1]};
+    Swing swing = swingAlong(pair, Turn::swung(ramp, length - 2 * ramp, shaper, 0), gap,
+                             length + shaper.length());
     return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D))) - length;
   };
   bool found = false;
-  Turn best;
   for (int order = 0; order < (tuned ? Shaper::MOST : 1); order++) {
     const Shaper shaper = tuned ? Shaper::of(order, hz / tuned, q / tuned) : Shaper{};
     // A longer shaper turns no sooner than the shortest turn found.
@@ -1465,10 +1583,22 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
     uint32_t length = 0, ramp = 0, own = 0;
     bool fits = false;
     for (int pass = 0; pass < 4 && !fits; pass++) {
-      if (!Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp))
-        break;
-      const uint32_t padded = std::max(settle, floor > length ? floor - length : 0u);
-      if (!Swing::fits(ends, shaper, l, length, ramp, padded - shaper.length()))
+      // The turn lasts at least `floor`: the shortest arc that coasts on the
+      // next line for the rest of it.
+      uint32_t padded = settle;
+      bool placed = Swing::fastest(ends, shaper, l, padded - shaper.length(), length, ramp);
+      // A longer arc rings less where the shortest rings too much.
+      for (uint32_t least = 0, tries = 0; placed && floor > length + padded && tries < 4; tries++) {
+        placed = Swing::within(ends, shaper, l, floor, least, length, ramp) &&
+                 floor - length >= settle;
+        padded = floor - length;
+        if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D)
+          break;
+        placed = tries < 3;
+        least = length + std::max(16u, (floor - length - settle) / 8);
+        padded = 0;
+      }
+      if (!placed || !Swing::fits(ends, shaper, l, length, ramp, padded - shaper.length()))
         break;
       const double gap = double(length) + padded;
       if (ringing(shaper, length, ramp, gap) > SWING_RINGING_D)
@@ -1487,16 +1617,65 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
       found = true;
     }
   }
-  if (!found)
-    return false;
-  if (back) {
-    r.back = best;
-    r.flyback_us = best.duration() - r.blank_us;
-  } else {
-    r.turn = best;
-    r.blank_us = best.duration();
+  return found;
+}
+
+std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_t begin,
+                                                   uint32_t gap) const {
+  if (!model_ || !shaped(ref) || ref.shape.kind != Shape::Kind::Raster ||
+      ref.target.kind == Target::Kind::Track)
+    return nullptr;
+  // The lane leaves on a line: landed, held or inside a raster's row.
+  const size_t i = active(double(begin));
+  const Piece &p = pieces_[i];
+  if (double(begin) < double(p.begin_us) + p.transfer_us)
+    return nullptr;
+  if (shaped(p.ref) && (p.ref.shape.kind != Shape::Kind::Raster ||
+                        p.ref.shape.blank(phase(double(begin), p.ref.phase_anchor_us,
+                                                p.ref.shape.period()))))
+    return nullptr;
+  const Series2 y = series(i, double(begin));
+  const Vec2 from = y.value(), rate = y.derivative(1);
+  if (peak(y.derivative(2)) > 1e-9)
+    return nullptr;
+  // The row's start on a volts, angle or direction target: where the
+  // transfer lands does not move it.
+  const Series2 o = ref.shape.series(0);
+  const Series2 a = Series2::line(from, rate);
+  const Series2 b =
+      pointSeries(ref.target, Series2::line(o.value(), o.derivative(1)), double(begin));
+  std::array<Swing::Ends, 2> pair;
+  std::vector<double> key{double(gap)};
+  for (int axis = 0; axis < 2; axis++) {
+    Vec2 c[5], d[5];
+    inverse(a, axis, c);
+    inverse(b, axis, d);
+    pair[size_t(axis)] = {{axis ? c[0].y : c[0].x, axis ? c[1].y : c[1].x, 0},
+                          {axis ? d[0].y : d[0].x, axis ? d[1].y : d[1].x, 0}};
+    const Swing::Ends &e = pair[size_t(axis)];
+    key.insert(key.end(), {e.from.value, e.from.rate, e.to.value, e.to.rate});
   }
-  return true;
+  if (const auto it = transfers_->find(key); it != transfers_->end())
+    return it->second;
+  // The shortest transfer, then one coasting on the row's line before
+  // landing when a longer one is asked for.
+  std::shared_ptr<const Swung> shortest = gap ? swungOnto(ref, begin, 0) : nullptr;
+  if (gap && (!shortest || shortest->turn.duration() >= gap))
+    return shortest && shortest->turn.duration() == gap ? shortest : nullptr;
+  if (transfers_->size() > 512)
+    transfers_->clear();
+  std::shared_ptr<const Swung> &found = (*transfers_)[key];
+  Turn turn;
+  if (!swingOf({pair[0], pair[1]}, gap, nullptr, turn) || (gap && turn.duration() != gap))
+    return nullptr;
+  auto out = std::make_shared<Swung>();
+  const Swing::Ends both[2] = {pair[0], pair[1]};
+  out->swing = swingAlong(both, turn, turn.duration(), turn.duration() + 1);
+  out->turn = turn;
+  out->from = from;
+  out->rate = rate;
+  found = out;
+  return out;
 }
 
 void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const {
@@ -1517,6 +1696,13 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
     add(p.begin_us);
     if (p.transfer_us)
       add(p.begin_us + p.transfer_us);
+    if (p.swung) {
+      const Turn &turn = p.swung->turn;
+      const double length = 2.0 * turn.ramp_us + turn.coast_us;
+      for (int k = 0; k < turn.shaper.taps; k++)
+        for (double u : {0.0, double(turn.ramp_us), length - turn.ramp_us, length})
+          add(p.begin_us + uint64_t(std::lround(turn.shaper.at_us[k] + u)));
+    }
     if (!shaped(p.ref))
       continue;
     const uint32_t P = p.ref.shape.period();

@@ -152,8 +152,17 @@ public:
   void unexpose(uint64_t from_us);
 
   // Shortest feasible transfer onto `ref` starting at `at_us`, ending at a
-  // row start for a raster.
-  uint32_t transferTo(const Reference &ref, uint64_t at_us);
+  // row start for a raster unless `row` is false. On a modelled lane on a
+  // line at `at_us`, a transfer onto the start of a raster's first row is a
+  // commanded turn where one fits.
+  uint32_t transferTo(const Reference &ref, uint64_t at_us, bool row = true);
+  // transferTo(), or none (0) when no transfer is shorter than `below_us`.
+  uint32_t transferBelow(const Reference &ref, uint64_t at_us, uint32_t below_us);
+  // First time from `at_us` the lane is on a line a commanded transfer can
+  // leave from: landed, and inside a raster's row.
+  uint64_t onLine(uint64_t at_us);
+  // The reference the lane follows at `at_us`.
+  const Reference &following(uint64_t at_us);
   // Give the raster of `ref` minimum-time turns under this lane's limits
   // around its target at the phase anchor. A nonzero `period_us` keeps that
   // period and lengthens the rows. Fault::Shape for a non-raster,
@@ -186,11 +195,17 @@ public:
   // whose command leads by `lead_us`. A row without one has a sweep of no
   // length at its middle; the first row's may begin before the period. A
   // ring is one sweep, where the mirror holds the ring itself: the whole
-  // period when it does throughout.
-  std::vector<Shape::Sweep> sweeps(const Reference &ref, uint32_t lead_us = 0) const;
+  // period when it does throughout. A nonzero `tolerance_d` replaces the
+  // configured sweep tolerance.
+  std::vector<Shape::Sweep> sweeps(const Reference &ref, uint32_t lead_us = 0,
+                                   double tolerance_d = 0) const;
   // Fault::None when one period of `ref` keeps the command within the caps
   // and its target, a track where measured, within the range.
   Fault drawable(const Reference &ref) const;
+private:
+  Fault drawableNow(const Reference &ref) const;
+
+public:
   // Shortens the track's coast to brake within the range; Range when the
   // measured position or its brake alone leaves it.
   Fault coast(Track &track) const;
@@ -212,6 +227,14 @@ public:
   Fault lastFault() const { return fault_; }
 
 private:
+  // A transfer flown as a commanded turn from the line the lane leaves on,
+  // `from` and `rate` at the transfer's start, to the start of a raster's
+  // first row at its end.
+  struct Swung {
+    Swing swing;
+    Turn turn;
+    Vec2 from, rate;
+  };
   struct Piece {
     uint64_t begin_us;
     Reference ref;
@@ -222,6 +245,7 @@ private:
     bool pinned = false;
     // The transfer blends from the previous piece instead of decaying.
     bool blend = false;
+    std::shared_ptr<const Swung> swung;
     Vec2 e0, ev0;
     Transfer progress;
   };
@@ -275,6 +299,19 @@ private:
   // `settled` carries each shaper order's settling to the next call as its first guess.
   bool swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor_us,
                 std::map<int, uint32_t> *settled = nullptr) const;
+  // The commanded turn between every pair of `ends` with the fewest
+  // microseconds, at least `floor_us`; false when none fits.
+  bool swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor_us,
+               std::map<int, uint32_t> *settled, Turn &turn) const;
+  // The commanded transfer from the line the lane is on at `begin_us` onto
+  // the first row of raster `ref`, `gap_us` long (0: the shortest); null
+  // when the lane is on no line there or no turn fits.
+  std::shared_ptr<const Swung> swungOnto(const Reference &ref, uint64_t begin_us,
+                                         uint32_t gap_us) const;
+  // The swing of `turn` between the command lines `ends`, the nominal
+  // mirror's response through `until_us`.
+  Swing swingAlong(const Swing::Ends (&ends)[2], const Turn &turn, double gap_us,
+                   double until_us) const;
   // The command lines a gap after `row` starting at `t_us` turns between,
   // per axis: the row's from the gap start, the next row's from the gap
   // end; `row_line` receives the row's offset and rate there.
@@ -321,6 +358,14 @@ private:
   Fault fault_ = Fault::None;
   // Commanded turns by their lines, phases and shaper.
   mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
+  // drawable() of references that do not move, by their target and shape;
+  // shared like `transfers_`.
+  std::shared_ptr<std::map<std::vector<double>, Fault>> drawn_ =
+      std::make_shared<std::map<std::vector<double>, Fault>>();
+  // Commanded transfers found, by their lines and length; shared with the
+  // lane's copies, which plan on the same thread.
+  std::shared_ptr<std::map<std::vector<double>, std::shared_ptr<const Swung>>> transfers_ =
+      std::make_shared<std::map<std::vector<double>, std::shared_ptr<const Swung>>>();
 };
 
 } // namespace Motion

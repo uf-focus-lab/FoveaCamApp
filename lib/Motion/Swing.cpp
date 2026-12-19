@@ -135,8 +135,39 @@ bool Swing::fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limi
   return true;
 }
 
+namespace {
+// The shortest arc length whose ramp fits, with `after(T)` past it.
+template <class After>
+bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
+              const Swing::Limits &l, After after, uint32_t least, uint32_t longest,
+              uint32_t &length, uint32_t &ramp);
+} // namespace
+
 bool Swing::fastest(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
                     double after, uint32_t &length, uint32_t &ramp) {
+  return shortest(
+      ends, shaper, l, [after](uint32_t) { return after; }, 0, 1u << 21, length, ramp);
+}
+
+bool Swing::within(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
+                   double gap, uint32_t least, uint32_t &length, uint32_t &ramp) {
+  const double room = gap - shaper.length();
+  if (room < 2)
+    return false;
+  return shortest(
+      ends, shaper, l, [room](uint32_t T) { return room - T; }, least, uint32_t(room), length,
+      ramp);
+}
+
+namespace {
+template <class After>
+bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
+              const Swing::Limits &l, After after, uint32_t least, uint32_t longest,
+              uint32_t &length, uint32_t &ramp) {
+  using Limits = Swing::Limits;
+  const auto fits = [&](const Limits &lim, uint32_t T, uint32_t r) {
+    return Swing::fits(ends, shaper, lim, T, r, after(T));
+  };
   // Coarse ramps, and those that put knots of different taps together or
   // just far enough apart.
   const double H = shaper.taps > 1 ? shaper.at_us[1] : 0, gap = l.min_phase_us + 1;
@@ -153,7 +184,7 @@ bool Swing::fastest(const std::vector<Ends> &ends, const Shaper &shaper, const L
     std::sort(tries.begin(), tries.end(), std::greater<>());
     for (double t : tries) {
       const long r = std::lround(t);
-      if (r >= 1 && 2 * r <= long(T) && fits(ends, shaper, l, T, uint32_t(r), after)) {
+      if (r >= 1 && 2 * r <= long(T) && fits(l, T, uint32_t(r))) {
         best = uint32_t(r);
         return true;
       }
@@ -166,22 +197,23 @@ bool Swing::fastest(const std::vector<Ends> &ends, const Shaper &shaper, const L
   loose.min_phase_us = 0;
   const auto loosely = [&](uint32_t T) {
     for (uint32_t t = T / 2; t >= 1; t = t > T / 128 + 1 ? t - (T / 128 + 1) : 0)
-      if (fits(ends, shaper, loose, T, t, after))
+      if (fits(loose, T, t))
         return true;
     return false;
   };
-  uint32_t hi = 64;
+  uint32_t hi = std::min<uint32_t>(64, longest);
   while (!loosely(hi)) {
-    if (hi >= (1u << 21))
+    if (hi >= longest)
       return false;
-    hi *= 2;
+    hi = std::min(2 * hi, longest);
   }
   uint32_t lo = hi / 2;
   while (hi - lo > 1) {
     const uint32_t mid = lo + (hi - lo) / 2;
     (loosely(mid) ? hi : lo) = mid;
   }
-  for (uint32_t T = hi; T < 2 * hi + 4096; T++) {
+  hi = std::max(hi, least);
+  for (uint32_t T = hi; T < 2 * hi + 4096 && T <= longest; T++) {
     uint32_t r;
     if (ramped(T, r)) {
       length = T;
@@ -191,6 +223,7 @@ bool Swing::fastest(const std::vector<Ends> &ends, const Shaper &shaper, const L
   }
   return false;
 }
+} // namespace
 
 double Swing::ringing(const Arc &a, const Mirror::Plant &plant) {
   if (plant.rigid())
@@ -266,6 +299,30 @@ void Swing::build(const Arc (&axes)[2], const Shaper &shaper, const Mirror::Plan
     // The departure, its rate and its acceleration.
     a.M[e][e + 1] = 1;
     a.M[e + 1][e + 2] = 1;
+    // Column by column: the state each unit state reaches in a step.
+    const int dim = a.n + 3;
+    for (int c = 0; c < dim; c++) {
+      double z[MOST] = {}, term[MOST] = {}, next[MOST];
+      z[c] = term[c] = 1;
+      for (int j = 1; j <= 60; j++) {
+        double largest = 0;
+        for (int i = 0; i < dim; i++) {
+          double v = 0;
+          for (int l = 0; l < dim; l++)
+            v += a.M[i][l] * term[l];
+          next[i] = v * STEP_US / j;
+        }
+        for (int i = 0; i < dim; i++) {
+          term[i] = next[i];
+          z[i] += term[i];
+          largest = std::max(largest, std::fabs(term[i]));
+        }
+        if (largest <= 1e-17)
+          break;
+      }
+      for (int i = 0; i < dim; i++)
+        a.step[i][c] = z[i];
+    }
     std::array<double, MOST> z{};
     double in[3];
     input(a, 0, in);
@@ -285,7 +342,18 @@ void Swing::grow(Axis &a, double until) {
     if (k != knots_.end() && *k < s1)
       s1 = *k;
     double z[MOST];
-    state(a, s1, z);
+    if (s1 - s0 == STEP_US) {
+      const int dim = a.n + 3;
+      const auto &from = a.z.back();
+      for (int i = 0; i < dim; i++) {
+        double v = 0;
+        for (int l = 0; l < dim; l++)
+          v += a.step[i][l] * from[size_t(l)];
+        z[i] = v;
+      }
+    } else {
+      state(a, s1, z);
+    }
     double in[3];
     input(a, s1, in);
     std::array<double, MOST> next{};
