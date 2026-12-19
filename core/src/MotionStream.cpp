@@ -749,10 +749,14 @@ struct Stream::Planner {
   void setTrack(uint32_t id, TrackInput input, uint64_t update) {
     const bool first = !tracks.count(id);
     Track measured = track(id, {input, update});
+    // Every lane brakes the coast within its range, since either may follow
+    // the track later; only a lane following it now refuses it.
     Trial t;
     for (int e = 0; e < 2 && t.fault == Fault::None; e++) {
       const LaneCtl &l = lanes[e];
-      t = {l.recalibrate ? Lane(config(e)).coast(measured) : l.lane->coast(measured), e, -1};
+      const Fault f = l.recalibrate ? Lane(config(e)).coast(measured) : l.lane->coast(measured);
+      if (follows(e, id))
+        t = {f, e, -1};
     }
     input.maxAgeUs = measured.max_age_us;
     if (t.fault == Fault::None)
@@ -1515,7 +1519,10 @@ struct Stream::Planner {
   }
 
   void refuse(const Trial &t) {
-    fault("plan", t.lane, faultName(t.fault), int32_t(t.fault), 0, t.index);
+    std::optional<uint64_t> kept;
+    if (t.lane >= 0)
+      kept = lanes[size_t(t.lane)].revision;
+    fault("plan", t.lane, faultName(t.fault), int32_t(t.fault), 0, t.index, kept);
   }
 
   // Each program from where the next replan would splice it, through its
@@ -1552,6 +1559,16 @@ struct Stream::Planner {
         return {f, e, -1};
     }
     return {};
+  }
+
+  // Whether lane `e` aims at track `id`, now or in the tour.
+  bool follows(int e, uint32_t id) const {
+    if (touring)
+      return std::any_of(visitTable.begin(), visitTable.end(), [&](const VisitRequest &v) {
+        return (v.eyes & (1 << e)) && v.aim.track == id;
+      });
+    const LaneCtl &l = lanes[size_t(e)];
+    return l.program.kind != Program::Kind::Idle && l.program.aim.track == id;
   }
 
   // Each reference aiming at the measured track, from the measurement on.

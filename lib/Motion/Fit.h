@@ -7,6 +7,7 @@
 
 #include "Check.h"
 #include <algorithm>
+#include <complex>
 #include <vector>
 
 namespace Motion {
@@ -46,6 +47,9 @@ struct Tail {
   Join join;
   uint64_t t_us = 0;
   uint32_t next_seq = 0;
+  // Per axis, the lightly damped mode the command error so far drives:
+  // ∫ e(τ) exp(pole (t − τ)) dτ, d·µs.
+  std::complex<double> ring[2] = {};
 
   Vec2 velocity() const {
     return Vec2{double(join.dx), double(join.dy)} * (3.0 / join.duration_us);
@@ -154,14 +158,64 @@ struct Axis {
   }
 };
 
+// How much a segment's error drives a mode of pole `pole` (rad/µs) by its
+// end, from the error at u = k / 16 (Simpson's rule).
+inline std::complex<double> drive(const double (&error)[17], double T, std::complex<double> pole) {
+  std::complex<double> sum = 0;
+  for (int k = 0; k <= 16; k++) {
+    const double w = k == 0 || k == 16 ? 1 : k % 2 ? 4 : 2;
+    sum += w * error[k] * std::exp(pole * (T * (1 - k / 16.0)));
+  }
+  return sum * (T / 48.0);
+}
+
+// Floor or ceiling of every control of an axis that keeps the mode `pole`
+// stillest, within the tolerance and the caps: the rounding error of one
+// segment cancels the last's instead of ringing the mirror. False when no
+// rounding fits.
+inline bool steer(const Axis &x, const double (&candidates)[2][2], double end, double t0path,
+                  std::complex<double> pole, std::complex<double> &ring, int16_t &p1,
+                  int16_t &p2, int16_t &p3) {
+  const std::complex<double> carried = ring * std::exp(pole * x.T);
+  double best = 1e300;
+  std::complex<double> kept = ring;
+  for (double c3 : {std::floor(end), std::ceil(end)}) {
+    const Axis y{x.p0, c3, x.lead, x.T, x.Tp, x.back, x.previous, x.truth, x.room, x.l};
+    for (const auto &c : candidates)
+      for (int i = 0; i < 4; i++) {
+        const double c1 = i & 1 ? std::ceil(c[0]) : std::floor(c[0]);
+        const double c2 = i & 2 ? std::ceil(c[1]) : std::floor(c[1]);
+        if (y.error(c1, c2) > 1 || !y.within(quantize(c1), quantize(c2)))
+          continue;
+        double e[17];
+        e[0] = x.p0 - t0path;
+        for (int k = 1; k < 16; k++)
+          e[k] = bezier(x.p0, c1, c2, c3, k / 16.0) - x.truth[k];
+        e[16] = c3 - end;
+        const std::complex<double> z = carried + drive(e, x.T, pole);
+        if (std::abs(z) < best) {
+          best = std::abs(z);
+          kept = z;
+          p1 = quantize(c1);
+          p2 = quantize(c2);
+          p3 = quantize(c3);
+        }
+      }
+  }
+  ring = kept;
+  return best < 1e300;
+}
+
 // Hermite cubic from the tail state to the path at tail + T, quantised. The
 // inner controls round to the smoothest join that keeps the segment within
 // the tolerance and the caps, falling back to the least-squares controls
 // when no rounding along the tangents does; `precise` tries those first and
-// rounds to the closest.
+// rounds to the closest. On an axis whose path names a lightly damped mode
+// every control rounds instead to keep that mode still (`steer`), carried
+// across segments in `ring`.
 template <class Path>
 Fault hermite(const Path &path, const Tail &tail, uint16_t T, const Limits &l,
-              Segment &s, bool precise = false) {
+              Segment &s, bool precise = false, std::complex<double> (*ring)[2] = nullptr) {
   const double t0 = double(tail.t_us), t1 = t0 + T, third = T / 3.0;
   const double h = std::min(1.0, T / 4.0);
   const Vec2 chained = tail.velocity(), start = rate(path, t0, h);
@@ -188,10 +242,18 @@ Fault hermite(const Path &path, const Tail &tail, uint16_t T, const Limits &l,
                                 {tail.p.y + lead.y * third, s.p3y - arrive.y * third}};
   int16_t *inner[2][2] = {{&s.p1x, &s.p2x}, {&s.p1y, &s.p2y}};
   bool fits = true;
+  const Vec2 begin = path.at(t0);
+  int16_t *outer[2] = {&s.p3x, &s.p3y};
   for (int a = 0; a < 2; a++) {
     const Axis &x = axes[a];
     double la, lb;
     x.leastSquares(la, lb);
+    if (const std::complex<double> pole = path.pole(a); ring && pole != 0.0) {
+      const double candidates[2][2] = {{tangent[a][0], tangent[a][1]}, {la, lb}};
+      if (steer(x, candidates, a ? end.y : end.x, a ? begin.y : begin.x, pole, (*ring)[a],
+                *inner[a][0], *inner[a][1], *outer[a]))
+        continue;
+    }
     const double first[2] = {precise ? la : tangent[a][0], precise ? lb : tangent[a][1]};
     const double second[2] = {precise ? tangent[a][0] : la, precise ? tangent[a][1] : lb};
     if (x.round(first[0], first[1], precise, *inner[a][0], *inner[a][1]) ||
@@ -231,7 +293,13 @@ Fault fit(const Path &path, Tail &tail, uint64_t end_us, const Limits &l,
       T = remaining <= longest ? remaining : remaining / 2;
     Segment s{};
     for (;;) {
-      const Fault f = detail::hermite(path, tail, uint16_t(T), l, s, o.precise && T >= o.min_us);
+      std::complex<double> ring[2] = {tail.ring[0], tail.ring[1]};
+      const Fault f =
+          detail::hermite(path, tail, uint16_t(T), l, s, o.precise && T >= o.min_us, &ring);
+      if (f == Fault::None) {
+        tail.ring[0] = ring[0];
+        tail.ring[1] = ring[1];
+      }
       if (f == Fault::None)
         break;
       if (T <= floor)

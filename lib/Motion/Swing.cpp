@@ -100,14 +100,17 @@ bool Swing::fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limi
   if (2 * ramp > length || ramp < 1)
     return false;
   const uint32_t coast = length - 2 * ramp;
-  std::vector<double> knots;
-  for (int i = 0; i < shaper.taps; i++)
-    for (double k : {0.0, double(ramp), double(length - ramp), double(length)})
-      knots.push_back(shaper.at_us[i] + k);
-  std::sort(knots.begin(), knots.end());
-  for (size_t i = 1; i < knots.size(); i++)
-    if (knots[i] - knots[i - 1] > 0.5 && knots[i] - knots[i - 1] < l.min_phase_us)
-      return false;
+  if (l.min_phase_us > 0) {
+    double knots[4 * Shaper::MOST];
+    int n = 0;
+    for (int i = 0; i < shaper.taps; i++)
+      for (double k : {0.0, double(ramp), double(length - ramp), double(length)})
+        knots[n++] = shaper.at_us[i] + k;
+    std::sort(knots, knots + n);
+    for (int i = 1; i < n; i++)
+      if (knots[i] - knots[i - 1] > 0.5 && knots[i] - knots[i - 1] < l.min_phase_us)
+        return false;
+  }
   const double gap = length + shaper.length() + after;
   for (const Ends &e : ends) {
     Line to = e.to;
@@ -365,21 +368,33 @@ double Swing::settled(double eps) {
     if (a.n == 0)
       continue;
     // Past the command's end the departure is a line; its response trails
-    // it by the plant's lag.
-    constexpr double SCAN_US = 10, QUIET_US = 2000, LONGEST_US = 200'000;
-    double quiet = 0;
-    for (double s = end_; s < end_ + LONGEST_US && quiet < QUIET_US; s += SCAN_US) {
+    // it by the plant's lag. Scanned coarsely, then finely before the
+    // last coarse step outside `eps`.
+    constexpr double COARSE_US = 40, FINE_US = 10, QUIET_US = 2000, LONGEST_US = 200'000;
+    const int k = int(&a - axis_);
+    const auto outside = [&](double s) {
       if (s > a.s.back())
         grow(a, s + 20 * STEP_US);
-      const Series g = mirror(int(&a - axis_), s), e = command(int(&a - axis_), s);
+      const Series g = mirror(k, s), e = command(k, s);
       const double err = g.c[0] - (e.c[0] - a.lag * e.c[1]);
       const double rate = g.c[1] - e.c[1];
-      if (std::hypot(err, rate / a.slowest) > eps) {
-        last = std::max(last, s + SCAN_US);
+      return std::hypot(err, rate / a.slowest) > eps;
+    };
+    double quiet = 0, bad = -1;
+    for (double s = end_; s < end_ + LONGEST_US && quiet < QUIET_US; s += COARSE_US) {
+      if (outside(s)) {
+        bad = s;
         quiet = 0;
       } else
-        quiet += SCAN_US;
+        quiet += COARSE_US;
     }
+    if (bad < 0)
+      continue;
+    double fine = bad + FINE_US;
+    for (double s = bad + FINE_US; s < bad + COARSE_US; s += FINE_US)
+      if (outside(s))
+        fine = s + FINE_US;
+    last = std::max(last, fine);
   }
   return last;
 }

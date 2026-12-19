@@ -206,6 +206,9 @@ public:
   // End of the transfer of the plan piece active at `t_us`.
   uint64_t landing(double t_us);
   double tolerance(double t_us) const;
+  // The lightly damped mode of an axis' modelled mirror, rad/µs; 0 without
+  // one.
+  std::complex<double> mode(int axis) const;
   Fault lastFault() const { return fault_; }
 
 private:

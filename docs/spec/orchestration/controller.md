@@ -105,8 +105,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   carries `shortestPeriodUs`, the period its fastest turns take. Linked
   setpoints are refused like a follow the planner refuses (below).
 - Tracks: a measurement (`setTrack`, `linkTrack`) whose position lies out of
-  either lane's range is refused with a plan fault and the previous
-  measurement stays. Its coast (`maxAgeUs`, then the brake) is shortened so
+  the range of a lane that follows it (its program or a visit of the tour
+  aims at it) is refused with a plan fault and the previous measurement
+  stays; a lane that does not follow it never faults on it. Its coast
+  (`maxAgeUs`, then the brake) is shortened, on every lane, so
   the command stays inside the range through the brake: a lane follows a
   track at most to the range, never past it. The brake's velocity is
   a blendStep of order 8, smooth through every derivative the stiffest
@@ -119,7 +121,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   period, a visit list through one round; with a calibration pending, the
   target and shape on the new calibration. A refused program is reported as a
   fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
-  offending visit) and the accepted program, a tour included, goes on.
+  offending visit) and the accepted program, a tour included, goes on. Every
+  plan fault of one lane carries `keptRevision`, the revision of the program
+  that lane keeps playing.
   `planning.trialMaxUs` is the longest such trial.
 - A scan or shaped visit is accepted only after its call draws it from the
   lane's commanded pose through its landing and a period (at most 200 ms) at
@@ -165,13 +169,25 @@ limits; `{periodUs}` keeps that period by lengthening the rows. On a lane
 with a mirror record a fastest turn is the command's own: a time-optimal
 parabolic bang-bang between the rows' command lines under the slew,
 acceleration and range caps (less the fitted cubics' rounding), convolved
-with a ZV, ZVD or ZVDD input shaper tuned to the record's resonance and Q.
-The shaper's taps are positive, so the shaped command keeps the caps. The
-order is the one giving the shortest turn whose residual ringing, at every
-corner of the record's resonance and Q range (5 % and Q halved or doubled
-for a record without one), stays within 0.5 d; the next row starts once the
-record's mirror is within 1 d of it. Where no shaped turn fits, the turns are
-blends of the mirror path. `scan()` keeps the fastest turns and the timing it
+with a ZV, ZVD or ZVDD input shaper. The shaper is tuned to the middle of
+the resonances the turning axes' records allow, and to their mean Q. Its taps
+are positive, so the shaped command keeps the caps. The order is the one
+giving the shortest turn whose residual ringing stays within 0.5 d. The
+ringing is checked with each axis at every corner of its own record's
+resonance and Q range (5 % and Q halved or doubled for a record without
+one). The next row starts once the record's mirror is within 1 d of it.
+Where no shaped turn fits, the turns are blends of the mirror path.
+
+On a lane with a resonant record the fitted cubics' integer controls also
+round to keep the resonance still. Each control is rounded down or up so
+that the rounding error so far drives the mode least. Otherwise the
+rounding, at most half a unit of command, rings the mirror up to Q times
+that.
+
+The limit at 80 Hz is the resonance itself. The sawtooth's fourth harmonic
+(320 Hz) sits inside the records' resonance band, so the declared sweep of
+a 3 V, 80 Hz sawtooth varies by eye, axis and centre between about 0.07
+and 0.37 of the period. At 1 V it is 0.53 to 0.67. `scan()` keeps the fastest turns and the timing it
 found per eye, calibration, profile, requested period and shape, so a scan
 that moves only a volts centre reuses them. `axisRad` rotates a snake or raster.
 A ring's `cycles: [x, y]` (integers 1–16, default `[1, 1]`) and `phaseRad`

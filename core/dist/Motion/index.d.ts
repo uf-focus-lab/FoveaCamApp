@@ -322,10 +322,7 @@ declare module "core/Motion" {
     detail: string;
     /** A refused visit list: the offending visit's index. */
     index: number | null;
-    /**
-     * A program accepted by its call but refused when the planner drew it
-     * from the lane's state then: the revision of the program the lane keeps.
-     */
+    /** A plan fault of one lane: the revision of the program the lane keeps playing. */
     keptRevision: number | null;
   }
 

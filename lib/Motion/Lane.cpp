@@ -13,6 +13,7 @@ struct LanePath {
   Lane *lane;
   Vec2 at(double t) const { return lane->at(t); }
   double tolerance(double t) const { return lane->tolerance(t); }
+  std::complex<double> pole(int axis) const { return lane->mode(axis); }
 };
 
 double phase(double t, uint64_t anchor, uint32_t period) {
@@ -503,6 +504,16 @@ uint64_t Lane::landing(double t) {
   primeUntil(t);
   const Piece &p = pieces_[active(t)];
   return p.begin_us + p.transfer_us;
+}
+
+std::complex<double> Lane::mode(int axis) const {
+  if (!model_)
+    return 0;
+  const Mirror::Plant &p = config_.plant[axis];
+  if (p.rigid())
+    return 0;
+  const double w = 2 * Mirror::PI * p.resonance_hz * 1e-6, zeta = 0.5 / p.q;
+  return {-zeta * w, w * std::sqrt(std::max(0.0, 1 - zeta * zeta))};
 }
 
 double Lane::tolerance(double t) const {
@@ -1390,22 +1401,38 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
   const Swing::Limits l{config_.turn_margin * caps.slew() - 3 / T,
                         config_.turn_margin * caps.accel() - 9 / (T * T),
                         caps.range_d - (config_.tolerance.exposed_d + 2), T};
-  // The shaper is tuned to the record's own resonance, the axes' mean.
-  double hz = 0, q = 0;
-  int tuned = 0;
-  for (const Mirror::Plant &p : config_.plant)
-    if (!p.rigid())
-      hz += p.resonance_hz, q += p.q, tuned++;
   const std::vector<std::array<Mirror::Plant, 2>> plants = corners();
+  // The shaper is tuned to the middle of the resonances the turning axes
+  // may have, so its worst corner is the least detuned.
+  bool turning[2] = {};
+  for (size_t i = 0; i < ends.size(); i++) {
+    const Swing::Ends &e = ends[i];
+    turning[i % 2] |= std::fabs(e.to.value - e.from.value) > 0.5 || e.to.rate != e.from.rate;
+  }
+  if (!turning[0] && !turning[1])
+    turning[0] = turning[1] = true;
+  double lo = 0, hi = 0, q = 0;
+  int tuned = 0;
+  for (int a = 0; a < 2; a++) {
+    if (!turning[a] || config_.plant[a].rigid())
+      continue;
+    for (const auto &corner : plants) {
+      const double f = corner[size_t(a)].resonance_hz;
+      lo = tuned ? std::min(lo, f) : f;
+      hi = tuned ? std::max(hi, f) : f;
+      tuned++;
+    }
+    q += config_.plant[a].q * double(plants.size());
+  }
+  const double hz = (lo + hi) / 2 * tuned;
   const auto ringing = [&](const Shaper &shaper, uint32_t length, uint32_t ramp, double gap) {
     double worst = 0;
-    for (const Swing::Ends &e : ends) {
-      const Swing::Line to{e.to.value, e.to.rate, gap};
-      const Swing::Arc arc = Swing::arc(e.from, to, ramp, length - 2 * ramp, shaper);
+    for (size_t i = 0; i < ends.size(); i++) {
+      const Swing::Line to{ends[i].to.value, ends[i].to.rate, gap};
+      const Swing::Arc arc = Swing::arc(ends[i].from, to, ramp, length - 2 * ramp, shaper);
       for (const auto &corner : plants)
-        for (const Mirror::Plant &p : corner)
-          if (!p.rigid())
-            worst = std::max(worst, Swing::ringing(arc, p) * shaper.residual(p.resonance_hz, p.q));
+        if (const Mirror::Plant &p = corner[i % 2]; !p.rigid())
+          worst = std::max(worst, Swing::ringing(arc, p) * shaper.residual(p.resonance_hz, p.q));
     }
     return worst;
   };
@@ -1428,6 +1455,9 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
   Turn best;
   for (int order = 0; order < (tuned ? Shaper::MOST : 1); order++) {
     const Shaper shaper = tuned ? Shaper::of(order, hz / tuned, q / tuned) : Shaper{};
+    // A longer shaper turns no sooner than the shortest turn found.
+    if (found && shaper.length() >= best.duration())
+      break;
     // A settling found for a neighbouring design is the first guess; the
     // design's own settling decides.
     const uint32_t least = uint32_t(std::ceil(shaper.length()));

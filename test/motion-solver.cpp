@@ -150,20 +150,26 @@ struct Played {
   Vec2 speed(double t) const { return rate[size_t(std::lround(t - from))]; }
 };
 
-static Played simulate(const Command &u, const Physical &p, double from, double until) {
-  Axis x{p}, y{p};
-  const Vec2 start = u(from - p.delay_us);
+// Each axis through its own plant; both share the delay and gain of `px`.
+static Played simulate(const Command &u, const Physical &px, const Physical &py, double from,
+                       double until) {
+  Axis x{px}, y{py};
+  const Vec2 start = u(from - px.delay_us);
   x.rest(start.x);
   y.rest(start.y);
   Played r{from};
   for (double t = from; t <= until; t += 1) {
-    r.at.push_back(Vec2{x.m, y.m} * p.gain);
-    r.rate.push_back(Vec2{x.dm, y.dm} * p.gain);
-    const Vec2 a = u(t - p.delay_us);
+    r.at.push_back(Vec2{x.m, y.m} * px.gain);
+    r.rate.push_back(Vec2{x.dm, y.dm} * px.gain);
+    const Vec2 a = u(t - px.delay_us);
     x.step(a.x, 1);
     y.step(a.y, 1);
   }
   return r;
+}
+
+static Played simulate(const Command &u, const Physical &p, double from, double until) {
+  return simulate(u, p, p, from, until);
 }
 
 // Worst distance between mirror and intended path over [open, close).
@@ -896,6 +902,87 @@ static void robustFlybacks() {
   }
 }
 
+// Both eyes' rig records (each axis its own resonance and Q, f0 ±2 %, Q
+// ±25 %), lifted, the R eye off centre as on the rig, a 30 V range:
+// sawtooth along x and along y. The sweep declared across the records'
+// spread, and the worst deviation inside it of RK4 with each axis at the
+// corners of its record.
+static void eyeRecords() {
+  struct Eye {
+    const char *name;
+    double fx, qx, fy, qy, cx, cy;
+  };
+  const Eye eyes[] = {{"L", 319.64, 29.65, 317.71, 27.85, 0, 0},
+                      {"R", 328.67, 28.69, 327.34, 27.79, -3.27, 14.14}};
+  struct Case {
+    double amp, hz, least;
+  };
+  const Case cases[] = {{1, 40, 0.80}, {3, 40, 0.70}, {6, 40, 0.65}, {10, 40, 0.55},
+                        {1, 80, 0.50}, {3, 80, 0.05}};
+  printf("  sawtooth, both eyes' records, lifted, centre as on the rig: declared share of P across\n"
+         "  the spread / worst deviation d in it over the corners of each axis' record\n");
+  printf("    eye axis   V   Hz | declared  worst d\n");
+  for (const Eye &eye : eyes)
+    for (int along = 0; along < 2; along++)
+      for (const Case &k : cases) {
+        LaneConfig c;
+        const double f[2] = {eye.fx, eye.fy}, q[2] = {eye.qx, eye.qy};
+        for (int a = 0; a < 2; a++) {
+          Mirror::Plant m;
+          m.filter_corner_hz = 600;
+          m.resonance_hz = float(f[a]);
+          m.q = float(q[a]);
+          m.delay_us = float(REC_DELAY_US);
+          m.gain = float(1.0 / 1100 / D_PER_VOLT);
+          c.plant[a] = m;
+          c.spread[a] = {float(f[a] * 0.98), float(f[a] * 1.02), float(q[a] * 0.75),
+                         float(q[a] * 1.25)};
+        }
+        c.limits.range_d = int16_t(30 * D_PER_VOLT);
+        Lane lane(c);
+        const uint32_t P = uint32_t(std::lround(1e6 / k.hz));
+        const uint64_t anchor = T0 + 400'000;
+        Shape shape = Shape::rasterScan(1, uint32_t(0.7 * P), 0, uint32_t(0.3 * P), k.amp, 0);
+        shape.raster.axis_rad = along ? PI / 2 : 0;
+        Reference ref{Target::volts({eye.cx, eye.cy}), shape, anchor};
+        printf("    %s   %c  %4g  %3g |", eye.name, along ? 'y' : 'x', k.amp, k.hz);
+        if (const Fault f = lane.fastest(ref, P); f != Fault::None) {
+          printf(" refused (fault %d)\n", int(f));
+          EXPECT(false);
+          continue;
+        }
+        const Shape::Sweep sweep = lane.sweeps(ref, 0)[0];
+        const Vec2 at = lane.reference(ref, double(T0));
+        const Point16 rest{int16_t(std::lround(at.x)), int16_t(std::lround(at.y))};
+        lane.reset(rest, T0, 1);
+        if (lane.follow(ref, T0) != Fault::None || lane.extend(anchor + 3 * P) != Fault::None) {
+          printf(" drawn with a fault\n");
+          EXPECT(false);
+          continue;
+        }
+        const Command cmd(lane.history(), rest);
+        const Shape::Sweep row = ref.shape.sweeps()[0];
+        const double base = double(anchor) + P;
+        const Vec2 ya = lane.reference(ref, base + row.start_us),
+                   yb = lane.reference(ref, base + row.start_us + row.length_us);
+        double worst = 0;
+        for (const double kf : {0.98, 1.02})
+          for (const double kq : {0.75, 1.25}) {
+            const auto physical = [&](int a) {
+              return Physical{600, f[a] * kf, q[a] * kq, 1, REC_DELAY_US - HOLD_US};
+            };
+            const Played r = simulate(cmd, physical(0), physical(1), double(T0), base + P);
+            for (double phi = sweep.start_us; phi < double(sweep.start_us) + sweep.length_us; phi += 2) {
+              const Vec2 line = ya + (yb - ya) * ((phi - row.start_us) / row.length_us);
+              worst = std::max(worst, peak(r(base + phi) - line));
+            }
+          }
+        printf("   %5.3f   %5.2f\n", sweep.length_us / double(P), worst);
+        EXPECT(sweep.length_us >= k.least * P);
+        EXPECT(worst <= 2.0);
+      }
+}
+
 // Residual ringing of a planned sawtooth when the plant differs from the
 // record: worst deviation in the sweep declared for the record (px) and how
 // far into it the mirror first holds 0.5 px for good (µs; the sweep's
@@ -1463,6 +1550,11 @@ int main(int argc, char **argv) {
     printf("motion-solver require: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
   }
+  if (argc > 1 && std::string(argv[1]) == "eyes") {
+    eyeRecords();
+    printf("motion-solver eyes: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+  }
   if (argc > 1 && std::string(argv[1]) == "saw") {
     sawWindows();
     printf("motion-solver saw: %d checks, %d failures\n", checks, failures);
@@ -1496,6 +1588,7 @@ int main(int argc, char **argv) {
   reported();
   sawWindows();
   robustFlybacks();
+  eyeRecords();
   scanLandings();
   figures();
   trackSteps();
