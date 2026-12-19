@@ -18,19 +18,19 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 enable_testing()
 
 include_directories(${PROJECT_HOME}/../lib/)
-file(GLOB SHARED_LIB_SRCS ${PROJECT_HOME}/../lib/**/*.cpp)
+file(GLOB SHARED_LIB_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/../lib/**/*.cpp)
 add_library(fovea_shared STATIC ${SHARED_LIB_SRCS})
 
 # The wire protocol alone, so the firmware build never depends on the other
 # shared libraries.
-file(GLOB PROTOCOL_SRCS ${PROJECT_HOME}/../lib/Protocol/*.cpp)
+file(GLOB PROTOCOL_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/../lib/Protocol/*.cpp)
 add_library(fovea_protocol STATIC ${PROTOCOL_SRCS})
 
 # The firmware translation units, compiled for the host behind the HAL shim in
 # fw-sim/shim on a simulated clock. FOVEA_HOST_SIM gates the few host seams;
 # PlatformIO never defines it.
 set(FW_DIR ${PROJECT_HOME}/../firmware)
-file(GLOB FIRMWARE_SRCS ${FW_DIR}/src/*.cpp)
+file(GLOB FIRMWARE_SRCS CONFIGURE_DEPENDS ${FW_DIR}/src/*.cpp)
 add_library(firmware_host STATIC
   ${PROJECT_HOME}/fw-sim/hal.cpp
   ${PROJECT_HOME}/fw-sim/platform.cpp
@@ -46,7 +46,7 @@ target_link_libraries(firmware_host PUBLIC fovea_protocol)
 
 # The planning kernel alone, for firmware tests that play what the host
 # planner sends.
-file(GLOB MOTION_SRCS ${PROJECT_HOME}/../lib/Motion/*.cpp)
+file(GLOB MOTION_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/../lib/Motion/*.cpp)
 add_library(fovea_motion STATIC ${MOTION_SRCS})
 
 # The in-process bench every firmware test drives the firmware with.
@@ -56,7 +56,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # One executable per test file. fw-*.cpp and paired-commit-boundary run the
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
-file(GLOB TEST_SRCS ${PROJECT_HOME}/*.cpp)
+file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
 list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)

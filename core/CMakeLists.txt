@@ -31,7 +31,7 @@ endif()
 set(SRC_DIR ${PROJECT_HOME}/src)
 set(INC_DIR ${PROJECT_HOME}/include)
 # Get all the cpp files in the src directory
-file(GLOB SRCS ${SRC_DIR}/*.cpp ${SRC_DIR}/**/*.cpp)
+file(GLOB SRCS CONFIGURE_DEPENDS ${SRC_DIR}/*.cpp ${SRC_DIR}/**/*.cpp)
 
 # set(CMAKE_CXX_FLAGS "-Wall -Wno-ignored-qualifiers")
 if(MSVC)
@@ -111,7 +111,7 @@ link_directories(
 
 # Project Local Library
 file(GLOB LIB_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/lib/**/*.cpp)
-file(GLOB SHARED_LIB_SRCS ${PROJECT_HOME}/../lib/**/*.cpp)
+file(GLOB SHARED_LIB_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/../lib/**/*.cpp)
 
 # Build Targets
 add_library(core SHARED
@@ -167,6 +167,14 @@ target_link_libraries(core PRIVATE
 target_link_libraries(fovea_shm_reader PRIVATE
   ${CMAKE_JS_LIB}
 )
+
+if(NOT MSVC)
+  foreach(addon core fovea_shm_reader)
+    add_custom_command(TARGET ${addon} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -DFILE=$<TARGET_FILE:${addon}> -P ${PROJECT_HOME}/scripts/undefined-guard.cmake
+      VERBATIM)
+  endforeach()
+endif()
 
 if(MSVC)
   target_link_options(core PRIVATE /DEBUG)

@@ -37,8 +37,12 @@ async function make(runtime, version, arch, options = {}) {
     const readerSrc = resolve("build", prefix, "Release", "fovea_shm_reader.node");
     const readerDst = resolve(bin, `${prefix}-shm-reader.node`);
     if (["build", "rebuild", "install"].includes(cmd)) {
-        copyFileSync(src, dst);
-        copyFileSync(readerSrc, readerDst);
+        // A fresh file, not an overwrite: macOS kills a process that loads a
+        // signed binary rewritten in place.
+        for (const [from, to] of [[src, dst], [readerSrc, readerDst]]) {
+            rmSync(to, { force: true });
+            copyFileSync(from, to);
+        }
     }
     if (cmd === "clean" && existsSync(dst)) rmSync(dst);
     if (cmd === "clean" && existsSync(readerDst)) rmSync(readerDst);
