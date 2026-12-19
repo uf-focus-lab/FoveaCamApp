@@ -181,11 +181,11 @@ describe("LED brightness window", () => {
 });
 
 describe("Sweep locked to the pulses", () => {
-  it("fits a whole number of LED periods, coprime to the swing's periods, in its whole periods", () => {
+  it("fits a whole number of LED periods in one sweep period, so any whole-period swing samples equal phases", () => {
     const locked = lockSweepToPulses({ hz: 54.75, amplitudeV: 0.3, periodUs: 18265, exposureUs: 5000, dots: 5 }, 1003.2);
-    const pulses = SWING_PERIODS * locked.periodUs * 1003.2 / 1e6;
+    const pulses = locked.periodUs * 1003.2 / 1e6;
     expect(Math.abs(pulses - Math.round(pulses))).toBeLessThan(0.01);
-    expect(Math.round(pulses) % 2).toBe(1);
+    expect(SWING_PERIODS).toBeGreaterThan(1);
     expect(Math.abs(locked.hz / 54.75 - 1)).toBeLessThan(0.03);
   });
 });

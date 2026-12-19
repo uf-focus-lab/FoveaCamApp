@@ -36,8 +36,14 @@ export type SimOptions = {
   psfSkew?: Partial<Record<LiveEye, number>>;
   /** Still-dot frames of scan blocks from this index on are overwritten before they are read. */
   restLossFromBlock?: number;
-  /** µs a shutter longer than 50 ms closes before its dwell ends. */
+  /** µs a shutter longer than 25 ms closes before its dwell ends. */
   longShutterTrimUs?: number;
+  /** The dot as a sum of round Gaussians (σ px, share of the light), with a
+   *  lens halo; default a single tight Gaussian. */
+  psf?: { sigmaPx: number; share: number }[];
+  /** Pixel response above this share of full scale grows at `slope` of its
+   *  input: a sensor that compresses near full well. */
+  knee?: { at: number; slope: number };
 };
 
 const MAX = 4095;
@@ -130,13 +136,40 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     return { x: width / 2 + gain[eye][0][0] * d.x + gain[eye][0][1] * d.y, y: height / 2 + gain[eye][1][0] * d.x + gain[eye][1][1] * d.y };
   };
 
+  const psf = options.psf;
+  const psfRadius = psf ? Math.ceil(3.5 * Math.max(...psf.map(g => g.sigmaPx))) : 0;
+  const light = { L: new Float64Array(psf ? width * height : 0), R: new Float64Array(psf ? width * height : 0) };
   function clear(eye: LiveEye) {
     const p = pixels[eye], sigma = NOISE * amplify(eye);
     for (let i = 0; i < p.length; i++) p[i] = Math.max(0, Math.round(BACKGROUND + sigma * noise()));
     for (let k = 0; k < hotPixels; k++) p[(k * 7919 + 1013) % p.length] = MAX;
+    light[eye].fill(0);
+  }
+  /** The light a wide dot stamped, through the sensor's response. */
+  function develop(eye: LiveEye) {
+    if (!psf) return;
+    const p = pixels[eye], l = light[eye], knee = options.knee;
+    for (let i = 0; i < p.length; i++) {
+      if (!l[i]) continue;
+      let v = p[i] + l[i];
+      if (knee && v > knee.at * MAX) v = knee.at * MAX + (v - knee.at * MAX) * knee.slope;
+      p[i] = Math.min(MAX, Math.round(v));
+    }
   }
   function stamp(eye: LiveEye, at: Pt, counts: number) {
     const p = pixels[eye];
+    if (psf) {
+      // Same light as the default dot: counts × 2.9π.
+      const terms = psf.map(g => ({ k: counts * 1.45 * g.share / g.sigmaPx ** 2, s: 2 * g.sigmaPx ** 2 }));
+      for (let y = Math.max(0, Math.floor(at.y) - psfRadius); y <= Math.min(height - 1, at.y + psfRadius); y++)
+        for (let x = Math.max(0, Math.floor(at.x) - psfRadius); x <= Math.min(width - 1, at.x + psfRadius); x++) {
+          const r2 = (x - at.x) ** 2 + (y - at.y) ** 2;
+          let v = 0;
+          for (const t of terms) v += t.k * Math.exp(-r2 / t.s);
+          light[eye][y * width + x] += v;
+        }
+      return;
+    }
     for (let y = Math.floor(at.y) - 4; y <= at.y + 4; y++) {
       if (y < 0 || y >= height) continue;
       for (let x = Math.floor(at.x) - 4; x <= at.x + 4 * skew[eye]; x++) {
@@ -163,6 +196,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
         if (fault === "aim") stamp(eye, reflection(v), share);
       }
     }
+    develop(eye);
   }
 
   /** Commanded, reported and actual paths of one visit, volts against controller µs. */
@@ -315,7 +349,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             if (!visit.shape && !visit.codePeriodUs)
               riseUs = Math.max(riseUs, departUs + heldFromUs(corner, Math.hypot(left.x, left.y), visit.dwellUs ?? 0));
             const dwellUs = visit.dwellUs ?? 0;
-            const fallUs = riseUs + dwellUs - (dwellUs > 50_000 ? options.longShutterTrimUs ?? 0 : 0);
+            const fallUs = riseUs + dwellUs - (dwellUs > 25_000 ? options.longShutterTrimUs ?? 0 : 0);
             const actual = (t: number) => {
               const rest = 1 - filterStep(corner, t - departUs), at = path.actual(t);
               return { x: at.x + left.x * rest, y: at.y + left.y * rest };

@@ -93,9 +93,10 @@ export type AimPicture = {
   room: Partial<Record<LiveEye, AimRoom>>;
   /** One verdict over every camera when they disagree on the same cause. */
   situation: AimSituation | null;
-  /** The wide-view outline of what the mirrors can reach under the aim
-   *  limit at the LED's depth, wide-image px; null without auto alignment. */
-  wideReach: Pt[] | null;
+  /** Per measured eye, the wide-view outline of what its mirror can reach
+   *  under the aim limit for an LED at infinity, wide-image px; null
+   *  without auto alignment. */
+  wideReach: Partial<Record<LiveEye, Pt[]>> | null;
   /** Volts each measured eye would need where the aim limit refused the LED. */
   needs?: Partial<Record<LiveEye, number>>;
 };
@@ -308,7 +309,9 @@ export type PatternView = {
   /** The LED duties this brightness supports, %. */
   dutyWindow?: DutyWindow | null;
 };
-export type PatternPicture = { eyes: Partial<Record<LiveEye, PatternView>>; clockHz: number | null };
+export type PatternPicture = { eyes: Partial<Record<LiveEye, PatternView>>; clockHz: number | null;
+  /** Why the pulse clock did not lock. */
+  clockIssue?: string | null };
 
 /** An exposure that always holds one whole PWM period. */
 export const heldExposureUs = (hz: number) => Math.ceil(1.1e6 / hz);
@@ -435,7 +438,8 @@ export function patternProbeVisits(settings: LiveSettings, center: Record<LiveEy
 
 /** One smear per eye across the rising crossing of its x sinusoid. */
 export function patternSmearVisits(sweeps: Partial<Record<LiveEye, PatternSweep>>, center: Record<LiveEye, Pt>,
-                                   settleUs: Record<LiveEye, number>, originNs: bigint, swing = false) {
+                                   settleUs: Record<LiveEye, number>, originNs: bigint,
+                                   swingPeriods: Partial<Record<LiveEye, number>> = {}) {
   const { plan, add } = patternPlan();
   for (const eye of LIVE_EYES_ORDER) {
     const sweep = sweeps[eye];
@@ -447,25 +451,27 @@ export function patternSmearVisits(sweeps: Partial<Record<LiveEye, PatternSweep>
       codePeriodUs: periodUs, codeAnchorNs: openNs,
       shape: { kind: "ring", periodUs, ampRad: sweep.amplitudeV, ratio: 0, axisRad: 0 } });
     // The same sinusoid over whole periods: its spread is the image swing.
-    if (swing) add(eye, "swing", settleUs[eye], { target: { volts: { x: sweep.centerV, y: center[eye].y } },
-      dwellUs: SWING_PERIODS * periodUs, phaseAnchorNs: originNs,
+    const periods = swingPeriods[eye];
+    if (periods) add(eye, "swing", settleUs[eye], { target: { volts: { x: sweep.centerV, y: center[eye].y } },
+      dwellUs: periods * periodUs, phaseAnchorNs: originNs,
       shape: { kind: "ring", periodUs, ampRad: sweep.amplitudeV, ratio: 0, axisRad: 0 } });
   }
   return plan;
 }
 const LIVE_EYES_ORDER = ["L", "R"] as const;
 
-/** Whole sweep periods a swing exposure covers. */
+/** Most whole sweep periods a swing exposure covers; a swing too bright at
+ *  the least gain covers fewer. */
 export const SWING_PERIODS = 4;
-const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
-/** The sweep moved to the nearest rate at which SWING_PERIODS sweep periods
- *  hold a whole number of LED periods coprime to them: a swing exposure then
- *  samples the sinusoid at equally spaced phases, so its spread is exactly
- *  the swing's. */
+/** LED pulses one sweep period holds at least. */
+const PULSES_PER_PERIOD_MIN = 5;
+/** The sweep moved to the nearest rate at which one sweep period holds a
+ *  whole number of LED periods: a swing exposure of any whole number of
+ *  periods then samples the sinusoid at equally spaced phases, so its
+ *  spread is exactly the swing's. */
 export function lockSweepToPulses(sweep: Omit<PatternSweep, "centerV">, ledHz: number): Omit<PatternSweep, "centerV"> {
-  let pulses = Math.max(SWING_PERIODS + 1, Math.round(SWING_PERIODS * ledHz / sweep.hz));
-  for (let step = 1; gcd(pulses, SWING_PERIODS) !== 1; step++) pulses += step % 2 ? step : -step;
-  const periodUs = Math.round(1e6 * pulses / (SWING_PERIODS * ledHz));
+  const pulses = Math.max(PULSES_PER_PERIOD_MIN, Math.round(ledHz / sweep.hz));
+  const periodUs = Math.round(1e6 * pulses / ledHz);
   return { ...sweep, hz: 1e6 / periodUs, periodUs, exposureUs: Math.round(PATTERN_HALF_SPAN_RAD * periodUs / Math.PI) };
 }
 
@@ -592,7 +598,11 @@ export type PatternInput = {
 /** How the swing reading stands, for the record: shutter periods, the
  *  share of a steady swing's variance its reported path holds over them,
  *  and the dots' own amplitude over the swing's at the locked clock. */
-export type SwingCheck = { amplitudePx: number; periods: number; pathShare: number | null; dotsRatio: number | null };
+export type SwingCheck = {
+  /** Why no swing was read; the pitch is then not measured. */
+  reason?: string | null;
+  /** The swing's brightest pixel, % of full scale. */
+  peakPct?: number | null; amplitudePx: number | null; periods: number; pathShare: number | null; dotsRatio: number | null };
 
 /** Dots of a smear against the comb the configured PWM predicts along the
  *  intended mirror path; the static ends give the image scale. */
@@ -680,11 +690,14 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   const n = timed.length, si = index.reduce((s, k) => s + k, 0), st = timed.reduce((s, d) => s + d.t, 0);
   const sii = index.reduce((s, k) => s + k * k, 0), sit = timed.reduce((s, d, i) => s + index[i] * d.t, 0);
   const measuredPeriod = n > 1 && n * sii - si * si > 0 ? (n * sit - si * st) / (n * sii - si * si) : unit;
-  const smearHz = 1e6 / measuredPeriod;
-  // The smear reads the rate through the modelled gain; a locked clock is exact.
-  const measuredHz = clockHz ?? smearHz;
+  // The pitch is measured only on the measured swing: through the modelled
+  // path it would carry the model's gain error. The frequency is the pulse
+  // clock's alone.
+  const smearHz = swing ? 1e6 / measuredPeriod : null;
+  const modelHz = 1e6 / measuredPeriod;
+  const measuredHz = clockHz;
   const sweepGainMeasured = swing ? swing.amplitudePx / (pxPerV * swing.commandedV)
-    : clockHz === null ? null : sweepGain * clockHz / smearHz;
+    : clockHz === null ? null : sweepGain * clockHz / modelHz;
   // The comb keeps the configured period; only its phase is fitted.
   const k = timed.map(d => Math.round((d.t - timed[0].t) / periodUs));
   const phase = timed.reduce((s, d, i) => s + d.t - k[i] * periodUs, 0) / timed.length;
@@ -708,7 +721,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   const ticksHit = tickTimes.filter(hit).length;
   const duty = measuredDuty(timed.map(d => along(d.spot, e)), [along(low.spot, e), along(high.spot, e)], pitchPx);
   const verdict: PatternVerdict = tickTimes.length < PATTERN_MIN_DOTS ? "unresolvable"
-    : Math.abs(smearHz / hz - 1) > PATTERN_HZ_TOLERANCE || Math.abs(measuredHz / hz - 1) > PATTERN_HZ_TOLERANCE ? "off-comb"
+    : [smearHz, measuredHz].some(f => f !== null && Math.abs(f / hz - 1) > PATTERN_HZ_TOLERANCE) ? "off-comb"
     : !duty.atMost && duty.pct > dutyPct + PATTERN_DUTY_TOLERANCE_PP ? "long-dots"
     : ticksHit < tickTimes.length ? "missing" : "ok";
   const b = box([low.spot, high.spot, ...tickPoints, ...timed.map(d => d.spot)]);

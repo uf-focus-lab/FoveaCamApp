@@ -8,7 +8,9 @@ import { AXIS_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-fr
 import { FLASHES_PER_BLOCK, LIVE_AXES, RINGS_PER_BLOCK, type Block, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; blocks: readonly Block[]; cells: readonly ScanCell[];
-  eyes: readonly LiveEye[]; canRerun: boolean }>();
+  eyes: readonly LiveEye[]; canRerun: boolean; issues?: readonly string[] }>();
+/** Fit issues name a cell ("40 Hz Y · …") or a row ("L Y · …"). */
+const issuesOf = (prefix: string) => (props.issues ?? []).filter(i => i.startsWith(prefix + " · ")).map(i => i.slice(prefix.length + 3));
 const emit = defineEmits<{ rerun: [{ eye: LiveEye; block: number }] }>();
 
 const reasons: Record<CellReason, string> = {
@@ -18,6 +20,7 @@ const reasons: Record<CellReason, string> = {
 const labels: Record<CellReason, string> = { clipped: "Clipped", saturated: "Saturated", "few-flashes": "Flashes", "few-rings": "Rings" };
 const frequencies = computed(() => [...new Set(props.blocks.map(b => b.frequencyHz))]);
 const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis,
+  issue: issuesOf(`${eye} ${axis.toUpperCase()}`).join(" · ") || null,
   cells: frequencies.value.map(frequencyHz => {
     const block = props.blocks.findIndex(b => b.axis === axis && b.frequencyHz === frequencyHz);
     const cell = props.cells.find(c => c.eye === eye && c.block === block);
@@ -26,7 +29,8 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
       `${cell?.rings ?? 0}/${RINGS_PER_BLOCK} rings` + (cell?.reason ? " · " + reasons[cell.reason] : "") +
       (cell?.ringUnresolved ? " · trail too short against the still dot: fit from flashes only" : "") +
       (state !== "rejected" ? "" : props.canRerun ? " · click to re-run" : " · re-run after the step finishes");
-    return { block, state, title, reason: cell?.reason ?? null, flashesOnly: !!cell?.ringUnresolved,
+    const issue = issuesOf(`${frequencyHz} Hz ${axis.toUpperCase()}`).join(" · ") || null;
+    return { block, state, title: title + (issue ? " · Fit: " + issue : ""), reason: cell?.reason ?? null, flashesOnly: !!cell?.ringUnresolved, issue,
       mat: state === "pending" ? null : stepFrame(props.session, "cell" + block + eye) };
   }) }))));
 </script>
@@ -38,7 +42,9 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
       <span />
       <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
       <template v-for="row in rows" :key="row.eye + row.axis">
-        <span class="axis" :style="{ color: AXIS_COLOR[row.eye][row.axis] }">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}</span>
+        <span :class="['axis', { issue: row.issue }]" :style="{ color: AXIS_COLOR[row.eye][row.axis] }"
+          :title="row.issue ? 'Fit: ' + row.issue : undefined">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}<span
+          v-if="row.issue" class="issue-mark" aria-hidden="true">!</span></span>
         <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state, { flashes: c.flashesOnly && c.state === 'good' }]" :title="c.title"
           :disabled="!(canRerun && c.state === 'rejected')" :aria-label="c.title"
           @click="emit('rerun', { eye: row.eye, block: c.block })">
@@ -47,7 +53,7 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
           </FrameView>
           <span v-if="c.reason" class="reason">{{ labels[c.reason] }}</span>
           <span v-else-if="c.flashesOnly" class="flashes-only">flashes</span>
-          <StateGlyph v-if="c.state !== 'pending'" class="badge" :state="c.state === 'good' ? 'ok' : c.state === 'running' ? 'pending' : 'fault'" :size="11" />
+          <StateGlyph v-if="c.state !== 'pending'" class="badge" :state="c.issue && c.state === 'good' ? 'warning' : c.state === 'good' ? 'ok' : c.state === 'running' ? 'pending' : 'fault'" :size="11" />
         </button>
       </template>
     </div>
@@ -64,6 +70,7 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 .cell.running { box-shadow: inset 0 0 0 1.5px var(--accent-bright); animation: pulse 1s ease-in-out infinite alternate; }
 @keyframes pulse { to { box-shadow: inset 0 0 0 3px var(--accent-bright); } }
 @media (prefers-reduced-motion: reduce) { .cell.running { animation: none; box-shadow: inset 0 0 0 3px var(--accent-bright); } }
+.issue-mark { margin-left: 2px; color: var(--warn); font-weight: 700; }
 .badge { position: absolute; top: 3px; right: 3px; padding: 1px; border-radius: 50%; background: var(--bg-canvas); }
 .cell.good { box-shadow: inset 0 0 0 1.5px var(--ok); }
 .cell.rejected { box-shadow: none; outline: 2px dashed var(--danger); outline-offset: -2px; }

@@ -92,10 +92,12 @@ tile: several LEDs when any camera sees more than one, and LED not flashing
 when the wide flicker search finds nothing while a fovea sees a steady
 spot. The wide tile reads the LED's position in its own pixels; its ✓ means
 one flashing LED was isolated, not that anything is aligned. The wide tile
-also outlines, dashed, the LED positions whose aim pose (at infinity) stays
-inside the aim limit: the convex hull of a 25 × 25 grid of wide pixels the
-steering maps accept, a 73 × 73 grid when the coarse one holds fewer than
-12 points (a small limit). It is drawn from the moment Aim starts, before
+also outlines, dashed and in each measured eye's colour, the LED positions
+whose aim pose (at infinity) keeps that eye inside the aim limit: the convex
+hull of a 25 × 25 grid of wide pixels the steering maps accept, a 73 × 73
+grid when the coarse one holds fewer than 12 points (a small limit). The
+eyes' regions need not overlap: with both selected the LED must sit in
+both. It is drawn from the moment Aim starts, before
 the wide search's first verdict.
 
 With **Auto gain** (default on) Aim chooses each fovea's gain, starting from
@@ -115,7 +117,8 @@ fovea sees the LED, then refines each mirror from its own image. A search
 that finds nothing, or whose LED lies beyond the aim limit, returns to
 neutral at once and fails, naming which; beyond the limit it names each
 measured eye that cannot reach and the volts it would need ("L needs
-24 V"). An eye the run does not measure never refuses a pose: with only R
+24 V"): the need of the pose for an LED at infinity, the wide ray's own
+direction, so it does not depend on the limit. An eye the run does not measure never refuses a pose: with only R
 selected, a pose L cannot reach is still flown for R. The wide stage has its own
 verdicts on the wide tile: no LED, several flashing spots (each marked) or
 a flickering scene; the measured contrast is in the tile's tooltip. Every
@@ -153,14 +156,19 @@ repeat:
   batches of clock flashes before it reads no pulse clock;
 - then one smear: an x sinusoid whose rising zero crossing is exposed for
   ±0.86 rad of phase, pinned to that phase by a code boundary, and right
-  after it, on the same sinusoid, a swing exposure of 4 whole periods. The
-  sweep rate is moved (by at most a few %) so those 4 periods hold a whole
-  number of LED periods coprime to 4: the swing then samples the sinusoid
-  at equally spaced phases, and its spread along the probe direction, less
-  the still dot's, is half the image swing's square. The first swing
-  of each eye follows the probe's hold and may still ring, so it is not
-  used; a clipped swing lowers that eye's gain 6 dB and flies again (three
-  rounds, then the model path is used).
+  after it, on the same sinusoid, a swing exposure of up to 4 whole periods.
+  The sweep rate is moved (by at most a few %) so one period holds a whole
+  number (at least 5) of LED periods: a swing of any whole number of periods
+  then samples the sinusoid at equally spaced phases, and its spread along
+  the probe direction, less the still dot's, is half the image swing's
+  square. The first swing of each eye follows the probe's hold and may still
+  ring, so it is not used. The swing is levelled on its own, the smear
+  keeping the flash gain: a clipped swing drops 12 dB, one whose brightest
+  pixel passes 60 % of full scale drops to 40 %; at the least gain it halves
+  its periods (4, 2, 1). Over six rounds a swing still too bright is not
+  used, and its reason is stated. Near full well a sensor compresses the
+  bright turning points that weigh most in the spread, and a swing that only
+  just avoids clipping reads small.
 
 Spreads of the swing and the still dot are measured the same way
 (`bandSpread`): a box around the light, 60 px past the reach along the
@@ -177,11 +185,14 @@ swing's actual shutter window, not the 4 periods asked for: amplitude =
 time-uniform variance of the path between the strobe edges and A_path the
 path's sinusoid amplitude fitted over the smear. A shutter that closes
 early, or a path that moves less than asked, then scales out. Without a
-path it falls back to √(2 Δσ²). Each eye's sweep tooltip states the check
-(`swingCheck`): periods exposed, the path share (var_path over A_path²/2,
-1 for whole periods) and the dots' own amplitude over the swing's — the
-dots fitted with the locked clock's period (offset, amplitude and phase),
-1 when the swing reads true.
+path it falls back to √(2 Δσ²). The modelled amplitude cancels in that
+ratio: only the share of a steady swing's variance the window holds enters.
+Each eye's sweep tooltip states the check (`swingCheck`): amplitude,
+periods exposed, the swing's peak (% of full scale), the path share
+(var_path over A_path²/2, 1 for whole periods) and the dots' own amplitude
+over the swing's — the dots fitted with the locked clock's period (offset,
+amplitude and phase), 1 when the swing reads true — or, without a swing,
+why.
 
 **Brightness window.** From the probe spots' median peak at the Aim gain,
 Pattern states the LED duties this pulse brightness supports at the set
@@ -220,15 +231,15 @@ that would part them. A planner refusal of the smear reads as speed.
 
 With a measured swing, each dot's place along the probe direction gives its
 phase on that swing, arcsin((p − centre)/amplitude), and so the time the LED
-fired, with no image scale or plant model involved. Without one, the smear
-exposure's mirror path as the core reports it (on a lane without records,
-the nominal mirror's response, whose gain can be off by about 1 %) maps
-each dot to its time. The smear's period is the regression of those times
-on pulse index. The frequency shown is the pulse clock's whenever it locks,
-the smear's otherwise. Both must sit within
-3 % of the setting. The sweep gain actually reached (tooltip) is the measured swing over the
-probe scale and commanded amplitude, else the smear's reading against a
-locked clock. The
+fired, with no image scale or plant model involved. The smear's period is
+the regression of those times on pulse index: the dot pitch. Without a
+measured swing there is no pitch: the reported mirror path (on a lane
+without records, the nominal mirror's response, a few % off a real mirror)
+only places the dots against the comb. The frequency is the pulse clock's
+alone, never the pitch; without a clock the verdict is no pulse clock. The
+pitch and the clock must each sit within 3 % of the setting. The sweep gain
+actually reached (tooltip) is the measured swing over the probe scale and
+commanded amplitude, else the smear's reading against a locked clock. The
 comb keeps the configured period with its phase fitted to the dots; a dot
 within a quarter pitch of a tick matches. Every timed dot can hit a tick,
 also one past the shutter guard, so a percent of timing scale that moves an
@@ -245,7 +256,10 @@ saturated, unresolvable, no pulse clock, LED too bright for slow rings
 and LED too dim for the pulse clock.
 
 The pulse clock is fitted from the lit and dark half-period flashes as in a
-scan block. Its frequency becomes the one the scan uses.
+scan block. A flash whose window cuts a pulse leaves a spot either side
+of the threshold and does not count
+for or against a clock. Its frequency becomes the one the scan uses; when
+it does not lock, the clock readout's tooltip names why.
 
 ### Axes
 
@@ -293,8 +307,10 @@ The still dot is one per eye at a pose: a block whose own still-dot frames
 are lost (overwritten at high rates) borrows another block's, so its flash
 phase ends on flashes alone. Once the flashes are in, the block's trail
 amplitude (from its own flashes, |h| × drive) is set against the still dot;
-a ring below the resolve ratio (see Fit) would be unreadable, so the cell is
-marked flashes-only and flies no rings — it can never fail for too few rings.
+a ring clearly below the resolve ratio (under half of it, see Fit) would be
+unreadable, so the cell is marked flashes-only and flies no rings — it can
+never fail for too few rings. A borderline one flies its rings and its ring
+decides.
 
 A block short of its goal when time runs out rejects its cell with the most
 common frame rejection: clipped, saturated, too few flashes or too few rings.
@@ -309,7 +325,10 @@ The next block still runs. Exposure records from the lease and camera frames
 meet in the shared `ExposureJoin`. Only `Ok` records with a matched frame
 count. Each flash carries its controller strobe edges and the commanded
 Bézier segments. The thumbnail is the brightest value per pixel over the
-cell's exposures.
+cell's measured rings; a flashes-only cell shows its flashes instead. A Fit
+issue that names a block ("40 Hz Y · …") marks its cells with a warning
+glyph, one that names an eye and axis marks the row label with !, each
+with the issue in its tooltip.
 
 ### Fit
 
@@ -413,7 +432,11 @@ red until answered. In the table a measured value that is not a measurement
 is amber with its reason in the tooltip; in Saved as a parameter kept from
 the stored record (or the nominal mirror) is muted and dotted-underlined,
 its tooltip naming why. Keep | Replace appears on conflict rows only; other
-rows keep its width empty. Provisional (an interval wider than 20 % of its
+rows keep its width empty. A conflict whose own interval is wider than
+±2 % contradicts the stored f₀ without pinning a better one: the row shows
+the interval's ±N % in amber beside Keep | Replace, its tooltip and the
+Replace confirmation name it. A choice holds until a new fit; Verify of the
+same fit keeps it. Provisional (an interval wider than 20 % of its
 value) only marks an axis with nothing stored.
 
 The f₀ strip spans 0 to twice the larger of the stored resonances and the
@@ -431,7 +454,9 @@ Keep and Replace.
 write. A confirmed override writes the records after Fit without a passed
 Verify, marked provisional.
 Each sends `{kind: "mirror", role, camera, record}` for each selected eye
-through `saveToController`. While the drivers are on, the controller store
+whose record changes, through `saveToController`; an eye that stands is not
+sent. The store then commits a new binding, since the binding names every
+record's ID. While the drivers are on, the controller store
 defers the write and the button shows **Queued**. **Export** writes the
 observations and step pictures as `fovea.mirror-dynamics/v3` JSON.
 

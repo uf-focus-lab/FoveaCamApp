@@ -10,7 +10,7 @@ import { usePendingWrites } from "@src/components/controller-session";
 import type { Status } from "@src/ui/status";
 import type { DynamicsResult, Record2, Saved } from "./contract";
 import KeepReplace from "./KeepReplace.vue";
-import { PARAM_NAME, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type AxisChoices, type AxisComparison,
+import { CONFIRM_HALF_WIDTH, PARAM_NAME, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type AxisChoices, type AxisComparison,
   type AxisVerdict, type Param } from "./records";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
@@ -32,7 +32,8 @@ const expanded = ref(false);
 
 /** The operator's Keep or Replace for each conflicting axis of this result. */
 const choices = reactive<AxisChoices>({});
-watch(() => props.result, () => { delete choices.L; delete choices.R; });
+// A new fit asks again; Verify of the same fit keeps the answers.
+watch(() => props.result?.measured, () => { delete choices.L; delete choices.R; });
 const choose = (eye: LiveEye, axis: "x" | "y", choice: AxisChoice) => { choices[eye] = { ...choices[eye], [axis]: choice }; };
 const asRecord = (r: Record2) => r as unknown as MirrorRecord;
 /** What a save writes for an eye under the current choices; null when nothing changes. */
@@ -101,18 +102,21 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
     const comparison = records?.measured ? records.axes?.[axis] ?? null : null;
     const unchanged = !!savedAs && sameAxis(savedAs, controller, axis);
     const choice = choices[eye]?.[axis] ?? null;
-    let fate: { state: Status | null; mark: string; title: string; conflict: boolean };
+    let fate: { state: Status | null; mark: string; title: string; conflict: boolean; loose: string | null };
     if (savedHere.value) {
-      fate = unchanged ? { state: null, mark: "=", title: "Unchanged on the controller", conflict: false }
-        : { state: "ok", mark: "", title: "Written to the controller", conflict: false };
+      fate = unchanged ? { state: null, mark: "=", title: "Unchanged on the controller", conflict: false, loose: null }
+        : { state: "ok", mark: "", title: "Written to the controller", conflict: false, loose: null };
     } else if (comparison) {
       const v = VERDICT[comparison.verdict];
       const detail = `measured ${range(comparison.measured, 0)} Hz` + (comparison.stored ? ` · stored ${comparison.stored.value.toFixed(0)} Hz` : "");
       const neutral = comparison.verdict === "no-evidence" || comparison.verdict === "unconfirmed";
+      // A conflict whose own interval is wide contradicts the stored f₀ without replacing it by a precise one.
+      const loose = comparison.verdict === "conflicts" && comparison.halfWidthPct > 100 * CONFIRM_HALF_WIDTH
+        ? `±${comparison.halfWidthPct.toFixed(0)}%` : null;
       fate = { state: neutral ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : comparison.verdict === "unconfirmed" ? "?" : "",
         title: v.title + " · " + detail + (choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : ""),
-        conflict: comparison.verdict === "conflicts" };
-    } else fate = { state: null, mark: "", title: "", conflict: false };
+        conflict: comparison.verdict === "conflicts", loose };
+    } else fate = { state: null, mark: "", title: "", conflict: false, loose: null };
     const gap = (f: Field) => comparison?.gaps[f.key as Param] ?? null;
     const writes = !!comparison && !savedHere.value && writesAxis(comparison, choice ?? undefined);
     return { axis, unchanged, fate, choice, noEvidence: comparison?.verdict === "no-evidence" || comparison?.verdict === "unconfirmed",
@@ -142,6 +146,8 @@ const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED(
 const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save records"
   : !props.fitted ? "Available once Fit passes" : !resolved.value ? UNRESOLVED()
   : !changes.value ? "Nothing to write" : props.saving ? "Saving" : "");
+const replaceAction = (eye: LiveEye, axis: "x" | "y", loose: string | null) =>
+  `Replace stored ${eye} ${axis.toUpperCase()} with the fit` + (loose ? ` (f₀ ${loose})` : "") + "?";
 const save = (provisional: boolean) => emit("save", provisional, JSON.parse(JSON.stringify(choices)) as AxisChoices);
 const pending = usePendingWrites();
 const provisionalOpen = ref(false);
@@ -170,8 +176,9 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
                 <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-                <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice"
-                  :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" @choose="choose(row.eye, a.axis, $event)" /></span>
+                <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+                  @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
+                  :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
               </span>
             </span>
           </td>
@@ -196,8 +203,9 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
           <td class="fate">
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
             <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-            <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice"
-              :action="`Replace stored ${row.eye} ${a.axis.toUpperCase()} with the fit?`" @choose="choose(row.eye, a.axis, $event)" /></span>
+            <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+              @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
+              :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
           </td>
         </tr>
       </tbody>
@@ -256,6 +264,7 @@ td.fate > * + * { margin-left: 4px; }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
 /* Room for Keep | Replace on every row, filled on a conflict only. */
-.choice-slot { display: inline-block; inline-size: calc(14ch + 4px); }
+.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(19ch + 8px); }
+.loose { color: var(--warn); font-variant-numeric: tabular-nums; }
 .kept { color: var(--text-muted); text-decoration: underline dotted; }
 </style>

@@ -44,12 +44,14 @@ frames. With **Auto-align** on, the wide view marks
 the LED it found, reads its position in wide-camera pixels, and the app
 steers both mirrors onto it. The wide view's check means one flashing LED
 was found; alignment is judged in the fovea views.
-A dashed outline on the wide view shows where an LED can sit for the
-mirrors to reach it under the aim limit. It appears as soon as Aim starts.
+A dashed outline on the wide view, one per eye in its colour, shows where
+an LED can sit for that mirror to reach it under the aim limit. It appears
+as soon as Aim starts; with both eyes the LED must sit inside both.
 
 If the LED lies outside the aim limit, or no mirror pose inside it shows
 the LED, the mirrors return to neutral and the wide view says so; past the
-limit it names the eye and the volts it would need (**L needs 24 V**).
+limit it names each eye that cannot reach and the volts it would need
+(**L needs 24 V**), the same whatever the limit.
 Select only the other eye to measure it alone. The wide
 view also names **No LED**, **Several spots** (each marked) or **Scene
 flickers**. An amber pose means the drive will not fit under the aim limit
@@ -84,12 +86,13 @@ the pulse clock fitted from separate short exposures.
 Readouts: **Δ**, the frequency's error against the one you entered, with a
 small mark for its source (◔ the pulse clock, ⋯ the dot pitch); duty; dots
 matched against dots expected; and the pulse clock. The frequency is the
-pulse clock's once it locks; when the dots fall off the comb it is the dot
-pitch's, in red, so the failing number is the one shown. Hover it for both
-readings and the sweep gain the mirror reached; hover the sweep for the
-probe's pixels per volt and its ± spread. The dot pitch is timed on the
-swing the camera measured over whole sweep periods, not on a model of the
-mirror. When the dots are too short to measure, the duty shows the bound
+pulse clock's, never the dot pitch's; when the dots fall off the comb the
+pitch shows instead, in red, so the failing number is the one shown. Hover
+it for both readings and the sweep gain the mirror reached; hover the sweep
+for the probe's pixels per volt and its ± spread, and the swing check. The
+dot pitch is timed on the swing the camera measured over whole sweep
+periods, never on a model of the mirror: a swing too bright to read leaves
+no pitch, and the sweep tooltip says why. When the dots are too short to measure, the duty shows the bound
 **≤ N%** in grey, with a check when that bound already rules out long dots.
 Hover it for how bright this LED's pulses are (the slowest ring's turning
 point against full scale, one pulse against what the clock needs) and the
@@ -104,7 +107,7 @@ percentage points of the duty with every dot present.
 - **Missing dots** (red ticks), **Clipped** (red strip outline), **Saturated**:
   lower the gain or duty, or re-aim.
 - **No pulse clock**: the clock reads **none** in red, after up to three
-  batches of clock flashes.
+  batches of clock flashes; hover it for the reason.
 - **LED too bright for slow rings**: at the least gain the slowest ring's
   turning point would still clip. Lower the duty (or the LED current) into
   the range the duty tooltip gives.
@@ -150,8 +153,10 @@ uses its flashes alone. That is not a failure.
 A rejected cell (red, dashed outline) names its reason: **Clipped**,
 **Saturated**, **Flashes** (too few) or **Rings** (too few). A cell measured
 from flashes alone has a dotted outline. A cell whose ring would be too
-short to read never flies rings, so it cannot fail for them. Click a cell
-to measure it again. If the
+short to read never flies rings, so it cannot fail for them; it shows its
+flashes. After Fit, a cell or row label the fit had trouble with carries a
+warning mark; hover it for the issue. Click a rejected cell to measure it
+again. If the
 planner refuses the drive, the step fails with the refusal; lower the
 amplitude.
 
@@ -217,7 +222,10 @@ axis, with a mark beside each axis:
 - **Conflicts** (red): the stored f₀ lies outside the measured interval.
   Choose **Keep** (the stored axis stays) or **Replace** (the fit's measured
   values are written, after a confirmation) in the Keep | Replace switch.
-  Save waits until every conflict has an answer.
+  Save waits until every conflict has an answer; Verify keeps your answers.
+  An amber **±N%** beside the switch means the fit's own interval is wider
+  than ±2%: it contradicts the stored value without pinning a better one,
+  so Replace trades a precise stored f₀ for a looser one.
 - No mark: nothing is stored, so the fit is written.
 
 A save writes only values that are measurements. A measured value pinned at

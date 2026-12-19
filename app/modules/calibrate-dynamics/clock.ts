@@ -43,6 +43,9 @@ export function fitPulseClock(observations: Observation[], hz: number, dutyPct: 
     for (const r of rows) {
       const cycles = r.cycles * ratio - phase;
       const edge = Math.abs(cycles - Math.round(cycles)) - (ratio * r.width + duty) / 2;
+      // A pulse the shutter cuts leaves a dim spot either side of the
+      // threshold: it says nothing about the clock.
+      if (edge > -duty && edge < 0) continue;
       if ((edge <= 0) !== r.lit) {
         errors++;
         loss += Math.abs(edge);

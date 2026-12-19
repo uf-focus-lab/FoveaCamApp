@@ -25,6 +25,8 @@ export class FrameEvidence {
   private window: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null = null;
   /** The window's peak over rejected (clipped) exposures only. */
   private clipped: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null = null;
+  /** The window's peak over the sweep's single-pulse flashes. */
+  private flashes: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null = null;
 
   constructor(private readonly width: number, private readonly height: number, private readonly max: number) {
     this.step = Math.max(1, Math.ceil(Math.max(width, height) / maxPreviewSide));
@@ -49,6 +51,7 @@ export class FrameEvidence {
   beginSweep(zoom?: Zoom | null) {
     this.window = zoom ? { zoom, peak: new Uint16Array(zoom.width * zoom.height), seen: false } : null;
     this.clipped = zoom ? { zoom, peak: new Uint16Array(zoom.width * zoom.height), seen: false } : null;
+    this.flashes = zoom ? { zoom, peak: new Uint16Array(zoom.width * zoom.height), seen: false } : null;
     this.sweepActive = true;
     this.trail.fill(0);
     this.hasTrail = false;
@@ -79,6 +82,15 @@ export class FrameEvidence {
   /** A clipped exposure, kept apart so a measured picture never shows it. */
   observeClipped(pixels: Uint16Array) {
     if (this.sweepActive && this.clipped) this.peakWindow(pixels, this.clipped);
+  }
+
+  observeFlash(pixels: Uint16Array) {
+    if (this.sweepActive && this.flashes) this.peakWindow(pixels, this.flashes);
+  }
+
+  /** The flashes' window: the dots a cell measured by flashes alone shows. */
+  flashFrame() {
+    return this.zoomFrame(this.flashes, false);
   }
 
   /** The clipped exposures' window, full-scale pixels tinted red (RGBA). */
@@ -119,7 +131,10 @@ export class FrameEvidence {
   /** The sweep's window peak, enlarged to the zoom's published size. With
    *  `plain`, the peak-held noise floor is cut to black so only light shows. */
   windowFrame(plain = false) {
-    const w = this.window;
+    return this.zoomFrame(this.window, plain);
+  }
+
+  private zoomFrame(w: { zoom: Zoom; peak: Uint16Array; seen: boolean } | null, plain: boolean) {
     if (!w?.seen) return undefined;
     const { zoom } = w;
     let peak = w.peak;

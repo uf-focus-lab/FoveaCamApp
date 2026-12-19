@@ -9,7 +9,7 @@ import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { saveToController, storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
-import { aimMirrors } from "./aim";
+import { aimMirrors, type Outside } from "./aim";
 import { bandSpread, SATURATED, spreadOfSums, windowSpread, type MomentSums, type SpreadResult, type Spot } from "./analysis";
 import { fitPulseClock } from "./clock";
 import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, type Record2, type RingLevel } from "./contract";
@@ -22,7 +22,7 @@ import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, 
 import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
-  staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, type PatternVisitRole, type PatternSweep, type Unresolved, STEPS, verifyLowHz, verifyVisits,
+  staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
   VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
@@ -65,7 +65,13 @@ function convexHull(points: Pt[]): Pt[] {
 /** Clock flash batches Pattern flies before it reports no pulse clock. */
 const CLOCK_BATCHES = 3;
 /** Swing exposures per eye, levelling rounds, and the gain step down from a clipped one. */
-const SWING_FRAMES = 2, SWING_ROUNDS = 3, SWING_LOWER_DB = 6;
+const SWING_FRAMES = 2, SWING_ROUNDS = 6;
+/** Share of the resolvable trail a block's flashes must predict before it skips its rings. */
+const RING_PREDICT_MARGIN = 0.5;
+/** A swing brighter than this share of full scale is levelled down toward
+ *  the target: near full well a sensor compresses the bright turning points
+ *  the spread weighs most. A clipped one drops SWING_CLIPPED_DB. */
+const SWING_PEAK_MAX = 0.6, SWING_PEAK_TARGET = 0.4, SWING_CLIPPED_DB = 12;
 type Lit = { x: number; y: number; sxx: number; syy: number; sxy: number };
 type SwingWindow = { center: Pt; box: { x0: number; y0: number; x1: number; y1: number }; e: Pt; still: number };
 /** Margins a band spread keeps around the outermost light, along and across
@@ -387,7 +393,7 @@ class Procedure {
   /** The aim spot and image px per volt Pattern's probes measured. */
   private probe: Partial<Record<LiveEye, { spot: Pt; pxPerV: number }>> = {};
   /** The wide reach under this run's aim limit, once computed. */
-  private reach: Pt[] | null | undefined = undefined;
+  private reach: Partial<Record<LiveEye, Pt[]>> | null | undefined = undefined;
   /** The gain Aim chose for one pulse: flashes and the still dot use it. */
   private flashGain: Record<LiveEye, number> | null = null;
   /** The gain and exposure ring exposures use, levelled so a ring's
@@ -648,9 +654,10 @@ class Procedure {
         if (!w || !frame || (swingSeen[eye] = (swingSeen[eye] ?? 0) + 1) === 1) return;
         const lit = bandSpread(frame, w.box);
         if (lit.invalid === SATURATED) swingClipped.add(eye);
-        else if (lit.spread) swingLit[eye]!.push({ along: along(lit.spread, w.e), center: lit.spread, side: exposure });
+        else if (lit.spread) swingLit[eye]!.push({ along: along(lit.spread, w.e), center: lit.spread, side: exposure, peak: lit.peak! / frame.max });
       } else if (role === "smear") {
-        const frame = analysis.spots.length ? raster() : null;
+        // The smear keeps the flash gain: levelling the swing must not dim its dots.
+        const frame = analysis.spots.length && (flashGainDb[eye] === undefined || rig.gainDb[eye] === flashGainDb[eye]) ? raster() : null;
         if (!frame) return;
         g.smears++;
         g.smear = { spots: analysis.spots, riseUs: exposure.riseUs, fallUs: exposure.fallUs, mirror: exposure.mirror,
@@ -663,10 +670,11 @@ class Procedure {
     };
     await rig.expose(patternProbeVisits(settings, this.center, probeV, this.readout), take,
       () => eyes.every(eye => probeComplete(got[eye].tries) && got[eye].clock >= PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
-    let clockHz: number | null = null;
+    let clockHz: number | null = null, clockIssue: string | null = null;
     // A dim LED leaves few lit clock frames: integrate more before giving up.
     for (let batch = 1; ; batch++) {
-      try { clockHz = fitPulseClock(clockRows, settings.hz, settings.dutyPct).hz; } catch { clockHz = null; }
+      try { clockHz = fitPulseClock(clockRows, settings.hz, settings.dutyPct).hz; clockIssue = null; }
+      catch (error) { clockHz = null; clockIssue = (error as Error).message; }
       if (clockHz !== null || batch >= CLOCK_BATCHES) break;
       await rig.expose(patternProbeVisits(settings, this.center, probeV, this.readout), take,
         () => eyes.every(eye => got[eye].clock >= (batch + 1) * PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
@@ -682,8 +690,10 @@ class Procedure {
     const swingWindow: Partial<Record<LiveEye, SwingWindow>> = {};
     const swings: Partial<Record<LiveEye, { center: Pt; amplitudePx: number; hz: number; commandedV: number }>> = {};
     const swingSeen: Partial<Record<LiveEye, number>> = {};
-    const swingLit: Partial<Record<LiveEye, { along: number; center: Pt; side: ExposureSide }[]>> = {};
-    const swingChecks: Partial<Record<LiveEye, { periods: number; pathShare: number | null }>> = {};
+    const swingLit: Partial<Record<LiveEye, { along: number; center: Pt; side: ExposureSide; peak: number }[]>> = {};
+    const swingChecks: Partial<Record<LiveEye, Omit<SwingCheck, "amplitudePx" | "dotsRatio">>> = {};
+    /** The gain the smears fly at: the swing levels its own below it. */
+    const flashGainDb: Partial<Record<LiveEye, number>> = {};
     const swingClipped = new Set<LiveEye>();
     // Offsets whose spot left the frame narrow the probe to the symmetric reach still seen.
     const reach = Object.fromEntries(eyes.map(eye => {
@@ -745,29 +755,47 @@ class Procedure {
     if (Object.keys(sweeps).length) {
       const live = eyes.filter(eye => sweeps[eye]);
       const start = { ...rig.gainDb };
+      Object.assign(flashGainDb, start);
+      // Swings still levelling, by the whole periods they expose.
+      const periods: Partial<Record<LiveEye, number>> = Object.fromEntries(live.filter(eye => swingWindow[eye]).map(eye => [eye, SWING_PERIODS]));
+      const accepted = new Set<LiveEye>(), peakOf: Partial<Record<LiveEye, number>> = {};
+      const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
       try {
         // The swing flies right after its smear on the same sinusoid; the
         // first of each eye only follows the probe's hold and may still ring.
-        for (let round = 0; round < SWING_ROUNDS; round++) {
-          for (const eye of live) { swingSeen[eye] = 0; swingClipped.delete(eye); swingLit[eye] = []; }
-          await rig.expose(patternSmearVisits(sweeps, this.center, this.settle, rig.nowNs(), true), take,
+        for (let round = 0; round < SWING_ROUNDS && (round === 0 || Object.keys(periods).length); round++) {
+          for (const eye of Object.keys(periods) as LiveEye[]) { swingSeen[eye] = 0; swingClipped.delete(eye); swingLit[eye] = []; }
+          await rig.expose(patternSmearVisits(sweeps, this.center, this.settle, rig.nowNs(), periods), take,
             () => live.every(eye => got[eye].smears >= PATTERN_GOALS.smear &&
-              (!swingWindow[eye] || swingClipped.has(eye) || swingLit[eye]!.length >= SWING_FRAMES)), signal, STEP_LIMIT_MS);
-          const lower = live.filter(eye => swingClipped.has(eye) && rig.gainDb[eye] > rig.gainRange[eye].min + 0.1);
-          if (!lower.length) break;
-          for (const eye of lower) await rig.setGain(eye, Math.max(rig.gainRange[eye].min, rig.gainDb[eye] - SWING_LOWER_DB));
-        }
-        for (const eye of live) {
-          const w = swingWindow[eye];
-          const smear = got[eye].smear, list = swingLit[eye] ?? [];
-          const read = w && smear && list.length && !swingClipped.has(eye)
-            ? swingAmplitude(list, w.still, smear, sweeps[eye]!.hz) : null;
-          if (w && read) {
-            const mid = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
-            swings[eye] = { center: { x: mid(list.map(c => c.center.x)), y: mid(list.map(c => c.center.y)) },
-              amplitudePx: read.amplitudePx, hz: sweeps[eye]!.hz, commandedV: sweeps[eye]!.amplitudeV };
-            swingChecks[eye] = { periods: read.periods, pathShare: read.pathShare };
+              (!periods[eye] || swingClipped.has(eye) || swingLit[eye]!.length >= SWING_FRAMES)), signal, STEP_LIMIT_MS);
+          for (const eye of Object.keys(periods) as LiveEye[]) {
+            const clipped = swingClipped.has(eye), list = swingLit[eye]!;
+            const peak = clipped ? 1 : list.length ? median(list.map(c => c.peak)) : null;
+            peakOf[eye] = peak ?? undefined;
+            if (peak === null) { delete periods[eye]; swingChecks[eye] = { periods: 0, pathShare: null, peakPct: null, reason: "No swing exposure arrived" }; continue; }
+            if (!clipped && peak <= SWING_PEAK_MAX) { accepted.add(eye); delete periods[eye]; continue; }
+            const lowerDb = clipped ? SWING_CLIPPED_DB : 20 * Math.log10(peak / SWING_PEAK_TARGET);
+            const least = rig.gainRange[eye].min;
+            if (rig.gainDb[eye] > least + 0.1) await rig.setGain(eye, Math.max(least, rig.gainDb[eye] - lowerDb));
+            else if (periods[eye]! > 1) periods[eye] = periods[eye]! / 2;
+            else {
+              delete periods[eye];
+              swingChecks[eye] = { periods: 0, pathShare: null, peakPct: 100 * peak, reason: "Swing too bright at the least gain over one period" };
+            }
           }
+        }
+        for (const eye of Object.keys(periods) as LiveEye[])
+          swingChecks[eye] = { periods: 0, pathShare: null, peakPct: peakOf[eye] === undefined ? null : 100 * peakOf[eye]!,
+            reason: "Swing still too bright after levelling" };
+        for (const eye of accepted) {
+          const w = swingWindow[eye]!;
+          const smear = got[eye].smear, list = swingLit[eye] ?? [];
+          const read = smear && list.length ? swingAmplitude(list, w.still, smear, sweeps[eye]!.hz) : null;
+          const peakPct = 100 * median(list.map(c => c.peak));
+          if (!read) { swingChecks[eye] = { periods: 0, pathShare: null, peakPct, reason: "Swing no wider than the still dot" }; continue; }
+          swings[eye] = { center: { x: median(list.map(c => c.center.x)), y: median(list.map(c => c.center.y)) },
+            amplitudePx: read.amplitudePx, hz: sweeps[eye]!.hz, commandedV: sweeps[eye]!.amplitudeV };
+          swingChecks[eye] = { periods: read.periods, pathShare: read.pathShare, peakPct, reason: null };
         }
       } catch (error) {
         if (!(error as { refused?: boolean }).refused) throw error;
@@ -796,7 +824,8 @@ class Procedure {
         high: { spot: ends.high, volts: this.center[eye].x + reach[eye] },
         smear: { spots: g.smear.spots, riseUs: g.smear.riseUs, fallUs: g.smear.fallUs, mirror: g.smear.mirror },
         swing: swings[eye] ?? null });
-      const check = view.swingCheck && swingChecks[eye] ? { ...view.swingCheck, ...swingChecks[eye] } : view.swingCheck ?? null;
+      const check: SwingCheck | null = swingChecks[eye] ? { amplitudePx: null, dotsRatio: null, ...view.swingCheck, ...swingChecks[eye] }
+        : view.swingCheck ?? null;
       const withSweep = { ...view, sweep, room: rooms[eye] ?? null, pxPerV: probePxPerV(eye), probeSpreadPct: probeSpread(eye),
         swingCheck: check };
       views[eye] = view.verdict === "ok" && clockHz === null ? { ...withSweep, verdict: "clock" } : withSweep;
@@ -810,7 +839,7 @@ class Procedure {
         : clockHz === null && settings.dutyPct < window.min ? "too-dim" as const : view.verdict;
       views[eye] = { ...view, dutyWindow: window, verdict };
     }
-    const picture: PatternPicture = { eyes: views, clockHz };
+    const picture: PatternPicture = { eyes: views, clockHz, clockIssue };
     s.telemetry({ pattern: picture });
     const passed = eyes.every(eye => views[eye]?.verdict === "ok");
     if (passed) this.hz = clockHz!;
@@ -849,23 +878,32 @@ class Procedure {
     return eyes.every(eye => picture.eyes[eye]?.verdict === "ok");
   }
 
-  /** The wide-view outline of the LED positions whose aim pose stays
-   *  inside the aim limit: the convex hull of a grid, made finer until the
-   *  region holds enough points to draw, however small the limit. */
-  private wideReach(): Pt[] | null {
+  /** Per measured eye, the wide-view outline of the LED positions whose aim
+   *  pose for that eye stays inside the aim limit: the convex hull of a
+   *  grid, made finer until each region holds enough points to draw. The
+   *  eyes' regions need not overlap. */
+  private wideReach(): Partial<Record<LiveEye, Pt[]>> | null {
     if (this.reach !== undefined) return this.reach;
     const { width, height } = this.rig.size.C;
-    let inside: Pt[] = [];
+    const eyes = this.eyes;
+    let inside: Record<LiveEye, Pt[]> = { L: [], R: [] };
     for (const grid of REACH_GRIDS) {
-      inside = [];
+      inside = { L: [], R: [] };
       for (let j = 0; j <= grid; j++) for (let i = 0; i <= grid; i++) {
         const at = { x: i * width / grid, y: j * height / grid };
-        try { this.rig.aimPose(at, null); inside.push(at); }
-        catch { /* beyond the limit or outside the calibration */ }
+        try {
+          this.rig.aimPose(at, null);
+          for (const eye of eyes) inside[eye].push(at);
+        } catch (error) {
+          // Beyond the limit for some eye, or outside the calibration.
+          const out = error as Partial<Outside>;
+          if (out.outside && out.pose) for (const eye of eyes) if (out.needs?.[eye] === undefined) inside[eye].push(at);
+        }
       }
-      if (inside.length >= REACH_MIN_POINTS) break;
+      if (eyes.every(eye => inside[eye].length >= REACH_MIN_POINTS)) break;
     }
-    return this.reach = inside.length >= 3 ? convexHull(inside) : null;
+    const hulls = Object.fromEntries(eyes.filter(eye => inside[eye].length >= 3).map(eye => [eye, convexHull(inside[eye])]));
+    return this.reach = Object.keys(hulls).length ? hulls : null;
   }
 
   /** Whether this block's ring would be too short to read: its trail
@@ -879,7 +917,8 @@ class Procedure {
       .sort((a, b) => a - b);
     if (!h || !stills.length) return false;
     const amplitudePx = Math.hypot(h.re, h.im) * this.scanSettings.amplitudeV;
-    return amplitudePx * amplitudePx / 2 < RING_RESOLVE_RATIO * stills[stills.length >> 1];
+    // Only a clearly short trail skips its rings; a borderline one flies them and its ring decides.
+    return amplitudePx * amplitudePx / 2 < RING_PREDICT_MARGIN * RING_RESOLVE_RATIO * stills[stills.length >> 1];
   }
 
   /** A ring exposure's light within twice the drive's reach of the aim spot:
@@ -1082,7 +1121,11 @@ class Procedure {
         if (spot?.rejection === "saturated") c.saturated++;
         this.flashes.push({ eye: role.eye, block: index, exposureId, riseUs: exposure.riseUs, fallUs: exposure.fallUs,
           spot, invalid, segments: exposure.segments });
-        if (!invalid && spot) c.flashes++;
+        if (!invalid && spot) {
+          c.flashes++;
+          const frame = raster();
+          if (frame) this.evidence[role.eye].observeFlash(frame.pixels);
+        }
         Object.assign(cellOf(role.eye, index), { flashes: c.flashes, rings: c.rings });
       }, () => runEyes.every(flashed), signal, BLOCK_LIMIT_MS);
       if (!flashesDone) for (const eye of runEyes) if (!flashed(eye)) reject(eye);
@@ -1113,10 +1156,12 @@ class Procedure {
       }
       for (const eye of runEyes) {
         if (!short.has(eye)) cellOf(eye, index).state = "good";
-        // A rejected cell shows what clipped it; a good one only measured rings.
-        const frame = cellOf(eye, index).state === "rejected" && cellOf(eye, index).reason === "saturated"
-          ? this.evidence[eye].clippedFrame() ?? this.evidence[eye].windowFrame()
-          : this.evidence[eye].windowFrame() ?? this.evidence[eye].trailFrame();
+        // A rejected cell shows what clipped it; a good one its measured rings,
+        // or its flashes when it flew none.
+        const cell = cellOf(eye, index), evidence = this.evidence[eye];
+        const frame = cell.state === "rejected" && cell.reason === "saturated" ? evidence.clippedFrame() ?? evidence.windowFrame()
+          : flashesOnly.has(eye) ? evidence.flashFrame() ?? evidence.trailFrame()
+          : evidence.windowFrame() ?? evidence.flashFrame() ?? evidence.trailFrame();
         if (frame) s.frame("cell" + index + eye, frame, { tCapture: Date.now() });
       }
       const { tones } = measureTones(blocks, this.flashes, this.rings, settings, rig.dPerVolt);

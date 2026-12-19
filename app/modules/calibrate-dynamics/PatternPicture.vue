@@ -62,7 +62,11 @@ function sweepTitle(view: PatternView | null) {
   const spread = view?.probeSpreadPct != null ? ` ± ${view.probeSpreadPct.toFixed(2)}%` : "";
   const scale = view?.pxPerV ? ` · probe ${signed(view.pxPerV.x, 1)}, ${signed(view.pxPerV.y, 1)} px/V${spread}` : "";
   const span = view?.sweep ? ` · commanded x ${signed(view.sweep.centerV - view.sweep.amplitudeV, 2)} to ${signed(view.sweep.centerV + view.sweep.amplitudeV, 2)} V` : "";
-  return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + span + scale;
+  const c = view?.swingCheck;
+  const swing = !c ? "" : c.amplitudePx === null ? ` · no swing: ${c.reason ?? "not read"}, pitch not measured`
+    : ` · swing ${c.amplitudePx.toFixed(1)} px over ${c.periods.toFixed(2)} periods` + (c.peakPct != null ? `, peak ${c.peakPct.toFixed(0)}%` : "")
+      + (c.dotsRatio ? ` · dots/swing ${c.dotsRatio.toFixed(3)}` : "");
+  return (view?.sweep ? `Smear sweep · ${view.sweep.dots} dots expected` : "Smear sweep") + span + scale + swing;
 }
 function hzTitle(view: PatternView | null | undefined) {
   const gain = view?.sweepGain;
@@ -77,8 +81,8 @@ function hzTitle(view: PatternView | null | undefined) {
 function headline(view: PatternView | null | undefined) {
   const off = (hz: number | null | undefined) => hz != null && Math.abs(hz / props.hz - 1) > PATTERN_HZ_TOLERANCE;
   if (view?.verdict === "off-comb" && off(view.smearHz)) return { hz: view.smearHz!, source: "pitch" as const, failed: true };
-  const clocked = !!props.picture?.clockHz && view?.measuredHz === props.picture.clockHz;
-  return { hz: view?.measuredHz ?? null, source: clocked ? "clock" as const : "pitch" as const, failed: view?.verdict === "off-comb" };
+  if (view?.measuredHz != null) return { hz: view.measuredHz, source: "clock" as const, failed: view.verdict === "off-comb" };
+  return { hz: view?.smearHz ?? null, source: "pitch" as const, failed: view?.verdict === "off-comb" };
 }
 const hzError = (measured: number | null) => measured === null ? null : 100 * (measured / props.hz - 1);
 const SOURCE = { clock: { glyph: "◔", title: "From the pulse clock" }, pitch: { glyph: "⋯", title: "From the dot pitch" } };
@@ -120,7 +124,7 @@ function duty(view: PatternView | null | undefined) {
             {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + signed(s.view.sweep.centerV, 2) + ' ± ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
           <span :class="['clock', { failed: !!picture && !picture.clockHz }]"
-            :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' : 'Pulse clock'">
+            :title="picture?.clockHz ? `Pulse clock ${picture.clockHz.toFixed(2)} Hz` : picture ? 'No pulse clock' + (picture.clockIssue ? ' · ' + picture.clockIssue : '') : 'Pulse clock'">
             ◔ {{ picture?.clockHz?.toFixed(1) ?? (picture ? 'none' : '—') }}
           </span>
         </span>

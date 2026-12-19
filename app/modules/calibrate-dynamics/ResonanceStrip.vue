@@ -4,7 +4,7 @@ import { computed } from "vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
 import { NOMINAL_MIRROR } from "./plant";
-import type { AxisVerdict } from "./records";
+import { CONFIRM_HALF_WIDTH, type AxisVerdict } from "./records";
 
 export type ResonanceRow = {
   name: string;
@@ -42,7 +42,7 @@ const VERDICT: Record<AxisVerdict, { state: Status; text: string }> = {
   unconfirmed: { state: "idle", text: "Cannot confirm: interval wider than ±2% · stored kept" },
   consistent: { state: "ok", text: "Consistent with the stored record within ±2% · keeps it" },
   refines: { state: "ok", text: "Refines the stored record · writes the fit" },
-  conflicts: { state: "fault", text: "Conflicts with the stored record · choose Keep or Replace" },
+  conflicts: { state: "fault", text: "Contradicts the stored record · choose Keep or Replace" },
 };
 const stateOf = (r: ResonanceRow): Status => r.verdict === null ? "idle"
   : r.verdict === "none" ? (r.provisional ? "warning" : "idle") : VERDICT[r.verdict].state;
@@ -52,6 +52,8 @@ const title = (r: ResonanceRow) => [
   r.fit ? `f₀ ${hz(r.fit.value)} Hz · interval ${hz(r.fit.lo)}–${hz(r.fit.hi)} Hz` : "No fit",
   r.stored !== null ? `stored ${hz(r.stored)} Hz` : "Nothing stored",
   ...(r.verdict ? [VERDICT[r.verdict].text] : []),
+  ...(r.verdict === "conflicts" && r.fit && (r.fit.hi - r.fit.lo) / 2 > CONFIRM_HALF_WIDTH * r.fit.value
+    ? [`its own interval is ±${(50 * (r.fit.hi - r.fit.lo) / r.fit.value).toFixed(0)}%, looser than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs`] : []),
   ...(r.verdict === "none" && r.provisional ? ["Provisional"] : []),
 ].join(" · ");
 </script>

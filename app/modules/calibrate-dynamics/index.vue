@@ -274,13 +274,15 @@ function exportDraft() {
           :hz="shown.hz" :duty-pct="shown.dutyPct" />
         <AxesPicture v-else-if="viewing === 'axes'" :session="session" :picture="telemetry.axes" :eyes="eyes" />
         <div v-else-if="viewing === 'scan'" class="split">
-          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" @rerun="rerun" />
+          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
+            :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
           <ResponseFigures :eyes="eyes" :tones="telemetry.tones" :result="null" :cells="telemetry.cells" />
         </div>
         <div v-else-if="viewing === 'fit'" class="split">
           <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :result="telemetry.result" fit
             :cells="telemetry.cells" />
-          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" @rerun="rerun" />
+          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
+            :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
         </div>
         <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" />
       </div>
@@ -302,7 +304,7 @@ function exportDraft() {
 .profile { display: inline-flex; align-items: center; justify-content: center; gap: 4px; inline-size: 3em; margin-left: auto; }
 .studies { margin-left: 10px; border-left: 1px solid var(--border-strong); padding-left: 14px; }
 .modes { font-size: 12px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--border-strong); }
-.live { min-height: 0; overflow: auto; padding: 8px 14px; display: flex; flex-direction: column; gap: 8px; flex: 1;
+.live { min-height: 0; overflow: auto; padding: 8px 14px 16px; display: flex; flex-direction: column; gap: 8px; flex: 1;
   color: var(--text-strong); font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
 .live p { margin: 0; }
 .controls { display: grid; grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)) auto auto; gap: 10px; align-items: end; }

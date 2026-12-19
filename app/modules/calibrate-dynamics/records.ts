@@ -20,7 +20,10 @@ export type Param = "resonanceHz" | "q" | "delayUs" | "gainRadPerVolt";
 export const PARAMS: readonly Param[] = ["resonanceHz", "q", "delayUs", "gainRadPerVolt"];
 /** Why each measured parameter that is no measurement is not one. */
 export type ParamGaps = Partial<Record<Param, string>>;
-export type AxisComparison = { verdict: AxisVerdict; measured: Interval; stored: Interval | null; gaps: ParamGaps };
+export type AxisComparison = { verdict: AxisVerdict; measured: Interval; stored: Interval | null; gaps: ParamGaps;
+  /** Half the measured f₀ interval, % of f₀: past CONFIRM_HALF_WIDTH a
+   *  conflict contradicts the stored value without pinning a better one. */
+  halfWidthPct: number };
 export type RecordComparison = Record<Axis, AxisComparison>;
 /** The operator's answer to each conflicting axis, per eye. */
 export type AxisChoices = Partial<Record<"L" | "R", Partial<Record<Axis, AxisChoice>>>>;
@@ -69,16 +72,17 @@ export function paramGaps(measured: MirrorAxis, bandHz: number | null = null): P
 
 export function classifyAxis(stored: MirrorAxis | null | undefined, measured: MirrorAxis, bandHz: number | null = null): AxisComparison {
   const m = intervalOf(measured.resonanceHz), gaps = paramGaps(measured, bandHz);
-  if (stored === null || stored === undefined) return { verdict: "none", measured: m, stored: null, gaps };
+  const halfWidthPct = 50 * (m.max - m.min) / m.value;
+  if (stored === null || stored === undefined) return { verdict: "none", measured: m, stored: null, gaps, halfWidthPct };
   const s = intervalOf(stored.resonanceHz);
-  if (gaps.resonanceHz) return { verdict: "no-evidence", measured: m, stored: s, gaps };
+  if (gaps.resonanceHz) return { verdict: "no-evidence", measured: m, stored: s, gaps, halfWidthPct };
   const width = (i: Interval) => i.max - i.min;
   let verdict: AxisVerdict;
   if (s.value < m.min || s.value > m.max) verdict = "conflicts";
   else if (width(m) / 2 > CONFIRM_HALF_WIDTH * m.value) verdict = "unconfirmed";
   else if (width(m) < width(s)) verdict = "refines";
   else verdict = "consistent";
-  return { verdict, measured: m, stored: s, gaps };
+  return { verdict, measured: m, stored: s, gaps, halfWidthPct };
 }
 
 /** `bandHz`: the highest tone the study measured on each axis. */

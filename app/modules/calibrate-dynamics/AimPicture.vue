@@ -4,7 +4,7 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
-import { AIM_STABLE_FRAMES, type AimPicture, type AimSituation, type AimRejection, type AimRoom, type AimView, type FrameEdge, type View } from "./procedure";
+import { AIM_STABLE_FRAMES, type AimPicture, type AimSituation, type AimRejection, type AimRoom, type AimView, type FrameEdge, type Pt, type View } from "./procedure";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -87,10 +87,11 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
   const room = id === "C" ? null : props.picture?.room?.[id] ?? null;
   const reason = reasonOf(id, view, room);
   const evidence = !!reason && reason !== "Near the aim limit";
-  const reach = id === "C" ? props.picture?.wideReach ?? null : null;
+  const reaches = id === "C" ? Object.entries(props.picture?.wideReach ?? {}) as [LiveEye, Pt[]][] : [];
   const state: Status = evidence ? "fault" : id !== "C" && wideFailed.value ? "idle" : situation.value ? "idle" : stateOf(view);
-  return { id, view, center, offset, state, reason, reach, reachPath: reach?.length ? "M" + reach.map(p => `${p.x} ${p.y}`).join("L") + "Z" : null,
-    spotOut: !!(reach?.length && view?.spot && !inside(view.spot, reach)),
+  return { id, view, center, offset, state, reason,
+    reach: reaches.map(([eye, hull]) => ({ eye, path: "M" + hull.map(p => `${p.x} ${p.y}`).join("L") + "Z" })),
+    spotOut: !!(view?.spot && reaches.some(([, hull]) => !inside(view.spot!, hull))),
     title: (evidence ? reason : "") || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
     toward: view && center && !wideFailed.value ? towardCentre(view, center) : null, pose: poseOf(id), room, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
     edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
@@ -117,7 +118,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
       </figcaption>
       <FrameView class="frame" :mat="v.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[v.id]">
         <g v-if="v.view && v.center" class="overlay" :transform="`scale(${v.view.scale})`">
-          <path v-if="v.reachPath" class="reach" :d="v.reachPath"><title>What the mirrors reach under the ±{{ picture?.limitV }} V aim limit</title></path>
+          <path v-for="r in v.reach" :key="r.eye" class="reach" :d="r.path" :style="{ stroke: EYE_COLOR[r.eye] }"><title>What the {{ EYE_NAME[r.eye] }} mirror reaches under the ±{{ picture?.limitV }} V aim limit</title></path>
           <circle v-if="v.view.tolerancePx !== null" class="ring" :cx="v.center.x" :cy="v.center.y" :r="v.view.tolerancePx" />
           <path class="centre" :d="`M${v.center.x - 6} ${v.center.y}h12M${v.center.x} ${v.center.y - 6}v12`" />
           <line v-if="v.edge" class="edge" :x1="v.edge[0]" :y1="v.edge[1]" :x2="v.edge[2]" :y2="v.edge[3]" />

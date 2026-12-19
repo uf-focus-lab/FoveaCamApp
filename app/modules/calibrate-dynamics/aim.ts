@@ -72,12 +72,13 @@ export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, bas
   let target = NEUTRAL;
   see(await sample(target));
   let beyond = 0;
-  // The least each measured eye would need where the limit refused every pose.
+  // What each measured eye needs for the LED at infinity, the wide ray's
+  // own direction: a property of the LED, never of the limit.
   const needs: Partial<Record<LiveEye, number>> = {};
-  const refused = (error: unknown) => {
+  const refused = (error: unknown, record = true) => {
     if (!(error as { outside?: boolean }).outside) throw error;
-    for (const [eye, v] of Object.entries((error as Outside).needs ?? {}) as [LiveEye, number][])
-      if (eyes.includes(eye)) needs[eye] = Math.min(needs[eye] ?? Infinity, v);
+    if (record) for (const [eye, v] of Object.entries((error as Outside).needs ?? {}) as [LiveEye, number][])
+      if (eyes.includes(eye)) needs[eye] = v;
   };
   if (locked.size < eyes.length) {
     const candidates: VoltagePair[] = [];
@@ -85,7 +86,7 @@ export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, bas
       const range = i === 0 ? null : baselineMm / (2 * Math.tan(0.01 * i));
       try { candidates.push(rig.aimPose(wide, range)); }
       catch (error) {
-        refused(error);
+        refused(error, i === 0);
         // An eye this run does not measure may lie beyond the limit.
         const pose = (error as Outside).pose;
         if (pose && !eyes.some(eye => (error as Outside).needs[eye] !== undefined)) candidates.push(pose);
@@ -102,7 +103,7 @@ export async function aimMirrors(rig: Rig, wide: Pt, settings: LiveSettings, bas
       see(await sample(target));
     }
   }
-  const short = () => Object.fromEntries(eyes.filter(eye => !locked.has(eye) && needs[eye] !== undefined).map(eye => [eye, needs[eye]!]));
+  const short = () => ({ ...needs });
   if (locked.size !== eyes.length) return { pose: NEUTRAL, search: beyond ? "outside-limit" : "not-found", needs: short() };
   for (let pass = 0; pass < 6; pass++) {
     const views = await sample(target);

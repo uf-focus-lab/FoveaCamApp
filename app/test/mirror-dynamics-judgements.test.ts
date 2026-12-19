@@ -49,24 +49,25 @@ describe("Pattern", () => {
     Array.from({ length: 8 }, (_, k) => 500 + k * periodUs).filter(t => t < 8000).map(t => dot(t, lengthPx));
 
   it("matches every dot under its tick", () => {
-    const view = judgePattern(input(pulses(1000)));
+    const view = judgePattern({ ...input(pulses(1000)), clockHz: 1000 });
     expect(view).toMatchObject({ verdict: "ok", matched: 8, expected: 8 });
     expect(view.measuredHz!).toBeCloseTo(1000, 0);
     expect(view.ticks).toHaveLength(8);
   });
   it("distinguishes off-comb, long dots, a continuous line, missing dots and clipping", () => {
-    expect(judgePattern(input(pulses(1000 / 0.9))).verdict).toBe("off-comb");
+    expect(judgePattern({ ...input(pulses(1000 / 0.9)), clockHz: 900 }).verdict).toBe("off-comb");
     expect(judgePattern(input(pulses(1000, 0.3 * 7.5)))).toMatchObject({ verdict: "long-dots" });
     expect(judgePattern(input([dot(4000, 55)])).verdict).toBe("continuous");
     expect(judgePattern(input(pulses(1000).filter((_, k) => k !== 3 && k !== 4))).verdict).toBe("missing");
     expect(judgePattern(input([...pulses(1000).slice(1), dot(500, 0, "saturated")])).verdict).toBe("saturated");
     expect(judgePattern(input([...pulses(1000).slice(1), dot(500, 0, "edge")])).verdict).toBe("clipped");
   });
-  it("reports a locked pulse clock and the sweep gain the smear implies", () => {
-    // The mirror swung 2 % short of the model: the smear alone reads 2 % fast.
+  it("takes the frequency from the pulse clock alone and never a pitch through the model", () => {
+    // The mirror swung 2 % short of the model: timed on the model the smear would read 2 % fast.
     const view = judgePattern({ ...input(pulses(1000 / 1.02)), clockHz: 1000.01 });
     expect(view.verdict).toBe("ok");
-    expect(view.smearHz!).toBeCloseTo(1020, 0);
+    expect(view.smearHz).toBeNull();
+    expect(judgePattern(input(pulses(1000))).measuredHz).toBeNull();
     expect(view.measuredHz).toBe(1000.01);
     expect(view.sweepGain!.measured!).toBeCloseTo(1000.01 / 1020, 3);
   });
