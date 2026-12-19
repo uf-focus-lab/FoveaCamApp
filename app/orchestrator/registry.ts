@@ -81,6 +81,8 @@ interface Shared {
   /** The advertised `camera:<serial>` pipe id, while leased. */
   pipeId?: string;
   closed: boolean; // native handle released (guards double-release)
+  /** The FrameStart trigger source the camera was armed on when opened; put back on the last release. */
+  foundTrigger?: string;
 }
 
 /** A lease on one shared camera. Drop it with `release()` when done. */
@@ -143,6 +145,13 @@ function closeShared(s: Shared): Promise<void> {
   if (s.pipeId && pipeSeam) {
     retireCameraPipe(pipeSeam, s.pipeId);
     s.pipeId = undefined;
+  }
+  if (s.foundTrigger) {
+    try {
+      s.camera.setTrigger(s.foundTrigger);
+    } catch (error) {
+      console.error(`[registry] ${s.serial}: could not re-arm its ${s.foundTrigger} trigger (${String(error).split("\n")[0]})`);
+    }
   }
   const p = Promise.resolve(s.camera.release());
   // Track until settled: `s` is already out of `shared` by the time this
@@ -216,10 +225,21 @@ export async function retryUntil<T>(
   }
 }
 
+/** The source of the camera's FrameStart trigger when it is armed, else null. */
+function armedTrigger(camera: Camera): string | null {
+  try {
+    if (camera.getFeature("TriggerSelector") !== "FrameStart" || camera.getFeature("TriggerMode") !== "On") return null;
+    return camera.trigger_source || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Promote a freshly-opened `Camera` into the registry as a new `Shared`
  *  entry (stored config applied). Shared by `acquire()`'s first-lease path
  *  and `acquireMany()`'s bulk-discovery path so both agree on setup. */
 async function registerShared(camera: Camera): Promise<Shared> {
+  const foundTrigger = armedTrigger(camera);
   // Crash backstop (spec disparity-scope §trigger-sync): a session that died
   // with this camera hardware-triggered must never strand the next one with a
   // frozen free-run feed — clear trigger mode best-effort on every fresh open.
@@ -239,6 +259,7 @@ async function registerShared(camera: Camera): Promise<Shared> {
     camera,
     refs: 0,
     closed: false,
+    ...(foundTrigger ? { foundTrigger } : {}),
   };
   try {
     await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
