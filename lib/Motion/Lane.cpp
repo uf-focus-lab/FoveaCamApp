@@ -517,9 +517,10 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
       inverse(mirror, axis, c);
     for (int j = 0; j < 5; j++)
       use[j] = std::max(use[j], peak(c[j]));
-    // The mirror stays within the range the commands keep to, and so does
-    // a brake from any command of the blend.
-    use[0] = std::max({use[0], peak(mirror.value()), peak(brakeRest(c[0], c[1]))});
+    // The mirror stays within the range the commands keep to, and so do a
+    // brake and a turn onto a new target from any command of the blend.
+    use[0] = std::max({use[0], peak(mirror.value()), peak(brakeRest(c[0], c[1])),
+                       peak(turnRest(c[0], c[1]))});
     use[2] = std::max(use[2], fittedAccel(c));
     if (t == t0)
       range = std::max(range, use[0] + 1);
@@ -1291,6 +1292,19 @@ Vec2 Lane::brakeRest(Vec2 p, Vec2 v) const {
              : b.decel_d_per_us2 > 0 ? pk[k] + vk[k] * std::fabs(vk[k]) / (2 * b.decel_d_per_us2)
                                      : pk[k];
   return {out[0], out[1]};
+}
+
+Vec2 Lane::turnRest(Vec2 p, Vec2 v) const {
+  const Limits &l = config_.limits;
+  const double T = config_.fit.min_us;
+  const auto axis = [&](double x, double u) {
+    const double away = std::fabs(u);
+    if (away == 0)
+      return x;
+    const double left = std::max(0.0, away - l.join());
+    return x + std::copysign(left * left / (2 * l.accel()) + l.accel() * T * T / 8, u);
+  };
+  return {axis(p.x, v.x), axis(p.y, v.y)};
 }
 
 bool Lane::brakesWithin(Point16 p0, const std::vector<Segment> &segments) const {

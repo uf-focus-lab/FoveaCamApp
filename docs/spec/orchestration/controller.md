@@ -164,7 +164,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   compares the modelled mirror with the path planned when it was sent.
 - Brakes: no accepted segment commands outside the range or lets the
   controller's underrun or halt brake (shaped lifted, capped baseline) rest
-  outside it, and a blend's modelled mirror stays inside it too; a path that
+  outside it, and a blend's modelled mirror stays inside it too, as does a
+  turn back from any of its commands onto a new target (a join step, then
+  the acceleration cap, over the shortest segment); a path that
   would is refused (Range), at the call when the planner meets it there. A
   shape is refused, and a track sample's shape moved inward, where a brake
   from its command would rest outside the range.

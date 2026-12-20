@@ -351,6 +351,10 @@ private:
   // Acceleration bound of the quantised cubics fitted to the command,
   // from its acceleration and fourth derivative `c`.
   double fittedAccel(const Vec2 (&c)[5]) const;
+  // Where a fitted command at `p` moving at `v` comes to rest turning back
+  // as soon as a new target asks: one join step, then the acceleration cap,
+  // and the bulge of the shortest segment's control points over that turn.
+  Vec2 turnRest(Vec2 p, Vec2 v) const;
   // Largest fourth derivative of the command a cubic of the shortest
   // segment follows within the tolerance left after rounding.
   double fitSnap() const;
