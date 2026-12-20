@@ -26,12 +26,19 @@ function perEye(eyes: readonly LiveEye[], reason: (eye: LiveEye) => string) {
   return found.map(([eye, text]) => `${eye} ${text}`).join(" · ");
 }
 
+/** Volts a need reads in, rounded up: a need is never shown below what it is. */
+export const needVolts = (v: number) => (Math.ceil(Math.round(v * 1e6) / 1e5) / 10).toFixed(1);
+/** An eye's need for its aim pose as read everywhere: one value once the LED's distance is known; past the
+ *  limit only the least need ("≥"), else the span over the searched distances. */
+export const needText = ({ lo, hi }: { lo: number; hi: number }, limitV: number) =>
+  lo === hi ? needVolts(lo) : hi > limitV ? `≥${needVolts(lo)}` : `${needVolts(lo)}–${needVolts(hi)}`;
+
 export function aimCause(picture: AimPicture | null, eyes: readonly LiveEye[]) {
   if (!picture) return "";
   if (picture.situation) return AIM_SITUATION[picture.situation];
   if (picture.search === "not-found" || picture.search === "outside-limit") {
     const over = eyes.filter(eye => picture.unaimed?.includes(eye) && (picture.needs?.[eye]?.hi ?? 0) > picture.limitV)
-      .map(eye => `${eye} needs ${picture.needs![eye]!.lo === picture.needs![eye]!.hi ? "" : "≥"}${picture.needs![eye]!.lo.toFixed(1)} V`);
+      .map(eye => `${eye} needs ${needText(picture.needs![eye]!, picture.limitV)} V`);
     return [AIM_SEARCH[picture.search], ...over].join(" · ") + (over.length ? ` · limit ±${picture.limitV} V` : "");
   }
   const wide = picture.views.C;

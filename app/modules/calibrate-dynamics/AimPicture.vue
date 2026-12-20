@@ -5,7 +5,7 @@ import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
 import { AIM_STABLE_FRAMES, type AimPicture, type AimRoom, type AimView, type FrameEdge, type Pt, type View } from "./procedure";
-import { AIM_REJECTION, AIM_SEARCH, AIM_SITUATION } from "./step-causes";
+import { AIM_REJECTION, AIM_SEARCH, AIM_SITUATION, needText, needVolts } from "./step-causes";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -47,19 +47,18 @@ const situation = computed(() => props.picture?.situation ? situations[props.pic
 /** Each measured eye's need for the pose its aim uses; ▲ on an eye left unaimed past the limit. */
 const needs = computed(() => (Object.entries(props.picture?.needs ?? {}) as [LiveEye, { lo: number; hi: number }][])
   .map(([eye, { lo, hi }]) => {
-    const v = (x: number) => (Math.ceil(x * 10) / 10).toFixed(1);
     // Past the limit only the least need matters on screen; the span is in the title.
     const limit = props.picture?.limitV ?? Infinity;
-    return { eye, text: lo === hi ? v(lo) : hi > limit ? `≥${v(lo)}` : `${v(lo)}–${v(hi)}`, span: lo === hi ? v(lo) : `${v(lo)}–${v(hi)}`, known: lo === hi,
+    return { eye, text: needText({ lo, hi }, limit), span: lo === hi ? needVolts(lo) : `${needVolts(lo)}–${needVolts(hi)}`, known: lo === hi,
       over: !!props.picture?.unaimed?.includes(eye) && props.picture.limitV != null && hi > props.picture.limitV };
   }));
-const needText = computed(() => needs.value.filter(n => n.over).map(n => `${n.eye} needs ${n.text} V`).join(" · ") +
+const needsLine = computed(() => needs.value.filter(n => n.over).map(n => `${n.eye} needs ${n.text} V`).join(" · ") +
   (needs.value.some(n => n.over) ? ` · limit ±${props.picture?.limitV} V` : ""));
 const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean; span: string }) => `${EYE_NAME[n.eye]}: ${n.span} V for the pose its aim uses` +
   (n.known ? "" : " · span over the searched distances: the LED's distance is unknown until an eye aims") +
   (n.over ? ` · past the ±${props.picture?.limitV} V aim limit` : "");
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
-  ? (props.picture.search === "outside-limit" && needText.value ? needText.value : searches[props.picture.search]) : null));
+  ? (props.picture.search === "outside-limit" && needsLine.value ? needsLine.value : searches[props.picture.search]) : null));
 /** Aim failed on the wide view's verdict. */
 const wideFailed = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit" ||
   !!props.picture?.views.C?.rejection);

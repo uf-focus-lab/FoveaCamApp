@@ -22,7 +22,7 @@ import ResonanceLadder from "./ResonanceLadder.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics, cutText, type Record2 } from "./contract";
-import type { AxisChoice } from "./records";
+import type { AxisChoice, RecordsSlot } from "./records";
 import { verifyRegressions, type StepId } from "./procedure";
 import { aimCause, axesCause, patternCause, verifyCause } from "./step-causes";
 import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
@@ -202,7 +202,7 @@ function showLadder(key: string) {
 watch(() => telemetry.result, () => { ladderFocus.value = null; });
 
 /** What the records footer offers: at Verify the primary slot points at its Save, when it has one. */
-const recordsSlot = ref<"save" | "stand" | "unconfirmed" | "saved">("save");
+const footerSave = ref<RecordsSlot>({ slot: "save", canSave: false, blocker: null, title: "" });
 /** At Verify the primary slot points at Save in the footer. */
 function toSave() {
   const button = document.querySelector<HTMLButtonElement>(".records .save");
@@ -309,8 +309,9 @@ function exportDraft() {
             :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
           <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
-          <UiButton v-else-if="atVerify && recordsSlot === 'save'" class="primary" icon="chevron-down" :disabled="telemetry.steps.verify !== 'passed'"
-            title="Save records, below" @click="toSave">Save</UiButton>
+          <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide }"
+            :icon="footerSave.blocker?.icon ?? 'chevron-down'" :disabled="!footerSave.canSave" :title="footerSave.title + ' · Save records, below'"
+            @click="toSave">Save<span class="count" :class="{ hidden: footerSave.blocker?.count == null }">{{ footerSave.blocker?.count ?? 0 }}</span></UiButton>
           <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
             :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
           <UiButton icon="refresh" :class="{ hidden: !running, refly: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
@@ -352,9 +353,9 @@ function exportDraft() {
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
           :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
-          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" @ladder="showLadder" @slot="recordsSlot = $event" />
+          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyStale ? [] : verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" @ladder="showLadder" @slot="footerSave = $event" />
         <UiButton icon="file-export" class="export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
-          @click="exportDraft">Export</UiButton>
+          aria-label="Export" @click="exportDraft" />
       </footer>
     </main>
   </section>
@@ -391,6 +392,8 @@ function exportDraft() {
 .message.error { color: var(--danger-text); }
 .primary { min-width: 7.5em; }
 .export { flex: none; }
+.primary .count { margin-left: 4px; font-weight: 600; }
+.primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }

@@ -987,28 +987,45 @@ export const VERIFY_WORSE_PP = 0.5;
 export const VERIFY_WORSE_SIGMA = 2;
 /** Resamples of a paired bootstrap. */
 const PAIRED_RESAMPLES = 400;
+/** Times a rate's first pass flies again to match its second pass's level. */
+export const VERIFY_RELEVEL_TRIES = 2;
+/** The scatter of a paired difference between flights of the same two
+ *  record sets, percentage points, until this run's own Retries measure it:
+ *  run 18's L repeats at one level (+0.43, +0.06, +0.77 pp). */
+export const VERIFY_FLIGHT_SD_PP = 0.4;
+/** A paired difference: new spread minus stored, its σ, and how many flights it holds. */
+export type Paired = { diffPct: number; sdPct: number; flights?: number };
 /** The new records' spread minus the stored ones', from passes flown rate by
- *  rate in turn, with its standard error: a bootstrap resamples the exposure
- *  indices of both passes together, so what moved both at that time (drift,
- *  the ring gain of the round) cancels in the difference. Null when the
- *  passes do not share their rates or kept no exposures. */
-export function pairedSpread(after: readonly VerifyRing[], before: readonly VerifyRing[]): { diffPct: number; sdPct: number } | null {
-  if (after.length < 2 || after.length !== before.length || after.some((r, i) => r.hz !== before[i].hz)) return null;
-  const rings = [...after, ...before];
-  const n = Math.min(...rings.map(r => r.radiiPx?.length ?? 0));
-  if (n < 2) return null;
+ *  rate in turn, with its standard error within the flight: a bootstrap
+ *  resamples the exposures of both passes with shared draws, so what moved
+ *  both at that time cancels in the difference. Over the rates both passes
+ *  measured; null with fewer than two. */
+export function pairedSpread(after: readonly VerifyRing[], before: readonly VerifyRing[]): Paired | null {
+  const pairs = after.flatMap(a => { const b = before.find(r => r.hz === a.hz); return b ? [[a, b] as const] : []; });
+  if (pairs.length < 2) return null;
+  const radii = (r: VerifyRing) => r.radiiPx?.length ? r.radiiPx : [r.radiusPx];
   const diff = (pick: (radii: readonly number[]) => number) =>
-    spreadPct(after.map(r => ({ radiusPx: pick(r.radiiPx!) })))! - spreadPct(before.map(r => ({ radiusPx: pick(r.radiiPx!) })))!;
+    spreadPct(pairs.map(([a]) => ({ radiusPx: pick(radii(a)) })))! - spreadPct(pairs.map(([, b]) => ({ radiusPx: pick(radii(b)) })))!;
   const diffPct = diff(medianOf);
+  const n = Math.max(...pairs.flatMap(p => p.map(r => radii(r).length)));
   let seed = 0x9e3779b9;
   const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   const draws: number[] = [];
   for (let b = 0; b < PAIRED_RESAMPLES; b++) {
-    const picks = Array.from({ length: n }, () => Math.floor(next() * n));
-    draws.push(diff(radii => medianOf(picks.map(k => radii[k]))));
+    const u = Array.from({ length: n }, next);
+    draws.push(diff(values => medianOf(values.map((_, k) => values[Math.floor(u[k] * values.length)]))));
   }
   const mean = draws.reduce((a, v) => a + v, 0) / draws.length;
-  return { diffPct, sdPct: Math.sqrt(draws.reduce((a, v) => a + (v - mean) ** 2, 0) / (draws.length - 1)) };
+  return { diffPct, sdPct: Math.sqrt(draws.reduce((a, v) => a + (v - mean) ** 2, 0) / (draws.length - 1)), flights: 1 };
+}
+/** Flights of the same two record sets as one difference: their mean, its σ
+ *  from each flight's own σ and the between-flight scatter (this run's, once
+ *  three flights measure it, never below VERIFY_FLIGHT_SD_PP). */
+export function combineFlights(flights: readonly Paired[]): Paired {
+  const n = flights.length, mean = flights.reduce((a, f) => a + f.diffPct, 0) / n;
+  const sample = n >= 3 ? Math.sqrt(flights.reduce((a, f) => a + (f.diffPct - mean) ** 2, 0) / (n - 1)) : 0;
+  const between = Math.max(VERIFY_FLIGHT_SD_PP, sample);
+  return { diffPct: mean, sdPct: Math.sqrt(flights.reduce((a, f) => a + f.sdPct ** 2 + between ** 2, 0)) / n, flights: n };
 }
 /** Whether the new records' spread is worse than the stored ones' beyond the
  *  scatter of their paired difference (both spreads' own scatter without a pairing). */
@@ -1018,11 +1035,14 @@ export function spreadWorse(v: Pick<VerifyView, "spreadPct" | "beforeSpreadPct" 
   const sd = Math.hypot(v.spreadSdPct ?? 0, v.beforeSpreadSdPct ?? 0);
   return v.spreadPct - v.beforeSpreadPct > Math.max(VERIFY_WORSE_PP, VERIFY_WORSE_SIGMA * sd);
 }
+/** A paired difference as read: signed, ± σ, and the flights it averages. */
+export const pairedText = (p: Paired) => `${p.diffPct >= 0 ? "+" : "−"}${Math.abs(p.diffPct).toFixed(1)} ± ${p.sdPct.toFixed(1)} pp` +
+  ((p.flights ?? 1) > 1 ? ` · ${p.flights} flights` : "");
 /** Eyes whose rings spread wider with the new records than with the stored ones. */
 export const verifyRegressions = (picture: VerifyPicture | null) => Object.entries(picture?.eyes ?? {}).flatMap(([eye, v]) =>
   picture?.before === "stored" && v && spreadWorse(v)
     ? [`${eye} ${v.spreadPct!.toFixed(1)}% against ${v.beforeSpreadPct!.toFixed(1)}% stored` + (v.paired
-      ? ` · paired +${v.paired.diffPct.toFixed(1)} ± ${v.paired.sdPct.toFixed(1)} pp`
+      ? ` · paired ${pairedText(v.paired)}`
       : ` · ± ${(v.spreadSdPct ?? 0).toFixed(1)} and ${(v.beforeSpreadSdPct ?? 0).toFixed(1)}`)] : []);
 /** Ring exposures per eye and rate: their median radius is the ring's, their scatter its error. */
 export const VERIFY_RINGS = 6;
@@ -1042,7 +1062,7 @@ export type VerifyView = {
   /** Each spread's standard error from its rings' scatter, percentage points. */
   spreadSdPct?: number | null; beforeSpreadSdPct?: number | null;
   /** The spread's change from the stored records, paired rate by rate. */
-  paired?: { diffPct: number; sdPct: number } | null;
+  paired?: Paired | null;
   verdict: VerifyVerdict;
   /** The window the picture shows, centred on the rings. */
   zoom: Zoom | null;

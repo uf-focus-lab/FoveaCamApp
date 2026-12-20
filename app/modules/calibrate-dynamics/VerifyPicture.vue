@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { spreadWorse, VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyView } from "./procedure";
+import { pairedText, spreadWorse, VERIFY_SPREAD_PCT, VERIFY_WORSE_PP, VERIFY_WORSE_SIGMA, zoomed, type VerifyPicture, type VerifyRing, type VerifyView } from "./procedure";
 import { VERIFY_VERDICT } from "./step-causes";
 import { EYE_COLOR, EYE_NAME, rateDash, stepFrame, stretched, type DynamicsSession } from "./step-frame";
 import type { Bounded } from "core/Motion";
@@ -73,10 +73,11 @@ const panels = computed(() => props.eyes.map(eye => {
   const state = !view || props.stale ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
   return { eye, view, missing, placeholder, state, meter: meter(raw), mat: stepFrame(props.session, "verify" + eye), changes: changes(eye) };
 }));
-const regressed = (view: VerifyView | null) => !!view && props.picture?.before === "stored" && spreadWorse(view);
+/** A Verify flown with earlier choices judges nothing: its marks clear until Retry flies the new set. */
+const regressed = (view: VerifyView | null) => !!view && !props.stale && props.picture?.before === "stored" && spreadWorse(view);
 const sd = (v: number | null | undefined) => v === null || v === undefined ? "" : "±" + v.toFixed(1);
 const pairedTitle = (view: VerifyView | null) => view?.paired
-  ? `Wider than with the stored records, flown rate by rate in turn: +${view.paired.diffPct.toFixed(1)} ± ${view.paired.sdPct.toFixed(1)} pp`
+  ? `${view.paired.diffPct > 0 ? "Wider" : "Narrower"} than with the stored records, flown rate by rate in turn: ${pairedText(view.paired)}`
   : "Wider than before, beyond both spreads' scatter";
 const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before: the controller's records" : "Before: uncompensated");
 </script>
@@ -133,6 +134,8 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
               class="swatch" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3"
               :style="{ stroke: EYE_COLOR[p.eye], ...dash(hz) }" /></svg>{{ hz }}</span>
         </span>
+        <span class="paired" :class="{ hidden: !p.view?.paired || stale, worse: regressed(p.view) }"
+          :title="(p.view?.paired ? pairedTitle(p.view) : '') + ' · worse beyond max(' + VERIFY_WORSE_PP + ', ' + VERIFY_WORSE_SIGMA + ' σ)'">Δ◇ {{ p.view?.paired ? pairedText(p.view.paired) : '' }}</span>
         <span class="reason">{{ p.view && p.view.verdict !== 'ok' ? verdicts[p.view.verdict] + (p.missing.length ? ' · ' + p.missing.join(', ') + ' Hz' : '') : '' }}</span>
       </p>
     </figure>
@@ -157,6 +160,8 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-ro
 .changes b { font-weight: 600; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .foot { margin: 0; display: flex; align-items: center; gap: 12px; min-width: 0; white-space: nowrap; }
+.paired { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.paired.worse { color: var(--warn); }
 .rates { display: flex; gap: 8px; flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rates > span { display: inline-flex; align-items: center; gap: 3px; }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }

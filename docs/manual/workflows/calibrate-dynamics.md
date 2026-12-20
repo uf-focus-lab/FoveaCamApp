@@ -220,7 +220,10 @@ good records the solid rings lie on top of each other. The headline is a
 meter of the radius spread across the rates against the 5% line, read as
 **x.x% / 5**; the spread with the stored records is the hollow tick and the
 small number beside it, each with ± its scatter over the exposures. Each rate
-flies both record sets in turn, so drift during the step moves both alike.
+flies both record sets in turn at one brightness, so drift during the step
+moves both alike; the foot of each picture reads **Δ◇** — the new spread minus
+the stored one ± its scatter, averaged over this run's Verify flights of the
+same records.
 The picture behind the rings is the light the new records traced, with the
 noise floor cut to black. It passes at 5% or less. A rate with no ring shows
 as a red dotted circle. A rate whose compensated drive plus the planner's

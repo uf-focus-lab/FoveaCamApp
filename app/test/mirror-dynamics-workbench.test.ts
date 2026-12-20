@@ -54,6 +54,8 @@ const CUT = { cause: "lease", at: 0 };
 /** The run's phases as the session publishes them. */
 const PHASES: Record<string, Telemetry> = {
   idle: {},
+  /** A fresh window before any run read the stored records. */
+  launch: { stored: null },
   preparing: { phase: "preparing", settings: SETTINGS, step: "aim", busy: true, steps: { ...locked(), aim: "active" } },
   running: { phase: "running", settings: SETTINGS, stored: STORED, step: "pattern", busy: true,
     steps: { ...locked(), aim: "passed", pattern: "active" }, command: { peakV: { L: 12, R: 9 }, limitV: 34, over: false } },
@@ -73,7 +75,7 @@ async function render(phase: Telemetry) {
 /** Classes that only paint: they never change a box's size or place. */
 const PAINT_ONLY = new Set(["hidden", "error", "stale", "over", "worse", "decide", "primary", "pending", "ui-button--primary",
   "ui-button--default", "ui-button--danger", "ui-button--quiet", "is-pending", "is-pressed", "pressed", "muted", "faded", "changed",
-  "fault", "ok", "warning", "idle", "active", "passed", "failed", "locked", "current", "viewing", "open", "neutral", "quiet"]);
+  "fault", "ok", "warning", "idle", "active", "passed", "failed", "locked", "current", "viewing", "open", "neutral", "quiet", "left", "right"]);
 
 /** Every element from the step rail to the footer, without text, titles, states or the stage's contents. */
 function skeleton(html: string): string {
@@ -81,6 +83,8 @@ function skeleton(html: string): string {
   const withoutStage = live.replace(/(<div class="stage[^"]*"[^>]*>)[\s\S]*?(<footer)/, "$1</div>$2")
     // A state's glyph fills one fixed square whichever icon it draws.
     .replace(/<span class="state-glyph[^"]*"[^>]*>(<svg[\s\S]*?<\/svg>|<span class="mark"[^>]*><\/span>)<\/span>/g, "<i></i>")
+    // A records row is one fixed-height line whatever it holds.
+    .replace(/<td class="pair"[^>]*>[\s\S]*?<\/td>/g, "<td></td>")
     .replace(/<svg[^>]*class="[^"]*\block\b[^"]*"[\s\S]*?<\/svg>|<span class="(question|dot)">\??<\/span>/g, "<i></i>");
   return [...withoutStage.matchAll(/<(\/?)([a-z][\w-]*)([^>]*)>/g)].map(([, close, tag, attrs]) => {
     if (close) return "/" + tag;

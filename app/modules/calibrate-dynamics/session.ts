@@ -26,7 +26,7 @@ import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
   staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
-  medianOf, pairedSpread, spreadSdPct, verifyRing, VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
+  combineFlights, medianOf, pairedSpread, spreadSdPct, VERIFY_RELEVEL_TRIES, type Paired, verifyRing, VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
 import { assertCompensatedWithin, commandMarginV, type Exposure, type ExposureSide, type Plan, type EyeTiming, type FrameAnalysis, type Rig } from "./rig";
@@ -1283,6 +1283,23 @@ class Procedure {
     return result(false);
   }
 
+  /** The gain, exposure and arcs a ring of this eye flies at now. */
+  private ringLevel(eye: LiveEye) {
+    return `${this.ringGain[eye]}/${this.ringUs[eye]}/${this.ringArcs[eye]}`;
+  }
+
+  /** This run's paired differences per eye and flown record pair, one per Verify flight. */
+  private flights = new Map<string, Paired[]>();
+  /** The paired difference over every flight of the same two record sets: their mean, with σ holding
+   *  each flight's own scatter and the scatter between flights. */
+  private pairedOverFlights(eye: LiveEye, flight: Paired | null) {
+    if (!flight) return null;
+    const key = eye + JSON.stringify(this.flown?.[eye] ?? null);
+    const all = [...this.flights.get(key) ?? [], flight];
+    this.flights.set(key, all);
+    return combineFlights(all);
+  }
+
   /** A window on the rest spot whose drive ring fills `fill` of it, at
    *  the axes' measured scale; null before Axes measured it. */
   private ringZoom(eye: LiveEye, fill: number, outWidth: number, outHeight: number): Zoom | null {
@@ -1700,11 +1717,18 @@ class Procedure {
         assertCompensatedWithin(this.center[eye], settings.amplitudeV, hz, [plantOf(record.x), plantOf(record.y)], rig.envelopeV);
       }
       rig.useMirror(model);
+      // A ring's measured radius follows its brightness, so one ring holds exposures of one level only:
+      // a level change mid-pass starts its count again.
       const rings = Object.fromEntries(eyes.map(eye => [eye, [] as Lit[]])) as Record<LiveEye, Lit[]>;
+      const levels: Partial<Record<LiveEye, string>> = {};
       await this.levelledRings(eyes, () => verifyVisits(settings, hz, this.center, this.ringTiming, rig.nowNs()), role => role.eye,
-        (eye, lit) => { rings[eye].push(lit.spread as Lit); }, live => live.every(eye => rings[eye].length >= VERIFY_RINGS), STEP_LIMIT_MS, 1e6 / hz, composite,
+        (eye, lit) => {
+          const level = this.ringLevel(eye);
+          if (levels[eye] !== level) { levels[eye] = level; rings[eye] = []; }
+          rings[eye].push(lit.spread as Lit);
+        }, live => live.every(eye => rings[eye].length >= VERIFY_RINGS), STEP_LIMIT_MS, 1e6 / hz, composite,
         `verify ${hz} Hz ${model ? "compensated" : "plain"}`);
-      return Object.fromEntries(eyes.map(eye => {
+      const measured = Object.fromEntries(eyes.map(eye => {
         const rests = still[eye];
         if (!rings[eye].length || !rests.length) return [eye, null];
         const dot = { sxx: medianOf(rests.map(r => r.sxx)), syy: medianOf(rests.map(r => r.syy)), sxy: medianOf(rests.map(r => r.sxy)) };
@@ -1712,6 +1736,7 @@ class Procedure {
           syy: Math.max(0, ring.syy - dot.syy), sxy: ring.sxy - dot.sxy }));
         return [eye, verifyRing(ellipses, hz)];
       })) as Record<LiveEye, VerifyRing | null>;
+      return { rings: measured, levels };
     };
     const after: Record<LiveEye, VerifyRing[]> = { L: [], R: [] }, previous: Record<LiveEye, VerifyRing[]> = { L: [], R: [] };
     const frequencies: number[] = [];
@@ -1723,13 +1748,22 @@ class Procedure {
       const collect = (into: Record<LiveEye, VerifyRing[]>, rings: Record<LiveEye, VerifyRing | null>) => {
         for (const eye of eyes) if (rings[eye]) into[eye].push(rings[eye]!);
       };
-      // Each rate flies both records in turn, first one then the other, so drift and the order cancel in their difference.
+      // Each rate flies both records in turn, first one then the other, so drift and the order cancel in their
+      // difference. Levelling may brighten the second pass after a dim first one: the first then flies again at
+      // the second's level, so both rings of a rate share gain, exposure and arcs.
       const both = async (hz: number) => {
         const newFirst = frequencies.length % 2 === 0;
-        const first = await ringsAt(hz, newFirst ? pair : before, newFirst);
-        const second = await ringsAt(hz, newFirst ? before : pair, !newFirst);
-        collect(after, newFirst ? first : second);
-        collect(previous, newFirst ? second : first);
+        const [one, other] = newFirst ? [pair, before] : [before, pair];
+        const first = await ringsAt(hz, one, newFirst);
+        const second = await ringsAt(hz, other, !newFirst);
+        for (let again = 0; again < VERIFY_RELEVEL_TRIES; again++) {
+          const unlike = eyes.filter(eye => first.levels[eye] !== second.levels[eye]);
+          if (!unlike.length) break;
+          const refly = await ringsAt(hz, one, newFirst);
+          for (const eye of unlike) { first.rings[eye] = refly.rings[eye]; first.levels[eye] = refly.levels[eye]; }
+        }
+        collect(after, newFirst ? first.rings : second.rings);
+        collect(previous, newFirst ? second.rings : first.rings);
         frequencies.push(hz);
       };
       for (const hz of low === null ? [VERIFY_HZ.middle[0]] : [low, VERIFY_HZ.middle[0]]) await both(hz);
@@ -1753,7 +1787,7 @@ class Procedure {
       const view: VerifyView = { width, height, scale: this.scale(eye), after: after[eye], before: previous[eye],
         spreadPct: spreadPct(after[eye]), beforeSpreadPct: spreadPct(previous[eye]),
         spreadSdPct: spreadSdPct(after[eye]), beforeSpreadSdPct: spreadSdPct(previous[eye]),
-        paired: before ? pairedSpread(after[eye], previous[eye]) : null,
+        paired: before ? this.pairedOverFlights(eye, pairedSpread(after[eye], previous[eye])) : null,
         verdict: judgeVerify(after[eye], frequencies, refused), zoom: zooms[eye] };
       picture.eyes[eye] = view;
     }

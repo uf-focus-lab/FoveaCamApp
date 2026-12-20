@@ -10,7 +10,7 @@ import { usePendingWrites } from "@src/components/controller-session";
 import type { Status } from "@src/ui/status";
 import type { DynamicsResult, Record2, Saved } from "./contract";
 import KeepReplace from "./KeepReplace.vue";
-import { CONFIRM_HALF_WIDTH, PARAM_NAME, recordToVerify, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type AxisChoices, type AxisComparison,
+import { CONFIRM_HALF_WIDTH, PARAM_NAME, recordToVerify, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type RecordsSlot, type AxisChoices, type AxisComparison,
   type AxisVerdict, type Param } from "./records";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
@@ -36,8 +36,8 @@ const props = defineProps<{
 const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice];
   /** Show the ladder panel of a failed axis. */
   ladder: [key: string];
-  /** What the save slot shows: the window's primary points at Save only when there is one. */
-  slot: [slot: "save" | "stand" | "unconfirmed" | "saved"] }>();
+  /** What the save slot shows and what blocks its Save: the window's primary mirrors it. */
+  slot: [state: RecordsSlot] }>();
 const expanded = ref(false);
 
 const choices = computed(() => props.choices);
@@ -167,7 +167,6 @@ const UNRESOLVED = () => "Choose Keep or Replace for " + unresolved.value.join("
  *  passed, "Records unconfirmed" before it, or "Saved hh:mm". */
 const slot = computed<"save" | "stand" | "unconfirmed" | "saved">(() => savedHere.value && props.saved!.state === "saved" ? "saved"
   : hasRecords.value && !changes.value && resolved.value ? props.verified ? "stand" : "unconfirmed" : "save");
-watch(slot, value => emit("slot", value), { immediate: true });
 const confirmedAxes = computed(() => LIVE_EYES.flatMap(eye => LIVE_AXES.map(axis => props.result?.records[eye]?.axes?.[axis]?.verdict))
   .filter(v => v !== undefined));
 const unconfirmedTitle = computed(() => {
@@ -187,6 +186,8 @@ const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED(
 const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save records"
   : !props.fitted ? "Available once Fit passes" : !resolved.value ? UNRESOLVED()
   : !changes.value ? "Nothing to write" : props.saving ? "Saving" : "");
+watch(() => ({ slot: slot.value, canSave: canSave.value, blocker: blocker.value, title: saveTitle.value }),
+  state => emit("slot", state), { immediate: true });
 const replaceAction = (eye: LiveEye, axis: "x" | "y", loose: string | null) =>
   `Replace stored ${eye} ${axis.toUpperCase()} with the fit` + (loose ? ` (f₀ ${loose})` : "") + "?";
 const save = (provisional: boolean) => emit("save", provisional);
@@ -205,7 +206,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
   <section class="records" aria-label="Mirror records">
     <table v-if="!expanded" class="compact">
       <tbody title="Resonance per axis: stored on the controller → what a save writes (= unchanged), Hz">
-        <tr v-for="n in LIVE_EYES.length - rows.length" :key="'pad' + n" :class="{ hidden: n > 1 || rows.length }"><th>—</th><td class="pair"><span class="num">—</span></td></tr>
+        <tr v-for="n in LIVE_EYES.length - rows.length" :key="'pad' + n" :class="{ hidden: n > 1 || rows.length }"><th>—</th><td class="pair"><span class="axis-pair"><span class="num">—</span></span></td></tr>
         <tr v-for="row in rows" :key="row.eye">
           <th :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
           <td class="pair">
@@ -268,12 +269,15 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
           <span class="mark">?</span>Records unconfirmed</span>
         <span v-else class="chip quiet" :title="savedTitle"><StateGlyph state="ok" :size="12" />Saved {{ savedTime }}</span>
       </span>
+      <!-- The override and the mark of a provisional save share one cell: never both at once. -->
+      <span class="provisional-cell">
       <button ref="provisionalTrigger" type="button" class="ui-control ui-button ui-button--quiet provisional"
         :class="{ hidden: slot !== 'save' }" :disabled="!canOverride" :title="canOverride ? PROVISIONAL_ACTION : overrideReason">Provisional…</button>
+      <span class="provisional-mark" :class="{ hidden: slot === 'save' || !saved?.provisional }" :title="savedTitle">provisional</span>
+      </span>
       <UiPopover v-model:open="provisionalOpen" :anchor="provisionalTrigger" :label="PROVISIONAL_ACTION">
         <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirmProvisional">{{ PROVISIONAL_ACTION }}</button>
       </UiPopover>
-      <span class="provisional-mark" :class="{ hidden: !saved?.provisional }" :title="savedTitle">provisional</span>
       <StateGlyph :class="{ hidden: !error }" state="fault" :title="error || undefined" />
       <PendingWrites :count="pending" />
     </span>
@@ -312,6 +316,8 @@ td.fate > * + * { margin-left: 4px; }
   border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }
 .chip.neutral { color: var(--text-muted); }
+.provisional-cell { display: inline-grid; align-items: center; }
+.provisional-cell > * { grid-area: 1 / 1; }
 .provisional { padding-inline: 8px; }
 .provisional:not(:disabled) { color: var(--warn); }
 .provisional-mark { color: var(--warn); }

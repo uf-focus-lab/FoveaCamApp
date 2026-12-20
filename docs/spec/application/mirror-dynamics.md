@@ -699,8 +699,20 @@ more than max(0.5, 2 σ) points, Save turns amber with ⚠, the spreads and
 their difference ± σ in its tooltip, and still writes. Verify flies each rate
 with both record sets in turn (new first on the first and third rate, stored
 first on the second), the same six exposures each, so drift and pass order
-move both alike; the difference of the two spreads and its σ come from a
-paired bootstrap that resamples the exposure indices of both passes together.
+move both alike. Both passes of a rate fly at one ring level (gain, exposure,
+arcs): a ring's measured radius follows its brightness (run 18 FR2: the
+stored 40 Hz pass flew dim at 0 dB, peak 0.19, and read 14.74 px; levelling
+then raised the new pass to 6 dB, peak 0.32, which read 15.02 px — a 1.6 pp
+paired difference from the level alone). A level change inside a pass starts
+its count again, and a first pass whose level differs from the second's flies
+again at the second's (up to twice). The difference of the two spreads and
+its within-flight σ come from a paired bootstrap that resamples the exposures
+of both passes with shared draws, over the rates both measured. Flights of
+the same two record sets in one run (Retry) average; σ adds the
+between-flight scatter — this run's own once three flights measure it, never
+below 0.4 points (run 18's L repeats at one level: +0.43, +0.06, +0.77). The
+picture's foot shows the difference as **Δ◇ ±x ± σ pp** on every flight with
+stored records, amber when it is worse; a Verify gone stale hides it and the ↑.
 Run 16 read the same stored records at 2.66, 2.22 and 1.27 % across three
 Verifies flown stored-after-new, while the new set repeated at 3.01 and
 3.09 %: the per-spread errors (about 0.3 points) missed that scatter. Each rate's ring is the median radius of six

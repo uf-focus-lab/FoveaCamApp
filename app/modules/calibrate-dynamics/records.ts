@@ -153,3 +153,12 @@ export function recordToWrite(stored: MirrorRecord | null, measured: MirrorRecor
   const next = record(stored, measured, comparison, a => writesAxis(comparison[a], choices[a]));
   return next === stored ? null : next;
 }
+
+/** What the records footer's save slot shows, and what blocks its Save: the window's primary mirrors it. */
+export type RecordsSlot = {
+  slot: "save" | "stand" | "unconfirmed" | "saved";
+  canSave: boolean;
+  /** Open choices (⇄ and their count), or the lock until Verify passes. */
+  blocker: { icon: string; count: number | null; decide: boolean } | null;
+  title: string;
+};

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { streakThumbs, threadLoadSampler } from "@modules/calibrate-dynamics/session";
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
-  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, pairedSpread, spreadPct, spreadSdPct, spreadWorse, verifyRegressions, verifyRing,
+  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, combineFlights, pairedSpread, pairedText, spreadPct, spreadSdPct, spreadWorse, VERIFY_FLIGHT_SD_PP, verifyRegressions, verifyRing,
   zoomAround, zoomed, type AimView, type PatternInput,
 } from "@modules/calibrate-dynamics/procedure";
 
@@ -129,7 +129,26 @@ describe("Verify regressions", () => {
     const view = { spreadPct: 9, beforeSpreadPct: 6, spreadSdPct: 3, beforeSpreadSdPct: 3 };
     expect(spreadWorse({ ...view, paired: wider })).toBe(true);
     expect(spreadWorse(view)).toBe(false);
-    expect(pairedSpread(pass([100, 101, 106]), pass([100, 101, 106]).slice(0, 2))).toBeNull();
+    // A rate one pass lacks drops out of both; one exposure per ring still pairs.
+    expect(pairedSpread(pass([100, 101, 106]), pass([100, 101, 106]).slice(0, 2))!.diffPct).toBeCloseTo(
+      pairedSpread(pass([100, 101, 106]).slice(0, 2), pass([100, 101, 106]).slice(0, 2))!.diffPct, 0);
+    expect(pairedSpread(pass([100, 101, 106]).slice(0, 1), pass([100, 101, 106]))).toBeNull();
+    const single = [10, 40].map(hz => ring(hz, [100 + hz / 40]));
+    expect(pairedSpread(single, single)).toEqual({ diffPct: 0, sdPct: 0, flights: 1 });
+  });
+
+  it("holds flights of one record pair together: their mean, σ never below the between-flight floor", () => {
+    // Run 18, L: the same two sets four times read −2.08, +0.43, +0.06, +0.77 pp.
+    const run18 = [[-2.08, 0.49], [0.43, 0.64], [0.06, 0.28], [0.77, 0.37]].map(([diffPct, sdPct]) => ({ diffPct, sdPct, flights: 1 }));
+    const one = combineFlights(run18.slice(3));
+    expect(one.diffPct).toBeCloseTo(0.77, 5);
+    expect(one.sdPct).toBeCloseTo(Math.hypot(0.37, VERIFY_FLIGHT_SD_PP), 5);
+    expect(spreadWorse({ spreadPct: 3.7, beforeSpreadPct: 2.9, paired: one })).toBe(false);
+    const all = combineFlights(run18);
+    expect(all.flights).toBe(4);
+    expect(all.diffPct).toBeCloseTo(-0.205, 3);
+    expect(all.sdPct).toBeGreaterThan(0.6);
+    expect(pairedText(all)).toBe("−0.2 ± " + all.sdPct.toFixed(1) + " pp · 4 flights");
   });
 
   it("takes a ring's radius as the median of its exposures and its error from their scatter", () => {
