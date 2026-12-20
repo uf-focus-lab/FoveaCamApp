@@ -139,7 +139,10 @@ template <class T> T eased(const T &s) {
   return s - s4 * s * 7.0 + s4 * s * s * 14.0 - s4 * s * s * s * 10.0 + s4 * s4 * 2.5;
 }
 
+// The share of the slew and acceleration caps a shape on a track may use.
+constexpr double TRACK_HEADROOM = 0.85;
 constexpr double LINEAR_TAPERS = 4;
+constexpr double MIN_TAPER_US = 10'000;
 
 // `linear` tapers of the row's line, then the easing.
 template <class T> T alongApproach(const T &u, double u0, double linear) {
@@ -167,16 +170,16 @@ Lane::Taper Lane::taper(const Reference &r, double land) const {
   const double shortest =
       std::max(double(raster.flyback_us ? raster.flyback_us : raster.blank_us),
                4 * ALONG_CURVATURE * peak(rate) / config_.limits.accel());
-  // The run-up keeps the row's line as long as the range has room for it.
+  // The run-up keeps the row's line for as many tapers as the range has
+  // room for.
   const double edge = config_.limits.range_d - stopRoom();
   double room = 1e12;
   const double p[2] = {from.x, from.y}, v[2] = {rate.x, rate.y};
   for (int k = 0; k < 2; k++)
     if (std::fabs(v[k]) > 1e-12)
       room = std::min(room, std::max(0.0, edge + (v[k] > 0 ? p[k] : -p[k])) / std::fabs(v[k]));
-  if (room >= (LINEAR_TAPERS + 0.5) * shortest)
-    return {room / (LINEAR_TAPERS + 0.5), LINEAR_TAPERS};
-  return {shortest, std::max(0.0, room / shortest - 0.5)};
+  const double us = std::max(shortest, std::min(MIN_TAPER_US, room / (LINEAR_TAPERS + 0.5)));
+  return {us, std::clamp(room / us - 0.5, 0.0, LINEAR_TAPERS)};
 }
 
 Vec2 Lane::approach(const Reference &r, double t, double land) const {
@@ -811,7 +814,11 @@ std::optional<std::vector<double>> drawnKey(const Reference &ref) {
   return k;
 }
 
-Fault Lane::drawable(const Reference &ref) const {
+Fault Lane::drawable(const Reference &moving) const {
+  // A shape on a track is drawn in the track's frame; the track's own
+  // motion is the coast's (coast()).
+  Reference ref = moving;
+  ref.target = moving.target.framed();
   const std::optional<std::vector<double>> key = drawnKey(ref);
   if (key)
     if (const auto it = drawn_->find(*key); it != drawn_->end())
@@ -915,6 +922,7 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     return {};
   const bool ring = ref.shape.kind == Shape::Kind::Ring;
   Reference r = ref;
+  r.target = ref.target.framed();
   if (model_ && !ring)
     smoothGaps(r.shape);
   const std::vector<Shape::Sweep> rows =
@@ -1138,6 +1146,9 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     Piece now{at, current.ref, current.sized && land > at,
               uint32_t(land > at ? land - at : 0)};
     now.ref.target.track = u.now;
+    // A model lane keeps the landing only where the moved track still fits.
+    if (model_ && now.sized && !transferFits(now.ref, at, now.transfer_us))
+      now.sized = false;
     insert(now);
     if (u.deferred && u.later_us < next) {
       Piece later{u.later_us, current.ref, false, 0};
@@ -1271,6 +1282,21 @@ void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l
 Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
   if (ref.shape.kind != Shape::Kind::Raster)
     return Fault::Shape;
+  if (ref.target.kind == Target::Kind::Track) {
+    // Commanded turns are built for a still target: a moving one blends,
+    // within margins that leave the track's own motion room.
+    LaneConfig c = config_;
+    c.slew_margin *= TRACK_HEADROOM;
+    c.accel_margin *= TRACK_HEADROOM;
+    c.turn_margin *= TRACK_HEADROOM;
+    const Lane framing(c);
+    Reference framed = ref;
+    framed.target = ref.target.framed();
+    const Fault f =
+        model_ ? framing.fastestBlend(framed, period_us, false) : framing.fastest(framed, period_us);
+    ref.shape = framed.shape;
+    return f;
+  }
   if (model_) {
     // Commanded turns where they fit, blends of the mirror path otherwise.
     Reference swung = ref;
@@ -1609,7 +1635,8 @@ void Lane::gapLines(const Reference &ref, const Raster &r, unsigned row, double 
 }
 
 bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
-  if (!shaped(ref) || ref.shape.kind != Shape::Kind::Raster)
+  if (!shaped(ref) || ref.shape.kind != Shape::Kind::Raster ||
+      ref.target.kind == Target::Kind::Track)
     return false;
   const Raster &r = ref.shape.raster;
   const double phi = phase(t, ref.phase_anchor_us, ref.shape.period());
@@ -1950,6 +1977,10 @@ Fault Lane::extend(uint64_t until) {
     }
     if (f == Fault::None)
       continue;
+    // A transfer onto a track that moved more than it can follow lands
+    // later, from where the lane is, instead of stopping it.
+    if (relanding(tail_.t_us))
+      continue;
     fault_ = f;
     if (first == Fault::None)
       first = f;
@@ -1959,6 +1990,19 @@ Fault Lane::extend(uint64_t until) {
     pin({tail_.t_us, {Target::code({})}, false, 0, true});
   }
   return first;
+}
+
+bool Lane::relanding(uint64_t at) {
+  const size_t i = active(double(at));
+  const Piece &p = pieces_[i];
+  if (!model_ || i == 0 || p.pinned || p.ref.target.kind != Target::Kind::Track ||
+      double(at) >= double(p.begin_us) + p.transfer_us || (!p.sized && p.begin_us == at))
+    return false;
+  Piece later{at, p.ref, false, 0};
+  insert(later);
+  unprimeFrom(at);
+  relands_++;
+  return true;
 }
 
 Replacement Lane::take() {

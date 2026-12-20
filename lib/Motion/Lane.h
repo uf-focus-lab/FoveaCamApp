@@ -39,6 +39,10 @@ struct Target {
     out.track = t;
     return out;
   }
+  // The frame a shape is checked in: a track's, held where it was sampled.
+  Target framed() const {
+    return kind == Kind::Track ? direction(track.direction, track.distance_mm) : *this;
+  }
 };
 
 // A target plus an optional periodic shape around it, its offsets in the
@@ -238,6 +242,8 @@ public:
   // one.
   std::complex<double> mode(int axis) const;
   Fault lastFault() const { return fault_; }
+  // Transfers onto a track that landed later than planned.
+  uint64_t relands() const { return relands_; }
   // Gives this copy its own caches, so it can plan on another thread.
   void isolate();
   // Takes what an isolated copy, done planning, found and this lane lacks.
@@ -268,6 +274,9 @@ private:
   };
 
   size_t active(double t_us) const;
+  // Lands the transfer onto a track active at `at` again from `at`, as
+  // soon as it fits; false when it is not such a transfer.
+  bool relanding(uint64_t at);
   // The piece a piece scheduled at `t_us` follows: one beginning there is
   // replaced.
   size_t preceding(double t_us) const;
@@ -312,10 +321,10 @@ private:
   // where the controller clamps it to the range itself.
   Vec2 brakeRest(Vec2 p, Vec2 v) const;
   // A raster's approach to landing at `land` keeps its row's line for
-  // `linear` tapers of `us`, then eases from rest over one more: four as long
-  // as the range leaves that run-up room, else fewer of at least its flyback
-  // (or blank), longer for a row too fast to ease within a quarter of the
-  // acceleration cap. An ideal lane keeps the line.
+  // `linear` tapers of `us`, then eases from rest over one more: up to four
+  // of 10 ms, as many as the range leaves run-up room for, at least its
+  // flyback (or blank) and longer for a row too fast to ease within a
+  // quarter of the acceleration cap. An ideal lane keeps the line.
   struct Taper {
     double us, linear;
   };
@@ -397,6 +406,7 @@ private:
   uint32_t unsent_ = 0;
   uint16_t hint_ = 0;
   Fault fault_ = Fault::None;
+  uint64_t relands_ = 0;
   // Commanded turns by their lines, phases and shaper.
   mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
   // drawable() of references that do not move, by their target and shape;
