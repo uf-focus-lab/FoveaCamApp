@@ -200,8 +200,15 @@ repeat:
   calibration with no mirror record, so the probe and smear read the raw,
   uncompensated drive. A clock that does not lock flies up to two more
   batches of clock flashes before it reads no pulse clock;
-- then one smear: an x sinusoid whose rising zero crossing is exposed for
-  ±0.86 rad of phase, pinned to that phase by a code boundary, and right
+- then one smear: an x sinusoid whose rising zero crossing is exposed,
+  pinned to that phase by a code boundary, for exactly the requested dots'
+  LED periods plus both edge guards (duty/200 + 0.1 periods each; 5.21
+  periods for 5 dots at 1 % duty, at the measured pulse clock): inside the
+  guards it then holds exactly that many whole pulses whatever their phase
+  (run 19's 4.93 periods read 4 or 5). The window still closes 0.86 rad
+  past the crossing and opens the guards' length before −0.86 rad, where
+  the pitch keeps over nine tenths of its design, so the swing that follows
+  keeps its timing; and right
   after it, on the same sinusoid, a swing exposure of up to 4 whole periods.
   The sweep rate is moved (by at most a few %) so one period holds a whole
   number (at least 5) of LED periods: a swing of any whole number of periods

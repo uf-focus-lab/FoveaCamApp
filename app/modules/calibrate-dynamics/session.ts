@@ -24,7 +24,7 @@ import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, 
   type PlantAxis } from "./plant";
 import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
-  judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
+  judgeVerify, lockedSteps, lockSweepToPulses, smearCrossingUs, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
   staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
   combineFlights, medianOf, pairedSpread, spreadSdPct, VERIFY_RELEVEL_TRIES, type Paired, verifyRing, VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
@@ -926,11 +926,11 @@ class Procedure {
       const mid = { x: (low.x + high.x) / 2, y: (low.y + high.y) / 2 }, margin = 2 * dotPx + 8;
       const towardV = (sign: number) => Math.max(0, rayToEdge(mid, { x: sign * e.x, y: sign * e.y }, size) - margin) / pxPerV;
       const frame: [number, number] = [aimV - towardV(-1), aimV + towardV(1)];
-      const plan = patternSweep({ pwmHz: settings.hz, pxPerV, dotPx, slewVPerMs: rig.slewVPerMs, filterGain: baselineGain,
+      const plan = patternSweep({ pwmHz: settings.hz, pxPerV, dotPx, dutyPct: settings.dutyPct, slewVPerMs: rig.slewVPerMs, filterGain: baselineGain,
         roomV: smearRoom(aimV, planLimitV, Math.min(towardV(-1), towardV(1))) });
       const neededV = patternNeedV({ pwmHz: settings.hz, pxPerV, dotPx, filterGain: baselineGain });
       if ("limit" in plan) unresolved[eye] = plan;
-      else sweeps[eye] = { ...lockSweepToPulses(plan, clockHz ?? settings.hz), centerV: smearCentre(aimV, planLimitV, plan.amplitudeV) };
+      else sweeps[eye] = { ...lockSweepToPulses(plan, clockHz ?? settings.hz, settings.dutyPct), centerV: smearCentre(aimV, planLimitV, plan.amplitudeV) };
       const stills = stillBand[eye].map(c => along(c, e)).sort((a, b) => a - b);
       if (fit && sweeps[eye] && stills.length) {
         // The swing's reach as modelled, with room for the model's error.
@@ -1026,7 +1026,8 @@ class Procedure {
       const view = judgePattern({ hz: settings.hz, dutyPct: settings.dutyPct, size, sweepGain: baselineGain(sweep.hz), clockHz,
         low: { spot: ends.low, volts: this.center[eye].x - reach[eye] },
         high: { spot: ends.high, volts: this.center[eye].x + reach[eye] },
-        smear: { spots: g.smear.spots, riseUs: g.smear.riseUs, fallUs: g.smear.fallUs, mirror: g.smear.mirror },
+        smear: { spots: g.smear.spots, riseUs: g.smear.riseUs, fallUs: g.smear.fallUs, mirror: g.smear.mirror,
+          crossingUs: smearCrossingUs(g.smear.fallUs, sweep.periodUs) },
         swing: swings[eye] ?? null });
       const check: SwingCheck | null = swingChecks[eye] ? { amplitudePx: null, dotsRatio: null, ...view.swingCheck, ...swingChecks[eye] }
         : view.swingCheck ?? null;

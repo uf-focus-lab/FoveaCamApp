@@ -221,6 +221,12 @@ export const PATTERN_DUTY_TOLERANCE_PP = 10;
 const TICK_MATCH = 0.25;
 /** Fraction of a period kept clear of each shutter edge. */
 const EDGE_GUARD = 0.1;
+/** LED periods kept clear of each shutter edge: a pulse the shutter may cut does not count. */
+const edgeGuardPeriods = (dutyPct: number) => dutyPct / 200 + EDGE_GUARD;
+/** A smear exposure whose counted span, inside both edge guards, is exactly `dots` LED periods:
+ *  it holds `dots` whole pulses whatever their phase. */
+export const patternExposureUs = (dots: number, ledHz: number, dutyPct: number) =>
+  Math.round((dots + 2 * edgeGuardPeriods(dutyPct)) * 1e6 / ledHz);
 /** A spot farther across the sweep line than this many static dot widths, or
  *  this many px, is stray light, never a pulse of the swept dot. */
 const OFF_LINE_WIDTHS = 4;
@@ -384,11 +390,12 @@ export const staticDotPx = (variances: number[]) =>
 /** The sweep whose dot pitch across the exposed crossing stays above
  *  PATTERN_PITCH_DOTS static dot lengths: pitch = 2π·f·A·k/f_pwm at the
  *  crossing for a mirror amplitude A and k px/V. The amplitude is the
- *  smallest that shows PATTERN_TARGET_DOTS, within `roomV`; the rate follows
- *  from the pitch. `filterGain` is the mirror amplitude over the commanded
- *  one at a rate. */
-export function patternSweep({ pwmHz, pxPerV, dotPx, roomV, slewVPerMs, filterGain }: {
-  pwmHz: number; pxPerV: number; dotPx: number; roomV: number; slewVPerMs: number | null; filterGain: (hz: number) => number;
+ *  smallest that shows PATTERN_TARGET_DOTS across ±φ, within `roomV`; the
+ *  rate follows from the pitch. The exposure starts a little before −φ, by
+ *  the edge guards, so those dots always clear them (patternExposureUs).
+ *  `filterGain` is the mirror amplitude over the commanded one at a rate. */
+export function patternSweep({ pwmHz, pxPerV, dotPx, dutyPct, roomV, slewVPerMs, filterGain }: {
+  pwmHz: number; pxPerV: number; dotPx: number; dutyPct: number; roomV: number; slewVPerMs: number | null; filterGain: (hz: number) => number;
 }): Omit<PatternSweep, "centerV"> | Unresolved {
   const phi = PATTERN_HALF_SPAN_RAD;
   const pitch0 = PATTERN_PITCH_DOTS * Math.max(dotPx, 1) / Math.cos(phi);
@@ -402,13 +409,13 @@ export function patternSweep({ pwmHz, pxPerV, dotPx, roomV, slewVPerMs, filterGa
       hz = pitch0 * pwmHz / (2 * Math.PI * mirrorPx);
     }
   }
-  const dots = Math.floor(2 * phi * mirrorPx / pitch0);
+  const dots = Math.floor(2 * phi * mirrorPx / pitch0 + 1e-9);
   if (!(pxPerV > 0) || dots < PATTERN_MIN_DOTS) return { limit: "travel", suggestedHz: null };
   const peakVPerMs = 2 * Math.PI * hz * amplitudeV / 1000;
   if (slewVPerMs !== null && peakVPerMs > slewVPerMs)
     return { limit: "speed", suggestedHz: Math.floor(0.9 * pwmHz * slewVPerMs / peakVPerMs / 10) * 10 };
   const periodUs = Math.round(1e6 / hz);
-  return { hz: 1e6 / periodUs, amplitudeV, periodUs, exposureUs: Math.round(2 * phi * periodUs / (2 * Math.PI)), dots };
+  return { hz: 1e6 / periodUs, amplitudeV, periodUs, exposureUs: patternExposureUs(dots, pwmHz, dutyPct), dots };
 }
 
 export type PatternVisitRole = { eye: LiveEye; role: PatternRole; offsetV?: number };
@@ -453,8 +460,10 @@ export function patternSmearVisits(sweeps: Partial<Record<LiveEye, PatternSweep>
     const sweep = sweeps[eye];
     if (!sweep) continue;
     const { periodUs, exposureUs } = sweep;
-    // x = A cos 2πφ rises through zero at φ = 3/4; the window is centred there.
-    const openNs = originNs + BigInt(Math.round((0.75 * periodUs - exposureUs / 2) * 1000));
+    // x = A cos 2πφ rises through zero at φ = 3/4. The window closes φ past it (smearCrossingUs);
+    // the edge guards lengthen it at its start, so the swing that follows keeps its timing.
+    const closeUs = 0.75 * periodUs + smearCloseUs(periodUs);
+    const openNs = originNs + BigInt(Math.round((closeUs - exposureUs) * 1000));
     add(eye, "smear", settleUs[eye], { target: { volts: { x: sweep.centerV, y: center[eye].y } }, dwellUs: exposureUs, phaseAnchorNs: originNs,
       codePeriodUs: periodUs, codeAnchorNs: openNs,
       shape: { kind: "ring", periodUs, ampRad: sweep.amplitudeV, ratio: 0, axisRad: 0 } });
@@ -467,6 +476,10 @@ export function patternSmearVisits(sweeps: Partial<Record<LiveEye, PatternSweep>
   return plan;
 }
 const LIVE_EYES_ORDER = ["L", "R"] as const;
+/** How long after the rising crossing a smear closes. */
+const smearCloseUs = (periodUs: number) => PATTERN_HALF_SPAN_RAD * periodUs / (2 * Math.PI);
+/** When a smear's sweep rose through its centre, from the exposure's close. */
+export const smearCrossingUs = (fallUs: number, periodUs: number) => fallUs - smearCloseUs(periodUs);
 
 /** Most whole sweep periods a swing exposure covers; a swing too bright at
  *  the least gain covers fewer. */
@@ -477,10 +490,10 @@ const PULSES_PER_PERIOD_MIN = 5;
  *  whole number of LED periods: a swing exposure of any whole number of
  *  periods then samples the sinusoid at equally spaced phases, so its
  *  spread is exactly the swing's. */
-export function lockSweepToPulses(sweep: Omit<PatternSweep, "centerV">, ledHz: number): Omit<PatternSweep, "centerV"> {
+export function lockSweepToPulses(sweep: Omit<PatternSweep, "centerV">, ledHz: number, dutyPct: number): Omit<PatternSweep, "centerV"> {
   const pulses = Math.max(PULSES_PER_PERIOD_MIN, Math.round(ledHz / sweep.hz));
   const periodUs = Math.round(1e6 * pulses / ledHz);
-  return { ...sweep, hz: 1e6 / periodUs, periodUs, exposureUs: Math.round(PATTERN_HALF_SPAN_RAD * periodUs / Math.PI) };
+  return { ...sweep, hz: 1e6 / periodUs, periodUs, exposureUs: patternExposureUs(sweep.dots, ledHz, dutyPct) };
 }
 
 
@@ -704,7 +717,9 @@ export type PatternInput = {
   clockHz?: number | null;
   /** Static ends: their spots and held volts along x. */
   low: { spot: Spot; volts: number }; high: { spot: Spot; volts: number };
-  smear: { spots: Spot[]; riseUs: number; fallUs: number; mirror: PathSample[] };
+  smear: { spots: Spot[]; riseUs: number; fallUs: number; mirror: PathSample[];
+    /** When the sweep rose through its centre; the window's middle when absent. */
+    crossingUs?: number };
   size: { width: number; height: number };
   /** The image swing from a whole-period exposure of the sweep: its centre,
    *  amplitude along the probe direction and rate. Dots are then timed on it,
@@ -765,7 +780,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
     ? 2 * swing.amplitudePx * Math.sin(Math.PI * swing.hz * windowUs / 1e6) / windowUs * periodUs
     : pxPerV * meanRate * periodUs;
   const staticBlur = (along(low.spot, e) + along(high.spot, e)) / 2;
-  const middleUs = (smear.riseUs + smear.fallUs) / 2;
+  const middleUs = smear.crossingUs ?? (smear.riseUs + smear.fallUs) / 2;
   // On the measured swing a dot's phase follows from its place alone; the
   // time origin is arbitrary, the period exact.
   const onSwing = (spot: Pt) => {
@@ -799,7 +814,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   const early = verdictOf();
   // A pulse the shutter may cut leaves a shortened dot off its true centre;
   // dots and ticks both count only pulses clear of the window edges.
-  const guardUs = periodUs * (dutyPct / 200 + EDGE_GUARD);
+  const guardUs = periodUs * edgeGuardPeriods(dutyPct);
   const opens = smear.riseUs + guardUs, closes = smear.fallUs - guardUs;
   const timed = dots.filter(d => d.t !== null && d.t >= opens && d.t <= closes) as (typeof dots[number] & { t: number })[];
   if (early || timed.length < 2) {

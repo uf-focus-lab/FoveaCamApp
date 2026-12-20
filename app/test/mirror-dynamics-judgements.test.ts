@@ -4,7 +4,7 @@ import { streakThumbs, threadLoadSampler } from "@modules/calibrate-dynamics/ses
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
   aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, combineFlights, pairedSpread, pairedText, spreadPct, spreadSdPct, spreadWorse, VERIFY_FLIGHT_SD_PP, verifyRegressions, verifyRing,
-  zoomAround, zoomed, type AimView, type PatternInput,
+  patternExposureUs, zoomAround, zoomed, type AimView, type PatternInput,
 } from "@modules/calibrate-dynamics/procedure";
 
 const size = { width: 200, height: 100, scale: 1 };
@@ -48,6 +48,26 @@ describe("Pattern", () => {
   });
   const pulses = (periodUs: number, lengthPx = 0) =>
     Array.from({ length: 8 }, (_, k) => 500 + k * periodUs).filter(t => t < 8000).map(t => dot(t, lengthPx));
+
+  it("counts the requested dots whatever the pulses' phase in a smear exposure sized for them", () => {
+    // Run 19 exposed 4.93 LED periods and read 4 or 5 dots by the pulses' phase.
+    const exposureUs = patternExposureUs(5, 1000, 1);
+    const along = (t: number) => -travel / 2 + travel * t / exposureUs;
+    const path = Array.from({ length: 41 }, (_, i) => ({ tUs: i * exposureUs / 40, x: along(i * exposureUs / 40), y: 0 }));
+    const place = (t: number): Spot => ({ x: x0 + pxPerV * (along(t) + travel / 2), y: 50, peak: 900, sxx: 1.5, syy: 1.5, sxy: 0 });
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const counts = new Set<number>();
+    for (let trial = 0; trial < 200; trial++) {
+      const phase = random() * 1000;
+      const spots = Array.from({ length: 7 }, (_, k) => phase - 1000 + k * 1000).filter(t => t >= 0 && t <= exposureUs).map(place);
+      const view = judgePattern({ hz: 1000, dutyPct: 1, sweepGain: 1, size, clockHz: 1000,
+        low: { spot: place(0), volts: -travel / 2 }, high: { spot: place(exposureUs), volts: travel / 2 },
+        smear: { spots, riseUs: 0, fallUs: exposureUs, mirror: path } });
+      counts.add(view.expected);
+    }
+    expect([...counts]).toEqual([5]);
+  });
 
   it("matches every dot under its tick and never passes without a dot pitch", () => {
     const view = judgePattern({ ...input(pulses(1000)), clockHz: 1000 });

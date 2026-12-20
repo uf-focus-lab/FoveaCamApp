@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { aimMirrors } from "@modules/calibrate-dynamics/aim";
 import { analyzeFrame } from "@modules/calibrate-dynamics/live-camera";
 import { BASELINE_SETTLE_US } from "@modules/calibrate-dynamics/plant";
-import { aimTolerancePx, apexPulses, dutyWindow, fitProbe, lockSweepToPulses, mergeBloom, SWING_PERIODS, gainStep, judgeSight, patternProbeVisits, persistentSpots, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS,
+import { aimTolerancePx, apexPulses, dutyWindow, fitProbe, lockSweepToPulses, mergeBloom, SWING_PERIODS, gainStep, judgeSight, patternProbeVisits, persistentSpots, patternSweep, PATTERN_MIN_DOTS, PATTERN_PITCH_DOTS, PATTERN_TARGET_DOTS,
   PATTERN_HALF_SPAN_RAD, smearCentre, smearRoom } from "@modules/calibrate-dynamics/procedure";
 import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
 import { NEUTRAL, type LiveEye, type LiveSettings } from "@modules/calibrate-dynamics/study";
@@ -121,7 +121,7 @@ describe("Aim search limit", () => {
 });
 
 describe("Pattern sweep", () => {
-  const base = { pwmHz: 1000, pxPerV: 28, dotPx: 12.5, roomV: 6, slewVPerMs: 50, filterGain: () => 1 };
+  const base = { pwmHz: 1000, pxPerV: 28, dotPx: 12.5, dutyPct: 1, roomV: 6, slewVPerMs: 50, filterGain: () => 1 };
 
   it("parts the dots by the static dot length whatever the drive", () => {
     const sweep = patternSweep(base);
@@ -130,6 +130,11 @@ describe("Pattern sweep", () => {
     expect(pitchEdge / base.dotPx).toBeGreaterThanOrEqual(PATTERN_PITCH_DOTS - 0.1);
     expect(sweep.dots).toBeGreaterThanOrEqual(PATTERN_MIN_DOTS);
     expect(sweep.amplitudeV).toBeLessThanOrEqual(base.roomV);
+    expect(sweep.dots).toBe(PATTERN_TARGET_DOTS);
+    // The exposure starts before −φ only by its edge guards: the pitch at its start keeps nine tenths of the design.
+    const exposed = 2 * Math.PI * lockSweepToPulses(sweep, base.pwmHz, base.dutyPct).exposureUs / (1e6 / sweep.hz);
+    const start = exposed - PATTERN_HALF_SPAN_RAD;
+    expect(pitchEdge * Math.cos(start) / Math.cos(PATTERN_HALF_SPAN_RAD) / base.dotPx).toBeGreaterThanOrEqual(0.9 * PATTERN_PITCH_DOTS);
   });
 
   it("names the travel or the speed when no sweep parts the dots", () => {
@@ -215,7 +220,7 @@ describe("LED brightness window", () => {
 
 describe("Sweep locked to the pulses", () => {
   it("fits a whole number of LED periods in one sweep period, so any whole-period swing samples equal phases", () => {
-    const locked = lockSweepToPulses({ hz: 54.75, amplitudeV: 0.3, periodUs: 18265, exposureUs: 5000, dots: 5 }, 1003.2);
+    const locked = lockSweepToPulses({ hz: 54.75, amplitudeV: 0.3, periodUs: 18265, exposureUs: 5000, dots: 5 }, 1003.2, 1);
     const pulses = locked.periodUs * 1003.2 / 1e6;
     expect(Math.abs(pulses - Math.round(pulses))).toBeLessThan(0.01);
     expect(SWING_PERIODS).toBeGreaterThan(1);
