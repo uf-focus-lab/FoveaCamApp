@@ -221,6 +221,10 @@ export const PATTERN_DUTY_TOLERANCE_PP = 10;
 const TICK_MATCH = 0.25;
 /** Fraction of a period kept clear of each shutter edge. */
 const EDGE_GUARD = 0.1;
+/** A spot farther across the sweep line than this many static dot widths, or
+ *  this many px, is stray light, never a pulse of the swept dot. */
+const OFF_LINE_WIDTHS = 4;
+const OFF_LINE_MIN_PX = 4;
 /** A region longer than this many pitches is a continuous line. */
 const CONTINUOUS_PITCHES = 3;
 /** A smear spanning less than this fraction of its intended travel did not move. */
@@ -705,6 +709,10 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   const travelV = high.volts - low.volts;
   if (!(lengthPx > 4 && travelV > 0) || smear.mirror.length < 2) return empty("missing");
   const e = { x: span.x / lengthPx, y: span.y / lengthPx };
+  const across = { x: -e.y, y: e.x };
+  const staticWidth = Math.sqrt((along(low.spot, across) + along(high.spot, across)) / 2);
+  const offLinePx = Math.max(OFF_LINE_MIN_PX, OFF_LINE_WIDTHS * staticWidth);
+  const spots = smear.spots.filter(spot => Math.abs(dot(sub(spot, low.spot), across)) <= offLinePx);
   const pxPerV = lengthPx / travelV;
   const position = (u: number): Pt => ({ x: low.spot.x + e.x * pxPerV * (u - low.volts), y: low.spot.y + e.y * pxPerV * (u - low.volts) });
   const periodUs = 1e6 / hz;
@@ -727,7 +735,7 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
     const w = 2 * Math.PI * swing!.hz / 1e6;
     return { t: middleUs + Math.asin(s) / w, rate: swing!.amplitudePx * w * Math.sqrt(1 - s * s) / pxPerV };
   };
-  const dots = smear.spots.map(spot => {
+  const dots = spots.map(spot => {
     const timed = swing ? onSwing(spot) : null;
     const u = low.volts + dot(sub(spot, low.spot), e) / pxPerV;
     const t = swing ? timed?.t ?? null : timeAt(smear.mirror, u);
@@ -737,15 +745,15 @@ export function judgePattern({ hz, dutyPct, sweepGain, clockHz = null, low, high
   }).sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
   const window = smear.mirror.filter(m => m.tUs >= smear.riseUs && m.tUs <= smear.fallUs).map(m => m.x);
   const travelPx = window.length > 1 ? pxPerV * (Math.max(...window) - Math.min(...window)) : 0;
-  const reach = smear.spots.flatMap(spot => {
+  const reach = spots.flatMap(spot => {
     const c = dot(sub(spot, low.spot), e), half = Math.sqrt(Math.max(0, 3 * (along(spot, e) - staticBlur)));
     return [c - half, c + half];
   });
   const spanPx = reach.length ? Math.max(...reach) - Math.min(...reach) : 0;
   const verdictOf = (): PatternVerdict | null => {
     if (travelPx > 4 * Math.sqrt(Math.max(staticBlur, 1)) && spanPx < STILL_FRACTION * travelPx) return "still";
-    if (smear.spots.some(s => s.rejection === "edge")) return "clipped";
-    if (smear.spots.some(s => s.rejection === "saturated")) return "saturated";
+    if (spots.some(s => s.rejection === "edge")) return "clipped";
+    if (spots.some(s => s.rejection === "saturated")) return "saturated";
     if (dots.some(d => d.lengthPx > CONTINUOUS_PITCHES * pitchPx) && dots.length < 3) return "continuous";
     return null;
   };
@@ -933,6 +941,13 @@ export function cellReason(counts: { flashes: number; rings: number; edge: numbe
  *  The ring metric repeats to about 1 %; the uncompensated baseline filter
  *  alone shrinks an 80 Hz ring by about a third. */
 export const VERIFY_SPREAD_PCT = 5;
+/** Spread with the new records wider than with the stored ones by more than
+ *  this, percentage points: Save warns. */
+export const VERIFY_WORSE_PP = 0.5;
+/** Eyes whose rings spread wider with the new records than with the stored ones. */
+export const verifyRegressions = (picture: VerifyPicture | null) => Object.entries(picture?.eyes ?? {}).flatMap(([eye, v]) =>
+  picture?.before === "stored" && v && v.spreadPct !== null && v.beforeSpreadPct !== null && v.spreadPct > v.beforeSpreadPct + VERIFY_WORSE_PP
+    ? [`${eye} ${v.spreadPct.toFixed(1)}% against ${v.beforeSpreadPct.toFixed(1)}% stored`] : []);
 export const VERIFY_RINGS = 2;
 /** Low, middle and high rates; the high rate falls back while the planner
  *  refuses it. */

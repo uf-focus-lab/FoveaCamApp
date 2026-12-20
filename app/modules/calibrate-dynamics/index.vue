@@ -22,8 +22,8 @@ import ResonanceLadder from "./ResonanceLadder.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics } from "./contract";
-import type { AxisChoices } from "./records";
-import type { StepId } from "./procedure";
+import type { AxisChoice } from "./records";
+import { verifyRegressions, type StepId } from "./procedure";
 import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
   type LiveSettings } from "./study";
 
@@ -184,13 +184,18 @@ const verdicts = computed(() => Object.fromEntries(Object.entries(STEP_VERDICT).
 
 const saving = ref(false);
 const saveError = ref("");
-async function save(provisional: boolean, choices?: AxisChoices) {
+async function choose(eye: LiveEye, axis: "x" | "y", choice: AxisChoice) {
+  saveError.value = "";
+  try { await session.call("choose", { eye, axis, choice }); }
+  catch (error) { saveError.value = error instanceof Error ? error.message : String(error); }
+}
+async function save(provisional: boolean) {
   const result = telemetry.result;
   if (!result) return;
   saving.value = true;
   saveError.value = "";
   try {
-    await session.call("save", { eyes: [...measurementEyes(result.settings.eye)], provisional, choices });
+    await session.call("save", { eyes: [...measurementEyes(result.settings.eye)], provisional });
   } catch (error) {
     saveError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -313,12 +318,12 @@ function exportDraft() {
           <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
             :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
         </div>
-        <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" />
+        <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" :stored="telemetry.stored" :flown="telemetry.flown" />
       </div>
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
           :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
-          :sim="sim" @save="save" />
+          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" />
         <UiButton icon="file-export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
           @click="exportDraft">Export</UiButton>
       </footer>

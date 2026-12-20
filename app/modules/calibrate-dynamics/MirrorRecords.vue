@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, reactive, ref, useTemplateRef, watch } from "vue";
+import { computed, ref, useTemplateRef } from "vue";
 import type { Bounded, MirrorRecord } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
@@ -26,27 +26,30 @@ const props = defineProps<{
   fitted: boolean;
   /** The records came from the simulated rig. */
   sim: boolean;
+  /** The operator's Keep or Replace per conflicting axis, held by the session. */
+  choices: AxisChoices;
+  /** A step is running: answers wait. */
+  busy: boolean;
+  /** Eyes Verify found wider with the new records than with the stored ones. */
+  regressions: string[];
 }>();
-const emit = defineEmits<{ save: [provisional: boolean, choices: AxisChoices] }>();
+const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice] }>();
 const expanded = ref(false);
 
-/** The operator's Keep or Replace for each conflicting axis of this result. */
-const choices = reactive<AxisChoices>({});
-// A new fit asks again; Verify of the same fit keeps the answers.
-watch(() => props.result?.measured, () => { delete choices.L; delete choices.R; });
-const choose = (eye: LiveEye, axis: "x" | "y", choice: AxisChoice) => { choices[eye] = { ...choices[eye], [axis]: choice }; };
+const choices = computed(() => props.choices);
+const choose = (eye: LiveEye, axis: "x" | "y", choice: AxisChoice) => emit("choose", eye, axis, choice);
 const asRecord = (r: Record2) => r as unknown as MirrorRecord;
 /** What a save writes for an eye under the current choices; null when nothing changes. */
 function written(eye: LiveEye): Record2 | null {
   const records = props.result?.records[eye];
   if (!records?.measured) return null;
   if (!records.axes) return records.refined;
-  const record = recordToWrite(records.stored && asRecord(records.stored), asRecord(records.measured), records.axes, choices[eye]);
+  const record = recordToWrite(records.stored && asRecord(records.stored), asRecord(records.measured), records.axes, choices.value[eye]);
   return record && (record as unknown as Record2);
 }
 const unresolved = computed(() => LIVE_EYES.flatMap(eye => {
   const axes = props.result?.records[eye]?.axes;
-  return axes && props.result?.records[eye]?.measured ? unresolvedAxes(axes, choices[eye]).map(axis => eye + " " + axis.toUpperCase()) : [];
+  return axes && props.result?.records[eye]?.measured ? unresolvedAxes(axes, choices.value[eye]).map(axis => eye + " " + axis.toUpperCase()) : [];
 }));
 const VERDICT: Record<AxisVerdict, { state: Status; title: string }> = {
   none: { state: "idle", title: "Nothing stored · the fit is written" },
@@ -84,7 +87,7 @@ function cell(record: Record2 | null, axis: "x" | "y", f: Field, was: Record2 | 
   const i = interval(record[axis][f.key] as Bounded, scale);
   const old = was ? interval(was[axis][f.key] as Bounded, scale) : null;
   const changed = !!old && (old.value.toFixed(f.digits) !== i.value.toFixed(f.digits) || range(old, f.digits) !== range(i, f.digits));
-  return { text: i.value.toFixed(f.digits), changed, warn: !!gap && !kept, kept: !!gap && !!kept,
+  return { text: gap && !kept && f.key === "delayUs" ? "—" : i.value.toFixed(f.digits), changed, warn: !!gap && !kept, kept: !!gap && !!kept,
     title: f.label + " " + range(i, f.digits) + " " + f.unit + (old && changed ? ` · was ${old.value.toFixed(f.digits)} (${range(old, f.digits)})` : "")
       + (gap ? (kept ? ` · ${kept}: the fit's ${PARAM_NAME[f.key as Param]} ${gap}` : ` · not a measurement: ${gap}`) : "") };
 }
@@ -101,7 +104,7 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
   return [{ eye, provisional: !!records?.provisional, axes: LIVE_AXES.map(axis => {
     const comparison = records?.measured ? records.axes?.[axis] ?? null : null;
     const unchanged = !!savedAs && sameAxis(savedAs, controller, axis);
-    const choice = choices[eye]?.[axis] ?? null;
+    const choice = choices.value[eye]?.[axis] ?? null;
     let fate: { state: Status | null; mark: string; title: string; conflict: boolean; loose: string | null };
     if (savedHere.value) {
       fate = unchanged ? { state: null, mark: "=", title: "Unchanged on the controller", conflict: false, loose: null }
@@ -153,13 +156,14 @@ const savedTime = computed(() => props.saved ? new Date(props.saved.at).toLocale
 const savedTitle = computed(() => props.saved ? (props.saved.provisional ? "Saved provisional, without Verify, " : "Saved ")
   + new Date(props.saved.at).toLocaleTimeString() + (props.saved.readBack ? " · read back from the controller" : "") : "");
 const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED()
-  : canSave.value ? "Write the verified records to the controller" : "Unlocks when Verify passes");
+  : canSave.value ? (props.regressions.length ? "Verify spread wider than with the stored records: " + props.regressions.join(" · ")
+    + " · writes anyway" : "Write the verified records to the controller") : "Unlocks when Verify passes");
 const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save records"
   : !props.fitted ? "Available once Fit passes" : !resolved.value ? UNRESOLVED()
   : !changes.value ? "Nothing to write" : props.saving ? "Saving" : "");
 const replaceAction = (eye: LiveEye, axis: "x" | "y", loose: string | null) =>
   `Replace stored ${eye} ${axis.toUpperCase()} with the fit` + (loose ? ` (f₀ ${loose})` : "") + "?";
-const save = (provisional: boolean) => emit("save", provisional, JSON.parse(JSON.stringify(choices)) as AxisChoices);
+const save = (provisional: boolean) => emit("save", provisional);
 const pending = usePendingWrites();
 const provisionalOpen = ref(false);
 const provisionalTrigger = useTemplateRef<HTMLButtonElement>("provisionalTrigger");
@@ -187,7 +191,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
                 <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-                <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+                <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
                   @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
                   :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
               </span>
@@ -214,7 +218,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
           <td class="fate">
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
             <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-            <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+            <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
               @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
               :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
           </td>
@@ -225,8 +229,9 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
       <UiButton variant="quiet" :icon="expanded ? 'chevron-up' : 'chevron-down'" :title="expanded ? 'Show resonance only' : 'Show every field'"
         @click="expanded = !expanded" />
       <span class="slot" :class="{ hidden: !hasRecords && !saved }">
-        <UiButton v-if="slot === 'save'" class="save" :variant="canSave ? 'primary' : 'default'" icon="file-export" :pending="saving"
-          :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records</UiButton>
+        <UiButton v-if="slot === 'save'" class="save" :class="{ worse: canSave && regressions.length }"
+          :variant="canSave && !regressions.length ? 'primary' : 'default'" :icon="canSave && regressions.length ? 'warning' : 'file-export'"
+          :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records</UiButton>
         <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write · Verify passed: the stored records stand">
           <StateGlyph state="ok" :size="12" />Records stand</span>
         <span v-else-if="slot === 'unconfirmed'" class="chip neutral" :title="unconfirmedTitle">
@@ -270,6 +275,7 @@ td.fate > * + * { margin-left: 4px; }
 .save-row { display: inline-flex; align-items: center; gap: 6px; }
 .slot { display: inline-flex; min-width: 11.5em; }
 .save { min-width: 11.5em; }
+.save.worse { color: var(--warn); border-color: var(--warn); }
 .chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 11.5em; height: var(--ui-control-height, 28px);
   border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }

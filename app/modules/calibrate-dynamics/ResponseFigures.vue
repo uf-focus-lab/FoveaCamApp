@@ -82,9 +82,11 @@ function boundsOf(fit: ChannelFit): Bounds {
     (b.min ?? b.value) <= lo * EDGE || (b.max ?? b.value) >= hi / EDGE;
   if (edge(fit.resonanceHz, RESONANCE_SEARCH_HZ)) out.resonanceHz = `at the search edge (${RESONANCE_SEARCH_HZ.join("–")} Hz)`;
   if (edge(fit.q, Q_SEARCH)) out.q = `at the search edge (${Q_SEARCH.join("–")})`;
-  if (fit.delayUs.value <= DELAY_BOUND_US) out.delayUs = "at its zero bound";
+  if (fit.delayUs.value <= DELAY_BOUND_US) out.delayUs = `not measured: the fit sits at its zero bound (${fit.delayUs.value.toFixed(1)} µs)`;
   return out;
 }
+/** A delay on its zero bound is no measurement: it shows as one. */
+const unmeasured = (s: { bounds: Bounds }, key: keyof Bounds) => key === "delayUs" && !!s.bounds.delayUs;
 const cellTitle = (s: { fit?: ChannelFit; failed: boolean; bounds: Bounds }, key: keyof Bounds, digits: number) =>
   s.fit && [interval(s.fit[key], digits), s.bounds[key], s.failed ? "Fit failed: not a measurement" : ""].filter(Boolean).join(" · ");
 const attentionTitle = (state: "fault" | "warning" | null) => [props.result?.status === "rejected"
@@ -114,8 +116,8 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
         <tr v-for="s in series" :key="s.name" :class="s.attention">
           <th :style="{ color: s.color }">{{ s.name }}</th>
           <td v-for="[key, digits] in ([['resonanceHz', 0], ['q', 1], ['delayUs', 0]] as const)" :key="key"
-            :class="{ edge: s.bounds[key], failed: s.failed }" :title="cellTitle(s, key, digits)">{{ s.fit ? bound(s.fit[key], digits) : '—' }}<sup
-            :class="{ hidden: !s.bounds[key] }">{{ key === 'delayUs' ? '⊥' : '⇥' }}</sup></td>
+            :class="{ edge: s.bounds[key], failed: s.failed }" :title="cellTitle(s, key, digits)">{{ s.fit && !unmeasured(s, key) ? bound(s.fit[key], digits) : '—' }}<sup
+            :class="{ hidden: !s.bounds[key] || unmeasured(s, key) }">⇥</sup></td>
           <td><StateGlyph :class="{ hidden: !s.attention }"
             :state="s.attention ?? 'warning'" :title="attentionTitle(s.attention)" :size="12" /></td>
         </tr>

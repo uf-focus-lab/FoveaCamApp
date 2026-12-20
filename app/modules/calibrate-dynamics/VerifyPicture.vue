@@ -5,9 +5,36 @@ import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyVerdict, type VerifyView } from "./procedure";
 import { EYE_COLOR, EYE_NAME, rateColor, stepFrame, type DynamicsSession } from "./step-frame";
-import type { LiveEye } from "./study";
+import type { Bounded } from "core/Motion";
+import type { Record2 } from "./contract";
+import { LIVE_AXES, type LiveEye } from "./study";
 
-const props = defineProps<{ session: DynamicsSession; picture: VerifyPicture | null; eyes: readonly LiveEye[] }>();
+const props = defineProps<{ session: DynamicsSession; picture: VerifyPicture | null; eyes: readonly LiveEye[];
+  /** The controller's records when the run started, and the records Verify flew. */
+  stored: Partial<Record<LiveEye, Record2>> | null; flown: Partial<Record<LiveEye, Record2>> | null }>();
+
+const PARAMS = [
+  { key: "resonanceHz", label: "f₀", digits: 1, scale: 1, unit: "Hz" },
+  { key: "q", label: "Q", digits: 1, scale: 1, unit: "" },
+  { key: "delayUs", label: "τ", digits: 0, scale: 1, unit: "µs" },
+  { key: "gainRadPerVolt", label: "g", digits: 3, scale: 1000, unit: "mrad/V" },
+] as const;
+const valueOf = (b: Bounded) => typeof b === "number" ? b : b.value;
+/** Per axis, each parameter the flown record changes against the stored one: stored → flown. */
+function changes(eye: LiveEye) {
+  const flown = props.flown?.[eye], stored = props.stored?.[eye];
+  if (!flown) return [];
+  return LIVE_AXES.map(axis => {
+    const params = PARAMS.flatMap(p => {
+      const now = valueOf(flown[axis][p.key] as Bounded) * p.scale;
+      const was = stored ? valueOf(stored[axis][p.key] as Bounded) * p.scale : null;
+      return was !== null && was.toFixed(p.digits) === now.toFixed(p.digits) ? []
+        : [{ label: p.label, was: was === null ? "—" : was.toFixed(p.digits), now: now.toFixed(p.digits),
+          title: `${p.label} · stored ${was === null ? "none" : was.toFixed(p.digits)} → flown ${now.toFixed(p.digits)} ${p.unit}` }];
+    });
+    return { axis, params };
+  });
+}
 
 const verdicts: Record<VerifyVerdict, string> = { ok: "", spread: "Rings differ", missing: "Ring missing", refused: "Drive refused" };
 const rates = computed(() => props.picture?.frequencies ?? []);
@@ -42,7 +69,7 @@ const panels = computed(() => props.eyes.map(eye => {
   const mean = (f: (r: VerifyRing) => number) => rings.reduce((s, r) => s + f(r), 0) / rings.length;
   const placeholder = missing.length ? { x: mean(r => r.x), y: mean(r => r.y), r: mean(r => r.radiusPx) } : null;
   const state = !view ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
-  return { eye, view, missing, placeholder, state, meter: meter(raw), mat: stepFrame(props.session, "verify" + eye) };
+  return { eye, view, missing, placeholder, state, meter: meter(raw), mat: stepFrame(props.session, "verify" + eye), changes: changes(eye) };
 }));
 const regressed = (view: VerifyView | null) => !!view && view.spreadPct !== null && view.beforeSpreadPct !== null &&
   view.spreadPct > view.beforeSpreadPct;
@@ -77,6 +104,13 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
             :class="{ hidden: !regressed(p.view) }" title="Wider than before">↑</span></small>
         </span>
       </figcaption>
+      <dl class="changes" :title="props.picture?.before === 'stored' ? 'Flown against the controller’s records: stored → flown' : 'Flown records'">
+        <div v-for="c in p.changes" :key="c.axis" :class="{ same: !c.params.length }">
+          <dt>{{ c.axis.toUpperCase() }}</dt>
+          <dd v-if="!c.params.length" title="Flown as stored">=</dd>
+          <dd v-for="v in c.params" :key="v.label" :title="v.title">{{ v.label }} <s>{{ v.was }}</s>→<b>{{ v.now }}</b></dd>
+        </div>
+      </dl>
       <FrameView class="frame" :mat="p.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
         <g v-if="p.view" class="overlay">
           <ellipse v-for="r in p.view.before" :key="'b' + r.hz" class="before" :cx="r.x" :cy="r.y" :rx="r.a" :ry="r.b"
@@ -101,7 +135,15 @@ figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px
 .hidden { visibility: hidden; }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
+figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 6px; }
+/* Two lines always: one per axis, filled or not. */
+.changes { margin: 0; display: grid; grid-auto-rows: 1.3em; min-height: 2.6em; font-variant-numeric: tabular-nums; color: var(--text-strong); }
+.changes > div { display: flex; gap: 10px; white-space: nowrap; overflow: hidden; }
+.changes dt { color: var(--text-muted); inline-size: 1.5ch; }
+.changes dd { margin: 0; }
+.changes .same dd { color: var(--text-muted); }
+.changes s { color: var(--text-muted); text-decoration: none; }
+.changes b { font-weight: 600; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rates { display: flex; gap: 6px; min-width: 0; overflow: hidden; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }

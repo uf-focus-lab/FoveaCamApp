@@ -18,7 +18,7 @@ import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, 
 import { FrameEvidence } from "./frame-evidence";
 import { cleanSpot, type FrameAnalyzer, type FrameOps, type FrameResult, type ViewSize } from "./frame-work";
 import { createFrameWorkers } from "./frame-workers";
-import { compareRecords, recordToVerify, recordToWrite, unresolvedAxes } from "./records";
+import { compareRecords, recordToVerify, recordToWrite, unresolvedAxes, type AxisChoices } from "./records";
 import { openHardwareRig } from "./hardware-rig";
 import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, NOMINAL_MIRROR, provisional, response,
   type PlantAxis } from "./plant";
@@ -198,9 +198,20 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
     let step: StepId | null = null;
     let busy = false;
     let result: DynamicsResult | null = null;
+    let choices: AxisChoices = {};
+    /** The records the last Verify flew, and whether they passed. */
+    let flown: { records: Partial<Record<LiveEye, Record2>>; passed: boolean } | null = null;
     const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
       "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
-      "resonanceThumbs", "cut"]);
+      "resonanceThumbs", "cut", "choices", "flown"]);
+
+    /** Whether the current choices fly exactly the records Verify flew. */
+    const flownStands = () => !!flown && !!result && Object.entries(flown.records).every(([eye, record]) => {
+      const r = result!.records[eye as LiveEye];
+      if (!r?.measured || !r.axes) return false;
+      const now = recordToVerify(r.stored as MirrorRecord | null, r.measured as unknown as MirrorRecord, r.axes, choices[eye as LiveEye]);
+      return JSON.stringify(now) === JSON.stringify(record);
+    });
 
     const mark = (id: StepId, state: typeof steps[StepId]) => {
       steps = { ...steps, [id]: state };
@@ -210,7 +221,9 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       step = id;
       busy = true;
       steps = { ...steps, [id]: "active" };
-      s.telemetry({ command: null });
+      flown = null;
+      s.telemetry({ command: null, flown: null });
+      if (id === "fit") s.telemetry({ choices: choices = {} });
       for (const later of STEPS.slice(STEPS.indexOf(id) + 1)) steps[later] = "locked";
       s.telemetry({ step, busy, steps, message: "" });
     };
@@ -244,7 +257,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
           Record<View, FrameEvidence>;
         work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
-        const procedure = new Procedure(opened, settings, eyes, images, work, signal, s);
+        const procedure = new Procedure(opened, settings, eyes, images, work, signal, s, () => choices);
         let lastCommand = 0;
         opened.watchCommand(peakV => {
           if (performance.now() - lastCommand < COMMAND_PUBLISH_MS) return;
@@ -276,9 +289,12 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           }
           result = procedure.result;
           busy = false;
+          if (current === "verify" && procedure.flown) {
+            flown = { records: procedure.flown, passed };
+            s.telemetry({ flown: procedure.flown });
+          }
           mark(current, passed ? "passed" : "failed");
           s.telemetry({ busy });
-          if (current === "verify" && passed) break;
           const intent = await nextIntent(task);
           only = intent.kind === "rerun" ? { eye: intent.eye, block: intent.block } : undefined;
           current = intent.kind === "advance" ? STEPS[STEPS.indexOf(current) + 1] : intent.kind === "rerun" ? "scan" : current;
@@ -348,6 +364,8 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           steps = lockedSteps();
           step = "aim";
           result = null;
+          choices = {};
+          flown = null;
           steps.aim = "active";
           s.telemetry({ preparedAt: Date.now(), phase: "preparing", settings: { ...settings }, steps, step, busy: true,
             blocks: studyBlocks(settings) });
@@ -372,13 +390,31 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           if (step !== "scan" && step !== "fit") throw new Error("Scan cells rerun during Scan or Fit");
           push({ kind: "rerun", eye, block });
         },
+        choose({ eye, axis, choice }) {
+          if (busy) throw new Error("Wait for the step to finish");
+          if (result?.records[eye]?.axes?.[axis].verdict !== "conflicts") throw new Error(`${eye} ${axis.toUpperCase()} does not conflict`);
+          choices = { ...choices, [eye]: { ...choices[eye], [axis]: choice } };
+          s.telemetry({ choices });
+          if (!flown?.passed) return;
+          const stands = flownStands();
+          if (steps.verify === "passed" && !stands) {
+            mark("verify", "active");
+            s.telemetry({ message: run ? "Choices changed after Verify · Retry flies them" : "Choices changed after Verify · not verified" });
+          } else if (steps.verify === "active" && stands) {
+            mark("verify", "passed");
+            s.telemetry({ message: "" });
+          }
+        },
         stop,
-        async save({ eyes, provisional: anyway, choices }) {
+        async save({ eyes, provisional: anyway }) {
           const current = result;
           if (!current) throw new Error("No measurement to save");
           if (current.settings.source === "sim") throw new Error("A simulated run is not saved");
-          const verified = steps.verify === "passed";
+          const verified = steps.verify === "passed" && flownStands();
           if (!verified && !(anyway && steps.fit === "passed")) throw new Error("Verify the records before saving");
+          if (verified) for (const eye of eyes) {
+            if (current.records[eye]?.measured && !flown?.records[eye]) throw new Error(`Verify did not fly ${eye}`);
+          }
           const picked = eyes.flatMap(eye => {
             const records = current.records[eye];
             if (!records?.measured || !records.axes) return [];
@@ -389,6 +425,8 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
             return record ? [{ kind: "mirror" as const, role: eye, camera: current.rig.cameraSerials[eye], record }] : [];
           });
           if (!picked.length) throw new Error("Nothing to write: the stored records stand");
+          // The procedure is done: release the rig so the write is not deferred behind live drivers.
+          await stop();
           const before = Object.fromEntries(picked.flatMap(p => {
             const stored = current.records[p.role]?.stored;
             return stored ? [[p.role, stored]] : [];
@@ -440,10 +478,13 @@ class Procedure {
   private ladder: LadderAxis[] = [];
   /** The tone each published streak thumbnail shows, per eye and axis. */
   private ladderThumbs: Record<string, (number | null)[]> = {};
+  /** The records the last Verify flew per measured eye. */
+  flown: Partial<Record<LiveEye, Record2>> | null = null;
 
   constructor(private readonly rig: Rig, private readonly settings: LiveSettings, private readonly eyes: readonly LiveEye[],
               private readonly images: Record<View, ViewImages>, private readonly work: FrameAnalyzer,
-              private readonly signal: AbortSignal, private readonly s: Telemetry) {
+              private readonly signal: AbortSignal, private readonly s: Telemetry,
+              private readonly choices: () => AxisChoices = () => ({})) {
     this.hz = settings.hz;
     this.blocks = studyBlocks(settings);
     if (this.blocks.length > BLOCK_FRAMES) throw new Error("Study has more blocks than thumbnails");
@@ -1554,11 +1595,13 @@ class Procedure {
     if (!records) throw new Error("Fit the records first");
     // Verify flies what Save could leave on the controller: measured axes Save
     // could write, stored ones elsewhere.
+    const choices = this.choices();
     const candidate = (eye: LiveEye) => {
       const r = records[eye];
       if (!r?.measured) return null;
-      return ((r.axes && recordToVerify(r.stored as MirrorRecord | null, r.measured as MirrorRecord, r.axes)) ?? r.measured) as MirrorRecord;
+      return (r.axes ? recordToVerify(r.stored as MirrorRecord | null, r.measured as MirrorRecord, r.axes, choices[eye]) : r.measured) as MirrorRecord;
     };
+    this.flown = Object.fromEntries(eyes.flatMap(eye => { const c = candidate(eye); return c ? [[eye, plain(c)]] : []; }));
     const pick = (eye: LiveEye, other: LiveEye) => candidate(eye) ?? rig.stored[eye] ?? candidate(other);
     const pair = [pick("L", "R"), pick("R", "L")] as [MirrorRecord, MirrorRecord];
     const before = rig.stored.L && rig.stored.R ? [rig.stored.L, rig.stored.R] as [MirrorRecord, MirrorRecord] : null;

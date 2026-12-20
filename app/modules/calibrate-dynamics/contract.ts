@@ -5,7 +5,7 @@ import {
   lockedSteps, type AimPicture, type AxesPicture, type PatternPicture, type ScanCell, type StepId, type StepState,
   type VerifyPicture,
 } from "./procedure";
-import type { AxisChoices, RecordComparison } from "./records";
+import type { AxisChoice, AxisChoices, RecordComparison } from "./records";
 import type { LadderAxis } from "./resonance";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
@@ -37,7 +37,7 @@ export type EyeRecords = { stored: Record2 | null; measured: Record2 | null; ref
 /** Save the picked eyes; `choices` answers every conflicting axis. */
 export type RingLevel = { label: string; round: number; eye: LiveEye; gainDb: number; exposureUs: number; arcs: number;
   peak: number | null; fullPx: number; measured: number; clipped: boolean };
-export type SaveRequest = { eyes: LiveEye[]; provisional?: boolean; choices?: AxisChoices };
+export type SaveRequest = { eyes: LiveEye[]; provisional?: boolean };
 
 export type DynamicsResult = {
   schema: "fovea.mirror-dynamics/v3";
@@ -94,6 +94,10 @@ export const calibrateDynamics = defineContract({
     resonance: [] as LadderAxis[],
     /** The tone each streak thumbnail `res<eye><axis><slot>` shows: lowest, nearest the peak, highest. */
     resonanceThumbs: {} as Record<string, (number | null)[]>,
+    /** The operator's Keep or Replace per conflicting axis of this result. */
+    choices: {} as AxisChoices,
+    /** The records the last Verify flew per eye: Save writes exactly these. */
+    flown: null as Partial<Record<LiveEye, Record2>> | null,
     /** Why the controller cut the mirrors, while its output stays off until the operator re-arms it. */
     cut: null as ControllerDisarm | null,
   },
@@ -109,6 +113,8 @@ export const calibrateDynamics = defineContract({
     advance: cmd(),
     /** Runs the current step again. */
     retry: cmd(),
+    /** Answers Keep or Replace for a conflicting axis; a change after Verify sends Verify back to pending. */
+    choose: cmd<{ eye: LiveEye; axis: "x" | "y"; choice: AxisChoice }>(),
     /** Runs one scan cell again. */
     rerun: cmd<{ eye: LiveEye; block: number }>(),
     stop: cmd(),

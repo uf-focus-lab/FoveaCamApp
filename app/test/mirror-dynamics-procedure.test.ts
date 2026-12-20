@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { patternReadouts, patternReason } from "@modules/calibrate-dynamics/pattern-readouts";
 import { describe, expect, it, vi } from "vitest";
+import type { MirrorRecord } from "core/Motion";
 import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
 import { PATTERN_MIN_DOTS, type StepId } from "@modules/calibrate-dynamics/procedure";
 import type { LiveSettings, VoltagePair } from "@modules/calibrate-dynamics/study";
@@ -59,7 +60,7 @@ function harness(settings: Partial<LiveSettings> = {}, sim: SimOptions = {}, fra
       pattern: state.pattern && Object.values(state.pattern.eyes).map(v => [v?.verdict, v?.unresolved, v?.sweep, v?.matched, v?.expected]),
       axes: state.axes && Object.values(state.axes.eyes).map(v => v?.verdict),
       aim: state.aim && { search: state.aim.search, pose: state.aim.pose, L: state.aim.views.L?.rejection, C: state.aim.views.C?.rejection } })).toBe(state2), { timeout: 30_000, interval: 20 });
-  const command = <K extends "advance" | "retry" | "rerun" | "stop" | "save">(name: K, arg?: unknown) =>
+  const command = <K extends "advance" | "retry" | "rerun" | "stop" | "save" | "choose">(name: K, arg?: unknown) =>
     (def.commands[name] as (a: unknown, c: never) => unknown)(arg, {} as never);
   return { state, frames, def, until, command, rigs, dispose: async () => { for (const cb of cleanups.reverse()) await cb(); } };
 }
@@ -106,14 +107,53 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       expect(verify.after).toHaveLength(3);
       expect(verify.spreadPct!).toBeLessThan(5);
       expect(verify.beforeSpreadPct!).toBeGreaterThan(15);
-      await vi.waitFor(() => expect(h.state.phase).toBe("idle"));
+      expect(h.state.phase).toBe("running");
+      expect(h.state.flown?.L).toBeTruthy();
       await h.def.commands.save({ eyes: ["L"] }, {} as never);
+      expect(h.state.phase).toBe("idle");
       expect(h.state.saved?.provisional).toBe(false);
       expect(saved).toHaveLength(1);
     } finally {
       await h.dispose();
     }
   }, 60_000);
+
+  it("sends Verify back to pending on a changed Keep or Replace, and saves only the set Verify flew", async () => {
+    const stored = { x: { resonanceHz: { value: 400, min: 396, max: 404 }, q: { value: 20, min: 18, max: 22 },
+      gainRadPerVolt: { value: 0.002, min: 0.0019, max: 0.0021 }, delayUs: { value: 50, min: 40, max: 60 }, tiltLimitRad: 0.1 },
+    y: { resonanceHz: { value: 318, min: 300, max: 340 }, q: { value: 20, min: 18, max: 22 },
+      gainRadPerVolt: { value: 0.002, min: 0.0019, max: 0.0021 }, delayUs: { value: 50, min: 40, max: 60 }, tiltLimitRad: 0.1 },
+    filter: { model: "bessel5", measuredHz: 120, profileHz: [120, 0] }, voltageLimit: 170, slewVoltsPerMs: 100 } as unknown as MirrorRecord;
+    const h = harness({ study: "response" }, { stored: { L: stored } });
+    saved.length = 0;
+    try {
+      for (const step of ["aim", "pattern", "axes", "scan"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      await h.until("fit", "passed");
+      expect(h.state.result?.records.L?.axes?.x.verdict).toBe("conflicts");
+      h.command("choose", { eye: "L", axis: "x", choice: "replace" });
+      h.command("advance");
+      await h.until("verify", "passed");
+      const flownX = h.state.flown!.L!.x.resonanceHz;
+      expect(typeof flownX === "number" ? flownX : flownX.value).toBeLessThan(360);
+      h.command("choose", { eye: "L", axis: "x", choice: "keep" });
+      expect(h.state.steps.verify).toBe("active");
+      await expect(h.def.commands.save({ eyes: ["L"] }, {} as never)).rejects.toThrow(/Verify/);
+      h.command("choose", { eye: "L", axis: "x", choice: "replace" });
+      expect(h.state.steps.verify).toBe("passed");
+      h.command("choose", { eye: "L", axis: "x", choice: "keep" });
+      h.command("retry");
+      await h.until("verify", "passed");
+      expect(h.state.flown!.L!.x).toEqual(stored.x);
+      await h.def.commands.save({ eyes: ["L"] }, {} as never);
+      expect(saved).toHaveLength(1);
+      expect((saved[0] as { record: MirrorRecord }).record.x).toEqual(stored.x);
+    } finally {
+      await h.dispose();
+    }
+  }, 120_000);
 
   it("never saves a simulated run", async () => {
     const h = harness({ source: "sim" });

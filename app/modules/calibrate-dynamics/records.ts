@@ -122,11 +122,11 @@ function record(stored: MirrorRecord | null, measured: MirrorRecord, comparison:
   return { ...stored, filter: measured.filter, x: axis("x"), y: axis("y") };
 }
 
-/** The record Verify flies: what a save could leave on the controller, each
- *  axis Save could write (no stored record, refines, or a conflict the
- *  operator may replace) merged from the measurement, every other as stored. */
-export function recordToVerify(stored: MirrorRecord | null, measured: MirrorRecord, comparison: RecordComparison): MirrorRecord | null {
-  return record(stored, measured, comparison, a => writesAxis(comparison[a], "replace"));
+/** The record Verify flies: what a save under these choices leaves on the
+ *  controller, a conflict not yet answered flown as replaced. */
+export function recordToVerify(stored: MirrorRecord | null, measured: MirrorRecord, comparison: RecordComparison,
+                               choices: Partial<Record<Axis, AxisChoice>> = {}): MirrorRecord {
+  return record(stored, measured, comparison, a => writesAxis(comparison[a], choices[a] ?? "replace"));
 }
 
 /** Conflicting axes the operator has not answered. */

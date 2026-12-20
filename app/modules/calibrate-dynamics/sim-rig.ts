@@ -43,6 +43,8 @@ export type SimOptions = {
   swingLoss?: boolean;
   /** µs a shutter longer than 25 ms closes before its dwell ends. */
   longShutterTrimUs?: number;
+  /** Records the controller holds when the run starts. */
+  stored?: Partial<Record<LiveEye, MirrorRecord>>;
   /** The dot as a sum of round Gaussians (σ px, share of the light), with a
    *  lens halo; default a single tight Gaussian. */
   psf?: { sigmaPx: number; share: number }[];
@@ -272,7 +274,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
   const rig: Rig & { holds: VoltagePair[] } = {
     holds,
     identity,
-    stored: { L: null, R: null },
+    stored: { L: options.stored?.L ?? null, R: options.stored?.R ?? null },
     dPerVolt: D_PER_VOLT,
     voltageLimit: 10,
     envelopeV: Math.min(10, aimLimitOf(settings)),

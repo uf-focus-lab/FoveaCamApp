@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
-  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct,
+  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct, verifyRegressions,
   zoomAround, zoomed, type AimView, type PatternInput,
 } from "@modules/calibrate-dynamics/procedure";
 
@@ -71,6 +71,21 @@ describe("Pattern", () => {
     expect(view.measuredHz).toBe(1000.01);
     expect(view.sweepGain!.measured!).toBeCloseTo(1000.01 / 1020, 3);
   });
+  it("times only dots on the sweep line: stray light off it never joins the pitch fit (rig FR4 L, 1060 Hz read)", () => {
+    const swingHz = 1e6 / 18000, w = 2 * Math.PI * swingHz / 1e6, amplitudePx = 100, centre = { x: 30, y: 50 };
+    const onSwing = (t: number): Spot => ({ x: centre.x + amplitudePx * Math.sin(w * (t - 4000)), y: 50, peak: 900, sxx: 1.5, syy: 1.5, sxy: 0 });
+    const spots = Array.from({ length: 8 }, (_, k) => onSwing(500 + k * 1000));
+    const swing = { center: centre, amplitudePx, hz: swingHz, commandedV: 1 };
+    const clean = judgePattern({ ...input(spots), clockHz: 1000, swing });
+    expect(clean.verdict).toBe("ok");
+    expect(clean.smearHz!).toBeCloseTo(1000, 0);
+    // A point-like stray 300 px across the line, at 0.72 of the swing along it, as at the top of the FR4 L frame.
+    const stray: Spot = { x: centre.x + 0.72 * amplitudePx, y: 50 - 300, peak: 300, sxx: 1, syy: 1, sxy: 0 };
+    const view = judgePattern({ ...input([...spots, stray]), clockHz: 1000, swing });
+    expect(view.verdict).toBe("ok");
+    expect(view.smearHz!).toBeCloseTo(1000, 0);
+    expect(view.dots).toHaveLength(8);
+  });
   it("bounds a duty too short to resolve instead of reading zero", () => {
     const view = judgePattern(input(pulses(1000)));
     expect(view.dutyAtMost).toBe(true);
@@ -78,6 +93,17 @@ describe("Pattern", () => {
     const long = measuredDuty(Array(8).fill(1.5 + 2.25 ** 2 / 12), [1.5, 1.5], 7.5);
     expect(long.atMost).toBe(false);
     expect(long.pct).toBeCloseTo(30, 0);
+  });
+});
+
+describe("Verify regressions", () => {
+  const view = (spreadPct: number, beforeSpreadPct: number) => ({ width: 1, height: 1, scale: 1, after: [], before: [], spreadPct, beforeSpreadPct,
+    verdict: "ok" as const, zoom: null });
+  it("names an eye whose rings spread wider with the new records than with the stored ones (rig FR4 L 3.05% against 1.61%)", () => {
+    expect(verifyRegressions({ eyes: { L: view(3.05, 1.61), R: view(0.43, 0.47) }, frequencies: [10, 40, 80], before: "stored" }))
+      .toEqual(["L 3.0% against 1.6% stored"]);
+    expect(verifyRegressions({ eyes: { L: view(1.9, 1.6) }, frequencies: [], before: "stored" })).toEqual([]);
+    expect(verifyRegressions({ eyes: { L: view(3, 9) }, frequencies: [], before: "uncompensated" })).toEqual([]);
   });
 });
 
