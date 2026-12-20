@@ -9,9 +9,22 @@ namespace Motion {
 
 namespace {
 
+// A fit evaluates the path again where the segments it tries and joins
+// share samples: the latest values are kept while the plan stands.
 struct LanePath {
   Lane *lane;
-  Vec2 at(double t) const { return lane->at(t); }
+  mutable std::array<std::pair<double, Vec2>, 48> recent;
+  mutable size_t next = 0, held = 0;
+  Vec2 at(double t) const {
+    for (size_t i = 0; i < held; i++)
+      if (recent[i].first == t)
+        return recent[i].second;
+    const Vec2 v = lane->at(t);
+    recent[next] = {t, v};
+    next = (next + 1) % recent.size();
+    held = std::min(held + 1, recent.size());
+    return v;
+  }
   double tolerance(double t) const { return lane->tolerance(t); }
   std::complex<double> pole(int axis) const { return lane->mode(axis); }
 };
@@ -272,13 +285,29 @@ Series2 Lane::referenceSeries(const Reference &r, double t) const {
                      t);
 }
 
+bool Lane::approaching(const Reference &r, double t, double land) {
+  return shaped(r) && r.shape.kind == Shape::Kind::Raster && t < land &&
+         r.shape.raster.blank_us + r.shape.raster.flyback_us != 0;
+}
+
+Lane::Landing Lane::landingOn(const Reference &r, double land) const {
+  return {r.shape.series(phase(land, r.phase_anchor_us, r.shape.period())),
+          model_ ? runUp(r, land) : 1};
+}
+
 Series2 Lane::approachSeries(const Reference &r, double t, double land) const {
-  if (!shaped(r) || r.shape.kind != Shape::Kind::Raster || t >= land ||
-      r.shape.raster.blank_us + r.shape.raster.flyback_us == 0)
+  if (!approaching(r, t, land))
     return referenceSeries(r, t);
-  const Series2 at = r.shape.series(phase(land, r.phase_anchor_us, r.shape.period()));
+  return approachSeries(r, t, land, landingOn(r, land));
+}
+
+Series2 Lane::approachSeries(const Reference &r, double t, double land,
+                             const Landing &landing) const {
+  if (!approaching(r, t, land))
+    return referenceSeries(r, t);
+  const Series2 &at = landing.at;
   const Vec2 rate = at.derivative(1);
-  const double F = model_ ? runUp(r, land) : 1, u0 = (land - t) / F;
+  const double F = landing.run_up, u0 = (land - t) / F;
   const Series along = model_ ? alongApproach(smooth_, Series::line(u0, -1 / F), u0)
                               : Series::line(u0, -1 / F);
   const Series2 row{Series::constant(at.value().x) - along * (rate.x * F),
@@ -321,9 +350,16 @@ void Lane::inverse(const Series2 &y, int axis, Vec2 (&c)[5]) const {
 void Lane::command(double t, Vec2 (&c)[3]) {
   primeUntil(t + lead_us_);
   Vec2 all[5];
-  for (int a = 0; a < 2; a++) {
-    const double m = t + delay_[a];
-    inverse(series(active(m), m), a, all);
+  if (delay_[0] == delay_[1]) {
+    const double m = t + delay_[0];
+    const Series2 y = series(active(m), m);
+    inverse(y, 0, all);
+    inverse(y, 1, all);
+  } else {
+    for (int a = 0; a < 2; a++) {
+      const double m = t + delay_[a];
+      inverse(series(active(m), m), a, all);
+    }
   }
   for (int j = 0; j < 3; j++)
     c[j] = all[j];
@@ -425,8 +461,14 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   double use[5] = {};
   // From outside the range, a blend may come back.
   double range = l.range_d;
-  const auto within = [&](double t, Vec2 (&c)[5]) {
-    const Series2 from = series(prev, t), to = approachSeries(ref, t, land);
+  const Landing landing = approaching(ref, t0, land) ? landingOn(ref, land) : Landing{};
+  // The joined paths at each sample, which the second pass judges alone.
+  std::vector<std::pair<Series2, Series2>> joined;
+  joined.reserve(size_t(n) + 1);
+  const auto within = [&](double t, Vec2 (&c)[5], bool sample) {
+    const Series2 from = series(prev, t), to = approachSeries(ref, t, land, landing);
+    if (sample)
+      joined.push_back({from, to});
     const Series s = blendStep(smooth_, Series::line((t - t0) / T, 1.0 / T));
     const Series2 mirror = from + (to - from) * s;
     for (int axis = 0; axis < 2; axis++)
@@ -460,14 +502,14 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   int before = 1;
   for (int i = 0; i <= n; i++) {
     Vec2 c[5];
-    if (!within(at(i), c))
+    if (!within(at(i), c, true))
       return false;
     const int finer = std::max(before, steps(c));
     before = steps(c);
     for (int k = 1; i > 0 && k < finer; k++) {
       const double t = at(i - 1) + h * k / finer;
       Vec2 between[5];
-      if (t > t0 && t < land && !within(t, between))
+      if (t > t0 && t < land && !within(t, between, false))
         return false;
     }
   }
@@ -476,8 +518,7 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
     return true;
   // What the joined paths use themselves, only when the blend needs it.
   double own[5] = {};
-  for (int i = 0; i <= n; i++) {
-    const Series2 from = series(prev, at(i)), to = approachSeries(ref, at(i), land);
+  for (const auto &[from, to] : joined) {
     Vec2 a[5], b[5];
     for (int axis = 0; axis < 2; axis++) {
       inverse(from, axis, a);
@@ -882,20 +923,14 @@ Fault Lane::coast(Track &track, const Shape &shape) const {
   return Fault::None;
 }
 
-// What drawable() depends on: the target and the shape, not the anchor;
-// none for a track, which moves.
-std::optional<std::vector<double>> drawnKey(const Reference &ref) {
-  const Target &t = ref.target;
-  if (t.kind == Target::Kind::Track)
-    return std::nullopt;
-  std::vector<double> k{double(t.kind), t.value.x, t.value.y, t.distance_mm,
-                        double(ref.shape.kind)};
-  if (ref.shape.kind == Shape::Kind::Ring) {
-    const Ring &g = ref.shape.ring;
+void appendShapeKey(const Shape &shape, std::vector<double> &k) {
+  k.push_back(double(shape.kind));
+  if (shape.kind == Shape::Kind::Ring) {
+    const Ring &g = shape.ring;
     k.insert(k.end(), {double(g.period_us), g.amp_rad, g.ratio, g.axis_rad, double(g.invert),
                        double(g.cycles_x), double(g.cycles_y), g.phase_rad});
-  } else if (ref.shape.kind == Shape::Kind::Raster) {
-    const Raster &r = ref.shape.raster;
+  } else if (shape.kind == Shape::Kind::Raster) {
+    const Raster &r = shape.raster;
     k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
                        r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional),
                        double(r.ramp_us)});
@@ -907,6 +942,16 @@ std::optional<std::vector<double>> drawnKey(const Reference &ref) {
         k.insert(k.end(), {turn.shaper.at_us[i], turn.shaper.weight[i]});
     }
   }
+}
+
+// What drawable() depends on: the target and the shape, not the anchor;
+// none for a track, which moves.
+std::optional<std::vector<double>> drawnKey(const Reference &ref) {
+  const Target &t = ref.target;
+  if (t.kind == Target::Kind::Track)
+    return std::nullopt;
+  std::vector<double> k{double(t.kind), t.value.x, t.value.y, t.distance_mm};
+  appendShapeKey(ref.shape, k);
   return k;
 }
 
@@ -980,8 +1025,25 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
     }
     return Fault::None;
   }
+  std::vector<double> key{double(ref.phase_anchor_us)};
+  appendShapeKey(ref.shape, key);
+  if (shapeSamples_->size() >= 16 && !shapeSamples_->count(key))
+    shapeSamples_->clear();
+  ShapeSamples &samples = (*shapeSamples_)[key];
+  // referenceSeries() at k into the period, the shape's own series kept.
+  const auto series = [&](double k) {
+    const double t = double(ref.phase_anchor_us) + k;
+    if (Series2 swung; model_ && swingSeries(ref, t, swung))
+      return swung;
+    if (!shaped(ref))
+      return pointSeries(ref.target, Series2{}, t);
+    const auto [it, fresh] = samples.try_emplace(k);
+    if (fresh)
+      it->second = ref.shape.series(phase(t, ref.phase_anchor_us, ref.shape.period()));
+    return pointSeries(ref.target, it->second, t);
+  };
   const auto at = [&](double k) {
-    const Series2 y = referenceSeries(ref, double(ref.phase_anchor_us) + k);
+    const Series2 y = series(k);
     Vec2 c[5];
     inverse(y, 0, c);
     inverse(y, 1, c);
@@ -1209,6 +1271,7 @@ bool Lane::brakesWithin(Point16 p0, const std::vector<Segment> &segments) const 
 
 void Lane::isolate() {
   drawn_ = std::make_shared<std::map<std::vector<double>, Fault>>(*drawn_);
+  shapeSamples_ = std::make_shared<std::map<std::vector<double>, ShapeSamples>>(*shapeSamples_);
   transfers_ =
       std::make_shared<std::map<std::vector<double>, std::shared_ptr<const Swung>>>(*transfers_);
   for (auto &entry : swings_)
@@ -2110,7 +2173,6 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
 }
 
 Fault Lane::extend(uint64_t until) {
-  const LanePath path{this};
   Fault first = Fault::None;
   // Stop on a knot rather than cut a turn at `until`.
   const uint64_t horizon = until + config_.fit.max_us;
@@ -2118,6 +2180,7 @@ Fault Lane::extend(uint64_t until) {
   // times per call: holding a sample back, landing later, slowing its frame.
   unsigned rescues = 0;
   while (tail_.t_us < until) {
+    const LanePath path{this};
     primeUntil(double(horizon + lead_us_));
     std::vector<uint64_t> ks;
     knots(tail_.t_us, horizon, ks);

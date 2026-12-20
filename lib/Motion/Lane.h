@@ -314,6 +314,18 @@ private:
   Series2 series(size_t i, double t_us) const;
   Series2 referenceSeries(const Reference &ref, double t_us) const;
   Series2 approachSeries(const Reference &ref, double t_us, double land_us) const;
+  // What every time of an approach onto a raster landing at `land_us` shares:
+  // the landing row's series there and the run-up.
+  struct Landing {
+    Series2 at;
+    double run_up = 1;
+  };
+  Landing landingOn(const Reference &ref, double land_us) const;
+  Series2 approachSeries(const Reference &ref, double t_us, double land_us,
+                         const Landing &landing) const;
+  // Whether the path onto `ref` at `t_us` is the run-up of a landing at
+  // `land_us` rather than the reference itself.
+  static bool approaching(const Reference &ref, double t_us, double land_us);
   Series2 pointSeries(const Target &target, const Series2 &offset, double t_us) const;
   // Command and its first four derivatives for the mirror path `y` on
   // `axis`.
@@ -443,6 +455,11 @@ private:
   // shared like `transfers_`.
   std::shared_ptr<std::map<std::vector<double>, Fault>> drawn_ =
       std::make_shared<std::map<std::vector<double>, Fault>>();
+  // A shape's own series where drawable() samples it, by the shape and its
+  // anchor: each frame it is checked in shares them. Shared like `drawn_`.
+  using ShapeSamples = std::map<double, Series2>;
+  std::shared_ptr<std::map<std::vector<double>, ShapeSamples>> shapeSamples_ =
+      std::make_shared<std::map<std::vector<double>, ShapeSamples>>();
   // Commanded transfers found, by their lines and length; shared with the
   // lane's copies, which plan on the same thread.
   std::shared_ptr<std::map<std::vector<double>, std::shared_ptr<const Swung>>> transfers_ =
