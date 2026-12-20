@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 import type { Bounded, MirrorRecord } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
@@ -35,7 +35,9 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice];
   /** Show the ladder panel of a failed axis. */
-  ladder: [key: string] }>();
+  ladder: [key: string];
+  /** What the save slot shows: the window's primary points at Save only when there is one. */
+  slot: [slot: "save" | "stand" | "unconfirmed" | "saved"] }>();
 const expanded = ref(false);
 
 const choices = computed(() => props.choices);
@@ -165,6 +167,7 @@ const UNRESOLVED = () => "Choose Keep or Replace for " + unresolved.value.join("
  *  passed, "Records unconfirmed" before it, or "Saved hh:mm". */
 const slot = computed<"save" | "stand" | "unconfirmed" | "saved">(() => savedHere.value && props.saved!.state === "saved" ? "saved"
   : hasRecords.value && !changes.value && resolved.value ? props.verified ? "stand" : "unconfirmed" : "save");
+watch(slot, value => emit("slot", value), { immediate: true });
 const confirmedAxes = computed(() => LIVE_EYES.flatMap(eye => LIVE_AXES.map(axis => props.result?.records[eye]?.axes?.[axis]?.verdict))
   .filter(v => v !== undefined));
 const unconfirmedTitle = computed(() => {
@@ -202,7 +205,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
   <section class="records" aria-label="Mirror records">
     <table v-if="!expanded" class="compact">
       <tbody title="Resonance per axis: stored on the controller → what a save writes (= unchanged), Hz">
-        <tr v-if="!rows.length"><th>—</th><td class="pair" /></tr>
+        <tr v-for="n in LIVE_EYES.length - rows.length" :key="'pad' + n" :class="{ hidden: n > 1 || rows.length }"><th>—</th><td class="pair"><span class="num">—</span></td></tr>
         <tr v-for="row in rows" :key="row.eye">
           <th :class="row.eye === 'L' ? 'left' : 'right'">{{ row.eye }}</th>
           <td class="pair">
@@ -314,7 +317,7 @@ td.fate > * + * { margin-left: 4px; }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
 /* Room for Keep | Replace on every row, filled on a conflict only. */
-.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(25ch + 8px); }
+.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(25ch + 28px); }
 .loose { color: var(--warn); font-variant-numeric: tabular-nums; }
 .kept { color: var(--text-muted); text-decoration: underline dotted; }
 .struck { color: var(--danger-text); text-decoration: line-through; }

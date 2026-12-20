@@ -24,6 +24,7 @@ import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics, cutText, type Record2 } from "./contract";
 import type { AxisChoice } from "./records";
 import { verifyRegressions, type StepId } from "./procedure";
+import { aimCause, axesCause, patternCause, verifyCause } from "./step-causes";
 import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
   type LiveSettings } from "./study";
 
@@ -144,10 +145,10 @@ async function rerun(cell: { eye: LiveEye; block: number }) {
   catch (error) { commandError.value = error instanceof Error ? error.message : String(error); }
 }
 const current = computed(() => telemetry.step);
-const canAdvance = computed(() => running.value && !telemetry.busy && !!current.value &&
-  telemetry.steps[current.value] === "passed" && current.value !== "verify");
 /** A cut ends the run: nothing but Re-arm helps until the controller's output is back. */
 const cutNow = computed(() => !!telemetry.cut);
+const canAdvance = computed(() => running.value && !telemetry.busy && !!current.value && !cutNow.value && telemetry.phase !== "restoring" &&
+  telemetry.steps[current.value] === "passed" && current.value !== "verify");
 const canRetry = computed(() => running.value && !telemetry.busy && !!current.value && !cutNow.value && telemetry.phase !== "restoring");
 /** Verify flew earlier choices: Retry flies the new set. */
 const verifyStale = computed(() => !!telemetry.flown && telemetry.steps.verify === "active" && !telemetry.busy);
@@ -155,8 +156,9 @@ const runStored = computed(() => telemetry.result
   ? Object.fromEntries(eyes.value.map(eye => [eye, telemetry.result!.records[eye]?.stored ?? null])) as Partial<Record<LiveEye, Record2>>
   : telemetry.stored);
 const canRerun = computed(() => running.value && !telemetry.busy && (current.value === "scan" || current.value === "fit"));
-/** The first cause in view: a command error, the cut, the session's message, then a failed step's own verdict. */
-const failedStep = computed(() => telemetry.step && telemetry.steps[telemetry.step] === "failed" ? telemetry.step : null);
+/** The first cause in view: a command error, the cut, the session's message, then a failed step's own cause.
+ *  A run that ended leaves its failed step on the muted rail, not in the message. */
+const failedStep = computed(() => running.value && telemetry.step && telemetry.steps[telemetry.step] === "failed" ? telemetry.step : null);
 const message = computed(() => commandError.value || (telemetry.cut ? cutText(telemetry.cut) : "") || telemetry.message ||
   (failedStep.value ? NAMES[failedStep.value] + " · " + (verdicts.value[failedStep.value] ?? "failed") : ""));
 const messageIsError = computed(() => !!commandError.value || !!telemetry.cut || telemetry.phase === "fault" || !!failedStep.value ||
@@ -169,9 +171,9 @@ const startTitle = computed(() => telemetry.phase === "fault"
   ? "Rig restoration failed: " + telemetry.message + " · Check the rig, then close and reopen Mirror Dynamics"
   : "Lease the rig and start Aim");
 const STEP_VERDICT: Record<StepId, () => string | undefined> = {
-  aim: () => undefined,
-  pattern: () => Object.values(telemetry.pattern?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
-  axes: () => Object.values(telemetry.axes?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
+  aim: () => aimCause(telemetry.aim, eyes.value) || undefined,
+  pattern: () => patternCause(telemetry.pattern, eyes.value) || undefined,
+  axes: () => axesCause(telemetry.axes, eyes.value) || undefined,
   scan: () => { const n = telemetry.cells.filter(c => c.state === "rejected").length; return n ? n + " rejected" : undefined; },
   fit: () => {
     const records = Object.values(telemetry.result?.records ?? {});
@@ -180,7 +182,8 @@ const STEP_VERDICT: Record<StepId, () => string | undefined> = {
     return open ? `${open} conflict${open > 1 ? "s" : ""} · Keep or Replace` : failures[0] ?? telemetry.result?.issues[0]
       ?? (fitConfirmsNothing.value ? "no axis confirmed · Verify decides" : undefined);
   },
-  verify: () => Object.values(telemetry.verify?.eyes ?? {}).map(v => v.spreadPct === null ? v.verdict : v.spreadPct.toFixed(1) + "% spread")[0],
+  verify: () => verifyCause(telemetry.verify, eyes.value) || Object.values(telemetry.verify?.eyes ?? {})
+    .map(v => v.spreadPct === null ? undefined : v.spreadPct.toFixed(1) + "% spread")[0],
 };
 /** Fit passed without confirming any axis: every one cannot be confirmed or has no evidence. */
 const fitConfirmsNothing = computed(() => {
@@ -198,6 +201,8 @@ function showLadder(key: string) {
 }
 watch(() => telemetry.result, () => { ladderFocus.value = null; });
 
+/** What the records footer offers: at Verify the primary slot points at its Save, when it has one. */
+const recordsSlot = ref<"save" | "stand" | "unconfirmed" | "saved">("save");
 /** At Verify the primary slot points at Save in the footer. */
 function toSave() {
   const button = document.querySelector<HTMLButtonElement>(".records .save");
@@ -271,7 +276,6 @@ function exportDraft() {
         :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
       <!-- One band in both states: running only disables the fields, so the stage never moves. -->
       <section class="controls" aria-label="Live calibration settings">
-        <template>
         <div class="eyes" role="group" aria-label="Foveas to measure">
           <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
             :disabled="running || !!pending" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
@@ -295,7 +299,6 @@ function exportDraft() {
             @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
         </label>
         </div>
-        </template>
         <div class="actions">
           <span class="command" :class="{ hidden: !commandShown, over: telemetry.command?.over }" :title="commandTitle" role="meter"
             :aria-valuenow="commandPeak ?? 0" :aria-valuemax="commandLimit" aria-label="Drive command against the aim limit">
@@ -306,11 +309,11 @@ function exportDraft() {
             :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
           <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
-          <UiButton v-else-if="atVerify" class="primary" icon="chevron-down" :disabled="telemetry.steps.verify !== 'passed'"
+          <UiButton v-else-if="atVerify && recordsSlot === 'save'" class="primary" icon="chevron-down" :disabled="telemetry.steps.verify !== 'passed'"
             title="Save records, below" @click="toSave">Save</UiButton>
           <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
             :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
-          <UiButton icon="refresh" :class="{ hidden: !running, stale: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
+          <UiButton icon="refresh" :class="{ hidden: !running, refly: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
             :title="verifyStale ? 'Choices changed after Verify · Retry flies them' : canRetry ? 'Run this step again'
               : cutNow ? 'The controller cut the mirrors · Re-arm' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
           <UiButton variant="danger" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
@@ -349,8 +352,8 @@ function exportDraft() {
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
           :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
-          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" @ladder="showLadder" />
-        <UiButton icon="file-export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
+          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" @ladder="showLadder" @slot="recordsSlot = $event" />
+        <UiButton icon="file-export" class="export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
           @click="exportDraft">Export</UiButton>
       </footer>
     </main>
@@ -387,7 +390,8 @@ function exportDraft() {
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
 .primary { min-width: 7.5em; }
-.stale { box-shadow: 0 0 0 1px var(--accent-bright); }
+.export { flex: none; }
+.refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }

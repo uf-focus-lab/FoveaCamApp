@@ -4,15 +4,14 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import type { Status } from "@src/ui/status";
-import { AIM_STABLE_FRAMES, type AimPicture, type AimSituation, type AimRejection, type AimRoom, type AimView, type FrameEdge, type Pt, type View } from "./procedure";
+import { AIM_STABLE_FRAMES, type AimPicture, type AimRoom, type AimView, type FrameEdge, type Pt, type View } from "./procedure";
+import { AIM_REJECTION, AIM_SEARCH, AIM_SITUATION } from "./step-causes";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: AimPicture | null; eyes: readonly LiveEye[]; auto: boolean }>();
 
-const rejections: Record<AimRejection, string> = {
-  none: "No LED", dim: "Dim", saturated: "Saturated", multiple: "Several spots", edge: "At edge", busy: "Scene flickers",
-};
+const rejections = AIM_REJECTION;
 function stateOf(view: AimView | null): Status {
   if (!view) return "idle";
   if (view.rejection) return "fault";
@@ -42,10 +41,8 @@ function towardCentre(view: AimView, center: { x: number; y: number }) {
   return `M${tip.x - h * ux + h * 0.55 * uy} ${tip.y - h * uy - h * 0.55 * ux}L${tip.x} ${tip.y}` +
     `L${tip.x - h * ux - h * 0.55 * uy} ${tip.y - h * uy + h * 0.55 * ux}`;
 }
-const searches: Record<"not-found" | "outside-limit", string> = {
-  "not-found": "LED not found inside the aim limit", "outside-limit": "LED beyond the aim limit",
-};
-const situations: Record<AimSituation, string> = { "several-leds": "Several LEDs", "not-flashing": "LED not flashing" };
+const searches = AIM_SEARCH;
+const situations = AIM_SITUATION;
 const situation = computed(() => props.picture?.situation ? situations[props.picture.situation] : null);
 /** Each measured eye's need for the pose its aim uses; ▲ on an eye left unaimed past the limit. */
 const needs = computed(() => (Object.entries(props.picture?.needs ?? {}) as [LiveEye, { lo: number; hi: number }][])
@@ -155,7 +152,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
             {{ v.pose ? signed(v.pose.x, 2) + ', ' + signed(v.pose.y, 2) : '—' }} V</span>
           <span v-if="v.id === 'C' && needs.length" class="needs">
             <span v-for="n in needs" :key="n.eye" :class="{ over: n.over }" :style="n.over ? undefined : { color: EYE_COLOR[n.eye] }"
-              :title="needTitle(n)">{{ n.eye }} {{ n.text }} V{{ n.over ? " ▲" : "" }}</span>
+              :title="needTitle(n)">{{ n.eye }} {{ n.text }}{{ n.over ? "▲" : "" }}</span>V
           </span>
           <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px: x, y">
             {{ v.view?.spot ? v.view.spot.x.toFixed(0) + ',' + v.view.spot.y.toFixed(0) : '—' }}
@@ -216,7 +213,7 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .reach.R path { stroke-dashoffset: 5; }
 .reach.R.small path { stroke-dashoffset: 3; }
 .reach text { stroke: none; font-weight: 600; paint-order: stroke; }
-.needs { display: flex; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.needs { display: flex; gap: 6px; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .needs .over { color: var(--danger-text); }
 .spot.out { stroke: var(--danger); }
 .empty { position: absolute; inset: 0; }

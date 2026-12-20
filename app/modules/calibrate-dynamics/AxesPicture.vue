@@ -3,15 +3,14 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { zoomed, type AxesPicture, type AxesVerdict, type AxesView, type Pt } from "./procedure";
+import { zoomed, type AxesPicture, type AxesView, type Pt } from "./procedure";
+import { AXES_VERDICT } from "./step-causes";
 import { AXIS_COLOR, EYE_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: AxesPicture | null; eyes: readonly LiveEye[] }>();
 
-const verdicts: Record<AxesVerdict, string> = {
-  ok: "", missing: "Step not seen", direction: "Unexpected direction", skew: "Axes not orthogonal", outside: "Drive leaves the frame",
-};
+const verdicts = AXES_VERDICT;
 const norm = (p: Pt | null) => p ? Math.hypot(p.x, p.y) : null;
 const arrow = (from: Pt, to: Pt) => {
   const dx = to.x - from.x, dy = to.y - from.y, n = Math.hypot(dx, dy) || 1, ux = dx / n, uy = dy / n, h = Math.min(14, n / 3);

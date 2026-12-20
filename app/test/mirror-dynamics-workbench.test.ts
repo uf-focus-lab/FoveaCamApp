@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+// The Mirror Dynamics workbench across the run's phases: the settings form is shown in every one
+// (locked while running), and nothing above or below the stage changes its layout, so the stage never moves.
+import { describe, expect, it, vi } from "vitest";
+import { createSSRApp, h, reactive } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
+
+type Telemetry = Record<string, unknown>;
+const telemetry = reactive<Telemetry>({});
+const stub = (name: string) => ({ default: { name: "stub-" + name, render: () => h("div", { class: "stub-" + name }) } });
+
+vi.mock("@lib/orchestrator/client", () => ({
+  useSession: () => ({ telemetry, call: async () => {}, frame: () => null }),
+}));
+vi.mock("@src/components/controller-session", async () => {
+  const { ref } = await import("vue");
+  return {
+    controllerSession: () => ({ telemetry: {}, call: async () => {} }),
+    useControllerGrant: () => ref(null),
+    usePendingWrites: () => ref(0),
+    useMirrorVoltRange: () => ref(170),
+  };
+});
+vi.mock("@modules/calibrate-dynamics/OfflineAnalysis.vue", () => stub("offline"));
+vi.mock("@modules/calibrate-dynamics/AimPicture.vue", () => stub("aim"));
+vi.mock("@modules/calibrate-dynamics/PatternPicture.vue", () => stub("pattern"));
+vi.mock("@modules/calibrate-dynamics/AxesPicture.vue", () => stub("axes"));
+vi.mock("@modules/calibrate-dynamics/ScanGrid.vue", () => stub("grid"));
+vi.mock("@modules/calibrate-dynamics/ResponseFigures.vue", () => stub("figures"));
+vi.mock("@modules/calibrate-dynamics/ResonanceLadder.vue", () => stub("ladder"));
+vi.mock("@modules/calibrate-dynamics/VerifyPicture.vue", () => stub("verify"));
+
+const dom = globalThis as Record<string, unknown>;
+dom.window ??= { addEventListener: () => {}, removeEventListener: () => {} };
+dom.document ??= { getElementById: () => null, querySelector: () => null };
+dom.HTMLButtonElement ??= class {};
+dom.addEventListener ??= () => {};
+dom.removeEventListener ??= () => {};
+
+const { default: Workbench } = await import("@modules/calibrate-dynamics/index.vue");
+
+const SETTINGS = { eye: "both", study: "response", source: "rig", hz: 1000, dutyPct: 1, thresholdPct: 3, gainDb: 17, amplitudeV: 0.5,
+  aimLimitV: 34, autoGain: true, autoAlign: true };
+const bounded = (value: number, half: number) => ({ value, min: value - half, max: value + half });
+const AXIS = { resonanceHz: bounded(320, 0.5), q: bounded(29, 1), gainRadPerVolt: bounded(0.004, 0.0001), delayUs: bounded(60, 20),
+  tiltLimitRad: 0.1 };
+const RECORD = { x: AXIS, y: AXIS, filter: { model: "bessel5", measuredHz: 120, profileHz: [120, 0] }, voltageLimit: 170,
+  slewVoltsPerMs: 100 };
+const STORED = { L: RECORD, R: RECORD };
+const locked = () => ({ aim: "locked", pattern: "locked", axes: "locked", scan: "locked", fit: "locked", verify: "locked" });
+const CUT = { cause: "lease", at: 0 };
+
+/** The run's phases as the session publishes them. */
+const PHASES: Record<string, Telemetry> = {
+  idle: {},
+  preparing: { phase: "preparing", settings: SETTINGS, step: "aim", busy: true, steps: { ...locked(), aim: "active" } },
+  running: { phase: "running", settings: SETTINGS, stored: STORED, step: "pattern", busy: true,
+    steps: { ...locked(), aim: "passed", pattern: "active" }, command: { peakV: { L: 12, R: 9 }, limitV: 34, over: false } },
+  stopped: { stored: STORED, steps: { ...locked(), aim: "passed", pattern: "passed" }, step: "pattern" },
+  cut: { phase: "restoring", settings: SETTINGS, stored: STORED, step: "aim", steps: { ...locked(), aim: "failed" }, cut: CUT,
+    message: "" },
+  saved: { stored: STORED, steps: { aim: "passed", pattern: "passed", axes: "passed", scan: "passed", fit: "passed", verify: "passed" },
+    step: "verify", saved: { at: 1, state: "written", provisional: false, before: STORED, readBack: true } },
+};
+
+async function render(phase: Telemetry) {
+  for (const key of Object.keys(telemetry)) delete telemetry[key];
+  Object.assign(telemetry, structuredClone(calibrateDynamics.telemetry), { stored: STORED }, phase);
+  return renderToString(createSSRApp({ render: () => h(Workbench) }));
+}
+
+/** Classes that only paint: they never change a box's size or place. */
+const PAINT_ONLY = new Set(["hidden", "error", "stale", "over", "worse", "decide", "primary", "pending", "ui-button--primary",
+  "ui-button--default", "ui-button--danger", "ui-button--quiet", "is-pending", "is-pressed", "pressed", "muted", "faded", "changed",
+  "fault", "ok", "warning", "idle", "active", "passed", "failed", "locked", "current", "viewing", "open", "neutral", "quiet"]);
+
+/** Every element from the step rail to the footer, without text, titles, states or the stage's contents. */
+function skeleton(html: string): string {
+  const live = html.slice(html.indexOf('<main class="live"'));
+  const withoutStage = live.replace(/(<div class="stage[^"]*"[^>]*>)[\s\S]*?(<footer)/, "$1</div>$2")
+    // A state's glyph fills one fixed square whichever icon it draws.
+    .replace(/<span class="state-glyph[^"]*"[^>]*>(<svg[\s\S]*?<\/svg>|<span class="mark"[^>]*><\/span>)<\/span>/g, "<i></i>")
+    .replace(/<svg[^>]*class="[^"]*\block\b[^"]*"[\s\S]*?<\/svg>|<span class="(question|dot)">\??<\/span>/g, "<i></i>");
+  return [...withoutStage.matchAll(/<(\/?)([a-z][\w-]*)([^>]*)>/g)].map(([, close, tag, attrs]) => {
+    if (close) return "/" + tag;
+    const cls = /class="([^"]*)"/.exec(attrs)?.[1].split(/\s+/).filter(c => c && !PAINT_ONLY.has(c) && !/^(state-glyph|codicon)/.test(c))
+      .sort().join(".") ?? "";
+    return tag + (cls ? "." + cls : "");
+  }).join(" ");
+}
+
+/** The form's controls: the eye buttons, number fields and toggles. */
+function controls(html: string) {
+  const start = html.indexOf('<section class="controls"');
+  const form = html.slice(start, html.indexOf('<div class="actions"', start));
+  return {
+    form,
+    fields: [...form.matchAll(/<input\b[^>]*>/g)].map(m => m[0]),
+    buttons: [...form.matchAll(/<button\b[^>]*>/g)].map(m => m[0]),
+  };
+}
+
+describe("Mirror Dynamics workbench", () => {
+  it("shows the settings form idle and running, locked only while running", async () => {
+    for (const [name, running] of [["idle", false], ["running", true]] as const) {
+      const { form, fields, buttons } = controls(await render(PHASES[name]));
+      // Nothing between the band and its controls hides them.
+      expect(form, name).not.toMatch(/<template\b|display:\s*none|visibility:\s*hidden|class="[^"]*\bhidden\b/);
+      expect(fields.length + buttons.length, name).toBeGreaterThanOrEqual(3 + 6 + 2);
+      for (const label of ["Both", "Left", "Right", "PWM", "Duty", "Threshold", "Gain", "Drive", "Aim limit", "Auto gain", "Auto-align"])
+        expect(form, `${name} ${label}`).toContain(label);
+      const disabled = [...fields, ...buttons].filter(tag => /\sdisabled\b/.test(tag)).length;
+      if (running) expect(disabled, name).toBe(fields.length + buttons.length);
+      else expect(disabled, name).toBe(0);
+    }
+  });
+
+  it("names a failed step's cause while running, and clears it once the run ended", async () => {
+    const aim = { views: {}, pose: null, search: "outside-limit", limitV: 25, gainDb: {}, wideDetail: null, room: {}, situation: null,
+      wideReach: null, needs: { L: { lo: 27.8, hi: 27.8 } }, unaimed: ["L"] };
+    const failed = { settings: SETTINGS, step: "aim", steps: { ...locked(), aim: "failed" }, aim };
+    const message = (html: string) => /<p class="[^"]*\bmessage\b[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(html)![1].replace(/<[^>]+>/g, "");
+    expect(message(await render({ ...failed, phase: "running" }))).toBe("Aim · LED beyond the aim limit · L needs 27.8 V · limit ±25 V");
+    expect(message(await render(failed))).toBe("");
+  });
+
+  it("keeps every box around the stage in one layout through a run", async () => {
+    const shapes = Object.fromEntries(await Promise.all(Object.entries(PHASES).map(async ([name, phase]) =>
+      [name, skeleton(await render(phase))] as const)));
+    for (const [name, shape] of Object.entries(shapes)) expect(shape, name).toBe(shapes.idle);
+  });
+});
