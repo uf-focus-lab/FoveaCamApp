@@ -119,6 +119,17 @@ function refusalName(error: unknown) {
   return typeof code === "string" ? code : error instanceof Error ? error.message : String(error);
 }
 
+/** A tracked visit flown on a sample older than the target's max age: the
+ *  tracker lost it and the lanes hold its last aim. */
+function trackAgeExceeded(target: Target, record: ExposureRecord, eyes: Eye[]) {
+  if (target.location.kind !== "track") return false;
+  const { maxAgeUs } = target.location;
+  return eyes.some(eye => {
+    const track = eyeRecord(record, eye)?.track;
+    return track !== undefined && track !== null && track.ageUs > maxAgeUs;
+  });
+}
+
 /** The record without its command segments and mirror samples. */
 function summary(record: ExposureRecord): ExposureRecord {
   const eye = (e: ExposureRecord["left"]) => e && { ...e, segments: [], mirror: [] };
@@ -187,6 +198,9 @@ export class RollingSession {
   /** Rounds in a row each target missed its code-boundary deadline. */
   private readonly skipStreaks = new Map<string, number>();
   private readonly refusals = new Map<string, Held>();
+  /** Tracked targets in the tour, by the generation that joined: a lost
+   *  track's visits fly on at its held aim until a sample comes back. */
+  private readonly joined = new Map<string, number>();
   /** Longest planning pass seen this tour; the probe's maxima are per probe. */
   private planningPeakUs = 0;
   /** Stream counters at the tour's first probe: the health shows this tour's. */
@@ -487,7 +501,8 @@ export class RollingSession {
     }
     const estimate = this.plan?.predictor.snapshot(target);
     const nowUs = Number(hostNowNs() / 1000n);
-    return predictedStripAxis(target, estimate, nowUs, nowUs);
+    return predictedStripAxis(target, estimate, nowUs, nowUs) ??
+      (estimate?.status === "lost" ? this.planned.get(target.id)?.stripAxisDeg : undefined);
   }
 
   private aimOf(target: Target): VisitAim | undefined {
@@ -496,9 +511,12 @@ export class RollingSession {
       return { kind: "track", trackId: steering.trackId };
     if (target.location.kind === "fixed")
       return { kind: "angles", angle: target.location.angle, distanceMm: this.distanceOf(target, target.location.angle) };
-    // A track joins the tour once it has a measured direction.
-    const estimate = this.plan?.predictor.snapshot(target);
-    if (estimate?.status !== "tracked" || !estimate.center) return;
+    // A track joins the tour once it has a measured direction and stays.
+    if (this.joined.get(target.id) !== target.generation) {
+      const estimate = this.plan?.predictor.snapshot(target);
+      if (estimate?.status !== "tracked" || !estimate.center) return;
+      this.joined.set(target.id, target.generation);
+    }
     return { kind: "track", trackId: this.trackIdOf(target) };
   }
 
@@ -675,9 +693,11 @@ export class RollingSession {
       }];
     } else if (target) {
       for (const eye of eyes) if (eyeRecord(record, eye)) this.latest.set(eye + target.id, record);
+      const trackLost = trackAgeExceeded(target, record, eyes);
       const exposure: TargetExposure = {
         id: target.id, revision: target.revision, record: summary(record), eyes, paired: eyes.length === 2,
         ...(binding.steered && { steered: true }),
+        ...(trackLost && { trackLost: true }),
         gain: plan.gains.forVisit(target),
       };
       const angles: ExposureContext["angles"] = {};
@@ -686,11 +706,11 @@ export class RollingSession {
         if (intended) angles[eye] = intended.angles;
       }
       const clockReady = this.deps.wideClockReady?.() ?? false;
-      if (ok && target.autoVergence && target.program.kind === "object") {
+      if (ok && !trackLost && target.autoVergence && target.program.kind === "object") {
         const crop = this.objectCrop(plan, target, record, eyes, clockReady);
         if (crop) exposure.wideVergence = crop;
       }
-      if (ok) plan.vergence.marker({ exposure, target, angles }, clockReady);
+      if (ok && !trackLost) plan.vergence.marker({ exposure, target, angles }, clockReady);
       update.exposures = [...this.state.exposures.slice(1 - RECENT_EXPOSURES), exposure];
       update.vergence = plan.vergence.telemetry();
     }
@@ -853,6 +873,7 @@ export class RollingSession {
       this.skipStreaks.clear();
       this.accepted = this.pending = undefined;
       this.refusals.clear();
+      this.joined.clear();
       this.stopped = false;
       this.planningPeakUs = 0;
       this.counterBase = undefined;

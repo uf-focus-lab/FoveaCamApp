@@ -269,6 +269,41 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(lease.events).toEqual([`drop ${reseeded}`, `release ${feeds[1].key}`, `disarm ${feeds[1].key}`, "release"]);
   });
 
+  it("keeps a lost track's visit in the tour: no new list on loss or return, no halt", async () => {
+    const lease = fakeLease();
+    const { wide, armed } = wideSource(lease);
+    const { deps, last } = rig(lease, wide);
+    const session = new RollingSession(deps);
+    expect(await session.start([trackedRing()])).toEqual({ ok: true });
+    expect(lease.lists).toHaveLength(0);
+    for (let k = 0; k < 10; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+    expect(lease.lists).toHaveLength(1);
+    const [visit] = lease.lists[0];
+
+    const lost = (k: number) => ({ deviceTimestamp: 1_000_000_000n + BigInt(k) * 10_000_000n,
+      targets: [{ id: armed.at(-1)!, ok: false, kernel: "kcf", bbox: null }] }) as unknown as MultiTrackResult;
+    for (let k = 10; k < 30; k++) session.onTrackBatch(lost(k), null);
+    expect(lease.lists).toHaveLength(1);
+    expect(lease.halts).toBe(0);
+
+    const other = { ...rigTargets()[0], id: "F" };
+    expect(session.update([trackedRing(), other]).ok).toBe(true);
+    expect(lease.lists.at(-1)!.some(v => "track" in v.target && "track" in visit.target && v.target.track === visit.target.track))
+      .toBe(true);
+    const tracked = lease.lists.at(-1)!.find(v => "track" in v.target)!;
+    const flown = (ageUs: number) => ({ ...record(tracked.id!, ["L"]),
+      left: { track: { direction: { x: 0, y: 0 }, ageUs, shiftRad: null }, mirror: [], segments: [] } }) as unknown as ExposureRecord;
+    lease.emit(flown(2_000_000));
+    expect(last().exposures.at(-1)).toMatchObject({ id: "M", trackLost: true });
+    lease.emit(flown(5_000));
+    expect(last().exposures.at(-1)!.trackLost).toBeUndefined();
+    const lists = lease.lists.length;
+    for (let k = 30; k < 40; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+    expect(lease.lists).toHaveLength(lists);
+    expect(lease.halts).toBe(0);
+    await session.stop();
+  });
+
   it("holds a refused tracked scan until the request or the profile changes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {

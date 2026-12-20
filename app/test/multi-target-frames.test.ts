@@ -166,3 +166,16 @@ it("routes frames past skipped visits, which have no frame", () => {
   expect(value(frames, "B", "L")).toBe(5);
   expect(value(frames, "A", "L")).toBe(6);
 });
+
+it("routes a frame flown at a lost track's held aim as lost, and feeds it to no measurement", () => {
+  const adjust = vi.fn();
+  const gain = vi.fn();
+  const frames = new TargetFrames(new Map(), undefined, adjust, undefined, gain);
+  frames.sync(running([exposure("A", 1, { L: 20_000, R: 20_000 }, { trackLost: true })]));
+  frames.receive("L", image(10, 20_000, 9));
+  frames.receive("R", image(11, 20_000, 8));
+  expect(frames.frame("A", "L")?.meta).toMatchObject({ trackLost: true });
+  expect(value(frames, "A", "R")).toBe(8);
+  expect(adjust).not.toHaveBeenCalled();
+  expect(gain).not.toHaveBeenCalled();
+});

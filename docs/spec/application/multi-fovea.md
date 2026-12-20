@@ -171,7 +171,13 @@ result, the next one re-seeds the brick as a fresh acquisition. A lost
 target publishes nothing and its track ages out. Disarm, removal, reseed, a drag and
 stop unlink the track before the brick is released. A tracked target joins
 the list once the session's own estimate, kept for telemetry, strip axes and
-ordering, reports it tracked.
+ordering, reports it tracked, and stays: when the tracker loses it, the
+planner flies its visits at the track's held aim (coast, brake, hold) and the
+list is neither re-sent nor halted; a strip keeps its last planned axis. The
+row shows the track lost. An exposure whose track sample is older than the
+target's age limit (`track.ageUs` in the record) is marked `trackLost`: its
+frames are shown as lost and feed no gain, vergence or object measurement.
+On the track's return its visits pick the samples up with no new list.
 
 `auto_reorder` defaults to true. With three or more targets, the tour
 starts at the first target and visits the nearest remaining aim next. Off

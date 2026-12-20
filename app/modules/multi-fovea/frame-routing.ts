@@ -171,9 +171,11 @@ export class TargetFrames {
     const exposureId = exposure.record.id;
     const key = eye + id;
     const gain = exposure.gain?.[eye];
-    const routed = gain ? { ...payload, meta: { ...payload.meta, gain } } : payload;
+    const meta = { ...payload.meta, ...(gain && { gain }), ...(exposure.trackLost && { trackLost: true }) };
+    const routed = gain || exposure.trackLost ? { ...payload, meta } : payload;
     this.views.set(key, { eye, exposure, payload: routed });
-    if (revision !== revisions[id] || exposure.steered || this.steering?.() === id) return;
+    // A frame at a lost track's held aim measures nothing about the target.
+    if (revision !== revisions[id] || exposure.steered || exposure.trackLost || this.steering?.() === id) return;
     if (gain?.auto && this.observeGain && exposureId - (this.gainSampledAt.get(key) ?? -Infinity) >= 4) {
       const luma = rawLuma ?? this.previewLuma(payload);
       if (luma !== undefined) {

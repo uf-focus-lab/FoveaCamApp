@@ -57,6 +57,9 @@ export type TargetExposure = {
   eyes: ("L" | "R")[];
   paired: boolean;
   steered?: boolean;
+  /** Flown at a lost track's held aim: the frame does not show a fresh
+   *  measurement of the target. */
+  trackLost?: boolean;
   gain?: VisitGain;
   wideVergence?: {
     /** Host µs at the middle of the exposure. */
