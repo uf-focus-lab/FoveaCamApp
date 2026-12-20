@@ -366,7 +366,8 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   than the window), on the code clock when asked.
 - The command never leaves a window open where a replacement splices: a
   replacement starts at the close of every window open at the splice and of
-  every visit trigger kept. Triggers the controller may fire before a
+  every visit trigger kept, and the tour's cameras stay busy through their
+  readouts after them, whichever eye planned its window first. Triggers the controller may fire before a
   withdrawal reaches it (those opening within the lead and 1 ms of the
   splice) are kept.
 - `setReadout({C, L, R})` sets each camera's shortest time from close to next

@@ -10,7 +10,12 @@
 // when the triggers it replaces open keeps the planner's view of the
 // controller's queue: no later chunk comes back Overlap or Malformed, and
 // every exposure of one camera starts after the previous one's readout.
+// Then a ring on L and a one-row line on R on a 20 ms code clock, sent again
+// every quarter second: the line's window opens late in its row, so a ring
+// window planned after it opens before it, and a restart between the two
+// keeps the ring's window as well as the controller does.
 import assert from "node:assert/strict";
+import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
 import { type ExposureRecord, type MotionFault, type Visit, open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
@@ -22,6 +27,7 @@ if (process.platform === "win32") {
 }
 
 const PULSE_US = 12300, READOUT_US = 8640, LISTS = 80;
+const CODE_US = 20_000, CODED_LISTS = 40;
 const OVERLAP = 18, MALFORMED = 1;
 
 const fake = await MotionController.start({ ackJitterUs: 12_000 });
@@ -48,18 +54,29 @@ try {
     m.visits(list, { repeat: true });
     await sleep(15 + ((k * 13) % 30));
   }
+  const origin = steadyNowNs();
+  const clock = { phaseAnchorNs: origin, codePeriodUs: CODE_US, codeAnchorNs: origin, deadlineUs: CODE_US };
+  for (let k = 0; k < CODED_LISTS; k++) {
+    const tilt = (90 + 20 * (((k * 7) % 11) / 11 - 0.5)) * Math.PI / 180;
+    const list: Visit[] = [
+      { id: 1000 + 2 * k, eye: "L", target: at(1, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.3 }, dwellUs: CODE_US, ...clock },
+      { id: 1001 + 2 * k, eye: "R", target: at(-1, 0.1), shape: { kind: "raster", rows: 1, rowUs: CODE_US, blankUs: 0, flybackUs: 8000, ampXRad: 0.3, ampYRad: 0, axisRad: tilt }, fastest: true, dwellUs: CODE_US, ...clock },
+    ];
+    m.visits(list, { repeat: true });
+    await sleep(250 + ((k * 13) % 30));
+  }
   m.visits([]);
   await sleep(300);
   const counts: Record<string, number> = {};
   for (const r of records) counts[r.status] = (counts[r.status] ?? 0) + 1;
   const refused = (await fake.query()).log.triggers.filter((t) => t.status === OVERLAP || t.status === MALFORMED);
-  summary = `${LISTS} lists, ${JSON.stringify(counts)}`;
+  summary = `${LISTS} + ${CODED_LISTS} lists, ${JSON.stringify(counts)}`;
   assert.equal(refused.length, 0, `trigger chunks refused: ${JSON.stringify(refused)} (${summary})`);
   assert.equal((counts.Overlap ?? 0) + (counts.Malformed ?? 0), 0, summary);
   assert.ok((counts.Ok ?? 0) > LISTS, summary);
   for (const eye of ["left", "right"] as const) {
     const fired = records
-      .filter((r) => r.status === "Ok" && r[eye])
+      .filter((r) => (r.status === "Ok" || r.status === "Short") && r[eye])
       .map((r) => ({ rise: Number(r[eye]!.riseUs), fall: Number(r[eye]!.fallUs) }))
       .sort((a, b) => a.rise - b.rise);
     for (let i = 1; i < fired.length; i++)

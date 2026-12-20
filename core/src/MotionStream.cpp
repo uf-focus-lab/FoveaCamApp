@@ -2381,12 +2381,12 @@ struct Stream::Planner {
 
   void restartTour(uint64_t at) {
     const std::optional<size_t> last = dropVisitTriggers(at);
-    // The tour restarts behind every window it keeps.
-    for (const Trigger &t : triggerPlan) {
-      const Window w = commandWindow(t.openUs, t.pulseUs);
-      if (t.origin == ExposureRecord::Origin::Visit && w.open_us >= at)
-        at = std::max(at, w.close_us);
-    }
+    // The tour restarts behind every window it keeps opening from the
+    // splice on; one open across it holds its eyes until it closes.
+    const uint64_t splice = at;
+    for (const Trigger &t : triggerPlan)
+      if (t.origin == ExposureRecord::Origin::Visit && t.openUs >= splice)
+        at = std::max(at, t.openUs + t.pulseUs);
     if (last && !visitTable.empty())
       rotation = repeat ? (*last + 1) % visitTable.size() : *last + 1;
     for (int e = 0; e < 2; e++)

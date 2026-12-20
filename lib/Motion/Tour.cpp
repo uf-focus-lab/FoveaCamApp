@@ -6,6 +6,9 @@
 #include "Tour.h"
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 
 namespace Motion {
 
@@ -86,13 +89,21 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   floor_ = 0;
   dropped_ = next_id_;
   const uint64_t lag = std::max(trail(0), trail(1));
-  for (auto it = planned_.begin(); it != planned_.end(); ++it)
-    if (it->window.open_us >= at + lag) {
-      dropped_ = it->id;
-      taken_ = std::min<size_t>(taken_, size_t(it - planned_.begin()));
-      planned_.erase(it, planned_.end());
-      break;
+  // The eyes plan apart: a window planned later may open earlier, and only
+  // those opening from `at` on are dropped.
+  std::vector<Exposure> kept;
+  size_t keptTaken = 0;
+  for (size_t i = 0; i < planned_.size(); i++) {
+    const Exposure &x = planned_[i];
+    if (x.window.open_us >= at + lag) {
+      dropped_ = std::min(dropped_, x.id);
+      continue;
     }
+    keptTaken += i < taken_;
+    kept.push_back(x);
+  }
+  planned_ = std::move(kept);
+  taken_ = keptTaken;
   size_t past = 0;
   while (past < planned_.size() && past < taken_ &&
          planned_[past].window.close_us < at)
@@ -409,7 +420,14 @@ Fault Tour::extend(uint64_t until) {
     if (leave > until + ahead)
       break;
     next_++;
-    if (plan(v)) {
+    const auto dbg0 = std::chrono::steady_clock::now();
+    const bool dbgPlanned = plan(v);
+    if (static const bool dbg = std::getenv("LANE_DBG"); dbg) {
+      const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - dbg0).count();
+      if (us > 3000)
+        std::fprintf(stderr, "TDBG plan visit %u eyes %d took %.0f us\n", v.id, int(v.eyes), us);
+    }
+    if (dbgPlanned) {
       skips_ = 0;
       retry_ = UINT64_MAX;
     } else if (++skips_ >= visits_.size()) {
