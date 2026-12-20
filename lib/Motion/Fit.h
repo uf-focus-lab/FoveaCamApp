@@ -160,13 +160,23 @@ struct Axis {
   }
 };
 
-// How much a segment's error drives a mode of pole `pole` (rad/µs) by its
-// end, from the error at u = k / 16 (Simpson's rule).
-inline std::complex<double> drive(const double (&error)[17], double T, std::complex<double> pole) {
+// How a mode of pole `pole` (rad/µs) decays from u = k / 16 of a segment
+// of `T` to its end.
+struct Decays {
+  std::complex<double> to_end[17];
+  Decays(double T, std::complex<double> pole) {
+    for (int k = 0; k <= 16; k++)
+      to_end[k] = std::exp(pole * (T * (1 - k / 16.0)));
+  }
+};
+
+// How much a segment's error drives a mode by its end, from the error at
+// u = k / 16 (Simpson's rule).
+inline std::complex<double> drive(const double (&error)[17], double T, const Decays &decays) {
   std::complex<double> sum = 0;
   for (int k = 0; k <= 16; k++) {
     const double w = k == 0 || k == 16 ? 1 : k % 2 ? 4 : 2;
-    sum += w * error[k] * std::exp(pole * (T * (1 - k / 16.0)));
+    sum += w * error[k] * decays.to_end[k];
   }
   return sum * (T / 48.0);
 }
@@ -179,6 +189,7 @@ inline bool steer(const Axis &x, const double (&candidates)[2][2], double end, d
                   std::complex<double> pole, std::complex<double> &ring, int16_t &p1,
                   int16_t &p2, int16_t &p3) {
   const std::complex<double> carried = ring * std::exp(pole * x.T);
+  const Decays decays(x.T, pole);
   double best = 1e300;
   std::complex<double> kept = ring;
   for (double c3 : {std::floor(end), std::ceil(end)}) {
@@ -194,7 +205,7 @@ inline bool steer(const Axis &x, const double (&candidates)[2][2], double end, d
         for (int k = 1; k < 16; k++)
           e[k] = bezier(x.p0, c1, c2, c3, k / 16.0) - x.truth[k];
         e[16] = c3 - end;
-        const std::complex<double> z = carried + drive(e, x.T, pole);
+        const std::complex<double> z = carried + drive(e, x.T, decays);
         if (std::abs(z) < best) {
           best = std::abs(z);
           kept = z;

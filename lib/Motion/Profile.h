@@ -7,6 +7,8 @@
 
 // Normalised transfer shapes on u in [0, 1].
 
+#include "Series.h"
+
 namespace Motion {
 
 inline double clamp01(double u) { return u < 0 ? 0 : u > 1 ? 1 : u; }
@@ -32,10 +34,10 @@ template <class V> V blendStep(int order, const V &u) {
   return lead * sum;
 }
 
-// Integral of blendStep from 0 to u; reaches 1/2 at u = 1.
-template <class V> V blendIntegral(int order, const V &u) {
-  constexpr int MOST = 24;
-  double c[MOST] = {}, binomial = 1;
+namespace detail {
+constexpr int BLEND_TERMS = 24, BLEND_ORDERS = (BLEND_TERMS - 2) / 2;
+inline void blendIntegralTerms(int order, double (&c)[BLEND_TERMS]) {
+  double binomial = 1;
   for (int j = 0; j <= order; j++) {
     if (j)
       binomial = binomial * (order + j) / j;
@@ -45,9 +47,79 @@ template <class V> V blendIntegral(int order, const V &u) {
       inner = -inner * (j - i) / (i + 1);
     }
   }
+}
+// blendIntegral's polynomial coefficients for `order`.
+inline const double *blendIntegralCoefficients(int order) {
+  struct Table {
+    double c[BLEND_ORDERS][BLEND_TERMS] = {};
+    Table() {
+      for (int k = 0; k < BLEND_ORDERS; k++)
+        blendIntegralTerms(k, c[k]);
+    }
+  };
+  static const Table table;
+  return table.c[order];
+}
+} // namespace detail
+
+// Integral of blendStep from 0 to u; reaches 1/2 at u = 1.
+template <class V> V blendIntegral(int order, const V &u) {
+  double own[detail::BLEND_TERMS] = {};
+  const bool tabled = order >= 0 && order < detail::BLEND_ORDERS;
+  if (!tabled)
+    detail::blendIntegralTerms(order, own);
+  const double *c = tabled ? detail::blendIntegralCoefficients(order) : own;
   V sum = u * 0.0;
   for (int k = 2 * order + 2; k >= 1; k--)
     sum = (sum + c[k]) * u;
+  return sum;
+}
+
+// The series of blendStep and blendIntegral at a time where `u` moves at a
+// constant rate, as the generic ones compute it, multiplying only the two
+// terms a line carries.
+namespace detail {
+inline bool isLine(const Series &u) {
+  for (int k = 2; k < Series::N; k++)
+    if (u.c[k] != 0)
+      return false;
+  return true;
+}
+inline Series timesLine(const Series &a, const Series &line) {
+  Series r;
+  r.c[0] = a.c[0] * line.c[0];
+  for (int k = 1; k < Series::N; k++) {
+    r.c[k] = a.c[k - 1] * line.c[1];
+    r.c[k] += a.c[k] * line.c[0];
+  }
+  return r;
+}
+} // namespace detail
+
+inline Series blendStep(int order, const Series &u) {
+  if (!detail::isLine(u))
+    return blendStep<Series>(order, u);
+  const Series w = u * -1.0 + 1.0;
+  Series sum = u * 0.0 + 1.0, power = sum;
+  double binomial = 1;
+  for (int j = 1; j <= order; j++) {
+    binomial = binomial * (order + j) / j;
+    power = detail::timesLine(power, w);
+    sum = sum + power * binomial;
+  }
+  Series lead = u;
+  for (int k = 0; k < order; k++)
+    lead = detail::timesLine(lead, u);
+  return lead * sum;
+}
+
+inline Series blendIntegral(int order, const Series &u) {
+  if (!detail::isLine(u) || order < 0 || order >= detail::BLEND_ORDERS)
+    return blendIntegral<Series>(order, u);
+  const double *c = detail::blendIntegralCoefficients(order);
+  Series sum = u * 0.0;
+  for (int k = 2 * order + 2; k >= 1; k--)
+    sum = detail::timesLine(sum + c[k], u);
   return sum;
 }
 

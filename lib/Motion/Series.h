@@ -137,7 +137,13 @@ inline Series2 operator+(const Series2 &a, Vec2 v) { return {a.x + v.x, a.y + v.
 inline Series2 operator-(const Series2 &a, Vec2 v) { return {a.x - v.x, a.y - v.y}; }
 
 inline Series2 rotate(const Series2 &p, double rad) {
-  const double c = std::cos(rad), s = std::sin(rad);
+  // Shapes rotate by their own fixed axis, call after call.
+  thread_local double last = 0, c = 1, s = 0;
+  if (rad != last) {
+    c = std::cos(rad);
+    s = std::sin(rad);
+    last = rad;
+  }
   return {p.x * c - p.y * s, p.x * s + p.y * c};
 }
 
