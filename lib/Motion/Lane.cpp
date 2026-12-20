@@ -253,11 +253,14 @@ Series2 Lane::series(size_t i, double t) const {
   }
   const double land = double(p.begin_us) + p.transfer_us;
   if (p.swung && t < land) {
-    const double into = t - double(p.begin_us);
-    Series2 out = Series2::line(p.swung->from + p.swung->rate * into, p.swung->rate);
-    out.x = out.x + p.swung->swing.mirror(0, into);
-    out.y = out.y + p.swung->swing.mirror(1, into);
-    return out;
+    const double into = t - double(p.begin_us), gap = land - double(p.begin_us);
+    const Series2 o = p.ref.shape.series(0);
+    const Series2 row = Series2::line(o.value() + o.derivative(1) * (into - gap), o.derivative(1));
+    const Series2 before = Series2::line(p.swung->from + p.swung->rate * into, p.swung->rate);
+    const Swing::Line from[2] = {{p.swung->from.x + inverse_[0][1] * p.swung->rate.x, p.swung->rate.x, 0},
+                                 {p.swung->from.y + inverse_[1][1] * p.swung->rate.y, p.swung->rate.y, 0}};
+    return swungThrough(p.swung->swing, before, pointSeries(p.ref.target, row, t), from,
+                        p.swung->onto, into, gap);
   }
   const Series2 next = approachSeries(p.ref, t, land);
   if (!p.blend || i == 0 || t >= land)
@@ -1673,10 +1676,38 @@ bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
     }
     swing->build(arcs, turn.shaper, plants, gap + 1);
   }
-  out = pointSeries(ref.target, Series2::line(line[0] + line[1] * into, line[1]), t);
-  out.x = out.x + swing->mirror(0, into);
-  out.y = out.y + swing->mirror(1, into);
+  const Series2 next = ref.shape.series(last ? 0 : phi - into + gap);
+  const Vec2 o1 = next.value(), r1 = next.derivative(1);
+  const Series2 before = pointSeries(ref.target, Series2::line(line[0] + line[1] * into, line[1]), t);
+  const Series2 after = pointSeries(ref.target, Series2::line(o1 + r1 * (into - gap), r1), t);
+  const Swing::Line from[2] = {ends[0].from, ends[1].from};
+  const Swing::Line to[2] = {{ends[0].to.value, ends[0].to.rate, gap},
+                             {ends[1].to.value, ends[1].to.rate, gap}};
+  out = swungThrough(*swing, before, after, from, to, into, gap);
   return true;
+}
+
+Series2 Lane::lineMirror(const Swing::Line (&lines)[2], double s) const {
+  Series2 out;
+  for (int a = 0; a < 2; a++) {
+    const Swing::Line &l = lines[a];
+    (a ? out.y : out.x) = Series::line(l(s) - inverse_[a][1] * l.rate, l.rate);
+  }
+  return out;
+}
+
+Series2 Lane::swungThrough(const Swing &swing, const Series2 &before, const Series2 &after,
+                           const Swing::Line (&from)[2], const Swing::Line (&to)[2], double into,
+                           double gap) const {
+  // The swing carries the `from` line onto the `to` line; what the drawn
+  // paths leave of those lines hands over from `before` to `after`.
+  const Series w = blendStep(smooth_, Series::line(into / gap, 1 / gap));
+  const Series2 left = before - lineMirror(from, into);
+  const Series2 arrived = after - lineMirror(to, into);
+  Series2 out = lineMirror(from, into) + left + (arrived - left) * w;
+  out.x = out.x + swing.mirror(0, into);
+  out.y = out.y + swing.mirror(1, into);
+  return out;
 }
 
 bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
@@ -1879,6 +1910,8 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
   out->turn = turn;
   out->from = from;
   out->rate = rate;
+  for (int axis = 0; axis < 2; axis++)
+    out->onto[axis] = {pair[size_t(axis)].to.value, pair[size_t(axis)].to.rate, double(turn.duration())};
   found = out;
   return out;
 }

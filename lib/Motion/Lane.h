@@ -252,11 +252,12 @@ public:
 private:
   // A transfer flown as a commanded turn from the line the lane leaves on,
   // `from` and `rate` at the transfer's start, to the start of a raster's
-  // first row at its end.
+  // first row at its end; `onto` the command line per axis the turn ends on.
   struct Swung {
     Swing swing;
     Turn turn;
     Vec2 from, rate;
+    Swing::Line onto[2];
   };
   struct Piece {
     uint64_t begin_us;
@@ -370,6 +371,15 @@ private:
   // Mirror path through a commanded gap at `t_us`; false when `t_us` is in
   // none.
   bool swingSeries(const Reference &ref, double t_us, Series2 &out) const;
+  // The mirror path a command following `lines` makes, at local time `s`.
+  Series2 lineMirror(const Swing::Line (&lines)[2], double s) const;
+  // The mirror path through a commanded turn from a drawn path `before` to
+  // a drawn path `after`, `into` of `gap_us` in, the turn's command leaving
+  // the line `from` and ending on the line `to`: `before` at the turn's
+  // start, `after` at its end.
+  Series2 swungThrough(const Swing &swing, const Series2 &before, const Series2 &after,
+                       const Swing::Line (&from)[2], const Swing::Line (&to)[2], double into,
+                       double gap_us) const;
   // The plants a commanded turn's ringing is judged at, per axis.
   std::vector<std::array<Mirror::Plant, 2>> corners() const;
   Vec2 decay(const Piece &p, double t_us) const;
