@@ -22,7 +22,7 @@ defineProps<{
 </template>
 
 <style scoped>
-.metric { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) 82px; gap: 5px;
+.metric { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) 88px; gap: 5px;
   --range-slider-height: 22px; --range-slider-hit: 1px; --range-slider-inline-padding: 6px; }
 .metric .number { font-size: 12px; }
 .metric :deep(.well) { padding-inline: 4px; gap: 3px; }

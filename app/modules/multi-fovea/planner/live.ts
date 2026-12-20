@@ -187,6 +187,8 @@ export class RollingSession {
   /** Rounds in a row each target missed its code-boundary deadline. */
   private readonly skipStreaks = new Map<string, number>();
   private readonly refusals = new Map<string, Held>();
+  /** Longest planning pass seen this tour; the probe's maxima are per probe. */
+  private planningPeakUs = 0;
   /** The planner gave up on the tour; only Stop, then Start flies it again. */
   private stopped = false;
 
@@ -663,7 +665,13 @@ export class RollingSession {
       visits: this.state.visits + 1, skipped: this.state.skipped + (skipped ? 1 : 0), faults, fault,
       targetId: binding.id,
     };
-    if (target && target.revision === binding.revision) {
+    if (target && target.revision !== binding.revision) {
+      // A refused edit flies the target's last applied visit: its rate and
+      // frames still count.
+      update.exposures = [...this.state.exposures.slice(1 - RECENT_EXPOSURES), {
+        id: target.id, revision: binding.revision, record: summary(record), eyes, paired: eyes.length === 2,
+      }];
+    } else if (target) {
       for (const eye of eyes) if (eyeRecord(record, eye)) this.latest.set(eye + target.id, record);
       const exposure: TargetExposure = {
         id: target.id, revision: target.revision, record: summary(record), eyes, paired: eyes.length === 2,
@@ -739,10 +747,12 @@ export class RollingSession {
 
   private health(probe: MotionProbe | null | undefined): MotionHealth | undefined {
     if (!probe) return;
+    const { maxUs, prepareMaxUs, trialMaxUs } = probe.planning;
+    this.planningPeakUs = Math.max(this.planningPeakUs, maxUs, prepareMaxUs, trialMaxUs);
     return {
       profile: probe.profile, lanes: probe.lanes.map(l => l.state), underruns: probe.underruns,
       lateRetries: probe.lateRetries, replans: probe.replans, restarts: probe.restarts,
-      planningMaxUs: probe.planning.maxUs, leadUs: probe.planning.leadUs,
+      planningMaxUs: this.planningPeakUs, leadUs: probe.planning.leadUs,
     };
   }
 
@@ -836,6 +846,7 @@ export class RollingSession {
       this.accepted = this.pending = undefined;
       this.refusals.clear();
       this.stopped = false;
+      this.planningPeakUs = 0;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
         motion: undefined, error });

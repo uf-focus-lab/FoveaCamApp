@@ -143,7 +143,7 @@ function setKernel(kernel: TrackingKernel | null) {
 }
 const vergence = computed(() => status.value.vergence?.find(v => v.id === selectedId.value));
 const loopHz = computed(() => {
-  const first = status.value.targets.find(t => t.enabled);
+  const first = running.value && status.value.targets.find(t => t.enabled);
   return first ? tourRates(status.value.exposures, first.id).hz : null;
 });
 const vergenceLabel = computed(() => {

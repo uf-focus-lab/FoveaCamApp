@@ -40,7 +40,8 @@ const scanPulse = computed(() => {
   catch { return 0; }
 });
 const rolling = computed(() => props.session.telemetry.rolling);
-const rates = computed(() => props.definition ? tourRates(rolling.value.exposures, props.definition.id) : null);
+const rates = computed(() => props.definition && rolling.value.phase === "running"
+  ? tourRates(rolling.value.exposures, props.definition.id) : null);
 const health = computed(() => rolling.value.motion);
 const grant = useControllerGrant();
 const gains = computed(() => props.session.telemetry.foveaGains);

@@ -377,6 +377,10 @@ describe("multi-fovea tour on the motion lease", () => {
 
     lease.emit(record(flying[0].id!, ["L", "R"]));
     expect(Object.keys(last().faults)).toEqual(["C"]);
+    lease.emit(record(flying[2].id!, ["R"]));
+    lease.emit(record(flying[2].id!, ["R"]));
+    expect(last().exposures.filter(e => e.id === "C").map(e => e.revision)).toEqual([1, 1]);
+    expect(last().revisions.C).toBe(2);
     const attempts = lease.attempts;
     session.observeFixedStripAxis({ id: "C", revision: last().revisions.C, angleDeg: 30 });
     expect(lease.attempts).toBe(attempts);
@@ -435,6 +439,26 @@ describe("multi-fovea tour on the motion lease", () => {
       expect(lease.lists.at(-1)).toBe(flying);
       expect(lease.halts).toBe(0);
       expect(targetFaultTitle(last().faults.M)).toBe("Refused · no drawable shape · flying the last applied");
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the longest planning pass of the tour, not the probe's last maximum", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const lease = fakeLease();
+      const { deps, last } = rig(lease);
+      const planning = { maxUs: 0, prepareMaxUs: 0, trialMaxUs: 4_000, leadUs: 5_000 };
+      deps.probe = () => ({ profile: "lifted", lanes: [], underruns: 0, lateRetries: 0, replans: 0, restarts: 0,
+        planning: { ...planning } }) as never;
+      const session = new RollingSession(deps);
+      await session.start(rigTargets());
+      expect(last().motion?.planningMaxUs).toBe(4_000);
+      planning.trialMaxUs = 0;
+      vi.advanceTimersByTime(1_000);
+      expect(last().motion?.planningMaxUs).toBe(4_000);
       await session.stop();
     } finally {
       vi.useRealTimers();
