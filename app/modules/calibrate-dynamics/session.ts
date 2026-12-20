@@ -3,6 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Protocol } from "core/Controller";
 import type { MirrorRecord } from "core/Motion";
 import { defineResourceSession } from "@orchestrator/resource-session";
+import { makeMat } from "@lib/mat";
+import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import type { ServerSession } from "@orchestrator/runtime";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
@@ -10,27 +12,28 @@ import { saveToController, storedCalibrationFor } from "@orchestrator/controller
 import { report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
 import { aimMirrors, type Outside } from "./aim";
-import { bandSpread, SATURATED, spreadOfSums, windowSpread, type Axis, type MomentSums, type SpreadResult, type Spot } from "./analysis";
+import { SATURATED, spreadOfSums, type Axis, type MomentSums, type SpreadResult, type Spot } from "./analysis";
 import { fitPulseClock } from "./clock";
 import { BLOCK_FRAMES, calibrateDynamics, type DynamicsResult, type EyeRecords, type Record2, type RingLevel } from "./contract";
 import { FrameEvidence } from "./frame-evidence";
+import { cleanSpot, type FrameAnalyzer, type FrameOps, type FrameResult, type ViewSize } from "./frame-work";
+import { createFrameWorkers } from "./frame-workers";
 import { compareRecords, recordToVerify, recordToWrite, unresolvedAxes } from "./records";
 import { openHardwareRig } from "./hardware-rig";
-import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, NOMINAL_MIRROR, provisional, response,
   type PlantAxis } from "./plant";
 import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
-  staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingProfile, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
+  staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
   VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
 import { assertCompensatedWithin, commandMarginV, type Exposure, type ExposureSide, type Plan, type EyeTiming, type FrameAnalysis, type Rig } from "./rig";
 import type { DynamicsRaster } from "./types";
 import { openSimRig } from "./sim-rig";
-import { aliased, coarsePeak, fineTones, fitLadder, fitStreak, LADDER, LADDER_MAX_V, LADDER_MIN_PX, ladderAmplitudeV, ladderShape,
-  pulseStep, type LadderAxis, type LadderTone } from "./resonance";
+import { aliased, coarsePeak, fineTones, fitLadder, LADDER, LADDER_MAX_V, ladderAmplitudeV, ladderBoundPx, ladderShape,
+  pulseStep, toneOfReads, type LadderAxis, type LadderTone, type StreakRead, type StreakSeed } from "./resonance";
 import {
   blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_AXES, LIVE_EYES, onePulseUs, RING_EXPOSURE_US, RING_RESOLVE_RATIO, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
   DEFAULT_LIVE_SETTINGS, studyBlocks, validateLiveSettings, type Block, type ChannelFit, type FlashObservation, type LiveEye, type LiveSettings,
@@ -145,7 +148,19 @@ const baselineGain = (hz: number) => magnitude(response({ ...NOMINAL_MIRROR, del
 /** Every probe offset exposed PATTERN_GOALS.probe times, clean spot or not:
  *  each sweep up and down visits the ends once and the inner offsets twice. */
 const probeComplete = (tries: number[]) => tries.length >= PATTERN_GOALS.probe * PROBE_STEPS.length / 2 + PROBE_STEPS.length / 2;
-const cleanSpot = (spots: Spot[]) => spots.length === 1 && !spots[0].rejection ? spots[0] : null;
+/** A thumbnail's pixels from its own median to its own peak, through a square-root lift. */
+function stretched(raw: Uint16Array, width: number, height: number) {
+  const sorted = Uint16Array.from(raw).sort(), floor = sorted[sorted.length >> 1], top = Math.max(floor + 1, sorted[sorted.length - 1]);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = Math.round(255 * Math.sqrt(Math.max(0, Math.min(1, (raw[i] - floor) / (top - floor)))));
+  return makeMat(bytes, [height, width], 1);
+}
+
+/** What a frame lost before it was read shows. */
+const NO_ANALYSIS: FrameAnalysis = { spots: [], brightest: 0, faint: null, noise: { median: 0, sigma: 1 }, spread: null,
+  spreadInvalid: "Frame overwritten before it was read" };
+/** Each view's crop and scale on this thread; the evidence images live with the frame workers. */
+type ViewImages = Pick<FrameEvidence, "crop" | "scale">;
 
 /** The mirror record of one eye from its fitted axes. Gain comes from the
  *  steering fit, else the stored record; limits from the stored record. */
@@ -173,7 +188,8 @@ type Run = { abort: AbortController; promise: Promise<void>; intents: Intent[]; 
 
 export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: RawPipeRegistry,
                                                  openSim: (settings: LiveSettings) => Promise<Rig> = settings =>
-                                                   openSimRig(settings, { fault: settings.simFault, paceMs: 2 })) {
+                                                   openSimRig(settings, { fault: settings.simFault, paceMs: 2 }),
+                                                 frameWork: (views: Record<View, ViewSize>) => FrameAnalyzer = createFrameWorkers) {
   return defineResourceSession("calibrate-dynamics", calibrateDynamics, s => {
     let available = false;
     let fault = false;
@@ -184,7 +200,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
     let result: DynamicsResult | null = null;
     const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
       "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
-      "resonanceThumbs"]);
+      "resonanceThumbs", "cut"]);
 
     const mark = (id: StepId, state: typeof steps[StepId]) => {
       steps = { ...steps, [id]: state };
@@ -216,6 +232,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       const { signal } = task.abort;
       const eyes = measurementEyes(settings.eye);
       let rig: Rig | null = null;
+      let work: FrameAnalyzer | null = null;
       let message = "";
       try {
         rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, broker, rawPipes, signal,
@@ -223,10 +240,11 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         const opened = rig;
         s.telemetry({ phase: "running", rig: { ...opened.identity },
           stored: opened.stored.L && opened.stored.R ? { L: plain(opened.stored.L), R: plain(opened.stored.R) } : null });
-        const evidence = Object.fromEntries((["L", "R", "C"] as const).map(view =>
+        const images: Record<View, ViewImages> = Object.fromEntries((["L", "R", "C"] as const).map(view =>
           [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
           Record<View, FrameEvidence>;
-        const procedure = new Procedure(opened, settings, eyes, evidence, signal, s);
+        work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
+        const procedure = new Procedure(opened, settings, eyes, images, work, signal, s);
         let lastCommand = 0;
         opened.watchCommand(peakV => {
           if (performance.now() - lastCommand < COMMAND_PUBLISH_MS) return;
@@ -268,9 +286,12 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         }
       } catch (error) {
         if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = explain(error);
+        const cut = (error as { cut?: ControllerDisarm }).cut;
+        if (cut) s.telemetry({ cut });
         if (!signal.aborted && step && steps[step] === "active") mark(step, "failed");
       } finally {
         busy = false;
+        work?.close();
         if (rig) {
           s.telemetry({ phase: "restoring", busy });
           try { await rig.close(); }
@@ -421,8 +442,8 @@ class Procedure {
   private ladderThumbs: Record<string, (number | null)[]> = {};
 
   constructor(private readonly rig: Rig, private readonly settings: LiveSettings, private readonly eyes: readonly LiveEye[],
-              private readonly evidence: Record<View, FrameEvidence>, private readonly signal: AbortSignal,
-              private readonly s: Telemetry) {
+              private readonly images: Record<View, ViewImages>, private readonly work: FrameAnalyzer,
+              private readonly signal: AbortSignal, private readonly s: Telemetry) {
     this.hz = settings.hz;
     this.blocks = studyBlocks(settings);
     if (this.blocks.length > BLOCK_FRAMES) throw new Error("Study has more blocks than thumbnails");
@@ -465,7 +486,35 @@ class Procedure {
   }
 
   private scale(eye: View) {
-    return this.evidence[eye].scale;
+    return this.images[eye].scale;
+  }
+
+  /** Exposes `plan`; each frame's image work, `ops` of its role, runs on the
+   *  frame workers before `handle` sees the result. A role without ops is skipped. */
+  private expose<R extends { eye: LiveEye }>(plan: Plan<R>, ops: (role: R) => Omit<FrameOps, "thresholdPct"> | null,
+                                             handle: (exposure: Exposure<R>, result: FrameResult & { analysis: FrameAnalysis },
+                                                      raster: DynamicsRaster | null) => void | Promise<void>,
+                                             done: () => boolean, limitMs: number) {
+    return this.rig.expose(plan, async exposure => {
+      const asked = ops(exposure.role);
+      if (!asked) return;
+      const raster = exposure.raster();
+      const result = raster ? await this.work.run(exposure.role.eye, raster, { thresholdPct: this.settings.thresholdPct, ...asked }) : {};
+      await handle(exposure, { ...result, analysis: result.analysis ?? NO_ANALYSIS }, raster);
+    }, done, this.signal, limitMs);
+  }
+
+  /** Folds a frame into its view's evidence images, off this thread. */
+  private async observe(eye: View, raster: DynamicsRaster, kind: NonNullable<FrameOps["evidence"]>) {
+    await this.work.run(eye, raster, { thresholdPct: this.settings.thresholdPct, evidence: kind });
+  }
+
+  private async publishEvidence(name: string, eye: View, ...which: Parameters<FrameAnalyzer["frame"]>[1][]) {
+    for (const w of which) {
+      const frame = await this.work.frame(eye, w);
+      if (frame) { this.s.frame(name, frame, { tCapture: Date.now() }); return true; }
+    }
+    return false;
   }
 
   /** Live until the operator advances: each view against its tolerance ring. */
@@ -488,17 +537,17 @@ class Procedure {
       s.telemetry({ aim: { ...picture, views: { ...picture.views }, gainDb: { ...picture.gainDb }, room: { ...picture.room } } });
     };
     const seenSpots: Partial<Record<LiveEye, Pt[]>> = {};
-    const sample = (eye: LiveEye, fresh = false): AimView | undefined => {
+    const sample = async (eye: LiveEye, fresh = false): Promise<AimView | undefined> => {
       const raster = rig.preview(eye);
       if (!raster) return fresh ? undefined : picture.views[eye];
       const { width, height } = rig.size[eye];
-      const analysis = analyzeFrame(raster, settings.thresholdPct);
+      const { analysis } = await this.work.run(eye, raster, { thresholdPct: settings.thresholdPct, frame: true, evidence: "alignment" });
+      if (!analysis) return picture.views[eye];
       const spots = persistentSpots(mergeBloom(analysis.spots, bloomPx({ width, height })), seenSpots[eye]);
       seenSpots[eye] = analysis.spots.map(sp => ({ x: sp.x, y: sp.y }));
       const view = judgeSight({ ...analysis, spots }, raster.max, { width, height, scale: this.scale(eye) },
         aimTolerancePx(width, height, auto), fresh ? undefined : picture.views[eye]);
-      this.evidence[eye].observeAlignment(raster.pixels);
-      s.frame("aim" + eye, this.evidence[eye].alignmentFrame()!, { tCapture: Date.now() });
+      await this.publishEvidence("aim" + eye, eye, "alignmentFrame");
       return view;
     };
     const tuned: Partial<Record<LiveEye, number>> = {};
@@ -522,7 +571,7 @@ class Procedure {
       const settled = work.finally(() => { pending = false; });
       while (pending) {
         for (const eye of eyes) {
-          const view = sample(eye);
+          const view = await sample(eye);
           if (view) picture.views[eye] = view;
         }
         publish();
@@ -543,7 +592,7 @@ class Procedure {
         await sleep(70, undefined, { signal });
         let changed = false;
         for (const eye of eyes) {
-          const view = sample(eye, true);
+          const view = await sample(eye, true);
           if (view) picture.views[eye] = view;
           changed = await tune(eye, view) || changed;
         }
@@ -573,8 +622,8 @@ class Procedure {
       picture.wideReach = this.wideReach();
       picture.wideDetail = wide.detail || null;
       if (wide.raster) {
-        this.evidence.C.observeAlignment(wide.raster.pixels);
-        s.frame("aimC", this.evidence.C.alignmentFrame()!, { tCapture: Date.now() });
+        await this.observe("C", wide.raster, "alignment");
+        await this.publishEvidence("aimC", "C", "alignmentFrame");
       }
       publish();
       if (!wide.spot) {
@@ -592,7 +641,7 @@ class Procedure {
         for (let attempt = 0; attempt < 3; attempt++) {
           await sleep(70, undefined, { signal });
           for (const eye of eyes) {
-            const view = sample(eye, true);
+            const view = await sample(eye, true);
             if (view) views[eye] = picture.views[eye] = view;
           }
           publish();
@@ -628,7 +677,7 @@ class Procedure {
       if (performance.now() > deadline) throw new Error("Aim timed out. Prepare the rig again.");
       let tuning = false;
       for (const eye of eyes) {
-        const view = sample(eye);
+        const view = await sample(eye);
         if (view) picture.views[eye] = view;
       }
       // A passed Aim keeps its gain: a gain step would reset the views it passed on.
@@ -660,30 +709,36 @@ class Procedure {
     const got = Object.fromEntries(eyes.map(eye => [eye, { points: [], tries: [], smears: 0, smear: null, clock: 0 } as Got])) as Record<LiveEye, Got>;
     const stillBand = Object.fromEntries(eyes.map(eye => [eye, [] as Lit[]])) as Record<LiveEye, Lit[]>;
     const clockRows: { riseUs: number; fallUs: number; lit: boolean }[] = [];
-    const take = ({ role: { eye, role, offsetV }, analysis, side: exposure, raster }: Exposure<PatternVisitRole>) => {
-      const g = got[eye];
+    const opsOf = ({ eye, role }: PatternVisitRole): Omit<FrameOps, "thresholdPct"> | null => {
+      if (role === "low" || role === "high" || role === "step") return { frame: true, stillBand: { along: HALO_ALONG_PX, across: HALO_ACROSS_PX } };
+      if (role !== "swing") return { frame: true };
+      const w = swingWindow[eye];
+      return w ? { band: w.box, profile: { center: w.center, e: w.e, reach: w.reachPx, across: HALO_ACROSS_PX, background: "band" } } : null;
+    };
+    const handle = ({ role: { eye, role, offsetV }, side: exposure }: Exposure<PatternVisitRole>, result: FrameResult & { analysis: FrameAnalysis },
+                    frame: DynamicsRaster | null) => {
+      const g = got[eye], { analysis } = result;
       if (role === "low" || role === "high" || role === "step") {
         g.tries.push(offsetV!);
         const spot = cleanSpot(analysis.spots);
         if (!spot) return;
         g.points.push({ offsetV: offsetV!, spot });
-        const frame = raster();
-        const still = frame && bandSpread(frame, { x0: spot.x - HALO_ALONG_PX, x1: spot.x + HALO_ALONG_PX,
-          y0: spot.y - HALO_ACROSS_PX, y1: spot.y + HALO_ACROSS_PX }).spread;
+        const still = result.stillBand?.spread;
         if (still) stillBand[eye].push(still);
       } else if (role === "swing") {
-        const w = swingWindow[eye], frame = raster();
+        const w = swingWindow[eye];
         if (!w || !frame || (swingSeen[eye] = (swingSeen[eye] ?? 0) + 1) === 1) return;
-        const lit = bandSpread(frame, w.box);
+        const lit = result.band!;
         if (lit.invalid === SATURATED) swingClipped.add(eye);
         else if (lit.spread) {
           swingLit[eye]!.push({ along: along(lit.spread, w.e), center: lit.spread, side: exposure, peak: lit.peak! / frame.max });
-          swingProfiles[eye] = swingProfile(frame, w.center, w.e, w.reachPx, HALO_ACROSS_PX, lit.background ?? 0, swingProfiles[eye]);
+          const sum = swingProfiles[eye], profile = result.profile!;
+          if (sum) for (let i = 0; i < sum.length; i++) sum[i] += profile[i];
+          else swingProfiles[eye] = profile;
         }
       } else if (role === "smear") {
         // The smear keeps the flash gain: levelling the swing must not dim its dots.
-        const frame = analysis.spots.length && (flashGainDb[eye] === undefined || rig.gainDb[eye] === flashGainDb[eye]) ? raster() : null;
-        if (!frame) return;
+        if (!frame || !analysis.spots.length || (flashGainDb[eye] !== undefined && rig.gainDb[eye] !== flashGainDb[eye])) return;
         g.smears++;
         g.smear = { spots: analysis.spots, riseUs: exposure.riseUs, fallUs: exposure.fallUs, mirror: exposure.mirror,
           pixels: frame.pixels.slice() };
@@ -696,16 +751,16 @@ class Procedure {
         clockRows.push({ riseUs: exposure.riseUs, fallUs: exposure.fallUs, lit: near.length > 0 && !near.some(spot => spot.rejection) });
       }
     };
-    await rig.expose(patternProbeVisits(settings, this.center, probeV, this.readout), take,
-      () => eyes.every(eye => probeComplete(got[eye].tries) && got[eye].clock >= PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
+    await this.expose(patternProbeVisits(settings, this.center, probeV, this.readout), opsOf, handle,
+      () => eyes.every(eye => probeComplete(got[eye].tries) && got[eye].clock >= PATTERN_GOALS.clock), STEP_LIMIT_MS);
     let clockHz: number | null = null, clockIssue: string | null = null;
     // A dim LED leaves few lit clock frames: integrate more before giving up.
     for (let batch = 1; ; batch++) {
       try { clockHz = fitPulseClock(clockRows, settings.hz, settings.dutyPct).hz; clockIssue = null; }
       catch (error) { clockHz = null; clockIssue = (error as Error).message; }
       if (clockHz !== null || batch >= CLOCK_BATCHES) break;
-      await rig.expose(patternProbeVisits(settings, this.center, probeV, this.readout), take,
-        () => eyes.every(eye => got[eye].clock >= (batch + 1) * PATTERN_GOALS.clock), signal, STEP_LIMIT_MS);
+      await this.expose(patternProbeVisits(settings, this.center, probeV, this.readout), opsOf, handle,
+        () => eyes.every(eye => got[eye].clock >= (batch + 1) * PATTERN_GOALS.clock), STEP_LIMIT_MS);
     }
     const slowestHz = Math.min(VERIFY_HZ.low[0], ...this.blocks.map(b => b.frequencyHz));
     const windows: Partial<Record<LiveEye, DutyWindow>> = {};
@@ -799,9 +854,9 @@ class Procedure {
           for (const eye of Object.keys(periods) as LiveEye[]) {
             swingSeen[eye] = 0; swingClipped.delete(eye); swingLit[eye] = []; delete swingProfiles[eye];
           }
-          await rig.expose(patternSmearVisits(sweeps, this.center, this.settle, rig.nowNs(), periods), take,
+          await this.expose(patternSmearVisits(sweeps, this.center, this.settle, rig.nowNs(), periods), opsOf, handle,
             () => live.every(eye => got[eye].smears >= PATTERN_GOALS.smear &&
-              (!periods[eye] || swingClipped.has(eye) || swingLit[eye]!.length >= SWING_FRAMES)), signal, STEP_LIMIT_MS);
+              (!periods[eye] || swingClipped.has(eye) || swingLit[eye]!.length >= SWING_FRAMES)), STEP_LIMIT_MS);
           for (const eye of Object.keys(periods) as LiveEye[]) {
             const clipped = swingClipped.has(eye), list = swingLit[eye]!;
             const peak = clipped ? 1 : list.length ? median(list.map(c => c.peak)) : null;
@@ -871,7 +926,7 @@ class Procedure {
       const withSweep = { ...view, sweep, room: rooms[eye] ?? null, pxPerV: probePxPerV(eye), probeSpreadPct: probeSpread(eye),
         swingCheck: check };
       views[eye] = view.verdict === "ok" && clockHz === null ? { ...withSweep, verdict: "clock" } : withSweep;
-      s.frame("pattern" + eye, this.evidence[eye].crop(g.smear.pixels, view.box), { tCapture: Date.now() });
+      s.frame("pattern" + eye, this.images[eye].crop(g.smear.pixels, view.box), { tCapture: Date.now() });
     }
     for (const eye of eyes) {
       const view = views[eye], window = windows[eye];
@@ -899,20 +954,18 @@ class Procedure {
     }
     const got = Object.fromEntries(eyes.map(eye => [eye, { rest: [] as Pt[], x: [] as Pt[], y: [] as Pt[] }])) as
       Record<LiveEye, Record<AxesRole, Pt[]>>;
-    for (const eye of eyes) this.evidence[eye].beginSweep(zooms[eye]);
-    await rig.expose({ visits, roles }, ({ role: { eye, role }, analysis }) => {
+    for (const eye of eyes) this.work.beginSweep(eye, zooms[eye]);
+    await this.expose({ visits, roles }, () => ({ frame: true, evidence: "scan" }), ({ role: { eye, role } }, { analysis }) => {
       const spot = cleanSpot(analysis.spots);
       if (spot) got[eye][role].push(spot);
-    }, () => eyes.every(eye => (["rest", "x", "y"] as const).every(role => got[eye][role].length >= AXES_EXPOSURES)),
-    signal, STEP_LIMIT_MS, (eye, raster, analysis) => this.evidence[eye].observeScan(raster.pixels, cleanSpot(analysis.spots)?.peak));
+    }, () => eyes.every(eye => (["rest", "x", "y"] as const).every(role => got[eye][role].length >= AXES_EXPOSURES)), STEP_LIMIT_MS);
     const picture: AxesPicture = { eyes: {}, stepV };
     for (const eye of eyes) {
       const { width, height } = rig.size[eye];
       picture.eyes[eye] = { ...judgeAxes({ rest: medianPoint(got[eye].rest), x: medianPoint(got[eye].x), y: medianPoint(got[eye].y),
         stepV, amplitudeV: settings.amplitudeV, expected: rig.expectedSteps(eye, this.center[eye]),
         size: { width, height, scale: this.scale(eye) } }), zoom: zooms[eye] };
-      const frame = this.evidence[eye].windowFrame();
-      if (frame) s.frame("axes" + eye, frame, { tCapture: Date.now() });
+      await this.publishEvidence("axes" + eye, eye, "windowFrame");
       const view = picture.eyes[eye];
       if (view?.rest && view.pxPerV.x && view.pxPerV.y) this.trail[eye] = { rest: view.rest, pxPerV: { x: view.pxPerV.x, y: view.pxPerV.y } };
     }
@@ -999,11 +1052,17 @@ class Procedure {
     return w ? spots.filter(s => s.x >= w.x0 && s.x <= w.x1 && s.y >= w.y0 && s.y <= w.y1) : spots;
   }
 
-  private ringSpread(eye: LiveEye, raster: DynamicsRaster | null, analysis: FrameAnalysis): SpreadResult {
+  /** The frame work a ring's spread needs: the trail window, or the whole frame before Axes measured one. */
+  private ringOps(eye: LiveEye): Omit<FrameOps, "thresholdPct"> {
     const w = this.trailWindow(eye);
+    return w ? { window: w } : { frame: true };
+  }
+
+  private ringSpread(eye: LiveEye, raster: DynamicsRaster | null, result: FrameResult & { analysis: FrameAnalysis }): SpreadResult {
+    const w = this.trailWindow(eye), { analysis } = result;
     if (w && !raster) return { invalid: "Frame overwritten before it was read" };
     if (!w || !raster) return analysis.spread ? { spread: analysis.spread } : { invalid: analysis.spreadInvalid ?? "No ring exposure" };
-    return windowSpread(raster, w, this.settings.thresholdPct);
+    return result.window ?? { invalid: "No ring exposure" };
   }
 
   private async useFlashGain(eyes: readonly LiveEye[]) {
@@ -1051,14 +1110,15 @@ class Procedure {
       const flown = Object.fromEntries(live.map(eye => [eye, { gainDb: this.ringGain[eye]!, exposureUs: this.ringUs[eye], arcs: this.ringArcs[eye],
         fullPx: 0, measured: 0 }]));
       const arcSums: Partial<Record<LiveEye, Map<number, MomentSums>>> = {};
-      const finished = await rig.expose(plan(), exposure => {
-        const eye = eyeOf(exposure.role);
-        if (!eye || !live.includes(eye)) return;
-        const raster = exposure.raster();
-        let lit = this.ringSpread(eye, raster, exposure.analysis);
+      const finished = await this.expose(plan(), role => {
+        const eye = eyeOf(role);
+        return eye && live.includes(eye) ? { ...this.ringOps(eye), fullPx: true } : null;
+      }, async (exposure, result, raster) => {
+        const eye = eyeOf(exposure.role)!;
+        let lit = this.ringSpread(eye, raster, result);
         if (lit.invalid === SATURATED) {
           clipped.add(eye);
-          if (shown && raster) this.evidence[eye].observeClipped(raster.pixels);
+          if (shown && raster) await this.observe(eye, raster, "clipped");
           return;
         }
         const level = raster && lit.peak !== undefined ? (lit.peak - (lit.background ?? 0)) / (raster.max - (lit.background ?? 0)) : null;
@@ -1080,11 +1140,11 @@ class Procedure {
         }
         accepted.add(eye);
         flown[eye].measured++;
-        if (raster) { let full = 0; for (const v of raster.pixels) if (v >= raster.max) full++; flown[eye].fullPx = Math.max(flown[eye].fullPx, full); }
-        if (shown && raster) this.evidence[eye].observeScan(raster.pixels);
+        if (result.fullPx !== undefined) flown[eye].fullPx = Math.max(flown[eye].fullPx, result.fullPx);
+        if (shown && raster) await this.observe(eye, raster, "scan");
         accept(eye, lit, exposure);
       }, () => enough(live) || clipped.size > 0 || live.some(eye => !accepted.has(eye) && (dark.get(eye) ?? 0) >= RING_DARK_TRIES),
-      signal, limitMs);
+      limitMs);
       const complete = finished && enough(live);
       this.ringLevels = [...this.ringLevels, ...live.map(eye => ({ label, round, eye, ...flown[eye], peak: peaks[eye] ?? null,
         clipped: clipped.has(eye) }))].slice(-200);
@@ -1159,7 +1219,7 @@ class Procedure {
         Record<LiveEye, { flashes: number; rings: number; rests: number; edge: number; saturated: number }>;
       for (const eye of runEyes) {
         Object.assign(cellOf(eye, index), { state: "running", reason: null, flashes: 0, rings: 0, ringUnresolved: false });
-        this.evidence[eye].beginSweep(this.cellZoom(eye));
+        this.work.beginSweep(eye, this.cellZoom(eye));
       }
       this.publishCells();
       const scoped = { ...settings, eye: runEyes.length === 2 ? "both" as const : runEyes[0] };
@@ -1175,11 +1235,11 @@ class Procedure {
       const stillKnown = (eye: LiveEye) => this.rings.some(r => r.eye === eye && r.rest && r.spread && r.block !== index);
       const flashed = (eye: LiveEye) => counts[eye].flashes >= FLASHES_PER_BLOCK &&
         (counts[eye].rests >= RINGS_PER_BLOCK || stillKnown(eye));
-      const flashesDone = await rig.expose(flashPlan, ({ exposureId, role, side: exposure, analysis, raster }) => {
-        if (!counts[role.eye]) return;
-        const c = counts[role.eye];
+      const flashesDone = await this.expose(flashPlan, role => !counts[role.eye] ? null : role.kind === "rest" ? this.ringOps(role.eye) : { frame: true },
+        async ({ exposureId, role, side: exposure }, result, raster) => {
+        const c = counts[role.eye], { analysis } = result;
         if (role.kind === "rest") {
-          const lit = this.ringSpread(role.eye, raster(), analysis);
+          const lit = this.ringSpread(role.eye, raster, result);
           if (lit.invalid === SATURATED) c.saturated++;
           this.rings.push({ eye: role.eye, block: index, exposureId, periods: 0, spread: lit.spread ?? null, invalid: lit.invalid,
             rest: true });
@@ -1196,11 +1256,10 @@ class Procedure {
           spot, invalid, segments: exposure.segments });
         if (!invalid && spot) {
           c.flashes++;
-          const frame = raster();
-          if (frame) this.evidence[role.eye].observeFlash(frame.pixels);
+          if (raster) await this.observe(role.eye, raster, "flash");
         }
         Object.assign(cellOf(role.eye, index), { flashes: c.flashes, rings: c.rings });
-      }, () => runEyes.every(flashed), signal, BLOCK_LIMIT_MS);
+      }, () => runEyes.every(flashed), BLOCK_LIMIT_MS);
       if (!flashesDone) for (const eye of runEyes) if (!flashed(eye)) reject(eye);
       this.publishCells();
       // A trail the flashes say is about the still dot's size cannot be read:
@@ -1231,11 +1290,10 @@ class Procedure {
         if (!short.has(eye)) cellOf(eye, index).state = "good";
         // A rejected cell shows what clipped it; a good one its measured rings,
         // or its flashes when it flew none.
-        const cell = cellOf(eye, index), evidence = this.evidence[eye];
-        const frame = cell.state === "rejected" && cell.reason === "saturated" ? evidence.clippedFrame() ?? evidence.windowFrame()
-          : flashesOnly.has(eye) ? evidence.flashFrame() ?? evidence.trailFrame()
-          : evidence.windowFrame() ?? evidence.flashFrame() ?? evidence.trailFrame();
-        if (frame) s.frame("cell" + index + eye, frame, { tCapture: Date.now() });
+        const cell = cellOf(eye, index);
+        await this.publishEvidence("cell" + index + eye, eye, ...(cell.state === "rejected" && cell.reason === "saturated"
+          ? ["clippedFrame", "windowFrame"] as const
+          : flashesOnly.has(eye) ? ["flashFrame", "trailFrame"] as const : ["windowFrame", "flashFrame", "trailFrame"] as const));
       }
       const { tones } = measureTones(blocks, this.flashes, this.rings, settings, rig.dPerVolt);
       for (const tone of tones) if (tone.ringUnresolved) {
@@ -1252,13 +1310,19 @@ class Procedure {
   /** The resonance ladder of each measured eye, one axis after the other:
    *  a single-axis sinusoid about the aim, uncompensated, at 0.9 of the
    *  planner's acceleration cap, from 200 Hz up in 10 Hz steps, then in
-   *  2 Hz steps ±15 Hz about each eye's coarse peak. Each tone is read from
-   *  the streak its exposure's LED pulses leave, against a still dot of the
-   *  same length and gain. */
+   *  2 Hz steps ±15 Hz about the f₀ of a smooth fit to each eye's coarse
+   *  tones. Each tone is read from the streak its exposure's LED pulses
+   *  leave, against a still dot of the same length and gain; the reads run
+   *  on the frame workers, seeded from the tone's earlier frames, the
+   *  previous tone and the stored record. A tone whose frames pin at a
+   *  bound or disagree flies once more, then stays out of the fit. */
   private async resonanceLadder() {
-    const { rig, eyes, signal, s } = this;
+    const { rig, eyes, s } = this;
     rig.useMirror(null);
-    this.ladder = eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis, tones: [], fit: null, issue: null, gainDb: null, pulses: null })));
+    this.ladder = eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis, tones: [], fit: null, issue: null, gainDb: null, pulses: null,
+      stillPeak: null, coarseHz: null })));
+    this.ladderThumbs = {};
+    s.telemetry({ resonanceThumbs: {} });
     const entry = (eye: LiveEye, axis: Axis) => this.ladder.find(l => l.eye === eye && l.axis === axis)!;
     const publish = () => s.telemetry({ resonance: this.ladder.map(l => ({ ...l, tones: [...l.tones] })) });
     publish();
@@ -1274,22 +1338,17 @@ class Procedure {
       const geometry = Object.fromEntries(live.map(eye => {
         const k = this.trail[eye]!.pxPerV[axis], norm = Math.hypot(k.x, k.y);
         const { width, height } = rig.size[eye];
-        // Room for the largest streak a Q 50 mirror through the filter can draw, plus the dot's halo.
-        const peakPx = norm * LADDER_MAX_V * ladderShape(330, 330, 50);
+        // Room for the largest streak a plausible mirror through the filter can draw, plus the dot's halo.
+        const peakPx = ladderBoundPx(330, LADDER_MAX_V, norm);
         const reachPx = Math.round(Math.min(0.45 * Math.min(width, height), Math.max(24, peakPx + HALO_ACROSS_PX)));
-        return [eye, { e: { x: k.x / norm, y: k.y / norm }, reachPx, center: this.trail[eye]!.rest }];
-      })) as Record<LiveEye, { e: Pt; reachPx: number; center: Pt }>;
-      const profileOf = (eye: LiveEye, raster: DynamicsRaster, analysis: FrameAnalysis) => {
+        const center = this.trail[eye]!.rest, side = Math.min(2 * reachPx + 1, width, height);
+        const box = { x: Math.max(0, Math.min(width - side, Math.round(center.x - side / 2))),
+          y: Math.max(0, Math.min(height - side, Math.round(center.y - side / 2))), width: side, height: side };
+        return [eye, { e: { x: k.x / norm, y: k.y / norm }, reachPx, center, pxPerV: norm, box }];
+      })) as Record<LiveEye, { e: Pt; reachPx: number; center: Pt; pxPerV: number; box: { x: number; y: number; width: number; height: number } }>;
+      const profileOps = (eye: LiveEye) => {
         const g = geometry[eye];
-        return swingProfile(raster, g.center, g.e, g.reachPx, HALO_ACROSS_PX / 2, analysis.noise.median);
-      };
-      const peakOf = (eye: LiveEye, raster: DynamicsRaster) => {
-        const g = geometry[eye], r = g.reachPx;
-        let peak = 0;
-        for (let y = Math.max(0, Math.floor(g.center.y - r)); y <= Math.min(raster.height - 1, g.center.y + r); y++)
-          for (let x = Math.max(0, Math.floor(g.center.x - r)); x <= Math.min(raster.width - 1, g.center.x + r); x++)
-            peak = Math.max(peak, raster.pixels[y * raster.width + x]);
-        return peak / raster.max;
+        return { center: g.center, e: g.e, reach: g.reachPx, across: HALO_ACROSS_PX / 2, background: "median" as const };
       };
       // The still dot, levelled: the exposure's stacked pulses stay below full scale.
       const flash = this.flashGain ?? rig.gainDb;
@@ -1311,14 +1370,18 @@ class Procedure {
         }
         const frames = Object.fromEntries(pending.map(eye => [eye, [] as { profile: Float64Array; peak: number }[]])) as
           Record<LiveEye, { profile: Float64Array; peak: number }[]>;
-        await rig.expose(plan, ({ role: { eye }, raster, analysis }) => {
-          const frame = raster();
-          if (frame) frames[eye].push({ profile: profileOf(eye, frame, analysis), peak: peakOf(eye, frame) });
-        }, () => pending.every(eye => frames[eye].length >= LADDER.framesPerTone), signal, STEP_LIMIT_MS);
+        await this.expose(plan, ({ eye }) => {
+          const g = geometry[eye];
+          return { profile: profileOps(eye),
+            peak: { x0: g.center.x - g.reachPx, y0: g.center.y - g.reachPx, x1: g.center.x + g.reachPx, y1: g.center.y + g.reachPx } };
+        }, ({ role: { eye } }, result) => {
+          if (result.profile) frames[eye].push({ profile: result.profile, peak: result.peak! });
+        }, () => pending.every(eye => frames[eye].length >= LADDER.framesPerTone), STEP_LIMIT_MS);
         for (const eye of pending) {
           const got = frames[eye], l = level[eye];
           if (!got.length) { entry(eye, axis).issue = "No still-dot exposure arrived"; continue; }
           const peak = Math.max(...got.map(f => f.peak));
+          entry(eye, axis).stillPeak = peak;
           if (peak >= LADDER_CLIP) {
             if (l.gainDb > rig.gainRange[eye].min + 0.1) l.gainDb = Math.max(rig.gainRange[eye].min, l.gainDb - 6);
             else if (l.pulses > LADDER.minPulses) l.pulses = Math.max(LADDER.minPulses, Math.floor(l.pulses / 2));
@@ -1337,6 +1400,21 @@ class Procedure {
       for (const eye of live) if (!still[eye] && !entry(eye, axis).issue) entry(eye, axis).issue = "Still dot did not level";
       const ready = live.filter(eye => still[eye]);
       publish();
+      /** The stored record's shape, else a nominal mirror's: it scales one tone's read into the next one's seed. */
+      const model = Object.fromEntries(ready.map(eye => {
+        const r = rig.stored[eye]?.[axis];
+        return [eye, r ? { f0: boundedValue(r.resonanceHz), q: boundedValue(r.q) } : { f0: NOMINAL_MIRROR.resonanceHz, q: NOMINAL_MIRROR.q }];
+      })) as Record<LiveEye, { f0: number; q: number }>;
+      const crops: Record<LiveEye, Map<number, Uint16Array>> = { L: new Map(), R: new Map() };
+      const seedOf = (eye: LiveEye, tone: LadderTone, reads: StreakRead[]): StreakSeed => {
+        const good = reads.filter(r => !r.bound);
+        const mid = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
+        if (good.length) return { amplitudePx: mid(good.map(r => r.amplitudePx)), residual: mid(good.map(r => r.residual)) };
+        const m = model[eye], shape = (hz: number) => ladderShape(hz, m.f0, m.q);
+        const last = entry(eye, axis).tones.findLast(t => t !== tone && t.state === "ok" && t.amplitudePx !== null);
+        if (last) return { amplitudePx: last.amplitudePx! * tone.ampV / last.ampV * shape(tone.hz) / shape(last.hz) };
+        return { amplitudePx: geometry[eye].pxPerV * tone.ampV * shape(tone.hz) };
+      };
       const flyTone = async (hzOf: Partial<Record<LiveEye, number>>, fine: boolean) => {
         const flying = ready.filter(eye => hzOf[eye] !== undefined);
         const tones = Object.fromEntries(flying.map(eye => {
@@ -1346,10 +1424,10 @@ class Procedure {
           entry(eye, axis).tones.push(tone);
           return [eye, tone];
         })) as Record<LiveEye, LadderTone>;
-        const run = flying.filter(eye => tones[eye].state === "ok");
-        for (let attempt = 0; attempt < 2 && run.length; attempt++) {
-          const reads = Object.fromEntries(run.map(eye => [eye, [] as number[]])) as Record<LiveEye, number[]>;
-          const thumbs: Partial<Record<LiveEye, DynamicsRaster>> = {};
+        let run = flying.filter(eye => tones[eye].state === "ok");
+        let refusals = 0, reflown = false;
+        while (run.length) {
+          const reads = Object.fromEntries(run.map(eye => [eye, [] as StreakRead[]])) as Record<LiveEye, StreakRead[]>;
           const plan: Plan<{ eye: LiveEye }> = { visits: [], roles: new Map() };
           const originNs = rig.nowNs();
           let id = 0;
@@ -1364,66 +1442,78 @@ class Procedure {
           }
           for (const eye of run) if (rig.gainDb[eye] !== level[eye].gainDb) await rig.setGain(eye, level[eye].gainDb);
           try {
-            await rig.expose(plan, ({ role: { eye }, raster, analysis }) => {
-              const frame = raster();
-              if (!frame || !reads[eye]) return;
+            await this.expose(plan, ({ eye }) => {
+              if (!reads[eye]) return null;
               const t = tones[eye], g = geometry[eye];
-              const read = fitStreak(profileOf(eye, frame, analysis), still[eye]!, level[eye].pulses, pulseStep(t.hz, clockHz), g.reachPx - 3);
-              reads[eye].push(read.amplitudePx);
-              thumbs[eye] = { ...frame, pixels: frame.pixels.slice() };
-            }, () => run.every(eye => reads[eye].length >= LADDER.framesPerTone), signal, STEP_LIMIT_MS);
+              return { profile: profileOps(eye), streak: { dot: still[eye]!, pulses: level[eye].pulses, step: pulseStep(t.hz, clockHz),
+                maxPx: Math.min(g.reachPx - 3, ladderBoundPx(t.hz, t.ampV, g.pxPerV)), seed: seedOf(eye, t, reads[eye]) } };
+            }, ({ role: { eye } }, result, raster) => {
+              if (!result.streak || !raster) return;
+              reads[eye].push(result.streak);
+              const { box } = geometry[eye];
+              const crop = crops[eye].get(tones[eye].hz) ?? new Uint16Array(box.width * box.height);
+              for (let y = 0; y < box.height; y++)
+                crop.set(raster.pixels.subarray((box.y + y) * raster.width + box.x, (box.y + y) * raster.width + box.x + box.width), y * box.width);
+              crops[eye].set(tones[eye].hz, crop);
+            }, () => run.every(eye => reads[eye].length >= LADDER.framesPerTone), STEP_LIMIT_MS);
           } catch (error) {
             if (!(error as { refused?: boolean }).refused) throw error;
             // The planner refused the list: once more at 0.8 of the amplitude, then the tone stays refused.
             for (const eye of run) {
-              if (attempt === 0) tones[eye].ampV *= 0.8; else tones[eye].state = "refused";
+              if (refusals === 0) tones[eye].ampV *= 0.8; else tones[eye].state = "refused";
             }
-            if (attempt === 0) continue;
+            if (refusals++ === 0) continue;
             break;
           }
-          for (const eye of run) {
-            const values = [...reads[eye]].sort((a, b) => a - b), t = tones[eye];
-            t.frames = values.length;
-            if (!values.length) { t.state = "lost"; continue; }
-            const median = values[values.length >> 1];
-            const mad = values.map(v => Math.abs(v - median)).sort((a, b) => a - b)[values.length >> 1];
-            t.amplitudePx = median;
-            t.sdPx = 1.4826 * mad / Math.sqrt(values.length);
-            if (median < LADDER_MIN_PX) t.state = "faint";
-            if (thumbs[eye]) this.ladderThumb(eye, axis, thumbs[eye]!, geometry[eye], t);
-          }
-          break;
+          for (const eye of run) Object.assign(tones[eye], toneOfReads(reads[eye]));
+          // Frames that pin or disagree fly once more; then the tone stays out of the fit.
+          const again = run.filter(eye => tones[eye].state === "pinned" || tones[eye].state === "unsteady");
+          if (reflown || !again.length) break;
+          reflown = true;
+          run = again;
         }
+        for (const eye of flying) this.ladderThumbs[`${eye}${axis}`] ??= [null, null, null];
         publish();
       };
       for (const hz of LADDER.coarseHz) await flyTone(Object.fromEntries(ready.map(eye => [eye, hz])), false);
       const peaks = Object.fromEntries(ready.map(eye => [eye, coarsePeak(entry(eye, axis).tones)])) as Record<LiveEye, number | null>;
+      for (const eye of ready) {
+        entry(eye, axis).coarseHz = peaks[eye];
+        if (peaks[eye] === null) entry(eye, axis).issue = "No resonance in the coarse tones";
+        this.ladderThumb(eye, axis, geometry[eye].box, crops[eye], peaks[eye]);
+      }
       const fine = Object.fromEntries(ready.map(eye => [eye, peaks[eye] === null ? [] : fineTones(peaks[eye]!)])) as Record<LiveEye, number[]>;
       const steps = Math.max(0, ...ready.map(eye => fine[eye].length));
       for (let i = 0; i < steps; i++)
         await flyTone(Object.fromEntries(ready.flatMap(eye => fine[eye][i] === undefined ? [] : [[eye, fine[eye][i]]])), true);
       for (const eye of ready) {
         const l = entry(eye, axis);
+        if (peaks[eye] === null) continue;
         try { l.fit = fitLadder(l.tones); }
         catch (error) { l.issue = (error as Error).message; }
+        this.ladderThumb(eye, axis, geometry[eye].box, crops[eye], l.fit && !l.fit.failed ? l.fit.resonanceHz.value : null);
       }
       publish();
     }
     await this.useFlashGain(eyes);
   }
 
-  /** Three streaks per eye and axis: the lowest tone, the coarse peak and the highest. */
-  private ladderThumb(eye: LiveEye, axis: Axis, raster: DynamicsRaster, g: { reachPx: number; center: Pt }, tone: LadderTone) {
-    const tones = this.ladder.find(l => l.eye === eye && l.axis === axis)!.tones.filter(t => !t.fine);
-    const slot = tone.fine ? null : tone === tones[0] ? 0 : tone.hz === LADDER.coarseHz[LADDER.coarseHz.length - 1] ? 2
-      : tone.amplitudePx! / tone.ampV >= Math.max(...tones.filter(t => t.amplitudePx !== null).map(t => t.amplitudePx! / t.ampV)) ? 1 : null;
-    if (slot === null) return;
-    const side = Math.min(2 * g.reachPx + 1, raster.width, raster.height);
-    const box = { x: Math.max(0, Math.min(raster.width - side, Math.round(g.center.x - side / 2))),
-      y: Math.max(0, Math.min(raster.height - side, Math.round(g.center.y - side / 2))), width: side, height: side };
-    this.s.frame(`res${eye}${axis}${slot}`, this.evidence[eye].crop(raster.pixels, box), { tCapture: Date.now() });
-    const thumbs = this.ladderThumbs[`${eye}${axis}`] ??= [null, null, null];
-    thumbs[slot] = tone.hz;
+  /** Three streaks per eye and axis: the lowest coarse tone, the tone
+   *  nearest the peak (none while there is none) and the highest, each
+   *  stretched over its own range. */
+  private ladderThumb(eye: LiveEye, axis: Axis, box: { width: number; height: number }, crops: Map<number, Uint16Array>, peakHz: number | null) {
+    const l = this.ladder.find(t => t.eye === eye && t.axis === axis)!;
+    const read = l.tones.filter(t => crops.has(t.hz) && t.amplitudePx !== null);
+    const nearest = peakHz === null ? null : read.filter(t => t.state === "ok").reduce<LadderTone | null>((a, t) =>
+      !a || Math.abs(t.hz - peakHz) < Math.abs(a.hz - peakHz) ? t : a, null);
+    const coarse = LADDER.coarseHz;
+    const picks = [read.find(t => t.hz === coarse[0]) ?? null, nearest, read.find(t => t.hz === coarse[coarse.length - 1]) ?? null];
+    const thumbs = this.ladderThumbs[`${eye}${axis}`] = [null, null, null] as (number | null)[];
+    for (const [slot, tone] of picks.entries()) {
+      if (!tone) continue;
+      this.s.frame(`res${eye}${axis}${slot}`, stretched(crops.get(tone.hz)!, box.width, box.height), { tCapture: Date.now() });
+      thumbs[slot] = tone.hz;
+    }
     this.s.telemetry({ resonanceThumbs: { ...this.ladderThumbs } });
   }
 
@@ -1486,10 +1576,10 @@ class Procedure {
         target: { volts: this.center[eye] } });
       restPlan.roles.set(id, { eye });
     }
-    await rig.expose(restPlan, ({ role: { eye }, analysis, raster }) => {
-      const lit = this.ringSpread(eye, raster(), analysis);
+    await this.expose(restPlan, role => this.ringOps(role.eye), ({ role: { eye } }, result, raster) => {
+      const lit = this.ringSpread(eye, raster, result);
       if (lit.spread) still[eye].push(lit.spread);
-    }, () => eyes.every(eye => still[eye].length >= VERIFY_RINGS), signal, STEP_LIMIT_MS);
+    }, () => eyes.every(eye => still[eye].length >= VERIFY_RINGS), STEP_LIMIT_MS);
     const ringsAt = async (hz: number, model: [MirrorRecord, MirrorRecord] | null, composite: boolean) => {
       if (model) for (const eye of eyes) {
         const record = model[eye === "L" ? 0 : 1];
@@ -1516,7 +1606,7 @@ class Procedure {
     const zooms = Object.fromEntries(eyes.map(eye => [eye, this.ringZoom(eye, VERIFY_FILL, ZOOM_WIDTH, ZOOM_HEIGHT)])) as
       Record<LiveEye, Zoom | null>;
     try {
-      for (const eye of eyes) this.evidence[eye].beginSweep(zooms[eye]);
+      for (const eye of eyes) this.work.beginSweep(eye, zooms[eye]);
       const collect = (into: Record<LiveEye, VerifyRing[]>, rings: Record<LiveEye, VerifyRing | null>) => {
         for (const eye of eyes) if (rings[eye]) into[eye].push(rings[eye]!);
       };
@@ -1535,10 +1625,7 @@ class Procedure {
           if (!(error as { refused?: boolean }).refused) throw error;
         }
       }
-      for (const eye of eyes) {
-        const frame = this.evidence[eye].windowFrame(true) ?? this.evidence[eye].trailFrame();
-        if (frame) s.frame("verify" + eye, frame, { tCapture: Date.now() });
-      }
+      for (const eye of eyes) await this.publishEvidence("verify" + eye, eye, "plainWindowFrame", "trailFrame");
       for (const hz of frequencies) collect(previous, await ringsAt(hz, before, false));
     } finally {
       rig.useMirror(null);

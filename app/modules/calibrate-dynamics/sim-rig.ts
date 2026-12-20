@@ -2,11 +2,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MirrorRecord, Visit } from "core/Motion";
 import type { RigIdentity } from "./contract";
-import { analyzeFrame } from "./live-camera";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, NOMINAL_MIRROR, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
 import { checkEnvelope, checkPoseWithin } from "./aim";
-import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type FrameAnalysis, type Rig } from "./rig";
+import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, MAX_GAIN_DB, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
 
@@ -334,7 +333,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
       const timing: EyeTiming = { readoutUs: READOUT_US, minPulseUs: 20, maxPulseUs: 500_000 };
       return { L: timing, R: timing };
     },
-    async expose(plan, take, done, signal, limitMs, observe) {
+    async expose(plan, take, done, signal, limitMs) {
       assertWithinEnvelope(plan.visits, rig.envelopeV);
       // Like the planner: a sinusoid past its acceleration cap refuses the list.
       for (const visit of plan.visits) {
@@ -384,12 +383,10 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
             const saturate = fault === "scan" && "block" in role && role.block === 0 && eye === "L" && !scanned.has("L0");
             expose(eye, riseUs, fallUs, actual, saturate ? 8 : 1);
             nowUs = fallUs + READOUT_US;
-            const analysis: FrameAnalysis = analyzeFrame(raster(eye), settings.thresholdPct);
-            observe?.(eye, raster(eye), analysis);
             const lost = (options.restLossFromBlock !== undefined && "kind" in role && role.kind === "rest" &&
               (role as unknown as { block: number }).block >= options.restLossFromBlock) ||
               (!!options.swingLoss && "role" in role && (role as { role: string }).role === "swing");
-            take({ exposureId: ++count, role, analysis, raster: () => lost ? null : raster(eye),
+            await take({ exposureId: ++count, role, raster: () => lost ? null : raster(eye),
               side: side(path.command, path.reported, riseUs, fallUs) });
             if (count % 16 === 0) await sleep(paceMs, undefined, { signal });
             signal.throwIfAborted();

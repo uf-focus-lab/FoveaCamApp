@@ -7,6 +7,7 @@ import {
 } from "./procedure";
 import type { AxisChoices, RecordComparison } from "./records";
 import type { LadderAxis } from "./resonance";
+import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
 
 /** An interface as the plain object type telemetry carries. */
@@ -91,8 +92,10 @@ export const calibrateDynamics = defineContract({
     ringLevels: [] as RingLevel[],
     /** The resonance ladder per eye and axis (Response study). */
     resonance: [] as LadderAxis[],
-    /** The tone each streak thumbnail `res<eye><axis><slot>` shows: lowest, coarse peak, highest. */
+    /** The tone each streak thumbnail `res<eye><axis><slot>` shows: lowest, nearest the peak, highest. */
     resonanceThumbs: {} as Record<string, (number | null)[]>,
+    /** Why the controller cut the mirrors, while its output stays off until the operator re-arms it. */
+    cut: null as ControllerDisarm | null,
   },
   frames: ["aimL", "aimR", "aimC", "patternL", "patternR", "axesL", "axesR", "verifyL", "verifyR",
     ...Array.from({ length: BLOCK_FRAMES }, (_, i) => [`cell${i}L`, `cell${i}R`] as const).flat(),

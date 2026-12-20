@@ -13,6 +13,7 @@ import { leaseCalibratedTriple } from "@orchestrator/calibration";
 import { identityCalibration as rawVolts } from "@lib/motion-calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
+import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "../multi-fovea/planner/rig-cameras";
 import { exposureMismatch } from "../mirror-link/exposure";
 import { steer } from "./aim";
@@ -33,6 +34,15 @@ export const AUTO_ALIGN_NEEDS = "Auto-align needs the wide camera's intrinsic ca
   "calibrate them, or turn Auto-align off and place the LED by hand";
 
 function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
+
+const CUT_CAUSE: Partial<Record<ControllerDisarm, string>> = {
+  lease: "host stalled", watchdog: "its watchdog fired", crash: "it restarted", fault: "a driver fault",
+};
+/** The controller cut the mirror drivers on its own; they stay off until the operator re-arms them. */
+export function mirrorCut(reason: ControllerDisarm) {
+  const cause = CUT_CAUSE[reason];
+  return Object.assign(new Error(cause ? "Controller cut the mirrors: " + cause : "Mirror output is off"), { cut: reason });
+}
 
 function sideOf(eye: NonNullable<ExposureRecord["left"]>, dPerVolt: number): ExposureSide {
   return {
@@ -90,6 +100,14 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     const identity: RigIdentity = { controllerSerial: controller.serialNumber, cameraSerials: serials,
       firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "unknown", profile: null };
 
+    // A disarm latches the output off until the operator re-arms it: say why instead of failing on the latch.
+    if (!motionNode().actuationPermitted) throw mirrorCut(controller.state?.disarm ?? "unknown");
+    let cut: ControllerDisarm | null = null;
+    const cutAbort = new AbortController();
+    cleanups.push(controller.onDisarmed(reason => {
+      cut = reason;
+      cutAbort.abort(mirrorCut(reason));
+    }));
     const lease = motionNode().acquire("calibrate-dynamics", { profile: "baseline" });
     cleanups.push(() => lease.release());
     cleanups.push(async () => {
@@ -166,9 +184,11 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       },
       aimPose: (wide, distanceMm) => alignmentPose(triple!, wide, distanceMm, envelopeV, 0),
       refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, envelopeV, 0),
-      hold(pose, holdSignal) {
+      async hold(pose, holdSignal) {
         assertPoseWithin(pose, envelopeV);
-        return steer(lease, pose, holdSignal);
+        if (cut) throw mirrorCut(cut);
+        try { await steer(lease, pose, AbortSignal.any([holdSignal, cutAbort.signal])); }
+        catch (error) { throw cut ? mirrorCut(cut) : error; }
       },
       preview: eye => readers[eye].preview(),
       resetPreview() { for (const eye of LIVE_EYES) readers[eye].resetPreview(); },
@@ -182,7 +202,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         await drainPreview(LIVE_EYES.map(eye => readers[eye]), armSignal);
         return timing;
       },
-      async expose(plan, take, done, exposeSignal, limitMs, observe) {
+      async expose(plan, take, done, exposeSignal, limitMs) {
         checkProfile();
         const eyes = measurementEyes(settings.eye);
         const base = visitIdBase;
@@ -196,6 +216,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
           frames[eye].delete(sequence);
           readers[eye].release(frame);
         };
+        // Each eye's takes run in order; a frame stays held until its take settles.
+        const chains: Record<LiveEye, Promise<void>> = { L: Promise.resolve(), R: Promise.resolve() };
+        let takeFailure: unknown = null;
         const join = new ExposureJoin({
           streams: STREAMS,
           holdNs: JOIN_HOLD_NS,
@@ -205,13 +228,16 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
             const frame = frames[eye].get(sequence);
             const side = record && (eye === "L" ? record.left : record.right);
             const role = record?.visitId != null ? plan.roles.get(record.visitId - base) : undefined;
-            try {
-              if (!record || !side || !role || role.eye !== eye || record.status !== "Ok" || !frame) return;
-              const raster = readers[eye].rasterOf(frame);
-              take({ exposureId, role, side: sideOf(side, dPerVolt), analysis: frame.analysis, raster: () => raster });
-            } finally {
+            if (!record || !side || !role || role.eye !== eye || record.status !== "Ok" || !frame) {
               drop(eye, sequence);
+              return;
             }
+            frames[eye].delete(sequence);
+            const raster = readers[eye].rasterOf(frame);
+            const exposure = { exposureId, role, side: sideOf(side, dPerVolt), raster: () => raster };
+            chains[eye] = chains[eye].then(() => takeFailure ? undefined : take(exposure))
+              .catch(error => { takeFailure ??= error; })
+              .finally(() => readers[eye].release(frame));
           },
         });
         const off = lease.onExposure(record => {
@@ -231,10 +257,11 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
           }
           const until = performance.now() + limitMs;
           while (!done()) {
+            if (cut) throw mirrorCut(cut);
             await sleep(20, undefined, { signal: exposeSignal });
             const now = hostNowNs();
             for (const eye of eyes) {
-              for (const frame of readers[eye].collect(seq[eye], settings.thresholdPct, observe && ((r, a) => observe(eye, r, a)))) {
+              for (const frame of readers[eye].collect(seq[eye])) {
                 seq[eye] = BigInt(frame.seq);
                 frames[eye].set(frame.seq, frame);
                 join.addFrame({ stream: eye, seq: frame.seq, logTimeNs: frame.atNs, tNs: frame.atNs }, now);
@@ -244,6 +271,8 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
                 if (frames[eye].size > HELD_FRAMES || frame.atNs + JOIN_HOLD_NS < now) drop(eye, sequence); else break;
             }
             join.flush(now);
+            await Promise.all(LIVE_EYES.map(eye => chains[eye]));
+            if (takeFailure) throw takeFailure;
             const lanes = lease.commandPeaks();
             // Until a lane accepts this plan's program its peak is the last plan's.
             if (lanes) for (const eye of LIVE_EYES)
@@ -259,6 +288,8 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         } finally {
           off();
           lease.halt();
+          takeFailure ??= new Error("Exposure ended");
+          await Promise.all(LIVE_EYES.map(eye => chains[eye]));
           for (const eye of LIVE_EYES) for (const sequence of [...frames[eye].keys()]) drop(eye, sequence);
         }
       },

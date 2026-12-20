@@ -24,8 +24,8 @@ export type FrameAnalysis = {
 export type ExposureSide = { riseUs: number; fallUs: number; segments: Segment[]; mirror: PathSample[] };
 
 export type Exposure<R> = {
-  exposureId: number; role: R; side: ExposureSide; analysis: FrameAnalysis;
-  /** The frame at sensor depth, while the camera still holds it. */
+  exposureId: number; role: R; side: ExposureSide;
+  /** The frame at sensor depth, held until `take` settles. */
   raster(): DynamicsRaster | null;
 };
 
@@ -76,11 +76,11 @@ export interface Rig {
   /** Switches the foveas to triggered exposures. */
   arm(signal: AbortSignal): Promise<Record<LiveEye, EyeTiming>>;
   /** Flies the visits on repeat and hands over each exposure with a matched
-   *  frame until `done`; false when `limitMs` passes first. Throws on a
-   *  refused list, a visit leaving the envelope or a drive fault. */
-  expose<R extends { eye: LiveEye }>(plan: Plan<R>, take: (exposure: Exposure<R>) => void, done: () => boolean,
-                                     signal: AbortSignal, limitMs: number,
-                                     observe?: (eye: LiveEye, raster: DynamicsRaster, analysis: FrameAnalysis) => void): Promise<boolean>;
+   *  frame until `done`, one eye's in order; a frame is held until its
+   *  `take` settles. False when `limitMs` passes first. Throws on a refused
+   *  list, a visit leaving the envelope or a drive fault. */
+  expose<R extends { eye: LiveEye }>(plan: Plan<R>, take: (exposure: Exposure<R>) => void | Promise<void>, done: () => boolean,
+                                     signal: AbortSignal, limitMs: number): Promise<boolean>;
   /** Plans with these records for this lease; null plans without a mirror model. */
   useMirror(records: [MirrorRecord, MirrorRecord] | null): void;
   /** Throws unless the controller grants the baseline profile. */

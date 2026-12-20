@@ -7,7 +7,8 @@
     "viewer-worker": "src/viewer/worker.ts",
     "janitor": "orchestrator/janitor.ts",
     "probe": "orchestrator/probe.ts",
-    "telecanvas-host": "electron/telecanvas-host.ts"
+    "telecanvas-host": "electron/telecanvas-host.ts",
+    "calibrate-dynamics-frame-worker": "modules/calibrate-dynamics/frame-worker.ts"
   },
   "preload": ["preload-renderer", "preload-profiler", "preload-viewer"]
 }

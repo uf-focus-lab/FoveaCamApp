@@ -73,16 +73,47 @@ export function streakModel(dot: Float64Array, n: number, pulses: number, step: 
   return out;
 }
 
+/** A streak read's starting amplitude, px: the tone's earlier frames, the
+ *  previous tone or the stored model. */
+export type StreakSeed = { amplitudePx: number;
+  /** The misfit share reads of this tone, or the last, typically leave. */
+  residual?: number };
+export type StreakRead = { amplitudePx: number; centre: number; residual: number;
+  /** The read ran into a bound, the physics limit or zero: never a data point. */
+  bound: boolean };
+
+/** Misfit share above which a seeded read searches from scratch, or this
+ *  multiple of the seed's typical share. */
+export const STREAK_RESTART_RESIDUAL = 0.05;
+const RESTART_OVER_TYPICAL = 2;
+/** Amplitudes about the seed whose phases start the one LM run. */
+const SEED_SCALES = [0.7, 1, 1.4];
+/** A read below this many px sits on the zero bound. */
+export const STREAK_FLOOR_PX = 0.25;
+/** Phases tried at each seeded amplitude before the one LM run. */
+const SEED_PHASES = 12;
+/** Grid phases sit off the axes: the LED's phase set is symmetric, so
+ *  u = 0 or v = 0 is a saddle LM cannot leave. */
+const PHASE_OFFSET = 0.37;
+
 /** Amplitude of one streak, px: the pulses' places fitted to its profile.
  *  The pulses' relative phases follow from the LED clock alone (step·k), so
  *  a tone the clock aliases is still read whenever its phases take three or
  *  more values; the absolute phase, centre, brightness and background are
  *  free. The still dot of the same exposure length and gain gives each
- *  pulse's shape, halo included. */
-export function fitStreak(profile: Float64Array, dot: Float64Array, pulses: number, step: number, maxPx: number) {
+ *  pulse's shape, halo included. The profile holds the whole streak: light
+ *  a placement puts outside it counts against the fit, so a few pulses at a
+ *  raised brightness never stand in for the rest. With a seed one LM run
+ *  starts from the best phase at that amplitude; a blind search runs only
+ *  without one or when the seeded read misfits. */
+export function fitStreak(profile: Float64Array, dot: Float64Array, pulses: number, step: number, maxPx: number,
+                          seed: StreakSeed | null = null): StreakRead {
   const n = profile.length, r = (n - 1) / 2;
-  let sum = 0, moment = 0;
-  for (let i = 0; i < n; i++) { const v = Math.max(0, profile[i]); sum += v; moment += v * (i - r); }
+  let sum = 0, moment = 0, sp = 0, ss = 0;
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, profile[i]);
+    sum += v; moment += v * (i - r); sp += profile[i]; ss += profile[i] * profile[i];
+  }
   const centre = sum > 0 ? moment / sum : 0;
   // In (c, u, v) with A sin(φ + s·k) = u sin(s·k) + v cos(s·k) the places
   // are linear in u and v, so the misfit has no phase wrap; brightness and
@@ -90,54 +121,72 @@ export function fitStreak(profile: Float64Array, dot: Float64Array, pulses: numb
   const sinK = Float64Array.from({ length: pulses }, (_, k) => Math.sin(step * k));
   const cosK = Float64Array.from({ length: pulses }, (_, k) => Math.cos(step * k));
   const mid = (dot.length - 1) / 2;
-  const modelOf = ([c, u, v]: readonly number[]) => {
-    const out = new Float64Array(n);
+  let dotSum = 0;
+  for (const v of dot) dotSum += v;
+  const light = pulses * dotSum;
+  const model = new Float64Array(n);
+  const misfit = (x: readonly number[]) => {
+    const [c, u, v] = x;
+    model.fill(0);
     for (let k = 0; k < pulses; k++) {
       const at = c + u * sinK[k] + v * cosK[k];
-      for (let i = 0; i < n; i++) out[i] += sample(dot, i - r - at + mid);
+      for (let i = 0; i < n; i++) model[i] += sample(dot, i - r - at + mid);
     }
-    return out;
-  };
-  const misfit = (x: readonly number[]) => {
-    const m = modelOf(x);
-    let sm = 0, smm = 0, sp = 0, smp = 0;
-    for (let i = 0; i < n; i++) { sm += m[i]; smm += m[i] * m[i]; sp += profile[i]; smp += m[i] * profile[i]; }
-    const det = smm * n - sm * sm;
+    let sm = 0, smm = 0, smp = 0;
+    for (let i = 0; i < n; i++) { sm += model[i]; smm += model[i] * model[i]; smp += model[i] * profile[i]; }
+    // What the pulses' dots lack inside the profile fell outside it.
+    const outside = light > 0 ? Math.max(0, 1 - sm / light) * Math.sqrt(n) : 0;
+    const det = (smm + outside * outside) * n - sm * sm;
     const scale = det > 0 ? (smp * n - sm * sp) / det : 0, base = (sp - scale * sm) / n;
-    const res = new Float64Array(n);
+    const res = new Float64Array(n + 1);
     let e = 0;
-    for (let i = 0; i < n; i++) { res[i] = profile[i] - scale * m[i] - base; e += res[i] * res[i]; }
+    for (let i = 0; i < n; i++) { res[i] = profile[i] - scale * model[i] - base; e += res[i] * res[i]; }
+    res[n] = -scale * outside;
+    e += res[n] * res[n];
     return { res, e };
   };
-  // Starts: a phase grid with the amplitude scanned along each ray.
-  const starts: { x: number[]; e: number }[] = [];
-  const PHASES = 12, AMPS = 12;
-  for (let j = 0; j < PHASES; j++) for (let k = 1; k <= AMPS; k++) {
-    const phase = 2 * Math.PI * j / PHASES, a = maxPx * (k / AMPS) ** 2;
-    const x = [centre, a * Math.cos(phase), a * Math.sin(phase)];
-    starts.push({ x, e: misfit(x).e });
-  }
-  starts.sort((p, q) => p.e - q.e);
-  let best = { x: [centre, 0, 0], e: misfit([centre, 0, 0]).e };
-  for (const start of starts.slice(0, 10)) {
-    const found = levenberg(misfit, start.x);
-    if (found.e < best.e) best = found;
-  }
-  // Shallow side minima sit near the true one: hop out of them.
-  for (let round = 0; round < 3; round++) {
-    const [c0, u0, v0] = best.x, a0 = Math.hypot(u0, v0), p0 = Math.atan2(v0, u0);
-    let moved = false;
-    for (const [da, dp, dc] of [[1.1, 0.4, 0], [0.9, -0.4, 0], [1.2, -0.25, 0.3], [0.8, 0.25, -0.3], [1, Math.PI / 2, 0], [1, -Math.PI / 2, 0]]) {
-      const a = Math.max(0.2, a0 * da), found = levenberg(misfit, [c0 + dc, a * Math.cos(p0 + dp), a * Math.sin(p0 + dp)]);
-      if (found.e < best.e * (1 - 1e-9)) { best = found; moved = true; }
+  const at = (a: number, phase: number, c = centre) => [c, a * Math.cos(phase), a * Math.sin(phase)];
+  const share = (e: number) => ss > 0 ? e / ss : 1;
+  const amplitude = (x: readonly number[]) => Math.hypot(x[1], x[2]);
+  const pinned = (x: readonly number[]) => amplitude(x) >= 0.98 * maxPx || amplitude(x) < STREAK_FLOOR_PX;
+  let best: { x: number[]; e: number } | null = null;
+  if (seed && seed.amplitudePx > 0) {
+    let start = at(0, 0), startE = Infinity;
+    for (const scale of SEED_SCALES) for (let j = 0; j < SEED_PHASES; j++) {
+      const a = Math.min(0.9 * maxPx, Math.max(2 * STREAK_FLOOR_PX, scale * seed.amplitudePx));
+      const x = at(a, 2 * Math.PI * (j + PHASE_OFFSET) / SEED_PHASES), e = misfit(x).e;
+      if (e < startE) { start = x; startE = e; }
     }
-    if (!moved) break;
+    best = levenberg(misfit, start);
   }
-  const [c, u, v] = best.x;
-  const a = Math.min(maxPx, Math.hypot(u, v));
-  let ss = 0;
-  for (const v of profile) ss += v * v;
-  return { amplitudePx: a, centre: c, residual: ss > 0 ? best.e / ss : 1 };
+  const misfits = (e: number) => share(e) > STREAK_RESTART_RESIDUAL ||
+    (seed?.residual !== undefined && share(e) > RESTART_OVER_TYPICAL * seed.residual + 1e-4);
+  if (!best || misfits(best.e) || pinned(best.x)) {
+    // Blind: a phase grid with the amplitude scanned along each ray.
+    const starts: { x: number[]; e: number }[] = [];
+    const PHASES = 12, AMPS = 12;
+    for (let j = 0; j < PHASES; j++) for (let k = 1; k <= AMPS; k++) {
+      const x = at(maxPx * (k / AMPS) ** 2, 2 * Math.PI * (j + PHASE_OFFSET) / PHASES);
+      starts.push({ x, e: misfit(x).e });
+    }
+    starts.sort((p, q) => p.e - q.e);
+    best ??= { x: at(0, 0), e: misfit(at(0, 0)).e };
+    for (const start of starts.slice(0, 10)) {
+      const found = levenberg(misfit, start.x);
+      if (found.e < best.e) best = found;
+    }
+    // Shallow side minima sit near the true one: hop out of them.
+    for (let round = 0; round < 3; round++) {
+      const [c0, u0, v0] = best.x, a0 = Math.hypot(u0, v0), p0 = Math.atan2(v0, u0);
+      let moved = false;
+      for (const [da, dp, dc] of [[1.1, 0.4, 0], [0.9, -0.4, 0], [1.2, -0.25, 0.3], [0.8, 0.25, -0.3], [1, Math.PI / 2, 0], [1, -Math.PI / 2, 0]]) {
+        const found = levenberg(misfit, at(Math.max(0.2, a0 * da), p0 + dp, c0 + dc));
+        if (found.e < best.e * (1 - 1e-9)) { best = found; moved = true; }
+      }
+      if (!moved) break;
+    }
+  }
+  return { amplitudePx: amplitude(best.x), centre: best.x[0], residual: share(best.e), bound: pinned(best.x) };
 }
 
 /** Levenberg–Marquardt minimum of a residual vector from `start`, its
@@ -187,10 +236,10 @@ function solve(a: number[][], b: number[]) {
   return m.map((row, i) => row[n] / row[i]);
 }
 
-export type LadderToneState = "ok" | "faint" | "refused" | "aliased" | "lost";
+export type LadderToneState = "ok" | "faint" | "refused" | "aliased" | "lost" | "pinned" | "unsteady";
 export type LadderTone = {
   hz: number; ampV: number;
-  /** Median streak amplitude over the tone's frames, px, and its standard error. */
+  /** Median streak amplitude over the tone's agreeing frames, px, and its standard error. */
   amplitudePx: number | null; sdPx: number | null; frames: number;
   state: LadderToneState; fine: boolean;
 };
@@ -204,68 +253,165 @@ export type LadderFit = {
   qEdge: boolean;
   /** The f₀ interval reaches the searched span's edge. */
   f0Edge: boolean;
+  /** Why the ladder cannot stand, or null: a failed ladder never enters a record. */
+  failed: string | null;
 };
 export type LadderAxis = { eye: LiveEye; axis: Axis; tones: LadderTone[]; fit: LadderFit | null; issue: string | null;
-  /** Gain and pulses the streaks were exposed at. */
-  gainDb: number | null; pulses: number | null };
+  /** Gain and pulses the streaks were exposed at, and the still dot's peak share of full scale. */
+  gainDb: number | null; pulses: number | null; stillPeak?: number | null;
+  /** f₀ of the smooth fit to the coarse tones the fine tones centre on. */
+  coarseHz?: number | null };
 
 const FILTER_HZ = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
 const Q_SEARCH: readonly [number, number] = [3, 150];
+/** The largest Q a mirror is taken to have when bounding a streak's length. */
+export const LADDER_PLAUSIBLE_Q = 60;
 /** The f₀ and Q floors of a ladder interval: what repeat ladders on the rig agreed to. */
 const F0_FLOOR = 0.001, Q_FLOOR = 0.03;
 /** Δχ² of the interval, scaled by the fit's reduced χ²: about two sigma. */
 const DELTA_CHI2 = 4;
+/** A reduced χ² above this is no resonance fit. */
+export const LADDER_CHI2_LIMIT = 25;
+/** Frames of one tone agree when their robust spread stays under this share of the median (plus 0.1 px). */
+export const TONE_SCATTER_SHARE = 0.2;
+/** Agreeing frames a tone needs. */
+const TONE_MIN_FRAMES = 3;
+
+const filterMag = (hz: number) => magnitude(response({ resonanceHz: 0, q: 1, delayUs: 0, filterCornerHz: FILTER_HZ }, hz));
+const resonanceMag = (hz: number, f0: number, q: number) => {
+  const x = hz / f0;
+  return 1 / Math.hypot(1 - x * x, x / q);
+};
 
 /** Model |H| per unit gain: the filter and the resonance. */
-export const ladderShape = (hz: number, f0: number, q: number) =>
-  magnitude(response({ resonanceHz: f0, q, delayUs: 0, filterCornerHz: FILTER_HZ }, hz));
+export const ladderShape = (hz: number, f0: number, q: number) => filterMag(hz) * resonanceMag(hz, f0, q);
+
+/** The longest streak a tone can draw, px: its command through the Axes
+ *  scale at the largest |H| a plausible mirror has at that frequency. */
+export const ladderBoundPx = (hz: number, ampV: number, pxPerV: number) =>
+  ampV * pxPerV * ladderShape(hz, hz, LADDER_PLAUSIBLE_Q);
+
+/** A tone from its frames' reads: bound reads never count, the rest must
+ *  agree. Zero spread is a pinned fit, not a perfect one. */
+export function toneOfReads(reads: readonly StreakRead[]): Pick<LadderTone, "amplitudePx" | "sdPx" | "frames" | "state"> {
+  if (!reads.length) return { amplitudePx: null, sdPx: null, frames: 0, state: "lost" };
+  const valid = reads.filter(r => !r.bound).map(r => r.amplitudePx).sort((a, b) => a - b);
+  const all = reads.map(r => r.amplitudePx).sort((a, b) => a - b);
+  if (valid.length < TONE_MIN_FRAMES)
+    return { amplitudePx: all[all.length >> 1], sdPx: null, frames: reads.length, state: "pinned" };
+  const median = valid[valid.length >> 1];
+  const spread = 1.4826 * [...valid.map(v => Math.abs(v - median))].sort((a, b) => a - b)[valid.length >> 1];
+  const out = { amplitudePx: median, sdPx: spread / Math.sqrt(valid.length), frames: valid.length };
+  if (spread === 0) return { ...out, state: "pinned" };
+  if (spread > TONE_SCATTER_SHARE * median + 0.1) return { ...out, state: "unsteady" };
+  return { ...out, state: median < LADDER_MIN_PX ? "faint" : "ok" };
+}
+
+const usedTones = (tones: readonly LadderTone[]) =>
+  tones.filter(t => t.state === "ok" && t.amplitudePx !== null && t.amplitudePx >= LADDER_MIN_PX && t.ampV > 0);
+
+type Shape = { f0: number; q: number; g: number; chi: number };
+
+/** f₀, Q and gain of |H| = amplitude / command through least squares: a
+ *  grid start, then LM in (f₀, ln Q) with the gain solved exactly. */
+function fitShape(f: number[], h: number[], w: number[], span: [number, number]) {
+  const filter = f.map(filterMag);
+  const evaluate = (f0: number, q: number): Shape => {
+    let num = 0, den = 0;
+    const m = f.map((x, i) => filter[i] * resonanceMag(x, f0, q));
+    for (let i = 0; i < f.length; i++) { num += w[i] * h[i] * m[i]; den += w[i] * m[i] * m[i]; }
+    const g = den > 0 ? num / den : 0;
+    let chi = 0;
+    for (let i = 0; i < f.length; i++) chi += w[i] * (h[i] - g * m[i]) ** 2;
+    return { f0, q, g, chi };
+  };
+  const clampQ = (lnq: number) => Math.exp(Math.min(Math.log(Q_SEARCH[1]), Math.max(Math.log(Q_SEARCH[0]), lnq)));
+  let best = evaluate(span[0], 10);
+  for (let f0 = span[0]; f0 <= span[1]; f0 += 0.5)
+    for (let i = 0; i < 24; i++) {
+      const c = evaluate(f0, Q_SEARCH[0] * (Q_SEARCH[1] / Q_SEARCH[0]) ** (i / 23));
+      if (c.chi < best.chi) best = c;
+    }
+  const misfit = ([f0, lnq]: readonly number[]) => {
+    const q = clampQ(lnq), c = evaluate(f0, q);
+    const res = new Float64Array(f.length);
+    for (let i = 0; i < f.length; i++) res[i] = Math.sqrt(w[i]) * (h[i] - c.g * filter[i] * resonanceMag(f[i], f0, q));
+    return { res, e: c.chi };
+  };
+  const found = levenberg(misfit, [best.f0, Math.log(best.q)], 100);
+  const refined = evaluate(Math.min(span[1], Math.max(span[0], found.x[0])), clampQ(found.x[1]));
+  if (refined.chi < best.chi) best = refined;
+  return { best, evaluate };
+}
+
+/** Minimum of a unimodal function on [lo, hi] by golden section. */
+function golden(fn: (x: number) => number, lo: number, hi: number, iterations = 48) {
+  const k = (Math.sqrt(5) - 1) / 2;
+  let a = lo, b = hi, c = b - k * (b - a), d = a + k * (b - a), fc = fn(c), fd = fn(d);
+  for (let i = 0; i < iterations; i++) {
+    if (fc < fd) { b = d; d = c; fd = fc; c = b - k * (b - a); fc = fn(c); }
+    else { a = c; c = d; fc = fd; d = a + k * (b - a); fd = fn(d); }
+  }
+  return Math.min(fc, fd);
+}
+
+/** Where a profiled χ² crosses `target` going from `from` toward `edge`; the edge when it never does. */
+function crossing(chi: (x: number) => number, from: number, edge: number, firstStep: number, target: number) {
+  const dir = Math.sign(edge - from);
+  let inside = from, step = firstStep;
+  for (;;) {
+    const next = from + dir * Math.min(Math.abs(edge - from), Math.abs(inside - from) + step);
+    if (chi(next) > target) {
+      let lo = inside, hi = next;
+      for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (chi(m) > target) hi = m; else lo = m; }
+      return { value: (lo + hi) / 2, edge: false };
+    }
+    if (next === edge) return { value: edge, edge: true };
+    inside = next;
+    step *= 2;
+  }
+}
 
 /** f₀, Q and gain fitted to the ladder's |H| = amplitude / command, over
- *  tones of at least LADDER_MIN_PX. Weights: each tone's frame scatter,
- *  floored at 3 % of its value. Intervals: Δχ² = 4 scaled by the reduced
- *  χ², floored at ±0.1 % of f₀ and ±3 % of Q. */
+ *  agreeing tones of at least LADDER_MIN_PX. Weights: each tone's frame
+ *  scatter, floored at 3 % of its value. Intervals: where the χ² profiled
+ *  over the other parameter rises by Δχ² = 4 scaled by the reduced χ²,
+ *  floored at ±0.1 % of f₀ and ±3 % of Q. The ladder fails when its χ² is
+ *  no resonance's or its fine tones do not straddle f₀. */
 export function fitLadder(tones: readonly LadderTone[]): LadderFit {
-  const used = tones.filter(t => t.state === "ok" && t.amplitudePx !== null && t.amplitudePx >= LADDER_MIN_PX && t.ampV > 0);
-  if (used.length < 5) throw new Error(`Need at least five tones of ${LADDER_MIN_PX} px or more`);
+  const used = usedTones(tones);
+  if (used.length < 5) throw new Error(`Need at least five agreeing tones of ${LADDER_MIN_PX} px or more`);
   const f = used.map(t => t.hz), h = used.map(t => t.amplitudePx! / t.ampV);
   const sd = used.map((t, i) => Math.max((t.sdPx ?? 0) / t.ampV, 0.03 * h[i], 1e-6));
   const w = sd.map(s => 1 / (s * s));
   const peak = f[h.indexOf(Math.max(...h))];
   const span: [number, number] = [Math.max(50, Math.min(...f) - 20, peak - 40), Math.max(...f) + 20];
-  const evaluate = (f0: number, q: number) => {
-    let num = 0, den = 0;
-    const m = f.map(x => ladderShape(x, f0, q));
-    for (let i = 0; i < f.length; i++) { num += w[i] * h[i] * m[i]; den += w[i] * m[i] * m[i]; }
-    const g = num / den;
-    let chi = 0;
-    for (let i = 0; i < f.length; i++) chi += w[i] * (h[i] - g * m[i]) ** 2;
-    return { f0, q, g, chi };
-  };
-  const cells: ReturnType<typeof evaluate>[] = [];
-  const qGrid = (lo: number, hi: number, n: number) => Array.from({ length: n }, (_, i) => lo * (hi / lo) ** (i / (n - 1)));
-  for (let f0 = span[0]; f0 <= span[1]; f0 += 0.5) for (const q of qGrid(...Q_SEARCH, 60)) cells.push(evaluate(f0, q));
-  let best = cells.reduce((a, b) => b.chi < a.chi ? b : a);
-  // Zoom on the best cell.
-  const fine: typeof cells = [];
-  for (let f0 = best.f0 - 2; f0 <= best.f0 + 2; f0 += 0.02)
-    for (const q of qGrid(Math.max(Q_SEARCH[0], best.q / 1.6), Math.min(Q_SEARCH[1], best.q * 1.6), 60)) fine.push(evaluate(f0, q));
-  best = fine.reduce((a, b) => b.chi < a.chi ? b : a);
+  const { best, evaluate } = fitShape(f, h, w, span);
   const dof = used.length - 3;
-  const scale = Math.max(1, best.chi / Math.max(1, dof));
-  const accepted = [...cells, ...fine].filter(c => c.chi - best.chi <= DELTA_CHI2 * scale);
-  const bound = (key: "f0" | "q", floor: number) => {
-    const values = accepted.map(c => c[key]);
-    return { value: best[key], min: Math.min(best[key] * (1 - floor), ...values), max: Math.max(best[key] * (1 + floor), ...values) };
-  };
-  const resonanceHz = bound("f0", F0_FLOOR), q = bound("q", Q_FLOOR);
-  return { resonanceHz, q, gainPxV: best.g, chi2: best.chi, dof,
-    qEdge: q.min <= Q_SEARCH[0] * 1.02 || q.max >= Q_SEARCH[1] / 1.02,
-    f0Edge: resonanceHz.min <= span[0] + 0.5 || resonanceHz.max >= span[1] - 0.5 };
+  const scale = Math.max(1, best.chi / Math.max(1, dof)), target = best.chi + DELTA_CHI2 * scale;
+  const lnQ: [number, number] = [Math.log(Q_SEARCH[0]), Math.log(Q_SEARCH[1])];
+  const chiAtF0 = (f0: number) => golden(lnq => evaluate(f0, Math.exp(lnq)).chi, lnQ[0], lnQ[1]);
+  const chiAtQ = (lnq: number) => golden(f0 => evaluate(f0, Math.exp(lnq)).chi, Math.max(span[0], best.f0 - 15), Math.min(span[1], best.f0 + 15));
+  const f0Lo = crossing(chiAtF0, best.f0, span[0], 0.02, target), f0Hi = crossing(chiAtF0, best.f0, span[1], 0.02, target);
+  const qLo = crossing(chiAtQ, Math.log(best.q), lnQ[0], 0.005, target), qHi = crossing(chiAtQ, Math.log(best.q), lnQ[1], 0.005, target);
+  const resonanceHz = { value: best.f0, min: Math.min(best.f0 * (1 - F0_FLOOR), f0Lo.value), max: Math.max(best.f0 * (1 + F0_FLOOR), f0Hi.value) };
+  const q = { value: best.q, min: Math.min(best.q * (1 - Q_FLOOR), Math.exp(qLo.value)), max: Math.max(best.q * (1 + Q_FLOOR), Math.exp(qHi.value)) };
+  const fine = used.filter(t => t.fine).map(t => t.hz);
+  const reduced = best.chi / Math.max(1, dof);
+  const failed = reduced > LADDER_CHI2_LIMIT ? `χ²/dof ${reduced.toFixed(0)}: no resonance fits these tones`
+    : !fine.length || Math.min(...fine) >= best.f0 || Math.max(...fine) <= best.f0 ? `Fine tones do not straddle f₀ ${best.f0.toFixed(1)} Hz`
+    : null;
+  return { resonanceHz, q, gainPxV: best.g, chi2: best.chi, dof, qEdge: qLo.edge || qHi.edge, f0Edge: f0Lo.edge || f0Hi.edge, failed };
 }
 
-/** The coarse peak: the tone of largest |H| among those that entered the fit. */
+/** The coarse peak the fine tones centre on: f₀ of a smooth resonance fit
+ *  to the coarse tones, when it falls inside their span. */
 export function coarsePeak(tones: readonly LadderTone[]) {
-  const used = tones.filter(t => t.state === "ok" && t.amplitudePx !== null && t.ampV > 0);
-  if (!used.length) return null;
-  return used.reduce((a, b) => b.amplitudePx! / b.ampV > a.amplitudePx! / a.ampV ? b : a).hz;
+  const used = usedTones(tones.filter(t => !t.fine));
+  if (used.length < 5) return null;
+  const f = used.map(t => t.hz), h = used.map(t => t.amplitudePx! / t.ampV);
+  const w = used.map((t, i) => 1 / Math.max((t.sdPx ?? 0) / t.ampV, 0.03 * h[i], 1e-6) ** 2);
+  const span: [number, number] = [Math.min(...f), Math.max(...f)];
+  const { best } = fitShape(f, h, w, span);
+  return best.f0 > span[0] && best.f0 < span[1] ? Math.round(best.f0) : null;
 }

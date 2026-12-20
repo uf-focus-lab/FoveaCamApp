@@ -5,7 +5,7 @@ import "@src/ui/native-controls.css";
 import { useSession } from "@lib/orchestrator/client";
 import ProfileMark from "@src/components/ProfileMark.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { useControllerGrant } from "@src/components/controller-session";
+import { controllerSession, useControllerGrant } from "@src/components/controller-session";
 import { profileMarkTitle } from "@src/components/controller-status";
 import type { Status } from "@src/ui/status";
 import UiButton from "@src/ui/UiButton.vue";
@@ -127,6 +127,21 @@ async function control(command: "prepare" | "advance" | "retry" | "stop") {
   try {
     if (command === "prepare") await session.call("prepare", { ...settings });
     else await session.call(command, undefined);
+  } catch (error) {
+    commandError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pending.value = "";
+  }
+}
+/** The controller cut the mirrors and its output stays off: the operator re-arms it, then starts again. */
+const cutUnarmed = ref(false);
+watch(() => telemetry.cut, cut => { cutUnarmed.value = !!cut; }, { immediate: true });
+async function rearm() {
+  pending.value = "rearm";
+  commandError.value = "";
+  try {
+    await controllerSession().call("enable", undefined);
+    cutUnarmed.value = false;
   } catch (error) {
     commandError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -261,7 +276,9 @@ function exportDraft() {
             <span class="gauge"><span class="fill" :style="{ inlineSize: 100 * commandFill + '%' }" /><span class="limit" /></span>
             <span class="value">{{ commandPeak === null ? '—' : commandPeak.toFixed(1) }}</span>
           </span>
-          <UiButton v-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
+          <UiButton v-if="!running && cutUnarmed" class="primary" variant="primary" icon="refresh" :pending="pending === 'rearm'"
+            :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
+          <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
           <UiButton v-else class="primary" variant="primary" icon="chevron-right" :class="{ hidden: atVerify }" :pending="pending === 'advance'"
             :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>

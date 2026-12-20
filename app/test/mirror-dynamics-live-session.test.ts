@@ -30,6 +30,10 @@ const rig = vi.hoisted(() => {
     acquired: [] as unknown[],
     /** Volts the modelled mirror sticks at, as if a lane never got there. */
     stuck: null as { x: number; y: number } | null,
+    /** The motion node's operator latch, and the controller's disarm listeners and last reason. */
+    permitted: true,
+    disarmListeners: new Set<(reason: string) => void>(),
+    lastDisarm: "none",
   });
 });
 
@@ -40,6 +44,7 @@ vi.mock("@orchestrator/resource-session", () => ({
 vi.mock("@orchestrator/motion-node", () => ({
   releaseMotionLeases: async () => {},
   motionNode: () => ({
+    get actuationPermitted() { return rig.permitted; },
     acquire(owner: string, opts: unknown) {
       rig.calls.push("acquire " + owner);
       rig.acquired.push(opts);
@@ -73,6 +78,8 @@ vi.mock("@orchestrator/controller", () => {
     serialNumber: "test-controller",
     firmware: { major: 4, minor: 3, patch: 0 },
     get grant() { return { profile: rig.profile, grant: "refused" }; },
+    get state() { return { disarm: rig.lastDisarm }; },
+    onDisarmed(cb: (reason: string) => void) { rig.disarmListeners.add(cb); return () => rig.disarmListeners.delete(cb); },
   };
   return { activeController: () => controller };
 });
@@ -115,6 +122,7 @@ vi.mock("@modules/calibrate-dynamics/live-camera", () => ({
 }));
 
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
+import { inlineFrameWork } from "@modules/calibrate-dynamics/frame-work";
 
 const settings = { hz: 1000, dutyPct: 1, thresholdPct: 10, gainDb: 1, amplitudeV: 0.5 };
 
@@ -126,7 +134,7 @@ function startHarness(autoAlign = false) {
     telemetry(patch: Partial<TelemetryOf<typeof calibrateDynamics>>) { Object.assign(state, patch); },
     frame() {},
   };
-  const make = calibrateDynamicsSession({} as never, {} as never) as unknown as
+  const make = calibrateDynamicsSession({} as never, {} as never, undefined, inlineFrameWork) as unknown as
     (session: typeof fake) => ResourceSessionDefinition<typeof calibrateDynamics>;
   const def = make(fake);
   def.activate({ defer: cb => cleanups.push(async () => { await cb(); }) } as Parameters<typeof def.activate>[0], {} as never);
@@ -142,6 +150,9 @@ afterEach(() => {
   rig.profile = "baseline";
   rig.acquired.length = 0;
   rig.stuck = null;
+  rig.permitted = true;
+  rig.lastDisarm = "none";
+  rig.disarmListeners.clear();
   rig.leases.R.camera.gain_range = { min: 0, max: 30 };
   for (const lease of Object.values(rig.leases)) Object.assign(lease.camera, { exposure: 30_000, gain: 5 });
 });
@@ -182,6 +193,33 @@ describe("Mirror Dynamics live session", () => {
     expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "halt", "release motion", "close R", "restore R",
       "close L", "restore L", "release L", "release C", "release R"]);
     expect(harness.state.phase).toBe("idle");
+  });
+
+  it("names the controller's cut when it disarms the mirrors mid-run, and before a run while its output stays off", async () => {
+    const first = startHarness();
+    try {
+      await vi.waitFor(() => expect(first.state.phase).toBe("running"));
+      await vi.waitFor(() => expect(rig.disarmListeners.size).toBe(1));
+      rig.lastDisarm = "lease";
+      rig.permitted = false;
+      for (const cb of rig.disarmListeners) cb("lease");
+      await vi.waitFor(() => expect(first.state.message).toBe("Controller cut the mirrors: host stalled"));
+      expect(first.state.cut).toBe("lease");
+      await vi.waitFor(() => expect(first.state.phase).toBe("idle"));
+      expect(rig.calls).toContain("release motion");
+    } finally {
+      await first.dispose();
+    }
+    expect(rig.disarmListeners.size).toBe(0);
+    rig.calls.length = 0;
+    const second = startHarness();
+    try {
+      await vi.waitFor(() => expect(second.state.cut).toBe("lease"));
+      expect(second.state.message).toBe("Controller cut the mirrors: host stalled");
+      expect(rig.calls).not.toContain("energize");
+    } finally {
+      await second.dispose();
+    }
   });
 
   it("refuses to measure when the controller grants the lifted profile", async () => {

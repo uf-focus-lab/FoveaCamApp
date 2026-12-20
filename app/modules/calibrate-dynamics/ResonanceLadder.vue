@@ -33,7 +33,7 @@ const cells = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
     return { t, cx: x(t.hz), cy: value === null ? 96 : y(value), lo: value === null ? 96 : y(value - err), hi: value === null ? 96 : y(value + err),
       title: `${t.hz} Hz · ${t.ampV.toFixed(2)} V` + (t.amplitudePx !== null ? ` · ${t.amplitudePx.toFixed(2)} px over ${t.frames} frames` : "") +
         (value !== null ? ` · ${value.toFixed(2)} px/V` : "") +
-        ({ ok: "", faint: ` · under ${LADDER_MIN_PX} px: not fitted`, refused: " · the planner refused it", aliased: " · aliased with the LED PWM", lost: " · no frame arrived" })[t.state] };
+        ({ ok: "", faint: ` · under ${LADDER_MIN_PX} px: not fitted`, refused: " · the planner refused it", aliased: " · aliased with the LED PWM", lost: " · no frame arrived", pinned: " · read at a bound: not fitted", unsteady: " · frames disagree: not fitted" })[t.state] };
   });
   const state = l?.issue ? "fault" as const : fit ? (fit.qEdge || fit.f0Edge ? "warning" as const : "ok" as const) : tones.length ? "pending" as const : "idle" as const;
   const title = l?.issue ?? (fit

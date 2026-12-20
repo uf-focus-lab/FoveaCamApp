@@ -29,11 +29,14 @@ vi.mock("@orchestrator/controller-calibration", () => ({
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
 import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
 import type { Rig } from "@modules/calibrate-dynamics/rig";
+import { inlineFrameWork } from "@modules/calibrate-dynamics/frame-work";
+import { createFrameWorkers } from "@modules/calibrate-dynamics/frame-workers";
+import { buildFrameWorker } from "./mirror-dynamics-frame-worker-build";
 
 const base: LiveSettings = { source: "rig", study: "quick", eye: "L", autoAlign: true, hz: 1000, dutyPct: 1,
   thresholdPct: 12, amplitudeV: 0.5, gainDb: 0 };
 
-function harness(settings: Partial<LiveSettings> = {}, sim: SimOptions = {}) {
+function harness(settings: Partial<LiveSettings> = {}, sim: SimOptions = {}, frameWork: typeof inlineFrameWork = inlineFrameWork) {
   const state = { ...calibrateDynamics.telemetry };
   const frames = new Set<string>();
   const cleanups: Array<() => Promise<void>> = [];
@@ -45,7 +48,8 @@ function harness(settings: Partial<LiveSettings> = {}, sim: SimOptions = {}) {
   simRigs.options = sim;
   simRigs.opened.length = 0;
   const rigs = simRigs.opened as (Rig & { holds: VoltagePair[] })[];
-  const make = calibrateDynamicsSession({} as never, {} as never, s => openSimRig(s, { fault: s.simFault, width: 256, height: 192, ...sim })) as
+  const make = calibrateDynamicsSession({} as never, {} as never, s => openSimRig(s, { fault: s.simFault, width: 256, height: 192, ...sim }),
+    frameWork) as
     unknown as (session: typeof fake) => ResourceSessionDefinition<typeof calibrateDynamics>;
   const def = make(fake);
   def.activate({ defer: cb => cleanups.push(async () => { await cb(); }) } as Parameters<typeof def.activate>[0], {} as never);
@@ -358,6 +362,29 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       await h.dispose();
     }
   }, 120_000);
+
+  it("keeps the session's loop free through every step, the ladder included: no stall over 50 ms with the frame workers", async () => {
+    const file = await buildFrameWorker();
+    const h = harness({ study: "response" }, {}, views => createFrameWorkers(views, file));
+    let worst = 0, worstAt = "", last = performance.now();
+    const probe = setInterval(() => {
+      const now = performance.now(), lag = now - last - 5;
+      if (lag > worst) { worst = lag; worstAt = `${h.state.step} ${h.state.resonance.flatMap(l => l.tones).length} tones`; }
+      last = now;
+    }, 5);
+    try {
+      for (const step of ["aim", "pattern", "axes", "scan", "fit"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      await h.until("verify", "passed");
+      expect(h.state.resonance.every(l => l.fit && !l.fit.failed)).toBe(true);
+      expect(worst, worstAt).toBeLessThan(50);
+    } finally {
+      clearInterval(probe);
+      await h.dispose();
+    }
+  }, 180_000);
 
   it("marks ladder tones the planner refuses, after one retry at 0.8 of the amplitude", async () => {
     const h = harness({ study: "response" }, { accelCapVPerMs2: 4.5 });

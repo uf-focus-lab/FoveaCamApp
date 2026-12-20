@@ -162,7 +162,8 @@ describe("Held probe timing on the simulated plant", () => {
     const center = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
     const plan = patternProbeVisits(settings, center, { L: 0.25, R: 0.25 }, { L: settleUs, R: settleUs });
     const points: { offsetV: number; spot: { x: number; y: number } }[] = [];
-    await rig.expose(plan, ({ role, analysis }) => {
+    await rig.expose(plan, ({ role, raster }) => {
+      const analysis = analyzeFrame(raster()!, settings.thresholdPct);
       if (role.role !== "clock" && role.role !== "smear" && analysis.spots.length === 1)
         points.push({ offsetV: role.offsetV!, spot: analysis.spots[0] });
     }, () => points.length >= 30, AbortSignal.timeout(5000), 5000);
