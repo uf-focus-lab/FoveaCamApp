@@ -293,7 +293,8 @@ private:
   // taken again in segments half as long, so the tail follows the path
   // closer; false when there is none that long.
   bool refitting();
-  // A segment of some length the fit tries can join and turn from the tail.
+  // The next draw's first segment, as its fit would choose it, joins and
+  // turns from the tail.
   bool leaves();
   // A sample that begins too soon after a tail already sent to join from
   // it begins two shortest segments after the tail, so the segment before

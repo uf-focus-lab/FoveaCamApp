@@ -2317,17 +2317,17 @@ Fault Lane::extend(uint64_t until) {
 
 bool Lane::leaves() {
   const LanePath path{this};
-  const uint16_t longest = std::min(config_.fit.max_us, config_.limits.max_duration_us);
-  for (uint16_t T = longest;; T = std::max<uint16_t>(T / 2, config_.fit.min_us)) {
-    Segment s{};
-    std::complex<double> ring[2] = {tail_.ring[0], tail_.ring[1]};
-    const Fault f = detail::hermite(path, tail_, T, config_.limits, s,
-                                    config_.fit.precise && T >= config_.fit.min_us, &ring);
-    if (f != Fault::Join && f != Fault::Accel)
-      return true;
-    if (T <= config_.fit.min_us)
-      return false;
-  }
+  const uint64_t reach = tail_.t_us + 2u * config_.fit.max_us;
+  std::vector<uint64_t> ks;
+  knots(tail_.t_us, reach, ks);
+  std::sort(ks.begin(), ks.end());
+  const auto k = std::lower_bound(ks.begin(), ks.end(), tail_.t_us + config_.fit.min_us);
+  Tail probe = tail_;
+  std::vector<Segment> out;
+  uint16_t hint = hint_;
+  const Fault f =
+      fit(path, probe, k == ks.end() ? reach : *k, config_.limits, config_.fit, out, hint);
+  return !out.empty() || (f != Fault::Join && f != Fault::Accel);
 }
 
 bool Lane::refitting() {
