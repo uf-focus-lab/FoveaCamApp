@@ -7,8 +7,9 @@
 // from the convex hull of the visits' paths (every shape at every position
 // its target took) and the pose the tour started from: a line's run-up eases
 // in over two resonance periods, about 9 V before the start of a 2.9 V/ms
-// row. In the baseline profile a commanded transfer onto a volts line rides
-// the row's line while the 120 Hz filter settles (about 18 ms): RIDE_V.
+// row. In the baseline profile a line's run-up eases in over about 9.5 ms,
+// long enough for the fitted cubics to follow its command through the
+// 120 Hz filter, about 13 V before the start of the row: RIDE_V.
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { steadyNowNs, Tracker } from "core";
@@ -20,7 +21,7 @@ import { Sim, sleep, waitUntil, withTimeout } from "./support/sim.ts";
 const binary = process.env.FOVEA_FW_SIM ?? fileURLToPath(new URL("../../test/build/fovea-fw-sim", import.meta.url));
 const D = 65535 / 400;
 const RANGE_D = Math.floor(100 * D);
-const EXCURSION_V = 11, RIDE_V = 32;
+const EXCURSION_V = 11, RIDE_V = 15;
 const PROFILE = (process.env.PROFILE ?? "lifted") as "lifted" | "baseline";
 const ONLY = process.env.ONLY;
 const bounds = (value: number, spread: number) => ({ value, min: value * (1 - spread), max: value * (1 + spread) });

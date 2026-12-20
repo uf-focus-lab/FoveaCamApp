@@ -183,7 +183,38 @@ double Lane::runUp(const Reference &r, double land) const {
   for (const Mirror::Plant &p : config_.plant)
     if (p.resonance_hz > 0)
       settled = std::max(settled, RUN_UP_PERIODS * 1e6 / p.resonance_hz);
-  return std::max(settled, 4 * alongCurvature(smooth_) * peak(rate) / config_.limits.accel());
+  return followedRunUp(rate,
+                       std::max(settled, 4 * alongCurvature(smooth_) * peak(rate) / config_.limits.accel()));
+}
+
+double Lane::followedRunUp(Vec2 rate, double us) const {
+  if (!model_)
+    return us;
+  const std::array<double, 3> key{rate.x, rate.y, us};
+  if (const auto it = runUps_.find(key); it != runUps_.end())
+    return it->second;
+  const Limits &l = config_.limits;
+  const auto followed = [&](double F) {
+    constexpr int SAMPLES = 64;
+    for (int i = 1; i < SAMPLES; i++) {
+      const Series along = eased(smooth_, Series::line(double(i) / SAMPLES, -1 / F));
+      const Series2 y{along * (-rate.x * F), along * (-rate.y * F)};
+      Vec2 c[5];
+      inverse(y, 0, c);
+      inverse(y, 1, c);
+      if (peak(c[1]) > config_.slew_margin * l.slew() ||
+          fittedAccel(c) > config_.accel_margin * l.accel() || peak(c[4]) > fitSnap())
+        return false;
+    }
+    return true;
+  };
+  constexpr double GROWTH = 1.05;
+  double F = us;
+  for (int k = 0; k < 64 && !followed(F); k++)
+    F *= GROWTH;
+  if (runUps_.size() > 256)
+    runUps_.clear();
+  return runUps_[key] = F;
 }
 
 Vec2 Lane::approach(const Reference &r, double t, double land) const {
@@ -259,13 +290,22 @@ Series2 Lane::series(size_t i, double t) const {
   const double land = double(p.begin_us) + p.transfer_us;
   if (p.swung && t < land) {
     const double into = t - double(p.begin_us), gap = land - double(p.begin_us);
+    const Swung &s = *p.swung;
+    const Series2 before = Series2::line(s.from + s.rate * into, s.rate);
+    const Swing::Line from[2] = {{s.from.x + inverse_[0][1] * s.rate.x, s.rate.x, 0},
+                                 {s.from.y + inverse_[1][1] * s.rate.y, s.rate.y, 0}};
+    if (s.run_up > 0) {
+      const double settled = s.turn.duration();
+      const Series2 drawn = approachSeries(p.ref, t, land);
+      if (into >= settled)
+        return drawn;
+      const Series2 rest = approachSeries(p.ref, land - s.run_up, land);
+      return swungThrough(s.swing, before, rest, from, s.onto, into, settled) + (drawn - rest);
+    }
     const Series2 o = p.ref.shape.series(0);
     const Series2 row = Series2::line(o.value() + o.derivative(1) * (into - gap), o.derivative(1));
-    const Series2 before = Series2::line(p.swung->from + p.swung->rate * into, p.swung->rate);
-    const Swing::Line from[2] = {{p.swung->from.x + inverse_[0][1] * p.swung->rate.x, p.swung->rate.x, 0},
-                                 {p.swung->from.y + inverse_[1][1] * p.swung->rate.y, p.swung->rate.y, 0}};
-    return swungThrough(p.swung->swing, before, pointSeries(p.ref.target, row, t), from,
-                        p.swung->onto, into, gap);
+    return swungThrough(s.swing, before, pointSeries(p.ref.target, row, t), from, s.onto, into,
+                        gap);
   }
   const Series2 next = approachSeries(p.ref, t, land);
   if (!p.blend || i == 0 || t >= land)
@@ -1395,7 +1435,7 @@ uint32_t Lane::transferTo(const Reference &ref, uint64_t at, bool row) {
     smoothGaps(r.shape);
     if (!row)
       if (const auto swung = swungOnto(r, at, 0))
-        return swung->turn.duration();
+        return swung->duration_us;
     const uint32_t T = blendTime(r, at, preceding(t));
     return row ? onRow(r, at, T) : T;
   }
@@ -1963,11 +2003,12 @@ Swing Lane::swingAlong(const Swing::Ends (&ends)[2], const Turn &turn, double ga
 }
 
 bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
-                   std::map<int, uint32_t> *settled, Turn &best) const {
+                   std::map<int, uint32_t> *settled, Turn &best, bool transfer) const {
   const Limits &caps = config_.limits;
   const double T = config_.fit.min_us;
-  const Swing::Limits l{config_.turn_margin * caps.slew() - 3 / T,
-                        config_.turn_margin * caps.accel() - 9 / (T * T),
+  const Swing::Limits l{(transfer ? config_.slew_margin : config_.turn_margin) * caps.slew() - 3 / T,
+                        (transfer ? config_.accel_margin : config_.turn_margin) * caps.accel() -
+                            9 / (T * T),
                         caps.range_d - (config_.tolerance.exposed_d + 2), T};
   const std::vector<std::array<Mirror::Plant, 2>> plants = corners();
   // The shaper is tuned to the middle of the resonances the turning axes
@@ -2099,9 +2140,11 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
   }
   if (const auto it = transfers_->find(key); it != transfers_->end())
     return it->second;
-  // The shortest transfer, then one coasting on the row's line before
-  // landing when a longer one is asked for.
+  // The shortest transfer, then, for one landing on the row's line, one
+  // coasting on that line before landing when a longer one is asked for.
   std::shared_ptr<const Swung> shortest = gap ? swungOnto(ref, begin, 0) : nullptr;
+  if (shortest && shortest->run_up > 0)
+    return shortest->duration_us <= gap ? shortest : nullptr;
   if (gap && (!shortest || shortest->turn.duration() >= gap))
     return shortest && shortest->turn.duration() == gap ? shortest : nullptr;
   if (transfers_->size() > 512)
@@ -2111,11 +2154,33 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
   if (!swingOf({pair[0], pair[1]}, gap, nullptr, turn) || (gap && turn.duration() != gap))
     return nullptr;
   auto out = std::make_shared<Swung>();
+  out->from = from;
+  out->rate = rate;
+  // A mirror settling on the row's line longer than the run-up eases in
+  // rides that line far back from the row's start: it settles at rest where
+  // the run-up starts instead, and the run-up eases onto the row from there.
+  // Coming to rest, the turn may coast at its caps: it keeps a transfer's
+  // margins, which leave the fitted cubics room across its corners.
+  if (const double run_up = runUp(ref, double(ref.phase_anchor_us)); !gap && turn.settle_us > run_up) {
+    const Series2 rest = pointSeries(
+        ref.target, Series2::line(o.value() - o.derivative(1) * (run_up / 2), Vec2{}), double(begin));
+    std::array<Swing::Ends, 2> still = pair;
+    for (int axis = 0; axis < 2; axis++) {
+      Vec2 d[5];
+      inverse(rest, axis, d);
+      still[size_t(axis)].to = {axis ? d[0].y : d[0].x, 0, 0};
+    }
+    if (Turn settling; swingOf({still[0], still[1]}, 0, nullptr, settling, true)) {
+      pair = still;
+      turn = settling;
+      out->run_up = run_up;
+    }
+  }
   const Swing::Ends both[2] = {pair[0], pair[1]};
   out->swing = swingAlong(both, turn, turn.duration(), turn.duration() + 1);
   out->turn = turn;
-  out->from = from;
-  out->rate = rate;
+  const double length = 2.0 * turn.ramp_us + turn.coast_us + turn.shaper.length();
+  out->duration_us = std::max(turn.duration(), uint32_t(std::ceil(length + out->run_up)));
   for (int axis = 0; axis < 2; axis++)
     out->onto[axis] = {pair[size_t(axis)].to.value, pair[size_t(axis)].to.rate, double(turn.duration())};
   found = out;

@@ -260,11 +260,15 @@ private:
   // A transfer flown as a commanded turn from the line the lane leaves on,
   // `from` and `rate` at the transfer's start, to the start of a raster's
   // first row at its end; `onto` the command line per axis the turn ends on.
+  // With a `run_up`, the turn ends at rest where the run-up onto the row
+  // starts, and the run-up follows it. `duration_us`: the shortest transfer.
   struct Swung {
     Swing swing;
     Turn turn;
     Vec2 from, rate;
     Swing::Line onto[2];
+    double run_up = 0;
+    uint32_t duration_us = 0;
   };
   struct Piece {
     uint64_t begin_us;
@@ -354,8 +358,12 @@ private:
   // How long a modelled lane's approach to a raster landing at `land` eases
   // from rest onto its first row: two periods of the slowest modelled
   // resonance or the lane's shortest blend, longer for a row too fast to ease
-  // within a quarter of the acceleration cap.
+  // within a quarter of the acceleration cap, and longer still until the
+  // fitted cubics follow its inverted command within the caps.
   double runUp(const Reference &r, double land) const;
+  // The shortest run-up from `us` at `rate`, d/µs, whose inverted command
+  // the fitted cubics follow within the caps.
+  double followedRunUp(Vec2 rate, double us) const;
   // Whether the command along `segments` from `p0` stays within the range,
   // or no farther out than `p0`, and a brake from anywhere on it rests
   // within it, or no farther out than where the brake starts.
@@ -378,9 +386,10 @@ private:
   bool swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor_us,
                 std::map<int, uint32_t> *settled = nullptr) const;
   // The commanded turn between every pair of `ends` with the fewest
-  // microseconds, at least `floor_us`; false when none fits.
+  // microseconds, at least `floor_us`; false when none fits. A `transfer`
+  // keeps to the transfer margins rather than the turn margin.
   bool swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor_us,
-               std::map<int, uint32_t> *settled, Turn &turn) const;
+               std::map<int, uint32_t> *settled, Turn &turn, bool transfer = false) const;
   // The commanded transfer from the line the lane is on at `begin_us` onto
   // the first row of raster `ref`, `gap_us` long (0: the shortest); null
   // when the lane is on no line there or no turn fits.
@@ -451,6 +460,8 @@ private:
   uint64_t stuck_ = UINT64_MAX;
   // Commanded turns by their lines, phases and shaper.
   mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
+  // followedRunUp() by its rate and shortest length.
+  mutable std::map<std::array<double, 3>, double> runUps_;
   // drawable() of references that do not move, by their target and shape;
   // shared like `transfers_`.
   std::shared_ptr<std::map<std::vector<double>, Fault>> drawn_ =

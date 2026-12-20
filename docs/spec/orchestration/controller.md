@@ -158,12 +158,16 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - Run-ups: a modelled lane enters a raster's first row from rest, its rate
   eased in over two periods of the slowest modelled resonance or the lane's
   shortest blend (longer for a row too fast to ease within a quarter of the
-  acceleration cap). The run-up reaches back from the row's start by half
-  that time at the row's rate (about 9 V for the rig's 1100 px lines at
-  2.9 V/ms) and stays inside the range; it never runs on along the row's line
-  toward the range. A commanded transfer onto a row still rides the row's
-  line while the mirror settles: in the baseline profile, behind the 120 Hz
-  filter, about 18 ms (up to 30 V back along a 2.9 V/ms row).
+  acceleration cap, and until the fitted cubics follow its inverted command
+  within the caps: about 9.5 ms behind the baseline profile's 120 Hz
+  filter). The run-up reaches back from the row's start by half that time at
+  the row's rate (about 9 V for the rig's 1100 px lines at 2.9 V/ms, about
+  13 V in the baseline profile) and stays inside the range; it never runs on
+  along the row's line toward the range. A commanded transfer onto a row
+  lands on the row's line and rides it while the mirror settles, unless the
+  mirror settles longer than the run-up eases in (the baseline profile: about
+  18 ms): then the turn comes to rest where the run-up starts, the mirror
+  settles there, and the run-up follows, overlapping the settling's tail.
 - Baseline: a raster on a track is refused at the call (Shape) in the
   baseline profile: behind its filter the fitted cubics cannot follow the
   blended turns and landings of a row on a moving frame. Points and rings on
