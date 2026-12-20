@@ -217,10 +217,12 @@ public:
   std::vector<Shape::Sweep> sweeps(const Reference &ref, uint32_t lead_us = 0,
                                    double tolerance_d = 0) const;
   // Fault::None when one period of `ref` keeps the command within the caps
-  // and its target, a track where measured, within the range.
+  // and its target, a track where measured, within the range, and a brake
+  // from the command, carrying a track's own rate too, rests inside it.
   Fault drawable(const Reference &ref) const;
 private:
-  Fault drawableNow(const Reference &ref) const;
+  // `drift`: the rate, d/µs, a track adds to the shape drawn in its frame.
+  Fault drawableNow(const Reference &ref, Vec2 drift = {}) const;
 
 public:
   // Shortens the track's coast to brake within the range; Range when the
@@ -331,17 +333,14 @@ private:
   // Where the controller's brake from command `p` moving at `v` rests; `p`
   // where the controller clamps it to the range itself.
   Vec2 brakeRest(Vec2 p, Vec2 v) const;
-  // A raster's approach to landing at `land` keeps its row's line for
-  // `linear` tapers of `us`, then eases from rest over one more: up to four
-  // of 10 ms, as many as the range leaves run-up room for, at least its
-  // flyback (or blank) and longer for a row too fast to ease within a
-  // quarter of the acceleration cap. An ideal lane keeps the line.
-  struct Taper {
-    double us, linear;
-  };
-  Taper taper(const Reference &r, double land) const;
-  // Whether a brake from anywhere on `segments` from `p0` rests within the
-  // range, or no farther out than where it starts.
+  // How long a modelled lane's approach to a raster landing at `land` eases
+  // from rest onto its first row: two periods of the slowest modelled
+  // resonance or the lane's shortest blend, longer for a row too fast to ease
+  // within a quarter of the acceleration cap.
+  double runUp(const Reference &r, double land) const;
+  // Whether the command along `segments` from `p0` stays within the range,
+  // or no farther out than `p0`, and a brake from anywhere on it rests
+  // within it, or no farther out than where the brake starts.
   bool brakesWithin(Point16 p0, const std::vector<Segment> &segments) const;
   // Raster gaps as blends of their own durations; false for a zero gap.
   bool smoothGaps(Shape &shape) const;

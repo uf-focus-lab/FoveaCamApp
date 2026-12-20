@@ -130,11 +130,10 @@ Vec2 Lane::reference(const Reference &r, double t) const {
 namespace {
 
 // How far before landing a raster's approach has run along its first row,
-// over the row's rate times `taper_us`, `u` tapers before landing: the row's
-// own line for the last four tapers, then its rate easing to rest over one more
-// as smoothly as a blend of `order`, at rest before. The command inverts the
-// plant, so a rougher easing would step it where the easing begins. Bounded,
-// so a long transfer never chases the row's line out of the range.
+// over the row's rate times the run-up, `u` run-ups before landing: its rate
+// easing to rest as smoothly as a blend of `order`, at rest before. The
+// command inverts the plant, so a rougher easing would step it where the
+// easing begins.
 template <class T> T eased(int order, const T &s) { return s - blendIntegral(order, s); }
 
 // The share of the slew and acceleration caps a shape on a track may use.
@@ -142,17 +141,13 @@ constexpr double TRACK_HEADROOM = 0.85;
 // Track speed, rad/s, below which a lane that cannot follow its track stops
 // slowing its frame and faults.
 constexpr double TRACK_SLOWEST = 1e-4;
+// A raster's run-up eases in over at least this many periods of the
+// slowest modelled resonance.
+constexpr double RUN_UP_PERIODS = 2;
 constexpr unsigned MAX_RESCUES = 16;
-constexpr double LINEAR_TAPERS = 4;
-constexpr double MIN_TAPER_US = 10'000;
 
-// `linear` tapers of the row's line, then the easing.
-template <class T> T alongApproach(int order, const T &u, double u0, double linear) {
-  if (u0 <= linear)
-    return u;
-  if (u0 < linear + 1)
-    return eased(order, u - linear) + linear;
-  return u * 0.0 + (linear + 0.5);
+template <class T> T alongApproach(int order, const T &u, double u0) {
+  return u0 < 1 ? eased(order, u) : u * 0.0 + 0.5;
 }
 
 // Peak of the second derivative of `eased`, at s = 1/2: (2n+1)! / (n!² 4ⁿ).
@@ -165,28 +160,17 @@ double alongCurvature(int order) {
 
 } // namespace
 
-Lane::Taper Lane::taper(const Reference &r, double land) const {
-  // An ideal lane decays onto the row's line itself.
-  if (!model_)
-    return {1e12, LINEAR_TAPERS};
-  const Raster &raster = r.shape.raster;
+double Lane::runUp(const Reference &r, double land) const {
   const double local = phase(land, r.phase_anchor_us, r.shape.period());
   const Vec2 from = point(r.target, r.shape.offset(local), land);
   const Vec2 rate = point(r.target, r.shape.offset(local + 1), land) - from;
-  // Its easing uses at most a quarter of the acceleration cap.
-  const double shortest =
-      std::max(double(raster.flyback_us ? raster.flyback_us : raster.blank_us),
-               4 * alongCurvature(smooth_) * peak(rate) / config_.limits.accel());
-  // The run-up keeps the row's line for as many tapers as the range has
-  // room for.
-  const double edge = config_.limits.range_d - stopRoom();
-  double room = 1e12;
-  const double p[2] = {from.x, from.y}, v[2] = {rate.x, rate.y};
-  for (int k = 0; k < 2; k++)
-    if (std::fabs(v[k]) > 1e-12)
-      room = std::min(room, std::max(0.0, edge + (v[k] > 0 ? p[k] : -p[k])) / std::fabs(v[k]));
-  const double us = std::max(shortest, std::min(MIN_TAPER_US, room / (LINEAR_TAPERS + 0.5)));
-  return {us, std::clamp(room / us - 0.5, 0.0, LINEAR_TAPERS)};
+  // Long enough to leave little resonance energy in a mirror off its record,
+  // and to use at most a quarter of the acceleration cap.
+  double settled = std::max(double(min_blend_us_), 4.0 * config_.fit.min_us);
+  for (const Mirror::Plant &p : config_.plant)
+    if (p.resonance_hz > 0)
+      settled = std::max(settled, RUN_UP_PERIODS * 1e6 / p.resonance_hz);
+  return std::max(settled, 4 * alongCurvature(smooth_) * peak(rate) / config_.limits.accel());
 }
 
 Vec2 Lane::approach(const Reference &r, double t, double land) const {
@@ -194,11 +178,12 @@ Vec2 Lane::approach(const Reference &r, double t, double land) const {
       r.shape.raster.blank_us + r.shape.raster.flyback_us == 0)
     return reference(r, t);
   const double local = phase(land, r.phase_anchor_us, r.shape.period());
-  const Vec2 from = r.shape.offset(local);
-  const Taper k = taper(r, land);
-  const double u = (land - t) / k.us;
-  const Vec2 row = from - (r.shape.offset(local + 1) - from) * (k.us * alongApproach(smooth_, u, u, k.linear));
-  return point(r.target, row, t);
+  const Vec2 from = r.shape.offset(local), rate = r.shape.offset(local + 1) - from;
+  // An ideal lane decays onto the row's line itself.
+  if (!model_)
+    return point(r.target, from - rate * (land - t), t);
+  const double us = runUp(r, land), u = (land - t) / us;
+  return point(r.target, from - rate * (us * alongApproach(smooth_, u, u)), t);
 }
 
 Vec2 Lane::point(const Target &target, Vec2 offset, double t) const {
@@ -293,9 +278,9 @@ Series2 Lane::approachSeries(const Reference &r, double t, double land) const {
     return referenceSeries(r, t);
   const Series2 at = r.shape.series(phase(land, r.phase_anchor_us, r.shape.period()));
   const Vec2 rate = at.derivative(1);
-  const Taper k = taper(r, land);
-  const double F = k.us, u0 = (land - t) / F;
-  const Series along = alongApproach(smooth_, Series::line(u0, -1 / F), u0, k.linear);
+  const double F = model_ ? runUp(r, land) : 1, u0 = (land - t) / F;
+  const Series along = model_ ? alongApproach(smooth_, Series::line(u0, -1 / F), u0)
+                              : Series::line(u0, -1 / F);
   const Series2 row{Series::constant(at.value().x) - along * (rate.x * F),
                     Series::constant(at.value().y) - along * (rate.y * F)};
   return pointSeries(r.target, row, t);
@@ -673,13 +658,27 @@ void Lane::insert(Piece p) {
 }
 
 Vec2 Lane::stopBlend(size_t prev, uint64_t at) const {
-  const Series2 y = series(prev, double(at));
-  Vec2 point = inRange(y.value(), y.value());
+  // A blend of `T` onto a rest carries the path it leaves to the path's mean
+  // under the blend's rate: on a line, half its rate times `T` on; on a
+  // curve, toward the curve rather than along its tangent.
+  const auto carried = [&](uint32_t T) {
+    constexpr int N = 64;
+    Vec2 sum;
+    double s0 = 0;
+    for (int k = 1; k <= N; k++) {
+      const double s1 = blendStep(smooth_, double(k) / N);
+      sum = sum + series(prev, double(at) + T * (k - 0.5) / N).value() * (s1 - s0);
+      s0 = s1;
+    }
+    return sum;
+  };
+  const Vec2 standing{double(tail_.p.x), double(tail_.p.y)};
+  Vec2 point = inRange(series(prev, double(at)).value(), standing);
   for (int i = 0; i < 2; i++) {
     const uint32_t T = blendTime({Target::code(point)}, at, prev);
     if (T >= config_.max_transfer_us)
       break;
-    point = inRange(y.value() + y.derivative(1) * (T / 2.0), y.value());
+    point = inRange(carried(T), standing);
   }
   return point;
 }
@@ -833,7 +832,13 @@ Fault Lane::drawable(const Reference &moving) const {
   if (key)
     if (const auto it = drawn_->find(*key); it != drawn_->end())
       return it->second;
-  const Fault f = drawableNow(ref);
+  // A brake from the moving frame carries the track's own rate too.
+  Vec2 drift;
+  if (moving.target.kind == Target::Kind::Track) {
+    const double t = double(moving.target.track.t_ref_us);
+    drift = point(moving.target, {}, t + 1) - point(moving.target, {}, t);
+  }
+  const Fault f = drawableNow(ref, drift);
   if (key) {
     if (drawn_->size() > 512)
       drawn_->clear();
@@ -842,7 +847,7 @@ Fault Lane::drawable(const Reference &moving) const {
   return f;
 }
 
-Fault Lane::drawableNow(const Reference &ref) const {
+Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   if (const Fault f = reachable(ref); f != Fault::None)
     return f;
   if (!shaped(ref))
@@ -853,8 +858,7 @@ Fault Lane::drawableNow(const Reference &ref) const {
   if (model_ && ref.shape.kind == Shape::Kind::Raster &&
       ref.shape.raster.blank_us + ref.shape.raster.flyback_us > 0) {
     const double land = double(ref.phase_anchor_us);
-    const Taper k = taper(ref, land);
-    if (peak(approach(ref, land - (k.linear + 1) * k.us, land)) > l.range_d)
+    if (peak(approach(ref, land - runUp(ref, land), land)) > l.range_d)
       return Fault::Range;
   }
   if (!model_) {
@@ -873,7 +877,8 @@ Fault Lane::drawableNow(const Reference &ref) const {
       const double accel = (blank ? config_.turn_margin : config_.accel_margin) * l.accel();
       const Vec2 a = (y[3] - y[2] * 2.0 + y[1]) / (h * h);
       const Vec2 snap = (y[4] - y[3] * 4.0 + y[2] * 6.0 - y[1] * 4.0 + y[0]) / (h * h * h * h);
-      if (peak(y[2]) > l.range_d)
+      if (peak(y[2]) > l.range_d ||
+          peak(brakeRest(y[2], (y[3] - y[1]) / (2 * h) + drift)) > l.range_d)
         return Fault::Range;
       if (peak(y[3] - y[1]) / (2 * h) > slew)
         return Fault::Slew;
@@ -893,7 +898,7 @@ Fault Lane::drawableNow(const Reference &ref) const {
     Vec2 c[5];
     inverse(y, 0, c);
     inverse(y, 1, c);
-    if (peak(c[0]) > l.range_d)
+    if (peak(c[0]) > l.range_d || peak(brakeRest(c[0], c[1] + drift)) > l.range_d)
       return Fault::Range;
     if (peak(c[1]) > config_.turn_margin * l.slew())
       return Fault::Slew;
@@ -1099,13 +1104,15 @@ Vec2 Lane::brakeRest(Vec2 p, Vec2 v) const {
 
 bool Lane::brakesWithin(Point16 p0, const std::vector<Segment> &segments) const {
   const double range = config_.limits.range_d;
+  const auto out = [&](double v, double from) {
+    return std::fabs(v) > range && std::fabs(v) > std::fabs(from) + 1;
+  };
   Point16 from = p0;
   for (const Segment &g : segments) {
     for (int k = 0; k <= 4; k++) {
       const Sample q = evaluate(from, g, float(g.duration_us) * float(k) / 4);
       const Vec2 rest = brakeRest({q.x, q.y}, {q.vx, q.vy});
-      if ((std::fabs(rest.x) > range && std::fabs(rest.x) > std::fabs(q.x) + 1) ||
-          (std::fabs(rest.y) > range && std::fabs(rest.y) > std::fabs(q.y) + 1))
+      if (out(q.x, p0.x) || out(q.y, p0.y) || out(rest.x, q.x) || out(rest.y, q.y))
         return false;
     }
     from = g.p3();

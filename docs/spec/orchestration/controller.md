@@ -139,14 +139,28 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   the latest sample bound before the
   window's middle (direction there and age). OffPath on a modelled lane
   compares the modelled mirror with the path planned when it was sent.
-- Brakes: no accepted segment lets the controller's underrun or halt brake
-  (shaped lifted, capped baseline) rest outside the range, and a blend's
-  modelled mirror stays inside it too; a path that would is refused (Range),
-  at the call when the planner meets it there. A raster's run-up before its
-  first row stays inside the range less a stop's room. A lane whose pose lies
-  outside its range (a firmware brake, a narrowed calibration) plans back
-  from there: segments may start outside and move inward, stops are clamped
-  no farther out than where they start.
+- Brakes: no accepted segment commands outside the range or lets the
+  controller's underrun or halt brake (shaped lifted, capped baseline) rest
+  outside it, and a blend's modelled mirror stays inside it too; a path that
+  would is refused (Range), at the call when the planner meets it there. A
+  shape, and a track sample's shape, is refused where a brake from its
+  command would rest outside the range.
+- Run-ups: a modelled lane enters a raster's first row from rest, its rate
+  eased in over two periods of the slowest modelled resonance or the lane's
+  shortest blend (longer for a row too fast to ease within a quarter of the
+  acceleration cap). The run-up reaches back from the row's start by half
+  that time at the row's rate (about 9 V for the rig's 1100 px lines at
+  2.9 V/ms) and stays inside the range; it never runs on along the row's line
+  toward the range. A commanded transfer onto a row still rides the row's
+  line while the mirror settles: in the baseline profile, behind the 120 Hz
+  filter, about 18 ms (up to 30 V back along a 2.9 V/ms row).
+- Stops: a stop rests where a blend of its length carries the path it
+  leaves, the path's mean under the blend's rate: half the rate times the
+  blend on a line, toward a curve (a ring) rather than along its tangent. It
+  is clamped to the range less a stop's room (2 %), or no farther out than
+  the lane's last sent command. A lane whose pose lies outside its range (a
+  firmware brake, a narrowed calibration) plans back from there: segments
+  may start outside and move inward.
 - Afterwards the planner plans each new program on copies of the lanes from
   where the next replan splices: a follow or scan through its landing and one
   period, a visit list through two rounds of a repeating tour (one of a
