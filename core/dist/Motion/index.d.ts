@@ -322,7 +322,8 @@ declare module "core/Motion" {
     source: "controller" | "planner";
     /** Controller kinds: underrun, lateSplice, refusedWrite, lateTick, guard, storeRecord, txDropped.
      *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale.
-     *  A plan fault carries the PlannerFault name in `detail`. */
+     *  A plan fault carries the PlannerFault name in `detail`. A "triggers" fault of value Late stands for
+     *  the trigger chunks one replacement found already fired, reported once: `count` chunks, the first from trigger `seq`. */
     kind: string;
     lane: "L" | "R" | null;
     count: number;

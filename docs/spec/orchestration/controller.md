@@ -118,10 +118,12 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   it on the catch-up and draw a Range plan fault; the lane holds and retries.
 - Shapes on a track: a ring or raster aimed at a track is drawn in the
   track's moving frame (its centre the track's position predicted at each
-  instant, row direction fixed). It is checked and given its fastest turns
-  where the track was sampled, within 85 % of the slew and acceleration caps
-  to leave the track's own motion room, and its turns blend rather than being
-  commanded. An update is checked with the shape where the sample sits and
+  instant, row direction fixed). Its fastest turns, within 85 % of the slew
+  and acceleration caps to leave the track's own motion room, draw wherever
+  in the range the track may carry it: they are found again where the ones
+  found so far draw too fast, so a sample is refused only where the shape
+  leaves the range. Its turns blend rather than being commanded. An update
+  is checked with the shape where the sample sits and
   where its coast ends. During a tour an update is bound late: the tour keeps
   its timing and triggers, and the sample is applied from the next splice to
   every planned piece on that track and to the visits the tour plans next; a
@@ -131,8 +133,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   back (the lane keeps the sample before it); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
   the lane still cannot follow draws on a frame moving at half the track's
-  speed, down to still. A visit on a track with no sample yet waits for the
-  first. Each exposure on a track reports the latest sample bound before the
+  speed, down to still. A visit on a track with no sample yet is checked
+  with the track still at the wide camera's centre and waits for the first
+  sample, which brings it into the tour. Each exposure on a track reports
+  the latest sample bound before the
   window's middle (direction there and age). OffPath on a modelled lane
   compares the modelled mirror with the path planned when it was sent.
 - Brakes: no accepted segment lets the controller's underrun or halt brake
@@ -339,7 +343,15 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   controller never took returns the lane to before its splice and replans.
   Only what none of these can repair resyncs the lane.
 - A TRIGGERS chunk whose reply is lost counts as queued and is sent again with
-  the same IDs; a resend refused as already fired confirms it.
+  the same IDs; a resend refused as already fired confirms it. Triggers a
+  replacement finds already fired are reported as one `triggers` fault of
+  value Late, `count` the chunks refused, when the next replacement comes or
+  250 ms after the first.
+- A plan that took longer than its lead is not sent: the tour is planned
+  again from the lanes as they were with the lead doubled (`lateRetries`),
+  as for a head the controller refuses as late. A tour's replan waits until
+  every head it would follow has been sent, so a refused head always returns
+  its lane to before its own splice.
 - A lost HALT reply sends HALT again.
 - STATE reads wait a few round trips (`Patience.Motion`).
 
