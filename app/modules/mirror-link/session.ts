@@ -573,6 +573,8 @@ export default function mirrorLinkSession(
     let warnedNoOk = false;
     let warnedMismatch = false;
     const lastOkNs: Partial<Record<Side, bigint>> = {};
+    /** The run's first record per eye: an exposure was due by then. */
+    const firstRecordNs: Partial<Record<Side, bigint>> = {};
     const lastRecord: Partial<Record<Side, object>> = {};
 
     function resetRunStats(): void {
@@ -581,6 +583,7 @@ export default function mirrorLinkSession(
       stalled = false;
       warnedNoOk = warnedMismatch = false;
       delete lastOkNs.L; delete lastOkNs.R;
+      delete firstRecordNs.L; delete firstRecordNs.R;
       delete lastRecord.L; delete lastRecord.R;
     }
 
@@ -606,6 +609,7 @@ export default function mirrorLinkSession(
         pulse_us: record.pulseUs, calibration_id: record.calibrationId, profile: record.profile,
       };
       if (record.status === "Cancelled") return;
+      firstRecordNs[side] ??= hostNowNs();
       if (record.status === "Ok") {
         exposures.ok++;
         lastOkNs[side] = hostNowNs();
@@ -616,15 +620,15 @@ export default function mirrorLinkSession(
       else exposures.other++;
     }
 
-    /** No OK exposure for {@link NO_OK_PERIODS} periods → `stalled` and one
-     *  warning per run. */
+    /** No OK exposure for {@link NO_OK_PERIODS} periods since the eye's last
+     *  one, or its first record, → `stalled` and one warning per run. */
     function watchNoOk(): void {
       if (!scanActive || !run) return;
       const host = hostNowNs();
       const missing = SIDES.filter(side => {
         const eye = run!.eyes[side];
-        const since = lastOkNs[side] ?? run!.referenceNs;
-        return host - since > BigInt(NO_OK_PERIODS * eye.applied.periodUs) * 1000n + EXPOSE_LEAD_NS;
+        const since = lastOkNs[side] ?? firstRecordNs[side];
+        return since !== undefined && host - since > BigInt(NO_OK_PERIODS * eye.applied.periodUs) * 1000n + EXPOSE_LEAD_NS;
       });
       stalled = missing.length > 0;
       if (stalled && !warnedNoOk) {

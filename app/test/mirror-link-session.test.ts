@@ -866,6 +866,19 @@ describe("streamed scans", () => {
     expect(h.tele.perf.motion.stalled).toBe(false);
   });
 
+  it("waits for an eye's first exposure record before it warns of unconfirmed exposures", async () => {
+    const h = await harness();
+    await h.call("startScan");
+    await h.tick(500);
+    await h.tick(40);
+    expect(h.tele.perf.motion.stalled).toBe(false);
+    expect(ctl.reports.filter(r => r.includes("no fovea exposure confirmed"))).toHaveLength(0);
+    h.record({ status: "Ok", cameras: ["L"] });
+    h.record({ status: "Ok", cameras: ["R"] });
+    await h.tick(40);
+    expect(h.tele.perf.motion.stalled).toBe(false);
+  });
+
   it("teardown stops the scan and restores the cameras before releasing the lease", async () => {
     const h = await harness();
     await h.call("startScan");
