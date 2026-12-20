@@ -100,7 +100,8 @@ export async function openRig(profile: "lifted" | "baseline") {
   m.onFault((f) => { faults.push(f); if (process.env.VERBOSE) console.log("FAULT", (Number(f.atNs - t00) / 1e6).toFixed(1), f.source, f.kind, f.lane, f.detail, f.index, f.value); });
   m.setProfile(granted.profile);
   const em = (eye: Eye) => ({ a2v: MODELS.eyes[eye].a2v, v2a: MODELS.eyes[eye].v2a });
-  m.setCalibration({ eyeModels: [em("L"), em("R")], geometry: { baselineMm: 0, shiftRad: 0 }, mirror: { records }, limits: { rangeD: RANGE_D }, id: `rig-s23-${profile}` } as never);
+  const calibration = { eyeModels: [em("L"), em("R")], geometry: { baselineMm: 0, shiftRad: 0 }, mirror: { records }, limits: { rangeD: RANGE_D }, id: `rig-s23-${profile}` };
+  m.setCalibration(calibration as never);
   m.setReadout({ L: READOUT, R: READOUT });
   const home = () => { for (const eye of EYES) m.follow(eye, { angles: dirOf({ x: 765, y: 590 }) }); };
   home();
@@ -216,5 +217,7 @@ export async function openRig(profile: "lifted" | "baseline") {
     device.close();
     await sim.quit();
   }
-  return { m, run, close, worst: () => worst / D };
+  // The same calibration under a new ID: the lanes take it as a new one.
+  const recalibrate = (id: string) => m.setCalibration({ ...calibration, id } as never);
+  return { m, run, close, recalibrate, worst: () => worst / D };
 }
