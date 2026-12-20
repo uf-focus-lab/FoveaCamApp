@@ -103,7 +103,8 @@ target_include_directories(conversions PRIVATE ${CORE_DIR}/lib)
 target_link_libraries(conversions PRIVATE PkgConfig::ARAVIS)
 add_test(NAME conversions COMMAND conversions)
 
-find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking)
+find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking
+  PATHS /opt/homebrew/opt/opencv /usr/local/opt/opencv)
 if(OpenCV_FOUND)
   add_executable(led-strip-tracker led-strip-tracker.cpp)
   target_link_libraries(led-strip-tracker PRIVATE ${OpenCV_LIBS})

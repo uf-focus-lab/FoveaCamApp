@@ -862,6 +862,14 @@ protected:
     auto result = MultiTrackResult::create();
     result->targets.reserve(slots_.size());
     const cv::Rect frameRect(0, 0, source.raw.cols, source.raw.rows);
+    const double seconds = frame->device_timestamp
+                               ? frame->device_timestamp * 1e-9
+                               : std::nan("");
+    strips_.clear();
+    for (auto &s : slots_)
+      if (s.kernel != TrackingKernel::Kcf && !s.needsInit)
+        strips_.push_back(&s.strip);
+    LedStripTracker::partition(strips_);
     for (auto &s : slots_) {
       const auto u0 = std::chrono::steady_clock::now();
       MultiTrackTarget out;
@@ -874,7 +882,8 @@ protected:
             throw std::invalid_argument("roi outside frame");
         }
         if (s.kernel != TrackingKernel::Kcf) {
-          auto bar = s.strip.update(source, roi, s.kernel == TrackingKernel::Auto);
+          auto bar = s.strip.update(source, roi, s.kernel == TrackingKernel::Auto,
+                                    seconds);
           if (s.kernel == TrackingKernel::Auto)
             s.kernel = bar ? TrackingKernel::Strip : TrackingKernel::Kcf;
           if (bar) {
@@ -957,6 +966,7 @@ private:
   cv::Mat tmp_, und_;        // reused convert/remap buffers (transform thread)
   cv::Mat color_;            // reused 3-channel BGR view for KCF (transform thread)
   std::vector<Slot> slots_;  // transform-thread only (≤ MAX_TARGETS)
+  std::vector<LedStripTracker *> strips_; // transform-thread only
   Threading::Guard<std::vector<PendingOp>> pending_;
   std::atomic<bool> hasPending_{false};
   Threading::Guard<std::vector<TargetStatus>> status_;

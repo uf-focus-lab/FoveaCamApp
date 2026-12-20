@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 #include "../core/include/LedStripTracker.h"
 #include <chrono>
+#include <functional>
+#include <string>
 #include <iostream>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/tracking.hpp>
@@ -184,9 +186,203 @@ static void run(const cv::Mat &background, int count, bool strip,
     check(lost == 0 && percentile(errors, .95) < 1, "moving strip accuracy");
 }
 
+struct Strip {
+  double x0 = 200, y = 500, pitch = 5.11;
+  int leds = 210;
+};
+
+// A lit segment `wide` LEDs long centered at `x`: LEDs it only partly
+// covers glow proportionally and then dimmer still, like the idle animation.
+static void lightDot(std::vector<double> &levels, const Strip &strip, double x,
+                     double wide = 4, double edge = .55) {
+  for (int i = 0; i < strip.leds; ++i) {
+    const double cover = std::clamp(
+        wide / 2 + .5 - std::abs(strip.x0 + i * strip.pitch - x) / strip.pitch,
+        0., 1.);
+    levels[i] = std::max(levels[i], cover < 1 ? cover * edge : cover);
+  }
+}
+
+static void render(cv::Mat &image, const Strip &strip,
+                   const std::vector<double> &levels) {
+  for (int i = 0; i < strip.leds; ++i) {
+    if (levels[i] <= 0)
+      continue;
+    const cv::Point2d c(strip.x0 + i * strip.pitch, strip.y);
+    for (int y = int(c.y) - 4; y <= int(c.y) + 4; ++y)
+      for (int x = int(c.x) - 4; x <= int(c.x) + 4; ++x) {
+        const double d2 = std::pow(x + .5 - c.x, 2) + std::pow(y + .5 - c.y, 2);
+        auto &pixel = image.at<uchar>(y, x);
+        pixel = cv::saturate_cast<uchar>(pixel +
+                                         215 * levels[i] * std::exp(-d2 / 2.4));
+      }
+  }
+}
+
+struct Lane {
+  std::function<double(int)> x;
+  std::function<bool(int)> lit = [](int) { return true; };
+  int locked = 0, frames = 0, swaps = 0, longestGap = 0, gap = 0;
+  std::vector<double> errors;
+};
+
+static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {}) {
+  cv::Mat background(1080, 1440, CV_8U), image;
+  cv::RNG rng(7);
+  rng.fill(background, cv::RNG::NORMAL, 32, 5);
+  std::vector<LedStripTracker> trackers(lanes.size());
+  std::vector<LedStripTracker *> all;
+  for (auto &t : trackers)
+    all.push_back(&t);
+  std::vector<cv::Rect> seeds;
+  for (auto &lane : lanes)
+    seeds.emplace_back(int(lane.x(0)) - 24, int(strip.y) - 12, 48, 24);
+  for (int frame = 0; frame < frames; ++frame) {
+    background.copyTo(image);
+    std::vector<double> levels(strip.leds, 0.);
+    for (auto &lane : lanes)
+      if (lane.lit(frame))
+        lightDot(levels, strip, lane.x(frame));
+    render(image, strip, levels);
+    LedStripTracker::partition(all);
+    for (size_t i = 0; i < lanes.size(); ++i) {
+      auto &lane = lanes[i];
+      const auto found =
+          trackers[i].update({image, {}, {}, {}}, seeds[i], false, frame * .01);
+      if (!lane.lit(frame))
+        continue;
+      ++lane.frames;
+      if (!found) {
+        lane.longestGap = std::max(lane.longestGap, ++lane.gap);
+        continue;
+      }
+      lane.gap = 0;
+      ++lane.locked;
+      const cv::Point2d truth(lane.x(frame), strip.y);
+      lane.errors.push_back(cv::norm(found->center - truth));
+      for (size_t j = 0; j < lanes.size(); ++j)
+        if (j != i && lanes[j].lit(frame) &&
+            cv::norm(found->center - cv::Point2d(lanes[j].x(frame), strip.y)) <
+                lane.errors.back())
+          ++lane.swaps;
+    }
+  }
+}
+
+static double percentile(std::vector<double> v, double f) {
+  std::sort(v.begin(), v.end());
+  return v.empty() ? -1. : v[size_t(f * (v.size() - 1))];
+}
+
+static void report(const char *name, const std::vector<Lane> &lanes) {
+  for (size_t i = 0; i < lanes.size(); ++i) {
+    const auto &l = lanes[i];
+    std::cout << name << "[" << i << "] lock=" << double(l.locked) / l.frames
+              << " err_px p50=" << percentile(l.errors, .5)
+              << " p95=" << percentile(l.errors, .95)
+              << " max=" << percentile(l.errors, 1)
+              << " longest_gap=" << l.longestGap << " swaps=" << l.swaps
+              << std::endl;
+  }
+}
+
+static double triangle(double phase) {
+  phase -= std::floor(phase);
+  return phase < .5 ? 4 * phase - 1 : 3 - 4 * phase;
+}
+
+static void idleDimmedEdges() {
+  std::vector<Lane> lanes{{[](int f) {
+    return 768 + 195 * std::sin(2 * CV_PI * f * .01 / 2);
+  }}};
+  play(lanes, 600);
+  report("idle-dimmed-edges", lanes);
+  check(lanes[0].locked == lanes[0].frames, "idle dot with dimmed edges stays locked");
+  check(percentile(lanes[0].errors, .95) < 1.5, "dimmed edges do not bias the center");
+}
+
+static void fastTriangle() {
+  for (double ledsPerSecond : {250., 400., 600.}) {
+    const double span = 420, period = 4 * span / (ledsPerSecond * 5.11);
+    std::vector<Lane> lanes{{[=](int f) {
+      return 740 + span * triangle(f * .01 / period + .25);
+    }}};
+    play(lanes, 600);
+    report(("triangle-" + std::to_string(int(ledsPerSecond))).c_str(), lanes);
+    check(lanes[0].locked == lanes[0].frames, "fast triangle stays locked");
+    check(percentile(lanes[0].errors, .95) < 1.5, "fast triangle accuracy");
+  }
+}
+
+static void lossAndReacquire() {
+  std::vector<Lane> lanes{{
+      [](int f) { return 768 + 300 * std::sin(2 * CV_PI * f * .01 / 3); },
+      [](int f) { return f % 150 < 120; },
+  }};
+  play(lanes, 900);
+  report("loss-reacquire", lanes);
+  check(lanes[0].longestGap <= 3, "re-found within three frames of reappearing");
+  check(percentile(lanes[0].errors, 1) < 2, "re-found on the segment itself");
+}
+
+static void randomJumps() {
+  cv::RNG rng(11);
+  std::vector<double> stops;
+  for (int i = 0; i < 40; ++i)
+    stops.push_back(rng.uniform(300., 1200.));
+  std::vector<Lane> lanes{{[=](int f) {
+    return stops[f / 30] + 40 * std::sin(f * .2);
+  }}};
+  play(lanes, 1200);
+  report("random-jumps", lanes);
+  check(lanes[0].longestGap <= 3, "jump re-found within three frames");
+  check(lanes[0].locked >= lanes[0].frames - 3 * 40, "jumps cost at most three frames");
+  check(percentile(lanes[0].errors, 1) < 2, "jump re-found on the segment itself");
+}
+
+static void ownRegions() {
+  for (int count : {2, 3}) {
+    std::vector<Lane> lanes;
+    for (int i = 0; i < count; ++i) {
+      const double lo = 300 + i * 300, hi = lo + 270;
+      lanes.push_back({[=](int f) {
+                         const double phase = f * .01 * (.6 + .25 * i) + i * .3;
+                         return lo + (hi - lo) * (.5 + .5 * triangle(phase));
+                       },
+                       [=](int f) { return (f + 70 * i) % 200 < 175; }});
+    }
+    cv::RNG rng(5);
+    std::vector<double> stops;
+    for (int i = 0; i < 60; ++i)
+      stops.push_back(rng.uniform(0., 1.));
+    play(lanes, 1500);
+    report(("regions-" + std::to_string(count)).c_str(), lanes);
+    std::vector<Lane> jumping;
+    for (int i = 0; i < count; ++i) {
+      const double lo = 300 + i * 300 + 15, hi = lo + 240;
+      jumping.push_back({[=](int f) {
+        return lo + (hi - lo) * stops[(f / 25 + 7 * i) % stops.size()];
+      }});
+    }
+    play(jumping, 1500);
+    report(("regions-jumps-" + std::to_string(count)).c_str(), jumping);
+    for (auto *set : {&lanes, &jumping})
+      for (auto &lane : *set) {
+        check(!lane.swaps, "segments in their own regions never swap");
+        check(lane.longestGap <= 3, "each segment re-found within three frames");
+        check(percentile(lane.errors, 1) < 2, "each segment tracked on itself");
+      }
+  }
+}
+
 int main(int argc, char **argv) {
   parity();
   detection();
+  idleDimmedEdges();
+  fastTriangle();
+  lossAndReacquire();
+  randomJumps();
+  ownRegions();
   cv::Mat background(1080, 1440, CV_8U);
   cv::RNG rng(72);
   rng.fill(background, cv::RNG::NORMAL, 32, 5);

@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <opencv2/imgproc.hpp>
 #include <optional>
+#include <vector>
 
 struct StripFrame {
   cv::Mat raw, mapX, mapY;
@@ -45,39 +47,77 @@ struct StripFrame {
   }
 };
 
+
+// Follows one lit segment along an LED strip. While its velocity is known it
+// searches a window around the predicted position whose margin grows with the
+// recent speed and the elapsed time; after misses it widens to the segment's
+// learned travel and then to the whole strip row, which is also where a fresh
+// (re)lock looks next. `partition` keeps several trackers on one strip inside
+// disjoint stretches of it.
 class LedStripTracker {
+  static constexpr double kFloorPx = 20, kLead = 2.5, kVelocityGain = .5,
+                          kPaceDecay = .9, kLengthRate = .1;
+  static constexpr int kTravelSearchAfter = 2, kRowSearchAfter = 3;
+  static constexpr double kNone = std::numeric_limits<double>::infinity();
+
   struct Bar {
     cv::Point2d center, axis;
     double length;
     cv::Size bounds;
+    bool anchored = false;
   };
+
+  struct Fence {
+    cv::Point2d dir;
+    double lo = -kNone, hi = kNone;
+    bool bounded() const { return std::isfinite(lo) || std::isfinite(hi); }
+    bool contains(cv::Point2d p) const {
+      const double u = p.dot(dir);
+      return !bounded() || (u >= lo && u <= hi);
+    }
+    cv::Point2d clamp(cv::Point2d p) const {
+      if (!bounded())
+        return p;
+      const double u = p.dot(dir);
+      return p + dir * (std::clamp(u, lo, hi) - u);
+    }
+  };
+
   std::optional<Bar> last;
+  double referenceLength = 0, lastTime = 0, ticks = 0;
+  cv::Point2d velocity, travelMin, travelMax;
+  double pace = 0;
+  bool moving = false;
+  Fence fence;
+  int misses = 0;
   cv::Mat contrast, mask, joined, labels, stats, centroids;
   std::vector<cv::Point2d> pixels;
-  int misses = 0;
+  std::vector<double> profile;
+
+  static cv::Point2d normalOf(cv::Point2d axis) { return {-axis.y, axis.x}; }
+  static cv::Point2d direction(cv::Point2d axis) {
+    return axis.x > 0 || (axis.x == 0 && axis.y > 0) ? axis : -axis;
+  }
+  static double squared(cv::Point2d d) { return d.dot(d); }
 
   std::optional<Bar> fit(const cv::Mat &image, const cv::Mat &source, int label,
                          cv::Rect bounds, double background, bool strict) {
     pixels.clear();
-    cv::Point2d sum, light;
-    double weight = 0;
+    cv::Point2d sum;
     int peak = 0, brightest = 0;
     for (int y = bounds.y; y < bounds.br().y; ++y) {
       const auto *row = image.ptr<uchar>(y);
       const auto *ids = labels.ptr<int>(y);
       const auto *on = mask.ptr<uchar>(y);
+      const auto *raw = source.ptr<uchar>(y);
       for (int x = bounds.x; x < bounds.br().x; ++x) {
         if (!on[x] || ids[x] != label)
           continue;
         cv::Point2d p(x + .5, y + .5);
         pixels.push_back(p);
-        if (strict) {
-          peak = std::max(peak, int(row[x]));
-          brightest = std::max(brightest, int(source.at<uchar>(y, x)));
-        }
+        peak = std::max(peak, int(row[x]));
+        brightest = std::max(brightest, int(raw[x]));
         sum += p;
-        light += p * (row[x] - background);
-        weight += row[x] - background;
       }
     }
     if (pixels.size() < 10 ||
@@ -94,7 +134,7 @@ class LedStripTracker {
     }
     const double theta = .5 * std::atan2(2 * xy, xx - yy);
     const cv::Point2d axis(std::cos(theta), std::sin(theta));
-    const cv::Point2d normal(-axis.y, axis.x);
+    const cv::Point2d normal = normalOf(axis);
     if (last && std::abs(last->axis.dot(axis)) < .87)
       return {};
     double lo = 0, hi = 0, variance = 0;
@@ -109,9 +149,10 @@ class LedStripTracker {
     if (length < (strict ? 14 : 9) || length < (strict ? 4.5 : 3.) * width ||
         pixels.size() < length * width * (strict ? .45 : .28))
       return {};
-    // A saturated background can hide one end. Anchor the previous span
+    // A saturated background can hide one end. Anchor the reference span
     // at the visible end only while most of the bar remains measurable.
-    if (last && length < last->length - 2) {
+    bool anchored = false;
+    if (last && length < referenceLength - 2) {
       auto clipped = [&](double u) {
         auto p = mean + axis * u;
         return p.x >= 0 && p.y >= 0 && p.x < source.cols && p.y < source.rows &&
@@ -121,23 +162,74 @@ class LedStripTracker {
       if (left && right)
         return {};
       if (left || right) {
-        if (length < .55 * last->length)
+        if (length < .55 * referenceLength)
           return {};
         if (left)
-          lo = hi - last->length + 1;
+          lo = hi - referenceLength + 1;
         else
-          hi = lo + last->length - 1;
-        length = last->length;
+          hi = lo + referenceLength - 1;
+        length = referenceLength;
+        anchored = true;
       }
     }
-    if (last && (length < .85 * last->length || length > 1.28 * last->length))
-      return {};
+    if (last) {
+      const bool relocking = misses >= kTravelSearchAfter;
+      const double ratio = length / referenceLength;
+      if (ratio < (relocking ? .6 : .45) || ratio > (relocking ? 1.6 : 2.2))
+        return {};
+    }
 
-    // Weight only the transverse coordinate to tolerate brightness changes
-    // along the code.
-    const auto mid = mean + axis * ((lo + hi) * .5);
-    const auto center = mid + normal * (light * (1 / weight) - mid).dot(normal);
-    return Bar{center, axis, length, bounds.size()};
+    // Weight only the transverse coordinate by brightness so code along the
+    // bar does not pull the center; the axial center comes from the profile.
+    cv::Point2d light;
+    double weight = 0;
+    for (auto p : pixels) {
+      const double w = image.at<uchar>(int(p.y), int(p.x)) - background;
+      light += p * w;
+      weight += w;
+    }
+    const double across = (light * (1 / weight) - mean).dot(normal);
+    const double along =
+        anchored ? (lo + hi) * .5
+                 : profileCenter(image, label, bounds, mean, axis, lo, hi,
+                                 background, peak);
+    return Bar{mean + axis * along + normal * across, axis, length,
+               bounds.size(), anchored};
+  }
+
+  // Each step along the axis weighs by its brightest pixel on a ramp that
+  // saturates at a third of the peak: lit code reads uniformly while dimmed
+  // end LEDs shift the center continuously instead of by whole LEDs.
+  double profileCenter(const cv::Mat &image, int label, cv::Rect bounds,
+                       cv::Point2d mean, cv::Point2d axis, double lo, double hi,
+                       double background, int peak) {
+    const int pad = 3;
+    const double start = lo - pad;
+    profile.assign(size_t(hi - lo) + 2 * pad + 2, 0.);
+    const cv::Rect area =
+        cv::Rect(bounds.x - pad, bounds.y - pad, bounds.width + 2 * pad,
+                 bounds.height + 2 * pad) &
+        cv::Rect(0, 0, image.cols, image.rows);
+    for (int y = area.y; y < area.br().y; ++y) {
+      const auto *row = image.ptr<uchar>(y);
+      const auto *ids = labels.ptr<int>(y);
+      for (int x = area.x; x < area.br().x; ++x) {
+        if (ids[x] && ids[x] != label)
+          continue;
+        const double u = (cv::Point2d(x + .5, y + .5) - mean).dot(axis);
+        const auto step = size_t(std::clamp(u - start, 0., profile.size() - 1.));
+        profile[step] = std::max(profile[step], double(row[x]));
+      }
+    }
+    const double low = background + .08 * (peak - background),
+                 high = background + .33 * (peak - background);
+    double sum = 0, weight = 0;
+    for (size_t i = 0; i < profile.size(); ++i) {
+      const double w = std::clamp((profile[i] - low) / (high - low), 0., 1.);
+      sum += (start + i + .5) * w;
+      weight += w;
+    }
+    return sum / weight;
   }
 
 public:
@@ -148,41 +240,91 @@ public:
 
   void reset() {
     last.reset();
+    referenceLength = lastTime = ticks = 0;
+    velocity = travelMin = travelMax = {};
+    pace = 0;
+    moving = false;
+    fence = {};
     misses = 0;
   }
 
+  // `time` is any monotonic clock (seconds suit callers); without one each
+  // call counts as one frame interval.
   std::optional<Observation> update(const StripFrame &frame, cv::Rect seed,
-                                    bool automatic) {
-    const bool strict = automatic && !last;
-    const auto origin =
-        last ? last->center
-             : cv::Point2d(seed.x + seed.width * .5, seed.y + seed.height * .5);
-    const auto extent = last ? last->bounds : seed.size();
-    const int margin =
-        last ? 20 + 12 * std::min(misses, 3)
-             : std::max(16, std::max(seed.width, seed.height) / 2);
-    if (last)
-      misses = std::min(3, misses + 1);
+                                    bool automatic,
+                                    double time = std::nan("")) {
+    if (std::isnan(time))
+      time = ++ticks;
+    if (!last)
+      return acquire(frame, seed, automatic, time);
+
+    const double dt = std::max(0., time - lastTime);
+    const auto prior = fence.clamp(last->center + velocity * dt);
     bool truncated = false;
-    auto best = find(frame, seed, origin, extent, margin, strict, truncated);
-    if (!best && !last && truncated && margin < 192)
-      best = find(frame, seed, origin, extent, 192, strict, truncated);
-    if (!best)
+    std::optional<Bar> best;
+    if (moving && misses < kTravelSearchAfter) {
+      const double margin = kFloorPx * (1 + misses) + kLead * pace * dt;
+      best = find(frame, {}, around(prior, last->bounds, margin), false,
+                  truncated, [&](const Bar &bar) {
+                    return fence.contains(bar.center)
+                               ? squared(bar.center - prior) / (margin * margin)
+                               : kNone;
+                  });
+    } else {
+      const cv::Rect search =
+          moving && misses < kRowSearchAfter ? travelArea()
+                                             : rowArea(frame.raw.size());
+      const double reach =
+          std::hypot(search.width, search.height) + kFloorPx;
+      const auto normal = normalOf(last->axis);
+      best = find(frame, {}, search, false, truncated, [&](const Bar &bar) {
+        if (!fence.contains(bar.center) ||
+            std::abs((bar.center - last->center).dot(normal)) > kFloorPx)
+          return kNone;
+        return squared(bar.center - prior) / (reach * reach);
+      });
+    }
+    if (!best) {
+      ++misses;
       return {};
-    last = best;
-    misses = 0;
+    }
+    accept(*best, time);
     return observation(*last);
   }
 
   std::optional<Observation> axisAt(const StripFrame &frame, cv::Rect roi) {
     // KCF owns the center; a bright neighboring strip must not steer its scan.
-    last.reset();
+    reset();
+    const cv::Point2d origin(roi.x + roi.width * .5, roi.y + roi.height * .5);
     bool truncated = false;
-    auto bar = find(frame, roi, cv::Point2d(roi.x + roi.width * .5, roi.y + roi.height * .5),
-                    roi.size(), 20, true, truncated);
+    auto bar = find(frame, roi, around(origin, roi.size(), 20), true,
+                    truncated, [&](const Bar &b) {
+                      const auto d = b.center - origin;
+                      return squared({d.x / (.26 * roi.width),
+                                      d.y / (.26 * roi.height)});
+                    });
     if (bar)
       return observation(*bar);
     return {};
+  }
+
+  // Bounds each locked tracker to its side of the midpoint between it and
+  // every neighbour on the same strip row. While either neighbour is lost
+  // the boundary moves to the middle of the gap between their learned
+  // travels, so a lost segment is re-found only inside its own stretch.
+  static void partition(const std::vector<LedStripTracker *> &trackers) {
+    for (auto *t : trackers)
+      t->fence = {};
+    for (size_t i = 0; i < trackers.size(); ++i)
+      for (size_t j = i + 1; j < trackers.size(); ++j) {
+        auto &a = *trackers[i], &b = *trackers[j];
+        if (!a.last || !b.last ||
+            std::abs((b.last->center - a.last->center)
+                         .dot(normalOf(a.last->axis))) > kFloorPx)
+          continue;
+        a.bound(b);
+        b.bound(a);
+      }
   }
 
 private:
@@ -190,14 +332,134 @@ private:
     return {bar.center, std::atan2(bar.axis.y, bar.axis.x), bar.length};
   }
 
+  static cv::Rect around(cv::Point2d center, cv::Size extent, double margin) {
+    return {cvRound(center.x - extent.width * .5 - margin),
+            cvRound(center.y - extent.height * .5 - margin),
+            cvRound(extent.width + 2 * margin),
+            cvRound(extent.height + 2 * margin)};
+  }
+
+  std::pair<double, double> travelAlong(cv::Point2d dir) const {
+    const double a = travelMin.dot(dir), b = travelMax.dot(dir),
+                 c = cv::Point2d(travelMin.x, travelMax.y).dot(dir),
+                 d = cv::Point2d(travelMax.x, travelMin.y).dot(dir);
+    return {std::min({a, b, c, d}), std::max({a, b, c, d})};
+  }
+
+  void bound(const LedStripTracker &other) {
+    if (!fence.bounded())
+      fence.dir = direction(last->axis);
+    const double self = last->center.dot(fence.dir),
+                 them = other.last->center.dot(fence.dir);
+    if (self == them)
+      return;
+    double edge = (self + them) * .5;
+    if (misses || other.misses) {
+      const auto [selfLo, selfHi] = travelAlong(fence.dir);
+      const auto [themLo, themHi] = other.travelAlong(fence.dir);
+      const double gap =
+          self < them ? (selfHi + themLo) * .5 : (themHi + selfLo) * .5;
+      edge = std::clamp(gap, std::min(self, them), std::max(self, them));
+    }
+    if (self < them)
+      fence.hi = std::min(fence.hi, edge);
+    else
+      fence.lo = std::max(fence.lo, edge);
+  }
+
+  double reach() const {
+    return kFloorPx + .5 * std::max(last->bounds.width, last->bounds.height);
+  }
+
+  cv::Rect travelArea() const {
+    const double pad = reach();
+    return cv::Rect(cv::Point(cvFloor(travelMin.x - pad), cvFloor(travelMin.y - pad)),
+                    cv::Point(cvCeil(travelMax.x + pad), cvCeil(travelMax.y + pad)));
+  }
+
+  cv::Rect rowArea(cv::Size size) const {
+    const auto c = last->center, a = last->axis;
+    double t0 = -kNone, t1 = kNone;
+    auto limit = [&](double p, double d, double lo, double hi) {
+      if (std::abs(d) < 1e-9)
+        return;
+      double u = (lo - p) / d, v = (hi - p) / d;
+      if (u > v)
+        std::swap(u, v);
+      t0 = std::max(t0, u);
+      t1 = std::min(t1, v);
+    };
+    limit(c.x, a.x, 0, size.width);
+    limit(c.y, a.y, 0, size.height);
+    if (fence.bounded() && std::abs(a.dot(fence.dir)) > .5)
+      limit(c.dot(fence.dir), a.dot(fence.dir), fence.lo, fence.hi);
+    if (!(t0 <= t1))
+      t0 = t1 = 0;
+    const auto p0 = c + a * t0, p1 = c + a * t1;
+    const double pad = reach();
+    return cv::Rect(cv::Point(cvFloor(std::min(p0.x, p1.x) - pad),
+                              cvFloor(std::min(p0.y, p1.y) - pad)),
+                    cv::Point(cvCeil(std::max(p0.x, p1.x) + pad),
+                              cvCeil(std::max(p0.y, p1.y) + pad)));
+  }
+
+  std::optional<Observation> acquire(const StripFrame &frame, cv::Rect seed,
+                                     bool automatic, double time) {
+    const bool strict = automatic;
+    const cv::Point2d origin(seed.x + seed.width * .5,
+                             seed.y + seed.height * .5);
+    const double radius = strict ? .26 : .5;
+    auto score = [&](const Bar &bar) {
+      const auto d = bar.center - origin;
+      return squared({d.x / (radius * seed.width), d.y / (radius * seed.height)});
+    };
+    const int margin = std::max(16, std::max(seed.width, seed.height) / 2);
+    bool truncated = false;
+    auto best =
+        find(frame, seed, around(origin, seed.size(), margin), strict,
+             truncated, score);
+    if (!best && truncated && margin < 192)
+      best = find(frame, seed, around(origin, seed.size(), 192), strict,
+                  truncated, score);
+    if (!best)
+      return {};
+    accept(*best, time);
+    return observation(*last);
+  }
+
+  void accept(const Bar &bar, double time) {
+    if (!last) {
+      referenceLength = bar.length;
+      velocity = {};
+      travelMin = travelMax = bar.center;
+    } else {
+      const double dt = time - lastTime;
+      const bool tracked = misses < kTravelSearchAfter && dt > 0;
+      if (tracked) {
+        const auto measured = (bar.center - last->center) * (1 / dt);
+        velocity = moving ? velocity + (measured - velocity) * kVelocityGain
+                          : measured;
+      } else
+        velocity = {};
+      moving = tracked;
+      pace = std::max(cv::norm(velocity), pace * kPaceDecay);
+      if (!bar.anchored)
+        referenceLength += (bar.length - referenceLength) * kLengthRate;
+      travelMin = {std::min(travelMin.x, bar.center.x),
+                   std::min(travelMin.y, bar.center.y)};
+      travelMax = {std::max(travelMax.x, bar.center.x),
+                   std::max(travelMax.y, bar.center.y)};
+    }
+    last = bar;
+    lastTime = time;
+    misses = 0;
+  }
+
+  template <class Score>
   std::optional<Bar> find(const StripFrame &frame, cv::Rect seed,
-                          cv::Point2d origin, cv::Size extent, int margin,
-                          bool strict, bool &truncated) {
-    const cv::Rect search =
-        cv::Rect(cvRound(origin.x - extent.width * .5) - margin,
-                 cvRound(origin.y - extent.height * .5) - margin,
-                 extent.width + 2 * margin, extent.height + 2 * margin) &
-        cv::Rect(0, 0, frame.raw.cols, frame.raw.rows);
+                          cv::Rect search, bool strict, bool &truncated,
+                          Score score) {
+    search &= cv::Rect(0, 0, frame.raw.cols, frame.raw.rows);
     if (search.empty())
       return {};
     cv::Mat image = frame.read(search);
@@ -246,16 +508,9 @@ private:
       if (!bar)
         continue;
       bar->center += cv::Point2d(search.tl());
-      auto d = bar->center - origin;
-      if (!last) {
-        const double radius = strict ? .26 : .5;
-        d.x /= radius * seed.width;
-        d.y /= radius * seed.height;
-      } else
-        d *= 1. / margin;
-      const double score = d.dot(d);
-      if (score < bestScore) {
-        bestScore = score;
+      const double value = score(*bar);
+      if (value < bestScore) {
+        bestScore = value;
         best = bar;
       }
     }
