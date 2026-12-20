@@ -3,7 +3,7 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyVerdict, type VerifyView } from "./procedure";
+import { spreadWorse, VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyVerdict, type VerifyView } from "./procedure";
 import { EYE_COLOR, EYE_NAME, rateColor, stepFrame, type DynamicsSession } from "./step-frame";
 import type { Bounded } from "core/Motion";
 import type { Record2 } from "./contract";
@@ -11,7 +11,9 @@ import { LIVE_AXES, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: VerifyPicture | null; eyes: readonly LiveEye[];
   /** The controller's records when the run started, and the records Verify flew. */
-  stored: Partial<Record<LiveEye, Record2>> | null; flown: Partial<Record<LiveEye, Record2>> | null }>();
+  stored: Partial<Record<LiveEye, Record2>> | null; flown: Partial<Record<LiveEye, Record2>> | null;
+  /** The choices changed since Verify flew: the picture shows the set that no longer stands. */
+  stale: boolean }>();
 
 const PARAMS = [
   { key: "resonanceHz", label: "f₀", digits: 1, scale: 1, unit: "Hz" },
@@ -68,11 +70,11 @@ const panels = computed(() => props.eyes.map(eye => {
   const missing = view && rings.length ? rates.value.filter(hz => !rings.some(r => r.hz === hz)) : [];
   const mean = (f: (r: VerifyRing) => number) => rings.reduce((s, r) => s + f(r), 0) / rings.length;
   const placeholder = missing.length ? { x: mean(r => r.x), y: mean(r => r.y), r: mean(r => r.radiusPx) } : null;
-  const state = !view ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
+  const state = !view ? "idle" as const : props.stale ? "pending" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
   return { eye, view, missing, placeholder, state, meter: meter(raw), mat: stepFrame(props.session, "verify" + eye), changes: changes(eye) };
 }));
-const regressed = (view: VerifyView | null) => !!view && view.spreadPct !== null && view.beforeSpreadPct !== null &&
-  view.spreadPct > view.beforeSpreadPct;
+const regressed = (view: VerifyView | null) => !!view && props.picture?.before === "stored" && spreadWorse(view);
+const sd = (v: number | null | undefined) => v === null || v === undefined ? "" : "±" + v.toFixed(1);
 const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before: the controller's records" : "Before: uncompensated");
 </script>
 
@@ -81,7 +83,7 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
     <figure v-for="p in panels" :key="p.eye" :class="p.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
-        <StateGlyph :state="p.state" :title="p.view ? (p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
+        <StateGlyph :state="p.state" :title="p.view ? (stale ? 'Flew the earlier choices · Retry flies the new set' : p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
         <span class="rates" title="Drive rates, Hz · light and thin to dark and thick">
           <span v-for="hz in rates" :key="hz" :class="{ missing: p.missing.includes(hz) }"
             :title="p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz'">{{ hz }}</span>
@@ -98,13 +100,15 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
                 :d="`M${1.6 * p.meter.before - 3} 0L${1.6 * p.meter.before + 3} 0L${1.6 * p.meter.before} 5Z`" />
             </template>
           </svg>
-          <strong :class="['after', p.state]" :title="`Ring radius spread with the new records · pass ≤ ${VERIFY_SPREAD_PCT}%`">
-            {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}% <small>/ {{ VERIFY_SPREAD_PCT }}</small></strong>
-          <small class="before" :title="beforeTitle + ' · ring radius spread'">{{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}%<span
-            :class="{ hidden: !regressed(p.view) }" title="Wider than before">↑</span></small>
+          <strong :class="['after', p.state]" :title="`Ring radius spread with the new records, ± its standard error from the rings' scatter · pass ≤ ${VERIFY_SPREAD_PCT}%`">
+            {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}<small class="sd">{{ sd(p.view?.spreadSdPct) }}</small>% <small>/ {{ VERIFY_SPREAD_PCT }}</small></strong>
+          <small class="before" :title="beforeTitle + ' · ring radius spread ± its standard error'">{{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}<span
+            class="sd">{{ sd(p.view?.beforeSpreadSdPct) }}</span>%<span
+            :class="{ hidden: !regressed(p.view) }" class="worse" title="Wider than before, beyond both spreads' scatter">↑</span></small>
         </span>
       </figcaption>
-      <dl class="changes" :title="props.picture?.before === 'stored' ? 'Flown against the controller’s records: stored → flown' : 'Flown records'">
+      <dl class="changes" :class="{ stale }" :title="stale ? 'Flew the earlier choices · Retry flies the new set'
+        : props.picture?.before === 'stored' ? 'Flown against the controller’s records: stored → flown' : 'Flown records'">
         <div v-for="c in p.changes" :key="c.axis" :class="{ same: !c.params.length }">
           <dt>{{ c.axis.toUpperCase() }}</dt>
           <dd v-if="!c.params.length" title="Flown as stored">=</dd>
@@ -148,9 +152,12 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .rates { display: flex; gap: 6px; min-width: 0; overflow: hidden; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
 .readouts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; font-variant-numeric: tabular-nums; }
-.readouts .after { min-width: 10ch; text-align: right; }
+.readouts .after { min-width: 14ch; text-align: right; }
+.readouts .sd { font-size: 10px; color: var(--text-muted); font-weight: normal; }
+.readouts .worse { color: var(--warn); }
+.changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
-.readouts .before { min-width: 6ch; color: var(--text-muted); }
+.readouts .before { min-width: 10ch; color: var(--text-muted); }
 .meter { width: 160px; height: 14px; overflow: visible; }
 .meter .track { fill: var(--tint-2); }
 .meter .m-before { fill: none; stroke: var(--text-bright); stroke-width: 1px; }

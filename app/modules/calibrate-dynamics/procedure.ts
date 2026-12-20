@@ -983,22 +983,34 @@ export const VERIFY_SPREAD_PCT = 5;
 /** Spread with the new records wider than with the stored ones by more than
  *  this, percentage points: Save warns. */
 export const VERIFY_WORSE_PP = 0.5;
+/** Standard errors the new spread must exceed the stored one by to read as worse. */
+export const VERIFY_WORSE_SIGMA = 2;
+/** Whether the new records' spread is worse than the stored ones' beyond both spreads' own scatter. */
+export function spreadWorse(v: Pick<VerifyView, "spreadPct" | "beforeSpreadPct" | "spreadSdPct" | "beforeSpreadSdPct">) {
+  if (v.spreadPct === null || v.beforeSpreadPct === null) return false;
+  const sd = Math.hypot(v.spreadSdPct ?? 0, v.beforeSpreadSdPct ?? 0);
+  return v.spreadPct - v.beforeSpreadPct > Math.max(VERIFY_WORSE_PP, VERIFY_WORSE_SIGMA * sd);
+}
 /** Eyes whose rings spread wider with the new records than with the stored ones. */
 export const verifyRegressions = (picture: VerifyPicture | null) => Object.entries(picture?.eyes ?? {}).flatMap(([eye, v]) =>
-  picture?.before === "stored" && v && v.spreadPct !== null && v.beforeSpreadPct !== null && v.spreadPct > v.beforeSpreadPct + VERIFY_WORSE_PP
-    ? [`${eye} ${v.spreadPct.toFixed(1)}% against ${v.beforeSpreadPct.toFixed(1)}% stored`] : []);
-export const VERIFY_RINGS = 2;
+  picture?.before === "stored" && v && spreadWorse(v)
+    ? [`${eye} ${v.spreadPct!.toFixed(1)} ± ${(v.spreadSdPct ?? 0).toFixed(1)}% against ${v.beforeSpreadPct!.toFixed(1)} ± ${(v.beforeSpreadSdPct ?? 0).toFixed(1)}% stored`] : []);
+/** Ring exposures per eye and rate: their median radius is the ring's, their scatter its error. */
+export const VERIFY_RINGS = 6;
 /** Low, middle and high rates; the high rate falls back while the planner
  *  refuses it. */
 export const VERIFY_HZ = { low: [10, 20, 30], middle: [40], high: [80, 60, 45] } as const;
 
 export type Ellipse = { x: number; y: number; a: number; b: number; angleRad: number; radiusPx: number };
-export type VerifyRing = Ellipse & { hz: number };
+/** `sdPx`: the standard error of the radius over the ring's exposures. */
+export type VerifyRing = Ellipse & { hz: number; sdPx?: number };
 export type VerifyVerdict = "ok" | "spread" | "missing" | "refused";
 export type VerifyView = {
   width: number; height: number; scale: number;
   after: VerifyRing[]; before: VerifyRing[];
   spreadPct: number | null; beforeSpreadPct: number | null;
+  /** Each spread's standard error from its rings' scatter, percentage points. */
+  spreadSdPct?: number | null; beforeSpreadSdPct?: number | null;
   verdict: VerifyVerdict;
   /** The window the picture shows, centred on the rings. */
   zoom: Zoom | null;
@@ -1018,6 +1030,28 @@ export const spreadPct = (rings: { radiusPx: number }[]) => {
   const r = rings.map(ring => ring.radiusPx);
   return 100 * (Math.max(...r) - Math.min(...r)) / (r.reduce((a, b) => a + b, 0) / r.length);
 };
+
+/** The spread's standard error: the largest and smallest rings' errors added, over the mean radius. */
+export const spreadSdPct = (rings: { radiusPx: number; sdPx?: number }[]) => {
+  if (rings.length < 2) return null;
+  const order = [...rings].sort((a, b) => a.radiusPx - b.radiusPx), mean = rings.reduce((a, r) => a + r.radiusPx, 0) / rings.length;
+  return 100 * Math.hypot(order[0].sdPx ?? 0, order[order.length - 1].sdPx ?? 0) / mean;
+};
+
+export const medianOf = (values: readonly number[]) => {
+  const sorted = [...values].sort((a, b) => a - b), n = sorted.length;
+  return n % 2 ? sorted[n >> 1] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+};
+
+/** One rate's ring from its exposures' ellipses: the one of median radius,
+ *  the radius their median, its error their robust scatter over √n. */
+export function verifyRing(ellipses: readonly Ellipse[], hz: number): VerifyRing {
+  const radii = ellipses.map(e => e.radiusPx), radius = medianOf(radii);
+  const middle = [...ellipses].sort((a, b) => Math.abs(a.radiusPx - radius) - Math.abs(b.radiusPx - radius))[0];
+  const scale = radius > 0 && middle.radiusPx > 0 ? radius / middle.radiusPx : 1;
+  const sdPx = ellipses.length > 1 ? 1.4826 * medianOf(radii.map(r => Math.abs(r - radius))) / Math.sqrt(ellipses.length) : 0;
+  return { ...middle, a: middle.a * scale, b: middle.b * scale, radiusPx: radius, hz, sdPx };
+}
 
 export function judgeVerify(after: VerifyRing[], frequencies: number[], refused: boolean): VerifyVerdict {
   if (refused) return "refused";

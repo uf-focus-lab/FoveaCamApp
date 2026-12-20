@@ -26,7 +26,7 @@ import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
   staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
-  VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
+  medianOf, spreadSdPct, verifyRing, VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
 import { assertCompensatedWithin, commandMarginV, type Exposure, type ExposureSide, type Plan, type EyeTiming, type FrameAnalysis, type Rig } from "./rig";
@@ -1658,11 +1658,10 @@ class Procedure {
       return Object.fromEntries(eyes.map(eye => {
         const rests = still[eye];
         if (!rings[eye].length || !rests.length) return [eye, null];
-        const mid = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
-        const dot = { sxx: mid(rests.map(r => r.sxx)), syy: mid(rests.map(r => r.syy)), sxy: mid(rests.map(r => r.sxy)) };
-        const ring = [...rings[eye]].sort((a, b) => a.sxx + a.syy - b.sxx - b.syy)[rings[eye].length >> 1];
-        return [eye, { ...ellipseOf({ x: ring.x, y: ring.y, sxx: Math.max(0, ring.sxx - dot.sxx),
-          syy: Math.max(0, ring.syy - dot.syy), sxy: ring.sxy - dot.sxy }), hz }];
+        const dot = { sxx: medianOf(rests.map(r => r.sxx)), syy: medianOf(rests.map(r => r.syy)), sxy: medianOf(rests.map(r => r.sxy)) };
+        const ellipses = rings[eye].map(ring => ellipseOf({ x: ring.x, y: ring.y, sxx: Math.max(0, ring.sxx - dot.sxx),
+          syy: Math.max(0, ring.syy - dot.syy), sxy: ring.sxy - dot.sxy }));
+        return [eye, verifyRing(ellipses, hz)];
       })) as Record<LiveEye, VerifyRing | null>;
     };
     const after: Record<LiveEye, VerifyRing[]> = { L: [], R: [] }, previous: Record<LiveEye, VerifyRing[]> = { L: [], R: [] };
@@ -1700,6 +1699,7 @@ class Procedure {
       const { width, height } = rig.size[eye];
       const view: VerifyView = { width, height, scale: this.scale(eye), after: after[eye], before: previous[eye],
         spreadPct: spreadPct(after[eye]), beforeSpreadPct: spreadPct(previous[eye]),
+        spreadSdPct: spreadSdPct(after[eye]), beforeSpreadSdPct: spreadSdPct(previous[eye]),
         verdict: judgeVerify(after[eye], frequencies, refused), zoom: zooms[eye] };
       picture.eyes[eye] = view;
     }

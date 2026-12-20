@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
-  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct, verifyRegressions,
+  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct, spreadSdPct, verifyRegressions, verifyRing,
   zoomAround, zoomed, type AimView, type PatternInput,
 } from "@modules/calibrate-dynamics/procedure";
 
@@ -97,13 +97,28 @@ describe("Pattern", () => {
 });
 
 describe("Verify regressions", () => {
-  const view = (spreadPct: number, beforeSpreadPct: number) => ({ width: 1, height: 1, scale: 1, after: [], before: [], spreadPct, beforeSpreadPct,
-    verdict: "ok" as const, zoom: null });
-  it("names an eye whose rings spread wider with the new records than with the stored ones (rig FR4 L 3.05% against 1.61%)", () => {
-    expect(verifyRegressions({ eyes: { L: view(3.05, 1.61), R: view(0.43, 0.47) }, frequencies: [10, 40, 80], before: "stored" }))
-      .toEqual(["L 3.0% against 1.6% stored"]);
+  const view = (spreadPct: number, beforeSpreadPct: number, spreadSdPct = 0, beforeSpreadSdPct = 0) => ({ width: 1, height: 1, scale: 1,
+    after: [], before: [], spreadPct, beforeSpreadPct, spreadSdPct, beforeSpreadSdPct, verdict: "ok" as const, zoom: null });
+  it("names an eye whose rings spread wider with the new records beyond both spreads' scatter (rig FR4 L 3.05% against 1.61%)", () => {
+    expect(verifyRegressions({ eyes: { L: view(3.05, 1.61, 0.3, 0.3), R: view(0.43, 0.47) }, frequencies: [10, 40, 80], before: "stored" }))
+      .toEqual(["L 3.0 ± 0.3% against 1.6 ± 0.3% stored"]);
     expect(verifyRegressions({ eyes: { L: view(1.9, 1.6) }, frequencies: [], before: "stored" })).toEqual([]);
     expect(verifyRegressions({ eyes: { L: view(3, 9) }, frequencies: [], before: "uncompensated" })).toEqual([]);
+  });
+
+  it("reads run 13's repeat Verifies as no regression: their difference sits inside the rings' scatter", () => {
+    // Same records four times: new 2.53–4.38 %, stored 3.54–4.11 %; each spread's error about 1.2 points.
+    for (const [after, before] of [[2.53, 4.11], [3.17, 4.09], [4.38, 3.54], [2.49, 4.10]])
+      expect(verifyRegressions({ eyes: { L: view(after, before, 1.2, 1.2) }, frequencies: [], before: "stored" })).toEqual([]);
+  });
+
+  it("takes a ring's radius as the median of its exposures and its error from their scatter", () => {
+    const ring = (radiusPx: number) => ({ x: 0, y: 0, a: radiusPx * Math.SQRT2, b: radiusPx * Math.SQRT2, angleRad: 0, radiusPx });
+    const r = verifyRing([14.2, 14.4, 13.8, 14.3, 19, 14.1].map(ring), 40);
+    expect(r.radiusPx).toBeCloseTo(14.25, 5);
+    expect(r.sdPx!).toBeGreaterThan(0);
+    expect(r.sdPx!).toBeLessThan(0.2);
+    expect(spreadSdPct([{ radiusPx: 14, sdPx: 0.1 }, { radiusPx: 14.5, sdPx: 0.1 }])).toBeCloseTo(100 * Math.hypot(0.1, 0.1) / 14.25, 5);
   });
 });
 

@@ -327,7 +327,8 @@ function exportDraft() {
           <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
             :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
         </div>
-        <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" :stored="telemetry.stored" :flown="telemetry.flown" />
+        <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" :stored="telemetry.stored" :flown="telemetry.flown"
+          :stale="!!telemetry.flown && telemetry.steps.verify === 'active' && !telemetry.busy" />
       </div>
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"

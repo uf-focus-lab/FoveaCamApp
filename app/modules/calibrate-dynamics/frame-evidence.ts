@@ -143,6 +143,7 @@ export class FrameEvidence {
       const spread = Math.max(1, sorted[Math.floor(sorted.length * 0.84)] - background);
       const floor = background + NOISE_CUT * spread, scale = this.max / Math.max(1, this.max - floor);
       peak = Uint16Array.from(peak, v => Math.min(this.max, Math.max(0, Math.round((v - floor) * scale))));
+      peak = withoutSpeckle(peak, zoom.width, zoom.height);
     }
     const bytes = new Uint8Array(zoom.outWidth * zoom.outHeight);
     const sx = zoom.width / zoom.outWidth, sy = zoom.height / zoom.outHeight;
@@ -212,3 +213,21 @@ export class FrameEvidence {
     return peak;
   }
 }
+
+/** Light the peak hold kept from single pixels (noise peaks over many
+ *  exposures) cut to black: a traced ring or dot lights its neighbours too. */
+function withoutSpeckle(peak: Uint16Array, width: number, height: number) {
+  const out = Uint16Array.from(peak);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (!peak[y * width + x]) continue;
+    let lit = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const u = x + dx, v = y + dy;
+      if ((dx || dy) && u >= 0 && v >= 0 && u < width && v < height && peak[v * width + u]) lit++;
+    }
+    if (lit < SPECKLE_NEIGHBOURS) out[y * width + x] = 0;
+  }
+  return out;
+}
+/** Lit neighbours a lit pixel needs to stay in a plain window picture. */
+const SPECKLE_NEIGHBOURS = 2;
