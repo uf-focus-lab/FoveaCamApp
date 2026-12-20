@@ -17,7 +17,8 @@ import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js";
 import { timeSpan } from "./diagnostics.js";
-import { read } from "./store-hub.js";
+import { clear, read, write } from "./store-hub.js";
+import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
 import { awaitHardwareClear } from "./hardware-gate.js";
 import { createBrick, frameSpec } from "./brick.js";
 
@@ -235,6 +236,22 @@ function armedTrigger(camera: Camera): string | null {
   }
 }
 
+const triggerLinesPath = (serial: string) => ["camera-trigger-lines", serial];
+
+keepTriggerLines({
+  remember: (serial, snapshot) => void write(triggerLinesPath(serial), snapshot).catch(() => {}),
+  forget: (serial) => void clear(triggerLinesPath(serial)).catch(() => {}),
+});
+
+/** Lines a session that died left hardware-triggered, as they were free-running. */
+async function restoreStrandedLines(camera: Camera): Promise<void> {
+  const snapshot = await read<TriggerLineSnapshot | null>(triggerLinesPath(camera.serial), null).catch(() => null);
+  if (!snapshot?.lines) return;
+  const failures = restoreTriggerLines(camera, snapshot);
+  if (failures.length) console.error(`[registry] ${camera.serial} strobe lines not restored: ${failures.join(", ")}`);
+  else await clear(triggerLinesPath(camera.serial)).catch(() => {});
+}
+
 /** Promote a freshly-opened `Camera` into the registry as a new `Shared`
  *  entry (stored config applied). Shared by `acquire()`'s first-lease path
  *  and `acquireMany()`'s bulk-discovery path so both agree on setup. */
@@ -248,6 +265,7 @@ async function registerShared(camera: Camera): Promise<Shared> {
   } catch {
     // trigger features unavailable — the camera is free-run already
   }
+  await restoreStrandedLines(camera);
   // Unified time: clock calibration is owned by the native hardware-owner
   // THREAD (initial at device init + incremental drift) — NO JS latch driver
   // runs here: two latch drivers interleaving corrupt each other's

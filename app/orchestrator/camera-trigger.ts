@@ -82,6 +82,70 @@ function setBooleanFeature(
 const firstLine = (e: unknown): string =>
   (e instanceof Error ? e.message : String(e)).split("\n", 1)[0];
 
+function getBooleanFeature(camera: CameraLease["camera"], name: string): boolean {
+  return typeof camera.getFeatureBool === "function" ? camera.getFeatureBool(name) : camera.getFeature(name) === "true";
+}
+
+/** A line's direction and output signal as the camera had them free-running. */
+export type LineState = { mode: string; source: string; inverted: boolean };
+export type TriggerLineSnapshot = { selector: string; lines: Record<string, LineState> };
+
+/** Keeps the free-run line states past a crash; the registry puts them back
+ *  when it next opens the camera. */
+export type TriggerLineMemory = {
+  remember(serial: string, snapshot: TriggerLineSnapshot): void;
+  forget(serial: string): void;
+};
+
+const freeRunLines = new Map<string, TriggerLineSnapshot>();
+let lineMemory: TriggerLineMemory = { remember() {}, forget() {} };
+
+export function keepTriggerLines(memory: TriggerLineMemory): void {
+  lineMemory = memory;
+}
+
+function readLines(camera: CameraLease["camera"], lines: readonly string[]): TriggerLineSnapshot | null {
+  try {
+    const selector = camera.getFeature("LineSelector");
+    const states: Record<string, LineState> = {};
+    try {
+      for (const line of lines) {
+        camera.setFeature("LineSelector", line);
+        states[line] = { mode: camera.getFeature("LineMode"), source: camera.getFeature("LineSource"),
+          inverted: getBooleanFeature(camera, "LineInverter") };
+      }
+    } finally {
+      camera.setFeature("LineSelector", selector);
+    }
+    return { selector, lines: states };
+  } catch {
+    return null;
+  }
+}
+
+/** Writes the line states back; returns what could not be written. */
+export function restoreTriggerLines(camera: CameraLease["camera"], snapshot: TriggerLineSnapshot): string[] {
+  const failures: string[] = [];
+  const write = (what: string, fn: () => void) => {
+    try { fn(); } catch (e) { failures.push(`${what}: ${firstLine(e)}`); }
+  };
+  for (const [line, state] of Object.entries(snapshot.lines)) {
+    write(`${line} select`, () => camera.setFeature("LineSelector", line));
+    // Source and polarity are writable while the line is still an output.
+    write(`${line} LineSource`, () => camera.setFeature("LineSource", state.source));
+    write(`${line} LineInverter`, () => setBooleanFeature(camera, "LineInverter", state.inverted));
+    write(`${line} LineMode`, () => camera.setFeature("LineMode", state.mode));
+  }
+  write("LineSelector", () => camera.setFeature("LineSelector", snapshot.selector));
+  return failures;
+}
+
+/** Drops the free-run line states of a camera its owner restored itself. */
+export function forgetTriggerLines(serial: string): void {
+  freeRunLines.delete(serial);
+  try { lineMemory.forget(serial); } catch { /* best effort */ }
+}
+
 /**
  * Switches `lease`'s camera into hardware-triggered mode and configures
  * `lineSelector` as an ExposureActive output (strobe) via the generic
@@ -136,6 +200,14 @@ export async function enableHardwareTrigger(
       throw new Error(
         `TriggerSource '${triggerSource}' not offered by this camera (options: ${offered.join(", ")})`,
       );
+    if (!freeRunLines.has(camera.serial)) {
+      const lines = BIDIRECTIONAL_LINES.has(triggerSource) ? [triggerSource, lineSelector] : [lineSelector];
+      const snapshot = readLines(camera, lines);
+      if (snapshot) {
+        freeRunLines.set(camera.serial, snapshot);
+        try { lineMemory.remember(camera.serial, snapshot); } catch { /* best effort */ }
+      }
+    }
     if (BIDIRECTIONAL_LINES.has(triggerSource)) {
       camera.setFeature("LineSelector", triggerSource);
       camera.setFeature("LineMode", "Input");
@@ -167,13 +239,20 @@ export async function enableSoftwareTrigger(lease: CameraLease): Promise<void> {
 }
 
 /** Reverts {@link enableHardwareTrigger} — back to free-run, matching every
- *  other (non-synced) camera. */
+ *  other (non-synced) camera, with the lines as they were free-running. */
 export async function disableHardwareTrigger(
   lease: CameraLease,
 ): Promise<void> {
+  const failures: string[] = [];
   await lease.reconfigure(() => {
-    lease.camera.clearTriggers();
+    const { camera } = lease;
+    camera.clearTriggers();
+    const snapshot = freeRunLines.get(camera.serial);
+    if (!snapshot) return;
+    failures.push(...restoreTriggerLines(camera, snapshot));
+    forgetTriggerLines(camera.serial);
   });
+  if (failures.length) throw new Error(`Strobe lines not restored: ${failures.join(", ")}`);
 }
 
 /** GenICam nodes whose live values name the trigger-sync freeze cause. */

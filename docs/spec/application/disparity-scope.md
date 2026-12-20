@@ -510,6 +510,16 @@ chain is acquired. Backstop for the crash case (no idle ran):
 `registry.ts registerShared` best-effort `clearTriggers()` on every fresh camera open,
 so the next session never inherits trigger mode.
 
+**Strobe lines.** `enableHardwareTrigger` reads the strobe line (and a
+bidirectional trigger line) as the camera had it free-running before it
+writes Output / ExposureActive; `disableHardwareTrigger` writes it back, so a
+camera whose Line2 was an input is an input again after any app that
+triggered it. The registry keeps the snapshot in the store
+(`camera-trigger-lines/<serial>`) until it is restored: a session that died
+triggered leaves it there, and the next fresh open writes the lines back.
+An owner that restores the lines itself (Multi Tracking's visit cameras)
+forgets the snapshot.
+
 **Pair window + staleness while engaged** (free-run pairing is byte-identical — every
 check gates on the engaged flag): before the once-per-pair seq gate, the join rejects
 epoch-skewed pairs (`pairEpochSkewed`, status "pair skew"): both sides of a triggered

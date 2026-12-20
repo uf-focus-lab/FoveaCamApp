@@ -260,3 +260,56 @@ describe("readTriggerConfig", () => {
     expect(snap.TriggerActivation).toMatch(/^<error: /);
   });
 });
+
+describe("strobe lines after triggering", () => {
+  /** A camera whose Line nodes are indexed by `LineSelector`. */
+  function lineCamera(serial: string, line2: { mode: string; source: string; inverted: boolean }) {
+    const lines: Record<string, Record<string, string>> = {
+      Line2: { LineMode: line2.mode, LineSource: line2.source, LineInverter: String(line2.inverted) },
+      Line3: { LineMode: "Input", LineSource: "Off", LineInverter: "false" },
+    };
+    const global: Record<string, string> = { LineSelector: "Line3" };
+    const node = (name: string) => name.startsWith("Line") && name !== "LineSelector" ? lines[global.LineSelector] : global;
+    const camera = {
+      serial,
+      setTrigger: vi.fn(),
+      clearTriggers: vi.fn(),
+      setFeature: (name: string, value: string) => { node(name)[name] = value; },
+      getFeature: (name: string) => node(name)[name],
+      getFeatureBool: (name: string) => node(name)[name] === "true",
+      setFeatureBool: (name: string, value: boolean) => { node(name)[name] = String(value); },
+    };
+    const lease = { camera, reconfigure: async (mutate: () => void) => mutate(), release: vi.fn() } as unknown as CameraLease;
+    return { lease, lines, global };
+  }
+
+  it("puts Line2 back as it was free-running when the trigger is disabled", async () => {
+    const left = lineCamera("left", { mode: "Input", source: "Off", inverted: false });
+    const right = lineCamera("right", { mode: "Output", source: "ExposureActive", inverted: true });
+    for (const { lease } of [left, right]) await enableHardwareTrigger(lease);
+    expect(left.lines.Line2).toEqual({ LineMode: "Output", LineSource: "ExposureActive", LineInverter: "true" });
+    for (const { lease } of [left, right]) await disableHardwareTrigger(lease);
+    expect(left.lines.Line2).toEqual({ LineMode: "Input", LineSource: "Off", LineInverter: "false" });
+    expect(right.lines.Line2).toEqual({ LineMode: "Output", LineSource: "ExposureActive", LineInverter: "true" });
+    expect(left.global.LineSelector).toBe("Line3");
+  });
+
+  it("remembers the free-run lines for the crash path until they are restored", async () => {
+    const { keepTriggerLines, restoreTriggerLines } = await import("@orchestrator/camera-trigger");
+    const kept = new Map<string, unknown>();
+    keepTriggerLines({ remember: (serial, snapshot) => kept.set(serial, snapshot), forget: serial => kept.delete(serial) });
+    try {
+      const left = lineCamera("left-crash", { mode: "Input", source: "Off", inverted: false });
+      await enableHardwareTrigger(left.lease);
+      const snapshot = kept.get("left-crash") as Parameters<typeof restoreTriggerLines>[1];
+      expect(snapshot.lines.Line2).toEqual({ mode: "Input", source: "Off", inverted: false });
+      // A new process opening the stranded camera.
+      expect(restoreTriggerLines(left.lease.camera, snapshot)).toEqual([]);
+      expect(left.lines.Line2.LineMode).toBe("Input");
+      await disableHardwareTrigger(left.lease);
+      expect(kept.has("left-crash")).toBe(false);
+    } finally {
+      keepTriggerLines({ remember() {}, forget() {} });
+    }
+  });
+});

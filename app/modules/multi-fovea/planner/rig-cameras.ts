@@ -2,7 +2,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Camera } from "core/Aravis";
-import { enableHardwareTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "@orchestrator/camera-trigger";
+import { enableHardwareTrigger, FOVEA_READOUT_US, forgetTriggerLines, hasMeasuredFoveaReadout } from "@orchestrator/camera-trigger";
 import type { CameraLease } from "@orchestrator/registry";
 import {
   applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, restoreTiming, snapshotTiming,
@@ -105,6 +105,7 @@ export function restoreVisitCamera(camera: Camera, old: ReturnType<typeof snapsh
     camera.setFeature("LineMode", old.mode);
   });
   restore(() => camera.setFeature("LineSelector", old.line));
+  forgetTriggerLines(camera.serial);
   restore(() => {
     if (old.auto !== undefined && camera.gain_auto !== "Off") camera.gain_auto = "Off";
     if (old.gain !== undefined) camera.gain = old.gain;
