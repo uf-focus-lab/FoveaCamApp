@@ -154,8 +154,8 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   inverse ripples the command through each blend onto a moved sample) is
   fitted again, unsent, in segments half as long; so is one the shortest
   segment cannot leave at the end of a draw, before it is sent. A draw with
-  no knot before its horizon is never cut to the time asked: its last
-  segment runs on past it at a length the fit chooses. A sample
+  no knot before its horizon is never cut shorter than the shortest
+  segment: it ends at the time asked or one shortest segment on. A sample
   that lands so soon after a sent tail that nothing can join it begins two
   shortest segments later, where the segment before it can be fitted again. A landing or
   slowing these put in is never held back, which would only undo it. A visit on a track with no sample yet is checked

@@ -294,15 +294,13 @@ Fault hermite(const Path &path, const Tail &tail, uint16_t T, const Limits &l,
 
 } // namespace detail
 
-// Emit segments from `tail` to `end_us`, or only until one ends at or past
-// `stop_us`. Path provides `Vec2 at(double)` in d and `double
-// tolerance(double)`. `hint` carries the last good duration.
+// Emit segments from `tail` to `end_us`. Path provides `Vec2 at(double)` in
+// d and `double tolerance(double)`. `hint` carries the last good duration.
 template <class Path>
 Fault fit(const Path &path, Tail &tail, uint64_t end_us, const Limits &l,
-          const FitOptions &o, std::vector<Segment> &out, uint16_t &hint,
-          uint64_t stop_us = UINT64_MAX) {
+          const FitOptions &o, std::vector<Segment> &out, uint16_t &hint) {
   const uint16_t longest = std::min(o.max_us, l.max_duration_us);
-  while (tail.t_us < end_us && tail.t_us < stop_us) {
+  while (tail.t_us < end_us) {
     const uint64_t remaining = end_us - tail.t_us;
     const uint16_t floor = uint16_t(std::min<uint64_t>(o.min_us, remaining));
     uint64_t T = remaining <= longest

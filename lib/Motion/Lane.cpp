@@ -2267,11 +2267,10 @@ Fault Lane::extend(uint64_t until) {
       std::vector<uint64_t> ks;
       knots(tail_.t_us, horizon, ks);
       const auto past = std::lower_bound(ks.begin(), ks.end(), until);
-      // Where no knot comes before the horizon, the fit draws on past
-      // `until` at lengths of its own choosing, never one cut to it.
-      const bool cut = past == ks.end();
-      if (cut)
-        ks.push_back(horizon);
+      // A draw with no knot before the horizon ends at `until`, or one
+      // shortest segment on: never on a sliver quantisation dominates.
+      if (past == ks.end())
+        ks.push_back(std::max(until, tail_.t_us + config_.fit.min_us));
       else
         ks.erase(past + 1, ks.end());
       Fault f = Fault::None;
@@ -2287,7 +2286,7 @@ Fault Lane::extend(uint64_t until) {
         FitOptions options = config_.fit;
         if (tail_.t_us < refitUntil_)
           options.max_us = std::min(options.max_us, refitMaxUs_);
-        f = fit(path, tail_, k, config_.limits, options, out, hint_, cut ? until : UINT64_MAX);
+        f = fit(path, tail_, k, config_.limits, options, out, hint_);
         // Once a fault pins the stop, a brake from it is no farther out.
         if (f == Fault::None && first == Fault::None && !brakesWithin(start.p, out)) {
           out.clear();
