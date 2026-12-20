@@ -149,10 +149,11 @@ try {
   console.log("plan faults", planFaults, "underruns", lost);
   assert.ok(worst <= RANGE_D && worstCmd <= RANGE_D, "within the range");
   assert.equal(failures, 0, "scans drawn; every tour accepted and flying");
-  // Residual: a transfer onto a far-moved sample at the fastest triangles.
-  assert.ok(planFaults <= 6, `plan faults ${planFaults}`);
-  // Residual: a few underruns a run, at the fastest triangles.
-  assert.ok(lost <= 24, `underruns ${lost}`);
+  // A track too fast to follow lags; none of these is refused.
+  assert.equal(planFaults, 0, "plan faults");
+  // Residual: a planner thread held off the CPU for longer than its lead,
+  // on a host loaded by other work, may still run a queue dry once.
+  assert.ok(lost <= 2, `underruns ${lost}`);
   // The sine target, which its samples' velocity predicts: within 150 ms of
   // its peak speed.
   assert.ok(sinePointing <= 181 * 0.15, `sine pointing p95 ${sinePointing.toFixed(1)} V`);
