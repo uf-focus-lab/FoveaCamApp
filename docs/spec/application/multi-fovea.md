@@ -130,9 +130,13 @@ deadline.
   the right-eye exposure.
 - **Ring.** A ring shape with the profile's period, amplitude, ratio and
   axis. The exposure is the scan window.
-- **Strip.** A line shape across the strip axis, the measured one when the
-  tracker supplies it. A strip re-plans when its axis moves 2° or more, at
-  most every 250 ms.
+- **Strip.** One sweep across the strip axis (the measured one when the
+  tracker supplies it): a one-row raster over the scan period with
+  `fastest`, so the planner chooses minimum-time turns and the row stays the
+  intended mirror path. The shape is the one the planner is tested with on
+  the firmware simulator (`test/multi-fovea-planner-shapes.test.ts` pins it
+  to core/test). A strip re-plans when its axis moves 2° or more, at most
+  every 250 ms.
 
 Ring and strip phases anchor to the tour's host origin plus the profile's
 phase. Their window opens on a code boundary: `codePeriodUs` is the scan

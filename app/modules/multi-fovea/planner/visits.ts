@@ -46,7 +46,17 @@ export function visitShape(program: TargetDefinition["program"], stripAxisDeg?: 
   }
   // The strip lies along the axis; the sweep crosses it.
   const axisDeg = (stripAxisDeg ?? profile.scan_axis_deg) + (profile.scan_invert ? 270 : 90);
-  return { shape: { kind: "line", ampRad, sweepUs: periodUs, axisRad: axisDeg * DEG }, dwellUs: pulseUs };
+  return { shape: stripSweep(ampRad, periodUs, axisDeg * DEG), dwellUs: pulseUs };
+}
+
+/** The placeholder flyback of a one-row sweep; `fastest` replaces it with the
+ *  planner's minimum-time turns. */
+export const STRIP_FLYBACK_US = 8000;
+
+/** One row across the strip, the intended mirror path; the visit flies it with
+ *  the planner's minimum-time turns. */
+function stripSweep(ampRad: number, sweepUs: number, axisRad: number): Shape {
+  return { kind: "raster", rows: 1, rowUs: sweepUs, blankUs: 0, flybackUs: STRIP_FLYBACK_US, ampXRad: ampRad, ampYRad: 0, axisRad };
 }
 
 /** Time one visit holds its mirror, without the transfer to it. */
@@ -114,6 +124,7 @@ export function targetVisit(target: Target, id: number, ctx: VisitContext): Visi
     visit.dwellUs = typeof pulseUs === "number" ? pulseUs : Math.max(...pulseUs);
   } else {
     visit.shape = shape;
+    if (program.kind === "strip") visit.fastest = true;
     const { periodUs, fromUs } = scanWindowUs(scheduledProfile(program));
     const phase = normalizeScanPhase(program.profile.scan_phase) / (2 * Math.PI);
     const anchorNs = ctx.originNs + BigInt(Math.round(phase * periodUs * 1000));
