@@ -203,9 +203,11 @@ class LedStripTracker {
   double profileCenter(const cv::Mat &image, int label, cv::Rect bounds,
                        cv::Point2d mean, cv::Point2d axis, double lo, double hi,
                        double background, int peak) {
-    const int pad = 3;
-    const double start = lo - pad;
-    profile.assign(size_t(hi - lo) + 2 * pad + 2, 0.);
+    // Steps are centred on both end pixels, so the two ends sample their
+    // falloff at the same phase; an axis-aligned bar gets one column each.
+    const int pad = 3, inner = std::max(1L, std::lround(hi - lo));
+    const double pitch = (hi - lo) / inner, start = lo - pad * pitch;
+    profile.assign(inner + 2 * pad + 1, 0.);
     const cv::Rect area =
         cv::Rect(bounds.x - pad, bounds.y - pad, bounds.width + 2 * pad,
                  bounds.height + 2 * pad) &
@@ -216,8 +218,10 @@ class LedStripTracker {
       for (int x = area.x; x < area.br().x; ++x) {
         if (ids[x] && ids[x] != label)
           continue;
-        const double u = (cv::Point2d(x + .5, y + .5) - mean).dot(axis);
-        const auto step = size_t(std::clamp(u - start, 0., profile.size() - 1.));
+        const long step = std::lround(
+            ((cv::Point2d(x + .5, y + .5) - mean).dot(axis) - start) / pitch);
+        if (step < 0 || step >= long(profile.size()))
+          continue;
         profile[step] = std::max(profile[step], double(row[x]));
       }
     }
@@ -226,7 +230,7 @@ class LedStripTracker {
     double sum = 0, weight = 0;
     for (size_t i = 0; i < profile.size(); ++i) {
       const double w = std::clamp((profile[i] - low) / (high - low), 0., 1.);
-      sum += (start + i + .5) * w;
+      sum += (start + i * pitch) * w;
       weight += w;
     }
     return sum / weight;

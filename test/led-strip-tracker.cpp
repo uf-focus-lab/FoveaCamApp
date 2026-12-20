@@ -223,10 +223,11 @@ struct Lane {
   std::function<double(int)> x;
   std::function<bool(int)> lit = [](int) { return true; };
   int locked = 0, frames = 0, swaps = 0, longestGap = 0, gap = 0;
-  std::vector<double> errors;
+  std::vector<double> errors, along;
 };
 
-static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {}) {
+static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {},
+                 double wide = 4, double edge = .55) {
   cv::Mat background(1080, 1440, CV_8U), image;
   cv::RNG rng(7);
   rng.fill(background, cv::RNG::NORMAL, 32, 5);
@@ -242,7 +243,7 @@ static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {}) 
     std::vector<double> levels(strip.leds, 0.);
     for (auto &lane : lanes)
       if (lane.lit(frame))
-        lightDot(levels, strip, lane.x(frame));
+        lightDot(levels, strip, lane.x(frame), wide, edge);
     render(image, strip, levels);
     LedStripTracker::partition(all);
     for (size_t i = 0; i < lanes.size(); ++i) {
@@ -260,6 +261,7 @@ static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {}) 
       ++lane.locked;
       const cv::Point2d truth(lane.x(frame), strip.y);
       lane.errors.push_back(cv::norm(found->center - truth));
+      lane.along.push_back(found->center.x - truth.x);
       for (size_t j = 0; j < lanes.size(); ++j)
         if (j != i && lanes[j].lit(frame) &&
             cv::norm(found->center - cv::Point2d(lanes[j].x(frame), strip.y)) <
@@ -274,6 +276,13 @@ static double percentile(std::vector<double> v, double f) {
   return v.empty() ? -1. : v[size_t(f * (v.size() - 1))];
 }
 
+static double mean(const std::vector<double> &v) {
+  double sum = 0;
+  for (double x : v)
+    sum += x;
+  return v.empty() ? 0 : sum / v.size();
+}
+
 static void report(const char *name, const std::vector<Lane> &lanes) {
   for (size_t i = 0; i < lanes.size(); ++i) {
     const auto &l = lanes[i];
@@ -281,7 +290,8 @@ static void report(const char *name, const std::vector<Lane> &lanes) {
               << " err_px p50=" << percentile(l.errors, .5)
               << " p95=" << percentile(l.errors, .95)
               << " max=" << percentile(l.errors, 1)
-              << " longest_gap=" << l.longestGap << " swaps=" << l.swaps
+              << " bias=" << mean(l.along) << " longest_gap=" << l.longestGap
+              << " swaps=" << l.swaps
               << std::endl;
   }
 }
@@ -299,6 +309,7 @@ static void idleDimmedEdges() {
   report("idle-dimmed-edges", lanes);
   check(lanes[0].locked == lanes[0].frames, "idle dot with dimmed edges stays locked");
   check(percentile(lanes[0].errors, .95) < 1.5, "dimmed edges do not bias the center");
+  check(std::abs(mean(lanes[0].along)) < .2, "idle dot center is unbiased");
 }
 
 static void fastTriangle() {
@@ -311,6 +322,7 @@ static void fastTriangle() {
     report(("triangle-" + std::to_string(int(ledsPerSecond))).c_str(), lanes);
     check(lanes[0].locked == lanes[0].frames, "fast triangle stays locked");
     check(percentile(lanes[0].errors, .95) < 1.5, "fast triangle accuracy");
+    check(std::abs(mean(lanes[0].along)) < .2, "fast triangle center is unbiased");
   }
 }
 
@@ -375,10 +387,52 @@ static void ownRegions() {
   }
 }
 
+// Signed error along the strip against the true dot center: moving either
+// way, with and without dimmed edge LEDs, across many sub-pixel phases.
+static void centerBias() {
+  for (double edge : {1., .55})
+    for (double wide : {4., 5.})
+      for (double velocity : {1.37, -1.37}) {
+        std::vector<Lane> lanes{{[=](int f) {
+          return 750 + velocity * (f - 150);
+        }}};
+        play(lanes, 300, {}, wide, edge);
+        const double bias = mean(lanes[0].along);
+        std::cout << "bias edge=" << edge << " wide=" << wide
+                  << " velocity=" << velocity << " along=" << bias << std::endl;
+        check(lanes[0].locked == lanes[0].frames && std::abs(bias) < .2,
+              "segment center is unbiased along the strip");
+      }
+  for (bool bayer : {false, true})
+    for (double angle : {0., .2, .47, 1.57, 2.25, 3.}) {
+      const cv::Point2d axis(std::cos(angle), std::sin(angle));
+      std::vector<double> along;
+      for (int k = 0; k < 64; ++k) {
+        cv::Mat image(192, 192, CV_8U, cv::Scalar(24)), raw;
+        const cv::Point2d center(90.0625 + k / 8 * .125, 95 + k % 8 * .125);
+        draw(image, center, angle, 55, k * .7);
+        StripFrame frame{image, {}, {}, {}};
+        if (bayer) {
+          image.convertTo(raw, CV_16U, 4095. / 255);
+          frame = {raw, {}, {}, bayer12};
+        }
+        LedStripTracker tracker;
+        const auto found = tracker.update(frame, {64, 64, 64, 64}, true);
+        check(bool(found), "tilted strip acquisition");
+        along.push_back((found->center - center).dot(axis));
+      }
+      const double bias = mean(along);
+      std::cout << "bias " << (bayer ? "bayer" : "mono") << " angle=" << angle
+                << " along=" << bias << std::endl;
+      check(std::abs(bias) < .2, "tilted strip center is unbiased along its axis");
+    }
+}
+
 int main(int argc, char **argv) {
   parity();
   detection();
   idleDimmedEdges();
+  centerBias();
   fastTriangle();
   lossAndReacquire();
   randomJumps();
