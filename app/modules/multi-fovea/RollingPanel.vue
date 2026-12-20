@@ -7,7 +7,8 @@ import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrato
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { targetFaultTitle } from "./fault-title";
+import { targetFaultTitle, tourFaultTitle } from "./fault-title";
+import { TOUR_STOPPED } from "./planner/refusal";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -60,8 +61,8 @@ const tour = computed(() => {
     return { icon: "error", tone: "danger", title: reason || "Tour unavailable", run: undefined };
   if (phase === "stopping") return { icon: "stop", tone: "", title: "Stopping", pending: true, run: undefined };
   if (phase === "running" || phase === "starting")
-    return { icon: "stop", tone: fault ? "warn" : "ok",
-      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault && targetFaultTitle({ fault, keys: [] })]
+    return { icon: "stop", tone: fault === TOUR_STOPPED ? "danger" : fault ? "warn" : "ok",
+      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault && tourFaultTitle(fault)]
         .filter(Boolean).join(" · "), run: stop };
   return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
 });

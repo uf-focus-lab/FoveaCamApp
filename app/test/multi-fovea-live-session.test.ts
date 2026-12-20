@@ -7,6 +7,8 @@ import { MAX_TRACK_AGE_US, rigTargets } from "@modules/multi-fovea/planner/defau
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import type { TrackFeedParams } from "@modules/multi-fovea/planner/tracking";
 import type { RollingTelemetry } from "@modules/multi-fovea/contract";
+import type { LeaseFault } from "@orchestrator/motion-node";
+import { targetFaultTitle, tourFaultTitle } from "@modules/multi-fovea/fault-title";
 import type { RecordedRoster } from "../../docs/schema/fovea";
 
 vi.mock("@orchestrator/diagnostics", () => ({
@@ -23,7 +25,9 @@ vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
 /** A motion lease that records what the session asks of the planner. */
 function fakeLease() {
   const exposure = new Set<(r: ExposureRecord) => void>();
+  const faults = new Set<(f: LeaseFault) => void>();
   const lease = {
+    attempts: 0,
     lists: [] as Visit[][],
     tracks: [] as [number, unknown][],
     attached: new Map<number, unknown>(),
@@ -33,6 +37,7 @@ function fakeLease() {
     readout: [] as unknown[],
     refuse: null as string | null,
     visits(list: Visit[]) {
+      lease.attempts++;
       if (lease.refuse) throw Object.assign(new Error("refused"), { code: lease.refuse });
       lease.lists.push(list);
     },
@@ -49,12 +54,13 @@ function fakeLease() {
     },
     halt() { lease.halts++; },
     onExposure(fn: (r: ExposureRecord) => void) { exposure.add(fn); return () => exposure.delete(fn); },
-    onFault: () => () => {},
+    onFault(fn: (f: LeaseFault) => void) { faults.add(fn); return () => faults.delete(fn); },
     async release() {
       lease.released = true;
       lease.events.push("release");
     },
     emit(record: ExposureRecord) { for (const fn of exposure) fn(record); },
+    fault(fault: LeaseFault) { for (const fn of faults) fn(fault); },
   };
   return lease;
 }
@@ -256,4 +262,96 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(lease.attached.size).toBe(0);
     expect(lease.events).toEqual([`drop ${reseeded}`, `release ${feeds[1].key}`, `disarm ${feeds[1].key}`, "release"]);
   });
+
+  it("holds a refused tracked scan until the request or the profile changes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const lease = fakeLease();
+      const { wide, armed } = wideSource(lease);
+      const { deps, last } = rig(lease, wide);
+      const probe = { profile: "baseline" as "baseline" | "lifted" };
+      deps.probe = () => ({ ...probe, lanes: [], underruns: 0, lateRetries: 0, replans: 0, restarts: 0,
+        planning: { maxUs: 0, leadUs: 0 } }) as never;
+      const ring = trackedRing();
+      const session = new RollingSession(deps);
+      expect(await session.start([ring])).toEqual({ ok: true });
+      expect(lease.attempts).toBe(0);
+
+      lease.refuse = "Shape";
+      for (let k = 0; k < 40; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+      expect(lease.attempts).toBe(1);
+      expect(last().faults.M).toMatchObject({ fault: "Shape", needsLifted: true });
+      expect(targetFaultTitle(last().faults.M)).toBe("Refused · no drawable shape · tracked scans need the lifted profile");
+      expect(last().phase).toBe("running");
+
+      vi.advanceTimersByTime(3_000);
+      expect(lease.attempts).toBe(1);
+
+      const faster = { ...ring, program: { ...ring.program, profile: { ...ring.program.profile, scan_hz: 40 } } } as TargetDefinition;
+      expect(session.update([faster]).ok).toBe(true);
+      expect(lease.attempts).toBe(2);
+      for (let k = 40; k < 60; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+      expect(lease.attempts).toBe(2);
+
+      lease.refuse = null;
+      probe.profile = "lifted";
+      vi.advanceTimersByTime(1_000);
+      expect(lease.attempts).toBe(3);
+      lease.emit(record(lease.lists.at(-1)![0].id!, ["L"]));
+      expect(last().faults).toEqual({});
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names a tour the planner stopped for its lead, holds replans, and restarts clean", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      const lease = fakeLease();
+      const { deps, last } = rig(lease);
+      const session = new RollingSession(deps);
+      await session.start(rigTargets());
+      lease.emit(record(lease.lists[0][0].id!, ["L", "R"]));
+      lease.fault({ source: "planner", kind: "lead", detail: "planning outlasts the lead and reserve" } as LeaseFault);
+      expect(last().fault).toBe("lead");
+      expect(tourFaultTitle(last().fault!)).toBe("Tour stopped · planning outlasts its lead · stop, then start");
+
+      expect(session.observeFixedStripAxis({ id: "C", revision: last().revisions.C, angleDeg: 45 }).ok).toBe(true);
+      vi.advanceTimersByTime(1_000);
+      expect(lease.attempts).toBe(1);
+
+      await session.stop();
+      expect(await session.start(rigTargets())).toEqual({ ok: true });
+      expect(last().fault).toBeNull();
+      expect(lease.attempts).toBe(2);
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+
+function trackedRing(): TargetDefinition {
+  const ring = rigTargets()[1];
+  return { ...ring, id: "M", label: "Moving ring",
+    location: { kind: "track", roi: { x: 300, y: 220, width: 40, height: 40 }, aimOffset: { x: 0, y: 0 },
+      maxAgeUs: MAX_TRACK_AGE_US, maxSpeedRadS: 0.5 } };
+}
+
+function trackBatch(key: string, k: number): MultiTrackResult {
+  return { deviceTimestamp: 1_000_000_000n + BigInt(k) * 10_000_000n,
+    targets: [{ id: key, ok: true, kernel: "kcf", bbox: { x: 300 + k, y: 220, width: 40, height: 40 } }] } as unknown as MultiTrackResult;
+}
+
+function wideSource(lease: ReturnType<typeof fakeLease>) {
+  const armed: string[] = [];
+  const wide: NonNullable<LiveRig["wide"]> = {
+    size: { width: 640, height: 480 },
+    arm: key => { armed.push(key); },
+    disarm: key => { lease.events.push(`disarm ${key}`); },
+    feed: key => ({ source: { key } as never, set: () => {}, release: () => {} }),
+    toAngle: p => ({ x: (p.x - 320) * 1e-4, y: (p.y - 240) * 1e-4 }),
+  };
+  return { wide, armed };
+}

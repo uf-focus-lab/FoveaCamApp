@@ -102,7 +102,14 @@ update. A list the planner refuses names the fault on each changed target:
 a warning icon on its row whose tooltip carries the fault, and the tour
 button's tooltip. The planner keeps the running tour, so the previous
 configuration keeps running. The first exposure of a new list clears the
-faults. Use the recorded target ID and revision for attribution.
+faults. A tracked ring or strip refused on the baseline profile (Shape,
+Slew or Accel) says in its tooltip that it needs the lifted profile. After
+a refusal the session does not re-plan on its own (track joins, strip axes,
+vergence distances): the next edit, steering, reseed or recalibration sends
+the list again, and so does a change of motion profile. A tour the planner
+stops because it cannot plan within its lead turns the tour button red with
+**Tour stopped** in its tooltip and holds re-plans the same way; Stop, then
+Start, runs it again. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}

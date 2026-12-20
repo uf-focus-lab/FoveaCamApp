@@ -26,7 +26,7 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { refusedKeys, STARVED } from "./refusal";
+import { needsLifted, refusedKeys, STARVED, TOUR_STOPPED } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -181,6 +181,8 @@ export class RollingSession {
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
   private readonly skipStreaks = new Map<string, number>();
+  /** A refused or stopped tour: replans wait for a request or a profile change. */
+  private held?: { profile: MotionHealth["profile"] | undefined };
 
   constructor(private readonly deps: LiveRig) {
     this.publish({ available: true });
@@ -496,6 +498,7 @@ export class RollingSession {
     if (!plan) return;
     clearTimeout(this.replanTimer);
     this.replanTimer = undefined;
+    this.held = undefined;
     this.lastReplanMs = performance.now();
     const enabled = plan.roster.list().filter(t => t.enabled);
     const aims = new Map(enabled.map(t => [t.id, t.location.kind === "fixed" ? t.location.angle
@@ -552,18 +555,30 @@ export class RollingSession {
   }
 
   private refused(changed: Set<string>, name: string, sent: ReadonlyMap<string, Target>) {
+    const profile = this.hold();
     const faults = { ...this.state.faults };
     for (const id of changed) {
       const next = sent.get(id);
-      faults[id] = { fault: name, keys: next ? refusedKeys(next, this.accepted?.targets.get(id), name) : [] };
+      faults[id] = next ? {
+        fault: name, keys: refusedKeys(next, this.accepted?.targets.get(id), name),
+        ...(profile === "baseline" && needsLifted(next, name) && { needsLifted: true }),
+      } : { fault: name, keys: [] };
     }
     this.publish({ faults, fault: changed.size ? this.state.fault : name });
+  }
+
+  private hold() {
+    clearTimeout(this.replanTimer);
+    this.replanTimer = undefined;
+    const profile = this.deps.probe?.()?.profile;
+    this.held = { profile };
+    return profile;
   }
 
   /** Re-plans when a measured strip axis or a vergence distance moved. */
   private replanIfMoved(target: Target) {
     const used = this.planned.get(target.id);
-    if (!used || this.steering?.id === target.id) return;
+    if (!used || this.held || this.steering?.id === target.id) return;
     const axis = this.stripAxisDeg(target);
     const axisMoved = axis !== undefined && (used.stripAxisDeg === undefined || Math.abs(axis - used.stripAxisDeg) >= AXIS_STEP_DEG);
     const aim = target.location.kind === "fixed" ? target.location.angle : undefined;
@@ -576,7 +591,7 @@ export class RollingSession {
 
   /** A tracked target joins the tour; a strip re-plans when its axis turns. */
   private trackObserved(target: Target, estimate: Estimate | undefined) {
-    if (!this.plan || this.steering?.id === target.id || target.location.kind !== "track") return;
+    if (!this.plan || this.held || this.steering?.id === target.id || target.location.kind !== "track") return;
     if (estimate?.status !== "tracked" || !estimate.center) return;
     const used = this.planned.get(target.id);
     if (used && !used.inTour) this.sendTour();
@@ -676,6 +691,11 @@ export class RollingSession {
       }
       return;
     }
+    if (fault.source === "planner" && fault.kind === "lead") {
+      this.hold();
+      this.publish({ fault: TOUR_STOPPED });
+      return;
+    }
     this.publish({ fault: name });
   }
 
@@ -732,7 +752,11 @@ export class RollingSession {
         motion.push(() => tracks.dispose());
         tracks.sync();
       }
-      const timer = setInterval(() => this.publish({ motion: this.health(deps.probe?.()) }), HEALTH_MS);
+      const timer = setInterval(() => {
+        const motion = this.health(deps.probe?.());
+        this.publish({ motion });
+        if (this.held && motion && motion.profile !== this.held.profile) this.sendTour();
+      }, HEALTH_MS);
       motion.push(() => clearInterval(timer));
       const enabled = roster.list().filter(t => t.enabled);
       if (enabled.length) {
@@ -766,6 +790,7 @@ export class RollingSession {
       this.latest.clear();
       this.skipStreaks.clear();
       this.accepted = this.pending = undefined;
+      this.held = undefined;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
         motion: undefined, error });
