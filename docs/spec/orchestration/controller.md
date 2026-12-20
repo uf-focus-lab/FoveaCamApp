@@ -154,6 +154,11 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   toward the range. A commanded transfer onto a row still rides the row's
   line while the mirror settles: in the baseline profile, behind the 120 Hz
   filter, about 18 ms (up to 30 V back along a 2.9 V/ms row).
+- Baseline: a raster on a track is refused at the call (Shape) in the
+  baseline profile: behind its filter the fitted cubics cannot follow the
+  blended turns and landings of a row on a moving frame. Points and rings on
+  a track, and rasters on volts or angles, are checked as in the lifted
+  profile.
 - Stops: a stop rests where a blend of its length carries the path it
   leaves, the path's mean under the blend's rate: half the rate times the
   blend on a line, toward a curve (a ring) rather than along its tangent. It

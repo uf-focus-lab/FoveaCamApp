@@ -3578,6 +3578,12 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
       r.shortestPeriodUs = shortest.shape.period();
     return r;
   };
+  // Behind the baseline driver filter the mirror cannot hold a row on a
+  // moving frame: its blended turns and landings ask for a command the
+  // fitted cubics cannot follow.
+  if (profile == Profile::Baseline && ref.target.kind == Target::Kind::Track &&
+      ref.shape.kind == Shape::Kind::Raster && lane.modelled())
+    return {Fault::Shape, e};
   if (fastest) {
     const Reference asked = ref;
     if (const Fault f = quickest(ref, *fastest); f != Fault::None) {
