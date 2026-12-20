@@ -43,7 +43,8 @@ try {
     await sim.ctl(`strobe L 30 ${left - 20} 5`);
     await sim.ctl(`strobe R 30 ${right - 20} 5`);
   };
-  await strobe(2000, 2000);
+  // Strobes as long as the longest pulse: a shorter one is judged Short.
+  await strobe(3000, 3000);
   const env = { motion: m, exposures, faults, strobe };
   m.follow("both", { volts: { x: 0, y: 0 } });
   await waitUntil(() => m.probe().lanes.every((l) => l.state === "streaming"), 3000, "streaming");

@@ -201,7 +201,7 @@ declare module "core/Motion" {
     shape?: Shape;
     /** Fixes the shape's phase. Without it a periodic shape is entered at whatever phase lands soonest (a ring window then starts anywhere on the ring and lasts `dwellUs`), and a raster visit lands on its first row's start with its window on the declared sweep. */
     phaseAnchorNs?: bigint | number;
-    /** Raster only: minimum-time turns as ScanProgram.fastest; the transfer into the row is a commanded turn landing on the row at sweep speed, so a one-row line visit has no flyback of its own. */
+    /** Raster only: minimum-time turns as ScanProgram.fastest; the transfer into the row is a commanded turn landing on the row at sweep speed, so a one-row line visit has no flyback of its own. On a track the turns blend instead, within 85 % of the caps. */
     fastest?: boolean;
     /** Raster only: as ScanProgram.sweepToleranceD, for where the window opens. Default with `codePeriodUs`: the tightest tolerance whose sweep holds one code period, reported in the exposure records. */
     sweepToleranceD?: number;
@@ -282,6 +282,8 @@ declare module "core/Motion" {
     sweepToleranceD: number | null;
     /** IDs returned by setTrack for the track updates that shaped this exposure. */
     trackUpdates: number[];
+    /** On a track: its direction (rad) as predicted at the window's middle, the centre the shape was drawn around, and the age of the sample that prediction came from, µs. Null otherwise. */
+    track: { direction: Vec2; ageUs: number } | null;
   }
 
   export interface ExposureRecord {

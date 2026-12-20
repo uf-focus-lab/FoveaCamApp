@@ -544,6 +544,14 @@ Object encodeEye(Napi::Env env, const EyeExposure &e) {
   for (uint32_t i = 0; i < e.trackUpdates.size(); i++)
     updates.Set(i, Number::New(env, double(e.trackUpdates[i])));
   o.Set("trackUpdates", updates);
+  if (e.tracked) {
+    auto track = Object::New(env);
+    track.Set("direction", point(env, e.trackDirection.x, e.trackDirection.y));
+    track.Set("ageUs", Number::New(env, e.trackAgeUs));
+    o.Set("track", track);
+  } else {
+    o.Set("track", env.Null());
+  }
   return o;
 }
 

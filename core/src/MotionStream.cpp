@@ -40,6 +40,8 @@ constexpr int64_t STATE_RETRY_NS = 2'000'000;
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr uint32_t MAX_LEAD_US = 50'000;
 constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
+// Shortest interval between tour replans for track updates alone.
+constexpr uint64_t RETRACK_PACE_US = 10'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
 constexpr uint64_t RING_KEEP_US = 5'000'000;
@@ -502,6 +504,10 @@ struct Stream::Planner {
 
   std::unique_ptr<Tour> tour;
   bool touring = false, repeat = false, visitsRequested = false;
+  // The tour replans for track updates alone, at most once per pace: each
+  // replan re-aims the visits after the next one.
+  bool retrackOnly = false;
+  uint64_t nextRetrackUs = 0;
   std::vector<VisitRequest> visitTable;
   uint64_t visitGen = 0;
   size_t rotation = 0;
@@ -742,6 +748,7 @@ struct Stream::Planner {
     for (auto &l : lanes) {
       clearFault(l);
       l.replan = l.reapply = true;
+      retrackOnly = false;
     }
   }
 
@@ -759,6 +766,7 @@ struct Stream::Planner {
       lanes[e].retracks.clear();
       clearFault(lanes[e]);
       lanes[e].replan = lanes[e].reapply = true;
+      retrackOnly = false;
     }
   }
 
@@ -767,6 +775,7 @@ struct Stream::Planner {
     for (auto &l : lanes) {
       clearFault(l);
       l.recalibrate = l.replan = l.reapply = true;
+      retrackOnly = false;
     }
   }
 
@@ -785,6 +794,7 @@ struct Stream::Planner {
     for (auto &l : lanes) {
       clearFault(l);
       l.recalibrate = l.replan = l.reapply = true;
+      retrackOnly = false;
     }
   }
 
@@ -824,6 +834,9 @@ struct Stream::Planner {
     if (touring) {
       for (const VisitRequest &v : visitTable)
         if (v.aim.track == id) {
+          const bool pending = std::any_of(std::begin(lanes), std::end(lanes),
+                                           [](const LaneCtl &l) { return l.replan; });
+          retrackOnly = !pending || retrackOnly;
           for (auto &l : lanes) {
             retrack(l, measured);
             l.replan = l.reapply = true;
@@ -896,6 +909,7 @@ struct Stream::Planner {
       l.retracks.clear();
       clearFault(l);
       l.replan = l.reapply = true;
+      retrackOnly = false;
     }
   }
 
@@ -946,8 +960,10 @@ struct Stream::Planner {
     for (int e = 0; e < 2; e++)
       if (eyesOf(t.cameras) & (1 << e)) {
         lanes[e].lane->expose(command);
-        if (violates(e, command))
+        if (violates(e, command)) {
           lanes[e].replan = true;
+          retrackOnly = false;
+        }
       }
     insertTrigger(std::move(t));
     return true;
@@ -1140,6 +1156,7 @@ struct Stream::Planner {
     l.retracks.clear();
     clearFault(l);
     l.replan = l.reapply = true;
+    retrackOnly = false;
     const uint8_t camera = camerasOf(uint8_t(1 << e));
     for (auto it = repeats.begin(); it != repeats.end();)
       it = it->second.request.cameras & camera ? repeats.erase(it) : std::next(it);
@@ -1419,6 +1436,7 @@ struct Stream::Planner {
       for (int k = 0; k < 2; k++)
         if (k == e || touring)
           lanes[k].replan = lanes[k].reapply = true;
+      retrackOnly = false;
       return;
     }
     markResync(e, "lost segments");
@@ -1526,9 +1544,9 @@ struct Stream::Planner {
     if (resyncing)
       restart(host);
     else if ((lanes[0].replan || lanes[1].replan) && !anyInFlight() && lanes[0].lost.empty() &&
-             lanes[1].lost.empty())
+             lanes[1].lost.empty() && !(retrackOnly && n < double(nextRetrackUs)))
       replan();
-    else if (!lanes[0].replan && !lanes[1].replan)
+    else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
       topUp();
     pruneOffPath();
     flush();
@@ -1588,6 +1606,7 @@ struct Stream::Planner {
     rebuildTour();
     for (auto &l : lanes)
       l.replan = l.reapply = true;
+    retrackOnly = false;
     (void)host;
     replan();
   }
@@ -1704,9 +1723,15 @@ struct Stream::Planner {
             const VisitRequest &v = visitTable[i];
             if (!(v.eyes & (1 << e)) || v.aim.track != measured.id)
               continue;
-            const Reference ref{Target::tracked(measured), v.shape, anchorUs(v.phaseAnchorNs)};
-            if (const Fault f = lane.drawable(ref); f != Fault::None)
-              return {f, e, int32_t(i)};
+            // Its shape as drawn, where the track was sampled and where its
+            // coast ends.
+            const Shape shape = v.shape.kind == Shape::Kind::Raster ? drawnOf(v, e).shape : v.shape;
+            Track end = measured;
+            end.direction = measured.at(double(measured.t_ref_us) + measured.max_age_us +
+                                        measured.brake_us / 2.0);
+            for (const Track &t : {measured, end})
+              if (const Fault f = lane.drawable({Target::tracked(t), shape}); f != Fault::None)
+                return {f, e, int32_t(i)};
           }
           return {};
         }
@@ -1902,6 +1927,9 @@ struct Stream::Planner {
     for (size_t k = 0; k < count; k++) {
       const size_t i = (from + k) % n;
       const VisitRequest &v = table[i];
+      // A visit on a track waits for its first sample.
+      if (v.aim.track && !tracks.count(*v.aim.track))
+        continue;
       Visit visit;
       visit.id = uint32_t(i);
       visit.ref = {targetOf(v.aim), v.shape, anchorUs(v.phaseAnchorNs)};
@@ -1942,8 +1970,18 @@ struct Stream::Planner {
                        [&](const Trigger &q) { return q.key == t.key; });
   }
 
-  std::optional<size_t> dropVisitTriggers(uint64_t at) {
-    const uint64_t cut = at + commandLead();
+  std::optional<size_t> dropVisitTriggers(uint64_t at, bool keepNext = false) {
+    uint64_t cut = at + commandLead();
+    // A track update re-aims the visits after the next one, which flies on
+    // the sample it was planned with.
+    if (keepNext) {
+      uint64_t next = UINT64_MAX;
+      for (const Trigger &t : triggerPlan)
+        if (t.origin == ExposureRecord::Origin::Visit && t.visitGen == visitGen && t.openUs >= cut)
+          next = std::min(next, t.openUs);
+      if (next != UINT64_MAX)
+        cut = next + 1;
+    }
     // A trigger on the controller's queue is withdrawn by a sync that lands
     // up to a lead after the replan: one that may fire before stays.
     const uint64_t sentCut = std::max<uint64_t>(cut, at + leadUs + TRIGGER_FREEZE_US);
@@ -1972,8 +2010,8 @@ struct Stream::Planner {
     return last;
   }
 
-  void restartTour(uint64_t at) {
-    const std::optional<size_t> last = dropVisitTriggers(at);
+  void restartTour(uint64_t at, bool keepNext) {
+    const std::optional<size_t> last = dropVisitTriggers(at, keepNext);
     // The tour restarts behind every window it keeps.
     for (const Trigger &t : triggerPlan) {
       const Window w = commandWindow(t.openUs, t.pulseUs);
@@ -2064,7 +2102,11 @@ struct Stream::Planner {
       }
     bool resumed = false, again[2] = {false, false};
     if (touring) {
-      restartTour(std::max(at[0], at[1]));
+      const bool keepNext =
+          retrackOnly && !visitsRequested && !recalibrated[0] && !recalibrated[1];
+      if (keepNext)
+        nextRetrackUs = uint64_t(n) + RETRACK_PACE_US;
+      restartTour(std::max(at[0], at[1]), keepNext);
     } else {
       const bool resuming = resumable && affected[0] && affected[1];
       resumable = false;
@@ -2107,6 +2149,7 @@ struct Stream::Planner {
       LaneCtl &l = lanes[e];
       l.replan = l.reapply = resumed || again[e];
       l.retracks.clear();
+      retrackOnly = false;
       l.prepared.reset();
       if (affected[e])
         enqueue(e, l.lane->take(), true);
@@ -2209,6 +2252,7 @@ struct Stream::Planner {
         l.faulted = false;
         l.retriedAtNs = host;
         l.replan = l.reapply = true;
+        retrackOnly = false;
       } else if (!l.faulted && l.backoffNs > RETRY_FIRST_NS &&
                  host - l.retriedAtNs > RETRY_CLEAN_NS) {
         l.backoffNs = RETRY_FIRST_NS;
@@ -2449,6 +2493,7 @@ struct Stream::Planner {
       for (int k = 0; k < 2; k++)
         if (k == e || touring)
           lanes[k].replan = lanes[k].reapply = true;
+      retrackOnly = false;
       return;
     }
     if (++l.refusals > 3)
@@ -2881,6 +2926,11 @@ struct Stream::Planner {
         eye.intended = true;
         eye.intendedVolts = dToVolts(lane.reference(*ref, mid));
         eye.intendedAngle = lane.config().model.angle(eye.intendedVolts);
+        if (ref->target.kind == Target::Kind::Track) {
+          eye.tracked = true;
+          eye.trackDirection = ref->target.track.at(mid);
+          eye.trackAgeUs = mid - double(ref->target.track.t_ref_us);
+        }
         if (rec.status == Status::Ok && reported)
           for (const MirrorSample &m : eye.mirror)
             if (m.tUs >= open && m.tUs <= close)
@@ -2892,7 +2942,7 @@ struct Stream::Planner {
         if (double(strobe.strobe_rise) > double(x.t_trigger) + STROBE_TOLERANCE_US)
           rec.strobe = ExposureRecord::Strobe::Late;
         else if (double(strobe.strobe_fall - strobe.strobe_rise) + STROBE_TOLERANCE_US <
-                 double(t.pulseUs))
+                 double(eye.pulseUs ? eye.pulseUs : t.pulseUs))
           rec.strobe = ExposureRecord::Strobe::Short;
         if (rec.strobe != ExposureRecord::Strobe::Ok)
           rec.reason = "strobe " + std::to_string(int64_t(strobe.strobe_rise) - int64_t(x.t_trigger)) +

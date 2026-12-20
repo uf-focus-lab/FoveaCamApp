@@ -220,6 +220,11 @@ struct EyeExposure {
   bool intended = false;
   Vec2 intendedAngle, intendedVolts;
   std::vector<uint64_t> trackUpdates;
+  // On a track: the direction it was predicted at the window's middle, and
+  // how old its sample was then.
+  bool tracked = false;
+  Vec2 trackDirection;
+  double trackAgeUs = 0;
 };
 
 struct ExposureRecord {

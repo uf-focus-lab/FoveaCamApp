@@ -116,6 +116,19 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   coast keeps the exposed tolerance plus 2 d inside the range for the fitted
   cubics. A fast track caught from rest next to the range can still overshoot
   it on the catch-up and draw a Range plan fault; the lane holds and retries.
+- Shapes on a track: a ring or raster aimed at a track is drawn in the
+  track's moving frame (its centre the track's position predicted at each
+  instant, row direction fixed). It is checked and given its fastest turns
+  where the track was sampled, within 85 % of the slew and acceleration caps
+  to leave the track's own motion room, and its turns blend rather than being
+  commanded. An update is checked with the shape where the sample sits and
+  where its coast ends. During a tour an update re-aims the visits after the
+  next one, which flies on the sample it was planned with; such replans come
+  at most every 10 ms. A transfer onto a track that moved more than it can
+  follow lands later from where the lane is (its window may then judge
+  OffPath) rather than faulting. A visit on a track with no sample yet waits
+  for the first. Each exposure on a track reports the direction the shape
+  was drawn around at the window's middle and its sample's age.
 - Brakes: no accepted segment lets the controller's underrun or halt brake
   (shaped lifted, capped baseline) rest outside the range, and a blend's
   modelled mirror stays inside it too; a path that would is refused (Range),
