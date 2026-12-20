@@ -301,7 +301,8 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   a window that overlaps a time its lane was off its plan (from a resync to
   the restart's first command) is `OffPath` on any lane. A resync withdraws
   the lane's tour triggers that can still be withdrawn. A recalibration's
-  brake rests long enough to outlast the next replan's splice. A reported
+  brake rests long enough to outlast the next replan's splice and ends at
+  rest. A reported
   `Ok` record turns `Late` or `Short` when a strobe rises more than 250 µs after its
   trigger or stays open 250 µs less than the pulse (`reason` gives both).
   Probe `offPath` and `strobeLate` count them.
@@ -365,7 +366,12 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   again from the lanes as they were with the lead doubled (`lateRetries`),
   as for a head the controller refuses as late. A tour's replan waits until
   every head it would follow has been sent, so a refused head always returns
-  its lane to before its own splice.
+  its lane to before its own splice. A lane returned so takes again a
+  recalibration it had taken, and the visit triggers planned on the path it
+  dropped are withdrawn, or, when the controller may fire them already,
+  fly off the lane's plan (`OffPath`).
+- A lane whose queue ends behind the lead is not drawn on from its tail: an
+  active one is replanned from a splice, an idle one rests.
 - A lost HALT reply sends HALT again.
 - STATE reads wait a few round trips (`Patience.Motion`).
 

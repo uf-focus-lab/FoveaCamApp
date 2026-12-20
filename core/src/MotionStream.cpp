@@ -71,6 +71,8 @@ constexpr int64_t RETRY_MAX_NS = 2'000'000'000;
 constexpr int64_t RETRY_CLEAN_NS = 2'000'000'000;
 // Fitted past a brake's landing so the lane ends at rest.
 constexpr uint64_t REST_US = 5000;
+// A flat segment that ends a queue at rest.
+constexpr uint64_t REST_SEGMENT_US = 1000;
 // Spacing a camera with no readout is assumed to frame at: a trigger opening
 // sooner after the camera's previous close is unpaced.
 constexpr uint64_t UNPACED_US = 10'000;
@@ -389,6 +391,11 @@ struct Stream::Planner {
   struct LaneCtl {
     std::unique_ptr<Lane> lane;
     std::unique_ptr<Lane> snapshot;
+    // Recalibrated since the snapshot was taken: restoring the snapshot
+    // takes the recalibration again.
+    bool recalibrated = false;
+    // The first trigger key planned on the path the snapshot precedes.
+    uint64_t snapshotKey = 0;
     Program program;
     // The program last applied, kept when a new one is refused.
     Program applied;
@@ -716,6 +723,16 @@ struct Stream::Planner {
     const Tail &tail = lane.tail();
     return !tail.join.moving() && tail.t_us >= lanes[e].sentEndUs &&
            lane.landing(double(tail.t_us)) <= tail.t_us;
+  }
+
+  // Whether lane `e` draws on from its tail: not from behind the lead,
+  // where only a replan's splice may start it again, nor resting idle or
+  // faulted.
+  bool drawsOn(int e, double n) const {
+    const LaneCtl &l = lanes[e];
+    if (l.resync || double(l.lane->tail().t_us) < n + leadUs)
+      return false;
+    return !resting(e) || (active(e) && !l.faulted);
   }
 
   Target targetOf(const Aim &aim) const {
@@ -1454,7 +1471,10 @@ struct Stream::Planner {
       return;
     }
     if (!held && next.head && l.snapshot) {
-      l.lane = std::move(l.snapshot);
+      unwrite(e, next.tStart);
+      restore(e);
+      dropPlanned(e);
+      l.snapshot.reset();
       l.outbox.clear();
       rebuildTour();
       for (int k = 0; k < 2; k++)
@@ -1639,6 +1659,9 @@ struct Stream::Planner {
         l.offPlan.pop_front();
       l.lane = std::make_unique<Lane>(config(e));
       l.response.reset();
+      l.outbox.clear();
+      l.prefix.reset();
+      l.snapshot.reset();
       l.lane->reset(*l.rest, t0, l.tail);
       l.sentEndUs = 0;
       l.resync = false;
@@ -1893,22 +1916,52 @@ struct Stream::Planner {
 
   // Puts back the tour a refused replacement would have ended: both lanes
   // as before the splice, its triggers, and a restart on the next replan.
-  void resumeTour(const bool (&recalibrated)[2], std::vector<Trigger> plan,
-                  std::vector<Trigger> skipped) {
+  void resumeTour(std::vector<Trigger> plan, std::vector<Trigger> skipped) {
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       if (l.snapshot)
-        *l.lane = *l.snapshot;
+        restore(e);
       l.program = l.applied = {};
       l.requested = false;
-      if (recalibrated[e]) {
-        l.prefix.reset();
-        l.recalibrate = true;
-      }
     }
     triggerPlan = std::move(plan);
     skips = std::move(skipped);
     touring = true;
+  }
+
+  // The lane as its snapshot left it before the splice; a recalibration
+  // taken since is unwritten and taken again on the next replan.
+  void restore(int e) {
+    LaneCtl &l = lanes[e];
+    *l.lane = *l.snapshot;
+    if (!l.recalibrated)
+      return;
+    if (l.prefix)
+      unwrite(e, l.prefix->tStart);
+    l.prefix.reset();
+    l.recalibrate = true;
+    l.recalibrated = false;
+  }
+
+  // Withdraws lane `e`'s visit triggers planned on the path its restore
+  // dropped; one the controller may fire already flies off the lane's plan.
+  void dropPlanned(int e) {
+    LaneCtl &l = lanes[e];
+    const uint8_t cameras = camerasOf(uint8_t(1 << e));
+    const uint64_t frozen = uint64_t(std::max(0.0, now())) + leadUs + TRIGGER_FREEZE_US;
+    for (std::vector<Trigger> *list : {&triggerPlan, &skips})
+      list->erase(std::remove_if(list->begin(), list->end(),
+                                 [&](const Trigger &t) {
+                                   if (t.origin != ExposureRecord::Origin::Visit ||
+                                       !(t.cameras & cameras) || t.key < l.snapshotKey)
+                                     return false;
+                                   if (!t.skipped && sent(t) && t.openUs < frozen) {
+                                     l.offPlan.push_back({t.openUs, t.openUs + t.pulseUs});
+                                     return false;
+                                   }
+                                   return true;
+                                 }),
+                  list->end());
   }
 
   // The old lane brakes at `at` and rests at least `bridgeUs` on: the queue
@@ -1920,7 +1973,15 @@ struct Stream::Planner {
     l.lane->extend(std::max<double>(l.lane->landing(double(l.lane->earliest())) + REST_US,
                             double(at + bridgeUs)));
     Replacement braked = l.lane->take();
-    const Tail tail = l.lane->tail();
+    Tail tail = l.lane->tail();
+    // The fresh lane takes the brake's end at rest: a last control left a
+    // unit off by the rounding would end the queue moving before the next head.
+    if (!braked.segments.empty() && tail.join.moving()) {
+      braked.segments.push_back({uint16_t(REST_SEGMENT_US), tail.p.x, tail.p.y, tail.p.x, tail.p.y,
+                                 tail.p.x, tail.p.y});
+      tail.t_us += REST_SEGMENT_US;
+      tail.next_seq++;
+    }
     uint64_t end = braked.t_start_us;
     for (const Segment &g : braked.segments)
       end += g.duration_us;
@@ -1944,6 +2005,7 @@ struct Stream::Planner {
       }
     }
     l.recalibrate = false;
+    l.recalibrated = true;
   }
 
 
@@ -2160,7 +2222,9 @@ struct Stream::Planner {
         leadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
                                   : std::max({recalibrating ? recalibrateCostUs : planCostUs,
                                               trialCostUs, touring ? tourCostUs : 0.0}));
-    bool affected[2] = {lanes[0].replan || touring, lanes[1].replan || touring};
+    // A lane resyncing is planned again by its restart.
+    bool affected[2] = {!lanes[0].resync && (lanes[0].replan || touring),
+                        !lanes[1].resync && (lanes[1].replan || touring)};
     uint64_t at[2] = {0, 0};
     // A queue that would end moving before the splice, or at rest after
     // what is sent now arrives, is drawn on to it first, so the controller
@@ -2186,11 +2250,15 @@ struct Stream::Planner {
         continue;
       LaneCtl &l = lanes[e];
       l.snapshot = std::make_unique<Lane>(*l.lane);
+      l.recalibrated = false;
+      l.snapshotKey = nextKey;
       if (l.lane->splice(uint64_t(n), spliceLead, at[e]) != Fault::None) {
         markResync(e, "splice behind playback");
         affected[e] = false;
       }
     }
+    // A recalibrated lane's head starts with its brake, at its splice.
+    const uint64_t heads[2] = {at[0], at[1]};
     bool recalibrated[2] = {false, false};
     for (int e = 0; e < 2; e++)
       if (affected[e] && lanes[e].recalibrate) {
@@ -2220,12 +2288,10 @@ struct Stream::Planner {
           again[e] = recalibrated[e];
         }
       for (int e = 0; e < 2; e++)
-        if (again[e]) {
-          lanes[e].prefix.reset();
-          lanes[e].recalibrate = true;
-        }
+        if (again[e])
+          restore(e);
       if (refused && resuming) {
-        resumeTour(recalibrated, std::move(plan), std::move(skipped));
+        resumeTour(std::move(plan), std::move(skipped));
         resumed = true;
       } else {
         bindTracks(affected, at);
@@ -2234,10 +2300,13 @@ struct Stream::Planner {
     // A tour's head holds past the first plans of its visits, which take
     // longer than a head horizon: what follows it is quick to plan.
     extend(n, std::max(at[0], at[1]) + (touring && !binding ? TOUR_HEAD_US : HEAD_HORIZON_US));
-    if (touring && missedHead(affected, at)) {
+    if (touring && missedHead(affected, heads)) {
       for (int e = 0; e < 2; e++)
-        if (affected[e] && lanes[e].snapshot)
-          lanes[e].lane = std::move(lanes[e].snapshot);
+        if (affected[e] && lanes[e].snapshot) {
+          restore(e);
+          dropPlanned(e);
+          lanes[e].snapshot.reset();
+        }
       rebuildTour();
       (binding ? bindCostUs : tourCostUs) =
           std::max(elapsedUs(stamped) * 1.5, binding ? bindCostUs : tourCostUs);
@@ -2328,7 +2397,7 @@ struct Stream::Planner {
     }
     for (int e = 0; e < 2; e++) {
       Lane &lane = *lanes[e].lane;
-      if (lanes[e].resync || ((!active(e) || lanes[e].faulted) && resting(e)))
+      if (!drawsOn(e, n))
         continue;
       const Fault f = lane.extend(until.value_or(within(depth(e))));
       if (!lanes[e].faulted)
@@ -2377,9 +2446,13 @@ struct Stream::Planner {
     const double n = now();
     bool due = false;
     for (int e = 0; e < 2; e++) {
-      const LaneCtl &l = lanes[e];
-      if (l.resync || ((!active(e) || l.faulted) && resting(e)))
+      LaneCtl &l = lanes[e];
+      if (!drawsOn(e, n)) {
+        // An active lane left behind the lead starts again from its splice.
+        if (!l.resync && active(e) && !l.faulted)
+          l.replan = true;
         continue;
+      }
       const double refill = depth(e) / 4.0;
       if (double(l.lane->tail().t_us) < n + depth(e) - refill)
         due = true;
@@ -2589,7 +2662,9 @@ struct Stream::Planner {
     }
     if (out.head && res.status == Status::Late && l.snapshot && leadUs < MAX_LEAD_US) {
       unwrite(e, out.tStart);
-      l.lane = std::move(l.snapshot);
+      restore(e);
+      dropPlanned(e);
+      l.snapshot.reset();
       l.outbox.clear();
       l.retried = out.replacement;
       l.refusedThrough = l.sends;
