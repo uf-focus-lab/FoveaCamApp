@@ -109,6 +109,7 @@ declare module "core/Motion" {
     distanceMm?: number;
     /** Host time (Aravis steadyNowNs domain) of `direction`. */
     atNs: bigint | number;
+    /** How long the sample coasts at its velocity before it brakes to rest; a track with no later sample holds that rest, and visits on it fly there. */
     maxAgeUs?: number;
   }
 

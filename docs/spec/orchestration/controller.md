@@ -112,7 +112,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   past it, which leaves the fitted cubics and the transfers onto later
   samples room. The brake's velocity is a blendStep of order 8, smooth
   through every derivative the stiffest mirror model inverts (a baseline
-  Bessel filter and the resonance). A measurement (`setTrack`, `linkTrack`)
+  Bessel filter and the resonance). A track whose samples stop (a tracker
+  that lost its target) holds where its brake came to rest: the lanes
+  following it, and the visits of a tour on it, go on flying that held aim,
+  each record's `track.ageUs` growing, until a sample comes back; nothing
+  faults, restarts or leaves the tour. On the simulated rig the Multi
+  Tracking app's tracked strip, its dot lost for 1.4 s every 4 s, keeps
+  flying through each loss within 1e-9 rad of one aim (test 100). A measurement (`setTrack`, `linkTrack`)
   at a position the lanes following it (its program or a visit of the tour
   aims at it) reach, but whose path or shape would leave the range, is
   moved back toward where the sample before it has taken them, the least

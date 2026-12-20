@@ -252,5 +252,5 @@ export async function openRig(profile: "lifted" | "baseline") {
   }
   // The same calibration under a new ID: the lanes take it as a new one.
   const recalibrate = (id: string) => m.setCalibration({ ...calibration, id } as never);
-  return { m, run, close, recalibrate, worst: () => worst / D };
+  return { m, sim, exposures, faults, run, close, recalibrate, worst: () => worst / D };
 }
