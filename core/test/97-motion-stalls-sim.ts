@@ -14,6 +14,8 @@ const STALLS = process.env.STALLS ? process.env.STALLS.split(",").map(Number) : 
 // Between stalls, ms: the loop catches up and the next stall finds the
 // queues at their shallowest.
 const EVERY_MS = 230;
+// Every service this late outlasts the deepest reserve (150 ms).
+const STARVED_MS = 200;
 const rows: string[] = [];
 const failures: string[] = [];
 const rig = await openRig("lifted");
@@ -67,6 +69,25 @@ try {
       rows.push(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(24)} Ok L ${r.ok.L} R ${r.ok.R} | age med ${med(r.ageMs).toFixed(1)} p95 ${age.toFixed(1)} ms | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} underruns ${r.underruns} restarts ${r.restarts} reserve ${reserveMs.toFixed(0)} ms${fail.length ? ` | ${fail.join("; ")}` : ""}`);
       if (fail.length) failures.push(`${name}: ${fail.join(", ")}`);
     }
+  }
+  // Stalls past the deepest reserve starve the tour through every restart:
+  // it stops with a lead fault instead of looping.
+  const name = "liney/starved";
+  if (!ONLY || name.includes(ONLY)) {
+    const stalls = (async () => {
+      await sleep(700);
+      m.__stall(STARVED_MS, { everyMs: 0, times: 1_000_000 });
+    })();
+    const r = await rig.run({ shape: "liney", feed: "set", phase: 1.6, locked: true, seconds: 4 });
+    await stalls;
+    m.__stall(0);
+    const lead = Object.entries(r.faults).filter(([k]) => k.startsWith("lead/")).reduce((n, [, c]) => n + c, 0);
+    const fail: string[] = [];
+    if (lead !== 1) fail.push(`${lead} lead faults`);
+    // One restart per starved underrun, then one to rest.
+    if (r.restarts > 4) fail.push(`${r.restarts} restarts`);
+    rows.push(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(24)} ${JSON.stringify(r.faults)} underruns ${r.underruns} restarts ${r.restarts}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+    if (fail.length) failures.push(`${name}: ${fail.join(", ")}`);
   }
 } finally {
   const worst = rig.worst();

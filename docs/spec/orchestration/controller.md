@@ -420,6 +420,11 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   recalibration it had taken, and the visit triggers planned on the path it
   dropped are withdrawn, or, when the controller may fire them already,
   fly off the lane's plan (`OffPath`).
+- A tour that cannot be planned in time stops with a planner `lead` fault
+  (value: the plan cost or service gap, µs) and its lanes rest: a plan still
+  late at the longest lead (50 ms), a head the controller refuses as late
+  there, or the third underrun, each within 2 s of the last, while the
+  planner's services lag past the deepest reserve (150 ms).
 - A lane whose queue ends behind the lead is not drawn on from its tail: an
   active one is replanned from a splice, an idle one rests.
 - A lost HALT reply sends HALT again.

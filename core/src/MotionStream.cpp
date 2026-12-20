@@ -101,6 +101,8 @@ constexpr int64_t FED_WITHIN_NS = 4'000'000;
 // doubles from RESTART_FIRST_NS up to RESTART_MAX_NS.
 constexpr int64_t RESTART_FIRST_NS = 50'000'000, RESTART_MAX_NS = 1'000'000'000,
                   RESTART_CLEAN_NS = 2'000'000'000;
+// Underruns of a starved tour before it stops (Planner::starvedTour).
+constexpr int STARVED_TOURS = 3;
 
 void raisePriority() {
 #if defined(__APPLE__)
@@ -613,6 +615,10 @@ struct Stream::Planner {
   double stallUs = 0;
   int64_t pacedNs = 0;
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
+  // Underruns of a tour whose services lag past the deepest reserve, each
+  // within RESTART_CLEAN_NS of the one before.
+  int starvedTours = 0;
+  int64_t starvedNs = 0;
   bool started = false, halting = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
@@ -1696,6 +1702,7 @@ struct Stream::Planner {
         markResync(rec.lane, "underrun");
         lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
       }
+      starvedTour(received);
       break;
     case K::LateSplice:
       if (rec.lane >= 0)
@@ -2381,13 +2388,30 @@ struct Stream::Planner {
   // after they start: the tour is planned again from the lanes as they were,
   // with a longer lead, without the controller refusing it.
   bool missedHead(const bool (&affected)[2], const uint64_t (&at)[2]) const {
-    if (leadUs >= MAX_LEAD_US)
-      return false;
     const double arrives = now() + leadUs;
     for (int e = 0; e < 2; e++)
       if (affected[e] && lanes[e].snapshot && double(at[e]) < arrives)
         return true;
     return false;
+  }
+
+  // A tour whose plans land behind playback at the longest lead, or whose
+  // services lag past the deepest reserve through repeated underruns, would
+  // only underrun and restart: it stops, named.
+  void cannotMeetLead(double costUs) {
+    fault("lead", -1, "planning outlasts the lead and reserve", int32_t(costUs));
+    endTour(0);
+    leadUs = s.options_.leadUs;
+    starvedTours = 0;
+  }
+
+  void starvedTour(int64_t host) {
+    if (!touring || stallUs * STALL_MARGIN < STALL_MAX_US || host - starvedNs < RESTART_FIRST_NS)
+      return;
+    starvedTours = host - starvedNs < RESTART_CLEAN_NS ? starvedTours + 1 : 1;
+    starvedNs = host;
+    if (starvedTours >= STARVED_TOURS)
+      cannotMeetLead(stallUs);
   }
 
   void replan() {
@@ -2504,6 +2528,8 @@ struct Stream::Planner {
           lanes[e].snapshot.reset();
         }
       rebuildTour();
+      if (leadUs >= MAX_LEAD_US)
+        return cannotMeetLead(elapsedUs(stamped));
       (binding ? bindCostUs : tourCostUs) =
           std::max(elapsedUs(stamped) * 1.5, binding ? bindCostUs : tourCostUs);
       leadUs = std::min(leadUs * 2, MAX_LEAD_US);
@@ -2897,6 +2923,8 @@ struct Stream::Planner {
         res.status != Status::Disabled && res.status != Status::Gap)
       fault("refused", e, refusal(res), int32_t(res.status), out.firstSeq);
     markResync(e, refusal(res));
+    if (touring && out.head && res.status == Status::Late && leadUs >= MAX_LEAD_US)
+      cannotMeetLead(planning.lastUs);
   }
 
   // Adds an acknowledged packet to the sent path: it replaces what was sent
