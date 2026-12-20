@@ -423,6 +423,7 @@ declare module "core/Motion" {
     /** Status "Late" or "Short" records judged by their strobes. */
     strobeLate: number;
     underruns: number;
+    /** Lane restarts after a resync; one after a halt is not counted. */
     restarts: number;
     faults: number;
     segmentPackets: number;

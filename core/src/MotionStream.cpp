@@ -454,6 +454,8 @@ struct Stream::Planner {
     Response next;
     bool resync = true;
     int64_t resyncSinceNs = 0;
+    // The resync is a HALT's: the caller stopped the lane, nothing faulted.
+    bool halted = false;
     // Controller times the lane was off its plan: from a resync until the
     // restart's first command.
     std::deque<std::pair<uint64_t, uint64_t>> offPlan;
@@ -1558,6 +1560,7 @@ struct Stream::Planner {
       l.brake.reset();
       endWithBrake(e, r.ack.now, *l.rest, false);
       l.resync = true;
+      l.halted = true;
       l.resyncSinceNs = received;
     }
     stateWanted = true;
@@ -1574,6 +1577,7 @@ struct Stream::Planner {
       }
     }
     l.resync = true;
+    l.halted = false;
     l.resyncSinceNs = hostNow();
     l.outbox.clear();
     l.lost.clear();
@@ -1837,13 +1841,20 @@ struct Stream::Planner {
         return;
       }
     }
-    if (host < restartAtNs)
-      return;
-    restartBackoffNs = host - restartedNs < RESTART_CLEAN_NS
-                           ? std::clamp(restartBackoffNs * 2, RESTART_FIRST_NS, RESTART_MAX_NS)
-                           : 0;
-    restartedNs = host;
-    restartAtNs = host + restartBackoffNs;
+    // A restart after a halt is the caller's: it neither waits nor counts.
+    bool halted = true;
+    for (int e = 0; e < 2; e++)
+      if (lanes[e].resync && active(e))
+        halted = halted && lanes[e].halted;
+    if (!halted) {
+      if (host < restartAtNs)
+        return;
+      restartBackoffNs = host - restartedNs < RESTART_CLEAN_NS
+                             ? std::clamp(restartBackoffNs * 2, RESTART_FIRST_NS, RESTART_MAX_NS)
+                             : 0;
+      restartedNs = host;
+      restartAtNs = host + restartBackoffNs;
+    }
     const double n = now();
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
@@ -1864,7 +1875,9 @@ struct Stream::Planner {
       l.resync = false;
       l.recalibrate = false;
       l.refusals = 0;
-      count(&Metrics::restarts);
+      if (!l.halted)
+        count(&Metrics::restarts);
+      l.halted = false;
     }
     rebuildTour();
     for (auto &l : lanes)

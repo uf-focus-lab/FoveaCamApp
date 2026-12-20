@@ -262,7 +262,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   has been timed), then finds them at once.
 - Restarts after a resync closer together than 2 s wait a backoff doubling
   from 50 ms to 1 s, so a lane that keeps faulting never restarts in a
-  storm.
+  storm. A halt is no fault: the program after it starts without the
+  backoff and is not counted in `restarts` (rig run 32: an app halting on
+  every lost track and resuming on its return counted 32 restarts in about
+  40 s, each return waiting up to a second).
 - The stream thread, the controller link's reply thread and the threads of
   native links feeding it (`linkTrack`, `linkSetpoint`) run at the
   user-interactive QoS on macOS.
