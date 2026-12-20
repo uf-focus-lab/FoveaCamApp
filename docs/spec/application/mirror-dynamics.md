@@ -19,7 +19,17 @@ The motion lease starts from an identity calibration in volts
 (`identityCalibration`), so every target and record is in differential
 drive volts. Cleanup halts, steers to neutral, restores the cameras and
 releases the lease on every path: Stop, a failed step, closing the window and
-the end of Verify. Each fovea's restore writes back what it found at lease time (trigger,
+Save (the run holds at Verify until then).
+
+When the controller cuts the mirrors on its own (a lease timeout because the
+host stalled, its watchdog, a restart or a driver fault) its output stays off
+until an operator switches it back on. The step fails naming the cause
+(**Controller cut the mirrors: host stalled**), and so does a Start while the
+output is still off, before anything energizes. The session publishes the
+reason (`cut`); the Start button gives way to **Re-arm**, which sends the
+controller session's `enable` (the same operator path as the controller's own
+switch: app-wide, unchanged), then Start runs again without restarting the
+app. Re-arm is never automatic. Each fovea's restore writes back what it found at lease time (trigger,
 line, timing, exposure and gain with their auto modes, pixel format) and reads
 it back; a mismatch fails the run naming the camera and features. The state
 found at lease time is the camera's stored configuration, which the app applies
@@ -51,7 +61,7 @@ step rail.
 | Axes | A zoomed window on the rest spot in which the drive box fills about 60 %: rest, an arrow per drive axis to its stepped spot, the expected directions dashed and the full drive amplitude as a dashed box; any part of the window past the sensor edge is shaded red. Readouts px/V per axis, angle. | Both steps seen, each within 30° of the steering calibration's prediction (unchecked without one), axes 90 ± 30° apart and the box inside the frame by 3 % of the shorter side. |
 | Scan | A grid of one zoomed trail per eye, axis and frequency, outlined pending, running, good or rejected; every cell of an eye shows the same window on the aim at the same scale, so a streak shrinks with frequency. All rows and columns fit the stage; the response plot fills alongside. | Every cell good. A rejected cell reruns alone. |
 | Fit | Gain and phase over the measured range only: points and the fitted curve. Under them one f₀ strip: per eye and axis the resonance interval as a bar with a tick at the fit, the stored record's resonance as a hollow diamond and the highest measured frequency as a dashed line. Readouts f₀, Q, τ with intervals; a provisional mark. The plots shrink first (to 40 px): the strip and the table keep every row at 1100 × 720. | Every measured eye has both axes fitted and a record. |
-| Verify | A zoomed window on the rings in which the largest fills about 65 %: the three rings with the new record, labelled by rate, and the same rings before it dashed. Readouts spread % before → after and a meter of both against the 5 % line. | Ring radius spread across the rates ≤ 5 %. |
+| Verify | A zoomed window on the rings in which the largest fills about 65 %: the three rings with the new record, labelled by rate, and the same rings before it dashed. Readouts spread % before → after and a meter of both against the 5 % line. Over it, per axis, each parameter the flown record changes: stored → flown. | Ring radius spread across the rates ≤ 5 %. |
 
 ### Aim limit
 
@@ -267,7 +277,11 @@ that would part them. A planner refusal of the smear reads as speed.
 With a measured swing, each dot's place along the probe direction gives its
 phase on that swing, arcsin((p − centre)/amplitude), and so the time the LED
 fired, with no image scale or plant model involved. The smear's period is
-the regression of those times on pulse index: the dot pitch. Without a
+the regression of those times on pulse index: the dot pitch. Only spots
+within four static dot widths (at least 4 px) across the line between the
+static ends count: a stray off the line still projects onto it and, timed,
+bends the regression (rig FR4 L: five good dots on the comb and one stray at
+the frame's top read 1060 Hz). Without a
 measured swing there is no pitch: the reported mirror path (on a lane
 without records, the nominal mirror's response, a few % off a real mirror)
 only places the dots against the comb. The frequency is the pulse clock's
@@ -393,7 +407,10 @@ where it is.
   list the planner refuses flies once more at 0.8 of the amplitude, then the
   tone is marked refused (✕) and the ladder goes on.
 - **Tones.** 200–340 Hz in 10 Hz steps, then 2 Hz steps ±15 Hz about each
-  eye's coarse peak (largest |H| among the read tones). Each tone flies five
+  eye's coarse peak: f₀ of a smooth resonance fit to at least five steady
+  coarse tones, when it falls inside their span (never the largest sample,
+  which one bad read moves). Without one the axis fails with **No resonance
+  in the coarse tones**. Each tone flies five
   read exposures after a 250 ms ring-up (five decay times of a Q 50 mirror
   near 300 Hz).
 - **Exposure.** A whole number of LED periods at the locked pulse clock:
@@ -408,10 +425,28 @@ where it is.
   v cos(sk), s = 2π f / f_clock, each pulse the still dot's profile over the
   pulse count, shifted with Catmull–Rom interpolation (a linear blend keeps
   only a shift's first moment and loses the amplitude below a pixel).
-  Brightness and background are solved exactly; c, u, v by
-  Levenberg–Marquardt from the best of a phase × amplitude grid, with hops
-  out of side minima. Amplitude = √(u² + v²). The tone's amplitude is the
-  median over its frames, its error 1.48 MAD / √n.
+  Brightness and background are solved exactly, with the still dot's light
+  a placement leaves outside the profile window counted against it (else a
+  swing parked mostly outside the window fits for free). c, u, v by one
+  Levenberg–Marquardt run seeded from the tone's earlier frames, else the
+  previous steady tone scaled by the stored (or nominal) resonance shape,
+  else the model's prediction, over three amplitudes and twelve phases
+  (offset from the symmetric saddles). A misfit over 5 % of the profile, or
+  over twice the seed's own, or a read at a bound falls back to the blind
+  search: a 12 × 12 phase × amplitude grid, LM from its best ten, hops out of
+  side minima. Amplitude = √(u² + v²), bounded by 0.98 of the physics bound
+  (the tone's swing at Q 60 through the filter, at most the window) and
+  0.25 px. A read at either bound is no read. A tone needs three valid
+  frames whose robust spread stays under 20 % of their median plus 0.1 px:
+  else it flies once more, then stays out marked pinned (no valid frames or
+  zero scatter) or unsteady. Its amplitude is the median, its error
+  1.48 MAD / √n.
+- **Threads.** Every per-frame image computation of the module (spot
+  analysis, spreads, profiles, streak fits, full-scale counts, evidence
+  images) runs on two frame worker threads (L and the wide view on one, R on
+  the other); frames reach them in shared memory, released once read. The
+  session's loop only plans, publishes and decides: no stall over 50 ms
+  through a whole Response run on the simulated rig (test).
 - **Aliasing.** Only the pulses' relative phases enter, and they follow from
   the clock alone: the absolute phase is free. At 1 kHz PWM a tone at
   333.3 Hz puts every pulse on three phases, 250 Hz on four; both read
@@ -424,11 +459,16 @@ where it is.
 - **Fit.** |H| = amplitude / command, px/V, fitted to
   G · Bessel5(0.6 × 120 Hz) · 1/|1 − (f/f₀)² + j f/(f₀Q)| over the tones of at
   least 1 px (smaller ones show hollow, unfitted). Weights are each tone's
-  frame scatter, floored at 3 % of its value. A grid of f₀ (0.5 Hz, then
-  0.02 Hz about the best) and Q (log, 3–150), G solved linearly. Intervals:
-  Δχ² = 4 scaled by the reduced χ² (≥ 1), floored at ±0.1 % of f₀ and ±3 % of
-  Q. A Q interval on 3 or 150 marks the Q readout amber with ⇥ (search edge).
-  G is the Axes px/V through the filter.
+  frame scatter, floored at 3 % of its value. A coarse grid start (0.5 Hz ×
+  24 log Q), then LM in (f₀, ln Q) with G solved exactly: f₀ and Q are
+  continuous. Intervals per axis from the profile likelihood: the f₀ (Q) at
+  which the best χ² over the other parameter rises by 4 × the reduced χ²
+  (≥ 1), floored at ±0.1 % of f₀ and ±3 % of Q. A Q interval on 3 or 150
+  marks the Q readout amber with ⇥ (search edge). G is the Axes px/V through
+  the filter. The ladder fails (glyph red, readouts struck through) when
+  χ²/dof passes 25 (no resonance fits the tones) or when the fine tones do
+  not lie on both sides of f₀; a failed ladder never refines, and Fit leaves
+  that axis unfitted.
 
 On the rig (run 9 probe, 10 kHz LED) the same model gave R x 328.4 / Q 31.1,
 R y 326.8 / 29.6, L x 316.4 / 31.8, L y 316.4 / 30.3, three ladders agreeing
@@ -436,14 +476,20 @@ within 0.2 Hz; the realistic uncertainty is ±0.3 Hz and ±1 in Q. The sim
 plant (L x 320 / 29, y 318 / 28) is recovered within 0.2 % and 5 % at 1 kHz
 PWM.
 
-The ladder's picture, beside the Scan grid, is one panel per eye and axis:
-|H| against 195–350 Hz, each read tone a dot with its error bar (fine tones
-hollow-ringed, faint ones grey), refused tones ✕ and aliased or lost ones a
-grey tick on the axis, the fitted curve, the f₀ interval as a band with a
-line at f₀, the stored f₀ dashed, and three streak thumbnails: the lowest
-tone, the coarse peak and the highest coarse tone. The caption reads
-f₀ · Q · ◇ stored f₀; its glyph is red with the issue when the ladder could
-not fit, amber when an interval touches an edge.
+The ladder's picture, under the Scan grid, is a 2 × 2 grid (rows eyes,
+columns axes) sharing both axes: 195–360 Hz, labelled on the bottom row, and
+|H| in px/V to 1.15 × the highest fitted peak (the steady tones' highest
+without a fit), labelled on the left column. All four panels show at
+1100 × 720 without scrolling. Each read tone is a dot with its error bar
+(fine tones hollow-ringed; faint, pinned and unsteady ones hollow grey); a
+read above the scale is an amber ▲ at its top; refused tones ✕ and aliased
+or lost ones a grey tick on the axis; the fitted curve, the f₀ interval as a
+band with a line at f₀, the stored f₀ dashed. Beside each plot three streak
+thumbnails stack, each stretched to its own range and captioned lo / pk / hi
+with its tone: the lowest tone, the steady tone nearest the peak (the
+coarse fit's, then the final f₀), the highest coarse tone. The caption
+reads f₀ · Q · ◇ stored f₀; its glyph is red with the issue when the ladder
+failed, amber when an interval touches an edge.
 
 ### Fit
 
@@ -455,7 +501,7 @@ the flash tones' lag after the filter and the ladder's resonance. Its
 interval spans the delays fitted at the corners of the ladder's f₀ and Q
 intervals, widened by twice the flash phase scatter over √Σω² and by 15 µs of
 exposure timing the trusted timestamps cannot vouch for (strobe latency,
-join tolerance); a delay that fits below 0 is held at 0 and marked ⊥. With
+join tolerance); a delay that fits below 0 is held at 0: not measured. With
 ladder intervals of ±0.1–0.3 %, consistent, refines and conflicts are
 meaningful against a stored f₀; Quick has no ladder and keeps its
 cannot-confirm verdicts.
@@ -470,8 +516,8 @@ with observed illumination"). A Fit that fails (any measured eye without a
 record) compares nothing: no verdicts, no Keep | Replace, nothing to save,
 and its table strikes every fitted value through in red, the failure in
 each tooltip. In the Fit table a value on the edge of its search range
-(f₀ 100–1500 Hz, Q 0.5–100) is amber with ⇥, a delay on its zero bound
-amber with ⊥, the reason in the tooltip. A flash position p is regressed on the
+(f₀ 100–1500 Hz, Q 0.5–100) is amber with ⇥; a delay on its zero bound
+(≤ 1 µs) reads — (not measured), the fitted value in the tooltip. A flash position p is regressed on the
 commanded drive u and its rate u′/ω; projecting onto the lowest-frequency
 image direction gives the complex response h in pixels per volt. A ring's
 spread gives |h| from the lit-pixel covariance above the one-pulse still
@@ -503,10 +549,10 @@ names the ratio).
 
 ### Verify
 
-The planner takes the records Save could leave on the controller, for this
-lease only: per axis, the measured one when Save could write it (nothing
-stored, refines, or a conflict the operator may replace) and the stored one
-otherwise, so a study with no evidence on an axis verifies the stored
+The planner takes the records Save would leave on the controller under the
+current answers, for this lease only: per axis, the measured one when Save
+writes it (nothing stored, refines, a conflict answered Replace or not yet
+answered) and the stored one otherwise, so a study with no evidence on an axis verifies the stored
 record that stays
 (`MotionLease.setCalibration` with `mirror: { records: [L, R] }`; the
 identity eye models stay). An eye measured alone pairs its record with the
@@ -530,6 +576,13 @@ fails naming the eye and the peak. The header gauge shows the step's peak
 against the limit on steps that send programs, red only past the limit. The same rates then run with the controller's stored
 records, or without a mirror model when none are stored, for the dashed
 "before" rings. The identity calibration returns afterwards.
+
+Verify publishes the records it flew (`flown`) and the picture lists, per
+eye and axis, each parameter that differs from the stored record as stored →
+flown (= when the axis flies as stored). After Verify the run holds the rig
+at the aim: Retry flies Verify again. An answer changed after Verify passed
+sends Verify back to pending (**Choices changed after Verify · Retry flies
+them**); changing it back restores the pass.
 
 The spread is (max − min)/mean of the three radii. The 5 % limit sits above
 the ring metric's repeatability, about 1 %, and well below the uncompensated
@@ -556,8 +609,9 @@ Each axis's measured f₀ interval is set against the stored record's f₀
 Each parameter of a measured axis is a measurement or not (`paramGaps`):
 f₀ is not when its interval reaches the search edge or past the band; Q
 when its interval reaches 0.5 or 100; delay when it sits at its zero bound;
-gain when it has no interval. The gain's interval is the steering map's
-local slope over ±0.8 of the aim limit. A written axis (refines, replace,
+gain when it has no interval. The gain is the steering map's chord across
+the aim limit; its interval the map's local slopes (±0.5 V) along it, so the
+value sits inside, not on, the interval of a curved map. A written axis (refines, replace,
 nothing stored) takes only the parameters that are measurements, each other
 one as stored, and the stored tilt limit; a kept axis stays as stored.
 With nothing stored, f₀ and Q that are not measurements take the nominal
@@ -573,8 +627,8 @@ its tooltip naming why. Keep | Replace appears on conflict rows only; other
 rows keep its width empty. A conflict whose own interval is wider than
 ±2 % contradicts the stored f₀ without pinning a better one: the row shows
 the interval's ±N % in amber beside Keep | Replace, its tooltip and the
-Replace confirmation name it. A choice holds until a new fit; Verify of the
-same fit keeps it. Provisional (an interval wider than 20 % of its
+Replace confirmation name it. The answers live in the session (`choose`):
+a choice holds until a new fit; Verify of the same fit keeps it. Provisional (an interval wider than 20 % of its
 value) only marks an axis with nothing stored.
 
 The f₀ strip spans 0 to twice the larger of the stored resonances and the
@@ -592,8 +646,14 @@ Once Verify passes each axis's mark reads ✓: Verify flew the record and
 settled it; the fit's own verdict stays in the tooltip ("Verified on the
 rig · fit: cannot confirm · …").
 
-**Save records** unlocks when Verify passes and there is something to
-write. With nothing to write the slot reads **✓ Records stand** only once
+**Save records** unlocks when Verify passes and the current answers leave
+exactly the records Verify flew; the session refuses any other set. Save
+ends the run first, so the write is not queued behind live drivers. When an
+eye's rings spread more than 0.5 points wider with the new records than with
+the stored ones, Save turns amber with ⚠, the spreads in its tooltip, and
+still writes: on the rig L's spread repeats only to about ±1.5 points (L's
+40 Hz ring reads small in nine runs whichever record flies), so a refusal
+would block records on noise. With nothing to write the slot reads **✓ Records stand** only once
 Verify passed; before that **? Records unconfirmed**, neutral, its tooltip
 counting the axes the fit confirmed (consistent or refines). A Fit whose
 every axis is unconfirmed or without evidence marks its rail step **?**

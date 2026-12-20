@@ -367,7 +367,7 @@ function exportDraft() {
 .stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
-.scan-column { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; min-height: 0; overflow: auto; }
+.scan-column { display: grid; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); gap: 8px; min-height: 0; overflow: hidden; }
 .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px;
   overflow: auto; }
 .split > * { min-height: 0; }

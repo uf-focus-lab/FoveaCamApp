@@ -171,13 +171,18 @@ amplitude.
 
 With **Frequency response**, Scan ends with the resonance ladder: each
 mirror is driven along one axis at 200–340 Hz in 10 Hz steps, then in 2 Hz
-steps around its peak, x then y, about a minute per axis. Each axis gets a
-panel beside the grid: the response (image amplitude per volt) against
-frequency, the fitted curve, the resonance f₀ as a band and line, the stored
-f₀ dashed, and three streak thumbnails (lowest tone, peak, highest). The
-caption reads **f₀ · Q · ◇** stored. A ✕ marks a tone the planner refused;
-a grey tick one the LED's PWM aliases or that never arrived; a hollow grey
-dot one too small (under 1 px) to fit. The default 1 kHz LED works for every
+steps around its peak, x then y, under a minute per axis. Under the grid a
+2 × 2 panel (eyes in rows, axes in columns, all on the same scales) shows
+each axis's response (image amplitude per volt) against frequency, the
+fitted curve, the resonance f₀ as a band and line, the stored f₀ dashed,
+and three streak thumbnails beside it, captioned **lo**, **pk** and **hi**
+with their tone. The caption reads **f₀ · Q · ◇** stored. A ✕ marks a tone
+the planner refused; a grey tick one the LED's PWM aliases or that never
+arrived; a hollow grey dot one too small (under 1 px) to fit, or whose
+frames disagreed or sat at a limit even after flying it again; an amber ▲ a
+read above the scale. A panel whose readouts are struck through in red
+failed (no resonance fits, or the fine tones miss the peak): that axis is
+not fitted. The default 1 kHz LED works for every
 tone; keep the LED and the rig still. Hover a panel for the intervals, the
 gain and the exposure it used.
 
@@ -202,9 +207,12 @@ interval (**provisional**): repeat with **Frequency response** to narrow it.
 
 ## 6 Verify
 
-The app applies to the planner, for this run only, the records a save could
-leave on the controller (an axis this study has no evidence for keeps its
-stored record), and draws
+The app applies to the planner, for this run only, the records a save would
+leave on the controller under your Keep | Replace answers (an unanswered
+conflict flies as replaced; an axis this study has no evidence for keeps its
+stored record). Over each eye a two-line list shows, per axis, every value
+that differs from the stored record as stored → flown, or = when the axis
+flies as stored. It draws
 a circle at three rates, zoomed so the largest ring fills most of the view, light and thin to dark and thick, each labelled
 with its rate. The solid rings use the new records;
 the dashed rings use the records already on the controller, or none. With
@@ -218,6 +226,10 @@ room under the aim limit** with the numbers.
 The rings fly at their own gain, as in Scan, so each one reads as a thin
 circle.
 
+After Verify the rig stays leased: change a Keep | Replace answer and Verify
+returns to pending; **Retry** flies the new set. Changing it back restores
+the pass.
+
 On steps that drive the mirrors (Pattern, Axes, Scan, Verify) the header
 shows a small gauge: the largest command the planner sent this step against
 the aim limit (hover for both eyes). It turns red only when a command passed
@@ -225,7 +237,10 @@ the limit, and that step fails naming the eye.
 
 ## Save
 
-**Save records** unlocks when Verify passes and the run changes something.
+**Save records** unlocks when Verify passes and the run changes something,
+and writes exactly the records Verify flew; it then ends the run. When an
+eye's rings spread wider with the new records than with the stored ones,
+the button turns amber with ⚠ (hover for both spreads); it still saves.
 When nothing would change it is replaced by **✓ Records stand** once Verify
 passes, and before that by **? Records unconfirmed** (hover for how many axes
 the fit confirmed); after a save it reads **✓ Saved hh:mm**. A Fit that
@@ -236,8 +251,8 @@ without a passed Verify, after a confirmation. If the drivers are on, the write 
 
 A Fit that fails offers nothing to keep, replace or save: its table shows
 the fitted values struck through in red. In the Fit table a value at the
-edge of its search (**⇥**, such as Q 100) or a delay at zero (**⊥**) is
-amber: a limit of the search, not a measurement.
+edge of its search (**⇥**, such as Q 100) is amber: a limit of the search,
+not a measurement. A delay at zero reads **—**: not measured.
 
 **Mirror records** shows one row per eye, controller f₀ against what a save
 leaves; expand it for the full table, Controller · Measured · Saved as, per
@@ -272,6 +287,11 @@ the reason.
 After a save the columns keep their names: Controller is the record before
 the save and Saved as is read back from the controller, marked ✓ where it
 was written and = where it is unchanged.
+
+If the controller cuts the mirrors itself (for example when the computer
+stalls long enough for its lease to run out), the step fails with the cause,
+such as **Controller cut the mirrors: host stalled**, and **Start** becomes
+**Re-arm**: press it to switch the mirror output back on, then **Start**.
 
 **Stop** ends the run at any step. If restoring the rig fails, **Start**
 stays disabled with the reason; check the rig, then close and reopen Mirror

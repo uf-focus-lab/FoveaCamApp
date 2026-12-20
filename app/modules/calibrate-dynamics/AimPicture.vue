@@ -94,7 +94,7 @@ function reasonOf(id: View, view: AimView | null, room: AimRoom | null | undefin
 /** Smallest drawn outline, screen px: a region the limit shrinks to a speck stays visible. */
 const MIN_OUTLINE_PX = 14;
 /** An eye's reach outline with its label; a region smaller than the minimum is drawn as a ring around it. */
-function outline(eye: LiveEye, hull: Pt[], scale: number) {
+function outline(eye: LiveEye, hull: Pt[], scale: number, width: number, height: number) {
   const xs = hull.map(p => p.x), ys = hull.map(p => p.y);
   const box = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
   const c = { x: (box.x0 + box.x1) / 2, y: (box.y0 + box.y1) / 2 };
@@ -104,8 +104,13 @@ function outline(eye: LiveEye, hull: Pt[], scale: number) {
     : "M" + hull.map(p => `${p.x} ${p.y}`).join("L") + "Z";
   // L labels its outline's top-left, R its bottom-right: coinciding regions keep both legible.
   const pad = 4 / scale, size = 12 / scale;
-  const label = eye === "L" ? { x: small ? c.x - r : box.x0, y: (small ? c.y - r : box.y0) - pad, size, anchor: "start" }
-    : { x: small ? c.x + r : box.x1, y: (small ? c.y + r : box.y1) + pad + size, size, anchor: "end" };
+  // Clamped inside the frame, a label at its edge reads in full.
+  const labelWidth = 7 * size;
+  const at = eye === "L" ? { x: small ? c.x - r : box.x0, y: (small ? c.y - r : box.y0) - pad }
+    : { x: small ? c.x + r : box.x1, y: (small ? c.y + r : box.y1) + pad + size };
+  const x = eye === "L" ? Math.min(Math.max(at.x, pad), width - labelWidth - pad) : Math.max(Math.min(at.x, width - pad), labelWidth + pad);
+  const y = Math.min(Math.max(at.y, size + pad), height - pad);
+  const label = { x, y, size, anchor: eye === "L" ? "start" : "end" };
   return { eye, path, small, label };
 }
 const poseOf = (id: View) => id === "C" ? null : props.picture?.pose?.[id === "L" ? "left" : "right"] ?? null;
@@ -119,7 +124,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
   const reaches = id === "C" ? Object.entries(props.picture?.wideReach ?? {}) as [LiveEye, Pt[]][] : [];
   const state: Status = evidence ? "fault" : id !== "C" && wideFailed.value ? "idle" : situation.value ? "idle" : stateOf(view);
   return { id, view, center, offset, state, reason,
-    reach: reaches.map(([eye, hull]) => outline(eye, hull, view?.scale ?? 1)),
+    reach: view ? reaches.map(([eye, hull]) => outline(eye, hull, view.scale, view.width, view.height)) : [],
     spotOut: !!(view?.spot && reaches.some(([, hull]) => !inside(view.spot!, hull))),
     title: (evidence ? reason : "") || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
     toward: view && center && !wideFailed.value ? towardCentre(view, center) : null, pose: poseOf(id), room, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
@@ -170,7 +175,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
         </g>
         <template #empty><span class="empty" /></template>
       </FrameView>
-      <p :class="['reason', { warn: v.reason === 'Near the aim limit' }]">{{ v.reason }}</p>
+      <p :class="['reason', { warn: v.reason === 'Near the aim limit' }]" :title="v.reason || undefined">{{ v.reason }}</p>
     </figure>
   </section>
 </template>
@@ -216,5 +221,5 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .candidate { stroke: var(--danger); stroke-width: 2px; }
 .brightest { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 3 3; }
 .edge { stroke: var(--danger); stroke-width: 4px; }
-.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
+.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
