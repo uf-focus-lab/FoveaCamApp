@@ -62,8 +62,8 @@ constexpr uint64_t WINDOW_STEP_US = 100;
 // A strobe opening later or closing sooner than its trigger by more than
 // this marks its exposure Late or Short, µs.
 constexpr double STROBE_TOLERANCE_US = 250;
-// A modelled mirror farther than this from its path inside a window marks
-// the exposure OffPath, d.
+// On a lane that inverts its plant, a modelled mirror farther than this from
+// its path inside a window marks the exposure OffPath, d.
 constexpr double OFF_PATH_D = 32;
 // A program the planner faulted on is retried from rest after a backoff
 // that doubles while it keeps failing and resets once it has run clean.
@@ -2931,7 +2931,9 @@ struct Stream::Planner {
           eye.trackDirection = ref->target.track.at(mid);
           eye.trackAgeUs = mid - double(ref->target.track.t_ref_us);
         }
-        if (rec.status == Status::Ok && reported)
+        // Only a lane that inverts its plant puts the mirror on the path; an
+        // uncompensated one's shortfall is in its mirror samples.
+        if (rec.status == Status::Ok && reported && lane.modelled())
           for (const MirrorSample &m : eye.mirror)
             if (m.tUs >= open && m.tUs <= close)
               offPathD = std::max(

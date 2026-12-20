@@ -270,8 +270,10 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   times out after opening within 10 ms of the camera's previous close is
   reported with status `Unpaced`, `reason` `"readout"`: the camera was most
   likely still reading out. Probe `unpaced` counts them.
-- A reported `Ok` record turns `OffPath` when the modelled mirror inside
-  the window leaves the reference by more than 32 d (`reason` gives how far),
+- A reported `Ok` record on a lane that inverts its mirror record turns
+  `OffPath` when the modelled mirror inside the window leaves the reference
+  by more than 32 d (`reason` gives how far); an uncompensated lane never
+  promised the path, and its shortfall shows in the record's mirror samples,
   and `Late` or `Short` when a strobe rises more than 250 µs after its
   trigger or stays open 250 µs less than the pulse (`reason` gives both).
   Probe `offPath` and `strobeLate` count them.
