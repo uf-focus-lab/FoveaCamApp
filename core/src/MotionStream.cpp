@@ -2224,7 +2224,18 @@ struct Stream::Planner {
         leadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
                                   : std::max({recalibrating ? recalibrateCostUs : planCostUs,
                                               trialCostUs, touring ? tourCostUs : 0.0}));
-    // A lane resyncing is planned again by its restart.
+    // A lane resyncing is planned again by its restart; a calibration it
+    // takes meanwhile models it from where it stands.
+    for (int e = 0; e < 2; e++) {
+      LaneCtl &l = lanes[e];
+      if (!l.resync || !l.recalibrate)
+        continue;
+      const Tail tail = l.lane->tail();
+      l.lane = std::make_unique<Lane>(config(e));
+      l.lane->reset(tail.p, tail.t_us, tail.next_seq);
+      l.response.reset();
+      l.recalibrate = false;
+    }
     bool affected[2] = {!lanes[0].resync && (lanes[0].replan || touring),
                         !lanes[1].resync && (lanes[1].replan || touring)};
     uint64_t at[2] = {0, 0};
