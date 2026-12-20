@@ -42,9 +42,16 @@ export const visitsOn = (track: number, shape: ShapeName, eyes: readonly Eye[] =
     return { id, eye, cameras: [eye], target: { track }, ...(s ? { shape: s } : {}), settleUs: 0, dwellUs: line ? 0 : T, pulseUs: T, ...(line ? { fastest: true, sweepToleranceD: 8 } : {}) } as Visit;
   });
 
-// The segment's x in wide px, t seconds into its motion.
+// The segment's x in wide px, t seconds into its motion: a 2 s sine, or a
+// triangle at `speedPxS` (the strip's tri250 runs at 1280 px/s), both
+// starting at `phase` of their period.
 const MC = 768, W = Math.PI;
-export const segmentAt = (t: number, phase: number, amplitudePx = 195) => ({ x: MC + amplitudePx * Math.sin(W * t + phase), v: amplitudePx * W * Math.cos(W * t + phase) });
+export type Motion = "sine" | "tri";
+export const segmentAt = (t: number, phase: number, amplitudePx = 195, motion: Motion = "sine", speedPxS = 1280) => {
+  if (motion === "sine") return { x: MC + amplitudePx * Math.sin(W * t + phase), v: amplitudePx * W * Math.cos(W * t + phase) };
+  const P = (4 * amplitudePx) / speedPxS, u = (((t / P + phase / (2 * Math.PI)) % 1) + 1) % 1;
+  return u < 0.5 ? { x: MC - amplitudePx + 4 * amplitudePx * u, v: speedPxS } : { x: MC + amplitudePx - 4 * amplitudePx * (u - 0.5), v: -speedPxS };
+};
 
 export type Feed = "set" | "imm";
 export type CaseOptions = {
@@ -54,6 +61,8 @@ export type CaseOptions = {
   // 195 px).
   phase: number;
   amplitudePx?: number;
+  motion?: Motion;
+  speedPxS?: number;
   // The track has a sample when the tour starts; otherwise its first comes
   // `unlockedMs` later.
   locked: boolean;
@@ -74,6 +83,14 @@ export type CaseResult = {
   errPx: number[];
   revisions: number[];
   refusedAtCall: string | null;
+  // Probes (every 250 ms) that found a lane faulted, and the largest
+  // command or modelled mirror, V, while the case ran.
+  faultedProbes: number;
+  peakV: number;
+  // Exposures that skipped their visit, and samples the stream took moved
+  // inward rather than refuse.
+  skipped: number;
+  shifts: number;
 };
 
 const quantile = (a: number[], f: number) => a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * f))] : NaN;
@@ -107,13 +124,14 @@ export async function openRig(profile: "lifted" | "baseline") {
   home();
   await waitUntil(() => m.probe().lanes.every((l) => l.state === "streaming"), 3000, "streaming");
   await sleep(300);
-  let worst = 0, poll = true;
+  let worst = 0, caseWorst = 0, poll = true;
   const watch = (async () => {
     while (poll) {
       const p = m.poseAt(steadyNowNs());
       for (const s of [p?.left, p?.right]) {
-        if (s?.mirror) worst = Math.max(worst, Math.abs(s.mirror.d.x), Math.abs(s.mirror.d.y));
-        if (s) worst = Math.max(worst, Math.abs(s.d.x), Math.abs(s.d.y));
+        if (s?.mirror) caseWorst = Math.max(caseWorst, Math.abs(s.mirror.d.x), Math.abs(s.mirror.d.y));
+        if (s) caseWorst = Math.max(caseWorst, Math.abs(s.d.x), Math.abs(s.d.y));
+        worst = Math.max(worst, caseWorst);
       }
       await sleep(5);
     }
@@ -133,7 +151,7 @@ export async function openRig(profile: "lifted" | "baseline") {
     const rate = o.rateHz ?? 100;
     const latencyMs = o.feed === "imm" ? 10 : 20;
     let t0 = steadyNowNs();
-    const truth = (ns: bigint) => segmentAt(Number(ns - t0) / 1e9, o.phase, o.amplitudePx);
+    const truth = (ns: bigint) => segmentAt(Number(ns - t0) / 1e9, o.phase, o.amplitudePx, o.motion, o.speedPxS);
     const imm = o.feed === "imm" ? createImmPredictor({ rateHz: 600, name: `rig-imm-${id}` }) : null;
     imm?.setParams({ frame: { fx: F, fy: F, cx: CX, cy: CY }, maxAgeMs: 100 });
     const unlink = imm ? m.linkTrack(id, imm) : null;
@@ -164,14 +182,18 @@ export async function openRig(profile: "lifted" | "baseline") {
     let refusedAtCall: string | null = null;
     try { m.visits(visitsOn(id, o.shape, o.eyes), { repeat: true }); } catch (e: any) { refusedAtCall = `${e.code} ${e.message}`; }
     const tStart = steadyNowNs();
+    caseWorst = 0;
+    let faultedProbes = 0;
     for (let k = 0; k < o.seconds * 4; k++) {
       await sleep(250);
+      if (m.probe().lanes.some((l) => l.state === "faulted")) faultedProbes++;
       if (process.env.DEBUG) { const q = m.probe(); console.log("PROBE", k, JSON.stringify(q.lanes.map((l) => [l.state, l.program.kind, l.program.revision, Math.round(l.minDepthUs ?? 0)])), "replans", q.replans, "exp", exposures.length - e0, "faults", q.faults, "late", q.lateRetries, "planning", JSON.stringify(q.planning)); }
     }
     const tEnd = steadyNowNs();
     feeding = false;
     await feed;
     const p1 = m.probe();
+    const peakV = caseWorst / D;
     home();
     unlink?.();
     imm?.release();
@@ -182,8 +204,10 @@ export async function openRig(profile: "lifted" | "baseline") {
     const ok = { L: 0, R: 0 }, okLate = { L: 0, R: 0 };
     const statuses: Record<string, number> = {};
     const ageMs: number[] = [], errPx: number[] = [];
+    let skipped = 0;
     for (const r of recs) {
       statuses[r.status] = (statuses[r.status] ?? 0) + 1;
+      if (r.status === "Skipped") skipped++;
       if (r.status !== "Ok") continue;
       for (const [eye, side] of [["L", r.left], ["R", r.right]] as const) {
         if (!side) continue;
@@ -205,6 +229,7 @@ export async function openRig(profile: "lifted" | "baseline") {
       planFaults: fs.filter((f) => f.source === "planner" && f.kind === "plan").length,
       underruns: p1.underruns - p0.underruns, restarts: p1.restarts - p0.restarts,
       ageMs, errPx, revisions: p1.lanes.map((l) => l.program.revision), refusedAtCall,
+      faultedProbes, peakV, skipped, shifts: p1.trackShifts - p0.trackShifts,
     };
   }
 

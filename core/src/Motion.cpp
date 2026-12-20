@@ -693,6 +693,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(replans);
   COUNT(lateRetries);
   COUNT(skipped);
+  COUNT(trackShifts);
   COUNT(unpaced);
   COUNT(offPath);
   COUNT(strobeLate);

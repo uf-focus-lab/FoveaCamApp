@@ -413,6 +413,8 @@ declare module "core/Motion" {
     lateRetries: number;
     /** Visits skipped past their deadline (status "Skipped" records). */
     skipped: number;
+    /** Track samples at a position the lanes reach whose path or shape would have left a lane's range: moved back toward where the sample before them took the lanes, as far as the lanes take them (at their own velocity, or else still), or else held back, instead of refused. */
+    trackShifts: number;
     /** Status "Unpaced" records. */
     unpaced: number;
     /** Status "OffPath" records. */

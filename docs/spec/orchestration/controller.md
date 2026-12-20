@@ -104,27 +104,32 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   `scan` and `visits` also check shapes from rest, and a raster refusal
   carries `shortestPeriodUs`, the period its fastest turns take. Linked
   setpoints are refused like a follow the planner refuses (below).
-- Tracks: a measurement (`setTrack`, `linkTrack`) whose position lies out of
-  the range of a lane that follows it (its program or a visit of the tour
-  aims at it) is refused with a plan fault and the previous measurement
-  stays; a lane that does not follow it never faults on it. Its coast
-  (`maxAgeUs`, then the brake) is shortened, on every lane, so
-  the command stays inside the range through the brake, with every shape the
-  lane draws on the track around it: a lane follows a track at most to the
-  range, never past it. A sample whose shape already leaves the range where
-  it sits is refused (Range, with the visit's `index`). The brake's velocity is
-  a blendStep of order 8, smooth through every derivative the stiffest
-  mirror model inverts (a baseline Bessel filter and the resonance). The
-  coast keeps the exposed tolerance plus 2 d inside the range for the fitted
-  cubics. A fast track caught from rest next to the range can still overshoot
-  it on the catch-up and draw a Range plan fault; the lane holds and retries.
+- Tracks: a track's coast (`maxAgeUs`, then the brake) is shortened, on
+  every lane, so the command, and the controller's brake from it moving,
+  stays a stop's room (2 %) plus the exposed tolerance inside the range
+  through the brake, with every shape the lane draws on the track around it:
+  a lane follows a track at most to the range less a stop's room, never
+  past it, which leaves the fitted cubics and the transfers onto later
+  samples room. The brake's velocity is a blendStep of order 8, smooth
+  through every derivative the stiffest mirror model inverts (a baseline
+  Bessel filter and the resonance). A measurement (`setTrack`, `linkTrack`)
+  at a position the lanes following it (its program or a visit of the tour
+  aims at it) reach, but whose path or shape would leave the range, is
+  moved back toward where the sample before it has taken them, as far out
+  as they take it, at its own velocity or else held still; where neither
+  is taken the previous measurement stays. Probe `trackShifts` counts
+  them; none is a fault: the lanes go on flying on the freshest sample
+  they can. A first sample, or one whose position lies out of the range of
+  a lane following it, is refused with a plan fault (Range, with the
+  visit's `index`) and the previous measurement stays; a lane that does
+  not follow it never faults on it.
 - Shapes on a track: a ring or raster aimed at a track is drawn in the
   track's moving frame (its centre the track's position predicted at each
   instant, row direction fixed). Its fastest turns, within 85 % of the slew
   and acceleration caps to leave the track's own motion room, draw wherever
   in the range the track may carry it: they are found again where the ones
-  found so far draw too fast, so a sample is refused only where the shape
-  leaves the range. Its turns blend rather than being commanded. An update
+  found so far draw too fast, so a sample is moved inward only where the
+  shape leaves the range. Its turns blend rather than being commanded. An update
   is checked with the shape where the sample sits and
   where its coast ends. During a tour an update is bound late: the tour keeps
   its timing and triggers, and the sample is applied from the next splice to
@@ -138,7 +143,7 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   back (the lane keeps the sample before it); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
   the lane still cannot follow draws on a frame moving at half the track's
-  speed, down to still. A visit on a track with no sample yet is checked
+  speed, down to still, coasting no longer than the track. A visit on a track with no sample yet is checked
   with the track still at the wide camera's centre and waits for the first
   sample, which brings it into the tour. Each exposure on a track reports
   the latest sample bound before the
@@ -148,8 +153,8 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   controller's underrun or halt brake (shaped lifted, capped baseline) rest
   outside it, and a blend's modelled mirror stays inside it too; a path that
   would is refused (Range), at the call when the planner meets it there. A
-  shape, and a track sample's shape, is refused where a brake from its
-  command would rest outside the range.
+  shape is refused, and a track sample's shape moved inward, where a brake
+  from its command would rest outside the range.
 - Run-ups: a modelled lane enters a raster's first row from rest, its rate
   eased in over two periods of the slowest modelled resonance or the lane's
   shortest blend (longer for a row too fast to ease within a quarter of the

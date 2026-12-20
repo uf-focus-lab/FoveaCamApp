@@ -939,9 +939,8 @@ struct Stream::Planner {
       *it = measured;
   }
 
-  void setTrack(uint32_t id, TrackInput input, uint64_t update) {
-    const bool first = !tracks.count(id);
-    Track measured = track(id, {input, update});
+  // Whether the lanes take a sample of track `id`, its coast shortened.
+  Trial takes(uint32_t id, Track &measured) const {
     // Every lane brakes the coast within its range, since either may follow
     // the track later; only a lane following it now refuses it.
     Trial t;
@@ -960,9 +959,64 @@ struct Stream::Planner {
           if (const Fault g = lane.coast(measured, shape); g != Fault::None)
             t = {g, e, index};
     }
+    if (t.fault != Fault::None)
+      return t;
+    return tryTrack(measured);
+  }
+
+  // Whether every lane following track `id` reaches the sample's position.
+  bool reaches(uint32_t id, const Track &measured) const {
+    for (int e = 0; e < 2; e++)
+      if (follows(e, id) && lanes[e].lane->drawable({Target::tracked(measured)}) != Fault::None)
+        return false;
+    return true;
+  }
+
+  // A sample the lanes refuse for its range, moved back toward where the
+  // sample before it has taken them, as far out as they take it: at its own
+  // velocity, or else held still; false when they take neither.
+  bool inward(uint32_t id, Track &measured, const Track &before) const {
+    for (const Vec2 velocity : {measured.velocity, Vec2{}}) {
+      Track in = measured, out = measured;
+      in.velocity = out.velocity = velocity;
+      in.direction = before.at(double(measured.t_ref_us));
+      if (takes(id, in).fault != Fault::None)
+        continue;
+      for (int i = 0; i < 5; i++) {
+        Track mid = out;
+        mid.direction = (in.direction + out.direction) / 2.0;
+        (takes(id, mid).fault == Fault::None ? in : out) = mid;
+      }
+      measured = in;
+      return true;
+    }
+    return false;
+  }
+
+  void setTrack(uint32_t id, TrackInput input, uint64_t update) {
+    const bool first = !tracks.count(id);
+    Track measured = track(id, {input, update});
+    Trial t = takes(id, measured);
+    // A sample at a position the lanes reach whose path or shape would leave
+    // the range is drawn where they still take it, or else held back (the
+    // previous measurement stays), rather than refused.
+    const bool shifted = t.fault == Fault::Range && !first && reaches(id, measured);
+    if (shifted) {
+      count(&Metrics::trackShifts);
+      if (!inward(id, measured, track(id, tracks[id]))) {
+        std::scoped_lock lk(s.configMtx_);
+        s.tracks_[id] = tracks[id].input;
+        return;
+      }
+      t = {};
+      input.direction = measured.direction;
+      input.velocity = measured.velocity;
+    }
     input.maxAgeUs = measured.max_age_us;
-    if (t.fault == Fault::None)
-      t = tryTrack(measured);
+    if (shifted) {
+      std::scoped_lock lk(s.configMtx_);
+      s.tracks_[id] = input;
+    }
     if (t.fault != Fault::None) {
       std::scoped_lock lk(s.configMtx_);
       if (first)
