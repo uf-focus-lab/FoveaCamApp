@@ -51,7 +51,7 @@ export function useRollingSync(
     queued = false;
     try {
       const result = await session.call(before.phase === "idle" ? "startRolling" : "updateRolling", { targets: sent });
-      if (!result.ok) throw new Error(result.reason);
+      if (!result.ok) throw new Error(result.reason || "Not applied");
       const status = telemetry.rolling;
       if (closed || !ready.value || (before.phase === "running" && status.phase !== "running")) return;
       const { monoAssignments } = result;

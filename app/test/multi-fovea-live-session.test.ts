@@ -354,6 +354,20 @@ describe("multi-fovea tour on the motion lease", () => {
     }
   });
 
+
+  it("names a stream fault by its kind, not as a refusal", () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    const session = new RollingSession(deps);
+    return session.start(rigTargets()).then(async () => {
+      lease.fault({ source: "controller", kind: "underrun", detail: "", index: null } as never);
+      expect(last().fault).toBe("underrun");
+      expect(tourFaultTitle(last().fault!)).toBe("Underrun · the mirror ran out of planned path");
+      expect(tourFaultTitle("Range")).toBe("Refused · beyond the mirror range");
+      expect(tourFaultTitle("guard")).toBe("Motion fault · guard");
+      await session.stop();
+    });
+  });
   it("flies the other targets when the planner refuses one, and keeps the refused one's last applied visit", async () => {
     const lease = fakeLease();
     const { deps, last } = rig(lease);

@@ -401,7 +401,7 @@ async function reseed() {
         <span class="recovery" :class="{ hidden: !recovering }">
           <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
             :disabled="!recovering" @click="revert" />
-          <UiButton icon="refresh" variant="quiet" aria-label="Retry" :title="'Retry · ' + error"
+          <UiButton icon="refresh" variant="quiet" aria-label="Retry" :title="error ? 'Retry · ' + error : 'Retry'"
             :disabled="!recovering" @click="retry" />
         </span>
         <template v-if="current">

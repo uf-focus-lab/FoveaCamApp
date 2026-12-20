@@ -136,6 +136,17 @@ it("sends a drag immediately and always flushes the latest position, even a retu
   expect(requests).toHaveLength(2);
 });
 
+it("names a rejection that comes without a reason", async () => {
+  const { targets, requests, telemetry, error } = setup();
+  targets.value[0].label = "Invalid";
+  await nextTick();
+  requests[0].resolve({ ok: false, reason: "" } as never);
+  await vi.advanceTimersByTimeAsync(80);
+  telemetry.rolling = status();
+  await nextTick();
+  expect(error.value).toBe("Not applied");
+});
+
 it("shows a rejection without spinning, allows revert, and preserves a newer valid edit", async () => {
   const { targets, requests, telemetry, error, revert } = setup();
   const rejection = { ok: false, reason: "Outside live limits" } as const;
