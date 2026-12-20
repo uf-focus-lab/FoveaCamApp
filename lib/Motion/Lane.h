@@ -295,6 +295,10 @@ private:
   bool refitting();
   // The shortest segment can join and turn from the tail.
   bool leaves();
+  // A sample that begins too soon after a tail already sent to join from
+  // it begins two shortest segments after the tail, so the segment before
+  // it can still be fitted again.
+  bool deferring(uint64_t at);
   // Lands the transfer onto a track active at `at` again from `at`, as
   // soon as it fits; false when it is not such a transfer.
   bool relanding(uint64_t at);

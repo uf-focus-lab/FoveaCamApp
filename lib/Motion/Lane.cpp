@@ -2291,11 +2291,12 @@ Fault Lane::extend(uint64_t until) {
       if (f == Fault::None)
         continue;
       // A segment whose end the next cannot join or turn from is fitted again
-      // shorter; a transfer onto a track that moved more than it can follow
-      // lands later, from where the lane is, instead of stopping it.
+      // shorter, or a sample beginning just after it sent begins later; a
+      // transfer onto a track that moved more than it can follow lands
+      // later, from where the lane is, instead of stopping it.
       if (tail_.t_us != stuck_ && rescues++ < MAX_RESCUES &&
-          (((f == Fault::Join || f == Fault::Accel) && refitting()) || holding(tail_.t_us) ||
-           relanding(tail_.t_us) || slowing(tail_.t_us)))
+          (((f == Fault::Join || f == Fault::Accel) && (refitting() || deferring(tail_.t_us))) ||
+           holding(tail_.t_us) || relanding(tail_.t_us) || slowing(tail_.t_us)))
         continue;
       stuck_ = tail_.t_us;
       fault_ = f;
@@ -2337,6 +2338,26 @@ bool Lane::refitting() {
   hint_ = refitMaxUs_;
   tail_ = {last.p0, last.join, last.t_us, last.seq};
   history_.pop_back();
+  return true;
+}
+
+bool Lane::deferring(uint64_t at) {
+  const uint64_t later = at + 2 * config_.fit.min_us;
+  auto first = pieces_.begin() + 1;
+  while (first != pieces_.end() && first->begin_us <= at)
+    ++first;
+  auto last = first;
+  while (last != pieces_.end() && last->begin_us < later) {
+    if (last->pinned)
+      return false;
+    ++last;
+  }
+  if (first == last)
+    return false;
+  Piece p = *std::prev(last);
+  p.begin_us = later;
+  pieces_.erase(first, last);
+  insert(p);
   return true;
 }
 

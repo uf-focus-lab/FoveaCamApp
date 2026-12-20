@@ -153,7 +153,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   these, a segment the next cannot join or turn from (the baseline filter's
   inverse ripples the command through each blend onto a moved sample) is
   fitted again, unsent, in segments half as long; so is one the shortest
-  segment cannot leave at the end of a draw, before it is sent. A landing or
+  segment cannot leave at the end of a draw, before it is sent. A sample
+  that lands so soon after a sent tail that nothing can join it begins two
+  shortest segments later, where the segment before it can be fitted again. A landing or
   slowing these put in is never held back, which would only undo it. A visit on a track with no sample yet is checked
   with the track still at the wide camera's centre and waits for the first
   sample, which brings it into the tour. Each exposure on a track reports
