@@ -37,6 +37,14 @@ motion.onExposure((r) => exposures.push(r));
 motion.onFault((f) => faults.push(f));
 const report: string[] = [];
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? Number(x) : x));
+// Records not Ok, but for the Short of a trigger the fake controller's own
+// loop fired late (within its tolerance, closing on time) since `fired`.
+async function offRecords(records: ExposureRecord[], fired: number) {
+  const late = (await fake.query()).log.lateFires.slice(fired);
+  const jittered = new Set(late.filter((f) => f.firedAt - f.open <= 2000).map((f) => f.id));
+  return records.filter((r) => r.status !== "Ok" && !(r.status === "Short" && jittered.has(r.id)));
+}
+const lateFired = async () => (await fake.query()).log.lateFires.length;
 
 const underruns = async () => (await fake.query()).lanes.reduce((n, l) => n + l.underruns, 0);
 const dropsOf = async (prop: number) => (await fake.query()).log.droppedReplies.filter((d) => d.prop === prop).length;
@@ -95,16 +103,17 @@ try {
 
   // ---- a lost TRIGGERS reply: every exposure still fires ----
   await quiet("triggers", async () => {
-    const from = exposures.length;
+    const from = exposures.length, fired = await lateFired();
     await drop(Prop.TRIGGERS);
     await sleep(400);
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
     assert(records.length > 20, `${records.length} records`);
-    assert(records.every((r) => r.status === "Ok"), json(records.filter((r) => r.status !== "Ok").map((r) => [r.status, Number(r.plannedOpenUs)])));
+    const off = await offRecords(records, fired);
+    assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, Number(r.plannedOpenUs)])));
     const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
     const missing = opens.slice(1).filter((o, i) => o - opens[i]! !== 1);
     assert.equal(missing.length, 0, `slots skipped: ${json(missing)}`);
-    report.push(`lost triggers: ${records.length} exposures, all Ok, no slot missed`);
+    report.push(`lost triggers: ${records.length} exposures, none off, no slot missed`);
   });
 
   // ---- a TRIGGERS reply past the motion deadline: expired as lost, the
@@ -112,7 +121,7 @@ try {
   {
     const from = exposures.length, fault = faults.length;
     const { lostReplies: lost, staleReplies: stale } = device.stats;
-    const fired = (await fake.query()).log.lateFires.length;
+    const fired = await lateFired();
     await fake.holdReply(Prop.TRIGGERS, 120_000);
     await sleep(600);
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
@@ -121,10 +130,7 @@ try {
     assert(device.stats.lostReplies > lost, "the held reply expired as lost");
     assert(device.stats.staleReplies > stale, "the late reply was discarded");
     assert(records.length > 40, `${records.length} records`);
-    // The fake controller's own loop may fire a trigger a little late: it
-    // closes on time and is Short. Nothing the planner sent is late.
-    const jittered = new Set(q.log.lateFires.slice(fired).filter((f) => f.firedAt - f.open <= 2000).map((f) => f.id));
-    const off = records.filter((r) => r.status !== "Ok" && !(r.status === "Short" && jittered.has(r.id)));
+    const off = await offRecords(records, fired);
     assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, r.reason, Number(r.plannedOpenUs)])));
     const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
     assert.equal(opens.slice(1).filter((o, i) => o - opens[i]! !== 1).length, 0, "no slot missed");
@@ -137,7 +143,7 @@ try {
   // time and is Short, the rest stays Ok ----
   {
     const from = exposures.length;
-    const fired = (await fake.query()).log.lateFires.length;
+    const fired = await lateFired();
     await fake.stall(80);
     await sleep(600);
     const fires = (await fake.query()).log.lateFires.slice(fired);
