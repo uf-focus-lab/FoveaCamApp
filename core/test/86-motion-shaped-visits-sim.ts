@@ -63,6 +63,8 @@ try {
           const label = `${name} ratio ${ratio}${anchored ? " anchored" : ""}`;
           const origin = steadyNowNs() + 100_000_000n;
           const from = exposures.length;
+          const clock = m.probe().clock;
+          const anchorUs = clock.refControllerUs + (Number(origin - clock.refHostNs) / 1000) * (1 + clock.driftPpm / 1e6);
           m.visits(
             [
               {
@@ -96,8 +98,17 @@ try {
           else assert(sy > 1.8 * AMP_V && sy < 2.2 * AMP_V, `${label}: y span ${sy} V`);
           assert(played("x") > 1.8 * AMP_V, `${label}: played x span ${played("x")} V`);
           if (anchored) {
-            const phaseUs = Number((((r.triggerNs - origin) / 1000n) % BigInt(PERIOD_US) + BigInt(PERIOD_US)) % BigInt(PERIOD_US));
-            assert(Math.min(phaseUs, PERIOD_US - phaseUs) < 200, `${label}: opens on the code clock, phase ${phaseUs} µs`);
+            // Windows open on the code boundaries of the anchor as the clock
+            // model mapped it when the tour was planned; on the host they
+            // hold only as well as that model, which 71-motion-clock judges.
+            const ok = exposures.slice(from).filter((x) => x.status === "Ok");
+            for (const x of ok) {
+              const late = Number(x.triggerUs - x.plannedOpenUs);
+              assert(late >= 0 && late < 50, `${label}: fires ${late} µs after its planned open`);
+              const us = ((Number(x.plannedOpenUs) - anchorUs) % PERIOD_US + PERIOD_US) % PERIOD_US;
+              const phase = Math.min(us, PERIOD_US - us);
+              assert(phase < 20, `${label}: opens on the code clock, phase ${phase.toFixed(0)} µs`);
+            }
           }
           report.push(`${label}: ${sx.toFixed(2)} × ${sy.toFixed(2)} V`);
           m.follow("L", { volts: CENTER });
