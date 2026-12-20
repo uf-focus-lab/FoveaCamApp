@@ -1314,12 +1314,36 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
     c.accel_margin *= TRACK_HEADROOM;
     c.turn_margin *= TRACK_HEADROOM;
     const Lane framing(c);
+    // The track may carry the shape anywhere in the range: its turns are
+    // found again where the ones found so far draw too fast, so that a
+    // sample is refused only where the shape leaves the range.
+    std::vector<Target> frames;
+    constexpr int GRID = 5;
+    for (int i = 0; i < GRID; i++)
+      for (int j = 0; j < GRID; j++) {
+        const Vec2 d{config_.limits.range_d * (2.0 * i / (GRID - 1) - 1),
+                     config_.limits.range_d * (2.0 * j / (GRID - 1) - 1)};
+        frames.push_back(Target::angle(config_.model.angle(dToVolts(d * 0.9))));
+      }
     Reference framed = ref;
     framed.target = ref.target.framed();
-    const Fault f =
-        model_ ? framing.fastestBlend(framed, period_us, false) : framing.fastest(framed, period_us);
-    ref.shape = framed.shape;
-    return f;
+    for (int attempt = 0; attempt < 4; attempt++) {
+      Reference trial = framed;
+      const Fault f =
+          model_ ? framing.fastestBlend(trial, period_us, false) : framing.fastest(trial, period_us);
+      if (f != Fault::None)
+        return attempt ? Fault::None : f;
+      ref.shape = trial.shape;
+      const auto tooFast = std::find_if(frames.begin(), frames.end(), [&](const Target &g) {
+        const Fault d = framing.drawable({g, ref.shape, ref.phase_anchor_us});
+        return d == Fault::Slew || d == Fault::Accel;
+      });
+      if (tooFast == frames.end())
+        return Fault::None;
+      framed.target = *tooFast;
+      frames.erase(tooFast);
+    }
+    return Fault::None;
   }
   if (model_) {
     // Commanded turns where they fit, blends of the mirror path otherwise.

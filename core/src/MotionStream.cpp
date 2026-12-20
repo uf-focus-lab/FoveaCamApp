@@ -141,6 +141,14 @@ Track trackFrom(uint32_t id, const TrackInput &in, const ClockModel &clock,
   return t;
 }
 
+// The frame a shape on a track with no sample yet is checked in: still, at
+// the wide frame's centre.
+Target unsampled(uint32_t id) {
+  Track t;
+  t.id = id;
+  return Target::tracked(t);
+}
+
 uint64_t anchorFrom(int64_t hostNs, const ClockModel &clock, uint32_t leadUs = 0) {
   if (!hostNs || !clock.valid())
     return 0;
@@ -840,9 +848,10 @@ struct Stream::Planner {
     if (touring) {
       for (const VisitRequest &v : visitTable)
         if (v.aim.track == id) {
+          // A first sample brings the visits waiting for it into the tour.
           const bool pending = std::any_of(std::begin(lanes), std::end(lanes),
                                            [](const LaneCtl &l) { return l.replan; });
-          retrackOnly = !pending || retrackOnly;
+          retrackOnly = !first && (!pending || retrackOnly);
           for (auto &l : lanes) {
             retrack(l, measured);
             l.replan = l.reapply = true;
@@ -1925,19 +1934,22 @@ struct Stream::Planner {
   std::vector<Visit> rotatedVisits() const { return visitsOf(visitTable, rotation, repeat); }
 
   // What eye `e` draws of raster visit `v`: as the call found it, or found
-  // again here after a recalibration.
+  // again here, once, after a recalibration.
   VisitRequest::Drawn drawnOf(const VisitRequest &v, int e) const {
     if (const auto &d = v.drawn[e]; d && d->generation == calibration.generation && d->profile == profile)
       return *d;
     const Lane lane(config(e));
-    Reference ref{targetOf(v.aim), v.shape, anchorUs(v.phaseAnchorNs)};
+    const Target target = targetOf(v.aim);
+    Reference ref{v.aim.track && target.kind != Target::Kind::Track ? unsampled(*v.aim.track) : target,
+                  v.shape, anchorUs(v.phaseAnchorNs)};
     if (v.fastest && lane.fastest(ref) != Fault::None)
       ref.shape = v.shape;
     const double tolerance = v.drawn[e] ? v.drawn[e]->toleranceD : v.sweepToleranceD;
     const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref, commandLead(), tolerance);
-    return {calibration.generation, profile, ref.shape,
-            sweeps.empty() ? Shape::Sweep{0, 0} : sweeps[0],
-            tolerance ? tolerance : Tolerance{}.sweep_d};
+    v.drawn[e] = VisitRequest::Drawn{calibration.generation, profile, ref.shape,
+                                     sweeps.empty() ? Shape::Sweep{0, 0} : sweeps[0],
+                                     tolerance ? tolerance : Tolerance{}.sweep_d};
+    return *v.drawn[e];
   }
 
   std::vector<Visit> visitsOf(const std::vector<VisitRequest> &table, size_t from,
@@ -3286,6 +3298,7 @@ Target Stream::resolve(const Aim &aim) const {
     std::scoped_lock lk(configMtx_);
     if (const auto it = tracks_.find(*aim.track); it != tracks_.end())
       return Target::tracked(trackFrom(*aim.track, it->second, clock_));
+    return unsampled(*aim.track);
   }
   return aim.target;
 }

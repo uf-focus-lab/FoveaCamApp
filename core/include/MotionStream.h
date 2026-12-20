@@ -136,7 +136,8 @@ struct VisitRequest {
     // The sweep tolerance its window opens on, d.
     double toleranceD;
   };
-  std::optional<Drawn> drawn[2];
+  // Found again by the planner after a recalibration.
+  mutable std::optional<Drawn> drawn[2];
 };
 
 // One trigger, or with `everyUs` one every `everyUs` from the first until
