@@ -49,14 +49,12 @@ export const MIN_TILE = 64;
 export const MAX_TILE = 1024;
 
 /**
- * SAFE, conservative starting gains — tune on hardware (drawer-editable
- * via `setGains`). Deliberately gentle: low `kp` (correct a small fraction of
- * the angle error per tick), tiny `ki` (slowly trim residual bias without
- * winding up), small `kd` (a little damping). Chosen to be stable-by-default on
- * the integrating mirror plant rather than fast — the operator raises them.
- * Not a shipped operating point.
+ * Starting gains of the per-eye servo. Each result's error is measured from
+ * where the mirror pointed when its frame was exposed, so the full correction
+ * (`kp` 1) is stable whatever the result latency; `ki`/`kd` stay available for
+ * tuning on hardware.
  */
-export const DEFAULT_GAINS: PidGains = { kp: 0.15, ki: 0.01, kd: 0.02 };
+export const DEFAULT_GAINS: PidGains = { kp: 1, ki: 0, kd: 0 };
 
 /**
  * Per-result angle step clamp for `EyeServo` (rad): a slew ceiling so a bad
@@ -148,7 +146,11 @@ export class EyeServo {
 
   /** Angle DELTA to add this result. `errPx` = tracked center − frame center. */
   step(errPx: Point2d, jInv: Mat2, dtSec: number): Pos {
-    const err = applyJInv(errPx, jInv);
+    return this.stepAngle(applyJInv(errPx, jInv), dtSec);
+  }
+
+  /** Angle DELTA for an angle error. */
+  stepAngle(err: Pos, dtSec: number): Pos {
     return {
       x: this.axis(err.x, "x", dtSec),
       y: this.axis(err.y, "y", dtSec),
@@ -195,7 +197,7 @@ export class EyeServo {
 /** Per-side routing sinks — mirror of disparity-scope's handlers, one eye. */
 export interface SideHandlers {
   /** A found result while armed — `center`/`bbox` in fovea image px. */
-  onTrack(c: Point2d, b: Rect): void;
+  onTrack(c: Point2d, b: Rect, exposedNs: bigint): void;
   /** An OVERRIDDEN result — `c` is the drag point (bypasses the armed gate). */
   onDrag(c: Point2d): void;
   /** `TRACKER_LOST_TOLERANCE` consecutive armed misses reached. */
@@ -213,7 +215,7 @@ export interface SideHandlers {
  *    way — the caller stops servoing on the lost edge).
  */
 export function reduceResult(
-  r: { found: boolean; center: Point2d | null; bbox: Rect | null; overridden: boolean },
+  r: { found: boolean; center: Point2d | null; bbox: Rect | null; overridden: boolean; deviceTimestamp: bigint },
   armed: boolean,
   misses: number,
   handlers: SideHandlers,
@@ -224,10 +226,22 @@ export function reduceResult(
   }
   if (!armed) return misses;
   if (r.found && r.center && r.bbox) {
-    handlers.onTrack(r.center, r.bbox);
+    handlers.onTrack(r.center, r.bbox, r.deviceTimestamp);
     return 0;
   }
   const next = misses + 1;
   if (next >= TRACKER_LOST_TOLERANCE) handlers.onLost();
   return next;
+}
+
+/**
+ * The eye's next target from one result: the frame's error added to where the
+ * mirror pointed when the frame was exposed gives the target's direction, and
+ * the servo moves the current target toward it, each step within the slew
+ * clamp. A result from a frame exposed before an earlier aim landed measures
+ * the same direction, so it never adds that aim's correction again.
+ */
+export function servoAim(servo: EyeServo, current: Pos, atExposure: Pos, errRad: Pos, dtSec: number): Pos {
+  const step = servo.stepAngle({ x: atExposure.x + errRad.x - current.x, y: atExposure.y + errRad.y - current.y }, dtSec);
+  return { x: current.x + step.x, y: current.y + step.y };
 }

@@ -50,10 +50,15 @@ the frame center.
 
 The session holds one motion lease on both mirrors, with the triple's steering
 calibration (`loadMotionCalibration`, reloaded for a newly active controller).
-Each tracker result: `errPx = trackedCenter − frameCenter` → per-eye `EyeServo`
-(PID over the jInv-mapped angle error, per-result clamp `DEFAULT_MAX_STEP_RAD`,
-anti-windup) → angle delta → accumulate the eye's gaze angle → one
-`follow(eye, { angles })`; the planner maps it to volts. Targets wait for the
+Each tracker result: `errPx = trackedCenter − frameCenter`, mapped by jInv to an
+angle and added to the eye's modelled mirror direction at the frame's exposure
+(`lease.poseAt(deviceTimestamp)`; the current target when no pose is known), is
+the target's direction. `servoAim` moves the eye's target toward it through the
+per-eye `EyeServo` (PID, default `kp` 1, each step within the slew clamp
+`DEFAULT_MAX_STEP_RAD`, anti-windup) → one `follow(eye, { angles })`; the planner
+maps it to volts. A result from a frame exposed before the previous aim landed
+measures the same direction, so the loop never adds a correction twice and holds
+still on a static target. Targets wait for the
 calibration and are re-sent after a reconnect. `onLost` stops that eye's servo;
 its mirror holds the last target. A refused target or a lane fault restarts the
 eye's angle from its modelled mirror pose. No controller / no calibration →

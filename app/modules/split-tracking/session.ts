@@ -68,9 +68,11 @@ import {
 } from "core/Tracker";
 import { splitTracking, type Eye } from "./contract";
 import {
+  applyJInv,
   DEFAULT_MAX_STEP_RAD,
   EyeServo,
   reduceResult,
+  servoAim,
   tileRect,
   TRACKER_LOST_TOLERANCE,
   type Mat2,
@@ -228,6 +230,14 @@ export default function splitTrackingSession(
       if (v && triple) angle[eye] = triple.conv.V2A[eye](v);
     }
 
+    /** The eye's modelled mirror direction at a host time. */
+    function angleAt(eye: Eye, hostNs: bigint): Pos | null {
+      const pose = lease?.poseAt(hostNs);
+      const side = eye === "L" ? pose?.left : pose?.right;
+      const v = side?.mirror?.volts ?? side?.volts;
+      return v && triple ? triple.conv.V2A[eye](v) : null;
+    }
+
     function refreshVolts(): void {
       const pose = lease?.poseAt(hostNowNs());
       for (const [eye, side] of [["L", pose?.left], ["R", pose?.right]] as const) {
@@ -255,7 +265,7 @@ export default function splitTrackingSession(
 
     function handlersFor(eye: Eye): SideHandlers {
       return {
-        onTrack(center: Point2d, bbox: Rect) {
+        onTrack(center: Point2d, bbox: Rect, exposedNs: bigint) {
           lastCenter[eye] = center;
           setTracked(eye, { center, bbox, found: true });
           const jInv = jInvFor(eye);
@@ -271,8 +281,7 @@ export default function splitTrackingSession(
           const t = now();
           const dt = lastStepAt[eye] > 0 ? (t - lastStepAt[eye]) / 1000 : 0;
           lastStepAt[eye] = t;
-          const step = servo[eye].step(err, jInv, dt);
-          angle[eye] = { x: angle[eye].x + step.x, y: angle[eye].y + step.y };
+          angle[eye] = servoAim(servo[eye], angle[eye], angleAt(eye, exposedNs) ?? angle[eye], applyJInv(err, jInv), dt);
           target[eye] = { angles: { ...angle[eye] } };
           aim(eye);
           if (blocked === null || blocked.startsWith("no calibration"))

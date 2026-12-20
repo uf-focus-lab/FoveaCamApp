@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import type { Point2d, Rect } from "core/Geometry";
+import type { Pos } from "@lib/eyes";
 import {
   DEFAULT_TILE,
   MIN_TILE,
@@ -16,6 +17,7 @@ import {
   tileRect,
   applyJInv,
   EyeServo,
+  servoAim,
   reduceResult,
   type Mat2,
   type PidGains,
@@ -240,7 +242,7 @@ describe("EyeServo", () => {
 
 function sinks() {
   return {
-    onTrack: vi.fn<[Point2d, Rect], void>(),
+    onTrack: vi.fn<[Point2d, Rect, bigint], void>(),
     onDrag: vi.fn<[Point2d], void>(),
     onLost: vi.fn<[], void>(),
   } satisfies SideHandlers;
@@ -252,7 +254,7 @@ describe("reduceResult (single-side routing)", () => {
   it("OVERRIDDEN → onDrag(center), resets misses to 0 (bypasses armed gate)", () => {
     const h = sinks();
     const n = reduceResult(
-      { overridden: true, found: false, center: { x: 7, y: 8 }, bbox: null },
+      { overridden: true, found: false, center: { x: 7, y: 8 }, bbox: null, deviceTimestamp: 5n },
       false, // even un-armed, a drag drives onDrag
       5,
       h,
@@ -265,19 +267,19 @@ describe("reduceResult (single-side routing)", () => {
   it("armed & found → onTrack(center,bbox), resets misses to 0", () => {
     const h = sinks();
     const n = reduceResult(
-      { overridden: false, found: true, center: { x: 3, y: 4 }, bbox },
+      { overridden: false, found: true, center: { x: 3, y: 4 }, bbox, deviceTimestamp: 5n },
       true,
       4,
       h,
     );
-    expect(h.onTrack).toHaveBeenCalledWith({ x: 3, y: 4 }, bbox);
+    expect(h.onTrack).toHaveBeenCalledWith({ x: 3, y: 4 }, bbox, 5n);
     expect(h.onLost).not.toHaveBeenCalled();
     expect(n).toBe(0);
   });
 
   it("armed & miss → increments; fires onLost EXACTLY at the threshold", () => {
     const h = sinks();
-    const miss = { overridden: false, found: false, center: null, bbox: null };
+    const miss = { overridden: false, found: false, center: null, bbox: null, deviceTimestamp: 5n };
 
     // one below the threshold: increments, no onLost
     const below = reduceResult(miss, true, TRACKER_LOST_TOLERANCE - 2, h);
@@ -293,7 +295,7 @@ describe("reduceResult (single-side routing)", () => {
   it("!armed → ignores everything, misses UNCHANGED", () => {
     const h = sinks();
     const n = reduceResult(
-      { overridden: false, found: true, center: { x: 1, y: 2 }, bbox },
+      { overridden: false, found: true, center: { x: 1, y: 2 }, bbox, deviceTimestamp: 5n },
       false,
       7,
       h,
@@ -338,12 +340,62 @@ describe("reduceResult (single-side routing)", () => {
 
   it("threshold streak: TRACKER_LOST_TOLERANCE consecutive armed misses reach lost", () => {
     const h = sinks();
-    const miss = { overridden: false, found: false, center: null, bbox: null };
+    const miss = { overridden: false, found: false, center: null, bbox: null, deviceTimestamp: 5n };
     let misses = 0;
     for (let i = 0; i < TRACKER_LOST_TOLERANCE; i++) {
       misses = reduceResult(miss, true, misses, h);
     }
     expect(misses).toBe(TRACKER_LOST_TOLERANCE);
     expect(h.onLost).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---- closed loop on a delayed mirror ------------------------------------------
+
+/**
+ * The rig's loop (s32): a tracker result every 48 ms, the aim it causes moves
+ * the mirror 23.5 ms after the result, and a frame's result arrives 48 ms after
+ * its exposure, so each result measures a mirror up to two aims old. A static
+ * target sits 20 mrad off; steps are limited to the 5 mrad clamp.
+ */
+function flyDelayed(aim: (current: Pos, atExposure: Pos, errRad: Pos) => Pos, results = 40) {
+  const targetRad = 0.02;
+  const resultMs = 48, moveMs = 23.5, latencyMs = 48;
+  const moves: { atMs: number; to: number }[] = [{ atMs: -Infinity, to: 0 }];
+  const mirrorAt = (ms: number) => moves.filter(m => m.atMs <= ms).at(-1)!.to;
+  let current = 0;
+  const steps: number[] = [];
+  for (let k = 1; k <= results; k++) {
+    const atMs = k * resultMs;
+    const exposedMs = atMs - latencyMs;
+    const seen = mirrorAt(exposedMs);
+    const next = aim({ x: current, y: 0 }, { x: seen, y: 0 }, { x: targetRad - seen, y: 0 }).x;
+    steps.push(next - current);
+    current = next;
+    moves.push({ atMs: atMs + moveMs, to: current });
+  }
+  return { steps, finalErr: targetRad - current };
+}
+
+describe("servo on a delayed mirror", () => {
+  it("the per-result increment on the error hunts in a clamp-limited relay cycle", () => {
+    const servo = new EyeServo({ kp: 1, ki: 0, kd: 0 }, DEFAULT_MAX_STEP_RAD);
+    const { steps } = flyDelayed((current, _seen, err) => {
+      const step = servo.stepAngle(err, 0.048);
+      return { x: current.x + step.x, y: current.y + step.y };
+    });
+    // Measured on the rig: every step at the clamp, a 270–300 ms period.
+    const late = steps.slice(-18).map(step => Math.round(step / DEFAULT_MAX_STEP_RAD));
+    expect(new Set(late)).toEqual(new Set([-1, 0, 1]));
+    expect(late.slice(6)).toEqual(late.slice(0, -6)); // a period of 6 × 48 ms = 288 ms
+    expect(steps.slice(-18).every(step => step === 0 || Math.abs(Math.abs(step) - DEFAULT_MAX_STEP_RAD) < 1e-12)).toBe(true);
+  });
+
+  it("measuring from the mirror at exposure converges and holds still", () => {
+    const servo = new EyeServo(DEFAULT_GAINS, DEFAULT_MAX_STEP_RAD);
+    const { steps, finalErr } = flyDelayed((current, seen, err) => servoAim(servo, current, seen, err, 0.048));
+    expect(steps.every(step => step >= 0 && step <= DEFAULT_MAX_STEP_RAD + 1e-12)).toBe(true);
+    expect(Math.abs(finalErr)).toBeLessThan(1e-12);
+    expect(steps.slice(-30).every(step => Math.abs(step) < 1e-12)).toBe(true);
   });
 });
