@@ -218,6 +218,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   next visit. A landing never falls within 1 ms of a row's end (four of the
   fitted cubics' shortest spans): it moves to the next row, so the landing
   and the turn after it are never fitted together.
+- A fastest raster visit's commanded turn leaves the line the lane draws
+  where it departs. When a track sample moves that line (the visit before
+  it aims at a track), the turn is found again from the line now drawn, or,
+  where none lands in the planned time, the transfer blends; a turn kept
+  from the old line would jump the command at the departure, which the
+  fitted cubics cannot follow (rig run 32: Accuracy plan faults on a
+  tracked object toured with a fixed strip).
 - Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V, 8 V/ms), capped by
   the calibration's `limits` and by each Mirror record's `voltageLimit` in
   both profiles and `slewVoltsPerMs` in the lifted profile. Probe

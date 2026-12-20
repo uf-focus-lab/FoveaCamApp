@@ -160,6 +160,9 @@ constexpr double TRACK_SLOWEST = 1e-4;
 // slowest modelled resonance.
 constexpr double RUN_UP_PERIODS = 2;
 constexpr unsigned MAX_RESCUES = 16;
+// How far, d (and d/ms), the line a turn leaves may move before the turn is
+// found again.
+constexpr double SWING_LINE_D = 1e-3;
 
 template <class T> T alongApproach(int order, const T &u, double u0) {
   return u0 < 1 ? eased(order, u) : u * 0.0 + 0.5;
@@ -656,6 +659,15 @@ void Lane::prime(size_t i) {
   if (model_) {
     if (p.ref.target.kind == Target::Kind::Code && p.smooth)
       p.ref.target.value = stopBlend(i - 1, p.begin_us);
+    // A turn leaves the line it was found on: when the piece before no
+    // longer draws that line there (a track sample moved it), it is found
+    // again from the line drawn, or the transfer blends.
+    if (p.swung) {
+      const Series2 y = series(i - 1, double(p.begin_us));
+      if (peak(y.value() - p.swung->from) > SWING_LINE_D ||
+          peak(y.derivative(1) - p.swung->rate) * 1e3 > SWING_LINE_D)
+        p.swung = swungOnto(p.ref, p.begin_us, p.transfer_us);
+    }
     if (p.swung) {
       p.blend = false;
       p.primed = true;
