@@ -186,9 +186,11 @@ ranges. Manual adjustments temporarily enable frame-rate control or disable
 automatic gain or exposure as needed. On session teardown the app restores
 the original values and modes. Recording checkpoints include the camera
 readback.
-For moving strips, the session caps the initial exposure at 8 ms and
-requests at least 60 Hz within the camera limits. Manual settings take
-precedence. Removing the last tracked strip restores automatic changes.
+For moving strips, the session caps the initial exposure at 8 ms, so a
+moving strip's dots stay sharp and the frame rate has room for 60 Hz, and
+requests at least 60 Hz within the camera limits. It raises the gain by what
+the shorter exposure took from the image (20·log10 of the exposure ratio, up
+to the camera's maximum). Manual settings take precedence. Removing the last tracked strip restores automatic changes.
 
 The stacked photos button above the left edge of Center Wide opens or focuses one gallery for the editor. Click a group
 to enlarge the selected target and pause rendering of the other groups.

@@ -6,6 +6,10 @@ import type { MultiFoveaResult, WideControl, WideControls } from "./contract";
 const feature = { fps: "frame_rate", exposureUs: "exposure", gainDb: "gain" } as const;
 type Feature = typeof feature[WideControl];
 
+/** Wide exposure for tracked strips: sharp dots on a moving strip, and room
+ *  for a 60 Hz frame rate. */
+export const MOVING_STRIP_EXPOSURE_US = 8_000;
+
 function read(camera: Camera, key: Feature) {
   try {
     if ((key === "exposure" ? camera.exposure_time_available : camera[`${key}_available`]) === false)
@@ -46,16 +50,30 @@ export class WideCameraControls {
       return true;
     }
     // Long exposures can clamp the frame rate even when the camera reports 60 Hz.
+    const before = read(this.camera, "exposure")?.value;
     for (const key of ["exposureUs", "fps"] as const) {
       const name = feature[key];
       if (this.manual.has(name)) continue;
       const range = read(this.camera, name);
       if (!range) continue;
-      const target = key === "exposureUs" ? Math.min(8_000, range.value) : Math.max(60, range.value);
+      const target = key === "exposureUs" ? Math.min(MOVING_STRIP_EXPOSURE_US, range.value) : Math.max(60, range.value);
       const result = this.apply(key, Math.max(range.min, Math.min(range.max, target)));
       if (!result.ok) report("multi-fovea/wide", result.reason, "warning");
     }
+    this.keepBrightness(before);
     return true;
+  }
+
+  /** Raises the gain by what a shortened exposure took from the image,
+   *  as far as the camera allows. */
+  private keepBrightness(exposureBefore: number | undefined) {
+    const after = read(this.camera, "exposure")?.value;
+    const gain = read(this.camera, "gain");
+    if (this.manual.has("gain") || !gain || !exposureBefore || !after || after >= exposureBefore) return;
+    const target = Math.min(gain.max, gain.value + 20 * Math.log10(exposureBefore / after));
+    if (target <= gain.value) return;
+    const result = this.apply("gainDb", target);
+    if (!result.ok) report("multi-fovea/wide", result.reason, "warning");
   }
 
   private apply(key: WideControl, value: number): MultiFoveaResult {
