@@ -74,6 +74,9 @@ try {
         for (const e of EYES) m.follow(e, { volts: AIM[e] });
         await sleep(300);
       }
+      // The calibration sent again right before the visits: no window opens
+      // before its lane has landed.
+      m.setCalibration({ id: name, eyeModels: ["identity", "identity"], ...(mirror ? { mirror } : {}) });
       const pulseUs = role === "held" ? 2000 : role === "smear" ? EXPOSURE_US : 4 * PERIOD_US;
       for (const e of EYES) await sim.ctl(`strobe ${e} 30 ${pulseUs} 5`);
       const originNs = process.hrtime.bigint();
@@ -87,7 +90,6 @@ try {
         return { id, eye, cameras: [eye], settleUs: READOUT_US, ...visit };
       });
       const from = records.length;
-      const startNs = process.hrtime.bigint();
       m.visits(visits, { repeat: true });
       await sleep(1500);
       m.visits([]);
@@ -98,7 +100,7 @@ try {
         if (r.visitId == null) continue;
         const eye = EYES[r.visitId];
         counts[eye][r.status] = (counts[eye][r.status] ?? 0) + 1;
-        if (r.status !== "Ok" && r.reason) reasons.set(`${eye} ${r.status} #${records.indexOf(r) - from} @${Number(r.triggerNs! - startNs) / 1e6}ms`, r.reason);
+        if (r.status !== "Ok" && r.reason) reasons.set(`${eye} ${r.status}`, r.reason);
       }
       report.push(`${name} ${role}: ${JSON.stringify(counts)} ${[...reasons].map(([k, v]) => `${k}: ${v}`).join("; ")}`);
       console.log(report.at(-1));

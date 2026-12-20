@@ -273,8 +273,12 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 - A reported `Ok` record on a lane that inverts its mirror record turns
   `OffPath` when the modelled mirror inside the window leaves the reference
   by more than 32 d (`reason` gives how far); an uncompensated lane never
-  promised the path, and its shortfall shows in the record's mirror samples,
-  and `Late` or `Short` when a strobe rises more than 250 µs after its
+  promised the path, and its shortfall shows in the record's mirror samples;
+  a window that overlaps a time its lane was off its plan (from a resync to
+  the restart's first command) is `OffPath` on any lane. A resync withdraws
+  the lane's tour triggers that can still be withdrawn. A recalibration's
+  brake rests long enough to outlast the next replan's splice. A reported
+  `Ok` record turns `Late` or `Short` when a strobe rises more than 250 µs after its
   trigger or stays open 250 µs less than the pulse (`reason` gives both).
   Probe `offPath` and `strobeLate` count them.
 - A raster visit with `codePeriodUs` and no `sweepToleranceD` opens within

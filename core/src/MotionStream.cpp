@@ -411,6 +411,9 @@ struct Stream::Planner {
     Response next;
     bool resync = true;
     int64_t resyncSinceNs = 0;
+    // Controller times the lane was off its plan: from a resync until the
+    // restart's first command.
+    std::deque<std::pair<uint64_t, uint64_t>> offPlan;
     // The pose the controller holds, from its ACK or STATE.
     std::optional<Point16> rest;
     uint32_t playing = 0, tail = 0, free = L::LANE_SEGMENTS;
@@ -1343,8 +1346,14 @@ struct Stream::Planner {
 
   void markResync(int e, const std::string &why) {
     LaneCtl &l = lanes[e];
-    if (!l.resync)
+    if (!l.resync) {
       VERBOSE("Motion lane %d resync: %s", e, why.c_str());
+      if (s.clock_.valid()) {
+        const uint64_t n = uint64_t(std::max(0.0, now()));
+        l.offPlan.push_back({n, UINT64_MAX});
+        withdrawVisits(camerasOf(uint8_t(1 << e)), n);
+      }
+    }
     l.resync = true;
     l.resyncSinceNs = hostNow();
     l.outbox.clear();
@@ -1594,6 +1603,10 @@ struct Stream::Planner {
       if (!l.resync || !active(e))
         continue;
       const uint64_t t0 = uint64_t(std::ceil(n)) + leadUs;
+      if (!l.offPlan.empty() && l.offPlan.back().second == UINT64_MAX)
+        l.offPlan.back().second = t0;
+      while (!l.offPlan.empty() && l.offPlan.front().second + RING_KEEP_US < t0)
+        l.offPlan.pop_front();
       l.lane = std::make_unique<Lane>(config(e));
       l.response.reset();
       l.lane->reset(*l.rest, t0, l.tail);
@@ -1868,11 +1881,14 @@ struct Stream::Planner {
     touring = true;
   }
 
-  void recalibrate(int e, uint64_t at) {
+  // The old lane brakes at `at` and rests at least `bridgeUs` on: the queue
+  // outlasts the next replan's splice.
+  void recalibrate(int e, uint64_t at, uint64_t bridgeUs) {
     LaneCtl &l = lanes[e];
     l.lane->hold(at);
     const uint64_t lead = mirrorLead(e);
-    l.lane->extend(l.lane->landing(double(l.lane->earliest())) + REST_US);
+    l.lane->extend(std::max<double>(l.lane->landing(double(l.lane->earliest())) + REST_US,
+                            double(at + bridgeUs)));
     Replacement braked = l.lane->take();
     const Tail tail = l.lane->tail();
     uint64_t end = braked.t_start_us;
@@ -1968,6 +1984,32 @@ struct Stream::Planner {
   bool sent(const Trigger &t) const {
     return std::any_of(triggerQueue.begin(), triggerQueue.end(),
                        [&](const Trigger &q) { return q.key == t.key; });
+  }
+
+  bool offPlanAt(int e, const EyeExposure &eye, const Trigger &t) const {
+    const double close = double(eye.fallUs ? eye.fallUs : t.openUs + t.pulseUs);
+    const double open = double(eye.riseUs ? eye.riseUs : t.openUs);
+    for (const auto &[from, until] : lanes[e].offPlan)
+      if (open < double(until) + t.commandLeadUs && close > double(from))
+        return true;
+    return false;
+  }
+
+  // A lane off its plan takes no tour exposure it can still withdraw.
+  void withdrawVisits(uint8_t cameras, uint64_t n) {
+    const uint64_t frozen = n + leadUs + TRIGGER_FREEZE_US;
+    const auto sent = [&](const Trigger &t) {
+      return std::any_of(triggerQueue.begin(), triggerQueue.end(),
+                         [&](const Trigger &q) { return q.key == t.key; });
+    };
+    for (std::vector<Trigger> *list : {&triggerPlan, &skips})
+      list->erase(std::remove_if(list->begin(), list->end(),
+                                 [&](const Trigger &t) {
+                                   return t.origin == ExposureRecord::Origin::Visit &&
+                                          (t.cameras & cameras) &&
+                                          t.openUs >= (sent(t) ? frozen : n);
+                                 }),
+                  list->end());
   }
 
   std::optional<size_t> dropVisitTriggers(uint64_t at, bool keepNext = false) {
@@ -2095,7 +2137,7 @@ struct Stream::Planner {
     bool recalibrated[2] = {false, false};
     for (int e = 0; e < 2; e++)
       if (affected[e] && lanes[e].recalibrate) {
-        recalibrate(e, at[e]);
+        recalibrate(e, at[e], lead + leadUs + lanes[e].lane->config().fit.max_us);
         rebuildTour();
         at[e] = lanes[e].lane->tail().t_us;
         recalibrated[e] = true;
@@ -2957,6 +2999,12 @@ struct Stream::Planner {
       rec.offPath = true;
       rec.reason = "mirror " + std::to_string(int(std::lround(offPathD))) + " d off its path";
     }
+    if (rec.status == Status::Ok && reported && !rec.offPath)
+      for (int e = 0; e < 2; e++)
+        if ((eyes & (1 << e)) && offPlanAt(e, rec.eyes[e], t)) {
+          rec.offPath = true;
+          rec.reason = "lane off its plan inside the window";
+        }
     count(t.skipped ? &Metrics::skipped : &Metrics::exposures);
     if (rec.offPath)
       count(&Metrics::offPath);
