@@ -33,8 +33,8 @@ const limits = computed(() => {
   const ticks = Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => +(from + i * step).toFixed(6));
   return { from, to, ticks };
 });
-/** Hollow series first: filled markers on top stay visible where both coincide. */
-const layers = computed(() => [...props.series].sort((a, b) => Number(!!b.hollow) - Number(!!a.hollow)));
+/** Hollow series last: their open rings and dashed lines over the filled ones leave both visible where they coincide. */
+const layers = computed(() => [...props.series].sort((a, b) => Number(!!a.hollow) - Number(!!b.hollow)));
 const x = (v: number) => 100 * v / props.end;
 const y = (v: number) => Math.max(-2, Math.min(102, 96 - 92 * (v - limits.value!.from) / (limits.value!.to - limits.value!.from)));
 const path = (points: Point[]) => points.map(p => x(p.x) + "," + y(p.y)).join(" ");
@@ -72,6 +72,7 @@ text { fill: var(--text-muted); font: var(--fs-xs) var(--font-mono); }
 line { stroke: var(--border-strong); }
 polyline { stroke: currentColor; stroke-width: 1.5; fill: none; }
 circle { fill: currentColor; stroke: var(--bg-panel-alt); stroke-width: .65; }
-.hollow circle { fill: var(--bg-panel-alt); stroke: currentColor; stroke-width: 1.25; r: 2.25; }
+.hollow circle { fill: none; stroke: currentColor; stroke-width: 1.25; r: 3.25; }
+.hollow polyline { stroke-dasharray: 5 4; }
 span { position: absolute; inset: 0; }
 </style>

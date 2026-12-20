@@ -45,12 +45,20 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
     return { block, state, title: title + (issue ? " · Fit: " + issue : ""), reason: cell?.reason ?? null, flashesOnly: !!cell?.ringUnresolved, issue,
       mat: state === "pending" ? null : stepFrame(props.session, "cell" + block + eye) };
   }) }))));
+/** Square cells as large as both the width and the height allow: the row labels and the rate header keep their room. */
+const squareStyle = computed(() => {
+  const columns = frequencies.value.length, count = rows.value.length, gap = 4;
+  const side = `min((100cqw - ${AXIS_LABEL_CH}ch - ${columns * gap}px) / ${columns}, (100cqh - 1.4em - ${count * gap}px) / ${count})`;
+  return { gridTemplateColumns: `${AXIS_LABEL_CH}ch repeat(${columns}, ${side})`, gridTemplateRows: `1.4em repeat(${count}, ${side})` };
+});
+/** Room for a row's label and its fit issue ("RX ⚠ 110%"). */
+const AXIS_LABEL_CH = 10;
 </script>
 
 <template>
   <section class="scan" aria-label="Scan blocks">
-    <div class="grid" :class="{ square }" :style="{ gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))`,
-      gridTemplateRows: square ? undefined : `auto repeat(${rows.length}, minmax(0, 1fr))` }">
+    <div class="grid" :class="{ square }" :style="square ? squareStyle : { gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))`,
+      gridTemplateRows: `auto repeat(${rows.length}, minmax(0, 1fr))` }">
       <span />
       <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
       <template v-for="row in rows" :key="row.eye + row.axis">
@@ -74,15 +82,14 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 </template>
 
 <style scoped>
-.scan { height: 100%; min-height: 0; }
+.scan { height: 100%; min-height: 0; container-type: size; }
 .grid { display: grid; gap: 4px; align-items: stretch; height: 100%; min-height: 0; }
 .hz { text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .axis { display: inline-flex; align-items: center; gap: 3px; padding-right: 4px; align-self: center; }
 .issue { display: inline-flex; align-items: center; gap: 2px; color: var(--warn); font-size: var(--fs-xs); }
 .issue.hidden { visibility: hidden; }
 .measure { inline-size: 4ch; font-variant-numeric: tabular-nums; }
-.grid.square { height: auto; align-content: start; }
-.grid.square .cell { aspect-ratio: 1; }
+.grid.square { height: auto; align-content: start; justify-content: center; }
 .cell { position: relative; padding: 0; min-height: 0; min-width: 0; border: 0; border-radius: 3px; background: var(--bg-canvas);
   box-shadow: inset 0 0 0 1.5px var(--border); cursor: default; overflow: hidden; }
 .cell.running { box-shadow: inset 0 0 0 1.5px var(--accent-bright); animation: pulse 1s ease-in-out infinite alternate; }

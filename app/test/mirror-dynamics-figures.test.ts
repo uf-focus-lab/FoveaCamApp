@@ -75,12 +75,12 @@ describe("KeepReplace", () => {
 });
 
 describe("ResponsePlot", () => {
-  it("draws hollow series first so filled markers stay on top", async () => {
+  it("draws hollow series last, open and dashed, so a coinciding filled series still shows", async () => {
     const dots = [{ x: 10, y: 1 }];
     const html = await render(ResponsePlot, { title: "t", end: 176, series: [
       { name: "L X", color: "var(--role-l)", dots, line: [] },
       { name: "R X", color: "var(--role-r)", dots, line: [], hollow: true }] });
-    expect(html.indexOf("R X")).toBeLessThan(html.indexOf("L X"));
+    expect(html.indexOf("L X")).toBeLessThan(html.indexOf("R X"));
     expect(html).toContain(">50<");
   });
 });

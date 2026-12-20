@@ -120,7 +120,7 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
         <tr v-for="s in series" :key="s.name" :class="s.attention">
           <th :style="{ color: s.color }">{{ s.name }}</th>
           <td v-for="[key, digits] in ([['resonanceHz', 0], ['q', 1], ['delayUs', 0]] as const)" :key="key"
-            :class="{ edge: s.bounds[key], failed: s.failed, decide: key === 'resonanceHz' && s.attention === 'decide' }"
+            :class="{ edge: s.bounds[key] && !unmeasured(s, key), unmeasured: unmeasured(s, key), failed: s.failed, decide: key === 'resonanceHz' && s.attention === 'decide' }"
             :title="cellTitle(s, key, digits)">{{ s.fit && !unmeasured(s, key) ? bound(s.fit[key], digits) : '—' }}<span
             class="edge-mark" :class="{ hidden: !s.bounds[key] || unmeasured(s, key) }">⇥</span></td>
           <td><span v-if="s.choice" class="answer" :title="ANSWER[s.choice].title">{{ ANSWER[s.choice].mark }}</span><StateGlyph v-else
@@ -148,6 +148,8 @@ td.edge { color: var(--warn); }
 td.decide { color: var(--decide); }
 td.failed { color: var(--danger-text); text-decoration: line-through; }
 .edge-mark { font-size: var(--fs-xs); margin-left: 1px; }
+/* An unmeasured value is no warning: it reads as absent. */
+tr td.unmeasured { color: var(--text-muted); }
 .answer { display: inline-block; inline-size: 12px; text-align: center; color: var(--text-muted); }
 .hidden { visibility: hidden; }
 </style>

@@ -33,7 +33,7 @@ function confirm() {
 <style scoped>
 .keep-replace-root { display: inline-flex; }
 .keep-replace { --ui-control-height: 20px; font-size: 11px; }
-.keep-replace button { inline-size: 10ch; padding-inline: 0; justify-content: center; }
+.keep-replace button { inline-size: calc(9ch + 12px); padding-inline: 6px; box-sizing: border-box; justify-content: center; }
 .keep-replace.open { border-color: var(--decide); }
 .keep-replace button.is-selected { font-weight: 600; }
 </style>

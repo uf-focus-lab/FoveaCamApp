@@ -22,12 +22,13 @@ const strips = computed(() => props.eyes.map(eye => {
   const reach = view ? Math.max(5, Math.min(10, view.box.height / 4)) : 6;
   const tick = (p: Pt, side: number) =>
     `M${p.x + side * across.x * 3} ${p.y + side * across.y * 3}l${side * across.x * reach} ${side * across.y * reach}`;
-  // A held probe end: a bracket opening toward the sweep, cut where the dot row runs.
+  // A held probe end: a bracket opening toward the sweep, in its own band past the ticks' ends, so a dot's tick
+  // beside a probe end never runs into it.
   const bracket = (p: Pt, end: number) => {
-    const inward = end === 0 ? 1 : -1, serif = 3;
+    const inward = end === 0 ? 1 : -1, serif = 3, start = 3 + reach + 3;
     const arm = (side: number) => {
-      const from = { x: p.x + side * across.x * 4, y: p.y + side * across.y * 4 };
-      const to = { x: p.x + side * across.x * (3 + reach), y: p.y + side * across.y * (3 + reach) };
+      const from = { x: p.x + side * across.x * start, y: p.y + side * across.y * start };
+      const to = { x: p.x + side * across.x * (start + reach * 0.7), y: p.y + side * across.y * (start + reach * 0.7) };
       return `M${from.x} ${from.y}L${to.x} ${to.y}l${inward * along.x * serif} ${inward * along.y * serif}`;
     };
     return arm(1) + arm(-1);
