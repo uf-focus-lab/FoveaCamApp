@@ -236,13 +236,14 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       s.telemetry({ step, busy, steps, message: "" });
     };
 
-    async function nextIntent(task: Run): Promise<Intent> {
-      const { signal } = task.abort;
+    /** The operator's next intent; `signal` (the run's, or a controller cut) ends the wait. */
+    async function nextIntent(task: Run, signal: AbortSignal): Promise<Intent> {
       while (!task.intents.length) {
         signal.throwIfAborted();
         await new Promise<void>((resolve, reject) => {
-          task.wake = resolve;
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          const abort = () => reject(signal.reason);
+          task.wake = () => { signal.removeEventListener("abort", abort); resolve(); };
+          signal.addEventListener("abort", abort, { once: true });
         });
         task.wake = null;
       }
@@ -265,7 +266,9 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
           Record<View, FrameEvidence>;
         work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
-        const procedure = new Procedure(opened, settings, eyes, images, work, signal, s, () => choices);
+        // A controller cut ends the step in hand, or the wait for the operator, at once.
+        const live = AbortSignal.any([signal, opened.cut]);
+        const procedure = new Procedure(opened, settings, eyes, images, work, live, s, () => choices);
         let lastCommand = 0;
         opened.watchCommand(peakV => {
           if (performance.now() - lastCommand < COMMAND_PUBLISH_MS) return;
@@ -282,7 +285,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         mark("aim", "passed");
         busy = true;
         s.telemetry({ busy });
-        const timing = await opened.arm(signal);
+        const timing = await opened.arm(live);
         procedure.prepare(pose, timing);
         let current: StepId = "pattern";
         let only: { eye: LiveEye; block: number } | undefined;
@@ -292,7 +295,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           try {
             passed = await procedure.run(current, only);
           } catch (error) {
-            if (signal.aborted) throw error;
+            if (live.aborted) throw live.reason ?? error;
             s.telemetry({ message: explain(error) });
           }
           result = procedure.result;
@@ -303,16 +306,20 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           }
           mark(current, passed ? "passed" : "failed");
           s.telemetry({ busy });
-          const intent = await nextIntent(task);
+          const intent = await nextIntent(task, live);
           only = intent.kind === "rerun" ? { eye: intent.eye, block: intent.block } : undefined;
           current = intent.kind === "advance" ? STEPS[STEPS.indexOf(current) + 1] : intent.kind === "rerun" ? "scan" : current;
           pose = procedure.pose;
         }
-      } catch (error) {
+      } catch (caught) {
+        // Whatever a cut interrupted, the cut is the cause.
+        const error = rig?.cut.aborted && !signal.aborted ? rig.cut.reason : caught;
         if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = explain(error);
         const cut = (error as { cut?: ControllerDisarm }).cut;
-        if (cut) s.telemetry({ cut });
-        if (!signal.aborted && step && steps[step] === "active") mark(step, "failed");
+        // The views the cut froze would read the dark mirror as a dim spot: drop them.
+        if (cut) s.telemetry({ cut, ...(step === "aim" ? { aim: null } : {}) });
+        // Aim reads passed while it still steers: a cut fails it like any step in hand. A measured pass stands.
+        if (!signal.aborted && step && (steps[step] === "active" || (step === "aim" && steps[step] === "passed"))) mark(step, "failed");
       } finally {
         busy = false;
         work?.close();
@@ -618,6 +625,8 @@ class Procedure {
     const live = async <T>(work: Promise<T>): Promise<T> => {
       let pending = true;
       const settled = work.finally(() => { pending = false; });
+      // A sample that throws first leaves the work running: its rejection is never unhandled.
+      settled.catch(() => {});
       while (pending) {
         for (const eye of eyes) {
           const view = await sample(eye);
@@ -722,7 +731,7 @@ class Procedure {
     let advancing = false;
     let failing = 0;
     for (;;) {
-      task.abort.signal.throwIfAborted();
+      signal.throwIfAborted();
       if (performance.now() > deadline) throw new Error("Aim timed out. Prepare the rig again.");
       let tuning = false;
       for (const eye of eyes) {

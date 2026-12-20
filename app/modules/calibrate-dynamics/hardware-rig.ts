@@ -21,7 +21,7 @@ import type { RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
-import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
+import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, mirrorCut, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
 import type { DynamicsRaster } from "./types";
 
@@ -35,14 +35,6 @@ export const AUTO_ALIGN_NEEDS = "Auto-align needs the wide camera's intrinsic ca
 
 function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
 
-const CUT_CAUSE: Partial<Record<ControllerDisarm, string>> = {
-  lease: "host stalled", watchdog: "its watchdog fired", crash: "it restarted", fault: "a driver fault",
-};
-/** The controller cut the mirror drivers on its own; they stay off until the operator re-arms them. */
-export function mirrorCut(reason: ControllerDisarm) {
-  const cause = CUT_CAUSE[reason];
-  return Object.assign(new Error(cause ? "Controller cut the mirrors: " + cause : "Mirror output is off"), { cut: reason });
-}
 
 function sideOf(eye: NonNullable<ExposureRecord["left"]>, dPerVolt: number): ExposureSide {
   return {
@@ -192,6 +184,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         try { await steer(lease, pose, AbortSignal.any([holdSignal, cutAbort.signal])); }
         catch (error) { throw cut ? mirrorCut(cut) : error; }
       },
+      cut: cutAbort.signal,
       preview: eye => readers[eye].preview(),
       resetPreview() { for (const eye of LIVE_EYES) readers[eye].resetPreview(); },
       async arm(armSignal) {

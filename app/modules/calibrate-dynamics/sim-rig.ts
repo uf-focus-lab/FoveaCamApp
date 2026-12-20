@@ -5,9 +5,10 @@ import type { RigIdentity } from "./contract";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, filterStep, NOMINAL_MIRROR, response, type Complex, type PlantAxis } from "./plant";
 import type { PathSample, Pt, StepId } from "./procedure";
 import { checkEnvelope, checkPoseWithin } from "./aim";
-import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, type EyeTiming, type ExposureSide, type Rig } from "./rig";
+import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, mirrorCut, type EyeTiming, type ExposureSide, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, MAX_GAIN_DB, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
+import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 
 /** A step the simulated rig fails, each the way a real rig most often does:
  *  a reflection puts a second flashing spot in each fovea, the LED flashes
@@ -271,8 +272,11 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
 
   /** Every pose held, for tests. */
   const holds: VoltagePair[] = [];
-  const rig: Rig & { holds: VoltagePair[] } = {
+  const cut = new AbortController();
+  const rig: Rig & { holds: VoltagePair[]; cutNow(reason: ControllerDisarm): void } = {
     holds,
+    cut: cut.signal,
+    cutNow(reason) { cut.abort(mirrorCut(reason)); },
     identity,
     stored: { L: options.stored?.L ?? null, R: options.stored?.R ?? null },
     dPerVolt: D_PER_VOLT,
@@ -317,6 +321,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     },
     async hold(to, signal) {
       signal.throwIfAborted();
+      cut.signal.throwIfAborted();
       assertPoseWithin(to, rig.envelopeV);
       holds.push(to);
       pose = to;

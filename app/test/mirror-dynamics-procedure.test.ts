@@ -463,6 +463,41 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
     }
   }, 60_000);
 
+  it("ends the run the moment the controller cuts the mirrors: while Aim steers and while the operator decides", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const aim = harness();
+      try {
+        await aim.until("aim", "passed");
+        (aim.rigs[0] as unknown as { cutNow(r: string): void }).cutNow("watchdog");
+        await aim.until("aim", "failed");
+        await vi.waitFor(() => expect(aim.state.phase).toBe("idle"), { timeout: 5_000 });
+        expect(aim.state).toMatchObject({ cut: "watchdog", busy: false, aim: null });
+        expect(aim.state.message).toMatch(/watchdog/);
+      } finally {
+        await aim.dispose();
+      }
+      const waiting = harness();
+      try {
+        await waiting.until("aim", "passed");
+        waiting.command("advance");
+        await waiting.until("pattern", "passed");
+        (waiting.rigs[0] as unknown as { cutNow(r: string): void }).cutNow("lease");
+        await vi.waitFor(() => expect(waiting.state.phase).toBe("idle"), { timeout: 5_000 });
+        expect(waiting.state).toMatchObject({ cut: "lease", busy: false });
+        expect(waiting.state.message).toMatch(/host stalled/);
+      } finally {
+        await waiting.dispose();
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  }, 60_000);
+
   it("fails Fit without a gain source, then fails Verify when the planner ignores the record", async () => {
     const fit = harness({ simFault: "fit" });
     try {

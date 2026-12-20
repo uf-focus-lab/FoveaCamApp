@@ -5,6 +5,7 @@ import type { RigIdentity } from "./contract";
 import type { PathSample, Pt } from "./procedure";
 import type { LiveEye, Segment, VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
+import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import { magnitude, response, type PlantAxis } from "./plant";
 
 /** What one triggered frame shows, independent of the visit it belongs to. */
@@ -36,6 +37,15 @@ export type EyeTiming = { readoutUs: number; minPulseUs: number; maxPulseUs: num
  *  flash and the measured contrast; `message` only for a camera fault. */
 export type WideFind = { spot: (Pt & { peak: number }) | null; rejection: "none" | "multiple" | "busy" | null;
   candidates: Pt[]; detail: string; raster: DynamicsRaster | null; message: string };
+
+const CUT_CAUSE: Partial<Record<ControllerDisarm, string>> = {
+  lease: "host stalled", watchdog: "its watchdog fired", crash: "it restarted", fault: "a driver fault",
+};
+/** The controller cut the mirror drivers on its own; they stay off until the operator re-arms them. */
+export function mirrorCut(reason: ControllerDisarm) {
+  const cause = CUT_CAUSE[reason];
+  return Object.assign(new Error(cause ? "Controller cut the mirrors: " + cause : "Mirror output is off"), { cut: reason });
+}
 
 /** The hardware the procedure measures: the leased cameras, the motion
  *  lease in identity volts, and the controller's records. */
@@ -70,6 +80,8 @@ export interface Rig {
   refineAim(eye: LiveEye, held: Pt, spot: Pt): Pt;
   /** Holds the mirrors at `pose` once the planner has them there. */
   hold(pose: VoltagePair, signal: AbortSignal): Promise<void>;
+  /** Aborts, with a `mirrorCut` error, when the controller cuts the mirror drivers. */
+  readonly cut: AbortSignal;
   /** The newest free-running fovea frame since the last call, or nothing. */
   preview(eye: LiveEye): DynamicsRaster | undefined;
   resetPreview(): void;
