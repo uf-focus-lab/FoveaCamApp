@@ -127,20 +127,24 @@ try {
     report.push(`late triggers reply: ${records.length} exposures, all Ok`);
   }
 
-  // ---- a controller stalled past the motion deadline: what it fires late
-  // it reports Late, the rest stays Ok ----
+  // ---- a controller stalled past the motion deadline: what it fires past
+  // its tolerance it reports Late, what it fires late within it closes on
+  // time and is Short, the rest stays Ok ----
   {
     const from = exposures.length;
     const fired = (await fake.query()).log.lateFires.length;
     await fake.stall(80);
     await sleep(600);
-    const late = (await fake.query()).log.lateFires.slice(fired).filter((f) => f.firedAt - f.open > 2000).map((f) => f.id);
+    const fires = (await fake.query()).log.lateFires.slice(fired);
+    const late = fires.filter((f) => f.firedAt - f.open > 2000).map((f) => f.id);
+    const shortened = new Set(fires.filter((f) => f.firedAt - f.open <= 2000).map((f) => f.id));
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
     const lateRecords = records.filter((r) => r.status === "Late").map((r) => r.id).sort((a, b) => a - b);
     assert(late.length >= 5, `${late.length} triggers fired late in the stall`);
     assert.deepEqual(lateRecords, late, "Late records are exactly the triggers the stall fired late");
-    assert(records.filter((r) => r.status !== "Late").every((r) => r.status === "Ok"), json(records.map((r) => r.status)));
-    report.push(`stalled controller: ${late.length} triggers fired late, reported Late; ${records.length - late.length} Ok`);
+    const rest = records.filter((r) => r.status !== "Late" && !(r.status === "Short" && shortened.has(r.id)));
+    assert(rest.every((r) => r.status === "Ok"), json(records.map((r) => [r.id, r.status])) + ` shortened ${json([...shortened])}`);
+    report.push(`stalled controller: ${late.length} triggers fired late, reported Late; ${records.length - rest.length - late.length} fired late within tolerance, Short; ${rest.length} Ok`);
   }
 
   // ---- a lost STATE reply is ignored ----
