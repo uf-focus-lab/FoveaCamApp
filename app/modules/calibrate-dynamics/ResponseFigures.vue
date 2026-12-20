@@ -7,7 +7,7 @@ import type { ScanCell } from "./procedure";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, response, unwrappedLag, type PlantAxis } from "./plant";
 import ResponsePlot from "./ResponsePlot.vue";
 import ResonanceStrip, { type ResonanceRow } from "./ResonanceStrip.vue";
-import { Q_SEARCH, RESONANCE_SEARCH_HZ } from "./records";
+import { Q_SEARCH, RESONANCE_SEARCH_HZ, type AxisChoices } from "./records";
 import { AXIS_COLOR } from "./step-frame";
 import { LIVE_AXES, type ChannelFit, type LiveEye, type ToneFit } from "./study";
 
@@ -19,6 +19,8 @@ const props = defineProps<{
   fit?: boolean;
   /** Scan cells: a rejected cell's tones are not drawn. */
   cells?: readonly ScanCell[];
+  /** The operator's Keep or Replace per conflicting axis. */
+  choices?: AxisChoices;
 }>();
 const rejected = (t: ToneFit) => !!props.cells?.some(c => c.state === "rejected" && c.eye === t.eye && c.axis === t.axis &&
   c.frequencyHz === t.frequencyHz);
@@ -51,10 +53,10 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   const verdict = fit ? records?.axes?.[axis].verdict ?? "none" : null;
   const provisional = !!fit && (fit.provisional || !!records?.provisional);
   const failed = props.result?.status === "rejected";
+  const choice = verdict === "conflicts" ? props.choices?.[eye]?.[axis] ?? null : null;
   return {
-    name, color, fit, verdict, provisional, failed, bounds: fit ? boundsOf(fit) : {},
-    // A failed Fit, a conflict, or a wide fit with nothing stored to check needs attention.
-    attention: failed && fit ? "fault" as const : verdict === "conflicts" ? "fault" as const
+    name, color, fit, verdict, provisional, failed, choice, bounds: fit ? boundsOf(fit) : {},
+    attention: failed && fit ? "fault" as const : verdict === "conflicts" && !choice ? "decide" as const
       : verdict === "none" && provisional ? "warning" as const : null,
     stored: stored === undefined ? null : typeof stored === "number" ? stored : stored.value,
     gain: { name, color,
@@ -70,7 +72,7 @@ const series = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => {
   };
 })));
 const resonances = computed<ResonanceRow[]>(() => series.value.map(s => ({ name: s.name, color: s.color, stored: s.stored,
-  verdict: s.verdict, provisional: s.provisional, fit: s.fit && !s.failed ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
+  verdict: s.verdict, provisional: s.provisional, choice: s.choice, fit: s.fit && !s.failed ? { lo: s.fit.resonanceHz.min ?? s.fit.resonanceHz.value, value: s.fit.resonanceHz.value,
     hi: s.fit.resonanceHz.max ?? s.fit.resonanceHz.value } : null })));
 const bound = (b: { value: number; min?: number; max?: number }, digits = 0) => b.value.toFixed(digits);
 /** A fitted value on the edge of its search range or bound: a limit of the search, not a measurement. */
@@ -89,10 +91,12 @@ function boundsOf(fit: ChannelFit): Bounds {
 const unmeasured = (s: { bounds: Bounds }, key: keyof Bounds) => key === "delayUs" && !!s.bounds.delayUs;
 const cellTitle = (s: { fit?: ChannelFit; failed: boolean; bounds: Bounds }, key: keyof Bounds, digits: number) =>
   s.fit && [interval(s.fit[key], digits), s.bounds[key], s.failed ? "Fit failed: not a measurement" : ""].filter(Boolean).join(" · ");
-const attentionTitle = (state: "fault" | "warning" | null) => [props.result?.status === "rejected"
+const ANSWER = { keep: { mark: "◇", title: "Conflict answered: the stored axis is kept" },
+  replace: { mark: "→", title: "Conflict answered: the stored axis is replaced by the fit" } } as const;
+const attentionTitle = (state: "fault" | "warning" | "decide" | null) => [props.result?.status === "rejected"
   ? "Fit failed: these values are not a measurement"
-  : state === "fault"
-  ? "Conflicts with the stored record: the stored f₀ lies outside the measured interval"
+  : state === "decide"
+  ? "Conflicts with the stored record: the stored f₀ lies outside the measured interval · choose Keep or Replace"
   : "Provisional: an interval reaches the search edge, spans more than a fifth of its value, or rings and flashes disagree",
   ...(props.result?.issues ?? [])].join("\n");
 const interval = (b: { value: number; min?: number; max?: number }, digits = 0) =>
@@ -100,14 +104,14 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 </script>
 
 <template>
-  <section class="analysis" aria-label="Measured mirror response">
+  <section class="analysis" :class="{ fit }" aria-label="Measured mirror response">
     <header><strong title="Gain relative to rest">|H|</strong></header>
-    <ResponsePlot title="Gain against drive frequency (Hz)" :end="end" x-unit="Hz" :series="series.map(s => s.gain)" />
+    <ResponsePlot class="gain" title="Gain against drive frequency (Hz)" :end="end" x-unit="Hz" :series="series.map(s => s.gain)" />
     <header><strong title="Phase lag (°)">∠</strong></header>
     <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" x-unit="Hz" y-unit="°" :y-steps="[15, 30, 45, 90, 180, 360]"
       :series="series.map(s => s.phase)" />
     <template v-if="fit">
-      <header><strong title="Resonance per axis · bar: fitted interval · thick tick: fitted f₀ · ◇ stored · dashed line: highest measured frequency · › interval runs past the scale · hatched: no evidence">f₀</strong></header>
+      <header><strong title="Resonance per axis · bar: fitted interval · thick tick: fitted f₀ · ◇ stored · shaded: ±2% confirm band around stored · dashed line: highest measured frequency · › interval runs past the scale · hatched: no evidence">f₀</strong></header>
       <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
     </template>
     <table v-if="fit">
@@ -116,10 +120,11 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
         <tr v-for="s in series" :key="s.name" :class="s.attention">
           <th :style="{ color: s.color }">{{ s.name }}</th>
           <td v-for="[key, digits] in ([['resonanceHz', 0], ['q', 1], ['delayUs', 0]] as const)" :key="key"
-            :class="{ edge: s.bounds[key], failed: s.failed }" :title="cellTitle(s, key, digits)">{{ s.fit && !unmeasured(s, key) ? bound(s.fit[key], digits) : '—' }}<sup
-            :class="{ hidden: !s.bounds[key] || unmeasured(s, key) }">⇥</sup></td>
-          <td><StateGlyph :class="{ hidden: !s.attention }"
-            :state="s.attention ?? 'warning'" :title="attentionTitle(s.attention)" :size="12" /></td>
+            :class="{ edge: s.bounds[key], failed: s.failed, decide: key === 'resonanceHz' && s.attention === 'decide' }"
+            :title="cellTitle(s, key, digits)">{{ s.fit && !unmeasured(s, key) ? bound(s.fit[key], digits) : '—' }}<span
+            class="edge-mark" :class="{ hidden: !s.bounds[key] || unmeasured(s, key) }">⇥</span></td>
+          <td><span v-if="s.choice" class="answer" :title="ANSWER[s.choice].title">{{ ANSWER[s.choice].mark }}</span><StateGlyph v-else
+            :class="{ hidden: !s.attention }" :state="s.attention ?? 'warning'" :title="attentionTitle(s.attention)" :size="12" /></td>
         </tr>
       </tbody>
     </table>
@@ -130,6 +135,8 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
 /* The plots give way first: the f₀ strip and the table always show every row. */
 .analysis { display: grid; gap: 6px; min-width: 0; height: 100%; min-height: 0;
   grid-template-rows: auto minmax(40px, 1fr) auto minmax(40px, 1fr) auto auto auto; }
+.analysis.fit { grid-template-rows: auto minmax(40px, 3fr) auto minmax(40px, 2fr) auto auto auto; }
+.analysis.fit > .gain { max-height: none; }
 header { display: flex; gap: 4px; align-items: center; }
 thead th { color: var(--text-muted); font-weight: normal; }
 table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
@@ -138,7 +145,9 @@ th:first-child { text-align: left; }
 .warning td { color: var(--warn); }
 .fault td { color: var(--danger-text); }
 td.edge { color: var(--warn); }
+td.decide { color: var(--decide); }
 td.failed { color: var(--danger-text); text-decoration: line-through; }
-sup { font-size: 9px; margin-left: 1px; }
+.edge-mark { font-size: var(--fs-xs); margin-left: 1px; }
+.answer { display: inline-block; inline-size: 12px; text-align: center; color: var(--text-muted); }
 .hidden { visibility: hidden; }
 </style>

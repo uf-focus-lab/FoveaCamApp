@@ -21,7 +21,7 @@ function niceStep(raw: number, preferred?: readonly number[]) {
   return [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw) ?? 10 * p;
 }
 const xTicks = computed(() => {
-  const step = niceStep(props.end / 3);
+  const step = niceStep(props.end / 5);
   return Array.from({ length: Math.floor(props.end / step + 1e-9) + 1 }, (_, i) => i * step);
 });
 const limits = computed(() => {
@@ -33,6 +33,8 @@ const limits = computed(() => {
   const ticks = Array.from({ length: Math.round((to - from) / step) + 1 }, (_, i) => +(from + i * step).toFixed(6));
   return { from, to, ticks };
 });
+/** Hollow series first: filled markers on top stay visible where both coincide. */
+const layers = computed(() => [...props.series].sort((a, b) => Number(!!b.hollow) - Number(!!a.hollow)));
 const x = (v: number) => 100 * v / props.end;
 const y = (v: number) => Math.max(-2, Math.min(102, 96 - 92 * (v - limits.value!.from) / (limits.value!.to - limits.value!.from)));
 const path = (points: Point[]) => points.map(p => x(p.x) + "," + y(p.y)).join(" ");
@@ -50,7 +52,7 @@ const label = (v: number, last: boolean, unit?: string) => String(+v.toFixed(2))
         <line :x1="x(v) + '%'" :x2="x(v) + '%'" y2="100%" />
         <text :x="x(v) + '%'" y="100%" dy="14" text-anchor="middle">{{ label(v, i === xTicks.length - 1, xUnit) }}</text>
       </g>
-      <g v-for="s in series" :key="s.name" :style="{ color: s.color }" :class="{ hollow: s.hollow }">
+      <g v-for="s in layers" :key="s.name" :style="{ color: s.color }" :class="{ hollow: s.hollow }">
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%">
           <polyline v-if="s.line.length" :points="path(s.line)" vector-effect="non-scaling-stroke" />
         </svg>
@@ -66,7 +68,7 @@ const label = (v: number, last: boolean, unit?: string) => String(+v.toFixed(2))
 <style scoped>
 .graph { position: relative; margin: 7px 22px 16px 39px; min-height: 40px; max-height: 210px; }
 svg { position: absolute; inset: 0; display: block; overflow: visible; }
-text { fill: var(--text-muted); font: 10px var(--font-mono); }
+text { fill: var(--text-muted); font: var(--fs-xs) var(--font-mono); }
 line { stroke: var(--border-strong); }
 polyline { stroke: currentColor; stroke-width: 1.5; fill: none; }
 circle { fill: currentColor; stroke: var(--bg-panel-alt); stroke-width: .65; }

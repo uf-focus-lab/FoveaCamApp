@@ -59,8 +59,13 @@ const VERDICT: Record<AxisVerdict, { state: Status; title: string }> = {
   unconfirmed: { state: "idle", title: "Cannot confirm: the stored f₀ lies inside the measured interval, which is wider than ±2% · stored kept" },
   consistent: { state: "ok", title: "Consistent: the stored f₀ lies inside a measured interval within ±2% · kept" },
   refines: { state: "ok", title: "Refines: a narrower interval that holds the stored f₀ · written" },
-  conflicts: { state: "fault", title: "Conflicts: the stored f₀ lies outside the measured interval" },
+  conflicts: { state: "decide", title: "Conflicts: the stored f₀ lies outside the measured interval · choose Keep or Replace" },
   failed: { state: "fault", title: "Ladder failed · stored kept" },
+};
+
+const ANSWER: Record<AxisChoice, { mark: string; title: string }> = {
+  keep: { mark: "◇", title: "Kept as stored" },
+  replace: { mark: "→", title: "Replaced by the fit" },
 };
 
 const fields = [
@@ -114,7 +119,7 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
     const open = comparison?.verdict === "conflicts" && !choice && !!flies;
     const shown = open ? flies : savedAs;
     const failed = comparison?.verdict === "failed" ? comparison.failed ?? "no fit" : null;
-    let fate: { state: Status | null; mark: string; title: string; conflict: boolean; loose: string | null };
+    let fate: { state: Status | null; mark: string; title: string; conflict: boolean; loose: string | null; hatch?: boolean };
     if (savedHere.value) {
       fate = unchanged ? { state: null, mark: "=", title: "Unchanged on the controller", conflict: false, loose: null }
         : { state: "ok", mark: "", title: "Written to the controller", conflict: false, loose: null };
@@ -125,14 +130,17 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
       // A conflict whose own interval is wide contradicts the stored f₀ without replacing it by a precise one.
       const loose = comparison.verdict === "conflicts" && comparison.halfWidthPct > 100 * CONFIRM_HALF_WIDTH
         ? `±${comparison.halfWidthPct.toFixed(0)}%` : null;
-      const chosen = choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : "";
-      // Verify flew the record on the rig: that settles the axis whatever the fit alone could say.
+      const conflict = comparison.verdict === "conflicts";
+      const answer = conflict && choice ? ANSWER[choice] : null;
+      const chosen = answer ? " · " + answer.title : "";
+      // Verify flew the record on the rig: that settles the axis whatever the fit alone could say, once any conflict is answered.
       fate = failed ? { state: "fault", mark: "", title: `${eye} ${axis.toUpperCase()} ladder failed: ${failed} · the stored axis is kept and flown`,
         conflict: false, loose: null }
-        : props.verified ? { state: "ok", mark: "", title: "Verified on the rig · fit: " + v.title + " · " + detail + chosen,
-        conflict: comparison.verdict === "conflicts", loose }
-        : { state: neutral ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : comparison.verdict === "unconfirmed" ? "?" : "",
-          title: v.title + " · " + detail + chosen, conflict: comparison.verdict === "conflicts", loose };
+        : conflict && !choice ? { state: "decide", mark: "", title: v.title + " · " + detail + (props.verified ? " · Verify passed" : ""), conflict, loose }
+        : props.verified ? { state: "ok", mark: "", title: "Verified on the rig · fit: " + v.title + " · " + detail + chosen, conflict, loose }
+        : answer ? { state: null, mark: answer.mark, title: v.title + " · " + detail + chosen, conflict, loose }
+        : { state: neutral ? null : v.state, mark: comparison.verdict === "unconfirmed" ? "?" : "", hatch: comparison.verdict === "no-evidence",
+          title: v.title + " · " + detail, conflict, loose };
     } else fate = { state: null, mark: "", title: "", conflict: false, loose: null };
     const gap = (f: Field) => comparison?.gaps[f.key as Param] ?? null;
     const writes = !!comparison && !savedHere.value && writesAxis(comparison, choice ?? undefined);
@@ -166,6 +174,10 @@ const unconfirmedTitle = computed(() => {
 const savedTime = computed(() => props.saved ? new Date(props.saved.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
 const savedTitle = computed(() => props.saved ? (props.saved.provisional ? "Saved provisional, without Verify, " : "Saved ")
   + new Date(props.saved.at).toLocaleTimeString() + (props.saved.readBack ? " · read back from the controller" : "") : "");
+/** What keeps Save shut, shown in the button: open choices, then Verify. */
+const blocker = computed(() => props.sim || !hasRecords.value ? null
+  : !resolved.value ? { icon: "reverse", count: unresolved.value.length, decide: true }
+  : !props.verified ? { icon: "lock", count: null, decide: false } : null);
 const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED()
   : canSave.value ? (props.regressions.length ? "Verify spread wider than with the stored records: " + props.regressions.join(" · ")
     + " · writes anyway" : "Write the verified records to the controller") : "Unlocks when Verify passes");
@@ -201,7 +213,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
               <span class="num" :class="{ changed: a.columns.saved[0]?.changed }" :title="a.columns.saved[0]?.title">{{ f0(a.columns.saved[0]) }}</span>
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
-                <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
+                <span v-else class="mark" :class="{ hatch: a.fate.hatch }" :title="a.fate.title">{{ a.fate.mark }}</span>
                 <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
                   @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
                   @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
@@ -229,7 +241,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
           </template>
           <td class="fate">
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
-            <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
+            <span v-else class="mark" :class="{ hatch: a.fate.hatch }" :title="a.fate.title">{{ a.fate.mark }}</span>
             <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
               @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
               @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
@@ -242,9 +254,11 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
       <UiButton variant="quiet" :icon="expanded ? 'chevron-up' : 'chevron-down'" :title="expanded ? 'Show resonance only' : 'Show every field'"
         @click="expanded = !expanded" />
       <span class="slot" :class="{ hidden: !hasRecords && !saved }">
-        <UiButton v-if="slot === 'save'" class="save" :class="{ worse: canSave && regressions.length }"
-          :variant="canSave && !regressions.length ? 'primary' : 'default'" :icon="canSave && regressions.length ? 'warning' : 'file-export'"
-          :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records</UiButton>
+        <UiButton v-if="slot === 'save'" class="save" :class="{ worse: canSave && regressions.length, decide: blocker?.decide }"
+          :variant="canSave && !regressions.length ? 'primary' : 'default'"
+          :icon="blocker?.icon ?? (canSave && regressions.length ? 'warning' : 'file-export')"
+          :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records<span class="count"
+          :class="{ hidden: blocker?.count == null }">{{ blocker?.count ?? 0 }}</span></UiButton>
         <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write · Verify passed: the stored records stand">
           <StateGlyph state="ok" :size="12" />Records stand</span>
         <span v-else-if="slot === 'unconfirmed'" class="chip neutral" :title="unconfirmedTitle">
@@ -289,19 +303,24 @@ td.fate > * + * { margin-left: 4px; }
 .slot { display: inline-flex; min-width: 13em; }
 .save { min-width: 13em; }
 .save.worse { color: var(--warn); border-color: var(--warn); }
+.save.decide :deep(.button-icon), .save .count { color: var(--decide); }
+.count { margin-left: 4px; font-weight: 600; }
 .chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 13em; padding-inline: 8px; box-sizing: border-box; height: var(--ui-control-height, 28px);
   border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }
 .chip.neutral { color: var(--text-muted); }
 .provisional { padding-inline: 8px; }
+.provisional:not(:disabled) { color: var(--warn); }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
 /* Room for Keep | Replace on every row, filled on a conflict only. */
-.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(23ch + 8px); }
+.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(25ch + 8px); }
 .loose { color: var(--warn); font-variant-numeric: tabular-nums; }
 .kept { color: var(--text-muted); text-decoration: underline dotted; }
 .struck { color: var(--danger-text); text-decoration: line-through; }
-.mark.open { color: var(--warn); }
+.mark.open { color: var(--decide); }
+.mark.hatch { block-size: 9px; inline-size: 9px; box-sizing: border-box; border: 1px solid currentColor; margin-inline: 1.5px;
+  background: repeating-linear-gradient(45deg, currentColor 0 1px, transparent 1px 3px); }
 .failed-link { all: unset; cursor: pointer; color: var(--danger-text); text-decoration: underline dotted; white-space: nowrap; }
 .failed-link:focus-visible { outline: 1px solid var(--focus-ring, var(--accent)); }
 </style>

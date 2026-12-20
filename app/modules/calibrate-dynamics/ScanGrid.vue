@@ -1,4 +1,12 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
+<script lang="ts">
+/** An issue's measure as a short token: its first percentage, e.g. "Rings read 93 % …" → "93%". */
+export function issueMeasure(issue: string) {
+  const match = /(-?\d+(?:\.\d+)?)\s*%/.exec(issue);
+  return match ? match[1] + "%" : "";
+}
+</script>
+
 <script setup lang="ts">
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
@@ -8,7 +16,9 @@ import { AXIS_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-fr
 import { FLASHES_PER_BLOCK, LIVE_AXES, RINGS_PER_BLOCK, type Block, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; blocks: readonly Block[]; cells: readonly ScanCell[];
-  eyes: readonly LiveEye[]; canRerun: boolean; issues?: readonly string[] }>();
+  eyes: readonly LiveEye[]; canRerun: boolean; issues?: readonly string[];
+  /** Square cells, packed to the top: the grid as a reference beside other figures. */
+  square?: boolean }>();
 /** Fit issues name a cell ("40 Hz Y · …") or a row ("L Y · …"). */
 const issuesOf = (prefix: string) => (props.issues ?? []).filter(i => i.startsWith(prefix + " · ")).map(i => i.slice(prefix.length + 3));
 const emit = defineEmits<{ rerun: [{ eye: LiveEye; block: number }] }>();
@@ -21,6 +31,8 @@ const labels: Record<CellReason, string> = { clipped: "Clipped", saturated: "Sat
 const frequencies = computed(() => [...new Set(props.blocks.map(b => b.frequencyHz))]);
 const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ eye, axis,
   issue: issuesOf(`${eye} ${axis.toUpperCase()}`).join(" · ") || null,
+  measure: issuesOf(`${eye} ${axis.toUpperCase()}`).map(issueMeasure).find(Boolean) ?? "",
+  failed: issuesOf(`${eye} ${axis.toUpperCase()}`).some(i => i.startsWith("Ladder failed")),
   cells: frequencies.value.map(frequencyHz => {
     const block = props.blocks.findIndex(b => b.axis === axis && b.frequencyHz === frequencyHz);
     const cell = props.cells.find(c => c.eye === eye && c.block === block);
@@ -37,14 +49,15 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 
 <template>
   <section class="scan" aria-label="Scan blocks">
-    <div class="grid" :style="{ gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))`,
-      gridTemplateRows: `auto repeat(${rows.length}, minmax(0, 1fr))` }">
+    <div class="grid" :class="{ square }" :style="{ gridTemplateColumns: `auto repeat(${frequencies.length}, minmax(0, 1fr))`,
+      gridTemplateRows: square ? undefined : `auto repeat(${rows.length}, minmax(0, 1fr))` }">
       <span />
       <span v-for="hz in frequencies" :key="hz" class="hz">{{ hz }}</span>
       <template v-for="row in rows" :key="row.eye + row.axis">
-        <span :class="['axis', { issue: row.issue }]" :style="{ color: AXIS_COLOR[row.eye][row.axis] }"
-          :title="row.issue ? 'Fit: ' + row.issue : undefined">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}<span
-          v-if="row.issue" class="issue-mark" aria-hidden="true">!</span></span>
+        <span class="axis" :title="row.issue ? 'Fit: ' + row.issue : undefined">
+          <span :style="{ color: AXIS_COLOR[row.eye][row.axis] }">{{ EYE_NAME[row.eye][0] }}{{ row.axis.toUpperCase() }}</span>
+          <span class="issue" :class="{ hidden: !row.issue }"><StateGlyph :state="row.failed ? 'fault' : 'warning'" :size="11" /><span class="measure">{{ row.measure }}</span></span>
+        </span>
         <button v-for="c in row.cells" :key="c.block" type="button" :class="['cell', c.state, { flashes: c.flashesOnly && c.state === 'good' }]" :title="c.title"
           :disabled="!(canRerun && c.state === 'rejected')" :aria-label="c.title"
           @click="emit('rerun', { eye: row.eye, block: c.block })">
@@ -64,13 +77,17 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 .scan { height: 100%; min-height: 0; }
 .grid { display: grid; gap: 4px; align-items: stretch; height: 100%; min-height: 0; }
 .hz { text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.axis { padding-right: 4px; align-self: center; }
+.axis { display: inline-flex; align-items: center; gap: 3px; padding-right: 4px; align-self: center; }
+.issue { display: inline-flex; align-items: center; gap: 2px; color: var(--warn); font-size: var(--fs-xs); }
+.issue.hidden { visibility: hidden; }
+.measure { inline-size: 4ch; font-variant-numeric: tabular-nums; }
+.grid.square { height: auto; align-content: start; }
+.grid.square .cell { aspect-ratio: 1; }
 .cell { position: relative; padding: 0; min-height: 0; min-width: 0; border: 0; border-radius: 3px; background: var(--bg-canvas);
   box-shadow: inset 0 0 0 1.5px var(--border); cursor: default; overflow: hidden; }
 .cell.running { box-shadow: inset 0 0 0 1.5px var(--accent-bright); animation: pulse 1s ease-in-out infinite alternate; }
 @keyframes pulse { to { box-shadow: inset 0 0 0 3px var(--accent-bright); } }
 @media (prefers-reduced-motion: reduce) { .cell.running { animation: none; box-shadow: inset 0 0 0 3px var(--accent-bright); } }
-.issue-mark { margin-left: 2px; color: var(--warn); font-weight: 700; }
 .badge { position: absolute; top: 3px; right: 3px; padding: 1px; border-radius: 50%; background: var(--bg-canvas); }
 .cell.good { box-shadow: inset 0 0 0 1.5px var(--ok); }
 .cell.rejected { box-shadow: none; outline: 2px dashed var(--danger); outline-offset: -2px; }
@@ -80,7 +97,7 @@ const rows = computed(() => props.eyes.flatMap(eye => LIVE_AXES.map(axis => ({ e
 .thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none;
   background: var(--bg-canvas) !important; outline: none !important; }
 .empty { position: absolute; inset: 0; }
-.flashes-only { position: absolute; inset: auto 0 0; padding: 1px 3px; color: var(--text-muted); font-size: 10px; text-align: center; }
+.flashes-only { position: absolute; inset: auto 0 0; padding: 1px 3px; color: var(--text-muted); font-size: var(--fs-xs); text-align: center; }
 .reason { position: absolute; inset: auto 0 0; padding: 1px 2px; background: var(--danger-bg); color: var(--danger-text);
-  font-size: 10px; text-align: center; white-space: nowrap; }
+  font-size: var(--fs-xs); text-align: center; white-space: nowrap; }
 </style>

@@ -17,12 +17,12 @@ function confirm() {
 
 <template>
   <span class="keep-replace-root">
-  <div class="ui-segmented keep-replace" role="radiogroup" :aria-label="action">
+  <div class="ui-segmented keep-replace" :class="{ open: !props.choice }" role="radiogroup" :aria-label="action">
     <button type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'keep' }"
       :aria-checked="props.choice === 'keep'" :disabled="disabled" title="Keep the stored axis"
-      @click="emit('choose', 'keep')">Keep</button>
+      @click="emit('choose', 'keep')">{{ props.choice === 'keep' ? '◇ Keep' : 'Keep' }}</button>
     <button ref="replace" type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'replace' }"
-      :aria-checked="props.choice === 'replace'" :disabled="disabled" :title="action">Replace</button>
+      :aria-checked="props.choice === 'replace'" :disabled="disabled" :title="action">{{ props.choice === 'replace' ? '→ Replace' : 'Replace' }}</button>
   </div>
   <UiPopover v-model:open="open" :anchor="replace" :label="action">
     <button type="button" class="ui-control ui-button ui-button--primary" autofocus @click="confirm">{{ action }}</button>
@@ -33,5 +33,7 @@ function confirm() {
 <style scoped>
 .keep-replace-root { display: inline-flex; }
 .keep-replace { --ui-control-height: 20px; font-size: 11px; }
-.keep-replace button { inline-size: 9ch; padding-inline: 0; justify-content: center; }
+.keep-replace button { inline-size: 10ch; padding-inline: 0; justify-content: center; }
+.keep-replace.open { border-color: var(--decide); }
+.keep-replace button.is-selected { font-weight: 600; }
 </style>

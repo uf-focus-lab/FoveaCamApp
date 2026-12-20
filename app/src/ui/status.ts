@@ -8,7 +8,7 @@ export const STATUS_ICON: Record<Status, string | null> = {
   ok: "check",
   warning: "warning",
   fault: "error",
-  decide: "arrow-swap",
+  decide: "reverse",
 };
 
 export const STATUS_TONE: Record<Status, string> = {
