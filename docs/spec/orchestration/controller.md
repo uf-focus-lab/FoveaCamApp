@@ -109,8 +109,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   aims at it) is refused with a plan fault and the previous measurement
   stays; a lane that does not follow it never faults on it. Its coast
   (`maxAgeUs`, then the brake) is shortened, on every lane, so
-  the command stays inside the range through the brake: a lane follows a
-  track at most to the range, never past it. The brake's velocity is
+  the command stays inside the range through the brake, with every shape the
+  lane draws on the track around it: a lane follows a track at most to the
+  range, never past it. A sample whose shape already leaves the range where
+  it sits is refused (Range, with the visit's `index`). The brake's velocity is
   a blendStep of order 8, smooth through every derivative the stiffest
   mirror model inverts (a baseline Bessel filter and the resonance). The
   coast keeps the exposed tolerance plus 2 d inside the range for the fitted
@@ -128,7 +130,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   its timing and triggers, and the sample is applied from the next splice to
   every planned piece on that track and to the visits the tour plans next; a
   planned landing keeps its time only where the moved track still fits. Inside
-  a window only the velocity changes; the position applies when it closes. A
+  a window only the velocity changes; the position applies when it closes;
+  that track, the old position at the new velocity, is checked with the
+  shape drawn on it like a sample, and one that would leave the range keeps
+  the previous track until the window closes. A
   sample the lane cannot take up where nothing of it is drawn yet is held
   back (the lane keeps the sample before it); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
@@ -203,6 +208,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   to their depth, so a long trial never lets them run dry.
 - A lane the planner faulted on goes on with the brake its fault pinned until
   its retry, so its queue never ends moving.
+- A lane that stood at its rest since its last drawn segment (a restart
+  whose first plan was never drawn) replans from that rest: nothing planned
+  after it is kept, so it takes any program it can draw from rest anywhere
+  in the range.
 
 ### Scan timing {#motion-scan-timing}
 

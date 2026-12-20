@@ -425,11 +425,10 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   double use[5] = {};
   // From outside the range, a blend may come back.
   double range = l.range_d;
-  for (int i = 0; i <= n; i++) {
-    const Series2 from = series(prev, at(i)), to = approachSeries(ref, at(i), land);
-    const Series s = blendStep(smooth_, Series::line(double(i) / n, 1.0 / T));
+  const auto within = [&](double t, Vec2 (&c)[5]) {
+    const Series2 from = series(prev, t), to = approachSeries(ref, t, land);
+    const Series s = blendStep(smooth_, Series::line((t - t0) / T, 1.0 / T));
     const Series2 mirror = from + (to - from) * s;
-    Vec2 c[5];
     for (int axis = 0; axis < 2; axis++)
       inverse(mirror, axis, c);
     for (int j = 0; j < 5; j++)
@@ -438,10 +437,39 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
     // a brake from any command of the blend.
     use[0] = std::max({use[0], peak(mirror.value()), peak(brakeRest(c[0], c[1]))});
     use[2] = std::max(use[2], fittedAccel(c));
-    if (i == 0)
+    if (t == t0)
       range = std::max(range, use[0] + 1);
-    if (use[0] > range || use[1] > cap * l.slew() || use[2] > cap * l.accel())
+    return use[0] <= range && use[1] <= cap * l.slew() && use[2] <= cap * l.accel();
+  };
+  // Between samples the rate and acceleration may rise by what their own
+  // derivatives carry them over a step: a step that could reach a cap from
+  // either end is sampled finer, as fine as that rise needs.
+  const double h = double(T) / n;
+  constexpr int FINEST = 16;
+  const auto steps = [&](const Vec2 (&c)[5]) {
+    const double slew = cap * l.slew() - peak(c[1]), accel = cap * l.accel() - fittedAccel(c);
+    const auto rise = [&](double d1, double d2, double room) {
+      if (d1 * h + d2 * h * h / 2 <= room)
+        return 1;
+      if (room <= 0)
+        return FINEST;
+      return int(std::min<double>(FINEST, std::ceil((d1 * h + d2 * h * h / 2) / room)));
+    };
+    return std::max(rise(peak(c[2]), peak(c[3]), slew), rise(peak(c[3]), peak(c[4]), accel));
+  };
+  int before = 1;
+  for (int i = 0; i <= n; i++) {
+    Vec2 c[5];
+    if (!within(at(i), c))
       return false;
+    const int finer = std::max(before, steps(c));
+    before = steps(c);
+    for (int k = 1; i > 0 && k < finer; k++) {
+      const double t = at(i - 1) + h * k / finer;
+      Vec2 between[5];
+      if (t > t0 && t < land && !within(t, between))
+        return false;
+    }
   }
   if (use[1] <= config_.slew_margin * l.slew() && use[2] <= config_.accel_margin * l.accel() &&
       use[4] <= fitSnap())
@@ -747,17 +775,52 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   return Fault::None;
 }
 
-bool Lane::reachable(const Target &target, double t_us, double margin_d) const {
+Vec2 Lane::commanded(const Target &target, double t_us) const {
   const Reference centre{target};
-  Vec2 d = reference(centre, t_us);
-  if (model_) {
+  if (!model_)
+    return reference(centre, t_us);
+  Vec2 c[5];
+  const Series2 y = referenceSeries(centre, t_us);
+  inverse(y, 0, c);
+  inverse(y, 1, c);
+  return c[0];
+}
+
+bool Lane::reachable(const Target &target, double t_us, double margin_d) const {
+  return peak(commanded(target, t_us)) <= config_.limits.range_d - margin_d;
+}
+
+Vec2 Lane::reach(const Track &track, const Shape &shape, double t_us) const {
+  Vec2 out;
+  if (shape.kind == Shape::Kind::None || shape.period() == 0)
+    return out;
+  const Target here = Target::direction(track.at(t_us), track.distance_mm);
+  const Vec2 centre = commanded(here, t_us);
+  const Vec2 drift = point(Target::tracked(track), {}, t_us + 1) - point(Target::tracked(track), {}, t_us);
+  const Reference ref{here, shape, 0};
+  const auto widen = [&](Vec2 p) {
+    out = {std::max(out.x, std::fabs(p.x - centre.x)), std::max(out.y, std::fabs(p.y - centre.y))};
+  };
+  constexpr int SAMPLES = 64;
+  const uint32_t P = shape.period();
+  for (int k = 0; k < SAMPLES; k++) {
+    const double t = double(P) * k / SAMPLES;
+    if (!model_) {
+      const Vec2 p = reference(ref, t), v = (reference(ref, t + 1) - reference(ref, t - 1)) / 2.0;
+      widen(p);
+      widen(brakeRest(p, v + drift));
+      continue;
+    }
     Vec2 c[5];
-    const Series2 y = referenceSeries(centre, t_us);
+    const Series2 y = referenceSeries(ref, t);
     inverse(y, 0, c);
     inverse(y, 1, c);
-    d = c[0];
+    widen(c[0]);
+    widen(brakeRest(c[0], c[1] + drift));
   }
-  return peak(d) <= config_.limits.range_d - margin_d;
+  if (model_ && shape.kind == Shape::Kind::Raster && shape.raster.blank_us + shape.raster.flyback_us > 0)
+    widen(approach(ref, -runUp(ref, 0), 0));
+  return out;
 }
 
 Fault Lane::reachable(const Reference &ref) const {
@@ -766,30 +829,36 @@ Fault Lane::reachable(const Reference &ref) const {
   return reachable(ref.target, t) ? Fault::None : Fault::Range;
 }
 
-Fault Lane::coast(Track &track) const {
+Fault Lane::coast(Track &track, const Shape &shape) const {
   // The command, not only the pose, stays in range through the brake, with
-  // room for the fitted cubics and their rounding.
+  // room for the fitted cubics and their rounding, and so does the shape
+  // drawn around it: its reach where the track is sampled and where the
+  // whole coast would end.
   const double room = config_.tolerance.exposed_d + 2;
-  const auto stops = [&](uint32_t age, double margin) {
+  const double ends = double(track.t_ref_us) + track.max_age_us + track.brake_us;
+  const Vec2 a = reach(track, shape, double(track.t_ref_us)), b = reach(track, shape, ends);
+  const Vec2 shaped{std::max(a.x, b.x), std::max(a.y, b.y)};
+  const auto stops = [&](uint32_t age, Vec2 margin) {
     Track t = track;
     t.max_age_us = age;
-    for (int i = 0; i <= 16; i++)
-      if (!reachable(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us * i / 16.0, margin))
+    const double range = config_.limits.range_d;
+    for (int i = 0; i <= 16; i++) {
+      const Vec2 d = commanded(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us * i / 16.0);
+      if (std::fabs(d.x) > range - margin.x || std::fabs(d.y) > range - margin.y)
         return false;
+    }
     return true;
   };
-  if (!reachable(Target::tracked(track), double(track.t_ref_us)) || !stops(0, 0))
+  const Vec2 roomy = shaped + Vec2{room, room};
+  if (!reachable(Target::tracked(track), double(track.t_ref_us)) ||
+      !stops(0, a + Vec2{room, room}))
     return Fault::Range;
-  if (stops(track.max_age_us, room))
+  if (stops(track.max_age_us, roomy))
     return Fault::None;
-  if (!stops(0, room)) {
-    track.max_age_us = 0;
-    return Fault::None;
-  }
   uint32_t lo = 0, hi = track.max_age_us;
   while (hi - lo > 100) {
     const uint32_t mid = lo + (hi - lo) / 2;
-    (stops(mid, room) ? lo : hi) = mid;
+    (stops(mid, roomy) ? lo : hi) = mid;
   }
   track.max_age_us = lo;
   return Fault::None;
@@ -880,7 +949,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
       if (peak(y[2]) > l.range_d ||
           peak(brakeRest(y[2], (y[3] - y[1]) / (2 * h) + drift)) > l.range_d)
         return Fault::Range;
-      if (peak(y[3] - y[1]) / (2 * h) > slew)
+      if (peak((y[3] - y[1]) / (2 * h) + drift) > slew)
         return Fault::Slew;
       // As fitted: shortest cubics miss the acceleration of a curve by its
       // fourth derivative and the rounding of their controls. A raster's
@@ -900,7 +969,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
     inverse(y, 1, c);
     if (peak(c[0]) > l.range_d || peak(brakeRest(c[0], c[1] + drift)) > l.range_d)
       return Fault::Range;
-    if (peak(c[1]) > config_.turn_margin * l.slew())
+    if (peak(c[1] + drift) > config_.turn_margin * l.slew())
       return Fault::Slew;
     if (fittedAccel(c) > config_.turn_margin * l.accel())
       return Fault::Accel;
@@ -1159,7 +1228,11 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     for (const Window &w : windows_)
       if (w.contains(at))
         exposure = &w;
-    const TrackUpdate u = update(target.track, measured, at, exposure);
+    TrackUpdate u = update(target.track, measured, at, exposure);
+    // The window's hybrid, its old position at the new velocity, brakes
+    // within the range too; one that cannot keeps the old track.
+    if (u.deferred && coast(u.now, current.ref.shape) != Fault::None)
+      u.now = target.track;
     const uint64_t next =
         i + 1 < pieces_.size() ? pieces_[i + 1].begin_us : UINT64_MAX;
     const uint64_t land = current.begin_us + current.transfer_us;
@@ -2163,9 +2236,13 @@ Fault Lane::splice(uint64_t now, uint32_t lead, uint64_t &at) {
   }
   if (tail_.join.moving())
     return fault_ = Fault::Late;
-  const Reference current = pieces_[active(double(tail_.t_us))].ref;
+  // The lane stood at its tail since: nothing planned after it was drawn.
+  while (pieces_.size() > 1 && pieces_.back().begin_us > tail_.t_us)
+    pieces_.pop_back();
+  Piece standing{target, {Target::code({double(tail_.p.x), double(tail_.p.y)})}, true, 0};
+  standing.primed = standing.pinned = true;
+  pieces_.push_back(standing);
   tail_.t_us = target;
-  pin({target, current, false, 0});
   at = target;
   return Fault::None;
 }

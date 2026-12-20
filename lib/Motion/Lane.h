@@ -225,9 +225,10 @@ private:
   Fault drawableNow(const Reference &ref, Vec2 drift = {}) const;
 
 public:
-  // Shortens the track's coast to brake within the range; Range when the
-  // measured position or its brake alone leaves it.
-  Fault coast(Track &track) const;
+  // Shortens the track's coast to brake within the range with `shape`
+  // drawn around it; Range when the measured position, its brake alone or
+  // the shape where it is sampled leaves it.
+  Fault coast(Track &track, const Shape &shape = {}) const;
   // Intended mirror position at mirror time `t_us`.
   Vec2 mirror(double t_us);
   // Command position, rate and acceleration at command time `t_us`.
@@ -296,7 +297,12 @@ private:
   // The state a transfer begun at `at` leaves piece `prev` from: the
   // emitted tail when it is there, else the planned path.
   void leaving(size_t prev, uint64_t at, Vec2 &x, Vec2 &v) const;
+  // The command holding `target` at `t_us`.
+  Vec2 commanded(const Target &target, double t_us) const;
   bool reachable(const Target &target, double t_us, double margin_d = 0) const;
+  // How far, per axis, the command of `shape` drawn around the track's
+  // position at `t_us`, and a brake from it, reach from the command there.
+  Vec2 reach(const Track &track, const Shape &shape, double t_us) const;
   Fault reachable(const Reference &ref) const;
   void schedule(Piece p);
   void insert(Piece p);

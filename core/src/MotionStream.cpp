@@ -849,9 +849,18 @@ struct Stream::Planner {
     Trial t;
     for (int e = 0; e < 2 && t.fault == Fault::None; e++) {
       const LaneCtl &l = lanes[e];
-      const Fault f = l.recalibrate ? Lane(config(e)).coast(measured) : l.lane->coast(measured);
+      const std::optional<Lane> fresh =
+          l.recalibrate ? std::optional<Lane>(config(e)) : std::nullopt;
+      const Lane &lane = fresh ? *fresh : *l.lane;
+      const Fault f = lane.coast(measured);
       if (follows(e, id))
         t = {f, e, -1};
+      // A shape drawn on the track brakes within the range too: the coast
+      // is shortened for it.
+      for (const auto &[shape, index] : shapesOn(e, id, lane))
+        if (t.fault == Fault::None)
+          if (const Fault g = lane.coast(measured, shape); g != Fault::None)
+            t = {g, e, index};
     }
     input.maxAgeUs = measured.max_age_us;
     if (t.fault == Fault::None)
@@ -1779,6 +1788,29 @@ struct Stream::Planner {
       });
     const LaneCtl &l = lanes[size_t(e)];
     return l.program.kind != Program::Kind::Idle && l.program.aim.track == id;
+  }
+
+  // The shapes lane `e` draws on track `id`, as drawn, with the index of
+  // the visit drawing each: its tour's visits, or its program (-1).
+  std::vector<std::pair<Shape, int32_t>> shapesOn(int e, uint32_t id, const Lane &lane) const {
+    std::vector<std::pair<Shape, int32_t>> out;
+    if (touring) {
+      for (size_t i = 0; i < visitTable.size(); i++) {
+        const VisitRequest &v = visitTable[i];
+        if ((v.eyes & (1 << e)) && v.aim.track == id && v.shape.kind != Shape::Kind::None)
+          out.push_back({v.shape.kind == Shape::Kind::Raster ? drawnOf(v, e).shape : v.shape,
+                         int32_t(i)});
+      }
+      return out;
+    }
+    const LaneCtl &l = lanes[e];
+    if (l.program.kind == Program::Kind::Idle || l.program.aim.track != id)
+      return out;
+    Fault f = Fault::None;
+    const Reference ref = preparedOf(l.program, lane, f);
+    if (f == Fault::None && ref.shape.kind != Shape::Kind::None)
+      out.push_back({ref.shape, -1});
+    return out;
   }
 
   // Each reference aiming at the measured track, from the measurement on.
