@@ -2317,14 +2317,17 @@ Fault Lane::extend(uint64_t until) {
 
 bool Lane::leaves() {
   const LanePath path{this};
-  Tail probe = tail_;
-  std::vector<Segment> out;
-  uint16_t hint = config_.fit.min_us;
-  FitOptions shortest = config_.fit;
-  shortest.max_us = shortest.min_us;
-  const Fault f =
-      fit(path, probe, tail_.t_us + shortest.min_us, config_.limits, shortest, out, hint);
-  return f != Fault::Join && f != Fault::Accel;
+  const uint16_t longest = std::min(config_.fit.max_us, config_.limits.max_duration_us);
+  for (uint16_t T = longest;; T = std::max<uint16_t>(T / 2, config_.fit.min_us)) {
+    Segment s{};
+    std::complex<double> ring[2] = {tail_.ring[0], tail_.ring[1]};
+    const Fault f = detail::hermite(path, tail_, T, config_.limits, s,
+                                    config_.fit.precise && T >= config_.fit.min_us, &ring);
+    if (f != Fault::Join && f != Fault::Accel)
+      return true;
+    if (T <= config_.fit.min_us)
+      return false;
+  }
 }
 
 bool Lane::refitting() {
