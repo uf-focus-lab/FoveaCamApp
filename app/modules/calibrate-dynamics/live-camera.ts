@@ -78,6 +78,7 @@ export function openLiveCamera(lease: CameraLease, broker: PipeBroker, registry:
         /** Hands a collected frame's pixels back for reuse. */
         release(frame: LiveFrame) { spare.push(frame.pixels); },
         close() {
+          spare.length = 0;
           try { reader.close(handle); }
           finally {
             try { broker.disconnect(spec.id); }

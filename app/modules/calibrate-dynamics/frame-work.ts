@@ -71,11 +71,22 @@ export interface FrameAnalyzer {
   beginSweep(view: View, zoom: Zoom | null): void;
   beginBatch(view: View): void;
   frame(view: View, which: EvidenceFrame): Promise<Mat<Uint8Array> | undefined>;
+  /** Each worker thread's event-loop utilization since the last call, 0–1 (none inline). */
+  load?(): number[];
   close(): void;
 }
 
+/** Frame buffers alive in this thread, for the retention check. */
+let liveBuffers = 0;
+const collected = new FinalizationRegistry<null>(() => { liveBuffers--; });
+export const liveFrameBuffers = () => liveBuffers;
 /** Pixels in shared memory: a worker reads them where they lie. */
-export const sharedPixels = (n: number) => new Uint16Array(new SharedArrayBuffer(2 * n));
+export const sharedPixels = (n: number) => {
+  const pixels = new Uint16Array(new SharedArrayBuffer(2 * n));
+  liveBuffers++;
+  collected.register(pixels, null);
+  return pixels;
+};
 
 export const cleanSpot = (spots: Spot[]) => spots.length === 1 && !spots[0].rejection ? spots[0] : null;
 

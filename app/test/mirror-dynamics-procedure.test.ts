@@ -30,7 +30,9 @@ vi.mock("@orchestrator/controller-calibration", () => ({
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
 import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig";
 import type { Rig } from "@modules/calibrate-dynamics/rig";
-import { inlineFrameWork } from "@modules/calibrate-dynamics/frame-work";
+import { inlineFrameWork, liveFrameBuffers } from "@modules/calibrate-dynamics/frame-work";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { createFrameWorkers } from "@modules/calibrate-dynamics/frame-workers";
 import { buildFrameWorker } from "./mirror-dynamics-frame-worker-build";
 
@@ -420,6 +422,8 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       await h.until("verify", "passed");
       expect(h.state.resonance.every(l => l.fit && !l.fit.failed)).toBe(true);
       expect(worst, worstAt).toBeLessThan(50);
+      expect(h.state.threadLoad?.workersPct).toHaveLength(2);
+      expect(h.state.threadLoad!.mainPct).toBeGreaterThanOrEqual(0);
     } finally {
       clearInterval(probe);
       await h.dispose();
@@ -462,6 +466,40 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       await h.dispose();
     }
   }, 60_000);
+
+  it("keeps no frame buffers or heap from one Frequency-response run into the next, frame workers included", async () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) { gc(); await new Promise(resolve => setTimeout(resolve, 20)); }
+      return { buffers: liveFrameBuffers(), heap: process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers };
+    };
+    // The frame workers: frames cross to them in pooled shared buffers.
+    const file = await buildFrameWorker();
+    const h = harness({ study: "response" }, {}, views => createFrameWorkers(views, file));
+    const run = async () => {
+      for (const step of ["aim", "pattern", "axes", "scan", "fit"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      await h.until("verify", "passed");
+      await h.command("stop");
+      await vi.waitFor(() => expect(h.state.phase).toBe("idle"), { timeout: 5_000 });
+    };
+    try {
+      await run();
+      const first = await settle();
+      for (let i = 0; i < 2; i++) {
+        h.def.commands.prepare({ ...base, study: "response" }, {} as never);
+        await run();
+      }
+      const third = await settle();
+      expect(third.buffers).toBeLessThanOrEqual(first.buffers);
+      expect(third.heap - first.heap).toBeLessThan(8e6);
+    } finally {
+      await h.dispose();
+    }
+  }, 120_000);
 
   it("ends the run the moment the controller cuts the mirrors: while Aim steers and while the operator decides", async () => {
     const unhandled: unknown[] = [];

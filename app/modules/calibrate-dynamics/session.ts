@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
+import { performance as nodePerformance } from "node:perf_hooks";
 import { Protocol } from "core/Controller";
 import type { MirrorRecord } from "core/Motion";
 import { defineResourceSession } from "@orchestrator/resource-session";
@@ -46,6 +47,9 @@ const ZOOM_WIDTH = 480, ZOOM_HEIGHT = 360;
 const CELL_WIDTH = 160, CELL_HEIGHT = 120;
 /** Fraction of a zoomed picture the drive's reach fills. */
 const AXES_FILL = 0.6, VERIFY_FILL = 0.65, CELL_FILL = 0.6;
+const loopUtilization = nodePerformance.eventLoopUtilization.bind(nodePerformance);
+/** How often the threads' load is published while running. */
+const THREAD_LOAD_MS = 1000;
 /** Image px per drive volt when nothing measured it yet. */
 const DEFAULT_PX_PER_V = 30;
 const COMMAND_PUBLISH_MS = 200;
@@ -211,7 +215,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
     let flown: { records: Partial<Record<LiveEye, Record2>>; passed: boolean } | null = null;
     const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
       "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
-      "resonanceThumbs", "cut", "choices", "flown"]);
+      "resonanceThumbs", "cut", "choices", "flown", "threadLoad"]);
 
     /** Whether the current choices fly exactly the records Verify flew. */
     const flownStands = () => !!flown && !!result && Object.entries(flown.records).every(([eye, record]) => {
@@ -255,6 +259,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       const eyes = measurementEyes(settings.eye);
       let rig: Rig | null = null;
       let work: FrameAnalyzer | null = null;
+      let loadTimer: ReturnType<typeof setInterval> | undefined;
       let message = "";
       try {
         rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, broker, rawPipes, signal,
@@ -266,6 +271,15 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
           Record<View, FrameEvidence>;
         work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
+        const analyzer = work;
+        let mainMark = loopUtilization();
+        analyzer.load?.();
+        loadTimer = setInterval(() => {
+          const now = loopUtilization();
+          const main = loopUtilization(now, mainMark).utilization;
+          mainMark = now;
+          s.telemetry({ threadLoad: { mainPct: 100 * main, workersPct: (analyzer.load?.() ?? []).map(u => 100 * u) } });
+        }, THREAD_LOAD_MS);
         // A controller cut ends the step in hand, or the wait for the operator, at once.
         const live = AbortSignal.any([signal, opened.cut]);
         const procedure = new Procedure(opened, settings, eyes, images, work, live, s, () => choices);
@@ -322,6 +336,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         if (!signal.aborted && step && (steps[step] === "active" || (step === "aim" && steps[step] === "passed"))) mark(step, "failed");
       } finally {
         busy = false;
+        clearInterval(loadTimer);
         work?.close();
         if (rig) {
           s.telemetry({ phase: "restoring", busy });

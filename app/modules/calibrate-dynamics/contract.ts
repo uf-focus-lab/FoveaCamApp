@@ -98,6 +98,8 @@ export const calibrateDynamics = defineContract({
     choices: {} as AxisChoices,
     /** The records the last Verify flew per eye: Save writes exactly these. */
     flown: null as Partial<Record<LiveEye, Record2>> | null,
+    /** Event-loop utilization over the last second while running, %: the session's loop and each frame worker (L+wide, R). */
+    threadLoad: null as { mainPct: number; workersPct: number[] } | null,
     /** Why the controller cut the mirrors, while its output stays off until the operator re-arms it. */
     cut: null as ControllerDisarm | null,
   },

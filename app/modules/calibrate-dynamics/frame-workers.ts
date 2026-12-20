@@ -23,6 +23,7 @@ export function createFrameWorkers(views: Partial<Record<View, ViewSize>>, file 
   const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void; held?: { view: View; pixels: Uint16Array } }>();
   const pools: Partial<Record<View, Uint16Array[]>> = {};
   let nextId = 0, closed = false;
+  const marks = threads.map(thread => thread.performance.eventLoopUtilization());
   const fail = (error: Error) => {
     for (const p of pending.values()) p.reject(error);
     pending.clear();
@@ -64,11 +65,20 @@ export function createFrameWorkers(views: Partial<Record<View, ViewSize>>, file 
     },
     beginSweep(view, zoom: Zoom | null) { threads[THREAD_OF[view]].postMessage({ kind: "beginSweep", view, zoom } satisfies WorkIn); },
     beginBatch(view) { threads[THREAD_OF[view]].postMessage({ kind: "beginBatch", view } satisfies WorkIn); },
+    load() {
+      return threads.map((thread, i) => {
+        const now = thread.performance.eventLoopUtilization();
+        const since = thread.performance.eventLoopUtilization(now, marks[i]);
+        marks[i] = now;
+        return since.utilization;
+      });
+    },
     frame: (view, which: EvidenceFrame) => ask<Mat<Uint8Array> | undefined>(view, { kind: "evidenceFrame", id: nextId++, view, which }),
     close() {
       if (closed) return;
       closed = true;
       fail(new Error("Frame workers closed"));
+      for (const view of Object.keys(pools) as View[]) delete pools[view];
       for (const thread of threads) void thread.terminate();
     },
   };
