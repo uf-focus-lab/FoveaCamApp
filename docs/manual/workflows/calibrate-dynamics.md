@@ -219,7 +219,7 @@ the dashed rings use the records already on the controller, or none. With
 good records the solid rings lie on top of each other. The headline is a
 meter of the radius spread across the rates against the 5% line, read as
 **x.x% / 5**; the spread with the stored records is the hollow tick and the
-small number beside it. It passes at 5% or less. A rate with no ring shows
+small number beside it, each with ± its scatter over the exposures. It passes at 5% or less. A rate with no ring shows
 as a red dotted circle. A rate whose compensated drive plus the planner's
 overshoot margin would pass the aim limit is not flown: the step says **No
 room under the aim limit** with the numbers.
@@ -239,8 +239,11 @@ the limit, and that step fails naming the eye.
 
 **Save records** unlocks when Verify passes and the run changes something,
 and writes exactly the records Verify flew; it then ends the run. When an
-eye's rings spread wider with the new records than with the stored ones,
-the button turns amber with ⚠ (hover for both spreads); it still saves.
+eye's rings spread wider with the new records than with the stored ones by
+more than their scatter explains, the button turns amber with ⚠ (hover for
+both spreads); it still saves. A ladder that failed keeps that axis as
+stored: the row reads **kept · ladder failed** (click it for the ladder);
+the other axes go on to Verify and Save.
 When nothing would change it is replaced by **✓ Records stand** once Verify
 passes, and before that by **? Records unconfirmed** (hover for how many axes
 the fit confirmed); after a save it reads **✓ Saved hh:mm**. A Fit that
@@ -290,8 +293,9 @@ was written and = where it is unchanged.
 
 If the controller cuts the mirrors itself (for example when the computer
 stalls long enough for its lease to run out), the step fails with the cause,
-such as **Controller cut the mirrors: host stalled**, and **Start** becomes
-**Re-arm**: press it to switch the mirror output back on, then **Start**.
+such as **Controller cut the mirrors: host stalled**, at once whatever the
+run is doing, and **Start** becomes **Re-arm**: press it to switch the mirror
+output back on, then **Start**.
 
 **Stop** ends the run at any step. If restoring the rig fails, **Start**
 stays disabled with the reason; check the rig, then close and reopen Mirror

@@ -51,12 +51,14 @@ const situation = computed(() => props.picture?.situation ? situations[props.pic
 const needs = computed(() => (Object.entries(props.picture?.needs ?? {}) as [LiveEye, { lo: number; hi: number }][])
   .map(([eye, { lo, hi }]) => {
     const v = (x: number) => (Math.ceil(x * 10) / 10).toFixed(1);
-    return { eye, text: lo === hi ? v(lo) : `${v(lo)}–${v(hi)}`, known: lo === hi,
+    // Past the limit only the least need matters on screen; the span is in the title.
+    const limit = props.picture?.limitV ?? Infinity;
+    return { eye, text: lo === hi ? v(lo) : hi > limit ? `≥${v(lo)}` : `${v(lo)}–${v(hi)}`, span: lo === hi ? v(lo) : `${v(lo)}–${v(hi)}`, known: lo === hi,
       over: !!props.picture?.unaimed?.includes(eye) && props.picture.limitV != null && hi > props.picture.limitV };
   }));
 const needText = computed(() => needs.value.filter(n => n.over).map(n => `${n.eye} needs ${n.text} V`).join(" · ") +
   (needs.value.some(n => n.over) ? ` · limit ±${props.picture?.limitV} V` : ""));
-const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean }) => `${EYE_NAME[n.eye]}: volts of the pose its aim uses` +
+const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean; span: string }) => `${EYE_NAME[n.eye]}: ${n.span} V for the pose its aim uses` +
   (n.known ? "" : " · span over the searched distances: the LED's distance is unknown until an eye aims") +
   (n.over ? ` · past the ±${props.picture?.limitV} V aim limit` : "");
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
@@ -93,6 +95,8 @@ function reasonOf(id: View, view: AimView | null, room: AimRoom | null | undefin
 }
 /** Smallest drawn outline, screen px: a region the limit shrinks to a speck stays visible. */
 const MIN_OUTLINE_PX = 14;
+/** Outline label height as a share of the published picture's width. */
+const LABEL_SHARE = 0.034;
 /** An eye's reach outline with its label; a region smaller than the minimum is drawn as a ring around it. */
 function outline(eye: LiveEye, hull: Pt[], scale: number, width: number, height: number) {
   const xs = hull.map(p => p.x), ys = hull.map(p => p.y);
@@ -103,7 +107,8 @@ function outline(eye: LiveEye, hull: Pt[], scale: number, width: number, height:
   const path = small ? `M${c.x - r} ${c.y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`
     : "M" + hull.map(p => `${p.x} ${p.y}`).join("L") + "Z";
   // L labels its outline's top-left, R its bottom-right: coinciding regions keep both legible.
-  const pad = 4 / scale, size = 12 / scale;
+  // Labels keep a fixed share of the picture's width: the tile shows it scaled down.
+  const pad = 4 / scale, size = Math.max(12, LABEL_SHARE * width * scale) / scale;
   // Clamped inside the frame, a label at its edge reads in full.
   const labelWidth = 7 * size;
   const at = eye === "L" ? { x: small ? c.x - r : box.x0, y: (small ? c.y - r : box.y0) - pad }
@@ -189,13 +194,14 @@ figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px
 .n3 { grid-template-columns: minmax(0, .7fr) repeat(2, minmax(0, 1fr)); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.readouts { display: flex; gap: 10px; justify-content: flex-end; margin-left: auto; min-width: 0; overflow: hidden; }
+/* Right-aligned while it fits; past that it clips at its end, never its start. */
+.readouts { display: flex; gap: 10px; margin-left: auto; min-width: 0; overflow: hidden; }
 .pose, .readout { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pose.short { color: var(--warn); }
 .reason.warn { color: var(--warn); }
 .pose { flex: 0 1 auto; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
-.readout { flex: 0 1 auto; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.readout { flex: none; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
 .frame > :deep(.centered) { top: 0; transform: translate(-50%, 0); }
 .reach path { fill: none; stroke-width: 1.5px; stroke-dasharray: 5 5; }
@@ -221,5 +227,7 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .candidate { stroke: var(--danger); stroke-width: 2px; }
 .brightest { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 3 3; }
 .edge { stroke: var(--danger); stroke-width: 4px; }
-.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Two lines kept for every tile: a long reason wraps instead of cutting. */
+.reason { margin: 0; height: 2.6em; line-height: 1.3em; color: var(--danger-text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; }
 </style>

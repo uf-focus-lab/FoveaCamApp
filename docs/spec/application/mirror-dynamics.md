@@ -29,7 +29,13 @@ output is still off, before anything energizes. The session publishes the
 reason (`cut`); the Start button gives way to **Re-arm**, which sends the
 controller session's `enable` (the same operator path as the controller's own
 switch: app-wide, unchanged), then Start runs again without restarting the
-app. Re-arm is never automatic. Each fovea's restore writes back what it found at lease time (trigger,
+app. Re-arm is never automatic. The rig exposes the cut as a signal the
+procedure and the wait for the operator both run under, so it ends at once
+whatever the run is doing: holding, measuring, or waiting at a step. The step
+in hand fails (Aim too, whose pass is live), a measured pass stands, the Aim
+views it froze are dropped. ControllerLink's "Discarded n replies that no
+request awaits" after a cut is benign: late replies to motion requests that
+already expired at their deadline. Each fovea's restore writes back what it found at lease time (trigger,
 line, timing, exposure and gain with their auto modes, pixel format) and reads
 it back; a mismatch fails the run naming the camera and features. The state
 found at lease time is the camera's stored configuration, which the app applies
@@ -440,7 +446,12 @@ where it is.
   frames whose robust spread stays under 20 % of their median plus 0.1 px:
   else it flies once more, then stays out marked pinned (no valid frames or
   zero scatter) or unsteady. Its amplitude is the median, its error
-  1.48 MAD / √n.
+  1.48 MAD / √n. The profile takes the colour filter out first: each 2 × 2
+  site's background (the frame's median moved by that site's median) and its
+  gain over the dot's light (1 on a mono sensor). A seeded read also starts
+  from the profile's own broadening over the dot's (√(2 Δvariance)) when
+  that differs from the seed by more than 15 %, keeping the better fit: a
+  neighbour's read that locked on a side minimum never decides alone.
 - **Threads.** Every per-frame image computation of the module (spot
   analysis, spreads, profiles, streak fits, full-scale counts, evidence
   images) runs on two frame worker threads (L and the wide view on one, R on
@@ -459,7 +470,14 @@ where it is.
 - **Fit.** |H| = amplitude / command, px/V, fitted to
   G · Bessel5(0.6 × 120 Hz) · 1/|1 − (f/f₀)² + j f/(f₀Q)| over the tones of at
   least 1 px (smaller ones show hollow, unfitted). Weights are each tone's
-  frame scatter, floored at 3 % of its value. A coarse grid start (0.5 Hz ×
+  frame scatter and its resolution on the dot added in quadrature, floored at
+  3 % of its value. The resolution term is ε w² / A, w the still dot's rms
+  width within 25 px, ε = 0.03: a streak is read through the broadening
+  A²/2 it adds to w², so an error ε in the dot's variance model weighs on
+  streaks shorter than the dot. Run 13's R X tones read 2.2 px where 2.5–4 px
+  was due (w 6.8 px) with frame scatter of a few %: χ²/dof 30–43, a failed
+  ladder at the right f₀. With the resolution term all twelve s22 ladders
+  give χ²/dof ≈ 1 and R X 328.2–328.8 (fixture test). A coarse grid start (0.5 Hz ×
   24 log Q), then LM in (f₀, ln Q) with G solved exactly: f₀ and Q are
   continuous. Intervals per axis from the profile likelihood: the f₀ (Q) at
   which the best χ² over the other parameter rises by 4 × the reduced χ²
@@ -468,7 +486,15 @@ where it is.
   the filter. The ladder fails (glyph red, readouts struck through) when
   χ²/dof passes 25 (no resonance fits the tones) or when the fine tones do
   not lie on both sides of f₀; a failed ladder never refines, and Fit leaves
-  that axis unfitted.
+  that axis unfitted. The panel's outline turns red and its caption names
+  the measure (χ²/dof 32).
+
+A failed axis keeps its stored record: the comparison reads **failed**, the
+records row shows **kept · ladder failed** (a link to the ladder panel), the
+Measured cells of that axis only are struck, Verify flies and Save writes
+the stored axis. An eye with nothing stored on a failed axis has no record;
+the issue says so and only that eye is blocked. Fit fails only when no eye
+has a record. The rail names ladder failures first.
 
 On the rig (run 9 probe, 10 kHz LED) the same model gave R x 328.4 / Q 31.1,
 R y 326.8 / 29.6, L x 316.4 / 31.8, L y 316.4 / 30.3, three ladders agreeing
@@ -650,10 +676,18 @@ rig · fit: cannot confirm · …").
 exactly the records Verify flew; the session refuses any other set. Save
 ends the run first, so the write is not queued behind live drivers. When an
 eye's rings spread more than 0.5 points wider with the new records than with
-the stored ones, Save turns amber with ⚠, the spreads in its tooltip, and
-still writes: on the rig L's spread repeats only to about ±1.5 points (L's
-40 Hz ring reads small in nine runs whichever record flies), so a refusal
-would block records on noise. With nothing to write the slot reads **✓ Records stand** only once
+the stored ones beyond max(0.5, 2 σ) — σ both spreads' standard errors added
+in quadrature — Save turns amber with ⚠, the spreads ± their errors in its
+tooltip, and still writes. Each rate's ring is the median radius of six
+exposures, its error 1.48 MAD / √6; a spread's error adds its largest and
+smallest rings' errors over the mean radius. Run 13 read each rate's ring
+from two exposures, the larger of the two by construction, so one
+exposure's scatter went straight into the spread: four Verifies of the same
+records spread 2.5–4.4 % on L, whose ring flew 50 ms exposures (half R's,
+clipped at the least gain) and scattered 13.8–14.7 px at 40 Hz. The picture
+shows each spread with ± its error; a flown list the choices outdated reads
+struck and the glyph pending. A plain window picture drops single
+peak-held pixels (fewer than two lit neighbours). With nothing to write the slot reads **✓ Records stand** only once
 Verify passed; before that **? Records unconfirmed**, neutral, its tooltip
 counting the axes the fit confirmed (consistent or refines). A Fit whose
 every axis is unconfirmed or without evidence marks its rail step **?**
