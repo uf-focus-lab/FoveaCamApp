@@ -464,6 +464,30 @@ describe("multi-fovea tour on the motion lease", () => {
       vi.useRealTimers();
     }
   });
+
+  it("counts underruns and restarts from the tour's start", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const lease = fakeLease();
+      const { deps, last } = rig(lease);
+      const counters = { underruns: 3, lateRetries: 1, replans: 4, restarts: 2 };
+      deps.probe = () => ({ profile: "lifted", lanes: [], ...counters,
+        planning: { maxUs: 0, prepareMaxUs: 0, trialMaxUs: 0, leadUs: 5_000 } }) as never;
+      const session = new RollingSession(deps);
+      await session.start(rigTargets());
+      expect(last().motion).toMatchObject({ underruns: 0, lateRetries: 0, replans: 0, restarts: 0 });
+      counters.underruns = 5;
+      counters.restarts = 3;
+      vi.advanceTimersByTime(1_000);
+      expect(last().motion).toMatchObject({ underruns: 2, restarts: 1 });
+      await session.stop();
+      await session.start(rigTargets());
+      expect(last().motion).toMatchObject({ underruns: 0, restarts: 0 });
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function trackedRing(): TargetDefinition {

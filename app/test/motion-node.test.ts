@@ -535,6 +535,20 @@ describe("MotionNode refusals and records", () => {
     node.probe(1300);
     expect(motion().probe).toHaveBeenCalledTimes(2);
   });
+
+  it("gives each named reader the maxima since its own previous read", () => {
+    const raw = (maxUs: number, maxLoopGapUs: number) => ({ loop: {}, planning: { maxUs, prepareMaxUs: 0, trialMaxUs: 0, leadUs: 1 },
+      controller: { maxLoopGapUs, tickJitterUs: 0, maxLateWriteUs: 0, envelopePeak: [0, 0] } });
+    motion().probe.mockReturnValueOnce(raw(1, 1) as never);
+    expect(node.probeFor("tour", 1000)?.planning.maxUs).toBe(1);
+    motion().probe.mockReturnValueOnce(raw(900, 40) as never);
+    node.probe(2000);
+    motion().probe.mockReturnValueOnce(raw(0, 0) as never);
+    const tour = node.probeFor("tour", 3000)!;
+    expect(tour.planning.maxUs).toBe(900);
+    expect(tour.controller.maxLoopGapUs).toBe(40);
+    expect(node.probeFor("tour", 3100)?.planning.maxUs).toBe(0);
+  });
 });
 
 describe("lease release under a throwing teardown", () => {

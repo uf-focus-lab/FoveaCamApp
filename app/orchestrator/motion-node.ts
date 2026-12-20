@@ -57,6 +57,32 @@ export type ActuationRefusal = {
 export type LeaseFault = MotionFault | ActuationRefusal;
 export type LaneLimits = MotionProbe["lanes"][number]["limits"];
 
+type ProbeMaxima = {
+  planning: Pick<MotionProbe["planning"], "maxUs" | "prepareMaxUs" | "trialMaxUs">;
+  controller: Pick<MotionProbe["controller"], "maxLoopGapUs" | "tickJitterUs" | "maxLateWriteUs" | "envelopePeak">;
+} | null;
+
+function foldMaxima(into: ProbeMaxima, { planning: p, controller: c }: MotionProbe): ProbeMaxima {
+  return {
+    planning: {
+      maxUs: Math.max(into?.planning.maxUs ?? 0, p.maxUs),
+      prepareMaxUs: Math.max(into?.planning.prepareMaxUs ?? 0, p.prepareMaxUs),
+      trialMaxUs: Math.max(into?.planning.trialMaxUs ?? 0, p.trialMaxUs),
+    },
+    controller: {
+      maxLoopGapUs: Math.max(into?.controller.maxLoopGapUs ?? 0, c.maxLoopGapUs),
+      tickJitterUs: Math.max(into?.controller.tickJitterUs ?? 0, c.tickJitterUs),
+      maxLateWriteUs: Math.max(into?.controller.maxLateWriteUs ?? 0, c.maxLateWriteUs),
+      envelopePeak: [0, 1].map(i => Math.max(into?.controller.envelopePeak[i] ?? 0, c.envelopePeak[i])) as [number, number],
+    },
+  };
+}
+
+function withoutMaxima(probe: MotionProbe): MotionProbe {
+  return { ...probe, planning: { ...probe.planning, maxUs: 0, prepareMaxUs: 0, trialMaxUs: 0 },
+    controller: { ...probe.controller, maxLoopGapUs: 0, tickJitterUs: 0, maxLateWriteUs: 0, envelopePeak: [0, 0] } };
+}
+
 /** A native brick feeding one track into the motion thread without JS: its
  *  `motion_out` port, or the port itself. */
 export type NativeTrackSource = TrackSource;
@@ -165,6 +191,8 @@ export class MotionNode {
   lastPlannerFault: string | null = null;
   private unsubscribeGrant: (() => void) | null = null;
   private probeCache: { at: number; probe: MotionProbe } | null = null;
+  /** Per-read maxima each named reader has not taken yet. */
+  private readonly unread = new Map<string, ProbeMaxima>();
   private readonly open: MotionOpener;
   private readonly options: Options | undefined;
 
@@ -226,6 +254,7 @@ export class MotionNode {
     if (!motion) return;
     this.motion = null;
     this.probeCache = null;
+    this.unread.clear();
     delete this.wiringNode.statsKey;
     this.unsubscribeGrant?.();
     this.unsubscribeGrant = null;
@@ -342,7 +371,20 @@ export class MotionNode {
     if (this.probeCache && now - this.probeCache.at < PROBE_CACHE_MS) return this.probeCache.probe;
     const probe = this.motion.probe();
     this.probeCache = { at: now, probe };
+    for (const [reader, maxima] of this.unread) this.unread.set(reader, foldMaxima(maxima, probe));
     return probe;
+  }
+
+  /** The probe with its per-read maxima taken since this reader's previous
+   *  call, whoever else read the probe in between. */
+  probeFor(reader: string, now = Date.now()): MotionProbe | null {
+    if (!this.unread.has(reader)) this.unread.set(reader, null);
+    const probe = this.probe(now);
+    const maxima = this.unread.get(reader) ?? null;
+    this.unread.set(reader, null);
+    if (!probe) return null;
+    return maxima ? { ...probe, planning: { ...probe.planning, ...maxima.planning },
+      controller: { ...probe.controller, ...maxima.controller } } : withoutMaxima(probe);
   }
 
   get calibrationId(): string {

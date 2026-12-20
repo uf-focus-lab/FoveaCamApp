@@ -189,6 +189,8 @@ export class RollingSession {
   private readonly refusals = new Map<string, Held>();
   /** Longest planning pass seen this tour; the probe's maxima are per probe. */
   private planningPeakUs = 0;
+  /** Stream counters at the tour's first probe: the health shows this tour's. */
+  private counterBase?: Pick<MotionProbe, "underruns" | "lateRetries" | "replans" | "restarts">;
   /** The planner gave up on the tour; only Stop, then Start flies it again. */
   private stopped = false;
 
@@ -749,9 +751,11 @@ export class RollingSession {
     if (!probe) return;
     const { maxUs, prepareMaxUs, trialMaxUs } = probe.planning;
     this.planningPeakUs = Math.max(this.planningPeakUs, maxUs, prepareMaxUs, trialMaxUs);
+    const { underruns, lateRetries, replans, restarts } = probe;
+    const base = this.counterBase ??= { underruns, lateRetries, replans, restarts };
     return {
-      profile: probe.profile, lanes: probe.lanes.map(l => l.state), underruns: probe.underruns,
-      lateRetries: probe.lateRetries, replans: probe.replans, restarts: probe.restarts,
+      profile: probe.profile, lanes: probe.lanes.map(l => l.state), underruns: underruns - base.underruns,
+      lateRetries: lateRetries - base.lateRetries, replans: replans - base.replans, restarts: restarts - base.restarts,
       planningMaxUs: this.planningPeakUs, leadUs: probe.planning.leadUs,
     };
   }
@@ -803,6 +807,9 @@ export class RollingSession {
         motion.push(() => tracks.dispose());
         tracks.sync();
       }
+      // Opens this tour's window on the probe's maxima and counters.
+      this.health(deps.probe?.());
+      this.planningPeakUs = 0;
       const timer = setInterval(() => {
         const motion = this.health(deps.probe?.());
         this.publish({ motion });
@@ -847,6 +854,7 @@ export class RollingSession {
       this.refusals.clear();
       this.stopped = false;
       this.planningPeakUs = 0;
+      this.counterBase = undefined;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
         motion: undefined, error });

@@ -312,7 +312,7 @@ export default function multiFoveaSession(
             await lease.release();
             throw new Error("Mirror calibration unavailable");
           },
-          probe: () => motionNode().probe(),
+          probe: () => motionNode().probeFor("multi-fovea"),
           gains,
           stereoProjection: stereoProjection(t),
           leases: t.leases,
