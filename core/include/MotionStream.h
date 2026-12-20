@@ -229,6 +229,10 @@ struct EyeExposure {
   bool tracked = false;
   Vec2 trackDirection;
   double trackAgeUs = 0;
+  // A sample moved inward to keep its path or shape in the range: where it
+  // was measured, less where it was drawn, at the window's middle, rad.
+  bool trackShifted = false;
+  Vec2 trackShift;
 };
 
 struct ExposureRecord {

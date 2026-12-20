@@ -115,11 +115,17 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   Bessel filter and the resonance). A measurement (`setTrack`, `linkTrack`)
   at a position the lanes following it (its program or a visit of the tour
   aims at it) reach, but whose path or shape would leave the range, is
-  moved back toward where the sample before it has taken them, as far out
-  as they take it, at its own velocity or else held still; where neither
-  is taken the previous measurement stays. Probe `trackShifts` counts
-  them; none is a fault: the lanes go on flying on the freshest sample
-  they can. A first sample, or one whose position lies out of the range of
+  moved back toward where the sample before it has taken them, the least
+  they take (within 2e-5 rad): along one axis where that is enough, at its
+  own velocity or else held still; where neither is taken the previous
+  measurement stays. Probe `trackShifts` counts them; none is a fault: the
+  lanes go on flying on the freshest sample they can. Each exposure record
+  drawing a moved sample carries `track.shiftRad`, where it was measured
+  less where it was drawn: on the simulated rig a line along the strip
+  flies its centre out to 915 px of the wide camera on L (the line's
+  half-length, its turn and brake past the row's end and the stop's room),
+  so at the strip's 963 px end it is drawn up to 48 px short, by its
+  shift. A first sample, or one whose position lies out of the range of
   a lane following it, is refused with a plan fault (Range, with the
   visit's `index`) and the previous measurement stays; a lane that does
   not follow it never faults on it.

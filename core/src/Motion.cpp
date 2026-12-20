@@ -548,6 +548,8 @@ Object encodeEye(Napi::Env env, const EyeExposure &e) {
     auto track = Object::New(env);
     track.Set("direction", point(env, e.trackDirection.x, e.trackDirection.y));
     track.Set("ageUs", Number::New(env, e.trackAgeUs));
+    track.Set("shiftRad", e.trackShifted ? Value(point(env, e.trackShift.x, e.trackShift.y))
+                                         : Value(env.Null()));
     o.Set("track", track);
   } else {
     o.Set("track", env.Null());

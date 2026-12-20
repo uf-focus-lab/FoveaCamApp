@@ -52,6 +52,9 @@ constexpr double RECALIBRATE_COST_US = 10'000;
 // What finding a tour's raster shapes under a new calibration is assumed
 // to take before it has been timed.
 constexpr double SHAPES_COST_US = 60'000;
+// How close a track sample moved inward comes to where the lanes stop
+// taking it: 0.04 px of the wide camera.
+constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
 // Longer than the reported mirror's warm-up.
 constexpr uint64_t WRITTEN_KEEP_US = 1'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
@@ -530,6 +533,10 @@ struct Stream::Planner {
     TrackInput input;
     uint64_t update;
   };
+  // Where the samples moved inward were measured, by update, for the records
+  // that draw them.
+  std::map<uint64_t, Track> shiftedFrom;
+  static constexpr size_t SHIFTED_KEPT = 256;
 
   // A repeating exposure: slot k opens at anchorUs + k * everyUs.
   struct Repeat {
@@ -978,24 +985,29 @@ struct Stream::Planner {
     return true;
   }
 
-  // A sample the lanes refuse for its range, moved back toward where the
-  // sample before it has taken them, as far out as they take it: at its own
-  // velocity, or else held still; false when they take neither.
+  // A sample the lanes refuse for its range, moved the least back toward
+  // where the sample before it has taken them that they take: along one axis
+  // where that is enough, at its own velocity, or else held still; false when
+  // they take neither.
   bool inward(uint32_t id, Track &measured, const Track &before) const {
-    for (const Vec2 velocity : {measured.velocity, Vec2{}}) {
-      Track in = measured, out = measured;
-      in.velocity = out.velocity = velocity;
-      in.direction = before.at(double(measured.t_ref_us));
-      if (takes(id, in).fault != Fault::None)
-        continue;
-      for (int i = 0; i < 5; i++) {
-        Track mid = out;
-        mid.direction = (in.direction + out.direction) / 2.0;
-        (takes(id, mid).fault == Fault::None ? in : out) = mid;
+    const Vec2 back = before.at(double(measured.t_ref_us)) - measured.direction;
+    for (const Vec2 velocity : {measured.velocity, Vec2{}})
+      for (const Vec2 axes : {Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}}) {
+        Track in = measured, out = measured;
+        in.velocity = out.velocity = velocity;
+        in.direction = measured.direction + Vec2{axes.x * back.x, axes.y * back.y};
+        if (takes(id, in).fault != Fault::None)
+          continue;
+        if (takes(id, out).fault == Fault::None)
+          in = out;
+        while (peak(out.direction - in.direction) > SHIFT_RESOLUTION_RAD) {
+          Track mid = out;
+          mid.direction = (in.direction + out.direction) / 2.0;
+          (takes(id, mid).fault == Fault::None ? in : out) = mid;
+        }
+        measured = in;
+        return true;
       }
-      measured = in;
-      return true;
-    }
     return false;
   }
 
@@ -1009,6 +1021,7 @@ struct Stream::Planner {
     const bool shifted = t.fault == Fault::Range && !first && reaches(id, measured);
     if (shifted) {
       count(&Metrics::trackShifts);
+      const Track original = measured;
       if (!inward(id, measured, track(id, tracks[id]))) {
         std::scoped_lock lk(s.configMtx_);
         s.tracks_[id] = tracks[id].input;
@@ -1017,6 +1030,9 @@ struct Stream::Planner {
       t = {};
       input.direction = measured.direction;
       input.velocity = measured.velocity;
+      shiftedFrom[update] = original;
+      if (shiftedFrom.size() > SHIFTED_KEPT)
+        shiftedFrom.erase(shiftedFrom.begin());
     }
     input.maxAgeUs = measured.max_age_us;
     if (shifted) {
@@ -3405,6 +3421,10 @@ struct Stream::Planner {
           eye.tracked = true;
           eye.trackDirection = ref->target.track.at(mid);
           eye.trackAgeUs = mid - double(ref->target.track.t_ref_us);
+          if (const auto it = shiftedFrom.find(update); it != shiftedFrom.end()) {
+            eye.trackShifted = true;
+            eye.trackShift = it->second.at(mid) - eye.trackDirection;
+          }
         }
         // Only a lane that inverts its plant puts the mirror on the path; an
         // uncompensated one's shortfall is in its mirror samples.

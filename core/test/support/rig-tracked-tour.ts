@@ -91,6 +91,10 @@ export type CaseResult = {
   // inward rather than refuse.
   skipped: number;
   shifts: number;
+  // Per Ok exposure on a track, wide px along x: the segment's centre at the
+  // window's middle, the centre drawn and, for a sample moved inward, how
+  // far (null otherwise).
+  aims: { eye: Eye; truePx: number; drawnPx: number; shiftPx: number | null }[];
 };
 
 const quantile = (a: number[], f: number) => a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * f))] : NaN;
@@ -204,6 +208,7 @@ export async function openRig(profile: "lifted" | "baseline") {
     const ok = { L: 0, R: 0 }, okLate = { L: 0, R: 0 };
     const statuses: Record<string, number> = {};
     const ageMs: number[] = [], errPx: number[] = [];
+    const aims: CaseResult["aims"] = [];
     let skipped = 0;
     for (const r of recs) {
       statuses[r.status] = (statuses[r.status] ?? 0) + 1;
@@ -215,7 +220,10 @@ export async function openRig(profile: "lifted" | "baseline") {
         if (side.riseNs != null && side.riseNs >= half) okLate[eye]++;
         if (!side.track || side.riseNs == null || side.fallNs == null) continue;
         ageMs.push(side.track.ageUs / 1000);
-        errPx.push(Math.abs(pxOf(side.track.direction.x) - truth((side.riseNs + side.fallNs) / 2n).x));
+        const truePx = truth((side.riseNs + side.fallNs) / 2n).x, drawnPx = pxOf(side.track.direction.x);
+        errPx.push(Math.abs(drawnPx - truePx));
+        const shift = side.track.shiftRad;
+        aims.push({ eye, truePx, drawnPx, shiftPx: shift ? pxOf(side.track.direction.x + shift.x) - drawnPx : null });
       }
     }
     const fs = faults.slice(f0);
@@ -229,7 +237,7 @@ export async function openRig(profile: "lifted" | "baseline") {
       planFaults: fs.filter((f) => f.source === "planner" && f.kind === "plan").length,
       underruns: p1.underruns - p0.underruns, restarts: p1.restarts - p0.restarts,
       ageMs, errPx, revisions: p1.lanes.map((l) => l.program.revision), refusedAtCall,
-      faultedProbes, peakV, skipped, shifts: p1.trackShifts - p0.trackShifts,
+      faultedProbes, peakV, skipped, shifts: p1.trackShifts - p0.trackShifts, aims,
     };
   }
 

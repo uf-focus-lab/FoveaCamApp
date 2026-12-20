@@ -7,6 +7,13 @@
 // faults: no plan fault, no lane faulted, the command stays a stop's room
 // (2 V) inside the range, every eye keeps flying and the bound sample's age
 // stays bounded.
+// A line along the strip is moved inward no farther than the range forces:
+// on L its centre goes out to 915 px of the wide camera (the line's 59 px
+// half-length, its turn and brake past the row's end and the 2 V stop room
+// to 98 V), so at the sine's 963 px end the line flies up to 48 px short.
+// Each record of a moved sample carries the shift (track.shiftRad): on the
+// sine, where the measured sample matches the segment, the centre drawn
+// plus the shift is the segment's centre.
 // FEED=set|imm, ONLY=<case substring>, SECONDS=<per case>; DEBUG=1 probes,
 // VERBOSE=1 prints faults.
 import assert from "node:assert/strict";
@@ -18,6 +25,9 @@ const SECONDS = Number(process.env.SECONDS ?? 4);
 // The command stays within this; the bound sample is at most this old
 // (median, p95).
 const CAP_V = 98.05, AGE_MED_MS = 50, AGE_P95_MS = 80;
+// The farthest centre the range lets a line along the strip take on L, px,
+// and how far the drawn centre plus its shift may miss the segment.
+const LINE_EDGE_PX = 913, SHIFTED_MISS_PX = 5;
 
 const rig = await openRig("lifted");
 const failed: string[] = [];
@@ -44,8 +54,18 @@ try {
       if (r.underruns) fail.push(`${r.underruns} underruns`);
       if (r.peakV > CAP_V) fail.push(`peak ${r.peakV.toFixed(2)} V`);
       if (med(r.ageMs) > AGE_MED_MS || p95(r.ageMs) > AGE_P95_MS) fail.push(`age ${med(r.ageMs).toFixed(0)}/${p95(r.ageMs).toFixed(0)} ms`);
+      if (o.shape === "linex") {
+        const L = r.aims.filter((a) => a.eye === "L");
+        const shifted = r.aims.filter((a) => a.shiftPx != null);
+        const farthest = Math.max(...L.map((a) => a.drawnPx));
+        if (!shifted.length) fail.push("no record carries a shift");
+        if (shifted.some((a) => a.shiftPx! <= 0)) fail.push("a shift points inward");
+        if (farthest < LINE_EDGE_PX) fail.push(`moved too far in: centre at most ${farthest.toFixed(1)} px`);
+        const miss = med(shifted.map((a) => Math.abs(a.truePx - a.drawnPx - a.shiftPx!)));
+        if (o.motion !== "tri" && miss > SHIFTED_MISS_PX) fail.push(`shifted centres miss by ${miss.toFixed(1)} px`);
+      }
       if (fail.length) failed.push(name);
-      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(30)} Ok L ${r.ok.L} R ${r.ok.R} skipped ${r.skipped} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | peak ${r.peakV.toFixed(2)} V | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} faulted ${r.faultedProbes} shifted ${r.shifts}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(30)} Ok L ${r.ok.L} R ${r.ok.R} skipped ${r.skipped} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | peak ${r.peakV.toFixed(2)} V | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} faulted ${r.faultedProbes} shifted ${r.shifts} records ${r.aims.filter((a) => a.shiftPx != null).length} edge ${Math.max(...r.aims.filter((a) => a.eye === "L").map((a) => a.drawnPx)).toFixed(1)} px${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
 } finally {
   const worst = rig.worst();

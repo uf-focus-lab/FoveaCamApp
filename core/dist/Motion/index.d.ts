@@ -282,8 +282,8 @@ declare module "core/Motion" {
     sweepToleranceD: number | null;
     /** IDs returned by setTrack for the track updates that shaped this exposure. */
     trackUpdates: number[];
-    /** On a track: its direction (rad) as predicted at the window's middle, the centre the shape was drawn around, and the age of the sample that prediction came from, µs. Null otherwise. */
-    track: { direction: Vec2; ageUs: number } | null;
+    /** On a track: its direction (rad) as predicted at the window's middle, the centre the shape was drawn around, and the age of the sample that prediction came from, µs. `shiftRad`: for a sample moved inward because its path or shape would leave the range, where it was measured less where it was drawn, at the window's middle (rad; the scan is off the target's centre by this); null for a sample drawn as measured. Null otherwise. */
+    track: { direction: Vec2; ageUs: number; shiftRad: Vec2 | null } | null;
   }
 
   export interface ExposureRecord {
