@@ -90,6 +90,12 @@ public:
   // planned exposure; seed() carries it into a tour on new lanes.
   PerCamera busy() const;
   void seed(const PerCamera &busy_us) { seed_ = busy_us; }
+  // Visits on this track aim at its latest sample from their next plan on.
+  void retarget(const Track &measured) {
+    for (Visit &v : visits_)
+      if (v.ref.target.kind == Target::Kind::Track && v.ref.target.track.id == measured.id)
+        v.ref.target.track = measured;
+  }
 
 private:
   Lane &lane(int eye) { return eye ? right_ : left_; }

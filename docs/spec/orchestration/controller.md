@@ -122,13 +122,19 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   where the track was sampled, within 85 % of the slew and acceleration caps
   to leave the track's own motion room, and its turns blend rather than being
   commanded. An update is checked with the shape where the sample sits and
-  where its coast ends. During a tour an update re-aims the visits after the
-  next one, which flies on the sample it was planned with; such replans come
-  at most every 10 ms. A transfer onto a track that moved more than it can
-  follow lands later from where the lane is (its window may then judge
-  OffPath) rather than faulting. A visit on a track with no sample yet waits
-  for the first. Each exposure on a track reports the direction the shape
-  was drawn around at the window's middle and its sample's age.
+  where its coast ends. During a tour an update is bound late: the tour keeps
+  its timing and triggers, and the sample is applied from the next splice to
+  every planned piece on that track and to the visits the tour plans next; a
+  planned landing keeps its time only where the moved track still fits. Inside
+  a window only the velocity changes; the position applies when it closes. A
+  sample the lane cannot take up where nothing of it is drawn yet is held
+  back (the lane keeps the sample before it); a transfer onto a track that
+  moved more than it can follow lands later from where the lane is; a shape
+  the lane still cannot follow draws on a frame moving at half the track's
+  speed, down to still. A visit on a track with no sample yet waits for the
+  first. Each exposure on a track reports the latest sample bound before the
+  window's middle (direction there and age). OffPath on a modelled lane
+  compares the modelled mirror with the path planned when it was sent.
 - Brakes: no accepted segment lets the controller's underrun or halt brake
   (shaped lifted, capped baseline) rest outside the range, and a blend's
   modelled mirror stays inside it too; a path that would is refused (Range),

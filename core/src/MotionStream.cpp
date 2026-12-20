@@ -40,8 +40,6 @@ constexpr int64_t STATE_RETRY_NS = 2'000'000;
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr uint32_t MAX_LEAD_US = 50'000;
 constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
-// Shortest interval between tour replans for track updates alone.
-constexpr uint64_t RETRACK_PACE_US = 10'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
 constexpr uint64_t RING_KEEP_US = 5'000'000;
@@ -507,10 +505,9 @@ struct Stream::Planner {
 
   std::unique_ptr<Tour> tour;
   bool touring = false, repeat = false, visitsRequested = false;
-  // The tour replans for track updates alone, at most once per pace: each
-  // replan re-aims the visits after the next one.
+  // Only track updates are pending: a touring replan binds them into the
+  // planned visits and keeps the tour's timing.
   bool retrackOnly = false;
-  uint64_t nextRetrackUs = 0;
   std::vector<VisitRequest> visitTable;
   uint64_t visitGen = 0;
   size_t rotation = 0;
@@ -539,6 +536,8 @@ struct Stream::Planner {
   // A tour replan's cost varies with the visits it searches: its estimate
   // decays slowly.
   double tourCostUs = 0;
+  // What a touring replan that only binds track samples takes, µs.
+  double bindCostUs = 2000;
   std::optional<int64_t> headStamp;
   uint64_t headEndUs = 0;
   // What a trial took, decaying slowly: the queues are drawn past it first.
@@ -675,12 +674,16 @@ struct Stream::Planner {
       const LaneConfig c = config(e);
       l.response.configure(l.lane->modelled() ? c.plant : c.nominal, L::TICK_US, MIRROR_STEP_US);
     }
-    if (!forwarded(e) || !l.response.configured())
-      return sampleMirror(from, until, [&](double t) { return intendedMirror(e, t); });
     std::vector<MirrorSample> out;
-    for (const auto &[t, y] : l.response.sample(from, until, WARM_US, command, changed))
-      out.push_back({t, y});
-    l.response.forget(from > KEEP_US ? from - KEEP_US : 0);
+    if (!forwarded(e) || !l.response.configured()) {
+      out = sampleMirror(from, until, [&](double t) { return intendedMirror(e, t); });
+    } else {
+      for (const auto &[t, y] : l.response.sample(from, until, WARM_US, command, changed))
+        out.push_back({t, y});
+      l.response.forget(from > KEEP_US ? from - KEEP_US : 0);
+    }
+    for (MirrorSample &m : out)
+      m.planned = intendedMirror(e, double(m.tUs));
     return out;
   }
 
@@ -892,6 +895,8 @@ struct Stream::Planner {
     PendingVisits pending = std::move(*pendingVisits);
     pendingVisits.reset();
     planning.trialMaxUs = std::max(planning.trialMaxUs, pending.job->costUs);
+    // The trial planned the tour the replan restarts: its cost leads that replan.
+    tourCostUs = std::max(tourCostUs, 1.5 * pending.job->costUs);
     lanes[0].lane->adopt(*pending.job->left);
     lanes[1].lane->adopt(*pending.job->right);
     if (pending.job->result.fault != Fault::None)
@@ -1553,7 +1558,7 @@ struct Stream::Planner {
     if (resyncing)
       restart(host);
     else if ((lanes[0].replan || lanes[1].replan) && !anyInFlight() && lanes[0].lost.empty() &&
-             lanes[1].lost.empty() && !(retrackOnly && n < double(nextRetrackUs)))
+             lanes[1].lost.empty())
       replan();
     else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
       topUp();
@@ -2012,18 +2017,8 @@ struct Stream::Planner {
                   list->end());
   }
 
-  std::optional<size_t> dropVisitTriggers(uint64_t at, bool keepNext = false) {
-    uint64_t cut = at + commandLead();
-    // A track update re-aims the visits after the next one, which flies on
-    // the sample it was planned with.
-    if (keepNext) {
-      uint64_t next = UINT64_MAX;
-      for (const Trigger &t : triggerPlan)
-        if (t.origin == ExposureRecord::Origin::Visit && t.visitGen == visitGen && t.openUs >= cut)
-          next = std::min(next, t.openUs);
-      if (next != UINT64_MAX)
-        cut = next + 1;
-    }
+  std::optional<size_t> dropVisitTriggers(uint64_t at) {
+    const uint64_t cut = at + commandLead();
     // A trigger on the controller's queue is withdrawn by a sync that lands
     // up to a lead after the replan: one that may fire before stays.
     const uint64_t sentCut = std::max<uint64_t>(cut, at + leadUs + TRIGGER_FREEZE_US);
@@ -2052,8 +2047,25 @@ struct Stream::Planner {
     return last;
   }
 
-  void restartTour(uint64_t at, bool keepNext) {
-    const std::optional<size_t> last = dropVisitTriggers(at, keepNext);
+  // Each lane's pending track samples from its splice on, in its planned
+  // pieces and, touring, in the visits the tour plans next.
+  void bindTracks(const bool (&affected)[2], const uint64_t (&at)[2]) {
+    for (int e = 0; e < 2; e++) {
+      if (!affected[e])
+        continue;
+      LaneCtl &l = lanes[e];
+      for (const Track &t : l.retracks) {
+        l.lane->retrack(t, at[e]);
+        if (touring && tour)
+          tour->retarget(t);
+        l.refs.push_back(
+            {at[e], {Target::tracked(t)}, tracks.count(t.id) ? tracks[t.id].update : 0});
+      }
+    }
+  }
+
+  void restartTour(uint64_t at) {
+    const std::optional<size_t> last = dropVisitTriggers(at);
     // The tour restarts behind every window it keeps.
     for (const Trigger &t : triggerPlan) {
       const Window w = commandWindow(t.openUs, t.pulseUs);
@@ -2100,9 +2112,11 @@ struct Stream::Planner {
     const int64_t stamped = hostNow();
     const double n = s.clock_.toController(stamped);
     const bool recalibrating = lanes[0].recalibrate || lanes[1].recalibrate;
+    const bool binding = touring && retrackOnly && !visitsRequested && !recalibrating;
     const uint32_t lead =
-        leadUs + uint32_t(std::max({recalibrating ? recalibrateCostUs : planCostUs, trialCostUs,
-                                    touring ? tourCostUs : 0.0}));
+        leadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
+                                  : std::max({recalibrating ? recalibrateCostUs : planCostUs,
+                                              trialCostUs, touring ? tourCostUs : 0.0}));
     bool affected[2] = {lanes[0].replan || touring, lanes[1].replan || touring};
     uint64_t at[2] = {0, 0};
     // A queue that would end moving before the splice, or at rest after
@@ -2144,11 +2158,10 @@ struct Stream::Planner {
       }
     bool resumed = false, again[2] = {false, false};
     if (touring) {
-      const bool keepNext =
-          retrackOnly && !visitsRequested && !recalibrated[0] && !recalibrated[1];
-      if (keepNext)
-        nextRetrackUs = uint64_t(n) + RETRACK_PACE_US;
-      restartTour(std::max(at[0], at[1]), keepNext);
+      if (retrackOnly && !visitsRequested && !recalibrated[0] && !recalibrated[1])
+        bindTracks(affected, at);
+      else
+        restartTour(std::max(at[0], at[1]));
     } else {
       const bool resuming = resumable && affected[0] && affected[1];
       resumable = false;
@@ -2172,21 +2185,12 @@ struct Stream::Planner {
         resumeTour(recalibrated, std::move(plan), std::move(skipped));
         resumed = true;
       } else {
-        for (int e = 0; e < 2; e++) {
-          if (!affected[e])
-            continue;
-          LaneCtl &l = lanes[e];
-          for (const Track &t : l.retracks) {
-            l.lane->retrack(t, at[e]);
-            l.refs.push_back(
-                {at[e], {Target::tracked(t)}, tracks.count(t.id) ? tracks[t.id].update : 0});
-          }
-        }
+        bindTracks(affected, at);
       }
     }
     // A tour's head holds past the first plans of its visits, which take
     // longer than a head horizon: what follows it is quick to plan.
-    extend(n, std::max(at[0], at[1]) + (touring ? TOUR_HEAD_US : HEAD_HORIZON_US));
+    extend(n, std::max(at[0], at[1]) + (touring && !binding ? TOUR_HEAD_US : HEAD_HORIZON_US));
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       l.replan = l.reapply = resumed || again[e];
@@ -2201,10 +2205,13 @@ struct Stream::Planner {
     const double cost = elapsedUs(stamped);
     if (recalibrating)
       recalibrateCostUs = std::max(cost * 1.5, recalibrateCostUs * 0.75);
+    else if (binding)
+      bindCostUs = std::max(cost * 1.5, bindCostUs * 0.99);
     else
       planCostUs = std::max(cost, planCostUs * 0.75);
+    if (touring && !binding)
+      tourCostUs = std::max(cost * 1.5, tourCostUs);
     if (touring) {
-      tourCostUs = std::max(cost, tourCostUs);
       // A tour's first plans of its visits follow the head: what the lead
       // must cover runs until the refill passes the head by a horizon.
       headStamp = stamped;
@@ -2956,6 +2963,16 @@ struct Stream::Planner {
             update = r.update;
           }
       }
+      // A track's centre is bound late: the latest sample applied before the
+      // window's middle.
+      if (ref && ref->target.kind == Target::Kind::Track)
+        for (const RefEntry &r : lanes[e].refs)
+          if (double(r.fromUs) <= mid && r.ref.target.kind == Target::Kind::Track &&
+              r.ref.target.track.id == ref->target.track.id &&
+              r.ref.target.track.t_ref_us >= ref->target.track.t_ref_us) {
+            ref->target.track = r.ref.target.track;
+            update = r.update;
+          }
       if (update)
         eye.trackUpdates.push_back(update);
       for (const RefEntry &r : lanes[e].refs)
@@ -2979,7 +2996,9 @@ struct Stream::Planner {
           for (const MirrorSample &m : eye.mirror)
             if (m.tUs >= open && m.tUs <= close)
               offPathD = std::max(
-                  offPathD, peak(m.d - lane.reference(*ref, double(m.tUs) - t.commandLeadUs)));
+                  offPathD, peak(m.d - (std::isfinite(m.planned.x)
+                                            ? m.planned
+                                            : lane.reference(*ref, double(m.tUs) - t.commandLeadUs))));
       }
       if (rec.status == Status::Ok && reported && strobe.strobe_rise && strobe.strobe_fall &&
           x.t_trigger && rec.strobe == ExposureRecord::Strobe::Ok) {

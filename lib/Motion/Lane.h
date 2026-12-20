@@ -244,6 +244,10 @@ public:
   Fault lastFault() const { return fault_; }
   // Transfers onto a track that landed later than planned.
   uint64_t relands() const { return relands_; }
+  // Times a shape on a track too fast for the lane drew on a slower frame.
+  uint64_t slows() const { return slows_; }
+  // Track samples held back because the lane could not take them up.
+  uint64_t holds() const { return holds_; }
   // Gives this copy its own caches, so it can plan on another thread.
   void isolate();
   // Takes what an isolated copy, done planning, found and this lane lacks.
@@ -278,6 +282,12 @@ private:
   // Lands the transfer onto a track active at `at` again from `at`, as
   // soon as it fits; false when it is not such a transfer.
   bool relanding(uint64_t at);
+  // A shape on a track the lane cannot follow from `at` lags it: its frame
+  // moves at half the track's speed from there, down to still.
+  bool slowing(uint64_t at);
+  // A track sample the lane cannot take up from `at`, where nothing of it
+  // is drawn yet, is held back: the lane keeps the sample before it.
+  bool holding(uint64_t at);
   // The piece a piece scheduled at `t_us` follows: one beginning there is
   // replaced.
   size_t preceding(double t_us) const;
@@ -417,6 +427,8 @@ private:
   uint16_t hint_ = 0;
   Fault fault_ = Fault::None;
   uint64_t relands_ = 0;
+  uint64_t slows_ = 0;
+  uint64_t holds_ = 0;
   // Commanded turns by their lines, phases and shaper.
   mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
   // drawable() of references that do not move, by their target and shape;

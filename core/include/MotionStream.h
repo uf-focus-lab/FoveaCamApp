@@ -4,6 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 #pragma once
+#include <cmath>
 
 #include <array>
 #include <atomic>
@@ -199,6 +200,8 @@ struct SentSegment {
 struct MirrorSample {
   uint64_t tUs;
   Vec2 d;
+  // Where the plan meant the mirror to be when it was sent; NaN unknown.
+  Vec2 planned{std::nan(""), std::nan("")};
 };
 constexpr uint32_t MIRROR_STEP_US = 200;
 

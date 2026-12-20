@@ -139,6 +139,10 @@ template <class T> T eased(int order, const T &s) { return s - blendIntegral(ord
 
 // The share of the slew and acceleration caps a shape on a track may use.
 constexpr double TRACK_HEADROOM = 0.85;
+// Track speed, rad/s, below which a lane that cannot follow its track stops
+// slowing its frame and faults.
+constexpr double TRACK_SLOWEST = 1e-4;
+constexpr unsigned MAX_RESCUES = 64;
 constexpr double LINEAR_TAPERS = 4;
 constexpr double MIN_TAPER_US = 10'000;
 
@@ -1133,10 +1137,17 @@ void Lane::retrack(const Track &measured, uint64_t at) {
   at = std::max(at, earliest());
   primeUntil(double(at));
   const size_t i = active(double(at));
+  bool moved = false;
   for (size_t j = i + 1; j < pieces_.size(); j++) {
-    Target &t = pieces_[j].ref.target;
-    if (t.kind == Target::Kind::Track && t.track.id == measured.id)
+    Piece &p = pieces_[j];
+    Target &t = p.ref.target;
+    if (t.kind == Target::Kind::Track && t.track.id == measured.id) {
       t.track = measured;
+      moved = true;
+    }
+    // A planned landing keeps its time only where the moved track still fits.
+    if (moved && model_ && p.sized && !transferFits(p.ref, p.begin_us, p.transfer_us))
+      p.sized = false;
   }
   const Piece current = pieces_[i];
   const Target &target = current.ref.target;
@@ -1974,6 +1985,9 @@ Fault Lane::extend(uint64_t until) {
   Fault first = Fault::None;
   // Stop on a knot rather than cut a turn at `until`.
   const uint64_t horizon = until + config_.fit.max_us;
+  // A tracked shape the lane cannot follow is rescued a bounded number of
+  // times per call: holding a sample back, landing later, slowing its frame.
+  unsigned rescues = 0;
   while (tail_.t_us < until) {
     primeUntil(double(horizon + lead_us_));
     std::vector<uint64_t> ks;
@@ -2015,7 +2029,8 @@ Fault Lane::extend(uint64_t until) {
       continue;
     // A transfer onto a track that moved more than it can follow lands
     // later, from where the lane is, instead of stopping it.
-    if (relanding(tail_.t_us))
+    if (rescues++ < MAX_RESCUES &&
+        (holding(tail_.t_us) || relanding(tail_.t_us) || slowing(tail_.t_us)))
       continue;
     fault_ = f;
     if (first == Fault::None)
@@ -2038,6 +2053,38 @@ bool Lane::relanding(uint64_t at) {
   insert(later);
   unprimeFrom(at);
   relands_++;
+  return true;
+}
+
+bool Lane::holding(uint64_t at) {
+  const size_t i = active(double(at));
+  const Piece &p = pieces_[i];
+  if (i == 0 || p.pinned || p.begin_us != at || p.ref.target.kind != Target::Kind::Track)
+    return false;
+  const Target &before = pieces_[i - 1].ref.target;
+  if (before.kind != Target::Kind::Track || before.track.id != p.ref.target.track.id)
+    return false;
+  pieces_.erase(pieces_.begin() + long(i));
+  unprimeFrom(at);
+  holds_++;
+  return true;
+}
+
+bool Lane::slowing(uint64_t at) {
+  const size_t i = active(double(at));
+  const Piece &p = pieces_[i];
+  if (i == 0 || p.pinned || p.ref.target.kind != Target::Kind::Track)
+    return false;
+  const Track &track = p.ref.target.track;
+  if (peak(track.velocity) <= TRACK_SLOWEST)
+    return false;
+  Piece slowed{at, p.ref, false, 0};
+  Track &t = slowed.ref.target.track;
+  t.direction = track.at(double(at));
+  t.t_ref_us = at;
+  t.velocity = peak(track.velocity) / 2 > TRACK_SLOWEST ? track.velocity / 2 : Vec2{};
+  insert(slowed);
+  slows_++;
   return true;
 }
 
