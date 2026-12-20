@@ -985,8 +985,35 @@ export const VERIFY_SPREAD_PCT = 5;
 export const VERIFY_WORSE_PP = 0.5;
 /** Standard errors the new spread must exceed the stored one by to read as worse. */
 export const VERIFY_WORSE_SIGMA = 2;
-/** Whether the new records' spread is worse than the stored ones' beyond both spreads' own scatter. */
-export function spreadWorse(v: Pick<VerifyView, "spreadPct" | "beforeSpreadPct" | "spreadSdPct" | "beforeSpreadSdPct">) {
+/** Resamples of a paired bootstrap. */
+const PAIRED_RESAMPLES = 400;
+/** The new records' spread minus the stored ones', from passes flown rate by
+ *  rate in turn, with its standard error: a bootstrap resamples the exposure
+ *  indices of both passes together, so what moved both at that time (drift,
+ *  the ring gain of the round) cancels in the difference. Null when the
+ *  passes do not share their rates or kept no exposures. */
+export function pairedSpread(after: readonly VerifyRing[], before: readonly VerifyRing[]): { diffPct: number; sdPct: number } | null {
+  if (after.length < 2 || after.length !== before.length || after.some((r, i) => r.hz !== before[i].hz)) return null;
+  const rings = [...after, ...before];
+  const n = Math.min(...rings.map(r => r.radiiPx?.length ?? 0));
+  if (n < 2) return null;
+  const diff = (pick: (radii: readonly number[]) => number) =>
+    spreadPct(after.map(r => ({ radiusPx: pick(r.radiiPx!) })))! - spreadPct(before.map(r => ({ radiusPx: pick(r.radiiPx!) })))!;
+  const diffPct = diff(medianOf);
+  let seed = 0x9e3779b9;
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const draws: number[] = [];
+  for (let b = 0; b < PAIRED_RESAMPLES; b++) {
+    const picks = Array.from({ length: n }, () => Math.floor(next() * n));
+    draws.push(diff(radii => medianOf(picks.map(k => radii[k]))));
+  }
+  const mean = draws.reduce((a, v) => a + v, 0) / draws.length;
+  return { diffPct, sdPct: Math.sqrt(draws.reduce((a, v) => a + (v - mean) ** 2, 0) / (draws.length - 1)) };
+}
+/** Whether the new records' spread is worse than the stored ones' beyond the
+ *  scatter of their paired difference (both spreads' own scatter without a pairing). */
+export function spreadWorse(v: Pick<VerifyView, "spreadPct" | "beforeSpreadPct" | "spreadSdPct" | "beforeSpreadSdPct" | "paired">) {
+  if (v.paired) return v.paired.diffPct > Math.max(VERIFY_WORSE_PP, VERIFY_WORSE_SIGMA * v.paired.sdPct);
   if (v.spreadPct === null || v.beforeSpreadPct === null) return false;
   const sd = Math.hypot(v.spreadSdPct ?? 0, v.beforeSpreadSdPct ?? 0);
   return v.spreadPct - v.beforeSpreadPct > Math.max(VERIFY_WORSE_PP, VERIFY_WORSE_SIGMA * sd);
@@ -994,7 +1021,9 @@ export function spreadWorse(v: Pick<VerifyView, "spreadPct" | "beforeSpreadPct" 
 /** Eyes whose rings spread wider with the new records than with the stored ones. */
 export const verifyRegressions = (picture: VerifyPicture | null) => Object.entries(picture?.eyes ?? {}).flatMap(([eye, v]) =>
   picture?.before === "stored" && v && spreadWorse(v)
-    ? [`${eye} ${v.spreadPct!.toFixed(1)} ± ${(v.spreadSdPct ?? 0).toFixed(1)}% against ${v.beforeSpreadPct!.toFixed(1)} ± ${(v.beforeSpreadSdPct ?? 0).toFixed(1)}% stored`] : []);
+    ? [`${eye} ${v.spreadPct!.toFixed(1)}% against ${v.beforeSpreadPct!.toFixed(1)}% stored` + (v.paired
+      ? ` · paired +${v.paired.diffPct.toFixed(1)} ± ${v.paired.sdPct.toFixed(1)} pp`
+      : ` · ± ${(v.spreadSdPct ?? 0).toFixed(1)} and ${(v.beforeSpreadSdPct ?? 0).toFixed(1)}`)] : []);
 /** Ring exposures per eye and rate: their median radius is the ring's, their scatter its error. */
 export const VERIFY_RINGS = 6;
 /** Low, middle and high rates; the high rate falls back while the planner
@@ -1002,8 +1031,9 @@ export const VERIFY_RINGS = 6;
 export const VERIFY_HZ = { low: [10, 20, 30], middle: [40], high: [80, 60, 45] } as const;
 
 export type Ellipse = { x: number; y: number; a: number; b: number; angleRad: number; radiusPx: number };
-/** `sdPx`: the standard error of the radius over the ring's exposures. */
-export type VerifyRing = Ellipse & { hz: number; sdPx?: number };
+/** `sdPx`: the standard error of the radius over the ring's exposures;
+ *  `radiiPx`: each exposure's radius, in the order flown. */
+export type VerifyRing = Ellipse & { hz: number; sdPx?: number; radiiPx?: number[] };
 export type VerifyVerdict = "ok" | "spread" | "missing" | "refused";
 export type VerifyView = {
   width: number; height: number; scale: number;
@@ -1011,6 +1041,8 @@ export type VerifyView = {
   spreadPct: number | null; beforeSpreadPct: number | null;
   /** Each spread's standard error from its rings' scatter, percentage points. */
   spreadSdPct?: number | null; beforeSpreadSdPct?: number | null;
+  /** The spread's change from the stored records, paired rate by rate. */
+  paired?: { diffPct: number; sdPct: number } | null;
   verdict: VerifyVerdict;
   /** The window the picture shows, centred on the rings. */
   zoom: Zoom | null;
@@ -1050,7 +1082,7 @@ export function verifyRing(ellipses: readonly Ellipse[], hz: number): VerifyRing
   const middle = [...ellipses].sort((a, b) => Math.abs(a.radiusPx - radius) - Math.abs(b.radiusPx - radius))[0];
   const scale = radius > 0 && middle.radiusPx > 0 ? radius / middle.radiusPx : 1;
   const sdPx = ellipses.length > 1 ? 1.4826 * medianOf(radii.map(r => Math.abs(r - radius))) / Math.sqrt(ellipses.length) : 0;
-  return { ...middle, a: middle.a * scale, b: middle.b * scale, radiusPx: radius, hz, sdPx };
+  return { ...middle, a: middle.a * scale, b: middle.b * scale, radiusPx: radius, hz, sdPx, radiiPx: radii };
 }
 
 export function judgeVerify(after: VerifyRing[], frequencies: number[], refused: boolean): VerifyVerdict {

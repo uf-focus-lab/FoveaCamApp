@@ -694,10 +694,16 @@ rig · fit: cannot confirm · …").
 **Save records** unlocks when Verify passes and the current answers leave
 exactly the records Verify flew; the session refuses any other set. Save
 ends the run first, so the write is not queued behind live drivers. When an
-eye's rings spread more than 0.5 points wider with the new records than with
-the stored ones beyond max(0.5, 2 σ) — σ both spreads' standard errors added
-in quadrature — Save turns amber with ⚠, the spreads ± their errors in its
-tooltip, and still writes. Each rate's ring is the median radius of six
+eye's rings spread wider with the new records than with the stored ones by
+more than max(0.5, 2 σ) points, Save turns amber with ⚠, the spreads and
+their difference ± σ in its tooltip, and still writes. Verify flies each rate
+with both record sets in turn (new first on the first and third rate, stored
+first on the second), the same six exposures each, so drift and pass order
+move both alike; the difference of the two spreads and its σ come from a
+paired bootstrap that resamples the exposure indices of both passes together.
+Run 16 read the same stored records at 2.66, 2.22 and 1.27 % across three
+Verifies flown stored-after-new, while the new set repeated at 3.01 and
+3.09 %: the per-spread errors (about 0.3 points) missed that scatter. Each rate's ring is the median radius of six
 exposures, its error 1.48 MAD / √6; a spread's error adds its largest and
 smallest rings' errors over the mean radius. Run 13 read each rate's ring
 from two exposures, the larger of the two by construction, so one

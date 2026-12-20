@@ -219,7 +219,10 @@ the dashed rings use the records already on the controller, or none. With
 good records the solid rings lie on top of each other. The headline is a
 meter of the radius spread across the rates against the 5% line, read as
 **x.x% / 5**; the spread with the stored records is the hollow tick and the
-small number beside it, each with ± its scatter over the exposures. It passes at 5% or less. A rate with no ring shows
+small number beside it, each with ± its scatter over the exposures. Each rate
+flies both record sets in turn, so drift during the step moves both alike.
+The picture behind the rings is the light the new records traced, with the
+noise floor cut to black. It passes at 5% or less. A rate with no ring shows
 as a red dotted circle. A rate whose compensated drive plus the planner's
 overshoot margin would pass the aim limit is not flown: the step says **No
 room under the aim limit** with the numbers.
@@ -240,8 +243,8 @@ the limit, and that step fails naming the eye.
 **Save records** unlocks when Verify passes and the run changes something,
 and writes exactly the records Verify flew; it then ends the run. When an
 eye's rings spread wider with the new records than with the stored ones by
-more than their scatter explains, the button turns amber with ⚠ (hover for
-both spreads); it still saves. A ladder that failed keeps that axis as
+more than the scatter of their rate-by-rate difference explains, the button
+turns amber with ⚠ (hover for both spreads and the difference); it still saves. A ladder that failed keeps that axis as
 stored: the row reads **kept · ladder failed** (click it for the ladder);
 the other axes go on to Verify and Save.
 When nothing would change it is replaced by **✓ Records stand** once Verify

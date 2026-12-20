@@ -43,3 +43,22 @@ it("keeps a real scan frame from the current batch and the brightest pixel acros
   expect(Array.from(evidence.trailFrame()!)).toEqual([0, 0, 0, 0]);
   expect(Array.from(triggered)).toEqual([0, Math.round(255 * Math.sqrt(2000 / 4095)), 0, 0]);
 });
+
+it("keeps a ring that lights much of its window in the plain picture, and cuts the noise to black", () => {
+  const size = 120, evidence = new FrameEvidence(size, size, 4095);
+  evidence.beginSweep({ x: 0, y: 0, width: size, height: size, outWidth: size, outHeight: size });
+  let seed = 7;
+  const noise = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const ring = (x: number, y: number) => Math.abs(Math.hypot(x - size / 2, y - size / 2) - 40) < 8;
+  for (let n = 0; n < 6; n++) {
+    const raw = Uint16Array.from({ length: size * size }, (_, i) => 100 + Math.round(20 * noise()) +
+      (ring(i % size, Math.floor(i / size)) ? 1500 : 0));
+    evidence.observeScan(raw);
+  }
+  const lit = Array.from({ length: size * size }, (_, i) => ring(i % size, Math.floor(i / size)));
+  expect(lit.filter(Boolean).length / lit.length).toBeGreaterThan(0.25);
+  const plain = evidence.windowFrame(true)!;
+  const on = Array.from(plain).filter((_, i) => lit[i]), off = Array.from(plain).filter((_, i) => !lit[i]);
+  expect(Math.min(...on)).toBeGreaterThan(100);
+  expect(Math.max(...off)).toBe(0);
+});

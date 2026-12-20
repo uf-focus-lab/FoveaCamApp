@@ -2,8 +2,13 @@
 import { makeMat } from "@lib/mat";
 import type { Zoom } from "./procedure";
 
-/** Noise spreads above the background a plain frame cuts to black. */
+/** A plain frame's black level in noise spreads above the noise mean (its
+ *  ring or dots may light most of the window, so the noise is read from the
+ *  window's darker quarter: 25th percentile, and its distance to the 5th). */
 const NOISE_CUT = 4;
+const NOISE_LOW = 0.05, NOISE_HIGH = 0.25;
+/** Gaussian quantiles of NOISE_LOW and NOISE_HIGH, in standard deviations. */
+const Z_LOW = -1.645, Z_HIGH = -0.674;
 
 const maxPreviewSide = 480;
 
@@ -139,9 +144,10 @@ export class FrameEvidence {
     const { zoom } = w;
     let peak = w.peak;
     if (plain) {
-      const sorted = Uint16Array.from(peak).sort(), background = sorted[sorted.length >> 1];
-      const spread = Math.max(1, sorted[Math.floor(sorted.length * 0.84)] - background);
-      const floor = background + NOISE_CUT * spread, scale = this.max / Math.max(1, this.max - floor);
+      const sorted = Uint16Array.from(peak).sort();
+      const low = sorted[Math.floor(sorted.length * NOISE_LOW)], high = sorted[Math.floor(sorted.length * NOISE_HIGH)];
+      const sigma = Math.max(1, (high - low) / (Z_HIGH - Z_LOW)), mean = high - Z_HIGH * sigma;
+      const floor = mean + NOISE_CUT * sigma, scale = this.max / Math.max(1, this.max - floor);
       peak = Uint16Array.from(peak, v => Math.min(this.max, Math.max(0, Math.round((v - floor) * scale))));
       peak = withoutSpeckle(peak, zoom.width, zoom.height);
     }

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { streakThumbs, threadLoadSampler } from "@modules/calibrate-dynamics/session";
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
-  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct, spreadSdPct, verifyRegressions, verifyRing,
+  aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, pairedSpread, spreadPct, spreadSdPct, spreadWorse, verifyRegressions, verifyRing,
   zoomAround, zoomed, type AimView, type PatternInput,
 } from "@modules/calibrate-dynamics/procedure";
 
@@ -102,7 +102,7 @@ describe("Verify regressions", () => {
     after: [], before: [], spreadPct, beforeSpreadPct, spreadSdPct, beforeSpreadSdPct, verdict: "ok" as const, zoom: null });
   it("names an eye whose rings spread wider with the new records beyond both spreads' scatter (rig FR4 L 3.05% against 1.61%)", () => {
     expect(verifyRegressions({ eyes: { L: view(3.05, 1.61, 0.3, 0.3), R: view(0.43, 0.47) }, frequencies: [10, 40, 80], before: "stored" }))
-      .toEqual(["L 3.0 ± 0.3% against 1.6 ± 0.3% stored"]);
+      .toEqual(["L 3.0% against 1.6% stored · ± 0.3 and 0.3"]);
     expect(verifyRegressions({ eyes: { L: view(1.9, 1.6) }, frequencies: [], before: "stored" })).toEqual([]);
     expect(verifyRegressions({ eyes: { L: view(3, 9) }, frequencies: [], before: "uncompensated" })).toEqual([]);
   });
@@ -111,6 +111,25 @@ describe("Verify regressions", () => {
     // Same records four times: new 2.53–4.38 %, stored 3.54–4.11 %; each spread's error about 1.2 points.
     for (const [after, before] of [[2.53, 4.11], [3.17, 4.09], [4.38, 3.54], [2.49, 4.10]])
       expect(verifyRegressions({ eyes: { L: view(after, before, 1.2, 1.2) }, frequencies: [], before: "stored" })).toEqual([]);
+  });
+
+  it("pairs the two passes rate by rate: a shift both share cancels, a change of the new records' own shows", () => {
+    const ring = (hz: number, radii: number[]) => ({ x: 0, y: 0, a: 1, b: 1, angleRad: 0, radiusPx: [...radii].sort((a, b) => a - b)[3], hz,
+      radiiPx: radii });
+    let seed = 3;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.2;
+    // A drift lifts the 80 Hz rings of both passes alike: stored 2.0 % → 6.0 %, new likewise; their difference stays near zero.
+    const pass = (radii: number[]) => [10, 40, 80].map((hz, i) => ring(hz, Array.from({ length: 6 }, () => radii[i] + noise())));
+    const same = pairedSpread(pass([100, 101, 106]), pass([100, 101, 106]))!;
+    expect(Math.abs(same.diffPct)).toBeLessThan(0.5);
+    expect(same.sdPct).toBeGreaterThan(0);
+    expect(same.sdPct).toBeLessThan(0.3);
+    const wider = pairedSpread(pass([100, 101, 109]), pass([100, 101, 106]))!;
+    expect(wider.diffPct).toBeGreaterThan(2.5);
+    const view = { spreadPct: 9, beforeSpreadPct: 6, spreadSdPct: 3, beforeSpreadSdPct: 3 };
+    expect(spreadWorse({ ...view, paired: wider })).toBe(true);
+    expect(spreadWorse(view)).toBe(false);
+    expect(pairedSpread(pass([100, 101, 106]), pass([100, 101, 106]).slice(0, 2))).toBeNull();
   });
 
   it("takes a ring's radius as the median of its exposures and its error from their scatter", () => {

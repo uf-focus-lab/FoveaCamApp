@@ -3,7 +3,8 @@
 import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { spreadWorse, VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyVerdict, type VerifyView } from "./procedure";
+import { spreadWorse, VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyView } from "./procedure";
+import { VERIFY_VERDICT } from "./step-causes";
 import { EYE_COLOR, EYE_NAME, rateDash, stepFrame, stretched, type DynamicsSession } from "./step-frame";
 import type { Bounded } from "core/Motion";
 import type { Record2 } from "./contract";
@@ -40,7 +41,7 @@ function changes(eye: LiveEye) {
   });
 }
 
-const verdicts: Record<VerifyVerdict, string> = { ok: "", spread: "Rings differ", missing: "Ring missing", refused: "Drive refused" };
+const verdicts = VERIFY_VERDICT;
 const rates = computed(() => props.picture?.frequencies ?? []);
 const dash = (hz: number) => ({ strokeDasharray: rateDash(rates.value.indexOf(hz)) });
 const rotate = (r: VerifyRing) => `rotate(${r.angleRad * 180 / Math.PI} ${r.x} ${r.y})`;
@@ -69,11 +70,14 @@ const panels = computed(() => props.eyes.map(eye => {
   const missing = view && rings.length ? rates.value.filter(hz => !rings.some(r => r.hz === hz)) : [];
   const mean = (f: (r: VerifyRing) => number) => rings.reduce((s, r) => s + f(r), 0) / rings.length;
   const placeholder = missing.length ? { x: mean(r => r.x), y: mean(r => r.y), r: mean(r => r.radiusPx) } : null;
-  const state = !view ? "idle" as const : props.stale ? "pending" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
+  const state = !view || props.stale ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
   return { eye, view, missing, placeholder, state, meter: meter(raw), mat: stepFrame(props.session, "verify" + eye), changes: changes(eye) };
 }));
 const regressed = (view: VerifyView | null) => !!view && props.picture?.before === "stored" && spreadWorse(view);
 const sd = (v: number | null | undefined) => v === null || v === undefined ? "" : "±" + v.toFixed(1);
+const pairedTitle = (view: VerifyView | null) => view?.paired
+  ? `Wider than with the stored records, flown rate by rate in turn: +${view.paired.diffPct.toFixed(1)} ± ${view.paired.sdPct.toFixed(1)} pp`
+  : "Wider than before, beyond both spreads' scatter";
 const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before: the controller's records" : "Before: uncompensated");
 </script>
 
@@ -83,12 +87,6 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
         <StateGlyph :state="p.state" :title="p.view ? (stale ? 'Flew the earlier choices · Retry flies the new set' : p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
-        <span class="rates">
-          <span v-for="hz in rates" :key="hz" :class="{ missing: p.missing.includes(hz) }"
-            :title="(p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz ring') + ' · dashed grey: ' + beforeTitle.toLowerCase()"><svg
-              class="swatch" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3"
-              :style="{ stroke: EYE_COLOR[p.eye], ...dash(hz) }" /></svg>{{ hz }}</span>
-        </span>
         <span class="readouts" :class="{ hidden: !p.view }">
           <svg class="meter" viewBox="0 0 160 14" role="img"
             :aria-label="`Spread after ${p.view?.spreadPct?.toFixed(1) ?? '—'}%, before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}%, pass ≤ ${VERIFY_SPREAD_PCT}%`">
@@ -105,7 +103,7 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
             {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}<small class="sd">{{ sd(p.view?.spreadSdPct) }}</small>% <small>/ {{ VERIFY_SPREAD_PCT }}</small></strong>
           <small class="before" :title="beforeTitle + ' · ring radius spread ± its standard error'">◇ {{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}<span
             class="sd">{{ sd(p.view?.beforeSpreadSdPct) }}</span>%<span
-            :class="{ hidden: !regressed(p.view) }" class="worse" title="Wider than before, beyond both spreads' scatter">↑</span></small>
+            :class="{ hidden: !regressed(p.view) }" class="worse" :title="pairedTitle(p.view)">↑</span></small>
         </span>
       </figcaption>
       <dl class="changes" :class="{ stale }" :title="stale ? 'Flew the earlier choices · Retry flies the new set'
@@ -128,7 +126,15 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
         </g>
         <template #empty><span class="empty"><StateGlyph state="idle" :size="16" /></span></template>
       </FrameView>
-      <p class="reason">{{ p.view && p.view.verdict !== 'ok' ? verdicts[p.view.verdict] + (p.missing.length ? ' · ' + p.missing.join(', ') + ' Hz' : '') : '' }}</p>
+      <p class="foot">
+        <span class="rates">
+          <span v-for="hz in rates" :key="hz" :class="{ missing: p.missing.includes(hz) }"
+            :title="(p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz ring') + ' · dashed grey: ' + beforeTitle.toLowerCase()"><svg
+              class="swatch" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3"
+              :style="{ stroke: EYE_COLOR[p.eye], ...dash(hz) }" /></svg>{{ hz }}</span>
+        </span>
+        <span class="reason">{{ p.view && p.view.verdict !== 'ok' ? verdicts[p.view.verdict] + (p.missing.length ? ' · ' + p.missing.join(', ') + ' Hz' : '') : '' }}</span>
+      </p>
     </figure>
   </section>
 </template>
@@ -150,7 +156,8 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-ro
 .changes s { color: var(--text-muted); text-decoration: none; }
 .changes b { font-weight: 600; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.rates { display: flex; gap: 8px; min-width: 0; overflow: hidden; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.foot { margin: 0; display: flex; align-items: center; gap: 12px; min-width: 0; white-space: nowrap; }
+.rates { display: flex; gap: 8px; flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rates > span { display: inline-flex; align-items: center; gap: 3px; }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
 .swatch { inline-size: 18px; block-size: 6px; overflow: visible; }
@@ -167,6 +174,7 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .meter .m-before { fill: none; stroke: var(--text-bright); stroke-width: 1px; }
 .meter .m-after { fill: var(--ok); }
 .meter .m-after.fault { fill: var(--danger); }
+.meter .m-after.idle { fill: var(--text-muted); }
 .meter .pass { stroke: var(--text-bright); stroke-width: 1.5px; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }
@@ -176,5 +184,5 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .overlay .before { stroke: var(--text-muted); stroke-dasharray: 4 4; opacity: .8; }
 .placeholder { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 2 4; }
 text { font: 13px var(--font-mono); stroke: none; }
-.reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
+.reason { flex: 1; min-width: 0; min-height: 1.3em; overflow: hidden; text-overflow: ellipsis; color: var(--danger-text); }
 </style>

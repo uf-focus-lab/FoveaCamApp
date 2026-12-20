@@ -26,7 +26,7 @@ import {
   AXES_EXPOSURES, aimPassed, aimSituation, bloomPx, mergeBloom, persistentSpots, type AimSituation, aimRoom, gainStep, aimTolerancePx, axesVisits, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight,
   judgeVerify, lockedSteps, lockSweepToPulses, PATTERN_GOALS, patternNeedV, apexPulses, dutyWindow, type DutyWindow, rayToEdge, smearCentre, smearRoom, type SweepRoom, patternProbeV, patternProbeVisits, patternSmearVisits, patternSweep, spreadPct,
   staticDotPx, fitProbe, PROBE_STEPS, swingAmplitude, swingPulseFit, SWING_GRID_RESIDUAL, type PatternVisitRole, type PatternSweep, type SwingCheck, SWING_PERIODS, type Unresolved, STEPS, verifyLowHz, verifyVisits,
-  medianOf, spreadSdPct, verifyRing, VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
+  medianOf, pairedSpread, spreadSdPct, verifyRing, VERIFY_HZ, VERIFY_RINGS, type AimPicture, type AimView, type AxesPicture, type AxesRole, type PatternPicture,
   type PathSample, type PatternView, type Zoom, zoomAround, type Pt, type ScanCell, type StepId, type VerifyPicture, type VerifyRing, type VerifyView, type View,
 } from "./procedure";
 import { assertCompensatedWithin, commandMarginV, type Exposure, type ExposureSide, type Plan, type EyeTiming, type FrameAnalysis, type Rig } from "./rig";
@@ -244,9 +244,10 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
     let choices: AxisChoices = {};
     /** The records the last Verify flew, and whether they passed. */
     let flown: { records: Partial<Record<LiveEye, Record2>>; passed: boolean } | null = null;
-    const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
+    /** A new run keeps the stored records in view until the rig reads them again. */
+    const reset = (keepStored = false) => s.resetTelemetry((["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
       "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
-      "resonanceThumbs", "cut", "choices", "flown", "threadLoad"]);
+      "resonanceThumbs", "cut", "choices", "flown", "threadLoad"] as const).filter(key => !(keepStored && key === "stored")));
 
     /** Whether the current choices fly exactly the records Verify flew. */
     const flownStands = () => !!flown && !!result && Object.entries(flown.records).every(([eye, record]) => {
@@ -411,14 +412,14 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           await stop();
         });
       },
-      idle: reset,
+      idle: () => reset(),
       busy: () => run ? "mirror calibration in progress" : null,
       commands: {
         prepare(settings) {
           if (!available || run || fault) throw new Error("Mirror calibration is unavailable");
           validateLiveSettings(settings);
           remember(settings);
-          reset();
+          reset(true);
           steps = lockedSteps();
           step = "aim";
           result = null;
@@ -1722,15 +1723,20 @@ class Procedure {
       const collect = (into: Record<LiveEye, VerifyRing[]>, rings: Record<LiveEye, VerifyRing | null>) => {
         for (const eye of eyes) if (rings[eye]) into[eye].push(rings[eye]!);
       };
-      for (const hz of low === null ? [VERIFY_HZ.middle[0]] : [low, VERIFY_HZ.middle[0]]) {
-        collect(after, await ringsAt(hz, pair, true));
+      // Each rate flies both records in turn, first one then the other, so drift and the order cancel in their difference.
+      const both = async (hz: number) => {
+        const newFirst = frequencies.length % 2 === 0;
+        const first = await ringsAt(hz, newFirst ? pair : before, newFirst);
+        const second = await ringsAt(hz, newFirst ? before : pair, !newFirst);
+        collect(after, newFirst ? first : second);
+        collect(previous, newFirst ? second : first);
         frequencies.push(hz);
-      }
+      };
+      for (const hz of low === null ? [VERIFY_HZ.middle[0]] : [low, VERIFY_HZ.middle[0]]) await both(hz);
       refused = true;
       for (const hz of highs) {
         try {
-          collect(after, await ringsAt(hz, pair, true));
-          frequencies.push(hz);
+          await both(hz);
           refused = false;
           break;
         } catch (error) {
@@ -1738,7 +1744,6 @@ class Procedure {
         }
       }
       for (const eye of eyes) await this.publishEvidence("verify" + eye, eye, "plainWindowFrame", "trailFrame");
-      for (const hz of frequencies) collect(previous, await ringsAt(hz, before, false));
     } finally {
       rig.useMirror(null);
     }
@@ -1748,6 +1753,7 @@ class Procedure {
       const view: VerifyView = { width, height, scale: this.scale(eye), after: after[eye], before: previous[eye],
         spreadPct: spreadPct(after[eye]), beforeSpreadPct: spreadPct(previous[eye]),
         spreadSdPct: spreadSdPct(after[eye]), beforeSpreadSdPct: spreadSdPct(previous[eye]),
+        paired: before ? pairedSpread(after[eye], previous[eye]) : null,
         verdict: judgeVerify(after[eye], frequencies, refused), zoom: zooms[eye] };
       picture.eyes[eye] = view;
     }
