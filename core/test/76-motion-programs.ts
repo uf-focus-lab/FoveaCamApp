@@ -50,16 +50,27 @@ const stampOf = (r: ExposureRecord) => r.left?.riseNs ?? r.right?.riseNs ?? r.tr
 /** Exposures that fired, and so produced a frame. */
 const fired = (records: ExposureRecord[]) => records.filter((r) => r.triggerNs !== null);
 
+/** The fake controller fires a trigger up to this late; past it, never. */
+const FAKE_TOLERANCE_US = 2000;
+
 /**
- * Asserts each record is Ok, or Late or Short only because the fake
- * controller's own loop (a JS worker on a loaded host) fired it late.
+ * Asserts each record is Ok, or off only because the fake controller's own
+ * loop (a JS worker on a loaded host) reached a trigger queued in time late:
+ * within its tolerance it fired, Short; past it, it never fired, Late with no
+ * frame. Returns false for the latter: the run has a hole no camera made.
  */
 async function okOrFakeLate(records: ExposureRecord[]) {
   const { log } = await fake.query();
+  let whole = true;
   for (const r of records.filter((x) => x.status !== "Ok")) {
-    const fire = log.lateFires.find((f) => f.id === r.id);
-    assert((r.status === "Late" || r.status === "Short") && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
+    const fire = log.lateFires.find((f) => f.id === r.id && f.open === Number(r.plannedOpenUs));
+    assert(fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
+    const stalled = fire.firedAt - fire.open > FAKE_TOLERANCE_US;
+    assert(stalled ? r.status === "Late" && r.triggerNs === null : r.status === "Short" && r.triggerNs !== null,
+      `exposure ${r.id} ${r.status} fired ${fire.firedAt - fire.open} µs late`);
+    whole &&= !stalled;
   }
+  return whole;
 }
 
 /** Records of `ids` in planned order, waiting until `n` have arrived. */
@@ -191,15 +202,21 @@ try {
       intervalsNs: [10_000_000n, 10_000_000n, 10_000_000n], pulseWidthsUs: [PULSE, PULSE, PULSE], ambient: false,
     });
     const unlink = motion.linkExposures("L", stack.pipe);
-    const anchor = steadyNowNs() + 150_000_000n;
     const expose = (at: bigint, program: number) =>
       [0, 1, 2].map((slot) =>
         motion.expose({ cameras: ["L"], pulseUs: PULSE, atNs: at + BigInt(slot) * 10_000_000n, everyUs: PERIOD, count: 4, always: true, slot, program }));
-    // The second program is the same plan on a phase anchor 5 ms later.
-    const first = expose(anchor, 1);
-    const second = expose(anchor + BigInt(4 * PERIOD + 5000) * 1000n, 2);
-    const records = await recordsOf([...first, ...second], 24, 2000);
-    await okOrFakeLate(records);
+    // The second program is the same plan on a phase anchor 5 ms later. A
+    // trigger the fake never fired leaves a drop the stack pattern does not
+    // expect: the run goes again.
+    let records: ExposureRecord[] = [];
+    for (let run = 1; ; run++) {
+      const anchor = steadyNowNs() + 150_000_000n;
+      const first = expose(anchor, 1);
+      const second = expose(anchor + BigInt(4 * PERIOD + 5000) * 1000n, 2);
+      records = await recordsOf([...first, ...second], 24, 2000);
+      if (await okOrFakeLate(records)) break;
+      assert(run < 3, "the fake controller stalled past its tolerance in 3 runs");
+    }
     assert.deepEqual(records.map((r) => r.slot), Array.from({ length: 24 }, (_, i) => i % 3));
     const seen: number[][] = [];
     for (const [i, r] of records.entries()) {
