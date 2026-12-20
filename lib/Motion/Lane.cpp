@@ -830,22 +830,40 @@ Fault Lane::reachable(const Reference &ref) const {
 }
 
 Fault Lane::coast(Track &track, const Shape &shape) const {
-  // The command, not only the pose, stays in range through the brake, with
-  // room for the fitted cubics and their rounding, and so does the shape
-  // drawn around it: its reach where the track is sampled and where the
-  // whole coast would end.
-  const double room = config_.tolerance.exposed_d + 2;
+  // The command, not only the pose, stays a stop's room inside the range
+  // through the brake, which leaves the fitted cubics' rounding and the
+  // controller's brake from it room, and so does the shape drawn around it:
+  // its reach where the track is sampled and where the whole coast would
+  // end.
+  const double room = stopRoom() + config_.tolerance.exposed_d;
   const double ends = double(track.t_ref_us) + track.max_age_us + track.brake_us;
   const Vec2 a = reach(track, shape, double(track.t_ref_us)), b = reach(track, shape, ends);
   const Vec2 shaped{std::max(a.x, b.x), std::max(a.y, b.y)};
+  // The command and the controller's brake from it, moving.
+  const auto braked = [&](const Track &t, double at, Vec2 (&out)[2]) {
+    const Reference centre{Target::tracked(t)};
+    if (!model_) {
+      out[0] = reference(centre, at);
+      out[1] = brakeRest(out[0], reference(centre, at + 1) - out[0]);
+      return;
+    }
+    Vec2 c[5];
+    const Series2 y = referenceSeries(centre, at);
+    inverse(y, 0, c);
+    inverse(y, 1, c);
+    out[0] = c[0];
+    out[1] = brakeRest(c[0], c[1]);
+  };
   const auto stops = [&](uint32_t age, Vec2 margin) {
     Track t = track;
     t.max_age_us = age;
     const double range = config_.limits.range_d;
     for (int i = 0; i <= 16; i++) {
-      const Vec2 d = commanded(Target::tracked(t), double(t.t_ref_us) + age + t.brake_us * i / 16.0);
-      if (std::fabs(d.x) > range - margin.x || std::fabs(d.y) > range - margin.y)
-        return false;
+      Vec2 d[2];
+      braked(t, double(t.t_ref_us) + age + t.brake_us * i / 16.0, d);
+      for (const Vec2 &p : d)
+        if (std::fabs(p.x) > range - margin.x || std::fabs(p.y) > range - margin.y)
+          return false;
     }
     return true;
   };
@@ -2194,7 +2212,10 @@ bool Lane::slowing(uint64_t at) {
   Track &t = slowed.ref.target.track;
   t.direction = track.at(double(at));
   t.t_ref_us = at;
-  t.velocity = peak(track.velocity) / 2 > TRACK_SLOWEST ? track.velocity / 2 : Vec2{};
+  // It coasts no longer than the track it slows, so it never runs farther.
+  const uint64_t expiry = track.t_ref_us + track.max_age_us;
+  t.max_age_us = expiry > at ? uint32_t(expiry - at) : 0;
+  t.velocity = expiry > at && peak(track.velocity) / 2 > TRACK_SLOWEST ? track.velocity / 2 : Vec2{};
   insert(slowed);
   slows_++;
   return true;
