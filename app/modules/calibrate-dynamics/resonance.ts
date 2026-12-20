@@ -151,13 +151,21 @@ export function fitStreak(profile: Float64Array, dot: Float64Array, pulses: numb
   const pinned = (x: readonly number[]) => amplitude(x) >= 0.98 * maxPx || amplitude(x) < STREAK_FLOOR_PX;
   let best: { x: number[]; e: number } | null = null;
   if (seed && seed.amplitudePx > 0) {
-    let start = at(0, 0), startE = Infinity;
-    for (const scale of SEED_SCALES) for (let j = 0; j < SEED_PHASES; j++) {
-      const a = Math.min(0.9 * maxPx, Math.max(2 * STREAK_FLOOR_PX, scale * seed.amplitudePx));
-      const x = at(a, 2 * Math.PI * (j + PHASE_OFFSET) / SEED_PHASES), e = misfit(x).e;
-      if (e < startE) { start = x; startE = e; }
+    // The neighbour's seed and the profile's own broadening over the dot's:
+    // a seed that has locked onto a side minimum never decides alone.
+    const broadened = Math.sqrt(Math.max(0, 2 * (varianceOf(profile, DOT_WIDTH_REACH_PX + seed.amplitudePx) - varianceOf(dot, DOT_WIDTH_REACH_PX))));
+    const seeds = [seed.amplitudePx];
+    if (broadened > 2 * STREAK_FLOOR_PX && Math.abs(broadened / seed.amplitudePx - 1) > 0.15) seeds.push(broadened);
+    for (const amplitudeSeed of seeds) {
+      let start = at(0, 0), startE = Infinity;
+      for (const scale of SEED_SCALES) for (let j = 0; j < SEED_PHASES; j++) {
+        const a = Math.min(0.9 * maxPx, Math.max(2 * STREAK_FLOOR_PX, scale * amplitudeSeed));
+        const x = at(a, 2 * Math.PI * (j + PHASE_OFFSET) / SEED_PHASES), e = misfit(x).e;
+        if (e < startE) { start = x; startE = e; }
+      }
+      const found = levenberg(misfit, start);
+      if (!best || found.e < best.e) best = found;
     }
-    best = levenberg(misfit, start);
   }
   const misfits = (e: number) => share(e) > STREAK_RESTART_RESIDUAL ||
     (seed?.residual !== undefined && share(e) > RESTART_OVER_TYPICAL * seed.residual + 1e-4);
@@ -187,6 +195,19 @@ export function fitStreak(profile: Float64Array, dot: Float64Array, pulses: numb
     }
   }
   return { amplitudePx: amplitude(best.x), centre: best.x[0], residual: share(best.e), bound: pinned(best.x) };
+}
+
+/** Variance of a profile's light within `reach` of its centroid, its negative bins clipped. */
+function varianceOf(p: ArrayLike<number>, reach: number) {
+  let sum = 0, moment = 0;
+  for (let i = 0; i < p.length; i++) { const v = Math.max(0, p[i]); sum += v; moment += v * i; }
+  if (!(sum > 0)) return 0;
+  const centre = moment / sum;
+  let w = 0, m2 = 0;
+  for (let i = Math.max(0, Math.ceil(centre - reach)); i <= Math.min(p.length - 1, Math.floor(centre + reach)); i++) {
+    const v = Math.max(0, p[i]); w += v; m2 += v * (i - centre) ** 2;
+  }
+  return w > 0 ? m2 / w : 0;
 }
 
 /** Levenberg–Marquardt minimum of a residual vector from `start`, its
@@ -260,7 +281,9 @@ export type LadderAxis = { eye: LiveEye; axis: Axis; tones: LadderTone[]; fit: L
   /** Gain and pulses the streaks were exposed at, and the still dot's peak share of full scale. */
   gainDb: number | null; pulses: number | null; stillPeak?: number | null;
   /** f₀ of the smooth fit to the coarse tones the fine tones centre on. */
-  coarseHz?: number | null };
+  coarseHz?: number | null;
+  /** The still dot's rms width along the axis, px: it sets each read's resolution. */
+  dotWidthPx?: number | null };
 
 const FILTER_HZ = BASELINE_FILTER_HZ * CORNER_PER_SETTING;
 const Q_SEARCH: readonly [number, number] = [3, 150];
@@ -276,6 +299,24 @@ export const LADDER_CHI2_LIMIT = 25;
 export const TONE_SCATTER_SHARE = 0.2;
 /** Agreeing frames a tone needs. */
 const TONE_MIN_FRAMES = 3;
+/** A streak of amplitude A on a dot of rms width w is read through the
+ *  broadening it adds, A²/2 against w²: a relative error ε in the dot's
+ *  variance model is an error ε w² / A in A, small for long streaks and
+ *  dominant for streaks shorter than the dot. ε is calibrated on the rig
+ *  ladders of run 13 (s22), where it brings every axis's χ²/dof to about 1. */
+export const DOT_VARIANCE_ACCURACY = 0.03;
+/** Radius about the still dot's centre its width is measured over, px. */
+export const DOT_WIDTH_REACH_PX = 25;
+
+/** A tone's honest error, px: its frames' scatter and the read's resolution on a dot of this width. */
+export const toneErrorPx = (t: Pick<LadderTone, "amplitudePx" | "sdPx">, dotWidthPx = 0) =>
+  Math.hypot(t.sdPx ?? 0, t.amplitudePx ? DOT_VARIANCE_ACCURACY * dotWidthPx * dotWidthPx / t.amplitudePx : 0);
+
+/** The rms width of a dot profile about its centroid, within `DOT_WIDTH_REACH_PX`. */
+export function dotWidthPx(dot: ArrayLike<number>) {
+  const variance = varianceOf(dot, DOT_WIDTH_REACH_PX);
+  return variance > 0 ? Math.sqrt(variance) : null;
+}
 
 const filterMag = (hz: number) => magnitude(response({ resonanceHz: 0, q: 1, delayUs: 0, filterCornerHz: FILTER_HZ }, hz));
 const resonanceMag = (hz: number, f0: number, q: number) => {
@@ -378,11 +419,11 @@ function crossing(chi: (x: number) => number, from: number, edge: number, firstS
  *  over the other parameter rises by Δχ² = 4 scaled by the reduced χ²,
  *  floored at ±0.1 % of f₀ and ±3 % of Q. The ladder fails when its χ² is
  *  no resonance's or its fine tones do not straddle f₀. */
-export function fitLadder(tones: readonly LadderTone[]): LadderFit {
+export function fitLadder(tones: readonly LadderTone[], dotWidth = 0): LadderFit {
   const used = usedTones(tones);
   if (used.length < 5) throw new Error(`Need at least five agreeing tones of ${LADDER_MIN_PX} px or more`);
   const f = used.map(t => t.hz), h = used.map(t => t.amplitudePx! / t.ampV);
-  const sd = used.map((t, i) => Math.max((t.sdPx ?? 0) / t.ampV, 0.03 * h[i], 1e-6));
+  const sd = used.map((t, i) => Math.max(toneErrorPx(t, dotWidth) / t.ampV, 0.03 * h[i], 1e-6));
   const w = sd.map(s => 1 / (s * s));
   const peak = f[h.indexOf(Math.max(...h))];
   const span: [number, number] = [Math.max(50, Math.min(...f) - 20, peak - 40), Math.max(...f) + 20];
@@ -406,11 +447,11 @@ export function fitLadder(tones: readonly LadderTone[]): LadderFit {
 
 /** The coarse peak the fine tones centre on: f₀ of a smooth resonance fit
  *  to the coarse tones, when it falls inside their span. */
-export function coarsePeak(tones: readonly LadderTone[]) {
+export function coarsePeak(tones: readonly LadderTone[], dotWidth = 0) {
   const used = usedTones(tones.filter(t => !t.fine));
   if (used.length < 5) return null;
   const f = used.map(t => t.hz), h = used.map(t => t.amplitudePx! / t.ampV);
-  const w = used.map((t, i) => 1 / Math.max((t.sdPx ?? 0) / t.ampV, 0.03 * h[i], 1e-6) ** 2);
+  const w = used.map((t, i) => 1 / Math.max(toneErrorPx(t, dotWidth) / t.ampV, 0.03 * h[i], 1e-6) ** 2);
   const span: [number, number] = [Math.min(...f), Math.max(...f)];
   const { best } = fitShape(f, h, w, span);
   return best.f0 > span[0] && best.f0 < span[1] ? Math.round(best.f0) : null;

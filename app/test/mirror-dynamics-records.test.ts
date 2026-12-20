@@ -13,6 +13,20 @@ const verdict = (stored: Bounded | null, measured: Bounded, band: number | null 
   classifyAxis(stored === null ? null : axis(stored), axis(measured), band).verdict;
 
 describe("mirror record comparison", () => {
+  it("keeps the stored axis whose ladder failed and flies and writes only the other", () => {
+    const stored = record({ value: 328.7, min: 328.4, max: 329 }, { value: 327.3, min: 327, max: 327.6 });
+    // The failed axis carries the stored values in the measured record; Y is measured.
+    const measured = record({ value: 328.7, min: 328.4, max: 329 }, { value: 327.2, min: 327.1, max: 327.4 });
+    const axes = compareRecords(stored, measured, {}, { x: "χ²/dof 32: no resonance fits these tones" });
+    expect(axes.x).toMatchObject({ verdict: "failed", failed: expect.stringMatching(/χ²/) });
+    expect(axes.y.verdict).toBe("refines");
+    expect(unresolvedAxes(axes)).toEqual([]);
+    for (const next of [recordToVerify(stored, measured, axes), recordToWrite(stored, measured, axes)!]) {
+      expect(next.x).toEqual(stored.x);
+      expect(next.y.resonanceHz).toEqual(measured.y.resonanceHz);
+    }
+  });
+
   it("names each of the six verdicts", () => {
     expect(verdict(null, { value: 320, min: 300, max: 340 })).toBe("none");
     expect(verdict({ value: 412, min: 400, max: 425 }, { value: 318, min: 312, max: 324 })).toBe("conflicts");

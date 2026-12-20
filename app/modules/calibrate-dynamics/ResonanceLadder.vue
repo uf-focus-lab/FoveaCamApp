@@ -9,7 +9,9 @@ import { AXIS_COLOR, EYE_NAME, stepFrame, type DynamicsSession } from "./step-fr
 import { LIVE_AXES, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; ladder: readonly LadderAxis[]; eyes: readonly LiveEye[];
-  stored: Partial<Record<LiveEye, Record2>> | null; thumbs: Record<string, (number | null)[]> }>();
+  stored: Partial<Record<LiveEye, Record2>> | null; thumbs: Record<string, (number | null)[]>;
+  /** The panel the Fit row pointed at, e.g. "RX". */
+  focus?: string | null }>();
 
 /** Every panel shares the frequency axis and the gain axis. */
 const X0 = 195, X1 = 360;
@@ -61,7 +63,9 @@ const cells = computed(() => axes.value.map(({ eye, axis, l }, index) => {
     : "Resonance ladder");
   const thumbs = (props.thumbs[eye + axis] ?? [null, null, null]).map((hz, slot) => ({ slot, hz, ...SLOTS[slot],
     mat: hz === null ? null : stepFrame(props.session, `res${eye}${axis}${slot}`) }));
-  return { key: eye + axis, name: `${eye} ${axis.toUpperCase()}`, eyeName: EYE_NAME[eye], color: AXIS_COLOR[eye][axis], fit, failed, points,
+  // The failure's measure, short: "χ²/dof 32" or "f₀ not straddled".
+  const cause = failed ? failed.match(/^χ²\/dof \d+/)?.[0] ?? (/straddle/.test(failed) ? "fine tones miss f₀" : "failed") : l?.issue ? "no fit" : "";
+  return { key: eye + axis, name: `${eye} ${axis.toUpperCase()}`, eyeName: EYE_NAME[eye], color: AXIS_COLOR[eye][axis], fit, failed, cause, points,
     state, title, curve, bottom: index >= axes.value.length - LIVE_AXES.length, left: index % LIVE_AXES.length === 0,
     band: fit && { x: x(fit.resonanceHz.min), width: Math.max(0.4, x(fit.resonanceHz.max) - x(fit.resonanceHz.min)) },
     peak: fit ? x(fit.resonanceHz.value) : null,
@@ -74,13 +78,14 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
 
 <template>
   <section class="ladder" :class="`rows${eyes.length}`" aria-label="Resonance ladder">
-    <figure v-for="c in cells" :key="c.key">
+    <figure v-for="c in cells" :key="c.key" :id="`ladder-${c.key}`" :class="{ failed: c.failed, focused: focus === c.key }">
       <figcaption>
         <strong :style="{ color: c.color }">{{ c.name }}</strong>
         <StateGlyph :state="c.state" :title="c.title" :size="12" />
         <span class="readout" :class="{ failed: c.failed }" :title="c.title">f₀ {{ c.fit ? c.fit.resonanceHz.value.toFixed(1) : '—' }}</span>
         <span :class="['readout', { edge: c.fit?.qEdge, failed: c.failed }]" :title="c.title">Q {{ c.fit ? c.fit.q.value.toFixed(1) : '—' }}{{ c.fit?.qEdge ? '⇥' : '' }}</span>
         <span class="readout muted" :title="c.stored ? `Stored f₀ ${c.stored.hz.toFixed(1)} Hz` : 'Nothing stored'">◇ {{ c.stored ? c.stored.hz.toFixed(1) : '—' }}</span>
+        <span v-if="c.failed" class="cause" :title="c.title">{{ c.cause }}</span>
       </figcaption>
       <div class="plot">
         <div class="y-axis" :class="{ hidden: !c.left }" title="Gain, px/V">
@@ -106,7 +111,7 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
         <div class="thumbs">
           <div v-for="t in c.thumbs" :key="t.slot" class="thumb"
             :title="t.hz === null ? `Streak at the ${t.name}` : `${c.eyeName} streak at ${t.hz} Hz, the ${t.name} · stretched to its own range`">
-            <FrameView class="frame" :mat="t.mat" :fullscreen="false" :overlay="false" flush />
+            <FrameView v-if="t.mat" class="frame" :mat="t.mat" :fullscreen="false" :overlay="false" flush />
             <span class="caption">{{ t.short }} {{ t.hz ?? '—' }}</span>
           </div>
         </div>
@@ -128,6 +133,10 @@ figcaption { display: flex; gap: 6px; align-items: center; white-space: nowrap; 
 .readout.muted { color: var(--text-muted); }
 .readout.edge { color: var(--warn); }
 .readout.failed { color: var(--danger-text); text-decoration: line-through; }
+.cause { color: var(--danger-text); }
+figure { outline: 1px solid transparent; outline-offset: 1px; }
+figure.failed { outline-color: color-mix(in srgb, var(--danger-text) 55%, transparent); }
+figure.focused { outline: 2px solid var(--danger-text); }
 .plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) 12px; column-gap: 4px; min-height: 0; }
 .y-axis { position: relative; font-size: 10px; color: var(--text-muted); text-align: right; }
 .y-axis span { position: absolute; right: 0; transform: translateY(-50%); }

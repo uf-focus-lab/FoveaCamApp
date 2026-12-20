@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
-import { aliased, coarsePeak, fineTones, fitLadder, fitStreak, LADDER, ladderAmplitudeV, ladderBoundPx, ladderShape, pulseStep, STREAK_FLOOR_PX,
+import { aliased, coarsePeak, DOT_VARIANCE_ACCURACY, dotWidthPx, fineTones, fitLadder, fitStreak, LADDER, ladderAmplitudeV, ladderBoundPx, ladderShape, pulseStep, STREAK_FLOOR_PX,
   streakModel, toneOfReads, type LadderTone, type StreakRead } from "@modules/calibrate-dynamics/resonance";
 import rigLadders from "./fixtures/mirror-dynamics-ladders-s20.json";
+import run13 from "./fixtures/mirror-dynamics-ladders-s22.json";
+import { swingProfile } from "@modules/calibrate-dynamics/procedure";
 
 /** The rig's still dot along a profile: a tight core and a halo, unit sum. */
 function dot(n: number) {
@@ -133,5 +135,46 @@ describe("resonance ladder robustness", () => {
     expect(fits[0].q.value).not.toBeCloseTo(fits[1].q.value, 1);
     expect(fits.map(f => f.q.min).every((v, i, all) => all.indexOf(v) === i)).toBe(true);
     for (const [i, q] of [31.8, 30.1, 31.1].entries()) expect(Math.abs(fits[i].q.value / q - 1)).toBeLessThan(0.03);
+  });
+});
+
+describe("resonance ladder on the rig's run 13 (s22)", () => {
+  /** Still-dot rms widths within 25 px, from the run-9 raw still profiles (run 13 recorded none). */
+  const widths = run13.dotWidthPx as Record<string, number>;
+  const tonesOf = (rows: (number | null)[][]): LadderTone[] => rows.map(([hz, ampV, px, sd, fine]) =>
+    ({ hz: hz!, ampV: ampV!, amplitudePx: px, sdPx: sd, frames: 5, fine: !!fine, state: "ok" }));
+  const ladders = Object.entries(run13.ladders as Record<string, (number | null)[][]>);
+
+  it("passes every axis of the three Both runs once each read carries its resolution on the dot; R X 328.2–328.8", () => {
+    for (const [key, rows] of ladders) {
+      const fit = fitLadder(tonesOf(rows), widths[key.slice(3)]);
+      expect(fit.failed, key).toBeNull();
+      expect(fit.chi2 / fit.dof, key).toBeLessThan(3);
+      if (key.endsWith("Rx")) expect(Math.abs(fit.resonanceHz.value - 328.5), key).toBeLessThan(0.4);
+    }
+  });
+
+  it("failed R X on the frames' scatter alone: the reads under the dot's width broke χ²", () => {
+    for (const key of ["fr1Rx", "fr2Rx", "fr3Rx"]) expect(fitLadder(tonesOf(run13.ladders[key as keyof typeof run13.ladders])).failed, key).toMatch(/χ²/);
+    expect(DOT_VARIANCE_ACCURACY).toBeLessThan(0.05);
+  });
+
+  it("measures the dot's width and takes a colour filter's site gains and offsets out of a profile", () => {
+    const width = 64, height = 40, max = 4095, d = dot(41);
+    expect(dotWidthPx(d)!).toBeGreaterThan(3);
+    const gains = [0.725, 1.275, 1.275, 0.9], offsets = [100, 140, 140, 120];
+    const plain = new Uint16Array(width * height), filtered = new Uint16Array(width * height);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const light = 3000 * Math.exp(-((x - 31.3) ** 2 + (y - 20) ** 2) / (2 * 2.6 ** 2));
+      const site = ((y & 1) << 1) | (x & 1);
+      plain[y * width + x] = Math.round(120 + light);
+      filtered[y * width + x] = Math.round(offsets[site] + gains[site] * light);
+    }
+    const centre = { x: 32, y: 20 }, e = { x: 1, y: 0 };
+    const reference = swingProfile({ width, height, max, pixels: plain }, centre, e, 25, 10, 120);
+    const sites = [0, 1, 2, 3].map(s => offsets[s]);
+    const demodulated = swingProfile({ width, height, max, pixels: filtered }, centre, e, 25, 10, 120, undefined, sites);
+    const scale = reference.reduce((a, b) => a + b, 0) / demodulated.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < reference.length; i++) expect(Math.abs(demodulated[i] * scale - reference[i])).toBeLessThan(0.02 * Math.max(...reference));
   });
 });

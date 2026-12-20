@@ -13,7 +13,7 @@ import { NOMINAL_MIRROR } from "./plant";
  *  - consistent: a confirming interval that holds the stored f₀.
  *  - refines: a confirming interval, narrower than the stored one, that holds it.
  *  - conflicts: the stored f₀ lies outside the interval. */
-export type AxisVerdict = "none" | "no-evidence" | "unconfirmed" | "consistent" | "refines" | "conflicts";
+export type AxisVerdict = "none" | "no-evidence" | "unconfirmed" | "consistent" | "refines" | "conflicts" | "failed";
 export type AxisChoice = "keep" | "replace";
 export type Interval = { value: number; min: number; max: number };
 export type Param = "resonanceHz" | "q" | "delayUs" | "gainRadPerVolt";
@@ -23,7 +23,9 @@ export type ParamGaps = Partial<Record<Param, string>>;
 export type AxisComparison = { verdict: AxisVerdict; measured: Interval; stored: Interval | null; gaps: ParamGaps;
   /** Half the measured f₀ interval, % of f₀: past CONFIRM_HALF_WIDTH a
    *  conflict contradicts the stored value without pinning a better one. */
-  halfWidthPct: number };
+  halfWidthPct: number;
+  /** Why the axis has no measurement (its ladder failed): it stays as stored. */
+  failed?: string };
 export type RecordComparison = Record<Axis, AxisComparison>;
 /** The operator's answer to each conflicting axis, per eye. */
 export type AxisChoices = Partial<Record<"L" | "R", Partial<Record<Axis, AxisChoice>>>>;
@@ -85,10 +87,19 @@ export function classifyAxis(stored: MirrorAxis | null | undefined, measured: Mi
   return { verdict, measured: m, stored: s, gaps, halfWidthPct };
 }
 
-/** `bandHz`: the highest tone the study measured on each axis. */
+/** `bandHz`: the highest tone the study measured on each axis; `failed`:
+ *  axes without a measurement (their ladder failed), kept as stored. */
 export function compareRecords(stored: MirrorRecord | null, measured: MirrorRecord,
-                               bandHz: Partial<Record<Axis, number>> = {}): RecordComparison {
-  return { x: classifyAxis(stored?.x, measured.x, bandHz.x ?? null), y: classifyAxis(stored?.y, measured.y, bandHz.y ?? null) };
+                               bandHz: Partial<Record<Axis, number>> = {}, failed: Partial<Record<Axis, string>> = {}): RecordComparison {
+  const compare = (axis: Axis): AxisComparison => {
+    const reason = failed[axis];
+    if (reason && stored) {
+      const s = intervalOf(stored[axis].resonanceHz);
+      return { verdict: "failed", measured: s, stored: s, gaps: {}, halfWidthPct: 0, failed: reason };
+    }
+    return classifyAxis(stored?.[axis], measured[axis], bandHz[axis] ?? null);
+  };
+  return { x: compare("x"), y: compare("y") };
 }
 
 /** An axis as a save leaves it: each measured parameter that is a

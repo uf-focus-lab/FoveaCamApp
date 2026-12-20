@@ -33,7 +33,7 @@ import { assertCompensatedWithin, commandMarginV, type Exposure, type ExposureSi
 import type { DynamicsRaster } from "./types";
 import { openSimRig } from "./sim-rig";
 import { aliased, coarsePeak, fineTones, fitLadder, LADDER, LADDER_MAX_V, ladderAmplitudeV, ladderBoundPx, ladderShape,
-  pulseStep, toneOfReads, type LadderAxis, type LadderTone, type StreakRead, type StreakSeed } from "./resonance";
+  dotWidthPx, pulseStep, toneOfReads, type LadderAxis, type LadderTone, type StreakRead, type StreakSeed } from "./resonance";
 import {
   blockVisits, fitChannels, FLASHES_PER_BLOCK, LIVE_AXES, LIVE_EYES, onePulseUs, RING_EXPOSURE_US, RING_RESOLVE_RATIO, measureTones, measurementEyes, NEUTRAL, RINGS_PER_BLOCK,
   DEFAULT_LIVE_SETTINGS, studyBlocks, validateLiveSettings, type Block, type ChannelFit, type FlashObservation, type LiveEye, type LiveSettings,
@@ -164,24 +164,32 @@ type ViewImages = Pick<FrameEvidence, "crop" | "scale">;
 
 /** The mirror record of one eye from its fitted axes. Gain comes from the
  *  steering fit, else the stored record; limits from the stored record. */
-function measuredRecord(eye: LiveEye, channels: ChannelFit[], rig: Rig, profileHz: [number, number]): MirrorRecord | null {
+function measuredRecord(eye: LiveEye, channels: ChannelFit[], rig: Rig, profileHz: [number, number],
+                        failed: Partial<Record<"x" | "y", string>> = {}): { record: MirrorRecord | null; missing: string | null } {
   const stored = rig.stored[eye];
-  const x = channels.find(c => c.eye === eye && c.axis === "x"), y = channels.find(c => c.eye === eye && c.axis === "y");
-  if (!x || !y) return null;
+  const channel = (a: "x" | "y") => channels.find(c => c.eye === eye && c.axis === a);
+  // An axis whose ladder failed stays as stored; with nothing stored the eye has no record.
+  const unfitted = (["x", "y"] as const).filter(a => !channel(a));
+  if (unfitted.some(a => !(failed[a] && stored))) {
+    const lost = unfitted.filter(a => failed[a]);
+    return { record: null, missing: lost.length ? `ladder failed on ${lost.map(a => a.toUpperCase()).join(", ")} with nothing stored` : null };
+  }
   const gain = (axis: "x" | "y") => rig.steeringGain(eye, axis) ?? stored?.[axis].gainRadPerVolt;
   const gx = gain("x"), gy = gain("y");
-  if (gx === undefined || gy === undefined) return null;
+  if (gx === undefined || gy === undefined) return { record: null, missing: "needs a steering calibration or a stored record for the gain" };
   const voltageLimit = stored?.voltageLimit ?? rig.voltageLimit;
-  const axis = (fit: ChannelFit, g: typeof gx, a: "x" | "y") => ({
-    resonanceHz: fit.resonanceHz, q: fit.q, gainRadPerVolt: g, delayUs: fit.delayUs,
-    tiltLimitRad: stored?.[a].tiltLimitRad ?? (typeof g === "number" ? g : g.value) * voltageLimit,
-  });
-  return {
-    x: axis(x, gx, "x"), y: axis(y, gy, "y"),
+  const axis = (a: "x" | "y", g: typeof gx) => {
+    const fit = channel(a);
+    if (!fit) return { ...stored![a] };
+    return { resonanceHz: fit.resonanceHz, q: fit.q, gainRadPerVolt: g, delayUs: fit.delayUs,
+      tiltLimitRad: stored?.[a].tiltLimitRad ?? (typeof g === "number" ? g : g.value) * voltageLimit };
+  };
+  return { missing: null, record: {
+    x: axis("x", gx), y: axis("y", gy),
     filter: { model: "bessel5", measuredHz: BASELINE_FILTER_HZ, profileHz, cornerPerSetting: CORNER_PER_SETTING },
     voltageLimit,
     slewVoltsPerMs: stored?.slewVoltsPerMs ?? Protocol.Limits.SLEW_D_PER_MS / Protocol.Limits.D_PER_VOLT,
-  };
+  } };
 }
 
 type Run = { abort: AbortController; promise: Promise<void>; intents: Intent[]; wake: (() => void) | null };
@@ -1435,7 +1443,7 @@ class Procedure {
           let total = 0;
           for (const v of sum) total += v;
           still[eye] = sum.map(v => v / total / l.pulses);
-          Object.assign(entry(eye, axis), { gainDb: l.gainDb, pulses: l.pulses });
+          Object.assign(entry(eye, axis), { gainDb: l.gainDb, pulses: l.pulses, dotWidthPx: dotWidthPx(still[eye]!) });
         }
       }
       for (const eye of live) if (!still[eye] && !entry(eye, axis).issue) entry(eye, axis).issue = "Still dot did not level";
@@ -1517,7 +1525,7 @@ class Procedure {
         publish();
       };
       for (const hz of LADDER.coarseHz) await flyTone(Object.fromEntries(ready.map(eye => [eye, hz])), false);
-      const peaks = Object.fromEntries(ready.map(eye => [eye, coarsePeak(entry(eye, axis).tones)])) as Record<LiveEye, number | null>;
+      const peaks = Object.fromEntries(ready.map(eye => [eye, coarsePeak(entry(eye, axis).tones, entry(eye, axis).dotWidthPx ?? 0)])) as Record<LiveEye, number | null>;
       for (const eye of ready) {
         entry(eye, axis).coarseHz = peaks[eye];
         if (peaks[eye] === null) entry(eye, axis).issue = "No resonance in the coarse tones";
@@ -1530,9 +1538,12 @@ class Procedure {
       for (const eye of ready) {
         const l = entry(eye, axis);
         if (peaks[eye] === null) continue;
-        try { l.fit = fitLadder(l.tones); }
+        try { l.fit = fitLadder(l.tones, l.dotWidthPx ?? 0); }
         catch (error) { l.issue = (error as Error).message; }
-        this.ladderThumb(eye, axis, geometry[eye].box, crops[eye], l.fit && !l.fit.failed ? l.fit.resonanceHz.value : null);
+        // A failed fit has no f₀: the brightest steady read stands for the peak.
+        const brightest = l.tones.filter(t => t.state === "ok" && t.amplitudePx !== null)
+          .reduce<LadderTone | null>((a, t) => !a || t.amplitudePx! / t.ampV > a.amplitudePx! / a.ampV ? t : a, null);
+        this.ladderThumb(eye, axis, geometry[eye].box, crops[eye], l.fit && !l.fit.failed ? l.fit.resonanceHz.value : brightest?.hz ?? peaks[eye]);
       }
       publish();
     }
@@ -1562,24 +1573,26 @@ class Procedure {
     const { rig, eyes, blocks, s } = this;
     const settings = this.scanSettings;
     const { tones, issues: toneIssues } = measureTones(blocks, this.flashes, this.rings, settings, rig.dPerVolt);
-    const { channels, issues: fitIssues } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING, this.ladder);
+    const { channels, issues: fitIssues, failures } = fitChannels(tones, eyes, BASELINE_FILTER_HZ * CORNER_PER_SETTING, this.ladder);
     const profileHz: [number, number] = [BASELINE_FILTER_HZ, rig.stored.L?.filter.profileHz[1] ?? 0];
     const records: Partial<Record<LiveEye, EyeRecords>> = {};
-    const issues = [...toneIssues, ...fitIssues];
+    // Ladder failures first: they are why an axis or an eye has no new record.
+    const issues = [...failures.map(f => `${f.eye} ${f.axis.toUpperCase()} · Ladder failed: ${f.reason}`), ...toneIssues, ...fitIssues];
     for (const eye of eyes) {
       const stored = rig.stored[eye];
-      const measured = measuredRecord(eye, channels, rig, profileHz);
-      if (!measured && channels.some(c => c.eye === eye)) issues.push(eye + " · Needs a steering calibration or a stored record for the gain");
+      const failed = Object.fromEntries(failures.filter(f => f.eye === eye).map(f => [f.axis, f.reason])) as Partial<Record<"x" | "y", string>>;
+      const { record: measured, missing } = measuredRecord(eye, channels, rig, profileHz, failed);
+      if (!measured && missing) issues.push(`${eye} · No record: ${missing}`);
       const band = (axis: "x" | "y") => Math.max(0, ...tones.filter(t => t.eye === eye && t.axis === axis).map(t => t.frequencyHz)) || undefined;
-      const axes = measured && compareRecords(stored, measured, { x: band("x"), y: band("y") });
+      const axes = measured && compareRecords(stored, measured, { x: band("x"), y: band("y") }, failed);
       const refined = measured && axes && recordToWrite(stored, measured, axes);
       records[eye] = { stored: stored && plain(stored), measured: measured && plain(measured),
         refined: refined && plain(refined),
         axes: axes ?? null,
         provisional: !stored && !!measured && (provisional(measured) || channels.some(c => c.eye === eye && c.provisional)) };
     }
-    const status = eyes.every(eye => records[eye]?.measured) ? "draft" as const : "rejected" as const;
-    // A failed Fit stands against nothing: no comparison, nothing to keep or replace.
+    // One eye without a record blocks only that eye; the Fit fails when no eye has one.
+    const status = eyes.some(eye => records[eye]?.measured) ? "draft" as const : "rejected" as const;
     if (status === "rejected") for (const eye of eyes) if (records[eye]) records[eye] = { ...records[eye]!, axes: null, refined: null };
     this.result = { schema: "fovea.mirror-dynamics/v3", status,
       measured: new Date().toISOString(), rig: { ...rig.identity }, settings: this.settings, measuredHz: this.hz,

@@ -561,18 +561,57 @@ export function swingAmplitude(swings: { along: number; side: { riseUs: number; 
 /** A swing's light summed across the sweep: bin i holds the light, above
  *  `background`, at `i - reach` px along `e` from `center`, within `across` px of the line. */
 export function swingProfile({ width, height, pixels }: DynamicsRaster, center: Pt, e: Pt, reach: number, across: number,
-                             background: number, into?: Float64Array) {
+                             background: number, into?: Float64Array, sites?: readonly number[]) {
   const bins = into ?? new Float64Array(2 * Math.ceil(reach) + 1);
   const r = (bins.length - 1) / 2, extent = Math.abs(e.x) * r + Math.abs(e.y) * across + Math.abs(e.y) * r + Math.abs(e.x) * across;
   const x0 = Math.max(0, Math.floor(center.x - extent)), x1 = Math.min(width - 1, Math.ceil(center.x + extent));
   const y0 = Math.max(0, Math.floor(center.y - extent)), y1 = Math.min(height - 1, Math.ceil(center.y + extent));
+  const inside = (x: number, y: number) => Math.abs(-(x - center.x) * e.y + (y - center.y) * e.x) <= across;
+  const base = sites ?? [background, background, background, background];
+  const gain = sites ? siteGains(pixels, width, base, x0, x1, y0, y1, inside) : [1, 1, 1, 1];
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-    const dx = x - center.x, dy = y - center.y;
-    if (Math.abs(-dx * e.y + dy * e.x) > across) continue;
-    const i = Math.round(dx * e.x + dy * e.y + r);
-    if (i >= 0 && i < bins.length) bins[i] += pixels[y * width + x] - background;
+    if (!inside(x, y)) continue;
+    const i = Math.round((x - center.x) * e.x + (y - center.y) * e.y + r);
+    const site = ((y & 1) << 1) | (x & 1);
+    if (i >= 0 && i < bins.length) bins[i] += (pixels[y * width + x] - base[site]) / gain[site];
   }
   return bins;
+}
+
+/** A colour filter array's sites see the LED at different gains: each 2 × 2
+ *  site's share of the light in the region, over their mean. The light
+ *  spreads over several pixels, so every site samples the same dot. A mono
+ *  sensor reads 1 everywhere; too little light, or a site without any, reads 1. */
+function siteGains(pixels: ArrayLike<number>, width: number, base: readonly number[], x0: number, x1: number, y0: number, y1: number,
+                   inside: (x: number, y: number) => boolean) {
+  const sum = [0, 0, 0, 0], count = [0, 0, 0, 0];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    if (!inside(x, y)) continue;
+    const site = ((y & 1) << 1) | (x & 1);
+    sum[site] += pixels[y * width + x] - base[site];
+    count[site]++;
+  }
+  const mean = sum.map((s, i) => count[i] ? s / count[i] : 0);
+  const average = mean.reduce((a, b) => a + b, 0) / 4;
+  if (!(average > 0) || mean.some(m => m <= SITE_GAIN_RANGE[0] * average || m >= SITE_GAIN_RANGE[1] * average)) return [1, 1, 1, 1];
+  return mean.map(m => m / average);
+}
+/** Site gains outside this range of their mean are no colour filter but stray light or noise. */
+const SITE_GAIN_RANGE = [0.25, 4] as const;
+
+/** Each 2 × 2 site's background: the frame's `background` moved by that
+ *  site's median over the mean of the four (colour filter offsets). */
+export function siteBackgrounds({ pixels, width, height, max }: DynamicsRaster, background: number) {
+  const medians = [0, 1, 2, 3].map(site => {
+    const counts = new Uint32Array(max + 1);
+    let n = 0;
+    for (let y = site >> 1; y < height; y += 6) for (let x = site & 1; x < width; x += 2) { counts[Math.min(max, pixels[y * width + x])]++; n++; }
+    let seen = 0;
+    for (let v = 0; v < counts.length; v++) if ((seen += counts[v]) > n / 2) return v;
+    return 0;
+  });
+  const mean = medians.reduce((a, b) => a + b, 0) / 4;
+  return medians.map(m => background + m - mean);
 }
 
 /** Misfit share above which a swing's light is not on the locked pulse grid. */

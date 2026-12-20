@@ -43,6 +43,7 @@ const VERDICT: Record<AxisVerdict, { state: Status; text: string }> = {
   consistent: { state: "ok", text: "Consistent with the stored record within ±2% · keeps it" },
   refines: { state: "ok", text: "Refines the stored record · writes the fit" },
   conflicts: { state: "fault", text: "Contradicts the stored record · choose Keep or Replace" },
+  failed: { state: "fault", text: "Ladder failed · stored kept" },
 };
 const stateOf = (r: ResonanceRow): Status => r.verdict === null ? "idle"
   : r.verdict === "none" ? (r.provisional ? "warning" : "idle") : VERDICT[r.verdict].state;

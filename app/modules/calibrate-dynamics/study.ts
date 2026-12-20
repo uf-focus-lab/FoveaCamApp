@@ -322,6 +322,8 @@ export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCo
                             ladder: readonly LadderAxis[] = []) {
   const channels: ChannelFit[] = [];
   const issues: string[] = [];
+  /** Axes whose ladder flew but did not stand: unfitted, each with why. */
+  const failures: { eye: LiveEye; axis: Axis; reason: string }[] = [];
   for (const eye of eyes) for (const axis of LIVE_AXES) {
     const rows: Tone[] = tones.filter(t => t.eye === eye && t.axis === axis);
     // The ladder's f₀ and Q, when it fitted them; the tones give gain and delay.
@@ -329,7 +331,7 @@ export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCo
     const flown = ladder.find(l => l.eye === eye && l.axis === axis);
     const measured = flown?.fit;
     if (flown && (!measured || measured.failed)) {
-      issues.push(`${eye} ${axis.toUpperCase()} · Ladder failed: ${measured?.failed ?? flown.issue ?? "no fit"}`);
+      failures.push({ eye, axis, reason: measured?.failed ?? flown.issue ?? "no fit" });
       continue;
     }
     try {
@@ -340,5 +342,5 @@ export function fitChannels(tones: ToneFit[], eyes: readonly LiveEye[], filterCo
     }
     catch (error) { issues.push(eye + " " + axis.toUpperCase() + " · " + (error as Error).message); }
   }
-  return { channels, issues };
+  return { channels, issues, failures };
 }

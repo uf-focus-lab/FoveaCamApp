@@ -33,5 +33,5 @@ function confirm() {
 <style scoped>
 .keep-replace-root { display: inline-flex; }
 .keep-replace { --ui-control-height: 20px; font-size: 11px; }
-.keep-replace button { inline-size: 7ch; padding-inline: 0; justify-content: center; }
+.keep-replace button { inline-size: 9ch; padding-inline: 0; justify-content: center; }
 </style>

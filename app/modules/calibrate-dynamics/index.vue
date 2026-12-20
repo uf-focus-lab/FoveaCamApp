@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import "@src/ui/native-controls.css";
 import { useSession } from "@lib/orchestrator/client";
 import ProfileMark from "@src/components/ProfileMark.vue";
@@ -182,6 +182,15 @@ const fitConfirmsNothing = computed(() => {
 });
 const verdicts = computed(() => Object.fromEntries(Object.entries(STEP_VERDICT).map(([id, f]) => [id, f()])) as Partial<Record<StepId, string>>);
 
+/** The ladder panel a failed axis's records row points at. */
+const ladderFocus = ref<string | null>(null);
+function showLadder(key: string) {
+  ladderFocus.value = key;
+  view("scan");
+  void nextTick(() => document.getElementById(`ladder-${key}`)?.scrollIntoView({ block: "nearest" }));
+}
+watch(() => telemetry.result, () => { ladderFocus.value = null; });
+
 const saving = ref(false);
 const saveError = ref("");
 async function choose(eye: LiveEye, axis: "x" | "y", choice: AxisChoice) {
@@ -306,7 +315,7 @@ function exportDraft() {
             <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
               :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
             <ResonanceLadder :session="session" :ladder="telemetry.resonance" :eyes="eyes" :stored="telemetry.stored"
-              :thumbs="telemetry.resonanceThumbs" />
+              :thumbs="telemetry.resonanceThumbs" :focus="ladderFocus" />
           </div>
           <ScanGrid v-else :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
             :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
@@ -323,7 +332,7 @@ function exportDraft() {
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
           :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
-          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" />
+          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" @ladder="showLadder" />
         <UiButton icon="file-export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
           @click="exportDraft">Export</UiButton>
       </footer>

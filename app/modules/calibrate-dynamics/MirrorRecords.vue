@@ -10,7 +10,7 @@ import { usePendingWrites } from "@src/components/controller-session";
 import type { Status } from "@src/ui/status";
 import type { DynamicsResult, Record2, Saved } from "./contract";
 import KeepReplace from "./KeepReplace.vue";
-import { CONFIRM_HALF_WIDTH, PARAM_NAME, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type AxisChoices, type AxisComparison,
+import { CONFIRM_HALF_WIDTH, PARAM_NAME, recordToVerify, recordToWrite, unresolvedAxes, writesAxis, type AxisChoice, type AxisChoices, type AxisComparison,
   type AxisVerdict, type Param } from "./records";
 import { LIVE_AXES, LIVE_EYES, type LiveEye } from "./study";
 
@@ -33,7 +33,9 @@ const props = defineProps<{
   /** Eyes Verify found wider with the new records than with the stored ones. */
   regressions: string[];
 }>();
-const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice] }>();
+const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice];
+  /** Show the ladder panel of a failed axis. */
+  ladder: [key: string] }>();
 const expanded = ref(false);
 
 const choices = computed(() => props.choices);
@@ -58,6 +60,7 @@ const VERDICT: Record<AxisVerdict, { state: Status; title: string }> = {
   consistent: { state: "ok", title: "Consistent: the stored f₀ lies inside a measured interval within ±2% · kept" },
   refines: { state: "ok", title: "Refines: a narrower interval that holds the stored f₀ · written" },
   conflicts: { state: "fault", title: "Conflicts: the stored f₀ lies outside the measured interval" },
+  failed: { state: "fault", title: "Ladder failed · stored kept" },
 };
 
 const fields = [
@@ -100,11 +103,17 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
   const measured = records?.measured ?? null;
   const readBack = savedHere.value && props.saved!.readBack ? props.stored?.[eye] ?? null : null;
   const savedAs = readBack ?? (records ? written(eye) ?? records.stored : null);
+  // Before an answer, Verify flies the fit on a conflicting axis: the row shows that, not the stored value Save would keep.
+  const flies = records?.measured && records.axes && !savedHere.value
+    ? recordToVerify(records.stored && asRecord(records.stored), asRecord(records.measured), records.axes, choices.value[eye]) as unknown as Record2 : null;
   if (!controller && !measured && !savedAs) return [];
   return [{ eye, provisional: !!records?.provisional, axes: LIVE_AXES.map(axis => {
     const comparison = records?.measured ? records.axes?.[axis] ?? null : null;
     const unchanged = !!savedAs && sameAxis(savedAs, controller, axis);
     const choice = choices.value[eye]?.[axis] ?? null;
+    const open = comparison?.verdict === "conflicts" && !choice && !!flies;
+    const shown = open ? flies : savedAs;
+    const failed = comparison?.verdict === "failed" ? comparison.failed ?? "no fit" : null;
     let fate: { state: Status | null; mark: string; title: string; conflict: boolean; loose: string | null };
     if (savedHere.value) {
       fate = unchanged ? { state: null, mark: "=", title: "Unchanged on the controller", conflict: false, loose: null }
@@ -118,18 +127,20 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
         ? `±${comparison.halfWidthPct.toFixed(0)}%` : null;
       const chosen = choice ? ` · ${choice === "keep" ? "keeping the stored axis" : "replacing it with the fit"}` : "";
       // Verify flew the record on the rig: that settles the axis whatever the fit alone could say.
-      fate = props.verified ? { state: "ok", mark: "", title: "Verified on the rig · fit: " + v.title + " · " + detail + chosen,
+      fate = failed ? { state: "fault", mark: "", title: `${eye} ${axis.toUpperCase()} ladder failed: ${failed} · the stored axis is kept and flown`,
+        conflict: false, loose: null }
+        : props.verified ? { state: "ok", mark: "", title: "Verified on the rig · fit: " + v.title + " · " + detail + chosen,
         conflict: comparison.verdict === "conflicts", loose }
         : { state: neutral ? null : v.state, mark: comparison.verdict === "no-evidence" ? "–" : comparison.verdict === "unconfirmed" ? "?" : "",
           title: v.title + " · " + detail + chosen, conflict: comparison.verdict === "conflicts", loose };
     } else fate = { state: null, mark: "", title: "", conflict: false, loose: null };
     const gap = (f: Field) => comparison?.gaps[f.key as Param] ?? null;
     const writes = !!comparison && !savedHere.value && writesAxis(comparison, choice ?? undefined);
-    return { axis, unchanged, fate, choice,
+    return { axis, unchanged: !!shown && sameAxis(shown, controller, axis), open, failed, fate, choice,
       noEvidence: !props.verified && (comparison?.verdict === "no-evidence" || comparison?.verdict === "unconfirmed"),
       columns: { controller: fields.map(f => cell(controller, axis, f, null)),
-        measured: fields.map(f => cell(measured, axis, f, null, gap(f))),
-        saved: fields.map(f => cell(savedAs, axis, f, controller, writes ? gap(f) : null,
+        measured: fields.map(f => failed ? null : cell(measured, axis, f, null, gap(f))),
+        saved: fields.map(f => cell(shown, axis, f, controller, writes ? gap(f) : null,
           controller ? "kept as stored" : f.key === "resonanceHz" || f.key === "q" ? "the nominal mirror's" : null)) } };
   }) }];
 }));
@@ -186,12 +197,13 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
             <span v-for="a in row.axes" :key="a.axis" class="axis-pair" :class="{ faded: a.noEvidence }">
               <span class="axis">{{ a.axis.toUpperCase() }}</span>
               <span class="num" :title="a.columns.controller[0]?.title">{{ f0(a.columns.controller[0]) }}</span>
-              <span class="mark" :title="a.unchanged ? 'Unchanged' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.unchanged ? '=' : '→' }}</span>
+              <span class="mark" :class="{ open: a.open }" :title="a.open ? 'Unanswered · Verify flies the fit · Save waits for Keep or Replace' : a.unchanged ? 'Unchanged' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.open ? '⇢' : a.unchanged ? '=' : '→' }}</span>
               <span class="num" :class="{ changed: a.columns.saved[0]?.changed }" :title="a.columns.saved[0]?.title">{{ f0(a.columns.saved[0]) }}</span>
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
                 <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-                <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+                <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
+                  @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
                   @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
                   :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
               </span>
@@ -213,12 +225,13 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
           <th class="axis">{{ a.axis.toUpperCase() }}</th>
           <template v-for="c in COLUMNS" :key="c.kind">
             <td v-for="(v, k) in a.columns[c.kind]" :key="k" :title="v?.title"
-              :class="{ warn: v?.warn, kept: v?.kept, changed: v?.changed, start: k === 0 }">{{ v?.text ?? '—' }}</td>
+              :class="{ warn: v?.warn, kept: v?.kept, changed: v?.changed, start: k === 0, struck: c.kind === 'measured' && a.failed }">{{ v?.text ?? '—' }}</td>
           </template>
           <td class="fate">
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
             <span v-else class="mark" :title="a.fate.title">{{ a.fate.mark }}</span>
-            <span class="choice-slot"><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+            <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
+              @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
               @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
               :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
           </td>
@@ -273,10 +286,10 @@ td.fate > * + * { margin-left: 4px; }
 .axis-pair .num { inline-size: 4ch; text-align: right; }
 .axis-pair.faded .num { opacity: .55; }
 .save-row { display: inline-flex; align-items: center; gap: 6px; }
-.slot { display: inline-flex; min-width: 11.5em; }
-.save { min-width: 11.5em; }
+.slot { display: inline-flex; min-width: 13em; }
+.save { min-width: 13em; }
 .save.worse { color: var(--warn); border-color: var(--warn); }
-.chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 11.5em; height: var(--ui-control-height, 28px);
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 13em; padding-inline: 8px; box-sizing: border-box; height: var(--ui-control-height, 28px);
   border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }
 .chip.neutral { color: var(--text-muted); }
@@ -284,7 +297,11 @@ td.fate > * + * { margin-left: 4px; }
 .provisional-mark { color: var(--warn); }
 .hidden { visibility: hidden; }
 /* Room for Keep | Replace on every row, filled on a conflict only. */
-.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(19ch + 8px); }
+.choice-slot { display: inline-flex; align-items: center; gap: 4px; inline-size: calc(23ch + 8px); }
 .loose { color: var(--warn); font-variant-numeric: tabular-nums; }
 .kept { color: var(--text-muted); text-decoration: underline dotted; }
+.struck { color: var(--danger-text); text-decoration: line-through; }
+.mark.open { color: var(--warn); }
+.failed-link { all: unset; cursor: pointer; color: var(--danger-text); text-decoration: underline dotted; white-space: nowrap; }
+.failed-link:focus-visible { outline: 1px solid var(--focus-ring, var(--accent)); }
 </style>

@@ -7,7 +7,7 @@ import type { Mat } from "core/Vision";
 import { bandSpread, windowSpread, type SpreadResult, type Spot } from "./analysis";
 import { analyzeFrame } from "./frame-analysis";
 import { FrameEvidence } from "./frame-evidence";
-import { swingProfile, type Zoom } from "./procedure";
+import { siteBackgrounds, swingProfile, type Zoom } from "./procedure";
 import { fitStreak, type StreakRead, type StreakSeed } from "./resonance";
 import type { FrameAnalysis } from "./rig";
 import type { DynamicsRaster } from "./types";
@@ -124,7 +124,7 @@ export class FrameWork {
     if (ops.profile) {
       const p = ops.profile;
       const background = p.background === "band" ? out.band?.background ?? 0 : medianOf(raster);
-      out.profile = swingProfile(raster, p.center, p.e, p.reach, p.across, background);
+      out.profile = swingProfile(raster, p.center, p.e, p.reach, p.across, background, undefined, siteBackgrounds(raster, background));
       if (ops.streak) {
         const st = ops.streak;
         out.streak = fitStreak(out.profile, st.dot, st.pulses, st.step, st.maxPx, st.seed);
