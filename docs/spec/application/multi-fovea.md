@@ -98,17 +98,22 @@ when the pointer leaves and contains no frame previews.
 Use the title-bar recorder for any part of the run. Placement, ordering,
 program changes and inspector values all update the same live target list.
 While the app is submitting an edit, later changes coalesce into the next
-update. A list the planner refuses names the fault on each changed target:
-a warning icon on its row (its slot is always reserved) whose tooltip, also
-on the row button and its accessible name, carries the fault and whether
-the target keeps flying its last applied version or is not in the tour. The
-tour button stays green: the planner keeps the running tour, so the
-previous configuration keeps running. The first exposure of a new list
-clears the faults. A tracked ring or strip refused on the baseline profile
-(Shape, Slew or Accel) says in its tooltip that it needs the lifted
-profile. After a refusal the session does not re-plan on its own (track
-joins, strip axes, vergence distances): the next edit, steering, reseed or
-recalibration sends the list again, and so does a change of motion profile.
+update. When the planner refuses a target's visit (at the call, or later
+with the visit's index) the session sends the list again with that target
+on its last applied visit, or without it when it has none, so the other
+targets fly their new versions; a refusal that names no visit keeps the
+running tour. A tour starts without a target refused from rest. The
+refused target carries a warning icon on its row (its slot is always
+reserved) whose tooltip, also on the row button and its accessible name,
+names the fault and whether the target keeps flying its last applied
+version or is not in the tour; the tour button stays green. A tracked
+target whose program changes keeps its planner track and estimate while
+its tracker is re-armed, so its last applied visit flies on meanwhile. A
+tracked ring or strip refused on the baseline profile (Shape, Slew or
+Accel) says in its tooltip that it needs the lifted profile. The session
+does not try a refused target revision again on its own (track joins,
+strip axes, vergence distances): an edit of that target, steering it,
+reseeding it, a recalibration or a change of motion profile does.
 A tour the planner stops because it cannot plan within its lead turns the
 tour button into a red error icon, **Tour stopped** in its tooltip; nothing
 flies it again (not an edit, steering, reseed, recalibration or profile

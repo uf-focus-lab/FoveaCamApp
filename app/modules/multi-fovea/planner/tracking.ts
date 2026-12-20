@@ -87,22 +87,38 @@ export class RollingTracks {
   sync(pausedId?: string) {
     for (const [id, slot] of this.slots) {
       const target = this.roster.get(id);
-      if (id === pausedId || !target?.enabled || target.location.kind !== "track" || target.generation !== slot.generation ||
-          (target.program.kind === "strip") !== slot.fitStripAxis)
+      if (id === pausedId || !target?.enabled || target.location.kind !== "track" || target.generation !== slot.generation)
         this.remove(id, slot);
+      else if ((target.program.kind === "strip") !== slot.fitStripAxis) this.rearm(target, slot);
     }
-    for (const { id, enabled, location, generation, program } of this.roster.list()) {
+    for (const target of this.roster.list()) {
+      const { id, enabled, location } = target;
       if (id === pausedId || !enabled || location.kind !== "track" || this.slots.has(id)) continue;
-      // Native batches can arrive after rearming the same target or restarting a tour.
-      const key = "rolling/" + ++seed;
-      const fitStripAxis = program.kind === "strip";
-      const feed = this.wide.feed(key, location.maxAgeUs);
-      const slot: Slot = { key, generation, feed, detach: () => {}, fitStripAxis, bbox: null, reason: null };
-      this.slots.set(id, slot);
-      slot.detach = this.attach(this.roster.get(id)!, feed.source);
-      this.wide.arm(key, location.roi, location.kernel ?? "auto", fitStripAxis);
+      this.arm(target, location.roi);
     }
     this.refresh();
+  }
+
+  private arm(target: Target, roi: Rect, from?: Slot) {
+    if (target.location.kind !== "track") return;
+    // Native batches can arrive after rearming the same target or restarting a tour.
+    const key = "rolling/" + ++seed;
+    const fitStripAxis = target.program.kind === "strip";
+    const feed = this.wide.feed(key, target.location.maxAgeUs);
+    const slot: Slot = { key, generation: target.generation, feed, detach: () => {}, fitStripAxis, bbox: from?.bbox ?? null,
+      reason: from?.reason ?? null, wideNs: from?.wideNs, sampleNs: from?.sampleNs };
+    this.slots.set(target.id, slot);
+    slot.detach = this.attach(target, feed.source);
+    this.wide.arm(key, roi, target.location.kernel ?? "auto", fitStripAxis);
+  }
+
+  /** A new tracker fit for the same seed: the planner track and the estimate
+   *  stay, so the running tour keeps flying the target meanwhile. */
+  private rearm(target: Target, slot: Slot) {
+    if (target.location.kind !== "track") return;
+    this.arm(target, slot.bbox ?? target.location.roi, slot);
+    slot.feed.release();
+    this.wide.disarm(slot.key);
   }
 
   /** Re-sends each feed's parameters that changed, or only `id`'s. */

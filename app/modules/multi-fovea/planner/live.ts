@@ -26,7 +26,7 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { needsLifted, refusedKeys, STARVED, TOUR_STOPPED } from "./refusal";
+import { needsLifted, refusedKeys, STARVED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -144,6 +144,11 @@ function mirrorVolts(record: ExposureRecord, eye: Eye, tUs: number): Point2d | u
 
 type Binding = { id: string; revision: number; generation: number; steered: boolean };
 type Sent = { visits: Visit[]; changed: Set<string>; targets: ReadonlyMap<string, Target> };
+/** A target's visit in a list being sent; `previous` is its last applied one. */
+type Entry = { target: Target; visit: Visit; previous?: true };
+/** A refused target revision: the tour flies its last applied visit, or
+ *  leaves it out, until the target, the profile or the calibration changes. */
+type Held = { revision: number; profile: MotionHealth["profile"] | undefined; refusal: TargetRefusal };
 
 type Plan = {
   lease: MotionLease;
@@ -181,8 +186,7 @@ export class RollingSession {
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
   private readonly skipStreaks = new Map<string, number>();
-  /** A refused list: replans wait for a request or a profile change. */
-  private held?: { profile: MotionHealth["profile"] | undefined };
+  private readonly refusals = new Map<string, Held>();
   /** The planner gave up on the tour; only Stop, then Start flies it again. */
   private stopped = false;
 
@@ -303,6 +307,7 @@ export class RollingSession {
       return failure("Invalid steering angle", "warning");
     const changed = this.steering?.id !== id;
     if (changed && this.steering) this.clearSteering();
+    if (changed) this.refusals.delete(id);
     this.fixedStripAxes.delete(target);
     this.steering = { id, revision, angle, trackId: this.steering?.trackId ?? this.nextTrackId++ };
     clearTimeout(this.releaseTimer);
@@ -493,16 +498,17 @@ export class RollingSession {
     return { kind: "track", trackId: this.trackIdOf(target) };
   }
 
-  /** Sends the tour when its visits changed. A refused list leaves the
-   *  previous tour running. */
+  /** Sends the tour when its visits changed. A refused target flies its
+   *  last applied visit, or is left out, and the others fly on. */
   private sendTour() {
     const plan = this.plan;
     if (!plan || this.stopped) return;
     clearTimeout(this.replanTimer);
     this.replanTimer = undefined;
-    this.held = undefined;
     this.lastReplanMs = performance.now();
     const enabled = plan.roster.list().filter(t => t.enabled);
+    for (const [id, held] of this.refusals)
+      if (plan.roster.get(id)?.revision !== held.revision || !plan.roster.get(id)?.enabled) this.refusals.delete(id);
     const aims = new Map(enabled.map(t => [t.id, t.location.kind === "fixed" ? t.location.angle
       : plan.predictor.snapshot(t)?.center ?? undefined]));
     const ctx: VisitContext = {
@@ -510,23 +516,23 @@ export class RollingSession {
       aim: target => this.aimOf(target),
       stripAxisDeg: target => this.stripAxisDeg(target),
     };
-    const visits: Visit[] = [];
+    let entries: Entry[] = [];
     const firstId = this.nextVisitId;
     const planned = new Map<string, { stripAxisDeg?: number; distanceMm: number | null; inTour: boolean }>();
     const bindings: [number, Binding][] = [];
     for (const target of tourOrder(enabled, aims, this.deps.autoReorder?.() ?? true)) {
-      const id = this.nextVisitId;
-      const visit = targetVisit(target, id, ctx);
       const aim = ctx.aim(target);
+      const held = this.refusals.has(target.id);
+      const visit = held ? this.previousVisit(target.id) : targetVisit(target, this.nextVisitId, ctx);
       planned.set(target.id, {
         stripAxisDeg: ctx.stripAxisDeg?.(target),
         distanceMm: aim?.kind === "angles" ? aim.distanceMm : null,
-        inTour: !!visit,
+        inTour: held || !!visit,
       });
       if (!visit) continue;
-      this.nextVisitId++;
-      visits.push(visit);
-      bindings.push([id, { id: target.id, revision: target.revision, generation: target.generation,
+      entries.push({ target, visit, ...(held && { previous: true as const }) });
+      if (held) continue;
+      bindings.push([this.nextVisitId++, { id: target.id, revision: target.revision, generation: target.generation,
         steered: this.steering?.id === target.id }]);
     }
     const running = new Set(this.accepted?.visits.map(v => {
@@ -534,55 +540,79 @@ export class RollingSession {
       return b && b.id + "@" + b.revision;
     }));
     const changed = new Set(enabled.filter(t => !running.has(t.id + "@" + t.revision)).map(t => t.id));
-    try {
-      if (visits.length) plan.lease.visits(visits, { repeat: true });
-      else plan.lease.halt();
-    } catch (error) {
-      this.refused(changed, refusalName(error), new Map(enabled.map(t => [t.id, t])));
-      return;
-    }
     for (const [id, binding] of bindings) this.bindings.set(id, binding);
+    const refusedBefore = this.refusals.size;
+    for (;;) {
+      const fresh = entries.some(e => !e.previous);
+      if (!fresh && entries.length === (this.accepted?.visits.length ?? 0)) {
+        this.planned = planned;
+        if (this.refusals.size !== refusedBefore) this.publishRefusals();
+        return;
+      }
+      try {
+        if (entries.length) plan.lease.visits(entries.map(e => e.visit), { repeat: true });
+        else plan.lease.halt();
+        break;
+      } catch (error) {
+        const name = refusalName(error);
+        const at = (error as { index?: unknown } | null)?.index;
+        const entry = typeof at === "number" ? entries[at] : undefined;
+        if (!entry) {
+          for (const e of entries) if (!e.previous && changed.has(e.target.id)) this.hold(e.target, name);
+          this.planned = planned;
+          if (this.refusals.size === refusedBefore) this.publish({ fault: name });
+          else this.publishRefusals();
+          return;
+        }
+        if (!entry.previous) this.hold(entry.target, name);
+        else this.refusals.get(entry.target.id)?.refusal && delete this.refusals.get(entry.target.id)!.refusal.flyingPrevious;
+        const previous = !entry.previous && this.previousVisit(entry.target.id);
+        entries = previous ? entries.map(e => e === entry ? { target: e.target, visit: previous, previous: true } : e)
+          : entries.filter(e => e !== entry);
+      }
+    }
     // IDs ascend in insertion order; forget the oldest lists.
     for (const id of this.bindings.keys()) {
       if (this.bindings.size <= 256) break;
       this.bindings.delete(id);
     }
     this.planned = planned;
-    const sent = { visits, changed, firstId, targets: new Map(enabled.map(t => [t.id, t])) };
-    if (visits.length) this.pending = sent;
+    const sent = { visits: entries.map(e => e.visit), changed, firstId, targets: new Map(enabled.map(t => [t.id, t])) };
+    if (entries.some(e => !e.previous)) this.pending = sent;
     else {
       this.accepted = sent;
       this.pending = undefined;
     }
+    if (this.refusals.size !== refusedBefore) this.publishRefusals();
   }
 
-  private refused(changed: Set<string>, name: string, sent: ReadonlyMap<string, Target>) {
-    const profile = this.hold();
-    const flying = new Set(this.accepted?.visits.map(v => this.bindings.get(v.id!)?.id));
-    const faults = { ...this.state.faults };
-    for (const id of changed) {
-      const next = sent.get(id);
-      faults[id] = {
-        fault: name, keys: next ? refusedKeys(next, this.accepted?.targets.get(id), name) : [],
-        ...(flying.has(id) && { flyingPrevious: true }),
-        ...(next && profile === "baseline" && needsLifted(next, name) && { needsLifted: true }),
-      };
-    }
-    this.publish({ faults, fault: changed.size ? this.state.fault : name });
+  /** The visit of a target in the running tour. */
+  private previousVisit(id: string): Visit | undefined {
+    return this.accepted?.visits.find(v => this.bindings.get(v.id!)?.id === id);
   }
 
-  private hold() {
-    clearTimeout(this.replanTimer);
-    this.replanTimer = undefined;
+  private hold(target: Target, name: string) {
     const profile = this.deps.probe?.()?.profile;
-    this.held = { profile };
-    return profile;
+    this.refusals.set(target.id, { revision: target.revision, profile, refusal: {
+      fault: name, keys: refusedKeys(target, this.accepted?.targets.get(target.id), name),
+      ...(this.previousVisit(target.id) && { flyingPrevious: true }),
+      ...(profile === "baseline" && needsLifted(target, name) && { needsLifted: true }),
+    } });
+  }
+
+  private refusalFaults(): RollingTelemetry["faults"] {
+    return Object.fromEntries([...this.refusals].map(([id, held]) => [id, held.refusal]));
+  }
+
+  private publishRefusals() {
+    const faults = Object.fromEntries(Object.entries(this.state.faults).filter(([, f]) => f.fault === STARVED.fault));
+    this.publish({ faults: { ...faults, ...this.refusalFaults() } });
   }
 
   /** Re-plans when a measured strip axis or a vergence distance moved. */
   private replanIfMoved(target: Target) {
     const used = this.planned.get(target.id);
-    if (!used || this.held || this.steering?.id === target.id) return;
+    if (!used || this.refusals.has(target.id) || this.steering?.id === target.id) return;
     const axis = this.stripAxisDeg(target);
     const axisMoved = axis !== undefined && (used.stripAxisDeg === undefined || Math.abs(axis - used.stripAxisDeg) >= AXIS_STEP_DEG);
     const aim = target.location.kind === "fixed" ? target.location.angle : undefined;
@@ -595,7 +625,7 @@ export class RollingSession {
 
   /** A tracked target joins the tour; a strip re-plans when its axis turns. */
   private trackObserved(target: Target, estimate: Estimate | undefined) {
-    if (!this.plan || this.held || this.steering?.id === target.id || target.location.kind !== "track") return;
+    if (!this.plan || this.refusals.has(target.id) || this.steering?.id === target.id || target.location.kind !== "track") return;
     if (estimate?.status !== "tracked" || !estimate.center) return;
     const used = this.planned.get(target.id);
     if (used && !used.inTour) this.sendTour();
@@ -615,7 +645,7 @@ export class RollingSession {
     if (pending && record.visitId >= pending.firstId) {
       this.accepted = pending;
       this.pending = undefined;
-      faults = {};
+      faults = this.refusalFaults();
       fault = null;
     }
     const target = plan.roster.get(binding.id);
@@ -684,15 +714,17 @@ export class RollingSession {
     const name = fault.source === "actuation" ? fault.detail : fault.detail || fault.kind;
     const pending = this.pending;
     if (fault.source === "planner" && fault.kind === "plan" && pending) {
-      // The planner dropped the new list; put the previous tour back.
+      // The planner dropped the new list and keeps the running one; send it
+      // again with the refused target on its last applied visit.
       this.pending = undefined;
-      this.refused(pending.changed, name, pending.targets);
-      const previous = this.accepted;
-      try {
-        if (previous?.visits.length) this.plan?.lease.visits(previous.visits, { repeat: true });
-      } catch (error) {
-        this.publish({ fault: refusalName(error) });
+      const refused = fault.index === null ? undefined : this.bindings.get(pending.visits[fault.index]?.id ?? -1);
+      const targets = refused ? [refused.id] : [...pending.changed];
+      for (const id of targets) {
+        const target = pending.targets.get(id);
+        if (target) this.hold(target, name);
       }
+      this.sendTour();
+      this.publishRefusals();
       return;
     }
     if (fault.source === "planner" && fault.kind === "lead") {
@@ -738,7 +770,10 @@ export class RollingSession {
       await gains.apply(gains.minimum(roster.list()));
       signal.throwIfAborted();
       fault = true;
-      const { lease, dispose } = await deps.acquireMotion(() => this.sendTour());
+      const { lease, dispose } = await deps.acquireMotion(() => {
+        this.refusals.clear();
+        this.sendTour();
+      });
       motion.push(() => lease.release());
       motion.push(dispose);
       fault = false;
@@ -761,14 +796,17 @@ export class RollingSession {
       const timer = setInterval(() => {
         const motion = this.health(deps.probe?.());
         this.publish({ motion });
-        if (this.held && motion && motion.profile !== this.held.profile) this.sendTour();
+        if (motion && [...this.refusals.values()].some(held => held.profile !== motion.profile)) {
+          this.refusals.clear();
+          this.sendTour();
+        }
       }, HEALTH_MS);
       motion.push(() => clearInterval(timer));
       const enabled = roster.list().filter(t => t.enabled);
       if (enabled.length) {
         // A refusal from rest names the fault; nothing is running yet.
         this.sendTour();
-        if (Object.keys(this.state.faults).length || this.state.fault)
+        if (!this.pending && (this.refusals.size || this.state.fault))
           throw new Error(Object.values(this.state.faults)[0]?.fault ?? this.state.fault ?? "Tour refused");
       }
       this.publish({ phase: "running", tracks: this.tracks(), vergence: vergence.telemetry(), motion: this.health(deps.probe?.()) });
@@ -796,7 +834,7 @@ export class RollingSession {
       this.latest.clear();
       this.skipStreaks.clear();
       this.accepted = this.pending = undefined;
-      this.held = undefined;
+      this.refusals.clear();
       this.stopped = false;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],

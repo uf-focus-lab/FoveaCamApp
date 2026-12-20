@@ -36,9 +36,13 @@ function fakeLease() {
     released: false,
     readout: [] as unknown[],
     refuse: null as string | null,
+    /** Refuses the first visit the predicate names, with its index. */
+    refuseVisit: null as ((visit: Visit) => boolean) | null,
     visits(list: Visit[]) {
       lease.attempts++;
       if (lease.refuse) throw Object.assign(new Error("refused"), { code: lease.refuse });
+      const index = lease.refuseVisit ? list.findIndex(lease.refuseVisit) : -1;
+      if (index >= 0) throw Object.assign(new Error(`visits refused: Shape at visit ${index}`), { code: "Shape", index });
       lease.lists.push(list);
     },
     setReadout(readout: unknown) { lease.readout.push(readout); },
@@ -344,6 +348,93 @@ describe("multi-fovea tour on the motion lease", () => {
       expect(await session.start(rigTargets())).toEqual({ ok: true });
       expect(last().fault).toBeNull();
       expect(lease.attempts).toBe(2);
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flies the other targets when the planner refuses one, and keeps the refused one's last applied visit", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    const running = lease.lists[0];
+    lease.emit(record(running[0].id!, ["L", "R"]));
+
+    lease.refuseVisit = v => v.shape?.kind === "raster" && v.shape.ampXRad > 0.003;
+    const edited = rigTargets().map(t => t.program.kind === "strip" ? { ...t, program: { ...t.program, profile: { ...t.program.profile, scan_amp: 0.3 } } }
+      : t.id === "A" ? { ...t, program: { kind: "object" as const, exposureUs: 3_000 } } : t);
+    expect(session.update(edited).ok).toBe(true);
+    const flying = lease.lists.at(-1)!;
+    expect(flying).not.toBe(running);
+    expect(flying.map(v => v.cameras)).toEqual([["L", "R"], ["L"], ["R"]]);
+    expect(flying[0].pulseUs).toBe(3_000);
+    expect(flying[2]).toBe(running[2]);
+    expect(lease.halts).toBe(0);
+    expect(Object.keys(last().faults)).toEqual(["C"]);
+    expect(targetFaultTitle(last().faults.C)).toBe("Refused · no drawable shape · flying the last applied");
+
+    lease.emit(record(flying[0].id!, ["L", "R"]));
+    expect(Object.keys(last().faults)).toEqual(["C"]);
+    const attempts = lease.attempts;
+    session.observeFixedStripAxis({ id: "C", revision: last().revisions.C, angleDeg: 30 });
+    expect(lease.attempts).toBe(attempts);
+    await session.stop();
+  });
+
+  it("starts the tour without a target the planner refuses from rest", async () => {
+    const lease = fakeLease();
+    lease.refuseVisit = v => v.shape?.kind === "raster";
+    const { deps, last } = rig(lease);
+    expect(await new RollingSession(deps).start(rigTargets())).toEqual({ ok: true });
+    expect(lease.lists.at(-1)!.map(v => v.cameras)).toEqual([["L", "R"], ["L"]]);
+    expect(targetFaultTitle(last().faults.C)).toBe("Refused · no drawable shape · not in the tour");
+    expect(last().phase).toBe("running");
+  });
+
+  it("puts a target the planner drops after the call back on its last applied visit", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    const running = lease.lists[0];
+    lease.emit(record(running[0].id!, ["L", "R"]));
+    const edited = rigTargets().map(t => t.id === "B" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.001, y: 0 } } } : t);
+    session.update(edited);
+    const dropped = lease.lists.at(-1)!;
+    lease.fault({ source: "planner", kind: "plan", detail: "Slew", index: 1 } as LeaseFault);
+    const flying = lease.lists.at(-1)!;
+    expect(flying[1]).toBe(running[1]);
+    expect(flying[0].id).toBeGreaterThan(dropped[0].id!);
+    expect(Object.keys(last().faults)).toEqual(["B"]);
+    expect(last().faults.B).toMatchObject({ fault: "Slew", flyingPrevious: true });
+    await session.stop();
+  });
+
+  it("keeps a tracked target's planner track when its program changes, so its last visit flies on", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const lease = fakeLease();
+      const { wide, armed } = wideSource(lease);
+      const { deps, last } = rig(lease, wide);
+      const ring = trackedRing();
+      const session = new RollingSession(deps);
+      await session.start([ring]);
+      for (let k = 0; k < 10; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+      const flying = lease.lists.at(-1)!;
+      expect(flying[0].target).toEqual({ track: expect.any(Number) });
+      lease.emit(record(flying[0].id!, ["L"]));
+
+      lease.events.length = 0;
+      lease.refuseVisit = v => v.shape?.kind === "raster";
+      const strip: TargetDefinition = { ...ring, program: rigTargets()[2].program };
+      expect(session.update([strip])).toEqual({ ok: true });
+      expect(lease.events.filter(e => e.startsWith("drop"))).toEqual([]);
+      expect(armed).toHaveLength(2);
+      expect(lease.lists.at(-1)).toBe(flying);
+      expect(lease.halts).toBe(0);
+      expect(targetFaultTitle(last().faults.M)).toBe("Refused · no drawable shape · flying the last applied");
       await session.stop();
     } finally {
       vi.useRealTimers();
