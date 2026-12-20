@@ -151,9 +151,7 @@ try {
   assert.equal(failures, 0, "scans drawn; every tour accepted and flying");
   // A track too fast to follow lags; none of these is refused.
   assert.equal(planFaults, 0, "plan faults");
-  // Residual: a planner thread held off the CPU for longer than its lead,
-  // on a host loaded by other work, may still run a queue dry once.
-  assert.ok(lost <= 2, `underruns ${lost}`);
+  assert.equal(lost, 0, "underruns");
   // The sine target, which its samples' velocity predicts: within 150 ms of
   // its peak speed.
   assert.ok(sinePointing <= 181 * 0.15, `sine pointing p95 ${sinePointing.toFixed(1)} V`);
