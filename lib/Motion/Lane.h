@@ -280,6 +280,9 @@ private:
     bool pinned = false;
     // The transfer blends from the previous piece instead of decaying.
     bool blend = false;
+    // A rescue put it there: it lands or slows the sample before it, so it
+    // is never held back.
+    bool rescue = false;
     std::shared_ptr<const Swung> swung;
     Vec2 e0, ev0;
     Transfer progress;
@@ -290,6 +293,8 @@ private:
   // taken again in segments half as long, so the tail follows the path
   // closer; false when there is none that long.
   bool refitting();
+  // The shortest segment can join and turn from the tail.
+  bool leaves();
   // Lands the transfer onto a track active at `at` again from `at`, as
   // soon as it fits; false when it is not such a transfer.
   bool relanding(uint64_t at);

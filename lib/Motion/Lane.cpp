@@ -2246,66 +2246,84 @@ Fault Lane::extend(uint64_t until) {
   // A tracked shape the lane cannot follow is rescued a bounded number of
   // times per call: holding a sample back, landing later, slowing its frame.
   unsigned rescues = 0;
-  while (tail_.t_us < until) {
-    const LanePath path{this};
-    primeUntil(double(horizon + lead_us_));
-    std::vector<uint64_t> ks;
-    knots(tail_.t_us, horizon, ks);
-    const auto past = std::lower_bound(ks.begin(), ks.end(), until);
-    if (past == ks.end())
-      ks.push_back(until);
-    else
-      ks.erase(past + 1, ks.end());
-    Fault f = Fault::None;
-    for (size_t i = 0; i < ks.size(); i++) {
-      uint64_t k = ks[i];
-      if (k < tail_.t_us + config_.fit.min_us) {
-        if (i + 1 < ks.size())
-          continue;
-        k = tail_.t_us + config_.fit.min_us;
+  for (;;) {
+    while (tail_.t_us < until) {
+      const LanePath path{this};
+      primeUntil(double(horizon + lead_us_));
+      std::vector<uint64_t> ks;
+      knots(tail_.t_us, horizon, ks);
+      const auto past = std::lower_bound(ks.begin(), ks.end(), until);
+      if (past == ks.end())
+        ks.push_back(until);
+      else
+        ks.erase(past + 1, ks.end());
+      Fault f = Fault::None;
+      for (size_t i = 0; i < ks.size(); i++) {
+        uint64_t k = ks[i];
+        if (k < tail_.t_us + config_.fit.min_us) {
+          if (i + 1 < ks.size())
+            continue;
+          k = tail_.t_us + config_.fit.min_us;
+        }
+        const Tail start = tail_;
+        std::vector<Segment> out;
+        FitOptions options = config_.fit;
+        if (tail_.t_us < refitUntil_)
+          options.max_us = std::min(options.max_us, refitMaxUs_);
+        f = fit(path, tail_, k, config_.limits, options, out, hint_);
+        // Once a fault pins the stop, a brake from it is no farther out.
+        if (f == Fault::None && first == Fault::None && !brakesWithin(start.p, out)) {
+          out.clear();
+          tail_ = start;
+          f = Fault::Range;
+        }
+        Tail cursor = start;
+        for (const Segment &s : out) {
+          history_.push_back({cursor.next_seq, cursor.t_us, cursor.p, cursor.join, s});
+          cursor.t_us += s.duration_us;
+          cursor.p = s.p3();
+          cursor.join = Join::after(s);
+          cursor.next_seq++;
+        }
+        if (f != Fault::None)
+          break;
       }
-      const Tail start = tail_;
-      std::vector<Segment> out;
-      FitOptions options = config_.fit;
-      if (tail_.t_us < refitUntil_)
-        options.max_us = std::min(options.max_us, refitMaxUs_);
-      f = fit(path, tail_, k, config_.limits, options, out, hint_);
-      // Once a fault pins the stop, a brake from it is no farther out.
-      if (f == Fault::None && first == Fault::None && !brakesWithin(start.p, out)) {
-        out.clear();
-        tail_ = start;
-        f = Fault::Range;
-      }
-      Tail cursor = start;
-      for (const Segment &s : out) {
-        history_.push_back({cursor.next_seq, cursor.t_us, cursor.p, cursor.join, s});
-        cursor.t_us += s.duration_us;
-        cursor.p = s.p3();
-        cursor.join = Join::after(s);
-        cursor.next_seq++;
-      }
-      if (f != Fault::None)
-        break;
+      if (f == Fault::None)
+        continue;
+      // A segment whose end the next cannot join or turn from is fitted again
+      // shorter; a transfer onto a track that moved more than it can follow
+      // lands later, from where the lane is, instead of stopping it.
+      if (tail_.t_us != stuck_ && rescues++ < MAX_RESCUES &&
+          (((f == Fault::Join || f == Fault::Accel) && refitting()) || holding(tail_.t_us) ||
+           relanding(tail_.t_us) || slowing(tail_.t_us)))
+        continue;
+      stuck_ = tail_.t_us;
+      fault_ = f;
+      if (first == Fault::None)
+        first = f;
+      const Piece &current = pieces_[active(double(earliest()))];
+      if (current.pinned && current.begin_us == earliest())
+        return f;
+      pin({tail_.t_us, {Target::code({})}, false, 0, true});
     }
-    if (f == Fault::None)
-      continue;
-    // A segment whose end the next cannot join or turn from is fitted again
-    // shorter; a transfer onto a track that moved more than it can follow
-    // lands later, from where the lane is, instead of stopping it.
-    if (tail_.t_us != stuck_ && rescues++ < MAX_RESCUES &&
-        (((f == Fault::Join || f == Fault::Accel) && refitting()) || holding(tail_.t_us) ||
-         relanding(tail_.t_us) || slowing(tail_.t_us)))
-      continue;
-    stuck_ = tail_.t_us;
-    fault_ = f;
-    if (first == Fault::None)
-      first = f;
-    const Piece &current = pieces_[active(double(earliest()))];
-    if (current.pinned && current.begin_us == earliest())
-      return f;
-    pin({tail_.t_us, {Target::code({})}, false, 0, true});
+    // The next call goes on from this tail once it is sent: one the next
+    // segment cannot leave is fitted again shorter while it is not.
+    if (first != Fault::None || leaves() || rescues++ >= MAX_RESCUES || !refitting())
+      return first;
+    until = std::max(until, refitUntil_);
   }
-  return first;
+}
+
+bool Lane::leaves() {
+  const LanePath path{this};
+  Tail probe = tail_;
+  std::vector<Segment> out;
+  uint16_t hint = config_.fit.min_us;
+  FitOptions shortest = config_.fit;
+  shortest.max_us = shortest.min_us;
+  const Fault f =
+      fit(path, probe, tail_.t_us + shortest.min_us, config_.limits, shortest, out, hint);
+  return f != Fault::Join && f != Fault::Accel;
 }
 
 bool Lane::refitting() {
@@ -2329,6 +2347,7 @@ bool Lane::relanding(uint64_t at) {
       double(at) >= double(p.begin_us) + p.transfer_us || (!p.sized && p.begin_us == at))
     return false;
   Piece later{at, p.ref, false, 0};
+  later.rescue = true;
   insert(later);
   unprimeFrom(at);
   relands_++;
@@ -2338,7 +2357,8 @@ bool Lane::relanding(uint64_t at) {
 bool Lane::holding(uint64_t at) {
   const size_t i = active(double(at));
   const Piece &p = pieces_[i];
-  if (i == 0 || p.pinned || p.begin_us != at || p.ref.target.kind != Target::Kind::Track)
+  if (i == 0 || p.pinned || p.rescue || p.begin_us != at ||
+      p.ref.target.kind != Target::Kind::Track)
     return false;
   const Target &before = pieces_[i - 1].ref.target;
   if (before.kind != Target::Kind::Track || before.track.id != p.ref.target.track.id)
@@ -2358,6 +2378,7 @@ bool Lane::slowing(uint64_t at) {
   if (peak(track.velocity) <= TRACK_SLOWEST)
     return false;
   Piece slowed{at, p.ref, false, 0};
+  slowed.rescue = true;
   Track &t = slowed.ref.target.track;
   t.direction = track.at(double(at));
   t.t_ref_us = at;
