@@ -29,7 +29,11 @@ const exposures: ExposureRecord[] = [];
 const faults: MotionFault[] = [];
 motion.onExposure((r) => exposures.push(r));
 motion.onFault((f) => faults.push(f));
-const env = { motion, exposures, faults, controllerUs: (ns: bigint) => fake.controllerUs(ns) };
+const firedLate = async () => {
+  const { log } = await fake.query();
+  return (r: ExposureRecord) => log.lateFires.some((f) => f.id === r.id && f.queuedAt + 1000 <= f.open);
+};
+const env = { motion, exposures, faults, controllerUs: (ns: bigint) => fake.controllerUs(ns), firedLate };
 const report: string[] = [];
 
 try {
