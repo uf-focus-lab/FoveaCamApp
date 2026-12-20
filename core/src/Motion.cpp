@@ -404,6 +404,8 @@ void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
     c.spreads[e][0] = Mirror::spread(m[e].x);
     c.spreads[e][1] = Mirror::spread(m[e].y);
     const float range = m[e].voltage_limit * L::D_PER_VOLT;
+    if (range < c.controllerRange[e])
+      c.controllerRange[e] = int16_t(range);
     for (auto &profile : c.limits)
       if (range < profile[e].range_d)
         profile[e].range_d = int16_t(range);
@@ -529,6 +531,7 @@ Object encodeEye(Napi::Env env, const EyeExposure &e) {
   }
   o.Set("mirror", mirror);
   o.Set("lagUs", point(env, e.lagUs.x, e.lagUs.y));
+  o.Set("sweepToleranceD", e.sweepToleranceD > 0 ? Napi::Value(Number::New(env, e.sweepToleranceD)) : env.Null());
   if (e.intended) {
     auto intended = Object::New(env);
     intended.Set("angles", point(env, e.intendedAngle.x, e.intendedAngle.y));
@@ -548,9 +551,12 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   auto o = Object::New(env);
   o.Set("id", Number::New(env, r.id));
   o.Set("frameId", Number::New(env, r.frameId));
-  o.Set("status", String::New(env, r.skipped   ? "Skipped"
-                                    : r.unpaced ? "Unpaced"
-                                                : statusName(r.status)));
+  o.Set("status", String::New(env, r.skipped                                  ? "Skipped"
+                                    : r.unpaced                                ? "Unpaced"
+                                    : r.offPath                                ? "OffPath"
+                                    : r.strobe == ExposureRecord::Strobe::Late  ? "Late"
+                                    : r.strobe == ExposureRecord::Strobe::Short ? "Short"
+                                                                               : statusName(r.status)));
   o.Set("reason", r.reason.empty() ? env.Null() : Napi::Value(String::New(env, r.reason)));
   o.Set("cameras", cameraNames(env, r.cameras));
   const bool visit = r.origin == ExposureRecord::Origin::Visit;
@@ -680,6 +686,8 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(lateRetries);
   COUNT(skipped);
   COUNT(unpaced);
+  COUNT(offPath);
+  COUNT(strobeLate);
   COUNT(underruns);
   COUNT(restarts);
   COUNT(faults);

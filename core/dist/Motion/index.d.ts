@@ -203,7 +203,7 @@ declare module "core/Motion" {
     phaseAnchorNs?: bigint | number;
     /** Raster only: minimum-time turns as ScanProgram.fastest; the transfer into the row is a commanded turn landing on the row at sweep speed, so a one-row line visit has no flyback of its own. */
     fastest?: boolean;
-    /** Raster only: as ScanProgram.sweepToleranceD, for where the window opens. */
+    /** Raster only: as ScanProgram.sweepToleranceD, for where the window opens. Default with `codePeriodUs`: the tightest tolerance whose sweep holds one code period, reported in the exposure records. */
     sweepToleranceD?: number;
     settleUs?: number;
     /** Exposure window; 0 visits without a trigger unless `pulseUs` is given. */
@@ -234,7 +234,7 @@ declare module "core/Motion" {
     | ({ cameras: CameraName[]; pulseUs: number; afterSettleUs?: number } & Repeating)
     | ({ cameras: CameraName[]; pulseUs: number; atNs: bigint | number; afterSettleUs?: number } & Repeating);
 
-  export type ExposureStatus = "Ok" | "Late" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | "Unpaced" | string;
+  export type ExposureStatus = "Ok" | "Late" | "Short" | "OffPath" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | "Unpaced" | string;
 
   export interface ExposureSegment {
     seq: number;
@@ -278,6 +278,8 @@ declare module "core/Motion" {
     lagUs: Vec2;
     /** The reference (target plus shape) at the window's middle. */
     intended: { angles: Vec2; volts: Vec2 } | null;
+    /** A raster visit's sweep tolerance, d, its window opened within: its `sweepToleranceD`, or for a coded visit without one the tightest of 2, 3, 4, 6, 8, 12, 16, 24, 32 d whose sweep holds one code period (else 2 d); null otherwise. */
+    sweepToleranceD: number | null;
     /** IDs returned by setTrack for the track updates that shaped this exposure. */
     trackUpdates: number[];
   }
@@ -287,7 +289,7 @@ declare module "core/Motion" {
     id: number;
     frameId: number;
     status: ExposureStatus;
-    /** Why a visit was skipped ("deadline") or a trigger went "Unpaced" ("readout"); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. */
+    /** Why a visit was skipped ("deadline"), a trigger went "Unpaced" ("readout"), "OffPath" (how far the modelled mirror left its path inside the window) or "Late"/"Short" (a strobe opened more than 250 µs after its trigger, or stayed open 250 µs less than its pulse); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. */
     reason: string | null;
     cameras: CameraName[];
     origin: "visit" | "request";
@@ -410,6 +412,10 @@ declare module "core/Motion" {
     skipped: number;
     /** Status "Unpaced" records. */
     unpaced: number;
+    /** Status "OffPath" records. */
+    offPath: number;
+    /** Status "Late" or "Short" records judged by their strobes. */
+    strobeLate: number;
     underruns: number;
     restarts: number;
     faults: number;

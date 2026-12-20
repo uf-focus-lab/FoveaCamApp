@@ -132,6 +132,8 @@ struct VisitRequest {
     Profile profile;
     Shape shape;
     Shape::Sweep sweep;
+    // The sweep tolerance its window opens on, d.
+    double toleranceD;
   };
   std::optional<Drawn> drawn[2];
 };
@@ -167,6 +169,9 @@ struct CalibrationInput {
   Limits limits[PROFILES][2] = {{baselineLimits(), baselineLimits()},
                                 {baselineLimits(), baselineLimits()}};
   Mirror::Plant plants[PROFILES][2][2];
+  // Per eye, the range the controller clamps its brakes to: its own, below
+  // any narrower `limits.rangeD`.
+  int16_t controllerRange[2] = {baselineLimits().range_d, baselineLimits().range_d};
   // Per eye and d axis, the record's range of resonance and Q.
   Mirror::Spread spreads[2][2];
   double blendPeriods = 0;
@@ -210,6 +215,8 @@ struct EyeExposure {
   std::vector<MirrorSample> mirror;
   // Mirror behind command on a constant-velocity path, per d axis.
   Vec2 lagUs;
+  // A raster visit's sweep tolerance, d; 0 otherwise.
+  double sweepToleranceD = 0;
   bool intended = false;
   Vec2 intendedAngle, intendedVolts;
   std::vector<uint64_t> trackUpdates;
@@ -239,6 +246,12 @@ struct ExposureRecord {
   // A Timeout of a trigger planned sooner after the camera's previous close
   // than a camera with no readout is assumed to frame (reason "readout").
   bool unpaced = false;
+  // The modelled mirror left its path inside the window (status "OffPath",
+  // reason with the largest deviation), or a camera's strobe opened later
+  // or closed sooner than the trigger by more than a tolerance (status
+  // "Late" or "Short").
+  bool offPath = false;
+  enum class Strobe : uint8_t { Ok, Late, Short } strobe = Strobe::Ok;
   std::string reason;
   std::string calibrationId;
   Profile profile = Profile::Baseline;
@@ -317,7 +330,8 @@ struct Metrics {
   LaneMetrics lanes[2];
   uint64_t replans = 0, lateRetries = 0, underruns = 0, restarts = 0,
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
-           statePackets = 0, exposures = 0, skipped = 0, unpaced = 0;
+           statePackets = 0, exposures = 0, skipped = 0, unpaced = 0, offPath = 0,
+           strobeLate = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
   bool streaming = false, enabled = false, hostAlive = true;

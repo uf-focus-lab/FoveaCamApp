@@ -116,9 +116,19 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   coast keeps the exposed tolerance plus 2 d inside the range for the fitted
   cubics. A fast track caught from rest next to the range can still overshoot
   it on the catch-up and draw a Range plan fault; the lane holds and retries.
+- Brakes: no accepted segment lets the controller's underrun or halt brake
+  (shaped lifted, capped baseline) rest outside the range, and a blend's
+  modelled mirror stays inside it too; a path that would is refused (Range),
+  at the call when the planner meets it there. A raster's run-up before its
+  first row stays inside the range less a stop's room. A lane whose pose lies
+  outside its range (a firmware brake, a narrowed calibration) plans back
+  from there: segments may start outside and move inward, stops are clamped
+  no farther out than where they start.
 - Afterwards the planner plans each new program on copies of the lanes from
   where the next replan splices: a follow or scan through its landing and one
-  period, a visit list through one round; with a calibration pending, the
+  period, a visit list through two rounds of a repeating tour (one of a
+  single pass), off the planner thread, which goes on drawing meanwhile; a
+  later request supersedes a list still on trial; with a calibration pending, the
   target and shape on the new calibration. A refused program is reported as a
   fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
   offending visit) and the accepted program, a tour included, goes on. Every
@@ -247,6 +257,14 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   times out after opening within 10 ms of the camera's previous close is
   reported with status `Unpaced`, `reason` `"readout"`: the camera was most
   likely still reading out. Probe `unpaced` counts them.
+- A reported `Ok` record turns `OffPath` when the modelled mirror inside
+  the window leaves the reference by more than 32 d (`reason` gives how far),
+  and `Late` or `Short` when a strobe rises more than 250 µs after its
+  trigger or stays open 250 µs less than the pulse (`reason` gives both).
+  Probe `offPath` and `strobeLate` count them.
+- A raster visit with `codePeriodUs` and no `sweepToleranceD` opens within
+  the tightest of 2, 3, 4, 6, 8, 12, 16, 24, 32 d whose first sweep holds one
+  code period; records report the tolerance per eye as `sweepToleranceD`.
 - A skipped visit gives one record with status `Skipped`, `reason`
   `"deadline"`, no trigger, and `plannedOpenUs` at the boundary it would have
   used; it is reported once the replan can no longer change it. Probe
