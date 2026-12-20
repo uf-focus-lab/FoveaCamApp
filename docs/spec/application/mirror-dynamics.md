@@ -35,7 +35,18 @@ whatever the run is doing: holding, measuring, or waiting at a step. The step
 in hand fails (Aim too, whose pass is live), a measured pass stands, the Aim
 views it froze are dropped. ControllerLink's "Discarded n replies that no
 request awaits" after a cut is benign: late replies to motion requests that
-already expired at their deadline. Each fovea's restore writes back what it found at lease time (trigger,
+already expired at their deadline. The page shows the cut's cause the moment
+`cut` is set, Retry disabled; Re-arm enables the controller, then tells the
+session (`rearmed`), which clears `cut`; the rail then reads the last run's
+states muted. A Start waits up to 1.5 s for a just re-armed controller to
+permit actuation.
+
+While running the session publishes `threadLoad`: its own thread's CPU share
+(`process.threadCpuUsage` deltas; event-loop utilization reads zero in
+Electron's utility process) and each frame worker's event-loop utilization.
+The sim rig's `ladderMisfit` option ripples one axis across the ladder's band
+so its ladder fails; a procedure test runs that path to Verify and writes
+the state the records component test renders. Each fovea's restore writes back what it found at lease time (trigger,
 line, timing, exposure and gain with their auto modes, pixel format) and reads
 it back; a mismatch fails the run naming the camera and features. The state
 found at lease time is the camera's stored configuration, which the app applies
@@ -472,7 +483,8 @@ where it is.
   least 1 px (smaller ones show hollow, unfitted). Weights are each tone's
   frame scatter and its resolution on the dot added in quadrature, floored at
   3 % of its value. The resolution term is ε w² / A, w the still dot's rms
-  width within 25 px, ε = 0.03: a streak is read through the broadening
+  width within 25 px, ε = 0.022 (the 24 rig ladders of runs 13 and 15
+  pool to χ²/dof 1 at that value; fixture test): a streak is read through the broadening
   A²/2 it adds to w², so an error ε in the dot's variance model weighs on
   streaks shorter than the dot. Run 13's R X tones read 2.2 px where 2.5–4 px
   was due (w 6.8 px) with frame scatter of a few %: χ²/dof 30–43, a failed
@@ -644,9 +656,13 @@ With nothing stored, f₀ and Q that are not measurements take the nominal
 mirror (317 Hz, Q 13), and the record is provisional. Voltage and slew
 limits stay as stored. An eye where nothing changes is not written.
 
-Consistent and refines read ✓; cannot confirm reads ? and no evidence – ,
-both neutral, never ✓; no evidence also hatches its bar; a conflict reads
-red until answered. In the table a measured value that is not a measurement
+Consistent and refines read ✓; cannot confirm reads ? and no evidence a
+hatched mark, both neutral, never ✓; no evidence also hatches its bar. A
+conflict is a decision, not a failure: it reads in the decide colour with ⇄
+(the `decide` status, `--decide`) until answered, and then shows the answer,
+◇ kept or → replaced; red is for a failed ladder only. An unanswered conflict
+never reads ✓, even after Verify. Save carries its blocker: ⇄ and the count
+of open choices, else a lock until Verify passes. In the table a measured value that is not a measurement
 is amber with its reason in the tooltip; in Saved as a parameter kept from
 the stored record (or the nominal mirror) is muted and dotted-underlined,
 its tooltip naming why. Keep | Replace appears on conflict rows only; other
@@ -657,9 +673,12 @@ Replace confirmation name it. The answers live in the session (`choose`):
 a choice holds until a new fit; Verify of the same fit keeps it. Provisional (an interval wider than 20 % of its
 value) only marks an axis with nothing stored.
 
-The f₀ strip spans 0 to twice the larger of the stored resonances and the
-nominal 317 Hz; an interval past it ends in an open chevron, its true bounds
-in the tooltip.
+When every interval is within ±10 % (Frequency response), the f₀ strip
+spans the stored values and intervals padded by max(3 half-widths, 3 %),
+and draws the ±2 % confirm band round each stored ◇. Otherwise (Quick) it
+spans 0 to twice the larger of the stored resonances and the nominal 317 Hz.
+An interval past the span ends in an open chevron, its true bounds in the
+tooltip; the highest-measured line shows only inside the span.
 
 After a write the session reads the controller's records back: the table
 then shows Before (what the save replaced), Measured and Controller (read

@@ -32,6 +32,7 @@ import { openSimRig, type SimOptions } from "@modules/calibrate-dynamics/sim-rig
 import type { Rig } from "@modules/calibrate-dynamics/rig";
 import { inlineFrameWork, liveFrameBuffers } from "@modules/calibrate-dynamics/frame-work";
 import { setFlagsFromString } from "node:v8";
+import { writeFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createFrameWorkers } from "@modules/calibrate-dynamics/frame-workers";
 import { buildFrameWorker } from "./mirror-dynamics-frame-worker-build";
@@ -466,6 +467,37 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
       await h.dispose();
     }
   }, 60_000);
+
+  it("keeps a failed ladder's axis as stored and lets the other axes on to Verify and Save", async () => {
+    const stored = { x: { resonanceHz: { value: 320, min: 319.5, max: 320.5 }, q: { value: 29, min: 28, max: 30 },
+      gainRadPerVolt: { value: 0.004, min: 0.0039, max: 0.0041 }, delayUs: { value: 60, min: 40, max: 80 }, tiltLimitRad: 0.1 },
+    y: { resonanceHz: { value: 318, min: 317.5, max: 318.5 }, q: { value: 28, min: 27, max: 29 },
+      gainRadPerVolt: { value: 0.004, min: 0.0039, max: 0.0041 }, delayUs: { value: 70, min: 50, max: 90 }, tiltLimitRad: 0.1 },
+    filter: { model: "bessel5", measuredHz: 120, profileHz: [120, 0] }, voltageLimit: 170, slewVoltsPerMs: 100 } as unknown as MirrorRecord;
+    const h = harness({ study: "response" }, { stored: { L: stored }, ladderMisfit: { eye: "L", axis: "y" } });
+    try {
+      for (const step of ["aim", "pattern", "axes", "scan"] as const) {
+        await h.until(step, "passed");
+        h.command("advance");
+      }
+      await h.until("fit", "passed");
+      const ladder = h.state.resonance.find(l => l.eye === "L" && l.axis === "y")!;
+      expect(ladder.fit?.failed ?? ladder.issue).toBeTruthy();
+      const records = h.state.result!.records.L!;
+      expect(records.axes?.y).toMatchObject({ verdict: "failed" });
+      expect(records.measured!.y).toEqual(stored.y);
+      expect(h.state.result!.issues[0]).toMatch(/^L Y · Ladder failed/);
+      if (process.env.UPDATE_FIXTURES) writeFileSync(new URL("./fixtures/mirror-dynamics-failed-ladder.json", import.meta.url),
+        JSON.stringify({ result: { status: h.state.result!.status, issues: h.state.result!.issues, records: h.state.result!.records,
+          settings: h.state.result!.settings }, resonance: h.state.resonance, stored: h.state.stored, choices: h.state.choices }));
+      for (const axis of ["x", "y"] as const) if (records.axes![axis].verdict === "conflicts") h.command("choose", { eye: "L", axis, choice: "replace" });
+      h.command("advance");
+      await h.until("verify", "passed");
+      expect(h.state.flown!.L!.y).toEqual(JSON.parse(JSON.stringify(stored.y)));
+    } finally {
+      await h.dispose();
+    }
+  }, 120_000);
 
   it("keeps no frame buffers or heap from one Frequency-response run into the next, frame workers included", async () => {
     setFlagsFromString("--expose-gc");

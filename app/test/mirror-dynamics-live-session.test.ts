@@ -214,7 +214,8 @@ describe("Mirror Dynamics live session", () => {
     rig.calls.length = 0;
     const second = startHarness();
     try {
-      await vi.waitFor(() => expect(second.state.cut).toBe("lease"));
+      // A Start waits briefly for a just re-armed output before it names the cut.
+      await vi.waitFor(() => expect(second.state.cut).toBe("lease"), { timeout: 4_000 });
       expect(second.state.message).toBe("Controller cut the mirrors: host stalled");
       expect(rig.calls).not.toContain("energize");
     } finally {

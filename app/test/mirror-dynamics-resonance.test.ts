@@ -4,6 +4,7 @@ import { aliased, coarsePeak, DOT_VARIANCE_ACCURACY, dotWidthPx, fineTones, fitL
   streakModel, toneOfReads, type LadderTone, type StreakRead } from "@modules/calibrate-dynamics/resonance";
 import rigLadders from "./fixtures/mirror-dynamics-ladders-s20.json";
 import run13 from "./fixtures/mirror-dynamics-ladders-s22.json";
+import run15 from "./fixtures/mirror-dynamics-ladders-s24.json";
 import { swingProfile } from "@modules/calibrate-dynamics/procedure";
 
 /** The rig's still dot along a profile: a tight core and a halo, unit sum. */
@@ -176,5 +177,27 @@ describe("resonance ladder on the rig's run 13 (s22)", () => {
     const demodulated = swingProfile({ width, height, max, pixels: filtered }, centre, e, 25, 10, 120, undefined, sites);
     const scale = reference.reduce((a, b) => a + b, 0) / demodulated.reduce((a, b) => a + b, 0);
     for (let i = 0; i < reference.length; i++) expect(Math.abs(demodulated[i] * scale - reference[i])).toBeLessThan(0.02 * Math.max(...reference));
+  });
+});
+
+describe("resonance ladder on the rig's run 15 (s24)", () => {
+  const tonesOf = (rows: (number | null)[][]): LadderTone[] => rows.map(([hz, ampV, px, sd, fine]) =>
+    ({ hz: hz!, ampV: ampV!, amplitudePx: px, sdPx: sd, frames: 5, fine: !!fine, state: "ok" }));
+
+  it("calibrates ε so the 24 rig ladders of runs 13 and 15 pool to χ²/dof ≈ 1, every one passing", () => {
+    let chi2 = 0, dof = 0;
+    const sets: [string, (number | null)[][], number][] = [
+      ...Object.entries(run13.ladders as Record<string, (number | null)[][]>).map(([k, rows]) =>
+        [k, rows, (run13.dotWidthPx as Record<string, number>)[k.slice(3)]] as [string, (number | null)[][], number]),
+      ...Object.entries(run15.ladders as Record<string, (number | null)[][]>).map(([k, rows]) =>
+        [k, rows, (run15.dotWidthPx as Record<string, number>)[k]] as [string, (number | null)[][], number])];
+    expect(sets).toHaveLength(24);
+    for (const [key, rows, width] of sets) {
+      const fit = fitLadder(tonesOf(rows), width);
+      expect(fit.failed, key).toBeNull();
+      chi2 += fit.chi2; dof += fit.dof;
+    }
+    expect(chi2 / dof).toBeGreaterThan(0.8);
+    expect(chi2 / dof).toBeLessThan(1.25);
   });
 });

@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
-import { performance as nodePerformance } from "node:perf_hooks";
 import { Protocol } from "core/Controller";
 import type { MirrorRecord } from "core/Motion";
 import { defineResourceSession } from "@orchestrator/resource-session";
@@ -47,7 +46,19 @@ const ZOOM_WIDTH = 480, ZOOM_HEIGHT = 360;
 const CELL_WIDTH = 160, CELL_HEIGHT = 120;
 /** Fraction of a zoomed picture the drive's reach fills. */
 const AXES_FILL = 0.6, VERIFY_FILL = 0.65, CELL_FILL = 0.6;
-const loopUtilization = nodePerformance.eventLoopUtilization.bind(nodePerformance);
+/** The calling thread's CPU share since the sampler's last call, %. Electron's utility process
+ *  drives its loop from Chromium's message pump, so event-loop utilization reads zero there:
+ *  the thread's own CPU time is the measure that holds in every host. */
+export function threadLoadSampler() {
+  const cpu = () => { const u = process.threadCpuUsage(); return u.user + u.system; };
+  let lastCpu = cpu(), lastAt = performance.now();
+  return () => {
+    const nowCpu = cpu(), nowAt = performance.now();
+    const pct = nowAt > lastAt ? 100 * (nowCpu - lastCpu) / 1000 / (nowAt - lastAt) : 0;
+    lastCpu = nowCpu; lastAt = nowAt;
+    return pct;
+  };
+}
 /** How often the threads' load is published while running. */
 const THREAD_LOAD_MS = 1000;
 /** Image px per drive volt when nothing measured it yet. */
@@ -152,13 +163,33 @@ const baselineGain = (hz: number) => magnitude(response({ ...NOMINAL_MIRROR, del
 /** Every probe offset exposed PATTERN_GOALS.probe times, clean spot or not:
  *  each sweep up and down visits the ends once and the inner offsets twice. */
 const probeComplete = (tries: number[]) => tries.length >= PATTERN_GOALS.probe * PROBE_STEPS.length / 2 + PROBE_STEPS.length / 2;
-/** A thumbnail's pixels from its own median to its own peak, through a square-root lift. */
-function stretched(raw: Uint16Array, width: number, height: number) {
-  const sorted = Uint16Array.from(raw).sort(), floor = sorted[sorted.length >> 1], top = Math.max(floor + 1, sorted[sorted.length - 1]);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = Math.round(255 * Math.sqrt(Math.max(0, Math.min(1, (raw[i] - floor) / (top - floor)))));
-  return makeMat(bytes, [height, width], 1);
+
+/** Streak crops of one axis, cropped to the box their light shares and
+ *  stretched on one range: a longer swing reads longer and as bright. */
+export function streakThumbs(crops: readonly Uint16Array[], width: number, height: number) {
+  const floors = crops.map(raw => Uint16Array.from(raw).sort()[raw.length >> 1]);
+  const top = Math.max(1, ...crops.map((raw, k) => raw.reduce((m, v) => Math.max(m, v - floors[k]), 0)));
+  let x0 = width, x1 = -1, y0 = height, y1 = -1;
+  for (const [k, raw] of crops.entries()) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++)
+    if (raw[y * width + x] - floors[k] > THUMB_LIGHT_SHARE * top) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  if (x1 < 0) { x0 = 0; y0 = 0; x1 = width - 1; y1 = height - 1; }
+  // Square around the light, padded, inside the crop.
+  const side = Math.min(Math.max(width, height), Math.max(THUMB_MIN_PX, x1 - x0 + 1, y1 - y0 + 1) + 2 * THUMB_PAD_PX);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const w = Math.min(width, side), h = Math.min(height, side);
+  const left = Math.max(0, Math.min(width - w, Math.round(cx - w / 2))), up = Math.max(0, Math.min(height - h, Math.round(cy - h / 2)));
+  return crops.map((raw, k) => {
+    const bytes = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const v = (raw[(up + y) * width + left + x] - floors[k]) / top;
+      bytes[y * w + x] = Math.round(255 * Math.sqrt(Math.max(0, Math.min(1, v))));
+    }
+    return makeMat(bytes, [h, w], 1);
+  });
 }
+/** Light above this share of the brightest streak's peak sets the thumbnails' box. */
+const THUMB_LIGHT_SHARE = 0.15;
+const THUMB_PAD_PX = 3, THUMB_MIN_PX = 9;
 
 /** What a frame lost before it was read shows. */
 const NO_ANALYSIS: FrameAnalysis = { spots: [], brightest: 0, faint: null, noise: { median: 0, sigma: 1 }, spread: null,
@@ -272,13 +303,10 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           Record<View, FrameEvidence>;
         work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
         const analyzer = work;
-        let mainMark = loopUtilization();
+        const mainLoad = threadLoadSampler();
         analyzer.load?.();
         loadTimer = setInterval(() => {
-          const now = loopUtilization();
-          const main = loopUtilization(now, mainMark).utilization;
-          mainMark = now;
-          s.telemetry({ threadLoad: { mainPct: 100 * main, workersPct: (analyzer.load?.() ?? []).map(u => 100 * u) } });
+          s.telemetry({ threadLoad: { mainPct: mainLoad(), workersPct: (analyzer.load?.() ?? []).map(u => 100 * u) } });
         }, THREAD_LOAD_MS);
         // A controller cut ends the step in hand, or the wait for the operator, at once.
         const live = AbortSignal.any([signal, opened.cut]);
@@ -420,6 +448,10 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           if (step !== "scan" && step !== "fit") throw new Error("Scan cells rerun during Scan or Fit");
           push({ kind: "rerun", eye, block });
         },
+        rearmed() {
+          if (run) throw new Error("A run holds the rig");
+          s.telemetry({ cut: null, message: "" });
+        },
         choose({ eye, axis, choice }) {
           if (busy) throw new Error("Wait for the step to finish");
           if (result?.records[eye]?.axes?.[axis].verdict !== "conflicts") throw new Error(`${eye} ${axis.toUpperCase()} does not conflict`);
@@ -429,7 +461,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           const stands = flownStands();
           if (steps.verify === "passed" && !stands) {
             mark("verify", "active");
-            s.telemetry({ message: run ? "Choices changed after Verify · Retry flies them" : "Choices changed after Verify · not verified" });
+            s.telemetry({ message: "" });
           } else if (steps.verify === "active" && stands) {
             mark("verify", "passed");
             s.telemetry({ message: "" });
@@ -1576,7 +1608,7 @@ class Procedure {
 
   /** Three streaks per eye and axis: the lowest coarse tone, the tone
    *  nearest the peak (none while there is none) and the highest, each
-   *  stretched over its own range. */
+   *  on one shared box and brightness scale (streakThumbs). */
   private ladderThumb(eye: LiveEye, axis: Axis, box: { width: number; height: number }, crops: Map<number, Uint16Array>, peakHz: number | null) {
     const l = this.ladder.find(t => t.eye === eye && t.axis === axis)!;
     const read = l.tones.filter(t => crops.has(t.hz) && t.amplitudePx !== null);
@@ -1585,9 +1617,10 @@ class Procedure {
     const coarse = LADDER.coarseHz;
     const picks = [read.find(t => t.hz === coarse[0]) ?? null, nearest, read.find(t => t.hz === coarse[coarse.length - 1]) ?? null];
     const thumbs = this.ladderThumbs[`${eye}${axis}`] = [null, null, null] as (number | null)[];
-    for (const [slot, tone] of picks.entries()) {
-      if (!tone) continue;
-      this.s.frame(`res${eye}${axis}${slot}`, stretched(crops.get(tone.hz)!, box.width, box.height), { tCapture: Date.now() });
+    const shown = [...picks.entries()].filter((p): p is [number, LadderTone] => !!p[1]);
+    const mats = streakThumbs(shown.map(([, tone]) => crops.get(tone.hz)!), box.width, box.height);
+    for (const [k, [slot, tone]] of shown.entries()) {
+      this.s.frame(`res${eye}${axis}${slot}`, mats[k], { tCapture: Date.now() });
       thumbs[slot] = tone.hz;
     }
     this.s.telemetry({ resonanceThumbs: { ...this.ladderThumbs } });

@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
+import { streakThumbs, threadLoadSampler } from "@modules/calibrate-dynamics/session";
 import type { Spot } from "@modules/calibrate-dynamics/analysis";
 import {
   aimPassed, aimSituation, cellReason, ellipseOf, judgeAxes, judgePattern, judgeSight, judgeVerify, measuredDuty, spreadPct, spreadSdPct, verifyRegressions, verifyRing,
@@ -182,5 +183,33 @@ describe("Scan and Verify", () => {
     expect(judgeVerify([ring(10, 10), ring(40, 9), ring(80, 7)], [10, 40, 80], false)).toBe("spread");
     expect(judgeVerify([ring(10, 10)], [10, 40, 80], false)).toBe("missing");
     expect(judgeVerify([], [10, 40], true)).toBe("refused");
+  });
+});
+
+describe("Thread load", () => {
+  it("reads the calling thread's own CPU time: a busy second-half reads about half", () => {
+    const sample = threadLoadSampler();
+    const start = performance.now();
+    while (performance.now() - start < 60) { /* busy */ }
+    expect(sample()).toBeGreaterThan(50);
+    const slept = Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
+    expect(slept).toBe("timed-out");
+    expect(sample()).toBeLessThan(20);
+  });
+});
+
+describe("Ladder thumbnails", () => {
+  it("crops the three streaks to the box their light shares and keeps one brightness scale", () => {
+    const width = 60, height = 40;
+    const streak = (half: number, peak: number) => {
+      const raw = new Uint16Array(width * height).fill(100);
+      for (let x = 30 - half; x <= 30 + half; x++) for (let y = 19; y <= 21; y++) raw[y * width + x] = 100 + peak;
+      return raw;
+    };
+    const [lo, pk] = streakThumbs([streak(3, 400), streak(12, 400)], width, height);
+    expect(lo.shape[1]).toBeLessThan(width);
+    expect(lo.shape).toEqual(pk.shape);
+    const lit = (m: typeof lo) => Array.from(m as Uint8Array).filter(v => v > 128).length;
+    expect(lit(pk)).toBeGreaterThan(2 * lit(lo));
   });
 });

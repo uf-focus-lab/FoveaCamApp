@@ -26,6 +26,8 @@ import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type Liv
 import type { DynamicsRaster } from "./types";
 
 const STREAMS = { L: "L", R: "R" } as const;
+/** How long a Start waits for a just re-armed controller to permit actuation. */
+const REARM_SETTLE_MS = 1500;
 /** How long a frame waits for its exposure record. */
 const JOIN_HOLD_NS = 1_000_000_000n;
 /** Frames held per eye for records still on their way; the observed lag is 5–24. */
@@ -93,6 +95,9 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       firmware: firmware ? [firmware.major, firmware.minor, firmware.patch].join(".") : "unknown", profile: null };
 
     // A disarm latches the output off until the operator re-arms it: say why instead of failing on the latch.
+    // A Start right after Re-arm can arrive before the controller reports the output on: wait for it briefly.
+    for (const until = performance.now() + REARM_SETTLE_MS; !motionNode().actuationPermitted && performance.now() < until;)
+      await sleep(50, undefined, { signal });
     if (!motionNode().actuationPermitted) throw mirrorCut(controller.state?.disarm ?? "unknown");
     let cut: ControllerDisarm | null = null;
     const cutAbort = new AbortController();

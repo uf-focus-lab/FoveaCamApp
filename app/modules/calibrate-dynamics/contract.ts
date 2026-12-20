@@ -8,6 +8,12 @@ import {
 import type { AxisChoice, AxisChoices, RecordComparison } from "./records";
 import type { LadderAxis } from "./resonance";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
+/** Why the controller cut the mirrors, by its disarm reason. */
+export const CUT_CAUSE: Partial<Record<ControllerDisarm, string>> = {
+  lease: "host stalled", watchdog: "its watchdog fired", crash: "it restarted", fault: "a driver fault",
+};
+/** The cut as the operator reads it. */
+export const cutText = (reason: ControllerDisarm) => CUT_CAUSE[reason] ? "Controller cut the mirrors: " + CUT_CAUSE[reason] : "Mirror output is off";
 import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingObservation, ToneFit, VoltagePair } from "./study";
 
 /** An interface as the plain object type telemetry carries. */
@@ -120,6 +126,8 @@ export const calibrateDynamics = defineContract({
     /** Runs one scan cell again. */
     rerun: cmd<{ eye: LiveEye; block: number }>(),
     stop: cmd(),
+    /** The operator switched the mirror output back on after a cut: the cut is over. */
+    rearmed: cmd(),
     /** Writes the refined records of these eyes to the controller: after
      *  Verify passed, or after Fit with `provisional`. */
     save: cmd<SaveRequest, void>(),

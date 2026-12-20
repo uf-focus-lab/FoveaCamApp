@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Bounded, MirrorRecord, Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
-import type { RigIdentity } from "./contract";
+import { cutText, type RigIdentity } from "./contract";
 import type { PathSample, Pt } from "./procedure";
 import type { LiveEye, Segment, VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
@@ -38,13 +38,9 @@ export type EyeTiming = { readoutUs: number; minPulseUs: number; maxPulseUs: num
 export type WideFind = { spot: (Pt & { peak: number }) | null; rejection: "none" | "multiple" | "busy" | null;
   candidates: Pt[]; detail: string; raster: DynamicsRaster | null; message: string };
 
-const CUT_CAUSE: Partial<Record<ControllerDisarm, string>> = {
-  lease: "host stalled", watchdog: "its watchdog fired", crash: "it restarted", fault: "a driver fault",
-};
 /** The controller cut the mirror drivers on its own; they stay off until the operator re-arms them. */
 export function mirrorCut(reason: ControllerDisarm) {
-  const cause = CUT_CAUSE[reason];
-  return Object.assign(new Error(cause ? "Controller cut the mirrors: " + cause : "Mirror output is off"), { cut: reason });
+  return Object.assign(new Error(cutText(reason)), { cut: reason });
 }
 
 /** The hardware the procedure measures: the leased cameras, the motion

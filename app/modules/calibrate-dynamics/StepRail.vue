@@ -15,6 +15,8 @@ const props = defineProps<{
   /** Passed steps that confirmed nothing: marked with a question, not a tick. */
   unconfirmed?: StepId[];
   sim: boolean;
+  /** No run holds the rig: the states are the last run's, and Start begins at Aim. */
+  stale?: boolean;
 }>();
 const emit = defineEmits<{ view: [StepId] }>();
 
@@ -30,12 +32,12 @@ const title = (id: StepId, i: number) => {
   const state = props.steps[id];
   if (state === "locked") return i ? `Unlocks after ${names[STEPS[i - 1]]} passes` : "Unlocks after Start";
   if (state === "active") return props.busy && id === props.step ? names[id] + " · running" : names[id] + " · waiting";
-  return names[id] + " · " + (props.verdicts[id] ?? (state === "passed" ? "passed" : "failed"));
+  return names[id] + " · " + (props.verdicts[id] ?? (state === "passed" ? "passed" : "failed")) + (props.stale ? " · last run" : "");
 };
 </script>
 
 <template>
-  <ol class="rail" :class="{ sim }" aria-label="Calibration steps">
+  <ol class="rail" :class="{ sim, stale }" aria-label="Calibration steps">
     <li v-for="(id, i) in STEPS" :key="id">
       <button type="button" :class="[steps[id], { unconfirmed: unconfirmed?.includes(id), viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
         :aria-current="step === id ? 'step' : undefined" :aria-pressed="viewing === id" @click="emit('view', id)">
@@ -77,4 +79,6 @@ button.current::after { content: ""; position: absolute; inset: auto 8px 5px; bl
 .dot { inline-size: 7px; block-size: 7px; margin: 0 2.5px; border-radius: 50%; background: var(--accent-bright); flex: none; }
 .sim-mark { display: flex; align-items: center; gap: 4px; padding: 0 6px; color: var(--warn); font: 700 11px var(--font-mono); }
 .hidden { visibility: hidden; }
+.stale button { opacity: .55; }
+.stale button.passed, .stale button.failed { box-shadow: inset 0 -2px 0 var(--text-faint); }
 </style>

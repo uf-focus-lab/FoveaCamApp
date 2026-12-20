@@ -171,9 +171,16 @@ describe("watchdog loop", () => {
   });
 
   it("leaves a marker for the next launch when quiescence fails", async () => {
-    const w = watchdog([present([5], ["/a"])], 0, false);
-    expect(await runWatchdog(w.deps)).toBe("failed");
-    expect(w.events).toEqual(["orphan:5", "quiesce:/a", "marker:/a", "remove"]);
+    // A simulated quiescence failure: its log line is asserted here, not printed into the run.
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const w = watchdog([present([5], ["/a"])], 0, false);
+      expect(await runWatchdog(w.deps)).toBe("failed");
+      expect(w.events).toEqual(["orphan:5", "quiesce:/a", "marker:/a", "remove"]);
+      expect(logged).toHaveBeenCalledWith("[janitor] watchdog quiescence FAILED");
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("quiesces against the latest pids after main dies", async () => {

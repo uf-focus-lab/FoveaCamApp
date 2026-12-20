@@ -52,6 +52,8 @@ export type SimOptions = {
   /** Pixel response above this share of full scale grows at `slope` of its
    *  input: a sensor that compresses near full well. */
   knee?: { at: number; slope: number };
+  /** This axis swings with a ripple across the ladder's band (±35 % from tone to tone): no resonance fits it. */
+  ladderMisfit?: { eye: LiveEye; axis: "x" | "y" };
 };
 
 const MAX = 4095;
@@ -239,7 +241,10 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     const leadUs = ideal ? LAG_US : 0;
     const command = { x: cdiv(c.x, compensate("x")), y: cdiv(c.y, compensate("y")) };
     const real = { re: swingGain[eye], im: 0 };
-    const actual = { x: cmul(cmul(command.x, response(PLANT[eye].x, hz)), real), y: cmul(cmul(command.y, response(PLANT[eye].y, hz)), real) };
+    const ripple = (axis: "x" | "y"): Complex => options.ladderMisfit?.eye === eye && options.ladderMisfit.axis === axis && hz >= 190
+      ? { re: 1 + 0.35 * Math.sin(0.7 * hz), im: 0 } : { re: 1, im: 0 };
+    const actual = { x: cmul(cmul(cmul(command.x, response(PLANT[eye].x, hz)), real), ripple("x")),
+      y: cmul(cmul(cmul(command.y, response(PLANT[eye].y, hz)), real), ripple("y")) };
     // Like the core: a lane without records reports the nominal mirror's response to its command.
     const nominal = response({ ...NOMINAL_MIRROR, delayUs: 0, filterCornerHz: BASELINE_FILTER_HZ * CORNER_PER_SETTING }, hz);
     const reported = model ? c : { x: cmul(command.x, nominal), y: cmul(command.y, nominal) };

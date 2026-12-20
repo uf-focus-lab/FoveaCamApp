@@ -302,9 +302,9 @@ const TONE_MIN_FRAMES = 3;
 /** A streak of amplitude A on a dot of rms width w is read through the
  *  broadening it adds, A²/2 against w²: a relative error ε in the dot's
  *  variance model is an error ε w² / A in A, small for long streaks and
- *  dominant for streaks shorter than the dot. ε is calibrated on the rig
- *  ladders of run 13 (s22), where it brings every axis's χ²/dof to about 1. */
-export const DOT_VARIANCE_ACCURACY = 0.03;
+ *  dominant for streaks shorter than the dot. ε is calibrated on the 24 rig
+ *  ladders of runs 13 and 15 (s22, s24): their pooled χ²/dof is 1 at 0.022. */
+export const DOT_VARIANCE_ACCURACY = 0.022;
 /** Radius about the still dot's centre its width is measured over, px. */
 export const DOT_WIDTH_REACH_PX = 25;
 

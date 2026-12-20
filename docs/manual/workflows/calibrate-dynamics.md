@@ -267,12 +267,14 @@ axis, with a mark beside each axis:
   stored f₀. The axis's measured values are written.
 - **? cannot confirm**: the stored f₀ lies inside the interval, but the
   interval is wider than ±2%. The stored axis is kept.
-- **– no evidence** (hatched bar): the study cannot bound f₀ (its interval
+- **no evidence** (hatched mark and bar): the study cannot bound f₀ (its interval
   reaches the search edge or lies far past the highest rate measured, as
   in Quick). The stored axis is kept; it is never a conflict.
-- **✓ verified**: once Verify passes every axis reads ✓; hover it for what
-  the fit alone said.
-- **Conflicts** (red): the stored f₀ lies outside the measured interval.
+- **✓ verified**: once Verify passes every answered axis reads ✓; hover it
+  for what the fit alone said.
+- **Conflicts** (⇄, violet): a decision, not a failure: the stored f₀ lies
+  outside the measured interval. Once answered the mark shows the answer,
+  ◇ kept or → replaced.
   Choose **Keep** (the stored axis stays) or **Replace** (the fit's measured
   values are written, after a confirmation) in the Keep | Replace switch.
   Save waits until every conflict has an answer; Verify keeps your answers.

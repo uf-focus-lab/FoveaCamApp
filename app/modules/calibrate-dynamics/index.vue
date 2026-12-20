@@ -21,7 +21,7 @@ import ResponseFigures from "./ResponseFigures.vue";
 import ResonanceLadder from "./ResonanceLadder.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
-import { calibrateDynamics } from "./contract";
+import { calibrateDynamics, cutText, type Record2 } from "./contract";
 import type { AxisChoice } from "./records";
 import { verifyRegressions, type StepId } from "./procedure";
 import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
@@ -89,17 +89,6 @@ const commandTitle = computed(() => "Drive command: the largest |volts| the plan
   ? ` · ${eyes.value.map(eye => `${eye} ${telemetry.command!.peakV[eye].toFixed(2)} V`).join(" · ")} · limit ±${telemetry.command.limitV} V`
     + (telemetry.command.over ? " · past the limit" : "")
   : ""));
-const chips = computed(() => {
-  const v = shown.value;
-  return [
-    { text: eyeChoices.find(c => c.id === (v.eye ?? "both"))!.label, title: "Foveas measured" },
-    { text: (v.study ?? "response") === "quick" ? "Quick" : "Response", title: (v.study ?? "response") === "quick" ? "10, 40 and 80 Hz" : "10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz" },
-    ...settingsFields.map(f => ({ text: (f.key === "aimLimitV" ? "≤" : "") + (v[f.key] ?? DEFAULT_LIVE_SETTINGS[f.key])!.toFixed(f.digits) + " " + f.unit,
-      title: f.caption + " · " + f.title })),
-    { text: v.autoGain !== false ? "auto gain" : "fixed gain", title: v.autoGain !== false ? "Aim sets the fovea gain" : "Gain as set" },
-    { text: v.autoAlign !== false ? "auto-align" : "by hand", title: v.autoAlign !== false ? "The wide camera finds the LED" : "The mirrors stay at neutral" },
-  ];
-});
 const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
 const shown = computed(() => running.value || !telemetry.settings ? (telemetry.settings ?? settings) : settings);
 const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
@@ -141,6 +130,7 @@ async function rearm() {
   commandError.value = "";
   try {
     await controllerSession().call("enable", undefined);
+    await session.call("rearmed", undefined);
     cutUnarmed.value = false;
   } catch (error) {
     commandError.value = error instanceof Error ? error.message : String(error);
@@ -156,11 +146,22 @@ async function rerun(cell: { eye: LiveEye; block: number }) {
 const current = computed(() => telemetry.step);
 const canAdvance = computed(() => running.value && !telemetry.busy && !!current.value &&
   telemetry.steps[current.value] === "passed" && current.value !== "verify");
-const canRetry = computed(() => running.value && !telemetry.busy && !!current.value);
+/** A cut ends the run: nothing but Re-arm helps until the controller's output is back. */
+const cutNow = computed(() => !!telemetry.cut);
+const canRetry = computed(() => running.value && !telemetry.busy && !!current.value && !cutNow.value && telemetry.phase !== "restoring");
+/** Verify flew earlier choices: Retry flies the new set. */
+const verifyStale = computed(() => !!telemetry.flown && telemetry.steps.verify === "active" && !telemetry.busy);
+const runStored = computed(() => telemetry.result
+  ? Object.fromEntries(eyes.value.map(eye => [eye, telemetry.result!.records[eye]?.stored ?? null])) as Partial<Record<LiveEye, Record2>>
+  : telemetry.stored);
 const canRerun = computed(() => running.value && !telemetry.busy && (current.value === "scan" || current.value === "fit"));
-const message = computed(() => commandError.value || telemetry.message);
-const messageIsError = computed(() => !!commandError.value || telemetry.phase === "fault" ||
-  (!!telemetry.step && telemetry.steps[telemetry.step] === "failed") || (!running.value && !!telemetry.message));
+/** The first cause in view: a command error, the cut, the session's message, then a failed step's own verdict. */
+const failedStep = computed(() => telemetry.step && telemetry.steps[telemetry.step] === "failed" ? telemetry.step : null);
+const message = computed(() => commandError.value || (telemetry.cut ? cutText(telemetry.cut) : "") || telemetry.message ||
+  (failedStep.value ? NAMES[failedStep.value] + " · " + (verdicts.value[failedStep.value] ?? "failed") : ""));
+const messageIsError = computed(() => !!commandError.value || !!telemetry.cut || telemetry.phase === "fault" || !!failedStep.value ||
+  (!running.value && !!telemetry.message));
+const NAMES: Record<StepId, string> = { aim: "Aim", pattern: "Pattern", axes: "Axes", scan: "Scan", fit: "Fit", verify: "Verify" };
 const atVerify = computed(() => current.value === "verify");
 const nextTitle = computed(() => atVerify.value ? "Verify is the last step"
   : canAdvance.value ? "Run the next step" : telemetry.busy ? "Wait for the step to finish" : "Runs when this step passes");
@@ -172,7 +173,13 @@ const STEP_VERDICT: Record<StepId, () => string | undefined> = {
   pattern: () => Object.values(telemetry.pattern?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
   axes: () => Object.values(telemetry.axes?.eyes ?? {}).map(v => v.verdict).find(v => v !== "ok"),
   scan: () => { const n = telemetry.cells.filter(c => c.state === "rejected").length; return n ? n + " rejected" : undefined; },
-  fit: () => telemetry.result?.issues[0] ?? (fitConfirmsNothing.value ? "no axis confirmed · Verify decides" : undefined),
+  fit: () => {
+    const records = Object.values(telemetry.result?.records ?? {});
+    const open = records.reduce((n, r) => n + (r?.axes ? (["x", "y"] as const).filter(a => r.axes![a].verdict === "conflicts").length : 0), 0);
+    const failures = telemetry.result?.issues.filter(i => /Ladder failed|No record/.test(i)) ?? [];
+    return open ? `${open} conflict${open > 1 ? "s" : ""} · Keep or Replace` : failures[0] ?? telemetry.result?.issues[0]
+      ?? (fitConfirmsNothing.value ? "no axis confirmed · Verify decides" : undefined);
+  },
   verify: () => Object.values(telemetry.verify?.eyes ?? {}).map(v => v.spreadPct === null ? v.verdict : v.spreadPct.toFixed(1) + "% spread")[0],
 };
 /** Fit passed without confirming any axis: every one cannot be confirmed or has no evidence. */
@@ -190,6 +197,13 @@ function showLadder(key: string) {
   void nextTick(() => document.getElementById(`ladder-${key}`)?.scrollIntoView({ block: "nearest" }));
 }
 watch(() => telemetry.result, () => { ladderFocus.value = null; });
+
+/** At Verify the primary slot points at Save in the footer. */
+function toSave() {
+  const button = document.querySelector<HTMLButtonElement>(".records .save");
+  button?.scrollIntoView({ block: "nearest" });
+  button?.focus();
+}
 
 const saving = ref(false);
 const saveError = ref("");
@@ -254,12 +268,10 @@ function exportDraft() {
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
       <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []"
-        :sim="sim" @view="view" />
-      <section class="controls" :class="{ collapsed: running }" aria-label="Live calibration settings">
-        <div v-if="running" class="chips" :title="LOCKED">
-          <span v-for="chip in chips" :key="chip.title" class="chip" :title="chip.title + ' · ' + LOCKED">{{ chip.text }}</span>
-        </div>
-        <template v-else>
+        :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
+      <!-- One band in both states: running only disables the fields, so the stage never moves. -->
+      <section class="controls" aria-label="Live calibration settings">
+        <template>
         <div class="eyes" role="group" aria-label="Foveas to measure">
           <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
             :disabled="running || !!pending" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
@@ -294,10 +306,13 @@ function exportDraft() {
             :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
           <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
-          <UiButton v-else class="primary" variant="primary" icon="chevron-right" :class="{ hidden: atVerify }" :pending="pending === 'advance'"
+          <UiButton v-else-if="atVerify" class="primary" icon="chevron-down" :disabled="telemetry.steps.verify !== 'passed'"
+            title="Save records, below" @click="toSave">Save</UiButton>
+          <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
             :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
-          <UiButton icon="refresh" :class="{ hidden: !running }" :disabled="!canRetry" :pending="pending === 'retry'"
-            :title="canRetry ? 'Run this step again' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
+          <UiButton icon="refresh" :class="{ hidden: !running, stale: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
+            :title="verifyStale ? 'Choices changed after Verify · Retry flies them' : canRetry ? 'Run this step again'
+              : cutNow ? 'The controller cut the mirrors · Re-arm' : 'Wait for the step to finish'" @click="control('retry')">Retry</UiButton>
           <UiButton variant="danger" icon="stop" :class="{ hidden: !running }" :disabled="telemetry.phase === 'restoring'"
             :pending="pending === 'stop'" title="Halt, steer to neutral, restore the cameras and release the rig"
             @click="control('stop')">Stop</UiButton>
@@ -323,11 +338,12 @@ function exportDraft() {
         </div>
         <div v-else-if="viewing === 'fit'" class="split">
           <ResponseFigures :eyes="eyes" :tones="telemetry.result?.tones ?? telemetry.tones" :result="telemetry.result" fit
-            :cells="telemetry.cells" />
-          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun"
+            :cells="telemetry.cells" :choices="telemetry.choices" />
+          <ScanGrid :session="session" :blocks="blocks" :cells="telemetry.cells" :eyes="eyes" :can-rerun="canRerun" square
             :issues="telemetry.result?.issues ?? []" @rerun="rerun" />
         </div>
         <VerifyPicture v-else :session="session" :picture="telemetry.verify" :eyes="eyes" :stored="telemetry.stored" :flown="telemetry.flown"
+          :run-stored="runStored"
           :stale="!!telemetry.flown && telemetry.steps.verify === 'active' && !telemetry.busy" />
       </div>
       <footer class="records">
@@ -366,14 +382,12 @@ function exportDraft() {
 .command .value { inline-size: 4ch; text-align: right; }
 .command.over { color: var(--danger-text); }
 .command.over .fill { background: var(--danger); }
-.controls.collapsed { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.chips { display: flex; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text-strong); }
-.chip { padding: 2px 7px; border: 1px solid var(--border); border-radius: 3px; background: var(--tint-1); }
 .hidden { visibility: hidden; }
 .message { display: flex; align-items: center; gap: 6px; min-height: 1.4em; color: var(--text-muted); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .message.error { color: var(--danger-text); }
 .primary { min-width: 7.5em; }
+.stale { box-shadow: 0 0 0 1px var(--accent-bright); }
 .stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }
 .stage > * { height: 100%; }
@@ -384,13 +398,13 @@ function exportDraft() {
 .records { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-top: 6px;
   border-top: 1px solid var(--border-strong); }
 @media (max-width: 1500px) {
-  .controls:not(.collapsed) { grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)); }
-  .controls:not(.collapsed) .switches { grid-column: 1 / span 3; }
-  .controls:not(.collapsed) .actions { grid-column: 4 / -1; }
+  .controls { grid-template-columns: auto repeat(6, minmax(calc(8ch + 30px), 1fr)); }
+  .controls .switches { grid-column: 1 / span 3; }
+  .controls .actions { grid-column: 4 / -1; }
 }
 @media (max-width: 1000px) {
-  .controls:not(.collapsed) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .controls:not(.collapsed) .eyes, .controls:not(.collapsed) .actions { grid-column: span 2; }
+  .controls { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .controls .eyes, .controls .actions { grid-column: span 2; }
   .split { grid-template-columns: 1fr; }
 }
 </style>
