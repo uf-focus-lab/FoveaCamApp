@@ -38,7 +38,7 @@ request awaits" after a cut is benign: late replies to motion requests that
 already expired at their deadline. The page shows the cut's cause the moment
 `cut` is set, Retry disabled; Re-arm enables the controller, then tells the
 session (`rearmed`), which clears `cut`; the rail then reads the last run's
-states muted. A Start waits up to 1.5 s for a just re-armed controller to
+states muted, and Aim keeps its last picture, muted. A Start waits up to 1.5 s for a just re-armed controller to
 permit actuation.
 
 While running the session publishes `threadLoad`: its own thread's CPU share
@@ -677,12 +677,14 @@ value) only marks an axis with nothing stored.
 
 When every interval is within ±10 % (Frequency response), the f₀ strip
 spans the stored values and intervals padded by max(3 half-widths, 3 %),
-and draws the ±2 % confirm band — the width an interval may have to confirm
-— round each fit's f₀. A conflict is the stored ◇ outside the fit's own
-interval, so a violet line joins the fit tick to ◇, and the glyph column
+and shades each fit's interval: the verdict's own test, so a conflict is a
+stored ◇ visibly outside the shading. While a conflict is open a violet
+line joins the fit tick to ◇ (gone once answered), and the glyph column
 reads the gap, **⇄ −3.0** (Hz; the tooltip gives % and the interval); the
 Fit table carries the same token after f₀. The rail's Fit step reads
-**⇄n**, underlined violet, while n conflicts wait for Keep or Replace. Otherwise (Quick) it
+**⇄n**, underlined violet, while n conflicts wait for Keep or Replace in a
+run; once a run ended nothing asks: Keep | Replace lose their outline, the
+rail and the footer drop ⇄. Otherwise (Quick) it
 spans 0 to twice the larger of the stored resonances and the nominal 317 Hz.
 An interval past the span ends in an open chevron, its true bounds in the
 tooltip; the highest-measured line shows only inside the span.
@@ -724,7 +726,8 @@ of both passes with shared draws, over the rates both measured. Flights of
 the same two record sets in one run (Retry) average; σ adds the
 between-flight scatter — this run's own once three flights measure it, never
 below 0.4 points (run 18's L repeats at one level: +0.43, +0.06, +0.77). The
-picture shows the difference beside its meter as **Δ +0.8±0.4** on every
+picture shows the difference beside its meter as **Δ +0.8±0.4** for one
+flight, or **Δ̄7 +0.1±0.2** averaged over seven, on every
 flight with stored records, neutral within max(0.5, 2 σ), amber beyond, when
 the meter also tints the bar past ◇ amber; a Verify gone stale strikes its
 readouts and hides Δ.

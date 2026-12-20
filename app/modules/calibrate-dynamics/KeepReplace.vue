@@ -5,7 +5,9 @@ import UiPopover from "@src/ui/UiPopover.vue";
 import type { AxisChoice } from "./records";
 
 /** One conflicting axis's answer: Keep at once, Replace behind a confirm. */
-const props = defineProps<{ choice: AxisChoice | null; action: string; disabled?: boolean }>();
+const props = defineProps<{ choice: AxisChoice | null; action: string; disabled?: boolean;
+  /** No run can take an answer: it shows, but asks for none. */
+  ended?: boolean }>();
 const emit = defineEmits<{ choose: [AxisChoice] }>();
 const open = ref(false);
 const replace = useTemplateRef<HTMLButtonElement>("replace");
@@ -17,7 +19,7 @@ function confirm() {
 
 <template>
   <span class="keep-replace-root">
-  <div class="ui-segmented keep-replace" :class="{ open: !props.choice }" role="radiogroup" :aria-label="action">
+  <div class="ui-segmented keep-replace" :class="{ open: !props.choice && !ended }" role="radiogroup" :aria-label="action">
     <button type="button" role="radio" class="ui-control" :class="{ 'is-selected': props.choice === 'keep' }"
       :aria-checked="props.choice === 'keep'" :disabled="disabled" title="Keep the stored axis"
       @click="emit('choose', 'keep')">{{ props.choice === 'keep' ? '◇ Keep' : 'Keep' }}</button>

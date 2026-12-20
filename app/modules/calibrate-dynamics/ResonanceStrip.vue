@@ -94,14 +94,13 @@ const deciding = (r: ResonanceRow) => r.verdict === "conflicts" && !r.choice;
 const answer = (r: ResonanceRow) => r.verdict === "conflicts" && r.choice ? ANSWER[r.choice] : null;
 const stateOf = (r: ResonanceRow): Status => r.verdict === null ? "idle"
   : r.verdict === "none" ? (r.provisional ? "warning" : "idle") : VERDICT[r.verdict].state;
-const bandAt = (r: ResonanceRow) => r.fit?.value ?? r.stored;
 const causeTitle = (r: ResonanceRow) => `Stored ${hz(r.stored!)} Hz lies outside the fitted interval ${hz(r.fit!.lo)}–${hz(r.fit!.hi)} Hz: ` +
   `the fit is ${gapText(r.fit!.value, r.stored!)} Hz (${signed(100 * (r.fit!.value / r.stored! - 1))}%) from it · choose Keep or Replace`;
 const hz = (v: number) => v.toFixed(span.value.end - span.value.from < 40 ? 1 : 0);
 const title = (r: ResonanceRow) => [
   r.name,
   r.fit ? `f₀ ${hz(r.fit.value)} Hz · interval ${hz(r.fit.lo)}–${hz(r.fit.hi)} Hz` : "No fit",
-  r.stored !== null ? `stored ${hz(r.stored)} Hz · confirm band ±${100 * CONFIRM_HALF_WIDTH}%` : "Nothing stored",
+  r.stored !== null ? `stored ${hz(r.stored)} Hz` : "Nothing stored",
   ...(r.verdict ? [VERDICT[r.verdict].text] : []),
   ...(answer(r) ? [answer(r)!.text] : []),
   ...(r.verdict === "conflicts" && r.fit && (r.fit.hi - r.fit.lo) / 2 > CONFIRM_HALF_WIDTH * r.fit.value
@@ -121,10 +120,9 @@ const title = (r: ResonanceRow) => [
             <line x1="0" y1="0" x2="0" y2="2" class="hatch" />
           </pattern>
         </defs>
-        <!-- The width an interval may have to confirm, centred on the fit: a conflict is the stored ◇ outside the fit's own interval. -->
-        <rect v-if="bandAt(r) !== null" class="confirm" :x="x(bandAt(r)! * (1 - CONFIRM_HALF_WIDTH))" y="0"
-          :width="x(bandAt(r)! * (1 + CONFIRM_HALF_WIDTH)) - x(bandAt(r)! * (1 - CONFIRM_HALF_WIDTH))" height="12" />
-        <line v-if="r.verdict === 'conflicts' && r.fit && r.stored !== null" class="gap" :x1="x(r.fit.value)" :x2="x(r.stored)" y1="6" y2="6" />
+        <!-- The verdict's own test: a stored ◇ outside the fitted interval conflicts. -->
+        <rect v-if="r.fit" class="confirm" :x="x(r.fit.lo)" y="0" :width="Math.max(.4, x(r.fit.hi) - x(r.fit.lo))" height="12" />
+        <line v-if="deciding(r) && r.fit && r.stored !== null" class="gap" :x1="x(r.fit.value)" :x2="x(r.stored)" y1="6" y2="6" />
         <line v-if="onSpan(measuredEnd)" class="measured" :x1="x(measuredEnd)" :x2="x(measuredEnd)" y1="0" y2="12"><title>Highest measured frequency {{ hz(measuredEnd) }} Hz</title></line>
         <template v-if="r.fit">
           <rect :class="['bar', r.verdict, { provisional: r.verdict === 'none' && r.provisional }]" :x="x(r.fit.lo)" y="3"

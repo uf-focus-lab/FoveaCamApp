@@ -141,7 +141,7 @@ const rows = computed(() => LIVE_EYES.flatMap(eye => {
       // Verify flew the record on the rig: that settles the axis whatever the fit alone could say, once any conflict is answered.
       fate = failed ? { state: "fault", mark: "", title: `${eye} ${axis.toUpperCase()} ladder failed: ${failed} · the stored axis is kept and flown`,
         conflict: false, loose: null }
-        : conflict && !choice ? { state: "decide", mark: "", title: v.title + " · " + detail + (props.verified ? " · Verify passed" : ""), conflict, loose }
+        : conflict && !choice ? { state: props.running ? "decide" : null, mark: props.running ? "" : "⇄", title: v.title + " · " + detail + (props.verified ? " · Verify passed" : ""), conflict, loose }
         : props.verified ? { state: "ok", mark: "", title: "Verified on the rig · fit: " + v.title + " · " + detail + chosen, conflict, loose }
         : answer ? { state: null, mark: answer.mark, title: v.title + " · " + detail + chosen, conflict, loose }
         : { state: neutral ? null : v.state, mark: comparison.verdict === "unconfirmed" ? "?" : "", hatch: comparison.verdict === "no-evidence",
@@ -186,12 +186,13 @@ const blocker = computed(() => props.sim || !hasRecords.value ? null
 const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED()
   : canSave.value ? (props.regressions.length ? "Verify spread wider than with the stored records: " + props.regressions.join(" · ")
     + " · writes anyway" : "Write the verified records to the controller") : "Unlocks when Verify passes");
-const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save records"
+const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save"
   : !props.fitted ? "Available once Fit passes" : !resolved.value ? UNRESOLVED()
   : !changes.value ? "Nothing to write" : props.saving ? "Saving" : "");
-watch(() => ({ slot: slot.value, canSave: canSave.value, blocker: blocker.value, worse: canSave.value && props.regressions.length > 0,
-  title: saveTitle.value }),
-  state => emit("slot", state), { immediate: true });
+/** Emitted once per change of value: the parent re-renders on each. */
+const slotState = computed(() => JSON.stringify({ slot: slot.value, canSave: canSave.value, blocker: blocker.value,
+  worse: canSave.value && props.regressions.length > 0, title: saveTitle.value }));
+watch(slotState, state => emit("slot", JSON.parse(state) as RecordsSlot), { immediate: true });
 const replaceAction = (eye: LiveEye, axis: "x" | "y", loose: string | null) =>
   `Replace stored ${eye} ${axis.toUpperCase()} with the fit` + (loose ? ` (f₀ ${loose})` : "") + "?";
 const save = (provisional: boolean) => emit("save", provisional);
@@ -222,13 +223,13 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
             <span v-for="a in row.axes" :key="a.axis" class="axis-pair" :class="{ faded: a.noEvidence }">
               <span class="axis">{{ a.axis.toUpperCase() }}</span>
               <span class="num" :title="a.columns.controller[0]?.title">{{ f0(a.columns.controller[0]) }}</span>
-              <span class="mark" :class="{ open: a.open }" :title="a.open ? 'Unanswered · Verify flies the fit · Save waits for Keep or Replace' : a.unchanged ? 'Unchanged' : near(a) ? 'Changes below the shown precision' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.unchanged && !a.open ? '=' : near(a) ? '≈' : '→' }}</span>
+              <span class="mark" :class="{ open: a.open && running }" :title="a.open ? 'Unanswered · Verify flies the fit · Save waits for Keep or Replace' : a.unchanged ? 'Unchanged' : near(a) ? 'Changes below the shown precision' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.unchanged && !a.open ? '=' : near(a) ? '≈' : '→' }}</span>
               <span class="num" :class="{ changed: a.columns.saved[0]?.changed }" :title="a.columns.saved[0]?.title">{{ f0(a.columns.saved[0]) }}</span>
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
                 <span v-else class="mark" :class="{ hatch: a.fate.hatch }" :title="a.fate.title">{{ a.fate.mark }}</span>
                 <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
-                  @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy || !running" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+                  @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy || !running" :ended="!running" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
                   @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
                   :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
               </span>
@@ -256,7 +257,7 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
             <span v-else class="mark" :class="{ hatch: a.fate.hatch }" :title="a.fate.title">{{ a.fate.mark }}</span>
             <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
-              @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy || !running" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+              @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy || !running" :ended="!running" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
               @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
               :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
           </td>
@@ -269,9 +270,9 @@ const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof 
         <UiButton v-if="slot === 'save' && !running && canSave" class="save" :class="{ worse: canSave && regressions.length, decide: blocker?.decide }"
           :variant="canSave && !regressions.length ? 'primary' : 'default'"
           :icon="blocker?.icon ?? (canSave && regressions.length ? 'warning' : 'file-export')"
-          :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records<span class="count"
+          :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save<span class="count"
           :class="{ hidden: blocker?.count == null }">{{ blocker?.count ?? 0 }}</span></UiButton>
-        <span v-else-if="slot === 'save'" class="chip blocker" :class="{ hidden: !blocker, decide: blocker?.decide }" :title="saveTitle">
+        <span v-else-if="slot === 'save'" class="chip blocker" :class="{ hidden: !blocker || !running, decide: blocker?.decide }" :title="saveTitle">
           <UiIcon :name="blocker?.icon ?? 'lock'" :size="12" />{{ blocker?.count ?? 'Verify' }}</span>
         <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write · Verify passed: the stored records stand">
           <StateGlyph state="ok" :size="12" />Records stand</span>

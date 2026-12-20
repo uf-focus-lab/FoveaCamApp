@@ -22,7 +22,7 @@ import ResonanceLadder from "./ResonanceLadder.vue";
 import VerifyPicture from "./VerifyPicture.vue";
 import MirrorRecords from "./MirrorRecords.vue";
 import { calibrateDynamics, cutText, type Record2 } from "./contract";
-import type { AxisChoice, RecordsSlot } from "./records";
+import { unresolvedAxes, type AxisChoice, type RecordsSlot } from "./records";
 import { verifyRegressions, type StepId } from "./procedure";
 import { aimCause, axesCause, patternCause, verifyCause } from "./step-causes";
 import { DEFAULT_LIVE_SETTINGS, MAX_AMPLITUDE_V, MAX_GAIN_DB, measurementEyes, studyBlocks, validateLiveSettings, type LiveEye,
@@ -152,6 +152,7 @@ const canAdvance = computed(() => running.value && !telemetry.busy && !!current.
 const canRetry = computed(() => running.value && !telemetry.busy && !!current.value && !cutNow.value && telemetry.phase !== "restoring");
 /** Verify flew earlier choices: Retry flies the new set. */
 const verifyStale = computed(() => !!telemetry.flown && telemetry.steps.verify === "active" && !telemetry.busy);
+const regressions = computed(() => verifyStale.value ? [] : verifyRegressions(telemetry.verify));
 const runStored = computed(() => telemetry.result
   ? Object.fromEntries(eyes.value.map(eye => [eye, telemetry.result!.records[eye]?.stored ?? null])) as Partial<Record<LiveEye, Record2>>
   : telemetry.stored);
@@ -203,7 +204,9 @@ watch(() => telemetry.result, () => { ladderFocus.value = null; });
 
 /** What the records allow: at Verify the primary slot is their Save, or Done when they stand. */
 const footerSave = ref<RecordsSlot>({ slot: "save", canSave: false, blocker: null, worse: false, title: "" });
-const openChoices = computed(() => footerSave.value.blocker?.decide ? footerSave.value.blocker.count ?? 0 : 0);
+/** Conflicts still waiting for Keep or Replace. */
+const openChoices = computed(() => telemetry.result?.status === "rejected" ? 0 : Object.entries(telemetry.result?.records ?? {})
+  .reduce((n, [eye, r]) => n + (r?.axes ? unresolvedAxes(r.axes, telemetry.choices?.[eye as LiveEye]).length : 0), 0));
 
 const saving = ref(false);
 const saveError = ref("");
@@ -267,7 +270,7 @@ function exportDraft() {
     </nav>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
-      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: openChoices }"
+      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: running ? openChoices : 0 }"
         :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
       <!-- One band in both states: running only disables the fields, so the stage never moves. -->
       <section class="controls" aria-label="Live calibration settings">
@@ -323,7 +326,7 @@ function exportDraft() {
       <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
         <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : 'pending'" :size="12" />{{ message }}</p>
       <div class="stage" :class="{ sim }">
-        <AimPicture v-if="viewing === 'aim'" :session="session" :picture="telemetry.aim" :eyes="eyes" :auto="auto" />
+        <AimPicture v-if="viewing === 'aim'" :session="session" :picture="telemetry.aim" :eyes="eyes" :auto="auto" :frozen="!!telemetry.cut" />
         <PatternPicture v-else-if="viewing === 'pattern'" :session="session" :picture="telemetry.pattern" :eyes="eyes"
           :hz="shown.hz" :duty-pct="shown.dutyPct" />
         <AxesPicture v-else-if="viewing === 'axes'" :session="session" :picture="telemetry.axes" :eyes="eyes" />
@@ -351,7 +354,7 @@ function exportDraft() {
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
           :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
-          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyStale ? [] : verifyRegressions(telemetry.verify)" :sim="sim" :running="running" @save="save" @choose="choose" @ladder="showLadder" @slot="footerSave = $event" />
+          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="regressions" :sim="sim" :running="running" @save="save" @choose="choose" @ladder="showLadder" @slot="footerSave = $event" />
         <UiButton icon="file-export" class="export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
           aria-label="Export" @click="exportDraft" />
       </footer>

@@ -2,7 +2,7 @@
 // The Mirror Dynamics workbench across the run's phases: the settings form is shown in every one
 // (locked while running), and nothing above or below the stage changes its layout, so the stage never moves.
 import { describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, reactive } from "vue";
+import { createRenderer, createSSRApp, h, nextTick, reactive, type App } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { calibrateDynamics } from "@modules/calibrate-dynamics/contract";
 
@@ -48,6 +48,7 @@ const AXIS = { resonanceHz: bounded(320, 0.5), q: bounded(29, 1), gainRadPerVolt
 const RECORD = { x: AXIS, y: AXIS, filter: { model: "bessel5", measuredHz: 120, profileHz: [120, 0] }, voltageLimit: 170,
   slewVoltsPerMs: 100 };
 const STORED = { L: RECORD, R: RECORD };
+const MOVED = { ...RECORD, x: { ...AXIS, resonanceHz: bounded(310, 0.3) } };
 const locked = () => ({ aim: "locked", pattern: "locked", axes: "locked", scan: "locked", fit: "locked", verify: "locked" });
 const CUT = { cause: "lease", at: 0 };
 
@@ -62,14 +63,72 @@ const PHASES: Record<string, Telemetry> = {
   stopped: { stored: STORED, steps: { ...locked(), aim: "passed", pattern: "passed" }, step: "pattern" },
   cut: { phase: "restoring", settings: SETTINGS, stored: STORED, step: "aim", steps: { ...locked(), aim: "failed" }, cut: CUT,
     message: "" },
+  /** Verify passed with every conflict answered and Save open: the state that looped on each telemetry update. */
+  verified: { phase: "running", settings: SETTINGS, stored: STORED, step: "verify", busy: false,
+    steps: { aim: "passed", pattern: "passed", axes: "passed", scan: "passed", fit: "passed", verify: "passed" },
+    result: { status: "draft", issues: [], settings: SETTINGS, records: { L: { stored: RECORD, measured: MOVED, refined: MOVED,
+      axes: { x: { verdict: "conflicts", measured: bounded(310, 0.3), stored: bounded(320, 0.5), gaps: {}, halfWidthPct: 0.1 },
+        y: { verdict: "consistent", measured: bounded(320, 0.3), stored: bounded(320, 0.5), gaps: {}, halfWidthPct: 0.1 } } } } },
+    choices: { L: { x: "replace" } } },
+  /** The same records once the run ended: the answers stand, read-only. */
+  ended: { stored: STORED, step: "verify",
+    steps: { aim: "passed", pattern: "passed", axes: "passed", scan: "passed", fit: "passed", verify: "passed" },
+    result: { status: "draft", issues: [], settings: SETTINGS, records: { L: { stored: RECORD, measured: MOVED, refined: MOVED,
+      axes: { x: { verdict: "conflicts", measured: bounded(310, 0.3), stored: bounded(320, 0.5), gaps: {}, halfWidthPct: 0.1 },
+        y: { verdict: "consistent", measured: bounded(320, 0.3), stored: bounded(320, 0.5), gaps: {}, halfWidthPct: 0.1 } } } } },
+    choices: {} },
   saved: { stored: STORED, steps: { aim: "passed", pattern: "passed", axes: "passed", scan: "passed", fit: "passed", verify: "passed" },
     step: "verify", saved: { at: 1, state: "written", provisional: false, before: STORED, readBack: true } },
 };
 
-async function render(phase: Telemetry) {
+function show(phase: Telemetry) {
   for (const key of Object.keys(telemetry)) delete telemetry[key];
   Object.assign(telemetry, structuredClone(calibrateDynamics.telemetry), { stored: STORED }, phase);
-  return renderToString(createSSRApp({ render: () => h(Workbench) }));
+}
+/** Every Vue warning and error an app raised: a standing failure in every state. */
+function listen(app: App) {
+  const heard: string[] = [];
+  app.config.warnHandler = message => { heard.push(message); };
+  app.config.errorHandler = error => { heard.push(String(error) + " @ " + (error as Error).stack?.split("\n").slice(1, 4).join(" ")); };
+  return heard;
+}
+async function render(phase: Telemetry) {
+  show(phase);
+  const app = createSSRApp({ render: () => h(Workbench) });
+  const heard = listen(app);
+  const html = await renderToString(app);
+  expect(heard, "Vue warnings").toEqual([]);
+  return html;
+}
+
+/** A renderer onto plain objects: mounted, the workbench re-renders and runs its watchers as in the window. */
+type Node = { tag: string; children: Node[]; parent: Node | null; text: string; style: Record<string, string>;
+  addEventListener(): void; removeEventListener(): void };
+const node = (tag: string, text = ""): Node => ({ tag, children: [], parent: null, text, style: {},
+  addEventListener() {}, removeEventListener() {} });
+const { createApp: createLiveApp } = createRenderer<Node, Node>({
+  createElement: tag => node(tag),
+  createText: text => node("#text", text),
+  createComment: text => node("#comment", text),
+  setText: (n, text) => { n.text = text; },
+  setElementText: (n, text) => { n.children = []; n.text = text; },
+  insert: (child, parent, anchor) => {
+    child.parent?.children.splice(child.parent.children.indexOf(child), 1);
+    const at = anchor ? parent.children.indexOf(anchor) : -1;
+    parent.children.splice(at < 0 ? parent.children.length : at, 0, child);
+    child.parent = parent;
+  },
+  remove: child => { child.parent?.children.splice(child.parent.children.indexOf(child), 1); child.parent = null; },
+  parentNode: n => n.parent,
+  nextSibling: n => n.parent ? n.parent.children[n.parent.children.indexOf(n) + 1] ?? null : null,
+  patchProp: () => {},
+});
+async function mountLive(phase: Telemetry) {
+  show(phase);
+  const app = createLiveApp({ render: () => h(Workbench) });
+  const heard = listen(app);
+  app.mount(node("root"));
+  return { heard, app };
 }
 
 /** Classes that only paint: they never change a box's size or place. */
@@ -83,6 +142,8 @@ function skeleton(html: string): string {
   const withoutStage = live.replace(/(<div class="stage[^"]*"[^>]*>)[\s\S]*?(<footer)/, "$1</div>$2")
     // A state's glyph fills one fixed square whichever icon it draws.
     .replace(/<span class="state-glyph[^"]*"[^>]*>(<svg[\s\S]*?<\/svg>|<span class="mark"[^>]*><\/span>)<\/span>/g, "<i></i>")
+    // The primary's count fits inside its minimum width (index.vue .primary).
+    .replace(/<span class="count[^"]*"[^>]*>[^<]*<\/span>/g, "")
     // A records row is one fixed-height line whatever it holds.
     .replace(/<td class="pair"[^>]*>[\s\S]*?<\/td>/g, "<td></td>")
     .replace(/<svg[^>]*class="[^"]*\block\b[^"]*"[\s\S]*?<\/svg>|<span class="(question|dot)">\??<\/span>/g, "<i></i>");
@@ -127,6 +188,32 @@ describe("Mirror Dynamics workbench", () => {
     const message = (html: string) => /<p class="[^"]*\bmessage\b[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(html)![1].replace(/<[^>]+>/g, "");
     expect(message(await render({ ...failed, phase: "running" }))).toBe("Aim · LED beyond the aim limit · L needs 27.8 V · limit ±25 V");
     expect(message(await render(failed))).toBe("");
+  });
+
+  it("asks for an answer only while a run can take one", async () => {
+    const asks = (html: string) => ({
+      outlined: /class="ui-segmented keep-replace open"/.test(html),
+      rail: /<button[^>]*class="[^"]*\bdecide\b/.test(html),
+      chip: /class="chip blocker(?! hidden)[^"]*\bdecide\b(?![^"]*\bhidden\b)/.test(html),
+    });
+    const open = { ...PHASES.verified, steps: { ...(PHASES.verified.steps as object), verify: "active" }, choices: {} };
+    expect(asks(await render(open))).toEqual({ outlined: true, rail: true, chip: true });
+    expect(asks(await render(PHASES.ended))).toEqual({ outlined: false, rail: false, chip: false });
+  });
+
+  it("settles once mounted, and stays settled as telemetry streams in, in every state", async () => {
+    for (const [name, phase] of Object.entries(PHASES)) {
+      const { heard, app } = await mountLive(phase);
+      for (let tick = 0; tick < 5; tick++) {
+        // Each telemetry frame replaces its objects, as the session's do.
+        telemetry.verify = telemetry.verify ? { ...(telemetry.verify as object) } : null;
+        telemetry.steps = { ...(telemetry.steps as object) };
+        telemetry.command = { peakV: { L: tick, R: tick }, limitV: 34, over: false };
+        await nextTick();
+      }
+      app.unmount();
+      expect(heard, name).toEqual([]);
+    }
   });
 
   it("keeps every box around the stage in one layout through a run", async () => {

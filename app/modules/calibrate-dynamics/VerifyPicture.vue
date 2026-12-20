@@ -75,9 +75,9 @@ const panels = computed(() => props.eyes.map(eye => {
 }));
 /** A Verify flown with earlier choices judges nothing: its marks clear until Retry flies the new set. */
 const regressed = (view: VerifyView | null) => !!view && !props.stale && props.picture?.before === "stored" && spreadWorse(view);
-/** The paired difference, compact: "Δ +0.8±0.4". */
+/** The paired difference, compact: "Δ +0.8±0.4" for this flight, "Δ̄7 +0.1±0.2" averaged over seven of the same records. */
 const delta = (view: VerifyView | null) => view?.paired
-  ? "Δ " + (view.paired.diffPct >= 0 ? "+" : "−") + Math.abs(view.paired.diffPct).toFixed(1) + "±" + view.paired.sdPct.toFixed(1) : "";
+  ? ((view.paired.flights ?? 1) > 1 ? "Δ̄" + view.paired.flights : "Δ") + " " + (view.paired.diffPct >= 0 ? "+" : "−") + Math.abs(view.paired.diffPct).toFixed(1) + "±" + view.paired.sdPct.toFixed(1) : "";
 const sd = (v: number | null | undefined) => v === null || v === undefined ? "" : "±" + v.toFixed(1);
 const pairedTitle = (view: VerifyView | null) => view?.paired
   ? `${view.paired.diffPct > 0 ? "Wider" : "Narrower"} than with the stored records, flown rate by rate in turn: ${pairedText(view.paired)}`
@@ -164,7 +164,7 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-ro
 .changes b { font-weight: 600; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .foot { margin: 0; display: flex; align-items: center; gap: 12px; min-width: 0; white-space: nowrap; }
-.paired { min-width: 10ch; color: var(--text-muted); }
+.paired { min-width: 14ch; color: var(--text-muted); }
 .paired.worse { color: var(--warn); font-weight: 600; }
 .readouts.stale > * { opacity: .45; text-decoration: line-through; }
 .rates { display: flex; gap: 8px; flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }

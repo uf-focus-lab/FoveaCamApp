@@ -33,5 +33,7 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",
+    // Compiled for the window, not the server: these tests mount components and watch them re-render.
+    testTransformMode: { web: [resolve(PROJECT_ROOT, "test/mirror-dynamics-workbench.test.ts")] },
   },
 });

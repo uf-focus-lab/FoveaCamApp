@@ -544,7 +544,9 @@ describe("Mirror Dynamics gated procedure on the simulated rig", () => {
         (aim.rigs[0] as unknown as { cutNow(r: string): void }).cutNow("watchdog");
         await aim.until("aim", "failed");
         await vi.waitFor(() => expect(aim.state.phase).toBe("idle"), { timeout: 5_000 });
-        expect(aim.state).toMatchObject({ cut: "watchdog", busy: false, aim: null });
+        // Aim's last picture stays for the window to show muted.
+        expect(aim.state).toMatchObject({ cut: "watchdog", busy: false });
+        expect(aim.state.aim).not.toBeNull();
         expect(aim.state.message).toMatch(/watchdog/);
       } finally {
         await aim.dispose();

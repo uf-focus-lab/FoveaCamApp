@@ -9,7 +9,9 @@ import { AIM_REJECTION, AIM_SEARCH, AIM_SITUATION, needText, needVolts } from ".
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
-const props = defineProps<{ session: DynamicsSession; picture: AimPicture | null; eyes: readonly LiveEye[]; auto: boolean }>();
+const props = defineProps<{ session: DynamicsSession; picture: AimPicture | null; eyes: readonly LiveEye[]; auto: boolean;
+  /** A controller cut stopped Aim: the last picture stays, muted. */
+  frozen?: boolean }>();
 
 const rejections = AIM_REJECTION;
 function stateOf(view: AimView | null): Status {
@@ -142,7 +144,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
 </script>
 
 <template>
-  <section class="aim" :class="`n${views.length}`" aria-label="Aim">
+  <section class="aim" :class="[`n${views.length}`, { frozen }]" aria-label="Aim" :title="frozen ? 'The last picture before the controller cut the mirrors' : undefined">
     <figure v-for="v in views" :key="v.id" :class="v.state">
       <figcaption>
         <strong :style="{ color: EYE_COLOR[v.id] }">{{ EYE_NAME[v.id] }}</strong>
@@ -189,6 +191,7 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
 </template>
 
 <style scoped>
+.frozen > figure { opacity: .45; }
 .aim { display: grid; gap: 24px; height: 100%; min-height: 0; }
 figure + figure { position: relative; }
 figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }

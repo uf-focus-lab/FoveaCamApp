@@ -359,8 +359,8 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
         const error = rig?.cut.aborted && !signal.aborted ? rig.cut.reason : caught;
         if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = explain(error);
         const cut = (error as { cut?: ControllerDisarm }).cut;
-        // The views the cut froze would read the dark mirror as a dim spot: drop them.
-        if (cut) s.telemetry({ cut, ...(step === "aim" ? { aim: null } : {}) });
+        // Aim's last picture stays, muted by the cut it shows beside.
+        if (cut) s.telemetry({ cut });
         // Aim reads passed while it still steers: a cut fails it like any step in hand. A measured pass stands.
         if (!signal.aborted && step && (steps[step] === "active" || (step === "aim" && steps[step] === "passed"))) mark(step, "failed");
       } finally {
