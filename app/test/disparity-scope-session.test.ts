@@ -302,6 +302,29 @@ it("exposes trigger-sync pairs as one native repeating request", async () => {
   expect(motion.cancelExposure).toHaveBeenCalledWith(id);
 });
 
+const rangeRefusal = () => Object.assign(new Error("follow refused: Range (L)"), { code: "Range" });
+
+it("follows once the drivers are on when the resting profile refuses the follow", async () => {
+  motion.follow.mockImplementationOnce(() => { throw rangeRefusal(); });
+  const { telemetry } = await setup();
+  expect(motion.follow).toHaveBeenCalledTimes(3);
+  expect(motion.follow).toHaveBeenLastCalledWith("R", { track: 2 });
+  expect(telemetry.fault).toBe("Range");
+});
+
+it("a refused follow stays visible and every drag tries it again", async () => {
+  motion.follow.mockImplementation(() => { throw rangeRefusal(); });
+  const { call, telemetry } = await setup();
+  expect(telemetry.fault).toBe("Range");
+  motion.follow.mockReset();
+  await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
+  expect(motion.follow).toHaveBeenCalledWith("L", { track: 1 });
+  expect(motion.follow).toHaveBeenCalledWith("R", { track: 2 });
+  motion.follow.mockClear();
+  await call("pointer", { p: { x: 1110, y: 600 }, buttons: 1, phase: "move" });
+  expect(motion.follow).not.toHaveBeenCalled();
+});
+
 it("publishes a planner fault by name", async () => {
   const { telemetry } = await setup();
   motion.emitFault(plannerFault({ kind: "plan", detail: "Unreachable" }));

@@ -339,6 +339,12 @@ its eye's planner track (`TRACK = {L: 1, R: 2}`); the planner turns a track's di
 and distance into that eye's angle (`Geometry::eye`, the `inverseTriangulate` model) and
 plans the motion. No JS runs per tick.
 
+- **Follow.** The lanes are told to follow their tracks when the calibration lands.
+  The drivers come on only with an accepted follow, and a follow checked with the
+  drivers off is held to the resting profile's range: a refusal energizes the lease and
+  follows again, and every steer (a drag tick, a DOF change) retries a follow that is
+  still refused. The refusal shows as the session fault until a follow is accepted.
+
 - **DOF → track** (`steering.ts`): per-eye direction offset `L = (panX, panY + v_shift)`,
   `R = (panX, panY − v_shift)`, added to the target ray; distance
   `vergeToDistance(verge, baseline)` (`Infinity` at verge 0). The lease calibration's

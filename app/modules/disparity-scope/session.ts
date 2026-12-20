@@ -1136,6 +1136,8 @@ export default function disparityScopeSession(
         if (!refusedActions.has(action))
           report("disparity-scope", `${action} refused: ${(error as Error)?.message ?? error}`, "warning");
         refusedActions.add(action);
+        const code = (error as { code?: unknown } | null)?.code;
+        showFault(typeof code === "string" ? code : String((error as Error)?.message ?? error));
       }
     }
 
@@ -1158,6 +1160,7 @@ export default function disparityScopeSession(
       const g = steering(d, s.state.baseline);
       for (const eye of EYES) imm[eye]?.setParams({ offset: g.offset[eye], distanceMm: g.distanceMm });
       if (!followingNatively) placeTracks(d);
+      if (aimed && !following) follow();
     }
 
     /** The IMM bricks drive the tracks only while the tracker follows, with
@@ -1171,19 +1174,37 @@ export default function disparityScopeSession(
       if (!want) placeTracks(command);
     }
 
-    /** Point each lane at its track; again after a reconnect. */
-    function aim(): void {
-      syncFollow();
-      placeTracks(command);
+    /** The lanes were told to follow their tracks, and whether they took it. */
+    let aimed = false;
+    let following = false;
+
+    function follow(): boolean {
       runMotion("Follow", (l) => {
         for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
       });
+      following = !refusedActions.has("Follow");
+      return following;
+    }
+
+    /** Point each lane at its track; again after a reconnect. A follow refused
+     *  with the drivers off is checked against the resting profile's range:
+     *  it is tried again once they are on, and on every steer after that. */
+    function aim(): void {
+      syncFollow();
+      placeTracks(command);
+      aimed = true;
+      if (follow() || !lease) return;
+      const l = lease;
+      void l.energize().then(() => { if (lease === l && !following) follow(); }, () => {});
+    }
+
+    function showFault(name: string): void {
+      fault = { name, at: now(), replans: acceptedPlans() };
+      s.telemetry({ fault: name });
     }
 
     function onFault(f: LeaseFault): void {
-      const name = faultName(f);
-      fault = { name, at: now(), replans: acceptedPlans() };
-      s.telemetry({ fault: name });
+      showFault(faultName(f));
     }
 
     function acceptedPlans(): number | null {
@@ -1191,7 +1212,7 @@ export default function disparityScopeSession(
     }
 
     function expireFault(): void {
-      if (!fault || now() - fault.at < FAULT_HOLD_MS) return;
+      if (!fault || (aimed && !following) || now() - fault.at < FAULT_HOLD_MS) return;
       const replans = acceptedPlans();
       if (fault.replans !== null && replans !== null && replans <= fault.replans) return;
       fault = null;
@@ -1877,6 +1898,7 @@ export default function disparityScopeSession(
       guarded("disparity-scope", () => cal?.dispose());
       const held = lease;
       lease = null;
+      aimed = following = false;
       await held?.release();
       followingNatively = false;
       pinhole = null;
