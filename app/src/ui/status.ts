@@ -1,5 +1,6 @@
 // One state vocabulary for glyphs, run buttons and the status line.
-export type Status = "idle" | "pending" | "ok" | "warning" | "fault";
+/** `decide`: an open choice the operator must make, never a failure. */
+export type Status = "idle" | "pending" | "ok" | "warning" | "fault" | "decide";
 
 export const STATUS_ICON: Record<Status, string | null> = {
   idle: null,
@@ -7,6 +8,7 @@ export const STATUS_ICON: Record<Status, string | null> = {
   ok: "check",
   warning: "warning",
   fault: "error",
+  decide: "arrow-swap",
 };
 
 export const STATUS_TONE: Record<Status, string> = {
@@ -15,6 +17,7 @@ export const STATUS_TONE: Record<Status, string> = {
   ok: "var(--ok)",
   warning: "var(--warn)",
   fault: "var(--danger-text)",
+  decide: "var(--decide)",
 };
 
 export type RunPhase = "idle" | "starting" | "running" | "warning" | "fault";

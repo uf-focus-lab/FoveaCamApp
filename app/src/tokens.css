@@ -31,6 +31,7 @@
        ErrorBoundary's foreign Consolas/Monaco stack. */
     --font-mono: "Cascadia Code", "Courier New", Courier, monospace;
     /* Minimal size scale harvested from the survey's recurring sizes. */
+    --fs-xs: 10px;      /* floor for dense figure labels and captions */
     --fs-sm: 0.8em;     /* overlay/label small text */
     --fs-base: 1em;
     --fs-lg: 1.4rem;    /* section headings */
@@ -67,6 +68,8 @@
     --ok: #4caf50;
     /* warn: #fa0 won — the dominant amber accent (welcome/viewer/profiler). */
     --warn: #fa0;
+    /* decide: an open choice the operator must make (not a failure, not a warning). */
+    --decide: #b48cff;
     /* danger family: one error identity. #a00 = solid stop/action red
        (Record/Save action buttons, the app's own red). Support tiers for the
        banner/crash look derive a coherent dark-red family. */
