@@ -5,6 +5,8 @@
 // -------------------------------------------------------
 #include "Lane.h"
 
+#include <optional>
+
 namespace Motion {
 
 namespace {
@@ -2078,7 +2080,7 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
         if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D)
           break;
         placed = tries < 3;
-        least = length + std::max(16u, (floor - length - settle) / 8);
+        least = length + std::max<uint32_t>(16, (floor - length - settle) / 8);
         padded = 0;
       }
       if (!placed || !Swing::fits(ends, shaper, l, length, ramp, padded - shaper.length()))
