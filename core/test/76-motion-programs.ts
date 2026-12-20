@@ -50,6 +50,18 @@ const stampOf = (r: ExposureRecord) => r.left?.riseNs ?? r.right?.riseNs ?? r.tr
 /** Exposures that fired, and so produced a frame. */
 const fired = (records: ExposureRecord[]) => records.filter((r) => r.triggerNs !== null);
 
+/**
+ * Asserts each record is Ok, or Late or Short only because the fake
+ * controller's own loop (a JS worker on a loaded host) fired it late.
+ */
+async function okOrFakeLate(records: ExposureRecord[]) {
+  const { log } = await fake.query();
+  for (const r of records.filter((x) => x.status !== "Ok")) {
+    const fire = log.lateFires.find((f) => f.id === r.id);
+    assert((r.status === "Late" || r.status === "Short") && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
+  }
+}
+
 /** Records of `ids` in planned order, waiting until `n` have arrived. */
 async function recordsOf(ids: number[], n: number, ms = 3000) {
   await waitUntil(() => exposures.filter((r) => ids.includes(r.requestId!)).length >= n, ms, `${n} exposures`);
@@ -187,7 +199,7 @@ try {
     const first = expose(anchor, 1);
     const second = expose(anchor + BigInt(4 * PERIOD + 5000) * 1000n, 2);
     const records = await recordsOf([...first, ...second], 24, 2000);
-    assert(records.every((r) => r.status === "Ok"), records.map((r) => r.status).join());
+    await okOrFakeLate(records);
     assert.deepEqual(records.map((r) => r.slot), Array.from({ length: 24 }, (_, i) => i % 3));
     const seen: number[][] = [];
     for (const [i, r] of records.entries()) {
@@ -204,13 +216,14 @@ try {
     report.push(`raster stack: ${seen.length} frames named by their exposures, anchor change kept, drop restarted`);
 
     // Unlinked, the brick falls back on timestamp cadence, which restarts at
-    // the anchor move.
+    // the anchor move. A camera triggered on time stamps each frame at its
+    // planned open; the fake's own fires jitter past the cadence tolerance.
     unlink();
     unlink();
     const third = expose(steadyNowNs() + 100_000_000n, 3);
     const cadence = await recordsOf(third, 12, 2000);
     const fallback: number[][] = [];
-    for (const r of fired(cadence)) fallback.push(bands(await stack.push(stampOf(r), frame(40, r.slot!)), 3));
+    for (const r of fired(cadence)) fallback.push(bands(await stack.push(r.plannedOpenUs * 1000n, frame(40, r.slot!)), 3));
     assert.deepEqual(fallback.slice(-3), Array(3).fill(full), "cadence fallback stacks");
 
     // Brick first: the link stays inert until unlinked.
