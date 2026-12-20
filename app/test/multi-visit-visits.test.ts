@@ -61,4 +61,11 @@ describe("tour rates", () => {
     const rates = tourRates([at(0), at(10), at(0, "Skipped"), at(20), at(25, "Late")] as never, "B");
     expect(rates).toEqual({ hz: 120, maxGapMs: 10, failed: 1, skipped: 1 });
   });
+
+  it("takes the loop rate from the tour, not from a refused or lost first target", async () => {
+    const { loopRate } = await import("@modules/multi-fovea/tour-rates");
+    const at = (id: string, ms: number) => ({ id, record: { status: "Ok", triggerNs: BigInt(ms) * 1_000_000n } });
+    expect(loopRate([at("A", 0), at("B", 10), at("B", 110), at("B", 210)] as never)).toBe(10);
+    expect(loopRate([at("A", 0)] as never)).toBeNull();
+  });
 });

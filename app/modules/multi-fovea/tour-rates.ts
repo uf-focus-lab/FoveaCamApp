@@ -14,3 +14,14 @@ export function tourRates(exposures: readonly TargetExposure[], id: string) {
   const spanMs = times.at(-1)! - times[0];
   return { hz: spanMs > 0 ? 1000 * (times.length - 1) / spanMs : null, maxGapMs, failed, skipped };
 }
+
+/** Tour loops per second: every target in the tour flies once a loop, so the
+ *  fastest target's rate; a refused or lost target flies less often. */
+export function loopRate(exposures: readonly TargetExposure[]) {
+  let hz: number | null = null;
+  for (const id of new Set(exposures.map(e => e.id))) {
+    const rate = tourRates(exposures, id).hz;
+    if (rate !== null && (hz === null || rate > hz)) hz = rate;
+  }
+  return hz;
+}

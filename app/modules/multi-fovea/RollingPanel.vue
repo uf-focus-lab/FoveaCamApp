@@ -31,7 +31,7 @@ import { useRollingSteering, useRollingSync } from "./rolling-sync";
 import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, trackAim, widePoint, targetBadges, type TargetBadge } from "./rolling-view";
 import type { MultiFoveaContract } from "./contract";
 import { rigTargets, ROLLING_LIMITS } from "./planner/defaults";
-import { tourRates } from "./tour-rates";
+import { loopRate } from "./tour-rates";
 import type { TargetDefinition } from "./planner/targets";
 import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
 import { assignMonoEyes } from "./planner/mono";
@@ -142,10 +142,7 @@ function setKernel(kernel: TrackingKernel | null) {
   loc.kernel = kernel;
 }
 const vergence = computed(() => status.value.vergence?.find(v => v.id === selectedId.value));
-const loopHz = computed(() => {
-  const first = running.value && status.value.targets.find(t => t.enabled);
-  return first ? tourRates(status.value.exposures, first.id).hz : null;
-});
+const loopHz = computed(() => running.value ? loopRate(status.value.exposures) : null);
 const vergenceLabel = computed(() => {
   if (drag.value) return "Hold";
   const status = vergence.value?.status;
