@@ -40,6 +40,7 @@ constexpr int64_t STATE_RETRY_NS = 2'000'000;
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr uint32_t MAX_LEAD_US = 50'000;
 constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
+constexpr int64_t LATE_REPORT_NS = 250'000'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
 constexpr uint64_t RING_KEEP_US = 5'000'000;
@@ -1560,6 +1561,8 @@ struct Stream::Planner {
         l.refs.pop_front();
     }
     retireTriggers(n);
+    if (late.count && host - late.sinceNs > LATE_REPORT_NS)
+      reportLate();
     reportSkips(n);
     retryFaulted(host);
     scheduleRepeats(n);
@@ -2030,6 +2033,8 @@ struct Stream::Planner {
   }
 
   std::optional<size_t> dropVisitTriggers(uint64_t at) {
+    reportLate();
+    triggerReplacements++;
     const uint64_t cut = at + commandLead();
     // A trigger on the controller's queue is withdrawn by a sync that lands
     // up to a lead after the replan: one that may fire before stays.
@@ -2867,7 +2872,9 @@ struct Stream::Planner {
           triggerPlan.erase(it);
           break;
         }
-    if (status == Status::Gap || (status == Status::Late && firstId >= queueBase))
+    if (status == Status::Late && firstId >= queueBase)
+      refusedLate(refusal(r.response), firstId);
+    else if (status == Status::Gap)
       fault("triggers", -1, refusal(r.response), int32_t(status), firstId);
     // The controller's queue ends before what this planner holds of it (a
     // lost chunk counted as queued): truncating it all from ID 0 gives its
@@ -2876,6 +2883,40 @@ struct Stream::Planner {
       triggerResync = true;
       sendTriggers(0, {}, {});
     }
+  }
+
+  // Late refusals of one trigger replacement, reported with how many chunks
+  // the controller refused once it is replaced, or LATE_REPORT_NS on.
+  struct LateRefusals {
+    uint64_t replacement = 0;
+    uint16_t count = 0;
+    uint32_t firstId = 0;
+    std::string detail;
+    int64_t sinceNs = 0;
+  } late;
+  uint64_t triggerReplacements = 0;
+
+  void refusedLate(const std::string &detail, uint32_t firstId) {
+    if (late.count && late.replacement != triggerReplacements)
+      reportLate();
+    if (!late.count)
+      late = {triggerReplacements, 0, firstId, detail, hostNow()};
+    late.count = uint16_t(std::min<uint32_t>(late.count + 1u, UINT16_MAX));
+  }
+
+  void reportLate() {
+    if (!late.count)
+      return;
+    FaultRecord rec;
+    rec.kind = "triggers";
+    rec.detail = late.detail;
+    rec.value = int32_t(Status::Late);
+    rec.seq = late.firstId;
+    rec.count = late.count;
+    rec.atNs = hostNow();
+    rec.atUs = s.clock_.valid() ? uint64_t(std::max(0.0, now())) : 0;
+    publish(rec);
+    late.count = 0;
   }
 
   // ---- exposure records -----------------------------------------------------
