@@ -65,12 +65,15 @@ const cells = computed(() => axes.value.map(({ eye, axis, l }, index) => {
     mat: hz === null ? null : stepFrame(props.session, `res${eye}${axis}${slot}`) }));
   // The failure's measure, short: "χ²/dof 32" or "f₀ not straddled".
   const cause = failed ? failed.match(/^χ²\/dof \d+/)?.[0] ?? (/straddle/.test(failed) ? "fine tones miss f₀" : "failed") : l?.issue ? "no fit" : "";
+  const storedOff = !!fit && storedHz !== null && (storedHz < fit.resonanceHz.min || storedHz > fit.resonanceHz.max);
+  const storedTitle = storedHz === null ? "Nothing stored"
+    : `Stored f₀ ${storedHz.toFixed(1)} Hz` + (storedOff ? ` · outside the fitted ${fit!.resonanceHz.min.toFixed(1)}–${fit!.resonanceHz.max.toFixed(1)} Hz` : "");
   return { key: eye + axis, name: `${eye} ${axis.toUpperCase()}`, eyeName: EYE_NAME[eye], color: AXIS_COLOR[eye][axis], fit, failed, cause, points,
     state, title, curve, bottom: index >= axes.value.length - LIVE_AXES.length, left: index % LIVE_AXES.length === 0,
     band: fit && { x: x(fit.resonanceHz.min), width: Math.max(0.4, x(fit.resonanceHz.max) - x(fit.resonanceHz.min)) },
     peak: fit ? x(fit.resonanceHz.value) : null,
     stored: storedHz !== null && storedHz >= X0 && storedHz <= X1 ? { x: x(storedHz), hz: storedHz } : null,
-    thumbs };
+    storedHz, storedOff, storedTitle, thumbs };
 }));
 /** Labels at the plot's ends stay inside it. */
 const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? "translateX(-100%)" : x(hz) < 8 ? "none" : "translateX(-50%)" });
@@ -84,7 +87,7 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
         <StateGlyph :state="c.state" :title="c.title" :size="12" />
         <span class="readout" :class="{ failed: c.failed }" :title="c.title">f₀ {{ c.fit ? c.fit.resonanceHz.value.toFixed(1) : '—' }}</span>
         <span :class="['readout', { edge: c.fit?.qEdge, failed: c.failed }]" :title="c.title">Q {{ c.fit ? c.fit.q.value.toFixed(1) : '—' }}{{ c.fit?.qEdge ? '⇥' : '' }}</span>
-        <span class="readout muted" :title="c.stored ? `Stored f₀ ${c.stored.hz.toFixed(1)} Hz` : 'Nothing stored'">◇ {{ c.stored ? c.stored.hz.toFixed(1) : '—' }}</span>
+        <span :class="['readout', c.storedOff ? 'decide' : 'muted']" :title="c.storedTitle">◇ {{ c.storedHz !== null ? c.storedHz.toFixed(1) : '—' }}</span>
         <span v-if="c.failed" class="cause" :title="c.title">{{ c.cause }}</span>
       </figcaption>
       <div class="plot">
@@ -96,7 +99,7 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
           <line v-for="t in TICKS" :key="t" class="grid" :x1="x(t)" :x2="x(t)" y1="4" y2="96" />
           <line v-for="v in yTicks" :key="'y' + v" class="grid" x1="0" x2="100" :y1="y(v)" :y2="y(v)" />
           <rect v-if="c.band" class="band" :x="c.band.x" y="4" :width="c.band.width" height="92" :style="{ fill: c.color }" />
-          <line v-if="c.stored" class="stored" :x1="c.stored.x" :x2="c.stored.x" y1="4" y2="96"><title>Stored f₀ {{ c.stored.hz.toFixed(1) }} Hz</title></line>
+          <line v-if="c.stored" :class="['stored', { decide: c.storedOff }]" :x1="c.stored.x" :x2="c.stored.x" y1="4" y2="96"><title>{{ c.storedTitle }}</title></line>
           <polyline v-if="c.curve" class="fit" :points="c.curve" :style="{ stroke: c.color }" />
           <line v-if="c.peak !== null" class="peak" :x1="c.peak" :x2="c.peak" y1="4" y2="96" :style="{ stroke: c.color }" />
           <g v-for="(p, i) in c.points" :key="i" :class="['tone', p.t.state, { fine: p.t.fine }]" :style="{ color: c.color }">
@@ -108,11 +111,14 @@ const tickStyle = (hz: number) => ({ left: x(hz) + "%", transform: x(hz) > 92 ? 
             <circle v-else :cx="p.cx" :cy="p.cy" r="1.1" />
           </g>
         </svg>
+        <div class="thumb-labels">
+          <span v-for="t in c.thumbs" :key="t.slot" :class="{ peak: t.slot === 1 }" :title="t.hz === null ? `Streak at the ${t.name}` : `${t.hz} Hz, the ${t.name}`">
+            {{ t.short }}<b>{{ t.hz ?? '—' }}</b></span>
+        </div>
         <div class="thumbs">
           <div v-for="t in c.thumbs" :key="t.slot" class="thumb"
-            :title="t.hz === null ? `Streak at the ${t.name}` : `${c.eyeName} streak at ${t.hz} Hz, the ${t.name} · stretched to its own range`">
+            :title="t.hz === null ? `Streak at the ${t.name}` : `${c.eyeName} streak at ${t.hz} Hz, the ${t.name} · cropped to the streak, stretched to its own range`">
             <FrameView v-if="t.mat" class="frame" :mat="t.mat" :fullscreen="false" :overlay="false" flush />
-            <span class="caption">{{ t.short }} {{ t.hz ?? '—' }}</span>
           </div>
         </div>
         <span />
@@ -131,19 +137,21 @@ figure { margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); gap:
 figcaption { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .readout { min-width: 7ch; }
 .readout.muted { color: var(--text-muted); }
+.readout.decide { color: var(--decide); }
 .readout.edge { color: var(--warn); }
 .readout.failed { color: var(--danger-text); text-decoration: line-through; }
 .cause { color: var(--danger-text); }
 figure { outline: 1px solid transparent; outline-offset: 1px; }
 figure.failed { outline-color: color-mix(in srgb, var(--danger-text) 55%, transparent); }
 figure.focused { outline: 2px solid var(--danger-text); }
-.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr) 12px; column-gap: 4px; min-height: 0; }
-.y-axis { position: relative; font-size: 10px; color: var(--text-muted); text-align: right; }
+.plot { display: grid; grid-template-columns: 3ch minmax(0, 1fr) auto auto; grid-template-rows: minmax(0, 1fr) 12px; column-gap: 4px; min-height: 0; }
+.y-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); text-align: right; }
 .y-axis span { position: absolute; right: 0; transform: translateY(-50%); }
 svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
 .grid { stroke: var(--border); stroke-width: 0.3; vector-effect: non-scaling-stroke; }
 .band { opacity: 0.18; }
 .stored { stroke: var(--text-muted); stroke-dasharray: 3 2; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.stored.decide { stroke: var(--decide); stroke-width: 1.5; }
 .fit { fill: none; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .peak { stroke-width: 1; vector-effect: non-scaling-stroke; }
 .tone circle { fill: currentColor; }
@@ -153,12 +161,15 @@ svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
 .cross { stroke: var(--danger-text); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .tick { stroke: var(--text-muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .clip { fill: var(--warn); }
-.x-axis { position: relative; font-size: 10px; color: var(--text-muted); grid-column: 2; }
+.x-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); grid-column: 2; }
 .x-axis span { position: absolute; white-space: nowrap; }
-/* Three streaks stacked beside the plot, each as tall as a third of it. */
-.thumbs { display: grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 2px; min-height: 0; aspect-ratio: 1 / 3; height: 100%; }
-.thumb { position: relative; min-height: 0; aspect-ratio: 1; background: var(--bg-canvas); }
+/* Three 4:3 streaks stacked beside the plot, each a third of its height; their labels to the left. */
+.thumb-labels, .thumbs { display: grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 2px; min-height: 0; height: 100%; }
+.thumbs { aspect-ratio: 4 / 9; }
+.thumb-labels span { display: flex; flex-direction: column; justify-content: center; align-items: flex-end; font-size: var(--fs-xs);
+  line-height: 1.15; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.thumb-labels b { font-weight: normal; color: var(--text-strong); }
+.thumb-labels .peak b { font-weight: 600; }
+.thumb { position: relative; min-height: 0; background: var(--bg-canvas); }
 .thumb .frame { position: absolute; inset: 0; width: 100% !important; height: 100% !important; margin: 0 !important; }
-.caption { position: absolute; left: 1px; bottom: 1px; padding: 0 2px; font-size: 9px; line-height: 11px; color: var(--text-bright);
-  background: color-mix(in srgb, var(--bg-canvas) 70%, transparent); font-variant-numeric: tabular-nums; pointer-events: none; }
 </style>

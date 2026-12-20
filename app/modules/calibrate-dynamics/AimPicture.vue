@@ -63,9 +63,15 @@ const needTitle = (n: { eye: LiveEye; known: boolean; over: boolean; span: strin
   (n.over ? ` · past the ±${props.picture?.limitV} V aim limit` : "");
 const searchFault = computed(() => situation.value ?? (props.picture?.search === "not-found" || props.picture?.search === "outside-limit"
   ? (props.picture.search === "outside-limit" && needText.value ? needText.value : searches[props.picture.search]) : null));
-/** Aim failed on the wide view's verdict: the foveas have nothing to judge. */
+/** Aim failed on the wide view's verdict. */
 const wideFailed = computed(() => props.picture?.search === "not-found" || props.picture?.search === "outside-limit" ||
   !!props.picture?.views.C?.rejection);
+/** A fovea with nothing to judge: the search never aimed it. An eye the search did aim keeps its own verdict. */
+function unaimed(id: View) {
+  if (id === "C" || !wideFailed.value) return false;
+  const searched = props.picture?.search === "not-found" || props.picture?.search === "outside-limit";
+  return !searched || !!props.picture?.unaimed?.includes(id);
+}
 function poseTitle(room: AimRoom | null | undefined, gain: number | null) {
   const limit = `aim limit ±${props.picture?.limitV ?? "—"} V`;
   const gainText = gain === null ? "" : ` · gain ${gain.toFixed(0)} dB`;
@@ -96,7 +102,7 @@ function reasonOf(id: View, view: AimView | null, room: AimRoom | null | undefin
 /** Smallest drawn outline, screen px: a region the limit shrinks to a speck stays visible. */
 const MIN_OUTLINE_PX = 14;
 /** Outline label height as a share of the published picture's width. */
-const LABEL_SHARE = 0.034;
+const LABEL_SHARE = 0.04;
 /** An eye's reach outline with its label; a region smaller than the minimum is drawn as a ring around it. */
 function outline(eye: LiveEye, hull: Pt[], scale: number, width: number, height: number) {
   const xs = hull.map(p => p.x), ys = hull.map(p => p.y);
@@ -127,12 +133,12 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
   const reason = reasonOf(id, view, room);
   const evidence = !!reason && reason !== "Near the aim limit";
   const reaches = id === "C" ? Object.entries(props.picture?.wideReach ?? {}) as [LiveEye, Pt[]][] : [];
-  const state: Status = evidence ? "fault" : id !== "C" && wideFailed.value ? "idle" : situation.value ? "idle" : stateOf(view);
+  const state: Status = evidence ? "fault" : unaimed(id) ? "idle" : situation.value ? "idle" : stateOf(view);
   return { id, view, center, offset, state, reason,
     reach: view ? reaches.map(([eye, hull]) => outline(eye, hull, view.scale, view.width, view.height)) : [],
     spotOut: !!(view?.spot && reaches.some(([, hull]) => !inside(view.spot!, hull))),
     title: (evidence ? reason : "") || [titleOf(view, offset), id === "C" ? props.picture?.wideDetail : null].filter(Boolean).join(" · "),
-    toward: view && center && !wideFailed.value ? towardCentre(view, center) : null, pose: poseOf(id), room, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
+    toward: view && center && (id === "C" ? !wideFailed.value : !unaimed(id)) ? towardCentre(view, center) : null, pose: poseOf(id), room, gain: id === "C" ? null : props.picture?.gainDb[id] ?? null,
     edge: view?.edge ? edgeLine(view.edge, view.width, view.height) : null,
     mat: stepFrame(props.session, "aim" + id) };
 }));
@@ -151,8 +157,8 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
             <span v-for="n in needs" :key="n.eye" :class="{ over: n.over }" :style="n.over ? undefined : { color: EYE_COLOR[n.eye] }"
               :title="needTitle(n)">{{ n.eye }} {{ n.text }} V{{ n.over ? " ▲" : "" }}</span>
           </span>
-          <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px">
-            x {{ v.view?.spot ? v.view.spot.x.toFixed(0) : '—' }} · y {{ v.view?.spot ? v.view.spot.y.toFixed(0) : '—' }}
+          <span v-if="v.id === 'C'" class="readout" title="LED position in the wide view, px: x, y">
+            {{ v.view?.spot ? v.view.spot.x.toFixed(0) + ',' + v.view.spot.y.toFixed(0) : '—' }}
           </span>
           <span v-else class="readout" title="LED offset from centre, px">
             Δ {{ v.offset ? signed(v.offset.x, 1) : '—' }}, {{ v.offset ? signed(v.offset.y, 1) : '—' }}

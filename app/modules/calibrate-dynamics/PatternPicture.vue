@@ -4,7 +4,8 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { PATTERN_HZ_TOLERANCE, type PatternDot, type PatternPicture, type PatternView, type Pt } from "./procedure";
-import { patternReadouts, patternReason } from "./pattern-readouts";
+import type { Status } from "@src/ui/status";
+import { patternReadouts, patternReason, type ReadoutMark } from "./pattern-readouts";
 import { EYE_COLOR, EYE_NAME, signed, stepFrame, type DynamicsSession } from "./step-frame";
 import type { LiveEye } from "./study";
 
@@ -21,11 +22,21 @@ const strips = computed(() => props.eyes.map(eye => {
   const reach = view ? Math.max(5, Math.min(10, view.box.height / 4)) : 6;
   const tick = (p: Pt, side: number) =>
     `M${p.x + side * across.x * 3} ${p.y + side * across.y * 3}l${side * across.x * reach} ${side * across.y * reach}`;
+  // A held probe end: a bracket opening toward the sweep, cut where the dot row runs.
+  const bracket = (p: Pt, end: number) => {
+    const inward = end === 0 ? 1 : -1, serif = 3;
+    const arm = (side: number) => {
+      const from = { x: p.x + side * across.x * 4, y: p.y + side * across.y * 4 };
+      const to = { x: p.x + side * across.x * (3 + reach), y: p.y + side * across.y * (3 + reach) };
+      return `M${from.x} ${from.y}L${to.x} ${to.y}l${inward * along.x * serif} ${inward * along.y * serif}`;
+    };
+    return arm(1) + arm(-1);
+  };
   const half = (d: PatternDot) => Math.max(0, d.lengthPx / 2);
   const capsule = (d: PatternDot) =>
     `M${d.x - along.x * half(d)} ${d.y - along.y * half(d)}L${d.x + along.x * half(d)} ${d.y + along.y * half(d)}`;
   const state = !view ? "idle" as const : view.verdict === "ok" ? "ok" as const : "fault" as const;
-  return { eye, view, tick, capsule, state, room: roomBar(view), mat: stepFrame(props.session, "pattern" + eye) };
+  return { eye, view, tick, bracket, capsule, state, readouts: readouts(view), room: roomBar(view), mat: stepFrame(props.session, "pattern" + eye) };
 }));
 /** The sweep's place on x, drawn on ±1.1 × the aim limit. */
 function roomBar(view: PatternView | null) {
@@ -66,6 +77,7 @@ function hzTitle(view: PatternView | null | undefined) {
   ].filter(Boolean).join(" · ");
 }
 const readouts = (view: PatternView | null | undefined) => patternReadouts(view, props.hz, props.dutyPct, props.picture?.clockHz);
+const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "fault" ? mark : null;
 </script>
 
 <template>
@@ -75,13 +87,16 @@ const readouts = (view: PatternView | null | undefined) => patternReadouts(view,
         <strong :style="{ color: EYE_COLOR[s.eye] }">{{ EYE_NAME[s.eye] }}</strong>
         <StateGlyph :state="s.state" :title="s.view ? (s.view.verdict === 'ok' ? 'Pattern matches' : patternReason(s.view)) : undefined" />
         <span class="readouts">
-          <span :class="['hz', { failed: readouts(s.view).clock.failed }]"
-            :title="`Pulse clock ${readouts(s.view).clock.hz?.toFixed(2) ?? '—'} Hz against the set ${hz} Hz · pass within ±${100 * PATTERN_HZ_TOLERANCE}% · ` + hzTitle(s.view)">
-            ◔ Δ {{ readouts(s.view).clock.text }}</span>
-          <span :class="['hz', { failed: readouts(s.view).pitch.failed }]" :title="readouts(s.view).pitch.title">
-            ⋯ Δ {{ readouts(s.view).pitch.text }}</span>
-          <span :class="['duty', { muted: readouts(s.view).duty.muted, failed: readouts(s.view).duty.failed }]" :title="readouts(s.view).duty.title">
-            {{ readouts(s.view).duty.text }}<StateGlyph :class="{ hidden: !readouts(s.view).duty.check }" state="ok" :size="11" /></span>
+          <span :class="['hz', 'checked', { failed: s.readouts.clock.failed }]"
+            :title="`Pulse clock ${s.readouts.clock.hz?.toFixed(2) ?? '—'} Hz against the set ${hz} Hz · pass within ±${100 * PATTERN_HZ_TOLERANCE}% · ` + hzTitle(s.view)">
+            ◔ Δ {{ s.readouts.clock.text }}<span class="mark"><StateGlyph v-if="glyph(s.readouts.clock.mark)" :state="glyph(s.readouts.clock.mark)!" :size="11" /><template
+              v-else-if="s.readouts.clock.mark === 'unknown'">?</template></span></span>
+          <span :class="['hz', 'checked', { failed: s.readouts.pitch.failed }]" :title="s.readouts.pitch.title">
+            ⋯ Δ {{ s.readouts.pitch.text }}<span class="mark"><StateGlyph v-if="glyph(s.readouts.pitch.mark)" :state="glyph(s.readouts.pitch.mark)!" :size="11" /><template
+              v-else-if="s.readouts.pitch.mark === 'unknown'">?</template></span></span>
+          <span :class="['duty', 'checked', { muted: s.readouts.duty.muted, failed: s.readouts.duty.failed }]" :title="s.readouts.duty.title">
+            {{ s.readouts.duty.text }}<span class="mark"><StateGlyph v-if="glyph(s.readouts.duty.mark)" :state="glyph(s.readouts.duty.mark)!" :size="11" /><template
+              v-else-if="s.readouts.duty.mark === 'unknown'">?</template></span></span>
           <span class="sweep" :title="sweepTitle(s.view)">
             {{ s.view?.sweep ? s.view.sweep.hz.toFixed(0) + ' Hz · ' + signed(s.view.sweep.centerV, 2) + ' ± ' + s.view.sweep.amplitudeV.toFixed(2) + ' V' : '—' }}</span>
           <span class="count" title="Dots under ticks">{{ s.view?.matched ?? '—' }}/{{ s.view?.expected ?? '—' }}</span>
@@ -94,7 +109,7 @@ const readouts = (view: PatternView | null | undefined) => patternReadouts(view,
       <FrameView class="strip" :mat="s.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[s.eye]">
         <g v-if="s.view" class="overlay">
           <rect v-if="s.view.verdict === 'clipped'" class="clip-box" x="0" y="0" :width="s.view.box.width" :height="s.view.box.height" />
-          <path v-for="(p, i) in s.view.ends ?? []" :key="'e' + i" class="end" :d="`M${p.x - 5} ${p.y}h10M${p.x} ${p.y - 5}v10`">
+          <path v-for="(p, i) in s.view.ends ?? []" :key="'e' + i" class="end" :d="s.bracket(p, i)">
             <title>Held probe spot</title></path>
           <g v-for="(p, i) in s.view.ticks" :key="'t' + i" :class="['tick', { miss: !p.hit }]">
             <path :d="s.tick(p, 1)" /><path :d="s.tick(p, -1)" />
@@ -127,15 +142,16 @@ const readouts = (view: PatternView | null | undefined) => patternReadouts(view,
 .hz.failed, .duty.failed, .clock.failed { color: var(--danger-text); }
 
 .duty.muted { color: var(--text-muted); }
-.duty { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
+.mark { display: inline-grid; place-items: center; inline-size: 11px; color: var(--text-muted); }
+.checked { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; }
 .hidden { visibility: hidden; }
 .pattern { display: grid; gap: 12px; align-content: start; height: 100%; }
 figure { margin: 0; display: grid; gap: 6px; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .readouts { margin-left: auto; display: flex; gap: 14px; min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
-.hz { min-width: 10ch; }
-.duty { min-width: 9ch; }
+.hz { min-width: 12ch; }
+.duty { min-width: 11ch; }
 .count { min-width: 5ch; }
 .sweep { min-width: 22ch; color: var(--text-muted); }
 .clock { min-width: 8ch; color: var(--text-muted); }
@@ -146,12 +162,12 @@ small { color: var(--text-muted); font-size: 11px; }
 .overlay * { vector-effect: non-scaling-stroke; }
 .tick path { stroke: var(--text-bright); stroke-width: 1.5px; }
 .tick.miss path { stroke: var(--danger); stroke-width: 2px; }
-.capsule { stroke: var(--accent); stroke-width: 7px; stroke-linecap: round; opacity: .55; }
+.capsule { stroke: var(--ok); stroke-width: 7px; stroke-linecap: round; opacity: .55; }
 .capsule.off, .capsule.bad { stroke: var(--danger); }
 .clipped-end { stroke: var(--danger); stroke-width: 2px; }
 .clip-box { stroke: var(--danger); stroke-width: 3px; }
 .fault.off-comb .tick path { stroke: var(--danger); stroke-dasharray: 2 2; }
-.end { stroke: var(--text-bright); stroke-width: 1px; }
+.end { stroke: var(--text-faint); stroke-width: 1px; }
 .reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
 .room { width: 100%; height: 12px; display: block; }
 .room * { vector-effect: non-scaling-stroke; }

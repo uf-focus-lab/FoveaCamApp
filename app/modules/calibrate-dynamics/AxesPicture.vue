@@ -18,6 +18,14 @@ const arrow = (from: Pt, to: Pt) => {
   return `M${from.x} ${from.y}L${to.x} ${to.y}M${to.x - h * ux + h * 0.5 * uy} ${to.y - h * uy - h * 0.5 * ux}L${to.x} ${to.y}` +
     `L${to.x - h * ux - h * 0.5 * uy} ${to.y - h * uy + h * 0.5 * ux}`;
 };
+/** Where an arrow's label sits: beside its head, offset across the arrow on the side away from the other arrow's tip. */
+function labelAt(from: Pt, to: Pt, other: Pt | null) {
+  const dx = to.x - from.x, dy = to.y - from.y, n = Math.hypot(dx, dy) || 1, ux = dx / n, uy = dy / n;
+  const head = Math.min(14, n / 3), gap = 12;
+  let px = -uy, py = ux;
+  if (other && (other.x - from.x) * px + (other.y - from.y) * py > 0) { px = -px; py = -py; }
+  return { x: to.x - ux * head / 2 + px * gap, y: to.y - uy * head / 2 + py * gap };
+}
 /** Sensor points in the published picture: the zoomed window, or the whole frame. */
 function placer(view: AxesView) {
   const zoom = view.zoom;
@@ -41,7 +49,8 @@ const panels = computed(() => props.eyes.map(eye => {
     if (a.x > 0 || a.y > 0 || b.x < w || b.y < h)
       outside = `M0 0H${w}V${h}H0ZM${a.x} ${a.y}V${b.y}H${b.x}V${a.y}Z`;
   }
-  return { eye, view, drawn: { rest, x, y, expected, box, outside }, mat: stepFrame(props.session, "axes" + eye) };
+  const labels = rest ? { x: x && labelAt(rest, x, y), y: y && labelAt(rest, y, x) } : { x: null, y: null };
+  return { eye, view, drawn: { rest, x, y, expected, box, outside, labels }, mat: stepFrame(props.session, "axes" + eye) };
 }));
 </script>
 
@@ -72,8 +81,8 @@ const panels = computed(() => props.eyes.map(eye => {
           <template v-if="p.drawn.rest">
             <path v-if="p.drawn.x" class="arrow" :d="arrow(p.drawn.rest, p.drawn.x)" :style="{ stroke: AXIS_COLOR[p.eye].x }" />
             <path v-if="p.drawn.y" class="arrow" :d="arrow(p.drawn.rest, p.drawn.y)" :style="{ stroke: AXIS_COLOR[p.eye].y }" />
-            <text v-if="p.drawn.x" :x="p.drawn.x.x + 8" :y="p.drawn.x.y - 8" :style="{ fill: AXIS_COLOR[p.eye].x }">X</text>
-            <text v-if="p.drawn.y" :x="p.drawn.y.x + 8" :y="p.drawn.y.y + 16" :style="{ fill: AXIS_COLOR[p.eye].y }">Y</text>
+            <text v-if="p.drawn.labels.x" :x="p.drawn.labels.x.x" :y="p.drawn.labels.x.y" :style="{ fill: AXIS_COLOR[p.eye].x }">X</text>
+            <text v-if="p.drawn.labels.y" :x="p.drawn.labels.y.x" :y="p.drawn.labels.y.y" :style="{ fill: AXIS_COLOR[p.eye].y }">Y</text>
             <circle class="rest" :cx="p.drawn.rest.x" :cy="p.drawn.rest.y" r="5" />
           </template>
         </g>
@@ -110,6 +119,6 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .arrow { stroke-width: 3px; }
 .expected { stroke-width: 1.5px; }
 .rest { stroke: var(--text-bright); stroke-width: 1.5px; }
-text { font: 14px var(--font-mono); stroke: none; }
+text { font: 14px var(--font-mono); stroke: none; text-anchor: middle; dominant-baseline: central; }
 .reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
 </style>

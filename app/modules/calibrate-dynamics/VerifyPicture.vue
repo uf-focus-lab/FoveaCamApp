@@ -4,14 +4,16 @@ import { computed } from "vue";
 import FrameView from "@src/components/FrameView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { spreadWorse, VERIFY_SPREAD_PCT, zoomed, type VerifyPicture, type VerifyRing, type VerifyVerdict, type VerifyView } from "./procedure";
-import { EYE_COLOR, EYE_NAME, rateColor, stepFrame, type DynamicsSession } from "./step-frame";
+import { EYE_COLOR, EYE_NAME, rateDash, stepFrame, stretched, type DynamicsSession } from "./step-frame";
 import type { Bounded } from "core/Motion";
 import type { Record2 } from "./contract";
 import { LIVE_AXES, type LiveEye } from "./study";
 
 const props = defineProps<{ session: DynamicsSession; picture: VerifyPicture | null; eyes: readonly LiveEye[];
-  /** The controller's records when the run started, and the records Verify flew. */
+  /** The controller's records now, and the records Verify flew. */
   stored: Partial<Record<LiveEye, Record2>> | null; flown: Partial<Record<LiveEye, Record2>> | null;
+  /** The controller's records when the run started: what the flown list compares against. */
+  runStored?: Partial<Record<LiveEye, Record2>> | null;
   /** The choices changed since Verify flew: the picture shows the set that no longer stands. */
   stale: boolean }>();
 
@@ -24,7 +26,7 @@ const PARAMS = [
 const valueOf = (b: Bounded) => typeof b === "number" ? b : b.value;
 /** Per axis, each parameter the flown record changes against the stored one: stored → flown. */
 function changes(eye: LiveEye) {
-  const flown = props.flown?.[eye], stored = props.stored?.[eye];
+  const flown = props.flown?.[eye], stored = (props.runStored === undefined ? props.stored : props.runStored)?.[eye];
   if (!flown) return [];
   return LIVE_AXES.map(axis => {
     const params = PARAMS.flatMap(p => {
@@ -40,10 +42,7 @@ function changes(eye: LiveEye) {
 
 const verdicts: Record<VerifyVerdict, string> = { ok: "", spread: "Rings differ", missing: "Ring missing", refused: "Drive refused" };
 const rates = computed(() => props.picture?.frequencies ?? []);
-const style = (hz: number) => {
-  const i = Math.max(0, rates.value.indexOf(hz));
-  return { stroke: rateColor(i, rates.value.length), strokeWidth: 2 + i * 1 + "px" };
-};
+const dash = (hz: number) => ({ strokeDasharray: rateDash(rates.value.indexOf(hz)) });
 const rotate = (r: VerifyRing) => `rotate(${r.angleRad * 180 / Math.PI} ${r.x} ${r.y})`;
 /** Rings in the published picture: the zoomed window, or the whole frame. */
 function place(view: VerifyView, r: VerifyRing): VerifyRing {
@@ -84,25 +83,27 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
         <StateGlyph :state="p.state" :title="p.view ? (stale ? 'Flew the earlier choices · Retry flies the new set' : p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
-        <span class="rates" title="Drive rates, Hz · light and thin to dark and thick">
+        <span class="rates">
           <span v-for="hz in rates" :key="hz" :class="{ missing: p.missing.includes(hz) }"
-            :title="p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz'">{{ hz }}</span>
+            :title="(p.missing.includes(hz) ? hz + ' Hz · no ring' : hz + ' Hz ring') + ' · dashed grey: ' + beforeTitle.toLowerCase()"><svg
+              class="swatch" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3"
+              :style="{ stroke: EYE_COLOR[p.eye], ...dash(hz) }" /></svg>{{ hz }}</span>
         </span>
         <span class="readouts" :class="{ hidden: !p.view }">
           <svg class="meter" viewBox="0 0 160 14" role="img"
             :aria-label="`Spread after ${p.view?.spreadPct?.toFixed(1) ?? '—'}%, before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}%, pass ≤ ${VERIFY_SPREAD_PCT}%`">
-            <title>{{ `Ring radius spread · after ${p.view?.spreadPct?.toFixed(1) ?? '—'}% (bar) · ${beforeTitle.toLowerCase()} ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}% (hollow tick) · pass ≤ ${VERIFY_SPREAD_PCT}%` }}</title>
+            <title>{{ `Ring radius spread · after ${p.view?.spreadPct?.toFixed(1) ?? '—'}% (bar) · ${beforeTitle.toLowerCase()} ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}% (◇) · pass ≤ ${VERIFY_SPREAD_PCT}%` }}</title>
             <template v-if="p.meter">
               <rect class="track" x="0" y="3" width="160" height="8" />
               <rect v-if="p.meter.after !== null" :class="['m-after', p.state]" x="0" y="3" :width="Math.max(1.5, 1.6 * p.meter.after)" height="8" />
               <line class="pass" :x1="1.6 * p.meter.pass" :x2="1.6 * p.meter.pass" y1="0" y2="14" />
               <path v-if="p.meter.before !== null" class="m-before"
-                :d="`M${1.6 * p.meter.before - 3} 0L${1.6 * p.meter.before + 3} 0L${1.6 * p.meter.before} 5Z`" />
+                :d="`M${1.6 * p.meter.before} 0l3.5 3.5l-3.5 3.5l-3.5 -3.5Z`" />
             </template>
           </svg>
           <strong :class="['after', p.state]" :title="`Ring radius spread with the new records, ± its standard error from the rings' scatter · pass ≤ ${VERIFY_SPREAD_PCT}%`">
             {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}<small class="sd">{{ sd(p.view?.spreadSdPct) }}</small>% <small>/ {{ VERIFY_SPREAD_PCT }}</small></strong>
-          <small class="before" :title="beforeTitle + ' · ring radius spread ± its standard error'">{{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}<span
+          <small class="before" :title="beforeTitle + ' · ring radius spread ± its standard error'">◇ {{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}<span
             class="sd">{{ sd(p.view?.beforeSpreadSdPct) }}</span>%<span
             :class="{ hidden: !regressed(p.view) }" class="worse" title="Wider than before, beyond both spreads' scatter">↑</span></small>
         </span>
@@ -115,14 +116,14 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
           <dd v-for="v in c.params" :key="v.label" :title="v.title">{{ v.label }} <s>{{ v.was }}</s>→<b>{{ v.now }}</b></dd>
         </div>
       </dl>
-      <FrameView class="frame" :mat="p.mat" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
+      <FrameView class="frame" :mat="p.mat" :transform="stretched" :fullscreen="false" :overlay="false" :theme="EYE_COLOR[p.eye]">
         <g v-if="p.view" class="overlay">
           <ellipse v-for="r in p.view.before" :key="'b' + r.hz" class="before" :cx="r.x" :cy="r.y" :rx="r.a" :ry="r.b"
-            :transform="rotate(r)" :style="style(r.hz)" />
+            :transform="rotate(r)" />
           <ellipse v-for="r in p.view.after" :key="'a' + r.hz" class="after" :cx="r.x" :cy="r.y" :rx="r.a" :ry="r.b"
-            :transform="rotate(r)" :style="style(r.hz)" />
+            :transform="rotate(r)" :style="{ stroke: EYE_COLOR[p.eye], ...dash(r.hz) }" />
           <text v-for="(r, i) in p.view.after" :key="'t' + r.hz" :x="label(r, i).x" :y="label(r, i).y" dy=".35em"
-            :style="{ fill: style(r.hz).stroke }">{{ r.hz }}</text>
+            :style="{ fill: EYE_COLOR[p.eye] }">{{ r.hz }}</text>
           <circle v-if="p.placeholder" class="placeholder" :cx="p.placeholder.x" :cy="p.placeholder.y" :r="p.placeholder.r" />
         </g>
         <template #empty><span class="empty"><StateGlyph state="idle" :size="16" /></span></template>
@@ -149,15 +150,18 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-ro
 .changes s { color: var(--text-muted); text-decoration: none; }
 .changes b { font-weight: 600; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.rates { display: flex; gap: 6px; min-width: 0; overflow: hidden; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.rates { display: flex; gap: 8px; min-width: 0; overflow: hidden; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.rates > span { display: inline-flex; align-items: center; gap: 3px; }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
+.swatch { inline-size: 18px; block-size: 6px; overflow: visible; }
+.swatch line { stroke-width: 1.5px; }
 .readouts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; font-variant-numeric: tabular-nums; }
 .readouts .after { min-width: 14ch; text-align: right; }
-.readouts .sd { font-size: 10px; color: var(--text-muted); font-weight: normal; }
+.readouts .sd { font-size: var(--fs-xs); color: var(--text-muted); font-weight: normal; }
 .readouts .worse { color: var(--warn); }
 .changes.stale { opacity: .45; text-decoration: line-through; }
 .readouts .after.fault { color: var(--danger-text); }
-.readouts .before { min-width: 10ch; color: var(--text-muted); }
+.readouts .before { min-width: 12ch; color: var(--text-muted); }
 .meter { width: 160px; height: 14px; overflow: visible; }
 .meter .track { fill: var(--tint-2); }
 .meter .m-before { fill: none; stroke: var(--text-bright); stroke-width: 1px; }
@@ -168,7 +172,8 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
-.before { stroke-dasharray: 5 4; opacity: .7; }
+.overlay ellipse { stroke-width: 1px; }
+.overlay .before { stroke: var(--text-muted); stroke-dasharray: 4 4; opacity: .8; }
 .placeholder { stroke: var(--danger); stroke-width: 1.5px; stroke-dasharray: 2 4; }
 text { font: 13px var(--font-mono); stroke: none; }
 .reason { margin: 0; min-height: 1.3em; color: var(--danger-text); }
