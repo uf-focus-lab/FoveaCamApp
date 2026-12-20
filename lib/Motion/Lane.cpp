@@ -142,7 +142,7 @@ constexpr double TRACK_HEADROOM = 0.85;
 // Track speed, rad/s, below which a lane that cannot follow its track stops
 // slowing its frame and faults.
 constexpr double TRACK_SLOWEST = 1e-4;
-constexpr unsigned MAX_RESCUES = 64;
+constexpr unsigned MAX_RESCUES = 16;
 constexpr double LINEAR_TAPERS = 4;
 constexpr double MIN_TAPER_US = 10'000;
 
@@ -1139,15 +1139,11 @@ void Lane::retrack(const Track &measured, uint64_t at) {
   const size_t i = active(double(at));
   bool moved = false;
   for (size_t j = i + 1; j < pieces_.size(); j++) {
-    Piece &p = pieces_[j];
-    Target &t = p.ref.target;
+    Target &t = pieces_[j].ref.target;
     if (t.kind == Target::Kind::Track && t.track.id == measured.id) {
       t.track = measured;
       moved = true;
     }
-    // A planned landing keeps its time only where the moved track still fits.
-    if (moved && model_ && p.sized && !transferFits(p.ref, p.begin_us, p.transfer_us))
-      p.sized = false;
   }
   const Piece current = pieces_[i];
   const Target &target = current.ref.target;
@@ -1172,8 +1168,19 @@ void Lane::retrack(const Track &measured, uint64_t at) {
       later.ref.target.track = u.later;
       insert(later);
     }
+    moved = true;
   }
   unprimeFrom(at + 1);
+  // A planned landing keeps its time only where it still fits after the
+  // moved pieces before it.
+  if (moved && model_)
+    for (size_t j = 1; j < pieces_.size(); j++) {
+      Piece &p = pieces_[j];
+      if (p.begin_us > at && p.sized && !transferFits(p.ref, p.begin_us, p.transfer_us)) {
+        p.sized = false;
+        unprimeFrom(p.begin_us);
+      }
+    }
 }
 
 void Lane::expose(Window w) {
@@ -2029,9 +2036,10 @@ Fault Lane::extend(uint64_t until) {
       continue;
     // A transfer onto a track that moved more than it can follow lands
     // later, from where the lane is, instead of stopping it.
-    if (rescues++ < MAX_RESCUES &&
+    if (tail_.t_us != stuck_ && rescues++ < MAX_RESCUES &&
         (holding(tail_.t_us) || relanding(tail_.t_us) || slowing(tail_.t_us)))
       continue;
+    stuck_ = tail_.t_us;
     fault_ = f;
     if (first == Fault::None)
       first = f;

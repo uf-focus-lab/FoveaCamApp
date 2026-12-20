@@ -429,6 +429,9 @@ private:
   uint64_t relands_ = 0;
   uint64_t slows_ = 0;
   uint64_t holds_ = 0;
+  // Where the lane last ran out of rescues: a later call faulting there
+  // again stops without them.
+  uint64_t stuck_ = UINT64_MAX;
   // Commanded turns by their lines, phases and shaper.
   mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
   // drawable() of references that do not move, by their target and shape;
