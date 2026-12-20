@@ -159,6 +159,7 @@ const log = {
   states: 0,
   lastProp: 0,
   droppedReplies: [] as { prop: number; seq: number; at: number }[],
+  heldReplies: [] as { prop: number; seq: number; at: number }[],
 };
 
 const playingSeq = (l: Lane) => (l.queue.length ? l.queue[0].seq : l.tail);
@@ -335,12 +336,27 @@ const dropped = (p: Packet) => {
   log.droppedReplies.push({ prop: p.prop, seq: p.seq, at: nowUs() });
   return true;
 };
+// Replies to hold back, per property: the request is executed at once, its
+// reply (and every reply after it, in wire order) sent `us` later.
+const holdReplies = new Map<number, { count: number; us: number }>();
+const held = (p: Packet) => {
+  const h = holdReplies.get(p.prop);
+  if (!h?.count) return false;
+  h.count--;
+  log.heldReplies.push({ prop: p.prop, seq: p.seq, at: nowUs() });
+  return true;
+};
+const answer = (p: Packet, bytes: Buffer) => {
+  if (dropped(p)) return;
+  if (!held(p)) return reply(bytes);
+  outbox.push({ due: Math.max(nowUs() + holdReplies.get(p.prop)!.us, outbox.at(-1)?.due ?? 0), bytes });
+};
 const ack = (p: Packet, payload: Uint8Array = Buffer.alloc(0)) => {
   lastAckUs = nowUs();
-  if (!dropped(p)) reply(frame(Method.ACK, p.prop, p.seq, payload));
+  answer(p, frame(Method.ACK, p.prop, p.seq, payload));
 };
 const rej = (p: Packet, code: number, reason: string) => {
-  if (!dropped(p)) reply(frame(Method.REJ, p.prop, p.seq, Buffer.concat([Buffer.from([code]), Buffer.from(reason)])));
+  answer(p, frame(Method.REJ, p.prop, p.seq, Buffer.concat([Buffer.from([code]), Buffer.from(reason)])));
 };
 
 function snapshot(now: number) {
@@ -688,6 +704,15 @@ function query(cmd: string, args: Record<string, unknown>) {
   if (cmd === "dropReply") {
     const prop = args.prop as number;
     dropReplies.set(prop, (dropReplies.get(prop) ?? 0) + 1);
+    return true;
+  }
+  if (cmd === "holdReply") {
+    const h = holdReplies.get(args.prop as number);
+    holdReplies.set(args.prop as number, { count: (h?.count ?? 0) + 1, us: args.us as number });
+    return true;
+  }
+  if (cmd === "stall") {
+    Atomics.wait(nap, 0, 0, args.ms as number);
     return true;
   }
   if (cmd === "disarm") {

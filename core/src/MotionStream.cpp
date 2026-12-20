@@ -572,8 +572,10 @@ struct Stream::Planner {
   std::deque<Trigger> triggerQueue; // on the controller, IDs from queueBase
   uint32_t queueBase = 0;
   bool triggerInFlight = false;
-  // First ID the chunk in flight replaces on the controller.
+  // First ID the chunk in flight replaces on the controller, and its
+  // triggers: they open as queued unless its reply refuses them.
   uint32_t inFlightFirst = 0;
+  std::vector<Trigger> inFlight;
   std::map<uint32_t, Trigger> fired;
   uint64_t nextKey = 1;
   std::map<uint64_t, Repeat> repeats;
@@ -3100,7 +3102,8 @@ struct Stream::Planner {
   }
 
   // What opened is retired from the queue, but not where the chunk in
-  // flight may have replaced it: that waits for its reply.
+  // flight may have replaced it, nor a trigger it carries: that waits for
+  // its reply.
   void retireTriggers(double n) {
     while (!triggerQueue.empty() && double(triggerQueue.front().openUs) + 500 < n &&
            !(triggerInFlight && queueBase >= inFlightFirst)) {
@@ -3109,8 +3112,11 @@ struct Stream::Planner {
       queueBase++;
     }
     for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
-      if (double(it->openUs) + 500 < n) {
-        const uint64_t key = it->key;
+      const uint64_t key = it->key;
+      const bool flying =
+          triggerInFlight && std::any_of(inFlight.begin(), inFlight.end(),
+                                         [&](const Trigger &f) { return f.key == key; });
+      if (double(it->openUs) + 500 < n && !flying) {
         const bool queued = sent(*it) || std::any_of(fired.begin(), fired.end(), [&](const auto &f) {
                               return f.second.key == key;
                             });
@@ -3180,6 +3186,7 @@ struct Stream::Planner {
     head.first_id = firstId;
     triggerInFlight = true;
     inFlightFirst = firstId;
+    inFlight = chunk;
     const int64_t sent = hostNow();
     auto inbox = s.inbox_;
     auto payload = std::make_shared<std::vector<Packet::Trigger>>(std::move(items));
@@ -3197,8 +3204,11 @@ struct Stream::Planner {
   }
 
   // A lost reply leaves the chunk perhaps queued: it counts as queued and
-  // goes again under the same IDs, which replaces it. A resent chunk the
-  // controller refuses as already fired was queued the first time.
+  // goes again under the same IDs, which replaces it, once and only while
+  // it opens past the freeze; otherwise the triggers behind it go on at
+  // once, and a chunk the controller never took shows as a Gap there. A
+  // resent chunk the controller refuses as already fired was queued the
+  // first time.
   void onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk,
                   const std::vector<Packet::Trigger> &items,
                   const Controller::Result<Packet::TriggersAck> &r, int64_t sent,
@@ -3209,7 +3219,10 @@ struct Stream::Planner {
         triggerQueue.resize(std::min<size_t>(triggerQueue.size(), firstId - queueBase));
         triggerQueue.insert(triggerQueue.end(), chunk.begin(), chunk.end());
       }
-      sendTriggers(firstId, chunk, items, true);
+      const bool ahead = chunk.empty() || double(chunk.front().openUs) >=
+                                              now() + leadUs + TRIGGER_FREEZE_US;
+      if (!resent && ahead)
+        sendTriggers(firstId, chunk, items, true);
       return;
     }
     if (resent && !r.ok() && r.response.failure == Failure::Rejected &&
@@ -3314,6 +3327,9 @@ struct Stream::Planner {
       fired.erase(it);
     } else if (x.id >= queueBase && x.id - queueBase < triggerQueue.size()) {
       t = triggerQueue[x.id - queueBase];
+    } else if (triggerInFlight && x.id >= inFlightFirst && x.id - inFlightFirst < inFlight.size()) {
+      // It fired before the reply that queues it came back.
+      t = inFlight[x.id - inFlightFirst];
     } else {
       return;
     }

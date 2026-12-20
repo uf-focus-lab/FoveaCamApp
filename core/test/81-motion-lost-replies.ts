@@ -9,6 +9,11 @@
 // refill or head recovers within a few round trips with no resync and no
 // underrun at full buffer depth, a lost TRIGGERS reply keeps every exposure,
 // a lost HALT reply halts all the same, and a lost STATE reply is ignored.
+// A TRIGGERS reply that arrives past the motion deadline (expired as lost,
+// its chunk resent, the late reply discarded) keeps every exposure Ok; a
+// controller stalled that long reports Late exactly the triggers it fired
+// late, so "Late" beside "Discarded replies" names the stall, not the
+// resend.
 import assert from "node:assert/strict";
 import { Device } from "core/Controller";
 import { type ExposureRecord, type MotionFault, open } from "core/Motion";
@@ -101,6 +106,42 @@ try {
     assert.equal(missing.length, 0, `slots skipped: ${json(missing)}`);
     report.push(`lost triggers: ${records.length} exposures, all Ok, no slot missed`);
   });
+
+  // ---- a TRIGGERS reply past the motion deadline: expired as lost, the
+  // chunk resent and refused as already fired, the late reply discarded ----
+  {
+    const from = exposures.length, fault = faults.length;
+    const { lostReplies: lost, staleReplies: stale } = device.stats;
+    await fake.holdReply(Prop.TRIGGERS, 120_000);
+    await sleep(600);
+    const records = exposures.slice(from).filter((r) => r.requestId === ring);
+    const q = await fake.query();
+    assert.equal(q.log.heldReplies.length, 1, "a TRIGGERS reply was held");
+    assert(device.stats.lostReplies > lost, "the held reply expired as lost");
+    assert(device.stats.staleReplies > stale, "the late reply was discarded");
+    assert(records.length > 40, `${records.length} records`);
+    assert(records.every((r) => r.status === "Ok"), json(records.filter((r) => r.status !== "Ok").map((r) => [r.status, r.reason, Number(r.plannedOpenUs)])));
+    const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
+    assert.equal(opens.slice(1).filter((o, i) => o - opens[i]! !== 1).length, 0, "no slot missed");
+    assert.equal(faults.slice(fault).filter((f) => f.source === "planner").length, 0, json(faults.slice(fault)));
+    report.push(`late triggers reply: ${records.length} exposures, all Ok`);
+  }
+
+  // ---- a controller stalled past the motion deadline: what it fires late
+  // it reports Late, the rest stays Ok ----
+  {
+    const from = exposures.length;
+    const fired = (await fake.query()).log.lateFires.length;
+    await fake.stall(80);
+    await sleep(600);
+    const late = (await fake.query()).log.lateFires.slice(fired).filter((f) => f.firedAt - f.open > 2000).map((f) => f.id);
+    const records = exposures.slice(from).filter((r) => r.requestId === ring);
+    const lateRecords = records.filter((r) => r.status === "Late").map((r) => r.id).sort((a, b) => a - b);
+    assert(late.length >= 5, `${late.length} triggers fired late in the stall`);
+    assert.deepEqual(lateRecords, late, "Late records are exactly the triggers the stall fired late");
+    assert(records.filter((r) => r.status !== "Late").every((r) => r.status === "Ok"), json(records.map((r) => r.status)));
+    report.push(`stalled controller: ${late.length} triggers fired late, reported Late; ${records.length - late.length} Ok`);
+  }
 
   // ---- a lost STATE reply is ignored ----
   await quiet("state", async () => {

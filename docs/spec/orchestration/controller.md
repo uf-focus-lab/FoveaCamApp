@@ -417,14 +417,20 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   controller never took returns the lane to before its splice and replans.
   Only what none of these can repair resyncs the lane.
 - A TRIGGERS chunk whose reply is lost counts as queued and is sent again with
-  the same IDs; a resend refused as already fired confirms it. Triggers a
+  the same IDs, once, and only while it still opens past the freeze; a resend
+  refused as already fired confirms it. A reply held past the motion deadline
+  delays every reply behind it, so a second loss sends the triggers behind
+  the chunk instead of waiting on it: they would otherwise miss their sends
+  and be reported Late with no fault. Triggers a
   replacement finds already fired are reported as one `triggers` fault of
   value Late, `count` the chunks refused, when the next replacement comes or
   250 ms after the first.
 - Triggers that opened leave the planner's view of the controller's queue,
   but not those a chunk still in flight replaces: that view waits for the
   chunk's reply, so a late reply never has a later chunk overlap or reorder
-  triggers the controller holds.
+  triggers the controller holds. A trigger in flight is never reported Late
+  for opening before its reply, and its exposure record, when it comes
+  first, is matched to it.
 - A plan that took longer than its lead is not sent: the tour is planned
   again from the lanes as they were with the lead doubled (`lateRetries`),
   as for a head the controller refuses as late. A tour's replan waits until

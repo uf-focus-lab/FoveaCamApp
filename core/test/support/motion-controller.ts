@@ -70,6 +70,7 @@ export interface ControllerLog {
   states: number;
   lastProp: number;
   droppedReplies: { prop: number; seq: number; at: number }[];
+  heldReplies: { prop: number; seq: number; at: number }[];
 }
 
 export class MotionController {
@@ -176,6 +177,16 @@ export class MotionController {
   /** Executes the next request of `prop` (a wire property code) and drops its reply. */
   dropReply(prop: number) {
     return this.call<boolean>("dropReply", { prop });
+  }
+
+  /** Executes the next request of `prop` at once and sends its reply, and every reply after it, `us` later. */
+  holdReply(prop: number, us: number) {
+    return this.call<boolean>("holdReply", { prop, us });
+  }
+
+  /** Stops the controller's loop for `ms`: nothing is read, played, fired or answered meanwhile. */
+  stall(ms: number) {
+    return this.call<boolean>("stall", { ms });
   }
 
   /** Disarms as on lease expiry and pushes STATE. */
