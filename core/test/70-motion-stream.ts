@@ -42,7 +42,7 @@ const replacementsSince = (log: SegmentsEntry[], from: number, lane: number) =>
   log.slice(from).filter((s) => s.lane === lane && s.first < s.tailBefore);
 
 /**
- * Exposures that are Ok, or Late only because the fake controller's own loop
+ * Exposures that are Ok, or Late or Short only because the fake controller's own loop
  * (a JS worker on a loaded host) fired a trigger that reached it at least
  * 1 ms before its open time.
  */
@@ -50,7 +50,7 @@ async function okOrFakeLate(records: ExposureRecord[]) {
   const { log } = await fake.query();
   for (const r of records.filter((x) => x.status !== "Ok")) {
     const fire = log.lateFires.find((f) => f.id === r.id);
-    assert(r.status === "Late" && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
+    assert((r.status === "Late" || r.status === "Short") && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
   }
   return records.filter((r) => r.status === "Ok");
 }

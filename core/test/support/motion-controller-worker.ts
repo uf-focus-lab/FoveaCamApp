@@ -35,6 +35,8 @@ const CAPACITY = 4096;
 const TRIGGER_QUEUE = 256;
 // The firmware allows 100 µs; a JS loop sharing the host with the stream
 // thread cannot promise that, and lateness is not what these tests measure.
+// A fire between the two is logged: its strobe opens late and may read Short.
+const FIRMWARE_TRIGGER_TOLERANCE_US = 100;
 const TRIGGER_TOLERANCE_US = 2000;
 const LEASE_US = 3_000_000;
 
@@ -150,7 +152,7 @@ const log = {
   }[],
   triggers: [] as { atUs: number; first: number; count: number; status: number }[],
   halts: [] as number[],
-  // Triggers this controller fired past their tolerance.
+  // Triggers this controller fired past the firmware's tolerance.
   lateFires: [] as { id: number; open: number; queuedAt: number; firedAt: number }[],
   faults: [] as { kind: number; lane: number; seq: number; at: number }[],
   exposures: [] as { id: number; status: number }[],
@@ -543,10 +545,9 @@ function serviceTriggers(now: number) {
   while (triggerQueue.length && triggerQueue[0].open <= now) {
     const t = triggerQueue.shift()!;
     triggerNext = t.id + 1;
-    if (now > t.open + TRIGGER_TOLERANCE_US) {
+    if (now > t.open + FIRMWARE_TRIGGER_TOLERANCE_US)
       log.lateFires.push({ id: t.id, open: t.open, queuedAt: t.queuedAt, firedAt: now });
-      exposure(t.id, Status.Late);
-    }
+    if (now > t.open + TRIGGER_TOLERANCE_US) exposure(t.id, Status.Late);
     else if (t.cams & suspended) exposure(t.id, Status.Cancelled);
     else openRecords.push({ ...t, frame: ++frames, fired: now });
   }

@@ -55,12 +55,12 @@ const voltsAt = (lane: 0 | 1, hostNs = steadyNowNs()) => {
   return (lane ? pose.right! : pose.left!).volts;
 };
 
-/** Okay, or Late only because the fake controller's JS loop fired late. */
+/** Okay, or Late or Short only because the fake controller's JS loop fired late. */
 async function okOrFakeLate(records: ExposureRecord[]) {
   const { log } = await fake.query();
   for (const r of records.filter((x) => x.status !== "Ok")) {
     const fire = log.lateFires.find((f) => f.id === r.id);
-    assert(r.status === "Late" && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
+    assert((r.status === "Late" || r.status === "Short") && fire && fire.queuedAt + 1000 <= fire.open, `exposure ${r.id} ${r.status}`);
   }
   return records.filter((r) => r.status === "Ok");
 }

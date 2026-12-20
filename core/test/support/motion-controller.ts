@@ -63,7 +63,7 @@ export interface ControllerLog {
   segments: SegmentsEntry[];
   triggers: { atUs: number; first: number; count: number; status: number }[];
   halts: number[];
-  /** Triggers fired past their tolerance by this controller's own loop. */
+  /** Triggers fired past the firmware's tolerance by this controller's own loop. */
   lateFires: { id: number; open: number; queuedAt: number; firedAt: number }[];
   faults: { kind: number; lane: number; seq: number; at: number }[];
   exposures: { id: number; status: number }[];
