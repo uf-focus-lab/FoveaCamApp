@@ -75,6 +75,12 @@ public:
     return out;
   }
 
+  // Drop kept states from `from_us` on: the commands there changed.
+  void rewind(uint64_t from_us) {
+    while (!marks_.empty() && marks_.back().t_us >= from_us)
+      marks_.pop_back();
+  }
+
   // Drop kept states before `before_us`, keeping the latest of them.
   void forget(uint64_t before_us) {
     while (marks_.size() > 1 && marks_[1].t_us <= before_us)

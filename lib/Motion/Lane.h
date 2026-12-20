@@ -99,6 +99,16 @@ struct LaneConfig {
   // blends leave less resonance energy when the plant differs from the
   // model.
   double blend_periods = 0;
+  // The brake the controller starts on an underrun or a halt from a command
+  // moving at v, d/µs: shaped, it runs on at v for `run_us[axis]`; capped,
+  // it decelerates at `decel_d_per_us2`; either clamped to `clamp_d`. Below
+  // that clamp, no accepted command brakes to rest outside the range.
+  struct Brake {
+    bool shaped = false;
+    double run_us[2] = {0, 0};
+    double decel_d_per_us2 = 0;
+    double clamp_d = 0;
+  } brake;
 };
 
 struct Emitted {
@@ -158,6 +168,9 @@ public:
   uint32_t transferTo(const Reference &ref, uint64_t at_us, bool row = true);
   // transferTo(), or none (0) when no transfer is shorter than `below_us`.
   uint32_t transferBelow(const Reference &ref, uint64_t at_us, uint32_t below_us);
+  // Whether a visit leaving at `at_us` lands on `ref` in exactly
+  // `transfer_us` within the caps.
+  bool transferFits(const Reference &ref, uint64_t at_us, uint32_t transfer_us);
   // First time from `at_us` the lane is on a line a commanded transfer can
   // leave from: landed, and inside a raster's row.
   uint64_t onLine(uint64_t at_us);
@@ -225,6 +238,10 @@ public:
   // one.
   std::complex<double> mode(int axis) const;
   Fault lastFault() const { return fault_; }
+  // Gives this copy its own caches, so it can plan on another thread.
+  void isolate();
+  // Takes what an isolated copy, done planning, found and this lane lacks.
+  void adopt(const Lane &copy);
 
 private:
   // A transfer flown as a commanded turn from the line the lane leaves on,
@@ -251,6 +268,9 @@ private:
   };
 
   size_t active(double t_us) const;
+  // The piece a piece scheduled at `t_us` follows: one beginning there is
+  // replaced.
+  size_t preceding(double t_us) const;
   // The state a transfer begun at `at` leaves piece `prev` from: the
   // emitted tail when it is there, else the planned path.
   void leaving(size_t prev, uint64_t at, Vec2 &x, Vec2 &v) const;
@@ -277,11 +297,32 @@ private:
   // segment follows within the tolerance left after rounding.
   double fitSnap() const;
   bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us) const;
-  uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev) const;
+  uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev,
+                     uint32_t longest = UINT32_MAX) const;
   bool decayFits(const Reference &ref, uint64_t begin_us, Vec2 x, Vec2 v, bool smooth,
                  uint32_t transfer_us, bool alone) const;
-  template <class Fits> uint32_t shortest(uint32_t first, const Fits &fits) const;
+  template <class Fits>
+  uint32_t shortest(uint32_t first, const Fits &fits, uint32_t longest = UINT32_MAX) const;
   Vec2 stopBlend(size_t prev, uint64_t at_us) const;
+  // `p` within the range, a stop's room inside its edge, or no farther out
+  // than `from`.
+  Vec2 inRange(Vec2 p, Vec2 from) const;
+  double stopRoom() const { return 0.02 * config_.limits.range_d; }
+  // Where the controller's brake from command `p` moving at `v` rests; `p`
+  // where the controller clamps it to the range itself.
+  Vec2 brakeRest(Vec2 p, Vec2 v) const;
+  // A raster's approach to landing at `land` keeps its row's line for
+  // `linear` tapers of `us`, then eases from rest over one more: four as long
+  // as the range leaves that run-up room, else fewer of at least its flyback
+  // (or blank), longer for a row too fast to ease within a quarter of the
+  // acceleration cap. An ideal lane keeps the line.
+  struct Taper {
+    double us, linear;
+  };
+  Taper taper(const Reference &r, double land) const;
+  // Whether a brake from anywhere on `segments` from `p0` rests within the
+  // range, or no farther out than where it starts.
+  bool brakesWithin(Point16 p0, const std::vector<Segment> &segments) const;
   // Raster gaps as blends of their own durations; false for a zero gap.
   bool smoothGaps(Shape &shape) const;
   // Least headroom of the command over the gap after `row`: 1 unused,

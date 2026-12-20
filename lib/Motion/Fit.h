@@ -111,8 +111,10 @@ struct Axis {
   bool within(int32_t c1, int32_t c2) const {
     const int32_t x[4] = {int32_t(p0), c1, c2, int32_t(p3)};
     const int64_t t = int64_t(T), tp = int64_t(Tp);
+    // A segment starting outside the range may return from there.
+    const int32_t bound = std::max<int32_t>(l.range_d, std::abs(x[0]));
     for (int i = 1; i < 4; i++)
-      if (outside(x[i], l.range_d) || slews(x[i - 1], x[i], t, l.slew_d_per_ms))
+      if (outside(x[i], int16_t(std::min<int32_t>(bound, INT16_MAX))) || slews(x[i - 1], x[i], t, l.slew_d_per_ms))
         return false;
     for (int i = 2; i < 4; i++)
       if (accelerates(x[i - 2], x[i - 1], x[i], t, l.accel_d_per_ms2))
@@ -272,7 +274,11 @@ Fault hermite(const Path &path, const Tail &tail, uint16_t T, const Limits &l,
         return Fault::Accuracy;
     }
   }
-  return fault(check(l, tail.p, tail.join, s));
+  // A segment starting outside the range may return from there.
+  Limits back = l;
+  back.range_d = int16_t(std::min<int32_t>(
+      INT16_MAX, std::max<int32_t>({l.range_d, std::abs(int32_t(tail.p.x)), std::abs(int32_t(tail.p.y))})));
+  return fault(check(back, tail.p, tail.join, s));
 }
 
 } // namespace detail

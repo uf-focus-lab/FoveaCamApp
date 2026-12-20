@@ -233,6 +233,14 @@ bool Tour::planRow(const Visit &v) {
       v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
   if (v.free_phase) {
     anchor = open - uint64_t(offset);
+    // The window may land the row later than the transfer found: the
+    // transfer to where it lands must fit too.
+    for (uint64_t step = 250; !landsWithin(v, leave, anchor); step *= 2) {
+      open = anchor + uint64_t(offset) + step;
+      if (v.code_period_us)
+        open = boundary(open, v.code_anchor_us, v.code_period_us);
+      anchor = open - uint64_t(offset);
+    }
   } else {
     const uint32_t P = refOf(v, 0, 0).shape.period();
     while (anchor + uint64_t(offset) + P <= open)
@@ -255,6 +263,15 @@ bool Tour::planRow(const Visit &v) {
   }
   occupy(x, busy_);
   planned_.push_back(x);
+  return true;
+}
+
+bool Tour::landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t anchor) {
+  for (int e = 0; e < 2; e++)
+    if ((v.eyes & (1 << e)) && anchor > leave[e] &&
+        anchor - leave[e] < lane(e).config().max_transfer_us &&
+        !lane(e).transferFits(refOf(v, e, anchor), leave[e], uint32_t(anchor - leave[e])))
+      return false;
   return true;
 }
 
@@ -304,15 +321,16 @@ bool Tour::plan(const Visit &v) {
       r.phase_anchor_us = from + uint64_t(period) * k / FREE_PHASES;
       return r;
     };
-    // The first plan of a visit tries every other phase; later ones the
-    // phase found and its neighbours, which follow it as the tour settles.
+    // The first plan of a visit tries opposite phases; later ones the
+    // phase found and its neighbours, which walk to the shortest entry as
+    // the tour repeats.
     const auto known = entry_.find(v.id);
     const unsigned found = known != entry_.end() ? known->second : 0;
     unsigned best = found;
     ref = entered(best);
     land = landing(ref);
     for (unsigned k = 1; k < FREE_PHASES; k++) {
-      if (known != entry_.end() ? k != 1 && k != FREE_PHASES - 1 : k % 2)
+      if (known != entry_.end() ? k != 1 && k != FREE_PHASES - 1 : k != FREE_PHASES / 2)
         continue;
       const unsigned phase = (found + k) % FREE_PHASES;
       const Reference r = entered(phase);
@@ -320,6 +338,18 @@ bool Tour::plan(const Visit &v) {
         ref = r, land = l, best = phase;
     }
     entry_[v.id] = best;
+  }
+  // Every eye lands then: a longer transfer than an eye's own must fit too.
+  for (uint64_t step = 250;; step *= 2) {
+    bool fits = true;
+    for (int e = 0; e < 2; e++)
+      if ((v.eyes & (1 << e)) && land > leave[e] &&
+          land - leave[e] < lane(e).config().max_transfer_us &&
+          !lane(e).transferFits(ref, leave[e], uint32_t(land - leave[e])))
+        fits = false;
+    if (fits)
+      break;
+    land += step;
   }
   Exposure x{next_id_++, v.id, v.eyes, {}, camerasOf(v)};
   x.phase_anchor_us = ref.phase_anchor_us;

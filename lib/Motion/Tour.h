@@ -106,6 +106,9 @@ private:
   // False when the visit is skipped.
   bool plan(const Visit &v);
   bool planRow(const Visit &v);
+  // Whether every eye of `v` leaving at `leave` lands on its row anchored
+  // at `anchor` within the caps.
+  bool landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t anchor);
   // Eye `e`'s reference of `v`, a raster's period starting at `anchor_us`.
   static Reference refOf(const Visit &v, int e, uint64_t anchor_us);
   // Earliest period start of raster visit `v` eye `e` lands on, leaving at
