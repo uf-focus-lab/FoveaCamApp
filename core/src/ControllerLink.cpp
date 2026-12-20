@@ -18,6 +18,10 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <pthread.h>
+#include <sys/qos.h>
+#endif
 
 #include <convert.h>
 
@@ -407,6 +411,11 @@ void Link::discardStaleInput() {
 }
 
 void Link::rxLoop() {
+  // Replies and the queued tail of writes pace the motion planner, which
+  // runs user-interactive.
+#if defined(__APPLE__)
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
   std::array<uint8_t, 4096> bytes;
   while (!terminating_) {
 #ifdef _WIN32

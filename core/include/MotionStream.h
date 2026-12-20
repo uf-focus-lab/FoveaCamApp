@@ -331,6 +331,8 @@ struct PlanningMetrics {
   // Splice lead in use: the configured lead, raised after Late refusals,
   // plus the expected planning time.
   double leadUs = 0;
+  // A planner-loop stall a moving queue holds past the lead.
+  double reserveUs = 0;
 };
 
 struct Metrics {
@@ -367,6 +369,8 @@ public:
     uint32_t leadUs = 3000;
     uint32_t trackedDepthUs = 60'000;
     uint32_t periodicDepthUs = 200'000;
+    // The planner-loop stall a moving queue survives at least.
+    uint32_t reserveUs = 60'000;
   };
 
   Stream(Controller::Link::Ptr link, Options options);
@@ -436,8 +440,9 @@ public:
   static constexpr int64_t HOST_STALE_NS =
       int64_t(Protocol::Limits::LEASE_US) * 1000 / 2;
 
-  // Test only: the thread sleeps `ms` once.
-  void stall(uint32_t ms);
+  // Test only: the thread sleeps `ms` between its inputs and its service,
+  // `times` times, `everyMs` apart.
+  void stall(uint32_t ms, uint32_t everyMs = 0, uint32_t times = 1);
 
 private:
   struct Inbox;
@@ -445,7 +450,9 @@ private:
   struct Inlet;
 
   enum class Source : uint8_t { Call, Link };
-  void post(std::function<void(Planner &)> command, Source source = Source::Call);
+  // A later input of the same nonzero `key`, with no other input between
+  // them, supersedes it.
+  void post(std::function<void(Planner &)> command, Source source = Source::Call, uint64_t key = 0);
   uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source);
   void submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source);
   // Keeps the link `connect` makes while the stream is open; drops closed ones.
@@ -507,7 +514,13 @@ private:
   std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
   mutable std::atomic<bool> planningProbed_{false};
   std::atomic<int64_t> hostAliveNs_;
-  std::atomic<uint32_t> stall_{0};
+  struct Stalls {
+    uint32_t ms = 0, times = 0;
+    int64_t everyNs = 0, nextNs = 0;
+  };
+  std::atomic<bool> stalling_{false};
+  std::mutex stallMtx_;
+  Stalls stalls_;
   std::mutex probeMtx_;
   std::function<void()> probe_;
 

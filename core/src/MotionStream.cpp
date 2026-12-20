@@ -49,6 +49,9 @@ constexpr uint64_t RING_KEEP_US = 5'000'000;
 constexpr uint64_t WARM_US = 250'000, KEEP_US = 300'000;
 // A first guess of what a recalibrating replan takes, µs.
 constexpr double RECALIBRATE_COST_US = 10'000;
+// What finding a tour's raster shapes under a new calibration is assumed
+// to take before it has been timed.
+constexpr double SHAPES_COST_US = 60'000;
 // Longer than the reported mirror's warm-up.
 constexpr uint64_t WRITTEN_KEEP_US = 1'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
@@ -84,6 +87,20 @@ constexpr int64_t POSE_MATCH_NS = 2'000'000;
 
 // How far ahead the triggers of a repeating exposure are scheduled.
 constexpr uint64_t REPEAT_HORIZON_US = 100'000;
+
+// A moving queue holds, past the lead, a stall of the planner loop and the
+// service it lands in: STALL_MARGIN times the configured reserve or, if
+// longer, the longest gap between its services seen lately (halving every
+// STALL_HALF_LIFE_NS), up to STALL_MAX_US.
+constexpr double STALL_MAX_US = 150'000, STALL_MARGIN = 1.5;
+constexpr double STALL_HALF_LIFE_NS = 10e9;
+// Inputs taking longer than this hold the planner: the queues are topped up
+// between them.
+constexpr int64_t FED_WITHIN_NS = 4'000'000;
+// Restarts closer together than RESTART_CLEAN_NS wait a backoff that
+// doubles from RESTART_FIRST_NS up to RESTART_MAX_NS.
+constexpr int64_t RESTART_FIRST_NS = 50'000'000, RESTART_MAX_NS = 1'000'000'000,
+                  RESTART_CLEAN_NS = 2'000'000'000;
 
 void raisePriority() {
 #if defined(__APPLE__)
@@ -336,18 +353,25 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
 }
 
 struct Stream::Inbox {
+  // `input` names the meter input it counts; a later input of the same
+  // nonzero `key` may supersede it.
+  struct Item {
+    std::function<void(Planner &)> command;
+    const char *input = nullptr;
+    uint64_t key = 0;
+  };
   std::mutex mtx;
   std::condition_variable cv;
-  std::deque<std::function<void(Planner &)>> queue;
+  std::deque<Item> queue;
   bool stopping = false;
   bool closed = false;
 
-  void post(std::function<void(Planner &)> command) {
+  void post(std::function<void(Planner &)> command, const char *input = nullptr, uint64_t key = 0) {
     {
       std::scoped_lock lk(mtx);
       if (closed)
         return;
-      queue.push_back(std::move(command));
+      queue.push_back({std::move(command), input, key});
     }
     cv.notify_one();
   }
@@ -560,6 +584,8 @@ struct Stream::Planner {
   uint64_t headEndUs = 0;
   // What a trial took, decaying slowly: the queues are drawn past it first.
   double trialEstimateUs = 0;
+  // What finding a tour's raster shapes took, decaying slowly.
+  double shapesCostUs = SHAPES_COST_US;
   struct VisitTrial {
     std::unique_ptr<Lane> left, right;
     std::vector<Visit> visits;
@@ -583,6 +609,10 @@ struct Stream::Planner {
   double recalibrateCostUs = RECALIBRATE_COST_US;
   PlanningMetrics planning;
   double planningSumUs = 0;
+  // The longest recent gap between services, decaying, µs.
+  double stallUs = 0;
+  int64_t pacedNs = 0;
+  int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   bool started = false, halting = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
@@ -713,6 +743,36 @@ struct Stream::Planner {
                : s.options_.trackedDepthUs;
   }
 
+  // The planner serviced the lanes at `host`.
+  void paced(int64_t host) {
+    if (pacedNs) {
+      const double gap = double(host - pacedNs) / 1e3;
+      stallUs = std::max(gap, stallUs * std::exp2(-double(host - pacedNs) / STALL_HALF_LIFE_NS));
+    }
+    pacedNs = host;
+  }
+
+  // Work from `start` that the queues were drawn past is no stall, unless
+  // it took longer than `costUs`.
+  void drawnPast(int64_t start, double costUs) {
+    if (elapsedUs(start) <= costUs)
+      pacedNs = hostNow();
+  }
+
+  double reserveUs() const {
+    return std::min(std::max(stallUs, double(s.options_.reserveUs)) * STALL_MARGIN, STALL_MAX_US);
+  }
+
+  // A lane is topped up once its queue ends within this of now, and filled
+  // a quarter of its depth past it, at least to its depth.
+  uint64_t lowWaterUs(int e) const {
+    return std::max<uint64_t>(depth(e) - depth(e) / 4, s.options_.leadUs + uint64_t(reserveUs()));
+  }
+
+  uint64_t fillUs(int e) const {
+    return std::max<uint64_t>(depth(e), lowWaterUs(e) + depth(e) / 4);
+  }
+
   bool active(int e) const {
     return touring || lanes[e].program.kind != Program::Kind::Idle;
   }
@@ -805,12 +865,50 @@ struct Stream::Planner {
   }
 
   void setCalibration(CalibrationInput c) {
+    const bool rasters = touring && std::any_of(visitTable.begin(), visitTable.end(),
+                                                [](const VisitRequest &v) {
+                                                  return v.shape.kind == Shape::Kind::Raster;
+                                                });
+    // Finding the shapes of a tour's raster visits under the new calibration
+    // takes long: the queues are drawn past it first, under the old one.
+    const bool drawn = rasters && drawPast(shapesCostUs);
     calibration = std::move(c);
     for (auto &l : lanes) {
       clearFault(l);
       l.recalibrate = l.replan = l.reapply = true;
       retrackOnly = false;
     }
+    if (rasters)
+      findShapes(drawn);
+  }
+
+  // Work expected to take `costUs` holds the planner: the queues are drawn
+  // to their depth, and past that work and a stall's reserve, first.
+  // Whether they could be.
+  bool drawPast(double costUs) {
+    if (anyHead())
+      return false;
+    paced(hostNow());
+    const double n = now();
+    refill(n);
+    extend(n, uint64_t(n) + std::max(lowWaterUs(0), lowWaterUs(1)) + uint64_t(costUs));
+    for (int e = 0; e < 2; e++)
+      if (!lanes[e].resync)
+        enqueue(e, lanes[e].lane->take(), false);
+    flush();
+    return true;
+  }
+
+  void findShapes(bool drawn) {
+    const int64_t start = hostNow();
+    for (const VisitRequest &v : visitTable)
+      if (v.shape.kind == Shape::Kind::Raster)
+        for (int e = 0; e < 2; e++)
+          if (v.eyes & (1 << e))
+            drawnOf(v, e);
+    if (drawn)
+      drawnPast(start, shapesCostUs);
+    shapesCostUs = std::max(elapsedUs(start), shapesCostUs * 0.9);
   }
 
   void setProfile(Profile p) {
@@ -1613,8 +1711,10 @@ struct Stream::Planner {
     const bool resyncing = (lanes[0].resync && active(0)) || (lanes[1].resync && active(1));
     if (resyncing)
       restart(host);
+    // A replan starts on queues holding a stall's reserve, so one that
+    // overruns its estimate keeps the previous plan flying.
     else if ((lanes[0].replan || lanes[1].replan) && !anyInFlight() && !tourHeadQueued() &&
-             lanes[0].lost.empty() && lanes[1].lost.empty())
+             lanes[0].lost.empty() && lanes[1].lost.empty() && (holding(reserveUs()) || !keepFed()))
       replan();
     else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
       topUp();
@@ -1658,6 +1758,13 @@ struct Stream::Planner {
         return;
       }
     }
+    if (host < restartAtNs)
+      return;
+    restartBackoffNs = host - restartedNs < RESTART_CLEAN_NS
+                           ? std::clamp(restartBackoffNs * 2, RESTART_FIRST_NS, RESTART_MAX_NS)
+                           : 0;
+    restartedNs = host;
+    restartAtNs = host + restartBackoffNs;
     const double n = now();
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
@@ -1684,7 +1791,6 @@ struct Stream::Planner {
     for (auto &l : lanes)
       l.replan = l.reapply = true;
     retrackOnly = false;
-    (void)host;
     replan();
   }
 
@@ -1715,20 +1821,11 @@ struct Stream::Planner {
   // A trial plans what the replan applying it will: its cost is the
   // replan's lead.
   template <class F> Trial timed(F trial) {
-    // A trial holds the planner: the queues are drawn to their depth first
-    // so they do not run dry behind it.
-    if (!anyHead()) {
-      const double n = now();
-      refill(n);
-      // Past the trial's own expected cost, even where the queues are shallower.
-      extend(n, uint64_t(n) + leadUs + uint64_t(2 * trialEstimateUs));
-      for (int e = 0; e < 2; e++)
-        if (!lanes[e].resync)
-          enqueue(e, lanes[e].lane->take(), false);
-      flush();
-    }
+    const bool drawn = drawPast(2 * trialEstimateUs);
     const int64_t start = hostNow();
     const Trial t = trial();
+    if (drawn)
+      drawnPast(start, 2 * trialEstimateUs);
     const double cost = elapsedUs(start);
     trialEstimateUs = std::max(cost, trialEstimateUs * 0.9);
     planning.trialMaxUs = std::max(planning.trialMaxUs, cost);
@@ -2404,7 +2501,7 @@ struct Stream::Planner {
   // doubling of the horizon is sent before the next is fitted: a deep
   // refill of dense segments never holds back the motion behind the head.
   void refill(double n) {
-    const uint64_t deepest = std::max(s.options_.periodicDepthUs, s.options_.trackedDepthUs);
+    const uint64_t deepest = std::max(fillUs(0), fillUs(1));
     // A tour's first plan of a visit may take longer than a head horizon
     // holds: its refill is sent a head horizon at a time.
     uint64_t ahead = 2 * HEAD_HORIZON_US;
@@ -2424,6 +2521,15 @@ struct Stream::Planner {
     }
   }
 
+  // Whether every lane drawing on is queued `us` ahead.
+  bool holding(double us) const {
+    const double n = now();
+    for (int e = 0; e < 2; e++)
+      if (drawsOn(e, n) && double(lanes[e].lane->tail().t_us) < n + us)
+        return false;
+    return true;
+  }
+
   void extend(double n, std::optional<uint64_t> until = {}, uint64_t ahead = UINT64_MAX) {
     const auto within = [&](uint64_t depth) { return uint64_t(n) + std::min<uint64_t>(depth, ahead); };
     // A lane the planner faulted on goes on with the brake its fault pinned
@@ -2431,11 +2537,11 @@ struct Stream::Planner {
     if (touring && (lanes[0].faulted || lanes[1].faulted)) {
       for (int e = 0; e < 2; e++)
         if (!lanes[e].resync && !resting(e))
-          lanes[e].lane->extend(until.value_or(within(depth(e))));
+          lanes[e].lane->extend(until.value_or(within(fillUs(e))));
       return;
     }
     if (touring) {
-      planFailed(-1, tour->extend(until.value_or(within(s.options_.trackedDepthUs))));
+      planFailed(-1, tour->extend(until.value_or(within(std::max(fillUs(0), fillUs(1))))));
       for (const Exposure &x : tour->take())
         planExposure(x);
       return;
@@ -2444,7 +2550,7 @@ struct Stream::Planner {
       Lane &lane = *lanes[e].lane;
       if (!drawsOn(e, n))
         continue;
-      const Fault f = lane.extend(until.value_or(within(depth(e))));
+      const Fault f = lane.extend(until.value_or(within(fillUs(e))));
       if (!lanes[e].faulted)
         planFailed(e, f);
     }
@@ -2485,9 +2591,18 @@ struct Stream::Planner {
     l.backoffNs = RETRY_FIRST_NS;
   }
 
-  void topUp() {
+  // Whether it sent the queues on.
+  bool keepFed() {
+    if (!started || halting || hostStale || !topUp())
+      return false;
+    flush();
+    return true;
+  }
+
+  // Whether it refilled the queues.
+  bool topUp() {
     if (anyHead())
-      return;
+      return false;
     const double n = now();
     bool due = false;
     for (int e = 0; e < 2; e++) {
@@ -2498,12 +2613,12 @@ struct Stream::Planner {
           l.replan = true;
         continue;
       }
-      const double refill = depth(e) / 4.0;
-      if (double(l.lane->tail().t_us) < n + depth(e) - refill)
+      if (double(l.lane->tail().t_us) < n + double(lowWaterUs(e)))
         due = true;
     }
     if (due)
       refill(n);
+    return due;
   }
 
   // What the controller queued from `from` on in place of what was written
@@ -2803,6 +2918,7 @@ struct Stream::Planner {
     }
     if (s.planningProbed_.exchange(false))
       planning.maxUs = planning.prepareMaxUs = planning.trialMaxUs = 0;
+    planning.reserveUs = reserveUs();
     s.metrics_.planning = planning;
     s.metrics_.streaming =
         s.metrics_.lanes[0].state == "streaming" ||
@@ -3376,19 +3492,15 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
 
 Stream::~Stream() { close(); }
 
-void Stream::post(std::function<void(Planner &)> command, Source source) {
-  const char *input = source == Source::Link ? "link" : "input";
-  inbox_->post([command = std::move(command), input](Planner &p) {
-    p.s.meter_->ingest(input, hostNow() / 1'000'000);
-    command(p);
-  });
+void Stream::post(std::function<void(Planner &)> command, Source source, uint64_t key) {
+  inbox_->post(std::move(command), source == Source::Link ? "link" : "input", key);
 }
 
 void Stream::run() {
   raisePriority();
   planner_->sendHalt();
   for (;;) {
-    std::deque<std::function<void(Planner &)>> batch;
+    std::deque<Inbox::Item> batch;
     bool stopping;
     {
       std::unique_lock lk(inbox_->mtx);
@@ -3401,10 +3513,46 @@ void Stream::run() {
       break;
     const int64_t begin = hostNow();
     meter_->begin(begin / 1'000'000);
-    for (auto &command : batch)
-      command(*planner_);
-    if (const uint32_t ms = stall_.exchange(0))
-      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    // A keyed input is superseded by a later one of its key, unless another
+    // input comes between them.
+    std::vector<bool> superseded(batch.size());
+    std::vector<uint64_t> later;
+    for (size_t i = batch.size(); i-- > 0;) {
+      const Inbox::Item &item = batch[i];
+      if (!item.key) {
+        if (item.input)
+          later.clear();
+      } else if (std::find(later.begin(), later.end(), item.key) != later.end()) {
+        superseded[i] = true;
+      } else {
+        later.push_back(item.key);
+      }
+    }
+    for (size_t i = 0; i < batch.size(); i++) {
+      const Inbox::Item &item = batch[i];
+      if (item.input)
+        meter_->ingest(item.input, hostNow() / 1'000'000);
+      if (superseded[i])
+        continue;
+      if (hostNow() - begin > FED_WITHIN_NS)
+        planner_->keepFed();
+      item.command(*planner_);
+    }
+    if (stalling_.load(std::memory_order_acquire)) {
+      uint32_t ms = 0;
+      {
+        std::scoped_lock lk(stallMtx_);
+        if (stalls_.times && hostNow() >= stalls_.nextNs) {
+          ms = stalls_.ms;
+          stalls_.nextNs = hostNow() + stalls_.everyNs;
+          if (!--stalls_.times)
+            stalling_ = false;
+        }
+      }
+      if (ms)
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+    planner_->paced(hostNow());
     const uint64_t packets = metrics_.segmentPackets;
     planner_->service();
     const int64_t end = hostNow();
@@ -3487,7 +3635,8 @@ uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source
     std::scoped_lock lk(configMtx_);
     tracks_[id] = track;
   }
-  post([id, track, update](Planner &p) { p.setTrack(id, track, update); }, source);
+  post([id, track, update](Planner &p) { p.setTrack(id, track, update); }, source,
+       uint64_t(id) + 1);
   return update;
 }
 
@@ -3819,6 +3968,9 @@ Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
                                 source.nodeId + ":" + source.name);
   auto inlet = inlet_;
   auto in = PortPipe::makeInPort<P>("motion", port, tag, [inlet, deliver](const P &item) {
+    // The link's thread feeds the planner: it runs at the planner's priority.
+    static thread_local const bool raised = (raisePriority(), true);
+    (void)raised;
     std::scoped_lock lk(inlet->mtx);
     if (inlet->stream && item)
       deliver(*inlet->stream, item);
@@ -4105,6 +4257,10 @@ void Stream::setHostProbe(std::function<void()> probe) {
 
 void Stream::hostAlive() { hostAliveNs_ = hostNow(); }
 
-void Stream::stall(uint32_t ms) { stall_ = ms; }
+void Stream::stall(uint32_t ms, uint32_t everyMs, uint32_t times) {
+  std::scoped_lock lk(stallMtx_);
+  stalls_ = {ms, ms ? times : 0, int64_t(everyMs) * 1'000'000, hostNow()};
+  stalling_ = stalls_.times > 0;
+}
 
 } // namespace Motion

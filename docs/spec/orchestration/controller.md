@@ -205,7 +205,34 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - A replan splices one lead plus the longer of its own planning cost and the
   trials of the calls it applies ahead; a queue that would end before the
   splice is drawn on to it first. Before a call's trial the queues are drawn
-  to their depth, so a long trial never lets them run dry.
+  to their depth and past the trial's expected cost and the stall reserve,
+  so a long trial never lets them run dry.
+- A moving queue holds a stall of the planner loop, and the service it
+  lands in, past the lead: the reserve (probe `planning.reserveUs`) is
+  1.5 × the longer of the `reserveUs` option (60 ms) and the longest gap
+  between the loop's services seen lately (halving every 10 s), up to
+  150 ms. A lane is topped up once its queue ends within the configured
+  lead plus the reserve (and never later than three quarters of its
+  depth), and filled a quarter depth past that, at least to its depth.
+  The deepest queue (200 ms of segments of at least 250 µs) stays well
+  inside the controller's 4096. A replan starts only on queues holding the
+  reserve, so one that overruns its estimate keeps the previous plan flying
+  while it is planned again with a longer lead: a loop held up degrades to
+  older samples and a longer lag, not an underrun. The depth costs age:
+  on the simulated rig's tracked line tours the samples' median age is
+  54 ms at the default reserve, against 41 ms with none.
+- Inputs that hold the loop for more than 4 ms are interleaved with
+  top-ups. A track sample followed by a later one of its track, with no
+  other input between them, is superseded unplanned; it still counts as an
+  input. A new calibration during a tour of raster visits draws the queues
+  past what finding the visits' shapes under it last took (60 ms before it
+  has been timed), then finds them at once.
+- Restarts after a resync closer together than 2 s wait a backoff doubling
+  from 50 ms to 1 s, so a lane that keeps faulting never restarts in a
+  storm.
+- The stream thread, the controller link's reply thread and the threads of
+  native links feeding it (`linkTrack`, `linkSetpoint`) run at the
+  user-interactive QoS on macOS.
 - A lane the planner faulted on goes on with the brake its fault pinned until
   its retry, so its queue never ends moving.
 - A lane that stood at its rest since its last drawn segment (a restart

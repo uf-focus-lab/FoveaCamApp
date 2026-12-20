@@ -450,6 +450,8 @@ declare module "core/Motion" {
       trialMaxUs: number;
       /** Splice lead in use: the configured lead, raised by Late refusals, plus the expected planning time. */
       leadUs: number;
+      /** What a moving queue holds past the lead for a planner-loop stall: 1.5× the `reserveUs` option, or more after longer gaps between the loop's services (decaying). */
+      reserveUs: number;
     };
     /** Controller loop counters, maxima since the previous probe. */
     controller: {
@@ -468,6 +470,8 @@ declare module "core/Motion" {
     trackedDepthUs?: number;
     /** Buffer depth for periodic scans. Default 200000. */
     periodicDepthUs?: number;
+    /** Planner-loop stall a moving queue survives at least; longer gaps seen lately raise it. The queue holds 1.5× it past the lead (probe `planning.reserveUs`), which ages the samples drawn. Default 60000. */
+    reserveUs?: number;
   }
 
   /** One sample of a native `"motion-track"` OUT port: a target in the wide frame at trusted host time `atNs`. */
@@ -573,8 +577,8 @@ declare module "core/Motion" {
     probe(): MotionProbe;
     /** Halts, stops the thread and leaves both lanes at rest. Idempotent. */
     close(): void;
-    /** Test only: the stream thread sleeps once. */
-    __stall(ms: number): void;
+    /** Test only: the stream thread sleeps `ms` between its inputs and its service, `times` times (default 1) `everyMs` apart. */
+    __stall(ms: number, options?: { everyMs?: number; times?: number }): void;
   }
 
   export function open(device: import("core/Controller").Device, options?: Options): Motion;

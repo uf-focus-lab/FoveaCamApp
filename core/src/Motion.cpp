@@ -720,6 +720,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   planning.Set("prepareMaxUs", Number::New(env, m.planning.prepareMaxUs));
   planning.Set("trialMaxUs", Number::New(env, m.planning.trialMaxUs));
   planning.Set("leadUs", Number::New(env, m.planning.leadUs));
+  planning.Set("reserveUs", Number::New(env, m.planning.reserveUs));
   o.Set("planning", planning);
   auto controller = Object::New(env);
   controller.Set("maxLoopGapUs", Number::New(env, m.maxLoopGapUs));
@@ -832,6 +833,7 @@ public:
         options.leadUs = micros(o, "leadUs", options.leadUs);
         options.trackedDepthUs = micros(o, "trackedDepthUs", options.trackedDepthUs);
         options.periodicDepthUs = micros(o, "periodicDepthUs", options.periodicDepthUs);
+        options.reserveUs = micros(o, "reserveUs", options.reserveUs);
       }
     } catch (const std::exception &e) {
       TypeError::New(env, e.what()).ThrowAsJavaScriptException();
@@ -1257,7 +1259,9 @@ private:
   FN(__stall) {
     auto env = info.Env();
     try {
-      stream().stall(uint32_t(number(info[0], "ms")));
+      const Object o = info.Length() > 1 && info[1].IsObject() ? info[1].As<Object>() : Object::New(env);
+      stream().stall(uint32_t(number(info[0], "ms")), uint32_t(numberOr(o, "everyMs", 0)),
+                     uint32_t(numberOr(o, "times", 1)));
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())
