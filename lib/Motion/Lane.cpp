@@ -2266,7 +2266,10 @@ Fault Lane::extend(uint64_t until) {
       }
       const Tail start = tail_;
       std::vector<Segment> out;
-      f = fit(path, tail_, k, config_.limits, config_.fit, out, hint_);
+      FitOptions options = config_.fit;
+      if (tail_.t_us < refitUntil_)
+        options.max_us = std::min(options.max_us, refitMaxUs_);
+      f = fit(path, tail_, k, config_.limits, options, out, hint_);
       // Once a fault pins the stop, a brake from it is no farther out.
       if (f == Fault::None && first == Fault::None && !brakesWithin(start.p, out)) {
         out.clear();
@@ -2286,10 +2289,12 @@ Fault Lane::extend(uint64_t until) {
     }
     if (f == Fault::None)
       continue;
-    // A transfer onto a track that moved more than it can follow lands
-    // later, from where the lane is, instead of stopping it.
+    // A segment whose end the next cannot join or turn from is fitted again
+    // shorter; a transfer onto a track that moved more than it can follow
+    // lands later, from where the lane is, instead of stopping it.
     if (tail_.t_us != stuck_ && rescues++ < MAX_RESCUES &&
-        (holding(tail_.t_us) || relanding(tail_.t_us) || slowing(tail_.t_us)))
+        (((f == Fault::Join || f == Fault::Accel) && refitting()) || holding(tail_.t_us) ||
+         relanding(tail_.t_us) || slowing(tail_.t_us)))
       continue;
     stuck_ = tail_.t_us;
     fault_ = f;
@@ -2301,6 +2306,20 @@ Fault Lane::extend(uint64_t until) {
     pin({tail_.t_us, {Target::code({})}, false, 0, true});
   }
   return first;
+}
+
+bool Lane::refitting() {
+  if (history_.empty())
+    return false;
+  const Emitted last = history_.back();
+  if (last.seq < unsent_ || last.segment.duration_us < 2 * config_.fit.min_us)
+    return false;
+  refitUntil_ = tail_.t_us;
+  refitMaxUs_ = uint16_t(last.segment.duration_us / 2);
+  hint_ = refitMaxUs_;
+  tail_ = {last.p0, last.join, last.t_us, last.seq};
+  history_.pop_back();
+  return true;
 }
 
 bool Lane::relanding(uint64_t at) {

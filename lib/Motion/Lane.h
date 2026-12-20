@@ -286,6 +286,10 @@ private:
   };
 
   size_t active(double t_us) const;
+  // A fit that cannot go on from the tail fits the last segment not yet
+  // taken again in segments half as long, so the tail follows the path
+  // closer; false when there is none that long.
+  bool refitting();
   // Lands the transfer onto a track active at `at` again from `at`, as
   // soon as it fits; false when it is not such a transfer.
   bool relanding(uint64_t at);
@@ -458,6 +462,9 @@ private:
   // Where the lane last ran out of rescues: a later call faulting there
   // again stops without them.
   uint64_t stuck_ = UINT64_MAX;
+  // Segments up to `refitUntil_` are fitted no longer than `refitMaxUs_`.
+  uint64_t refitUntil_ = 0;
+  uint16_t refitMaxUs_ = 0;
   // Commanded turns by their lines, phases and shaper.
   mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
   // followedRunUp() by its rate and shortest length.

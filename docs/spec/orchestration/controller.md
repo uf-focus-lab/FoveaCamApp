@@ -149,7 +149,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   back (the lane keeps the sample before it); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
   the lane still cannot follow draws on a frame moving at half the track's
-  speed, down to still, coasting no longer than the track. A visit on a track with no sample yet is checked
+  speed, down to still, coasting no longer than the track. Before any of
+  these, a segment the next cannot join or turn from (the baseline filter's
+  inverse ripples the command through each blend onto a moved sample) is
+  fitted again, unsent, in segments half as long. A visit on a track with no sample yet is checked
   with the track still at the wide camera's centre and waits for the first
   sample, which brings it into the tour. Each exposure on a track reports
   the latest sample bound before the
