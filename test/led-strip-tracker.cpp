@@ -16,7 +16,7 @@ static void check(bool ok, const char *what) {
 }
 
 static void draw(cv::Mat &image, cv::Point2d center, double angle,
-                 double length, double phase) {
+                 double length, double phase, double gain = 1) {
   const cv::Point2d axis(std::cos(angle), std::sin(angle));
   const auto r = int(length / 2 + 10);
   for (int y = int(center.y) - r; y <= int(center.y) + r; ++y)
@@ -28,7 +28,7 @@ static void draw(cv::Mat &image, cv::Point2d center, double angle,
           182 + 35 * std::cos(u * 1.3 + phase) + 46 * u / length;
       auto &pixel = image.at<uchar>(y, x);
       pixel = cv::saturate_cast<uchar>(
-          pixel + intensity * std::exp(-(d * d + v * v) / 3.5));
+          pixel + gain * intensity * std::exp(-(d * d + v * v) / 3.5));
     }
 }
 
@@ -203,8 +203,24 @@ static void lightDot(std::vector<double> &levels, const Strip &strip, double x,
   }
 }
 
+// The wide camera's frame: a background level with Gaussian sensor noise and
+// lit LEDs `gain` times as bright as at full exposure, read as Mono8 or as a
+// 12-bit Bayer mosaic.
+struct Scene {
+  double level = 32, noise = 5, gain = 1;
+  bool bayer = false;
+};
+
+static StripFrame capture(const cv::Mat &image, const Scene &scene,
+                          cv::Mat &raw) {
+  if (!scene.bayer)
+    return {image, {}, {}, {}};
+  image.convertTo(raw, CV_16U, 4095. / 255);
+  return {raw, {}, {}, bayer12};
+}
+
 static void render(cv::Mat &image, const Strip &strip,
-                   const std::vector<double> &levels) {
+                   const std::vector<double> &levels, double gain = 1) {
   for (int i = 0; i < strip.leds; ++i) {
     if (levels[i] <= 0)
       continue;
@@ -213,8 +229,8 @@ static void render(cv::Mat &image, const Strip &strip,
       for (int x = int(c.x) - 4; x <= int(c.x) + 4; ++x) {
         const double d2 = std::pow(x + .5 - c.x, 2) + std::pow(y + .5 - c.y, 2);
         auto &pixel = image.at<uchar>(y, x);
-        pixel = cv::saturate_cast<uchar>(pixel +
-                                         215 * levels[i] * std::exp(-d2 / 2.4));
+        pixel = cv::saturate_cast<uchar>(
+            pixel + gain * 215 * levels[i] * std::exp(-d2 / 2.4));
       }
   }
 }
@@ -227,10 +243,10 @@ struct Lane {
 };
 
 static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {},
-                 double wide = 4, double edge = .55) {
-  cv::Mat background(1080, 1440, CV_8U), image;
+                 double wide = 4, double edge = .55, const Scene &scene = {}) {
+  cv::Mat background(1080, 1440, CV_8U), image, raw;
   cv::RNG rng(7);
-  rng.fill(background, cv::RNG::NORMAL, 32, 5);
+  rng.fill(background, cv::RNG::NORMAL, scene.level, scene.noise);
   std::vector<LedStripTracker> trackers(lanes.size());
   std::vector<LedStripTracker *> all;
   for (auto &t : trackers)
@@ -244,12 +260,13 @@ static void play(std::vector<Lane> &lanes, int frames, const Strip &strip = {},
     for (auto &lane : lanes)
       if (lane.lit(frame))
         lightDot(levels, strip, lane.x(frame), wide, edge);
-    render(image, strip, levels);
+    render(image, strip, levels, scene.gain);
+    const auto source = capture(image, scene, raw);
     LedStripTracker::partition(all);
     for (size_t i = 0; i < lanes.size(); ++i) {
       auto &lane = lanes[i];
       const auto found =
-          trackers[i].update({image, {}, {}, {}}, seeds[i], false, frame * .01);
+          trackers[i].update(source, seeds[i], false, frame * .01);
       if (!lane.lit(frame))
         continue;
       ++lane.frames;
@@ -428,6 +445,188 @@ static void centerBias() {
     }
 }
 
+static const char *sceneName(const Scene &scene, double full = 215) {
+  static std::string name;
+  name = std::string(scene.bayer ? "bayer" : "mono") +
+         " bg=" + std::to_string(int(scene.level)) +
+         " peak=" + std::to_string(int(std::lround(scene.level + full * scene.gain))) +
+         " noise=" + std::to_string(scene.noise).substr(0, 3);
+  return name.c_str();
+}
+
+// A short wide-camera exposure: the dot peaks at 40-120 over a background of
+// 5-20 with sensor noise. Locking, centering and region ownership must hold
+// exactly as they do at full exposure.
+static void dimStrips() {
+  for (bool bayer : {false, true})
+    for (auto [level, peak] : {std::pair{5., 40.}, {5., 120.}, {12., 70.},
+                                {20., 40.}, {20., 120.}})
+      for (double noise : {1., 2.5}) {
+        const Scene scene{level, noise, (peak - level) / 215, bayer};
+        const std::string name = sceneName(scene);
+        std::vector<Lane> idle{{[](int f) {
+          return 768 + 195 * std::sin(2 * CV_PI * f * .01 / 2);
+        }}};
+        play(idle, 600, {}, 4, .55, scene);
+        report((name + " idle").c_str(), idle);
+        std::vector<Lane> fast{{[](int f) {
+          const double span = 420, period = 4 * span / (400 * 5.11);
+          return 740 + span * triangle(f * .01 / period + .25);
+        }}};
+        play(fast, 600, {}, 4, .55, scene);
+        report((name + " triangle-400").c_str(), fast);
+        for (auto *lanes : {&idle, &fast}) {
+          auto &lane = (*lanes)[0];
+          check(lane.locked == lane.frames, "dim dot stays locked");
+          check(percentile(lane.errors, .95) < 1.5, "dim dot accuracy");
+          check(std::abs(mean(lane.along)) < .2, "dim dot center is unbiased");
+        }
+        std::vector<Lane> blinking{{
+            [](int f) { return 768 + 300 * std::sin(2 * CV_PI * f * .01 / 3); },
+            [](int f) { return f % 150 < 120; },
+        }};
+        play(blinking, 900, {}, 4, .55, scene);
+        report((name + " loss-reacquire").c_str(), blinking);
+        check(blinking[0].longestGap <= 3, "dim dot re-found within three frames");
+        check(percentile(blinking[0].errors, 1) < 2, "dim dot re-found on itself");
+        cv::RNG rng(11);
+        std::vector<double> stops;
+        for (int i = 0; i < 40; ++i)
+          stops.push_back(rng.uniform(300., 1200.));
+        std::vector<Lane> jumps{{[=](int f) {
+          return stops[f / 30] + 40 * std::sin(f * .2);
+        }}};
+        play(jumps, 1200, {}, 4, .55, scene);
+        report((name + " random-jumps").c_str(), jumps);
+        check(jumps[0].locked >= jumps[0].frames - 3 * 40,
+              "dim jumps cost at most three frames");
+        // A re-lock may miss one partly lit end LED under the noise: within
+        // half an LED pitch is still the segment itself.
+        check(percentile(jumps[0].errors, 1) < Strip{}.pitch / 2,
+              "dim jump re-found on itself");
+        std::vector<Lane> regions;
+        for (int i = 0; i < 2; ++i) {
+          const double lo = 300 + i * 300 + 15, hi = lo + 240;
+          regions.push_back({[=](int f) {
+            const double stop = stops[(f / 25 + 7 * i) % stops.size()];
+            return lo + (hi - lo) * (stop - 300) / 900;
+          }});
+        }
+        play(regions, 1000, {}, 4, .55, scene);
+        report((name + " regions-jumps-2").c_str(), regions);
+        for (auto &lane : regions) {
+          check(!lane.swaps, "dim segments never swap");
+          check(lane.longestGap <= 3, "dim segment re-found within three frames");
+        }
+      }
+}
+
+// Automatic acquisition of a dim tilted strip, as at a fresh lock.
+static void dimTilted() {
+  for (bool bayer : {false, true})
+    for (auto [level, peak] : {std::pair{5., 40.}, {20., 40.}, {12., 120.}})
+      for (double angle : {0., .47, 1.57, 2.25}) {
+        const Scene scene{level, 2, (peak - level) / 182, bayer};
+        const cv::Point2d axis(std::cos(angle), std::sin(angle));
+        cv::RNG rng(3);
+        std::vector<double> along;
+        for (int k = 0; k < 64; ++k) {
+          cv::Mat image(192, 192, CV_8U), raw;
+          rng.fill(image, cv::RNG::NORMAL, scene.level, scene.noise);
+          const cv::Point2d center(90.0625 + k / 8 * .125, 95 + k % 8 * .125);
+          draw(image, center, angle, 55, k * .7, scene.gain);
+          LedStripTracker tracker;
+          const auto found =
+              tracker.update(capture(image, scene, raw), {64, 64, 64, 64}, true);
+          check(bool(found), "dim tilted strip acquisition");
+          if (found)
+            along.push_back((found->center - center).dot(axis));
+        }
+        std::cout << "bias " << sceneName(scene, 182) << " angle=" << angle
+                  << " along=" << mean(along) << std::endl;
+        check(std::abs(mean(along)) < .2, "dim tilted strip center is unbiased");
+      }
+}
+
+// Frames with no lit segment: no candidate from a fresh tracker anywhere in
+// the frame, automatic or manual, and none for a tracker that lost its dot.
+static int candidates(const cv::Mat &image, const Scene &scene,
+                      LedStripTracker *locked) {
+  cv::Mat raw;
+  const auto source = capture(image, scene, raw);
+  int found = 0;
+  for (int y = 64; y < image.rows - 64; y += 96)
+    for (int x = 64; x < image.cols - 64; x += 96)
+      for (bool automatic : {true, false}) {
+        LedStripTracker t;
+        found += bool(t.update(source, {x - 32, y - 32, 64, 64}, automatic));
+      }
+  for (int i = 0; i < 6; ++i)
+    found += bool(locked->update(source, {}, false, 100 + i * .01));
+  return found;
+}
+
+static LedStripTracker lockedOn(const Scene &scene) {
+  cv::Mat image(1080, 1440, CV_8U), raw;
+  cv::RNG rng(9);
+  rng.fill(image, cv::RNG::NORMAL, scene.level, scene.noise);
+  const Strip strip;
+  std::vector<double> levels(strip.leds, 0.);
+  lightDot(levels, strip, 768);
+  render(image, strip, levels, scene.gain);
+  LedStripTracker tracker;
+  check(bool(tracker.update(capture(image, scene, raw), {744, 488, 48, 24},
+                            false, 99.99)),
+        "lock before the dot goes dark");
+  return tracker;
+}
+
+static void noFalseCandidates() {
+  int total = 0;
+  for (bool bayer : {false, true}) {
+    for (double level : {0., 5., 20., 60., 128.})
+      for (double noise : {0., .5, 1., 2., 4., 8.}) {
+        const Scene scene{level, noise, 40. / 215, bayer};
+        cv::Mat image(1080, 1440, CV_8U);
+        cv::RNG rng(13);
+        rng.fill(image, cv::RNG::NORMAL, level, noise);
+        auto tracker =
+            lockedOn({level, noise, std::max(60., 15 * noise) / 215, bayer});
+        const int n = candidates(image, scene, &tracker);
+        std::cout << "noise-only " << sceneName(scene)
+                  << " candidates=" << n << std::endl;
+        total += n;
+      }
+    cv::Mat x(1080, 1440, CV_32F), y(x.size(), CV_32F), image, noise(x.size(), CV_8U);
+    for (int r = 0; r < x.rows; ++r)
+      for (int c = 0; c < x.cols; ++c) {
+        x.at<float>(r, c) = c;
+        y.at<float>(r, c) = r;
+      }
+    cv::RNG rng(17);
+    rng.fill(noise, cv::RNG::NORMAL, 0, 1);
+    cv::Mat radius;
+    cv::magnitude(x - 720.f, y - 540.f, radius);
+    const std::vector<std::pair<const char *, cv::Mat>> gradients{
+        {"ramp-x", 5 + x * (150. / 1440)},
+        {"ramp-xy", 5 + x * (60. / 1440) + y * (90. / 1080)},
+        {"vignette", 140 - radius * (130. / 900)},
+        {"spotlight", 8 + 160 / (1 + radius.mul(radius) / 3000.f)},
+    };
+    for (const auto &[name, field] : gradients) {
+      field.convertTo(image, CV_8U);
+      cv::add(image, noise, image, cv::noArray(), CV_8U);
+      const Scene scene{0, 1, 0, bayer};
+      auto tracker = lockedOn({20, 1, 40. / 215, bayer});
+      const int n = candidates(image, scene, &tracker);
+      std::cout << "gradient " << (bayer ? "bayer " : "mono ") << name
+                << " candidates=" << n << std::endl;
+      total += n;
+    }
+  }
+  check(!total, "noise, dark or gradient frames yield no candidate");
+}
+
 int main(int argc, char **argv) {
   parity();
   detection();
@@ -437,6 +636,9 @@ int main(int argc, char **argv) {
   lossAndReacquire();
   randomJumps();
   ownRegions();
+  dimTilted();
+  dimStrips();
+  noFalseCandidates();
   cv::Mat background(1080, 1440, CV_8U);
   cv::RNG rng(72);
   rng.fill(background, cv::RNG::NORMAL, 32, 5);

@@ -57,6 +57,11 @@ struct StripFrame {
 class LedStripTracker {
   static constexpr double kFloorPx = 20, kLead = 2.5, kVelocityGain = .5,
                           kPaceDecay = .9, kLengthRate = .1;
+  // A candidate must stand out from the window's background by both an
+  // absolute contrast and a multiple of the sensor noise, so the exposure
+  // sets neither and a dark or noise-only window yields nothing.
+  static constexpr double kContrast = 10, kStrictContrast = 16, kSnr = 6,
+                          kStrictSnr = 8, kMaskSnr = 4, kRampSnr = 2;
   static constexpr int kTravelSearchAfter = 2, kRowSearchAfter = 3;
   static constexpr double kNone = std::numeric_limits<double>::infinity();
 
@@ -85,7 +90,9 @@ class LedStripTracker {
 
   std::optional<Bar> last;
   double referenceLength = 0, lastTime = 0, ticks = 0;
-  cv::Point2d velocity, travelMin, travelMax;
+  // The strip's direction averaged over fits: one noisy fit of a short dim
+  // segment must not tilt the row a re-lock searches along.
+  cv::Point2d velocity, travelMin, travelMax, heading;
   double pace = 0;
   bool moving = false;
   Fence fence;
@@ -100,29 +107,50 @@ class LedStripTracker {
   }
   static double squared(cv::Point2d d) { return d.dot(d); }
 
+  // Robust sensor noise sigma from differences of pixels two apart, beyond
+  // the demosaic's correlation: smooth gradients and sparse edges leave their
+  // median to the noise alone.
+  static double noise(const cv::Mat &image) {
+    int histogram[256] = {}, count = 0;
+    for (int y = 0; y < image.rows; y += 2) {
+      const auto *row = image.ptr<uchar>(y);
+      for (int x = 2; x < image.cols; ++x)
+        ++histogram[std::abs(row[x] - row[x - 2])];
+      count += std::max(0, image.cols - 2);
+    }
+    double below = 0, half = count * .5;
+    for (int d = 0; d < 256; ++d) {
+      if (below + histogram[d] >= half && histogram[d]) {
+        // Interpolate within the bin; |d| = 0 covers only [0, .5).
+        const double lo = d ? d - .5 : 0, width = d ? 1 : .5;
+        const double median = lo + width * (half - below) / histogram[d];
+        return 1.4826 * median / std::sqrt(2.);
+      }
+      below += histogram[d];
+    }
+    return 0;
+  }
+
   std::optional<Bar> fit(const cv::Mat &image, const cv::Mat &source, int label,
-                         cv::Rect bounds, double background, bool strict) {
+                         cv::Rect bounds, double background, double sigma,
+                         double floor, bool strict) {
     pixels.clear();
     cv::Point2d sum;
-    int peak = 0, brightest = 0;
+    int peak = 0;
     for (int y = bounds.y; y < bounds.br().y; ++y) {
       const auto *row = image.ptr<uchar>(y);
       const auto *ids = labels.ptr<int>(y);
       const auto *on = mask.ptr<uchar>(y);
-      const auto *raw = source.ptr<uchar>(y);
       for (int x = bounds.x; x < bounds.br().x; ++x) {
         if (!on[x] || ids[x] != label)
           continue;
         cv::Point2d p(x + .5, y + .5);
         pixels.push_back(p);
         peak = std::max(peak, int(row[x]));
-        brightest = std::max(brightest, int(raw[x]));
         sum += p;
       }
     }
-    if (pixels.size() < 10 ||
-        (strict &&
-         (brightest < 150 || (image.data != source.data && peak < 165))))
+    if (pixels.size() < 10 || (strict && peak - background < floor))
       return {};
     const auto mean = sum * (1. / pixels.size());
     double xx = 0, xy = 0, yy = 0;
@@ -137,12 +165,13 @@ class LedStripTracker {
     const cv::Point2d normal = normalOf(axis);
     if (last && std::abs(last->axis.dot(axis)) < .87)
       return {};
-    double lo = 0, hi = 0, variance = 0;
+    double lo = 0, hi = 0, variance = 0, side = 0;
     for (auto p : pixels) {
       const double u = (p - mean).dot(axis), v = (p - mean).dot(normal);
       lo = std::min(lo, u);
       hi = std::max(hi, u);
       variance += v * v;
+      side = std::max(side, std::abs(v));
     }
     double length = hi - lo + 1;
     const double width = std::sqrt(1 + 12 * variance / pixels.size());
@@ -192,22 +221,25 @@ class LedStripTracker {
     const double along =
         anchored ? (lo + hi) * .5
                  : profileCenter(image, label, bounds, mean, axis, lo, hi,
-                                 background, peak);
+                                 side + 1.5, background, sigma, peak);
     return Bar{mean + axis * along + normal * across, axis, length,
                bounds.size(), anchored};
   }
 
-  // Each step along the axis weighs by its brightest pixel on a ramp that
-  // saturates at a third of the peak: lit code reads uniformly while dimmed
-  // end LEDs shift the center continuously instead of by whole LEDs.
+  // Each step along the axis weighs by its brightest pixel within the bar's
+  // band on a ramp that saturates at a third of the peak: lit code reads
+  // uniformly while dimmed end LEDs shift the center continuously instead of
+  // by whole LEDs.
   double profileCenter(const cv::Mat &image, int label, cv::Rect bounds,
                        cv::Point2d mean, cv::Point2d axis, double lo, double hi,
-                       double background, int peak) {
+                       double side, double background, double sigma,
+                       int peak) {
     // Steps are centred on both end pixels, so the two ends sample their
     // falloff at the same phase; an axis-aligned bar gets one column each.
-    const int pad = 3, inner = std::max(1L, std::lround(hi - lo));
+    const int pad = 6, inner = std::max(1L, std::lround(hi - lo));
     const double pitch = (hi - lo) / inner, start = lo - pad * pitch;
     profile.assign(inner + 2 * pad + 1, 0.);
+    const cv::Point2d normal = normalOf(axis);
     const cv::Rect area =
         cv::Rect(bounds.x - pad, bounds.y - pad, bounds.width + 2 * pad,
                  bounds.height + 2 * pad) &
@@ -218,15 +250,20 @@ class LedStripTracker {
       for (int x = area.x; x < area.br().x; ++x) {
         if (ids[x] && ids[x] != label)
           continue;
-        const long step = std::lround(
-            ((cv::Point2d(x + .5, y + .5) - mean).dot(axis) - start) / pitch);
+        const auto d = cv::Point2d(x + .5, y + .5) - mean;
+        if (std::abs(d.dot(normal)) > side)
+          continue;
+        const long step = std::lround((d.dot(axis) - start) / pitch);
         if (step < 0 || step >= long(profile.size()))
           continue;
         profile[step] = std::max(profile[step], double(row[x]));
       }
     }
-    const double low = background + .08 * (peak - background),
-                 high = background + .33 * (peak - background);
+    // Lift the ramp above the noise maxima of unlit steps.
+    const double rise = peak - background,
+                 lift = std::max(0., kRampSnr * sigma - .08 * rise),
+                 low = background + lift + .08 * rise,
+                 high = background + lift + .33 * rise;
     double sum = 0, weight = 0;
     for (size_t i = 0; i < profile.size(); ++i) {
       const double w = std::clamp((profile[i] - low) / (high - low), 0., 1.);
@@ -245,7 +282,7 @@ public:
   void reset() {
     last.reset();
     referenceLength = lastTime = ticks = 0;
-    velocity = travelMin = travelMax = {};
+    velocity = travelMin = travelMax = heading = {};
     pace = 0;
     moving = false;
     fence = {};
@@ -280,7 +317,7 @@ public:
                                              : rowArea(frame.raw.size());
       const double reach =
           std::hypot(search.width, search.height) + kFloorPx;
-      const auto normal = normalOf(last->axis);
+      const auto normal = normalOf(heading);
       best = find(frame, {}, search, false, truncated, [&](const Bar &bar) {
         if (!fence.contains(bar.center) ||
             std::abs((bar.center - last->center).dot(normal)) > kFloorPx)
@@ -382,7 +419,7 @@ private:
   }
 
   cv::Rect rowArea(cv::Size size) const {
-    const auto c = last->center, a = last->axis;
+    const auto c = last->center, a = heading;
     double t0 = -kNone, t1 = kNone;
     auto limit = [&](double p, double d, double lo, double hi) {
       if (std::abs(d) < 1e-9)
@@ -434,6 +471,7 @@ private:
   void accept(const Bar &bar, double time) {
     if (!last) {
       referenceLength = bar.length;
+      heading = bar.axis;
       velocity = {};
       travelMin = travelMax = bar.center;
     } else {
@@ -449,6 +487,9 @@ private:
       pace = std::max(cv::norm(velocity), pace * kPaceDecay);
       if (!bar.anchored)
         referenceLength += (bar.length - referenceLength) * kLengthRate;
+      const auto axis = bar.axis.dot(heading) < 0 ? -bar.axis : bar.axis;
+      heading += (axis - heading) * kLengthRate;
+      heading *= 1 / cv::norm(heading);
       travelMin = {std::min(travelMin.x, bar.center.x),
                    std::min(travelMin.y, bar.center.y)};
       travelMax = {std::max(travelMax.x, bar.center.x),
@@ -471,8 +512,6 @@ private:
     double bg = cv::mean(image)[0];
     double peak;
     cv::minMaxLoc(image, nullptr, &peak);
-    if (peak < (strict ? 150 : 40))
-      return {};
     if (bg > 90) {
       // Measure local contrast relative to the remaining sensor headroom.
       cv::morphologyEx(image, contrast, cv::MORPH_OPEN,
@@ -487,9 +526,14 @@ private:
       bg = cv::mean(image)[0];
       cv::minMaxLoc(image, nullptr, &peak);
     }
-    if (peak - bg < (strict ? 48 : 22))
+    const double sigma = noise(image),
+                 floor = std::max(strict ? kStrictContrast : kContrast,
+                                  (strict ? kStrictSnr : kSnr) * sigma);
+    if (peak - bg < floor)
       return {};
-    cv::threshold(image, mask, bg + .38 * (peak - bg), 255, cv::THRESH_BINARY);
+    cv::threshold(image, mask,
+                  bg + std::max(.38 * (peak - bg), kMaskSnr * sigma), 255,
+                  cv::THRESH_BINARY);
     // Join small LED gaps for grouping only. Fit the undilated bright pixels.
     cv::dilate(mask, joined, cv::Mat(), cv::Point(-1, -1), 2);
     const int count = cv::connectedComponentsWithStats(joined, labels, stats,
@@ -508,7 +552,7 @@ private:
           truncated = true;
         continue;
       }
-      auto bar = fit(image, source, id, bounds, bg, strict);
+      auto bar = fit(image, source, id, bounds, bg, sigma, floor, strict);
       if (!bar)
         continue;
       bar->center += cv::Point2d(search.tl());
