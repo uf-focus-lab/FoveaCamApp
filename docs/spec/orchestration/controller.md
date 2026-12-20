@@ -362,6 +362,10 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   replacement finds already fired are reported as one `triggers` fault of
   value Late, `count` the chunks refused, when the next replacement comes or
   250 ms after the first.
+- Triggers that opened leave the planner's view of the controller's queue,
+  but not those a chunk still in flight replaces: that view waits for the
+  chunk's reply, so a late reply never has a later chunk overlap or reorder
+  triggers the controller holds.
 - A plan that took longer than its lead is not sent: the tour is planned
   again from the lanes as they were with the lead doubled (`lateRetries`),
   as for a head the controller refuses as late. A tour's replan waits until

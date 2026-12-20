@@ -539,6 +539,8 @@ struct Stream::Planner {
   std::deque<Trigger> triggerQueue; // on the controller, IDs from queueBase
   uint32_t queueBase = 0;
   bool triggerInFlight = false;
+  // First ID the chunk in flight replaces on the controller.
+  uint32_t inFlightFirst = 0;
   std::map<uint32_t, Trigger> fired;
   uint64_t nextKey = 1;
   std::map<uint64_t, Repeat> repeats;
@@ -2840,8 +2842,11 @@ struct Stream::Planner {
     }
   }
 
+  // What opened is retired from the queue, but not where the chunk in
+  // flight may have replaced it: that waits for its reply.
   void retireTriggers(double n) {
-    while (!triggerQueue.empty() && double(triggerQueue.front().openUs) + 500 < n) {
+    while (!triggerQueue.empty() && double(triggerQueue.front().openUs) + 500 < n &&
+           !(triggerInFlight && queueBase >= inFlightFirst)) {
       fired[queueBase] = std::move(triggerQueue.front());
       triggerQueue.pop_front();
       queueBase++;
@@ -2849,8 +2854,9 @@ struct Stream::Planner {
     for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
       if (double(it->openUs) + 500 < n) {
         const uint64_t key = it->key;
-        const bool queued = std::any_of(fired.begin(), fired.end(),
-                                        [&](const auto &f) { return f.second.key == key; });
+        const bool queued = sent(*it) || std::any_of(fired.begin(), fired.end(), [&](const auto &f) {
+                              return f.second.key == key;
+                            });
         if (!queued)
           failLocally(*it, Status::Late);
         it = triggerPlan.erase(it);
@@ -2916,6 +2922,7 @@ struct Stream::Planner {
     head.count = uint8_t(items.size());
     head.first_id = firstId;
     triggerInFlight = true;
+    inFlightFirst = firstId;
     const int64_t sent = hostNow();
     auto inbox = s.inbox_;
     auto payload = std::make_shared<std::vector<Packet::Trigger>>(std::move(items));
