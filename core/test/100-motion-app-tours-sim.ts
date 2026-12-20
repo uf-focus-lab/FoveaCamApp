@@ -1,3 +1,4 @@
+// timeout-s: 600
 // The Multi Tracking app's own tours on the simulated rig of run 26
 // (support/rig-tracked-tour.ts), sent as app/modules/multi-fovea sends them:
 // rig run 32 (2026-12-20) underran the untouched default tour after a minute,

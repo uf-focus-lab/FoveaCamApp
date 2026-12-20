@@ -20,7 +20,8 @@
 //   node test/run.mjs all        same as no argument.
 //
 // A test that needs the physical rig declares it in its header with a
-// `// rig: <what it needs>` line; the default sweep skips those.
+// `// rig: <what it needs>` line; the default sweep skips those. A test that
+// runs longer than the default timeout declares `// timeout-s: <seconds>`.
 //
 // It NEVER builds core — build first with `cd core && make build`.
 
@@ -44,11 +45,23 @@ const rigNeed = (f) =>
     .map((line) => /^\/\/ rig: (.+)$/.exec(line)?.[1])
     .find(Boolean);
 
+const headerOf = (f) => {
+  const lines = readFileSync(join(DIR, f), "utf8").split("\n");
+  const end = lines.findIndex((line) => !line.startsWith("//"));
+  return end < 0 ? lines : lines.slice(0, end);
+};
+const timeoutOf = (f) => {
+  const seconds = headerOf(f)
+    .map((line) => /^\/\/ timeout-s: (\d+)$/.exec(line)?.[1])
+    .find(Boolean);
+  return seconds ? Number(seconds) * 1000 : PER_TEST_TIMEOUT_MS;
+};
+
 function run(file) {
   process.stdout.write(`\n\x1b[1m▶ ${file}\x1b[0m\n`);
   const r = spawnSync(process.execPath, [join(DIR, file)], {
     stdio: "inherit",
-    timeout: PER_TEST_TIMEOUT_MS,
+    timeout: timeoutOf(file),
   });
   const ok = r.status === 0 && !r.error;
   const why = r.error ? r.error.code || r.error.message : `exit ${r.status}`;
