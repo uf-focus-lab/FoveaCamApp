@@ -111,13 +111,14 @@ try {
   // Narrowed, the follow there no longer draws: its fault holds the lanes.
   m.setCalibration({ eyeModels: ["identity", "identity"], mirror: { records }, limits: { rangeD: RANGE_D }, id: "edge" });
   await sleep(300);
-  const before = planFaults();
   home();
+  const homed = steadyNowNs();
+  const returnFaults = () => faults.filter((f) => f.source === "planner" && f.kind === "plan" && f.atNs > homed).length;
   await waitUntil(() => { const p = m.poseAt(steadyNowNs()); return !!p && [p.left, p.right].every((q) => q && Math.abs(q.d.y - EM.e39[q === p.left ? "L" : "R"].y * D) < 2 * D); }, 3000, "back from outside the range");
   m.visits(visits("ring", ["e39", "e57"]), { repeat: true });
   await sleep(600);
   assert.ok(streaming(), "lanes stream after the return");
-  assert.equal(planFaults(), before, "no plan faults on the return");
+  assert.equal(returnFaults(), 0, "no plan faults on the return");
   home();
   await sleep(300);
 
@@ -126,9 +127,7 @@ try {
   assert.ok(worst <= RANGE_D, `mirror within the range (${(worst / D).toFixed(1)} V)`);
   assert.ok(worstCmd <= RANGE_D, `commands within the range (${(worstCmd / D).toFixed(1)} V)`);
   assert.ok(stormUnderruns <= 2, `storm underruns ${stormUnderruns}`);
-  // A list accepted at its call may still meet the edge from where the
-  // lanes stand when it starts: the lane holds, inside the range.
-  assert.ok(rangeFaults <= 1, `Range plan faults at the edge: ${rangeFaults}`);
+  assert.equal(rangeFaults, 0, "Range plan faults at the edge");
   assert.ok(streaming(), "lanes stream at the end");
   m.close();
 } finally {
