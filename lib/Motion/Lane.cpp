@@ -132,12 +132,10 @@ namespace {
 // How far before landing a raster's approach has run along its first row,
 // over the row's rate times `taper_us`, `u` tapers before landing: the row's
 // own line for the last four tapers, then its rate easing to rest over one more
-// with four vanishing derivatives at both ends, at rest before. Bounded, so a
-// long transfer never chases the row's line out of the range.
-template <class T> T eased(const T &s) {
-  const T s4 = s * s * s * s;
-  return s - s4 * s * 7.0 + s4 * s * s * 14.0 - s4 * s * s * s * 10.0 + s4 * s4 * 2.5;
-}
+// as smoothly as a blend of `order`, at rest before. The command inverts the
+// plant, so a rougher easing would step it where the easing begins. Bounded,
+// so a long transfer never chases the row's line out of the range.
+template <class T> T eased(int order, const T &s) { return s - blendIntegral(order, s); }
 
 // The share of the slew and acceleration caps a shape on a track may use.
 constexpr double TRACK_HEADROOM = 0.85;
@@ -145,16 +143,21 @@ constexpr double LINEAR_TAPERS = 4;
 constexpr double MIN_TAPER_US = 10'000;
 
 // `linear` tapers of the row's line, then the easing.
-template <class T> T alongApproach(const T &u, double u0, double linear) {
+template <class T> T alongApproach(int order, const T &u, double u0, double linear) {
   if (u0 <= linear)
     return u;
   if (u0 < linear + 1)
-    return eased(u - linear) + linear;
+    return eased(order, u - linear) + linear;
   return u * 0.0 + (linear + 0.5);
 }
 
-// Peak of the second derivative of `eased`, at s = 1/2.
-constexpr double ALONG_CURVATURE = 2.1875;
+// Peak of the second derivative of `eased`, at s = 1/2: (2n+1)! / (n!² 4ⁿ).
+double alongCurvature(int order) {
+  double peak = 1;
+  for (int j = 1; j <= order; j++)
+    peak *= (2.0 * j + 1) / (2.0 * j);
+  return peak;
+}
 
 } // namespace
 
@@ -169,7 +172,7 @@ Lane::Taper Lane::taper(const Reference &r, double land) const {
   // Its easing uses at most a quarter of the acceleration cap.
   const double shortest =
       std::max(double(raster.flyback_us ? raster.flyback_us : raster.blank_us),
-               4 * ALONG_CURVATURE * peak(rate) / config_.limits.accel());
+               4 * alongCurvature(smooth_) * peak(rate) / config_.limits.accel());
   // The run-up keeps the row's line for as many tapers as the range has
   // room for.
   const double edge = config_.limits.range_d - stopRoom();
@@ -190,7 +193,7 @@ Vec2 Lane::approach(const Reference &r, double t, double land) const {
   const Vec2 from = r.shape.offset(local);
   const Taper k = taper(r, land);
   const double u = (land - t) / k.us;
-  const Vec2 row = from - (r.shape.offset(local + 1) - from) * (k.us * alongApproach(u, u, k.linear));
+  const Vec2 row = from - (r.shape.offset(local + 1) - from) * (k.us * alongApproach(smooth_, u, u, k.linear));
   return point(r.target, row, t);
 }
 
@@ -288,7 +291,7 @@ Series2 Lane::approachSeries(const Reference &r, double t, double land) const {
   const Vec2 rate = at.derivative(1);
   const Taper k = taper(r, land);
   const double F = k.us, u0 = (land - t) / F;
-  const Series along = alongApproach(Series::line(u0, -1 / F), u0, k.linear);
+  const Series along = alongApproach(smooth_, Series::line(u0, -1 / F), u0, k.linear);
   const Series2 row{Series::constant(at.value().x) - along * (rate.x * F),
                     Series::constant(at.value().y) - along * (rate.y * F)};
   return pointSeries(r.target, row, t);
