@@ -215,7 +215,6 @@ function toggleLink() {
 .eye-switch :deep(.ui-toggle-track) { width: 24px; height: 13px; padding: 1px; }
 .eye-switch :deep(.ui-toggle-track span) { width: 8px; height: 8px; }
 .settings { display: grid; gap: 4px; margin-top: 6px; }
-.settings :deep(.metric) { grid-template-columns: minmax(0, 1fr) minmax(0, 74px); }
 .settings > button { justify-self: start; font-size: 11px; }
 [data-eye="R"] .settings > button { justify-self: end; }
 .link { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 6px; }
