@@ -181,8 +181,10 @@ export class RollingSession {
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
   private readonly skipStreaks = new Map<string, number>();
-  /** A refused or stopped tour: replans wait for a request or a profile change. */
+  /** A refused list: replans wait for a request or a profile change. */
   private held?: { profile: MotionHealth["profile"] | undefined };
+  /** The planner gave up on the tour; only Stop, then Start flies it again. */
+  private stopped = false;
 
   constructor(private readonly deps: LiveRig) {
     this.publish({ available: true });
@@ -495,7 +497,7 @@ export class RollingSession {
    *  previous tour running. */
   private sendTour() {
     const plan = this.plan;
-    if (!plan) return;
+    if (!plan || this.stopped) return;
     clearTimeout(this.replanTimer);
     this.replanTimer = undefined;
     this.held = undefined;
@@ -556,13 +558,15 @@ export class RollingSession {
 
   private refused(changed: Set<string>, name: string, sent: ReadonlyMap<string, Target>) {
     const profile = this.hold();
+    const flying = new Set(this.accepted?.visits.map(v => this.bindings.get(v.id!)?.id));
     const faults = { ...this.state.faults };
     for (const id of changed) {
       const next = sent.get(id);
-      faults[id] = next ? {
-        fault: name, keys: refusedKeys(next, this.accepted?.targets.get(id), name),
-        ...(profile === "baseline" && needsLifted(next, name) && { needsLifted: true }),
-      } : { fault: name, keys: [] };
+      faults[id] = {
+        fault: name, keys: next ? refusedKeys(next, this.accepted?.targets.get(id), name) : [],
+        ...(flying.has(id) && { flyingPrevious: true }),
+        ...(next && profile === "baseline" && needsLifted(next, name) && { needsLifted: true }),
+      };
     }
     this.publish({ faults, fault: changed.size ? this.state.fault : name });
   }
@@ -692,7 +696,9 @@ export class RollingSession {
       return;
     }
     if (fault.source === "planner" && fault.kind === "lead") {
-      this.hold();
+      clearTimeout(this.replanTimer);
+      this.replanTimer = undefined;
+      this.stopped = true;
       this.publish({ fault: TOUR_STOPPED });
       return;
     }
@@ -791,6 +797,7 @@ export class RollingSession {
       this.skipStreaks.clear();
       this.accepted = this.pending = undefined;
       this.held = undefined;
+      this.stopped = false;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
         motion: undefined, error });

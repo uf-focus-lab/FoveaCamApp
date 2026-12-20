@@ -8,8 +8,9 @@ export type RefusalKey =
   | "aim" | "aimOffset" | "exposureUs"
   | "scan_hz" | "scan_amp" | "scan_ratio" | "scan_axis_deg" | "scan_phase" | "scan_window";
 
-/** `needsLifted`: refused on the baseline profile; the lifted one draws it. */
-export type TargetRefusal = { fault: string; keys: RefusalKey[]; needsLifted?: true };
+/** `flyingPrevious`: the target's last applied version keeps flying;
+ *  `needsLifted`: refused on the baseline profile, the lifted one draws it. */
+export type TargetRefusal = { fault: string; keys: RefusalKey[]; flyingPrevious?: true; needsLifted?: true };
 
 /** A target whose visits keep missing their code-boundary deadline. */
 export const STARVED: TargetRefusal = { fault: "Starved", keys: ["scan_phase", "scan_hz"] };

@@ -9,6 +9,7 @@ import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { targetFaultTitle, tourFaultTitle } from "./fault-title";
 import { TOUR_STOPPED } from "./planner/refusal";
+import { STATUS_ICON } from "@src/ui/status";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -60,8 +61,10 @@ const tour = computed(() => {
   if (!telemetry.ready || !available || phase === "fault")
     return { icon: "error", tone: "danger", title: reason || "Tour unavailable", run: undefined };
   if (phase === "stopping") return { icon: "stop", tone: "", title: "Stopping", pending: true, run: undefined };
+  if (fault === TOUR_STOPPED && (phase === "running" || phase === "starting"))
+    return { icon: STATUS_ICON.fault!, tone: "danger", title: tourFaultTitle(fault), run: stop };
   if (phase === "running" || phase === "starting")
-    return { icon: "stop", tone: fault === TOUR_STOPPED ? "danger" : fault ? "warn" : "ok",
+    return { icon: fault ? STATUS_ICON.warning! : "stop", tone: fault ? "warn" : "ok",
       title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault && tourFaultTitle(fault)]
         .filter(Boolean).join(" · "), run: stop };
   return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
@@ -367,11 +370,13 @@ async function reseed() {
           <div v-for="(row, i) in rows" :key="row.id" class="tile"
             @mouseenter="hover = { id: row.id, tile: $event.currentTarget as HTMLElement }" @mouseleave="hover = undefined"
             :class="{ selected: row.id === selectedId, off: !row.enabled }" :style="{ '--tint': row.color }">
-            <button type="button" class="choose" :aria-pressed="row.id === selectedId" :aria-label="'Target ' + row.number"
+            <button type="button" class="choose" :aria-pressed="row.id === selectedId"
+              :aria-label="['Target ' + row.number, status.faults[row.id] && targetFaultTitle(status.faults[row.id])].filter(Boolean).join(' · ')"
+              :title="status.faults[row.id] ? targetFaultTitle(status.faults[row.id]) : undefined"
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :payload="center" :box="marks[i].box" />
-              <b class="target-id">#{{ row.number }}<StateGlyph v-if="status.faults[row.id]" state="warning" :size="11"
-                :title="targetFaultTitle(status.faults[row.id])" /></b>
+              <b class="target-id">#{{ row.number }}<StateGlyph :class="{ hidden: !status.faults[row.id] }" state="warning"
+                :size="11" :title="status.faults[row.id] ? targetFaultTitle(status.faults[row.id]) : undefined" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_TITLE[targets[i].program.kind]" />

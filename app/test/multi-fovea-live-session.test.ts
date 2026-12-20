@@ -164,6 +164,8 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(lease.halts).toBe(0);
     expect(lease.lists).toHaveLength(1);
     expect(Object.keys(last().faults)).toEqual(["C"]);
+    expect(last().faults.C.flyingPrevious).toBe(true);
+    expect(targetFaultTitle(last().faults.C)).toBe("Refused · Unreachable · flying the last applied");
     expect(last().phase).toBe("running");
 
     lease.refuse = null;
@@ -281,7 +283,9 @@ describe("multi-fovea tour on the motion lease", () => {
       for (let k = 0; k < 40; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
       expect(lease.attempts).toBe(1);
       expect(last().faults.M).toMatchObject({ fault: "Shape", needsLifted: true });
-      expect(targetFaultTitle(last().faults.M)).toBe("Refused · no drawable shape · tracked scans need the lifted profile");
+      expect(last().faults.M.flyingPrevious).toBeUndefined();
+      expect(targetFaultTitle(last().faults.M))
+        .toBe("Refused · no drawable shape · not in the tour · tracked scans need the lifted profile");
       expect(last().phase).toBe("running");
 
       vi.advanceTimersByTime(3_000);
@@ -305,21 +309,36 @@ describe("multi-fovea tour on the motion lease", () => {
     }
   });
 
-  it("names a tour the planner stopped for its lead, holds replans, and restarts clean", async () => {
+  it("names a tour the planner stopped for its lead and flies it again only on Stop, then Start", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     try {
       const lease = fakeLease();
       const { deps, last } = rig(lease);
+      const probe = { profile: "baseline" as "baseline" | "lifted" };
+      deps.probe = () => ({ ...probe, lanes: [], underruns: 0, lateRetries: 0, replans: 0, restarts: 0,
+        planning: { maxUs: 0, leadUs: 0 } }) as never;
+      let aim = () => {};
+      deps.acquireMotion = async recalibrated => {
+        aim = recalibrated;
+        return { lease: lease as never, dispose: () => {} };
+      };
       const session = new RollingSession(deps);
       await session.start(rigTargets());
       lease.emit(record(lease.lists[0][0].id!, ["L", "R"]));
       lease.fault({ source: "planner", kind: "lead", detail: "planning outlasts the lead and reserve" } as LeaseFault);
       expect(last().fault).toBe("lead");
-      expect(tourFaultTitle(last().fault!)).toBe("Tour stopped · planning outlasts its lead · stop, then start");
+      expect(tourFaultTitle(last().fault!)).toBe("Tour stopped · planning can't keep up · Stop, then Start");
 
       expect(session.observeFixedStripAxis({ id: "C", revision: last().revisions.C, angleDeg: 45 }).ok).toBe(true);
-      vi.advanceTimersByTime(1_000);
+      expect(session.steer({ id: "A", revision: last().revisions.A, angle: { x: 0.01, y: 0 } }).ok).toBe(true);
+      const edited = rigTargets().map(t => t.id === "C" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.02, y: 0 } } } : t);
+      expect(session.update(edited).ok).toBe(true);
+      aim();
+      probe.profile = "lifted";
+      vi.advanceTimersByTime(3_000);
       expect(lease.attempts).toBe(1);
+      expect(lease.halts).toBe(0);
+      expect(last().fault).toBe("lead");
 
       await session.stop();
       expect(await session.start(rigTargets())).toEqual({ ok: true });

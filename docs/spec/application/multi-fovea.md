@@ -99,17 +99,21 @@ Use the title-bar recorder for any part of the run. Placement, ordering,
 program changes and inspector values all update the same live target list.
 While the app is submitting an edit, later changes coalesce into the next
 update. A list the planner refuses names the fault on each changed target:
-a warning icon on its row whose tooltip carries the fault, and the tour
-button's tooltip. The planner keeps the running tour, so the previous
-configuration keeps running. The first exposure of a new list clears the
-faults. A tracked ring or strip refused on the baseline profile (Shape,
-Slew or Accel) says in its tooltip that it needs the lifted profile. After
-a refusal the session does not re-plan on its own (track joins, strip axes,
-vergence distances): the next edit, steering, reseed or recalibration sends
-the list again, and so does a change of motion profile. A tour the planner
-stops because it cannot plan within its lead turns the tour button red with
-**Tour stopped** in its tooltip and holds re-plans the same way; Stop, then
-Start, runs it again. Use the recorded target ID and revision for attribution.
+a warning icon on its row (its slot is always reserved) whose tooltip, also
+on the row button and its accessible name, carries the fault and whether
+the target keeps flying its last applied version or is not in the tour. The
+tour button stays green: the planner keeps the running tour, so the
+previous configuration keeps running. The first exposure of a new list
+clears the faults. A tracked ring or strip refused on the baseline profile
+(Shape, Slew or Accel) says in its tooltip that it needs the lifted
+profile. After a refusal the session does not re-plan on its own (track
+joins, strip axes, vergence distances): the next edit, steering, reseed or
+recalibration sends the list again, and so does a change of motion profile.
+A tour the planner stops because it cannot plan within its lead turns the
+tour button into a red error icon, **Tour stopped** in its tooltip; nothing
+flies it again (not an edit, steering, reseed, recalibration or profile
+change) until Stop, then Start. Global faults that leave the tour running
+show an amber warning icon on the same button. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}
