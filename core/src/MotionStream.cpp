@@ -1544,6 +1544,19 @@ struct Stream::Planner {
     return lanes[0].headInFlight || lanes[1].headInFlight;
   }
 
+  // A tour replans on what its heads would leave: never while a head it
+  // would follow is still unsent, or a refusal of that head would restore
+  // a lane that already holds it.
+  bool tourHeadQueued() const {
+    if (!touring)
+      return false;
+    for (const LaneCtl &l : lanes)
+      for (const Outgoing &out : l.outbox)
+        if (out.head)
+          return true;
+    return false;
+  }
+
   void service() {
     const int64_t host = hostNow();
     if (!started)
@@ -1569,8 +1582,8 @@ struct Stream::Planner {
     const bool resyncing = (lanes[0].resync && active(0)) || (lanes[1].resync && active(1));
     if (resyncing)
       restart(host);
-    else if ((lanes[0].replan || lanes[1].replan) && !anyInFlight() && lanes[0].lost.empty() &&
-             lanes[1].lost.empty())
+    else if ((lanes[0].replan || lanes[1].replan) && !anyInFlight() && !tourHeadQueued() &&
+             lanes[0].lost.empty() && lanes[1].lost.empty())
       replan();
     else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
       topUp();
@@ -2117,6 +2130,19 @@ struct Stream::Planner {
     visitsRequested = false;
   }
 
+  // Whether a plan took so long that its heads would reach the controller
+  // after they start: the tour is planned again from the lanes as they were,
+  // with a longer lead, without the controller refusing it.
+  bool missedHead(const bool (&affected)[2], const uint64_t (&at)[2]) const {
+    if (leadUs >= MAX_LEAD_US)
+      return false;
+    const double arrives = now() + leadUs;
+    for (int e = 0; e < 2; e++)
+      if (affected[e] && lanes[e].snapshot && double(at[e]) < arrives)
+        return true;
+    return false;
+  }
+
   void replan() {
     const int64_t prepareStart = hostNow();
     for (int e = 0; e < 2; e++) {
@@ -2208,6 +2234,20 @@ struct Stream::Planner {
     // A tour's head holds past the first plans of its visits, which take
     // longer than a head horizon: what follows it is quick to plan.
     extend(n, std::max(at[0], at[1]) + (touring && !binding ? TOUR_HEAD_US : HEAD_HORIZON_US));
+    if (touring && missedHead(affected, at)) {
+      for (int e = 0; e < 2; e++)
+        if (affected[e] && lanes[e].snapshot)
+          lanes[e].lane = std::move(lanes[e].snapshot);
+      rebuildTour();
+      (binding ? bindCostUs : tourCostUs) =
+          std::max(elapsedUs(stamped) * 1.5, binding ? bindCostUs : tourCostUs);
+      leadUs = std::min(leadUs * 2, MAX_LEAD_US);
+      count(&Metrics::lateRetries);
+      for (auto &l : lanes)
+        l.replan = l.reapply = true;
+      retrackOnly = false;
+      return;
+    }
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       l.replan = l.reapply = resumed || again[e];
