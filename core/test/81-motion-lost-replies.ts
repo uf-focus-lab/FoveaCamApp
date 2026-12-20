@@ -112,6 +112,7 @@ try {
   {
     const from = exposures.length, fault = faults.length;
     const { lostReplies: lost, staleReplies: stale } = device.stats;
+    const fired = (await fake.query()).log.lateFires.length;
     await fake.holdReply(Prop.TRIGGERS, 120_000);
     await sleep(600);
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
@@ -120,11 +121,15 @@ try {
     assert(device.stats.lostReplies > lost, "the held reply expired as lost");
     assert(device.stats.staleReplies > stale, "the late reply was discarded");
     assert(records.length > 40, `${records.length} records`);
-    assert(records.every((r) => r.status === "Ok"), json(records.filter((r) => r.status !== "Ok").map((r) => [r.status, r.reason, Number(r.plannedOpenUs)])));
+    // The fake controller's own loop may fire a trigger a little late: it
+    // closes on time and is Short. Nothing the planner sent is late.
+    const jittered = new Set(q.log.lateFires.slice(fired).filter((f) => f.firedAt - f.open <= 2000).map((f) => f.id));
+    const off = records.filter((r) => r.status !== "Ok" && !(r.status === "Short" && jittered.has(r.id)));
+    assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, r.reason, Number(r.plannedOpenUs)])));
     const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
     assert.equal(opens.slice(1).filter((o, i) => o - opens[i]! !== 1).length, 0, "no slot missed");
     assert.equal(faults.slice(fault).filter((f) => f.source === "planner").length, 0, json(faults.slice(fault)));
-    report.push(`late triggers reply: ${records.length} exposures, all Ok`);
+    report.push(`late triggers reply: ${records.length} exposures, ${records.filter((r) => r.status === "Short").length} Short from the controller's loop, rest Ok`);
   }
 
   // ---- a controller stalled past the motion deadline: what it fires past
