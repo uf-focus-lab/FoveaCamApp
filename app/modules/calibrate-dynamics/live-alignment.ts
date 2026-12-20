@@ -9,6 +9,7 @@ import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CameraLease } from "@orchestrator/registry";
+import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
 import { exposureMismatch, restoreTiming, snapshotTiming } from "../mirror-link/exposure";
@@ -137,6 +138,7 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
   const old = snapshotTiming(camera);
   const gain = camera.gain_available ? camera.gain : undefined;
   const auto = camera.gain_auto_available ? camera.gain_auto : undefined;
+  recordCameraSettings(camera.serial, { ...old, trigger_activation: null, trigger_overlap: null, gain, gain_auto: auto });
   const cleanup: Array<() => void> = [];
   let problem: unknown;
   try {
@@ -248,6 +250,8 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
           failed.push("Camera gain readback differs from the original");
         if (failed.length) throw new Error(failed.join(", "));
       });
+      cameraSettingsRestored(camera.serial, ["exposure_mode", "trigger_activation", "trigger_overlap",
+        "frame_rate_enable", "frame_rate", "exposure", "exposure_auto", "gain", "gain_auto"]);
     } catch (error) { failures.push(error); }
     if (failures.length)
       throw new AggregateError(problem ? [problem, ...failures] : failures, "Could not restore wide camera after LED alignment");

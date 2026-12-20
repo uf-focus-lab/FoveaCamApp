@@ -3,6 +3,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Camera } from "core/Aravis";
 import { enableHardwareTrigger, FOVEA_READOUT_US, forgetTriggerLines, hasMeasuredFoveaReadout } from "@orchestrator/camera-trigger";
+import { cameraSettingsRestored, recordCameraSettings, type CameraSetting } from "@orchestrator/camera-settings";
 import type { CameraLease } from "@orchestrator/registry";
 import {
   applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, restoreTiming, snapshotTiming,
@@ -61,11 +62,14 @@ export function snapshotVisitCamera(camera: Camera) {
     const timing = snapshotTiming(camera);
     try {
       camera.setFeature("LineSelector", "Line2");
-      return { timing, line, selector, trigger: camera.trigger_source, format: camera.pixel_format,
+      const old = { timing, line, selector, trigger: camera.trigger_source, format: camera.pixel_format,
         gain: camera.gain_available ? camera.gain : undefined,
         auto: camera.gain_auto_available ? camera.gain_auto : undefined,
         mode: camera.getFeature("LineMode"), source: camera.getFeature("LineSource"),
         inverted: camera.getFeatureBool("LineInverter") };
+      recordCameraSettings(camera.serial, { ...timing, gain: old.gain, gain_auto: old.auto,
+        trigger_source: old.trigger, pixel_format: old.format });
+      return old;
     } finally {
       camera.setFeature("LineSelector", line);
     }
@@ -114,7 +118,11 @@ export function restoreVisitCamera(camera: Camera, old: ReturnType<typeof snapsh
   restore(() => { if (camera.pixel_format !== old.format) camera.pixel_format = old.format; });
   errors.push(...restoreMismatches(camera, old));
   if (errors.length) throw new Error(camera.serial + " not restored: " + errors.join(", "));
+  cameraSettingsRestored(camera.serial, VISIT_SETTINGS);
 }
+
+const VISIT_SETTINGS: CameraSetting[] = ["exposure_mode", "trigger_activation", "trigger_overlap", "frame_rate_enable",
+  "frame_rate", "exposure", "exposure_auto", "gain", "gain_auto", "trigger_source", "pixel_format"];
 
 /** Readback of what restoreVisitCamera wrote, against the snapshot. */
 function restoreMismatches(camera: Camera, old: ReturnType<typeof snapshotVisitCamera>) {

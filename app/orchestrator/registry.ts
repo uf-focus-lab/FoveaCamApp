@@ -19,6 +19,7 @@ import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
 import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
+import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear } from "./hardware-gate.js";
 import { createBrick, frameSpec } from "./brick.js";
 
@@ -252,6 +253,22 @@ async function restoreStrandedLines(camera: Camera): Promise<void> {
   else await clear(triggerLinesPath(camera.serial)).catch(() => {});
 }
 
+const cameraSettingsPath = (serial: string) => ["camera-overridden-settings", serial];
+
+keepCameraSettings({
+  remember: (serial, settings) => void write(cameraSettingsPath(serial), settings).catch(() => {}),
+  forget: (serial) => void clear(cameraSettingsPath(serial)).catch(() => {}),
+});
+
+/** Settings a session that died left overridden, as the camera had them. */
+async function restoreStrandedSettings(camera: Camera): Promise<void> {
+  const settings = await read<CameraSettings | null>(cameraSettingsPath(camera.serial), null).catch(() => null);
+  if (!settings || !Object.keys(settings).length) return;
+  const failures = restoreCameraSettings(camera as unknown as SettingsCamera, settings);
+  if (failures.length) console.error(`[registry] ${camera.serial} settings not restored: ${failures.join(", ")}`);
+  else await clear(cameraSettingsPath(camera.serial)).catch(() => {});
+}
+
 /** Promote a freshly-opened `Camera` into the registry as a new `Shared`
  *  entry (stored config applied). Shared by `acquire()`'s first-lease path
  *  and `acquireMany()`'s bulk-discovery path so both agree on setup. */
@@ -266,6 +283,7 @@ async function registerShared(camera: Camera): Promise<Shared> {
     // trigger features unavailable — the camera is free-run already
   }
   await restoreStrandedLines(camera);
+  await restoreStrandedSettings(camera);
   // Unified time: clock calibration is owned by the native hardware-owner
   // THREAD (initial at device init + incremental drift) — NO JS latch driver
   // runs here: two latch drivers interleaving corrupt each other's

@@ -526,6 +526,16 @@ triggered leaves it there, and the next fresh open writes the lines back.
 An owner that restores the lines itself (Multi Tracking's visit cameras)
 forgets the snapshot.
 
+**Overridden settings.** An app that overrides a camera's exposure, exposure
+mode, trigger activation or overlap, frame rate, gain, trigger source or pixel
+format records the camera's own values first (`camera-settings.ts
+recordCameraSettings`; a value recorded twice keeps the first) and drops them
+once it has written them back. The record is kept in the store per serial, and
+`registerShared` writes any record a dead session left back on the next open,
+after the trigger and the strobe lines. Mirror Link, Multi Tracking (and
+Calibrate Dynamics' fovea previews, which share its camera snapshot) and the
+LED alignment of Calibrate Dynamics record.
+
 **Pair window + staleness while engaged** (free-run pairing is byte-identical — every
 check gates on the engaged flag): before the once-per-pair seq gate, the join rejects
 epoch-skewed pairs (`pairEpochSkewed`, status "pair skew"): both sides of a triggered

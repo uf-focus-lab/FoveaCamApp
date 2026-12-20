@@ -209,6 +209,7 @@ import {
   snapshotGain,
   type GainSnapshot,
 } from "./gain";
+import { cameraSettingsRestored, recordCameraSettings, type CameraSetting } from "@orchestrator/camera-settings";
 
 const SIDES = ["L", "R"] as const;
 type Side = (typeof SIDES)[number];
@@ -235,6 +236,9 @@ const EXPOSE_LEAD_NS = 10_000_000n;
 
 /** No OK exposure for this many periods of the active run warns once. */
 const NO_OK_PERIODS = 2;
+const TIMING_SETTINGS: CameraSetting[] = ["exposure_mode", "trigger_activation", "trigger_overlap",
+  "frame_rate_enable", "frame_rate", "exposure", "exposure_auto"];
+const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "Once" | "Continuous" }) => ({ gain, gain_auto });
 
 /** Reasons `ScanTelemetry.mismatch_reason` names (spec §exposure-windows). */
 const MISMATCH = {
@@ -821,7 +825,10 @@ export default function mirrorLinkSession(
 
     /** Snapshot (once) → trigger mode on (once) → triggered timing. */
     async function armEye(side: Side, lease: CameraLease, pulseUs: number): Promise<TriggeredTiming> {
-      if (!snapshots[side]) snapshots[side] = snapshotTiming(lease.camera);
+      if (!snapshots[side]) {
+        snapshots[side] = snapshotTiming(lease.camera);
+        recordCameraSettings(lease.camera.serial, snapshots[side]);
+      }
       if (!triggerArmed[side]) {
         triggerArmed[side] = true; // before the await: a partial write still needs the disable
         const r = await enableHardwareTrigger(lease);
@@ -845,7 +852,9 @@ export default function mirrorLinkSession(
         if (snap) {
           try {
             await lease.reconfigure(() => {
-              for (const f of restoreTiming(lease.camera, snap)) failures.push(`${side} ${f}`);
+              const failed = restoreTiming(lease.camera, snap);
+              for (const f of failed) failures.push(`${side} ${f}`);
+              if (!failed.length) cameraSettingsRestored(lease.camera.serial, TIMING_SETTINGS);
             });
           } catch (e) {
             failures.push(`${side} restore: ${errorLine(e)}`);
@@ -1563,6 +1572,7 @@ export default function mirrorLinkSession(
       }
       await lease.reconfigure(() => {
         if (!gainSnapshots[side]) gainSnapshots[side] = snapshotGain(lease.camera);
+        recordCameraSettings(lease.camera.serial, gainSettings(gainSnapshots[side]!));
         applyGain(lease.camera, want);
       });
       if (side === "L") s.setState("gain", want);
@@ -1590,9 +1600,10 @@ export default function mirrorLinkSession(
         if (!snap) continue;
         if (t)
           try {
-            await t.leases[side].reconfigure(() =>
-              restoreGain(t.leases[side].camera, snap),
-            );
+            await t.leases[side].reconfigure(() => {
+              restoreGain(t.leases[side].camera, snap);
+              cameraSettingsRestored(t.leases[side].camera.serial, ["gain", "gain_auto"]);
+            });
           } catch {
             // best-effort — the lease may already be releasing
           }

@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  cameraSettingsRestored, keepCameraSettings, recordCameraSettings, recordedCameraSettings, restoreCameraSettings,
+  type CameraSettings, type SettingsCamera,
+} from "@orchestrator/camera-settings";
+
+function fakeCamera(): SettingsCamera & { writes: string[]; features: Record<string, string> } {
+  const writes: string[] = [];
+  const features: Record<string, string> = { ExposureMode: "TriggerWidth", TriggerMode: "Off", TriggerOverlap: "ReadOut" };
+  const state = { exposure: 8_000, exposure_auto: "Off", frame_rate_enable: false, frame_rate: 30,
+    gain: 47.994, gain_auto: "Off", trigger_source: "Line3", pixel_format: "BayerRG12p" } as Record<string, unknown>;
+  const camera = {
+    serial: "L", writes, features,
+    exposure_range: { min: 10, max: 40_000 }, frame_rate_range: { min: 1, max: 60 }, gain_range: { min: 0, max: 48 },
+    setExposureMode: (mode: string) => { writes.push("ExposureMode=" + mode); features.ExposureMode = mode; return true; },
+    getFeature: (name: string) => features[name],
+    setFeature: (name: string, value: string) => { writes.push(name + "=" + value); features[name] = value; },
+  } as unknown as SettingsCamera & { writes: string[]; features: Record<string, string> };
+  for (const key of Object.keys(state))
+    Object.defineProperty(camera, key, { enumerable: true, get: () => state[key], set: v => { writes.push(key + "=" + v); state[key] = v; } });
+  return camera;
+}
+
+describe("overridden camera settings", () => {
+  let stored: Map<string, CameraSettings>;
+  beforeEach(() => {
+    stored = new Map();
+    keepCameraSettings({ remember: (serial, s) => stored.set(serial, { ...s }), forget: serial => stored.delete(serial) });
+  });
+
+  it("keeps the camera's own value of a setting overridden twice, and forgets what the app restored", () => {
+    recordCameraSettings("A", { exposure: 33_000, exposure_mode: "Timed" });
+    recordCameraSettings("A", { exposure: 8_000, gain: 0, gain_auto: "Off" });
+    expect(stored.get("A")).toEqual({ exposure: 33_000, exposure_mode: "Timed", gain: 0, gain_auto: "Off" });
+    cameraSettingsRestored("A", ["exposure", "exposure_mode"]);
+    expect(stored.get("A")).toEqual({ gain: 0, gain_auto: "Off" });
+    cameraSettingsRestored("A", ["gain", "gain_auto"]);
+    expect(stored.has("A")).toBe(false);
+    expect(recordedCameraSettings("A")).toBeUndefined();
+  });
+
+  it("writes recorded settings back to a camera a crashed session left overridden", () => {
+    const camera = fakeCamera();
+    const failures = restoreCameraSettings(camera, { exposure_mode: "Timed", trigger_activation: "RisingEdge",
+      trigger_overlap: "Off", exposure: 33_246, exposure_auto: "Off", frame_rate_enable: true, frame_rate: 40,
+      gain: 0, gain_auto: "Continuous", trigger_source: "Line0", pixel_format: "BayerRG12p" });
+    expect(failures).toEqual([]);
+    expect(camera.features.ExposureMode).toBe("Timed");
+    expect(camera.features.TriggerOverlap).toBe("Off");
+    expect(camera.writes).not.toContain("TriggerActivation=RisingEdge");
+    expect(camera).toMatchObject({ exposure: 33_246, frame_rate_enable: true, frame_rate: 40, gain: 0,
+      gain_auto: "Continuous", trigger_source: "Line0", pixel_format: "BayerRG12p" });
+    expect(camera.writes.indexOf("ExposureMode=Timed")).toBeLessThan(camera.writes.indexOf("exposure=33246"));
+    expect(camera.writes.indexOf("gain=0")).toBeLessThan(camera.writes.indexOf("gain_auto=Continuous"));
+    expect(camera.writes).not.toContain("pixel_format=BayerRG12p");
+  });
+});

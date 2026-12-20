@@ -705,10 +705,14 @@ describe("streamed scans", () => {
       ]);
     }
     expect(h.triple.leases.L.camera.features.ExposureMode).toBe("TriggerWidth");
+    const { recordedCameraSettings } = await import("@orchestrator/camera-settings");
+    const serial = h.triple.leases.L.camera.serial;
+    expect(recordedCameraSettings(serial)).toMatchObject({ exposure_mode: expect.any(String), exposure: expect.any(Number) });
     expect(h.tele.scan).toMatchObject({ mode: "ellipse", period_us: 200_000, valid_fraction: 0.5 });
     const follows = ctl.motion.follows.length;
     await h.call("stopScan");
     await settle();
+    expect(recordedCameraSettings(serial)?.exposure_mode).toBeUndefined();
     expect(ctl.motion.cancelled.sort()).toEqual(ctl.motion.exposes.map(e => e.id).sort());
     expect(ctl.motion.follows.length).toBeGreaterThan(follows);
     expect(h.triple.leases.L.camera.features.TriggerMode).toBe("Off");
