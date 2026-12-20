@@ -94,7 +94,7 @@ import {
 import { EYES, faultName, steering, TRACK, type Pinhole } from "./steering";
 import { makeMat } from "@lib/mat";
 import { PID, PID2D, type PidParams } from "@lib/pid";
-import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
+import { distanceToVerge, fixation, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
@@ -1147,7 +1147,7 @@ export default function disparityScopeSession(
       const atNs = hostNowNs();
       runMotion("Track", (l) => {
         for (const eye of EYES)
-          l.setTrack(TRACK[eye], { direction: VEC.add(ray, g.offset[eye]), distanceMm: g.distanceMm, atNs });
+          l.setTrack(TRACK[eye], { direction: VEC.add(ray, g.offset[eye]), ...fixation(g.distanceMm), atNs });
       });
     }
 

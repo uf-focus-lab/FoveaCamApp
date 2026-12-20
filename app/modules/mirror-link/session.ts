@@ -118,6 +118,7 @@ import {
   deriveFoveaIntrinsics,
   distanceToVerge,
   vergeToDistance,
+  fixation,
 } from "@lib/stereo";
 import {
   createPidNode,
@@ -392,7 +393,7 @@ export default function mirrorLinkSession(
       const trimmed = SIDES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
       try {
         if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-          lease.follow("both", { angles: scanCenterAngle(), distanceMm: vergeToDistance(h.verge, s.state.baseline) });
+          lease.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
         else {
           const A = centerAngles();
           lease.follow("both", { angles: [A.l, A.r] });

@@ -672,17 +672,24 @@ describe("streamed scans", () => {
   const LEAD_NS = 30_000_000n;
   const fastFoveas = ({ L, R }: { L: FakeCam; R: FakeCam }) => { L.frame_rate = R.frame_rate = 500; };
 
+  it("never aims at a non-finite distance: infinity is parallel gaze", async () => {
+    await harness();
+    for (const { target } of ctl.motion.follows)
+      if ("distanceMm" in target) expect(Number.isFinite(target.distanceMm)).toBe(true);
+    expect(ctl.motion.follows.length).toBeGreaterThan(0);
+  });
+
   it("aims idle mirrors with follow at the vergence distance, per-eye pads as an angle pair", async () => {
     const h = await harness();
     expect(ctl.motion.calibrations).toBe(1);
-    expect(ctl.motion.follows.at(-1)).toEqual({ eye: "both", target: { angles: { x: 0, y: 0 }, distanceMm: Infinity } });
+    expect(ctl.motion.follows.at(-1)).toEqual({ eye: "both", target: { angles: { x: 0, y: 0 } } });
     await h.call("steerEye", { side: "L", pos: { x: 12, y: -8 } });
     const pair = ctl.motion.follows.at(-1)!;
     expect(pair.eye).toBe("both");
     close(pair.target.angles[0], conv.V2A.L({ x: 12, y: -8 }));
     close(pair.target.angles[1], { x: 0, y: 0 });
     await h.call("steer", { x: 0, y: 0 });
-    expect(ctl.motion.follows.at(-1)!.target).toEqual({ angles: { x: 0, y: 0 }, distanceMm: Infinity });
+    expect(ctl.motion.follows.at(-1)!.target).toEqual({ angles: { x: 0, y: 0 } });
   });
 
   it("streams one ring program per eye against one phase reference, exposing one orbit of each two", async () => {

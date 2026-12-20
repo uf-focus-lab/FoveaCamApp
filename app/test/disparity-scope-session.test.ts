@@ -251,6 +251,15 @@ it("feeds the tracks natively only while the tracker follows", async () => {
   expect(motion.setTrack).toHaveBeenCalled();
 });
 
+it("places the tracks at open with a finite distance or none, never Infinity", async () => {
+  const { call } = await setup();
+  await call("setPid", { dof: "verge", value: 0 });
+  await call("setPid", { dof: "verge", value: -0.03 });
+  const samples = motion.setTrack.mock.calls.map((c) => c[1] as { distanceMm?: number });
+  expect(samples.length).toBeGreaterThan(0);
+  for (const sample of samples) if ("distanceMm" in sample) expect(Number.isFinite(sample.distanceMm)).toBe(true);
+});
+
 it("a drag places both tracks on the raw cursor ray at infinity", async () => {
   const { call } = await setup();
   await call("setPid", { dof: "panX", value: 0.01 });
@@ -261,7 +270,7 @@ it("a drag places both tracks on the raw cursor ray at infinity", async () => {
   const byId = new Map(motion.setTrack.mock.calls.map((c) => [c[0], c[1] as Record<string, unknown>]));
   for (const id of [1, 2]) {
     const sample = byId.get(id)!;
-    expect(sample.distanceMm).toBe(Infinity);
+    expect(sample).not.toHaveProperty("distanceMm");
     expect((sample.direction as { x: number }).x).toBeCloseTo(ray.x, 12);
     expect((sample.direction as { y: number }).y).toBeCloseTo(ray.y, 12);
   }

@@ -130,6 +130,12 @@ export function vergenceToDistance(vergence: number, baseline: number) {
   return d > 0 && d < 1e8 ? d : Infinity;
 }
 
+/** A motion target's fixation distance: none at infinity, which the motion
+ *  planner takes as parallel gaze. */
+export function fixation(distanceMm: number): { distanceMm?: number } {
+  return Number.isFinite(distanceMm) ? { distanceMm } : {};
+}
+
 /** Inverse of {@link vergeToDistance}: metric distance → verge parameter. */
 export function distanceToVerge(distance: number, baseline: number) {
   return distance > 0 && distance < Infinity
