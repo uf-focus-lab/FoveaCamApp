@@ -45,6 +45,10 @@ export function resonanceSpan(rows: readonly Pick<ResonanceRow, "fit" | "stored"
   return { from: lo, end: hi, step };
 }
 
+/** A conflict's cause as a token: the fit's f₀ less the stored one, Hz, signed. */
+export const signed = (v: number, digits = 1) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(digits);
+export const gapText = (fit: number, stored: number) => signed(fit - stored);
+
 function niceStep(raw: number) {
   const p = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-9)));
   return [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw) ?? 10 * p;
@@ -90,6 +94,9 @@ const deciding = (r: ResonanceRow) => r.verdict === "conflicts" && !r.choice;
 const answer = (r: ResonanceRow) => r.verdict === "conflicts" && r.choice ? ANSWER[r.choice] : null;
 const stateOf = (r: ResonanceRow): Status => r.verdict === null ? "idle"
   : r.verdict === "none" ? (r.provisional ? "warning" : "idle") : VERDICT[r.verdict].state;
+const bandAt = (r: ResonanceRow) => r.fit?.value ?? r.stored;
+const causeTitle = (r: ResonanceRow) => `Stored ${hz(r.stored!)} Hz lies outside the fitted interval ${hz(r.fit!.lo)}–${hz(r.fit!.hi)} Hz: ` +
+  `the fit is ${gapText(r.fit!.value, r.stored!)} Hz (${signed(100 * (r.fit!.value / r.stored! - 1))}%) from it · choose Keep or Replace`;
 const hz = (v: number) => v.toFixed(span.value.end - span.value.from < 40 ? 1 : 0);
 const title = (r: ResonanceRow) => [
   r.name,
@@ -114,8 +121,10 @@ const title = (r: ResonanceRow) => [
             <line x1="0" y1="0" x2="0" y2="2" class="hatch" />
           </pattern>
         </defs>
-        <rect v-if="r.stored !== null" class="confirm" :x="x(r.stored * (1 - CONFIRM_HALF_WIDTH))" y="0"
-          :width="x(r.stored * (1 + CONFIRM_HALF_WIDTH)) - x(r.stored * (1 - CONFIRM_HALF_WIDTH))" height="12" />
+        <!-- The width an interval may have to confirm, centred on the fit: a conflict is the stored ◇ outside the fit's own interval. -->
+        <rect v-if="bandAt(r) !== null" class="confirm" :x="x(bandAt(r)! * (1 - CONFIRM_HALF_WIDTH))" y="0"
+          :width="x(bandAt(r)! * (1 + CONFIRM_HALF_WIDTH)) - x(bandAt(r)! * (1 - CONFIRM_HALF_WIDTH))" height="12" />
+        <line v-if="r.verdict === 'conflicts' && r.fit && r.stored !== null" class="gap" :x1="x(r.fit.value)" :x2="x(r.stored)" y1="6" y2="6" />
         <line v-if="onSpan(measuredEnd)" class="measured" :x1="x(measuredEnd)" :x2="x(measuredEnd)" y1="0" y2="12"><title>Highest measured frequency {{ hz(measuredEnd) }} Hz</title></line>
         <template v-if="r.fit">
           <rect :class="['bar', r.verdict, { provisional: r.verdict === 'none' && r.provisional }]" :x="x(r.fit.lo)" y="3"
@@ -132,6 +141,7 @@ const title = (r: ResonanceRow) => [
       <span v-if="r.verdict === 'no-evidence'" class="none-mark hatch-mark" :title="VERDICT[r.verdict].text" />
       <span v-else-if="r.verdict === 'unconfirmed'" class="none-mark" :title="VERDICT[r.verdict].text">?</span>
       <span v-else-if="answer(r)" class="none-mark" :title="answer(r)!.text">{{ answer(r)!.mark }}</span>
+      <span v-else-if="deciding(r) && r.fit && r.stored !== null" class="cause" :title="causeTitle(r)">⇄ {{ gapText(r.fit.value, r.stored) }}</span>
       <StateGlyph v-else :class="{ hidden: stateOf(r) === 'idle' }" :state="stateOf(r)" :size="12" :title="r.verdict ? VERDICT[r.verdict].text : undefined" />
     </div>
     <div class="row ticks" aria-hidden="true">
@@ -145,7 +155,7 @@ const title = (r: ResonanceRow) => [
 </template>
 
 <style scoped>
-.strip { --name: 4ch; --glyph: 24px; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.strip { --name: 4ch; --glyph: 7ch; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
 .row { position: relative; display: grid; grid-template-columns: var(--name) minmax(0, 1fr) var(--glyph); align-items: center;
   height: 14px; }
 .name { font-weight: 600; white-space: nowrap; }
@@ -170,6 +180,8 @@ const title = (r: ResonanceRow) => [
 .stored { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; transform: rotate(45deg);
   border: 1.5px solid var(--text-bright); background: var(--bg-canvas); pointer-events: none; }
 .decide .stored { border-color: var(--decide); }
+.gap { stroke: var(--decide); stroke-width: 1px; }
+.cause { color: var(--decide); white-space: nowrap; text-align: right; font-size: var(--fs-xs); }
 .hidden { visibility: hidden; }
 .ticks { height: 12px; color: var(--text-muted); font-size: var(--fs-xs); }
 .labels { position: relative; height: 12px; }

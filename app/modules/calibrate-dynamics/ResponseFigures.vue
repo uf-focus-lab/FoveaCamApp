@@ -6,7 +6,7 @@ import type { DynamicsResult } from "./contract";
 import type { ScanCell } from "./procedure";
 import { BASELINE_FILTER_HZ, CORNER_PER_SETTING, magnitude, response, unwrappedLag, type PlantAxis } from "./plant";
 import ResponsePlot from "./ResponsePlot.vue";
-import ResonanceStrip, { type ResonanceRow } from "./ResonanceStrip.vue";
+import ResonanceStrip, { gapText, type ResonanceRow } from "./ResonanceStrip.vue";
 import { Q_SEARCH, RESONANCE_SEARCH_HZ, type AxisChoices } from "./records";
 import { AXIS_COLOR } from "./step-frame";
 import { LIVE_AXES, type ChannelFit, type LiveEye, type ToneFit } from "./study";
@@ -111,7 +111,7 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
     <ResponsePlot title="Phase lag against drive frequency (Hz)" :end="end" x-unit="Hz" y-unit="°" :y-steps="[15, 30, 45, 90, 180, 360]"
       :series="series.map(s => s.phase)" />
     <template v-if="fit">
-      <header><strong title="Resonance per axis · bar: fitted interval · thick tick: fitted f₀ · ◇ stored · shaded: ±2% confirm band around stored · dashed line: highest measured frequency · › interval runs past the scale · hatched: no evidence">f₀</strong></header>
+      <header><strong title="Resonance per axis · bar: fitted interval · thick tick: fitted f₀ · ◇ stored · shaded: the ±2% an interval may span to confirm, around the fit · violet line: a conflict's gap, fit to ◇ · dashed line: highest measured frequency · › interval runs past the scale · hatched: no evidence">f₀</strong></header>
       <ResonanceStrip :rows="resonances" :measured-end="highestHz" />
     </template>
     <table v-if="fit">
@@ -123,7 +123,9 @@ const interval = (b: { value: number; min?: number; max?: number }, digits = 0) 
             :class="{ edge: s.bounds[key] && !unmeasured(s, key), unmeasured: unmeasured(s, key), failed: s.failed, decide: key === 'resonanceHz' && s.attention === 'decide' }"
             :title="cellTitle(s, key, digits)">{{ s.fit && !unmeasured(s, key) ? bound(s.fit[key], digits) : '—' }}<span
             class="edge-mark" :class="{ hidden: !s.bounds[key] || unmeasured(s, key) }">⇥</span></td>
-          <td><span v-if="s.choice" class="answer" :title="ANSWER[s.choice].title">{{ ANSWER[s.choice].mark }}</span><StateGlyph v-else
+          <td class="state"><span v-if="s.choice" class="answer" :title="ANSWER[s.choice].title">{{ ANSWER[s.choice].mark }}</span><span
+            v-else-if="s.attention === 'decide' && s.fit && s.stored !== null" class="cause" :title="attentionTitle(s.attention)">⇄ {{
+            gapText(s.fit.resonanceHz.value, s.stored) }}</span><StateGlyph v-else
             :class="{ hidden: !s.attention }" :state="s.attention ?? 'warning'" :title="attentionTitle(s.attention)" :size="12" /></td>
         </tr>
       </tbody>
@@ -150,6 +152,8 @@ td.failed { color: var(--danger-text); text-decoration: line-through; }
 .edge-mark { font-size: var(--fs-xs); margin-left: 1px; }
 /* An unmeasured value is no warning: it reads as absent. */
 tr td.unmeasured { color: var(--text-muted); }
+td.state { width: 7ch; }
+.cause { color: var(--decide); font-size: var(--fs-xs); }
 .answer { display: inline-block; inline-size: 12px; text-align: center; color: var(--text-muted); }
 .hidden { visibility: hidden; }
 </style>

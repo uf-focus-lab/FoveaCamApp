@@ -18,6 +18,8 @@ const X0 = 195, X1 = 360;
 const x = (hz: number) => 100 * (hz - X0) / (X1 - X0);
 const TICKS = [200, 250, 300, 350];
 const SLOTS = [{ name: "lowest tone", short: "lo" }, { name: "tone nearest the peak", short: "pk" }, { name: "highest coarse tone", short: "hi" }] as const;
+/** The streak shown: the tone nearest the peak swings widest. */
+const PEAK_SLOT = 1;
 const STATE_NOTE: Record<LadderTone["state"], string> = { ok: "", faint: ` · under ${LADDER_MIN_PX} px: not fitted`,
   refused: " · the planner refused it", aliased: " · aliased with the LED PWM", lost: " · no frame arrived",
   pinned: " · read at a bound: not fitted", unsteady: " · frames disagree: not fitted" };
@@ -62,7 +64,7 @@ const cells = computed(() => axes.value.map(({ eye, axis, l }, index) => {
       (fit.f0Edge ? " · f₀ at the searched span's edge" : "") + (l?.pulses ? ` · ${l.pulses} pulses at ${l.gainDb?.toFixed(1)} dB` : "")
     : "Resonance ladder");
   const thumbs = (props.thumbs[eye + axis] ?? [null, null, null]).map((hz, slot) => ({ slot, hz, ...SLOTS[slot],
-    mat: hz === null ? null : stepFrame(props.session, `res${eye}${axis}${slot}`) }));
+    mat: hz === null ? null : stepFrame(props.session, `res${eye}${axis}${slot}`) })).filter(t => t.slot === PEAK_SLOT);
   // The failure's measure, short: "χ²/dof 32" or "f₀ not straddled".
   const cause = failed ? failed.match(/^χ²\/dof \d+/)?.[0] ?? (/straddle/.test(failed) ? "fine tones miss f₀" : "failed") : l?.issue ? "no fit" : "";
   const storedOff = !!fit && storedHz !== null && (storedHz < fit.resonanceHz.min || storedHz > fit.resonanceHz.max);
@@ -163,9 +165,9 @@ svg { width: 100%; height: 100%; min-height: 0; overflow: visible; }
 .clip { fill: var(--warn); }
 .x-axis { position: relative; font-size: var(--fs-xs); color: var(--text-muted); grid-column: 2; }
 .x-axis span { position: absolute; white-space: nowrap; }
-/* Three 4:3 streaks stacked beside the plot, each a third of its height; their labels to the left. */
-.thumb-labels, .thumbs { display: grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 2px; min-height: 0; height: 100%; }
-.thumbs { aspect-ratio: 4 / 9; }
+/* The streak at the peak, one 4:3 frame the plot's height, its label to the left. */
+.thumb-labels, .thumbs { display: grid; grid-template-rows: minmax(0, 1fr); min-height: 0; height: 100%; }
+.thumbs { aspect-ratio: 4 / 3; }
 .thumb-labels span { display: flex; flex-direction: column; justify-content: center; align-items: flex-end; font-size: var(--fs-xs);
   line-height: 1.15; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .thumb-labels b { font-weight: normal; color: var(--text-strong); }

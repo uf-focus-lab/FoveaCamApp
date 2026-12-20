@@ -17,6 +17,8 @@ const props = defineProps<{
   sim: boolean;
   /** No run holds the rig: the states are the last run's, and Start begins at Aim. */
   stale?: boolean;
+  /** Passed steps that leave choices open, with how many. */
+  decide?: Partial<Record<StepId, number>>;
 }>();
 const emit = defineEmits<{ view: [StepId] }>();
 
@@ -32,6 +34,8 @@ const title = (id: StepId, i: number) => {
   const state = props.steps[id];
   if (state === "locked") return i ? `Unlocks after ${names[STEPS[i - 1]]} passes` : "Unlocks after Start";
   if (state === "active") return props.busy && id === props.step ? names[id] + " · running" : names[id] + " · waiting";
+  const open = props.decide?.[id];
+  if (state === "passed" && open) return `${names[id]} · ${open} to decide · Keep or Replace below` + (props.stale ? " · last run" : "");
   return names[id] + " · " + (props.verdicts[id] ?? (state === "passed" ? "passed" : "failed")) + (props.stale ? " · last run" : "");
 };
 </script>
@@ -39,10 +43,11 @@ const title = (id: StepId, i: number) => {
 <template>
   <ol class="rail" :class="{ sim, stale }" aria-label="Calibration steps">
     <li v-for="(id, i) in STEPS" :key="id">
-      <button type="button" :class="[steps[id], { unconfirmed: unconfirmed?.includes(id), viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
+      <button type="button" :class="[steps[id], { decide: steps[id] === 'passed' && !!decide?.[id], unconfirmed: unconfirmed?.includes(id), viewing: viewing === id, current: step === id && viewing !== id }]" :disabled="!viewable(id)" :title="title(id, i)"
         :aria-current="step === id ? 'step' : undefined" :aria-pressed="viewing === id" @click="emit('view', id)">
         <span class="index">{{ i + 1 }}</span>
         <UiIcon v-if="steps[id] === 'locked'" class="lock" name="lock" :size="12" />
+        <span v-else-if="steps[id] === 'passed' && decide?.[id]" class="open-choices">⇄{{ decide[id] }}</span>
         <span v-else-if="steps[id] === 'passed' && unconfirmed?.includes(id)" class="question">?</span>
         <StateGlyph v-else-if="steps[id] !== 'active' || (busy && id === step)" :state="glyph(id)" :size="12" />
         <span v-else class="dot" />
@@ -67,6 +72,8 @@ button:disabled { cursor: default; color: var(--text-faint); }
 button.active { color: var(--text-strong); box-shadow: inset 0 -2px 0 var(--accent-bright); }
 button.passed { color: var(--text); box-shadow: inset 0 -2px 0 var(--ok); }
 button.passed.unconfirmed { box-shadow: inset 0 -2px 0 var(--text-muted); }
+button.passed.decide { box-shadow: inset 0 -2px 0 var(--decide); }
+.open-choices { color: var(--decide); font-weight: 700; flex: none; }
 button.failed { color: var(--danger-text); box-shadow: inset 0 -2px 0 var(--danger); }
 button.viewing { background: var(--tint-2); }
 button.viewing .name { font-weight: 700; color: var(--text-bright); }

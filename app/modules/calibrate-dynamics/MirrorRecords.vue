@@ -4,6 +4,7 @@ import { computed, ref, useTemplateRef, watch } from "vue";
 import type { Bounded, MirrorRecord } from "core/Motion";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
@@ -32,6 +33,8 @@ const props = defineProps<{
   busy: boolean;
   /** Eyes Verify found wider with the new records than with the stored ones. */
   regressions: string[];
+  /** A run holds the rig: the window's primary slot carries Save, and answers may change. */
+  running: boolean;
 }>();
 const emit = defineEmits<{ save: [provisional: boolean]; choose: [eye: LiveEye, axis: "x" | "y", choice: AxisChoice];
   /** Show the ladder panel of a failed axis. */
@@ -186,7 +189,8 @@ const saveTitle = computed(() => props.sim ? SIM : !resolved.value ? UNRESOLVED(
 const overrideReason = computed(() => props.sim ? SIM : props.verified ? "Verify passed · use Save records"
   : !props.fitted ? "Available once Fit passes" : !resolved.value ? UNRESOLVED()
   : !changes.value ? "Nothing to write" : props.saving ? "Saving" : "");
-watch(() => ({ slot: slot.value, canSave: canSave.value, blocker: blocker.value, title: saveTitle.value }),
+watch(() => ({ slot: slot.value, canSave: canSave.value, blocker: blocker.value, worse: canSave.value && props.regressions.length > 0,
+  title: saveTitle.value }),
   state => emit("slot", state), { immediate: true });
 const replaceAction = (eye: LiveEye, axis: "x" | "y", loose: string | null) =>
   `Replace stored ${eye} ${axis.toUpperCase()} with the fit` + (loose ? ` (f₀ ${loose})` : "") + "?";
@@ -200,10 +204,15 @@ function confirmProvisional() {
   save(true);
 }
 const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
+/** A change that rounds to the same shown f₀. */
+const near = (a: { unchanged: boolean; columns: { controller: ReturnType<typeof cell>[]; saved: ReturnType<typeof cell>[] } }) =>
+  !a.unchanged && !!a.columns.saved[0] && f0(a.columns.controller[0]) === f0(a.columns.saved[0]);
 </script>
 
 <template>
   <section class="records" aria-label="Mirror records">
+    <UiButton class="expand" variant="quiet" :icon="expanded ? 'chevron-up' : 'chevron-down'" :title="expanded ? 'Show resonance only' : 'Show every field'"
+      @click="expanded = !expanded" />
     <table v-if="!expanded" class="compact">
       <tbody title="Resonance per axis: stored on the controller → what a save writes (= unchanged), Hz">
         <tr v-for="n in LIVE_EYES.length - rows.length" :key="'pad' + n" :class="{ hidden: n > 1 || rows.length }"><th>—</th><td class="pair"><span class="axis-pair"><span class="num">—</span></span></td></tr>
@@ -213,13 +222,13 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
             <span v-for="a in row.axes" :key="a.axis" class="axis-pair" :class="{ faded: a.noEvidence }">
               <span class="axis">{{ a.axis.toUpperCase() }}</span>
               <span class="num" :title="a.columns.controller[0]?.title">{{ f0(a.columns.controller[0]) }}</span>
-              <span class="mark" :class="{ open: a.open }" :title="a.open ? 'Unanswered · Verify flies the fit · Save waits for Keep or Replace' : a.unchanged ? 'Unchanged' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.open ? '⇢' : a.unchanged ? '=' : '→' }}</span>
+              <span class="mark" :class="{ open: a.open }" :title="a.open ? 'Unanswered · Verify flies the fit · Save waits for Keep or Replace' : a.unchanged ? 'Unchanged' : near(a) ? 'Changes below the shown precision' : 'Changes'">{{ !a.columns.saved[0] ? '' : a.unchanged && !a.open ? '=' : near(a) ? '≈' : '→' }}</span>
               <span class="num" :class="{ changed: a.columns.saved[0]?.changed }" :title="a.columns.saved[0]?.title">{{ f0(a.columns.saved[0]) }}</span>
               <span class="fate">
                 <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
                 <span v-else class="mark" :class="{ hatch: a.fate.hatch }" :title="a.fate.title">{{ a.fate.mark }}</span>
                 <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
-                  @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+                  @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy || !running" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
                   @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
                   :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
               </span>
@@ -247,7 +256,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
             <StateGlyph v-if="a.fate.state" :state="a.fate.state" :title="a.fate.title" :size="12" />
             <span v-else class="mark" :class="{ hatch: a.fate.hatch }" :title="a.fate.title">{{ a.fate.mark }}</span>
             <span class="choice-slot"><button v-if="a.failed" type="button" class="failed-link" :title="a.fate.title + ' · show its ladder'"
-              @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
+              @click="emit('ladder', row.eye + a.axis.toUpperCase())">kept · ladder failed</button><KeepReplace v-if="a.fate.conflict" :choice="a.choice" :disabled="busy || !running" :action="replaceAction(row.eye, a.axis, a.fate.loose)"
               @choose="choose(row.eye, a.axis, $event)" /><span v-if="a.fate.loose" class="loose"
               :title="`The fit contradicts the stored f₀ but its own interval is ${a.fate.loose}, wider than the ±${100 * CONFIRM_HALF_WIDTH}% the planner needs: Replace trades a narrower stored value for a looser one`">{{ a.fate.loose }}</span></span>
           </td>
@@ -255,14 +264,15 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
       </tbody>
     </table>
     <span class="save-row">
-      <UiButton variant="quiet" :icon="expanded ? 'chevron-up' : 'chevron-down'" :title="expanded ? 'Show resonance only' : 'Show every field'"
-        @click="expanded = !expanded" />
       <span class="slot" :class="{ hidden: !hasRecords && !saved }">
-        <UiButton v-if="slot === 'save'" class="save" :class="{ worse: canSave && regressions.length, decide: blocker?.decide }"
+        <!-- In a run the primary slot is Save; a run that ended keeps a verified save here. -->
+        <UiButton v-if="slot === 'save' && !running && canSave" class="save" :class="{ worse: canSave && regressions.length, decide: blocker?.decide }"
           :variant="canSave && !regressions.length ? 'primary' : 'default'"
           :icon="blocker?.icon ?? (canSave && regressions.length ? 'warning' : 'file-export')"
           :pending="saving" :disabled="!canSave" :title="saveTitle" @click="save(false)">Save records<span class="count"
           :class="{ hidden: blocker?.count == null }">{{ blocker?.count ?? 0 }}</span></UiButton>
+        <span v-else-if="slot === 'save'" class="chip blocker" :class="{ hidden: !blocker, decide: blocker?.decide }" :title="saveTitle">
+          <UiIcon :name="blocker?.icon ?? 'lock'" :size="12" />{{ blocker?.count ?? 'Verify' }}</span>
         <span v-else-if="slot === 'stand'" class="chip" title="Nothing to write · Verify passed: the stored records stand">
           <StateGlyph state="ok" :size="12" />Records stand</span>
         <span v-else-if="slot === 'unconfirmed'" class="chip neutral" :title="unconfirmedTitle">
@@ -272,7 +282,7 @@ const f0 = (c: ReturnType<typeof cell>) => c?.text ?? "—";
       <!-- The override and the mark of a provisional save share one cell: never both at once. -->
       <span class="provisional-cell">
       <button ref="provisionalTrigger" type="button" class="ui-control ui-button ui-button--quiet provisional"
-        :class="{ hidden: slot !== 'save' }" :disabled="!canOverride" :title="canOverride ? PROVISIONAL_ACTION : overrideReason">Provisional…</button>
+        :class="{ hidden: slot !== 'save' || !fitted }" :disabled="!canOverride" :title="canOverride ? PROVISIONAL_ACTION : overrideReason">Provisional…</button>
       <span class="provisional-mark" :class="{ hidden: slot === 'save' || !saved?.provisional }" :title="savedTitle">provisional</span>
       </span>
       <UiPopover v-model:open="provisionalOpen" :anchor="provisionalTrigger" :label="PROVISIONAL_ACTION">
@@ -300,12 +310,13 @@ td.fate { display: table-cell; }
 td.fate > * { vertical-align: middle; }
 td.fate > * + * { margin-left: 4px; }
 .mark { display: inline-block; inline-size: 12px; text-align: center; }
-.changed { font-weight: 600; color: var(--text-strong); box-shadow: inset 2px 0 0 var(--accent); }
+.changed { font-weight: 600; color: var(--text-strong); }
 .faded > * { opacity: .55; }
 .compact td.pair { text-align: left; padding: 0; }
 .axis-pair { display: inline-flex; align-items: center; gap: 4px; margin-right: 14px; height: 22px; }
 .axis-pair .num { inline-size: 4ch; text-align: right; }
 .axis-pair.faded .num { opacity: .55; }
+.expand { flex: none; }
 .save-row { display: inline-flex; align-items: center; gap: 6px; }
 .slot { display: inline-flex; min-width: 13em; }
 .save { min-width: 13em; }
@@ -313,7 +324,9 @@ td.fate > * + * { margin-left: 4px; }
 .save.decide :deep(.button-icon), .save .count { color: var(--decide); }
 .count { margin-left: 4px; font-weight: 600; }
 .chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 13em; padding-inline: 8px; box-sizing: border-box; height: var(--ui-control-height, 28px);
-  border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-strong); }
+  border: 1px solid transparent; border-radius: 4px; color: var(--text-strong); }
+.chip.blocker { justify-content: flex-start; color: var(--text-muted); }
+.chip.blocker.decide { color: var(--decide); font-weight: 600; }
 .chip.quiet { border-color: transparent; color: var(--text-muted); }
 .chip.neutral { color: var(--text-muted); }
 .provisional-cell { display: inline-grid; align-items: center; }

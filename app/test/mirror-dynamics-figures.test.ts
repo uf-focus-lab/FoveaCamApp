@@ -38,7 +38,9 @@ describe("ResonanceStrip", () => {
   it("draws an unanswered conflict as a decision, never a failure", async () => {
     const html = await render(ResonanceStrip, { rows: [row(conflict)], measuredEnd: 176 });
     expect(html).toMatch(/class="(decide row|row decide)"/);
-    expect(html).toContain("state-glyph decide");
+    // Its cause reads in place of a glyph: the fit's gap from ◇, joined to it by a line.
+    expect(html).toContain(">⇄ −3.0<");
+    expect(html).toContain('class="gap"');
     expect(html).not.toContain("state-glyph fault");
     expect(html).toContain('class="confirm"');
     expect(html).not.toContain('class="measured"');

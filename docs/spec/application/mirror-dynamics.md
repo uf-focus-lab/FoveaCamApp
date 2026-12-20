@@ -308,7 +308,9 @@ measured**, with the swing's reason, and its pitch readout shows ⋯ Δ —
 in red. Each eye's header carries both errors against the set PWM: ◔ Δ
 the pulse clock's, ⋯ Δ the dot pitch's, each red past tolerance. A duty
 bound without ✓ says in its tooltip why: the bound exceeds the set duty
-plus the tolerance, so it can neither rule out long dots nor show them. The
+plus the tolerance, so it can neither rule out long dots nor show them. A
+bound reads beside the set duty, **≤ 9.9% / 1**, so the operator sees how
+loose it is (see Open questions). The
 pitch and the clock must each sit within 3 % of the setting. The sweep gain
 actually reached (tooltip) is the measured swing over the probe scale and
 commanded amplitude, else the smear's reading against a locked clock. The
@@ -675,7 +677,12 @@ value) only marks an axis with nothing stored.
 
 When every interval is within ±10 % (Frequency response), the f₀ strip
 spans the stored values and intervals padded by max(3 half-widths, 3 %),
-and draws the ±2 % confirm band round each stored ◇. Otherwise (Quick) it
+and draws the ±2 % confirm band — the width an interval may have to confirm
+— round each fit's f₀. A conflict is the stored ◇ outside the fit's own
+interval, so a violet line joins the fit tick to ◇, and the glyph column
+reads the gap, **⇄ −3.0** (Hz; the tooltip gives % and the interval); the
+Fit table carries the same token after f₀. The rail's Fit step reads
+**⇄n**, underlined violet, while n conflicts wait for Keep or Replace. Otherwise (Quick) it
 spans 0 to twice the larger of the stored resonances and the nominal 317 Hz.
 An interval past the span ends in an open chevron, its true bounds in the
 tooltip; the highest-measured line shows only inside the span.
@@ -691,12 +698,18 @@ Once Verify passes each axis's mark reads ✓: Verify flew the record and
 settled it; the fit's own verdict stays in the tooltip ("Verified on the
 rig · fit: cannot confirm · …").
 
-**Save records** unlocks when Verify passes and the current answers leave
-exactly the records Verify flew; the session refuses any other set. Save
-ends the run first, so the write is not queued behind live drivers. When an
-eye's rings spread wider with the new records than with the stored ones by
-more than max(0.5, 2 σ) points, Save turns amber with ⚠, the spreads and
-their difference ± σ in its tooltip, and still writes. Verify flies each rate
+There is one Save. In a run it is the primary slot at Verify: it unlocks
+when Verify passes and the current answers leave exactly the records Verify
+flew (the session refuses any other set), and until then carries what blocks
+it, ⇄n violet or the lock, which the footer repeats as a borderless chip.
+When nothing is left to write at Verify the primary slot reads **✓ Done**
+and releases the rig; Stop stays the danger escape. A run that ended with a
+verified set keeps its Save in the footer. Keep | Replace answer only in a
+run: once it ended they show the answers, read-only. Save ends the run
+first, so the write is not queued behind live drivers. When an eye's rings
+spread wider with the new records than with the stored ones by more than
+max(0.5, 2 σ) points, Save turns amber with ⚠, the spreads and their
+difference ± σ in its tooltip, and still writes. Verify flies each rate
 with both record sets in turn (new first on the first and third rate, stored
 first on the second), the same six exposures each, so drift and pass order
 move both alike. Both passes of a rate fly at one ring level (gain, exposure,
@@ -711,8 +724,10 @@ of both passes with shared draws, over the rates both measured. Flights of
 the same two record sets in one run (Retry) average; σ adds the
 between-flight scatter — this run's own once three flights measure it, never
 below 0.4 points (run 18's L repeats at one level: +0.43, +0.06, +0.77). The
-picture's foot shows the difference as **Δ◇ ±x ± σ pp** on every flight with
-stored records, amber when it is worse; a Verify gone stale hides it and the ↑.
+picture shows the difference beside its meter as **Δ +0.8±0.4** on every
+flight with stored records, neutral within max(0.5, 2 σ), amber beyond, when
+the meter also tints the bar past ◇ amber; a Verify gone stale strikes its
+readouts and hides Δ.
 Run 16 read the same stored records at 2.66, 2.22 and 1.27 % across three
 Verifies flown stored-after-new, while the new set repeated at 3.01 and
 3.09 %: the per-spread errors (about 0.3 points) missed that scatter. Each rate's ring is the median radius of six
@@ -773,3 +788,11 @@ and signed pixels per volt for this axis and eye. The fit shifts the recorded
 command to minimize squared position residuals. The search is bounded by available command history and half the exposure. Ambiguous or
 poor fits yield no delay. An inferred delay includes the entire optical
 response. This measurement alone cannot isolate a filter or mechanical cause.
+
+## Open questions
+
+- **Duty tolerance at low duty** (owner decision). Pattern passes a duty
+  no more than 10 points above the set duty, so at 1 % a bound of 9.9 %
+  passes: eleven times the set duty. The readout now shows the set beside
+  the bound (**≤ 9.9% / 1**). Whether the tolerance should be relative at
+  low duty stays open.

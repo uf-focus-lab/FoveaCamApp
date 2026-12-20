@@ -75,6 +75,9 @@ const panels = computed(() => props.eyes.map(eye => {
 }));
 /** A Verify flown with earlier choices judges nothing: its marks clear until Retry flies the new set. */
 const regressed = (view: VerifyView | null) => !!view && !props.stale && props.picture?.before === "stored" && spreadWorse(view);
+/** The paired difference, compact: "Δ +0.8±0.4". */
+const delta = (view: VerifyView | null) => view?.paired
+  ? "Δ " + (view.paired.diffPct >= 0 ? "+" : "−") + Math.abs(view.paired.diffPct).toFixed(1) + "±" + view.paired.sdPct.toFixed(1) : "";
 const sd = (v: number | null | undefined) => v === null || v === undefined ? "" : "±" + v.toFixed(1);
 const pairedTitle = (view: VerifyView | null) => view?.paired
   ? `${view.paired.diffPct > 0 ? "Wider" : "Narrower"} than with the stored records, flown rate by rate in turn: ${pairedText(view.paired)}`
@@ -88,13 +91,15 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
       <figcaption>
         <strong :style="{ color: EYE_COLOR[p.eye] }">{{ EYE_NAME[p.eye] }}</strong>
         <StateGlyph :state="p.state" :title="p.view ? (stale ? 'Flew the earlier choices · Retry flies the new set' : p.view.verdict === 'ok' ? 'Rings agree' : verdicts[p.view.verdict]) : undefined" />
-        <span class="readouts" :class="{ hidden: !p.view }">
+        <span class="readouts" :class="{ hidden: !p.view, stale }">
           <svg class="meter" viewBox="0 0 160 14" role="img"
             :aria-label="`Spread after ${p.view?.spreadPct?.toFixed(1) ?? '—'}%, before ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}%, pass ≤ ${VERIFY_SPREAD_PCT}%`">
             <title>{{ `Ring radius spread · after ${p.view?.spreadPct?.toFixed(1) ?? '—'}% (bar) · ${beforeTitle.toLowerCase()} ${p.view?.beforeSpreadPct?.toFixed(1) ?? '—'}% (◇) · pass ≤ ${VERIFY_SPREAD_PCT}%` }}</title>
             <template v-if="p.meter">
               <rect class="track" x="0" y="3" width="160" height="8" />
               <rect v-if="p.meter.after !== null" :class="['m-after', p.state]" x="0" y="3" :width="Math.max(1.5, 1.6 * p.meter.after)" height="8" />
+              <rect v-if="regressed(p.view) && p.meter.after !== null && p.meter.before !== null" class="m-wider" :x="1.6 * p.meter.before" y="3"
+                :width="Math.max(0, 1.6 * (p.meter.after - p.meter.before))" height="8" />
               <line class="pass" :x1="1.6 * p.meter.pass" :x2="1.6 * p.meter.pass" y1="0" y2="14" />
               <path v-if="p.meter.before !== null" class="m-before"
                 :d="`M${1.6 * p.meter.before} 0l3.5 3.5l-3.5 3.5l-3.5 -3.5Z`" />
@@ -103,8 +108,9 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
           <strong :class="['after', p.state]" :title="`Ring radius spread with the new records, ± its standard error from the rings' scatter · pass ≤ ${VERIFY_SPREAD_PCT}%`">
             {{ p.view?.spreadPct?.toFixed(1) ?? '—' }}<small class="sd">{{ sd(p.view?.spreadSdPct) }}</small>% <small>/ {{ VERIFY_SPREAD_PCT }}</small></strong>
           <small class="before" :title="beforeTitle + ' · ring radius spread ± its standard error'">◇ {{ p.view?.beforeSpreadPct?.toFixed(1) ?? '—' }}<span
-            class="sd">{{ sd(p.view?.beforeSpreadSdPct) }}</span>%<span
-            :class="{ hidden: !regressed(p.view) }" class="worse" :title="pairedTitle(p.view)">↑</span></small>
+            class="sd">{{ sd(p.view?.beforeSpreadSdPct) }}</span>%</small>
+          <small class="paired" :class="{ hidden: !p.view?.paired || stale, worse: regressed(p.view) }"
+            :title="(p.view?.paired ? pairedTitle(p.view) : '') + ' · worse beyond max(' + VERIFY_WORSE_PP + ', ' + VERIFY_WORSE_SIGMA + ' σ)'">{{ delta(p.view) }}</small>
         </span>
       </figcaption>
       <dl class="changes" :class="{ stale }" :title="stale ? 'Flew the earlier choices · Retry flies the new set'
@@ -134,8 +140,6 @@ const beforeTitle = computed(() => props.picture?.before === "stored" ? "Before:
               class="swatch" viewBox="0 0 18 6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3"
               :style="{ stroke: EYE_COLOR[p.eye], ...dash(hz) }" /></svg>{{ hz }}</span>
         </span>
-        <span class="paired" :class="{ hidden: !p.view?.paired || stale, worse: regressed(p.view) }"
-          :title="(p.view?.paired ? pairedTitle(p.view) : '') + ' · worse beyond max(' + VERIFY_WORSE_PP + ', ' + VERIFY_WORSE_SIGMA + ' σ)'">Δ◇ {{ p.view?.paired ? pairedText(p.view.paired) : '' }}</span>
         <span class="reason">{{ p.view && p.view.verdict !== 'ok' ? verdicts[p.view.verdict] + (p.missing.length ? ' · ' + p.missing.join(', ') + ' Hz' : '') : '' }}</span>
       </p>
     </figure>
@@ -160,8 +164,9 @@ figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-ro
 .changes b { font-weight: 600; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .foot { margin: 0; display: flex; align-items: center; gap: 12px; min-width: 0; white-space: nowrap; }
-.paired { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.paired.worse { color: var(--warn); }
+.paired { min-width: 10ch; color: var(--text-muted); }
+.paired.worse { color: var(--warn); font-weight: 600; }
+.readouts.stale > * { opacity: .45; text-decoration: line-through; }
 .rates { display: flex; gap: 8px; flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rates > span { display: inline-flex; align-items: center; gap: 3px; }
 .rates .missing { text-decoration: line-through; color: var(--danger-text); }
@@ -180,6 +185,7 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .meter .m-after { fill: var(--ok); }
 .meter .m-after.fault { fill: var(--danger); }
 .meter .m-after.idle { fill: var(--text-muted); }
+.meter .m-wider { fill: var(--warn); }
 .meter .pass { stroke: var(--text-bright); stroke-width: 1.5px; }
 .frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; }

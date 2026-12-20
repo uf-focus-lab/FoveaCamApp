@@ -160,5 +160,7 @@ export type RecordsSlot = {
   canSave: boolean;
   /** Open choices (⇄ and their count), or the lock until Verify passes. */
   blocker: { icon: string; count: number | null; decide: boolean } | null;
+  /** Verify found a spread wider than with the stored records: Save writes anyway. */
+  worse: boolean;
   title: string;
 };

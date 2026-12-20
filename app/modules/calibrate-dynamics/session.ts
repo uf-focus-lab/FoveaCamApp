@@ -454,6 +454,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           s.telemetry({ cut: null, message: "" });
         },
         choose({ eye, axis, choice }) {
+          if (!run) throw new Error("No run holds the rig: the answers stand as they were");
           if (busy) throw new Error("Wait for the step to finish");
           if (result?.records[eye]?.axes?.[axis].verdict !== "conflicts") throw new Error(`${eye} ${axis.toUpperCase()} does not conflict`);
           choices = { ...choices, [eye]: { ...choices[eye], [axis]: choice } };

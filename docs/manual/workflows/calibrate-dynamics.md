@@ -243,14 +243,18 @@ the limit, and that step fails naming the eye.
 
 ## Save
 
-**Save records** unlocks when Verify passes and the run changes something,
-and writes exactly the records Verify flew; it then ends the run. When an
+At Verify the primary button is **Save**: it unlocks when Verify passes and
+the run changes something, and writes exactly the records Verify flew; it
+then ends the run. Until then it shows what blocks it: ⇄ and the number of
+open conflicts, or the lock. With nothing to write it reads **✓ Done**,
+which releases the rig. A run stopped after a passed Verify keeps its Save
+in the records row. When an
 eye's rings spread wider with the new records than with the stored ones by
 more than the scatter of their rate-by-rate difference explains, the button
 turns amber with ⚠ (hover for both spreads and the difference); it still saves. A ladder that failed keeps that axis as
 stored: the row reads **kept · ladder failed** (click it for the ladder);
 the other axes go on to Verify and Save.
-When nothing would change it is replaced by **✓ Records stand** once Verify
+When nothing would change the records row reads **✓ Records stand** once Verify
 passes, and before that by **? Records unconfirmed** (hover for how many axes
 the fit confirmed); after a save it reads **✓ Saved hh:mm**. A Fit that
 confirms no axis (every one **?** or **–**) shows **?** on the step rail, not
@@ -284,6 +288,9 @@ axis, with a mark beside each axis:
   Choose **Keep** (the stored axis stays) or **Replace** (the fit's measured
   values are written, after a confirmation) in the Keep | Replace switch.
   Save waits until every conflict has an answer; Verify keeps your answers.
+  The f₀ strip joins the fit to the stored ◇ with a violet line and reads
+  the gap, **⇄ −3.0** Hz; the Fit step on the rail reads **⇄** and the count
+  until the last one is answered. After Stop the answers show, read-only.
   An amber **±N%** beside the switch means the fit's own interval is wider
   than ±2%: it contradicts the stored value without pinning a better one,
   so Replace trades a precise stored f₀ for a looser one.

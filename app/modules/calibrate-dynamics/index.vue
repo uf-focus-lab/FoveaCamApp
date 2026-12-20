@@ -201,14 +201,9 @@ function showLadder(key: string) {
 }
 watch(() => telemetry.result, () => { ladderFocus.value = null; });
 
-/** What the records footer offers: at Verify the primary slot points at its Save, when it has one. */
-const footerSave = ref<RecordsSlot>({ slot: "save", canSave: false, blocker: null, title: "" });
-/** At Verify the primary slot points at Save in the footer. */
-function toSave() {
-  const button = document.querySelector<HTMLButtonElement>(".records .save");
-  button?.scrollIntoView({ block: "nearest" });
-  button?.focus();
-}
+/** What the records allow: at Verify the primary slot is their Save, or Done when they stand. */
+const footerSave = ref<RecordsSlot>({ slot: "save", canSave: false, blocker: null, worse: false, title: "" });
+const openChoices = computed(() => footerSave.value.blocker?.decide ? footerSave.value.blocker.count ?? 0 : 0);
 
 const saving = ref(false);
 const saveError = ref("");
@@ -272,7 +267,7 @@ function exportDraft() {
     </nav>
     <OfflineAnalysis v-show="mode === 'offline'" class="offline" />
     <main v-if="mode === 'live'" class="live">
-      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []"
+      <StepRail :steps="telemetry.steps" :step="telemetry.step" :viewing="viewing" :busy="telemetry.busy" :verdicts="verdicts" :unconfirmed="fitConfirmsNothing ? ['fit'] : []" :decide="{ fit: openChoices }"
         :sim="sim" :stale="!running && telemetry.steps.aim !== 'locked'" @view="view" />
       <!-- One band in both states: running only disables the fields, so the stage never moves. -->
       <section class="controls" aria-label="Live calibration settings">
@@ -303,15 +298,18 @@ function exportDraft() {
           <span class="command" :class="{ hidden: !commandShown, over: telemetry.command?.over }" :title="commandTitle" role="meter"
             :aria-valuenow="commandPeak ?? 0" :aria-valuemax="commandLimit" aria-label="Drive command against the aim limit">
             <span class="gauge"><span class="fill" :style="{ inlineSize: 100 * commandFill + '%' }" /><span class="limit" /></span>
-            <span class="value">{{ commandPeak === null ? '—' : commandPeak.toFixed(1) }}</span>
+            <span class="value">{{ commandPeak === null ? '—' : commandPeak.toFixed(1) + ' V' }}</span>
           </span>
           <UiButton v-if="!running && cutUnarmed" class="primary" variant="primary" icon="refresh" :pending="pending === 'rearm'"
             :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
           <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
             :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
-          <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide }"
-            :icon="footerSave.blocker?.icon ?? 'chevron-down'" :disabled="!footerSave.canSave" :title="footerSave.title + ' · Save records, below'"
-            @click="toSave">Save<span class="count" :class="{ hidden: footerSave.blocker?.count == null }">{{ footerSave.blocker?.count ?? 0 }}</span></UiButton>
+          <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide, worse: footerSave.worse }"
+            :variant="footerSave.canSave && !footerSave.worse ? 'primary' : 'default'"
+            :icon="footerSave.blocker?.icon ?? (footerSave.worse ? 'warning' : 'file-export')" :pending="saving" :disabled="!footerSave.canSave"
+            :title="footerSave.title" @click="save(false)">Save<span class="count" :class="{ hidden: footerSave.blocker?.count == null }">{{ footerSave.blocker?.count ?? 0 }}</span></UiButton>
+          <UiButton v-else-if="atVerify && footerSave.slot === 'stand'" class="primary" variant="primary" icon="check" :pending="pending === 'stop'"
+            title="Nothing to write: the stored records stand · release the rig" @click="control('stop')">Done</UiButton>
           <UiButton v-else class="primary" variant="primary" icon="chevron-right" :pending="pending === 'advance'"
             :disabled="!canAdvance" :title="nextTitle" @click="control('advance')">Next</UiButton>
           <UiButton icon="refresh" :class="{ hidden: !running, refly: verifyStale }" :disabled="!canRetry" :pending="pending === 'retry'"
@@ -353,7 +351,7 @@ function exportDraft() {
       <footer class="records">
         <MirrorRecords :stored="telemetry.stored" :result="telemetry.result" :saved="telemetry.saved" :saving="saving"
           :error="saveError" :verified="telemetry.steps.verify === 'passed'" :fitted="telemetry.steps.fit === 'passed'"
-          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyStale ? [] : verifyRegressions(telemetry.verify)" :sim="sim" @save="save" @choose="choose" @ladder="showLadder" @slot="footerSave = $event" />
+          :choices="telemetry.choices" :busy="telemetry.busy" :regressions="verifyStale ? [] : verifyRegressions(telemetry.verify)" :sim="sim" :running="running" @save="save" @choose="choose" @ladder="showLadder" @slot="footerSave = $event" />
         <UiButton icon="file-export" class="export" :class="{ hidden: !telemetry.result }" title="Export the observations and step pictures as JSON"
           aria-label="Export" @click="exportDraft" />
       </footer>
@@ -383,7 +381,7 @@ function exportDraft() {
 .gauge { position: relative; inline-size: 48px; block-size: 6px; border-radius: 2px; background: var(--tint-2); overflow: hidden; }
 .gauge .fill { position: absolute; inset: 0 auto 0 0; background: var(--text-muted); }
 .gauge .limit { position: absolute; inset: 0 auto 0 80%; inline-size: 1px; background: var(--text-bright); }
-.command .value { inline-size: 4ch; text-align: right; }
+.command .value { inline-size: 6ch; text-align: right; }
 .command.over { color: var(--danger-text); }
 .command.over .fill { background: var(--danger); }
 .hidden { visibility: hidden; }
@@ -394,6 +392,7 @@ function exportDraft() {
 .export { flex: none; }
 .primary .count { margin-left: 4px; font-weight: 600; }
 .primary.decide :deep(.button-icon), .primary.decide .count { color: var(--decide); }
+.primary.worse { color: var(--warn); border-color: var(--warn); }
 .refly { box-shadow: 0 0 0 1px var(--accent-bright); }
 .stage { flex: 1 1 0; min-height: 240px; overflow: hidden; padding: 4px; border: 1px solid transparent; border-radius: 4px; }
 .stage.sim { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 5%, transparent); }

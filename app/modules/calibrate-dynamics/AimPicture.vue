@@ -88,7 +88,8 @@ function inside(p: { x: number; y: number }, poly: readonly { x: number; y: numb
 function reasonOf(id: View, view: AimView | null, room: AimRoom | null | undefined) {
   const evidence = props.picture?.situation === "several-leds" ? (view?.candidates.length ?? 0) > 1 : true;
   if (situation.value && evidence) return situation.value;
-  if (id === "C" && searchFault.value && !situation.value) return searchFault.value;
+  // An eye beyond the limit says so under its own fovea: the wide tile does not repeat it.
+  if (id === "C" && searchFault.value && !situation.value && !needs.value.some(n => n.over)) return searchFault.value;
   const need = id !== "C" ? needs.value.find(n => n.eye === id) : undefined;
   if (id !== "C" && props.picture?.unaimed?.includes(id))
     return need?.over ? `Beyond the aim limit · needs ${need.text} V` : "LED not found inside the aim limit";
@@ -193,7 +194,7 @@ figure + figure { position: relative; }
 figure + figure::before { content: ""; position: absolute; inset: 0 auto 0 -12px; inline-size: 1px; background: var(--border); }
 .n1 { grid-template-columns: minmax(0, 1fr); }
 .n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.n3 { grid-template-columns: minmax(0, .7fr) repeat(2, minmax(0, 1fr)); }
+.n3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 figure { margin: 0; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 6px; }
 figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* Right-aligned while it fits; past that it clips at its end, never its start. */

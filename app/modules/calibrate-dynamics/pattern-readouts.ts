@@ -65,5 +65,5 @@ function duty(view: PatternView | null | undefined, set: number) {
   const title = `Dots too short to measure against the still dot: duty ≤ ${view.dutyPct.toFixed(1)}% · set ${set}%` +
     (decisive ? " · rules out long dots"
       : ` · the bound exceeds the set duty + ${PATTERN_DUTY_TOLERANCE_PP} points: it cannot rule out long dots, nor show them`) + range;
-  return { text: "≤ " + view.dutyPct.toFixed(1) + "%", mark: (decisive ? "ok" : "unknown") as ReadoutMark, muted: true, failed: false, title };
+  return { text: "≤ " + view.dutyPct.toFixed(1) + "% / " + sig(set), mark: (decisive ? "ok" : "unknown") as ReadoutMark, muted: true, failed: false, title };
 }

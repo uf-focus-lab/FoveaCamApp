@@ -126,8 +126,7 @@ const glyph = (mark: ReadoutMark): Status | null => mark === "ok" || mark === "f
         <title>{{ s.room?.title ?? 'Sweep on x' }}</title>
         <template v-if="s.room">
           <line class="axis" x1="0" y1="6" x2="200" y2="6" />
-          <rect class="frame-band" :x="s.room.frame.x" y="3" :width="s.room.frame.width" height="6"><title>{{ s.room.titles.frame }}</title></rect>
-          <rect :class="['needed', { short: s.room.short }]" :x="s.room.needed.x" y="2" :width="s.room.needed.width" height="8"><title>{{ s.room.titles.needed }}</title></rect>
+          <rect :class="['needed', { short: s.room.short }]" :x="s.room.needed.x" y="2" :width="s.room.needed.width" height="8"><title>{{ s.room.titles.needed }} · {{ s.room.titles.frame }}</title></rect>
           <rect v-if="s.room.span" class="span" :x="s.room.span.x" y="4" :width="s.room.span.width" height="4"><title>{{ s.room.titles.span }}</title></rect>
           <line class="limit" :x1="s.room.limit[0]" y1="0" :x2="s.room.limit[0]" y2="12"><title>{{ s.room.titles.limit }}</title></line>
           <line class="limit" :x1="s.room.limit[1]" y1="0" :x2="s.room.limit[1]" y2="12"><title>{{ s.room.titles.limit }}</title></line>
@@ -152,7 +151,7 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .readouts { margin-left: auto; display: flex; gap: 14px; min-width: 0; overflow: hidden; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .readouts > span { text-align: right; white-space: nowrap; }
 .hz { min-width: 12ch; }
-.duty { min-width: 11ch; }
+.duty { min-width: 14ch; }
 .count { min-width: 5ch; }
 .sweep { min-width: 22ch; color: var(--text-muted); }
 .clock { min-width: 8ch; color: var(--text-muted); }
@@ -173,10 +172,9 @@ small { color: var(--text-muted); font-size: 11px; }
 .room { width: 100%; height: 12px; display: block; }
 .room * { vector-effect: non-scaling-stroke; }
 .room .axis { stroke: var(--border-strong); stroke-width: 1px; }
-.room .frame-band { fill: none; stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 2 2; }
 .room .needed { fill: none; stroke: var(--text-muted); stroke-width: 1px; stroke-dasharray: 3 2; }
 .room .needed.short { stroke: var(--danger); stroke-width: 1.5px; }
 .room .span { fill: var(--text-strong); opacity: .6; }
 .room .limit { stroke: var(--text-bright); stroke-width: 2px; }
-.room .aim { stroke: var(--accent-bright); stroke-width: 2px; }
+.room .aim { stroke: var(--text-bright); stroke-width: 2px; }
 </style>

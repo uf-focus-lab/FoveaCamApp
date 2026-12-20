@@ -73,7 +73,6 @@ const AXIS_LABEL_CH = 10;
             <template #empty><span class="empty" /></template>
           </FrameView>
           <span v-if="c.reason" class="reason">{{ labels[c.reason] }}</span>
-          <span v-else-if="c.flashesOnly" class="flashes-only">flashes</span>
           <StateGlyph v-if="c.state !== 'pending'" class="badge" :state="c.issue && c.state === 'good' ? 'warning' : c.state === 'good' ? 'ok' : c.state === 'running' ? 'pending' : 'fault'" :size="11" />
         </button>
       </template>
@@ -104,7 +103,6 @@ const AXIS_LABEL_CH = 10;
 .thumb { position: absolute !important; inset: 2px; margin: 0 !important; height: auto !important; pointer-events: none;
   background: var(--bg-canvas) !important; outline: none !important; }
 .empty { position: absolute; inset: 0; }
-.flashes-only { position: absolute; inset: auto 0 0; padding: 1px 3px; color: var(--text-muted); font-size: var(--fs-xs); text-align: center; }
 .reason { position: absolute; inset: auto 0 0; padding: 1px 2px; background: var(--danger-bg); color: var(--danger-text);
   font-size: var(--fs-xs); text-align: center; white-space: nowrap; }
 </style>
