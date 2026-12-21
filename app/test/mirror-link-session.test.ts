@@ -72,7 +72,7 @@ const ctl = vi.hoisted(() => ({
     calibrations: 0,
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
-    refuse: null as null | ((call: ScanCall) => string | null),
+    refuse: null as null | ((call: ScanCall) => string | { code: string; shortestPeriodUs: number } | null),
     exposureCbs: [] as Array<(r: any) => void>,
     faultCbs: [] as Array<(f: any) => void>,
     acquired: 0,
@@ -110,8 +110,11 @@ vi.mock("@orchestrator/motion-node", () => {
     follow: (eye: string, target: Record<string, any>) => void m.follows.push({ eye, target: structuredClone(target) }),
     scan: (eye: string, program: Program, opts: { phaseAnchorNs: bigint }) => {
       const call = { eye, program: structuredClone(program), phaseAnchorNs: opts.phaseAnchorNs };
-      const code = m.refuse?.(call);
-      if (code) throw Object.assign(new Error(`planner refused: ${code}`), { code });
+      const refusal = m.refuse?.(call);
+      if (refusal) {
+        const { code, shortestPeriodUs } = typeof refusal === "string" ? { code: refusal, shortestPeriodUs: undefined } : refusal;
+        throw Object.assign(new Error(`planner refused: ${code}`), { code, shortestPeriodUs });
+      }
       m.scans.push(call);
       const timing = fakeTiming(program);
       return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing };
@@ -724,8 +727,8 @@ describe("streamed scans", () => {
     ctl.motion.refuse = call => call.eye === "R" ? "Slew" : null;
     expect(await h.call("startScan")).toBe(false);
     await settle();
-    expect(h.tele.scan_blocked).toContain("planner refused the scan (Slew)");
-    expect(h.tele.scan_refused.R).toEqual({ fault: "Slew", keys: ["scan_hz", "scan_ratio", "scan_axis_deg"] });
+    expect(h.tele.scan_blocked).toContain("R planner refused the scan (planner refused: Slew)");
+    expect(h.tele.scan_refused.R).toEqual({ fault: "Slew", keys: ["scan_hz", "scan_ratio", "scan_axis_deg"], detail: "planner refused: Slew" });
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
   });
 
@@ -757,7 +760,7 @@ describe("streamed scans", () => {
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(h.lastScan("L")!.program.shape).toEqual(before);
-    expect(h.tele.scan_refused).toEqual({ L: { fault: "Range", keys: ["scan_amp"] }, R: { fault: "Range", keys: ["scan_amp"] } });
+    expect(h.tele.scan_refused).toMatchObject({ L: { fault: "Range", keys: ["scan_amp"] }, R: { fault: "Range", keys: ["scan_amp"] } });
     expect(h.tele.scan).not.toBeNull();
     ctl.motion.refuse = null;
     await h.setState("scan_amp", 1);
@@ -822,6 +825,20 @@ describe("streamed scans", () => {
     expect(h.rasterSeam.detach).toHaveBeenCalledWith(pipes.R);
     expect(ctl.motion.links.every(l => l.unlinked)).toBe(true);
     expect(ctl.events.indexOf(`unlink R ${pipes.R}`)).toBeGreaterThan(-1);
+  });
+
+  it("flies a snake whose turns cannot keep its period at the next period the planner accepts", async () => {
+    const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 8, zigzag_batch_rows: 2,
+      zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 5000 } });
+    ctl.motion.refuse = call => (call.program.fastest?.periodUs ?? 0) < 60_000 ? { code: "Accel", shortestPeriodUs: 52_000 } : null;
+    const started = h.call("startScan");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await started, h.tele.scan_blocked).toBe(true);
+    expect(h.lastScan("L")!.program.fastest).toEqual({ periodUs: 65_000 });
+    expect(h.lastScan("R")!.program.fastest).toEqual({ periodUs: 65_000 });
+    expect(h.lastScan("R")!.program.shape).toMatchObject({ kind: "snake", rows: 8, rowUs: 4000 });
+    expect(ctl.motion.exposes.filter(e => e.cameras[0] === "R").every(e => e.everyUs === 65_000)).toBe(true);
+    expect(h.tele.scan_refused).toEqual({ L: null, R: null });
   });
 
   it("optical lock moves only the eye's phase anchor, after the previous exposures drained", async () => {

@@ -55,6 +55,31 @@ export type ScanScope = {
   validFraction: number | null;
 };
 
+/** The sawtooth's placeholder flyback: `fastest` replaces it with the
+ *  planner's minimum-time turn and stretches the sweep over the rest. */
+export const SAW_FLYBACK_US = 8000;
+
+/** Each refused or under-filled snake period is stretched by this much. */
+export const SNAKE_STRETCH = 1.25;
+export const SNAKE_STRETCHES = 8;
+
+/** The share of the frame the snake's rows ask for. */
+export function requestedRowShare(plan: EyeScanPlan): number {
+  const p = plan.profile;
+  return plan.mode === "zigzag" ? p.zigzag_rows * p.zigzag_row_duration_us / plan.periodUs : 0;
+}
+
+/** The snake at a longer frame period, its shape unchanged. */
+export function stretchedPlan(plan: EyeScanPlan, periodUs: number): EyeScanPlan {
+  return { ...plan, fastest: { periodUs }, periodUs, hz: 1e6 / periodUs };
+}
+
+/** The next snake period to try after `periodUs`: the planner's shortest when
+ *  it is longer, else one stretch on. */
+export function nextSnakePeriodUs(periodUs: number, shortestUs: number | null | undefined): number {
+  return shortestUs && shortestUs > periodUs ? shortestUs : Math.round(periodUs * SNAKE_STRETCH);
+}
+
 export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
   if (p.scan_mode === "zigzag") {
     const { periodUs } = rasterTiming(p);
@@ -73,10 +98,11 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
   }
   if (p.scan_mode === "sawtooth") {
     const periodUs = sweepUs(p.scan_hz);
+    const flybackUs = Math.min(SAW_FLYBACK_US, Math.floor(periodUs / 2));
     return {
       profile: p, mode: "sawtooth",
       shape: {
-        kind: "raster", rows: 1, rowUs: periodUs, blankUs: 0, flybackUs: 0,
+        kind: "raster", rows: 1, rowUs: periodUs - flybackUs, blankUs: 0, flybackUs,
         ampXRad: p.scan_amp * DEG, ampYRad: 0, axisRad: p.scan_axis_deg * DEG,
       },
       fastest: { periodUs },

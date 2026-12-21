@@ -61,6 +61,7 @@ import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import { scanMaxHz, rasterMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
+import { scanBlockedText } from "./scan-blocked";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import {
@@ -490,7 +491,6 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     // A latched block (spec §lifecycle): a Start refusal or a scan stopped
     // under the operator — never re-evaluated, so the hover says how to.
     const reason = telemetry.scan_blocked;
-    const stopped = telemetry.scan_blocked_kind === "stopped";
     const requestedSummary = (side: 'L' | 'R') => {
       const p = state.scan_profiles[side];
       const plan = nominalScan(eyeScanPlan(p));
@@ -499,7 +499,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     };
     if (reason)
       return {
-        text: stopped ? "idle — stopped" : "idle — refused",
+        text: scanBlockedText(reason, telemetry.scan_blocked_kind, telemetry.scan_refused),
         tone: "warn",
         // A reason that already says how to recover (the lapsed-clock stop:
         // "… — press Start once it recovers") needs no second instruction.

@@ -69,10 +69,14 @@ import {
   appliedScan,
   eyeScanPlan,
   nextSlotNs,
+  nextSnakePeriodUs,
   nominalScan,
   planPath,
   refusalFor,
+  requestedRowShare,
   scanProgram,
+  SNAKE_STRETCHES,
+  stretchedPlan,
   scanScope,
   scanWindowPaths,
   type AppliedScan,
@@ -904,19 +908,40 @@ export default function mirrorLinkSession(
       return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
     }
 
+    /** Snake periods the planner accepted, by shape: the other eye and the
+     *  next replan start there. */
+    const snakePeriods = new Map<string, number>();
+
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
-     *  that leaves the running program untouched. */
-    function playEye(side: Side, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
-        { applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal } {
-      try {
-        const drawn = lease!.scan(side, scanProgram(plan, center), { phaseAnchorNs: anchorNs });
-        const timing = side === "L" ? drawn.left : drawn.right;
-        if (!timing) throw new Error(`the planner drew no ${side} scan`);
-        return { applied: appliedScan(plan, timing), refusal: null };
-      } catch (e) {
-        const code = (e as { code?: unknown })?.code;
-        if (typeof code !== "string") throw e;
-        return { applied: null, refusal: refusalFor(code, plan.profile, accepted) };
+     *  that leaves the running program untouched. A snake whose turns cannot
+     *  keep its period, or fill its rows' share of it, flies at the shortest
+     *  longer period that does; the event loop runs between attempts. */
+    async function playEye(side: Side, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
+        Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
+      const key = JSON.stringify(plan.shape);
+      const share = requestedRowShare(plan);
+      const known = plan.mode === "zigzag" ? snakePeriods.get(key) : undefined;
+      let flown = known && known > plan.periodUs ? stretchedPlan(plan, known) : plan;
+      for (let attempt = 0; ; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 0));
+        const last = plan.mode !== "zigzag" || attempt >= SNAKE_STRETCHES;
+        try {
+          const drawn = lease!.scan(side, scanProgram(flown, center), { phaseAnchorNs: anchorNs });
+          const timing = side === "L" ? drawn.left : drawn.right;
+          if (!timing) throw new Error(`the planner drew no ${side} scan`);
+          if (last || timing.validFraction >= share) {
+            if (plan.mode === "zigzag") snakePeriods.set(key, flown.periodUs);
+            return { applied: appliedScan(plan, timing), refusal: null };
+          }
+          flown = stretchedPlan(plan, nextSnakePeriodUs(timing.periodUs, null));
+        } catch (e) {
+          const error = e as { code?: unknown; message?: unknown; shortestPeriodUs?: unknown };
+          if (typeof error.code !== "string") throw e;
+          const shortest = typeof error.shortestPeriodUs === "number" ? error.shortestPeriodUs : null;
+          if (last || !shortest)
+            return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
+          flown = stretchedPlan(plan, nextSnakePeriodUs(flown.periodUs, shortest));
+        }
       }
     }
 
@@ -1015,7 +1040,7 @@ export default function mirrorLinkSession(
           const plan = plans[side];
           const center = eyeCenter(side);
           const anchorNs = anchorFor(side, plan, referenceNs);
-          const played = playEye(side, plan, center, anchorNs, null);
+          const played = await playEye(side, plan, center, anchorNs, null);
           setRefusal(side, played.refusal);
           if (played.refusal) throw new Error(`${side} planner refused the scan (${played.refusal.detail ?? played.refusal.fault})`);
           streamed = true;
@@ -1083,7 +1108,7 @@ export default function mirrorLinkSession(
           if (JSON.stringify(plan.profile) === JSON.stringify(eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing);
         } else {
-          const played = playEye(side, plan, center, anchorNs, eye.plan.profile);
+          const played = await playEye(side, plan, center, anchorNs, eye.plan.profile);
           setRefusal(side, played.refusal);
           if (played.refusal) continue;
           applied = played.applied;
@@ -1259,16 +1284,26 @@ export default function mirrorLinkSession(
             if (delta) {
               lockOffsetNs[side] += delta;
               const anchorNs = anchorFor(side, eye.plan, run!.referenceNs);
-              const played = playEye(side, eye.plan, eye.center, anchorNs, eye.plan.profile);
-              if (played.refusal) {
+              gateNs = BigInt(Number.MAX_SAFE_INTEGER) * 1000n;
+              void playEye(side, eye.plan, eye.center, anchorNs, eye.plan.profile).then((played) => {
+                if (!current()) return;
+                if (played.refusal) {
+                  lockOffsetNs[side] -= delta;
+                  stopPhase(side);
+                  publish("Refused");
+                  return;
+                }
+                eye.anchorNs = anchorNs;
+                exposeEye(side, eye);
+                gateNs = eye.settledAtNs + BigInt(2 * eye.applied.periodUs) * 1000n;
+                publish(loop.state, cost);
+              }, (e) => {
                 lockOffsetNs[side] -= delta;
                 stopPhase(side);
                 publish("Refused");
-                return;
-              }
-              eye.anchorNs = anchorNs;
-              exposeEye(side, eye);
-              gateNs = eye.settledAtNs + BigInt(2 * eye.applied.periodUs) * 1000n;
+                report("mirror-link", side + " phase replan: " + errorLine(e), "warning");
+              });
+              return;
             }
             publish(loop.state, cost);
           });

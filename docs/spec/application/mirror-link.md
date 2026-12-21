@@ -171,6 +171,11 @@ Every offset is in radians in the WIDE angular frame, around the center ray `A0 
 
 Sawtooth and Snake ask for the kernel's minimum-time turns at a fixed period: the planner
 lengthens the rows to fill it, so the valid window is as large as the mirror allows.
+The sawtooth's row is sent with a placeholder flyback (`SAW_FLYBACK_US`, at most half
+the period) that the minimum-time return replaces. A snake whose turns cannot keep its
+period, or whose rows would fill less of the frame than the authored N × D share, flies
+at the planner's shortest period, then at 1.25× stretches (up to 8), the first whose
+rows keep that share; the shape is unchanged and the readout shows the flown period.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`).
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
@@ -672,8 +677,10 @@ a compact status span — `mode · hz · period · windows` while active (the pe
 frame period, T or 2T; each `ScanTelemetry.windows` entry as `start–end` ms within
 it, joined by `+`, then the valid fraction in %; a trailing `· timed` on the `Timed`
 exposure fallback), `idle` /
-`idle — refused` (`scan_blocked_kind` `refused`) / `idle — stopped` (`stopped`, §lifecycle)
-otherwise. Warn-toned on `mismatch`, on a run whose
+`idle — <reason>` (`scan_blocked_kind` `refused`: the eye and planner fault, e.g.
+`idle — L Accel`, or the failed precondition: `no controller`, `uncalibrated`,
+`no cameras`, `camera rate`, `readout`, `exposure`; `scanBlockedText`) / `idle — stopped`
+(`stopped`, §lifecycle) otherwise. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;
 the `title` then says no exposure has completed for two scan periods — or, for a run with no OK push at all, that none has completed this run), or on a refusal or a stop. The `title`

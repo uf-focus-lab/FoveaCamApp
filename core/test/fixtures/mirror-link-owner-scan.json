@@ -1,0 +1,14 @@
+{
+  "scan_hz": 50,
+  "scan_amp": 0.4,
+  "scan_axis_deg": 90,
+  "scan_ratio": 1,
+  "saw_window": [0, 0.7993819388699641],
+  "zigzag_rows": 256,
+  "zigzag_row_duration_us": 5120,
+  "zigzag_row_blank_us": 2464,
+  "zigzag_flyback_blank_us": 22571,
+  "zigzag_batch_rows": 4,
+  "zigzag_amp_x": 1.1,
+  "zigzag_amp_y": 0.97
+}
