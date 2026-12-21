@@ -50,11 +50,11 @@ export const MAX_TILE = 1024;
 
 /**
  * Starting gains of the per-eye servo. Each result's error is measured from
- * where the mirror pointed when its frame was exposed, so the full correction
- * (`kp` 1) is stable whatever the result latency; `ki`/`kd` stay available for
- * tuning on hardware.
+ * where the modelled mirror pointed when its frame was exposed; half the
+ * correction per result stays stable when a frame is credited to a mirror one
+ * aim ahead of the real one.
  */
-export const DEFAULT_GAINS: PidGains = { kp: 1, ki: 0, kd: 0 };
+export const DEFAULT_GAINS: PidGains = { kp: 0.5, ki: 0, kd: 0 };
 
 /**
  * Per-result angle step clamp for `EyeServo` (rad): a slew ceiling so a bad

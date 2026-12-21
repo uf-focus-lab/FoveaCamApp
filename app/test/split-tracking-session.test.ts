@@ -45,7 +45,9 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("core/Tracker", () => ({ createChainedTracker: h.tracker, createChainedHybridTracker: h.tracker }));
-vi.mock("@lib/stereo", () => ({ deriveFoveaIntrinsics: () => ({ f: { x: 1000, y: 500 } }) }));
+vi.mock("@lib/stereo", () => ({
+  deriveFoveaIntrinsics: (_u: unknown, _a: unknown, zoom: number) => ({ f: { x: 1000 * zoom, y: 500 * zoom } }),
+}));
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
   loadMotionCalibration: async () => ({ calibration: { id: "steered" }, dispose: () => {} }),
@@ -89,6 +91,8 @@ beforeEach(() => {
   h.triple = {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") },
     undistort: { calibration: {} },
+    magnification: { L: null, R: null },
+    zoomOverride: null,
     conv: { V2A: { L: (v: { x: number; y: number }) => ({ x: v.x / 100, y: v.y / 100 }), R: (v: { x: number; y: number }) => v } },
   };
 });
@@ -169,6 +173,18 @@ it("steps the tracked eye's angle and follows it, holding the other eye", async 
   expect(angles.x).toBeLessThanOrEqual(0.005);
   expect(angles.y).toBe(0);
   expect(motion.follow.mock.calls.filter(([eye]) => eye === "R")).toEqual([["R", { volts: { x: 0, y: 0 } }]]);
+});
+
+it("scales the pixel error by the fovea magnification", async () => {
+  (h.triple as { magnification: { L: number | null } }).magnification.L = 50;
+  const { call, track } = await setup();
+  await call("armCenter", { eye: "L" });
+  motion.setPose(atRest());
+  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await flush();
+  await flush();
+  const [, target] = motion.follow.mock.calls.filter(([eye]) => eye === "L").at(-1)!;
+  expect((target as { angles: { x: number } }).angles.x).toBeCloseTo(0.5 * (100 / 50_000), 9);
 });
 
 it("a manual steer follows volts and reseeds the eye's angle from them", async () => {

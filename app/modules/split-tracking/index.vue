@@ -113,6 +113,13 @@ function statusOf(eye: Eye): { text: string; tone: string } {
   return { text: "Idle", tone: "muted" };
 }
 
+function servoTitle(eye: Eye): string {
+  const s = telemetry.servo[eye];
+  if (!s?.errorPx) return "";
+  const age = s.frameAgeMs == null ? "" : ` · ${s.frameAgeMs.toFixed(0)} ms old`;
+  return `Error ${s.errorPx.x.toFixed(1)}, ${s.errorPx.y.toFixed(1)} px${age} · ${s.used} steps · ${s.skipped} skipped`;
+}
+
 // --- drawer controls --------------------------------------------------------
 const TRACKER_OPTIONS: readonly SingleSelectOption<"hybrid" | "kcf">[] = [
   { value: "hybrid", label: "Hybrid", hint: "KCF fast path + template re-lock" },
@@ -200,7 +207,7 @@ const drawer_height = ref(0);
           @select="(p) => onSteer('L', p)"
         />
       </div>
-      <div class="status" :class="L.status.tone">
+      <div class="status" :class="L.status.tone" :title="servoTitle('L')">
         <span class="dot"></span>{{ ROLE.L }} — {{ L.status.text }}
         <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked ?? undefined" />
       </div>
@@ -245,7 +252,7 @@ const drawer_height = ref(0);
           @select="(p) => onSteer('R', p)"
         />
       </div>
-      <div class="status" :class="R.status.tone">
+      <div class="status" :class="R.status.tone" :title="servoTitle('R')">
         <span class="dot"></span>{{ ROLE.R }} — {{ R.status.text }}
         <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked ?? undefined" />
       </div>

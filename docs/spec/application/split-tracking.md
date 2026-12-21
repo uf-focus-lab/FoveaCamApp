@@ -56,8 +56,8 @@ angle and added to the eye's modelled mirror direction at the frame's exposure
 is the target's direction. A result with no pose at its exposure (outside the
 5 s pose history, before the clock is known, or stamped ahead of now) takes no
 step. Telemetry `servo[eye]` counts the results used and skipped and carries
-the last result's frame age, error (px) and correction (rad). `servoAim` moves the eye's target toward it through the
-per-eye `EyeServo` (PID, default `kp` 1, each step within the slew clamp
+the last result's frame age, error (px) and correction (rad), shown as the eye's status tooltip. `servoAim` moves the eye's target toward it through the
+per-eye `EyeServo` (PID, default `kp` 0.5, each step within the slew clamp
 `DEFAULT_MAX_STEP_RAD`, anti-windup) → one `follow(eye, { angles })`; the planner
 maps it to volts. A result from a frame exposed before the previous aim landed
 measures the same direction, so the loop never adds a correction twice and holds
@@ -74,10 +74,11 @@ pose, published every telemetry tick.
 fovea-pixel offset `p` sits at gaze angle `angle0 + sign · p/focal`
 (small-angle pinhole), so the servo's inverse Jacobian is the diagonal
 `sign/focal` (rad per px), `focal` from `deriveFoveaIntrinsics(...).f` at the
-eye's current angle. Degenerate/uncalibrated focal → zero matrix (servo holds).
-**Hardware-tunable:** the per-axis pixel→angle signs and the effective fovea
-zoom depend on the camera↔mirror mounting; `FOVEA_TRACK_ZOOM` and
-`DEFAULT_MAX_STEP_RAD` are the bench knobs tuned on the hardware rig.
+eye's current angle and the fovea magnification (`matchMagnification`: the
+triple's zoom override, else the measured magnification): the homography view
+keeps the fovea's own pixel density. Degenerate/uncalibrated focal → zero
+matrix (servo holds). `DEFAULT_GAINS.kp` is 0.5 so a frame credited to the
+mirror one aim ahead of the real one does not start a two-result oscillation.
 
 ## Capture + recording {#capture}
 

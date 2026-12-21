@@ -53,6 +53,7 @@ import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { deriveFoveaIntrinsics } from "@lib/stereo";
+import { matchMagnification } from "@lib/vergence/vergence";
 import { eyeRefusals } from "@lib/mirror-refusal";
 import { RECT } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
@@ -84,14 +85,6 @@ import { eyeJInv } from "./jacobian";
 
 const EYES = ["L", "R"] as const;
 type TrackerType = "hybrid" | "kcf";
-
-// --- Hardware-tunable servo constants (a servo pass on hardware pins these) ---
-/** Effective fovea-view magnification fed to `deriveFoveaIntrinsics` for the
- *  focal used in the px→volt model. The fovea views are homography-warped to
- *  the WIDE undistorted frame (≈ wide focal ⇒ zoom 1). If a rig taps the RAW
- *  (natively magnified) fovea pipe instead, set this to the measured
- *  magnification. Tune on hardware. */
-const FOVEA_TRACK_ZOOM = 1;
 
 /** Adapt a native tracker meter to the `WorkloadSnapshot` shape (keyed by node
  *  id so it folds onto the graph node's badge). Ported from disparity-scope. */
@@ -191,12 +184,13 @@ export default function splitTrackingSession(
       return { x: size[eye].width / 2, y: size[eye].height / 2 };
     }
 
-    /** The eye's px→angle inverse Jacobian at its current gaze (jacobian.ts).
-     *  Null (⇒ servo holds) without a calibrated wide intrinsic. Sign/scale
-     *  tuned on hardware. */
+    /** The eye's px→angle inverse Jacobian at its current gaze (jacobian.ts):
+     *  the homography view keeps the fovea's magnification over the wide focal.
+     *  Null (⇒ servo holds) without a calibrated wide intrinsic. */
     function jInvFor(eye: Eye): Mat2 | null {
       if (!triple || !triple.undistort) return null;
-      const { f } = deriveFoveaIntrinsics(triple.undistort, angle[eye], FOVEA_TRACK_ZOOM);
+      const zoom = matchMagnification(triple.magnification[eye], 0, triple.zoomOverride);
+      const { f } = deriveFoveaIntrinsics(triple.undistort, angle[eye], zoom);
       return eyeJInv({ focal: f });
     }
 
