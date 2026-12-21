@@ -50,9 +50,8 @@ type Undo = () => Promise<void> | void;
 export interface LiveRig {
   leases: Record<Eye, CameraLease>;
   /** The motion lease, calibrated for this rig; `aim` re-sends the tour after
-   *  a recalibration. `dispose` ends the calibration watch; the caller
-   *  releases the lease. */
-  acquireMotion(aim: () => void): Promise<{ lease: MotionLease; dispose(): void }>;
+   *  a recalibration. */
+  acquireMotion(aim: () => void): Promise<{ lease: MotionLease; release(): Promise<void> }>;
   V2A: Record<Eye, (volts: Point2d) => Point2d>;
   baselineMm: number;
   gains?: FoveaGains;
@@ -837,12 +836,11 @@ export class RollingSession {
       await gains.apply(gains.minimum(roster.list()));
       signal.throwIfAborted();
       fault = true;
-      const { lease, dispose } = await deps.acquireMotion(() => {
+      const { lease, release } = await deps.acquireMotion(() => {
         this.refusals.clear();
         this.sendTour();
       });
-      motion.push(() => lease.release());
-      motion.push(dispose);
+      motion.push(release);
       fault = false;
       signal.throwIfAborted();
       const predictor = new TargetPredictor();

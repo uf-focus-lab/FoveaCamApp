@@ -12,7 +12,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
+import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -67,7 +67,7 @@ export default function calibrateDistortionSession(
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let lease: MotionLease | null = null;
-    let calibration: LeaseCalibration | null = null;
+    let motion: MotionSession | null = null;
     let centerAngle: Point2d | null = null;
 
     // Recording — the raw L/C/R sensor streams (advert-verbatim).
@@ -111,8 +111,7 @@ export default function calibrateDistortionSession(
     );
 
     function pushTarget(): void {
-      calibration?.refresh();
-      if (!lease || !calibration?.ready || !motionNode().connected) return;
+      if (!lease || !motion?.calibrated || !motionNode().connected) return;
       try {
         lease.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
         refusals.accept("both");
@@ -241,17 +240,14 @@ export default function calibrateDistortionSession(
       scope.defer(() => s.setState("configPath", []));
 
       // Park at origin until the first center detection retargets the mirrors.
-      lease = motionNode().acquire("calibrate-distortion", { from: nodeId.detect(t.leases.C.camera.serial) });
-      calibration = keepLeaseCalibrated({ owner: "calibrate-distortion", lease, triple: t, aim: pushTarget });
-      scope.defer(async () => {
-        const cal = calibration;
-        calibration = null;
-        guarded("calibrate-distortion", () => cal?.dispose());
-        const held = lease;
-        lease = null;
-        await held?.release();
+      motion = useMotionLease(scope, {
+        owner: "calibrate-distortion", from: nodeId.detect(t.leases.C.camera.serial), triple: t, aim: pushTarget,
       });
-      calibration.refresh();
+      lease = motion.lease;
+      scope.defer(() => {
+        motion = null;
+        lease = null;
+      });
 
       // --- capture -----------------------------------------------------------
       // Persistent capture-center pipe (C convert; one-shot read), then the idle node.

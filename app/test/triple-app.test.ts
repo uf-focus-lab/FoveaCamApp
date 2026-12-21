@@ -25,12 +25,17 @@ vi.mock("@orchestrator/store-hub", () => ({
   update: async () => {},
 }));
 vi.mock("@orchestrator/controller", () => ({ activeController: () => null }));
-vi.mock("@orchestrator/lease-calibration", () => ({
-  keepLeaseCalibrated: (o: { aim(): void }) => {
-    let aimed = false;
-    return { ready: true, refresh: () => aimed || ((aimed = true), o.aim()), dispose: () => {} };
-  },
-}));
+vi.mock("@orchestrator/motion-session", async () => {
+  const { motionNode } = await import("@orchestrator/motion-node");
+  return {
+    useMotionLease: (scope: { defer(f: () => unknown): void }, o: { owner: string; aim(): void }) => {
+      const lease = motionNode().acquire(o.owner);
+      scope.defer(() => lease.release());
+      queueMicrotask(o.aim);
+      return { lease, calibrated: true };
+    },
+  };
+});
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: () => ({ override: { left: null, right: null }, stop: () => log("servo stopped") }),
 }));

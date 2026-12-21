@@ -127,7 +127,7 @@ model and in `useCoordinateConversions` alike. The triple config stores it as `d
 
 The drift being measured must not steer its own measurement. The session's lease therefore
 carries the triple's motion calibration with every drift zeroed (`rawSteering`, ID suffix
-`/raw-steering`; `keepLeaseCalibrated` with `adjust`), so every angle on that lease is a raw
+`/raw-steering`; `useMotionLease` with `adjust`), so every angle on that lease is a raw
 own angle and the kernel alone converts it to volts. The servo runs in own angles and starts
 (or restarts from the live pose) each time that calibration reaches a bound controller.
 

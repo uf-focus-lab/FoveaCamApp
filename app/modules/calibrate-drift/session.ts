@@ -6,7 +6,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
+import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, withoutDrift, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
 import { foveaPixelOffset } from "@lib/fovea-angle";
@@ -111,7 +111,7 @@ export default function calibrateDriftSession(
     let trackers: Record<Role, MarkerTracker> | null = null;
     let servo: Servo | null = null;
     let motion: MotionLease | null = null;
-    let calibration: LeaseCalibration | null = null;
+    let session: MotionSession | null = null;
     let saved: EyeDrifts = { L: null, R: null };
     const media = captureAndRecord("calibrate-drift", s, { broker, rawPipes, compress },
       "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)");
@@ -125,7 +125,7 @@ export default function calibrateDriftSession(
 
     /** The modelled raw own angles of both eyes now; null before any plan. */
     function mirrorPos(): { left: Pos; right: Pos } | null {
-      if (!motion || !motionNode().connected || !calibration?.ready) return null;
+      if (!motion || !motionNode().connected || !session?.calibrated) return null;
       const pose = motion.poseAt(hostNowNs());
       const angles = (eye: EyePose | null | undefined) => eye?.mirror?.angles ?? eye?.angles ?? null;
       const left = angles(pose?.left);
@@ -245,24 +245,16 @@ export default function calibrateDriftSession(
       monitor.done("trackers");
 
       monitor.start("servo");
-      motion = motionNode().acquire("calibrate-drift");
       // The servo starts once the raw steering is on the lease, and restarts
       // from the live pose for every newly bound controller.
-      calibration = keepLeaseCalibrated({
-        owner: "calibrate-drift",
-        lease: motion,
-        triple: t,
-        aim: startDriftServo,
-        adjust: rawSteering,
+      session = useMotionLease(scope, {
+        owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
       });
-      scope.defer(async () => {
-        calibration?.dispose();
-        calibration = null;
-        const held = motion;
+      motion = session.lease;
+      scope.defer(() => {
+        session = null;
         motion = null;
-        await held?.release();
       });
-      calibration.refresh();
       scope.defer(() => {
         servo?.stop();
         servo = null;
@@ -271,10 +263,8 @@ export default function calibrateDriftSession(
 
       s.telemetry({ ready: true });
 
-      // Publish the mirror pose and the live derived drift at a modest rate;
-      // loads the raw steering for a newly active controller.
+      // Publish the mirror pose and the live derived drift at a modest rate.
       const timer = setInterval(() => {
-        calibration?.refresh();
         const c = mirrorPos();
         s.telemetry({
           mirror: c,

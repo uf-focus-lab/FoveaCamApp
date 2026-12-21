@@ -12,7 +12,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
+import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -161,7 +161,7 @@ export default function manualControlSession(
     // is sent before it lands, and the target is re-sent when the calibration
     // or the bound controller changes.
 
-    let calibration: LeaseCalibration | null = null;
+    let motion: MotionSession | null = null;
     const refusals = eyeRefusals(
       (refused) => s.telemetry({ refused }),
       (r) => report("manual-control", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
@@ -169,7 +169,7 @@ export default function manualControlSession(
 
     function aim(): void {
       const bound = motionNode().bound;
-      if (!lease || !triple || !calibration?.ready || !bound?.connected) return;
+      if (!lease || !triple || !motion?.calibrated || !bound?.connected) return;
       const A = inverseTriangulate(targetAngle, baseline, distance(), radians(shiftDeg()));
       for (const { eye, target } of eyeTargets(A, splitVolts)) {
         try {
@@ -383,7 +383,7 @@ export default function manualControlSession(
       controller: activeController,
       motion: () => lease,
       expose: exposePairs,
-      poseReady: () => calibration?.ready ?? false,
+      poseReady: () => motion?.calibrated ?? false,
       intent: () => s.state.trigger_sync,
       now,
       publish: patch => s.telemetry(patch),
@@ -616,21 +616,15 @@ export default function manualControlSession(
       monitor.done("capture");
 
       monitor.start("controller");
-      lease = motionNode().acquire("manual-control", { from: nodeId.win("manual-control", "display") });
-      calibration = keepLeaseCalibrated({ owner: "manual-control", lease, triple: t, aim });
-
-      // --- teardown (LIFO — reverse of drain; spec §teardown) -----------
-      // Releases the mirrors after trigger-sync and the capture drain.
-      scope.defer(async () => {
-        const cal = calibration;
-        calibration = null;
-        guarded("manual-control", () => cal?.dispose());
-        const held = lease;
-        lease = null;
-        await held?.release();
+      motion = useMotionLease(scope, {
+        owner: "manual-control", from: nodeId.win("manual-control", "display"),
+        triple: t, poseLinks: homographyIds, aim,
       });
-      // Unlinked before the lease releases and long before the bricks detach.
-      for (const side of ["L", "R"] as const) scope.defer(lease.linkPose(side, homographyIds[side]));
+      lease = motion.lease;
+      scope.defer(() => {
+        motion = null;
+        lease = null;
+      });
       // Awaited async drain: an in-flight capture must finish (raw pipes release)
       // before the worker + pipes tear down, then stop the capture node's worker.
       scope.defer(async () => {
@@ -649,16 +643,13 @@ export default function manualControlSession(
         triggerSync.setActive(false);
         await triggerSync.stop();
       });
-      // Telemetry and retry tick: publishes the pose, loads the calibration
-      // for a newly bound controller, re-sends the target after a reconnect
-      // and retries trigger-sync engagement.
+      // Telemetry and retry tick: publishes the pose and retries trigger-sync
+      // engagement.
       const ticker = setInterval(() => {
-        calibration?.refresh();
         publishPose();
         triggerSync.tick();
       }, VOLT_TELEMETRY_INTERVAL_MS);
       scope.defer(() => clearInterval(ticker));
-      calibration.refresh();
 
       monitor.done("controller");
       s.telemetry({ ready: true });

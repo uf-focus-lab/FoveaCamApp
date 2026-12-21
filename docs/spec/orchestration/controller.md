@@ -648,18 +648,22 @@ Source: `app/lib/motion-calibration.ts`, `app/orchestrator/calibration.ts`
 - `rawSteering(calibration)` zeroes every eye's drift, for measuring drift
   (calibrate-drift); its ID gains `/raw-steering`.
 
-### Lease calibration {#lease-calibration}
+### Motion session {#motion-session}
 
-Source: `app/orchestrator/lease-calibration.ts`
+Source: `app/orchestrator/motion-session.ts`
 
-`keepLeaseCalibrated({lease, triple, aim})` keeps a triple's motion
-calibration on a session's lease: `refresh()` loads it for a newly active
-controller or after it was invalidated, and once it is on the lease calls
-`aim` for every newly bound connected controller. A new calibration re-sends
-the targets; nothing is aimed while a load is in flight. A failed load is not
-retried until the controller changes. `adjust` rewrites each loaded calibration
-before it reaches the lease. manual-control, split-tracking,
-calibrate-distortion and calibrate-drift use it.
+`openMotionLease({owner, triple, aim, from?, poseLinks?, adjust?})` acquires
+both mirrors for a session and keeps the triple's motion calibration on the
+lease: every 33 ms it loads the calibration for a newly active controller or
+after an invalidation, and once it is on the lease calls `aim` for every newly
+bound connected controller. A new calibration re-sends the targets; nothing is
+aimed while a load is in flight. A failed load is not retried until the
+controller changes. `adjust` rewrites each loaded calibration before it reaches
+the lease. `poseLinks` names the per-eye pipes the lease's pose follows.
+`ready(waitMs)` waits for the calibration or fails "Mirror calibration
+unavailable"; `release()` stops the watch, unlinks the poses and releases the
+lease. `useMotionLease(scope, …)` registers that release on an activation
+scope. Every triple-steering app uses it.
 
 ## PID node {#pid-node}
 

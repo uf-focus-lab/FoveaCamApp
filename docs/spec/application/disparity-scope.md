@@ -361,7 +361,7 @@ plans the motion. No JS runs per tick.
   the wide pinhole) only while the tracker actively follows with no drag, no pinned
   override and the calibration loaded. Otherwise the feed is off (`frame: null`) and the
   session places both tracks at rest on the target ray (`lease.setTrack`).
-- **Calibration** rides `keepLeaseCalibrated`: loaded per controller and after
+- **Calibration** rides `openMotionLease`: loaded per controller and after
   invalidation; when it lands the session re-evaluates the feed, places the tracks and
   points the lanes at them.
 - **Telemetry.** `volt`, `vergence`, `realized_distance` and `L_PX`/`R_PX` come from the

@@ -10,7 +10,7 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { acquireTriple, loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
 import { activeController } from "@orchestrator/controller";
 import { motionNode } from "@orchestrator/motion-node";
-import { keepLeaseCalibrated } from "@orchestrator/lease-calibration";
+import { openMotionLease } from "@orchestrator/motion-session";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   advertiseUndistortPipe,
@@ -42,7 +42,6 @@ import * as Tracker from "core/Tracker";
 import { Protocol } from "core/Controller";
 import { RollingStats } from "@lib/util/rolling";
 
-const CALIBRATION_TICK_MS = 1000;
 const CALIBRATION_WAIT_MS = 5000;
 /** Only `motion_out` is consumed; predictions run at the slowest rate. */
 const IMM_PREDICTION_RATE_HZ = 60;
@@ -298,21 +297,14 @@ export default function multiFoveaSession(
         rolling = new RollingSession({
           async acquireMotion(aim) {
             if (!activeController()?.connected) throw new Error("Connect the controller");
-            const lease = motionNode().acquire("multi-fovea", { from: name });
-            const calibration = keepLeaseCalibrated({ owner: "multi-fovea", lease, triple: t, aim });
-            const tick = setInterval(() => calibration.refresh(), CALIBRATION_TICK_MS);
-            const dispose = () => {
-              clearInterval(tick);
-              calibration.dispose();
-            };
-            calibration.refresh();
-            const deadline = performance.now() + CALIBRATION_WAIT_MS;
-            while (!calibration.ready && performance.now() < deadline)
-              await new Promise(resolve => setTimeout(resolve, CALIBRATION_TICK_MS / 10));
-            if (calibration.ready) return { lease, dispose };
-            guarded("multi-fovea", dispose);
-            await lease.release();
-            throw new Error("Mirror calibration unavailable");
+            const motion = openMotionLease({ owner: "multi-fovea", from: name, triple: t, aim });
+            try {
+              await motion.ready(CALIBRATION_WAIT_MS);
+            } catch (error) {
+              await motion.release();
+              throw error;
+            }
+            return motion;
           },
           probe: () => motionNode().probeFor("multi-fovea"),
           gains,

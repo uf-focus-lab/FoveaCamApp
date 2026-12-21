@@ -33,11 +33,11 @@ import {
 import {
   acquireTriple,
   loadIntrinsic,
-  loadMotionCalibration,
   type CalibratedTriple,
 } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
+import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import {
   DisposerBag,
   publishSerials,
@@ -47,7 +47,6 @@ import {
   radians,
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
-import { activeController, type Controller } from "@orchestrator/controller";
 import {
   disableHardwareTrigger,
   enableHardwareTrigger,
@@ -381,18 +380,15 @@ export default function mirrorLinkSession(
     // it lands, and the pose is re-sent when the bound controller changes.
 
     let lease: MotionLease | null = null;
-    let calibratedFor: Controller | null = null;
-    let disposeCalibration: (() => void) | null = null;
-    let calibrated = false;
-    let aimedAt: Controller | null = null;
+    let motion: MotionSession | null = null;
+    const calibrated = () => motion?.calibrated ?? false;
     /** A drag past the range reports once; the mirrors stay on the last
      *  accepted pose until a target is accepted again. */
     let aimRefused = false;
 
     function aim(): void {
       const bound = motionNode().bound;
-      if (!lease || !triple || !calibrated || !bound?.connected || scanActive) return;
-      aimedAt = bound;
+      if (!lease || !triple || !calibrated() || !bound?.connected || scanActive) return;
       const h = heldDof();
       const trimmed = SIDES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
       try {
@@ -407,36 +403,6 @@ export default function mirrorLinkSession(
         if (!aimRefused) report("mirror-link", `mirror target refused: ${errorLine(e)}`, "warning");
         aimRefused = true;
       }
-    }
-
-    async function calibrate(): Promise<void> {
-      const controller = activeController();
-      const t = triple;
-      if (!lease || !t || !controller || calibratedFor === controller) return;
-      disposeCalibration?.();
-      disposeCalibration = null;
-      calibratedFor = controller;
-      try {
-        const loaded = await loadMotionCalibration(t, controller, () => {
-          if (calibratedFor === controller) calibratedFor = null;
-        });
-        if (calibratedFor !== controller || !lease || triple !== t) return loaded.dispose();
-        disposeCalibration = loaded.dispose;
-        lease.setCalibration(loaded.calibration);
-        calibrated = true;
-        aim();
-        if (scanActive) scheduleReplace();
-      } catch (e) {
-        report("mirror-link", `mirror calibration unavailable: ${errorLine(e)}`);
-      }
-    }
-
-    function releaseCalibration(): void {
-      disposeCalibration?.();
-      disposeCalibration = null;
-      calibratedFor = null;
-      calibrated = false;
-      aimedAt = null;
     }
 
     // --- scan geometry (spec §views) ----------------------------------------
@@ -1002,7 +968,7 @@ export default function mirrorLinkSession(
         publishScanBlocked("no controller connected", "refused");
         return false;
       }
-      if (!calibrated) {
+      if (!calibrated()) {
         publishScanBlocked("mirror calibration not loaded yet", "refused");
         return false;
       }
@@ -3281,7 +3247,14 @@ export default function mirrorLinkSession(
       monitor.done("recording");
 
       monitor.start("controller");
-      lease = motionNode().acquire("mirror-link", { from: nodeId.win("mirror-link", "pid") });
+      motion = openMotionLease({
+        owner: "mirror-link", from: nodeId.win("mirror-link", "pid"), triple: t,
+        aim: () => {
+          aim();
+          if (scanActive) scheduleReplace();
+        },
+      });
+      lease = motion.lease;
       const unsubscribeExposure = lease.onExposure(onExposure);
       const unsubscribeFault = lease.onFault(onFault);
       // --- teardown (LIFO — the LAST registered drains FIRST; spec §teardown)
@@ -3296,8 +3269,8 @@ export default function mirrorLinkSession(
         clearInterval(ticker);
         unsubscribeExposure();
         unsubscribeFault();
-        guarded("mirror-link", releaseCalibration);
-        const held = lease;
+        const held = motion;
+        motion = null;
         lease = null;
         await held?.release();
       });
@@ -3330,14 +3303,8 @@ export default function mirrorLinkSession(
       });
 
       scanAllowed = true;
-      // Telemetry tick: loads the calibration for a newly bound controller,
-      // re-aims after a reconnect, watches for missing exposures.
+      // Telemetry tick: watches for missing exposures.
       const ticker = setInterval(() => {
-        void calibrate();
-        if (calibrated && motionNode().bound !== aimedAt) {
-          aim();
-          if (scanActive) scheduleReplace();
-        }
         tickScan();
         const A = centerAngles();
         const V = voltsFor(A);
@@ -3348,7 +3315,6 @@ export default function mirrorLinkSession(
           perf: { motion: motionPerf() },
         });
       }, VOLT_TELEMETRY_INTERVAL_MS);
-      void calibrate();
       publishScanGeometry();
 
       monitor.done("controller");

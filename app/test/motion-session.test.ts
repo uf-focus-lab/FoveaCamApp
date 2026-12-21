@@ -23,7 +23,7 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 
-import { keepLeaseCalibrated } from "@orchestrator/lease-calibration";
+import { keepLeaseCalibrated } from "@orchestrator/motion-session";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 

@@ -4,16 +4,17 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// A triple's motion calibration kept on a session's lease across controller
-// reconnects and invalidations, with the session's targets re-sent whenever
-// the calibration or the bound controller changes.
-// spec: docs/spec/orchestration/controller.md#lease-calibration
+// A session's motion lease: acquired, kept calibrated for its triple across
+// controller reconnects and invalidations, aimed whenever the calibration or
+// the bound controller changes, and released with its pose links.
+// spec: docs/spec/orchestration/controller.md#motion-session
 
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
 import type { Calibration } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
-import { motionNode, type MotionLease } from "./motion-node.js";
+import { motionNode, type AcquireOptions, type MotionLease } from "./motion-node.js";
 import { report } from "./diagnostics.js";
+import type { Eye } from "@lib/eyes";
 
 export interface LeaseCalibration {
   /** A calibration of this triple is on the lease. */
@@ -93,4 +94,62 @@ export function keepLeaseCalibrated(opts: LeaseCalibrationOptions): LeaseCalibra
       loadedFor = null;
     },
   };
+}
+
+/** How often a motion session looks for a new controller or a lost calibration. */
+const REFRESH_MS = 33;
+
+export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lease"> {
+  from?: AcquireOptions["from"];
+  /** Undistort pipes the lease's per-eye pose follows; unlinked before release. */
+  poseLinks?: Partial<Record<Eye, string | null>>;
+}
+
+export interface MotionSession {
+  readonly lease: MotionLease;
+  /** A calibration of the triple is on the lease. */
+  readonly calibrated: boolean;
+  /** Resolves once calibrated; rejects "Mirror calibration unavailable" after `waitMs`. */
+  ready(waitMs: number): Promise<void>;
+  release(): Promise<void>;
+}
+
+/** Acquires both mirrors for `owner` and keeps them calibrated until `release`. */
+export function openMotionLease(opts: MotionSessionOptions): MotionSession {
+  const lease = motionNode().acquire(opts.owner, { from: opts.from });
+  const unlinks = (["L", "R"] as const).flatMap(eye => {
+    const pipe = opts.poseLinks?.[eye];
+    return pipe ? [lease.linkPose(eye, pipe)] : [];
+  });
+  const calibration = keepLeaseCalibrated({ ...opts, lease });
+  const timer = setInterval(() => calibration.refresh(), REFRESH_MS);
+  calibration.refresh();
+  let released: Promise<void> | null = null;
+  return {
+    lease,
+    get calibrated() {
+      return calibration.ready;
+    },
+    async ready(waitMs) {
+      for (const deadline = performance.now() + waitMs; !calibration.ready && performance.now() < deadline;)
+        await new Promise(resolve => setTimeout(resolve, REFRESH_MS));
+      if (!calibration.ready) throw new Error("Mirror calibration unavailable");
+    },
+    release() {
+      return released ??= (async () => {
+        clearInterval(timer);
+        calibration.dispose();
+        for (const unlink of unlinks) unlink();
+        await lease.release();
+      })();
+    },
+  };
+}
+
+/** `openMotionLease` released by the activation scope's teardown. */
+export function useMotionLease(scope: { defer(cleanup: () => void | Promise<void>): void },
+                               opts: MotionSessionOptions): MotionSession {
+  const session = openMotionLease(opts);
+  scope.defer(() => session.release());
+  return session;
 }

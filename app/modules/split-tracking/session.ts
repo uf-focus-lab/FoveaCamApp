@@ -22,7 +22,7 @@ import {
   type ResourceScope,
 } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
+import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -112,7 +112,7 @@ export default function splitTrackingSession(
   return defineResourceSession("split-tracking", splitTracking, (s) => {
     let triple: CalibratedTriple | null = null;
     let lease: MotionLease | null = null;
-    let calibration: LeaseCalibration | null = null;
+    let motion: MotionSession | null = null;
 
     // Capture + recording over the leased triple (calibrate-extrinsic port).
     let captureHelper: CaptureHelper | null = null;
@@ -205,7 +205,7 @@ export default function splitTrackingSession(
     );
 
     function aim(eye: Eye): void {
-      if (!lease || !calibration?.ready || !motionNode().bound?.connected) return;
+      if (!lease || !motion?.calibrated || !motionNode().bound?.connected) return;
       try {
         lease.follow(eye, target[eye]);
         refusals.accept(eye);
@@ -505,39 +505,28 @@ export default function splitTrackingSession(
       monitor.done("trackers");
 
       monitor.start("controller");
-      lease = motionNode().acquire("split-tracking");
-      calibration = keepLeaseCalibrated({
+      motion = useMotionLease(scope, {
         owner: "split-tracking",
-        lease,
         triple: t,
+        poseLinks: undistortEye,
         aim: () => {
           for (const eye of EYES) aim(eye);
         },
       });
-      scope.defer(async () => {
-        const cal = calibration;
-        calibration = null;
-        guarded("split-tracking", () => cal?.dispose());
-        const held = lease;
+      lease = motion.lease;
+      scope.defer(() => {
+        motion = null;
         lease = null;
-        await held?.release();
       });
-      // Unlinked before the lease releases and long before the bricks detach.
-      for (const eye of EYES) {
-        const pipeId = undistortEye[eye];
-        if (pipeId) scope.defer(lease.linkPose(eye, pipeId));
-      }
       scope.defer(
         lease.onFault((fault) => {
           if (fault.source === "actuation") return publishBlocked(`mirror output: ${fault.detail}`);
           if (fault.lane) reseed(fault.lane);
         }),
       );
-      calibration.refresh();
 
-      // Telemetry and retry tick: publishes the mirror volts, loads the
-      // calibration for a newly active controller, re-sends the targets after
-      // a reconnect, and flips `blocked` when the controller is missing.
+      // Telemetry tick: publishes the mirror volts and flips `blocked` when
+      // the controller is missing.
       {
         const ticker = setInterval(() => {
           const c = activeController();
@@ -546,7 +535,6 @@ export default function splitTrackingSession(
           } else if (blocked === "no controller connected") {
             publishBlocked(null);
           }
-          calibration?.refresh();
           refreshVolts();
           s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } },
             servo: { L: { ...servoStats.L }, R: { ...servoStats.R } } });

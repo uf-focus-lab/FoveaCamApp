@@ -83,7 +83,7 @@ function rig(lease: ReturnType<typeof fakeLease>, wide?: LiveRig["wide"]) {
   const rosters: RecordedRoster[] = [];
   const deps: LiveRig = {
     leases: { L: camera(), R: camera() } as unknown as LiveRig["leases"],
-    acquireMotion: async () => ({ lease: lease as never, dispose: () => {} }),
+    acquireMotion: async () => ({ lease: lease as never, release: () => lease.release() }),
     V2A: { L: v => v, R: v => v },
     baselineMm: 60,
     gains: { L: { min: 0, max: 24, value: 0 }, R: { min: 0, max: 24, value: 0 } },
@@ -376,7 +376,7 @@ describe("multi-fovea tour on the motion lease", () => {
       let aim = () => {};
       deps.acquireMotion = async recalibrated => {
         aim = recalibrated;
-        return { lease: lease as never, dispose: () => {} };
+        return { lease: lease as never, release: () => lease.release() };
       };
       const session = new RollingSession(deps);
       await session.start(rigTargets());

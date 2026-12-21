@@ -12,7 +12,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { keepLeaseCalibrated, type LeaseCalibration } from "@orchestrator/lease-calibration";
+import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { read } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
@@ -200,8 +200,8 @@ export default function disparityScopeSession(
     });
     const disposers = new DisposerBag();
     let lease: MotionLease | null = null;
-    let calibration: LeaseCalibration | null = null;
-    const calibrated = () => calibration?.ready ?? false;
+    let motion: MotionSession | null = null;
+    const calibrated = () => motion?.calibrated ?? false;
     /** The two per-side template-match workers. */
     const workers: { L: VisionWorkerHandle | null; R: VisionWorkerHandle | null } = {
       L: null,
@@ -1357,7 +1357,6 @@ export default function disparityScopeSession(
         R: null,
       };
       const retirers: (() => void)[] = [];
-      const unlinkPose: Partial<Record<"L" | "R", () => void>> = {};
       if (t.undistort) {
         const idC = advertiseUndistortPipe(
           undistortSeam,
@@ -1373,10 +1372,7 @@ export default function disparityScopeSession(
           t.leases[side].camera,
         );
         undistortIds[side] = pipeId;
-        retirers.push(() => {
-          unlinkPose[side]?.();
-          retireUndistortPipe(undistortSeam, pipeId);
-        });
+        retirers.push(() => retireUndistortPipe(undistortSeam, pipeId));
       }
 
       monitor.done("undistort");
@@ -1756,23 +1752,20 @@ export default function disparityScopeSession(
         const { focal, center } = t.undistort;
         pinhole = { fx: focal.x, fy: focal.y, cx: center.x, cy: center.y };
       }
-      lease = motionNode().acquire("disparity-scope");
+      motion = openMotionLease({
+        owner: "disparity-scope",
+        triple: t,
+        poseLinks: undistortIds,
+        aim,
+        adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
+      });
+      lease = motion.lease;
       disposers.add(lease.onFault(onFault));
-      for (const eye of EYES) unlinkPose[eye] = lease.linkPose(eye, undistortIds[eye]!);
       for (const eye of EYES) {
         const brick = imm[eye];
         if (brick) lease.attachTrackSource(TRACK[eye], brick);
       }
-      if (t.undistort)
-        calibration = keepLeaseCalibrated({
-          owner: "disparity-scope",
-          lease,
-          triple: t,
-          aim,
-          adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
-        });
       steer();
-      calibration?.refresh();
 
       // The telemetry and retry tick.
       {
@@ -1802,7 +1795,6 @@ export default function disparityScopeSession(
           // engagement on this tick; once engaged, the achieved-rate readout
           // publishes at the same throttle.
           triggerSync.tick();
-          calibration?.refresh();
           publishPose();
           expireFault();
         }, VOLT_TELEMETRY_INTERVAL_MS);
@@ -1893,10 +1885,8 @@ export default function disparityScopeSession(
       });
       captureHelper = null;
       captureCenter = null;
-      const cal = calibration;
-      calibration = null;
-      guarded("disparity-scope", () => cal?.dispose());
-      const held = lease;
+      const held = motion;
+      motion = null;
       lease = null;
       aimed = following = false;
       await held?.release();
