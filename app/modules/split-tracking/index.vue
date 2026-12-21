@@ -102,22 +102,33 @@ function viewModel(eye: Eye) {
 const L = computed(() => viewModel("L"));
 const R = computed(() => viewModel("R"));
 
-// Per-eye status: Steering while this side is being dragged; else Tracking (servo
-// engaged) / Lost (armed but missed) / Paused (blocked) / Idle.
-function statusOf(eye: Eye): { text: string; tone: string } {
-  if (dragging[eye]) return { text: "Steering", tone: "warn" };
-  if (telemetry.tracking[eye]) return { text: "Tracking", tone: "ok" };
-  const t = telemetry.tracked[eye];
-  if (t && !t.found) return { text: "Lost", tone: "danger" };
-  if (telemetry.blocked) return { text: "Paused", tone: "warn" };
-  return { text: "Idle", tone: "muted" };
+/** The motion status naming this eye, or both. */
+function blockedFor(eye: Eye) {
+  const b = telemetry.blocked;
+  return b && (!b.eye || b.eye === eye) ? b : null;
 }
 
-function servoTitle(eye: Eye): string {
+function statusOf(eye: Eye): { text: string; tone: string } {
+  if (dragging[eye]) return { text: "steering", tone: "warn" };
+  if (telemetry.tracking[eye]) return { text: "tracking", tone: "ok" };
+  const t = telemetry.tracked[eye];
+  if (t && !t.found) return { text: "lost", tone: "danger" };
+  const b = blockedFor(eye);
+  if (b) return { text: b.eye ? b.text.slice(2) : b.text, tone: b.state === "fault" ? "danger" : "warn" };
+  return { text: "idle", tone: "muted" };
+}
+
+const deg = (rad: number) => (rad * 180 / Math.PI).toFixed(3);
+
+function servoTitle(eye: Eye): string | undefined {
   const s = telemetry.servo[eye];
-  if (!s?.errorPx) return "";
-  const age = s.frameAgeMs == null ? "" : ` · ${s.frameAgeMs.toFixed(0)} ms old`;
-  return `Error ${s.errorPx.x.toFixed(1)}, ${s.errorPx.y.toFixed(1)} px${age} · ${s.used} steps · ${s.skipped} skipped`;
+  if (!s?.errorPx) return undefined;
+  return [
+    `Error ${s.errorPx.x.toFixed(1)}, ${s.errorPx.y.toFixed(1)} px`,
+    s.correctionRad && `correction ${deg(s.correctionRad.x)}°, ${deg(s.correctionRad.y)}°`,
+    s.latencyMs != null && `latency ${s.latencyMs.toFixed(0)} ms`,
+    `${s.used} steps · ${s.skipped} skipped`,
+  ].filter(Boolean).join(" · ");
 }
 
 // --- drawer controls --------------------------------------------------------
@@ -208,8 +219,8 @@ const drawer_height = ref(0);
         />
       </div>
       <div class="status" :class="L.status.tone" :title="servoTitle('L')">
-        <span class="dot"></span>{{ ROLE.L }} — {{ L.status.text }}
-        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked?.title" />
+        <span class="dot"></span><span class="text">{{ ROLE.L }} — {{ L.status.text }}</span>
+        <StateGlyph class="blocked" :class="{ hidden: !blockedFor('L') }" state="warning" :title="blockedFor('L')?.title" />
       </div>
     </div>
 
@@ -253,8 +264,8 @@ const drawer_height = ref(0);
         />
       </div>
       <div class="status" :class="R.status.tone" :title="servoTitle('R')">
-        <span class="dot"></span>{{ ROLE.R }} — {{ R.status.text }}
-        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked?.title" />
+        <span class="dot"></span><span class="text">{{ ROLE.R }} — {{ R.status.text }}</span>
+        <StateGlyph class="blocked" :class="{ hidden: !blockedFor('R') }" state="warning" :title="blockedFor('R')?.title" />
       </div>
     </div>
   </div>
@@ -287,8 +298,8 @@ const drawer_height = ref(0);
       <div class="field">
         <span class="label">Status</span>
         <div class="status-rows">
-          <div class="status" :class="L.status.tone"><span class="dot"></span>{{ ROLE.L }} — {{ L.status.text }}</div>
-          <div class="status" :class="R.status.tone"><span class="dot"></span>{{ ROLE.R }} — {{ R.status.text }}</div>
+          <div class="status" :class="L.status.tone" :title="blockedFor('L')?.title"><span class="dot"></span><span class="text">{{ ROLE.L }} — {{ L.status.text }}</span></div>
+          <div class="status" :class="R.status.tone" :title="blockedFor('R')?.title"><span class="dot"></span><span class="text">{{ ROLE.R }} — {{ R.status.text }}</span></div>
         </div>
       </div>
 
@@ -363,11 +374,13 @@ const drawer_height = ref(0);
   color: var(--text-dim);
 
   .dot {
+    flex: none;
     width: 0.6em;
     height: 0.6em;
     border-radius: 50%;
     background: currentColor;
   }
+  .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   &.ok { color: var(--ok); }
   &.warn { color: var(--warn); }
   &.danger { color: var(--danger-text); }

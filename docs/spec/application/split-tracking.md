@@ -97,7 +97,8 @@ volt); a non-null steer fires `steerEye{eye,volt}`, the `null` release fires
 `armCenter{eye}`. Overlays (fixed at frame center): the labeled 512² tile box,
 a center crosshair, and the live tracked bbox/center. The drawer carries the
 tracker-type segmented select, the tile-size input, PID gain inputs, per-eye
-status (Steering / Tracking / Lost / Paused / Idle), and capture/record
+status (steering / tracking / lost / the motion status naming that eye, e.g.
+`no controller` / idle), and capture/record
 controls.
 
 ## Pure modules (unit-tested, no addon) {#pure}

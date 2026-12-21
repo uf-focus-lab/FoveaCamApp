@@ -32,13 +32,14 @@ import type { EyeRefusals } from "@lib/mirror-refusal";
 export type ServoTelemetry = {
   used: number;
   skipped: number;
-  frameAgeMs: number | null;
+  /** Exposure to tracker result arrival. */
+  latencyMs: number | null;
   errorPx: Point2d | null;
   correctionRad: Pos | null;
 };
 
 export function emptyServoStats(): ServoTelemetry {
-  return { used: 0, skipped: 0, frameAgeMs: null, errorPx: null, correctionRad: null };
+  return { used: 0, skipped: 0, latencyMs: null, errorPx: null, correctionRad: null };
 }
 
 // Re-export the shared shapes so the renderer imports one boundary.

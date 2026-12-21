@@ -272,7 +272,7 @@ export default function splitTrackingSession(
           setTracked(eye, { center, bbox, found: true });
           const jInv = jInvFor(eye);
           if (!jInv) {
-            publishBlocked({ kind: "uncalibrated", detail: "wide intrinsic unavailable" });
+            publishBlocked({ kind: "uncalibrated", detail: "wide intrinsic" });
             setTracking(eye, false);
             return;
           }
@@ -282,10 +282,10 @@ export default function splitTrackingSession(
           };
           const stats = servoStats[eye];
           stats.errorPx = err;
-          stats.frameAgeMs = Number(hostNowNs() - exposedNs) / 1e6;
+          stats.latencyMs = Number(hostNowNs() - exposedNs) / 1e6;
           // A frame stamped ahead of now would read the latest aim, not the
           // mirror it was exposed through.
-          const atExposure = stats.frameAgeMs >= 0 ? angleAt(eye, exposedNs) : null;
+          const atExposure = stats.latencyMs >= 0 ? angleAt(eye, exposedNs) : null;
           if (!atExposure) {
             stats.skipped++;
             setTracking(eye, true);
