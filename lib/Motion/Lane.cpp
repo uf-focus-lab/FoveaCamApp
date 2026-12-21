@@ -2291,7 +2291,12 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
   const uint64_t mirrorUntil = until + lead_us_;
   for (size_t i = 0; i < pieces_.size(); i++) {
     const Piece &p = pieces_[i];
-    const uint64_t end = i + 1 < pieces_.size() ? pieces_[i + 1].begin_us : mirrorUntil;
+    uint64_t end = mirrorUntil;
+    if (i + 1 < pieces_.size()) {
+      // A blend carries this piece's kinks through its transfer.
+      const Piece &next = pieces_[i + 1];
+      end = next.blend ? next.begin_us + next.transfer_us : next.begin_us;
+    }
     if (end <= from || p.begin_us > mirrorUntil)
       continue;
     add(p.begin_us);
