@@ -72,7 +72,7 @@ const ctl = vi.hoisted(() => ({
     calibrations: 0,
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
-    refuse: null as null | ((call: ScanCall) => string | { code: string; shortestPeriodUs: number } | null),
+    refuse: null as null | ((call: ScanCall) => string | { code: string; shortestPeriodUs?: number; largestAmpRad?: number } | null),
     /** The period the planner flies a `fastest` call at, when not the one asked. */
     flies: null as null | ((call: ScanCall) => number | null),
     readouts: [] as unknown[],
@@ -115,8 +115,8 @@ vi.mock("@orchestrator/motion-node", () => {
       const call = { eye, program: structuredClone(program), phaseAnchorNs: opts.phaseAnchorNs };
       const refusal = m.refuse?.(call);
       if (refusal) {
-        const { code, shortestPeriodUs } = typeof refusal === "string" ? { code: refusal, shortestPeriodUs: undefined } : refusal;
-        throw Object.assign(new Error(`planner refused: ${code}`), { code, shortestPeriodUs });
+        const { code, ...named } = typeof refusal === "string" ? { code: refusal } : refusal;
+        throw Object.assign(new Error(`planner refused: ${code}`), { code, ...named });
       }
       m.scans.push(call);
       const flown = m.flies?.(call);
@@ -745,6 +745,14 @@ describe("streamed scans", () => {
     expect(h.tele.scan_blocked).toMatchObject({ kind: "refused", text: "R Slew" });
     expect(h.tele.scan_refused.R).toEqual({ fault: "Slew", keys: ["scan_hz", "scan_ratio", "scan_axis_deg"], detail: "planner refused: Slew" });
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
+  });
+
+  it("names the largest ring the refused eye draws", async () => {
+    const h = await harness({ state: { scan_mode: "ellipse" } });
+    ctl.motion.refuse = call => call.eye === "L" ? { code: "Slew", largestAmpRad: 1.41 * Math.PI / 180 } : null;
+    expect(await h.call("startScan")).toBe(false);
+    expect(h.tele.scan_refused.L.detail).toBe("planner refused: Slew · largest 1.41°");
+    expect(h.tele.scan_blocked.title).toContain("largest 1.41°");
   });
 
   it("replans a live edit without a stop: coalesced, same reference, new exposures", async () => {

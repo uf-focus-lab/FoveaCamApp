@@ -50,12 +50,14 @@ const char *faultName(Fault f);
 
 // What one eye looks at. A named track replaces `target` when it is applied.
 // A request the planner refuses: its fault, the lane and the visit index
-// (-1: none); for a raster, the period its fastest turns take (0: none).
+// (-1: none); for a raster, the period its fastest turns take (0: none); for
+// a ring too fast for the mirror, the largest amplitude that draws (0: none).
 struct Refusal {
   Fault fault = Fault::None;
   int lane = -1;
   int32_t index = -1;
   uint32_t shortestPeriodUs = 0;
+  double largestAmpRad = 0;
 };
 
 struct Aim {

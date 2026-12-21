@@ -789,9 +789,10 @@ export default function mirrorLinkSession(
         if (!timing) throw new Error(`the planner drew no ${side} scan`);
         return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
       } catch (e) {
-        const error = e as { code?: unknown; message?: unknown };
+        const error = e as { code?: unknown; message?: unknown; largestAmpRad?: unknown };
         if (typeof error.code !== "string") throw e;
-        return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
+        const largest = typeof error.largestAmpRad === "number" ? ` · largest ${(error.largestAmpRad * 180 / Math.PI).toFixed(2)}°` : "";
+        return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") + largest } };
       }
     }
 

@@ -4080,11 +4080,33 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
     }
     return f;
   };
+  // `r` from where the lane is, through the transfer and a period.
+  const auto draw = [&](Lane &l, const Reference &r) {
+    if (const Fault f = l.follow(r, t0); f != Fault::None)
+      return f;
+    const uint64_t landed = std::max<uint64_t>(l.landing(double(t0) + 1), t0);
+    return l.extend(landed + std::min<uint64_t>(r.shape.period(), CHECK_SPAN_US) + HEAD_HORIZON_US);
+  };
+  // The largest ring amplitude a fresh lane draws, to 1/128 of the asked one.
+  const auto largestRing = [&] {
+    double lo = 0, hi = 1;
+    for (int i = 0; i < 7; i++) {
+      const double k = (lo + hi) / 2;
+      Reference r = ref;
+      r.shape.ring.amp_rad *= k;
+      Lane trial(laneConfig(calibration, profile, e, quality, scanTurns));
+      trial.reset(from, t0, 0);
+      (draw(trial, r) == Fault::None ? lo : hi) = k;
+    }
+    return lo * ref.shape.ring.amp_rad;
+  };
   const auto refused = [&](Fault f) {
     Refusal r{f, e};
     if (Reference shortest = ref;
         ref.shape.kind == Shape::Kind::Raster && quickest(shortest, Lane::QUICKEST) == Fault::None)
       r.shortestPeriodUs = shortest.shape.period();
+    if (ref.shape.kind == Shape::Kind::Ring && (f == Fault::Slew || f == Fault::Accel))
+      r.largestAmpRad = largestRing();
     return r;
   };
   // Behind the baseline driver filter the mirror cannot hold a row on a
@@ -4102,11 +4124,7 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
     *prepared = Program::Prepared{calibration.generation, profile, ref.shape};
   }
   const int64_t drawStart = hostNow();
-  if (const Fault f = lane.follow(ref, t0); f != Fault::None)
-    return refused(f);
-  const uint64_t landed = std::max<uint64_t>(lane.landing(double(t0) + 1), t0);
-  const uint64_t drawn = landed + std::min<uint64_t>(ref.shape.period(), CHECK_SPAN_US) + HEAD_HORIZON_US;
-  if (const Fault f = lane.extend(drawn); f != Fault::None)
+  if (const Fault f = draw(lane, ref); f != Fault::None)
     return refused(f);
   if (fastest)
     (*prepared)->drawUs = double(hostNow() - drawStart) / 1000.0;

@@ -101,7 +101,10 @@ const quantile = (a: number[], f: number) => a.length ? [...a].sort((x, y) => x 
 export const med = (a: number[]) => quantile(a, 0.5);
 export const p95 = (a: number[]) => quantile(a, 0.95);
 
-export async function openRig(profile: "lifted" | "baseline") {
+type EyeModel = { a2v: Cubic; v2a: Cubic };
+
+/** `eyeModels` replace the s23 fits, e.g. a rig's current calibration. */
+export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record<Eye, EyeModel>) {
   const sim = new Sim(["--loop-us", "50", "--no-dac", "--rx-interval-us", "1000"], binary);
   const device = new Device(await sim.pty());
   await withTimeout(device.verifyVersion(), 5000, "verifyVersion");
@@ -120,7 +123,7 @@ export async function openRig(profile: "lifted" | "baseline") {
   m.onExposure((r) => exposures.push(r));
   m.onFault((f) => { faults.push(f); if (process.env.VERBOSE) console.log("FAULT", (Number(f.atNs - t00) / 1e6).toFixed(1), f.source, f.kind, f.lane, f.detail, f.index, f.value); });
   m.setProfile(granted.profile);
-  const em = (eye: Eye) => ({ a2v: MODELS.eyes[eye].a2v, v2a: MODELS.eyes[eye].v2a });
+  const em = (eye: Eye) => eyeModels?.[eye] ?? { a2v: MODELS.eyes[eye].a2v, v2a: MODELS.eyes[eye].v2a };
   const calibration = { eyeModels: [em("L"), em("R")], geometry: { baselineMm: 0, shiftRad: 0 }, mirror: { records }, limits: { rangeD: RANGE_D }, id: `rig-s23-${profile}` };
   m.setCalibration(calibration as never);
   m.setReadout({ L: READOUT, R: READOUT });

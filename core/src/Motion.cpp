@@ -792,6 +792,9 @@ Isolated<Napi::FunctionReference> motionConstructor;
     error.Set("shortestPeriodUs", r.refusal.shortestPeriodUs                  \
                                       ? Number::New(env, r.refusal.shortestPeriodUs) \
                                       : env.Null());                          \
+    error.Set("largestAmpRad", r.refusal.largestAmpRad > 0                    \
+                                   ? Number::New(env, r.refusal.largestAmpRad) \
+                                   : env.Null());                             \
     error.ThrowAsJavaScriptException();                                        \
     return __VA_ARGS__;                                                        \
   }

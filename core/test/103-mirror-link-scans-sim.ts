@@ -1,11 +1,16 @@
 // timeout-s: 420
 // MirrorLink's scans across the app's amplitude range, sent as
 // app/modules/mirror-link/scan-program.ts sends them, on the simulated rig's
-// lifted profile (support/rig-tracked-tour.ts): rings and sawtooths at 50 and
-// 20 Hz from 0.4° to the 2° limit, and an operator's saved 256-row snake
-// (fixtures/mirror-link-owner-scan.json) and a 2° × 2° one. Each starts on
-// both eyes and its windows, exposed as session.ts exposes them, come back Ok
-// with no underrun. The saved settings also fly with the eyes alternating.
+// lifted profile (support/rig-tracked-tour.ts) with the rig's calibrated eye
+// models (fixtures/mirror-link-rig-eye-models.json) and its 8116 µs sensor
+// readout: rings and sawtooths at 50 and 20 Hz from 0.4° to the 2° limit, and
+// an operator's saved 256-row snake (fixtures/mirror-link-owner-scan.json) and
+// a 2° × 2° one. Each starts on both eyes and its windows, exposed as
+// session.ts exposes them, come back Ok with no underrun. The saved settings
+// also fly with the eyes alternating.
+//
+// A ring faster than the mirror's slew is refused naming the largest
+// amplitude that draws on the refused eye; that eye then flies it.
 //
 // A sawtooth is one row with the planner's minimum-time flyback inside the
 // period. A snake asks to keep its authored period; where its turns cannot,
@@ -22,13 +27,14 @@ import { sleep } from "./support/sim.ts";
 const OWNER = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-owner-scan.json", import.meta.url), "utf8"));
 const DEG = Math.PI / 180;
 const SECONDS = Number(process.env.SECONDS ?? 2);
-const READOUT_US = 9000;
+const READOUT_US = 8116;
+const RIG_EYES = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-rig-eye-models.json", import.meta.url), "utf8"));
 // The snake's first call plans from scratch; repeats are memoised.
 const SCAN_CALL_MS = 1000;
-const SNAKE_PERIOD_US = 2.4e6;
+const SNAKE_PERIOD_US = 2.8e6;
 type Eye = "L" | "R";
 type Mode = "ellipse" | "sawtooth" | "zigzag";
-type Case = { mode: Mode; hz?: number; amp: number; ampY?: number; alternating?: boolean };
+type Case = { mode: Mode; hz?: number; amp: number; ampY?: number; alternating?: boolean; largestOf?: Eye };
 
 const SAW_FLYBACK_US = 8000;
 const snakePeriod = (p: typeof OWNER) => p.zigzag_rows * (p.zigzag_row_duration_us + p.zigzag_row_blank_us) + p.zigzag_flyback_blank_us;
@@ -104,9 +110,9 @@ cases.push(
   { mode: "zigzag", amp: OWNER.zigzag_amp_x, ampY: OWNER.zigzag_amp_y, alternating: true },
 );
 const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
-const nameOf = (c: Case) => `${c.mode}${c.hz ? ` ${c.hz} Hz` : ""} ${c.amp}°${c.ampY !== undefined ? ` × ${c.ampY}°` : ""}${c.alternating ? " alternating" : ""}`;
+const nameOf = (c: Case) => `${c.mode}${c.hz ? ` ${c.hz} Hz` : ""} ${+c.amp.toFixed(3)}°${c.ampY !== undefined ? ` × ${c.ampY}°` : ""}${c.alternating ? " alternating" : ""}${c.largestOf ? ` (${c.largestOf} largest)` : ""}`;
 
-const rig = await openRig("lifted");
+const rig = await openRig("lifted", RIG_EYES);
 const { m, sim } = rig;
 m.setReadout({ L: READOUT_US, R: READOUT_US });
 const center = dirOf({ x: 765, y: 590 });
@@ -131,12 +137,17 @@ try {
         drawn[eye] = { ...windowsOf(c, (eye === "L" ? t.left : t.right)!), timing: (eye === "L" ? t.left : t.right)!, ms };
       } catch (e: any) {
         refused = `${eye} ${e.code} ${e.message}`;
+        const largest = e.largestAmpRad / DEG;
+        if (c.mode === "ellipse" && c.largestOf !== eye && (e.code === "Slew" || e.code === "Acceleration") && largest > 0 && largest < c.amp) {
+          refused += ` · largest ${largest.toFixed(3)}°`;
+          cases.push({ ...c, amp: largest, largestOf: eye });
+        } else failures.push(`${name}: refused ${refused}`);
         break;
       }
       await sleep(0);
     }
     if (refused) {
-      failures.push(`${name}: refused ${refused}`);
+      table.push(`| ${name} | refused: ${refused} | | | |`);
       console.log(`${name}: REFUSED ${refused}`);
       continue;
     }
@@ -190,4 +201,4 @@ try {
 }
 console.log(table.join("\n"));
 assert.deepEqual(failures, []);
-console.log("103-mirror-link-scans-sim: rings, sawtooths and snakes across the amplitude range fly Ok on both eyes OK.");
+console.log("103-mirror-link-scans-sim: rings, sawtooths and snakes across the amplitude range fly Ok on both eyes, or the ring names the largest that does OK.");

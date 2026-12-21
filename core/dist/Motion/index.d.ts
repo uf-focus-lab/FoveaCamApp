@@ -542,7 +542,7 @@ declare module "core/Motion" {
      * untouched.
      */
     follow(eye: Eye, target: Target): void;
-    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` and its `lane` when the planner refuses it from rest; for a snake or raster also `shortestPeriodUs`, the period its fastest turns take (null when none fit). Returns the timing of each requested eye's period as planned now (null for the other eye); probe() reports the one drawn. */
+    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` and its `lane` when the planner refuses it from rest; for a snake or raster also `shortestPeriodUs`, the period its fastest turns take (null when none fit); for a ring refused as Slew or Acceleration also `largestAmpRad`, the largest amplitude that draws (null otherwise). Returns the timing of each requested eye's period as planned now (null for the other eye); probe() reports the one drawn. */
     scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): { left: ScanTiming | null; right: ScanTiming | null };
     /**
      * Ordered visits; a new list replaces the unplanned tail and its queued

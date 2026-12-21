@@ -249,7 +249,8 @@ refuses later (`onFault`, kind `plan`, `detail` the fault) only takes the sessio
 exposures and scan pipes back to the accepted scan. Both publish `scan_refused[eye] = {fault, keys}`, where `keys` are the
 shape keys edited since the accepted program. With no edited keys, Range marks the
 amplitude keys, Shape marks every shape key, and other faults mark the timing keys. The
-next accepted program clears it.
+next accepted program clears it. A ring refused as Slew or Acceleration names in its
+detail the largest amplitude that eye draws (the planner's `largestAmpRad`).
 
 Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
 Failures in one eye never skip cleanup of the other eye or the camera restore. Losing
