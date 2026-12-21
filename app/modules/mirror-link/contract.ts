@@ -324,7 +324,7 @@ export const mirrorLink = defineContract({
     vergence_status: "off" as string,
     /** Why the last `startVergence` was refused; null while engaged or never
      *  refused — the `scan_blocked` shape (spec §targeting). */
-    vergence_blocked: null as string | null,
+    vergence_blocked: null as StatusView | null,
     /** Per-eye match footprint + confidence in ABSOLUTE wide px (spec
      *  §targeting) — the wide view draws their centers while engaged, so a
      *  `hold: match low score` shows WHAT was matched. */

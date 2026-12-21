@@ -124,7 +124,7 @@ two marks: on the right thing, the scene is simply low-contrast — lower **Min 
 Score** or raise **Preview Gain**; somewhere else entirely, a fovea has locked onto a repeating
 pattern, so steer at something more distinctive. `no calibration` means the wide camera has
 no undistort calibration and the loop has no map to steer with — calibrate it first. A
-refused engage leaves the status at `off — refused` with the reason in its hover.
+refused engage leaves the status at `off — <reason>` (`no cameras`, `uncalibrated`, `no frame`) with the detail in its hover.
 
 ### To scan
 
@@ -291,7 +291,7 @@ If a running scan is stopped under you, the status line reads *idle — stopped*
 and its hover says why, for example a controller disconnect or a lost motion lease.
 
 Either message stays until you press **Start Scan**, which checks again. It is not
-re-checked on its own, so the hover ends with *Press Start to re-check.*
+re-checked on its own, so the hover ends with *Start re-checks*.
 
 ### Reading the emitter
 

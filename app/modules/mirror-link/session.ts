@@ -38,7 +38,7 @@ import {
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
 import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { MotionStatusError, statusOf, statusView, type MotionStatus } from "@lib/motion-status";
+import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import {
   DisposerBag,
   publishSerials,
@@ -867,7 +867,7 @@ export default function mirrorLinkSession(
         return false;
       }
       if (!calibrated()) {
-        publishScanBlocked({ kind: "uncalibrated" });
+        publishScanBlocked({ kind: "uncalibrated", detail: "mirror" });
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
@@ -2382,10 +2382,10 @@ export default function mirrorLinkSession(
     /** Build the strip/needle/match/pid chain and engage. Idempotent. */
     /** Local mirror of the published refusal — the runtime hands no telemetry
      *  back, and the `startVergence` command reports the reason it just set. */
-    let vergenceBlocked: string | null = null;
-    function publishVergenceBlocked(reason: string | null): void {
-      vergenceBlocked = reason;
-      s.telemetry({ vergence_blocked: reason });
+    let vergenceBlocked: StatusView | null = null;
+    function publishVergenceBlocked(status: MotionStatus | null): void {
+      vergenceBlocked = status && statusView(status);
+      s.telemetry({ vergence_blocked: vergenceBlocked });
     }
 
     function startVergenceNow(
@@ -2400,15 +2400,15 @@ export default function mirrorLinkSession(
         return true;
       }
       if (!t) {
-        publishVergenceBlocked("no camera triple leased");
+        publishVergenceBlocked({ kind: "noCameras" });
         return false;
       }
       if (!t.undistort) {
-        publishVergenceBlocked("the wide camera has no undistort calibration");
+        publishVergenceBlocked({ kind: "uncalibrated", detail: "wide undistort" });
         return false;
       }
       if (!wide.width) {
-        publishVergenceBlocked("wide frame size unknown");
+        publishVergenceBlocked({ kind: "noFrame", detail: "wide" });
         return false;
       }
       const serialC = t.leases.C.camera.serial;
@@ -3335,7 +3335,7 @@ export default function mirrorLinkSession(
             if (!ok)
               report(
                 "mirror-link",
-                `auto vergence refused: ${vergenceBlocked ?? "not ready"}`,
+                `auto vergence refused: ${vergenceBlocked?.title ?? "not ready"}`,
                 "warning",
               );
           });

@@ -497,7 +497,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
       return `${side}: ${patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
-      return { text: `idle — ${reason.text}`, tone: "warn", title: `${reason.title} · Press Start to re-check` };
+      return { text: `idle — ${reason.text}`, tone: "warn", title: `${reason.title} · Start re-checks` };
     return {
       text: "idle",
       tone: "muted",
@@ -616,7 +616,7 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
     const reason = telemetry.vergence_blocked;
     if (!engaged.value)
       return reason
-        ? { text: "off — refused", tone: "warn", title: reason }
+        ? { text: `off — ${reason.text}`, tone: "warn", title: reason.title }
         : { text: "off", tone: "muted", title: vergenceHint.value };
     const score = (m: { score: number } | null): string =>
       m ? m.score.toFixed(2) : "—";

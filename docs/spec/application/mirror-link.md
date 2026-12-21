@@ -109,7 +109,7 @@ reproduces the engaged pose bit-for-bit and the mirrors hold.
 
 **Telemetry.** `vergence_status` (`off` / `tracking` / `paused: scanning` / `hold: …` /
 `no calibration`), `vergence_blocked` (the refusal reason, the `scan_blocked` shape — the
-status reads `off — refused` with it in the hover, not only a tray toast), and
+status reads `off — <status text>`, e.g. `off — no cameras`, with its title in the hover, not only a tray toast), and
 `match_left`/`match_right` as `{rect, score}` in ABSOLUTE wide px, which the wide view draws
 as hollow per-eye markers while engaged: a `hold: match low score` then SHOWS what was
 matched instead of leaving it inferred. The per-side correlation HEATMAPS are not emitted —
@@ -714,9 +714,8 @@ length) on a TriggerWidth eye (the scan's `exposure_mode`, or a mixed rig's eye 
 rate` per eye (the camera's readback limit); then, while stalled, the stall
 sentence; then the `perf.motion` bookkeeping (exposures ok / late / missed / other, last lateness) — or, idle, what Start would run (its period from
 `eyeScanPlan(profile).periodUs`, then rounded — never from the rounded
-readout), or the blocked reason followed by "Press Start to re-check." (the block is
-latched, §lifecycle) — the suffix is skipped when the reason already says how to recover
-(contains "press Start"). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
+readout), or the blocked status title followed by "· Start re-checks" (the block is
+latched, §lifecycle). The OK-toned `Timed` hover gives the same per-eye exposure. The row is a PLAIN div, never a
 `<label>`/ConfigEntry: a label would forward a status-span click to the button and
 toggle the hardware override; the button's own explanation rides the ROW's `title`
 (a disabled button suppresses hover). The drawer carries FOUR columns (nested
