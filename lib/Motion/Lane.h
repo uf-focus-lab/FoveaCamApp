@@ -425,6 +425,20 @@ private:
   // Mirror path through a commanded gap at `t_us`; false when `t_us` is in
   // none.
   bool swingSeries(const Reference &ref, double t_us, Series2 &out) const;
+  // The swing of the commanded gap after `row` of raster `ref` starting at
+  // `start_us`, between the command lines `from` and `to`; `line` receives
+  // the row's offset and rate there.
+  Swing &gapSwing(const Reference &ref, unsigned row, double start_us, Swing::Line (&from)[2],
+                  Swing::Line (&to)[2], Vec2 (&line)[2]) const;
+  // What the mirror of `swing` departs, `into` its start, from the mirror
+  // of the line it ends on: the ringing it leaves past its end.
+  Series2 ringOf(const Swing &swing, const Swing::Line (&from)[2], const Swing::Line (&to)[2],
+                 double into) const;
+  // The ringing, at `t_us`, of the commanded turns of piece `i` that end
+  // after `since_us`. The planned path drops it where each turn ends; the
+  // plant's own response, it inverts to no command, so a blend leaving that
+  // path carries it on rather than step its command there.
+  Series2 ringsLeft(size_t i, double since_us, double t_us) const;
   // The mirror path a command following `lines` makes, at local time `s`.
   Series2 lineMirror(const Swing::Line (&lines)[2], double s) const;
   // The mirror path through a commanded turn from a drawn path `before` to

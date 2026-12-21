@@ -92,6 +92,8 @@ public:
   Series command(int axis, double s) const;
   // Departure of the plant's output from the `from` line's.
   Series mirror(int axis, double s) const;
+  // Builds the response through `until_s`, where mirror() reads it cheaply.
+  void reach(double until_s);
   // When the command reaches the `to` line.
   double end() const { return end_; }
   // Local time from which the plant's output stays within `eps` of the `to`

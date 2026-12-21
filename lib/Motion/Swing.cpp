@@ -370,10 +370,45 @@ void Swing::state(const Axis &a, double s, double (&z)[MOST]) const {
   const int dim = a.n + 3;
   size_t k = size_t(std::upper_bound(a.s.begin(), a.s.end(), s) - a.s.begin());
   k = k ? k - 1 : 0;
-  const double dt = s - a.s[k];
+  double dt = s - a.s[k];
   double term[MOST], next[MOST];
   for (int i = 0; i < dim; i++)
-    z[i] = term[i] = a.z[k][size_t(i)];
+    z[i] = a.z[k][size_t(i)];
+  // Past the response built, the command is a line: whole steps carry the
+  // state exactly, their powers squared from one step's.
+  if (const auto whole = uint64_t(dt / STEP_US); whole > 1) {
+    double power[MOST][MOST], product[MOST][MOST];
+    for (int i = 0; i < dim; i++)
+      for (int l = 0; l < dim; l++)
+        power[i][l] = a.step[i][l];
+    for (uint64_t n = whole;; n >>= 1) {
+      if (n & 1) {
+        for (int i = 0; i < dim; i++) {
+          double v = 0;
+          for (int l = 0; l < dim; l++)
+            v += power[i][l] * z[l];
+          next[i] = v;
+        }
+        for (int i = 0; i < dim; i++)
+          z[i] = next[i];
+      }
+      if (n == 1)
+        break;
+      for (int i = 0; i < dim; i++)
+        for (int l = 0; l < dim; l++) {
+          double v = 0;
+          for (int m = 0; m < dim; m++)
+            v += power[i][m] * power[m][l];
+          product[i][l] = v;
+        }
+      for (int i = 0; i < dim; i++)
+        for (int l = 0; l < dim; l++)
+          power[i][l] = product[i][l];
+    }
+    dt -= double(whole) * STEP_US;
+  }
+  for (int i = 0; i < dim; i++)
+    term[i] = z[i];
   for (int j = 1; j <= 60; j++) {
     double largest = 0, size = 0;
     for (int i = 0; i < dim; i++) {
@@ -428,6 +463,12 @@ Series Swing::mirror(int axis, double s) const {
       w[i] = next[i];
   }
   return out;
+}
+
+void Swing::reach(double until) {
+  for (Axis &a : axis_)
+    if (a.n && !a.s.empty())
+      grow(a, until);
 }
 
 double Swing::settled(double eps) {

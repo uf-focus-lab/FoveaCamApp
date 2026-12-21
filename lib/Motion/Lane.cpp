@@ -315,7 +315,7 @@ Series2 Lane::series(size_t i, double t) const {
   const Series2 next = approachSeries(p.ref, t, land);
   if (!p.blend || i == 0 || t >= land)
     return next;
-  const Series2 prev = series(i - 1, t);
+  const Series2 prev = series(i - 1, t) + ringsLeft(i - 1, double(p.begin_us), t);
   const double T = p.transfer_us;
   const Series s = blendStep(smooth_, Series::line((t - double(p.begin_us)) / T, 1 / T));
   return prev + (next - prev) * s;
@@ -511,7 +511,8 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   std::vector<std::pair<Series2, Series2>> joined;
   joined.reserve(size_t(n) + 1);
   const auto within = [&](double t, Vec2 (&c)[5], bool sample) {
-    const Series2 from = series(prev, t), to = approachSeries(ref, t, land, landing);
+    const Series2 from = series(prev, t) + ringsLeft(prev, t0, t),
+                  to = approachSeries(ref, t, land, landing);
     if (sample)
       joined.push_back({from, to});
     const Series s = blendStep(smooth_, Series::line((t - t0) / T, 1.0 / T));
@@ -1925,40 +1926,96 @@ bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
   if (into < 0 || !turn.commanded)
     return false;
   const double gap = r.blank_us + (last ? r.flyback_us : 0);
-  Swing::Ends ends[2];
+  Swing::Line from[2], to[2];
   Vec2 line[2];
-  gapLines(ref, r, row, t - into, ends, line);
+  const Swing &swing = gapSwing(ref, row, t - into, from, to, line);
+  const Series2 next = ref.shape.series(last ? 0 : phi - into + gap);
+  const Vec2 o1 = next.value(), r1 = next.derivative(1);
+  const Series2 before = pointSeries(ref.target, Series2::line(line[0] + line[1] * into, line[1]), t);
+  const Series2 after = pointSeries(ref.target, Series2::line(o1 + r1 * (into - gap), r1), t);
+  out = swungThrough(swing, before, after, from, to, into, gap);
+  return true;
+}
+
+Swing &Lane::gapSwing(const Reference &ref, unsigned row, double start, Swing::Line (&from)[2],
+                      Swing::Line (&to)[2], Vec2 (&line)[2]) const {
+  const Raster &r = ref.shape.raster;
+  const bool last = row + 1u == r.rows;
+  const Turn &turn = last ? r.back : r.turn;
+  const double gap = r.blank_us + (last ? r.flyback_us : 0);
+  Swing::Ends ends[2];
+  gapLines(ref, r, row, start, ends, line);
+  for (int a = 0; a < 2; a++) {
+    from[a] = ends[a].from;
+    to[a] = {ends[a].to.value, ends[a].to.rate, gap};
+  }
   std::vector<double> key{double(turn.ramp_us), double(turn.coast_us), double(turn.shaper.taps),
                           turn.shaper.length(), gap};
   for (const Swing::Ends &e : ends)
     for (double v : {e.from.value, e.from.rate, e.to.value, e.to.rate})
       key.push_back(std::round(v * 1e6) / 1e6);
+  if (swings_.size() > 512 && !swings_.count(key))
+    swings_.clear();
   std::shared_ptr<Swing> &swing = swings_[key];
   if (!swing) {
-    if (swings_.size() > 512) {
-      swings_.clear();
-      return swingSeries(ref, t, out);
-    }
     swing = std::make_shared<Swing>();
     Swing::Arc arcs[2];
     Mirror::Plant plants[2];
     for (int a = 0; a < 2; a++) {
-      const Swing::Line to{ends[a].to.value, ends[a].to.rate, gap};
-      arcs[a] = Swing::arc(ends[a].from, to, turn.ramp_us, turn.coast_us, turn.shaper);
+      arcs[a] = Swing::arc(from[a], to[a], turn.ramp_us, turn.coast_us, turn.shaper);
       plants[a] = Mirror::inDrive(config_.plant[a]);
       plants[a].delay_us = 0;
     }
     swing->build(arcs, turn.shaper, plants, gap + 1);
   }
-  const Series2 next = ref.shape.series(last ? 0 : phi - into + gap);
-  const Vec2 o1 = next.value(), r1 = next.derivative(1);
-  const Series2 before = pointSeries(ref.target, Series2::line(line[0] + line[1] * into, line[1]), t);
-  const Series2 after = pointSeries(ref.target, Series2::line(o1 + r1 * (into - gap), r1), t);
-  const Swing::Line from[2] = {ends[0].from, ends[1].from};
-  const Swing::Line to[2] = {{ends[0].to.value, ends[0].to.rate, gap},
-                             {ends[1].to.value, ends[1].to.rate, gap}};
-  out = swungThrough(*swing, before, after, from, to, into, gap);
-  return true;
+  return *swing;
+}
+
+Series2 Lane::ringOf(const Swing &swing, const Swing::Line (&from)[2],
+                     const Swing::Line (&to)[2], double into) const {
+  Series2 out = lineMirror(from, into) - lineMirror(to, into);
+  out.x = out.x + swing.mirror(0, into);
+  out.y = out.y + swing.mirror(1, into);
+  return out;
+}
+
+Series2 Lane::ringsLeft(size_t i, double since, double t) const {
+  Series2 out;
+  if (!model_ || t <= since)
+    return out;
+  const Piece &p = pieces_[i];
+  const double begin = double(p.begin_us), land = begin + p.transfer_us;
+  if (p.swung) {
+    const Swung &s = *p.swung;
+    const double end = s.run_up > 0 ? s.turn.duration() : land - begin;
+    if (begin + end > since && begin + end <= t) {
+      const Swing::Line from[2] = {{s.from.x + inverse_[0][1] * s.rate.x, s.rate.x, 0},
+                                   {s.from.y + inverse_[1][1] * s.rate.y, s.rate.y, 0}};
+      out = out + ringOf(s.swing, from, s.onto, t - begin);
+    }
+  }
+  const Reference &ref = p.ref;
+  if (!shaped(ref) || ref.shape.kind != Shape::Kind::Raster ||
+      ref.target.kind == Target::Kind::Track)
+    return out;
+  const Raster &r = ref.shape.raster;
+  const double P = ref.shape.period(), stride = double(r.row_us) + r.blank_us;
+  const double anchor = double(ref.phase_anchor_us), lo = std::max(since, land);
+  for (double base = anchor + (std::floor((lo - anchor) / P) - 1) * P; base <= t; base += P)
+    for (unsigned row = 0; row < r.rows; row++) {
+      const bool last = row + 1u == r.rows;
+      const double gap = r.blank_us + (last ? r.flyback_us : 0);
+      const double start = base + row * stride + r.row_us, end = start + gap;
+      if (!(last ? r.back : r.turn).commanded || gap <= 0 || start < land || end <= lo ||
+          end > t)
+        continue;
+      Swing::Line from[2], to[2];
+      Vec2 line[2];
+      Swing &swing = gapSwing(ref, row, start, from, to, line);
+      swing.reach(t - start);
+      out = out + ringOf(swing, from, to, t - start);
+    }
+  return out;
 }
 
 Series2 Lane::lineMirror(const Swing::Line (&lines)[2], double s) const {
