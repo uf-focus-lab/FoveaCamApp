@@ -8,6 +8,7 @@ import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import type { TrackFeedParams } from "@modules/multi-fovea/planner/tracking";
 import type { RollingTelemetry } from "@modules/multi-fovea/contract";
 import type { LeaseFault } from "@orchestrator/motion-node";
+import { report } from "@orchestrator/diagnostics";
 import { targetFaultTitle, tourFaultTitle } from "@modules/multi-fovea/fault-title";
 import type { RecordedRoster } from "../../docs/schema/fovea";
 
@@ -556,10 +557,22 @@ describe("multi-fovea tour on the motion lease", () => {
       const session = new RollingSession(deps);
       await session.start(rigTargets());
       expect(last().motion).toMatchObject({ underruns: 0, lateRetries: 0, replans: 0, restarts: 0 });
+      vi.mocked(report).mockClear();
       counters.underruns = 5;
       counters.restarts = 3;
       vi.advanceTimersByTime(1_000);
       expect(last().motion).toMatchObject({ underruns: 2, restarts: 1 });
+      expect(vi.mocked(report).mock.calls).toEqual([
+        ["multi-fovea", "Motion fault: underrun ×2", "warning"],
+        ["multi-fovea", "Motion fault: restart", "warning"],
+      ]);
+      lease.fault({ source: "controller", kind: "underrun", lane: "L", detail: "", index: null } as never);
+      lease.fault({ source: "controller", kind: "lateSplice", lane: "L", detail: "", index: null } as never);
+      lease.fault({ source: "controller", kind: "lateSplice", lane: "L", detail: "", index: null } as never);
+      counters.underruns = 6;
+      vi.advanceTimersByTime(1_000);
+      expect(vi.mocked(report).mock.calls.slice(2)).toEqual([["multi-fovea", "Motion fault: lateSplice", "warning"]]);
+      expect(last().motion?.faults).toEqual({ underrun: 1, lateSplice: 2 });
       await session.stop();
       await session.start(rigTargets());
       expect(last().motion).toMatchObject({ underruns: 0, restarts: 0 });

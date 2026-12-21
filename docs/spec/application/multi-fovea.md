@@ -71,7 +71,10 @@ The tour monitors strip shows, per target, the visit rate, the longest gap
 between visits, the failed exposures and the deadline skips. A health cell shows the planner
 profile and underruns; its tooltip lists lanes, lead, planning time, late
 retries, replans and restarts from the motion node's `probe()`, then each
-fault the tour flew on through with its count.
+fault the tour flew on through with its count. The cell turns amber on an
+underrun or a restart. Each underrun, restart and fault also reaches the
+orchestrator log: the first of a kind at once, later ones folded into one
+line per 10 s.
 
 ### Editing the roster
 

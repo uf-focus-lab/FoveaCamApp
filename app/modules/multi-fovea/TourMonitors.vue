@@ -196,7 +196,7 @@ function toggleLink() {
       <b class="w3">{{ rates?.failed ?? 0 }}</b> ✕</span>
     <span :class="{ warn: rates?.skipped }" :title="'Skipped past the code-boundary deadline · ' + (rates?.skipped ?? 0)">
       <b class="w3">{{ rates?.skipped ?? 0 }}</b> ⤼</span>
-    <span v-if="health" :class="{ warn: health.underruns }"
+    <span v-if="health" :class="{ warn: health.underruns || health.restarts }"
       :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
         'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
         'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts,

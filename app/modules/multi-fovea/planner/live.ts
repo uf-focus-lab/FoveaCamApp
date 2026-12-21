@@ -22,6 +22,7 @@ import {
 import type { RecordedRoster } from "../../../../docs/schema/fovea";
 import { ROLLING_LIMITS } from "./defaults";
 import { checkGains, foveaGains, RollingGains } from "./gains";
+import { FaultLog } from "./fault-log";
 import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
@@ -210,6 +211,8 @@ export class RollingSession {
   /** A tour-level fault the running tour flies on through: it shows until
    *  the next Ok exposure. */
   private passingFault?: string;
+  private readonly faultLog = new FaultLog(line => report("multi-fovea", `Motion fault: ${line}`, "warning"));
+  private lastCounters?: Pick<MotionProbe, "underruns" | "restarts">;
   /** The planner gave up on the tour; only Stop, then Start flies it again. */
   private stopped = false;
 
@@ -776,6 +779,8 @@ export class RollingSession {
     }
     this.faultEvents[name] = (this.faultEvents[name] ?? 0) + 1;
     this.passingFault = name;
+    // An underrun is logged once, from the probe's counter.
+    if (!(fault.source === "controller" && fault.kind === "underrun")) this.faultLog.note(name);
     this.publish({ fault: name, ...(this.state.motion && { motion: { ...this.state.motion, faults: { ...this.faultEvents } } }) });
   }
 
@@ -785,6 +790,11 @@ export class RollingSession {
     this.planningPeakUs = Math.max(this.planningPeakUs, maxUs, prepareMaxUs, trialMaxUs);
     const { underruns, lateRetries, replans, restarts } = probe;
     const base = this.counterBase ??= { underruns, lateRetries, replans, restarts };
+    const last = this.lastCounters ?? base;
+    this.faultLog.note("underrun", underruns - last.underruns);
+    this.faultLog.note("restart", restarts - last.restarts);
+    this.faultLog.tick();
+    this.lastCounters = { underruns, restarts };
     return {
       profile: probe.profile, lanes: probe.lanes.map(l => l.state), underruns: underruns - base.underruns,
       lateRetries: lateRetries - base.lateRetries, replans: replans - base.replans, restarts: restarts - base.restarts,
@@ -887,7 +897,8 @@ export class RollingSession {
       this.joined.clear();
       this.stopped = false;
       this.planningPeakUs = 0;
-      this.counterBase = undefined;
+      this.counterBase = this.lastCounters = undefined;
+      this.faultLog.reset();
       this.faultEvents = {};
       this.passingFault = undefined;
       const error = errors.join(", ") || null;
