@@ -66,10 +66,6 @@ export function rotate(p: Point2d, deg: number): Point2d {
   return { x: c * p.x - s * p.y, y: s * p.x + c * p.y };
 }
 
-export function invertOffset(p: Point2d, invert: boolean): Point2d {
-  return invert ? { x: -p.x, y: -p.y } : p;
-}
-
 /** One period in whole microseconds. */
 export function sweepUs(hz: number): number {
   return Math.round(1e6 / hz);

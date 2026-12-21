@@ -1,4 +1,3 @@
-import type { TypedArray } from "core/types";
 import type { PixelFormat } from "core/Aravis";
 import { pixelFormatSpec } from "../../../docs/schema/pixel-formats.js";
 
@@ -13,37 +12,6 @@ export type Dtype =
   | "F64"
   | "U64"
   | "I64";
-
-/** Resolve short dtype string from a Mat instance. */
-export function dtypeOf(mat: TypedArray): Dtype {
-  switch (true) {
-    case mat instanceof Uint8Array:
-    case mat instanceof Uint8ClampedArray:
-      return "U8";
-    case mat instanceof Int8Array:
-      return "I8";
-    case mat instanceof Uint16Array:
-      return "U16";
-    case mat instanceof Int16Array:
-      return "I16";
-    case mat instanceof Uint32Array:
-      return "U32";
-    case mat instanceof Int32Array:
-      return "I32";
-    case mat instanceof Float32Array:
-      return "F32";
-    case mat instanceof Float64Array:
-      return "F64";
-    case mat instanceof BigUint64Array:
-      return "U64";
-    case mat instanceof BigInt64Array:
-      return "I64";
-    default:
-      throw new Error(
-        `Unknown TypedArray type: ${(mat as any).constructor?.name}`,
-      );
-  }
-}
 
 /**
  * Effective bit depth of the pixel data. 12p formats carry 12 significant bits

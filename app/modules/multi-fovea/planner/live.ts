@@ -162,8 +162,8 @@ type Sent = { visits: Visit[]; changed: Set<string>; targets: ReadonlyMap<string
 /** A target's visit in a list being sent; `previous` is its last applied one. */
 type Entry = { target: Target; visit: Visit; previous?: true };
 /** A refused target revision: the tour flies its last applied visit, or
- *  leaves it out, until the target, the profile or the calibration changes. */
-type Held = { revision: number; profile: MotionHealth["profile"] | undefined; refusal: TargetRefusal };
+ *  leaves it out, until the target or the calibration changes. */
+type Held = { revision: number; refusal: TargetRefusal };
 
 type Plan = {
   lease: MotionLease;
@@ -212,9 +212,6 @@ export class RollingSession {
   private counterBase?: Pick<MotionProbe, "underruns" | "lateRetries" | "replans" | "restarts">;
   /** Faults reported this tour, by name. */
   private faultEvents: Record<string, number> = {};
-  /** A tour-level fault the running tour flies on through: it shows until
-   *  the next Ok exposure. */
-  private passingFault?: string;
   private readonly faultLog = new FaultLog(line => report("multi-fovea", `Motion fault: ${line}`, "warning"));
   private lastCounters?: Pick<MotionProbe, "underruns" | "restarts">;
   /** The planner gave up on the tour; only Stop, then Start flies it again. */
@@ -637,7 +634,7 @@ export class RollingSession {
 
   private hold(target: Target, name: string) {
     const profile = this.deps.probe?.()?.profile;
-    this.refusals.set(target.id, { revision: target.revision, profile, refusal: {
+    this.refusals.set(target.id, { revision: target.revision, refusal: {
       fault: name, keys: refusedKeys(target, this.accepted?.targets.get(target.id), name),
       ...(this.previousVisit(target.id) && { flyingPrevious: true }),
       ...(profile === "baseline" && needsLifted(target, name) && { needsLifted: true }),
@@ -692,10 +689,6 @@ export class RollingSession {
       this.pending = undefined;
       faults = this.refusalFaults();
       fault = null;
-    }
-    if (record.status === "Ok" && this.passingFault !== undefined) {
-      if (fault === this.passingFault) fault = null;
-      this.passingFault = undefined;
     }
     const target = plan.roster.get(binding.id);
     const eyes = record.cameras.filter((c): c is Eye => c === "L" || c === "R");
@@ -797,7 +790,6 @@ export class RollingSession {
       return;
     }
     this.faultEvents[name] = (this.faultEvents[name] ?? 0) + 1;
-    this.passingFault = name;
     // An underrun is logged once, from the probe's counter.
     if (!(fault.source === "controller" && fault.kind === "underrun")) this.faultLog.note(name);
     this.publish({ fault: name, ...(this.state.motion && { motion: { ...this.state.motion, faults: { ...this.faultEvents } } }) });
@@ -872,12 +864,7 @@ export class RollingSession {
       this.health(deps.probe?.());
       this.planningPeakUs = 0;
       const timer = setInterval(() => {
-        const motion = this.health(deps.probe?.());
-        this.publish({ motion });
-        if (motion && [...this.refusals.values()].some(held => held.profile !== motion.profile)) {
-          this.refusals.clear();
-          this.sendTour();
-        }
+        this.publish({ motion: this.health(deps.probe?.()) });
       }, HEALTH_MS);
       motion.push(() => clearInterval(timer));
       const enabled = roster.list().filter(t => t.enabled);
@@ -919,7 +906,6 @@ export class RollingSession {
       this.counterBase = this.lastCounters = undefined;
       this.faultLog.reset();
       this.faultEvents = {};
-      this.passingFault = undefined;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
         motion: undefined, error });

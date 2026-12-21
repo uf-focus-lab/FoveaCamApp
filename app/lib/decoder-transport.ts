@@ -102,12 +102,6 @@ export function unpackDecoderReadout(value: RingReadout | PackedReadout): RingRe
   return { ...readout, grid: decoded };
 }
 
-export function packDecoderValues(values: Record<string, unknown>, transfer: ArrayBuffer[]): Record<string, unknown> {
-  const packed = { ...values };
-  for (const side of sides) if (packed[side]) packed[side] = packDecoderReadout(packed[side] as RingReadout, transfer);
-  return packed;
-}
-
 /** The decoder and orchestrator share one ordered result port. Send an exact
  * linear layout when the detector fits it and measurements only during reuse.
  * Each endpoint retains at most one layout per eye. */

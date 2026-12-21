@@ -50,12 +50,6 @@ const DELAY_PINNED_US = 1;
 
 const touches = (m: Interval, [lo, hi]: readonly [number, number]) => m.min <= lo * EDGE_TOLERANCE || m.max >= hi / EDGE_TOLERANCE;
 
-/** Whether a measured f₀ interval says anything about f₀. */
-export function hasEvidence(m: Interval, bandHz: number | null) {
-  if (touches(m, RESONANCE_SEARCH_HZ)) return false;
-  return bandHz === null || m.max <= EVIDENCE_BAND_FACTOR * bandHz;
-}
-
 /** The measured parameters that are no measurement: an f₀ or Q bound on
  *  its search edge, a delay on its zero bound, a gain without an interval. */
 export function paramGaps(measured: MirrorAxis, bandHz: number | null = null): ParamGaps {

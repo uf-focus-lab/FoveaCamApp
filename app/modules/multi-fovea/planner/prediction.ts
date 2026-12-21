@@ -3,7 +3,6 @@
 
 import type { Point2d } from "core/Geometry";
 import { normalizeAxisDeg } from "@modules/mirror-link/scan";
-import { MAX_TRACK_AGE_US } from "./defaults";
 import type { Target } from "./targets";
 
 export type Observation = {
@@ -192,18 +191,6 @@ export function predictedAngle(target: Target, state: Estimate | undefined, atUs
     x: center.x + dt * (velocity.x + dt * acceleration.x / 2) + aimOffset.x,
     y: center.y + dt * (velocity.y + dt * acceleration.y / 2) + aimOffset.y,
   };
-}
-
-/** Auto targets use the actual scheduled visit duration as their forecast
- *  horizon, up to the shared tracking safety limit. Measurement freshness
- *  is checked separately when binding that forecast to a visit. */
-export function predictedVisitAngle(target: Target, state: Estimate | undefined, atUs: number) {
-  return predictedAngle(target, state, atUs, target.autoSelected ? MAX_TRACK_AGE_US : undefined);
-}
-
-export function freshTrackAt(target: Target, estimate: Estimate | undefined, atUs: number) {
-  return target.location.kind === "track" && estimate?.status === "tracked" &&
-    atUs >= estimate.atUs && atUs - estimate.atUs <= target.location.maxAgeUs;
 }
 
 export class TargetPredictor {

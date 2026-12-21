@@ -324,7 +324,7 @@ describe("multi-fovea tour on the motion lease", () => {
     await session.stop();
   });
 
-  it("holds a refused tracked scan until the request or the profile changes", async () => {
+  it("holds a refused tracked scan until the request changes", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       const lease = fakeLease();
@@ -356,12 +356,9 @@ describe("multi-fovea tour on the motion lease", () => {
       for (let k = 40; k < 60; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
       expect(lease.attempts).toBe(2);
 
-      lease.refuse = null;
       probe.profile = "lifted";
       vi.advanceTimersByTime(1_000);
-      expect(lease.attempts).toBe(3);
-      lease.emit(record(lease.lists.at(-1)![0].id!, ["L"]));
-      expect(last().faults).toEqual({});
+      expect(lease.attempts).toBe(2);
       await session.stop();
     } finally {
       vi.useRealTimers();
@@ -534,7 +531,7 @@ describe("multi-fovea tour on the motion lease", () => {
     }
   });
 
-  it("counts a plan fault the tour flew on through and clears its mark at the next Ok exposure", async () => {
+  it("counts a plan fault the tour flew on through and names it until Stop", async () => {
     const lease = fakeLease();
     const { deps, last } = rig(lease);
     deps.probe = () => ({ profile: "baseline", lanes: [], underruns: 0, lateRetries: 0, replans: 0, restarts: 0,
@@ -553,7 +550,7 @@ describe("multi-fovea tour on the motion lease", () => {
     lease.emit(record(id, ["L", "R"], "Timeout"));
     expect(last().fault).toBe("Accel");
     lease.emit(record(id, ["L", "R"]));
-    expect(last().fault).toBeNull();
+    expect(last().fault).toBe("Accel");
     expect(last().motion?.faults).toEqual({ Accel: 1 });
 
     lease.fault({ source: "planner", kind: "plan", detail: "Accel", index: null } as LeaseFault);
