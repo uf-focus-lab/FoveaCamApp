@@ -101,7 +101,7 @@ function overlayFor(role: "L" | "R"): ExtrinsicDataset | null {
 const center_marker_size = computed(() => marker_size.value * marker_ratio.value);
 // Live per-triple baseline: the marker pair sits at ±baseline/2, resolved
 // reactively from the triple's `baseline_mm` (legacy app value, else 200).
-const baseline = useTripleBaseline(() => state.configPath, app_config);
+const baseline = useTripleBaseline(() => state.configPath);
 
 // Capturable = detections present AND FRESH (a frozen tracker
 // after camera loss must not stay capturable).

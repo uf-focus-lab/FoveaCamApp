@@ -184,9 +184,6 @@ export const mirrorLink = defineContract({
       L: { ...DEFAULT_CHECKER_CAPTURE },
       R: { ...DEFAULT_CHECKER_CAPTURE },
     },
-    /** Ring-reader node ON/OFF (spec §reader). Default OFF: the decoder is a
-     *  worker thread over both fovea pipes, built only while this is set. */
-    ring_reader: false as boolean,
     decoder_eyes: {
       L: { enabled: false, view: "off" },
       R: { enabled: false, view: "off" },

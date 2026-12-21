@@ -111,9 +111,8 @@ Source: `app/lib/triple-baseline.ts`
 RENDERER-ONLY composable: the LIVE per-triple stereo baseline (mm) for the calibrate-* marker
 overlays. The session publishes the leased triple's config store path; this opens that same
 `["triples", <hash>]` document reactively via `Store.open`, so a Settings-window edit to the
-triple's `baseline_mm` (or an app-level `baseline_distance_mm` edit) reflects in the open
-calibration window's marker spacing live. The resolution order lives in the shared, Vue-free
-`resolveBaseline` (triple > legacy app > 200) so renderers and orchestrator agree by
+triple's `baseline_mm` reflects in the open calibration window's marker spacing live. The
+resolution lives in the shared, Vue-free `resolveBaseline` (triple > 200) so renderers and orchestrator agree by
 construction. Vue-importing → renderer-only; do NOT import from a session.ts.
 
 ## Drift calibration {#drift}

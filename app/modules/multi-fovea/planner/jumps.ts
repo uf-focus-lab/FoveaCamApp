@@ -23,31 +23,3 @@ export function tourJumps(jumpMs: unknown, quality: unknown): Pick<VisitsOptions
 }
 
 export const TOUR_PREFERENCES = ["multi-fovea", "tour"];
-type TourPreferences = { tour_jump_ms?: number; tour_quality?: number };
-type TourState = { tour_jump_ms: number; tour_quality: number };
-interface TourSession {
-  state: TourState;
-  setState<K extends keyof TourState>(key: K, value: TourState[K]): void;
-  onState(fn: (key: string, value: unknown) => void): unknown;
-}
-interface TourStore {
-  read(path: string[], fallback: TourPreferences): Promise<unknown>;
-  update(path: string[], fields: TourPreferences): Promise<void>;
-}
-
-/** Loads the tour's jump settings and saves each edit, normalized. */
-export async function persistTourJumps(s: TourSession, store: TourStore): Promise<void> {
-  const edited = new Set<string>();
-  s.onState((key, value) => {
-    if (key !== "tour_jump_ms" && key !== "tour_quality") return;
-    edited.add(key);
-    const normal = key === "tour_jump_ms" ? normalizeJumpMs(value) : normalizeQuality(value);
-    if (normal !== value) s.setState(key, normal);
-    void store.update(TOUR_PREFERENCES, { [key]: normal }).catch(() => {});
-  });
-  const saved = await store.read(TOUR_PREFERENCES, {}).catch(() => ({})) as TourPreferences;
-  if (!edited.has("tour_jump_ms") && saved.tour_jump_ms !== undefined)
-    s.setState("tour_jump_ms", normalizeJumpMs(saved.tour_jump_ms));
-  if (!edited.has("tour_quality") && saved.tour_quality !== undefined)
-    s.setState("tour_quality", normalizeQuality(saved.tour_quality));
-}

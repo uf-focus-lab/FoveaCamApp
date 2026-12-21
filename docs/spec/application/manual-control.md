@@ -35,9 +35,8 @@ the renderer hide the boxes.
 
 ## Display worker & views {#views}
 
-The center tile offers four views: `sliced | disparity | anaglyph | sgbm` (the
-display-kernel `diff`/`depth` modes are not offered — `coerceView` maps a persisted `diff →
-disparity`, `depth → sgbm` at the boundary). Only `sliced` still rides the shared `display`
+The center tile offers four views: `sliced | disparity | anaglyph | sgbm` (`coerceView`
+maps any other value to `sliced`). Only `sliced` still rides the shared `display`
 vision-worker kernel; the other three are native pipes (the same bricks disparity-scope
 uses), consumer-gated — the renderer connects the SELECTED pipe and the rest park.
 

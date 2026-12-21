@@ -25,7 +25,6 @@ describe("configRef", () => {
   it("reads the declared default when the document has no value", () => {
     const config = makeConfig();
     expect(configRef(config, "cal_marker_size_mm").value).toBe(60);
-    expect(configRef(config, "baseline_distance_mm").value).toBe(200);
     expect(configRef(config, "cal_marker_ratio").value).toBe(1.0);
     expect(configRef(config, "tele_canvas_url").value).toBe("");
     expect(configRef(config, "tele_canvas_mode").value).toBe("client");
@@ -74,7 +73,6 @@ describe("APP_CONFIG_DEFAULTS", () => {
     expect(APP_CONFIG_DEFAULTS).toMatchObject({
       tele_canvas_url: "",
       default_save_dir: "",
-      baseline_distance_mm: 200,
       cal_marker_size_mm: 60,
       cal_marker_ratio: 1.0,
     });

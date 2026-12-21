@@ -1,0 +1,162 @@
+{
+  "scan_mode": "sawtooth",
+  "scan_invert": true,
+  "preview_gain": 30.4,
+  "scan_gains": {
+    "ellipse": 47.994294033026364,
+    "zigzag": 0,
+    "sawtooth": 0
+  },
+  "auto_vergence_timeout_s": 2,
+  "scan_amp": 0.4,
+  "output_invert": false,
+  "scan_exposure_delay_us": 2774,
+  "scan_hz": 50,
+  "scan_phase": 1.7914954578926587,
+  "scan_axis_deg": 90,
+  "scan_ratio": 1,
+  "scan_window": [
+    0,
+    0.95
+  ],
+  "tri_window_rise": [
+    0,
+    0.8001032944257533
+  ],
+  "tri_window_fall": [
+    0,
+    0.8001032944257533
+  ],
+  "tri_window_sync": true,
+  "saw_window": [
+    0,
+    0.7993819388699641
+  ],
+  "scan_synced": true,
+  "scan_profiles": {
+    "L": {
+      "zigzag_period_us": 1964075,
+      "zigzag_row_duration_us": 5120,
+      "zigzag_row_blank_us": 2464,
+      "zigzag_flyback_blank_us": 22571,
+      "zigzag_batch_rows": 4,
+      "zigzag_ambient": true,
+      "zigzag_rows": 256,
+      "zigzag_amp_x": 1.1,
+      "zigzag_amp_y": 0.97,
+      "zigzag_row_phase": 231,
+      "zigzag_phase": 2.4253095285712933,
+      "scan_mode": "sawtooth",
+      "scan_hz": 50,
+      "scan_phase": 1.7914954578926587,
+      "scan_axis_deg": 90,
+      "scan_amp": 0.4,
+      "scan_ratio": 1,
+      "saw_window": [
+        0,
+        0.7993819388699641
+      ],
+      "alternating": true
+    },
+    "R": {
+      "zigzag_period_us": 1964075,
+      "zigzag_row_duration_us": 5120,
+      "zigzag_row_blank_us": 2464,
+      "zigzag_flyback_blank_us": 22571,
+      "zigzag_batch_rows": 4,
+      "zigzag_ambient": true,
+      "zigzag_rows": 256,
+      "zigzag_amp_x": 1.1,
+      "zigzag_amp_y": 0.97,
+      "zigzag_row_phase": 231,
+      "zigzag_phase": 2.4253095285712933,
+      "scan_mode": "sawtooth",
+      "scan_hz": 50,
+      "scan_phase": 1.7914954578926587,
+      "scan_axis_deg": 90,
+      "scan_amp": 0.4,
+      "scan_ratio": 1,
+      "saw_window": [
+        0,
+        0.7993819388699641
+      ],
+      "alternating": true
+    }
+  },
+  "scan_fourier": null,
+  "tri_exposure_delay_us": [
+    4977,
+    4977
+  ],
+  "tri_rise_share": 0.5,
+  "tri_trigger_rise": false,
+  "tri_trigger_fall": true,
+  "scan_amp_manual": true,
+  "display_synced": true,
+  "display_profiles": {
+    "L": {
+      "preview_gain": 30.4,
+      "scan_gains": {
+        "ellipse": 47.994294033026364,
+        "zigzag": 0,
+        "sawtooth": 0
+      },
+      "output_invert": false,
+      "rectify": true
+    },
+    "R": {
+      "preview_gain": 30.4,
+      "scan_gains": {
+        "ellipse": 47.994294033026364,
+        "zigzag": 0,
+        "sawtooth": 0
+      },
+      "output_invert": false,
+      "rectify": true
+    }
+  },
+  "rectify": true,
+  "checker_capture": {
+    "L": {
+      "armed": true,
+      "count": 16
+    },
+    "R": {
+      "armed": true,
+      "count": 16
+    }
+  },
+  "include_blinkcode_telemetry": false,
+  "linear_algorithms": {
+    "L": "adaptive",
+    "R": "adaptive"
+  },
+  "zigzag_period_us": 1964075,
+  "zigzag_blank_us": 10000,
+  "zigzag_rows": 256,
+  "zigzag_amp_x": 1.1,
+  "zigzag_amp_y": 0.97,
+  "zigzag_row_phase": 231,
+  "zigzag_phase": 2.4253095285712933,
+  "zigzag_amp_manual": {
+    "L": {
+      "zigzag_amp_x": true,
+      "zigzag_amp_y": true
+    },
+    "R": {
+      "zigzag_amp_x": true,
+      "zigzag_amp_y": true
+    }
+  },
+  "snake_control_delay_us": null,
+  "saw_control_delay_us": null,
+  "alternating": true,
+  "zigzag_row_duration_us": 5120,
+  "zigzag_row_blank_us": 2464,
+  "zigzag_flyback_blank_us": 22571,
+  "zigzag_samples_per_row": 1024,
+  "zigzag_batch_rows": 4,
+  "zigzag_ambient": true,
+  "zigzag_interleave": 1,
+  "zigzag_y_compensation": 70
+}

@@ -59,7 +59,7 @@ const frameR = usePipeFrame(() =>
 const marker_zoom = ref(1.0);
 // Live per-triple baseline: the L/R marker pair sits at ±baseline/2, resolved
 // reactively from the triple's `baseline_mm` (legacy app value, else 200).
-const baseline = useTripleBaseline(() => state.configPath, app_config);
+const baseline = useTripleBaseline(() => state.configPath);
 
 function formatPos(pos?: Point2d): string {
   if (!pos) return "X ---, Y ---";

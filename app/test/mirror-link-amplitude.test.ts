@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { defaultScanAmplitude, maximumScanAmplitude, verticalScanFov } from "@modules/mirror-link/amplitude";
-import { readPreferences } from "@modules/mirror-link/preferences";
 
 const rad = (degrees: number) => (degrees * Math.PI) / 180;
 
@@ -17,31 +16,6 @@ describe("intrinsic FoV scan default", () => {
   it("requires both intrinsic fields of view to be finite and positive", () => {
     for (const invalid of [NaN, Infinity, 0, -1, Math.PI + 0.1])
       expect(defaultScanAmplitude(rad(11), invalid)).toBeNull();
-  });
-});
-
-describe("MirrorLink preference migration", () => {
-  it("migrates shared gain and ignores invalid profile values", () => {
-    expect(
-      readPreferences({
-        gain: 7,
-        preview_gain: 4,
-        scan_gains: { triangle: 9, zigzag: 8, ellipse: NaN },
-      }),
-    ).toMatchObject({
-      preview_gain: 4,
-      scan_gains: { ellipse: 7, zigzag: 8, sawtooth: 7 },
-    });
-  });
-  it("rejects malformed modes and keeps explicit zero manual amplitude", () => {
-    const prefs = readPreferences({
-      scan_mode: "square",
-      scan_amp: 0,
-      preview_gain: NaN,
-    });
-    expect(prefs.scan_mode).toBeUndefined();
-    expect(prefs.scan_amp).toBe(0);
-    expect(prefs.preview_gain).toBeNull();
   });
 });
 

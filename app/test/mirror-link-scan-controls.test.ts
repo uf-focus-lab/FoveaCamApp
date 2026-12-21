@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCAN_PROFILE } from '@modules/mirror-link/contract';
-import { readPreferences } from '@modules/mirror-link/preferences';
+import { readScanProfiles } from '@modules/mirror-link/preferences';
 import { normalizeScanProfile, SCAN_HZ_DIGITS, sweepUs } from '@modules/mirror-link/scan';
 import { eyeScanPlan, nominalScan } from '@modules/mirror-link/scan-program';
 import { clampScanProfileHz, defaultZigzagBatchRows, nearestBatchRows, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz, rasterMaxHz, zigzagCadenceWarning } from '@modules/mirror-link/scan-controls';
@@ -56,7 +56,7 @@ describe('scan frequency', () => {
     const profile = normalizeScanProfile({ ...timing, zigzag_period_us: 160_000 }, DEFAULT_SCAN_PROFILE);
     expect(profile).toMatchObject({ ...timing, zigzag_period_us: 5_500 });
     expect(clampScanProfileHz(profile, 50)).toBe(profile);
-    expect(readPreferences({ scan_profiles: { L: profile } }).scan_profiles?.L).toEqual(profile);
+    expect(readScanProfiles({ L: profile }, { L: DEFAULT_SCAN_PROFILE, R: DEFAULT_SCAN_PROFILE }).L).toEqual(profile);
     expect(normalizeScanProfile({ zigzag_row_blank_us: 0, zigzag_flyback_blank_us: 0 }, profile))
       .toMatchObject({ zigzag_row_blank_us: 0, zigzag_flyback_blank_us: 0, zigzag_period_us: 4_000 });
   });
@@ -70,29 +70,6 @@ describe('scan frequency', () => {
     expect(defaultZigzagBatchRows(profile, 25)).toBe(4);
     expect(defaultZigzagBatchRows(profile, 10)).toBeNull();
     expect(defaultZigzagBatchRows(profile, 100)).toBe(1);
-  });
-
-  it('migrates legacy turns and flyback to explicit integer intervals', () => {
-    const prefs = readPreferences({
-      scan_mode: 'zigzag',
-      zigzag_period_us: 160_000,
-      zigzag_blank_us: 32_000,
-      zigzag_rows: 8,
-      scan_profiles: { R: { zigzag_rows: 3, zigzag_period_us: 10_003, zigzag_blank_us: 1_999 } },
-    });
-    expect(prefs).toMatchObject({
-      zigzag_row_duration_us: 14_000, zigzag_row_blank_us: 2_000, zigzag_flyback_blank_us: 32_000,
-      zigzag_period_us: 160_000,
-    });
-    expect(prefs.scan_profiles?.L).toMatchObject({
-      zigzag_row_duration_us: 14_000, zigzag_row_blank_us: 2_000, zigzag_flyback_blank_us: 32_000,
-      zigzag_period_us: 160_000, zigzag_batch_rows: 0, zigzag_ambient: true,
-    });
-    expect(prefs.scan_profiles?.R).toMatchObject({
-      zigzag_row_duration_us: 2_334, zigzag_row_blank_us: 334, zigzag_flyback_blank_us: 1_999,
-      zigzag_period_us: 10_003,
-    });
-    expect(prefs.scan_profiles?.L).not.toHaveProperty('zigzag_blank_us');
   });
 
 });

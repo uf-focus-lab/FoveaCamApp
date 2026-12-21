@@ -439,10 +439,7 @@ export default function manualControlSession(
       ]);
       // Every await precedes the first resource, so a cancellation never strands
       // a half-built graph.
-      const [legacyConfig, style] = await Promise.all([
-        read<{ baseline_distance_mm?: number }>(["config"], {}),
-        readAnaglyphStyle(),
-      ]);
+      const style = await readAnaglyphStyle();
       if (scope.cancelled) return;
       anaglyphStyle = style;
       monitor.start("lease");
@@ -450,7 +447,7 @@ export default function manualControlSession(
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       monitor.done("lease");
       triple = t;
-      baseline = resolveBaseline(t.baselineMm, legacyConfig.baseline_distance_mm);
+      baseline = resolveBaseline(t.baselineMm);
       s.telemetry({ baseline });
       triggerSync.setActive(true);
       // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.

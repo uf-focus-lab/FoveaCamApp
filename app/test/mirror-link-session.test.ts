@@ -315,7 +315,12 @@ vi.mock("@orchestrator/calibration", () => ({
   }),
 }));
 
-import { mirrorLink } from "@modules/mirror-link/contract";
+import { DEFAULT_EYE_DISPLAY_PROFILE, DEFAULT_SCAN_PROFILE, mirrorLink, type EyeDisplayProfile, type ScanProfile } from "@modules/mirror-link/contract";
+import { splitScanProfiles } from "@modules/mirror-link/scan";
+
+const savedProfiles = (patch: Partial<ScanProfile>) => splitScanProfiles({ ...DEFAULT_SCAN_PROFILE, ...patch });
+const savedDisplay = (patch: Partial<EyeDisplayProfile>) =>
+  ({ L: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch }, R: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch } });
 import mirrorLinkSession from "@modules/mirror-link/session";
 import {
   scanAngles,
@@ -1161,7 +1166,7 @@ describe("sawtooth + schedule phase", () => {
     expect(h.session.state.scan_phase).toBe(2 * Math.PI - 1);
     await h.setState("scan_phase", 2 * Math.PI);
     expect(h.session.state.scan_phase).toBe(0);
-    expect(ctl.preferences.scan_phase).toBe(0);
+    expect((ctl.preferences.scan_profiles as any).L.scan_phase).toBe(0);
   });
 });
 
@@ -1175,7 +1180,7 @@ describe("rectification", () => {
   const RECT = { L: "camera/SL/undistort", R: "camera/SR/undistort" };
 
   it("default on: one homography pipe per eye, ONE nominal H per side, re-pushed when the center pose moves", async () => {
-    const h = await harness({ state: { ring_reader: true } });
+    const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
     expect(h.session.state.rectify).toBe(true);
     expect(h.undistortSeam.attached.filter((a) => a.homography)).toEqual([
       { src: "camera/SL/convert", id: RECT.L, homography: true },
@@ -1210,7 +1215,7 @@ describe("rectification", () => {
   });
 
   it("toggle off retires consumers first (views, then the reader); on again rebuilds", async () => {
-    const h = await harness({ state: { ring_reader: true } });
+    const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
     const seen: Array<{ id: string; views: unknown; reader: boolean }> = [];
     h.undistortSeam.detach = (id: string) =>
       void seen.push({
@@ -1242,7 +1247,7 @@ describe("rectification", () => {
   });
 
   it("teardown retires the rectify pipes after the reader, before the center undistort", async () => {
-    const h = await harness({ state: { ring_reader: true } });
+    const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
     h.session.unsubscribe(h.server);
     await settle(30);
     expect(h.undistortSeam.detached).toEqual([
@@ -1255,6 +1260,17 @@ describe("rectification", () => {
 });
 
 describe("gain profiles, persistence and drag release", () => {
+  it("loads the saved preference document and writes every key back unchanged", async () => {
+    const saved = JSON.parse(await readFile(join(__dirname, "fixtures/mirror-link-preferences.json"), "utf8"));
+    ctl.preferences = structuredClone(saved);
+    const h = await harness({ configureCameras: (cams) => {
+      for (const cam of Object.values(cams)) Object.assign(cam, { gain_range: { min: 0, max: 48 } });
+    } });
+    expect(h.session.state.scan_profiles).toEqual(saved.scan_profiles);
+    expect(h.session.state.display_profiles).toEqual(saved.display_profiles);
+    expect(ctl.preferences).toEqual(saved);
+  });
+
   it("uses independent preview and per-pattern gains across start, mode change, stop, and exit", async () => {
     const h = await harness();
     await h.setState("preview_gain", 5);
@@ -1278,14 +1294,13 @@ describe("gain profiles, persistence and drag release", () => {
     await h.session.drained();
     expect(cam.gain).toBe(3);
     expect(ctl.preferences).toMatchObject({
-      preview_gain: 7,
-      scan_mode: "zigzag",
-      scan_gains: { ellipse: 11, zigzag: 17, sawtooth: 8 },
+      scan_profiles: { L: { scan_mode: "zigzag" } },
+      display_profiles: { L: { preview_gain: 7, scan_gains: { ellipse: 11, zigzag: 17, sawtooth: 8 } } },
     });
   });
 
   it("restores the preview gain override and the leases when activation fails after it", async () => {
-    ctl.preferences = { preview_gain: 7 };
+    ctl.preferences = { display_profiles: savedDisplay({ preview_gain: 7 }) };
     const h = await harness({ rawAcquireError: new Error("ring allocation failed") });
     expect(h.triple.leases.L.camera.gain).toBe(7);
     h.session.unsubscribe(h.server);
@@ -1313,9 +1328,8 @@ describe("gain profiles, persistence and drag release", () => {
 
   it("hydrates remembered mode and gains in a new session without restoring scan intent", async () => {
     ctl.preferences = {
-      scan_mode: "sawtooth",
-      preview_gain: 4,
-      scan_gains: { ellipse: 10, zigzag: 12, sawtooth: 14 },
+      scan_profiles: savedProfiles({ scan_mode: "sawtooth" }),
+      display_profiles: savedDisplay({ preview_gain: 4, scan_gains: { ellipse: 10, zigzag: 12, sawtooth: 14 } }),
     };
     const h = await harness();
     expect(h.session.state.scan_mode).toBe("sawtooth");
@@ -1325,24 +1339,6 @@ describe("gain profiles, persistence and drag release", () => {
     await h.call("startScan");
     expect(h.triple.leases.L.camera.gain).toBe(14);
     expect(h.lastScan("L")!.program.shape).toMatchObject({ kind: "raster", rows: 1, ampYRad: 0 });
-  });
-
-  it("legacy shared gain seeds every independent context and clamps only the applied profile", async () => {
-    ctl.preferences = { gain: 30, scan_mode: "zigzag" };
-    const h = await harness();
-    expect(h.session.state.preview_gain).toBe(24);
-    expect(h.session.state.scan_gains).toEqual({
-      ellipse: 30,
-      sawtooth: 30,
-      zigzag: 30,
-    });
-    await h.call("startScan");
-    expect(h.session.state.scan_gains).toEqual({
-      ellipse: 30,
-      sawtooth: 30,
-      zigzag: 24,
-    });
-    expect(h.triple.leases.L.camera.gain).toBe(24);
   });
 
   it("drag release engages vergence once while idle, and never while scanning or starting", async () => {
@@ -1444,8 +1440,8 @@ describe("FoV-derived amplitude", () => {
     const unknown=await harness({optical:{focalY:120,L:null,R:null}});
     expect(unknown.tele.scan_amp_max).toBe(2);expect(unknown.tele.scan_amp_default).toBe(.5);
   });
-  it("preserves canonical per-eye manual amplitudes over a stale legacy alias when the FoV range expands", async () => {
-    ctl.preferences={scan_synced:false,scan_amp:.5,scan_profiles:{L:{scan_amp:1.66},R:{scan_amp:2}}};
+  it("preserves saved per-eye manual amplitudes when the FoV range expands", async () => {
+    ctl.preferences={scan_synced:false,scan_amp_manual:true,scan_profiles:{L:{scan_amp:1.66},R:{scan_amp:2}}};
     const h=await harness({optical:{focalY:120,L:2,R:3}});
     expect(h.tele.scan_amp_max).toBe(23);expect(h.tele.scan_amp_default).toBe(3);
     expect(h.state.scan_amp).toBe(1.66);expect(h.state.scan_profiles.L.scan_amp).toBe(1.66);expect(h.state.scan_profiles.R.scan_amp).toBe(2);
@@ -1477,11 +1473,11 @@ describe("FoV-derived amplitude", () => {
     await h.call("steer", { x: 20, y: -15 });
     await h.tick();
     expect(h.session.state.scan_amp).toBe(4.5);
-    expect(ctl.preferences.scan_amp).toBeUndefined();
+    expect(ctl.preferences.scan_amp_manual).toBe(false);
     await h.setState("scan_amp", 0.7);
     await h.call("steer", { x: -10, y: 10 });
     expect(h.session.state.scan_amp).toBe(0.7);
-    expect(ctl.preferences.scan_amp).toBe(0.7);
+    expect(ctl.preferences).toMatchObject({ scan_amp_manual: true, scan_profiles: { L: { scan_amp: 0.7 } } });
   });
 
   it("accepts amplitudes above the default and clamps edits to the rounded FoV limit", async () => {
@@ -1492,7 +1488,7 @@ describe("FoV-derived amplitude", () => {
     expect(h.session.state.scan_amp).toBe(25);
     await h.setState("scan_amp", 30);
     expect(h.session.state.scan_amp).toBe(27);
-    expect(ctl.preferences.scan_amp).toBe(27);
+    expect((ctl.preferences.scan_profiles as any).L.scan_amp).toBe(27);
   });
 
   it("recomputes an automatic default on another activation without converting it into a manual override", async () => {
@@ -1505,7 +1501,7 @@ describe("FoV-derived amplitude", () => {
     h.session.subscribe(h.server);
     await settle(45);
     expect(h.session.state.scan_amp).toBe(2.5);
-    expect(ctl.preferences.scan_amp).toBeUndefined();
+    expect(ctl.preferences.scan_amp_manual).toBe(false);
     await h.setState("scan_amp", 1.4);
     h.session.unsubscribe(h.server);
     await h.session.drained();
@@ -1657,12 +1653,12 @@ describe("independent scan profiles", () => {
   it("defaults to synchronized 50.00 Hz and remembers frequency to hundredths", async () => {
     expect(mirrorLink.state.scan_hz).toBe(50);
     expect(mirrorLink.state.scan_synced).toBe(true);
-    ctl.preferences = {scan_hz:37.1234567};
+    ctl.preferences = { scan_profiles: savedProfiles({ scan_hz: 37.1234567 }) };
     const h=await harness();
     expect(h.session.state.scan_hz).toBe(37.12);
     await h.setState("scan_hz",42.9876543);
     expect(h.session.state.scan_hz).toBe(42.99);
-    expect(ctl.preferences.scan_hz).toBe(42.99);
+    expect((ctl.preferences.scan_profiles as any).L.scan_hz).toBe(42.99);
   });
   it("splits by copying the current shared profile, persists independent settings and rejoins from Left", async () => {
     const h=await harness({maxFps:80,state:{scan_mode:"sawtooth",scan_hz:22.2,scan_phase:1.2,scan_amp:0.7}});
@@ -1708,7 +1704,7 @@ describe("independent scan profiles", () => {
 describe("independent per-eye chip decoders",()=>{
   const decoders=()=>ctl.workers.filter(w=>w.init.meterName?.includes("/chip-decoder/"));
   it("restores the linear decoder per eye and rejects old results after changing algorithms", async () => {
-    ctl.preferences = { scan_mode: "sawtooth", linear_algorithms: { L: "original", R: "invalid" } };
+    ctl.preferences = { scan_profiles: savedProfiles({ scan_mode: "sawtooth" }), linear_algorithms: { L: "original", R: "invalid" } };
     const h = await harness({ state: { decoder_eyes: {
       L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" },
     } } });
@@ -1782,7 +1778,7 @@ describe("independent per-eye chip decoders",()=>{
     expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(0);
   });
   it("rolls back the first eye and both pipe references when the second eye fails during activation",async()=>{
-    const h=await harness({decoderSpawnFailure:"R",state:{rectify:false,decoder_eyes:{L:{enabled:true,view:"off"},R:{enabled:true,view:"off"}}}});
+    const h=await harness({decoderSpawnFailure:"R",state:{rectify:false,display_profiles:savedDisplay({rectify:false}),decoder_eyes:{L:{enabled:true,view:"off"},R:{enabled:true,view:"off"}}}});
     await settle(40);
     expect(decoders()).toHaveLength(0);
     expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(0);
@@ -1797,6 +1793,7 @@ describe("independent per-eye chip decoders",()=>{
     const h = await harness({ state: {
       scan_mode: "sawtooth",
       rectify: false,
+      display_profiles: savedDisplay({ rectify: false }),
       decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, kind: "checker", view: "off" } },
     } });
     await h.call("startScan");

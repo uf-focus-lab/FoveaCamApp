@@ -333,12 +333,18 @@ abort or failed start restores preview gain. Editing an inactive profile never c
 camera currently in use. `gain` remains a compatibility alias for the effective profile.
 
 At activation each eye's gain/auto mode is snapshotted. Missing profiles seed from the live
-L camera (legacy shared `gain` migrates into all profiles); the shared range is the
+L camera; the shared range is the
 intersection of both cameras' ranges. Applied values clamp to that range and update their
 profile. Writes use `lease.reconfigure` on the timing FIFO, force `gain_auto` Off, and never
 write per-camera configuration documents. Teardown ignores late profile writes and restores
-the pre-session gain and auto mode after exposure timing. Mode and profiles persist through
-the store authority, independently of session engagement.
+the pre-session gain and auto mode after exposure timing.
+
+**Preferences.** `["mirror-link"]` holds a fixed set of keys (`orchestrator/persist-keys.ts`):
+`scan_synced`, `scan_profiles`, `scan_amp_manual`, `zigzag_amp_manual`, `display_synced`,
+`display_profiles`, `auto_vergence_timeout_s`, `checker_capture` and `linear_algorithms`. The
+first activation reads them, each through its normalizer, unless the key was already edited;
+every change saves its keys whole. Top-level copies of profile fields in older documents are
+ignored.
 
 ## Ring reader {#reader}
 
@@ -370,9 +376,8 @@ own role's input, result rate, latest-frame skips and worker utilization.
 The reader is an OPTIONAL NODE, DEFAULT OFF. Canonical per-eye settings are
 `state.decoder_eyes = {L:{enabled:false,view:"off"},R:{enabled:false,view:"off"}}`.
 Each eye's node exists only while its decoder is enabled; disabling one eye
-terminates only that worker and disconnects only that input. Legacy `ring_reader` and `ring_view` writes update both eyes for
-compatibility, and explicitly carried legacy reader settings migrate on
-activation. Each role receives its own applied profile, mode, debug setting and
+terminates only that worker and disconnects only that input. A `ring_view` write updates
+both eyes. Each role receives its own applied profile, mode, debug setting and
 profile revision, derived from its scan lane and `telemetry.scan_eyes`.
 
 `buildRingNode()` reconciles the per-eye workers and graph rows. Each decoder

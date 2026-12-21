@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { normalizeJumpMs, normalizeQuality, persistTourJumps, TOUR_PREFERENCES, tourJumps } from "@modules/multi-fovea/planner/jumps";
+import { normalizeJumpMs, normalizeQuality, TOUR_PREFERENCES, tourJumps } from "@modules/multi-fovea/planner/jumps";
+import { persistState } from "@orchestrator/persist-keys";
 
 function fakeSession(state = { tour_jump_ms: 0, tour_quality: 1 }) {
   const watchers: ((key: string, value: unknown) => void)[] = [];
@@ -34,7 +35,7 @@ describe("multi-fovea tour jump", () => {
   it("restores the saved jump and quality and saves each edit normalized", async () => {
     const s = fakeSession();
     const store = fakeStore({ tour_jump_ms: 3, tour_quality: 0.4 });
-    await persistTourJumps(s, store);
+    await persistState(s, store, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality }).load();
     expect(s.state).toEqual({ tour_jump_ms: 3, tour_quality: 0.4 });
     s.edit("tour_quality", 5);
     s.edit("tour_jump_ms", 0);

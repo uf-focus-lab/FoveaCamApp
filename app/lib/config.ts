@@ -57,14 +57,6 @@ export interface AppConfig {
   // 12p on all three cameras — drops attribute honestly in the RecordButton hover.
   record_compression?: RecordCompression;
   // ---- Camera layout / calibration geometry ----------------------------
-  // Stereo baseline (mm) — LEGACY FALLBACK ONLY. The baseline is a per-TRIPLE
-  // setting (`baseline_mm` in the
-  // `["triples", <hash>]` doc); this app-level value is only consumed as the
-  // fallback when a triple has no `baseline_mm` (see `@lib/calibration-data`'s
-  // `resolveBaseline`). NOT surfaced in the Settings App section anymore — the
-  // baseline field lives in the per-triple section. Kept (with its 200 default)
-  // so existing rigs keep behavior with zero migration.
-  baseline_distance_mm: number;
   // Calibration marker geometry — LIVE-driving: calibrate-extrinsic and
   // calibrate-drift bind their marker-size / ratio sliders to this same
   // document, so a config-window edit reflects in an open calibrate window
@@ -111,7 +103,6 @@ export const APP_CONFIG_DEFAULTS: Readonly<AppConfig> = {
   tele_canvas_port: DEFAULT_TELECANVAS_PORT,
   default_save_dir: "",
   record_compression: DEFAULT_RECORD_COMPRESSION,
-  baseline_distance_mm: 200.0,
   cal_marker_size_mm: 60.0,
   cal_marker_ratio: 1.0,
   anaglyph_style: DEFAULT_ANAGLYPH_STYLE,

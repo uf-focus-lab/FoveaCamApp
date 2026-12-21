@@ -1100,10 +1100,7 @@ export default function disparityScopeSession(
       ]);
       // Every await precedes the first resource, so a cancellation never strands
       // a half-built graph.
-      const [legacyCfg, style] = await Promise.all([
-        read<{ baseline_distance_mm?: number }>(["config"], {}),
-        readAnaglyphStyle(),
-      ]);
+      const style = await readAnaglyphStyle();
       if (scope.cancelled) return;
       monitor.start("lease");
       const t = await acquireTriple(s, scope.signal);
@@ -1116,12 +1113,11 @@ export default function disparityScopeSession(
       triple = t;
       publishSerials(t.leases, disposers, s);
 
-      // Per-triple baseline: `baseline_mm`, else legacy
-      // `baseline_distance_mm`, else 200 (`resolveBaseline`). Activate-time only
+      // Per-triple baseline: `baseline_mm`, else 200 (`resolveBaseline`). Activate-time only
       // (a Settings edit applies on the next start). Set state (renderer slider)
       // AND the verge limit directly (the `baseline` watch may not fire on a
       // server-side write).
-      const resolvedBaseline = resolveBaseline(t.baselineMm, legacyCfg.baseline_distance_mm);
+      const resolvedBaseline = resolveBaseline(t.baselineMm);
       s.setState("baseline", resolvedBaseline);
       // setLimits, NOT `.limits =` — the integral clamp aliases the construction
       // array, so a bare replace leaves the command clamped to 200 mm (spec §teardown).

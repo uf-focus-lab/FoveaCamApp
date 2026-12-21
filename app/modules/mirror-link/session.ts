@@ -50,10 +50,17 @@ import {
 } from "@orchestrator/fovea-pipeline";
 import { guarded, report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
+import { persistKeys, stateKeys } from "@orchestrator/persist-keys";
+import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import {
   MIRROR_LINK_PREFERENCES,
-  readPreferences,
   normalizeDisplayProfile,
+  readAlgorithms,
+  readBool,
+  readCheckerCapture,
+  readDisplayProfiles,
+  readScanProfiles,
+  readZigzagManual,
   validGain,
   ZIGZAG_AMPLITUDE_KEYS,
   type ZigzagAmplitudeManual,
@@ -412,7 +419,7 @@ export default function mirrorLinkSession(
      *  input that moves or reshapes the pattern; while scanning, the same
      *  inputs schedule the throttled replan. */
     function publishScanGeometry(): void {
-      if (reconcileScanProfiles()) persistPreferences("scan_profiles");
+      if (reconcileScanProfiles()) saveScan();
       profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
       const t = triple;
       if (!t) {
@@ -1188,8 +1195,8 @@ export default function mirrorLinkSession(
     let gainRange = { min: 0, max: 0 };
     const eyeGainRanges = { L: { min: 0, max: 0 }, R: { min: 0, max: 0 } };
     const cameraIntrinsics: Record<Side, unknown> = { L: null, R: null };
-    let preferencesLoaded = false;
     let amplitudeManual = false;
+    let firstActivation = true;
     let zigzagAmplitudeManual: ZigzagAmplitudeManual = {
       L: { zigzag_amp_x: false, zigzag_amp_y: false },
       R: { zigzag_amp_x: false, zigzag_amp_y: false },
@@ -1229,11 +1236,10 @@ export default function mirrorLinkSession(
         if (s.state.scan_synced) zigzagAmplitudeManual.R[key] = true;
       }
       publishScanGeometry();
-      persistPreferences();
+      saveScan();
     }
 
     let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
-    const preferenceEdits = new Set<string>();
 
     function acceptScanProfiles(requested: Record<Side, ScanProfile>): boolean {
       const rates = scanMaxRates;
@@ -1266,115 +1272,61 @@ export default function mirrorLinkSession(
         const profile = normalizeScanProfile(s.state.scan_profiles[source], scanProfileFromState(s.state));
         acceptScanProfiles(withZigzagDefaults(splitScanProfiles(profile), true));
       } else acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, false));
-      persistPreferences();
+      saveScan();
       publishScanGeometry();
     }
 
-    function persistPreferences(key?: string): void {
-      if (key) preferenceEdits.add(key);
-      const profiles = s.state.scan_profiles;
-      const prefs = {
-        auto_vergence_timeout_s: s.state.auto_vergence_timeout_s,
-        checker_capture: structuredClone(s.state.checker_capture),
-        linear_algorithms: {
-          L: s.state.decoder_eyes.L.algorithm ?? "adaptive",
-          R: s.state.decoder_eyes.R.algorithm ?? "adaptive",
+    const preferences = persistKeys(
+      { read, update },
+      MIRROR_LINK_PREFERENCES,
+      {
+        ...stateKeys(s, {
+          scan_synced: readBool,
+          auto_vergence_timeout_s: (stored) => clampAutoVergenceTimeout(stored),
+          checker_capture: readCheckerCapture,
+          display_synced: readBool,
+        }),
+        scan_profiles: {
+          get: () => s.state.scan_profiles,
+          set: (profiles: Record<Side, ScanProfile>) => {
+            profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
+            previousZigzagTiming = readZigzagTiming(profiles);
+            s.setState("scan_profiles", profiles);
+            for (const key of SCAN_PROFILE_KEYS) s.setState(key, profiles.L[key] as never);
+          },
+          normalize: readScanProfiles,
         },
-        ...Object.fromEntries(SCAN_PROFILE_KEYS.filter(k => k !== "scan_amp").map(k=>[k,s.state[k]])),
-        scan_synced: s.state.scan_synced,
-        scan_profiles: structuredClone(profiles),
-        scan_hz: profiles.L.scan_hz,
-        zigzag_period_us: profiles.L.zigzag_period_us,
-        scan_mode: scanMode(),
-        output_invert: s.state.output_invert,
-        display_synced: s.state.display_synced,
-        display_profiles: structuredClone(s.state.display_profiles),
-        preview_gain: s.state.preview_gain,
-        scan_gains: { ...s.state.scan_gains },
-        rectify: s.state.rectify,
-        scan_amp_manual: amplitudeManual,
-        zigzag_amp_manual: structuredClone(zigzagAmplitudeManual),
-        ...(amplitudeManual ? { scan_amp: s.state.scan_amp } : {}),
-      };
-      const patch =
-        key && key in prefs
-          ? { [key]: prefs[key as keyof typeof prefs],
-            ...(key === "display_profiles" ? {
-              preview_gain: prefs.preview_gain, scan_gains: prefs.scan_gains,
-              output_invert: prefs.output_invert, rectify: prefs.rectify,
-            } : {}),
-            ...(["scan_amp", "scan_profiles"].includes(key) ? { scan_amp_manual: amplitudeManual,
-              ...(amplitudeManual ? { scan_amp: s.state.scan_amp } : {}) } : {}) }
-          : prefs;
-      void update(MIRROR_LINK_PREFERENCES, patch).catch((e) =>
-        report(
-          "mirror-link",
-          `preferences could not be saved: ${errorLine(e)}`,
-          "warning",
-        ),
-      );
-    }
-
-    async function loadPreferences(): Promise<void> {
-      if (preferencesLoaded) return;
-      const stored = await read(MIRROR_LINK_PREFERENCES, {}) as Record<string,unknown>;
-      const saved = readPreferences({
-        preview_gain: s.state.preview_gain,
-        scan_gains: s.state.scan_gains,
-        output_invert: s.state.output_invert,
-        rectify: s.state.rectify,
-        ...stored,
-      });
-      preferencesLoaded = true;
-      for (const side of SIDES) {
-        for (const key of ZIGZAG_AMPLITUDE_KEYS) {
-          if (saved.zigzag_amp_manual?.[side][key]) zigzagAmplitudeManual[side][key] = true;
-        }
-      }
-      for (const key of SCAN_PROFILE_KEYS) {
-        if (!preferenceEdits.has(key) && saved[key] !== undefined && key !== "scan_amp")
-          s.setState(key, saved[key] as never);
-      }
-      if (!preferenceEdits.has("scan_profiles") && stored.scan_profiles && saved.scan_profiles) {
-        profileZigzagAmplitudes = readZigzagAmplitudes(saved.scan_profiles);
-        previousZigzagTiming = readZigzagTiming(saved.scan_profiles);
-        s.setState("scan_profiles", saved.scan_profiles);
-      }
-      if (!preferenceEdits.has("scan_synced") && "scan_synced" in stored && saved.scan_synced !== undefined)
-        s.setState("scan_synced", saved.scan_synced);
-      if (stored.scan_profiles && !preferenceEdits.has("scan_profiles")) {
-        for(const key of SCAN_PROFILE_KEYS)s.setState(key,s.state.scan_profiles.L[key] as never);
-        // Legacy canonical profiles carry amplitudes without a separate manual
-        // flag. Preserve those explicit values when a newly resolved FoV arrives.
-        if (saved.scan_amp_manual !== false) amplitudeManual = true;
-      }
-      if (
-        !preferenceEdits.has("auto_vergence_timeout_s") &&
-        saved.auto_vergence_timeout_s !== undefined
-      )
-        s.setState("auto_vergence_timeout_s", saved.auto_vergence_timeout_s);
-      if (!stored.scan_profiles && saved.scan_amp_manual !== false && !preferenceEdits.has("scan_amp") && !preferenceEdits.has("scan_profiles") && validGain(saved.scan_amp)) {
-        s.setState("scan_amp", saved.scan_amp);
-        amplitudeMax = Math.max(amplitudeMax, saved.scan_amp);
-        amplitudeManual = true;
-      }
-      if (!preferenceEdits.has("scan_mode") && saved.scan_mode)
-        s.setState("scan_mode", saved.scan_mode);
-      if (!preferenceEdits.has("display_synced"))
-        s.setState("display_synced", saved.display_synced!);
-      if (!preferenceEdits.has("display_profiles"))
-        setDisplayProfiles(saved.display_profiles!);
-      // The signal algorithm persists independently of enabling a worker.
-      if (!preferenceEdits.has("linear_algorithms") && saved.linear_algorithms) {
-        const { L, R } = s.state.decoder_eyes;
-        s.setState("decoder_eyes", {
-          L: { ...L, algorithm: L.algorithm ?? saved.linear_algorithms.L },
-          R: { ...R, algorithm: R.algorithm ?? saved.linear_algorithms.R },
-        });
-      }
-      if (!preferenceEdits.has("checker_capture") && saved.checker_capture)
-        s.setState("checker_capture", saved.checker_capture);
-    }
+        display_profiles: {
+          get: () => s.state.display_profiles,
+          set: setDisplayProfiles,
+          normalize: (stored, current) => readDisplayProfiles(stored, current, s.state.display_synced),
+        },
+        scan_amp_manual: {
+          get: () => amplitudeManual,
+          set: (manual: boolean) => { amplitudeManual = manual; },
+          normalize: readBool,
+        },
+        zigzag_amp_manual: {
+          get: () => structuredClone(zigzagAmplitudeManual),
+          set: (manual: ZigzagAmplitudeManual) => { zigzagAmplitudeManual = manual; },
+          normalize: readZigzagManual,
+        },
+        linear_algorithms: {
+          get: () => ({
+            L: s.state.decoder_eyes.L.algorithm ?? "adaptive",
+            R: s.state.decoder_eyes.R.algorithm ?? "adaptive",
+          }),
+          set: (algorithms: Record<Side, LinearDecoderAlgorithm>) => {
+            const { L, R } = s.state.decoder_eyes;
+            s.setState("decoder_eyes", { L: { ...L, algorithm: algorithms.L }, R: { ...R, algorithm: algorithms.R } });
+          },
+          normalize: readAlgorithms,
+        },
+      },
+      (e) => report("mirror-link", `preferences could not be saved: ${errorLine(e)}`, "warning"),
+    );
+    const saveScan = () => preferences.save("scan_synced", "scan_profiles", "scan_amp_manual", "zigzag_amp_manual");
+    const saveDisplay = () => preferences.save("display_synced", "display_profiles");
 
     type GainContext = "preview" | ScanMode;
     const gainContext = (): GainContext => scanActive ? run?.eyes.L.plan.mode ?? "preview" : "preview";
@@ -1397,7 +1349,7 @@ export default function mirrorLinkSession(
       const profile = normalizeDisplayProfile(patch, before[side]);
       const profiles = linked ? { L: profile, R: structuredClone(profile) } : { ...before, [side]: profile };
       setDisplayProfiles(profiles);
-      persistPreferences("display_profiles");
+      saveDisplay();
       const rectifyChanged = SIDES.some(eye => before[eye].rectify !== profiles[eye].rectify);
       const gainsChanged = SIDES.some(eye => before[eye].preview_gain !== profiles[eye].preview_gain ||
         Object.keys(before[eye].scan_gains).some(mode => before[eye].scan_gains[mode as ScanMode] !== profiles[eye].scan_gains[mode as ScanMode]));
@@ -1421,7 +1373,7 @@ export default function mirrorLinkSession(
         const bounded = normalizeDisplayProfile(context === "preview" ? { preview_gain: want }
           : { scan_gains: { [context]: want } }, before[side]);
         setDisplayProfiles(s.state.display_synced ? { L: bounded, R: structuredClone(bounded) } : { ...before, [side]: bounded });
-        persistPreferences("display_profiles");
+        saveDisplay();
       }
       await lease.reconfigure(() => {
         if (!gainSnapshots[side]) gainSnapshots[side] = snapshotGain(lease.camera);
@@ -2660,9 +2612,9 @@ export default function mirrorLinkSession(
     });
 
     async function activateSession(scope: ResourceScope): Promise<void> {
-      if (!preferencesLoaded && s.state.scan_amp !== mirrorLink.state.scan_amp)
-        amplitudeManual = true;
-      await loadPreferences();
+      if (firstActivation && s.state.scan_amp !== mirrorLink.state.scan_amp) amplitudeManual = true;
+      firstActivation = false;
+      await preferences.load();
       if (scope.cancelled) return;
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
@@ -2798,7 +2750,7 @@ export default function mirrorLinkSession(
         await queueScanOp(() => applyProfileGainNow("preview"));
       if (scope.cancelled) return;
       reconcileScanProfiles();
-      persistPreferences();
+      preferences.save();
 
       // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
       scope.defer(
@@ -2840,15 +2792,10 @@ export default function mirrorLinkSession(
       buildRectify();
       scope.defer(() => void retireRectify());
       // Ring reader (spec §reader): OPTIONAL, default OFF. Built here only when
-      // the toggle is already on; the `ring_reader` watch builds/disposes it
-      // live. ONE defer, in the same drain position: it stops reading + releases
-      // its pipes before the undistort retire and the lease release.
-      // Register rollback before either eye can allocate a worker (including
-      // a legacy-setting watch during activation).
+      // an eye's decoder is already on; the `decoder_eyes` watch builds/disposes
+      // it live. ONE defer, in the same drain position: it stops reading +
+      // releases its pipes before the undistort retire and the lease release.
       scope.defer(() => disposeRingNode());
-      // Migrate explicitly carried legacy reader settings once at activation.
-      if(s.state.ring_reader && SIDES.every(side=>!s.state.decoder_eyes[side].enabled && s.state.decoder_eyes[side].view === "off"))
-        s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,enabled:true,view:s.state.ring_view},R:{...s.state.decoder_eyes.R,enabled:true,view:s.state.ring_view}});
       if (decoderEnabled()) buildRingNode();
 
       // The vergence loop's crop space (spec §targeting): the wide frame it
@@ -3104,7 +3051,7 @@ export default function mirrorLinkSession(
         auto_vergence_timeout_s(value) {
           const timeout = clampAutoVergenceTimeout(value);
           if (timeout !== value) s.setState("auto_vergence_timeout_s", timeout);
-          persistPreferences("auto_vergence_timeout_s");
+          preferences.save("auto_vergence_timeout_s");
         },
         // Pattern SHAPE (spec §scan-patterns): live while scanning — the drawn
         // geometry republishes and the changed lanes restart against the run's
@@ -3117,11 +3064,11 @@ export default function mirrorLinkSession(
             ? Math.min(Math.max(v, SCAN_AMP_RANGE.min), amplitudeMax)
             : SCAN_AMP_RANGE.min;
           if (a !== v) s.setState("scan_amp", a);
-          persistPreferences("scan_amp");
+          saveScan();
           publishScanGeometry();
         },
         scan_ratio(v) {
-          persistPreferences("scan_ratio");
+          saveScan();
           const r = Number.isFinite(v)
             ? Math.min(Math.max(v, SCAN_RATIO_RANGE.min), SCAN_RATIO_RANGE.max)
             : SCAN_RATIO_RANGE.max;
@@ -3129,13 +3076,13 @@ export default function mirrorLinkSession(
           publishScanGeometry();
         },
         scan_axis_deg(v) {
-          persistPreferences("scan_axis_deg");
+          saveScan();
           const d = normalizeAxisDeg(v);
           if (d !== v) s.setState("scan_axis_deg", d);
           publishScanGeometry();
         },
         saw_window(v) {
-          persistPreferences("saw_window");
+          saveScan();
           const w = windowFrom(v);
           if (!sameWindowValue(w, v)) s.setState("saw_window", w);
           publishScanGeometry();
@@ -3143,7 +3090,7 @@ export default function mirrorLinkSession(
         scan_phase(v) {
           const p = normalizeScanPhase(v);
           if (p !== v) s.setState("scan_phase", p);
-          persistPreferences("scan_phase");
+          saveScan();
           publishScanGeometry();
         },
         snake_lock() {
@@ -3155,21 +3102,21 @@ export default function mirrorLinkSession(
         scan_synced(synced) {
           syncScanProfiles(synced, "L");
         },
-        alternating() { publishScanGeometry(); persistPreferences("alternating"); },
+        alternating() { publishScanGeometry(); saveScan(); },
         zigzag_period_us(value) {
           const period = scanProfileFromState(s.state).zigzag_period_us;
           if (value !== period) s.setState("zigzag_period_us", period);
         },
-        zigzag_row_duration_us() { publishScanGeometry(); persistPreferences("zigzag_row_duration_us"); },
-        zigzag_row_blank_us() { publishScanGeometry(); persistPreferences("zigzag_row_blank_us"); },
-        zigzag_flyback_blank_us() { publishScanGeometry(); persistPreferences("zigzag_flyback_blank_us"); },
-        zigzag_batch_rows() { publishScanGeometry(); persistPreferences("zigzag_batch_rows"); },
-        zigzag_ambient() { publishScanGeometry(); persistPreferences("zigzag_ambient"); },
-        zigzag_rows() { publishScanGeometry(); persistPreferences("zigzag_rows"); },
+        zigzag_row_duration_us() { publishScanGeometry(); saveScan(); },
+        zigzag_row_blank_us() { publishScanGeometry(); saveScan(); },
+        zigzag_flyback_blank_us() { publishScanGeometry(); saveScan(); },
+        zigzag_batch_rows() { publishScanGeometry(); saveScan(); },
+        zigzag_ambient() { publishScanGeometry(); saveScan(); },
+        zigzag_rows() { publishScanGeometry(); saveScan(); },
         zigzag_amp_x() { editSharedZigzagAmplitude("zigzag_amp_x"); },
         zigzag_amp_y() { editSharedZigzagAmplitude("zigzag_amp_y"); },
-        zigzag_row_phase() { publishScanGeometry(); persistPreferences("zigzag_row_phase"); },
-        zigzag_phase() { publishScanGeometry(); persistPreferences("zigzag_phase"); },
+        zigzag_row_phase() { publishScanGeometry(); saveScan(); },
+        zigzag_phase() { publishScanGeometry(); saveScan(); },
         scan_profiles(profiles) {
           for (const side of SIDES) {
             for (const key of ZIGZAG_AMPLITUDE_KEYS) {
@@ -3188,18 +3135,18 @@ export default function mirrorLinkSession(
             if (!isScanMode(normalized[side].scan_mode)) normalized[side].scan_mode = "ellipse";
           if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
           acceptScanProfiles(normalized);
-          persistPreferences();
+          saveScan();
           publishScanGeometry();
         },
         scan_hz(v) {
           const hz = scanProfileFromState(s.state).scan_hz;
           if (hz !== v) s.setState("scan_hz", hz);
           publishScanGeometry();
-          persistPreferences("scan_hz");
+          saveScan();
         },
         scan_mode(m) {
           if (!isScanMode(m)) s.setState("scan_mode", "ellipse");
-          persistPreferences("scan_mode");
+          saveScan();
           publishScanGeometry();
         },
         // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a
@@ -3220,17 +3167,7 @@ export default function mirrorLinkSession(
           pushRingEnabled();
         },
         decoder_eyes() {
-          persistPreferences("linear_algorithms");
-          syncDecoderNode();
-        },
-        // The reader node exists only while the toggle is on (spec §reader).
-        // Both directions are idempotent; without a triple neither does
-        // anything (activation builds it from the state).
-        ring_reader(on) {
-          s.setState("decoder_eyes", {
-            L: { ...s.state.decoder_eyes.L, enabled: on, ...(on ? { kind: "pixels" } : {}) },
-            R: { ...s.state.decoder_eyes.R, enabled: on, ...(on ? { kind: "pixels" } : {}) },
-          });
+          preferences.save("linear_algorithms");
           syncDecoderNode();
         },
         // Rectification (spec §views): on the scan ops' chain, since it moves
@@ -3319,7 +3256,7 @@ export default function mirrorLinkSession(
             ...s.state.checker_capture,
             [side]: { armed: armed ?? current.armed, count: count ?? current.count },
           });
-          persistPreferences("checker_capture");
+          preferences.save("checker_capture");
         },
         async patchDisplayProfile({ side, patch }) {
           if (side !== "L" && side !== "R") throw new Error("Unknown display eye");
@@ -3330,7 +3267,7 @@ export default function mirrorLinkSession(
           if (linked === s.state.display_synced) return;
           s.setState("display_synced", linked);
           if (linked) patchDisplay(source, s.state.display_profiles[source], true);
-          persistPreferences("display_synced");
+          saveDisplay();
           void queueScanOp(() => applyProfileGainNow());
         },
         async setScanLinked({ linked, source }) {
@@ -3348,7 +3285,7 @@ export default function mirrorLinkSession(
             zigzagAmplitudeManual.R[key] = false;
           } else zigzagAmplitudeManual[side][key] = false;
           acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, s.state.scan_synced));
-          persistPreferences();
+          saveScan();
           publishScanGeometry();
         },
         async steerEye({ side, pos }) {

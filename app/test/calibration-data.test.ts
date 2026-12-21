@@ -145,35 +145,11 @@ describe("enumerateCalibrationData", () => {
   });
 });
 
-describe("resolveBaseline (order — triple > legacy app > 200)", () => {
-  it("prefers the per-triple baseline when it is finite and > 0", () => {
-    expect(resolveBaseline(175, 200)).toBe(175);
-    expect(resolveBaseline(300, undefined)).toBe(300);
-    // Triple wins even over a different legacy value.
-    expect(resolveBaseline(120, 200)).toBe(120);
-  });
-
-  it("falls back to the legacy app value when the triple has none", () => {
-    expect(resolveBaseline(undefined, 200)).toBe(200);
-    expect(resolveBaseline(null, 240)).toBe(240);
-    // A degenerate triple value (0 / NaN / negative) is rejected → legacy.
-    expect(resolveBaseline(0, 220)).toBe(220);
-    expect(resolveBaseline(-5, 220)).toBe(220);
-    expect(resolveBaseline(NaN, 220)).toBe(220);
-    expect(resolveBaseline(Infinity, 220)).toBe(220);
-  });
-
-  it("falls back to 200 when neither tier supplies a valid value", () => {
-    expect(resolveBaseline(undefined, undefined)).toBe(DEFAULT_BASELINE_MM);
-    expect(resolveBaseline(undefined, undefined)).toBe(200);
-    // A degenerate legacy value is rejected too → the 200 default.
-    expect(resolveBaseline(undefined, 0)).toBe(200);
-    expect(resolveBaseline(0, -1)).toBe(200);
-    expect(resolveBaseline(NaN, NaN)).toBe(200);
-  });
-
-  it("existing rigs (legacy 200, no triple field) keep the 200 baseline", () => {
-    expect(resolveBaseline(undefined, 200)).toBe(200);
+describe("resolveBaseline (triple > 200)", () => {
+  it("uses the per-triple baseline when it is finite and > 0, else 200", () => {
+    expect(resolveBaseline(175)).toBe(175);
+    for (const v of [undefined, null, 0, -5, NaN, Infinity]) expect(resolveBaseline(v)).toBe(DEFAULT_BASELINE_MM);
+    expect(DEFAULT_BASELINE_MM).toBe(200);
   });
 });
 

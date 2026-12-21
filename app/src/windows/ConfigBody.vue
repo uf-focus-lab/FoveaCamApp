@@ -29,7 +29,7 @@ import {
   connectedEyeKeys,
   recordRow,
   categoryTitle,
-  resolveBaseline,
+  DEFAULT_BASELINE_MM,
   connectedTripleHash,
   orderTriples,
   defaultTripleSelection,
@@ -95,10 +95,6 @@ const record_compression = await useConfigRef("record_compression");
 const tele_canvas_mode = await useConfigRef("tele_canvas_mode");
 const tele_canvas_url = await useConfigRef("tele_canvas_url");
 const tele_canvas_port = await useConfigRef("tele_canvas_port");
-// App-level baseline fallback: the baseline is a per-TRIPLE setting. Kept here
-// only to show the effective FALLBACK value in a triple's baseline hint when
-// that triple has no override.
-const baseline_distance_mm = await useConfigRef("baseline_distance_mm");
 const cal_marker_size_mm = await useConfigRef("cal_marker_size_mm");
 const cal_marker_ratio = await useConfigRef("cal_marker_ratio");
 // Anaglyph style: live-writable ref over the shared
@@ -277,12 +273,6 @@ function setBaseline(key: string, value: number) {
   if (!value || value <= 0) delete doc.baseline_mm;
   else doc.baseline_mm = value;
 }
-/** The effective baseline (mm) a triple with NO override falls back to — the
- *  legacy app value, else 200 (the SHARED `resolveBaseline` rule). Shown in the
- *  empty-field hint so the operator sees the number the rig will actually use. */
-const effectiveBaselineFallback = computed(() =>
-  resolveBaseline(undefined, baseline_distance_mm.value),
-);
 
 /** Read a triple's trigger settle hold — stored in µs (protocol units), edited
  *  here in ms (0 / absent = no hold). */
@@ -893,7 +883,7 @@ onUnmounted(() => {
             <span class="label">Baseline</span>
             <span class="field">
               <span v-if="baselineOf(selectedTripleKey) === 0" class="none-hint"
-                >app default: {{ effectiveBaselineFallback }} mm</span
+                >app default: {{ DEFAULT_BASELINE_MM }} mm</span
               >
               <input
                 type="number"

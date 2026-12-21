@@ -30,9 +30,9 @@ export type CalCategory = "calibrate-intrinsic" | "calibrate-extrinsic" | "tripl
  * are owned by calibrate-drift; `zoom_override` (0/absent = none; >0 = the
  * rig's known optical fovea↔wide zoom for this triple) feeds disparity-scope's
  * match-magnification resolution (see `vergence.matchMagnification`);
- * `baseline_mm` (>0 = this rig's physical stereo baseline) supersedes the
- * legacy app-level `baseline_distance_mm` for the disparity-scope verge limits
- * and the calibrate-* marker spacing (see {@link resolveBaseline}). The index
+ * `baseline_mm` (>0 = this rig's physical stereo baseline) sets the
+ * disparity-scope verge limits and the calibrate-* marker spacing (see
+ * {@link resolveBaseline}). The index
  * signature keeps any OTHER field (present or future) intact on write.
  */
 export interface TripleConfig {
@@ -50,30 +50,13 @@ export interface TripleConfig {
   [key: string]: unknown;
 }
 
-/** The baseline (mm) used when neither the triple nor the legacy app config
- *  supplies one — the historical `baseline_distance_mm` default. */
+/** The baseline (mm) of a triple with no `baseline_mm`. */
 export const DEFAULT_BASELINE_MM = 200;
 
-/**
- * Resolve the physical stereo baseline (mm) for a triple under the precedence
- * order: the per-triple `baseline_mm` wins, else the legacy app-level
- * `baseline_distance_mm`, else {@link DEFAULT_BASELINE_MM}. Each tier must be a
- * finite number > 0 to be accepted (a stored 0 / NaN / negative is treated as
- * unset and falls through), so existing rigs — which only ever set the legacy
- * app value — keep their exact behavior with zero migration steps. Pure +
- * unit-tested; the SINGLE place this precedence lives, shared by the
- * disparity-scope session (verge-limit derivation) and the calibrate-*
- * renderers (marker spacing).
- */
-export function resolveBaseline(
-  tripleBaseline?: number | null,
-  legacyAppBaseline?: number | null,
-): number {
-  const ok = (v: number | null | undefined): v is number =>
-    typeof v === "number" && Number.isFinite(v) && v > 0;
-  if (ok(tripleBaseline)) return tripleBaseline;
-  if (ok(legacyAppBaseline)) return legacyAppBaseline;
-  return DEFAULT_BASELINE_MM;
+/** A triple's stereo baseline (mm): its `baseline_mm` when a finite number > 0, else {@link DEFAULT_BASELINE_MM}. */
+export function resolveBaseline(tripleBaseline?: number | null): number {
+  return typeof tripleBaseline === "number" && Number.isFinite(tripleBaseline) && tripleBaseline > 0
+    ? tripleBaseline : DEFAULT_BASELINE_MM;
 }
 
 /** The subset of the `Store` client this module needs — injected for tests. */

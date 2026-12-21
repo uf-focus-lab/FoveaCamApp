@@ -192,7 +192,7 @@ starts at the first target and visits the nearest remaining aim next. Off
 keeps list order.
 
 `tour_jump_ms` (Jump, empty or 0 = Auto) and `tour_quality` (Q, 0.1–1,
-default 1) are persisted under `multi-fovea/tour` and sent with every tour
+default 1) are persisted under `multi-fovea/tour` (`persistState`) and sent with every tour
 as `visits`' `jumpUs` and `quality` (controller spec, visits); a change
 re-sends the tour on its next exposure. Beside them the roster shows the
 mean jump flown and the largest predicted distortion across targets, from

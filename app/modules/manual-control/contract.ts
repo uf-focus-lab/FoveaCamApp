@@ -22,10 +22,7 @@ import type { StatusView } from "@lib/motion-status";
  *  `sgbm` the STEREO heatmap pipe (all native, renderer-bound via SHM). */
 export type CenterView = "sliced" | "disparity" | "anaglyph" | "sgbm";
 
-/** Coerce a persisted/legacy `view` value onto the current union: the retired
- *  display-kernel modes map onto their native successors (diff → the composite
- *  difference view, depth → the SGBM heatmap). Anything else falls back to
- *  `sliced`. Applied at the boundary wherever an untyped value can arrive. */
+/** Coerce an untyped `view` value onto the union; anything else is `sliced`. */
 export function coerceView(view: unknown): CenterView {
   switch (view) {
     case "disparity":
@@ -33,10 +30,6 @@ export function coerceView(view: unknown): CenterView {
     case "sgbm":
     case "sliced":
       return view;
-    case "diff": // legacy kernel difference
-      return "disparity";
-    case "depth": // legacy depth-from-projection
-      return "sgbm";
     default:
       return "sliced";
   }

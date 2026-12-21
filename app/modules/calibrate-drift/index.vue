@@ -52,7 +52,7 @@ const points = computed(() => ({
 
 const marker_size = computed(() => app_config.cal_marker_size_mm);
 const center_marker_size = computed(() => marker_size.value * app_config.cal_marker_ratio);
-const baseline = useTripleBaseline(() => state.configPath, app_config);
+const baseline = useTripleBaseline(() => state.configPath);
 
 // Dragging a pad pins that eye's servo output; release resumes the servo.
 const override = {
