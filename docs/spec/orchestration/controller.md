@@ -212,6 +212,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   onto the ring and the object; the lifted one, its strip's axis anywhere in
   ±90°, with Accel about twice a minute in the transfer from a swung row onto
   the object, the fitted cubics bending across the turn's corners.
+  A window's edges are knots only where no kink lies within the shortest
+  segment: one there pushed the turn corner after it out of the fit (the
+  baseline default tour, a strip window closing 1.4 ms into the back turn
+  165 µs before its next corner, faulted with Accel after 61 s).
 - A tour leaves a modelled lane for a point visit only once a run-up onto a
   row or a blend onto a point has landed: a blend leaving either midway
   compounds its curvature past the caps and the fitted cubics' snap. The visit's landing would wait up to a second for one that can
