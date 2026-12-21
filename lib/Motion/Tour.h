@@ -126,21 +126,9 @@ private:
   // held target of `v` for `dwell_us`.
   uint64_t settled(int eye, const Visit &v, uint64_t leave_us, uint64_t land_us,
                    uint64_t from_us, uint32_t dwell_us);
-  // Where a visit's eyes leave from, the references they land on and when,
-  // and the earliest its window opens; a raster's window opens `offset_us`
-  // after its period start.
-  struct Landing {
-    Reference ref[2];
-    uint64_t leave[2] = {};
-    uint64_t land = 0, ready = 0, offset_us = 0;
-  };
   // False when the visit is skipped.
   bool plan(const Visit &v);
-  Landing pointLanding(const Visit &v, uint32_t dwell_us);
-  Landing rowLanding(const Visit &v, uint32_t dwell_us);
-  // Moves a raster's period start to the window opening at `open`, which a
-  // free-phase raster may delay until every eye's transfer fits.
-  void anchorRow(const Visit &v, Landing &l, uint64_t &open);
+  bool planRow(const Visit &v);
   // Whether every eye of `v` leaving at `leave` lands on its row anchored
   // at `anchor` within the caps.
   bool landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t anchor);
@@ -148,7 +136,7 @@ private:
   static Reference refOf(const Visit &v, int e, uint64_t anchor_us);
   // Earliest period start of raster visit `v` eye `e` lands on, leaving at
   // `leave_us`.
-  uint64_t rowAnchor(const Visit &v, int e, uint64_t leave_us);
+  uint64_t rowLanding(const Visit &v, int e, uint64_t leave_us);
   // When eye `e`'s window of `dwell_us` opens after its period start, mirror
   // time.
   static int64_t rowOpen(const Visit &v, int e, uint32_t dwell_us);
