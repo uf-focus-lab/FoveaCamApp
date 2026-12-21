@@ -369,8 +369,9 @@ plans the motion. No JS runs per tick.
   points the lanes at them.
 - **Telemetry.** `volt`, `vergence`, `realized_distance` and `L_PX`/`R_PX` come from the
   planner's modelled pose (`lease.poseAt`) on the telemetry tick. A planner fault or a
-  refused lease call publishes `fault` (the fault name) for 2 s; the renderer tints the
-  status and shows the name as its tooltip. The pose views' range is the controller's
+  refused lease call publishes `fault` (a motion status) for at least 2 s; the status
+  reads `<status> — <fault text>` (e.g. `tracking — L Range`) behind a warning glyph,
+  with the fault's title as its tooltip. The pose views' range is the controller's
   differential volts.
 
 ## Teardown ordering {#teardown}

@@ -478,6 +478,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 }
 
 const faultTitle = computed(() => telemetry.fault?.title);
+const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
 
 <template>
@@ -544,7 +545,7 @@ const faultTitle = computed(() => telemetry.fault?.title);
         }}</span>m
         |
         <StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" state="warning" :title="faultTitle" />
-        <span class="value" :title="faultTitle">{{ telemetry.status }}</span>
+        <span class="value" :title="faultTitle">{{ statusText }}</span>
         <!-- Drags ride the tracker override (spec §drag); this badge mirrors
              the propagated flag, NOT the programmatic-only PID slot. -->
         <span
@@ -738,7 +739,7 @@ const faultTitle = computed(() => telemetry.fault?.title);
           <div>
             <span>Status</span>
             <span :title="faultTitle"><StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" state="warning"
-              :title="faultTitle" />{{ telemetry.status }}</span>
+              :title="faultTitle" />{{ statusText }}</span>
           </div>
           <div>
             <span>Pan&nbsp;X&nbsp;/&nbsp;Y</span>
