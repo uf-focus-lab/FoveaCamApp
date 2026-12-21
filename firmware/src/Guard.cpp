@@ -33,6 +33,9 @@ Decision current{Profile::Baseline, Grant::NotRequested};
 uint16_t setting = L::BASELINE_FILTER_HZ;
 Motion::Limits laneLimits[Packet::LANES] = {BASELINE, BASELINE};
 Lifted::Axis axes[Packet::LANES][2];
+// Per axis, the largest |tilt| the guard guarantees while the last write is
+// held: its bound when written, then the least of the bounds since.
+float guaranteed[Packet::LANES][2];
 Dac::Pair admitted{};
 bool written = false;
 volatile uint16_t peaks[Packet::LANES] = {};
@@ -147,6 +150,18 @@ void hold(uint32_t ticks) {
   for (uint32_t k = 0; k < ticks; k++) advance();
 }
 
+// The admitted value nearest `to` on the way from the admitted `from`.
+int32_t inside(const Lifted::Axis &a, int32_t from, int32_t to) {
+  while (to - from > 1 || from - to > 1) {
+    const int32_t mid = from + (to - from) / 2;
+    if (a.bound(float(mid)) <= a.envelope)
+      from = mid;
+    else
+      to = mid;
+  }
+  return from;
+}
+
 } // namespace
 
 float Lifted::Axis::bound(float u) const {
@@ -177,6 +192,9 @@ void arm(Decision decision) {
   for (auto &lane : axes)
     for (auto &a : lane)
       a.models.reset(0);
+  for (auto &lane : guaranteed)
+    for (auto &g : lane)
+      g = INFINITY;
   peaks[0] = peaks[1] = 0;
 }
 
@@ -197,53 +215,42 @@ uint16_t peak(uint8_t lane, bool reset) {
   return v;
 }
 
-Result admit(Dac::Pair &next, uint32_t elapsed_us,
-             const uint32_t (&seq)[Packet::LANES]) {
+uint8_t admit(Dac::Pair &next, uint32_t elapsed_us,
+              const uint32_t (&seq)[Packet::LANES]) {
   const bool guarded = current.profile == Profile::Lifted;
   if (guarded && written && elapsed_us >= 2 * L::TICK_US) {
     const uint32_t missed = elapsed_us / L::TICK_US - 1;
     hold(missed < MAX_CATCH_UP ? missed : MAX_CATCH_UP);
   }
-  Result result{Verdict::Admitted, 0};
+  uint8_t clamped = 0;
   for (uint8_t lane = 0; lane < Packet::LANES; lane++) {
     const Motion::Limits &l = laneLimits[lane];
     const int32_t step = int32_t(allowance(elapsed_us, l.slew_d_per_ms));
     int16_t *values[2] = {&next.lane[lane].x, &next.lane[lane].y};
     const int16_t from[2] = {admitted.lane[lane].x, admitted.lane[lane].y};
+    int32_t excess = 0;
     for (int axis = 0; axis < 2; axis++) {
       const int32_t requested = *values[axis];
-      int32_t value = clamp(requested, l.range_d);
-      if (value != requested) {
-        result.verdict = Verdict::Range;
-        Safety::fault(Packet::FaultKind::RefusedWrite, lane, seq[lane],
-                      requested);
+      int32_t value = from[axis] + clamp(clamp(requested, l.range_d) - from[axis], step);
+      if (guarded) {
+        const Lifted::Axis &a = axes[lane][axis];
+        float bound = a.bound(float(value));
+        if (bound > a.envelope && value != from[axis]) {
+          value = inside(a, from[axis], value);
+          bound = a.bound(float(value));
+        }
+        float &g = guaranteed[lane][axis];
+        g = value == from[axis] ? std::fmin(g, bound) : bound;
+        raise(lane, permille(g, a.envelope));
       }
-      const int32_t delta = value - from[axis];
-      if (delta > step || delta < -step) {
-        if (result.verdict == Verdict::Admitted) result.verdict = Verdict::Step;
-        Safety::fault(Packet::FaultKind::RefusedWrite, lane, seq[lane], delta);
-        value = from[axis] + clamp(delta, step);
-      }
+      const int32_t off = requested > value ? requested - value : value - requested;
+      if (off > excess) excess = off;
       *values[axis] = int16_t(value);
     }
-    if (!guarded) continue;
-    float bounds[2];
-    for (int axis = 0; axis < 2; axis++) {
-      const Lifted::Axis &a = axes[lane][axis];
-      bounds[axis] = a.bound(*values[axis]);
-      if (*values[axis] == from[axis] || bounds[axis] <= a.envelope) continue;
-      if (!(result.held & (1u << lane)))
-        Safety::fault(Packet::FaultKind::Guard, lane, seq[lane], axis);
-      result.held |= uint8_t(1u << lane);
+    if (excess) {
+      clamped |= uint8_t(1u << lane);
+      Safety::fault(Packet::FaultKind::Clamp, lane, seq[lane], excess);
     }
-    if (result.held & (1u << lane)) {
-      next.lane[lane] = admitted.lane[lane];
-      if (result.verdict != Verdict::Range) result.verdict = Verdict::Envelope;
-      for (int axis = 0; axis < 2; axis++)
-        bounds[axis] = axes[lane][axis].bound(from[axis]);
-    }
-    for (int axis = 0; axis < 2; axis++)
-      raise(lane, permille(bounds[axis], axes[lane][axis].envelope));
   }
   const bool changed = !written || !(next.lane[0] == admitted.lane[0]) ||
                        !(next.lane[1] == admitted.lane[1]);
@@ -252,7 +259,7 @@ Result admit(Dac::Pair &next, uint32_t elapsed_us,
     Dac::write(next, seq);
     written = true;
   }
-  return result;
+  return clamped;
 }
 
 void advance() {

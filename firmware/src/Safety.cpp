@@ -233,7 +233,8 @@ void fault(Packet::FaultKind kind, uint8_t lane, uint32_t seq, int32_t value,
     slot.at = at ? at : Global::now();
     slot.seq = seq;
   }
-  if (slot.count == 0 || kind == Packet::FaultKind::TxDropped)
+  if (slot.count == 0 || kind == Packet::FaultKind::TxDropped ||
+      (kind == Packet::FaultKind::Clamp && value > slot.value))
     slot.value = value;
   if (slot.count < UINT16_MAX) slot.count++;
 }

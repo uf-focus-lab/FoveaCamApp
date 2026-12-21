@@ -60,8 +60,8 @@ constexpr std::array<const char *, 19> STATUS = {
     "Slew",     "Acceleration", "Join",   "Gap",          "Cancelled",
     "Throttled", "SafeMode", "Storage",   "Overlap"};
 constexpr std::array<const char *, Packet::FAULT_KINDS> FAULT = {
-    "unknown",  "underrun", "lateSplice",  "refusedWrite", "lateTick",
-    "guard",    "storeRecord", "txDropped", "logDropped"};
+    "unknown",  "underrun", "lateSplice",  "guardClamped", "lateTick",
+    "unknown",  "storeRecord", "txDropped", "logDropped"};
 constexpr std::array<const char *, 7> STORE_OP = {
     "list", "read", "write", "commit", "delete", "format", "reload"};
 constexpr std::array<const char *, 4> RECORD_STATUS = {
@@ -224,6 +224,7 @@ Napi::Object decodeExposure(Napi::Env env, const Packet::Exposure &x) {
   out.Set("left", decodeEye(env, left));
   out.Set("right", decodeEye(env, right));
   out.Set("maxLateWriteUs", Number::New(env, x.max_late_write_us));
+  out.Set("clamped", cameras(env, x.clamped));
   return out;
 }
 

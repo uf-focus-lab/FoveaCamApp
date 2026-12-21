@@ -709,6 +709,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(offPath);
   COUNT(strobeLate);
   COUNT(underruns);
+  COUNT(clamps);
   COUNT(restarts);
   COUNT(faults);
   COUNT(segmentPackets);

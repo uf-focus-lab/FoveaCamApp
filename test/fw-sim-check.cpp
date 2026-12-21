@@ -278,8 +278,8 @@ RawPacket arrayPacket(Property property, Sequence seq, const Head &head,
 
 void wireChecks(Sim &sim, Wire &wire) {
   const auto version = get<::Packet::Version>(wire, VERSION);
-  CHECK(version.major == 4 && version.minor == 3 && version.patch == 0,
-        "exact 4.3.0 handshake");
+  CHECK(version.major == 4 && version.minor == 4 && version.patch == 0,
+        "exact 4.4.0 handshake");
   auto state = get<::Packet::State>(wire, STATE);
   CHECK(!state.enabled && state.bias == Limits::NEUTRAL_BIAS &&
             state.store_revision == 0,

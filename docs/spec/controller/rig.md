@@ -135,8 +135,8 @@ pin map in `pcb/board/pins.h`, which `firmware/include/Board.h` mirrors.
   line.
 
 Host link: a USB serial device (Teensy USB CDC; the baud setting has no
-effect). The protocol is [controller protocol 4.3.0](./serial-protocol.md); the
-host requires firmware 4.3.0 exactly and refuses the connection otherwise.
+effect). The protocol is [controller protocol 4.4.0](./serial-protocol.md); the
+host requires firmware 4.4.0 exactly and refuses the connection otherwise.
 
 ### MEMS bus
 

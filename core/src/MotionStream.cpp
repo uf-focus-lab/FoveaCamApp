@@ -145,7 +145,7 @@ std::string statusName(Status s) {
 
 std::string faultName(uint8_t kind) {
   static const char *names[] = {"unknown",  "underrun", "lateSplice",
-                                "refusedWrite", "lateTick", "guard",
+                                "guardClamped", "lateTick", "unknown",
                                 "storeRecord", "txDropped"};
   return kind < 8 ? names[kind] : "unknown";
 }
@@ -594,6 +594,9 @@ struct Stream::Planner {
 
   Stream &s;
   LaneCtl lanes[2];
+  // Guard clamps per lane since the stream started: ticks and largest excess, d.
+  uint64_t clampTicks[2] = {0, 0};
+  int32_t clampWorstD[2] = {0, 0};
   CalibrationInput calibration;
   std::map<uint32_t, TrackEntry> tracks;
 
@@ -1805,8 +1808,18 @@ struct Stream::Planner {
     rec.atNs = s.clock_.toHost(double(f.at));
     rec.seq = f.seq;
     rec.value = f.value;
-    publish(rec);
     using K = Packet::FaultKind;
+    if (K(f.kind) == K::Clamp && rec.lane >= 0) {
+      clampTicks[rec.lane] += f.count;
+      clampWorstD[rec.lane] = std::max(clampWorstD[rec.lane], f.value);
+      metricsAdd(&Metrics::clamps, f.count);
+      char detail[96];
+      std::snprintf(detail, sizeof detail, "%c eye · %llu ticks clamped · worst %.3f V past the envelope",
+                    "LR"[rec.lane], (unsigned long long)clampTicks[rec.lane],
+                    clampWorstD[rec.lane] / double(L::D_PER_VOLT));
+      rec.detail = detail;
+    }
+    publish(rec);
     switch (K(f.kind)) {
     case K::Underrun:
       count(&Metrics::underruns);
@@ -1827,13 +1840,6 @@ struct Stream::Planner {
       if (rec.lane >= 0)
         markResync(rec.lane, "late splice");
       break;
-    case K::Guard:
-      for (int e = 0; e < 2; e++) {
-        markResync(e, rec.kind);
-        lanes[e].brake = LaneCtl::Brake{f.at, e == rec.lane, received};
-      }
-      break;
-    case K::RefusedWrite:
     case K::LateTick:
       for (int e = 0; e < 2; e++)
         markResync(e, rec.kind);
@@ -3676,6 +3682,10 @@ struct Stream::Planner {
       rec.offPath = true;
       rec.reason = "mirror " + std::to_string(int(std::lround(offPathD))) + " d off its path";
     }
+    if (x.clamped & t.cameras) {
+      rec.offPath = true;
+      rec.reason = "guard";
+    }
     if (rec.status == Status::Ok && reported && !rec.offPath)
       for (int e = 0; e < 2; e++)
         if ((eyes & (1 << e)) && offPlanAt(e, rec.eyes[e], t)) {
@@ -3744,9 +3754,11 @@ struct Stream::Planner {
     s.faults_->emit(rec);
   }
 
-  void count(uint64_t Metrics::*field) {
+  void count(uint64_t Metrics::*field) { metricsAdd(field, 1); }
+
+  void metricsAdd(uint64_t Metrics::*field, uint64_t n) {
     std::scoped_lock lk(s.metricsMtx_);
-    (s.metrics_.*field)++;
+    s.metrics_.*field += n;
   }
 
   void hostGate(int64_t host) {

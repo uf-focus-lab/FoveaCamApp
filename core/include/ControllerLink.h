@@ -25,7 +25,7 @@
 
 #include "Serial.h"
 
-// The serial transport to one controller (protocol 4.3.0), usable from any
+// The serial transport to one controller (protocol 4.4.0), usable from any
 // thread. Spec: docs/spec/controller/serial-protocol.md
 namespace Controller {
 

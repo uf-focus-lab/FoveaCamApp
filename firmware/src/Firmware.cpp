@@ -91,12 +91,7 @@ void Firmware::tick() {
     Dac::Pair next;
     uint32_t seq[Packet::LANES];
     Motion::sample(nominal, next, seq);
-    const auto result =
-        Guard::admit(next, uint32_t(nominal - lastSample), seq);
-    if (result.held) Motion::stop(nominal, result.held);
-    if (result.verdict != Guard::Verdict::Admitted) Motion::brake(nominal);
-    if (result.verdict == Guard::Verdict::Range)
-      Safety::request(Packet::Disarm::Fault);
+    Capture::clamped(Guard::admit(next, uint32_t(nominal - lastSample), seq));
     const uint64_t delay = Global::now() - nominal;
     raise(maxLateWrite, delay);
     Capture::lateWrite(uint32_t(delay > UINT32_MAX ? UINT32_MAX : delay));

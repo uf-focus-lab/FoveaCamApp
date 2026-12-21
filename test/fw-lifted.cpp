@@ -583,6 +583,64 @@ uint32_t count(const std::vector<Packet::Fault> &f) {
   return n;
 }
 
+// ---- clamps --------------------------------------------------------------------
+
+// Drives `lane` x toward `command` for `ticks` ticks straight through the guard;
+// every output lies inside the range, the step allowance and the envelope.
+int16_t follow(uint8_t lane, int16_t command, int ticks) {
+  const Motion::Limits &l = Guard::limits(lane);
+  const int32_t allowance = int32_t(l.slew_d_per_ms * L::TICK_US / 1000 + 1);
+  const uint32_t seq[Packet::LANES] = {};
+  for (int k = 0; k < ticks; k++) {
+    const int16_t from = Guard::last().lane[lane].x;
+    Dac::Pair next = Guard::last();
+    next.lane[lane].x = command;
+    Guard::admit(next, L::TICK_US, seq);
+    Guard::advance();
+    const int16_t out = next.lane[lane].x;
+    CHECK(std::abs(out - from) <= allowance && std::abs(out) <= l.range_d);
+    CHECK(Guard::peak(lane, true) <= 1000);
+  }
+  return Guard::last().lane[lane].x;
+}
+
+// Commands past the range, the step allowance and the lifted envelope are
+// followed clamped, playback goes on and the clamps are reported.
+void clamps() {
+  run(L::ENABLE_INTERVAL_US);
+  CHECK(enable(true).enabled == 1);
+  discard();
+  CHECK(follow(0, 32000, 2000) == Guard::limits(0).range_d);
+  CHECK(follow(0, 1000, 2000) == 1000);
+  CHECK(follow(0, 0, 2000) == 0);
+  run(20'000);
+  auto clamp = faults(Packet::FaultKind::Clamp);
+  CHECK(!clamp.empty() && clamp[0].lane == 0 && clamp[0].value >= 32000 - L::D_MAX);
+  CHECK(state().enabled == 1);
+  enable(false);
+
+  auto narrow = rig();
+  narrow.voltage_limit = 100;
+  commit(Records::record(Subject::R, 0x12, narrow));
+  run(L::ENABLE_INTERVAL_US);
+  enableLifted();
+  discard();
+  const int16_t held = follow(1, 20000, 4000);
+  const auto &a = Guard::Lifted::axis(1, 0);
+  CHECK(held > 0 && held < Guard::limits(1).range_d && a.bound(held) <= a.envelope);
+  CHECK(follow(1, 1000, 4000) == 1000);
+  CHECK(follow(1, 0, 4000) == 0);
+  run(20'000);
+  clamp = faults(Packet::FaultKind::Clamp);
+  CHECK(count(clamp) > 0 && clamp[0].lane == 1);
+  CHECK(state().enabled == 1);
+  std::printf("clamps: baseline range %d d, lifted envelope holds %d d of 20000; "
+              "both converge back, no disarm: OK\n",
+              Guard::limits(0).range_d, held);
+  enable(false);
+  commit(Records::record(Subject::R, 0x12, rig()));
+}
+
 // ---- models against the kernel and the plant ----------------------------------
 
 // Runs `us` of passes, recording the value the guard admitted at every tick.
@@ -618,7 +676,7 @@ void models() {
   const uint64_t end = queue(0, t0, path.items);
   CHECK(Guard::last().lane[0] == Dac::Point{});
   for (const auto &t : record(end + 30'000 - now())) ticks.push_back(t);
-  CHECK(faults(Packet::FaultKind::Guard).empty());
+  CHECK(faults(Packet::FaultKind::Clamp).empty());
 
   const auto m = rig();
   double worstKernel = 0, worstTilt = 0, worstAmp = 0, scale = 0;
@@ -735,13 +793,13 @@ void planned() {
     until = std::max(until, queue(lane, T0, items));
   }
   run(until + 20'000 - now());
-  const auto guard = faults(Packet::FaultKind::Guard);
+  const auto guard = faults(Packet::FaultKind::Clamp);
   const auto s = state();
   std::printf("planned stream: ring 0.5 deg 100 Hz, jump onto a 0.3 deg 250 Hz ring, "
               "jump to rest; guard peak L %.3f R %.3f of the envelope\n",
               s.envelope_peak[0] / 1000.0, s.envelope_peak[1] / 1000.0);
   CHECK(guard.empty());
-  CHECK(faults(Packet::FaultKind::RefusedWrite).empty());
+  CHECK(faults(Packet::FaultKind::Clamp).empty());
   CHECK(s.envelope_peak[0] > 0 && s.envelope_peak[0] < 1000 && s.envelope_peak[1] < 1000);
   const double envelope = L::LIFTED_TILT_DERATING * m.x.tilt_limit_rad;
   for (const Corner &c : CORNERS) {
@@ -786,7 +844,7 @@ void adversarial() {
       const uint64_t t0 = now() + 1000;
       const uint64_t end = queue(0, t0, x.items);
       run(end + 60'000 - now());
-      const uint32_t n = count(faults(Packet::FaultKind::Guard));
+      const uint32_t n = count(faults(Packet::FaultKind::Clamp));
       const auto s = state();
       const Plant::Params p = plantOf(c);
       const Plant::Trace open = Plant::play(Plant::Axis{p}, intended({0, 0}, x.items, t0, 0),
@@ -860,7 +918,7 @@ void brakes() {
     const double r0 = residual(p, capped, double(from), stopped, 5000);
     std::printf("  %-30s %14.3f  %14.3f\n", c.name, r1 * 1e3, r0 * 1e3);
     CHECK(r1 < r0);
-    CHECK(faults(Packet::FaultKind::Guard).empty());
+    CHECK(faults(Packet::FaultKind::Clamp).empty());
     enable(false);
   }
 
@@ -887,7 +945,7 @@ void brakes() {
       run(t0 + 20'000 + 60'000 + phase * quarter / 2 - now());
       halt();
       run(40'000);
-      held += count(faults(Packet::FaultKind::Guard));
+      held += count(faults(Packet::FaultKind::Clamp));
       peak = std::max(peak, state().envelope_peak[0]);
       const Checked k = checkPlants(from, now(), plantOf(c), 1, 100);
       worst = std::max(worst, k.peak);
@@ -964,6 +1022,7 @@ int main() {
   run(1000);
   grants();
   arrival();
+  clamps();
   clockSequences();
   models();
   planned();

@@ -335,7 +335,7 @@ declare module "core/Motion" {
 
   export interface MotionFault {
     source: "controller" | "planner";
-    /** Controller kinds: underrun, lateSplice, refusedWrite, lateTick, guard, storeRecord, txDropped.
+    /** Controller kinds: underrun, lateSplice, guardClamped, lateTick, storeRecord, txDropped.
      *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale, lead.
      *  A "lead" fault stops a tour that cannot be planned in time; `value` is the plan cost or service gap, µs.
      *  A plan fault carries the PlannerFault name in `detail`. A "triggers" fault of value Late stands for
@@ -440,6 +440,8 @@ declare module "core/Motion" {
     /** Status "Late" or "Short" records judged by their strobes. */
     strobeLate: number;
     underruns: number;
+    /** Ticks the controller guard clamped, both lanes. */
+    clamps: number;
     /** Lane restarts after a resync; one after a halt is not counted. */
     restarts: number;
     faults: number;

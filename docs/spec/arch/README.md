@@ -42,7 +42,7 @@ Keep the launcher responsive, isolate hardware ownership to the active app's eng
 4. [`windows.md`](./windows.md) — window taxonomy, manager, stable window identity.
 5. [`metering.md`](../orchestration/metering.md) — workload meters, native probes, the profiler.
 6. [`recorder.md`](../orchestration/recorder.md) — the `.fcap` MCAP container (legacy `.fovea` readable), the standalone viewer, Python access.
-7. [`serial-protocol.md`](../controller/serial-protocol.md) — MEMS controller serial protocol 4.3.0.
+7. [`serial-protocol.md`](../controller/serial-protocol.md) — MEMS controller serial protocol 4.4.0.
 8. [Desktop packaging](./packaging.md) — package targets, dependencies and release verification.
 
 ## Invariant glossary

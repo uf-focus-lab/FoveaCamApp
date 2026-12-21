@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 4.3.0
+# FoveaCam controller protocol 4.4.0
 
-The host requires firmware 4.3.0 exactly. The host streams each mirror's path
+The host requires firmware 4.4.0 exactly. The host streams each mirror's path
 as timed cubic segments and schedules camera triggers ahead of time. The
 controller plays the segments from a fixed-rate tick, fires the triggers,
 enforces the electrical limits and brakes when data runs out.
@@ -304,11 +304,22 @@ delay, filter and tick hold still carry, `S` = highest delay + one tick +
 1.25 × the filter's group delay). The bound also bounds the ringing about
 rest, so it covers a dropped rail.
 
-A value whose bound exceeds the envelope (0.8 × the record's tilt limit) is
-not written: the lane keeps its previous value, which is always admitted,
-comes to rest there, drops its queue and raises FAULT Guard; the other lane
-brakes. A held value is
-safe by construction: its bound was within the envelope when it was written.
+A value is admitted when its bound lies within the envelope (0.8 × the
+record's tilt limit). Holding the previous value is always admitted: its
+bound was within the envelope when it was written.
+
+### Clamp
+
+Every tick the guard clamps each axis's command into the safe envelope, in
+this order: the lane's range, the step allowance from the previous write
+(the lane's slew over the elapsed tick time, at most one tick's worth), and in
+the lifted profile the admitted value nearest the command between the
+previous write and the clamped value (by bisection on the bound). Playback
+goes on; the next tick's step is measured from the value written. A clamped
+lane raises FAULT Clamp and marks the exposures whose strobe is open on its
+eye (`clamped` in EXPOSURE). Nothing is refused, braked or disarmed for a
+clamp. `envelope_peak` reports the largest tilt the guard guarantees while
+each write is held, so it stays at or below 1000.
 
 ### HALT
 
@@ -349,7 +360,7 @@ does not complete within the pulse plus 5,000 µs reports Timeout.
 
 ### EXPOSURE
 
-One push per completed or failed trigger, 92 bytes:
+One push per completed or failed trigger, 93 bytes:
 
 ```
 u32 id, u32 frame_id, u8 cameras, u8 status
@@ -357,6 +368,7 @@ u64 t_trigger, t_release
 per eye (L, R): u64 strobe_rise, strobe_fall, u32 seq_at_rise, seq_at_fall,
                 i16 x_rise, y_rise, x_fall, y_fall
 u16 max_late_write_us
+u8 clamped
 ```
 
 | Offset | Field |
@@ -370,6 +382,7 @@ u16 max_late_write_us
 | 26 | left eye |
 | 58 | right eye |
 | 90 | max_late_write_us |
+| 92 | clamped: camera mask of the eyes the guard clamped while their strobe was open |
 
 `frame_id` counts fired triggers. Zero timestamps are unavailable. The
 sequence numbers name the segment playing at each strobe edge and the
@@ -382,15 +395,15 @@ longest DAC write delay during the exposure, saturating at 65,535 µs.
 u64, `seq` u32, `value` i32. Each kind and lane pushes at most once every
 10 ms, so a condition that persists sends 100 FAULTs a second whatever its
 rate. `count` coalesces repeats of one kind and lane since the previous push; the other fields
-describe the first, except the TxDropped `value`, which is the latest.
+describe the first, except the TxDropped `value`, which is the latest, and
+the Clamp `value`, which is the largest.
 
 | Kind | Value | `value` |
 | --- | ---: | --- |
 | Underrun | 1 | Velocity at underrun, d/ms |
 | LateSplice | 2 | Splice lead, µs |
-| RefusedWrite | 3 | Requested step, d |
+| Clamp | 3 | Largest \|command − written\| over the lane's axes, d |
 | LateTick | 4 | Lateness, µs |
-| Guard | 5 | Envelope hold in the lifted profile: the first axis refused, 0 x, 1 y |
 | StoreRecord | 6 | Manifest index of a skipped record |
 | TxDropped | 7 | Packets dropped since boot, through this burst; `count` is the packets dropped in the burst |
 | LogDropped | 8 | 0; `count` is the LOG lines dropped by the LOG budget |

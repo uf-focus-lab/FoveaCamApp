@@ -40,8 +40,5 @@ void service();
 void sample(uint64_t t, Dac::Pair &out, uint32_t (&seq)[Packet::LANES]);
 // Brakes both lanes at tick time `t` from the pose the guard last admitted.
 void brake(uint64_t t);
-// Brings the lanes in `which` (bit per lane) to rest at once on the pose the
-// guard last admitted.
-void stop(uint64_t t, uint8_t which);
 
 } // namespace Motion

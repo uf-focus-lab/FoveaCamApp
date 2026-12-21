@@ -415,7 +415,8 @@ describe("multi-fovea tour on the motion lease", () => {
       expect(last().fault).toBe("underrun");
       expect(tourFaultTitle(last().fault!)).toBe("Underrun · the mirror ran out of planned path");
       expect(tourFaultTitle("Range")).toBe("Refused · Range · beyond the mirror range");
-      expect(tourFaultTitle("guard")).toBe("Guard · the guard intervened in the lifted profile");
+      expect(tourFaultTitle("guardClamped", "L eye · 3 ticks clamped · worst 0.250 V past the envelope")).toBe(
+        "Guard clamped · the controller clamped the mirror command into its safe envelope · L eye · 3 ticks clamped · worst 0.250 V past the envelope");
       await session.stop();
     });
   });

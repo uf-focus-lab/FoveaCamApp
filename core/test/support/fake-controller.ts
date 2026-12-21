@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// A protocol 4.3.0 controller on a pty, played by a worker thread.
+// A protocol 4.4.0 controller on a pty, played by a worker thread.
 
 import { closeSync } from "node:fs";
 import { once } from "node:events";
@@ -42,7 +42,7 @@ export class FakeController {
   static async start(options: { leaseMs?: number; version?: number[] } = {}): Promise<FakeController> {
     const pty = __serialTestPty();
     const worker = new Worker(new URL("./fake-controller-worker.ts", import.meta.url), {
-      workerData: { fd: pty.fd, leaseMs: options.leaseMs ?? 3000, version: options.version ?? [4, 3, 0] },
+      workerData: { fd: pty.fd, leaseMs: options.leaseMs ?? 3000, version: options.version ?? [4, 4, 0] },
     });
     await once(worker, "message");
     return new FakeController(pty.fd, pty.path, worker);

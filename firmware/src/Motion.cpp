@@ -367,15 +367,4 @@ void brake(uint64_t t) {
   }
 }
 
-void stop(uint64_t t, uint8_t which) {
-  const Dac::Pair &written = Guard::last();
-  for (uint8_t i = 0; i < Packet::LANES; i++) {
-    Lane &l = lanes[i];
-    if (!(which & (1u << i)) || l.mode == Mode::Rest) continue;
-    startBrake(l, i, t, written.lane[i].x, written.lane[i].y, 0, 0);
-    l.vx = l.vy = 0;
-    l.dropPending = true;
-  }
-}
-
 } // namespace Motion

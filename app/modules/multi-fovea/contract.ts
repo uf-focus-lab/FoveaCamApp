@@ -120,8 +120,9 @@ export type RollingTelemetry = {
   vergence?: RollingVergenceTelemetry[];
   /** Planner refusals per target: the fault name and the controls it names. */
   faults: Record<string, TargetRefusal>;
-  /** A refusal or fault not tied to one target. */
+  /** A refusal or fault not tied to one target, and its producer's detail. */
   fault: string | null;
+  faultDetail?: string | null;
   /** Per target, its latest gap in µs, what held it past the gap asked for, and the distortion predicted for it, rad. */
   hops?: Record<string, TourHop>;
   motion?: MotionHealth;

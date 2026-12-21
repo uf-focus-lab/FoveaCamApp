@@ -76,6 +76,7 @@ struct Record {
   uint64_t rise[Board::CAMERA_COUNT]{}, fall[Board::CAMERA_COUNT]{};
   Dac::Written atRise[Packet::LANES]{}, atFall[Packet::LANES]{};
   volatile uint16_t maxLate = 0;
+  volatile uint8_t clamped = 0;
 };
 
 Packet::Trigger queue[QUEUE];
@@ -160,6 +161,7 @@ bool open(uint64_t now) {
   r->triggered = r->released = 0;
   r->risen = r->fallen = 0;
   r->maxLate = 0;
+  r->clamped = 0;
   for (auto &t : r->rise) t = 0;
   for (auto &t : r->fall) t = 0;
   for (auto &w : r->atRise) w = {};
@@ -223,6 +225,7 @@ void report(Record &record, Status status) {
     r.triggered = record.triggered;
     r.released = record.released;
     r.maxLate = record.maxLate;
+    r.clamped = record.clamped;
     for (unsigned i = 0; i < Board::CAMERA_COUNT; i++) {
       r.rise[i] = record.rise[i];
       r.fall[i] = record.fall[i];
@@ -242,6 +245,7 @@ void report(Record &record, Status status) {
   out.eyes[0] = eye(r, 1);
   out.eyes[1] = eye(r, 2);
   out.max_late_write_us = r.maxLate;
+  out.clamped = r.clamped;
   auto packet = Packet::Exposure::Create::SYN(0);
   Packet::Exposure::deflate(out, packet);
   Protocol::push(packet);
@@ -445,6 +449,16 @@ void lateWrite(uint32_t us) {
   const uint16_t late = us > UINT16_MAX ? UINT16_MAX : uint16_t(us);
   for (Record &r : records)
     if (inFlight(r) && late > r.maxLate) r.maxLate = late;
+}
+
+void clamped(uint8_t lanes) {
+  for (uint8_t lane = 0; lane < Packet::LANES; lane++) {
+    if (!(lanes & (1u << lane))) continue;
+    const uint8_t bit = lane == Packet::LANE_L ? Packet::CAM_L : Packet::CAM_R;
+    for (Record &r : records)
+      if (inFlight(r) && (r.risen & bit) && !(r.fallen & bit))
+        r.clamped = r.clamped | bit;
+  }
 }
 
 } // namespace Capture

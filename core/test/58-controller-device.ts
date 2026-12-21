@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The protocol 4.3.0 Device against a fake controller on a pty: handshake,
+// The protocol 4.4.0 Device against a fake controller on a pty: handshake,
 // decoded replies and pushes, the native link from a foreign thread, the
 // lease keep-alive and its stall gate, and the disable on close.
 import assert from "node:assert/strict";
@@ -144,7 +144,7 @@ try {
   device.onFault((f) => faults.push(f));
   device.onLog((text) => logs.push(text));
   device.onState((st) => states.push(st));
-  const exposure = Buffer.alloc(92);
+  const exposure = Buffer.alloc(93);
   exposure.writeUInt32LE(41, 0);
   exposure.writeUInt32LE(17, 4);
   exposure[8] = 6;

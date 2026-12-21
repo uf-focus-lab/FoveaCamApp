@@ -368,8 +368,8 @@ if (!existsSync(binary)) {
     const rest = m.poseAt(steadyNowNs())!;
     for (const [lane, eye] of [rest.left!, rest.right!].entries())
       assert.deepEqual({ x: eye.d.x, y: eye.d.y }, { x: state.lanes[lane].x, y: state.lanes[lane].y }, "poseAt rests on the lifted brake's tail pose");
-    const guard = simFaults.filter((f) => f.kind === "guard");
-    assert.equal(guard.length, 0, "no guard intervention");
+    const guard = simFaults.filter((f) => f.kind === "guardClamped");
+    assert.equal(guard.length, 0, "no guard clamp");
     const planner = simFaults.filter((f) => f.source === "planner" && f.kind !== "halt");
     assert.equal(planner.length, 0, `planner faults: ${planner.map((f) => `${f.kind}:${f.detail}`)}`);
   } finally {

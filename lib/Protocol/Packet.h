@@ -288,21 +288,22 @@ FIXED_SIZE_PACKET(Exposure, EXPOSURE) {
   Timestamp t_trigger, t_release;
   EyeStrobe eyes[LANES];
   uint16_t max_late_write_us; // saturates at 65535
+  uint8_t clamped; // CameraMask: eyes the guard clamped while their strobe was open
 };
 END_PACKED
-static_assert(sizeof(Exposure) == 92);
+static_assert(sizeof(Exposure) == 93);
 static_assert(offsetof(Exposure, t_trigger) == 10);
 static_assert(offsetof(Exposure, eyes) == 26);
 static_assert(offsetof(Exposure, max_late_write_us) == 90);
+static_assert(offsetof(Exposure, clamped) == 92);
 
 // ---- FAULT ------------------------------------------------------------------
 
 enum class FaultKind : uint8_t {
   Underrun = 1,     // queue emptied while moving; value: velocity, d/ms
   LateSplice = 2,   // a replacement reached the reader; value: lead, µs
-  RefusedWrite = 3, // Guard::admit refused a value; value: requested step, d
+  Clamp = 3,        // the guard clamped a command; value: largest excess, d
   LateTick = 4,     // value: lateness, µs
-  Guard = 5,        // guard intervention in the lifted profile
   StoreRecord = 6,  // a stored record was skipped; value: manifest index
   TxDropped = 7,    // value: packets dropped since boot, through this burst
   LogDropped = 8,   // LOG lines over the rate limit; value: 0
@@ -311,7 +312,7 @@ constexpr uint8_t FAULT_KINDS = 9;
 
 // SYN, rate-limited. `count` coalesces repeats of the same kind and lane since
 // the previous push; the other fields describe the first of them, except the
-// TxDropped value, which is the latest.
+// TxDropped value, which is the latest, and the Clamp value, the largest.
 FIXED_SIZE_PACKET(Fault, FAULT) {
   uint8_t kind; // FaultKind
   uint8_t lane; // Lane or NO_LANE

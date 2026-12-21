@@ -103,15 +103,19 @@ export const p95 = (a: number[]) => quantile(a, 0.95);
 
 type EyeModel = { a2v: Cubic; v2a: Cubic };
 
-/** `eyeModels` replace the s23 fits, e.g. a rig's current calibration. */
-export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record<Eye, EyeModel>) {
+/** `eyeModels` replace the s23 fits, e.g. a rig's current calibration;
+ *  `controllerTiltRad` narrows the tilt limit of the records the controller
+ *  guards with, while the host plans with the measured ones. */
+export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record<Eye, EyeModel>, controllerTiltRad?: number) {
   const sim = new Sim(["--loop-us", "50", "--no-dac", "--rx-interval-us", "1000"], binary);
   const device = new Device(await sim.pty());
   await withTimeout(device.verifyVersion(), 5000, "verifyVersion");
   const serials: [number, number, number] = [201, 202, 203];
   const ids = { L: recordId("mirror-L"), R: recordId("mirror-R") };
-  await commitRecord(device, mirrorRecordBytes(records[0], "L", serials[0], ids.L)); await sleep(110);
-  await commitRecord(device, mirrorRecordBytes(records[1], "R", serials[1], ids.R)); await sleep(110);
+  const narrow = (r: MirrorRecord): MirrorRecord => controllerTiltRad === undefined ? r
+    : { ...r, x: { ...r.x, tiltLimitRad: controllerTiltRad }, y: { ...r.y, tiltLimitRad: controllerTiltRad } };
+  await commitRecord(device, mirrorRecordBytes(narrow(records[0]), "L", serials[0], ids.L)); await sleep(110);
+  await commitRecord(device, mirrorRecordBytes(narrow(records[1]), "R", serials[1], ids.R)); await sleep(110);
   await commitRecord(device, bindingRecordBytes(serials, ids, recordId("binding"))); await sleep(110);
   await device.bind({ serials });
   const granted = await device.enable({ profile });

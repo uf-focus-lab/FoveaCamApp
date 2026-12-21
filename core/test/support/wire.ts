@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Controller protocol 4.3.0 framing for tests that play the controller side
+// Controller protocol 4.4.0 framing for tests that play the controller side
 // of a pty: CRC-16 checksum, 5-byte header, COBS with a zero delimiter.
 
 export const Method = { GET: 0x10, SET: 0x20, ACK: 0x30, REJ: 0x40, SYN: 0xf0 } as const;

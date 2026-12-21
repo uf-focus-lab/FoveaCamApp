@@ -56,7 +56,7 @@ const reseeding = ref(false);
 const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
 const PROGRAM_TITLE: Record<TargetDefinition["program"]["kind"], string> = { object: "Object", ring: "1D ring", strip: "2D strip" };
 const tour = computed(() => {
-  const { phase, available, error: failed, fault } = status.value;
+  const { phase, available, error: failed, fault, faultDetail } = status.value;
   const reason = error.value || failed;
   if (!telemetry.ready && !reason && phase !== "fault")
     return { icon: "play", tone: "", title: "Starting", pending: true, run: undefined };
@@ -67,7 +67,7 @@ const tour = computed(() => {
     return { icon: STATUS_ICON.fault!, tone: "danger", title: tourFaultTitle(fault), run: stop };
   if (phase === "running" || phase === "starting")
     return { icon: fault ? STATUS_ICON.warning! : "stop", tone: fault ? "warn" : "ok",
-      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault && tourFaultTitle(fault)]
+      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", fault && tourFaultTitle(fault, faultDetail)]
         .filter(Boolean).join(" · "), run: stop };
   return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
 });

@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Worker playing a protocol 4.3.0 controller that executes SEGMENTS and
+// Worker playing a protocol 4.4.0 controller that executes SEGMENTS and
 // TRIGGERS against its own clock: per-lane queues with the arrival checks,
 // playback, underrun brake, timed triggers with scripted strobes and EXPOSURE
 // reports. The clock may be skewed and replies delayed by random jitter. It
@@ -555,7 +555,7 @@ function triggersAck(p: Packet, now: number) {
 }
 
 function exposure(id: number, status: number, r?: OpenRecord, release = 0) {
-  const b = Buffer.alloc(92);
+  const b = Buffer.alloc(93);
   b.writeUInt32LE(id, 0);
   b.writeUInt32LE(r?.frame ?? 0, 4);
   b[8] = r?.cams ?? 0;
@@ -657,7 +657,7 @@ function handle(p: Packet) {
   }
   switch (p.prop) {
     case Prop.VERSION:
-      return ack(p, Buffer.from([4, 3, 0]));
+      return ack(p, Buffer.from([4, 4, 0]));
     case Prop.STATE:
       log.states++;
       return ack(p, snapshot(now));

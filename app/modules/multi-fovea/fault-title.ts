@@ -11,8 +11,8 @@ export function targetFaultTitle(fault: TargetRefusal): string {
 }
 
 /** Tooltip of a fault not tied to one target: a planner refusal, or a
- *  stream fault by kind. */
-export function tourFaultTitle(fault: string): string {
+ *  stream fault by kind, with the producer's detail. */
+export function tourFaultTitle(fault: string, detail?: string | null): string {
   if (fault === TOUR_STOPPED) return "Tour stopped · planning can't keep up · Stop, then Start";
-  return motionFaultTitle(fault);
+  return [motionFaultTitle(fault), detail].filter(Boolean).join(" · ");
 }

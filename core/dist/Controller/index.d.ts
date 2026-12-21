@@ -127,14 +127,15 @@ declare module "core/Controller" {
     left: EyeStrobe;
     right: EyeStrobe;
     maxLateWriteUs: number;
+    /** Eyes the guard clamped while their strobe was open. */
+    clamped: CameraName[];
   }
 
   export type FaultKind =
     | "underrun"
     | "lateSplice"
-    | "refusedWrite"
+    | "guardClamped"
     | "lateTick"
-    | "guard"
     | "storeRecord"
     | "txDropped"
     | "logDropped";

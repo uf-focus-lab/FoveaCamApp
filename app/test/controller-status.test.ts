@@ -59,6 +59,6 @@ it("names planner refusals in words", () => {
   expect(refusedTitle("Novel")).toBe("Refused · Novel");
   expect(motionFaultTitle("Slew")).toBe("Refused · Slew · faster than the mirror slew limit");
   expect(motionFaultTitle("underrun")).toBe("Underrun · the mirror ran out of planned path");
-  expect(motionFaultTitle("guard")).toBe("Guard · the guard intervened in the lifted profile");
+  expect(motionFaultTitle("guardClamped")).toBe("Guard clamped · the controller clamped the mirror command into its safe envelope");
   expect(motionFaultTitle("novel")).toBe("Motion fault · novel");
 });

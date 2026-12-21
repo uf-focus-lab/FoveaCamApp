@@ -20,11 +20,13 @@
 
 // The only path to the mirror DACs while the drivers are enabled.
 //
-// Lifted profile: every axis carries a bank of mirror models stepped every
-// tick from the value actually written. A value is written only when the
-// mirror would stay inside the envelope if that value were then held for
-// good; otherwise the lane keeps its previous value. Holding is always safe,
-// so a held lane needs no further check.
+// Every command is clamped into the safe envelope: the range, the step
+// allowance from the previous write and, in the lifted profile, the tilt
+// envelope. Lifted: every axis carries a bank of mirror models stepped every
+// tick from the value actually written; a value is admitted when the mirror
+// would stay inside the envelope if it were then held for good. Holding is
+// always safe, so the admitted value nearest the command lies between the
+// previous write and the command.
 namespace Guard {
 
 struct Decision {
@@ -52,30 +54,17 @@ struct Brake {
 };
 Brake brake(uint8_t lane, uint8_t axis);
 
-enum class Verdict : uint8_t {
-  Admitted,
-  Step,     // a step above the allowance was cut to it
-  Envelope, // a lane kept its previous value (lifted)
-  Range,    // a value outside the range was cut to it
-};
-
-struct Result {
-  Verdict verdict;
-  uint8_t held; // bit per lane kept on its previous value by the envelope
-};
-
-// Writes `next` when it lies within the range and within the step allowance
-// of the previous write after `elapsed_us` of tick time; otherwise writes the
-// admissible value closest to it. In the lifted profile a lane whose value
-// would leave the envelope keeps its previous value. `next` returns what was
-// written.
-Result admit(Dac::Pair &next, uint32_t elapsed_us,
-             const uint32_t (&seq)[Packet::LANES]);
+// Writes `next` clamped into the envelope after `elapsed_us` of tick time and
+// returns the lanes it clamped, bit per lane; `next` returns what was written.
+// Each clamp is reported as a Clamp fault.
+uint8_t admit(Dac::Pair &next, uint32_t elapsed_us,
+              const uint32_t (&seq)[Packet::LANES]);
 // Advances the lifted models over the tick with the value last admitted.
 void advance();
 // The value last admitted per lane.
 const Dac::Pair &last();
-// Peak envelope use of a lane since the previous call with `reset`, 1/1000.
+// Peak envelope use of a lane since the previous call with `reset`, 1/1000:
+// the largest |tilt| guaranteed while each write was held.
 uint16_t peak(uint8_t lane, bool reset);
 
 namespace Lifted {

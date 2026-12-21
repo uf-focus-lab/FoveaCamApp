@@ -600,7 +600,7 @@ export class RollingSession {
         if (!entry) {
           for (const e of entries) if (!e.previous && changed.has(e.target.id)) this.hold(e.target, name);
           this.planned = planned;
-          if (this.refusals.size === refusedBefore) this.publish({ fault: name });
+          if (this.refusals.size === refusedBefore) this.publish({ fault: name, faultDetail: null });
           else this.publishRefusals();
           return;
         }
@@ -702,6 +702,7 @@ export class RollingSession {
     }
     const update: Partial<RollingTelemetry> = {
       visits: this.state.visits + 1, skipped: this.state.skipped + (skipped ? 1 : 0), faults, fault,
+      faultDetail: fault ? this.state.faultDetail : null,
       targetId: binding.id,
     };
     if (typeof record.jumpUs === "number") {
@@ -785,13 +786,13 @@ export class RollingSession {
       clearTimeout(this.replanTimer);
       this.replanTimer = undefined;
       this.stopped = true;
-      this.publish({ fault: TOUR_STOPPED });
+      this.publish({ fault: TOUR_STOPPED, faultDetail: null });
       return;
     }
     this.faultEvents[name] = (this.faultEvents[name] ?? 0) + 1;
     // An underrun is logged once, from the probe's counter.
     if (!(fault.source === "controller" && fault.kind === "underrun")) this.faultLog.note(name);
-    this.publish({ fault: name, ...(this.state.motion && { motion: { ...this.state.motion, faults: { ...this.faultEvents } } }) });
+    this.publish({ fault: name, faultDetail: fault.detail || null, ...(this.state.motion && { motion: { ...this.state.motion, faults: { ...this.faultEvents } } }) });
   }
 
   private health(probe: MotionProbe | null | undefined): MotionHealth | undefined {

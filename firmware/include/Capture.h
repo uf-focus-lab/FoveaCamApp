@@ -52,5 +52,8 @@ uint32_t busyCycles(bool reset);
 void suspend(uint8_t cameras);
 // The longest DAC write delay seen by triggers in flight.
 void lateWrite(uint32_t us);
+// The guard clamped these lanes (bit per lane): marks the exposures whose
+// strobe is open on their eyes.
+void clamped(uint8_t lanes);
 
 } // namespace Capture
