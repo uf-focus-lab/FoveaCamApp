@@ -486,6 +486,9 @@ private:
   Vec2 approach(const Reference &ref, double t_us, double land_us) const;
   Vec2 approachRate(const Reference &ref, double t_us, double land_us) const;
   uint32_t onRow(const Reference &ref, uint64_t begin_us, uint32_t transfer_us) const;
+  // How near a row's end a lane neither lands nor leaves: the fitted
+  // segment there would span the turn too.
+  double rowEndRoom() const { return 4.0 * config_.fit.min_us; }
   Vec2 point(const Target &target, Vec2 offset, double t_us) const;
   // Worst use of the turn caps along the blanks of `shape`, per quantity.
   void turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l,

@@ -1594,7 +1594,7 @@ uint64_t Lane::landed(uint64_t at) {
   if (!shaped(p.ref) || p.ref.shape.kind != Shape::Kind::Raster)
     return at;
   const double local = phase(double(at), p.ref.phase_anchor_us, p.ref.shape.period());
-  return at + uint64_t(std::ceil(p.ref.shape.rowStart(local, 4.0 * config_.fit.min_us) - local));
+  return at + uint64_t(std::ceil(p.ref.shape.rowStart(local, rowEndRoom()) - local));
 }
 
 uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {
@@ -1602,10 +1602,7 @@ uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) co
     return transfer;
   const double land = double(begin) + transfer;
   const double local = phase(land, ref.phase_anchor_us, ref.shape.period());
-  // A landing this close to the row's end would fit into one segment with
-  // the turn.
-  const double room = 4.0 * config_.fit.min_us;
-  return transfer + uint32_t(std::ceil(ref.shape.rowStart(local, room) - local));
+  return transfer + uint32_t(std::ceil(ref.shape.rowStart(local, rowEndRoom()) - local));
 }
 
 void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l,
