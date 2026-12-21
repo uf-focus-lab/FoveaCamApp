@@ -574,6 +574,9 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   o.Set("origin", String::New(env, visit ? "visit" : "request"));
   o.Set("visitId", visit ? Number::New(env, r.visitId) : env.Null());
   o.Set("jumpUs", visit ? Number::New(env, r.jumpUs) : env.Null());
+  static constexpr const char *BOUNDS[] = {nullptr, "readout", "code", "transfer", "deadline"};
+  const char *bound = visit ? BOUNDS[size_t(r.jumpBound)] : nullptr;
+  o.Set("jumpBound", bound ? Napi::Value(String::New(env, bound)) : env.Null());
   o.Set("strayRad", visit && r.strayRad >= 0 ? Number::New(env, r.strayRad) : env.Null());
   o.Set("requestId", visit ? env.Null() : Number::New(env, double(r.requestId)));
   o.Set("occurrence", Number::New(env, r.occurrence));

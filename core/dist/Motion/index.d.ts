@@ -289,9 +289,9 @@ declare module "core/Motion" {
 
   export interface VisitsOptions {
     repeat?: boolean;
-    /** From the eyes leaving one window to the next opening, µs, at least the shortest transfer the caps allow; 0 or absent: auto. */
+    /** The gap from the eyes closing one window to the next opening, µs; 0 or absent: auto. A gap shorter than the transfer opens the window while the mirror is still on its way. */
     jumpUs?: number;
-    /** Auto jumps keep this share (0.1–1, default 1) of their time beyond that shortest transfer; it also scales the ringing a strip's turns may leave. */
+    /** Auto gaps are this share (0–1, default 1) of the gap that lands and settles: 0 opens each window as the one before closes. Below 0.1 a strip's turns ring as at 0.1; above, it scales the ringing they may leave. */
     quality?: number;
   }
 
@@ -321,8 +321,10 @@ declare module "core/Motion" {
     calibrationId: string;
     /** The profile the exposure was planned in. */
     profile: Profile;
-    /** A visit's jump, µs from its eyes leaving the window before to this one opening; null for a request. */
+    /** A visit's gap, µs from its eyes closing the window before to this one opening; null for a request. */
     jumpUs: number | null;
+    /** What held a visit's window past the gap asked for: a camera's readout, a code boundary, a row's transfer or phase, a deadline's retry; null when nothing did, and for a request. */
+    jumpBound: "readout" | "code" | "transfer" | "deadline" | null;
     /** A visit's predicted distortion: the farthest a mirror at the record's spread strays from the planned path in the window, rad; predicted every eighth round, null in the others and for a request. */
     strayRad: number | null;
     /** Measured against predicted mirror response; not filled yet. */

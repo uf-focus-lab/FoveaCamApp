@@ -88,6 +88,9 @@ Series2 trackSeries(const Track &track, double t) {
 // Ringing a turn may leave at any plant the record allows, and how close
 // the nominal mirror is to the next row where a commanded turn ends, d.
 constexpr double SWING_RINGING_D = 0.5, SWING_SETTLED_D = 1.0;
+// A turn's quality: the lane's, no lower than 0.1, so a turn's ringing stays
+// bounded where a tour's gap closes to nothing.
+double turnQuality(const LaneConfig &c) { return std::max(c.quality, 0.1); }
 
 } // namespace
 
@@ -2282,7 +2285,7 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     const Swing::Ends pair[2] = {ends[0], ends[1]};
     Swing swing = swingAlong(pair, Turn::swung(ramp, length - 2 * ramp, shaper, 0), gap,
                              length + shaper.length());
-    return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D / config_.quality))) - length;
+    return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D / turnQuality(config_)))) - length;
   };
   // The second-order shaper's insensitivity that leaves the least ringing
   // across the turning axes' corners.
@@ -2323,7 +2326,7 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
         placed = Swing::within(ends, shaper, l, floor, least, length, ramp) &&
                  floor - length >= settle;
         padded = floor - length;
-        if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D / config_.quality)
+        if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D / turnQuality(config_))
           break;
         placed = tries < 3;
         least = length + std::max<uint32_t>(16, (floor - length - settle) / 8);
@@ -2335,10 +2338,10 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
       // cancels more of the mode than the shaper alone.
       const uint32_t shortest = length, step = std::max<uint32_t>(16, uint32_t(tuned ? tuned / hz * 1e6 / 32 : 0));
       while (config_.scan_turns && unbounded && placed &&
-             ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / config_.quality &&
+             ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / turnQuality(config_) &&
              length < shortest + 64 * step)
         placed = Swing::fastest(ends, shaper, l, padded - shaper.length(), length, ramp, length + step);
-      if (!placed || ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / config_.quality)
+      if (!placed || ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / turnQuality(config_))
         break;
       const double gap = double(length) + padded;
       own = std::max(least, settling(shaper, length, ramp, gap));

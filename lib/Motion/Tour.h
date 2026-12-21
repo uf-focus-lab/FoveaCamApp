@@ -44,6 +44,9 @@ struct Visit {
   bool free_phase = false;
 };
 
+// What held a window past the gap its jump asked for.
+enum class Bound : uint8_t { None, Readout, Code, Transfer, Deadline };
+
 struct Exposure {
   uint32_t id;
   uint32_t visit_id;
@@ -55,21 +58,21 @@ struct Exposure {
   bool skipped = false;
   // The anchor a raster visit is drawn from.
   uint64_t phase_anchor_us = 0;
-  // From the eyes leaving the window before to this one opening.
+  // From the eyes closing the window before to this one opening.
   uint32_t jump_us = 0;
+  Bound bound = Bound::None;
   // The farthest a mirror of the record's spread strays from the planned
   // path in the window, rad; negative when not predicted this round.
   double stray_rad = -1;
 };
 
-// How long the eyes take from one window to the next.
+// The gap from a visit's eyes closing their window to the next one opening:
+// `manual_us`, or in auto (0) `quality` (0–1) times the auto jump, which
+// leaves, lands and settles. A gap shorter than the transfer opens the window while the
+// mirror is still on its way; only the cameras' readout, a code boundary, a
+// fixed-phase row and a deadline's retry hold it longer (Exposure::bound).
 struct Jumps {
-  // From the eyes leaving to the next window opening, at least the shortest
-  // transfer the caps allow; 0: auto.
   uint32_t manual_us = 0;
-  // In auto, the share of the time beyond that shortest transfer the jump
-  // keeps: 1 the whole auto jump, lower ones a quicker jump that leaves more
-  // ringing in the window.
   double quality = 1;
 };
 
@@ -153,13 +156,19 @@ private:
   // time.
   static int64_t rowOpen(const Visit &v, int e, uint32_t dwell_us);
   void occupy(const Exposure &x, PerCamera &busy) const;
-  // The landing and the open of a jump of `jump_us` from `from`, no sooner
-  // than every eye's shortest transfer onto `ref` from `leave` allows;
-  // `auto_land` and `auto_ready` when the jump is no shorter than theirs.
-  // `lead_us` separates a landing from its open.
-  bool quicker(const Visit &v, const Reference &ref, const uint64_t (&leave)[2], uint64_t from,
-               uint64_t auto_land, uint64_t auto_ready, uint64_t lead_us, uint64_t &land,
-               uint64_t &ready);
+  // When the eyes of `v` last closed a window.
+  uint64_t closed(const Visit &v) const;
+  // A gap shorter than auto: the eyes leave as their window closes, landed
+  // or not.
+  bool quicker() const { return jumps_.manual_us || jumps_.quality < 1; }
+  // The window's open by the gap rule (Jumps): the auto gap is the jump of
+  // eyes leaving at `left_us` and opening at `auto_open`.
+  uint64_t gapped(const Visit &v, uint64_t left_us, uint64_t auto_open) const;
+  // A landing by `latest` at which every eye's fitted transfer onto `ref`
+  // from `leave` keeps the caps and the range: `wanted`, else the eyes'
+  // shortest transfer, else `latest`; 0 when none fits.
+  uint64_t quickest(const Visit &v, const Reference &ref, const uint64_t (&leave)[2], uint64_t wanted,
+                    uint64_t latest);
   // The farthest the record's spread draws eye `e` from `ref` through
   // window `w`, rad, the eye leaving at `leave` and landing at `land`.
   double strays(int e, const Reference &ref, uint64_t leave, uint64_t land, const Window &w);

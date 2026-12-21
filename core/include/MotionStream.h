@@ -251,9 +251,11 @@ struct ExposureRecord {
   uint16_t maxLateWriteUs = 0;
   Origin origin = Origin::Request;
   uint32_t visitId = 0;
-  // A visit's jump from its eyes leaving the window before, and the
-  // distortion predicted for it, rad; negative in rounds not predicted.
+  // A visit's gap from its eyes closing the window before, what held it
+  // past the gap asked for, and the distortion predicted for its window,
+  // rad; negative in rounds not predicted.
   uint32_t jumpUs = 0;
+  Bound jumpBound = Bound::None;
   double strayRad = -1;
   uint64_t requestId = 0;
   // Index of this trigger within a repeating request.

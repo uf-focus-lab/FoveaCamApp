@@ -430,22 +430,28 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   readouts after them, whichever eye planned its window first. Triggers the controller may fire before a
   withdrawal reaches it (those opening within the lead and 1 ms of the
   splice) are kept.
-- `visits(list, { repeat, jumpUs, quality })`: a visit's jump runs from its
-  eyes leaving the window before to its window opening. Auto (`jumpUs` 0 or
-  absent) lands and settles as above. With `quality` q in 0.1–1 (default 1)
-  an auto jump lasts `J_min + q·(J_auto − J_min)`, where `J_min` is the
-  shortest transfer every eye's caps allow (slew, acceleration, range,
-  guard; not the fitted cubics' snap, so a quicker transfer can land off
-  its path) plus its trail, so the jump shrinks monotonically with q; q also
-  scales the ringing (0.5 d / q) and settling (1 d / q) a raster's or line's
-  turns may leave. A manual `jumpUs` replaces the auto jump for transfers
-  (q still applies inside visits), clamped up to `J_min`; a longer one waits.
-  A quicker jump leaves ringing in the window. Each visit record carries
-  `jumpUs`, the jump flown, and `strayRad`, the predicted distortion: the
-  farthest a mirror at the record's spread corners (least damped side),
-  driven by the planned command, strays from the planned path inside the
-  window, less its steady lag, in rad; predicted every eighth round of the
-  tour (null in the others).
+- `visits(list, { repeat, jumpUs, quality })`: the gap rule. A visit's
+  window opens a gap G after its eyes' previous window closes: the manual
+  `jumpUs`, or in auto (`jumpUs` 0 or absent) `quality` q (0–1, default 1)
+  times the auto jump, which leaves, lands and settles as above. q = 1 is
+  that auto jump; q = 0 opens each window as the one before closes, so a
+  tour of point visits loops at 1 / Σ exposure. With G shorter than auto,
+  the eyes leave as the window closes, cutting a move short, and land by the
+  open where their fitted transfer fits the caps, otherwise on their
+  shortest transfer; the window opens at G regardless, the mirror still on
+  its way, which is the path distortion. Only physical limits hold a window
+  past G, named in the record's `jumpBound`: a camera's readout (at least
+  one controller tick, 50 µs, after its release), a code boundary, a row's transfer and sweep, a
+  deadline's retry. A raster's turns ring 0.5 d / q (q floored at 0.1). Each
+  visit record carries `jumpUs`, the gap flown, and `strayRad`, the
+  predicted distortion: the farthest a mirror at the record's spread corners
+  (least damped side), driven by the planned command, strays from the
+  intended path inside the window, less its steady lag, in rad; predicted
+  every eighth round of the tour (null in the others, and where the
+  prediction passes 1 rad). A window flown off its target this way stays
+  `Ok`; `OffPath` keeps its rule below (the mirror leaving its planned path).
+- A tour whose lanes restart 5 times in a row, each within 2 s of the last,
+  stops with fault `restart` naming the cause.
 - `setReadout({C, L, R})` sets each camera's shortest time from close to next
   open. A visit's window waits until its cameras are free, so one eye's
   readout overlaps the other eye's visit. A request (`expose`) opening inside

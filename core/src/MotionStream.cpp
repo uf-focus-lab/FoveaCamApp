@@ -115,6 +115,9 @@ constexpr int64_t RESTART_FIRST_NS = 50'000'000, RESTART_MAX_NS = 1'000'000'000,
                   RESTART_CLEAN_NS = 2'000'000'000;
 // Underruns of a starved tour before it stops (Planner::starvedTour).
 constexpr int STARVED_TOURS = 3;
+// Restarts in a row, each within RESTART_CLEAN_NS of the last, before a
+// tour stops: it would only fault the same way again.
+constexpr int RESTARTED_TOURS = 5;
 
 void raisePriority() {
 #if defined(__APPLE__)
@@ -546,6 +549,7 @@ struct Stream::Planner {
     size_t visitIndex = 0;
     uint64_t visitGen = 0;
     uint32_t jumpUs = 0;
+    Bound jumpBound = Bound::None;
     double strayRad = -1;
     uint64_t requestId = 0;
     uint32_t occurrence = 0;
@@ -679,7 +683,7 @@ struct Stream::Planner {
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   // Underruns of a tour whose services lag past the deepest reserve, each
   // within RESTART_CLEAN_NS of the one before.
-  int starvedTours = 0;
+  int starvedTours = 0, restartsInRow = 0;
   int64_t starvedNs = 0;
   bool started = false, halting = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
@@ -1943,9 +1947,9 @@ struct Stream::Planner {
     if (!halted) {
       if (host < restartAtNs)
         return;
-      restartBackoffNs = host - restartedNs < RESTART_CLEAN_NS
-                             ? std::clamp(restartBackoffNs * 2, RESTART_FIRST_NS, RESTART_MAX_NS)
-                             : 0;
+      const bool again = host - restartedNs < RESTART_CLEAN_NS;
+      restartBackoffNs = again ? std::clamp(restartBackoffNs * 2, RESTART_FIRST_NS, RESTART_MAX_NS) : 0;
+      restartsInRow = again ? restartsInRow + 1 : 1;
       restartedNs = host;
       restartAtNs = host + restartBackoffNs;
     }
@@ -1955,6 +1959,12 @@ struct Stream::Planner {
         if (lanes[e].resync && active(e) && !lanes[e].halted)
           why += std::string(why.empty() ? "" : ", ") + "LR"[e] + " " + lanes[e].resyncWhy;
       WARN("Motion restart after %s (backoff %.0f ms)", why.c_str(), double(restartBackoffNs) / 1e6);
+      if (touring && restartsInRow >= RESTARTED_TOURS) {
+        fault("restart", -1, "the tour restarted " + std::to_string(restartsInRow) + " times in a row after " + why,
+              restartsInRow);
+        endTour(0);
+        restartsInRow = 0;
+      }
     }
     const double n = now();
     for (int e = 0; e < 2; e++) {
@@ -3184,6 +3194,7 @@ struct Stream::Planner {
     t.visitId = v.id;
     t.visitIndex = x.visit_id;
     t.jumpUs = x.jump_us;
+    t.jumpBound = x.bound;
     t.strayRad = x.stray_rad;
     t.visitGen = visitGen;
     t.slot = x.visit_id;
@@ -3541,6 +3552,7 @@ struct Stream::Planner {
     rec.origin = t.origin;
     rec.visitId = t.visitId;
     rec.jumpUs = t.jumpUs;
+    rec.jumpBound = t.jumpBound;
     rec.strayRad = t.strayRad;
     rec.requestId = t.requestId;
     rec.occurrence = t.occurrence;
@@ -4191,7 +4203,7 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
 }
 
 Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps) {
-  jumps.quality = std::clamp(jumps.quality, 0.1, 1.0);
+  jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
   for (size_t i = 0; i < list.size(); i++)
     for (int e = 0; e < 2; e++) {
       VisitRequest &v = list[i];

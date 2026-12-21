@@ -83,8 +83,9 @@ struct LaneConfig {
   // by the steering map's curvature.
   double turn_margin = 0.99;
   uint32_t max_transfer_us = 2'000'000;
-  // Raster turns may leave this much more ringing, 1/quality, and settle
-  // that much less: 1 turns cleanly, lower ones turn sooner.
+  // Raster turns may leave this much more ringing, 1/quality (quality no
+  // lower than 0.1), and settle that much less: 1 turns cleanly, lower ones
+  // turn sooner.
   double quality = 1;
   // A repeating scan searches its turns finer (a second-order shaper tuned
   // across the record's spread, quieter longer arcs, the shortest settling)

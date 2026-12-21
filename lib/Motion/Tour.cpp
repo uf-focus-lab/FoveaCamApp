@@ -22,8 +22,14 @@ constexpr uint32_t TICK_US = Protocol::Limits::TICK_US;
 // simulates the spread's mirrors through the window, a replan's worth of
 // work.
 constexpr size_t STRAY_ROUNDS = 8;
+// No predicted distortion is farther than this, rad.
+constexpr double MAX_STRAY_RAD = 1;
 // Plant memory the judge replays before a tour starts.
 constexpr uint64_t WARM_US = 60'000;
+// A camera opens again no sooner than one controller tick after its
+// release, whatever its readout: a trigger opening on the release edge may
+// fail Late on the controller.
+constexpr uint64_t RELEASE_EDGE_US = TICK_US;
 // Longest a held visit waits for the judged mirror after landing.
 constexpr uint64_t SETTLE_CAP_US = 500'000;
 
@@ -53,7 +59,7 @@ void Tour::occupy(const Exposure &x, PerCamera &busy) const {
     return;
   for (unsigned c = 0; c < CAMERAS; c++)
     if (x.pulse_us[c])
-      busy[c] = std::max(busy[c], x.window.open_us + x.pulse_us[c] + readout_[c]);
+      busy[c] = std::max(busy[c], x.window.open_us + x.pulse_us[c] + std::max(readout_[c], RELEASE_EDGE_US));
 }
 
 PerCamera Tour::busy() const {
@@ -234,57 +240,58 @@ double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, 
       worst = std::max(worst, peak(model.angle((p + stray) / D_PER_VOLT) - at));
     }
   }
+  // Farther than any mirror tilts, the prediction has left its model: none,
+  // and the spread's mirrors start again from the command.
+  if (!(worst < MAX_STRAY_RAD)) {
+    warmStrays(e);
+    return -1;
+  }
   return worst;
 }
 
-bool Tour::quicker(const Visit &v, const Reference &ref, const uint64_t (&leave)[2],
-                   uint64_t from, uint64_t autoLand, uint64_t autoReady, uint64_t lead,
-                   uint64_t &land, uint64_t &ready) {
-  // The shortest transfer of each eye the caps allow: below the auto one on
-  // a modelled lane, which blends no shorter than its resonance asks.
-  uint64_t quickest = 0;
-  for (int e = 0; e < 2; e++) {
-    if (!(v.eyes & (1 << e)) || autoLand <= leave[e])
-      continue;
-    uint32_t hi = uint32_t(autoLand - leave[e]);
-    if (lane(e).modelled()) {
-      uint32_t lo = 0;
-      while (hi - lo > std::max<uint32_t>(TICK_US, hi / 64)) {
-        const uint32_t mid = lo + (hi - lo) / 2;
-        (lane(e).transferFits(ref, leave[e], mid, true) ? hi : lo) = mid;
-      }
-    }
-    quickest = std::max(quickest, leave[e] + hi);
-  }
-  const uint64_t fastest = std::max(quickest, from) + lead;
-  uint64_t wanted;
+uint64_t Tour::closed(const Visit &v) const {
+  uint64_t out = 0;
+  for (int e = 0; e < 2; e++)
+    if (v.eyes & (1 << e))
+      out = std::max(out, free_[e]);
+  return out;
+}
+
+uint64_t Tour::gapped(const Visit &v, uint64_t left, uint64_t autoOpen) const {
+  const uint64_t from = closed(v);
   if (jumps_.manual_us)
-    wanted = std::max(from + jumps_.manual_us, fastest);
-  else if (autoReady > fastest)
-    wanted = fastest + uint64_t(std::llround(jumps_.quality * double(autoReady - fastest)));
-  else
-    wanted = autoReady;
-  if (wanted >= autoReady) {
-    land = autoLand;
-    ready = wanted;
-    return false;
-  }
-  land = std::max(quickest, wanted - lead);
-  // Every eye lands then: a longer transfer than an eye's quickest must fit
-  // too.
-  for (uint64_t step = TICK_US;; step *= 2) {
-    bool fits = true;
-    for (int e = 0; e < 2; e++)
-      if ((v.eyes & (1 << e)) && land > leave[e] &&
-          land - leave[e] < lane(e).config().max_transfer_us &&
-          !lane(e).transferFits(ref, leave[e], uint32_t(land - leave[e]), true))
-        fits = false;
-    if (fits || land >= autoLand)
-      break;
-    land = std::min(autoLand, land + step);
-  }
-  ready = std::max(wanted, land + lead);
-  return true;
+    return from + jumps_.manual_us;
+  if (jumps_.quality >= 1)
+    return autoOpen;
+  return from + uint64_t(std::llround(jumps_.quality * double(autoOpen - std::min(autoOpen, left))));
+}
+
+uint64_t Tour::quickest(const Visit &v, const Reference &ref, const uint64_t (&leave)[2],
+                        uint64_t wanted, uint64_t latest) {
+  const auto fits = [&](uint64_t land) {
+    for (int e = 0; e < 2; e++) {
+      if (!(v.eyes & (1 << e)))
+        continue;
+      if (land <= leave[e])
+        return false;
+      const uint64_t T = land - leave[e];
+      if (T < lane(e).config().max_transfer_us &&
+          !(lane(e).modelled() ? lane(e).transferFits(ref, leave[e], uint32_t(T))
+                               : T >= lane(e).transferTo(ref, leave[e])))
+        return false;
+    }
+    return true;
+  };
+  if (wanted < latest && fits(wanted))
+    return wanted;
+  // Short of that, each eye's shortest transfer, where they land together.
+  uint64_t shortest = 0;
+  for (int e = 0; e < 2; e++)
+    if (v.eyes & (1 << e))
+      shortest = std::max(shortest, leave[e] + lane(e).transferTo(ref, leave[e]));
+  if (shortest < latest && fits(shortest))
+    return shortest;
+  return fits(latest) ? latest : 0;
 }
 
 void Tour::advance(int e, uint64_t until) {
@@ -478,13 +485,10 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
       break;
     land += step;
   }
-  uint64_t lead = 0, from = 0;
+  uint64_t lead = 0;
   for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e)) {
-      from = std::max(from, leave[e]);
-      if (!held(v.ref))
-        lead = std::max(lead, trail(e));
-    }
+    if ((v.eyes & (1 << e)) && !held(v.ref))
+      lead = std::max(lead, trail(e));
   uint64_t ready = land + v.settle_us + lead;
   if (held(v.ref))
     for (int e = 0; e < 2; e++)
@@ -492,9 +496,23 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
         advance(e, leave[e]);
         ready = std::max(ready, settled(e, v, leave[e], land, ready, dwell));
       }
-  if (jumps_.manual_us || jumps_.quality < 1)
-    quicker(v, ref, leave, from, land, ready, lead, land, ready);
-  return {{ref, ref}, {leave[0], leave[1]}, land, ready};
+  // A quicker gap leaves as the window closes, cutting a move short, unless
+  // no transfer from there fits the caps; then it lands that move first.
+  const uint64_t open = gapped(v, std::max(leave[0], leave[1]), ready);
+  if (open < ready) {
+    uint64_t now[2] = {};
+    for (int e = 0; e < 2; e++)
+      if (v.eyes & (1 << e))
+        now[e] = std::max(free_[e], lane(e).earliest());
+    const uint64_t wanted = std::max(open, lead) - lead;
+    if (const uint64_t quick = quickest(v, ref, now, wanted, land)) {
+      land = quick;
+      std::copy(now, now + 2, leave);
+    } else if (const uint64_t landed = quickest(v, ref, leave, wanted, land)) {
+      land = landed;
+    }
+  }
+  return {{ref, ref}, {leave[0], leave[1]}, land, open};
 }
 
 bool Tour::plan(const Visit &v) {
@@ -505,21 +523,31 @@ bool Tour::plan(const Visit &v) {
     if (x.cameras & (1u << c))
       dwell = std::max(dwell, v.pulse_us[c]);
   Landing l = row ? rowLanding(v, dwell) : pointLanding(v, dwell);
-  uint64_t ready = std::max(l.ready, floor_);
+  uint64_t open = row ? gapped(v, std::max(l.leave[0], l.leave[1]), l.ready) : l.ready;
+  const auto hold = [&](uint64_t until, Bound bound) {
+    if (until > open)
+      open = until, x.bound = bound;
+  };
+  // A row opens on its sweep, the transfer onto it the shortest that fits.
+  hold(l.ready, Bound::Transfer);
+  hold(floor_, Bound::Deadline);
   for (unsigned c = 0; c < CAMERAS; c++)
     if ((x.cameras & (1u << c)) && dwell) {
       x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
-      ready = std::max(ready, busy_[c]);
+      hold(busy_[c], Bound::Readout);
     }
-  uint64_t open = v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
-  if (row)
+  const uint64_t ready = open;
+  if (v.code_period_us)
+    hold(boundary(open, v.code_anchor_us, v.code_period_us), Bound::Code);
+  if (row) {
+    const uint64_t asked = open;
     anchorRow(v, l, open);
+    if (open > asked)
+      x.bound = Bound::Transfer;
+  }
   x.window = {open, open + dwell};
   x.phase_anchor_us = l.ref[0].phase_anchor_us;
-  uint64_t from = 0;
-  for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e))
-      from = std::max(from, l.leave[e]);
+  const uint64_t from = closed(v);
   x.jump_us = uint32_t(std::min<uint64_t>(open - std::min(open, from), UINT32_MAX));
   if (v.deadline_us != NO_DEADLINE && open - ready > v.deadline_us) {
     x.skipped = true;
