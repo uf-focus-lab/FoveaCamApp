@@ -215,6 +215,9 @@ for (const profile of PROFILES) {
       if (underruns) fail.push(`${underruns} underruns`);
       if (restarts) fail.push(`${restarts} restarts`);
       if (planFaults) fail.push(`${planFaults} plan faults`);
+      // No trigger is refused as Overlap: every window a restart keeps holds
+      // its camera through its readout.
+      if (statuses.Overlap) fail.push(`${statuses.Overlap} Overlap`);
       if (faultedProbes) fail.push(`faulted in ${faultedProbes} probes`);
       // A tracked visit's gaps over the track's absence are its own.
       const absent = losses.map((l) => [l, returns.find((r) => r > l) ?? tEnd] as const);
