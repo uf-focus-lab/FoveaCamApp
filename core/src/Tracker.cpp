@@ -738,6 +738,8 @@ class MultiKcfStream
 public:
   using Ptr = std::shared_ptr<MultiKcfStream>;
   static constexpr size_t MAX_TARGETS = 8; // = MAX_MULTI_FOVEA_TARGETS
+  // How long an automatic seed waits for a strip segment before settling on KCF.
+  static constexpr int64_t kAutoStripWindowMs = 2000;
 
   // Per-target status snapshot for probe() (NAPI thread reads a copy).
   struct TargetStatus {
@@ -884,8 +886,13 @@ protected:
         if (s.kernel != TrackingKernel::Kcf) {
           auto bar = s.strip.update(source, roi, s.kernel == TrackingKernel::Auto,
                                     seconds);
-          if (s.kernel == TrackingKernel::Auto)
-            s.kernel = bar ? TrackingKernel::Strip : TrackingKernel::Kcf;
+          // A moving segment may be elsewhere on its strip when the seed is
+          // armed: KCF runs meanwhile, and the strip wins once it passes.
+          if (s.kernel == TrackingKernel::Auto && bar)
+            s.kernel = TrackingKernel::Strip;
+          else if (s.kernel == TrackingKernel::Auto &&
+                   t - s.armedAtMs >= kAutoStripWindowMs)
+            s.kernel = TrackingKernel::Kcf;
           if (bar) {
             out.ok = true;
             out.bbox = {bar->center.x - roi.width * .5, bar->center.y - roi.height * .5,
@@ -893,7 +900,9 @@ protected:
             out.bar = bar;
           }
         }
-        if (s.kernel == TrackingKernel::Kcf) {
+        if (s.kernel == TrackingKernel::Strip)
+          s.tracker.release();
+        else {
           if (s.needsInit) {
             s.tracker = seedKcf(kcfFrame(), roi);
             out.ok = true;
