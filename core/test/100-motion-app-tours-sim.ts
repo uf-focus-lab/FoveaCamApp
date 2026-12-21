@@ -1,4 +1,4 @@
-// timeout-s: 600
+// timeout-s: 900
 // The Multi Tracking app's own tours on the simulated rig of run 26
 // (support/rig-tracked-tour.ts), sent as app/modules/multi-fovea sends them:
 // rig run 32 (2026-12-20) underran the untouched default tour after a minute,
@@ -9,7 +9,9 @@
 //    strip on R at +0.004 rad with fastest turns, both on the shared 50 Hz
 //    code clock with a one-period deadline, for three minutes: untouched for
 //    one, then sent again every 250 ms for the strip's measured axis, as
-//    when the rig's strip switched to its idle law a minute in.
+//    when the rig's strip switched to its idle law a minute in. The app's
+//    auto-axis gives any axis in ±90°: the re-sends sweep it end to end in
+//    15° steps, every other one at random.
 //  - object: the object tracked on the strip's idle dot (a 4-LED dot running
 //    the strip in 2 s, then jumping back), fed through the native IMM brick
 //    as the app links it, beside the fixed ring and strip.
@@ -23,8 +25,10 @@
 // Nothing faults or restarts, every visit keeps a bounded gap and a tracked
 // visit flies again soon after each return. A list kept through a loss flies
 // the track's held aim. In the baseline profile a strip on a track is refused
-// at the call (Shape), as the planner refuses every raster on a track there.
-// PROFILE=lifted,baseline, ONLY=<case>, SECONDS=<per case>, VERBOSE=1.
+// at the call (Shape), as the planner refuses every raster on a track there;
+// the other cases fly in both profiles under the same bounds.
+// PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
+// VERBOSE=1.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import type { ExposureRecord, Visit } from "core/Motion";
@@ -32,7 +36,7 @@ import { createImmPredictor } from "core/Tracker";
 import { CX, CY, F, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 import { sleep } from "./support/sim.ts";
 
-const PROFILES = (process.env.PROFILE ? process.env.PROFILE.split(",") : ["lifted"]) as ("lifted" | "baseline")[];
+const PROFILES = (process.env.PROFILE ? process.env.PROFILE.split(",") : ["lifted", "baseline"]) as ("lifted" | "baseline")[];
 const ONLY = process.env.ONLY;
 const DEG = Math.PI / 180;
 const CODE_US = 20_000, AMP_RAD = 0.1 * DEG, OBJECT_US = 2000, STRIP_FLYBACK_US = 8000;
@@ -90,6 +94,9 @@ const CASES: Case[] = [
 
 let seed = 7;
 const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+const SWEEP_DEG = 15;
+let axes = 0;
+const nextAxisDeg = () => (axes++ % 2 ? 180 * random() - 90 : -90 + SWEEP_DEG * ((axes >> 1) % (180 / SWEEP_DEG + 1)));
 const fired = (r: ExposureRecord) => r.status === "Ok" || r.status === "Short" || r.status === "Late";
 const openNs = (r: ExposureRecord) => r.left?.riseNs ?? r.right?.riseNs ?? r.triggerNs;
 
@@ -183,8 +190,7 @@ for (const profile of PROFILES) {
         }
         if (ms - lastResend >= RESEND_MS && (!tracked || live || c.members.length > 1)) {
           lastResend = ms;
-          // The level strip's measured axis.
-          stripAxisDeg = 20 * random() - 10;
+          stripAxisDeg = nextAxisDeg();
           if (c.restart && ms % 3000 < RESEND_MS) {
             distanceMm = distanceMm === undefined ? 1500 : undefined;
             imm?.setParams({ distanceMm: distanceMm ?? Infinity } as never);
