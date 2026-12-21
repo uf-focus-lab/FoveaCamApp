@@ -12,6 +12,7 @@ import type { Point2d } from "core/Geometry";
 import { inverseTriangulate } from "@lib/stereo";
 import { VSHIFT_LIMIT_DEG } from "@lib/vergence/tuning";
 import type { ScanMode, ScanWindow, ScanProfile } from "./contract";
+export { minCloseToOpenUs, type WindowMarker } from "@lib/camera-timing";
 
 export const SCAN_HZ_RANGE = { min: 1, max: 7812.5 } as const;
 export const SCAN_HZ_DIGITS = 2;
@@ -134,33 +135,12 @@ export function sameWindowValue(a: unknown, b: unknown): boolean {
   );
 }
 
-/** One exposure: it opens `tOffsetUs` after the period's anchor and lasts `pulseUs`. */
-export type WindowMarker = { tOffsetUs: number; pulseUs: number };
 
 /** The delay (µs) of a phase `phaseRad` within a period, wrapped into `[0, P)`. */
 export function phaseShiftUs(periodUs: number, phaseRad: number): number {
   if (!Number.isFinite(phaseRad) || periodUs <= 0) return 0;
   const d = Math.round((phaseRad / (2 * Math.PI)) * periodUs);
   return ((d % periodUs) + periodUs) % periodUs;
-}
-
-/** Smallest circular time from an exposure's close to the next one's open
- *  (µs): the motion stream's trigger rule, an open inside the previous
- *  close + readout is an Overlap. */
-export function minCloseToOpenUs(
-  periodUs: number,
-  markers: readonly WindowMarker[],
-): number {
-  const sorted = markers
-    .map((m) => ({ open: ((m.tOffsetUs % periodUs) + periodUs) % periodUs, pulse: m.pulseUs }))
-    .sort((a, b) => a.open - b.open);
-  if (!sorted.length) return periodUs;
-  let gap = Infinity;
-  for (let i = 0; i < sorted.length; i++) {
-    const next = i + 1 < sorted.length ? sorted[i + 1]!.open : sorted[0]!.open + periodUs;
-    gap = Math.min(gap, next - sorted[i]!.open - sorted[i]!.pulse);
-  }
-  return gap;
 }
 
 /**

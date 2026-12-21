@@ -249,3 +249,46 @@ export function restoreTiming(cam: TimingCamera, snap: TimingSnapshot): string[]
   step("exposure_auto", () => void (cam.exposure_auto = snap.exposure_auto));
   return failed;
 }
+
+/** One exposure: it opens `tOffsetUs` after the period's anchor and lasts `pulseUs`. */
+export type WindowMarker = { tOffsetUs: number; pulseUs: number };
+
+/** Smallest circular time from an exposure's close to the next one's open
+ *  (µs): the motion stream's trigger rule, an open inside the previous
+ *  close + readout is an Overlap. */
+export function minCloseToOpenUs(
+  periodUs: number,
+  markers: readonly WindowMarker[],
+): number {
+  const sorted = markers
+    .map((m) => ({ open: ((m.tOffsetUs % periodUs) + periodUs) % periodUs, pulse: m.pulseUs }))
+    .sort((a, b) => a.open - b.open);
+  if (!sorted.length) return periodUs;
+  let gap = Infinity;
+  for (let i = 0; i < sorted.length; i++) {
+    const next = i + 1 < sorted.length ? sorted[i + 1]!.open : sorted[0]!.open + periodUs;
+    gap = Math.min(gap, next - sorted[i]!.open - sorted[i]!.pulse);
+  }
+  return gap;
+}
+
+/** A reason the cameras cannot take the windows as planned, by status kind. */
+export type ExposureReason = { kind: "exposure" | "cameraRate" | "readout"; detail: string };
+
+/** Whether an armed camera can take `windows` every `periodUs`: a Timed
+ *  exposure that matches every window, no faster than its maximum frame rate,
+ *  and a readout between each close and the next open (the motion stream's
+ *  own rule). Empty when feasible. */
+export function exposureFeasibility(windows: readonly WindowMarker[], periodUs: number,
+                                    timing: TriggeredTiming, limits: TimingLimits): ExposureReason[] {
+  const reasons: ExposureReason[] = [];
+  if (timing.exposure_mode === "Timed" && windows.some(w => exposureMismatch(timing.exposure_us, w.pulseUs)))
+    reasons.push({ kind: "exposure", detail: `Timed exposure ${Math.round(timing.exposure_us)} µs does not match every window` });
+  const rateHz = windows.length * 1e6 / periodUs;
+  if (rateHz > limits.frame_rate_max)
+    reasons.push({ kind: "cameraRate", detail: `${rateHz.toFixed(1)} Hz above the maximum ${Math.floor(limits.frame_rate_max)} Hz` });
+  const readout = readoutSpacingUs(limits);
+  if (readout > 0 && minCloseToOpenUs(periodUs, windows) < readout * (1 - Number.EPSILON))
+    reasons.push({ kind: "readout", detail: `exposures closer than the ${Math.round(readout)} µs sensor readout` });
+  return reasons;
+}

@@ -14,6 +14,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyTriggeredTiming,
+  exposureFeasibility,
   exposureMismatch,
   readoutSpacingUs,
   readTimingLimits,
@@ -393,5 +394,20 @@ describe("exposureMismatch", () => {
     expect(exposureMismatch(48_000, 50_000)).toBe(true); // 4 %
     expect(exposureMismatch(16_566, 10_000)).toBe(true);
     expect(exposureMismatch(49_900, 50_000, 0)).toBe(true);
+  });
+});
+
+describe("exposureFeasibility", () => {
+  const triggered = { exposure_mode: "TriggerWidth" as const, exposure_us: 0, frame_rate: 0 };
+  const windows = [{ tOffsetUs: 0, pulseUs: 4_000 }, { tOffsetUs: 10_000, pulseUs: 4_000 }];
+
+  it("is empty when the camera can take every window", () => {
+    expect(exposureFeasibility(windows, 20_000, triggered, { frame_rate_max: 200, readout_us: 5_000 })).toEqual([]);
+  });
+
+  it("names a Timed exposure that misses a window, a rate above the maximum and a close-to-open gap under the readout", () => {
+    const timed = { exposure_mode: "Timed" as const, exposure_us: 3_000, frame_rate: 0 };
+    expect(exposureFeasibility(windows, 20_000, timed, { frame_rate_max: 50, readout_us: 7_000 }).map(r => r.kind))
+      .toEqual(["exposure", "cameraRate", "readout"]);
   });
 });

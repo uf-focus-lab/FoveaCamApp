@@ -59,7 +59,7 @@ import {
   type ZigzagAmplitudeManual,
 } from "./preferences";
 import { defaultScanAmplitude, defaultZigzagAmplitude, maximumScanAmplitude, verticalScanFov } from "./amplitude";
-import { clampScanProfileHz, scanMaxHz, rasterMaxHz, zigzagCadenceWarning } from "./scan-controls";
+import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import {
   appliedScan,
@@ -176,7 +176,6 @@ import {
   splitScanProfiles,
   SCAN_PROFILE_KEYS,
   isScanMode,
-  minCloseToOpenUs,
   normalizeAxisDeg,
   SCAN_AMP_RANGE,
   SCAN_RATIO_RANGE,
@@ -187,7 +186,7 @@ import {
   WINDOW_MAX,
 } from "./scan";
 import {
-  exposureMismatch,
+  exposureFeasibility,
   readoutSpacingUs,
   UNKNOWN_LIMITS,
   type TimingLimits,
@@ -229,13 +228,6 @@ const EXPOSE_LEAD_NS = 10_000_000n;
 const NO_OK_PERIODS = 2;
 const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "Once" | "Continuous" }) => ({ gain, gain_auto });
 
-/** Reasons `ScanTelemetry.mismatch_reason` names (spec §exposure-windows). */
-const MISMATCH = {
-  timedClamp: "Timed exposure clamped to the camera's exposure range",
-  timedOverrun: "Timed exposure longer than an exposure window",
-  rate: "trigger rate above the camera's maximum frame rate",
-  readout: "exposures closer than the sensor readout",
-} as const;
 
 /** Physical saturation limits for the vergence DOF, in radians. */
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
@@ -842,26 +834,22 @@ export default function mirrorLinkSession(
       eye.requests = [];
     }
 
-    function validateRasterTiming(side: Side, scan: AppliedScan, timing: TriggeredTiming): void {
-      const timed = timing.exposure_mode === "Timed";
-      const hz = rasterMaxHz(scanMaxRates?.[side], timed ? null : timing.frame_rate);
-      const warning = zigzagCadenceWarning(scan.plan.profile, hz, timed);
-      if (warning) throw new MotionStatusError({ kind: "readout", eye: side, detail: warning });
-      const activeUs = scan.windows[0]!.pulseUs;
-      if (timed && (!Number.isFinite(timing.exposure_us) || exposureMismatch(timing.exposure_us, activeUs) || timing.exposure_us > activeUs))
-        throw new MotionStatusError({ kind: "exposure", eye: side,
-          detail: `Timed exposure ${timing.exposure_us} µs cannot cover the Snake window ${activeUs} µs` });
-      if (minCloseToOpenUs(scan.periodUs, scan.windows) < readoutUs(side) || scan.windows.length * 1e6 / scan.periodUs > limitsOf(side).frame_rate_max)
-        throw new MotionStatusError({ kind: "readout", eye: side,
-          detail: "Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches." });
+    /** The armed camera's limits; a Snake also holds to the rate a
+     *  TriggerWidth camera reads back. */
+    function scanLimits(side: Side, mode: ScanMode, timing: TriggeredTiming): TimingLimits {
+      const limits = limitsOf(side);
+      return mode === "zigzag" && timing.exposure_mode === "TriggerWidth" && timing.frame_rate > 0
+        ? { ...limits, frame_rate_max: Math.min(limits.frame_rate_max, timing.frame_rate) } : limits;
     }
 
+    /** A scan faster than the camera never starts; a Snake, whose rows are
+     *  its data, and a Ring that cannot expose one orbit never start either.
+     *  Any other reason runs with a warning. */
     function validateTiming(side: Side, scan: AppliedScan, timing: TriggeredTiming): void {
-      if (scan.plan.mode === "ellipse" && timing.exposure_mode === "Timed" &&
-          Math.round(timing.exposure_us) !== scan.windows[0]!.pulseUs)
-        throw new MotionStatusError({ kind: "exposure", eye: side,
-          detail: `cannot expose one full Ring revolution (${scan.windows[0]!.pulseUs} µs) at this frequency` });
-      if (scan.plan.mode === "zigzag") validateRasterTiming(side, scan, timing);
+      const mode = scan.plan.mode;
+      const refused = exposureFeasibility(scan.windows, scan.periodUs, timing, scanLimits(side, mode, timing))
+        .find(r => r.kind === "cameraRate" || mode === "zigzag" || mode === "ellipse" && r.kind === "exposure");
+      if (refused) throw new MotionStatusError({ ...refused, eye: side });
     }
 
     async function startScanNow(): Promise<boolean> {
@@ -905,9 +893,6 @@ export default function mirrorLinkSession(
         lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
         for (const side of SIDES) {
           drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
-          const maxHz = limitsOf(side).frame_rate_max;
-          if (1e6 / plans[side].periodUs > maxHz)
-            throw new MotionStatusError({ kind: "cameraRate", eye: side, detail: `maximum ${Math.floor(maxHz)} Hz` });
           validateTiming(side, drawn[side].applied, timings[side]);
         }
         if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
@@ -1050,15 +1035,8 @@ export default function mirrorLinkSession(
       const readout = (side: Side): ScanTelemetry => {
         const { plan, applied, timing } = current.eyes[side];
         const p = plan.profile;
-        const reasons: string[] = [];
-        if (timing.exposure_mode === "Timed") {
-          if (exposureMismatch(timing.exposure_us, applied.windows[0]!.pulseUs)) reasons.push(MISMATCH.timedClamp);
-          if (applied.windows.some(w => timing.exposure_us > w.pulseUs)) reasons.push(MISMATCH.timedOverrun);
-        }
-        if (applied.windows.length * 1e6 / applied.periodUs > limitsOf(side).frame_rate_max) reasons.push(MISMATCH.rate);
-        const readout = readoutUs(side);
-        if (readout > 0 && minCloseToOpenUs(applied.periodUs, applied.windows) < readout * (1 - Number.EPSILON))
-          reasons.push(MISMATCH.readout);
+        const reasons = exposureFeasibility(applied.windows, applied.periodUs, timing, scanLimits(side, plan.mode, timing))
+          .map(r => r.detail);
         return {
           mode: plan.mode, hz: plan.hz,
           amp_deg: p.scan_mode === "zigzag" ? p.zigzag_amp_x : p.scan_amp,

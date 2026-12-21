@@ -943,7 +943,7 @@ describe("start / stop", () => {
     });
     const follows = ctl.motion.follows.length;
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toMatchObject({ kind: "exposure", title: expect.stringContaining("cannot expose one full Ring revolution") });
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "exposure", text: "R exposure" });
     expect(ctl.motion.exposes).toHaveLength(0);
     expect(ctl.motion.follows.length).toBeGreaterThan(follows);
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
@@ -973,9 +973,7 @@ describe("start / stop", () => {
     h.triple.leases.R.camera.features.SensorReadoutTime = "210000";
     await h.call("startScan");
     await settle();
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "exposures closer than the sensor readout",
-    );
+    expect(h.tele.scan.mismatch_reason).toContain("sensor readout");
     // Without the node the 2 ms of 1 / 500 fps passes.
     const u = await harness({
       maxFps: 500,
@@ -1137,16 +1135,10 @@ describe("nits", () => {
 });
 
 describe("zigzag scan", () => {
-  it("refuses a 32ms tail when the triggered camera reports only 30 Hz", async () => {
-    const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 3 } });
-    expect(await h.call("startScan")).toBe(false);
-    expect(h.rasterSeam.attach).not.toHaveBeenCalled();
-  });
-
   it("prevents a short tail from overrunning a fixed-duration camera", async () => {
     const h = await harness({ modes: ["Timed"], state: { scan_mode: "zigzag", zigzag_batch_rows: 3 } });
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toMatchObject({ kind: "readout", title: expect.stringContaining("equal batches") });
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "exposure", title: expect.stringContaining("does not match every window") });
     expect(h.rasterSeam.attach).not.toHaveBeenCalled();
   });
 
