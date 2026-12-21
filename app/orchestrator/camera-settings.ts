@@ -3,7 +3,7 @@
 import type { Eye } from "@lib/eyes";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, snapshotTiming, UNKNOWN_LIMITS,
+  applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, snapshotTiming, triggeredLimits, UNKNOWN_LIMITS,
   type TimingLimits, type TriggeredTiming,
 } from "@lib/camera-timing";
 import { disableHardwareTrigger, enableHardwareTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "./camera-trigger.js";
@@ -223,7 +223,7 @@ export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>):
           if (camera.gain_auto_available) camera.gain_auto = "Off";
           camera.gain = opts.gainDb;
         }
-        limits[side] = readTimingLimits(camera);
+        limits[side] = triggeredLimits(readTimingLimits(camera), timing);
       });
       return timing;
     },

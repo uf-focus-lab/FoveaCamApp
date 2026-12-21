@@ -333,7 +333,7 @@ import {
 /** A timing-capable fake camera: free-running Timed exposure by default. */
 class FakeCam {
   frame_rate_enable = true;
-  frame_rate = 30;
+  frame_rate = 60;
   frame_rate_range = { min: 1, max: 60 };
   exposure = 12_000;
   readonly exposure_range = { min: 20, max: 30e6 };
@@ -1147,12 +1147,20 @@ describe("zigzag scan", () => {
     expect(h.rasterSeam.attach).not.toHaveBeenCalled();
   });
 
-  it("guards the shortest sensor readout interval even when average frame rate fits", async () => {
+  it("alternates frames when row batches open within the readout, and the check passes the same windows", async () => {
     const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 1 } });
-    expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toMatchObject({ kind: "readout" });
+    expect(await h.call("startScan")).toBe(true);
+    expect(h.tele.scan.period_us).toBe(2 * 160_000);
+    expect(h.tele.scan.windows[1].t_offset_us).toBeGreaterThan(160_000);
+    expect(h.tele.scan.mismatch).toBe(false);
   });
 
+  it("refuses a snake whose batches cannot clear the readout even alternating", async () => {
+    const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 1 } });
+    h.triple.leases.L.camera.features.SensorReadoutTime = "50000";
+    expect(await h.call("startScan")).toBe(false);
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "readout", text: "L readout" });
+  });
 });
 
 describe("sawtooth + schedule phase", () => {

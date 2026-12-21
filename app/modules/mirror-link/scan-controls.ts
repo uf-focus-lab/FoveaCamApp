@@ -19,14 +19,6 @@ export function scanMaxHz(limits: Record<'L' | 'R', number | null> | undefined, 
   return own === null || other === null ? own ?? other : Math.min(own, other);
 }
 
-// A free-running maximum measured at minimum exposure can exceed the
-// triggered readout rate. Timed cameras instead report the programmed
-// exposure rate and must be checked against their actual exposure windows.
-export function rasterMaxHz(maxHz?: number | null, triggeredHz?: number | null) {
-  const a = knownScanRate(maxHz), b = knownScanRate(triggeredHz);
-  return a && b ? Math.min(a, b) : a ?? b;
-}
-
 function minimumCameraPeriodUs(cameraHz: number): number {
   const periodUs = Math.floor(1e6 / cameraHz);
   return 1e6 / periodUs <= cameraHz ? periodUs : periodUs + 1;

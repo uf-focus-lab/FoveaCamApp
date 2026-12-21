@@ -59,7 +59,7 @@ import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
-import { scanMaxHz, rasterMaxHz } from "./scan-controls";
+import { scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
@@ -255,13 +255,7 @@ function sampleReadout(side: "L" | "R") {
 const sampleReadoutL = sampleReadout("L"), sampleReadoutR = sampleReadout("R");
 const decoderViewL = decoderView("L"), decoderViewR = decoderView("R");
 function scanControlLimit(side: "L" | "R") {
-  const rate = (eye: "L" | "R") => {
-    const timing = telemetry.scan_eyes[eye];
-    const max = telemetry.scan_max_hz[eye];
-    return state.scan_profiles[side].scan_mode === "zigzag" && timing?.exposure_mode === "TriggerWidth"
-      ? rasterMaxHz(max, timing.frame_rate[eye]) : max;
-  };
-  return scanMaxHz({ L: rate("L"), R: rate("R") }, state.scan_synced, side);
+  return scanMaxHz(telemetry.scan_max_hz, state.scan_synced, side);
 }
 function eyeMode(side: "L" | "R") { return telemetry.scan_eyes[side]?.mode ?? state.scan_profiles[side].scan_mode; }
 function decoderStage(side: "L" | "R") { const view = state.decoder_eyes[side].view; return view === "off" ? "polar" : view; }

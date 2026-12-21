@@ -837,20 +837,12 @@ export default function mirrorLinkSession(
       eye.requests = [];
     }
 
-    /** The armed camera's limits; a Snake also holds to the rate a
-     *  TriggerWidth camera reads back. */
-    function scanLimits(side: Side, mode: ScanMode, timing: TriggeredTiming): TimingLimits {
-      const limits = limitsOf(side);
-      return mode === "zigzag" && timing.exposure_mode === "TriggerWidth" && timing.frame_rate > 0
-        ? { ...limits, frame_rate_max: Math.min(limits.frame_rate_max, timing.frame_rate) } : limits;
-    }
-
     /** A scan faster than the camera never starts; a Snake, whose rows are
      *  its data, and a Ring that cannot expose one orbit never start either.
      *  Any other reason runs with a warning. */
     function validateTiming(side: Side, scan: AppliedScan, timing: TriggeredTiming): void {
       const mode = scan.plan.mode;
-      const refused = exposureFeasibility(scan.windows, scan.periodUs, timing, scanLimits(side, mode, timing))
+      const refused = exposureFeasibility(scan.windows, scan.periodUs, timing, limitsOf(side))
         .find(r => r.kind === "cameraRate" || mode === "zigzag" || mode === "ellipse" && r.kind === "exposure");
       if (refused) throw new MotionStatusError({ ...refused, eye: side });
     }
@@ -1038,7 +1030,7 @@ export default function mirrorLinkSession(
       const readout = (side: Side): ScanTelemetry => {
         const { plan, applied, timing } = current.eyes[side];
         const p = plan.profile;
-        const reasons = exposureFeasibility(applied.windows, applied.periodUs, timing, scanLimits(side, plan.mode, timing))
+        const reasons = exposureFeasibility(applied.windows, applied.periodUs, timing, limitsOf(side))
           .map(r => r.detail);
         return {
           mode: plan.mode, hz: plan.hz,

@@ -96,6 +96,13 @@ export function readTimingLimits(cam: TimingCamera): TimingLimits {
   return { frame_rate_max: frameRateMax, readout_us: readout };
 }
 
+/** `limits` held to the rate a TriggerWidth camera reads back: the free-running
+ *  maximum is measured at minimum exposure and can exceed the triggered rate. */
+export function triggeredLimits(limits: TimingLimits, timing: TriggeredTiming): TimingLimits {
+  return timing.exposure_mode === "TriggerWidth" && timing.frame_rate > 0
+    ? { ...limits, frame_rate_max: Math.min(limits.frame_rate_max, timing.frame_rate) } : limits;
+}
+
 /** The readout spacing an exposure END needs from the previous one (µs):
  *  `SensorReadoutTime` when readable, else `1 / frame_rate_max`, in whole microseconds; 0 unknown. */
 export function readoutSpacingUs(l: TimingLimits): number {

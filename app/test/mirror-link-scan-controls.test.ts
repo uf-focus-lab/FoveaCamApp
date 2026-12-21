@@ -4,7 +4,7 @@ import { DEFAULT_SCAN_PROFILE } from '@modules/mirror-link/contract';
 import { readScanProfiles } from '@modules/mirror-link/preferences';
 import { normalizeScanProfile, SCAN_HZ_DIGITS, sweepUs } from '@modules/mirror-link/scan';
 import { eyeScanPlan, nominalScan } from '@modules/mirror-link/scan-program';
-import { clampScanProfileHz, defaultZigzagBatchRows, nearestBatchRows, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz, rasterMaxHz, zigzagCadenceWarning } from '@modules/mirror-link/scan-controls';
+import { clampScanProfileHz, defaultZigzagBatchRows, nearestBatchRows, scanFrequency, scanFrequencyPatch, scanFrequencyRange, scanMaxHz, zigzagCadenceWarning } from '@modules/mirror-link/scan-controls';
 
 describe('scan frequency', () => {
   it('edits and reads named frequency at hundredth-hertz precision', () => {
@@ -79,9 +79,7 @@ it('offers row-rate exposure and skips short tails that violate sensor cadence',
     zigzag_row_duration_us: 5120, zigzag_row_blank_us: 2464, zigzag_flyback_blank_us: 22571,
     zigzag_period_us: 1964075, zigzag_batch_rows: 32 };
   expect(defaultZigzagBatchRows(p, 162.88)).toBe(1);
-  expect(defaultZigzagBatchRows(p, rasterMaxHz(162.88, 123.22))).toBe(2);
-  expect(rasterMaxHz(120, 0)).toBe(120);
-  expect(rasterMaxHz(120, 162.88)).toBe(120);
+  expect(defaultZigzagBatchRows(p, 123.22)).toBe(2);
   expect(nearestBatchRows(p, 3, 120)).toBe(4);
   expect(nearestBatchRows(p, 17, 162.88, true)).toBe(16);
   const plan = nominalScan(eyeScanPlan(p));

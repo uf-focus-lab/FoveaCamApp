@@ -310,12 +310,13 @@ trigger pulse is the exposure. Start holds both foveas with `holdTriggeredCamera
    is refused. `TriggerOverlap = ReadOut` is set where the node exists.
 
 Exposure mode is per eye. A Timed camera does not force its partner into Timed. Each
-camera's `frame_rate_range.max` is read after arming. `exposureFeasibility`
+camera's limits are read after arming: `frame_rate_range.max`, held to the read-back rate
+of a TriggerWidth camera (`triggeredLimits`). The same limits give the readout the windows
+are spaced by, the stream's `setReadout`, and the check. `exposureFeasibility`
 (`app/lib/camera-timing.ts`) then judges the applied windows against the armed camera: a
 Timed exposure that misses a window (`exposure`), a trigger rate above the maximum
 (`camera rate`), and a close-to-open gap under the readout (`readout`, the motion
-stream's own `minCloseToOpenUs` rule; a Snake also holds to a TriggerWidth camera's
-read-back rate). A camera rate reason refuses every scan, any reason refuses a Snake,
+stream's own `minCloseToOpenUs` rule). A camera rate reason refuses every scan, any reason refuses a Snake,
 and an exposure reason refuses a Ring; the rest run with `mismatch_reason` set. Stop restores the held settings before clearing triggers and reads
 them back; what did not land is reported. The override never changes camera
 configuration documents.
