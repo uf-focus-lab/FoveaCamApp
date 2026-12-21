@@ -294,7 +294,7 @@ bool Tour::plan(const Visit &v) {
   uint64_t leave[2] = {};
   for (int e = 0; e < 2; e++)
     if (v.eyes & (1 << e))
-      leave[e] = std::max(free_[e], lane(e).earliest());
+      leave[e] = lane(e).landed(free_[e]);
   // The landing on `ref`, or none (0) when it is no sooner than `before`.
   const auto landing = [&](const Reference &ref, uint64_t before = 0) {
     uint64_t land = 0;

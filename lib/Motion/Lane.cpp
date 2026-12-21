@@ -1491,6 +1491,13 @@ uint64_t Lane::onLine(uint64_t at) {
   return at + uint64_t(std::ceil(p.ref.shape.rowStart(local) - local));
 }
 
+uint64_t Lane::landed(uint64_t at) {
+  at = std::max(at, earliest());
+  primeUntil(double(at));
+  const Piece &p = pieces_[preceding(double(at))];
+  return model_ ? std::max(at, p.begin_us + p.transfer_us) : at;
+}
+
 uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {
   if (!transfer || !shaped(ref))
     return transfer;
