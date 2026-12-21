@@ -189,6 +189,11 @@ export class MotionController {
     return this.call<boolean>("stall", { ms });
   }
 
+  /** Stops the controller's main loop for `ms`: nothing is read or answered meanwhile, while segments play and triggers fire on time, as the firmware's interrupts do. */
+  stallLoop(ms: number) {
+    return this.call<boolean>("stallLoop", { ms });
+  }
+
   /** Disarms as on lease expiry and pushes STATE. */
   disarm() {
     return this.call<boolean>("disarm");

@@ -61,6 +61,9 @@ constexpr uint64_t RETIRE_US = 50'000;
 constexpr uint64_t REF_KEEP_US = 5'000'000;
 constexpr uint64_t TRIGGER_KEEP_US = 10'000'000;
 constexpr uint32_t TRIGGER_FREEZE_US = 1000;
+// How far a trigger's open may lie past its window's: triggers sharing an
+// open move on by 1 µs each.
+constexpr uint64_t OPEN_NUDGE_US = 8;
 constexpr int64_t HALT_WAIT_MS = 200;
 // Spacing of the checks of planned motion against a new exposure window.
 constexpr uint64_t WINDOW_STEP_US = 100;
@@ -3180,6 +3183,22 @@ struct Stream::Planner {
     for (size_t i = 0; i < frozen; i++)
       desired.push_back(&triggerQueue[i]);
     const uint64_t floor = frozen ? triggerQueue[frozen - 1].openUs : 0;
+    // A frozen trigger the plan withdrew fires all the same: one planned
+    // inside it or its readout, or inside one that fired, on a shared
+    // camera comes too late.
+    const auto inside = [&](const Trigger &t, const Trigger &q, uint64_t slack) {
+      const uint8_t shared = q.cameras & t.cameras;
+      return shared && t.openUs + slack < q.openUs + q.pulseUs + readoutOf(shared);
+    };
+    const auto blocked = [&](const Trigger &t) {
+      for (size_t i = 0; i < frozen; i++)
+        if (inside(t, triggerQueue[i], 0) &&
+            std::none_of(triggerPlan.begin(), triggerPlan.end(),
+                         [&](const Trigger &p) { return p.key == triggerQueue[i].key; }))
+          return true;
+      return std::any_of(fired.begin(), fired.end(),
+                         [&](const auto &f) { return inside(t, f.second, OPEN_NUDGE_US); });
+    };
     std::vector<uint64_t> late;
     for (const Trigger &t : triggerPlan) {
       if (std::any_of(triggerQueue.begin(), triggerQueue.begin() + long(frozen),
@@ -3187,7 +3206,7 @@ struct Stream::Planner {
           std::any_of(fired.begin(), fired.end(),
                       [&](const auto &f) { return f.second.key == t.key; }))
         continue;
-      if (frozen && t.openUs <= floor)
+      if ((frozen && t.openUs <= floor) || blocked(t))
         late.push_back(t.key);
       else
         desired.push_back(&t);
@@ -3294,13 +3313,17 @@ struct Stream::Planner {
     }
     const Status status =
         r.response.failure == Failure::Rejected ? r.response.status : Status::Cancelled;
-    for (const Trigger &t : chunk)
-      for (auto it = triggerPlan.begin(); it != triggerPlan.end(); ++it)
-        if (it->key == t.key) {
-          failLocally(*it, status);
-          triggerPlan.erase(it);
-          break;
-        }
+    // A chunk refused as already fired left the controller's queue as it
+    // was: its triggers stay planned, sent again by the next sync while
+    // still past the freeze.
+    if (status != Status::Late)
+      for (const Trigger &t : chunk)
+        for (auto it = triggerPlan.begin(); it != triggerPlan.end(); ++it)
+          if (it->key == t.key) {
+            failLocally(*it, status);
+            triggerPlan.erase(it);
+            break;
+          }
     if (status == Status::Late && firstId >= queueBase)
       refusedLate(refusal(r.response), firstId);
     else if (status == Status::Gap)

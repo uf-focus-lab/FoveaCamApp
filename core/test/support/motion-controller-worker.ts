@@ -320,7 +320,10 @@ function check(p0x: number, p0y: number, join: { dx: number; dy: number; dur: nu
 const outbox: { due: number; bytes: Buffer }[] = [];
 // A full pty (a burst of held replies while the host is stalled) waits, as
 // a UART would.
+// What the main loop sends while it stalls, sent once it runs again.
+let deferred: Buffer[] | null = null;
 function send(bytes: Buffer) {
+  if (deferred) return void deferred.push(bytes);
   for (let at = 0; at < bytes.length;) {
     try {
       at += writeSync(fd, bytes, at);
@@ -722,6 +725,19 @@ function query(cmd: string, args: Record<string, unknown>) {
   }
   if (cmd === "stall") {
     Atomics.wait(nap, 0, 0, args.ms as number);
+    return true;
+  }
+  if (cmd === "stallLoop") {
+    deferred = [];
+    for (const until = nowUs() + (args.ms as number) * 1000; nowUs() < until;) {
+      const now = nowUs();
+      lanes.forEach((l, i) => advance(l, i, now));
+      serviceTriggers(now);
+      Atomics.wait(nap, 0, 0, 0.02);
+    }
+    const pending = deferred;
+    deferred = null;
+    pending.forEach(send);
     return true;
   }
   if (cmd === "disarm") {

@@ -13,7 +13,12 @@
 // Then a ring on L and a one-row line on R on a 20 ms code clock, sent again
 // every quarter second: the line's window opens late in its row, so a ring
 // window planned after it opens before it, and a restart between the two
-// keeps the ring's window as well as the controller does.
+// keeps the ring's window as well as the controller does. Last, a stereo
+// object and a ring per eye, sent again each time just before the controller's
+// loop stalls 15-30 ms: the replacement chunk arrives after its first trigger
+// fired and is refused, and its triggers still ahead go with the next chunk
+// (none fails Late more than 40 ms ahead), never inside one the controller
+// fires or holds open.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
@@ -27,8 +32,8 @@ if (process.platform === "win32") {
 }
 
 const PULSE_US = 12300, READOUT_US = 8640, LISTS = 80;
-const CODE_US = 20_000, CODED_LISTS = 40;
-const OVERLAP = 18, MALFORMED = 1;
+const CODE_US = 20_000, CODED_LISTS = 40, STALLED_LISTS = 80, LATE_AHEAD_US = 40_000;
+const OVERLAP = 18, MALFORMED = 1, LATE = 6;
 
 const fake = await MotionController.start({ ackJitterUs: 12_000 });
 const device = new Device(fake.path);
@@ -37,7 +42,12 @@ await device.enable();
 const m = open(device);
 const records: ExposureRecord[] = [];
 const faults: MotionFault[] = [];
-m.onExposure((r) => records.push(r));
+// How far ahead of the controller's clock each trigger failed Late here opens.
+const lateAhead: number[] = [];
+m.onExposure((r) => {
+  records.push(r);
+  if (r.status === "Late" && !Number(r.triggerUs)) lateAhead.push(Number(r.plannedOpenUs) - fake.controllerUs(steadyNowNs()));
+});
 m.onFault((f) => faults.push(f));
 let summary = "";
 try {
@@ -65,15 +75,33 @@ try {
     m.visits(list, { repeat: true });
     await sleep(250 + ((k * 13) % 30));
   }
+  let seed = 5;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  for (let k = 0; k < STALLED_LISTS; k++) {
+    const list: Visit[] = [
+      { id: 2000 + 3 * k, eye: "both", target: at(-1, 0.01 * (k % 3)), dwellUs: 2000, pulseUs: 2000 },
+      { id: 2001 + 3 * k, eye: "L", target: at(0, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.3 }, dwellUs: CODE_US, ...clock },
+      { id: 2002 + 3 * k, eye: "R", target: at(1, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.2 }, dwellUs: CODE_US, ...clock },
+    ];
+    m.visits(list, { repeat: true });
+    await sleep(6 * random());
+    await fake.stallLoop(15 + 15 * random());
+    await sleep(200);
+  }
   m.visits([]);
   await sleep(300);
   const counts: Record<string, number> = {};
   for (const r of records) counts[r.status] = (counts[r.status] ?? 0) + 1;
-  const refused = (await fake.query()).log.triggers.filter((t) => t.status === OVERLAP || t.status === MALFORMED);
-  summary = `${LISTS} + ${CODED_LISTS} lists, ${JSON.stringify(counts)}`;
+  const log = (await fake.query()).log;
+  const refused = log.triggers.filter((t) => t.status === OVERLAP || t.status === MALFORMED);
+  const firedRefused = log.triggers.filter((t) => t.status === LATE).length;
+  const farLate = lateAhead.filter((us) => us > LATE_AHEAD_US).length;
+  summary = `${LISTS} + ${CODED_LISTS} + ${STALLED_LISTS} lists, ${JSON.stringify(counts)}, ${firedRefused} chunks refused as already fired, ${farLate} triggers failed Late over ${LATE_AHEAD_US / 1000} ms ahead`;
   assert.equal(refused.length, 0, `trigger chunks refused: ${JSON.stringify(refused)} (${summary})`);
   assert.equal((counts.Overlap ?? 0) + (counts.Malformed ?? 0), 0, summary);
   assert.ok((counts.Ok ?? 0) > LISTS, summary);
+  assert.ok(firedRefused > 0, summary);
+  assert.equal(farLate, 0, summary);
   for (const eye of ["left", "right"] as const) {
     const fired = records
       .filter((r) => (r.status === "Ok" || r.status === "Short") && r[eye])

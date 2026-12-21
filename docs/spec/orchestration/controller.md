@@ -450,9 +450,14 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   delays every reply behind it, so a second loss sends the triggers behind
   the chunk instead of waiting on it: they would otherwise miss their sends
   and be reported Late with no fault. Triggers a
-  replacement finds already fired are reported as one `triggers` fault of
-  value Late, `count` the chunks refused, when the next replacement comes or
-  250 ms after the first.
+  replacement finds already fired (its controller's loop held it past the
+  freeze) are reported as one `triggers` fault of value Late, `count` the
+  chunks refused, when the next replacement comes or 250 ms after the
+  first. The refused chunk left the controller's queue as it was: its
+  triggers stay planned and go again with the next chunk, except those
+  opening inside a frozen trigger the plan withdrew (or its readout) or
+  inside one still open, on a shared camera: those fail Late, as the
+  controller fires the old ones.
 - Triggers that opened leave the planner's view of the controller's queue,
   but not those a chunk still in flight replaces: that view waits for the
   chunk's reply, so a late reply never has a later chunk overlap or reorder
