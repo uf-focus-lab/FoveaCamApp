@@ -184,7 +184,9 @@ public:
   // First time from `at_us` a modelled lane is in no run-up onto a row and
   // no blend onto a point: a blend leaving either midway compounds its
   // curvature past the caps and the fitted cubics' snap, so the lane lands
-  // it first. Other transfers are left where they are.
+  // it first. Nor does it leave a raster in a turn or within four shortest
+  // segments of a row's end, between the turn's corners: it leaves at the
+  // next row's start. Other transfers are left where they are.
   uint64_t landed(uint64_t at_us);
   // For each window opening after `after_us`, whether the lane has landed
   // when it opens.

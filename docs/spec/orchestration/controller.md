@@ -217,7 +217,11 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   compounds its curvature past the caps and the fitted cubics' snap. The visit's landing would wait up to a second for one that can
   follow (the baseline default tour's object after each re-send of the
   list), or a blend from a blend onto the same object would fault (Accel,
-  lifted).
+  lifted). Nor does it leave a raster in a turn or within four shortest
+  segments of a row's end: it leaves at the next row's start, so the blend
+  starts on the row's line, not between the turn's corners (the lifted
+  default tour left a swung row 1 ms into its back turn, 228 µs before its
+  next corner, and faulted with Accel at 2 s).
 - Baseline: a raster on a track is refused at the call (Shape) in the
   baseline profile: behind its filter the fitted cubics cannot follow the
   blended turns and landings of a row on a moving frame. Points and rings on
