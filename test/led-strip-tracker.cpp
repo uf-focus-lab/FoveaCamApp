@@ -627,6 +627,124 @@ static void noFalseCandidates() {
   check(!total, "noise, dark or gradient frames yield no candidate");
 }
 
+// The rig's wide camera at the exposures the app runs: the lit segment
+// saturates and blooms into a stadium about 16 px wide whose length grows
+// with the motion blur; the shelf edge below mirrors it as a thin line
+// while the dot crosses the middle, and faint fixtures on the strip row
+// stand out of the dark background by about the noise floor.
+struct Exposure {
+  const char *name;
+  double seconds, interval, halo = 4;
+};
+
+static void renderBloom(cv::Mat &image, const Strip &strip, double x,
+                        const std::function<double(double)> &law, double t,
+                        const Exposure &exposure) {
+  constexpr int steps = 12;
+  cv::Mat light(image.size(), CV_32F, cv::Scalar(0));
+  const int reach = int(4 * exposure.halo) + 2;
+  for (int k = 0; k < steps; ++k) {
+    const double at = law(t - exposure.seconds * (k + .5) / steps);
+    std::vector<double> levels(strip.leds, 0.);
+    lightDot(levels, strip, at);
+    for (int i = 0; i < strip.leds; ++i) {
+      if (levels[i] <= 0)
+        continue;
+      const cv::Point2d c(strip.x0 + i * strip.pitch, strip.y);
+      for (int y = int(c.y) - reach; y <= int(c.y) + reach; ++y)
+        for (int px = int(c.x) - reach; px <= int(c.x) + reach; ++px) {
+          const double d2 =
+              std::pow(px + .5 - c.x, 2) + std::pow(y + .5 - c.y, 2);
+          light.at<float>(y, px) += float(
+              levels[i] / steps *
+              (2000 * std::exp(-d2 / 2.4) +
+               900 * std::exp(-d2 / (2 * exposure.halo * exposure.halo))));
+        }
+    }
+  }
+  if (std::abs(x - 760) < 140)
+    for (int px = int(x) - 12; px <= int(x) + 12; ++px)
+      light.at<float>(int(strip.y) + 19, px) += 150;
+  cv::Mat base;
+  image.convertTo(base, CV_32F);
+  cv::Mat(base + light).convertTo(image, CV_8U);
+}
+
+static void bloomedDot() {
+  const Strip strip;
+  cv::Mat scene(1080, 1440, CV_8U), image;
+  cv::RNG rng(23);
+  rng.fill(scene, cv::RNG::NORMAL, 20, 1.5);
+  for (double x : {650., 850., 1000.})
+    scene(cv::Rect(int(x) - 15, int(strip.y) - 7, 30, 3)) += 12;
+  const auto idle = [](double t) {
+    return 768 + 195 * std::sin(2 * CV_PI * t / 2);
+  };
+  for (const Exposure exposure :
+       {Exposure{"33ms", .033246, 1 / 30.}, Exposure{"8ms+12dB", .007998, 1 / 60.}}) {
+    for (bool automatic : {true, false}) {
+      // Seeded as a drag in the wide view does: a 64 px patch on the dot;
+      // dark from 5 s to 8 s, as when the pattern is covered.
+      LedStripTracker tracker;
+      const cv::Rect seed(int(idle(0)) - 32, int(strip.y) - 32, 64, 64);
+      int frames = 0, locked = 0, dark = 0, darkFound = 0;
+      double returned = -1, reacquired = -1;
+      std::vector<double> along, across;
+      for (int frame = 0;; ++frame) {
+        const double t = frame * exposure.interval;
+        if (t > 12)
+          break;
+        const bool lit = t < 5 || t >= 8;
+        scene.copyTo(image);
+        const double mid = idle(t - exposure.seconds / 2);
+        if (lit)
+          renderBloom(image, strip, mid, idle, t, exposure);
+        const auto found =
+            tracker.update({image, {}, {}, {}}, seed, automatic, t);
+        if (!lit) {
+          ++dark;
+          darkFound += bool(found);
+          continue;
+        }
+        if (t >= 8 && returned < 0)
+          returned = t;
+        const bool on = found && cv::norm(found->center - cv::Point2d(mid, strip.y)) < 3;
+        if (on && returned >= 0 && reacquired < 0)
+          reacquired = t - returned;
+        if (t < 5 || (returned >= 0 && reacquired >= 0)) {
+          ++frames;
+          locked += on;
+          if (on) {
+            along.push_back(found->center.x - mid);
+            across.push_back(found->center.y - strip.y);
+          }
+        }
+      }
+      std::cout << "bloomed " << exposure.name << (automatic ? " auto" : " strip")
+                << " lock=" << double(locked) / frames << " dark_found=" << darkFound
+                << "/" << dark << " reacquire_ms=" << reacquired * 1000
+                << " bias along=" << mean(along) << " across=" << mean(across)
+                << std::endl;
+      check(locked >= .98 * frames, "bloomed moving dot stays locked");
+      check(!darkFound, "dark strip yields no position for a lost dot");
+      check(reacquired >= 0 && reacquired < .1, "bloomed dot re-found within 100 ms");
+      check(std::abs(mean(along)) < .5 && std::abs(mean(across)) < .5,
+            "bloomed dot center is unbiased");
+    }
+    for (bool automatic : {true, false}) {
+      const double x = strip.x0 + 75.5 * strip.pitch;
+      scene.copyTo(image);
+      renderBloom(image, strip, x, [&](double) { return x; }, 0, exposure);
+      LedStripTracker tracker;
+      const auto found = tracker.update(
+          {image, {}, {}, {}}, {int(x) - 32, int(strip.y) - 32, 64, 64},
+          automatic);
+      check(found && cv::norm(found->center - cv::Point2d(x, strip.y)) < 1,
+            "static bloomed dot acquired");
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   parity();
   detection();
@@ -639,6 +757,7 @@ int main(int argc, char **argv) {
   dimTilted();
   dimStrips();
   noFalseCandidates();
+  bloomedDot();
   cv::Mat background(1080, 1440, CV_8U);
   cv::RNG rng(72);
   rng.fill(background, cv::RNG::NORMAL, 32, 5);

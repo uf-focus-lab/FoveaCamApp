@@ -62,6 +62,8 @@ class LedStripTracker {
   // sets neither and a dark or noise-only window yields nothing.
   static constexpr double kContrast = 10, kStrictContrast = 16, kSnr = 6,
                           kStrictSnr = 8, kMaskSnr = 4, kRampSnr = 2;
+  static constexpr double kExcess = 6, kStrictExcess = 10, kRiseShare = .3;
+  static constexpr int kSaturated = 248;
   static constexpr int kTravelSearchAfter = 2, kRowSearchAfter = 3;
   static constexpr double kNone = std::numeric_limits<double>::infinity();
 
@@ -70,6 +72,7 @@ class LedStripTracker {
     double length;
     cv::Size bounds;
     bool anchored = false;
+    double rise = 0;
   };
 
   struct Fence {
@@ -89,7 +92,7 @@ class LedStripTracker {
   };
 
   std::optional<Bar> last;
-  double referenceLength = 0, lastTime = 0, ticks = 0;
+  double referenceLength = 0, referenceRise = 0, lastTime = 0, ticks = 0;
   // The strip's direction averaged over fits: one noisy fit of a short dim
   // segment must not tilt the row a re-lock searches along.
   cv::Point2d velocity, travelMin, travelMax, heading;
@@ -136,9 +139,10 @@ class LedStripTracker {
                          double floor, bool strict) {
     pixels.clear();
     cv::Point2d sum;
-    int peak = 0;
+    int peak = 0, sourcePeak = 0;
     for (int y = bounds.y; y < bounds.br().y; ++y) {
       const auto *row = image.ptr<uchar>(y);
+      const auto *raw = source.ptr<uchar>(y);
       const auto *ids = labels.ptr<int>(y);
       const auto *on = mask.ptr<uchar>(y);
       for (int x = bounds.x; x < bounds.br().x; ++x) {
@@ -147,10 +151,14 @@ class LedStripTracker {
         cv::Point2d p(x + .5, y + .5);
         pixels.push_back(p);
         peak = std::max(peak, int(row[x]));
+        sourcePeak = std::max(sourcePeak, int(raw[x]));
         sum += p;
       }
     }
-    if (pixels.size() < 10 || (strict && peak - background < floor))
+    // Once locked, a candidate must be about as bright as the segment was:
+    // lit fixtures and edges in the scene clear the noise floor too.
+    if (pixels.size() < 10 || (strict && peak - background < floor) ||
+        (last && peak - background < kRiseShare * referenceRise))
       return {};
     const auto mean = sum * (1. / pixels.size());
     double xx = 0, xy = 0, yy = 0;
@@ -175,7 +183,15 @@ class LedStripTracker {
     }
     double length = hi - lo + 1;
     const double width = std::sqrt(1 + 12 * variance / pixels.size());
-    if (length < (strict ? 14 : 9) || length < (strict ? 4.5 : 3.) * width ||
+    // Blooming widens a saturated bar by about the same margin on every
+    // side: how much longer than wide it is still tells a bar from a spot,
+    // though its aspect ratio falls with the exposure.
+    const bool elongated =
+        sourcePeak >= kSaturated
+            ? length - width >= (strict ? kStrictExcess : kExcess) &&
+                  length >= (strict ? 1.5 : 1.3) * width
+            : length >= (strict ? 4.5 : 3.) * width;
+    if (length < (strict ? 14 : 9) || !elongated ||
         pixels.size() < length * width * (strict ? .45 : .28))
       return {};
     // A saturated background can hide one end. Anchor the reference span
@@ -185,7 +201,7 @@ class LedStripTracker {
       auto clipped = [&](double u) {
         auto p = mean + axis * u;
         return p.x >= 0 && p.y >= 0 && p.x < source.cols && p.y < source.rows &&
-               source.at<uchar>(int(p.y), int(p.x)) >= 248;
+               source.at<uchar>(int(p.y), int(p.x)) >= kSaturated;
       };
       const bool left = clipped(lo - 2), right = clipped(hi + 2);
       if (left && right)
@@ -223,7 +239,7 @@ class LedStripTracker {
                  : profileCenter(image, label, bounds, mean, axis, lo, hi,
                                  side + 1.5, background, sigma, peak);
     return Bar{mean + axis * along + normal * across, axis, length,
-               bounds.size(), anchored};
+               bounds.size(), anchored, peak - background};
   }
 
   // Each step along the axis weighs by its brightest pixel within the bar's
@@ -281,7 +297,7 @@ public:
 
   void reset() {
     last.reset();
-    referenceLength = lastTime = ticks = 0;
+    referenceLength = referenceRise = lastTime = ticks = 0;
     velocity = travelMin = travelMax = heading = {};
     pace = 0;
     moving = false;
@@ -301,15 +317,24 @@ public:
 
     const double dt = std::max(0., time - lastTime);
     const auto prior = fence.clamp(last->center + velocity * dt);
+    // The segment moves along the strip: a candidate off its row, such as
+    // its reflection on a nearby edge, ranks behind one on it.
+    const auto normal = normalOf(heading);
+    auto across = [&](cv::Point2d d) {
+      const double v = d.dot(normal) / kFloorPx;
+      return v * v;
+    };
     bool truncated = false;
     std::optional<Bar> best;
     if (moving && misses < kTravelSearchAfter) {
       const double margin = kFloorPx * (1 + misses) + kLead * pace * dt;
       best = find(frame, {}, around(prior, last->bounds, margin), false,
                   truncated, [&](const Bar &bar) {
-                    return fence.contains(bar.center)
-                               ? squared(bar.center - prior) / (margin * margin)
-                               : kNone;
+                    if (!fence.contains(bar.center))
+                      return kNone;
+                    const auto d = bar.center - prior;
+                    const double along = d.dot(heading) / margin;
+                    return along * along + across(d);
                   });
     } else {
       const cv::Rect search =
@@ -317,12 +342,17 @@ public:
                                              : rowArea(frame.raw.size());
       const double reach =
           std::hypot(search.width, search.height) + kFloorPx;
-      const auto normal = normalOf(heading);
+      // After a long gap the extrapolated position leaves the frame; the
+      // nearest point of the searched stretch keeps the preference for the
+      // predicted side without ruling out the rest.
+      const cv::Point2d nearest(
+          std::clamp<double>(prior.x, search.x, search.br().x),
+          std::clamp<double>(prior.y, search.y, search.br().y));
       best = find(frame, {}, search, false, truncated, [&](const Bar &bar) {
-        if (!fence.contains(bar.center) ||
-            std::abs((bar.center - last->center).dot(normal)) > kFloorPx)
+        const double offRow = across(bar.center - last->center);
+        if (!fence.contains(bar.center) || offRow > 1)
           return kNone;
-        return squared(bar.center - prior) / (reach * reach);
+        return .5 * (squared(bar.center - nearest) / (reach * reach) + offRow);
       });
     }
     if (!best) {
@@ -471,6 +501,7 @@ private:
   void accept(const Bar &bar, double time) {
     if (!last) {
       referenceLength = bar.length;
+      referenceRise = bar.rise;
       heading = bar.axis;
       velocity = {};
       travelMin = travelMax = bar.center;
@@ -478,7 +509,8 @@ private:
       const double dt = time - lastTime;
       const bool tracked = misses < kTravelSearchAfter && dt > 0;
       if (tracked) {
-        const auto measured = (bar.center - last->center) * (1 / dt);
+        const auto step = bar.center - last->center;
+        const auto measured = heading * (step.dot(heading) / dt);
         velocity = moving ? velocity + (measured - velocity) * kVelocityGain
                           : measured;
       } else
@@ -487,6 +519,7 @@ private:
       pace = std::max(cv::norm(velocity), pace * kPaceDecay);
       if (!bar.anchored)
         referenceLength += (bar.length - referenceLength) * kLengthRate;
+      referenceRise += (bar.rise - referenceRise) * kLengthRate;
       const auto axis = bar.axis.dot(heading) < 0 ? -bar.axis : bar.axis;
       heading += (axis - heading) * kLengthRate;
       heading *= 1 / cv::norm(heading);
