@@ -1495,7 +1495,9 @@ uint64_t Lane::landed(uint64_t at) {
   at = std::max(at, earliest());
   primeUntil(double(at));
   const Piece &p = pieces_[preceding(double(at))];
-  return model_ ? std::max(at, p.begin_us + p.transfer_us) : at;
+  const uint64_t land = p.begin_us + p.transfer_us;
+  const bool settling = approaching(p.ref, double(at), double(land)) || (p.blend && !shaped(p.ref));
+  return model_ && settling ? std::max(at, land) : at;
 }
 
 uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) const {

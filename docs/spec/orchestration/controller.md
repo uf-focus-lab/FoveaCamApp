@@ -201,10 +201,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   onto the ring and the object; the lifted one, its strip's axis anywhere in
   ±90°, with Accel about twice a minute in the transfer from a swung row onto
   the object, the fitted cubics bending across the turn's corners.
-- A tour leaves a modelled lane for a point visit only once its transfer
-  has landed: a blend leaving a turn or run-up onto a row, or another
-  blend, midway compounds its curvature past the caps and the fitted cubics'
-  snap. The visit's landing would wait up to a second for one that can
+- A tour leaves a modelled lane for a point visit only once a run-up onto a
+  row or a blend onto a point has landed: a blend leaving either midway
+  compounds its curvature past the caps and the fitted cubics' snap. The visit's landing would wait up to a second for one that can
   follow (the baseline default tour's object after each re-send of the
   list), or a blend from a blend onto the same object would fault (Accel,
   lifted).

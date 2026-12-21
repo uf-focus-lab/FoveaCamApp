@@ -178,10 +178,10 @@ public:
   // First time from `at_us` the lane is on a line a commanded transfer can
   // leave from: landed, and inside a raster's row.
   uint64_t onLine(uint64_t at_us);
-  // First time from `at_us` a modelled lane is in no transfer: a blend
-  // leaving one midway (a turn or run-up onto a row, another blend) compounds
-  // its curvature past the caps and the fitted cubics' snap, so the lane
-  // lands it first.
+  // First time from `at_us` a modelled lane is in no run-up onto a row and
+  // no blend onto a point: a blend leaving either midway compounds its
+  // curvature past the caps and the fitted cubics' snap, so the lane lands
+  // it first. Other transfers are left where they are.
   uint64_t landed(uint64_t at_us);
   // The reference the lane follows at `at_us`.
   const Reference &following(uint64_t at_us);
