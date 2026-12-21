@@ -12,7 +12,7 @@
 import type { Point2d } from "core/Geometry";
 import type { ScanProgram, ScanTiming, Shape } from "core/Motion";
 import type { ScanMode, ScanProfile, ScanRefusal } from "./contract";
-import { clampWindow, patternOffset, phaseShiftUs, rotate, sweepUs, type WindowMarker } from "./scan";
+import { clampWindow, minCloseToOpenUs, patternOffset, phaseShiftUs, rotate, sweepUs, type WindowMarker } from "./scan";
 import { rasterPhaseRad, rasterTiming } from "./raster-timing";
 import { transfer, zigzagZone } from "./zigzag";
 
@@ -58,27 +58,6 @@ export type ScanScope = {
 /** The sawtooth's placeholder flyback: `fastest` replaces it with the
  *  planner's minimum-time turn and stretches the sweep over the rest. */
 export const SAW_FLYBACK_US = 8000;
-
-/** Each refused or under-filled snake period is stretched by this much. */
-export const SNAKE_STRETCH = 1.25;
-export const SNAKE_STRETCHES = 8;
-
-/** The share of the frame the snake's rows ask for. */
-export function requestedRowShare(plan: EyeScanPlan): number {
-  const p = plan.profile;
-  return plan.mode === "zigzag" ? p.zigzag_rows * p.zigzag_row_duration_us / plan.periodUs : 0;
-}
-
-/** The snake at a longer frame period, its shape unchanged. */
-export function stretchedPlan(plan: EyeScanPlan, periodUs: number): EyeScanPlan {
-  return { ...plan, fastest: { periodUs }, periodUs, hz: 1e6 / periodUs };
-}
-
-/** The next snake period to try after `periodUs`: the planner's shortest when
- *  it is longer, else one stretch on. */
-export function nextSnakePeriodUs(periodUs: number, shortestUs: number | null | undefined): number {
-  return shortestUs && shortestUs > periodUs ? shortestUs : Math.round(periodUs * SNAKE_STRETCH);
-}
 
 export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
   if (p.scan_mode === "zigzag") {
@@ -133,12 +112,30 @@ export function scanProgram(plan: EyeScanPlan, center: Point2d): ScanProgram {
   };
 }
 
+/** Room left past the readout for the host-to-controller clock mapping (µs). */
+const READOUT_ROOM_US = 20;
+
+/** `windows` with each one closing `readoutUs` before the next opens,
+ *  shortened at its end where it would not. */
+function clearReadout(windows: WindowMarker[], periodUs: number, readoutUs: number): WindowMarker[] {
+  const opens = windows.map(w => ((w.tOffsetUs % periodUs) + periodUs) % periodUs);
+  const order = opens.map((_, i) => i).sort((a, b) => opens[a]! - opens[b]!);
+  const out = windows.map(w => ({ ...w }));
+  order.forEach((i, k) => {
+    const next = k + 1 < order.length ? opens[order[k + 1]!]! : opens[order[0]!]! + periodUs;
+    const over = opens[i]! + out[i]!.pulseUs + readoutUs + READOUT_ROOM_US - next;
+    if (over > 0) out[i]!.pulseUs = Math.max(1, out[i]!.pulseUs - Math.ceil(over));
+  });
+  return out;
+}
+
 /** The windows of a drawn scan: the ring's first orbit, the sawtooth's
  *  `saw_window` of its sweep, the snake's batches from the first row's sweep
- *  to the last row's. */
-export function appliedScan(plan: EyeScanPlan, timing: ScanTiming): AppliedScan {
+ *  to the last row's. Batches that open within `readoutUs` of the previous
+ *  close alternate frames: even batches in one, odd in the next. */
+export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0): AppliedScan {
   const p = plan.profile;
-  const periodUs = plan.mode === "ellipse" ? 2 * timing.periodUs : timing.periodUs;
+  let periodUs = plan.mode === "ellipse" ? 2 * timing.periodUs : timing.periodUs;
   const sweeps = timing.sweeps.map(s => ({ startUs: s.startUs, lengthUs: s.lengthUs }));
   let windows: WindowMarker[] = [];
   if (plan.mode === "ellipse") {
@@ -154,6 +151,11 @@ export function appliedScan(plan: EyeScanPlan, timing: ScanTiming): AppliedScan 
       const last = sweeps[Math.min(sweeps.length, first + batch) - 1]!;
       const start = sweeps[first]!.startUs;
       windows.push({ tOffsetUs: start, pulseUs: last.startUs + last.lengthUs - start });
+    }
+    if (readoutUs > 0 && minCloseToOpenUs(periodUs, windows) < readoutUs) {
+      windows = clearReadout(windows.map((w, k) => (k % 2 ? { ...w, tOffsetUs: w.tOffsetUs + periodUs } : w)),
+        2 * periodUs, readoutUs);
+      periodUs *= 2;
     }
   }
   return { plan, timing, periodUs, sweeps, windows, validFraction: timing.validFraction * timing.periodUs / periodUs };

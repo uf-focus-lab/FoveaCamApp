@@ -173,9 +173,9 @@ Sawtooth and Snake ask for the kernel's minimum-time turns at a fixed period: th
 lengthens the rows to fill it, so the valid window is as large as the mirror allows.
 The sawtooth's row is sent with a placeholder flyback (`SAW_FLYBACK_US`, at most half
 the period) that the minimum-time return replaces. A snake whose turns cannot keep its
-period, or whose rows would fill less of the frame than the authored N × D share, flies
-at the planner's shortest period, then at 1.25× stretches (up to 8), the first whose
-rows keep that share; the shape is unchanged and the readout shows the flown period.
+period flies at the closest one the planner accepts, its quickest; the shape is
+unchanged and the readout shows the flown period and valid window. `scan()` is one call
+per eye: the planner finds the quickest period once per shape, calibration and profile.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`).
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
@@ -264,7 +264,12 @@ a fake camera in `mirror-link-exposure.test.ts`).
 **Windows** sit inside the planner's sweeps. Ring exposes the first orbit of its 2T
 frame. Sawtooth exposes `saw_window` fractions of its sweep. Snake exposes rows in groups
 of `zigzag_batch_rows` (zero: all rows), each from its first row's sweep start to its last
-row's sweep end. Each window is one repeating exposure request:
+row's sweep end. A window opens at least the camera's readout
+(`readoutSpacingUs`, sent to the stream with `lease.setReadout`) after the one before it
+closes, the stream's own overlap rule. Snake batches closer than that alternate frames:
+odd batches expose in the next period, the frame period doubles, and a window that would
+still run into the next one's readout ends that much earlier. Each window is one repeating
+exposure request:
 `{cameras: [eye], pulseUs, atNs: next slot of anchor + offset at or after now + 10 ms,
 everyUs: period, slot: window index, program}`, where `program` is new for every phase
 anchor. The controller fires a slot only while that eye is on its path, so

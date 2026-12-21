@@ -73,6 +73,9 @@ const ctl = vi.hoisted(() => ({
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
     refuse: null as null | ((call: ScanCall) => string | { code: string; shortestPeriodUs: number } | null),
+    /** The period the planner flies a `fastest` call at, when not the one asked. */
+    flies: null as null | ((call: ScanCall) => number | null),
+    readouts: [] as unknown[],
     exposureCbs: [] as Array<(r: any) => void>,
     faultCbs: [] as Array<(f: any) => void>,
     acquired: 0,
@@ -116,7 +119,8 @@ vi.mock("@orchestrator/motion-node", () => {
         throw Object.assign(new Error(`planner refused: ${code}`), { code, shortestPeriodUs });
       }
       m.scans.push(call);
-      const timing = fakeTiming(program);
+      const flown = m.flies?.(call);
+      const timing = fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program);
       return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing };
     },
     expose: (req: Omit<ExposeCall, "id">) => {
@@ -124,6 +128,7 @@ vi.mock("@orchestrator/motion-node", () => {
       m.exposes.push({ id, cameras: [...req.cameras], pulseUs: req.pulseUs, atNs: req.atNs, everyUs: req.everyUs, slot: req.slot, program: req.program });
       return id;
     },
+    setReadout: (readout: unknown) => void m.readouts.push(readout),
     linkExposures: (camera: string, sink: string) => {
       const link = { camera, sink, unlinked: false };
       m.links.push(link);
@@ -459,7 +464,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], refuse: null,
+    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], refuse: null, flies: null, readouts: [],
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -809,11 +814,12 @@ describe("streamed scans", () => {
     expect(await h.call("startScan"), h.tele.scan_blocked).toBe(true);
     expect(h.lastScan("R")!.program).toMatchObject({ shape: { kind: "snake", rows: 8 }, fastest: { periodUs: 45_000 } });
     // The fake planner draws 4375 µs rows on a 5375 µs stride; each batch runs from its first row's sweep to its last's.
+    // A batch opens 1 ms after the one before closes, inside the 2 ms readout: odd batches expose the next frame.
     const right = ctl.motion.exposes.filter(e => e.cameras[0] === "R");
     expect(right.map(e => e.pulseUs)).toEqual([9750, 9750, 9750, 9750]);
-    const periodNs = 45_000_000;
-    expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 10.75e6, 21.5e6, 32.25e6]);
-    expect(right.every(e => e.everyUs === 45_000)).toBe(true);
+    const periodNs = 90_000_000;
+    expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 55.75e6, 21.5e6, 77.25e6]);
+    expect(right.every(e => e.everyUs === 90_000)).toBe(true);
     expect(right.map(e => e.slot)).toEqual([0, 1, 2, 3]);
     expect(new Set(right.map(e => e.program)).size).toBe(1);
     expect(h.rasterSeam.attach).toHaveBeenCalledTimes(2);
@@ -827,17 +833,18 @@ describe("streamed scans", () => {
     expect(ctl.events.indexOf(`unlink R ${pipes.R}`)).toBeGreaterThan(-1);
   });
 
-  it("flies a snake whose turns cannot keep its period at the next period the planner accepts", async () => {
+  it("asks once for a snake's period and exposes at the period the planner flies", async () => {
     const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 8, zigzag_batch_rows: 2,
       zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 5000 } });
-    ctl.motion.refuse = call => (call.program.fastest?.periodUs ?? 0) < 60_000 ? { code: "Accel", shortestPeriodUs: 52_000 } : null;
+    ctl.motion.flies = call => (call.program.fastest?.periodUs ?? 0) < 60_000 ? 65_000 : null;
     const started = h.call("startScan");
     await vi.advanceTimersByTimeAsync(50);
     expect(await started, h.tele.scan_blocked).toBe(true);
-    expect(h.lastScan("L")!.program.fastest).toEqual({ periodUs: 65_000 });
-    expect(h.lastScan("R")!.program.fastest).toEqual({ periodUs: 65_000 });
+    expect(ctl.motion.scans.map(s => s.eye)).toEqual(["L", "R"]);
+    expect(h.lastScan("R")!.program.fastest).toEqual({ periodUs: 45_000 });
     expect(h.lastScan("R")!.program.shape).toMatchObject({ kind: "snake", rows: 8, rowUs: 4000 });
-    expect(ctl.motion.exposes.filter(e => e.cameras[0] === "R").every(e => e.everyUs === 65_000)).toBe(true);
+    expect(ctl.motion.exposes.filter(e => e.cameras[0] === "R").every(e => e.everyUs === 2 * 65_000)).toBe(true);
+    expect(ctl.motion.readouts.at(-1)).toEqual({ L: 2000, R: 2000 });
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
   });
 
@@ -852,7 +859,8 @@ describe("streamed scans", () => {
     const before = h.lastScan("L")!;
     phase.result!({ kind: "result", frames: [], values: { cost: -1 } });
     expect(h.lastScan("L")).toBe(before);
-    await h.tick(400);
+    // Batches inside the 2 ms readout alternate frames: the previous offset drains over two 200 ms frames.
+    await h.tick(800);
     phase.result!({ kind: "result", frames: [], values: { cost: -1 } });
     await settle();
     const moved = h.lastScan("L")!;

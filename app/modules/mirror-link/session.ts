@@ -69,14 +69,10 @@ import {
   appliedScan,
   eyeScanPlan,
   nextSlotNs,
-  nextSnakePeriodUs,
   nominalScan,
   planPath,
   refusalFor,
-  requestedRowShare,
   scanProgram,
-  SNAKE_STRETCHES,
-  stretchedPlan,
   scanScope,
   scanWindowPaths,
   type AppliedScan,
@@ -184,7 +180,7 @@ import {
   splitScanProfiles,
   SCAN_PROFILE_KEYS,
   isScanMode,
-  minExposureEndSpacingUs,
+  minCloseToOpenUs,
   normalizeAxisDeg,
   SCAN_AMP_RANGE,
   SCAN_RATIO_RANGE,
@@ -747,8 +743,10 @@ export default function mirrorLinkSession(
             const source = foveaSource(t, side);
             const id = `${nodeId.convert(camera.serial)}/raster-stack/${++previewPipeRevision}`;
             const windows = applied.windows;
-            const intervalsNs = windows.map((w, i) =>
-              BigInt((windows[i + 1]?.tOffsetUs ?? windows[0]!.tOffsetUs + applied.periodUs) - w.tOffsetUs) * 1000n);
+            const intervalsNs = windows.map((w, i) => {
+              const gap = (windows[(i + 1) % windows.length]!.tOffsetUs - w.tOffsetUs) % applied.periodUs;
+              return BigInt(gap > 0 ? gap : gap + applied.periodUs) * 1000n;
+            });
             rasterPipes[side] = linkedPipe(side, createRasterStackPipe(rasterStackSeam, source, sourcePipeSpec(source, camera), id, {
               intervalsNs, pulseWidthsUs: windows.map(w => w.pulseUs), ambient: p.zigzag_ambient,
             }), pattern);
@@ -908,40 +906,27 @@ export default function mirrorLinkSession(
       return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
     }
 
-    /** Snake periods the planner accepted, by shape: the other eye and the
-     *  next replan start there. */
-    const snakePeriods = new Map<string, number>();
+    /** The readout each camera needs from a close to its next open, as the
+     *  motion stream holds the eye's exposures to it. */
+    function readoutUs(side: Side): number {
+      return readoutSpacingUs(limits[side]);
+    }
 
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
      *  that leaves the running program untouched. A snake whose turns cannot
-     *  keep its period, or fill its rows' share of it, flies at the shortest
-     *  longer period that does; the event loop runs between attempts. */
+     *  keep its period flies at the shortest period they can. */
     async function playEye(side: Side, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
         Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
-      const key = JSON.stringify(plan.shape);
-      const share = requestedRowShare(plan);
-      const known = plan.mode === "zigzag" ? snakePeriods.get(key) : undefined;
-      let flown = known && known > plan.periodUs ? stretchedPlan(plan, known) : plan;
-      for (let attempt = 0; ; attempt++) {
-        if (attempt) await new Promise((resolve) => setTimeout(resolve, 0));
-        const last = plan.mode !== "zigzag" || attempt >= SNAKE_STRETCHES;
-        try {
-          const drawn = lease!.scan(side, scanProgram(flown, center), { phaseAnchorNs: anchorNs });
-          const timing = side === "L" ? drawn.left : drawn.right;
-          if (!timing) throw new Error(`the planner drew no ${side} scan`);
-          if (last || timing.validFraction >= share) {
-            if (plan.mode === "zigzag") snakePeriods.set(key, flown.periodUs);
-            return { applied: appliedScan(plan, timing), refusal: null };
-          }
-          flown = stretchedPlan(plan, nextSnakePeriodUs(timing.periodUs, null));
-        } catch (e) {
-          const error = e as { code?: unknown; message?: unknown; shortestPeriodUs?: unknown };
-          if (typeof error.code !== "string") throw e;
-          const shortest = typeof error.shortestPeriodUs === "number" ? error.shortestPeriodUs : null;
-          if (last || !shortest)
-            return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
-          flown = stretchedPlan(plan, nextSnakePeriodUs(flown.periodUs, shortest));
-        }
+      lease!.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+      try {
+        const drawn = lease!.scan(side, scanProgram(plan, center), { phaseAnchorNs: anchorNs });
+        const timing = side === "L" ? drawn.left : drawn.right;
+        if (!timing) throw new Error(`the planner drew no ${side} scan`);
+        return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
+      } catch (e) {
+        const error = e as { code?: unknown; message?: unknown };
+        if (typeof error.code !== "string") throw e;
+        return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
       }
     }
 
@@ -995,8 +980,7 @@ export default function mirrorLinkSession(
       const activeUs = scan.windows[0]!.pulseUs;
       if (timed && (!Number.isFinite(timing.exposure_us) || exposureMismatch(timing.exposure_us, activeUs) || timing.exposure_us > activeUs))
         throw new Error(`${side} camera's Timed exposure (${timing.exposure_us} µs) cannot cover the requested Snake window (${activeUs} µs)`);
-      const minGap = minExposureEndSpacingUs(scan.periodUs, scan.windows);
-      if (minGap < readoutSpacingUs(limits[side]) || scan.windows.length * 1e6 / scan.periodUs > limits[side].frame_rate_max)
+      if (minCloseToOpenUs(scan.periodUs, scan.windows) < readoutUs(side) || scan.windows.length * 1e6 / scan.periodUs > limits[side].frame_rate_max)
         throw new Error(`${side} Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches.`);
     }
 
@@ -1047,8 +1031,12 @@ export default function mirrorLinkSession(
           drawn[side] = { applied: played.applied, center, anchorNs };
         }
         const timings = {} as Record<Side, TriggeredTiming>;
-        for (const side of SIDES) {
+        for (const side of SIDES)
           timings[side] = await armEye(side, t.leases[side], drawn[side].applied.windows[0]!.pulseUs);
+        // The armed cameras' readouts space the windows.
+        lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+        for (const side of SIDES) {
+          drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
           validateTiming(side, drawn[side].applied, timings[side]);
         }
         if (cancelled()) throw new Error("scan cancelled");
@@ -1106,7 +1094,7 @@ export default function mirrorLinkSession(
         let applied = eye.applied;
         if (sameProgram) {
           if (JSON.stringify(plan.profile) === JSON.stringify(eye.plan.profile)) continue;
-          applied = appliedScan(plan, eye.applied.timing);
+          applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {
           const played = await playEye(side, plan, center, anchorNs, eye.plan.profile);
           setRefusal(side, played.refusal);
@@ -1120,6 +1108,8 @@ export default function mirrorLinkSession(
         if (applied.windows[0]!.pulseUs !== eye.applied.windows[0]!.pulseUs) {
           try {
             timing = await armEye(side, t.leases[side], applied.windows[0]!.pulseUs);
+            lease!.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+            applied = appliedScan(plan, applied.timing, readoutUs(side));
             validateTiming(side, applied, timing);
           } catch (e) {
             return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
@@ -1195,8 +1185,8 @@ export default function mirrorLinkSession(
           if (applied.windows.some(w => timing.exposure_us > w.pulseUs)) reasons.push(MISMATCH.timedOverrun);
         }
         if (applied.windows.length * 1e6 / applied.periodUs > limits[side].frame_rate_max) reasons.push(MISMATCH.rate);
-        const readoutUs = readoutSpacingUs(limits[side]);
-        if (readoutUs > 0 && minExposureEndSpacingUs(applied.periodUs, applied.windows) < readoutUs * (1 - Number.EPSILON))
+        const readout = readoutUs(side);
+        if (readout > 0 && minCloseToOpenUs(applied.periodUs, applied.windows) < readout * (1 - Number.EPSILON))
           reasons.push(MISMATCH.readout);
         return {
           mode: plan.mode, hz: plan.hz,

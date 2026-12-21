@@ -148,17 +148,21 @@ export function phaseShiftUs(periodUs: number, phaseRad: number): number {
   return ((d % periodUs) + periodUs) % periodUs;
 }
 
-/** Smallest circular spacing between consecutive exposure ends (µs). */
-export function minExposureEndSpacingUs(
+/** Smallest circular time from an exposure's close to the next one's open
+ *  (µs): the motion stream's trigger rule, an open inside the previous
+ *  close + readout is an Overlap. */
+export function minCloseToOpenUs(
   periodUs: number,
   markers: readonly WindowMarker[],
 ): number {
-  const ends = markers.map((m) => (m.tOffsetUs + m.pulseUs) % periodUs).sort((a, b) => a - b);
-  if (ends.length < 2) return periodUs;
-  let gap = periodUs;
-  for (let i = 0; i < ends.length; i++) {
-    const next = i + 1 < ends.length ? ends[i + 1]! : ends[0]! + periodUs;
-    gap = Math.min(gap, next - ends[i]!);
+  const sorted = markers
+    .map((m) => ({ open: ((m.tOffsetUs % periodUs) + periodUs) % periodUs, pulse: m.pulseUs }))
+    .sort((a, b) => a.open - b.open);
+  if (!sorted.length) return periodUs;
+  let gap = Infinity;
+  for (let i = 0; i < sorted.length; i++) {
+    const next = i + 1 < sorted.length ? sorted[i + 1]!.open : sorted[0]!.open + periodUs;
+    gap = Math.min(gap, next - sorted[i]!.open - sorted[i]!.pulse);
   }
   return gap;
 }
