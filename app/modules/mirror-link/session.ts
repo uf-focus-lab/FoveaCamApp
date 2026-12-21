@@ -38,6 +38,7 @@ import {
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
 import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { MotionStatusError, statusOf, statusView, type MotionStatus } from "@lib/motion-status";
 import {
   DisposerBag,
   publishSerials,
@@ -524,13 +525,8 @@ export default function mirrorLinkSession(
      *  interleave an apply with an in-flight restore. */
     const queueScanOp = createTriggerOpChain((e) => console.error("[mirror-link] scan op failed:", e));
 
-    function publishScanBlocked(reason: null): void;
-    function publishScanBlocked(reason: string, kind: "refused" | "stopped"): void;
-    function publishScanBlocked(reason: string | null, kind: "refused" | "stopped" | null = null): void {
-      s.telemetry({
-        scan_blocked: reason,
-        scan_blocked_kind: reason === null ? null : kind,
-      });
+    function publishScanBlocked(status: MotionStatus | null): void {
+      s.telemetry({ scan_blocked: status && statusView(status) });
     }
 
     /** Local mirror of the published `scan` readout (capture metadata reads it). */
@@ -942,18 +938,21 @@ export default function mirrorLinkSession(
       const timed = timing.exposure_mode === "Timed";
       const hz = rasterMaxHz(scanMaxRates?.[side], timed ? null : timing.frame_rate);
       const warning = zigzagCadenceWarning(scan.plan.profile, hz, timed);
-      if (warning) throw new Error(`${side} Snake camera readout. ${warning}`);
+      if (warning) throw new MotionStatusError({ kind: "readout", eye: side, detail: warning });
       const activeUs = scan.windows[0]!.pulseUs;
       if (timed && (!Number.isFinite(timing.exposure_us) || exposureMismatch(timing.exposure_us, activeUs) || timing.exposure_us > activeUs))
-        throw new Error(`${side} camera's Timed exposure (${timing.exposure_us} µs) cannot cover the requested Snake window (${activeUs} µs)`);
+        throw new MotionStatusError({ kind: "exposure", eye: side,
+          detail: `Timed exposure ${timing.exposure_us} µs cannot cover the Snake window ${activeUs} µs` });
       if (minCloseToOpenUs(scan.periodUs, scan.windows) < readoutUs(side) || scan.windows.length * 1e6 / scan.periodUs > limits[side].frame_rate_max)
-        throw new Error(`${side} Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches.`);
+        throw new MotionStatusError({ kind: "readout", eye: side,
+          detail: "Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches." });
     }
 
     function validateTiming(side: Side, scan: AppliedScan, timing: TriggeredTiming): void {
       if (scan.plan.mode === "ellipse" && timing.exposure_mode === "Timed" &&
           Math.round(timing.exposure_us) !== scan.windows[0]!.pulseUs)
-        throw new Error(`${side} camera cannot expose one full Ring revolution (${scan.windows[0]!.pulseUs} µs) at this frequency`);
+        throw new MotionStatusError({ kind: "exposure", eye: side,
+          detail: `cannot expose one full Ring revolution (${scan.windows[0]!.pulseUs} µs) at this frequency` });
       if (scan.plan.mode === "zigzag") validateRasterTiming(side, scan, timing);
     }
 
@@ -961,22 +960,22 @@ export default function mirrorLinkSession(
       if (scanActive) return true;
       const t = triple;
       if (!scanAllowed || !t || !lease) {
-        publishScanBlocked("no camera triple leased", "refused");
+        publishScanBlocked({ kind: "noCameras" });
         return false;
       }
       if (!motionNode().bound?.connected) {
-        publishScanBlocked("no controller connected", "refused");
+        publishScanBlocked({ kind: "noController" });
         return false;
       }
       if (!calibrated()) {
-        publishScanBlocked("mirror calibration not loaded yet", "refused");
+        publishScanBlocked({ kind: "uncalibrated" });
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
       for (const side of SIDES) {
         const maxHz = scanMaxRates && scanMaxHz(scanMaxRates, s.state.scan_synced, side);
         if (maxHz !== null && 1e6 / plans[side].periodUs > maxHz) {
-          publishScanBlocked(`${side} camera's maximum frame rate (${maxHz} Hz) is below the minimum scan frequency`, "refused");
+          publishScanBlocked({ kind: "cameraRate", eye: side, detail: `maximum ${maxHz} Hz` });
           return false;
         }
       }
@@ -992,20 +991,22 @@ export default function mirrorLinkSession(
           const anchorNs = anchorFor(side, plan, referenceNs);
           const played = await playEye(side, plan, center, anchorNs, null);
           setRefusal(side, played.refusal);
-          if (played.refusal) throw new Error(`${side} planner refused the scan (${played.refusal.detail ?? played.refusal.fault})`);
+          if (played.refusal) throw new MotionStatusError({ kind: "refused", eye: side, fault: played.refusal.fault, detail: played.refusal.detail });
           streamed = true;
           drawn[side] = { applied: played.applied, center, anchorNs };
         }
         const timings = {} as Record<Side, TriggeredTiming>;
         for (const side of SIDES)
-          timings[side] = await armEye(side, t.leases[side], drawn[side].applied.windows[0]!.pulseUs);
+          timings[side] = await armEye(side, t.leases[side], drawn[side].applied.windows[0]!.pulseUs).catch(e => {
+            throw new MotionStatusError({ kind: "exposure", eye: side, detail: errorLine(e) });
+          });
         // The armed cameras' readouts space the windows.
         lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
         for (const side of SIDES) {
           drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
           validateTiming(side, drawn[side].applied, timings[side]);
         }
-        if (cancelled()) throw new Error("scan cancelled");
+        if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
         const eyes = {} as Record<Side, EyeRun>;
         for (const side of SIDES) {
           eyes[side] = {
@@ -1037,7 +1038,7 @@ export default function mirrorLinkSession(
           activeScan = null;
           s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
           await applyProfileGainNow("preview");
-          if (!cancelled()) publishScanBlocked(`scan start failed: ${errorLine(e)}`, "refused");
+          if (!cancelled()) publishScanBlocked(statusOf(e));
         }
         return false;
       }
@@ -1127,7 +1128,7 @@ export default function mirrorLinkSession(
     async function abortScanNow(reason: string): Promise<void> {
       if (!scanActive) return;
       await stopScanNow();
-      publishScanBlocked(reason, "stopped");
+      publishScanBlocked({ kind: "stopped", detail: reason });
       report("mirror-link", reason, "warning");
     }
 
@@ -3350,7 +3351,6 @@ export default function mirrorLinkSession(
           "scan",
           "scan_max_hz",
           "scan_blocked",
-          "scan_blocked_kind",
           "scan_refused",
           "scan_path",
           "scan_path_px",

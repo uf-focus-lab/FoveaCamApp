@@ -12,7 +12,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -361,21 +361,22 @@ export default function manualControlSession(
 
     // --- trigger-sync (spec §trigger-sync) ------------------------------------
 
+    const motionStatus = createLeaseStatus("manual-control", motion_status => s.telemetry({ motion_status }));
+
     function exposePairs(request: PairExposureRequest): () => void {
       const held = lease;
-      if (!held) return () => {};
-      try {
-        const id = held.expose({
+      let id: number | null = null;
+      if (held) motionStatus.run("Exposure", () => {
+        id = held.expose({
           cameras: request.cameras,
           pulseUs: request.pulseUs,
           afterSettleUs: request.settleUs,
           everyUs: Math.max(1, request.minIntervalMs) * 1000,
         });
-        return () => held.cancelExposure(id);
-      } catch (error) {
-        report("manual-control", `Exposure refused: ${(error as Error)?.message ?? error}`, "warning");
-        return () => {};
-      }
+      });
+      return () => {
+        if (held && id !== null) held.cancelExposure(id);
+      };
     }
 
     const triggerSync = createTriggerSync({
@@ -664,8 +665,8 @@ export default function manualControlSession(
         // Reset stale split/pose telemetry so a re-entry doesn't light the ⟂
         // badge for an actually-unified session. Trigger-sync readouts clear too
         // (disengage already ran in the drain; intent stays latched in state).
-
-        s.resetTelemetry(["split", "L_PX", "R_PX", "trigger", "trigger_blocked"]);
+        motionStatus.set(null);
+        s.resetTelemetry(["split", "L_PX", "R_PX", "trigger", "trigger_blocked", "motion_status"]);
         refusals.reset();
       },
       watch: {

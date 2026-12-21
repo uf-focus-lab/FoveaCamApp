@@ -4,11 +4,10 @@ import {
   calibrationStatus,
   calibrationTitle,
   grantTitle,
-  motionFaultTitle,
   profileMark,
   recordStatus,
-  refusedTitle,
 } from "@src/components/controller-status";
+import { motionFaultTitle, refusedTitle } from "@lib/motion-status";
 
 it("names the profile and the refused grant", () => {
   expect(grantTitle({ profile: "lifted", grant: "granted" })).toBe("Lifted profile");
@@ -59,5 +58,6 @@ it("names planner refusals in words", () => {
   expect(refusedTitle("Shape", "The return leaves no sweep")).toBe("Refused · The return leaves no sweep");
   expect(refusedTitle("Novel")).toBe("Refused · Novel");
   expect(motionFaultTitle("Slew")).toBe("Refused · faster than the mirror slew limit");
-  expect(motionFaultTitle("underrun")).toBe("Motion fault · underrun");
+  expect(motionFaultTitle("underrun")).toBe("Underrun · the mirror ran out of planned path");
+  expect(motionFaultTitle("guard")).toBe("Motion fault · guard");
 });

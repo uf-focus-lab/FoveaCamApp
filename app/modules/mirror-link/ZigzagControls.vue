@@ -5,7 +5,7 @@ import RangeSlider from '@src/ui/RangeSlider.vue';
 import UiDial from '@src/ui/UiDial.vue';
 import UiToggle from '@src/ui/UiToggle.vue';
 import StateGlyph from '@src/components/StateGlyph.vue';
-import { refusedTitle } from '@src/components/controller-status';
+import { refusedTitle } from '@lib/motion-status';
 import { DEFAULT_ZIGZAG_PROFILE, type ScanProfile, type ScanRefusal } from './contract';
 import { SCAN_AMP_RANGE, ZIGZAG_PERIOD_US_RANGE, ZIGZAG_ROWS_RANGE } from './scan';
 import { defaultZigzagBatchRows, nearestBatchRows, zigzagCadenceWarning } from './scan-controls';

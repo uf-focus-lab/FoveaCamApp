@@ -9,6 +9,7 @@
 // streamed by the motion node, with exposures triggered at fixed phases.
 // Behavior spec: docs/spec/application/mirror-link.md (patterns: §scan-patterns).
 
+import type { StatusView } from "@lib/motion-status";
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { Point2d, Rect } from "core/Geometry";
@@ -317,16 +318,10 @@ export const mirrorLink = defineContract({
       status: string; offsetUs: number; driftUs: number; cost: number | null;
     } | null>,
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
-    /** Human-readable reason the last `startScan` was refused (or why the
-     *  override could not be applied), or why a running scan was stopped
-     *  under the operator; null while active or never blocked. Latched until
-     *  the next Start or Stop — never re-evaluated (spec §lifecycle). */
-    scan_blocked: null as string | null,
-    /** Which of the two `scan_blocked` is: `refused` (a Start that never
-     *  ran) or `stopped` (a running scan aborted — a lost lease, a fault or
-     *  a failed scan-pipe rebuild); null
-     *  exactly when `scan_blocked` is (spec §lifecycle). */
-    scan_blocked_kind: null as "refused" | "stopped" | null,
+    /** Why the last `startScan` was refused, or why a running scan was
+     *  stopped under the operator (kind `stopped`). Latched until the next
+     *  Start or Stop — never re-evaluated (spec §lifecycle). */
+    scan_blocked: null as StatusView | null,
     /** The vergence loop's status: `off` / `tracking` / `paused: scanning` /
      *  `hold: match low score` / `hold: match stale` / `no calibration`. */
     vergence_status: "off" as string,

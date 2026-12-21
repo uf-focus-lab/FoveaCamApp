@@ -732,7 +732,7 @@ describe("streamed scans", () => {
     ctl.motion.refuse = call => call.eye === "R" ? "Slew" : null;
     expect(await h.call("startScan")).toBe(false);
     await settle();
-    expect(h.tele.scan_blocked).toContain("R planner refused the scan (planner refused: Slew)");
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "refused", text: "R Slew" });
     expect(h.tele.scan_refused.R).toEqual({ fault: "Slew", keys: ["scan_hz", "scan_ratio", "scan_axis_deg"], detail: "planner refused: Slew" });
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
   });
@@ -926,7 +926,7 @@ describe("start / stop", () => {
     ctl.controller = null;
     expect(await h.call("startScan")).toBe(false);
     await settle();
-    expect(h.tele.scan_blocked).toBe("no controller connected");
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "noController" });
     expect(ctl.motion.scans).toHaveLength(0);
     expect(ctl.triggerOn).toEqual([]);
   });
@@ -938,7 +938,7 @@ describe("start / stop", () => {
     });
     const follows = ctl.motion.follows.length;
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toContain("cannot expose one full Ring revolution");
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "exposure", title: expect.stringContaining("cannot expose one full Ring revolution") });
     expect(ctl.motion.exposes).toHaveLength(0);
     expect(ctl.motion.follows.length).toBeGreaterThan(follows);
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
@@ -1149,14 +1149,14 @@ describe("zigzag scan", () => {
   it("prevents a short tail from overrunning a fixed-duration camera", async () => {
     const h = await harness({ modes: ["Timed"], state: { scan_mode: "zigzag", zigzag_batch_rows: 3 } });
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toContain("equal batches");
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "readout", title: expect.stringContaining("equal batches") });
     expect(h.rasterSeam.attach).not.toHaveBeenCalled();
   });
 
   it("guards the shortest sensor readout interval even when average frame rate fits", async () => {
     const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 1 } });
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toContain("camera readout");
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "readout" });
   });
 
 });
@@ -1722,7 +1722,7 @@ describe("independent scan profiles", () => {
   it("refuses to start when the reported maximum is below the preset minimum", async () => {
     const h = await harness({ maxFps: 0.49 });
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toContain("below the minimum scan frequency");
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "cameraRate" });
     expect(ctl.triggerOn).toEqual([]);
   });
 

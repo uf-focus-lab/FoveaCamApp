@@ -11,6 +11,7 @@ import type {
   StoredRecordInfo,
 } from "@lib/orchestrator/contracts";
 import type { Status } from "../ui/status";
+import { refusedTitle } from "@lib/motion-status";
 
 export const GRANT_REASON: Record<ControllerGrant["grant"], string> = {
   granted: "granted",
@@ -114,34 +115,6 @@ const RECORD_STATUS: Record<StoredRecordInfo["status"], { state: Status; text: s
 export function recordStatus({ status, schema }: Pick<StoredRecordInfo, "status" | "schema">): { state: Status; title: string } {
   const { state, text } = RECORD_STATUS[status];
   return { state, title: `${text} · schema ${schema}` };
-}
-
-/** Planner refusals: the `code` of a refused command, the `detail` of a plan fault. */
-export type PlannerFaultName = "Range" | "Slew" | "Accel" | "Shape" | "Join" | "Duration" | "Accuracy" | "Late";
-
-export const FAULT_REASON: Record<PlannerFaultName, string> = {
-  Range: "beyond the mirror range",
-  Slew: "faster than the mirror slew limit",
-  Accel: "beyond the mirror acceleration limit",
-  Shape: "no drawable shape",
-  Join: "velocity step where the path joins",
-  Duration: "segment duration out of bounds",
-  Accuracy: "path cannot be fitted within tolerance",
-  Late: "planned too late to splice",
-};
-
-export function faultReason(fault: string): string {
-  return (FAULT_REASON as Record<string, string | undefined>)[fault] ?? fault;
-}
-
-/** Tooltip of a refused control or run state; `detail` is the planner's own message. */
-export function refusedTitle(fault: string, detail?: string | null): string {
-  return `Refused · ${detail || faultReason(fault)}`;
-}
-
-/** Tooltip of a motion fault by name: a planner refusal, else the fault kind. */
-export function motionFaultTitle(name: string): string {
-  return name in FAULT_REASON ? refusedTitle(name) : `Motion fault · ${name}`;
 }
 
 /** Tooltip of a refused mirror target; undefined while accepted. */

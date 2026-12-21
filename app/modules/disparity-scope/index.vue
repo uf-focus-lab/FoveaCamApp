@@ -41,7 +41,6 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import PosView from "@src/components/PosView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { motionFaultTitle } from "@src/components/controller-status";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
@@ -478,7 +477,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   wasDown = down;
 }
 
-const faultTitle = computed(() => (telemetry.fault ? motionFaultTitle(telemetry.fault) : undefined));
+const faultTitle = computed(() => telemetry.fault?.title);
 </script>
 
 <template>

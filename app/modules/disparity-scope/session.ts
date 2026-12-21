@@ -12,7 +12,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { read } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
@@ -91,7 +91,7 @@ import {
   type DofErrors,
   type GainSet,
 } from "./autotune";
-import { EYES, faultName, steering, TRACK, type Pinhole } from "./steering";
+import { EYES, steering, TRACK, type Pinhole } from "./steering";
 import { makeMat } from "@lib/mat";
 import { PID, PID2D, type PidParams } from "@lib/pid";
 import { distanceToVerge, fixation, vergeToDistance, vergenceToDistance } from "@lib/stereo";
@@ -128,8 +128,6 @@ const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 const DT_MAX_FRAMES = 10;
 const TRACKER_LOST_TOLERANCE = 10;
-/** The least time a motion fault stays on the status line; it clears once a later plan is accepted. */
-const FAULT_HOLD_MS = 2000;
 /** The IMM bricks' prediction stream has no consumer; run it at the floor. */
 const IMM_PREDICTION_RATE_HZ = 60;
 
@@ -247,7 +245,7 @@ export default function disparityScopeSession(
     let followingNatively = false;
     /** The DOF state last sent to the planner. */
     let command: PidReadout = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
-    let fault: { name: string; at: number; replans: number | null } | null = null;
+    const motionStatus = createLeaseStatus("disparity-scope", fault => s.telemetry({ fault }));
 
     let windowStart = now();
     let lastStep = now();
@@ -1125,20 +1123,9 @@ export default function disparityScopeSession(
       return { verge: verge.value, panX: pan.value.x, panY: pan.value.y, v_shift: v_shift.value };
     }
 
-    /** Actions refused since their last acceptance: each reports once. */
-    const refusedActions = new Set<string>();
-    function runMotion(action: string, fn: (lease: MotionLease) => void): void {
-      if (!lease) return;
-      try {
-        fn(lease);
-        refusedActions.delete(action);
-      } catch (error) {
-        if (!refusedActions.has(action))
-          report("disparity-scope", `${action} refused: ${(error as Error)?.message ?? error}`, "warning");
-        refusedActions.add(action);
-        const code = (error as { code?: unknown } | null)?.code;
-        showFault(typeof code === "string" ? code : String((error as Error)?.message ?? error));
-      }
+    function runMotion(action: string, fn: (lease: MotionLease) => void): boolean {
+      const l = lease;
+      return !!l && motionStatus.run(action, () => fn(l));
     }
 
     /** Both tracks on the target ray at the DOF geometry, at rest. */
@@ -1179,10 +1166,9 @@ export default function disparityScopeSession(
     let following = false;
 
     function follow(): boolean {
-      runMotion("Follow", (l) => {
+      following = runMotion("Follow", (l) => {
         for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
       });
-      following = !refusedActions.has("Follow");
       return following;
     }
 
@@ -1196,27 +1182,6 @@ export default function disparityScopeSession(
       if (follow() || !lease) return;
       const l = lease;
       void l.energize().then(() => { if (lease === l && !following) follow(); }, () => {});
-    }
-
-    function showFault(name: string): void {
-      fault = { name, at: now(), replans: acceptedPlans() };
-      s.telemetry({ fault: name });
-    }
-
-    function onFault(f: LeaseFault): void {
-      showFault(faultName(f));
-    }
-
-    function acceptedPlans(): number | null {
-      return motionNode().probe()?.replans ?? null;
-    }
-
-    function expireFault(): void {
-      if (!fault || (aimed && !following) || now() - fault.at < FAULT_HOLD_MS) return;
-      const replans = acceptedPlans();
-      if (fault.replans !== null && replans !== null && replans <= fault.replans) return;
-      fault = null;
-      s.telemetry({ fault: null });
     }
 
     /** Pose telemetry from the planner's modelled mirror. */
@@ -1760,7 +1725,7 @@ export default function disparityScopeSession(
         adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
       });
       lease = motion.lease;
-      disposers.add(lease.onFault(onFault));
+      disposers.add(lease.onFault(f => motionStatus.fault(f)));
       for (const eye of EYES) {
         const brick = imm[eye];
         if (brick) lease.attachTrackSource(TRACK[eye], brick);
@@ -1796,7 +1761,6 @@ export default function disparityScopeSession(
           // publishes at the same throttle.
           triggerSync.tick();
           publishPose();
-          expireFault();
         }, VOLT_TELEMETRY_INTERVAL_MS);
         disposers.add(() => clearInterval(timer));
       }
@@ -1893,7 +1857,7 @@ export default function disparityScopeSession(
       followingNatively = false;
       pinhole = null;
       command = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
-      fault = null;
+      motionStatus.set(null);
       // Terminate both match workers before disconnect (no reads after the gate).
       workers.L?.terminate();
       workers.R?.terminate();

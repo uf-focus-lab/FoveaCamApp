@@ -13,6 +13,7 @@
 // Behavior spec: docs/spec/application/split-tracking.md. Tracker + servo behavior is
 // unverified on hardware until a rig pass.
 
+import type { StatusView } from "@lib/motion-status";
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
@@ -84,9 +85,8 @@ export const splitTracking = defineContract({
      *  mirror pose at their exposure, and the last result's frame age, error
      *  and correction. */
     servo: { L: emptyServoStats(), R: emptyServoStats() } as Record<Eye, ServoTelemetry>,
-    /** Non-null when actuation is blocked (e.g. "no controller connected") —
-     *  the tray-warning idiom; the servos hold while set. */
-    blocked: null as string | null,
+    /** Why actuation is blocked; the servos hold while set. */
+    blocked: null as StatusView | null,
     // Recording + capture (capture-recorder-everywhere).
     ...captureTelemetry(),
     ...recordingTelemetry(),

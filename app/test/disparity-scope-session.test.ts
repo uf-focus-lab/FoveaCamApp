@@ -309,13 +309,13 @@ it("follows once the drivers are on when the resting profile refuses the follow"
   const { telemetry } = await setup();
   expect(motion.follow).toHaveBeenCalledTimes(3);
   expect(motion.follow).toHaveBeenLastCalledWith("R", { track: 2 });
-  expect(telemetry.fault).toBe("Range");
+  expect(telemetry.fault).toMatchObject({ kind: "refused", text: "Range" });
 });
 
 it("a refused follow stays visible and every drag tries it again", async () => {
   motion.follow.mockImplementation(() => { throw rangeRefusal(); });
   const { call, telemetry } = await setup();
-  expect(telemetry.fault).toBe("Range");
+  expect(telemetry.fault).toMatchObject({ kind: "refused", text: "Range" });
   motion.follow.mockReset();
   await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
   expect(motion.follow).toHaveBeenCalledWith("L", { track: 1 });
@@ -330,7 +330,7 @@ it("publishes a planner fault by name", async () => {
   motion.emitFault(plannerFault({ kind: "plan", detail: "Unreachable" }));
   await flush();
   await flush();
-  expect(telemetry.fault).toBe("Unreachable");
+  expect(telemetry.fault).toMatchObject({ kind: "refused", text: "Unreachable" });
 });
 
 it("releases the lease and the bricks on idle", async () => {

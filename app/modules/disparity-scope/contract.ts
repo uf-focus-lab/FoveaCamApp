@@ -27,6 +27,7 @@ import {
 import { DEFAULT_TRACKER_TYPE, type TrackerType } from "./tracker-swap";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
+import type { StatusView } from "@lib/motion-status";
 
 const ZERO: Point2d = { x: 0, y: 0 };
 
@@ -145,9 +146,8 @@ export const disparity = defineContract({
      *  preconditions unmet, or the last engage attempt failed); null when
      *  engaged or when `trigger_sync` is off. */
     trigger_blocked: null as string | null,
-    /** The latest planner fault or refused lease call, held briefly; null
-     *  when clear. */
-    fault: null as string | null,
+    /** The latest planner fault or refused lease call, held briefly. */
+    fault: null as StatusView | null,
     ...captureTelemetry(),
     ...recordingTelemetry(),
   },

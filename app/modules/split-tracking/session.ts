@@ -22,7 +22,7 @@ import {
   type ResourceScope,
 } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -171,13 +171,15 @@ export default function splitTrackingSession(
     /** Last servo-step wall time per eye (dt source). */
     const lastStepAt: Record<Eye, number> = { L: 0, R: 0 };
 
-    let blocked: string | null = null;
-
-    function publishBlocked(reason: string | null): void {
-      if (reason === blocked) return;
-      blocked = reason;
-      s.telemetry({ blocked: reason });
-      if (reason !== null) report("split-tracking", reason, "warning");
+    const motionStatus = createLeaseStatus("split-tracking", blocked => {
+      s.telemetry({ blocked });
+      if (blocked) report("split-tracking", blocked.title, "warning");
+    });
+    const publishBlocked = motionStatus.set;
+    /** A lost target or a missing calibration clears once this eye servos again. */
+    function clearEyeBlock(eye: Eye): void {
+      const b = motionStatus.current();
+      if (b && (b.kind === "lost" && b.eye === eye || b.kind === "uncalibrated")) publishBlocked(null);
     }
 
     function frameCenter(eye: Eye): Point2d {
@@ -270,7 +272,7 @@ export default function splitTrackingSession(
           setTracked(eye, { center, bbox, found: true });
           const jInv = jInvFor(eye);
           if (!jInv) {
-            publishBlocked("no calibration (wide intrinsic unavailable)");
+            publishBlocked({ kind: "uncalibrated", detail: "wide intrinsic unavailable" });
             setTracking(eye, false);
             return;
           }
@@ -298,8 +300,7 @@ export default function splitTrackingSession(
           angle[eye] = servoAim(servo[eye], angle[eye], atExposure, correction, dt);
           target[eye] = { angles: { ...angle[eye] } };
           aim(eye);
-          if (blocked === null || blocked.startsWith("no calibration"))
-            publishBlocked(null);
+          clearEyeBlock(eye);
           setTracking(eye, true);
         },
         // No tracker `override()` path in split-tracking (drags are session
@@ -312,7 +313,7 @@ export default function splitTrackingSession(
           // Stop servoing this eye; its mirror holds the last target.
           armed[eye] = false;
           setTracking(eye, false);
-          publishBlocked(`${eye} target lost`);
+          publishBlocked({ kind: "lost", eye });
           setTracked(eye, { center: lastCenter[eye], bbox: null, found: false });
         },
       };
@@ -349,8 +350,7 @@ export default function splitTrackingSession(
       tk[eye]!.arm(tileRect(frameCenter(eye), s.state.tile, size[eye]));
       armed[eye] = true;
       setTracking(eye, true);
-      if (blocked && (blocked === `${eye} target lost` || blocked.startsWith("no calibration")))
-        publishBlocked(null);
+      clearEyeBlock(eye);
     }
 
     /** Self-contained hot-swap of BOTH eyes' engine (release → create → consume
@@ -520,7 +520,7 @@ export default function splitTrackingSession(
       });
       scope.defer(
         lease.onFault((fault) => {
-          if (fault.source === "actuation") return publishBlocked(`mirror output: ${fault.detail}`);
+          if (fault.source === "actuation") return motionStatus.fault(fault);
           if (fault.lane) reseed(fault.lane);
         }),
       );
@@ -530,11 +530,8 @@ export default function splitTrackingSession(
       {
         const ticker = setInterval(() => {
           const c = activeController();
-          if (!c || !c.connected) {
-            publishBlocked("no controller connected");
-          } else if (blocked === "no controller connected") {
-            publishBlocked(null);
-          }
+          if (!c || !c.connected) publishBlocked({ kind: "noController" });
+          else if (motionStatus.current()?.kind === "noController") publishBlocked(null);
           refreshVolts();
           s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } },
             servo: { L: { ...servoStats.L }, R: { ...servoStats.R } } });
@@ -614,7 +611,7 @@ export default function splitTrackingSession(
         }
         trackedTele = { L: null, R: null };
         trackingState = { L: false, R: false };
-        blocked = null;
+        motionStatus.set(null);
         s.resetTelemetry(["ready", "tracked", "tracking", "volt", "blocked"]);
         refusals.reset();
       },
@@ -628,10 +625,7 @@ export default function splitTrackingSession(
           target[eye] = { volts: { x: v.x, y: v.y } };
           if (triple) angle[eye] = triple.conv.V2A[eye](v);
           aim(eye);
-          // A manual steer is a valid live command — clear a stale lost / no-cal
-          // block for this eye (mirror onTrack's blocked-clear).
-          if (blocked && (blocked === `${eye} target lost` || blocked.startsWith("no calibration")))
-            publishBlocked(null);
+          clearEyeBlock(eye);
         },
         async armCenter({ eye }) {
           armEye(eye);

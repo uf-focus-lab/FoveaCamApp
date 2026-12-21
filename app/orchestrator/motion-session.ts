@@ -12,7 +12,8 @@
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
 import type { Calibration } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
-import { motionNode, type AcquireOptions, type MotionLease } from "./motion-node.js";
+import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
+import { statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { report } from "./diagnostics.js";
 import type { Eye } from "@lib/eyes";
 
@@ -152,4 +153,57 @@ export function useMotionLease(scope: { defer(cleanup: () => void | Promise<void
   const session = openMotionLease(opts);
   scope.defer(() => session.release());
   return session;
+}
+
+/** A status shows at least this long before an accepted call clears it. */
+const STATUS_HOLD_MS = 2000;
+
+export interface LeaseStatus {
+  /** Runs a lease call: a throw becomes the status (reported once per label
+   *  until it is accepted again) and false; an accepted call clears a status
+   *  older than the hold. */
+  run(label: string, fn: () => void): boolean;
+  fault(f: LeaseFault): void;
+  set(status: MotionStatus | null): void;
+  current(): StatusView | null;
+}
+
+export function leaseFaultStatus(f: LeaseFault): MotionStatus {
+  if (f.source === "actuation") return { kind: "output", detail: f.detail };
+  if (f.kind === "plan" && f.detail) return { kind: "refused", eye: f.lane, fault: f.detail };
+  return { kind: "stream", eye: f.lane, fault: f.kind, detail: "detail" in f ? f.detail : null };
+}
+
+/** One session's motion status, published on every change. */
+export function createLeaseStatus(owner: string, publish: (view: StatusView | null) => void,
+                                  now: () => number = () => performance.now()): LeaseStatus {
+  let view: StatusView | null = null;
+  let since = 0;
+  const reported = new Set<string>();
+  const set = (status: MotionStatus | null) => {
+    const next = status && statusView(status);
+    since = now();
+    if (next?.text === view?.text && next?.title === view?.title) return;
+    view = next;
+    publish(view);
+  };
+  return {
+    run(label, fn) {
+      try {
+        fn();
+        reported.delete(label);
+        if (view && now() - since >= STATUS_HOLD_MS) set(null);
+        return true;
+      } catch (error) {
+        const status = statusOf(error);
+        if (!reported.has(label)) report(owner, `${label}: ${statusView(status).title}`, "warning");
+        reported.add(label);
+        set(status);
+        return false;
+      }
+    },
+    fault: f => set(leaseFaultStatus(f)),
+    set,
+    current: () => view,
+  };
 }

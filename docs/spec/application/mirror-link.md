@@ -242,7 +242,7 @@ other eye is untouched.
 ### Refusals {#refusals}
 
 A refusal from rest (Start) throws with a planner fault code
-and latches `scan_blocked_kind = refused`. A refusal while running leaves the running
+and latches `scan_blocked` with the eye and fault. A refusal while running leaves the running
 scan untouched: a shape refused at once is never sent, and a transition the planner
 refuses later (`onFault`, kind `plan`, `detail` the fault) only takes the session's
 exposures and scan pipes back to the accepted scan. Both publish `scan_refused[eye] = {fault, keys}`, where `keys` are the
@@ -252,7 +252,7 @@ next accepted program clears it.
 
 Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
 Failures in one eye never skip cleanup of the other eye or the camera restore. Losing
-the lease or the controller stops the run and latches `scan_blocked_kind = stopped`.
+the lease or the controller stops the run and latches `scan_blocked` of kind `stopped`.
 `scan_eyes.L/R` publishes each running eye's applied timing. All running readouts
 clear on Stop.
 
@@ -682,10 +682,10 @@ a compact status span — `mode · hz · period · windows` while active (the pe
 frame period, T or 2T; each `ScanTelemetry.windows` entry as `start–end` ms within
 it, joined by `+`, then the valid fraction in %; a trailing `· timed` on the `Timed`
 exposure fallback), `idle` /
-`idle — <reason>` (`scan_blocked_kind` `refused`: the eye and planner fault, e.g.
-`idle — L Accel`, or the failed precondition: `no controller`, `uncalibrated`,
-`no cameras`, `camera rate`, `readout`, `exposure`; `scanBlockedText`) / `idle — stopped`
-(`stopped`, §lifecycle) otherwise. Warn-toned on `mismatch`, on a run whose
+`idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
+planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
+`uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
+for a stopped run, §lifecycle) otherwise. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;
 the `title` then says no exposure has completed for two scan periods — or, for a run with no OK push at all, that none has completed this run), or on a refusal or a stop. The `title`

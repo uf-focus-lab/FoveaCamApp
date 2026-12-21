@@ -4,7 +4,7 @@ import { computed } from 'vue';
 import UiToggle from '@src/ui/UiToggle.vue';
 import RangeSlider from '@src/ui/RangeSlider.vue';
 import StateGlyph from '@src/components/StateGlyph.vue';
-import { refusedTitle } from '@src/components/controller-status';
+import { refusedTitle } from '@lib/motion-status';
 import { DEFAULT_SCAN_PROFILE, type ScanProfile, type ScanRefusal, type ScanScopeTelemetry } from './contract';
 import { SCAN_AMP_RANGE, SCAN_HZ_DIGITS, sweepUs } from './scan';
 import { scanFrequency, scanFrequencyPatch, scanFrequencyRange } from './scan-controls';

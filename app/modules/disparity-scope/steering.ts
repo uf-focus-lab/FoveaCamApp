@@ -10,7 +10,6 @@
 
 import type { Point2d } from "core/Geometry";
 import { vergeToDistance } from "@lib/stereo";
-import type { LeaseFault } from "@orchestrator/motion-node";
 import type { PidReadout } from "./contract";
 
 export const EYES = ["L", "R"] as const;
@@ -36,9 +35,4 @@ export function steering(d: PidReadout, baselineMm: number): Steering {
     },
     distanceMm: vergeToDistance(d.verge, baselineMm),
   };
-}
-
-export function faultName(f: LeaseFault): string {
-  if (f.source === "actuation") return f.detail;
-  return f.kind === "plan" && f.detail ? f.detail : f.kind;
 }

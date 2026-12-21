@@ -209,7 +209,7 @@ const drawer_height = ref(0);
       </div>
       <div class="status" :class="L.status.tone" :title="servoTitle('L')">
         <span class="dot"></span>{{ ROLE.L }} — {{ L.status.text }}
-        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked ?? undefined" />
+        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked?.title" />
       </div>
     </div>
 
@@ -254,7 +254,7 @@ const drawer_height = ref(0);
       </div>
       <div class="status" :class="R.status.tone" :title="servoTitle('R')">
         <span class="dot"></span>{{ ROLE.R }} — {{ R.status.text }}
-        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked ?? undefined" />
+        <StateGlyph class="blocked" :class="{ hidden: !telemetry.blocked }" state="warning" :title="telemetry.blocked?.title" />
       </div>
     </div>
   </div>

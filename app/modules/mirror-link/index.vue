@@ -61,7 +61,6 @@ import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import { scanMaxHz, rasterMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
-import { scanBlockedText } from "./scan-blocked";
 import { mirrorDragInteraction } from "./interaction";
 import { AUTO_VERGENCE_TIMEOUT_RANGE, DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import {
@@ -498,15 +497,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
       return `${side}: ${patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
-      return {
-        text: scanBlockedText(reason, telemetry.scan_blocked_kind, telemetry.scan_refused),
-        tone: "warn",
-        // A reason that already says how to recover (the lapsed-clock stop:
-        // "… — press Start once it recovers") needs no second instruction.
-        title: /press Start/i.test(reason)
-          ? reason
-          : `${reason.replace(/\.\s*$/, "")}. Press Start to re-check.`,
-      };
+      return { text: `idle — ${reason.text}`, tone: "warn", title: `${reason.title} · Press Start to re-check` };
     return {
       text: "idle",
       tone: "muted",
