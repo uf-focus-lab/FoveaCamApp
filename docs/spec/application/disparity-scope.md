@@ -155,6 +155,9 @@ runs on its OWN native thread, chained on the C undistort brick's OwnedFrame tap
 
 ## Match join {#match-join}
 
+Source: `app/lib/vergence/match-loop.ts` (`createMatchVergence`), shared with MirrorLink's
+vergence loop: the strip/needle geometry, the DOF gains and this join.
+
 Per-side match results land keyed L/R at the PID node. The vergence step runs when the
 ARRIVING side COMPLETES a pair (its seq ≥ the other side's latest) — order-agnostic,
 degrades to the slower side's rate. Each result is lifted out of scaled-strip space

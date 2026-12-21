@@ -132,8 +132,6 @@ import {
   type ScalePipeSeam,
 } from "@orchestrator/scale-pipe";
 import {
-  foveaTileSize,
-  matchMagnification,
   recordTarget,
   seedVergence,
   stepVergence,
@@ -143,14 +141,12 @@ import {
   type VergenceControllers,
   type VergenceSeed,
 } from "@lib/vergence/vergence";
-import { matchPartnerStale } from "@lib/vergence/match-join";
+import { createMatchVergence } from "@lib/vergence/match-loop";
 import {
   SHIFT_LIMIT_DEG,
   VERGE_MIN_DISTANCE_MM,
   VSHIFT_LIMIT_DEG,
-  type VergenceTuning,
 } from "@lib/vergence/tuning";
-import { RECT, VEC } from "@lib/util/geometry";
 import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
 import { hostNowNs } from "@orchestrator/time-align";
 import { PID, PID2D } from "@lib/pid";
@@ -2205,15 +2201,6 @@ export default function mirrorLinkSession(
     // the scan CENTER — the pattern rides on top of it. Session-local intent,
     // like the scan: the nodes exist only while engaged.
 
-    /** One side's latest match, lifted to absolute undistorted-wide px. */
-    type SideMatch = {
-      center: Point2d;
-      score: number;
-      seq: number;
-      at: number;
-      epoch: number;
-    };
-
     let stripSlice: SliceHandle | null = null;
     let stripScale: ScaleHandle | null = null;
     const needleScales: Partial<Record<Side, ScaleHandle>> = {};
@@ -2280,14 +2267,11 @@ export default function mirrorLinkSession(
      *  per activation (spec disparity-scope §needle-geometry). */
     let wide: Size = { width: 0, height: 0 };
     let foveaDims: Size = { width: 0, height: 0 };
-    let stripScaleFactor = 1;
     let lastVergeStep = 0;
-    let lastSteppedSeq = -1;
     let lastDofWrite = 0;
     /** A Verge/Shift slider is under the pointer — the write-back would yank a
      *  fully-controlled knob mid-drag (spec §targeting). */
     let dofHeld = false;
-    const latestMatch: Partial<Record<Side, SideMatch>> = {};
     /** Capture-epoch target ring (spec disparity-scope §capture-epoch-target). */
     const targetRing: TargetSample[] = [];
 
@@ -2300,18 +2284,14 @@ export default function mirrorLinkSession(
       return distanceToVerge(VERGE_MIN_DISTANCE_MM, s.state.baseline);
     }
 
-    function syncGains(t: VergenceTuning): void {
-      const panLim: [number, number] = [-SHIFT_LIMIT, SHIFT_LIMIT];
-      const p = { kp: t.pan[0], ki: t.pan[1], kd: t.pan[2], limits: panLim };
-      pan.setParams({ x: p, y: p });
-      verge.setParams({ kp: t.depth[0], ki: t.depth[1], kd: t.depth[2] });
-      v_shift.setParams({
-        kp: t.v_shift[0],
-        ki: t.v_shift[1],
-        kd: t.v_shift[2],
-        limits: [-VSHIFT_LIMIT, VSHIFT_LIMIT],
-      });
-    }
+    const matchLoop = createMatchVergence({
+      controllers: { pan, verge, v_shift },
+      shiftLimitRad: SHIFT_LIMIT,
+      geometry: () => ({ wide, fovea: foveaDims, magnification: triple?.magnification ?? null,
+        zoomOverride: triple?.zoomOverride ?? null, knob: 0 }),
+      tuning: () => s.state.tuning,
+      now,
+    });
 
     function publishVergenceStatus(): void {
       s.telemetry({ vergence_status: vergenceStatus });
@@ -2342,93 +2322,14 @@ export default function mirrorLinkSession(
       publishScanGeometry(); // `pan` moves the pattern without touching state
     }
 
-    // --- magnification + crop geometry (spec disparity-scope §magnification) --
-    // MirrorLink has no zoom knob: the resolution order starts at the triple's
-    // stored override, then the calibration-measured ratio, then 1.
-
-    function measuredMatchZoom(): number | null {
-      if (!triple) return null;
-      const { L, R } = triple.magnification;
-      if (L !== null && R !== null) return (L + R) / 2;
-      return L ?? R;
-    }
-
-    function matchZoom(): number {
-      return matchMagnification(
-        measuredMatchZoom(),
-        0,
-        triple?.zoomOverride ?? null,
-      );
-    }
-
-    /** The needle scaler's zoom + BASE DIMS, paired by the zoom's units —
-     *  measured → fovea dims, nominal → center dims (spec §needle-geometry). */
-    function needleGeometry(): { zoom: number; base: Size } {
-      const override = triple?.zoomOverride ?? null;
-      const measured = measuredMatchZoom();
-      const overrideWins =
-        override != null && Number.isFinite(override) && override > 0;
-      const measuredWins =
-        !overrideWins &&
-        measured != null &&
-        Number.isFinite(measured) &&
-        measured > 0;
-      return {
-        zoom: matchMagnification(measured, 0, override),
-        base: measuredWins ? foveaDims : wide,
-      };
-    }
-
-    function effectiveScale(): number {
-      const ratio = Math.max(0, Math.min(1, s.state.tuning.scale));
-      return 1 + (matchZoom() - 1) * ratio;
-    }
-
-    function clampToWide(r: Rect): Rect {
-      const x = Math.max(0, Math.min(r.x, wide.width));
-      const y = Math.max(0, Math.min(r.y, wide.height));
-      return {
-        x,
-        y,
-        width: Math.max(1, Math.min(r.width, wide.width - x)),
-        height: Math.max(1, Math.min(r.height, wide.height - y)),
-      };
-    }
-
-    /** The match strip: the center tile expanded by `expand_x`/`expand_y`,
-     *  centered on the RAW dragged target (where we look for the fovea). */
-    function stripRect(): Rect {
-      const z = Math.max(1, matchZoom());
-      const t = s.state.tuning;
-      return clampToWide(
-        RECT.fromCenter(target, {
-          width: (wide.width / z) * t.expand_x,
-          height: (wide.height / z) * t.expand_y,
-        }),
-      );
-    }
-
     function steerStrip(): void {
-      if (wide.width) stripSlice?.steer(stripRect());
+      if (wide.width) stripSlice?.steer(matchLoop.stripRect(target));
     }
 
-    /** Retune the strip ratio + both needles — every side must land at the same
-     *  px-per-wide-px (CCOEFF matching is not scale-invariant). */
     function retuneScalers(): void {
       if (!wide.width) return;
-      stripScaleFactor = effectiveScale();
-      stripScale?.retune({ ratio: stripScaleFactor });
-      const g = needleGeometry();
-      const size = foveaTileSize({
-        width: g.base.width,
-        height: g.base.height,
-        zoom: g.zoom,
-        scale: stripScaleFactor,
-      });
-      const dsize = {
-        width: Math.max(1, Math.round(size.width)),
-        height: Math.max(1, Math.round(size.height)),
-      };
+      const { ratio, dsize } = matchLoop.scales();
+      stripScale?.retune({ ratio });
       needleScales.L?.retune({ dsize });
       needleScales.R?.retune({ dsize });
     }
@@ -2444,53 +2345,21 @@ export default function mirrorLinkSession(
         return;
       const v = r.values as unknown as TemplateMatchValues;
       vergeNode?.ingest(side === "L" ? "l" : "r");
-      // Lift out of scaled-strip space (/s → full-res strip-local px) + the
-      // frame's crop origin → absolute undistorted-wide px.
-      const sF = stripScaleFactor > 0 ? stripScaleFactor : 1;
-      const rectFull = VEC.mul(v.rect, 1 / sF);
-      const c = RECT.getCenter(rectFull);
-      const m: SideMatch = {
-        center: { x: v.origin.x + c.x, y: v.origin.y + c.y },
-        score: v.score,
-        seq: v.seq ?? 0,
-        at: now(),
-        epoch: v.deviceTimestamp ?? 0,
-      };
-      latestMatch[side] = m;
+      const { rect } = matchLoop.lift(v);
       // ABSOLUTE wide px, not strip-local: the wide view draws these directly.
-      const abs = {
-        rect: {
-          ...rectFull,
-          x: v.origin.x + rectFull.x,
-          y: v.origin.y + rectFull.y,
-        },
-        score: v.score,
-      };
+      const abs = { rect: { ...rect, x: v.origin.x + rect.x, y: v.origin.y + rect.y }, score: v.score };
       s.telemetry(side === "L" ? { match_left: abs } : { match_right: abs });
-      const other = latestMatch[side === "L" ? "R" : "L"];
-      if (!other || m.seq < other.seq) return; // pair incomplete — wait
-      if (
-        matchPartnerStale({
-          ageMs: now() - other.at,
-          seqGap: m.seq - other.seq,
-        })
-      ) {
+      const joined = matchLoop.join(side, v);
+      if (joined.kind === "stale") {
         vergenceStatus = "hold: match stale";
         publishVergenceStatus();
-        return;
       }
-      // One control step per PAIR (kd explosion; spec §match-join).
-      const pairSeq = Math.min(m.seq, other.seq);
-      if (pairSeq <= lastSteppedSeq) return;
-      lastSteppedSeq = pairSeq;
+      if (joined.kind !== "pair") return;
       runVergence({
-        l: (side === "L" ? m : other).center,
-        r: (side === "R" ? m : other).center,
+        l: joined.l,
+        r: joined.r,
         target: targetAtEpoch(targetRing, v.deviceTimestamp, target),
-        scores: {
-          l: (side === "L" ? m : other).score,
-          r: (side === "R" ? m : other).score,
-        },
+        scores: joined.scores,
         overridden: false, // no drag override in this app — steer re-seeds instead
       });
     }
@@ -2604,10 +2473,8 @@ export default function mirrorLinkSession(
       const node = {
         dispose() {
           // Stop reading BEFORE the consumer gate drops (FIFO teardown).
-          for (const side of SIDES) {
-            workers[side]?.terminate();
-            delete latestMatch[side];
-          }
+          for (const side of SIDES) workers[side]?.terminate();
+          matchLoop.reset();
           vergeNode?.dispose();
           vergeNode = null;
           unregister();
@@ -2628,34 +2495,23 @@ export default function mirrorLinkSession(
         // reconstruction reproduces exactly the pose the mirrors hold.
         seedVergenceFromPose();
 
-        stripScaleFactor = effectiveScale();
+        const { ratio, dsize: dsize0 } = matchLoop.scales();
         stripSlice = createSlicePipe(
           sliceSeam,
           cSourceId,
           nodeId.slice(serialC, "vergence-strip"),
-          { rect: stripRect(), maxWidth: wide.width, maxHeight: wide.height },
+          { rect: matchLoop.stripRect(target), maxWidth: wide.width, maxHeight: wide.height },
         );
         stripScale = createScalePipe(
           scaleSeam,
           stripSlice.pipeId,
           nodeId.scale(stripSlice.pipeId, "match"),
           {
-            params: { ratio: stripScaleFactor },
+            params: { ratio },
             maxWidth: wide.width * 2,
             maxHeight: wide.height * 2,
           },
         );
-        const g0 = needleGeometry();
-        const tile0 = foveaTileSize({
-          width: g0.base.width,
-          height: g0.base.height,
-          zoom: g0.zoom,
-          scale: stripScaleFactor,
-        });
-        const dsize0 = {
-          width: Math.max(1, Math.round(tile0.width)),
-          height: Math.max(1, Math.round(tile0.height)),
-        };
         // The needle source is the RAW fovea CONVERT pipe (spec §needle-geometry):
         // a homography-warped fovea has already divided by the magnification once,
         // and the needle scaler's dsize divides again.
@@ -2737,7 +2593,6 @@ export default function mirrorLinkSession(
       vergenceEngaged = true;
       vergenceOwner = owner;
       lastVergeStep = now();
-      lastSteppedSeq = -1;
       vergenceStatus = scanActive ? "paused: scanning" : "tracking";
       s.setState("auto_vergence", true);
       publishVergenceBlocked(null);
@@ -3008,7 +2863,7 @@ export default function mirrorLinkSession(
         height: t.leases.L.camera.getFeatureInt("Height"),
       };
       verge.setLimits([0, vergeLimit()]);
-      syncGains(s.state.tuning);
+      matchLoop.syncGains(s.state.tuning);
       // OPTIONAL, default OFF — the same on-demand shape as the ring reader.
       if (s.state.auto_vergence) startVergenceNow();
       scope.defer(() => stopVergenceNow());
@@ -3235,7 +3090,7 @@ export default function mirrorLinkSession(
           publishScanGeometry();
         },
         tuning() {
-          syncGains(s.state.tuning);
+          matchLoop.syncGains(s.state.tuning);
           retuneScalers();
           steerStrip();
         },

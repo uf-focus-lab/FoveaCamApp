@@ -50,8 +50,6 @@ import {
   type PidReadout,
 } from "./contract";
 import {
-  foveaTileSize,
-  matchMagnification,
   recordTarget,
   stepVergence,
   targetAtEpoch,
@@ -83,7 +81,7 @@ import {
   TRACKER_STALL_DEADLINE_MS,
   trackerResultStale,
 } from "./tracker-feed";
-import { matchPartnerStale } from "@lib/vergence/match-join";
+import { createMatchVergence } from "@lib/vergence/match-loop";
 import { matchStaleMsFor, pairEpochGateTrips } from "./trigger-sync";
 import {
   AutotuneRun,
@@ -93,7 +91,7 @@ import {
 } from "./autotune";
 import { EYES, steering, TRACK, type Pinhole } from "./steering";
 import { makeMat } from "@lib/mat";
-import { PID, PID2D, type PidParams } from "@lib/pid";
+import { PID, PID2D } from "@lib/pid";
 import { distanceToVerge, fixation, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
@@ -229,9 +227,6 @@ export default function disparityScopeSession(
     /** Fovea (L/R) source frame dims — the NEEDLE scale base when the measured
      *  magnification wins (see `needleGeometry` + spec §needle-geometry). */
     let fovea: Size = { width: 0, height: 0 };
-    /** Match scale `s` commanded to the strip scaler — the divisor lifting match
-     *  rects back to full-res strip-local px. */
-    let stripScaleFactor = 1;
     /** Strip crop rect currently commanded (source/undistorted px). */
     let stripRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
     /** Graph-visible PID node — holds the vergence controllers + override slot. */
@@ -291,70 +286,18 @@ export default function disparityScopeSession(
     const v_shift = new PID({ limits: [-VSHIFT_LIMIT, VSHIFT_LIMIT], ...MEAS_D });
     const controllers: VergenceControllers = { pan, verge, v_shift };
 
-    const shiftLim: [number, number] = [-SHIFT_LIMIT, SHIFT_LIMIT];
-    function panParams(t: Tuning): PidParams {
-      return { kp: t.pan[0], ki: t.pan[1], kd: t.pan[2], limits: shiftLim };
-    }
-    /** Retune the controllers from tuning (uniform {@link PidParams}) without
-     *  disturbing the running integrators — `verge`'s baseline-derived limits
-     *  are left intact (setParams only touches limits when passed). */
-    function syncGains(t: Tuning): void {
-      pan.setParams({ x: panParams(t), y: panParams(t) });
-      verge.setParams({ kp: t.depth[0], ki: t.depth[1], kd: t.depth[2] });
-      v_shift.setParams({
-        kp: t.v_shift[0],
-        ki: t.v_shift[1],
-        kd: t.v_shift[2],
-        limits: [-VSHIFT_LIMIT, VSHIFT_LIMIT],
-      });
-    }
+    const matchLoop = createMatchVergence({
+      controllers: { pan, verge, v_shift },
+      shiftLimitRad: SHIFT_LIMIT,
+      geometry: () => ({ wide, fovea, magnification: triple?.magnification ?? null,
+        zoomOverride: triple?.zoomOverride ?? null, knob: s.state.zoom }),
+      tuning: () => s.state.tuning,
+      now,
+      staleMs: () => matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
+      skewed: (a, b) => pairEpochGateTrips(triggerSync.engaged, triggerSync.minIntervalMs, a, b),
+    });
+    const syncGains = matchLoop.syncGains;
     syncGains(s.state.tuning);
-
-    /** Calibration-MEASURED fovea↔wide magnification (mean of both eyes when
-     *  measured, a single eye's value when one is, null when neither). */
-    function measuredMatchZoom(): number | null {
-      if (!triple) return null;
-      const { L, R } = triple.magnification;
-      if (L !== null && R !== null) return (L + R) / 2;
-      return L ?? R;
-    }
-
-    /** The per-triple stored optical zoom override (>0), else null — the middle
-     *  tier of the magnification order (spec §magnification). */
-    function tripleZoomOverride(): number | null {
-      return triple?.zoomOverride ?? null;
-    }
-
-    /** Resolved match magnification under the resolution order (spec §magnification).
-     *  Drives the match scale AND (via `Math.max(1, matchZoom())`) crop/search sizing. */
-    function matchZoom(): number {
-      return matchMagnification(measuredMatchZoom(), s.state.zoom, tripleZoomOverride());
-    }
-
-    /** The needle scaler's zoom + BASE DIMS, paired by the zoom's units —
-     *  measured → fovea dims, nominal → center dims (spec §needle-geometry). The
-     *  fovea branch is taken only when the measured tier WINS (by tier, not value). */
-    function needleGeometry(): { zoom: number; base: Size } {
-      const knob = s.state.zoom;
-      const override = tripleZoomOverride();
-      const measured = measuredMatchZoom();
-      const zoom = matchMagnification(measured, knob, override);
-      const knobWins = Number.isFinite(knob) && knob > 0;
-      const overrideWins =
-        !knobWins && override != null && Number.isFinite(override) && override > 0;
-      const measuredWins =
-        !knobWins &&
-        !overrideWins &&
-        measured != null &&
-        Number.isFinite(measured) &&
-        measured > 0;
-      return { zoom, base: measuredWins ? fovea : wide };
-    }
-
-    function effectiveScale(): number {
-      const ratio = Math.max(0, Math.min(1, s.state.tuning.scale));
-      return 1 + (matchZoom() - 1) * ratio;
-    }
 
     /** Auto-vergence is OFF (`timeout` at the slider-min `-1` sentinel, or a
      *  manual DOF write latched the hold — see `latchManualHold`): the
@@ -379,69 +322,19 @@ export default function disparityScopeSession(
     // The session owns ALL sizing math; the match workers stay
     // geometry-free. Steering is reactive (applied on the producers' next frame).
 
-    function clampToWide(r: Rect): Rect {
-      const x = Math.max(0, Math.min(r.x, wide.width));
-      const y = Math.max(0, Math.min(r.y, wide.height));
-      return {
-        x,
-        y,
-        width: Math.max(1, Math.min(r.width, wide.width - x)),
-        height: Math.max(1, Math.min(r.height, wide.height - y)),
-      };
-    }
-
-    /** The display center tile: `wide/zoom`, target-centered (the crop the
-     *  `sliced` view shows). */
-    function tileRect(): Rect {
-      const z = Math.max(1, matchZoom()); // resolved zoom (Auto → measured)
-      return clampToWide(
-        RECT.fromCenter(s.state.target, {
-          width: wide.width / z,
-          height: wide.height / z,
-        }),
-      );
-    }
-
-    /** The match strip: the center tile expanded by `expand_x`/`expand_y`,
-     *  target-centered. */
-    function computeStripRect(): Rect {
-      const z = Math.max(1, matchZoom()); // resolved zoom (Auto → measured)
-      const t = s.state.tuning;
-      return clampToWide(
-        RECT.fromCenter(s.state.target, {
-          width: (wide.width / z) * t.expand_x,
-          height: (wide.height / z) * t.expand_y,
-        }),
-      );
-    }
-
     /** Re-steer both slice crops to the current target/zoom/expansion. */
     function steerCrops(): void {
       if (!wide.width) return;
-      tileSlice?.steer(tileRect());
-      stripRect = computeStripRect();
+      tileSlice?.steer(matchLoop.tileRect(s.state.target));
+      stripRect = matchLoop.stripRect(s.state.target);
       stripSlice?.steer(stripRect);
     }
 
-    /** Retune the three scale nodes: strip ratio = the match scale `s` (both
-     *  sides land at `s` px per wide px — CCOEFF matching is not scale-
-     *  invariant), needles to the fovea's wide-frame footprint at `s`. */
+    /** Retune the strip and both needles to one px-per-wide-px scale. */
     function retuneScalers(): void {
       if (!wide.width) return;
-      const sF = effectiveScale();
-      stripScaleFactor = sF;
-      stripScale?.retune({ ratio: sF });
-      const g = needleGeometry();
-      const size = foveaTileSize({
-        width: g.base.width,
-        height: g.base.height,
-        zoom: g.zoom,
-        scale: sF,
-      });
-      const dsize = {
-        width: Math.max(1, Math.round(size.width)),
-        height: Math.max(1, Math.round(size.height)),
-      };
+      const { ratio, dsize } = matchLoop.scales();
+      stripScale?.retune({ ratio });
       needleScales.L?.retune({ dsize });
       needleScales.R?.retune({ dsize });
     }
@@ -865,14 +758,14 @@ export default function disparityScopeSession(
               set: (v) => {
                 pan.x.value = v;
               },
-              range: [shiftLim[0], shiftLim[1]],
+              range: [-SHIFT_LIMIT, SHIFT_LIMIT],
             },
             panY: {
               get: () => pan.y.value,
               set: (v) => {
                 pan.y.value = v;
               },
-              range: [shiftLim[0], shiftLim[1]],
+              range: [-SHIFT_LIMIT, SHIFT_LIMIT],
             },
             verge: {
               get: () => verge.value,
@@ -942,27 +835,6 @@ export default function disparityScopeSession(
     // --- per-side match results → the pid JOIN (spec §match-join) ----------
 
     type SideKey = "L" | "R";
-    type SideMatch = {
-      center: Point2d;
-      score: number;
-      seq: number;
-      at: number;
-      /** Trusted-time capture epoch (host-ns, the frame's `deviceTimestamp`;
-       *  0 = unstamped) — the trigger-sync pair window keys on it. */
-      epoch: number;
-    };
-    /** Latest result per side; the step runs when the arriving side completes a
-     *  pair (seq ≥ the other's) — order-agnostic, ~once per strip frame. */
-    const latestMatch: { L: SideMatch | null; R: SideMatch | null } = {
-      L: null,
-      R: null,
-    };
-    /** Highest PAIR seq (the older side's) already steered on — gates the
-     *  control step to ONCE per pair. Without it the law ran twice per strip
-     *  frame (each side's arrival re-paired with the other's held result), and
-     *  the second run's near-zero dt turned any kd ≠ 0 into an unbounded
-     *  `Δe/dt` kick (the auto-vergence kd explosion). */
-    let lastSteppedSeq = -1;
 
     function onMatch(side: SideKey, r: VisionResult): void {
       const v = r.values as unknown as TemplateMatchValues;
@@ -974,82 +846,26 @@ export default function disparityScopeSession(
             side === "L" ? "match_left" : "match_right",
             makeMat(new Uint8Array(f.buffer), [f.height, f.width], f.channels),
           );
-      // Lift out of scaled-strip space (/s → full-res strip-local px) + the
-      // frame's crop origin → absolute undistorted-wide px (spec §match-join).
-      const sF = stripScaleFactor > 0 ? stripScaleFactor : 1;
-      const rectFull = VEC.mul(v.rect, 1 / sF);
-      const c = RECT.getCenter(rectFull);
-      const m: SideMatch = {
-        center: { x: v.origin.x + c.x, y: v.origin.y + c.y },
-        score: v.score,
-        seq: v.seq ?? 0,
-        at: now(),
-        epoch: v.deviceTimestamp ?? 0,
-      };
-      latestMatch[side] = m;
+      const { rect: rectFull } = matchLoop.lift(v);
       s.telemetry(
         side === "L"
           ? { match_left: { rect: rectFull, score: v.score } }
           : { match_right: { rect: rectFull, score: v.score } },
       );
-      const other = latestMatch[side === "L" ? "R" : "L"];
-      if (!other || m.seq < other.seq) return; // pair incomplete — wait
-      // Trigger-sync pair window (spec §trigger-sync): while ENGAGED, capture
-      // epochs from different trigger slots must not pair — latest-wins
-      // recovers on the next arrival (a one-sided drop self-heals). Free-run
-      // (not engaged) never consults epochs.
-      if (
-        pairEpochGateTrips(
-          triggerSync.engaged,
-          triggerSync.minIntervalMs,
-          m.epoch,
-          other.epoch,
-        )
-      ) {
-        status = "pair skew";
-        return;
-      }
-      // A stale partner (spec §match-join) is treated as LOST: hold the pose.
-      // The AGE bound scales to the trigger cadence while engaged.
-      if (
-        matchPartnerStale(
-          { ageMs: now() - other.at, seqGap: m.seq - other.seq },
-          matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
-        )
-      ) {
-        status = "match stale";
-        return;
-      }
+      const joined = matchLoop.join(side, v);
+      if (joined.kind === "skew") status = "pair skew";
+      if (joined.kind === "stale") status = "match stale";
+      if (joined.kind !== "pair") return;
       // Center-tile marker for the guide overlay (strip-local full-res px,
       // anchored to THIS strip frame's origin so it stays aligned mid-steer).
-      const z = Math.max(1, matchZoom()); // resolved zoom (Auto → measured)
-      s.telemetry({
-        match_center: {
-          rect: RECT.fromCenter(VEC.sub(s.state.target, v.origin), {
-            width: wide.width / z,
-            height: wide.height / z,
-          }),
-        },
-      });
-      // One control step per PAIR (keyed by the older side's seq): in steady
-      // state that lands on the completing arrival (both sides fresh) and skips
-      // the half-updated re-pair the NEXT side's arrival would form. A lagging
-      // partner still steers at the laggard's rate within the staleness bounds.
-      const pairSeq = Math.min(m.seq, other.seq);
-      if (pairSeq <= lastSteppedSeq) return;
-      lastSteppedSeq = pairSeq;
+      s.telemetry({ match_center: { rect: matchLoop.tileRect(VEC.sub(s.state.target, v.origin)) } });
       runControl({
-        l: (side === "L" ? m : other).center,
-        r: (side === "R" ? m : other).center,
-        // (spec §control-law): the error pairs the matched centers with the
-        // target AS OF the strip frame's capture epoch (its trusted
-        // deviceTimestamp), not the target as of now — a moving target no
-        // longer injects phantom error ∝ velocity × pipeline delay.
+        l: joined.l,
+        r: joined.r,
+        // The error pairs the matched centers with the target as of the strip
+        // frame's capture epoch (spec §control-law).
         target: targetAtEpoch(targetRing, v.deviceTimestamp, s.state.target),
-        scores: {
-          l: (side === "L" ? m : other).score,
-          r: (side === "R" ? m : other).score,
-        },
+        scores: joined.scores,
         overridden: dragging, // session-local (spec §drag)
       });
     }
@@ -1264,7 +1080,7 @@ export default function disparityScopeSession(
       // died on; idle's `disposers.dispose()` clears them.
       windowStart = now();
       lastStep = now();
-      lastSteppedSeq = -1;
+      matchLoop.reset();
       triggerSync.setActive(true);
 
       // Seed the capture-epoch ring so frames captured before the first target
@@ -1364,7 +1180,7 @@ export default function disparityScopeSession(
 
       // SLICE nodes: match strip + display center tile, live-steered by
       // `steerCrops`. Max footprint = the full frame (zoom → 1).
-      stripRect = computeStripRect();
+      stripRect = matchLoop.stripRect(s.state.target);
       stripSlice = createSlicePipe(
         sliceSeam,
         cSourceId,
@@ -1375,34 +1191,23 @@ export default function disparityScopeSession(
         sliceSeam,
         cSourceId,
         nodeId.slice(serialC, "scope-tile"),
-        { rect: tileRect(), maxWidth: wide.width, maxHeight: wide.height },
+        { rect: matchLoop.tileRect(s.state.target), maxWidth: wide.width, maxHeight: wide.height },
       );
 
       // SCALE nodes: strip at ratio `s` (meeting the demagnified
       // fovea tiles at the same pixel scale), one needle per fovea at the tile
       // dsize. Strip max = 2× frame; extremes clamp natively.
-      stripScaleFactor = effectiveScale();
+      const { ratio, dsize: dsize0 } = matchLoop.scales();
       stripScale = createScalePipe(
         scaleSeam,
         stripSlice.pipeId,
         nodeId.scale(stripSlice.pipeId, "match"),
         {
-          params: { ratio: stripScaleFactor },
+          params: { ratio },
           maxWidth: wide.width * 2,
           maxHeight: wide.height * 2,
         },
       );
-      const g0 = needleGeometry();
-      const tile0 = foveaTileSize({
-        width: g0.base.width,
-        height: g0.base.height,
-        zoom: g0.zoom,
-        scale: stripScaleFactor,
-      });
-      const dsize0 = {
-        width: Math.max(1, Math.round(tile0.width)),
-        height: Math.max(1, Math.round(tile0.height)),
-      };
       // The NEEDLE scaler source is the RAW fovea CONVERT pipe, NOT the L/R
       // homography-undistort pipe — else the warp's ÷magnification and the
       // needle scaler's double up (the too-small-needle defect; spec §needle-geometry).
@@ -1813,8 +1618,8 @@ export default function disparityScopeSession(
         // completes setup on the convert fallback (control holds "no
         // calibration"). Auto-tune gates on THIS instead.
         calibrated: !!t.undistort,
-        match_magnification: measuredMatchZoom(),
-        zoom_override: tripleZoomOverride(),
+        match_magnification: matchLoop.measuredZoom(),
+        zoom_override: t.zoomOverride ?? null,
       });
       monitor.done("controller");
       monitor.complete(); // spin-up finished — clear the overlay
@@ -1862,8 +1667,7 @@ export default function disparityScopeSession(
       workers.L?.terminate();
       workers.R?.terminate();
       workers.L = workers.R = null;
-      latestMatch.L = latestMatch.R = null;
-      lastSteppedSeq = -1; // fresh workers restart their seq counters
+      matchLoop.reset(); // fresh workers restart their seq counters
       targetRing.length = 0; // re-seeded on the next activate
       trackerActive = false;
       dragging = false;
@@ -1879,7 +1683,6 @@ export default function disparityScopeSession(
       status = "initializing";
       wide = { width: 0, height: 0 };
       fovea = { width: 0, height: 0 };
-      stripScaleFactor = 1;
       // The transition latches must reset with the telemetry, or an identical
       // value after re-activation would be suppressed forever.
 
