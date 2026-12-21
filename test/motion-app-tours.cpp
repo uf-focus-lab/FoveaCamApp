@@ -365,7 +365,10 @@ struct Stream {
             return result;
         }
       }
-      if (std::min(lanes[0].tail().t_us, lanes[1].tail().t_us) < n + LOW_US && !extend(n + DEPTH_US))
+      // A stopped tour's lanes draw only until they rest.
+      const bool resting = stopped && !lanes[0].tail().join.moving() && !lanes[1].tail().join.moving();
+      if (!resting && std::min(lanes[0].tail().t_us, lanes[1].tail().t_us) < n + LOW_US &&
+          !extend(n + DEPTH_US))
         return result;
     }
     // A tracked visit's gaps over its track's absence are its own.
