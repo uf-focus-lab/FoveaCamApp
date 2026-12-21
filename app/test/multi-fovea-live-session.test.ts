@@ -4,6 +4,7 @@ import type { ExposureRecord, Visit } from "core/Motion";
 import type { MultiTrackResult } from "core/Tracker";
 import { RollingSession, type LiveRig } from "@modules/multi-fovea/planner/live";
 import { MAX_TRACK_AGE_US, rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { tourJumps } from "@modules/multi-fovea/planner/jumps";
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import type { TrackFeedParams } from "@modules/multi-fovea/planner/tracking";
 import type { RollingTelemetry } from "@modules/multi-fovea/contract";
@@ -30,6 +31,7 @@ function fakeLease() {
   const lease = {
     attempts: 0,
     lists: [] as Visit[][],
+    options: [] as unknown[],
     tracks: [] as [number, unknown][],
     attached: new Map<number, unknown>(),
     events: [] as string[],
@@ -39,12 +41,13 @@ function fakeLease() {
     refuse: null as string | null,
     /** Refuses the first visit the predicate names, with its index. */
     refuseVisit: null as ((visit: Visit) => boolean) | null,
-    visits(list: Visit[]) {
+    visits(list: Visit[], options?: unknown) {
       lease.attempts++;
       if (lease.refuse) throw Object.assign(new Error("refused"), { code: lease.refuse });
       const index = lease.refuseVisit ? list.findIndex(lease.refuseVisit) : -1;
       if (index >= 0) throw Object.assign(new Error(`visits refused: Shape at visit ${index}`), { code: "Shape", index });
       lease.lists.push(list);
+      lease.options.push(options);
     },
     setReadout(readout: unknown) { lease.readout.push(readout); },
     setTrack(id: number, sample: unknown) { lease.tracks.push([id, sample]); },
@@ -100,6 +103,22 @@ function record(visitId: number, cameras: ("L" | "R")[], status = "Ok"): Exposur
 }
 
 describe("multi-fovea tour on the motion lease", () => {
+  it("sends the tour's jump and quality, re-sends when they change, and publishes each hop", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    let jumps = tourJumps(0, 1);
+    deps.tourJumps = () => jumps;
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    expect(lease.options[0]).toEqual({ repeat: true, jumpUs: 0, quality: 1 });
+    jumps = tourJumps(1.5, 0.05);
+    const ring = lease.lists[0][1];
+    lease.emit({ ...record(ring.id!, ["L"]), jumpUs: 1500, strayRad: 2e-5 } as ExposureRecord);
+    expect(lease.options.at(-1)).toEqual({ repeat: true, jumpUs: 1500, quality: 0.1 });
+    expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5 });
+    await session.stop();
+  });
+
   it("sets each fovea camera's readout once per tour and leaves settle to the planner", async () => {
     const lease = fakeLease();
     const session = new RollingSession(rig(lease).deps);

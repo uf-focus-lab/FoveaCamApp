@@ -13,6 +13,7 @@ import { STATUS_ICON } from "@src/ui/status";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
+import TourJumpControls from "./TourJumpControls.vue";
 import { useAutoDetection } from "./auto-detection";
 import { AutoSelector } from "./auto-selector";
 import TargetVergence from "./TargetVergence.vue";
@@ -362,6 +363,8 @@ async function reseed() {
           <label class="auto-order" title="Optimize each pass for phase, camera readiness and angular travel. Off follows the list.">
             Auto reorder <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" />
           </label>
+          <TourJumpControls v-model:jump-ms="session.state.tour_jump_ms" v-model:quality="session.state.tour_quality"
+            :hops="status.hops" :running="running" />
           <UiButton icon="plus" aria-label="Add target" title="Add target" :disabled="!canAdd" @click="add()">Add</UiButton>
           <UiButton icon="reset" aria-label="Reset targets" title="Restore the three default targets" @click="reset">Reset</UiButton>
         </div>

@@ -27,7 +27,8 @@ import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { matToArray } from "@lib/mat";
 import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "@orchestrator/camera";
-import { subscribe } from "@orchestrator/store-hub";
+import { read, subscribe, update } from "@orchestrator/store-hub";
+import { persistTourJumps, tourJumps } from "./planner/jumps";
 import { multiFovea, type RawFoveaPreview } from "./contract";
 import { createMultiFoveaRecording, type RecordingCamera } from "./recording";
 import { RollingSession } from "./planner/live";
@@ -61,6 +62,7 @@ export default function multiFoveaSession(
   seams: MultiFoveaSessionSeams,
 ): ServerSession<typeof multiFovea> {
   return defineResourceSession("multi-fovea", multiFovea, (s) => {
+    void persistTourJumps(s, { read, update });
     let triple: CalibratedTriple | null = null;
     let rolling: RollingSession | null = null;
     let wideControls: WideCameraControls | null = null;
@@ -355,6 +357,7 @@ export default function multiFoveaSession(
           },
           V2A: t.conv.V2A,
           autoReorder: () => s.state.auto_reorder !== false,
+          tourJumps: () => tourJumps(s.state.tour_jump_ms, s.state.tour_quality),
           baselineMm,
           busy,
           async acquirePreviews() {

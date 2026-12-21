@@ -7,7 +7,7 @@
 // spec: docs/spec/application/multi-fovea.md#tour
 
 import type { Point2d } from "core/Geometry";
-import type { ExposureRecord, MotionProbe, Visit } from "core/Motion";
+import type { ExposureRecord, MotionProbe, Visit, VisitsOptions } from "core/Motion";
 import type { MultiTrackResult } from "core/Tracker";
 import { Protocol } from "core/Controller";
 import { guarded, report, type ReportLevel } from "@orchestrator/diagnostics";
@@ -59,6 +59,8 @@ export interface LiveRig {
   wideClockReady?(): boolean;
   stereoProjection?: StereoProjection;
   autoReorder?(): boolean;
+  /** The tour's jump and quality, as sent with its visits. */
+  tourJumps?(): Pick<VisitsOptions, "jumpUs" | "quality">;
   probe?(): MotionProbe | null;
   busy(): string | null;
   acquirePreviews(): Promise<void>;
@@ -194,6 +196,7 @@ export class RollingSession {
   private planned = new Map<string, { stripAxisDeg?: number; distanceMm: number | null; inTour: boolean }>();
   private lastReplanMs = 0;
   private replanTimer?: ReturnType<typeof setTimeout>;
+  private sentJumps?: Pick<VisitsOptions, "jumpUs" | "quality">;
   /** The newest full record per target and eye, for mirror paths. */
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
@@ -572,16 +575,19 @@ export class RollingSession {
     const changed = new Set(enabled.filter(t => !running.has(t.id + "@" + t.revision)).map(t => t.id));
     for (const [id, binding] of bindings) this.bindings.set(id, binding);
     const refusedBefore = this.refusals.size;
+    const jumps = this.deps.tourJumps?.() ?? {};
+    const jumpsChanged = entries.length > 0 && JSON.stringify(jumps) !== JSON.stringify(this.sentJumps);
     for (;;) {
       const fresh = entries.some(e => !e.previous);
-      if (!fresh && entries.length === (this.accepted?.visits.length ?? 0)) {
+      if (!fresh && !jumpsChanged && entries.length === (this.accepted?.visits.length ?? 0)) {
         this.planned = planned;
         if (this.refusals.size !== refusedBefore) this.publishRefusals();
         return;
       }
       try {
-        if (entries.length) plan.lease.visits(entries.map(e => e.visit), { repeat: true });
+        if (entries.length) plan.lease.visits(entries.map(e => e.visit), { repeat: true, ...jumps });
         else plan.lease.halt();
+        this.sentJumps = jumps;
         break;
       } catch (error) {
         const name = refusalName(error);
@@ -667,6 +673,7 @@ export class RollingSession {
   private exposed(record: ExposureRecord) {
     const plan = this.plan;
     if (!plan || record.visitId === null) return;
+    if (this.sentJumps && JSON.stringify(this.deps.tourJumps?.() ?? {}) !== JSON.stringify(this.sentJumps)) this.sendTour();
     const binding = this.bindings.get(record.visitId);
     if (!binding) return;
     const pending = this.pending;
@@ -697,6 +704,10 @@ export class RollingSession {
       visits: this.state.visits + 1, skipped: this.state.skipped + (skipped ? 1 : 0), faults, fault,
       targetId: binding.id,
     };
+    if (typeof record.jumpUs === "number") {
+      const strayRad = record.strayRad ?? this.state.hops?.[binding.id]?.strayRad ?? 0;
+      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad } };
+    }
     if (target && target.revision !== binding.revision) {
       // A refused edit flies the target's last applied visit: its rate and
       // frames still count.
