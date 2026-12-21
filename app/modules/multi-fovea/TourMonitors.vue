@@ -8,6 +8,7 @@ import FrameView from "@src/components/FrameView.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import VisitSlider from "./VisitSlider.vue";
+import { tourFaultTitle } from "./fault-title";
 import { ROLLING_LIMITS } from "./planner/defaults";
 import { scanWindowUs, scheduledProfile } from "./planner/scan";
 import type { TargetDefinition } from "./planner/targets";
@@ -193,7 +194,8 @@ function toggleLink() {
     <span v-if="health" :class="{ warn: health.underruns }"
       :title="['Lanes ' + health.lanes.join(' / '), 'Planning lead ' + (health.leadUs / 1000).toFixed(1) + ' ms',
         'Planning max ' + (health.planningMaxUs / 1000).toFixed(1) + ' ms', 'Underruns ' + health.underruns,
-        'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts].join('\n')">
+        'Late retries ' + health.lateRetries, 'Replans ' + health.replans, 'Restarts ' + health.restarts,
+        ...Object.entries(health.faults ?? {}).map(([name, n]) => tourFaultTitle(name) + ' · ' + n)].join('\n')">
       <ProfileMark :grant="grant" /> <b class="w3">{{ health.underruns }}</b> ↯</span>
   </section>
 </template>

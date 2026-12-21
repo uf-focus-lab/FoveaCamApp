@@ -99,6 +99,8 @@ export type MotionHealth = {
   restarts: number;
   planningMaxUs: number;
   leadUs: number;
+  /** Faults the planner or controller reported this tour, by name. */
+  faults: Record<string, number>;
 };
 
 export type RollingTelemetry = {

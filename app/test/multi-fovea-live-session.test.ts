@@ -514,6 +514,37 @@ describe("multi-fovea tour on the motion lease", () => {
     }
   });
 
+  it("counts a plan fault the tour flew on through and clears its mark at the next Ok exposure", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    deps.probe = () => ({ profile: "baseline", lanes: [], underruns: 0, lateRetries: 0, replans: 0, restarts: 0,
+      planning: { maxUs: 0, prepareMaxUs: 0, trialMaxUs: 0, leadUs: 0 } }) as never;
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    const id = lease.lists[0][0].id!;
+    lease.emit(record(id, ["L", "R"]));
+    const sent = lease.lists.length;
+
+    lease.fault({ source: "planner", kind: "plan", detail: "Accel", index: null } as LeaseFault);
+    expect(last().fault).toBe("Accel");
+    expect(last().motion?.faults).toEqual({ Accel: 1 });
+    expect(lease.lists.length).toBe(sent);
+
+    lease.emit(record(id, ["L", "R"], "Timeout"));
+    expect(last().fault).toBe("Accel");
+    lease.emit(record(id, ["L", "R"]));
+    expect(last().fault).toBeNull();
+    expect(last().motion?.faults).toEqual({ Accel: 1 });
+
+    lease.fault({ source: "planner", kind: "plan", detail: "Accel", index: null } as LeaseFault);
+    expect(last().motion?.faults).toEqual({ Accel: 2 });
+    await session.stop();
+    await session.start(rigTargets());
+    expect(last().fault).toBeNull();
+    expect(last().motion?.faults).toEqual({});
+    await session.stop();
+  });
+
   it("counts underruns and restarts from the tour's start", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {

@@ -205,6 +205,11 @@ export class RollingSession {
   private planningPeakUs = 0;
   /** Stream counters at the tour's first probe: the health shows this tour's. */
   private counterBase?: Pick<MotionProbe, "underruns" | "lateRetries" | "replans" | "restarts">;
+  /** Faults reported this tour, by name. */
+  private faultEvents: Record<string, number> = {};
+  /** A tour-level fault the running tour flies on through: it shows until
+   *  the next Ok exposure. */
+  private passingFault?: string;
   /** The planner gave up on the tour; only Stop, then Start flies it again. */
   private stopped = false;
 
@@ -670,6 +675,10 @@ export class RollingSession {
       faults = this.refusalFaults();
       fault = null;
     }
+    if (record.status === "Ok" && this.passingFault !== undefined) {
+      if (fault === this.passingFault) fault = null;
+      this.passingFault = undefined;
+    }
     const target = plan.roster.get(binding.id);
     const eyes = record.cameras.filter((c): c is Eye => c === "L" || c === "R");
     const ok = record.status === "Ok";
@@ -765,7 +774,9 @@ export class RollingSession {
       this.publish({ fault: TOUR_STOPPED });
       return;
     }
-    this.publish({ fault: name });
+    this.faultEvents[name] = (this.faultEvents[name] ?? 0) + 1;
+    this.passingFault = name;
+    this.publish({ fault: name, ...(this.state.motion && { motion: { ...this.state.motion, faults: { ...this.faultEvents } } }) });
   }
 
   private health(probe: MotionProbe | null | undefined): MotionHealth | undefined {
@@ -777,7 +788,7 @@ export class RollingSession {
     return {
       profile: probe.profile, lanes: probe.lanes.map(l => l.state), underruns: underruns - base.underruns,
       lateRetries: lateRetries - base.lateRetries, replans: replans - base.replans, restarts: restarts - base.restarts,
-      planningMaxUs: this.planningPeakUs, leadUs: probe.planning.leadUs,
+      planningMaxUs: this.planningPeakUs, leadUs: probe.planning.leadUs, faults: { ...this.faultEvents },
     };
   }
 
@@ -877,6 +888,8 @@ export class RollingSession {
       this.stopped = false;
       this.planningPeakUs = 0;
       this.counterBase = undefined;
+      this.faultEvents = {};
+      this.passingFault = undefined;
       const error = errors.join(", ") || null;
       this.publish({ phase: fault ? "fault" : "idle", available: !fault, targetId: null, tracks: [], vergence: [],
         motion: undefined, error });

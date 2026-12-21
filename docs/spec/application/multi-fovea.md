@@ -68,7 +68,8 @@ clear.
 The tour monitors strip shows, per target, the visit rate, the longest gap
 between visits, the failed exposures and the deadline skips. A health cell shows the planner
 profile and underruns; its tooltip lists lanes, lead, planning time, late
-retries, replans and restarts from the motion node's `probe()`.
+retries, replans and restarts from the motion node's `probe()`, then each
+fault the tour flew on through with its count.
 
 ### Editing the roster
 
@@ -117,8 +118,10 @@ reseeding it, a recalibration or a change of motion profile does.
 A tour the planner stops because it cannot plan within its lead turns the
 tour button into a red error icon, **Tour stopped** in its tooltip; nothing
 flies it again (not an edit, steering, reseed, recalibration or profile
-change) until Stop, then Start. Global faults that leave the tour running
-show an amber warning icon on the same button. Use the recorded target ID and revision for attribution.
+change) until Stop, then Start. A global fault the tour flies on through
+(a plan fault with no list waiting, a controller fault) shows an amber
+warning icon on the same button until the next Ok exposure, and adds one to
+its count in the health tooltip. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}
