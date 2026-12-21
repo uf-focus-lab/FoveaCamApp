@@ -189,8 +189,8 @@ public:
   // next row's start. Other transfers are left where they are.
   uint64_t landed(uint64_t at_us);
   // For each window opening after `after_us`, whether the lane has landed
-  // when it opens.
-  std::vector<bool> landedWindows(uint64_t after_us);
+  // when it opens, on anything but track `track`.
+  std::vector<bool> landedWindows(uint64_t after_us, uint32_t track);
   // The reference the lane follows at `at_us`.
   const Reference &following(uint64_t at_us);
   // Give the raster of `ref` minimum-time turns under this lane's limits

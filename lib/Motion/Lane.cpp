@@ -1362,10 +1362,10 @@ void Lane::hold(uint64_t at) {
 void Lane::retrack(const Track &measured, uint64_t at) {
   at = std::max(at, earliest());
   primeUntil(double(at));
-  // A sample is held back where it would move a drawn window's landing past
-  // its open.
+  // A sample is held back where it would move the landing of a drawn window
+  // aimed elsewhere past its open.
   const std::vector<Piece> kept = pieces_;
-  const std::vector<bool> landed = landedWindows(at);
+  const std::vector<bool> landed = landedWindows(at, measured.id);
   const size_t i = active(double(at));
   bool moved = false;
   for (size_t j = i + 1; j < pieces_.size(); j++) {
@@ -1432,7 +1432,7 @@ void Lane::retrack(const Track &measured, uint64_t at) {
         unprimeFrom(p.begin_us);
       }
     }
-  const std::vector<bool> after = landedWindows(at);
+  const std::vector<bool> after = landedWindows(at, measured.id);
   for (size_t k = 0; k < landed.size(); k++)
     if (landed[k] && !after[k]) {
       pieces_ = kept;
@@ -1441,11 +1441,14 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     }
 }
 
-std::vector<bool> Lane::landedWindows(uint64_t after) {
+std::vector<bool> Lane::landedWindows(uint64_t after, uint32_t track) {
   std::vector<bool> landed;
   for (const Window &w : windows_)
-    if (w.open_us > after)
-      landed.push_back(landing(double(w.open_us)) <= w.open_us);
+    if (w.open_us > after) {
+      const Target &t = following(w.open_us).target;
+      const bool aimed = t.kind == Target::Kind::Track && t.track.id == track;
+      landed.push_back(!aimed && landing(double(w.open_us)) <= w.open_us);
+    }
   return landed;
 }
 
