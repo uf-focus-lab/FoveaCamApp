@@ -196,7 +196,9 @@ default 1) are persisted under `multi-fovea/tour` (`persistState`) and sent with
 as `visits`' `jumpUs` and `quality` (controller spec, visits); a change
 re-sends the tour on its next exposure. Beside them the roster shows the
 mean jump flown and the largest predicted distortion across targets, from
-telemetry `hops` (per target: the latest `jumpUs` and `strayRad`).
+telemetry `hops` (per target: the latest `jumpUs` and `strayRad`), as
+`12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion under 0.1 mdeg reads
+`<0.1`, and the slot reads `—` while the tour is stopped.
 
 An object opens when settled, and a host stall brakes and holds.
 
