@@ -10,7 +10,7 @@ import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpe
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
-type Result = { found: boolean; center: { x: number; y: number } | null; bbox: unknown; overridden: boolean };
+type Result = { found: boolean; center: { x: number; y: number } | null; bbox: unknown; overridden: boolean; deviceTimestamp?: bigint };
 
 const retire = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => {
@@ -122,9 +122,33 @@ async function setup() {
   return {
     telemetry,
     call: (cmd: string, arg?: unknown) => client.request(topic.command("split-tracking", cmd), arg),
-    track: (eye: "L" | "R", r: Result) => h.trackers[nodeId.undistortKcf(eye)]!.push(r),
+    track: (eye: "L" | "R", r: Result) => h.trackers[nodeId.undistortKcf(eye)]!.push({ deviceTimestamp: 1_000_000n, ...r }),
   };
 }
+
+function atRest() {
+  const eye = { d: { x: 0, y: 0 }, volts: { x: 0, y: 0 }, angles: { x: 0, y: 0 }, rate: { x: 0, y: 0 }, held: true,
+    mirror: { d: { x: 0, y: 0 }, volts: { x: 0, y: 0 }, angles: { x: 0, y: 0 }, rate: { x: 0, y: 0 } } };
+  return { controllerUs: 0, left: eye, right: eye } as never;
+}
+
+it("takes no step on a result whose exposure has no mirror pose, and counts it", async () => {
+  const { call, track, telemetry } = await setup();
+  await call("armCenter", { eye: "L" });
+  motion.follow.mockClear();
+  motion.setPose(null);
+  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await flush();
+  await flush();
+  expect(motion.follow.mock.calls.filter(([eye]) => eye === "L")).toEqual([]);
+  motion.setPose(atRest());
+  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await flush();
+  await flush();
+  expect(motion.follow.mock.calls.filter(([eye]) => eye === "L")).toHaveLength(1);
+  await vi.waitFor(() => expect(telemetry.servo).toMatchObject({ L: { used: 1, skipped: 1,
+    errorPx: { x: 100, y: 0 }, correctionRad: { x: expect.any(Number), y: 0 } } }), { timeout: 2000 });
+});
 
 it("steps the tracked eye's angle and follows it, holding the other eye", async () => {
   const { call, track } = await setup();
@@ -132,6 +156,7 @@ it("steps the tracked eye's angle and follows it, holding the other eye", async 
   expect(motion.setCalibration).toHaveBeenLastCalledWith({ id: "steered" });
 
   await call("armCenter", { eye: "L" });
+  motion.setPose(atRest());
   track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
   await flush();
   await flush();
@@ -152,6 +177,8 @@ it("a manual steer follows volts and reseeds the eye's angle from them", async (
   expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 20, y: -10 } });
 
   await call("armCenter", { eye: "L" });
+  const steered = { d: { x: 0, y: 0 }, volts: { x: 20, y: -10 }, angles: null, rate: { x: 0, y: 0 }, held: true, mirror: null };
+  motion.setPose({ controllerUs: 0, left: steered, right: null } as never);
   track("L", { found: true, center: { x: 1000, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
   await flush();
   await flush();

@@ -28,6 +28,18 @@ import {
 import { DEFAULT_GAINS, type Eye, type PidGains, type TileSize } from "./tracking";
 import type { EyeRefusals } from "@lib/mirror-refusal";
 
+export type ServoTelemetry = {
+  used: number;
+  skipped: number;
+  frameAgeMs: number | null;
+  errorPx: Point2d | null;
+  correctionRad: Pos | null;
+};
+
+export function emptyServoStats(): ServoTelemetry {
+  return { used: 0, skipped: 0, frameAgeMs: null, errorPx: null, correctionRad: null };
+}
+
 // Re-export the shared shapes so the renderer imports one boundary.
 export type { Eye, PidGains, TileSize } from "./tracking";
 
@@ -68,6 +80,10 @@ export const splitTracking = defineContract({
     tracking: { L: false, R: false } as Record<Eye, boolean>,
     /** Modelled mirror volts per eye. */
     volt: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<Eye, Pos>,
+    /** Per-eye servo counters: results stepped on, results skipped for no
+     *  mirror pose at their exposure, and the last result's frame age, error
+     *  and correction. */
+    servo: { L: emptyServoStats(), R: emptyServoStats() } as Record<Eye, ServoTelemetry>,
     /** Non-null when actuation is blocked (e.g. "no controller connected") —
      *  the tray-warning idiom; the servos hold while set. */
     blocked: null as string | null,

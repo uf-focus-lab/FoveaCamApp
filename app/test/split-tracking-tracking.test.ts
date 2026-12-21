@@ -353,49 +353,56 @@ describe("reduceResult (single-side routing)", () => {
 // ---- closed loop on a delayed mirror ------------------------------------------
 
 /**
- * The rig's loop (s32): a tracker result every 48 ms, the aim it causes moves
- * the mirror 23.5 ms after the result, and a frame's result arrives 48 ms after
- * its exposure, so each result measures a mirror up to two aims old. A static
- * target sits 20 mrad off; steps are limited to the 5 mrad clamp.
+ * The plant fitted from the rig's Split telemetry (s33, static strip): the
+ * error moves 26 px/V in x and 18 px/V in y against about 0.92 and 1.04 V per
+ * mrad, so about 23 900 and 18 700 px per rad; a result every 42 ms (24 Hz);
+ * an aim lands 20 ms after its result (the planner on fw-sim), and a frame's
+ * result arrives 100 ms after its exposure, which with the 5 mrad clamp gives
+ * the measured relay of a ~410 ms period. The servo assumes 23 900 px/rad.
  */
-function flyDelayed(aim: (current: Pos, atExposure: Pos, errRad: Pos) => Pos, results = 40) {
-  const targetRad = 0.02;
-  const resultMs = 48, moveMs = 23.5, latencyMs = 48;
+const PLANT = { resultMs: 42, landMs: 20, latencyMs: 100, assumedPxPerRad: 23_900 };
+
+function flyDelayed(aim: (current: Pos, atExposure: Pos, errRad: Pos) => Pos,
+                    pxPerRad = PLANT.assumedPxPerRad, results = 60) {
+  const targetRad = 0.01;
   const moves: { atMs: number; to: number }[] = [{ atMs: -Infinity, to: 0 }];
   const mirrorAt = (ms: number) => moves.filter(m => m.atMs <= ms).at(-1)!.to;
   let current = 0;
   const steps: number[] = [];
   for (let k = 1; k <= results; k++) {
-    const atMs = k * resultMs;
-    const exposedMs = atMs - latencyMs;
-    const seen = mirrorAt(exposedMs);
-    const next = aim({ x: current, y: 0 }, { x: seen, y: 0 }, { x: targetRad - seen, y: 0 }).x;
+    const atMs = k * PLANT.resultMs;
+    const seen = mirrorAt(atMs - PLANT.latencyMs);
+    const errPx = (targetRad - seen) * pxPerRad;
+    const next = aim({ x: current, y: 0 }, { x: seen, y: 0 }, { x: errPx / PLANT.assumedPxPerRad, y: 0 }).x;
     steps.push(next - current);
     current = next;
-    moves.push({ atMs: atMs + moveMs, to: current });
+    moves.push({ atMs: atMs + PLANT.landMs, to: current });
   }
   return { steps, finalErr: targetRad - current };
 }
 
-describe("servo on a delayed mirror", () => {
-  it("the per-result increment on the error hunts in a clamp-limited relay cycle", () => {
+describe("servo on the rig's fitted plant", () => {
+  it("the per-result increment on the error hunts in the measured clamp-limited relay", () => {
     const servo = new EyeServo({ kp: 1, ki: 0, kd: 0 }, DEFAULT_MAX_STEP_RAD);
     const { steps } = flyDelayed((current, _seen, err) => {
-      const step = servo.stepAngle(err, 0.048);
+      const step = servo.stepAngle(err, PLANT.resultMs / 1000);
       return { x: current.x + step.x, y: current.y + step.y };
     });
-    // Measured on the rig: every step at the clamp, a 270–300 ms period.
-    const late = steps.slice(-18).map(step => Math.round(step / DEFAULT_MAX_STEP_RAD));
+    const late = steps.slice(-30).map(step => Math.round(step / DEFAULT_MAX_STEP_RAD) || 0);
+    expect(steps.slice(-30).every(step => Math.abs(step) < 1e-9 || Math.abs(Math.abs(step) - DEFAULT_MAX_STEP_RAD) < 1e-12))
+      .toBe(true);
     expect(new Set(late)).toEqual(new Set([-1, 0, 1]));
-    expect(late.slice(6)).toEqual(late.slice(0, -6)); // a period of 6 × 48 ms = 288 ms
-    expect(steps.slice(-18).every(step => step === 0 || Math.abs(Math.abs(step) - DEFAULT_MAX_STEP_RAD) < 1e-12)).toBe(true);
+    expect(late.slice(10)).toEqual(late.slice(0, -10)); // 10 × 42 ms = 420 ms
   });
 
-  it("measuring from the mirror at exposure converges and holds still", () => {
-    const servo = new EyeServo(DEFAULT_GAINS, DEFAULT_MAX_STEP_RAD);
-    const { steps, finalErr } = flyDelayed((current, seen, err) => servoAim(servo, current, seen, err, 0.048));
-    expect(steps.every(step => step >= 0 && step <= DEFAULT_MAX_STEP_RAD + 1e-12)).toBe(true);
-    expect(Math.abs(finalErr)).toBeLessThan(1e-12);
-    expect(steps.slice(-30).every(step => Math.abs(step) < 1e-12)).toBe(true);
-  });
+  for (const [axis, pxPerRad] of [["x", 23_900], ["y", 18_700]] as const) {
+    it(`measuring from the mirror at exposure converges and holds still (${axis}: ${pxPerRad} px/rad)`, () => {
+      const servo = new EyeServo(DEFAULT_GAINS, DEFAULT_MAX_STEP_RAD);
+      const { steps, finalErr } = flyDelayed((current, seen, err) =>
+        servoAim(servo, current, seen, err, PLANT.resultMs / 1000), pxPerRad);
+      expect(steps.every(step => step >= 0 && step <= DEFAULT_MAX_STEP_RAD + 1e-12)).toBe(true);
+      expect(Math.abs(finalErr)).toBeLessThan(1e-6);
+      expect(steps.slice(-20).every(step => Math.abs(step) < 1e-6)).toBe(true);
+    });
+  }
 });

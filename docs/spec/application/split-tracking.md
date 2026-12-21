@@ -52,8 +52,11 @@ The session holds one motion lease on both mirrors, with the triple's steering
 calibration (`loadMotionCalibration`, reloaded for a newly active controller).
 Each tracker result: `errPx = trackedCenter − frameCenter`, mapped by jInv to an
 angle and added to the eye's modelled mirror direction at the frame's exposure
-(`lease.poseAt(deviceTimestamp)`; the current target when no pose is known), is
-the target's direction. `servoAim` moves the eye's target toward it through the
+(`lease.poseAt(deviceTimestamp)`, the planner's own angles, the `follow` space),
+is the target's direction. A result with no pose at its exposure (outside the
+5 s pose history, before the clock is known, or stamped ahead of now) takes no
+step. Telemetry `servo[eye]` counts the results used and skipped and carries
+the last result's frame age, error (px) and correction (rad). `servoAim` moves the eye's target toward it through the
 per-eye `EyeServo` (PID, default `kp` 1, each step within the slew clamp
 `DEFAULT_MAX_STEP_RAD`, anti-windup) → one `follow(eye, { angles })`; the planner
 maps it to volts. A result from a frame exposed before the previous aim landed

@@ -66,7 +66,7 @@ import {
   type KcfTracker,
   type TrackerMeter,
 } from "core/Tracker";
-import { splitTracking, type Eye } from "./contract";
+import { emptyServoStats, splitTracking, type Eye, type ServoTelemetry } from "./contract";
 import {
   applyJInv,
   DEFAULT_MAX_STEP_RAD,
@@ -230,13 +230,19 @@ export default function splitTrackingSession(
       if (v && triple) angle[eye] = triple.conv.V2A[eye](v);
     }
 
-    /** The eye's modelled mirror direction at a host time. */
+    /** The eye's modelled mirror direction at a host time, in the planner's
+     *  angles (the space `follow` takes); null outside the pose history. */
     function angleAt(eye: Eye, hostNs: bigint): Pos | null {
       const pose = lease?.poseAt(hostNs);
       const side = eye === "L" ? pose?.left : pose?.right;
-      const v = side?.mirror?.volts ?? side?.volts;
-      return v && triple ? triple.conv.V2A[eye](v) : null;
+      if (!side) return null;
+      const angles = side.mirror?.angles ?? side.angles;
+      if (angles) return { x: angles.x, y: angles.y };
+      const v = side.mirror?.volts ?? side.volts;
+      return triple ? triple.conv.V2A[eye](v) : null;
     }
+
+    const servoStats: Record<Eye, ServoTelemetry> = { L: emptyServoStats(), R: emptyServoStats() };
 
     function refreshVolts(): void {
       const pose = lease?.poseAt(hostNowNs());
@@ -278,10 +284,24 @@ export default function splitTrackingSession(
             x: center.x - frameCenter(eye).x,
             y: center.y - frameCenter(eye).y,
           };
+          const stats = servoStats[eye];
+          stats.errorPx = err;
+          stats.frameAgeMs = Number(hostNowNs() - exposedNs) / 1e6;
+          // A frame stamped ahead of now would read the latest aim, not the
+          // mirror it was exposed through.
+          const atExposure = stats.frameAgeMs >= 0 ? angleAt(eye, exposedNs) : null;
+          if (!atExposure) {
+            stats.skipped++;
+            setTracking(eye, true);
+            return;
+          }
           const t = now();
           const dt = lastStepAt[eye] > 0 ? (t - lastStepAt[eye]) / 1000 : 0;
           lastStepAt[eye] = t;
-          angle[eye] = servoAim(servo[eye], angle[eye], angleAt(eye, exposedNs) ?? angle[eye], applyJInv(err, jInv), dt);
+          const correction = applyJInv(err, jInv);
+          stats.used++;
+          stats.correctionRad = correction;
+          angle[eye] = servoAim(servo[eye], angle[eye], atExposure, correction, dt);
           target[eye] = { angles: { ...angle[eye] } };
           aim(eye);
           if (blocked === null || blocked.startsWith("no calibration"))
@@ -534,7 +554,8 @@ export default function splitTrackingSession(
           }
           calibration?.refresh();
           refreshVolts();
-          s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } } });
+          s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } },
+            servo: { L: { ...servoStats.L }, R: { ...servoStats.R } } });
         }, VOLT_TELEMETRY_INTERVAL_MS);
         scope.defer(() => clearInterval(ticker));
       }
