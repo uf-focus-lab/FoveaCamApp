@@ -302,6 +302,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - A lane the planner faulted on goes on with the brake its fault pinned until
   its retry, so its queue never ends moving.
 - A lane that stood at its rest since its last drawn segment (a restart
+- Every underrun is logged with how far the lane was planned past it, its
+  packets whose reply was lost, those in flight, the service gap, the reply
+  wait and the reserve; every restart after a fault is logged with each
+  lane's cause and the backoff.
   whose first plan was never drawn) replans from that rest: nothing planned
   after it is kept, so it takes any program it can draw from rest anywhere
   in the range.

@@ -462,6 +462,8 @@ struct Stream::Planner {
     Response next;
     bool resync = true;
     int64_t resyncSinceNs = 0;
+    // What started the resync, for the restart's log line.
+    std::string resyncWhy = "start";
     // The resync is a HALT's: the caller stopped the lane, nothing faulted.
     bool halted = false;
     // Controller times the lane was off its plan: from a resync until the
@@ -1595,6 +1597,7 @@ struct Stream::Planner {
     LaneCtl &l = lanes[e];
     if (!l.resync) {
       VERBOSE("Motion lane %d resync: %s", e, why.c_str());
+      l.resyncWhy = why;
       if (s.clock_.valid()) {
         const uint64_t n = uint64_t(std::max(0.0, now()));
         l.offPlan.push_back({n, UINT64_MAX});
@@ -1747,6 +1750,13 @@ struct Stream::Planner {
     case K::Underrun:
       count(&Metrics::underruns);
       if (rec.lane >= 0) {
+        // Planned past the fault: the controller lacked what was sent;
+        // short of it: the planner fell behind.
+        const LaneCtl &l = lanes[rec.lane];
+        WARN("Motion underrun on lane %c: planned %.1f ms past it, %zu packets with a lost "
+             "reply, %u in flight, service gap %.1f ms, reply wait %.1f ms, reserve %.1f ms",
+             "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.lost.size(),
+             l.inFlight, stallUs / 1e3, replyDelayUs(received) / 1e3, reserveUs() / 1e3);
         markResync(rec.lane, "underrun");
         lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
       }
@@ -1881,6 +1891,13 @@ struct Stream::Planner {
                              : 0;
       restartedNs = host;
       restartAtNs = host + restartBackoffNs;
+    }
+    if (!halted) {
+      std::string why;
+      for (int e = 0; e < 2; e++)
+        if (lanes[e].resync && active(e) && !lanes[e].halted)
+          why += std::string(why.empty() ? "" : ", ") + "LR"[e] + " " + lanes[e].resyncWhy;
+      WARN("Motion restart after %s (backoff %.0f ms)", why.c_str(), double(restartBackoffNs) / 1e6);
     }
     const double n = now();
     for (int e = 0; e < 2; e++) {
