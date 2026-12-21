@@ -116,8 +116,13 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
     for (int e = 0; e < 2; e++)
       if (!x.skipped && (x.eyes & (1 << e)))
         free_[e] = std::max(free_[e], x.window.close_us);
-  for (int e = 0; e < 2; e++)
+  // What the previous visits planned past that is the new visits' to plan:
+  // an eye leaves from where it is once free, never from a transfer of a
+  // visit the new list dropped.
+  for (int e = 0; e < 2; e++) {
+    lane(e).unplan(free_[e]);
     warm(e);
+  }
   return Fault::None;
 }
 

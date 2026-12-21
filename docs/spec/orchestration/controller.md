@@ -432,7 +432,11 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   `skipped` counts them. A round that skips every visit waits for the first
   boundary one of them could keep.
 - A new list replaces the unplanned tail and its queued triggers; a repeating
-  tour restarts at the visit after the last one kept.
+  tour restarts at the visit after the last one kept. Each eye leaves for the
+  new list's first visit from where it is once its kept windows close: the
+  pieces planned past them are dropped, so no visit departs midway through a
+  transfer of one the new list dropped (simulated rig: a resend every 250 ms
+  left blends of up to 1.3 s).
 
 ### Exposure records and events {#motion-exposures}
 

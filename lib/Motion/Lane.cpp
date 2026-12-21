@@ -1425,6 +1425,11 @@ void Lane::unexpose(uint64_t from) {
     windows_.pop_back();
 }
 
+void Lane::unplan(uint64_t after) {
+  while (pieces_.size() > 1 && pieces_.back().begin_us > after)
+    pieces_.pop_back();
+}
+
 uint32_t Lane::transferBelow(const Reference &ref, uint64_t at, uint32_t below) {
   at = std::max(at, earliest());
   primeUntil(double(at));

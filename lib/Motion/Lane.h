@@ -164,6 +164,9 @@ public:
   // velocity-only track rule apply inside them.
   void expose(Window w);
   void unexpose(uint64_t from_us);
+  // Drop the pieces planned to begin after `after_us`, which is planned
+  // again from there.
+  void unplan(uint64_t after_us);
 
   // Shortest feasible transfer onto `ref` starting at `at_us`, ending at a
   // row start for a raster unless `row` is false. On a modelled lane on a
