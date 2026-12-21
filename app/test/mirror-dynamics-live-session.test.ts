@@ -104,14 +104,24 @@ vi.mock("@orchestrator/registry", () => ({
   matchTriple: async () => { rig.calls.push("lease"); return rig.leases; },
   retryUntil: (fn: () => unknown) => fn(),
 }));
-vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
-  snapshotVisitCamera: (camera: typeof rig.leases.L.camera) => ({ ...camera }),
-  restoreVisitCamera(camera: typeof rig.leases.L.camera, original: typeof rig.leases.L.camera) {
-    rig.calls.push("restore " + camera.serial);
-    if (rig.failRestore && camera.serial === "R") throw new Error("Camera disappeared");
-    Object.assign(camera, original);
+vi.mock("@orchestrator/camera-settings", async original => ({
+  ...await original<object>(),
+  holdTriggeredCameras(leases: typeof rig.leases) {
+    const held = (["L", "R"] as const).map(eye => [leases[eye].camera, { ...leases[eye].camera }] as const);
+    return {
+      async restore() {
+        const failures: string[] = [];
+        for (const [camera, original] of held) {
+          rig.calls.push("restore " + camera.serial);
+          if (rig.failRestore && camera.serial === "R") failures.push("R Camera disappeared");
+          else Object.assign(camera, original);
+        }
+        return failures;
+      },
+    };
   },
 }));
+
 vi.mock("@modules/calibrate-dynamics/live-camera", () => ({
   openLiveCamera: (lease: typeof rig.leases.L) => ({
     size: { width: 64, height: 48, max: 4095 },
@@ -190,8 +200,8 @@ describe("Mirror Dynamics live session", () => {
     }
     expect(rig.leases.L.camera.gain).toBe(5);
     expect(rig.leases.R.camera.exposure).toBe(30_000);
-    expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "halt", "release motion", "close R", "restore R",
-      "close L", "restore L", "release L", "release C", "release R"]);
+    expect(rig.calls).toEqual(["lease", "acquire calibrate-dynamics", "energize", "halt", "release motion", "close R",
+      "close L", "restore L", "restore R", "release L", "release C", "release R"]);
     expect(harness.state.phase).toBe("idle");
   });
 

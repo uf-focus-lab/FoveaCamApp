@@ -153,8 +153,9 @@ command aliases for Left (both while linked). Old preference documents migrate t
 linked controls.
 
 Frequency defaults to **50.00 Hz** per eye, with a 1 Hz minimum. The maximum follows
-each fovea camera's frame-rate limit and the pattern's timing range. Linked controls
-use the slower camera. With no usable limit, the maximum falls back to 100 Hz.
+the pattern's timing range and, once a scan has armed the cameras, each fovea camera's
+armed frame-rate limit (`scan_max_hz`). Linked controls use the slower camera. With no
+usable limit, the maximum falls back to 100 Hz.
 Right-click restores the default or the maximum, whichever is lower. Profiles persist
 in `["mirror-link"]`, but scan engagement is never restored from disk.
 
@@ -258,8 +259,9 @@ clear on Stop.
 
 ## Exposure windows {#exposure-windows}
 
-Sources: `scan-program.ts` (windows) and `exposure.ts` (camera timing, unit-tested with
-a fake camera in `mirror-link-exposure.test.ts`).
+Sources: `scan-program.ts` (windows), `app/lib/camera-timing.ts` (camera timing,
+unit-tested with a fake camera in `mirror-link-exposure.test.ts`) and
+`holdTriggeredCameras` in `app/orchestrator/camera-settings.ts`.
 
 **Windows** sit inside the planner's sweeps. Ring exposes the first orbit of its 2T
 frame. Sawtooth exposes `saw_window` fractions of its sweep. Snake exposes rows in groups
@@ -294,21 +296,24 @@ Sawtooth with **Alternating** binds a native `alternating` pipe per eye with
 `periodNs` equal to the scan period.
 
 **Camera timing.** Cameras take the window as `ExposureMode = TriggerWidth`, so the
-trigger pulse is the exposure. For each fovea, on the lease's safe path:
+trigger pulse is the exposure. Start holds both foveas with `holdTriggeredCameras`
+(shared with Multi Tracking and Mirror Dynamics). For each fovea, on the lease's safe path:
 
-1. `snapshotTiming` reads frame-rate enable and rate, auto exposure, exposure, and the
-   `ExposureMode` / `TriggerActivation` / `TriggerOverlap` nodes.
+1. The hold reads frame-rate enable and rate, auto exposure, exposure, gain, trigger
+   source, pixel format and the `ExposureMode` / `TriggerActivation` / `TriggerOverlap`
+   nodes, refusing a camera whose trigger is already on.
 2. `enableHardwareTrigger(lease)` sets Line3 as the trigger and Line2 as the
-   ExposureActive strobe (`LineInverter = true`).
+   ExposureActive strobe (`LineInverter = true`); a refused LineInverter fails the start.
 3. `applyTriggeredTiming` turns auto exposure and the frame-rate limit off, then sets
    `TriggerWidth` with `LevelHigh`. If the model refuses, it falls back to Timed with
    `RisingEdge` and `exposure` set to the first window's pulse. With neither mode, Start
    is refused. `TriggerOverlap = ReadOut` is set where the node exists.
 
 Exposure mode is per eye. A Timed camera does not force its partner into Timed. Each
-camera's frame-rate limit is checked after arming against its eye's frame rate, and
-Start is refused below the minimum scan frequency. Stop restores the saved timing
-before clearing triggers. The override never changes camera configuration documents.
+camera's `frame_rate_range.max` is read after arming; a scan faster than it is refused
+(`L camera rate`). Stop restores the held settings before clearing triggers and reads
+them back; what did not land is reported. The override never changes camera
+configuration documents.
 
 ## Gain override {#gain}
 

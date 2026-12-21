@@ -1,5 +1,14 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 
+import type { Eye } from "@lib/eyes";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, snapshotTiming, UNKNOWN_LIMITS,
+  type TimingLimits, type TriggeredTiming,
+} from "@lib/camera-timing";
+import { disableHardwareTrigger, enableHardwareTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "./camera-trigger.js";
+import type { CameraLease } from "./registry.js";
+
 /** Camera settings as the camera had them before an app overrode them. */
 export type CameraSettings = {
   exposure_mode?: string | null;
@@ -123,4 +132,181 @@ export function restoreCameraSettings(camera: SettingsCamera, s: CameraSettings)
     if (camera.pixel_format !== format) camera.pixel_format = format;
   });
   return failures;
+}
+
+// --- triggered hold ------------------------------------------------------------
+
+const HELD_SETTINGS: CameraSetting[] = ["exposure_mode", "trigger_activation", "trigger_overlap", "frame_rate_enable",
+  "frame_rate", "exposure", "exposure_auto", "gain", "gain_auto", "trigger_source", "pixel_format"];
+
+function readSettings(camera: CameraLease["camera"]): CameraSettings {
+  return {
+    ...snapshotTiming(camera),
+    gain: camera.gain_available ? camera.gain : undefined,
+    gain_auto: camera.gain_auto_available ? camera.gain_auto : undefined,
+    trigger_source: camera.trigger_source,
+    pixel_format: camera.pixel_format,
+  };
+}
+
+/** What a restore left different from the held settings. */
+function readbackMismatches(camera: CameraLease["camera"], held: CameraSettings): string[] {
+  const wrong: string[] = [];
+  const check = (name: string, ok: () => boolean) => {
+    try { if (!ok()) wrong.push(name); }
+    catch (e) { wrong.push(`${name}: ${firstLine(e)}`); }
+  };
+  check("TriggerMode", () => camera.getFeature("TriggerMode") === "Off");
+  check("PixelFormat", () => camera.pixel_format === held.pixel_format);
+  check("ExposureAuto", () => camera.exposure_auto === held.exposure_auto);
+  if (held.exposure_auto === "Off") check("ExposureTime", () => !exposureMismatch(camera.exposure, held.exposure!));
+  if (held.gain_auto !== undefined) check("GainAuto", () => camera.gain_auto === held.gain_auto);
+  if (held.gain !== undefined && (held.gain_auto ?? "Off") === "Off") check("Gain", () => Math.abs(camera.gain - held.gain!) <= 0.1);
+  return wrong;
+}
+
+export type ArmOptions = {
+  /** Fail unless the pulse is the exposure (TriggerWidth, level high). */
+  requireTriggerWidth?: boolean;
+  /** Allow readout to overlap the next exposure (default true). */
+  readoutOverlap?: boolean;
+  gainDb?: number;
+  /** Runs in the arming reconfigure, before the triggered timing. */
+  configure?(camera: CameraLease["camera"]): void;
+};
+
+export interface TriggeredHold {
+  /** Hardware trigger on (once) → triggered timing; `limits(side)` reads
+   *  back the armed camera's limits. */
+  arm(side: Eye, pulseUs: number, opts?: ArmOptions): Promise<TriggeredTiming>;
+  limits(side: Eye): TimingLimits;
+  /** Writes the held settings back, trigger off, and reads them back;
+   *  returns what did not land. */
+  restore(): Promise<string[]>;
+}
+
+/** Holds the fovea cameras' settings as they are now; arms them for hardware
+ *  triggers and restores them as they were. */
+export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>): TriggeredHold {
+  const held: Partial<Record<Eye, CameraSettings>> = {};
+  const triggered = new Set<Eye>();
+  const limits: Record<Eye, TimingLimits> = { L: UNKNOWN_LIMITS, R: UNKNOWN_LIMITS };
+  for (const side of ["L", "R"] as const) {
+    const camera = leases[side]?.camera;
+    if (!camera) continue;
+    if (camera.getFeature("TriggerSelector") !== "FrameStart") camera.setFeature("TriggerSelector", "FrameStart");
+    if (camera.getFeature("TriggerMode") !== "Off") throw new Error(`${side} camera trigger in use`);
+    held[side] = readSettings(camera);
+    recordCameraSettings(camera.serial, held[side]);
+  }
+  return {
+    async arm(side, pulseUs, opts = {}) {
+      const lease = leases[side];
+      if (!lease || !held[side]) throw new Error(`${side} camera not held`);
+      const { camera } = lease;
+      if (!triggered.has(side)) {
+        triggered.add(side);
+        const { lineInverter } = await enableHardwareTrigger(lease);
+        if (lineInverter) throw new Error(`Strobe LineInverter not written: ${lineInverter}`);
+      }
+      let timing!: TriggeredTiming;
+      await lease.reconfigure(() => {
+        opts.configure?.(camera);
+        timing = applyTriggeredTiming(camera, {
+          pulseUs, preferTriggerWidth: true, readoutOverlap: opts.readoutOverlap ?? true,
+        });
+        if (opts.requireTriggerWidth && (timing.exposure_mode !== "TriggerWidth" ||
+            camera.getFeature("TriggerActivation") !== "LevelHigh"))
+          throw new Error("Variable pulses need TriggerWidth");
+        if (opts.gainDb !== undefined) {
+          if (!camera.gain_available) throw new Error("Camera has no manual gain");
+          if (camera.gain_auto_available) camera.gain_auto = "Off";
+          camera.gain = opts.gainDb;
+        }
+        limits[side] = readTimingLimits(camera);
+      });
+      return timing;
+    },
+    limits: side => limits[side],
+    async restore() {
+      const failures: string[] = [];
+      for (const side of ["L", "R"] as const) {
+        const settings = held[side];
+        const lease = leases[side];
+        if (!settings || !lease) continue;
+        delete held[side];
+        limits[side] = UNKNOWN_LIMITS;
+        const { camera } = lease;
+        const note = (what: string[]) => failures.push(...what.map(f => `${side} ${f}`));
+        try {
+          // Blackfly S rejects TriggerMode=Off while ExposureMode is TriggerWidth.
+          await lease.reconfigure(() => void note(restoreCameraSettings(camera, settings)));
+        } catch (e) { note([`restore: ${firstLine(e)}`]); }
+        if (triggered.delete(side)) {
+          try { await disableHardwareTrigger(lease); }
+          catch (e) { note([`trigger off: ${firstLine(e)}`]); }
+        }
+        const wrong = readbackMismatches(camera, settings);
+        note(wrong);
+        if (!wrong.length) cameraSettingsRestored(camera.serial, HELD_SETTINGS);
+      }
+      return failures;
+    },
+  };
+}
+
+// --- variable-pulse visits ------------------------------------------------------
+
+export type EyeBudget = {
+  minPulseUs: number;
+  maxPulseUs: number;
+  maxFps: number;
+  /** Shutter close to the next trigger. */
+  readoutUs: number;
+  guardUs: number;
+};
+
+/** Steps the held cameras through a short Timed exposure: switching directly
+ *  from a 33 ms preview can leave the first Blackfly S strobe asserted. */
+export async function primeVisitCameras(leases: Record<Eye, CameraLease>, signal: AbortSignal) {
+  const exposureUs = 1_000;
+  for (const eye of ["L", "R"] as const) {
+    signal.throwIfAborted();
+    const lease = leases[eye];
+    await lease.reconfigure(() => {
+      const { camera } = lease;
+      if (camera.getExposureMode() !== "Timed" && !camera.setExposureMode("Timed"))
+        throw new Error(eye + " camera refused Timed preview");
+      if (camera.exposure_auto !== "Off") camera.exposure_auto = "Off";
+      camera.exposure = exposureUs;
+      if (exposureMismatch(camera.exposure, exposureUs))
+        throw new Error(eye + " camera refused short preview exposure");
+    });
+  }
+  await sleep(300, undefined, { signal });
+}
+
+/** Arms `side` for variable TriggerWidth pulses and names its pulse budget.
+ *  A measured fovea readout with overlap on ReadOut earns the tight spacing. */
+export async function armVisitCamera(hold: TriggeredHold, lease: CameraLease, side: Eye, gainDb?: number) {
+  const { camera } = lease;
+  const measured = hasMeasuredFoveaReadout(camera);
+  await hold.arm(side, 2_000, {
+    requireTriggerWidth: true, readoutOverlap: false, gainDb,
+    // Overlap is programmed while Timed, before TriggerWidth may lock the node.
+    configure: () => { if (measured) try { camera.setFeature("TriggerOverlap", "ReadOut"); } catch { /* read back below */ } },
+  });
+  let overlap: string | null = null;
+  try { overlap = camera.getFeature("TriggerOverlap"); } catch { /* no such node */ }
+  const tight = measured && overlap === "ReadOut" && camera.frame_rate >= 120;
+  const limits = hold.limits(side);
+  // A verified 8.25 ms gap between a shutter close and the next trigger
+  // preserved mixed 2/5/10/20 ms TriggerWidth pulses.
+  const budget: EyeBudget = {
+    minPulseUs: camera.exposure_range.min, maxPulseUs: camera.exposure_range.max,
+    readoutUs: Math.max(tight ? FOVEA_READOUT_US : 12_000, Math.ceil(readoutSpacingUs(limits))),
+    maxFps: limits.frame_rate_max, guardUs: tight ? 750 : 2_000,
+  };
+  return { budget, limits, serial: camera.serial, model: camera.model, format: camera.pixel_format,
+    gain: camera.gain_available ? camera.gain : undefined, overlap };
 }

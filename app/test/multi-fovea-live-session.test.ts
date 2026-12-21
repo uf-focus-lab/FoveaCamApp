@@ -17,9 +17,8 @@ vi.mock("@orchestrator/diagnostics", () => ({
   report: vi.fn(),
   guarded: (_scope: string, fn: () => void) => fn(),
 }));
-vi.mock("@modules/multi-fovea/planner/rig-cameras", () => ({
-  snapshotVisitCamera: () => ({}),
-  restoreVisitCamera: () => {},
+vi.mock("@orchestrator/camera-settings", () => ({
+  holdTriggeredCameras: () => ({ restore: async () => [] }),
   primeVisitCameras: async () => {},
   armVisitCamera: async () => ({ budget: { readoutUs: 900, guardUs: 100 } }),
 }));

@@ -14,8 +14,8 @@ import { identityCalibration as rawVolts } from "@lib/motion-calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
-import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "../multi-fovea/planner/rig-cameras";
-import { exposureMismatch } from "../mirror-link/exposure";
+import { armVisitCamera, holdTriggeredCameras, primeVisitCameras } from "@orchestrator/camera-settings";
+import { exposureMismatch } from "@lib/camera-timing";
 import { steer } from "./aim";
 import type { RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
@@ -79,10 +79,13 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     const stored = { L: records?.mirror?.[0] ?? null, R: records?.mirror?.[1] ?? null };
 
     const readers = {} as Record<LiveEye, LiveCamera>;
+    const hold = holdTriggeredCameras(leases);
+    cleanups.push(async () => {
+      const failures = await hold.restore();
+      if (failures.length) throw new Error("Cameras not restored: " + failures.join(", "));
+    });
     for (const eye of LIVE_EYES) {
       const lease = leases[eye];
-      const old = snapshotVisitCamera(lease.camera);
-      cleanups.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
       await configurePreview(eye, lease, settings);
       readers[eye] = openLiveCamera(lease, broker, rawPipes);
       cleanups.push(readers[eye].close);
@@ -196,7 +199,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         await primeVisitCameras(leases, armSignal);
         const timing = {} as Record<LiveEye, EyeTiming>;
         for (const eye of LIVE_EYES) {
-          const { budget } = await armVisitCamera(leases[eye], gainDb[eye]);
+          const { budget } = await armVisitCamera(hold, leases[eye], eye, gainDb[eye]);
           timing[eye] = { readoutUs: budget.readoutUs + budget.guardUs, minPulseUs: budget.minPulseUs, maxPulseUs: budget.maxPulseUs };
         }
         await drainPreview(LIVE_EYES.map(eye => readers[eye]), armSignal);

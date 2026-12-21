@@ -10,7 +10,7 @@
 // the next exposure (`TriggerOverlap = ReadOut`). Pure over a `Camera`-shaped
 // timing seam, so it unit-tests with a fake. The trigger mode itself
 // (TriggerMode/Source, the strobe line) is programmed by
-// `enableHardwareTrigger` in the session, not here. Vue-free, core-free.
+// `enableHardwareTrigger`; `holdTriggeredCameras` composes both.
 // spec: docs/spec/application/mirror-link.md#exposure-windows
 
 /** The subset of a leased `Camera` the override touches. */

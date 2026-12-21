@@ -25,7 +25,7 @@ import { checkGains, foveaGains, RollingGains } from "./gains";
 import { FaultLog } from "./fault-log";
 import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
-import { armVisitCamera, primeVisitCameras, restoreVisitCamera, snapshotVisitCamera } from "./rig-cameras";
+import { armVisitCamera, holdTriggeredCameras, primeVisitCameras } from "@orchestrator/camera-settings";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
 import { needsLifted, refusedKeys, STARVED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
@@ -821,16 +821,16 @@ export class RollingSession {
       previewsHeld = true;
       await deps.acquirePreviews();
       signal.throwIfAborted();
-      for (const eye of EYES) {
-        const lease = deps.leases[eye];
-        const old = snapshotVisitCamera(lease.camera);
-        cameras.push(() => lease.reconfigure(() => restoreVisitCamera(lease.camera, old)));
-      }
+      const hold = holdTriggeredCameras(deps.leases);
+      cameras.push(async () => {
+        const failures = await hold.restore();
+        if (failures.length) throw new Error("Cameras not restored: " + failures.join(", "));
+      });
       await primeVisitCameras(deps.leases, signal);
       signal.throwIfAborted();
-      const L = await armVisitCamera(deps.leases.L);
+      const L = await armVisitCamera(hold, deps.leases.L, "L");
       signal.throwIfAborted();
-      const R = await armVisitCamera(deps.leases.R);
+      const R = await armVisitCamera(hold, deps.leases.R, "R");
       signal.throwIfAborted();
       const gains = new RollingGains(deps.leases, deps.gains ?? foveaGains(deps.leases));
       await gains.apply(gains.minimum(roster.list()));

@@ -48,10 +48,6 @@ import {
   radians,
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
-import {
-  disableHardwareTrigger,
-  enableHardwareTrigger,
-} from "@orchestrator/camera-trigger";
 import { guarded, report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
 import {
@@ -191,17 +187,12 @@ import {
   WINDOW_MAX,
 } from "./scan";
 import {
-  applyTriggeredTiming,
   exposureMismatch,
   readoutSpacingUs,
-  readTimingLimits,
-  restoreTiming,
-  snapshotTiming,
   UNKNOWN_LIMITS,
   type TimingLimits,
-  type TimingSnapshot,
   type TriggeredTiming,
-} from "./exposure";
+} from "@lib/camera-timing";
 import {
   applyGain,
   intersectRanges,
@@ -209,7 +200,7 @@ import {
   snapshotGain,
   type GainSnapshot,
 } from "./gain";
-import { cameraSettingsRestored, recordCameraSettings, type CameraSetting } from "@orchestrator/camera-settings";
+import { cameraSettingsRestored, holdTriggeredCameras, recordCameraSettings, type TriggeredHold } from "@orchestrator/camera-settings";
 
 const SIDES = ["L", "R"] as const;
 type Side = (typeof SIDES)[number];
@@ -236,8 +227,6 @@ const EXPOSE_LEAD_NS = 10_000_000n;
 
 /** No OK exposure for this many periods of the active run warns once. */
 const NO_OK_PERIODS = 2;
-const TIMING_SETTINGS: CameraSetting[] = ["exposure_mode", "trigger_activation", "trigger_overlap",
-  "frame_rate_enable", "frame_rate", "exposure", "exposure_auto"];
 const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "Once" | "Continuous" }) => ({ gain, gain_auto });
 
 /** Reasons `ScanTelemetry.mismatch_reason` names (spec §exposure-windows). */
@@ -736,105 +725,24 @@ export default function mirrorLinkSession(
     }
 
     // -- camera programming (spec §exposure-windows) -------------------------
-    /** Pre-scan timing per eye, restored verbatim on stop. */
-    const snapshots: Partial<Record<Side, TimingSnapshot>> = {};
-    const triggerArmed: Partial<Record<Side, true>> = {};
-    /** Each fovea's frame-rate and readout limits under the triggered timing. */
-    const limits: Record<Side, TimingLimits> = { L: UNKNOWN_LIMITS, R: UNKNOWN_LIMITS };
+    /** The fovea cameras in trigger mode while a scan runs. */
+    let cameras: TriggeredHold | null = null;
+    const limitsOf = (side: Side): TimingLimits => cameras?.limits(side) ?? UNKNOWN_LIMITS;
 
-    /** Probe the rate ceiling at the configured ROI/pixel format with the
-     *  shortest exposure, then restore preview timing in the same operation. */
-    async function probeScanMaxRate(side: Side, lease: CameraLease): Promise<number | null> {
-      let maxRate: number | null = null;
-      try {
-        await lease.reconfigure(() => {
-          const cam = lease.camera;
-          const readMax = () => {
-            try {
-              const max = cam.frame_rate_range.max;
-              return Number.isFinite(max) && max > 0 ? max : null;
-            } catch {
-              return null;
-            }
-          };
-          maxRate = readMax();
-          const exposure = cam.exposure;
-          const minimum = cam.exposure_range.min;
-          if (!(minimum > 0 && exposure > minimum)) return;
-          const auto = cam.exposure_auto;
-          const failures: string[] = [];
-          const restore = (name: string, write: () => void) => {
-            try { write(); }
-            catch (e) { failures.push(`${name}: ${errorLine(e)}`); }
-          };
-          try {
-            if (auto !== "Off") cam.exposure_auto = "Off";
-            try {
-              cam.exposure = minimum;
-              maxRate = readMax() ?? maxRate;
-            } finally {
-              restore("exposure", () => { cam.exposure = exposure; });
-            }
-          } finally {
-            if (auto !== "Off") restore("exposure_auto", () => { cam.exposure_auto = auto; });
-            if (failures.length)
-              report("mirror-link", `${side} frame rate probe restore incomplete: ${failures.join(", ")}`, "warning");
-          }
-        });
-      } catch {
-        // Some cameras lock the timing nodes during acquisition.
-      }
-      return maxRate;
+    /** Arms `side` for `pulseUs`; the armed camera's rate limit is the scan's. */
+    async function armEye(side: Side, t: CalibratedTriple, pulseUs: number): Promise<TriggeredTiming> {
+      cameras ??= holdTriggeredCameras(t.leases);
+      const timing = await cameras.arm(side, pulseUs);
+      const max = limitsOf(side).frame_rate_max;
+      scanMaxRates = { ...(scanMaxRates ?? { L: null, R: null }), [side]: Number.isFinite(max) ? max : null };
+      s.telemetry({ scan_max_hz: scanMaxRates });
+      return timing;
     }
 
-    /** Snapshot (once) → trigger mode on (once) → triggered timing. */
-    async function armEye(side: Side, lease: CameraLease, pulseUs: number): Promise<TriggeredTiming> {
-      if (!snapshots[side]) {
-        snapshots[side] = snapshotTiming(lease.camera);
-        recordCameraSettings(lease.camera.serial, snapshots[side]);
-      }
-      if (!triggerArmed[side]) {
-        triggerArmed[side] = true; // before the await: a partial write still needs the disable
-        const r = await enableHardwareTrigger(lease);
-        if (r.lineInverter)
-          report("mirror-link", `${side} strobe LineInverter not written: ${r.lineInverter}`, "warning");
-      }
-      const box: { v?: TriggeredTiming } = {};
-      await lease.reconfigure(() => {
-        box.v = applyTriggeredTiming(lease.camera, { pulseUs, preferTriggerWidth: true });
-        limits[side] = readTimingLimits(lease.camera);
-      });
-      return box.v!;
-    }
-
-    // Blackfly S rejects TriggerMode=Off while ExposureMode is TriggerWidth.
-    async function disarmCameras(t: CalibratedTriple): Promise<void> {
-      const failures: string[] = [];
-      for (const side of SIDES) {
-        const lease = t.leases[side];
-        const snap = snapshots[side];
-        if (snap) {
-          try {
-            await lease.reconfigure(() => {
-              const failed = restoreTiming(lease.camera, snap);
-              for (const f of failed) failures.push(`${side} ${f}`);
-              if (!failed.length) cameraSettingsRestored(lease.camera.serial, TIMING_SETTINGS);
-            });
-          } catch (e) {
-            failures.push(`${side} restore: ${errorLine(e)}`);
-          }
-          delete snapshots[side];
-        }
-        if (triggerArmed[side]) {
-          try {
-            await disableHardwareTrigger(lease);
-          } catch (e) {
-            failures.push(`${side} trigger off: ${errorLine(e)}`);
-          }
-          delete triggerArmed[side];
-        }
-      }
-      limits.L = limits.R = UNKNOWN_LIMITS;
+    async function disarmCameras(): Promise<void> {
+      const held = cameras;
+      cameras = null;
+      const failures = await held?.restore() ?? [];
       if (failures.length)
         report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
     }
@@ -871,7 +779,7 @@ export default function mirrorLinkSession(
     /** The readout each camera needs from a close to its next open, as the
      *  motion stream holds the eye's exposures to it. */
     function readoutUs(side: Side): number {
-      return readoutSpacingUs(limits[side]);
+      return readoutSpacingUs(limitsOf(side));
     }
 
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
@@ -943,7 +851,7 @@ export default function mirrorLinkSession(
       if (timed && (!Number.isFinite(timing.exposure_us) || exposureMismatch(timing.exposure_us, activeUs) || timing.exposure_us > activeUs))
         throw new MotionStatusError({ kind: "exposure", eye: side,
           detail: `Timed exposure ${timing.exposure_us} µs cannot cover the Snake window ${activeUs} µs` });
-      if (minCloseToOpenUs(scan.periodUs, scan.windows) < readoutUs(side) || scan.windows.length * 1e6 / scan.periodUs > limits[side].frame_rate_max)
+      if (minCloseToOpenUs(scan.periodUs, scan.windows) < readoutUs(side) || scan.windows.length * 1e6 / scan.periodUs > limitsOf(side).frame_rate_max)
         throw new MotionStatusError({ kind: "readout", eye: side,
           detail: "Snake batch cadence exceeds camera readout. Increase rows per batch or row duration, or choose evenly sized batches." });
     }
@@ -972,13 +880,6 @@ export default function mirrorLinkSession(
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
-      for (const side of SIDES) {
-        const maxHz = scanMaxRates && scanMaxHz(scanMaxRates, s.state.scan_synced, side);
-        if (maxHz !== null && 1e6 / plans[side].periodUs > maxHz) {
-          publishScanBlocked({ kind: "cameraRate", eye: side, detail: `maximum ${maxHz} Hz` });
-          return false;
-        }
-      }
       const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0;
       resetRunStats();
       let streamed = false;
@@ -997,13 +898,16 @@ export default function mirrorLinkSession(
         }
         const timings = {} as Record<Side, TriggeredTiming>;
         for (const side of SIDES)
-          timings[side] = await armEye(side, t.leases[side], drawn[side].applied.windows[0]!.pulseUs).catch(e => {
+          timings[side] = await armEye(side, t, drawn[side].applied.windows[0]!.pulseUs).catch(e => {
             throw new MotionStatusError({ kind: "exposure", eye: side, detail: errorLine(e) });
           });
         // The armed cameras' readouts space the windows.
         lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
         for (const side of SIDES) {
           drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
+          const maxHz = limitsOf(side).frame_rate_max;
+          if (1e6 / plans[side].periodUs > maxHz)
+            throw new MotionStatusError({ kind: "cameraRate", eye: side, detail: `maximum ${Math.floor(maxHz)} Hz` });
           validateTiming(side, drawn[side].applied, timings[side]);
         }
         if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
@@ -1034,7 +938,7 @@ export default function mirrorLinkSession(
           if (streamed) aim();
           retireScanPipes();
         } finally {
-          await disarmCameras(t);
+          await disarmCameras();
           activeScan = null;
           s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
           await applyProfileGainNow("preview");
@@ -1074,7 +978,7 @@ export default function mirrorLinkSession(
         let timing = eye.timing;
         if (applied.windows[0]!.pulseUs !== eye.applied.windows[0]!.pulseUs) {
           try {
-            timing = await armEye(side, t.leases[side], applied.windows[0]!.pulseUs);
+            timing = await armEye(side, t, applied.windows[0]!.pulseUs);
             lease!.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
             applied = appliedScan(plan, applied.timing, readoutUs(side));
             validateTiming(side, applied, timing);
@@ -1108,7 +1012,7 @@ export default function mirrorLinkSession(
         for (const side of SIDES) if (current) cancelEye(current.eyes[side]);
         aim();
         retireScanPipes();
-        if (t) await disarmCameras(t);
+        if (t) await disarmCameras();
       } finally {
         activeScan = null;
         lockOffsetNs.L = lockOffsetNs.R = 0;
@@ -1151,7 +1055,7 @@ export default function mirrorLinkSession(
           if (exposureMismatch(timing.exposure_us, applied.windows[0]!.pulseUs)) reasons.push(MISMATCH.timedClamp);
           if (applied.windows.some(w => timing.exposure_us > w.pulseUs)) reasons.push(MISMATCH.timedOverrun);
         }
-        if (applied.windows.length * 1e6 / applied.periodUs > limits[side].frame_rate_max) reasons.push(MISMATCH.rate);
+        if (applied.windows.length * 1e6 / applied.periodUs > limitsOf(side).frame_rate_max) reasons.push(MISMATCH.rate);
         const readout = readoutUs(side);
         if (readout > 0 && minCloseToOpenUs(applied.periodUs, applied.windows) < readout * (1 - Number.EPSILON))
           reasons.push(MISMATCH.readout);
@@ -1356,7 +1260,6 @@ export default function mirrorLinkSession(
 
     let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
     const preferenceEdits = new Set<string>();
-    let ratesBeforeAttachClamp: Partial<Record<Side, { hz: number; appliedHz: number }>> = {};
 
     function acceptScanProfiles(requested: Record<Side, ScanProfile>): boolean {
       const rates = scanMaxRates;
@@ -1367,11 +1270,6 @@ export default function mirrorLinkSession(
       const profiles = L === requested.L && R === requested.R ? requested : { L, R };
       const previous = s.state.scan_profiles;
       if (profiles === previous) return false;
-      for (const side of SIDES) {
-        const rate = ratesBeforeAttachClamp[side];
-        if (rate && requested[side].scan_hz !== rate.appliedHz)
-          delete ratesBeforeAttachClamp[side];
-      }
       profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
       previousZigzagTiming = readZigzagTiming(profiles);
       s.setState("scan_profiles", profiles);
@@ -1389,7 +1287,6 @@ export default function mirrorLinkSession(
     }
 
     function syncScanProfiles(linked: boolean, source: Side): void {
-      ratesBeforeAttachClamp = {};
       if (linked) {
         zigzagAmplitudeManual = { L: { ...zigzagAmplitudeManual[source] }, R: { ...zigzagAmplitudeManual[source] } };
         const profile = normalizeScanProfile(s.state.scan_profiles[source], scanProfileFromState(s.state));
@@ -1401,7 +1298,7 @@ export default function mirrorLinkSession(
 
     function persistPreferences(key?: string): void {
       if (key) preferenceEdits.add(key);
-      const profiles = scanProfilesForPreferences();
+      const profiles = s.state.scan_profiles;
       const prefs = {
         auto_vergence_timeout_s: s.state.auto_vergence_timeout_s,
         checker_capture: structuredClone(s.state.checker_capture),
@@ -1442,16 +1339,6 @@ export default function mirrorLinkSession(
           "warning",
         ),
       );
-    }
-
-    function scanProfilesForPreferences(): Record<Side, ScanProfile> {
-      const profiles = s.state.scan_profiles;
-      const restoreRate = (side: Side): ScanProfile => {
-        const saved = ratesBeforeAttachClamp[side];
-        const profile = profiles[side];
-        return saved ? { ...profile, scan_hz: saved.hz } : profile;
-      };
-      return { L: restoreRate("L"), R: restoreRate("R") };
     }
 
     async function loadPreferences(): Promise<void> {
@@ -2958,8 +2845,6 @@ export default function mirrorLinkSession(
       }); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       triple = t;
-      const [maxL, maxR] = await Promise.all(SIDES.map(side => probeScanMaxRate(side, t.leases[side])));
-      if (scope.cancelled) return;
       // Active intrinsic records describe their calibrated sensor frame; legacy
       // records lack ROI origin/binning, so do not mix in current ROI offsets.
       const intrinsic = await Promise.allSettled(
@@ -3079,24 +2964,8 @@ export default function mirrorLinkSession(
       if (SIDES.some(side => validGain(profiles[side].preview_gain) && profiles[side].preview_gain !== seeds[side]))
         await queueScanOp(() => applyProfileGainNow("preview"));
       if (scope.cancelled) return;
-      // Save the preview preferences with their requested frequencies before
-      // constraining the live profiles to the cameras leased for this session.
       reconcileScanProfiles();
       persistPreferences();
-      scanMaxRates = { L: maxL, R: maxR };
-      const requested = s.state.scan_profiles;
-      if (acceptScanProfiles(requested)) {
-        for (const side of SIDES) {
-          const applied = s.state.scan_profiles[side];
-          if (requested[side] !== applied) {
-            ratesBeforeAttachClamp[side] = {
-              hz: requested[side].scan_hz,
-              appliedHz: applied.scan_hz,
-            };
-          }
-        }
-      }
-      s.telemetry({ scan_max_hz: scanMaxRates });
 
       // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
       scope.defer(
@@ -3336,10 +3205,6 @@ export default function mirrorLinkSession(
         resetRunStats();
         gainRange = { min: 0, max: 0 };
         scanMaxRates = null;
-        if (ratesBeforeAttachClamp.L || ratesBeforeAttachClamp.R) {
-          acceptScanProfiles(scanProfilesForPreferences());
-          ratesBeforeAttachClamp = {};
-        }
         ring.L = ring.R = null;
         s.resetTelemetry([
           "vergence_status",
@@ -3494,8 +3359,6 @@ export default function mirrorLinkSession(
           publishScanGeometry();
         },
         scan_hz(v) {
-          delete ratesBeforeAttachClamp.L;
-          if (s.state.scan_synced) delete ratesBeforeAttachClamp.R;
           const hz = scanProfileFromState(s.state).scan_hz;
           if (hz !== v) s.setState("scan_hz", hz);
           publishScanGeometry();

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. MIT license.
 import { pairTriggerBudget, type PairTriggerBudget } from "@lib/camera-config";
-import { readTimingLimits } from "@modules/mirror-link/exposure";
+import { readTimingLimits } from "@lib/camera-timing";
 import {
   createTriggerOpChain,
   engageFailureReason,

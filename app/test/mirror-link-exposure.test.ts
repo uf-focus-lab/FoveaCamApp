@@ -20,7 +20,7 @@ import {
   restoreTiming,
   snapshotTiming,
   type TimingCamera,
-} from "@modules/mirror-link/exposure";
+} from "@lib/camera-timing";
 
 /** Exposure ceiling while frame-rate control is ON: one period minus the
  *  readout gap; free-running (or triggered) the camera allows 30 s. */

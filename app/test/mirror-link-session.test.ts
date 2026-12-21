@@ -336,7 +336,12 @@ class FakeCam {
   gain = 3;
   gain_auto: "Off" | "Once" | "Continuous" = "Off";
   readonly gain_range = { min: 0, max: 24 };
+  readonly gain_available = true;
+  readonly gain_auto_available = true;
+  trigger_source = "Software";
+  pixel_format = "BayerRG8";
   readonly features: Record<string, string> = {
+    TriggerSelector: "FrameStart",
     ExposureMode: "Timed",
     TriggerActivation: "RisingEdge",
     TriggerMode: "Off",
@@ -991,19 +996,11 @@ describe("start / stop", () => {
     expect(h.triple.leases.L.camera.features.TriggerOverlap).toBe("Off");
   });
 
-  it("mismatch: trigger rate above either fovea's maximum frame rate (scan still runs)", async () => {
+  it("refuses a scan faster than a fovea's armed maximum frame rate", async () => {
     const h = await harness();
-    // The configured exposure reduces the rate below the attach-time ceiling.
     h.triple.leases.R.camera.frame_rate_range = { min: 1, max: 4 };
-    expect(await h.call("startScan")).toBe(true); // 5 Hz > 4 fps
-    await settle();
-    expect(h.tele.scan.mismatch).toBe(true);
-    expect(h.tele.scan.mismatch_reason).toBe(
-      "trigger rate above the camera's maximum frame rate; exposures closer than the sensor readout",
-    );
-    expect(ctl.reports.some((r) => r.includes("maximum frame rate"))).toBe(
-      true,
-    );
+    expect(await h.call("startScan")).toBe(false); // 5 Hz > 4 fps
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "cameraRate", text: "R camera rate" });
   });
 
   it("a refused restore write is reported; the rest still lands", async () => {
@@ -1656,74 +1653,13 @@ describe("automatic vergence timeout", () => {
 
 
 describe("independent scan profiles", () => {
-  it("probes both foveas at minimum exposure, restores preview timing and caps loaded profiles", async () => {
-    ctl.preferences = { scan_hz: 200 };
-    const h = await harness({
-      modes: ["Timed"],
-      configureCameras({ L, C, R }) {
-        C.frame_rate_range = { min: 1, max: 10 };
-        for (const [cam, max] of [[L, 125], [R, 80]] as const) {
-          cam.exposure = 200_000;
-          Object.defineProperty(cam, "frame_rate_range", {
-            get: () => ({ min: 1, max: Math.min(max, 1e6 / cam.exposure) }),
-          });
-        }
-      },
-    });
-
-    expect(h.tele.scan_max_hz).toEqual({ L: 125, R: 80 });
-    for (const side of ["L", "R"] as const) {
-      expect(h.session.state.scan_profiles[side].scan_hz).toBe(160);
-      expect(h.triple.leases[side].camera).toMatchObject({
-        exposure: 200_000, exposure_auto: "Continuous", frame_rate_enable: true, frame_rate: 30,
-      });
-    }
-    expect(h.session.state.scan_hz).toBe(160);
-    expect(ctl.preferences.scan_hz).toBe(200);
-    expect((ctl.preferences.scan_profiles as typeof h.session.state.scan_profiles).L.scan_hz).toBe(200);
-
-    const started = await h.call("startScan");
-    expect(started, h.tele.scan_blocked).toBe(true);
-    expect(["L", "R"].map(e => h.lastScan(e as "L")!.program.shape.periodUs)).toEqual([6_250, 6_250]);
-    await h.call("stopScan");
-    h.session.unsubscribe(h.server);
-    await h.session.drained();
-    h.session.subscribe(h.server);
-    await settle(45);
-    expect(h.session.state.scan_hz).toBe(160);
-    expect(ctl.preferences.scan_hz).toBe(200);
-
-    const profiles = structuredClone(h.session.state.scan_profiles);
-    await h.setState("scan_profiles", { L: { ...profiles.L, scan_hz: 40 }, R: profiles.R });
-    expect(h.session.state.scan_hz).toBe(40);
-    expect(ctl.preferences.scan_hz).toBe(40);
-    expect((ctl.preferences.scan_profiles as typeof h.session.state.scan_profiles).L.scan_hz).toBe(40);
-  });
-
-  it("falls back to readable bounds if the camera refuses the exposure probe", async () => {
-    const h = await harness({
-      state: { scan_hz: 110 },
-      configureCameras({ R }) {
-        R.frame_rate_range = { min: 1, max: 50 };
-        Object.defineProperty(R, "exposure", {
-          get: () => 12_000,
-          set: (exposure: number) => {
-            if (exposure !== 12_000) throw new Error("exposure locked");
-          },
-        });
-      },
-    });
-    expect(h.tele.scan_max_hz).toEqual({ L: 60, R: 50 });
-    expect(h.triple.leases.R.camera.exposure_auto).toBe("Continuous");
-    expect(h.triple.leases.R.camera.exposure).toBe(12_000);
-    expect(h.session.state.scan_hz).toBe(100);
-  });
-
-  it("refuses to start when the reported maximum is below the preset minimum", async () => {
+  it("reads each fovea's rate limit after arming and names a camera too slow for the scan", async () => {
     const h = await harness({ maxFps: 0.49 });
+    expect(h.tele.scan_max_hz).toEqual({ L: null, R: null });
     expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_blocked).toMatchObject({ kind: "cameraRate" });
-    expect(ctl.triggerOn).toEqual([]);
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "cameraRate", text: "L camera rate" });
+    expect(h.tele.scan_max_hz).toEqual({ L: 0.49, R: 0.49 });
+    expect(h.triple.leases.L.camera.features.TriggerMode).toBe("Off");
   });
 
   it("defaults to synchronized 50.00 Hz and remembers frequency to hundredths", async () => {

@@ -12,7 +12,7 @@ import type { CameraLease } from "@orchestrator/registry";
 import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
 import { readerAddonPath } from "@orchestrator/vision-worker-host";
-import { exposureMismatch, restoreTiming, snapshotTiming } from "../mirror-link/exposure";
+import { exposureMismatch, restoreTiming, snapshotTiming } from "@lib/camera-timing";
 import { checkEnvelope, checkPoseWithin } from "./aim";
 import { detectSpots, type Spot } from "./analysis";
 import type { LiveEye, LiveSettings, VoltagePair } from "./study";

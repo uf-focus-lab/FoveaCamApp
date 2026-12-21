@@ -3,7 +3,7 @@ import type { PreviewCaptureFrame } from "./capture-preview";
 import type { CheckerCellId, CheckerPoint } from "./checker-decoder";
 import type { Serializable } from "./orchestrator/protocol";
 import type { ScanProfile, ScanScopeTelemetry } from "../modules/mirror-link/contract";
-import type { TriggeredTiming } from "../modules/mirror-link/exposure";
+import type { TriggeredTiming } from "./camera-timing";
 
 export type DecoderCellId = CheckerCellId;
 export type DecoderCell = DecoderCellId & {
