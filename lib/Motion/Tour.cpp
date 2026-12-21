@@ -325,7 +325,7 @@ Reference Tour::refOf(const Visit &v, int e, uint64_t anchor) {
   return r;
 }
 
-uint64_t Tour::rowLanding(const Visit &v, int e, uint64_t leave) {
+uint64_t Tour::rowAnchor(const Visit &v, int e, uint64_t leave) {
   const uint32_t P = refOf(v, e, 0).shape.period();
   if (!v.free_phase) {
     const Reference r = refOf(v, e, v.ref.phase_anchor_us);
@@ -354,19 +354,14 @@ int64_t Tour::rowOpen(const Visit &v, int e, uint32_t dwell) {
   return std::max<int64_t>(row.start_us, std::min<int64_t>(last, w.start_us + int64_t(w.length_us / 2) - int64_t(dwell / 2)));
 }
 
-bool Tour::planRow(const Visit &v) {
-  uint64_t leave[2] = {}, anchor = 0;
+Tour::Landing Tour::rowLanding(const Visit &v, uint32_t dwell) {
+  Landing l;
   for (int e = 0; e < 2; e++) {
     if (!(v.eyes & (1 << e)))
       continue;
-    leave[e] = lane(e).onLine(std::max(free_[e], lane(e).earliest()));
-    anchor = std::max(anchor, rowLanding(v, e, leave[e]));
+    l.leave[e] = lane(e).onLine(std::max(free_[e], lane(e).earliest()));
+    l.land = std::max(l.land, rowAnchor(v, e, l.leave[e]));
   }
-  Exposure x{next_id_++, v.id, v.eyes, {}, camerasOf(v)};
-  uint32_t dwell = v.dwell_us;
-  for (unsigned c = 0; c < CAMERAS; c++)
-    if (x.cameras & (1u << c))
-      dwell = std::max(dwell, v.pulse_us[c]);
   // The window from the period start, in mirror time: on every eye's sweep,
   // or centred on it inside the row when the sweep is shorter, and after
   // the settling.
@@ -374,57 +369,30 @@ bool Tour::planRow(const Visit &v) {
   for (int e = 0; e < 2; e++)
     if (v.eyes & (1 << e))
       offset = std::max(offset, int64_t(trail(e)) + rowOpen(v, e, dwell));
-  offset = std::max<int64_t>(offset, 0);
-  uint64_t ready = std::max(anchor + uint64_t(offset), floor_);
-  for (unsigned c = 0; c < CAMERAS; c++)
-    if ((x.cameras & (1u << c)) && dwell) {
-      x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
-      ready = std::max(ready, busy_[c]);
-    }
-  uint64_t open =
-      v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
+  l.offset_us = uint64_t(std::max<int64_t>(offset, 0));
+  l.ready = l.land + l.offset_us;
+  return l;
+}
+
+void Tour::anchorRow(const Visit &v, Landing &l, uint64_t &open) {
+  uint64_t &anchor = l.land;
   if (v.free_phase) {
-    anchor = open - uint64_t(offset);
+    anchor = open - l.offset_us;
     // The window may land the row later than the transfer found: the
     // transfer to where it lands must fit too.
-    for (uint64_t step = 250; !landsWithin(v, leave, anchor); step *= 2) {
-      open = anchor + uint64_t(offset) + step;
+    for (uint64_t step = 250; !landsWithin(v, l.leave, anchor); step *= 2) {
+      open = anchor + l.offset_us + step;
       if (v.code_period_us)
         open = boundary(open, v.code_anchor_us, v.code_period_us);
-      anchor = open - uint64_t(offset);
+      anchor = open - l.offset_us;
     }
   } else {
     const uint32_t P = refOf(v, 0, 0).shape.period();
-    while (anchor + uint64_t(offset) + P <= open)
+    while (anchor + l.offset_us + P <= open)
       anchor += P;
   }
-  x.window = {open, open + dwell};
-  x.phase_anchor_us = anchor;
-  uint64_t from = 0;
   for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e))
-      from = std::max(from, leave[e]);
-  x.jump_us = uint32_t(std::min<uint64_t>(open - std::min(open, from), UINT32_MAX));
-  if (v.deadline_us != NO_DEADLINE && open - ready > v.deadline_us) {
-    x.skipped = true;
-    planned_.push_back(x);
-    retry_ = std::min(retry_, open - v.deadline_us);
-    return false;
-  }
-  if (strayRound())
-    for (int e = 0; e < 2; e++)
-      if (v.eyes & (1 << e))
-        x.stray_rad = std::max(x.stray_rad, strays(e, refOf(v, e, anchor), leave[e], anchor, x.window));
-  for (int e = 0; e < 2; e++) {
-    if (!(v.eyes & (1 << e)))
-      continue;
-    lane(e).visit(refOf(v, e, anchor), leave[e], anchor);
-    lane(e).expose({open - std::min(open, trail(e)), x.window.close_us});
-    free_[e] = x.window.close_us;
-  }
-  occupy(x, busy_);
-  planned_.push_back(x);
-  return true;
+    l.ref[e] = refOf(v, e, anchor);
 }
 
 bool Tour::landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t anchor) {
@@ -441,9 +409,7 @@ namespace {
 constexpr unsigned FREE_PHASES = 8;
 } // namespace
 
-bool Tour::plan(const Visit &v) {
-  if (v.ref.shape.kind == Shape::Kind::Raster && v.ref.target.kind != Target::Kind::Code)
-    return planRow(v);
+Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
   uint64_t leave[2] = {};
   for (int e = 0; e < 2; e++)
     if (v.eyes & (1 << e))
@@ -512,12 +478,6 @@ bool Tour::plan(const Visit &v) {
       break;
     land += step;
   }
-  Exposure x{next_id_++, v.id, v.eyes, {}, camerasOf(v)};
-  x.phase_anchor_us = ref.phase_anchor_us;
-  uint32_t dwell = v.dwell_us;
-  for (unsigned c = 0; c < CAMERAS; c++)
-    if (x.cameras & (1u << c))
-      dwell = std::max(dwell, v.pulse_us[c]);
   uint64_t lead = 0, from = 0;
   for (int e = 0; e < 2; e++)
     if (v.eyes & (1 << e)) {
@@ -534,15 +494,32 @@ bool Tour::plan(const Visit &v) {
       }
   if (jumps_.manual_us || jumps_.quality < 1)
     quicker(v, ref, leave, from, land, ready, lead, land, ready);
-  ready = std::max(ready, floor_);
+  return {{ref, ref}, {leave[0], leave[1]}, land, ready};
+}
+
+bool Tour::plan(const Visit &v) {
+  const bool row = v.ref.shape.kind == Shape::Kind::Raster && v.ref.target.kind != Target::Kind::Code;
+  Exposure x{next_id_++, v.id, v.eyes, {}, camerasOf(v)};
+  uint32_t dwell = v.dwell_us;
+  for (unsigned c = 0; c < CAMERAS; c++)
+    if (x.cameras & (1u << c))
+      dwell = std::max(dwell, v.pulse_us[c]);
+  Landing l = row ? rowLanding(v, dwell) : pointLanding(v, dwell);
+  uint64_t ready = std::max(l.ready, floor_);
   for (unsigned c = 0; c < CAMERAS; c++)
     if ((x.cameras & (1u << c)) && dwell) {
       x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
       ready = std::max(ready, busy_[c]);
     }
-  const uint64_t open =
-      v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
+  uint64_t open = v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
+  if (row)
+    anchorRow(v, l, open);
   x.window = {open, open + dwell};
+  x.phase_anchor_us = l.ref[0].phase_anchor_us;
+  uint64_t from = 0;
+  for (int e = 0; e < 2; e++)
+    if (v.eyes & (1 << e))
+      from = std::max(from, l.leave[e]);
   x.jump_us = uint32_t(std::min<uint64_t>(open - std::min(open, from), UINT32_MAX));
   if (v.deadline_us != NO_DEADLINE && open - ready > v.deadline_us) {
     x.skipped = true;
@@ -553,11 +530,11 @@ bool Tour::plan(const Visit &v) {
   if (strayRound())
     for (int e = 0; e < 2; e++)
       if (v.eyes & (1 << e))
-        x.stray_rad = std::max(x.stray_rad, strays(e, ref, leave[e], land, x.window));
+        x.stray_rad = std::max(x.stray_rad, strays(e, l.ref[e], l.leave[e], l.land, x.window));
   for (int e = 0; e < 2; e++) {
     if (!(v.eyes & (1 << e)))
       continue;
-    lane(e).visit(ref, leave[e], land);
+    lane(e).visit(l.ref[e], l.leave[e], l.land);
     lane(e).expose({open - std::min(open, trail(e)), x.window.close_us});
     free_[e] = x.window.close_us;
   }
