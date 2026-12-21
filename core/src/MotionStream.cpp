@@ -40,6 +40,9 @@ constexpr int64_t STATE_RETRY_NS = 2'000'000;
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr uint32_t MAX_LEAD_US = 50'000;
 constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
+// A binding, refill included, takes at most this share of the planner
+// thread: samples meanwhile supersede the one pending.
+constexpr double BIND_SHARE = 1.0 / 3;
 constexpr int64_t LATE_REPORT_NS = 250'000'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
@@ -598,6 +601,8 @@ struct Stream::Planner {
   double tourCostUs = 0;
   // What a touring replan that only binds track samples takes, µs.
   double bindCostUs = 2000;
+  // The next binding starts no sooner than this.
+  int64_t bindAtNs = 0;
   std::optional<int64_t> headStamp;
   uint64_t headEndUs = 0;
   // What a trial took, decaying slowly: the queues are drawn past it first.
@@ -1817,7 +1822,8 @@ struct Stream::Planner {
       restart(host);
     // A replan starts on queues holding a stall's reserve, so one that
     // overruns its estimate keeps the previous plan flying.
-    else if ((lanes[0].replan || lanes[1].replan) && !anyInFlight() && !tourHeadQueued() &&
+    else if ((lanes[0].replan || lanes[1].replan) && !(binds() && host < bindAtNs) &&
+             !anyInFlight() && !tourHeadQueued() &&
              lanes[0].lost.empty() && lanes[1].lost.empty() && (holding(reserveUs()) || !keepFed()))
       replan();
     else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
@@ -2466,6 +2472,12 @@ struct Stream::Planner {
       cannotMeetLead(stallUs);
   }
 
+  // Whether the pending replan only binds track samples into the tour.
+  bool binds() const {
+    return touring && retrackOnly && !visitsRequested && !lanes[0].recalibrate &&
+           !lanes[1].recalibrate;
+  }
+
   void replan() {
     const int64_t prepareStart = hostNow();
     for (int e = 0; e < 2; e++) {
@@ -2478,7 +2490,7 @@ struct Stream::Planner {
     const int64_t stamped = hostNow();
     const double n = s.clock_.toController(stamped);
     const bool recalibrating = lanes[0].recalibrate || lanes[1].recalibrate;
-    const bool binding = touring && retrackOnly && !visitsRequested && !recalibrating;
+    const bool binding = binds();
     const uint32_t lead =
         leadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
                                   : std::max({recalibrating ? recalibrateCostUs : planCostUs,
@@ -2634,6 +2646,8 @@ struct Stream::Planner {
     planning.leadUs = leadUs + planCostUs;
     count(&Metrics::replans);
     refill(n);
+    if (binding)
+      bindAtNs = prepareStart + int64_t(double(hostNow() - prepareStart) / BIND_SHARE);
   }
 
   // Fits up to the buffer depth and queues it behind the head, so inputs

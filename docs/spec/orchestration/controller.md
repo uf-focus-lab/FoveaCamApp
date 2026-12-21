@@ -146,7 +146,12 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   where its coast ends. During a tour an update is bound late: the tour keeps
   its timing and triggers, and the sample is applied from the next splice to
   every planned piece on that track and to the visits the tour plans next; a
-  planned landing keeps its time only where the moved track still fits. Inside
+  planned landing keeps its time only where the moved track still fits. A
+  binding refits the queues from its splice to their depth; it takes at most
+  a third of the planner thread, its refill included, and samples arriving
+  sooner supersede the one waiting (rig runs 33/34: a tracked strip fed at
+  60 Hz beside a ring and a fixed strip bound every sample, 63 replans/s, and
+  starved the planner). Inside
   a window only the velocity changes; the position applies when it closes;
   that track, the old position at the new velocity, is checked with the
   shape drawn on it like a sample, and one that would leave the range keeps
