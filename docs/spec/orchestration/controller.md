@@ -191,6 +191,23 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   mirror settles longer than the run-up eases in (the baseline profile: about
   18 ms): then the turn comes to rest where the run-up starts, the mirror
   settles there, and the run-up follows, overlapping the settling's tail.
+- Blends from a raster: a transfer blending from a raster fits through the
+  raster's knots (its turns' corners) up to its landing, and carries the
+  ringing of each commanded turn that ends inside it. The planned path drops
+  that ringing where the turn ends (the plant's own response, it inverts to
+  no command), so a blend leaving the path there would step its command by
+  it. Rig defaults on the simulated rig: the baseline default tour faulted
+  with Accuracy about 5 times in 100 s in the transfer from the strip's row
+  onto the ring and the object; the lifted one, its strip's axis anywhere in
+  ±90°, with Accel about twice a minute in the transfer from a swung row onto
+  the object, the fitted cubics bending across the turn's corners.
+- A tour leaves a modelled lane for a point visit only once its transfer
+  has landed: a blend leaving a turn or run-up onto a row, or another
+  blend, midway compounds its curvature past the caps and the fitted cubics'
+  snap. The visit's landing would wait up to a second for one that can
+  follow (the baseline default tour's object after each re-send of the
+  list), or a blend from a blend onto the same object would fault (Accel,
+  lifted).
 - Baseline: a raster on a track is refused at the call (Shape) in the
   baseline profile: behind its filter the fitted cubics cannot follow the
   blended turns and landings of a row on a moving frame. Points and rings on
