@@ -482,7 +482,10 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   first, is matched to it.
 - A plan that took longer than its lead is not sent: the tour is planned
   again from the lanes as they were with the lead doubled (`lateRetries`),
-  as for a head the controller refuses as late. A tour's replan waits until
+  as for a head the controller refuses as late. A binding of track samples
+  is bound again from the tour as it stood, keeping its timing: restarting
+  the tour there cost a round of every visit (gaps of 200–400 ms on the
+  simulated rig's tracked strip toured with a ring and a fixed strip). A tour's replan waits until
   every head it would follow has been sent, so a refused head always returns
   its lane to before its own splice. A lane returned so takes again a
   recalibration it had taken, and the visit triggers planned on the path it

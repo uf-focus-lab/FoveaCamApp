@@ -2540,11 +2540,16 @@ struct Stream::Planner {
         recalibrated[e] = true;
       }
     bool resumed = false, again[2] = {false, false};
+    // A binding keeps the tour's timing: one whose head would arrive late is
+    // bound again from the tour as it stood.
+    std::unique_ptr<Tour> tourBefore;
     if (touring) {
-      if (retrackOnly && !visitsRequested && !recalibrated[0] && !recalibrated[1])
+      if (binding) {
+        tourBefore = std::make_unique<Tour>(*tour);
         bindTracks(affected, at);
-      else
+      } else {
         restartTour(std::max(at[0], at[1]));
+      }
     } else {
       const bool resuming = resumable && affected[0] && affected[1];
       resumable = false;
@@ -2579,7 +2584,10 @@ struct Stream::Planner {
           dropPlanned(e);
           lanes[e].snapshot.reset();
         }
-      rebuildTour();
+      if (tourBefore)
+        tour = std::move(tourBefore);
+      else
+        rebuildTour();
       if (leadUs >= MAX_LEAD_US)
         return cannotMeetLead(elapsedUs(stamped));
       (binding ? bindCostUs : tourCostUs) =
@@ -2588,7 +2596,7 @@ struct Stream::Planner {
       count(&Metrics::lateRetries);
       for (auto &l : lanes)
         l.replan = l.reapply = true;
-      retrackOnly = false;
+      retrackOnly = binding;
       return;
     }
     for (int e = 0; e < 2; e++) {
