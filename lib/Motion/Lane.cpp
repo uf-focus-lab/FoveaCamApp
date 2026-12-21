@@ -1362,6 +1362,10 @@ void Lane::hold(uint64_t at) {
 void Lane::retrack(const Track &measured, uint64_t at) {
   at = std::max(at, earliest());
   primeUntil(double(at));
+  // A sample is held back where it would move a drawn window's landing past
+  // its open.
+  const std::vector<Piece> kept = pieces_;
+  const std::vector<bool> landed = landedWindows(at);
   const size_t i = active(double(at));
   bool moved = false;
   for (size_t j = i + 1; j < pieces_.size(); j++) {
@@ -1392,6 +1396,21 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     // A model lane keeps the landing only where the moved track still fits.
     if (model_ && now.sized && !transferFits(now.ref, at, now.transfer_us))
       now.sized = false;
+    // Nor does it land on the track after leaving it: the transfer leaving
+    // departs from the path it was planned on.
+    uint64_t leaves = UINT64_MAX;
+    for (size_t j = i + 1; j < pieces_.size() && leaves == UINT64_MAX; j++) {
+      const Target &t = pieces_[j].ref.target;
+      if (t.kind != Target::Kind::Track || t.track.id != measured.id)
+        leaves = pieces_[j].begin_us;
+    }
+    if (model_ && !now.sized && leaves != UINT64_MAX &&
+        (leaves <= at ||
+         !blendFits(now.ref, at, preceding(double(at)), uint32_t(leaves - at)))) {
+      pieces_ = kept;
+      holds_++;
+      return;
+    }
     insert(now);
     if (u.deferred && u.later_us < next) {
       Piece later{u.later_us, current.ref, false, 0};
@@ -1400,10 +1419,12 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     }
     moved = true;
   }
+  if (!moved)
+    return;
   unprimeFrom(at + 1);
   // A planned landing keeps its time only where it still fits after the
   // moved pieces before it.
-  if (moved && model_)
+  if (model_)
     for (size_t j = 1; j < pieces_.size(); j++) {
       Piece &p = pieces_[j];
       if (p.begin_us > at && p.sized && !transferFits(p.ref, p.begin_us, p.transfer_us)) {
@@ -1411,6 +1432,21 @@ void Lane::retrack(const Track &measured, uint64_t at) {
         unprimeFrom(p.begin_us);
       }
     }
+  const std::vector<bool> after = landedWindows(at);
+  for (size_t k = 0; k < landed.size(); k++)
+    if (landed[k] && !after[k]) {
+      pieces_ = kept;
+      holds_++;
+      return;
+    }
+}
+
+std::vector<bool> Lane::landedWindows(uint64_t after) {
+  std::vector<bool> landed;
+  for (const Window &w : windows_)
+    if (w.open_us > after)
+      landed.push_back(landing(double(w.open_us)) <= w.open_us);
+  return landed;
 }
 
 void Lane::expose(Window w) {

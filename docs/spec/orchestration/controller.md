@@ -157,7 +157,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   shape drawn on it like a sample, and one that would leave the range keeps
   the previous track until the window closes. A
   sample the lane cannot take up where nothing of it is drawn yet is held
-  back (the lane keeps the sample before it); a transfer onto a track that
+  back (the lane keeps the sample before it), and so is one that would land
+  the lane on its track only after it leaves it, or move a drawn window's
+  landing past its open: the transfer leaving departs from the path it was
+  planned on, and a window opens landed (simulated rig, tracked object beside
+  a ring and a fixed strip: a sample inside the object's 2 ms window crossed
+  the strip's departure and faulted Accuracy, or turned it into a blend of
+  up to 1.7 s); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
   the lane still cannot follow draws on a frame moving at half the track's
   speed, down to still, coasting no longer than the track. Before any of

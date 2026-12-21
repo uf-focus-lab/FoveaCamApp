@@ -186,6 +186,9 @@ public:
   // curvature past the caps and the fitted cubics' snap, so the lane lands
   // it first. Other transfers are left where they are.
   uint64_t landed(uint64_t at_us);
+  // For each window opening after `after_us`, whether the lane has landed
+  // when it opens.
+  std::vector<bool> landedWindows(uint64_t after_us);
   // The reference the lane follows at `at_us`.
   const Reference &following(uint64_t at_us);
   // Give the raster of `ref` minimum-time turns under this lane's limits
