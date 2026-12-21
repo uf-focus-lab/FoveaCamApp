@@ -6,9 +6,6 @@
 #include "Tour.h"
 #include <algorithm>
 #include <cmath>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
 
 namespace Motion {
 
@@ -420,14 +417,7 @@ Fault Tour::extend(uint64_t until) {
     if (leave > until + ahead)
       break;
     next_++;
-    const auto dbg0 = std::chrono::steady_clock::now();
-    const bool dbgPlanned = plan(v);
-    if (static const bool dbg = std::getenv("LANE_DBG"); dbg) {
-      const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - dbg0).count();
-      if (us > 3000)
-        std::fprintf(stderr, "TDBG plan visit %u eyes %d took %.0f us\n", v.id, int(v.eyes), us);
-    }
-    if (dbgPlanned) {
+    if (plan(v)) {
       skips_ = 0;
       retry_ = UINT64_MAX;
     } else if (++skips_ >= visits_.size()) {
