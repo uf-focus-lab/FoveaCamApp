@@ -259,6 +259,9 @@ struct ExposureRecord {
   // A Timeout of a trigger planned sooner after the camera's previous close
   // than a camera with no readout is assumed to frame (reason "readout").
   bool unpaced = false;
+  // A trigger the controller took whose record never came (its push lost
+  // on the wire): status "Unrecorded".
+  bool unrecorded = false;
   // The modelled mirror left its path inside the window (status "OffPath",
   // reason with the largest deviation), or a camera's strobe opened later
   // or closed sooner than the trigger by more than a tolerance (status
@@ -350,7 +353,7 @@ struct Metrics {
   uint64_t replans = 0, lateRetries = 0, underruns = 0, restarts = 0,
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
            statePackets = 0, exposures = 0, skipped = 0, unpaced = 0, offPath = 0,
-           strobeLate = 0, trackShifts = 0;
+           strobeLate = 0, trackShifts = 0, unrecorded = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
   bool streaming = false, enabled = false, hostAlive = true;

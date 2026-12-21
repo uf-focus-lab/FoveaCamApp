@@ -412,6 +412,11 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   promised the path, and its shortfall shows in the record's mirror samples;
   a window that overlaps a time its lane was off its plan (from a resync to
   the restart's first command) is `OffPath` on any lane. A resync withdraws
+- A trigger the controller took whose record never arrives (its packet lost
+  on the wire) is reported a second past its strobe deadline with status
+  `Unrecorded`, `reason` `"no record from the controller"`, and a warning;
+  probe `unrecorded` counts them. A record arriving before its trigger left
+  the queue still settles it once.
   the lane's tour triggers that can still be withdrawn. A recalibration's
   brake rests long enough to outlast the next replan's splice and ends at
   rest. A reported

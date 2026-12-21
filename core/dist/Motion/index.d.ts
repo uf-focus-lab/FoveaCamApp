@@ -235,7 +235,7 @@ declare module "core/Motion" {
     | ({ cameras: CameraName[]; pulseUs: number; afterSettleUs?: number } & Repeating)
     | ({ cameras: CameraName[]; pulseUs: number; atNs: bigint | number; afterSettleUs?: number } & Repeating);
 
-  export type ExposureStatus = "Ok" | "Late" | "Short" | "OffPath" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | "Unpaced" | string;
+  export type ExposureStatus = "Ok" | "Late" | "Short" | "OffPath" | "Timeout" | "Cancelled" | "Disabled" | "Overlap" | "Skipped" | "Unpaced" | "Unrecorded" | string;
 
   export interface ExposureSegment {
     seq: number;
@@ -292,7 +292,7 @@ declare module "core/Motion" {
     id: number;
     frameId: number;
     status: ExposureStatus;
-    /** Why a visit was skipped ("deadline"), a trigger went "Unpaced" ("readout"), "OffPath" (how far the modelled mirror left its path inside the window; judged only on a lane that inverts its mirror record, never on an uncompensated one) or "Late"/"Short" (a strobe opened more than 250 µs after its trigger, or stayed open 250 µs less than its pulse); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. */
+    /** Why a visit was skipped ("deadline"), a trigger went "Unpaced" ("readout"), "OffPath" (how far the modelled mirror left its path inside the window; judged only on a lane that inverts its mirror record, never on an uncompensated one) or "Late"/"Short" (a strobe opened more than 250 µs after its trigger, or stayed open 250 µs less than its pulse); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. "Unrecorded" is a trigger the controller took whose record never arrived (its push lost on the wire), reported a second past its strobe deadline with reason "no record from the controller". */
     reason: string | null;
     cameras: CameraName[];
     origin: "visit" | "request";
@@ -419,6 +419,8 @@ declare module "core/Motion" {
     trackShifts: number;
     /** Status "Unpaced" records. */
     unpaced: number;
+    /** Status "Unrecorded" records. */
+    unrecorded: number;
     /** Status "OffPath" records. */
     offPath: number;
     /** Status "Late" or "Short" records judged by their strobes. */

@@ -563,6 +563,7 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   o.Set("frameId", Number::New(env, r.frameId));
   o.Set("status", String::New(env, r.skipped                                  ? "Skipped"
                                     : r.unpaced                                ? "Unpaced"
+                                    : r.unrecorded                             ? "Unrecorded"
                                     : r.offPath                                ? "OffPath"
                                     : r.strobe == ExposureRecord::Strobe::Late  ? "Late"
                                     : r.strobe == ExposureRecord::Strobe::Short ? "Short"
@@ -697,6 +698,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(skipped);
   COUNT(trackShifts);
   COUNT(unpaced);
+  COUNT(unrecorded);
   COUNT(offPath);
   COUNT(strobeLate);
   COUNT(underruns);

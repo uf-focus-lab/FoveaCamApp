@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <set>
 #include <cstring>
 #include <chrono>
 #include <cmath>
@@ -62,7 +63,9 @@ constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
 constexpr uint64_t WRITTEN_KEEP_US = 1'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
 constexpr uint64_t REF_KEEP_US = 5'000'000;
-constexpr uint64_t TRIGGER_KEEP_US = 10'000'000;
+// A trigger the controller took reports its record within its strobe
+// deadline; one silent this long past it lost its record on the wire.
+constexpr uint64_t RECORD_WAIT_US = 1'000'000;
 constexpr uint32_t TRIGGER_FREEZE_US = 1000;
 // How far a trigger's open may lie past its window's: triggers sharing an
 // open move on by 1 µs each.
@@ -529,6 +532,8 @@ struct Stream::Planner {
     bool unpaced = false;
     // A repeating trigger that may fire only while its lanes are on path.
     bool onPath = false;
+    // Its record arrived while it was still queued or in flight.
+    bool recorded = false;
     uint32_t settleUs = 0;
     bool hasRef[2] = {false, false};
     Reference ref[2];
@@ -589,6 +594,8 @@ struct Stream::Planner {
   uint32_t inFlightFirst = 0;
   std::vector<Trigger> inFlight;
   std::map<uint32_t, Trigger> fired;
+  // Triggers whose record came before they left the queue.
+  std::set<uint32_t> recordedEarly;
   uint64_t nextKey = 1;
   std::map<uint64_t, Repeat> repeats;
 
@@ -1572,7 +1579,7 @@ struct Stream::Planner {
                        [&](const Trigger &q) { return q.key == t.key; }))
         failLocally(t, Status::Cancelled);
     for (size_t i = 0; i < triggerQueue.size(); i++)
-      fired[queueBase + uint32_t(i)] = triggerQueue[i];
+      retire(queueBase + uint32_t(i), triggerQueue[i]);
     triggerPlan.clear();
     triggerQueue.clear();
     queueBase = r.ack.tail_id;
@@ -3183,10 +3190,15 @@ struct Stream::Planner {
   // What opened is retired from the queue, but not where the chunk in
   // flight may have replaced it, nor a trigger it carries: that waits for
   // its reply.
+  void retire(uint32_t id, Trigger t) {
+    t.recorded = recordedEarly.erase(id) > 0;
+    fired[id] = std::move(t);
+  }
+
   void retireTriggers(double n) {
     while (!triggerQueue.empty() && double(triggerQueue.front().openUs) + 500 < n &&
            !(triggerInFlight && queueBase >= inFlightFirst)) {
-      fired[queueBase] = std::move(triggerQueue.front());
+      retire(queueBase, std::move(triggerQueue.front()));
       triggerQueue.pop_front();
       queueBase++;
     }
@@ -3206,8 +3218,25 @@ struct Stream::Planner {
         ++it;
       }
     }
-    for (auto it = fired.begin(); it != fired.end();)
-      it = double(it->second.openUs) + TRIGGER_KEEP_US < n ? fired.erase(it) : std::next(it);
+    for (auto it = fired.begin(); it != fired.end();) {
+      const Trigger &t = it->second;
+      if (double(t.openUs + t.pulseUs + L::STROBE_MARGIN_US + RECORD_WAIT_US) >= n) {
+        ++it;
+        continue;
+      }
+      if (t.recorded) {
+        it = fired.erase(it);
+        continue;
+      }
+      WARN("Motion trigger %u: no record from the controller", unsigned(it->first));
+      Packet::Exposure x{};
+      x.id = it->first;
+      x.cameras = t.cameras;
+      x.status = uint8_t(Status::Timeout);
+      publishExposure(t, x, false, true);
+      it = fired.erase(it);
+    }
+    recordedEarly.erase(recordedEarly.begin(), recordedEarly.lower_bound(queueBase));
   }
 
   void syncTriggers() {
@@ -3331,7 +3360,7 @@ struct Stream::Planner {
         triggerResync = false;
         for (size_t i = 0; i < triggerQueue.size(); i++)
           if (queueBase + uint32_t(i) < r.ack.tail_id)
-            fired[queueBase + uint32_t(i)] = triggerQueue[i];
+            retire(queueBase + uint32_t(i), triggerQueue[i]);
         triggerQueue.clear();
         queueBase = r.ack.tail_id;
         return;
@@ -3424,20 +3453,25 @@ struct Stream::Planner {
     if (auto it = fired.find(x.id); it != fired.end()) {
       t = std::move(it->second);
       fired.erase(it);
+      if (t.recorded)
+        return;
     } else if (x.id >= queueBase && x.id - queueBase < triggerQueue.size()) {
       t = triggerQueue[x.id - queueBase];
+      recordedEarly.insert(x.id);
     } else if (triggerInFlight && x.id >= inFlightFirst && x.id - inFlightFirst < inFlight.size()) {
       // It fired before the reply that queues it came back.
       t = inFlight[x.id - inFlightFirst];
+      recordedEarly.insert(x.id);
     } else {
       return;
     }
     publishExposure(t, x, true);
   }
 
-  void publishExposure(const Trigger &t, const Packet::Exposure &x, bool reported) {
+  void publishExposure(const Trigger &t, const Packet::Exposure &x, bool reported,
+                       bool unrecorded = false) {
     ExposureRecord rec;
-    rec.id = reported ? x.id : 0;
+    rec.id = reported || unrecorded ? x.id : 0;
     rec.frameId = x.frame_id;
     rec.cameras = t.cameras;
     rec.status = Status(x.status);
@@ -3455,11 +3489,14 @@ struct Stream::Planner {
     rec.slot = t.slot;
     rec.program = t.program;
     rec.skipped = t.skipped;
-    rec.unpaced = t.unpaced && rec.status == Status::Timeout;
+    rec.unpaced = t.unpaced && rec.status == Status::Timeout && !unrecorded;
+    rec.unrecorded = unrecorded;
     if (t.skipped)
       rec.reason = "deadline";
     else if (rec.unpaced)
       rec.reason = "readout";
+    else if (unrecorded)
+      rec.reason = "no record from the controller";
     rec.calibrationId = t.calibrationId;
     rec.profile = t.profile;
     const uint8_t eyes = eyesOf(t.cameras);
@@ -3582,6 +3619,8 @@ struct Stream::Planner {
       count(&Metrics::strobeLate);
     if (rec.unpaced)
       count(&Metrics::unpaced);
+    if (rec.unrecorded)
+      count(&Metrics::unrecorded);
     s.exposures_->emit(rec);
     if (reported && x.t_trigger)
       publishEvents(rec);

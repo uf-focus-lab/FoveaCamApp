@@ -81,6 +81,14 @@ export function frame(method: number, prop: number, seq: number, payload: Uint8A
   return cobs(Buffer.concat([Buffer.from([crc & 0xff, crc >> 8]), body]));
 }
 
+/** The framed packet with its CRC inverted: what a bit error on the wire leaves. */
+export function corrupt(framed: Buffer): Buffer {
+  const decoded = uncobs(framed.subarray(0, framed.length - 1))!;
+  decoded[0] ^= 0xff;
+  decoded[1] ^= 0xff;
+  return cobs(decoded);
+}
+
 export function parse(decoded: Buffer): Packet | null {
   if (decoded.length < 5 || decoded.readUInt16LE(0) !== crc16(decoded.subarray(2))) return null;
   return {

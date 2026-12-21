@@ -13,7 +13,7 @@
 
 import { readSync, writeSync } from "node:fs";
 import { type MessagePort, receiveMessageOnPort, workerData } from "node:worker_threads";
-import { Method, Prop, type Packet, frame, split, state } from "./wire.ts";
+import { Method, Prop, type Packet, corrupt, frame, split, state } from "./wire.ts";
 
 const config = workerData as {
   fd: number;
@@ -160,6 +160,8 @@ const log = {
   lastProp: 0,
   droppedReplies: [] as { prop: number; seq: number; at: number }[],
   heldReplies: [] as { prop: number; seq: number; at: number }[],
+  // Replies (seq) and pushes (exposure id) sent with a corrupted CRC.
+  corrupted: [] as { prop: number; seq: number; id: number | null; at: number }[],
 };
 
 const playingSeq = (l: Lane) => (l.queue.length ? l.queue[0].seq : l.tail);
@@ -358,8 +360,22 @@ const held = (p: Packet) => {
   log.heldReplies.push({ prop: p.prop, seq: p.seq, at: nowUs() });
   return true;
 };
-const answer = (p: Packet, bytes: Buffer) => {
+// Replies to corrupt, per property: the request is executed, its reply
+// arrives with a bad CRC.
+const corruptReplies = new Map<number, number>();
+const corrupted = (p: Packet) => {
+  const n = corruptReplies.get(p.prop) ?? 0;
+  if (!n) return false;
+  corruptReplies.set(p.prop, n - 1);
+  log.corrupted.push({ prop: p.prop, seq: p.seq, id: null, at: nowUs() });
+  return true;
+};
+// Exposure records to corrupt; `whileHeld`: only one sent while a held
+// reply waits in the outbox.
+const corruptRecords: { whileHeld: boolean }[] = [];
+const answer = (p: Packet, framed: Buffer) => {
   if (dropped(p)) return;
+  const bytes = corrupted(p) ? corrupt(framed) : framed;
   if (!held(p)) return reply(bytes);
   outbox.push({ due: Math.max(nowUs() + holdReplies.get(p.prop)!.us, outbox.at(-1)?.due ?? 0), bytes });
 };
@@ -566,7 +582,12 @@ function exposure(id: number, status: number, r?: OpenRecord, release = 0) {
     });
   }
   log.exposures.push({ id, status });
-  send(frame(Method.SYN, Prop.EXPOSURE, 0, b));
+  const framed = frame(Method.SYN, Prop.EXPOSURE, 0, b);
+  const at = corruptRecords.findIndex((c) => !c.whileHeld || outbox.length > 0);
+  if (at < 0) return send(framed);
+  corruptRecords.splice(at, 1);
+  log.corrupted.push({ prop: Prop.EXPOSURE, seq: 0, id, at: nowUs() });
+  send(corrupt(framed));
 }
 
 function serviceTriggers(now: number) {
@@ -716,6 +737,15 @@ function query(cmd: string, args: Record<string, unknown>) {
   if (cmd === "dropReply") {
     const prop = args.prop as number;
     dropReplies.set(prop, (dropReplies.get(prop) ?? 0) + 1);
+    return true;
+  }
+  if (cmd === "corruptReply") {
+    const prop = args.prop as number;
+    corruptReplies.set(prop, (corruptReplies.get(prop) ?? 0) + 1);
+    return true;
+  }
+  if (cmd === "corruptRecord") {
+    corruptRecords.push({ whileHeld: !!args.whileHeld });
     return true;
   }
   if (cmd === "holdReply") {

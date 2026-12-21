@@ -71,6 +71,8 @@ export interface ControllerLog {
   lastProp: number;
   droppedReplies: { prop: number; seq: number; at: number }[];
   heldReplies: { prop: number; seq: number; at: number }[];
+  /** Replies (seq) and exposure records (id) sent with a corrupted CRC. */
+  corrupted: { prop: number; seq: number; id: number | null; at: number }[];
 }
 
 export class MotionController {
@@ -177,6 +179,16 @@ export class MotionController {
   /** Executes the next request of `prop` (a wire property code) and drops its reply. */
   dropReply(prop: number) {
     return this.call<boolean>("dropReply", { prop });
+  }
+
+  /** Executes the next request of `prop` and sends its reply with a corrupted CRC. */
+  corruptReply(prop: number) {
+    return this.call<boolean>("corruptReply", { prop });
+  }
+
+  /** Sends the next EXPOSURE record with a corrupted CRC; `whileHeld`: the next one sent while a held reply waits. */
+  corruptRecord(whileHeld = false) {
+    return this.call<boolean>("corruptRecord", { whileHeld });
   }
 
   /** Executes the next request of `prop` at once and sends its reply, and every reply after it, `us` later. */
