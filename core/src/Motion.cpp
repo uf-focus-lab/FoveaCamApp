@@ -63,10 +63,12 @@ double sweepTolerance(const Object &o) {
   return d;
 }
 
+// A µs argument is rounded up to the next whole microsecond.
 uint32_t wholeMicros(double d, const char *key) {
-  if (d < 0 || d > UINT32_MAX || d != std::floor(d))
-    fail(std::string(key) + " must be a whole number of microseconds");
-  return uint32_t(d);
+  const double us = std::ceil(d);
+  if (us < 0 || us > UINT32_MAX)
+    fail(std::string(key) + " must be between 0 and " + std::to_string(UINT32_MAX) + " µs");
+  return uint32_t(us);
 }
 
 uint32_t micros(const Object &o, const char *key, uint32_t fallback) {

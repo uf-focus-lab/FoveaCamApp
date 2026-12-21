@@ -13,7 +13,8 @@
 // STATE to tell what it left queued; the stream thread stalls 30 ms with it.
 // No top-up follows a head through such a wait: the reserve holds the waits
 // and the stalls seen together, so the queues never run dry, keep a margin,
-// and no lane restarts.
+// and no lane restarts. A fractional readout rounds up to whole µs; a
+// negative one is refused.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
@@ -41,7 +42,8 @@ const faults: MotionFault[] = [];
 m.onFault((f) => faults.push(f));
 let summary = "";
 try {
-  m.setReadout({ L: 9000, R: 9000 });
+  assert.throws(() => m.setReadout({ L: -1, R: 9000 }), /L must be between 0/);
+  m.setReadout({ L: 8999.2, R: 9000 });
   m.follow("both", { volts: { x: 0, y: 0 } });
   await waitUntil(() => m.probe().lanes.every((l) => l.state === "streaming"), 2000, "streaming");
   const at = (x: number, y: number) => ({ volts: { x, y } });
