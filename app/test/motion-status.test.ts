@@ -4,7 +4,7 @@ import { MotionStatusError, statusOf, statusView } from "@lib/motion-status";
 describe("statusView", () => {
   it("names a refused eye by its planner fault", () => {
     expect(statusView({ kind: "refused", eye: "L", fault: "Accel" }))
-      .toMatchObject({ state: "warning", text: "L Accel", title: "L eye · Refused · beyond the mirror acceleration limit" });
+      .toMatchObject({ state: "warning", text: "L Accel", title: "L eye · Refused · Accel · beyond the mirror acceleration limit" });
   });
 
   it("names every precondition by its kind", () => {
@@ -19,7 +19,10 @@ describe("statusView", () => {
   it("names a stream fault and a mirror output refusal", () => {
     expect(statusView({ kind: "stream", fault: "underrun" }))
       .toMatchObject({ text: "underrun", title: "Underrun · the mirror ran out of planned path" });
-    expect(statusView({ kind: "output", detail: "drivers off" })).toMatchObject({ state: "fault", text: "mirror output" });
+    expect(statusView({ kind: "stream", eye: "R", fault: "lateSplice" })).toMatchObject({ text: "R late splice" });
+    expect(statusView({ kind: "stream", fault: "lead", detail: "planning outlasts the lead and reserve" }))
+      .toMatchObject({ title: "Lead · planning outlasts the lead and reserve" });
+    expect(statusView({ kind: "output", detail: "drivers off" })).toMatchObject({ state: "fault", text: "output refused" });
   });
 });
 
@@ -27,7 +30,8 @@ describe("statusOf", () => {
   it("reads a named error, a planner refusal, else a failure", () => {
     expect(statusOf(new MotionStatusError({ kind: "readout", eye: "R" }))).toEqual({ kind: "readout", eye: "R" });
     expect(statusOf(Object.assign(new Error("follow refused"), { code: "Range" })))
-      .toEqual({ kind: "refused", fault: "Range", detail: "follow refused" });
+      .toEqual({ kind: "refused", eye: null, fault: "Range", detail: "follow refused" });
+    expect(statusOf(Object.assign(new Error("follow refused"), { code: "Slew", lane: "R" }))).toMatchObject({ eye: "R" });
     expect(statusOf(new Error("something new"))).toEqual({ kind: "failed", detail: "something new" });
   });
 });

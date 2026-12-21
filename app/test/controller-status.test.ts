@@ -54,10 +54,11 @@ it("reads binding and record states aloud", () => {
 });
 
 it("names planner refusals in words", () => {
-  expect(refusedTitle("Range")).toBe("Refused · beyond the mirror range");
-  expect(refusedTitle("Shape", "The return leaves no sweep")).toBe("Refused · The return leaves no sweep");
+  expect(refusedTitle("Range")).toBe("Refused · Range · beyond the mirror range");
+  expect(refusedTitle("Shape", "The return leaves no sweep")).toBe("Refused · Shape · The return leaves no sweep");
   expect(refusedTitle("Novel")).toBe("Refused · Novel");
-  expect(motionFaultTitle("Slew")).toBe("Refused · faster than the mirror slew limit");
+  expect(motionFaultTitle("Slew")).toBe("Refused · Slew · faster than the mirror slew limit");
   expect(motionFaultTitle("underrun")).toBe("Underrun · the mirror ran out of planned path");
-  expect(motionFaultTitle("guard")).toBe("Motion fault · guard");
+  expect(motionFaultTitle("guard")).toBe("Guard · the guard intervened in the lifted profile");
+  expect(motionFaultTitle("novel")).toBe("Motion fault · novel");
 });

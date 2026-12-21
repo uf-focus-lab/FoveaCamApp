@@ -343,7 +343,7 @@ describe("multi-fovea tour on the motion lease", () => {
       expect(last().faults.M).toMatchObject({ fault: "Shape", needsLifted: true });
       expect(last().faults.M.flyingPrevious).toBeUndefined();
       expect(targetFaultTitle(last().faults.M))
-        .toBe("Refused · no drawable shape · not in the tour · tracked scans need the lifted profile");
+        .toBe("Refused · Shape · no drawable shape · not in the tour · tracked scans need the lifted profile");
       expect(last().phase).toBe("running");
 
       vi.advanceTimersByTime(3_000);
@@ -414,8 +414,8 @@ describe("multi-fovea tour on the motion lease", () => {
       lease.fault({ source: "controller", kind: "underrun", detail: "", index: null } as never);
       expect(last().fault).toBe("underrun");
       expect(tourFaultTitle(last().fault!)).toBe("Underrun · the mirror ran out of planned path");
-      expect(tourFaultTitle("Range")).toBe("Refused · beyond the mirror range");
-      expect(tourFaultTitle("guard")).toBe("Motion fault · guard");
+      expect(tourFaultTitle("Range")).toBe("Refused · Range · beyond the mirror range");
+      expect(tourFaultTitle("guard")).toBe("Guard · the guard intervened in the lifted profile");
       await session.stop();
     });
   });
@@ -438,7 +438,7 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(flying[2]).toBe(running[2]);
     expect(lease.halts).toBe(0);
     expect(Object.keys(last().faults)).toEqual(["C"]);
-    expect(targetFaultTitle(last().faults.C)).toBe("Refused · no drawable shape · flying the last applied");
+    expect(targetFaultTitle(last().faults.C)).toBe("Refused · Shape · no drawable shape · flying the last applied");
 
     lease.emit(record(flying[0].id!, ["L", "R"]));
     expect(Object.keys(last().faults)).toEqual(["C"]);
@@ -458,7 +458,7 @@ describe("multi-fovea tour on the motion lease", () => {
     const { deps, last } = rig(lease);
     expect(await new RollingSession(deps).start(rigTargets())).toEqual({ ok: true });
     expect(lease.lists.at(-1)!.map(v => v.cameras)).toEqual([["L", "R"], ["L"]]);
-    expect(targetFaultTitle(last().faults.C)).toBe("Refused · no drawable shape · not in the tour");
+    expect(targetFaultTitle(last().faults.C)).toBe("Refused · Shape · no drawable shape · not in the tour");
     expect(last().phase).toBe("running");
   });
 
@@ -503,7 +503,7 @@ describe("multi-fovea tour on the motion lease", () => {
       expect(armed).toHaveLength(2);
       expect(lease.lists.at(-1)).toBe(flying);
       expect(lease.halts).toBe(0);
-      expect(targetFaultTitle(last().faults.M)).toBe("Refused · no drawable shape · flying the last applied");
+      expect(targetFaultTitle(last().faults.M)).toBe("Refused · Shape · no drawable shape · flying the last applied");
       await session.stop();
     } finally {
       vi.useRealTimers();

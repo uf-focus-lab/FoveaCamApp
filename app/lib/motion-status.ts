@@ -2,12 +2,14 @@
 //
 // Why motion is not doing what was asked: one typed status, one text table.
 // Sessions name a kind; every window renders it with `statusView`.
+// Status text: `[eye ]name`, lower case except the planner's fault names; a
+// window puts it after its own state as `state — text`. Title: `Head · reason`.
 
 export type Eye = "L" | "R";
 
 export type MotionStatusKind =
   | "noCameras" | "noController" | "uncalibrated" | "cameraRate" | "readout" | "exposure"
-  | "pipes" | "cancelled" | "lost" | "refused" | "output" | "stream" | "stopped" | "failed";
+  | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "stream" | "stopped" | "failed";
 
 /** `fault` is the planner's fault name of a refusal or the kind of a stream
  *  fault; `detail` is the producer's own message, shown in the tooltip. */
@@ -40,12 +42,23 @@ export const FAULT_REASON: Record<PlannerFaultName, string> = {
   Late: "planned too late to splice",
 };
 
-export const STREAM_FAULT: Record<string, string> = {
-  underrun: "Underrun · the mirror ran out of planned path",
-  lateSplice: "Late splice · a replacement landed after its start",
-  lateTick: "Late tick · the controller loop ran late",
-  txDropped: "Dropped packet · the controller lost a command",
-  hostStale: "Host stale · the planner loop stalled",
+/** Stream faults by kind: the status-line name and what happened. */
+export const STREAM_FAULT: Record<string, { text: string; reason: string }> = {
+  underrun: { text: "underrun", reason: "the mirror ran out of planned path" },
+  lateSplice: { text: "late splice", reason: "a replacement reached the reader after its start" },
+  lateTick: { text: "late tick", reason: "the controller loop ran late" },
+  refusedWrite: { text: "guard refused", reason: "the guard refused a commanded step" },
+  guard: { text: "guard", reason: "the guard intervened in the lifted profile" },
+  storeRecord: { text: "store record", reason: "a stored mirror record was skipped" },
+  txDropped: { text: "dropped packet", reason: "the controller dropped packets" },
+  hostStale: { text: "host stale", reason: "the planner loop stalled" },
+  lead: { text: "lead", reason: "planning outlasts the lead and reserve" },
+  refused: { text: "controller refused", reason: "the controller refused a program write" },
+  triggers: { text: "triggers", reason: "the controller refused trigger chunks or they already fired" },
+  halt: { text: "halt", reason: "the controller refused the halt" },
+  disarm: { text: "disarm", reason: "the controller disarmed itself" },
+  closed: { text: "closed", reason: "the motion stream closed" },
+  plan: { text: "plan", reason: "the planner refused the program" },
 };
 
 export function faultReason(fault: string): string {
@@ -54,13 +67,17 @@ export function faultReason(fault: string): string {
 
 /** Tooltip of a refused control or run state; `detail` is the planner's own message. */
 export function refusedTitle(fault: string, detail?: string | null): string {
-  return `Refused · ${detail || faultReason(fault)}`;
+  const reason = detail || faultReason(fault);
+  return reason === fault ? `Refused · ${fault}` : `Refused · ${fault} · ${reason}`;
 }
+
+const capitalize = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 
 /** Tooltip of a motion fault by name: a planner refusal, a stream fault, else the fault kind. */
 export function motionFaultTitle(name: string): string {
   if (name in FAULT_REASON) return refusedTitle(name);
-  return STREAM_FAULT[name] ?? `Motion fault · ${name}`;
+  const stream = STREAM_FAULT[name];
+  return stream ? `${capitalize(stream.text)} · ${stream.reason}` : `Motion fault · ${name}`;
 }
 
 const TEXT: Record<MotionStatusKind, string> = {
@@ -70,11 +87,11 @@ const TEXT: Record<MotionStatusKind, string> = {
   cameraRate: "camera rate",
   readout: "readout",
   exposure: "exposure",
-  pipes: "pipes",
+  noFrame: "no frame",
   cancelled: "cancelled",
   lost: "lost",
   refused: "refused",
-  output: "mirror output",
+  output: "output refused",
   stream: "motion fault",
   stopped: "stopped",
   failed: "failed",
@@ -83,11 +100,11 @@ const TEXT: Record<MotionStatusKind, string> = {
 const TITLE: Record<MotionStatusKind, string> = {
   noCameras: "No camera triple leased",
   noController: "No controller connected",
-  uncalibrated: "Mirror calibration not loaded",
+  uncalibrated: "Calibration not loaded",
   cameraRate: "Camera frame rate below the scan rate",
   readout: "Camera readout does not fit the exposure windows",
   exposure: "Camera exposure refused",
-  pipes: "Pipes unavailable",
+  noFrame: "No frame yet",
   cancelled: "Cancelled",
   lost: "Target lost",
   refused: "Refused",
@@ -99,7 +116,9 @@ const TITLE: Record<MotionStatusKind, string> = {
 
 export function statusView(status: MotionStatus): StatusView {
   const { kind, eye, fault, detail } = status;
-  const named = kind === "refused" || kind === "stream" ? fault ?? TEXT[kind] : TEXT[kind];
+  const named = kind === "refused" && fault ? fault
+    : kind === "stream" && fault ? STREAM_FAULT[fault]?.text ?? fault
+    : TEXT[kind];
   const head = kind === "refused" && fault ? refusedTitle(fault)
     : kind === "stream" && fault ? motionFaultTitle(fault)
     : TITLE[kind];
@@ -108,7 +127,7 @@ export function statusView(status: MotionStatus): StatusView {
     kind,
     eye: eye ?? null,
     text: eye ? `${eye} ${named}` : named,
-    title: [eye && `${eye} eye`, head, detail].filter(Boolean).join(" · "),
+    title: [eye && `${eye} eye`, head, !head.includes(detail ?? "") && detail].filter(Boolean).join(" · "),
   };
 }
 
@@ -119,10 +138,11 @@ export class MotionStatusError extends Error {
   }
 }
 
-/** A thrown error as a status: a named one, a planner refusal (`code`), else failed. */
+/** A thrown error as a status: a named one, a planner refusal (`code`, `lane`), else failed. */
 export function statusOf(error: unknown): MotionStatus {
   if (error instanceof MotionStatusError) return error.status;
-  const code = (error as { code?: unknown } | null)?.code;
+  const { code, lane } = (error ?? {}) as { code?: unknown; lane?: unknown };
   const detail = error instanceof Error ? error.message : String(error);
-  return typeof code === "string" ? { kind: "refused", fault: code, detail } : { kind: "failed", detail };
+  const eye = lane === "L" || lane === "R" ? lane : null;
+  return typeof code === "string" ? { kind: "refused", eye, fault: code, detail } : { kind: "failed", detail };
 }
