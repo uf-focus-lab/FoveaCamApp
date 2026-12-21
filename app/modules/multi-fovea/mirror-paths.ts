@@ -58,29 +58,30 @@ export function useMirrorPaths(session: Session<MultiFoveaContract>) {
   return { pinned, preview, overlay, toggle };
 }
 
-/** The planned mirror scope of the running tour, refreshed at display rate. */
-export function useMirrorScope(session: Session<MultiFoveaContract>) {
+/** The planned mirror scope of the running tour, refreshed at display rate while `shown`. */
+export function useMirrorScope(session: Session<MultiFoveaContract>, shown: () => boolean = () => true) {
   const scope = shallowRef<MirrorScope | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
   let disposed = false;
   const running = () => session.telemetry.rolling.phase === "running";
+  const live = () => running() && shown();
   async function refresh() {
     timer = undefined;
-    if (disposed || busy || !running()) return;
+    if (disposed || busy || !live()) return;
     busy = true;
     const next = await session.call("mirrorScope", undefined).catch(() => null);
     busy = false;
     if (disposed) return;
     scope.value = running() ? next ?? scope.value : null;
-    if (running()) timer = setTimeout(refresh, SCOPE_REFRESH_MS);
+    if (live()) timer = setTimeout(refresh, SCOPE_REFRESH_MS);
   }
-  watch(running, on => {
+  watch(live, on => {
     clearTimeout(timer);
     timer = undefined;
     if (on) void refresh();
-    else scope.value = null;
   }, { immediate: true });
+  watch(running, on => { if (!on) scope.value = null; });
   onScopeDispose(() => { disposed = true; clearTimeout(timer); });
   return scope;
 }

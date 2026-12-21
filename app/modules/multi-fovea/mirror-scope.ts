@@ -15,6 +15,7 @@ export type ScopeWindow = {
   /** Reference volts at the window's middle. */
   intended: Point2d | null;
   ok: boolean;
+  status: string;
 };
 
 /** Volts per sample, `stepUs` apart from the start; null where the lane had no plan. */
@@ -97,6 +98,7 @@ export function buildScope(exposures: readonly TargetExposure[], poseAt: (hostNs
       openUs: Number(open - start) / 1000, closeUs: Number(close - start) / 1000,
       intended: intended ? { x: intended.x, y: intended.y } : null,
       ok: exposure.record.status === "Ok",
+      status: exposure.record.status,
     };
   });
   return { spanUs, stepUs, ...lanes, windows };
@@ -144,7 +146,8 @@ export function timeTraces(scope: MirrorScope, eye: Eye, limit: number, box: Box
     windows: scope.windows.filter(w => w.eye === eye && w.closeUs > 0).map(w => {
       const x0 = tx(Math.max(0, w.openUs)), x1 = tx(Math.min(scope.spanUs, w.closeUs));
       return {
-        id: w.id, ok: w.ok, focus: w.id === focus, openUs: w.openUs, closeUs: w.closeUs,
+        id: w.id, ok: w.ok, status: w.status, focus: w.id === focus, openUs: w.openUs, closeUs: w.closeUs,
+        volts: w.intended,
         x: x0, width: Math.max(0.5, x1 - x0),
         intended: w.intended && { x: vy(w.intended.x), y: vy(w.intended.y) },
       };
@@ -156,11 +159,11 @@ export function timeTraces(scope: MirrorScope, eye: Eye, limit: number, box: Box
 export function xyTraces(scope: MirrorScope, eye: Eye, focus?: string) {
   const lane = scope[eye];
   const at = (p: Point2d): [number, number] => [p.x, p.y];
-  const exposed = (w: ScopeWindow) => {
-    const first = Math.floor(w.openUs / scope.stepUs), last = Math.ceil(w.closeUs / scope.stepUs);
-    return lane.mirror.map((p, i) => (i >= first && i <= last ? p : null));
-  };
+  const exposed = (w: ScopeWindow) =>
+    lane.mirror.slice(Math.max(0, Math.floor(w.openUs / scope.stepUs)), Math.ceil(w.closeUs / scope.stepUs) + 1);
   return {
+    /** The newest modelled mirror position. */
+    cursor: lane.mirror.findLast(p => p !== null) ?? null,
     command: path(lane.command, (_, p) => at(p)),
     mirror: path(lane.mirror, (_, p) => at(p)),
     windows: scope.windows.filter(w => w.eye === eye).map(w => ({

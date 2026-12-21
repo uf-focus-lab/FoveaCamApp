@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { effectScope, reactive } from "vue";
+import { effectScope, nextTick, reactive, ref } from "vue";
 import type { Pose } from "core/Motion";
 import type { Session } from "@lib/orchestrator/client";
 import type { MultiFoveaContract, TargetExposure } from "@modules/multi-fovea/contract";
 import { buildScope, scopeLimit, timeTraces, xyTraces } from "@modules/multi-fovea/mirror-scope";
-import { OVERLAY_PINNED, useMirrorPaths } from "@modules/multi-fovea/mirror-paths";
+import { OVERLAY_PINNED, useMirrorPaths, useMirrorScope } from "@modules/multi-fovea/mirror-paths";
 
 const T0 = 1_700_000_000_000_000_000n;
 const us = (n: number) => T0 + BigInt(n * 1000);
@@ -48,6 +48,7 @@ describe("mirror scope", () => {
     expect(b.closeUs - b.openUs).toBeCloseTo(400);
     expect(b.intended).toEqual({ x: 2.2, y: -1 });
     expect(b.ok).toBe(false);
+    expect(b.status).toBe("OffPath");
     expect(scope.windows.filter(w => w.id === "A").every(w => w.ok)).toBe(true);
   });
 
@@ -74,6 +75,7 @@ describe("mirror scope", () => {
     expect(xy.windows).toHaveLength(3);
     expect(xy.windows.every(w => w.exposed.startsWith("M"))).toBe(true);
     expect(xy.windows.filter(w => w.focus).map(w => w.id)).toEqual(["A", "A"]);
+    expect(xy.cursor).toEqual(scope.L.mirror.at(-1));
   });
 
   it("has no scope before any exposure flew", () => {
@@ -91,6 +93,23 @@ describe("trajectory overlay", () => {
     expect({ ...paths.pinned }).toEqual({ L: true, R: true });
     paths.toggle("L");
     expect(paths.pinned.L).toBe(false);
+    scope.stop();
+  });
+});
+
+describe("tour scope polling", () => {
+  it("asks for the scope only while the tour runs and the scope is on screen", async () => {
+    const telemetry = reactive({ rolling: { phase: "running" } });
+    let calls = 0;
+    const session = { telemetry, call: async () => { calls++; return null; } };
+    const shown = ref(false);
+    const scope = effectScope();
+    scope.run(() => useMirrorScope(session as unknown as Session<MultiFoveaContract>, () => shown.value));
+    await nextTick();
+    expect(calls).toBe(0);
+    shown.value = true;
+    await nextTick();
+    expect(calls).toBe(1);
     scope.stop();
   });
 });
