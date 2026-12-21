@@ -122,10 +122,12 @@ export type RollingTelemetry = {
   faults: Record<string, TargetRefusal>;
   /** A refusal or fault not tied to one target. */
   fault: string | null;
-  /** Per target, its latest jump in µs and the distortion predicted for it, rad. */
-  hops?: Record<string, { jumpUs: number; strayRad: number }>;
+  /** Per target, its latest gap in µs, what held it past the gap asked for, and the distortion predicted for it, rad. */
+  hops?: Record<string, TourHop>;
   motion?: MotionHealth;
 };
+
+export type TourHop = { jumpUs: number; strayRad: number; bound?: string | null };
 
 export function idleRolling(): RollingTelemetry {
   return { available: false, phase: "idle", error: null, targets: [], revisions: {}, eyeEnabledSince: {}, exposures: [],
@@ -137,7 +139,7 @@ export const multiFovea = defineContract({
     auto_reorder: true as boolean,
     /** The tour's jump in ms; 0 is auto. */
     tour_jump_ms: 0 as number,
-    /** Auto jumps keep this share of their settling time, 0.1–1. */
+    /** Auto gaps are this share of the settled one, 0–1. */
     tour_quality: 1 as number,
     auto_select: false as boolean,
     auto_select_base_hz: DEFAULT_MULTI_FOVEA_SCAN_HZ as number,

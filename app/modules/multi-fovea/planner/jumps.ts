@@ -2,8 +2,8 @@
 // This source code is licensed under the MIT license.
 import type { VisitsOptions } from "core/Motion";
 
-/** The tour's jump quality: 1 keeps the auto jump, lower ones jump quicker. */
-export const TOUR_QUALITY = { min: 0.1, max: 1 } as const;
+/** The tour's gap quality: 1 keeps the auto gap, 0 opens each window as the one before closes. */
+export const TOUR_QUALITY = { min: 0, max: 1 } as const;
 export const TOUR_JUMP_MAX_MS = 100;
 
 /** A manual jump in ms; 0 (or anything not a positive number) is auto. */

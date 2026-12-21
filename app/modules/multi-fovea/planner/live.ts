@@ -706,7 +706,7 @@ export class RollingSession {
     };
     if (typeof record.jumpUs === "number") {
       const strayRad = record.strayRad ?? this.state.hops?.[binding.id]?.strayRad ?? 0;
-      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad } };
+      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound } };
     }
     if (target && target.revision !== binding.revision) {
       // A refused edit flies the target's last applied visit: its rate and

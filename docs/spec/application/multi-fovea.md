@@ -191,14 +191,18 @@ On the track's return its visits pick the samples up with no new list.
 starts at the first target and visits the nearest remaining aim next. Off
 keeps list order.
 
-`tour_jump_ms` (Jump, empty or 0 = Auto) and `tour_quality` (Q, 0.1–1,
+`tour_jump_ms` (Jump, empty or 0 = Auto) and `tour_quality` (Q, 0–1,
 default 1) are persisted under `multi-fovea/tour` (`persistState`) and sent with every tour
 as `visits`' `jumpUs` and `quality` (controller spec, visits); a change
 re-sends the tour on its next exposure. Beside them the roster shows the
-mean jump flown and the largest predicted distortion across targets, from
-telemetry `hops` (per target: the latest `jumpUs` and `strayRad`), as
-`12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion under 0.1 mdeg reads
-`<0.1`, and the slot reads `—` while the tour is stopped.
+mean gap flown and the largest predicted distortion across targets, from
+telemetry `hops` (per target: the latest `jumpUs`, `strayRad` and
+`jumpBound`), as `12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion
+under 0.1 mdeg reads `<0.1`, over 999 `>999`, and the slot reads `—` while
+the tour is stopped. Its tooltip names what held a gap past the one asked
+(camera readout, code clock, row transfer, code deadline). Ring and strip
+visits open on their code boundaries, so their gaps are whole code periods
+and Q shortens them only where a period's worth of gap is saved.
 
 An object opens when settled, and a host stall brakes and holds.
 

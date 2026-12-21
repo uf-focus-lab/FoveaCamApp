@@ -23,12 +23,12 @@ function fakeStore(saved: Record<string, unknown> = {}) {
 }
 
 describe("multi-fovea tour jump", () => {
-  it("is auto at 0 or anything not a positive number, and clamps quality to 0.1..1", () => {
+  it("is auto at 0 or anything not a positive number, and clamps quality to 0..1", () => {
     expect(tourJumps(0, 1)).toEqual({ jumpUs: 0, quality: 1 });
     expect(tourJumps(-3, 2)).toEqual({ jumpUs: 0, quality: 1 });
     expect(tourJumps(2.25, 0.5)).toEqual({ jumpUs: 2250, quality: 0.5 });
     expect(normalizeJumpMs(Number.NaN)).toBe(0);
-    expect(normalizeQuality(0)).toBe(0.1);
+    expect(normalizeQuality(-1)).toBe(0);
     expect(normalizeQuality("x")).toBe(1);
   });
 

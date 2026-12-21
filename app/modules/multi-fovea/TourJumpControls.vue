@@ -1,9 +1,10 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { computed } from "vue";
+import type { TourHop } from "./contract";
 import { TOUR_JUMP_MAX_MS, TOUR_QUALITY } from "./planner/jumps";
 
-const props = defineProps<{ hops?: Record<string, { jumpUs: number; strayRad: number }>; running: boolean }>();
+const props = defineProps<{ hops?: Record<string, TourHop>; running: boolean }>();
 const jumpMs = defineModel<number>("jumpMs", { required: true });
 const quality = defineModel<number>("quality", { required: true });
 
@@ -12,31 +13,34 @@ const jump = computed({
   set: (v: number | string | null) => { jumpMs.value = typeof v === "number" && v > 0 ? v : 0; },
 });
 
+const BOUNDS: Record<string, string> = { readout: "camera readout", code: "code clock", transfer: "row transfer", deadline: "code deadline" };
+
 /** A predicted distortion in mdeg, coarse: a prediction, not a measurement. */
 function mdeg(rad: number): string {
   const m = rad * 180e3 / Math.PI;
-  return m < 0.1 ? "<0.1" : m < 10 ? m.toFixed(1) : m.toFixed(0);
+  return !(m >= 0) ? "—" : m < 0.1 ? "<0.1" : m < 10 ? m.toFixed(1) : m <= 999 ? m.toFixed(0) : ">999";
 }
 
+const hops = computed(() => props.running ? Object.values(props.hops ?? {}) : []);
 const achieved = computed(() => {
-  const hops = props.running ? Object.values(props.hops ?? {}) : [];
-  if (!hops.length) return "—";
-  const meanMs = hops.reduce((s, h) => s + h.jumpUs, 0) / hops.length / 1000;
-  return `${meanMs.toFixed(1)} ms · ${mdeg(Math.max(...hops.map(h => h.strayRad)))} mdeg`;
+  if (!hops.value.length) return "—";
+  const meanMs = hops.value.reduce((s, h) => s + h.jumpUs, 0) / hops.value.length / 1000;
+  return `${meanMs.toFixed(1)} ms · ${mdeg(Math.max(...hops.value.map(h => h.strayRad)))} mdeg`;
 });
+const held = computed(() => [...new Set(hops.value.map(h => h.bound && BOUNDS[h.bound]).filter(Boolean))].join(", "));
 </script>
 
 <template>
   <div class="tour-jump">
-    <label title="Jump · leaving one window to opening the next, ms · empty is auto · shorter distorts the path more">
+    <label title="Jump · one window closing to the next opening, ms · empty is auto · shorter distorts the path more">
       Jump <input v-model.number="jump" type="number" min="0" :max="TOUR_JUMP_MAX_MS" step="0.5" placeholder="auto"
         aria-label="Jump, ms, empty is auto"><span class="unit">ms</span>
     </label>
-    <label title="Quality · share of the auto jump's settling time kept, and of the ringing a strip's turns may leave · 1 settles fully, lower is quicker">
+    <label title="Quality · share of the settled gap kept · 1 settles fully, 0 opens each window as the last closes">
       Q <input v-model.number="quality" type="number" :min="TOUR_QUALITY.min" :max="TOUR_QUALITY.max" step="0.05"
         aria-label="Jump quality">
     </label>
-    <span class="achieved" title="Mean jump flown · largest predicted path distortion in a window">{{ achieved }}</span>
+    <span class="achieved" :title="`Mean gap flown · largest predicted path distortion in a window${held ? ` · held by ${held}` : ''}`">{{ achieved }}</span>
   </div>
 </template>
 
