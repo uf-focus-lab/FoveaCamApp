@@ -2376,10 +2376,23 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
           add(uint64_t(base + knot));
     }
   }
-  for (const Window &w : windows_) {
-    add(w.open_us);
-    add(w.close_us);
-  }
+  std::sort(out.begin(), out.end());
+  // A window's edge is no kink: within a shortest segment of one it would
+  // only push that kink's knot out.
+  const size_t kinks = out.size();
+  for (const Window &w : windows_)
+    for (const uint64_t edge : {w.open_us, w.close_us}) {
+      const size_t before = out.size();
+      add(edge);
+      for (size_t j = before; j < out.size();) {
+        const auto near = std::lower_bound(out.begin(), out.begin() + long(kinks),
+                                           out[j] > config_.fit.min_us ? out[j] - config_.fit.min_us : 0);
+        if (near != out.begin() + long(kinks) && *near < out[j] + config_.fit.min_us)
+          out.erase(out.begin() + long(j));
+        else
+          j++;
+      }
+    }
   std::sort(out.begin(), out.end());
   out.erase(std::unique(out.begin(), out.end()), out.end());
 }
