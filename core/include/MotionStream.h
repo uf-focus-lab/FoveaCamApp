@@ -335,8 +335,12 @@ struct PlanningMetrics {
   // Splice lead in use: the configured lead, raised after Late refusals,
   // plus the expected planning time.
   double leadUs = 0;
-  // A planner-loop stall a moving queue holds past the lead.
+  // A planner-loop stall and a reply delay a moving queue holds past the
+  // lead.
   double reserveUs = 0;
+  // The longest recent wait for a SEGMENTS reply (or, lost, for the STATE
+  // that tells what it left queued), decaying.
+  double replyUs = 0;
 };
 
 struct Metrics {

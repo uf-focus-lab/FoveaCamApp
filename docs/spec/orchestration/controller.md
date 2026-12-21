@@ -247,10 +247,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   to their depth and past the trial's expected cost and the stall reserve,
   so a long trial never lets them run dry.
 - A moving queue holds a stall of the planner loop, and the service it
-  lands in, past the lead: the reserve (probe `planning.reserveUs`) is
-  1.5 × the longer of the `reserveUs` option (60 ms) and the longest gap
-  between the loop's services seen lately (halving every 10 s), up to
-  150 ms. A lane is topped up once its queue ends within the configured
+  lands in, past the lead, and a late reply: no top-up follows a head
+  whose SEGMENTS reply is outstanding, and none follows a lost reply until
+  a STATE tells what it left queued. The reserve (probe
+  `planning.reserveUs`) is 1.5 × the longer of the `reserveUs` option
+  (60 ms) and the longest gap between the loop's services seen lately
+  plus the longest such wait for a reply (probe `planning.replyUs`), both
+  halving every 10 s, up to 150 ms. A lane is topped up once its queue ends within the configured
   lead plus the reserve (and never later than three quarters of its
   depth), and filled a quarter depth past that, at least to its depth.
   The deepest queue (200 ms of segments of at least 250 µs) stays well

@@ -455,8 +455,10 @@ declare module "core/Motion" {
       trialMaxUs: number;
       /** Splice lead in use: the configured lead, raised by Late refusals, plus the expected planning time. */
       leadUs: number;
-      /** What a moving queue holds past the lead for a planner-loop stall: 1.5× the `reserveUs` option, or more after longer gaps between the loop's services (decaying). */
+      /** What a moving queue holds past the lead for a planner-loop stall and a late reply: 1.5× the `reserveUs` option, or 1.5× the longest recent gap between the loop's services plus `replyUs` when longer (both decaying), up to 150 ms. */
       reserveUs: number;
+      /** The longest recent wait for a SEGMENTS reply, or for the STATE that tells what a lost one left queued (decaying): no top-up follows a head through it. */
+      replyUs: number;
     };
     /** Controller loop counters, maxima since the previous probe. */
     controller: {

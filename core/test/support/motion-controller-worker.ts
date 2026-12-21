@@ -318,8 +318,17 @@ function check(p0x: number, p0y: number, join: { dx: number; dy: number; dur: nu
 // ---- transport ----------------------------------------------------------
 
 const outbox: { due: number; bytes: Buffer }[] = [];
+// A full pty (a burst of held replies while the host is stalled) waits, as
+// a UART would.
 function send(bytes: Buffer) {
-  writeSync(fd, bytes);
+  for (let at = 0; at < bytes.length;) {
+    try {
+      at += writeSync(fd, bytes, at);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      Atomics.wait(nap, 0, 0, 0.1);
+    }
+  }
 }
 // Replies keep request order, as on the wire; jitter only delays them.
 function reply(bytes: Buffer) {

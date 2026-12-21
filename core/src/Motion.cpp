@@ -724,6 +724,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   planning.Set("trialMaxUs", Number::New(env, m.planning.trialMaxUs));
   planning.Set("leadUs", Number::New(env, m.planning.leadUs));
   planning.Set("reserveUs", Number::New(env, m.planning.reserveUs));
+  planning.Set("replyUs", Number::New(env, m.planning.replyUs));
   o.Set("planning", planning);
   auto controller = Object::New(env);
   controller.Set("maxLoopGapUs", Number::New(env, m.maxLoopGapUs));

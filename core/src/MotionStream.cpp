@@ -438,6 +438,8 @@ struct Stream::Planner {
     // a STATE asked after `lostSinceNs` tells which the controller holds.
     std::vector<Outgoing> lost;
     int64_t lostSinceNs = 0;
+    // When the first of `lost` was sent.
+    int64_t lostSentNs = 0;
     // Packets sent, and the latest of them acknowledged.
     uint64_t sends = 0, acked = 0;
     // End of the latest segment sent.
@@ -625,6 +627,11 @@ struct Stream::Planner {
   // The longest recent gap between services, decaying, µs.
   double stallUs = 0;
   int64_t pacedNs = 0;
+  // The longest recent wait for a SEGMENTS reply, or for a STATE to tell
+  // what a lost one left queued, decaying, µs: the queues are not topped
+  // up past a head through it.
+  double replyUs = 0;
+  int64_t repliedNs = 0;
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   // Underruns of a tour whose services lag past the deepest reserve, each
   // within RESTART_CLEAN_NS of the one before.
@@ -776,8 +783,18 @@ struct Stream::Planner {
       pacedNs = hostNow();
   }
 
+  void replied(int64_t sent, int64_t host) {
+    replyUs = std::max(double(host - sent) / 1e3, replyDelayUs(host));
+    repliedNs = host;
+  }
+
+  double replyDelayUs(int64_t host) const {
+    return replyUs * std::exp2(-double(host - repliedNs) / STALL_HALF_LIFE_NS);
+  }
+
   double reserveUs() const {
-    return std::min(std::max(stallUs, double(s.options_.reserveUs)) * STALL_MARGIN, STALL_MAX_US);
+    return std::min(std::max(stallUs + replyDelayUs(hostNow()), double(s.options_.reserveUs)) * STALL_MARGIN,
+                    STALL_MAX_US);
   }
 
   // A lane is topped up once its queue ends within this of now, and filled
@@ -1637,6 +1654,7 @@ struct Stream::Planner {
   // head the controller never took goes back to the lane before its splice.
   void reconcile(int e, const Packet::LaneStatus &st) {
     LaneCtl &l = lanes[e];
+    replied(l.lostSentNs, hostNow());
     std::vector<Outgoing> lost = std::move(l.lost);
     l.lost.clear();
     size_t held = 0;
@@ -2882,6 +2900,7 @@ struct Stream::Planner {
     l.inFlight--;
     if (out.head)
       l.headInFlight = false;
+    replied(sent, received);
     if (r.ok() && !out.head && out.replacement == l.retried && out.sent <= l.refusedThrough) {
       // The controller kept a continuation of a refused head, on the queue
       // the head would have replaced, where both agree on their timing.
@@ -2891,6 +2910,8 @@ struct Stream::Planner {
     }
     if (r.ok()) {
       s.clock_.add(sent, received, r.ack.now);
+      if (!l.lost.empty())
+        replied(l.lostSentNs, received);
       for (const Outgoing &held : l.lost)
         record(e, held);
       if (!l.lost.empty() && l.lost.front().head)
@@ -2922,6 +2943,8 @@ struct Stream::Planner {
       return;
     }
     if (res.failure == Failure::Lost || follows) {
+      if (l.lost.empty())
+        l.lostSentNs = sent;
       l.lost.push_back(out);
       l.lostSinceNs = received;
       stateWanted = true;
@@ -3032,6 +3055,7 @@ struct Stream::Planner {
     if (s.planningProbed_.exchange(false))
       planning.maxUs = planning.prepareMaxUs = planning.trialMaxUs = 0;
     planning.reserveUs = reserveUs();
+    planning.replyUs = replyDelayUs(hostNow());
     s.metrics_.planning = planning;
     s.metrics_.streaming =
         s.metrics_.lanes[0].state == "streaming" ||
