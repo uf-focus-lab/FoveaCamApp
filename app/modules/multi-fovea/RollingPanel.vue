@@ -385,7 +385,7 @@ async function reseed() {
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
                 <StateGlyph v-if="row.pending" :state="error ? 'warning' : 'pending'" :size="11"
                   :title="error ? 'Not applied · ' + error : 'Updating'" />
-                <span v-else-if="row.enabled && tracks[i]" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? ''">{{ tracks[i]?.status }}</span>
+                <span v-else-if="row.enabled && tracks[i]" :class="{ warning: tracks[i]?.reason }" :title="tracks[i]?.reason ?? undefined">{{ tracks[i]?.status }}</span>
               </span>
             </button>
             <span v-if="autoSelect && targets[i].autoSelected" class="close managed" title="Automatically selected">Auto</span>
