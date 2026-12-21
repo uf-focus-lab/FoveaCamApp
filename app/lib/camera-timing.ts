@@ -97,9 +97,9 @@ export function readTimingLimits(cam: TimingCamera): TimingLimits {
 }
 
 /** The readout spacing an exposure END needs from the previous one (µs):
- *  `SensorReadoutTime` when readable, else `1 / frame_rate_max`; 0 unknown. */
+ *  `SensorReadoutTime` when readable, else `1 / frame_rate_max`, in whole microseconds; 0 unknown. */
 export function readoutSpacingUs(l: TimingLimits): number {
-  return l.readout_us ?? (Number.isFinite(l.frame_rate_max) ? 1e6 / l.frame_rate_max : 0);
+  return Math.ceil(l.readout_us ?? (Number.isFinite(l.frame_rate_max) ? 1e6 / l.frame_rate_max : 0));
 }
 
 /** Default mismatch tolerance: 2 % of the requested window. */
