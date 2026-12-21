@@ -1,20 +1,25 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { computed, reactive, ref, shallowRef, watch } from "vue";
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from "vue";
 import type { Point2d } from "core/Geometry";
 import type { Session } from "@lib/orchestrator/client";
 import type { MirrorPaths, MultiFoveaContract } from "./contract";
+import type { MirrorScope } from "./mirror-scope";
 
 export const mirrors = [
   { eye: "L", label: "Left mirror trajectory", color: "#39e6f0" },
   { eye: "R", label: "Right mirror trajectory", color: "#b3ef52" },
 ] as const;
 
+/** Trajectory overlay per eye when the panel opens. */
+export const OVERLAY_PINNED: Readonly<Record<keyof MirrorPaths, boolean>> = { L: true, R: true };
+const SCOPE_REFRESH_MS = 250;
+
 export type OverlayPath = {
   eye: keyof MirrorPaths; color: string; id: string; points: string; exposure: string; stationary?: Point2d;
 };
 
 export function useMirrorPaths(session: Session<MultiFoveaContract>) {
-  const pinned = reactive({ L: false, R: false });
+  const pinned = reactive({ ...OVERLAY_PINNED });
   const preview = ref<keyof MirrorPaths>();
   const paths = shallowRef<MirrorPaths>();
   const visible = computed(() => mirrors.filter(({ eye }) => pinned[eye] || preview.value === eye));
@@ -51,4 +56,31 @@ export function useMirrorPaths(session: Session<MultiFoveaContract>) {
     preview.value = undefined;
   }
   return { pinned, preview, overlay, toggle };
+}
+
+/** The planned mirror scope of the running tour, refreshed at display rate. */
+export function useMirrorScope(session: Session<MultiFoveaContract>) {
+  const scope = shallowRef<MirrorScope | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let busy = false;
+  let disposed = false;
+  const running = () => session.telemetry.rolling.phase === "running";
+  async function refresh() {
+    timer = undefined;
+    if (disposed || busy || !running()) return;
+    busy = true;
+    const next = await session.call("mirrorScope", undefined).catch(() => null);
+    busy = false;
+    if (disposed) return;
+    scope.value = running() ? next ?? scope.value : null;
+    if (running()) timer = setTimeout(refresh, SCOPE_REFRESH_MS);
+  }
+  watch(running, on => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (on) void refresh();
+    else scope.value = null;
+  }, { immediate: true });
+  onScopeDispose(() => { disposed = true; clearTimeout(timer); });
+  return scope;
 }

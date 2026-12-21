@@ -31,6 +31,7 @@ import { needsLifted, refusedKeys, STARVED, TOUR_STOPPED, type TargetRefusal } f
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
+import { buildScope, type MirrorScope } from "../mirror-scope";
 import { targetVisit, tourOrder, type Eye, type VisitAim, type VisitContext } from "./visits";
 
 const EYES = ["L", "R"] as const;
@@ -436,6 +437,13 @@ export class RollingSession {
         exposure: [Math.max(0, open), close < 0 ? e.mirror.length - 1 : close] });
     }
     return paths;
+  }
+
+  /** The planned path of both lanes over the newest tour loop. */
+  mirrorScope(): MirrorScope | null {
+    const lease = this.plan?.lease;
+    if (this.phase !== "running" || !lease) return null;
+    return buildScope(this.state.exposures, ns => lease.poseAt(ns));
   }
 
   private tracks() {

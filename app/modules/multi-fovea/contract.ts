@@ -11,6 +11,7 @@ import type { Stat } from "@lib/orchestrator/contracts";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
 import type { TargetRefusal } from "./planner/refusal";
+import type { MirrorScope } from "./mirror-scope";
 
 export const MAX_MULTI_FOVEA_TARGETS = 8;
 export const DEFAULT_MULTI_FOVEA_SCAN_HZ = 50;
@@ -166,6 +167,7 @@ export const multiFovea = defineContract({
   frames: [] as const,
   commands: {
     mirrorPaths: cmd<void, MirrorPaths>(),
+    mirrorScope: cmd<void, MirrorScope | null>(),
     setWideControl: cmd<{ key: WideControl; value: number }, MultiFoveaResult>(),
     observeGain: cmd<GainObservation, MultiFoveaResult>(),
     observeStereo: cmd<StereoObservation, MultiFoveaResult>(),

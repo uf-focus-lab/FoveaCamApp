@@ -8,6 +8,7 @@ import FrameView from "@src/components/FrameView.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import VisitSlider from "./VisitSlider.vue";
+import TourScope from "./TourScope.vue";
 import { tourFaultTitle } from "./fault-title";
 import { ROLLING_LIMITS } from "./planner/defaults";
 import { scanWindowUs, scheduledProfile } from "./planner/scan";
@@ -187,6 +188,7 @@ function toggleLink() {
         aria-label="Link fovea camera settings" @click="toggleLink" />
     </div>
   </section>
+  <TourScope :session="session" :focus="target" />
   <section class="rates" aria-label="Tour timing">
     <span title="Exposures per second of this target">
       <b class="w4">{{ rates?.hz == null ? "—" : rates.hz.toFixed(1) }}</b> Hz</span>

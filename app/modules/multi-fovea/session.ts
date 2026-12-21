@@ -430,6 +430,7 @@ export default function multiFoveaSession(
       commands: {
         mirrorPaths: () => rolling?.mirrorPaths((_, angles) => triple?.undistort?.position(angles, false) ?? [])
           ?? { L: [], R: [] },
+        mirrorScope: () => rolling?.mirrorScope() ?? null,
         setWideControl: ({ key, value }) => {
           const result = wideControls?.set(key, value) ?? { ok: false, reason: "Wide camera is unavailable" } as const;
           if (!result.ok) report("multi-fovea/wide", result.reason);
