@@ -55,6 +55,22 @@ struct Exposure {
   bool skipped = false;
   // The anchor a raster visit is drawn from.
   uint64_t phase_anchor_us = 0;
+  // From the eyes leaving the window before to this one opening.
+  uint32_t jump_us = 0;
+  // The farthest a mirror of the record's spread strays from the planned
+  // path in the window, rad; negative when not predicted this round.
+  double stray_rad = -1;
+};
+
+// How long the eyes take from one window to the next.
+struct Jumps {
+  // From the eyes leaving to the next window opening, at least the shortest
+  // transfer the caps allow; 0: auto.
+  uint32_t manual_us = 0;
+  // In auto, the share of the time beyond that shortest transfer the jump
+  // keeps: 1 the whole auto jump, lower ones a quicker jump that leaves more
+  // ringing in the window.
+  double quality = 1;
 };
 
 // Ordered visits on both lanes. The eyes of a visit land together; an eye
@@ -86,6 +102,7 @@ public:
   // that a tour draws, not how fast.
   void setSearch(bool on) { search_ = on; }
   void setReadout(const PerCamera &readout_us);
+  void setJumps(const Jumps &jumps) { jumps_ = jumps; }
   // Trigger time from which each camera may open again, after every
   // planned exposure; seed() carries it into a tour on new lanes.
   PerCamera busy() const;
@@ -124,6 +141,16 @@ private:
   // time.
   static int64_t rowOpen(const Visit &v, int e, uint32_t dwell_us);
   void occupy(const Exposure &x, PerCamera &busy) const;
+  // The landing and the open of a jump of `jump_us` from `from`, no sooner
+  // than every eye's shortest transfer onto `ref` from `leave` allows;
+  // `auto_land` and `auto_ready` when the jump is no shorter than theirs.
+  // `lead_us` separates a landing from its open.
+  bool quicker(const Visit &v, const Reference &ref, const uint64_t (&leave)[2], uint64_t from,
+               uint64_t auto_land, uint64_t auto_ready, uint64_t lead_us, uint64_t &land,
+               uint64_t &ready);
+  // The farthest the record's spread draws eye `e` from `ref` through
+  // window `w`, rad, the eye leaving at `leave` and landing at `land`.
+  double strays(int e, const Reference &ref, uint64_t leave, uint64_t land, const Window &w);
 
   Lane &left_, &right_;
   std::vector<Visit> visits_;
@@ -146,6 +173,18 @@ private:
     uint64_t t_us = 0;
     Mirror::Forward axis[2];
   } judge_[2];
+  // Per eye, the mirrors at the record's spread corners, warmed like the
+  // judge, and what each one draws of a moving path beyond the modelled
+  // mirror: d per d/µs and per d/µs², per axis.
+  struct Stray {
+    Judge judge;
+    double steady[2][2] = {};
+  };
+  std::vector<Stray> strays_[2];
+  Jumps jumps_;
+  void warmStrays(int e);
+  bool strayRound() const;
+  void advanceStrays(int e, uint64_t until_us);
 };
 
 } // namespace Motion

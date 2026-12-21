@@ -83,6 +83,14 @@ struct LaneConfig {
   // by the steering map's curvature.
   double turn_margin = 0.99;
   uint32_t max_transfer_us = 2'000'000;
+  // Raster turns may leave this much more ringing, 1/quality, and settle
+  // that much less: 1 turns cleanly, lower ones turn sooner.
+  double quality = 1;
+  // A repeating scan searches its turns finer (a second-order shaper tuned
+  // across the record's spread, quieter longer arcs, the shortest settling)
+  // and judges its sweeps against the modelled mirror; a tour's lanes keep
+  // the coarser search their replans afford.
+  bool scan_turns = true;
   // Dynamics from the command to the mirror per d axis; the gain is left to
   // the steering map. With ideal plants the command is the intended mirror
   // path. Otherwise the command is the plant inverse of that path: pieces,
@@ -137,6 +145,10 @@ public:
   explicit Lane(const LaneConfig &config);
 
   const LaneConfig &config() const { return config_; }
+  void setQuality(double quality);
+  void setScanTurns(bool scan);
+  // The plants a commanded turn's ringing is judged at, per axis.
+  std::vector<std::array<Mirror::Plant, 2>> corners() const;
   const Tail &tail() const { return tail_; }
   const std::deque<Emitted> &history() const { return history_; }
   const std::vector<Window> &windows() const { return windows_; }
@@ -176,8 +188,10 @@ public:
   // transferTo(), or none (0) when no transfer is shorter than `below_us`.
   uint32_t transferBelow(const Reference &ref, uint64_t at_us, uint32_t below_us);
   // Whether a visit leaving at `at_us` lands on `ref` in exactly
-  // `transfer_us` within the caps.
-  bool transferFits(const Reference &ref, uint64_t at_us, uint32_t transfer_us);
+  // `transfer_us` within the caps. A `rough` transfer keeps only the caps
+  // and the range: its command may be too sharp for the fitted cubics to
+  // follow, leaving the mirror off its path after landing.
+  bool transferFits(const Reference &ref, uint64_t at_us, uint32_t transfer_us, bool rough = false);
   // First time from `at_us` the lane is on a line a commanded transfer can
   // leave from: landed, and inside a raster's row.
   uint64_t onLine(uint64_t at_us);
@@ -195,8 +209,10 @@ public:
   const Reference &following(uint64_t at_us);
   // Give the raster of `ref` minimum-time turns under this lane's limits
   // around its target at the phase anchor. A nonzero `period_us` keeps that
-  // period and lengthens the rows. Fault::Shape for a non-raster,
-  // Fault::Slew when the rows alone are too fast.
+  // period and lengthens the rows; QUICKEST takes the shortest period, its
+  // rows as short as their turns allow on a modelled lane. Fault::Shape for
+  // a non-raster, Fault::Slew when the rows alone are too fast.
+  static constexpr uint32_t QUICKEST = UINT32_MAX;
   Fault fastest(Reference &ref, uint32_t period_us = 0) const;
 
   // Fit segments up to at least `until_us`. A segment the limits refuse
@@ -371,7 +387,8 @@ private:
   // Largest fourth derivative of the command a cubic of the shortest
   // segment follows within the tolerance left after rounding.
   double fitSnap() const;
-  bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us) const;
+  bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us,
+                 bool rough = false) const;
   uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev,
                      uint32_t longest = UINT32_MAX) const;
   bool decayFits(const Reference &ref, uint64_t begin_us, Vec2 x, Vec2 v, bool smooth,
@@ -418,9 +435,11 @@ private:
                 std::map<int, uint32_t> *settled = nullptr) const;
   // The commanded turn between every pair of `ends` with the fewest
   // microseconds, at least `floor_us`; false when none fits. A `transfer`
-  // keeps to the transfer margins rather than the turn margin.
+  // keeps to the transfer margins rather than the turn margin; with
+  // `shapedAccel` the acceleration cap holds for the shaped command.
   bool swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor_us,
-               std::map<int, uint32_t> *settled, Turn &turn, bool transfer = false) const;
+               std::map<int, uint32_t> *settled, Turn &turn, bool transfer = false,
+               bool shapedAccel = false) const;
   // The commanded transfer from the line the lane is on at `begin_us` onto
   // the first row of raster `ref`, `gap_us` long (0: the shortest); null
   // when the lane is on no line there or no turn fits.
@@ -461,8 +480,6 @@ private:
   Series2 swungThrough(const Swing &swing, const Series2 &before, const Series2 &after,
                        const Swing::Line (&from)[2], const Swing::Line (&to)[2], double into,
                        double gap_us) const;
-  // The plants a commanded turn's ringing is judged at, per axis.
-  std::vector<std::array<Mirror::Plant, 2>> corners() const;
   Vec2 decay(const Piece &p, double t_us) const;
   // What a transfer landing at `land_us` converges to: before landing on a
   // raster, the landing row extended back in time, so no blank is inherited.

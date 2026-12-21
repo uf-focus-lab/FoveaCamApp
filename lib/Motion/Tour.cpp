@@ -18,6 +18,10 @@ uint8_t camerasOf(const Visit &v) {
 }
 
 constexpr uint32_t TICK_US = Protocol::Limits::TICK_US;
+// Rounds of a tour between two predictions of its visits' distortion: each
+// simulates the spread's mirrors through the window, a replan's worth of
+// work.
+constexpr size_t STRAY_ROUNDS = 8;
 // Plant memory the judge replays before a tour starts.
 constexpr uint64_t WARM_US = 60'000;
 // Longest a held visit waits for the judged mirror after landing.
@@ -122,6 +126,7 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   for (int e = 0; e < 2; e++) {
     lane(e).unplan(free_[e]);
     warm(e);
+    warmStrays(e);
   }
   return Fault::None;
 }
@@ -146,6 +151,140 @@ void Tour::warm(int e) {
   }
   j.t_us = from;
   advance(e, free_[e]);
+}
+
+bool Tour::strayRound() const {
+  return visits_.empty() || (next_ - 1) / visits_.size() % STRAY_ROUNDS == 0;
+}
+
+void Tour::warmStrays(int e) {
+  std::vector<Stray> &out = strays_[e];
+  out.clear();
+  const Lane &l = lane(e);
+  if (!l.modelled())
+    return;
+  const uint64_t from = free_[e] > WARM_US ? free_[e] - WARM_US : 0;
+  const Vec2 rest = lane(e).at(double(from));
+  double modelled[2][Mirror::MAX_ORDER + 1];
+  for (int a = 0; a < 2; a++)
+    Mirror::inverse(Mirror::inDrive(l.config().plant[a]), modelled[a]);
+  for (const auto &corner : l.corners()) {
+    // The least damped corners ring the longest.
+    if (corner[0].q < Mirror::inDrive(l.config().plant[0]).q &&
+        corner[1].q < Mirror::inDrive(l.config().plant[1]).q)
+      continue;
+    Stray s;
+    s.judge.on = true;
+    for (int a = 0; a < 2; a++) {
+      s.judge.on = s.judge.on && s.judge.axis[a].configure(Mirror::stepped(corner[size_t(a)], float(TICK_US)),
+                                                           float(TICK_US));
+      s.judge.axis[a].reset(float(a ? rest.y : rest.x));
+      double own[Mirror::MAX_ORDER + 1];
+      Mirror::inverse(corner[size_t(a)], own);
+      s.steady[a][0] = modelled[a][1] - own[1];
+      s.steady[a][1] = modelled[a][2] - own[2];
+    }
+    s.judge.t_us = from;
+    if (s.judge.on && out.size() < 16)
+      out.push_back(s);
+  }
+  advanceStrays(e, free_[e]);
+}
+
+void Tour::advanceStrays(int e, uint64_t until) {
+  for (Stray &s : strays_[e])
+    for (; s.judge.t_us + TICK_US <= until; s.judge.t_us += TICK_US) {
+      const Vec2 c = lane(e).at(double(s.judge.t_us));
+      s.judge.axis[0].step(float(c.x));
+      s.judge.axis[1].step(float(c.y));
+    }
+}
+
+double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, const Window &w) {
+  if (strays_[e].empty() || w.close_us <= w.open_us)
+    return 0;
+  advanceStrays(e, leave);
+  Lane trial = lane(e);
+  trial.visit(ref, leave, land);
+  const EyeModel &model = trial.config().model;
+  std::vector<Judge> judges;
+  for (const Stray &s : strays_[e])
+    judges.push_back(s.judge);
+  double worst = 0;
+  for (uint64_t t = judges[0].t_us; t < w.close_us; t += TICK_US) {
+    const Vec2 c = trial.at(double(t));
+    Vec2 y[16];
+    for (size_t k = 0; k < judges.size(); k++)
+      y[k] = {judges[k].axis[0].step(float(c.x)), judges[k].axis[1].step(float(c.y))};
+    const double m = double(t + TICK_US);
+    if (m < double(w.open_us))
+      continue;
+    const Vec2 p = trial.reference(ref, m), before = trial.reference(ref, m - TICK_US),
+               after = trial.reference(ref, m + TICK_US);
+    const Vec2 rate = (after - before) / (2.0 * TICK_US);
+    const Vec2 accel = (after - p * 2.0 + before) / double(TICK_US * TICK_US);
+    const Vec2 at = model.angle(p / D_PER_VOLT);
+    for (size_t k = 0; k < judges.size(); k++) {
+      // Its steady response to the path's rate and acceleration draws the
+      // path a little later or larger: a calibration, not a stray.
+      const double (&steady)[2][2] = strays_[e][k].steady;
+      const Vec2 off = y[k] - p;
+      const Vec2 stray{off.x - steady[0][0] * rate.x - steady[0][1] * accel.x,
+                       off.y - steady[1][0] * rate.y - steady[1][1] * accel.y};
+      worst = std::max(worst, peak(model.angle((p + stray) / D_PER_VOLT) - at));
+    }
+  }
+  return worst;
+}
+
+bool Tour::quicker(const Visit &v, const Reference &ref, const uint64_t (&leave)[2],
+                   uint64_t from, uint64_t autoLand, uint64_t autoReady, uint64_t lead,
+                   uint64_t &land, uint64_t &ready) {
+  // The shortest transfer of each eye the caps allow: below the auto one on
+  // a modelled lane, which blends no shorter than its resonance asks.
+  uint64_t quickest = 0;
+  for (int e = 0; e < 2; e++) {
+    if (!(v.eyes & (1 << e)) || autoLand <= leave[e])
+      continue;
+    uint32_t hi = uint32_t(autoLand - leave[e]);
+    if (lane(e).modelled()) {
+      uint32_t lo = 0;
+      while (hi - lo > std::max<uint32_t>(TICK_US, hi / 64)) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        (lane(e).transferFits(ref, leave[e], mid, true) ? hi : lo) = mid;
+      }
+    }
+    quickest = std::max(quickest, leave[e] + hi);
+  }
+  const uint64_t fastest = std::max(quickest, from) + lead;
+  uint64_t wanted;
+  if (jumps_.manual_us)
+    wanted = std::max(from + jumps_.manual_us, fastest);
+  else if (autoReady > fastest)
+    wanted = fastest + uint64_t(std::llround(jumps_.quality * double(autoReady - fastest)));
+  else
+    wanted = autoReady;
+  if (wanted >= autoReady) {
+    land = autoLand;
+    ready = wanted;
+    return false;
+  }
+  land = std::max(quickest, wanted - lead);
+  // Every eye lands then: a longer transfer than an eye's quickest must fit
+  // too.
+  for (uint64_t step = TICK_US;; step *= 2) {
+    bool fits = true;
+    for (int e = 0; e < 2; e++)
+      if ((v.eyes & (1 << e)) && land > leave[e] &&
+          land - leave[e] < lane(e).config().max_transfer_us &&
+          !lane(e).transferFits(ref, leave[e], uint32_t(land - leave[e]), true))
+        fits = false;
+    if (fits || land >= autoLand)
+      break;
+    land = std::min(autoLand, land + step);
+  }
+  ready = std::max(wanted, land + lead);
+  return true;
 }
 
 void Tour::advance(int e, uint64_t until) {
@@ -261,12 +400,21 @@ bool Tour::planRow(const Visit &v) {
   }
   x.window = {open, open + dwell};
   x.phase_anchor_us = anchor;
+  uint64_t from = 0;
+  for (int e = 0; e < 2; e++)
+    if (v.eyes & (1 << e))
+      from = std::max(from, leave[e]);
+  x.jump_us = uint32_t(std::min<uint64_t>(open - std::min(open, from), UINT32_MAX));
   if (v.deadline_us != NO_DEADLINE && open - ready > v.deadline_us) {
     x.skipped = true;
     planned_.push_back(x);
     retry_ = std::min(retry_, open - v.deadline_us);
     return false;
   }
+  if (strayRound())
+    for (int e = 0; e < 2; e++)
+      if (v.eyes & (1 << e))
+        x.stray_rad = std::max(x.stray_rad, strays(e, refOf(v, e, anchor), leave[e], anchor, x.window));
   for (int e = 0; e < 2; e++) {
     if (!(v.eyes & (1 << e)))
       continue;
@@ -370,30 +518,42 @@ bool Tour::plan(const Visit &v) {
   for (unsigned c = 0; c < CAMERAS; c++)
     if (x.cameras & (1u << c))
       dwell = std::max(dwell, v.pulse_us[c]);
-  uint64_t ready = std::max(land + v.settle_us, floor_);
+  uint64_t lead = 0, from = 0;
   for (int e = 0; e < 2; e++)
-    if ((v.eyes & (1 << e)) && !held(v.ref))
-      ready = std::max(ready, land + v.settle_us + trail(e));
-  for (unsigned c = 0; c < CAMERAS; c++)
-    if ((x.cameras & (1u << c)) && dwell) {
-      x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
-      ready = std::max(ready, busy_[c]);
+    if (v.eyes & (1 << e)) {
+      from = std::max(from, leave[e]);
+      if (!held(v.ref))
+        lead = std::max(lead, trail(e));
     }
+  uint64_t ready = land + v.settle_us + lead;
   if (held(v.ref))
     for (int e = 0; e < 2; e++)
       if ((v.eyes & (1 << e)) && judge_[e].on) {
         advance(e, leave[e]);
         ready = std::max(ready, settled(e, v, leave[e], land, ready, dwell));
       }
+  if (jumps_.manual_us || jumps_.quality < 1)
+    quicker(v, ref, leave, from, land, ready, lead, land, ready);
+  ready = std::max(ready, floor_);
+  for (unsigned c = 0; c < CAMERAS; c++)
+    if ((x.cameras & (1u << c)) && dwell) {
+      x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
+      ready = std::max(ready, busy_[c]);
+    }
   const uint64_t open =
       v.code_period_us ? boundary(ready, v.code_anchor_us, v.code_period_us) : ready;
   x.window = {open, open + dwell};
+  x.jump_us = uint32_t(std::min<uint64_t>(open - std::min(open, from), UINT32_MAX));
   if (v.deadline_us != NO_DEADLINE && open - ready > v.deadline_us) {
     x.skipped = true;
     planned_.push_back(x);
     retry_ = std::min(retry_, open - v.deadline_us);
     return false;
   }
+  if (strayRound())
+    for (int e = 0; e < 2; e++)
+      if (v.eyes & (1 << e))
+        x.stray_rad = std::max(x.stray_rad, strays(e, ref, leave[e], land, x.window));
   for (int e = 0; e < 2; e++) {
     if (!(v.eyes & (1 << e)))
       continue;

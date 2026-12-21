@@ -287,6 +287,14 @@ declare module "core/Motion" {
     track: { direction: Vec2; ageUs: number; shiftRad: Vec2 | null } | null;
   }
 
+  export interface VisitsOptions {
+    repeat?: boolean;
+    /** From the eyes leaving one window to the next opening, µs, at least the shortest transfer the caps allow; 0 or absent: auto. */
+    jumpUs?: number;
+    /** Auto jumps keep this share (0.1–1, default 1) of their time beyond that shortest transfer; it also scales the ringing a strip's turns may leave. */
+    quality?: number;
+  }
+
   export interface ExposureRecord {
     /** Controller trigger ID; 0 when refused before it reached the controller. */
     id: number;
@@ -313,6 +321,10 @@ declare module "core/Motion" {
     calibrationId: string;
     /** The profile the exposure was planned in. */
     profile: Profile;
+    /** A visit's jump, µs from its eyes leaving the window before to this one opening; null for a request. */
+    jumpUs: number | null;
+    /** A visit's predicted distortion: the farthest a mirror at the record's spread strays from the planned path in the window, rad; predicted every eighth round, null in the others and for a request. */
+    strayRad: number | null;
     /** Measured against predicted mirror response; not filled yet. */
     modelCheck: null;
     left: ExposureEye | null;
@@ -538,7 +550,7 @@ declare module "core/Motion" {
      * list it refuses is reported through onFault with the visit's `index`,
      * and the accepted program (the previous tour) goes on untouched.
      */
-    visits(list: Visit[], options?: { repeat?: boolean }): void;
+    visits(list: Visit[], options?: VisitsOptions): void;
     /** One-off or repeating trigger, scheduled on the stream thread; returns the request ID carried by its exposure records. */
     expose(request: ExposeRequest): number;
     /** Stops a request: its triggers not yet frozen on the controller (about lead + 1 ms ahead) are dropped without records. */

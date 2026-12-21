@@ -27,6 +27,7 @@ import type {
   Track,
   TrackSource,
   Visit,
+  VisitsOptions,
 } from "core/Motion";
 import type { Controller } from "./controller.js";
 import { ActuationArbiter, type ActuationLease } from "./actuation.js";
@@ -129,7 +130,7 @@ export interface MotionLease {
   /** Throws with a PlannerFault `code` when refused from rest; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): ScanResult;
   /** Throws like follow, with the offending visit's `index`. */
-  visits(list: Visit[], options?: { repeat?: boolean }): void;
+  visits(list: Visit[], options?: VisitsOptions): void;
   /** Each lane's range and slew in the active profile; null without a stream. */
   limits(): Record<Lane, LaneLimits> | null;
   /** Largest |command| on either axis of each lane's accepted program, volts, with that program's revision; null when released. */
@@ -587,7 +588,7 @@ class MotionLeaseImpl implements MotionLease {
     return drawn;
   }
 
-  visits(list: Visit[], options?: { repeat?: boolean }): void {
+  visits(list: Visit[], options?: VisitsOptions): void {
     const motion = this.live();
     for (const visit of list) this.own(eyesOf(visit.eye ?? "both"));
     motion.visits(list, options);

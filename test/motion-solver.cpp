@@ -972,10 +972,18 @@ static void eyeRecords() {
               return Physical{600, f[a] * kf, q[a] * kq, 1, REC_DELAY_US - HOLD_US};
             };
             const Played r = simulate(cmd, physical(0), physical(1), double(T0), base + P);
+            // A corner's steady lag draws the row shifted along it: a
+            // calibration offset, not off the line.
+            std::vector<Vec2> off;
+            Vec2 mean{};
             for (double phi = sweep.start_us; phi < double(sweep.start_us) + sweep.length_us; phi += 2) {
               const Vec2 line = ya + (yb - ya) * ((phi - row.start_us) / row.length_us);
-              worst = std::max(worst, peak(r(base + phi) - line));
+              off.push_back(r(base + phi) - line);
+              mean = mean + off.back();
             }
+            mean = off.empty() ? mean : mean / double(off.size());
+            for (const Vec2 &d : off)
+              worst = std::max(worst, peak(d - mean));
           }
         printf("   %5.3f   %5.2f\n", sweep.length_us / double(P), worst);
         EXPECT(sweep.length_us >= k.least * P);

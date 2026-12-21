@@ -371,7 +371,8 @@ try {
     const rest = motion.poseAt(steadyNowNs())!;
     for (const lane of [0, 1]) {
       const eye = lane ? rest.right! : rest.left!;
-      assert.deepEqual({ x: eye.d.x, y: eye.d.y }, lanes[lane].hold, `rest pose on lane ${lane}`);
+      assert.deepEqual({ x: eye.d.x + 0, y: eye.d.y + 0 }, { x: lanes[lane].hold.x + 0, y: lanes[lane].hold.y + 0 },
+        `rest pose on lane ${lane}`);
     }
     assert(worst < 1.5, `poseAt through the brake within ${worst.toFixed(3)} d`);
     report.push(`brake after HALT: poseAt worst ${worst.toFixed(3)} d`);

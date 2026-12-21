@@ -95,6 +95,8 @@ struct Program {
     uint64_t generation;
     Profile profile;
     Shape shape;
+    // How long drawing it through its landing and a period took when checked.
+    double drawUs = 0;
   };
   std::optional<Prepared> prepared;
   // The timing of `shape` as drawn, valid for one calibration and profile.
@@ -183,7 +185,8 @@ struct CalibrationInput {
   uint64_t generation = 0;
 };
 
-LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye);
+LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye,
+                      double quality = 1, bool scanTurns = true);
 // How far the command of an unmodelled profile leads the mirror.
 uint32_t leadOf(const CalibrationInput &calibration, Profile profile);
 // `toleranceD`: the sweep tolerance, 0 for the lane's.
@@ -248,6 +251,10 @@ struct ExposureRecord {
   uint16_t maxLateWriteUs = 0;
   Origin origin = Origin::Request;
   uint32_t visitId = 0;
+  // A visit's jump from its eyes leaving the window before, and the
+  // distortion predicted for it, rad; negative in rounds not predicted.
+  uint32_t jumpUs = 0;
+  double strayRad = -1;
   uint64_t requestId = 0;
   // Index of this trigger within a repeating request.
   uint32_t occurrence = 0;
@@ -408,7 +415,7 @@ public:
   // nothing.
   Refusal follow(uint8_t eyes, const Aim (&aim)[2]);
   Refusal scan(uint8_t eyes, Program (&program)[2]);
-  Refusal visits(std::vector<VisitRequest> list, bool repeat);
+  Refusal visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps = {});
   // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
   // Drops the request's triggers not yet frozen on the controller.
@@ -474,9 +481,11 @@ private:
   void run();
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
   // fastest turns when asked for.
-  Program::Timed timed(int e, const Reference &ref, bool fastest, double toleranceD = 0) const;
+  Program::Timed timed(int e, const Reference &ref, bool fastest, double toleranceD = 0,
+                       double quality = 1, bool scanTurns = true) const;
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
-                std::optional<Program::Prepared> *prepared) const;
+                std::optional<Program::Prepared> *prepared, double quality = 1,
+                bool scanTurns = true) const;
   Target resolve(const Aim &aim) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;

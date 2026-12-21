@@ -27,7 +27,10 @@ struct Shaper {
   double at_us[MOST] = {0};
   double weight[MOST] = {1};
 
-  static Shaper of(int order, double hz, double q);
+  // A nonzero `insensitivity` leaves that residual at the design resonance
+  // of a second-order shaper (extra-insensitive) to widen the band it
+  // keeps still.
+  static Shaper of(int order, double hz, double q, double insensitivity = 0);
   int order() const { return taps - 1; }
   double length() const { return at_us[taps - 1]; }
   double centroid() const;
@@ -62,6 +65,9 @@ public:
   struct Limits {
     double slew_d_per_us, accel_d_per_us2, range_d;
     double min_phase_us;
+    // The acceleration cap holds for the shaped command rather than the
+    // base arc: its taps spread a steeper ramp.
+    bool shaped_accel = false;
   };
   // A pair of lines one axis turns between; `to` is placed from the turn's
   // end, `after_us` past the base arc and the shaper.
@@ -72,9 +78,11 @@ public:
   // fit `l`, the turn lasting `length_us` before the shaper and `after_us`.
   static bool fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
                    uint32_t length_us, uint32_t ramp_us, double after_us);
-  // The shortest base arc for `ends`, its ramp; false when none fits.
+  // The shortest base arc for `ends`, at least `least_us` long, its ramp;
+  // false when none fits.
   static bool fastest(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
-                      double after_us, uint32_t &length_us, uint32_t &ramp_us);
+                      double after_us, uint32_t &length_us, uint32_t &ramp_us,
+                      uint32_t least_us = 0);
   // The shortest base arc for `ends`, at least `least_us` long, whose turn
   // with the coast after it lasts `gap_us`; false when none fits.
   static bool within(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,

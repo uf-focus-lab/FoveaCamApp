@@ -91,6 +91,10 @@ constexpr double SWING_RINGING_D = 0.5, SWING_SETTLED_D = 1.0;
 
 } // namespace
 
+void Lane::setQuality(double quality) { config_.quality = quality; }
+
+void Lane::setScanTurns(bool scan) { config_.scan_turns = scan; }
+
 Lane::Lane(const LaneConfig &config) : config_(config) {
   int order = 0;
   double lead = 0;
@@ -494,7 +498,8 @@ bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool 
 // The command of a blend from piece `prev` onto `ref` keeps within the
 // margins, or within what the two paths it joins use themselves up to the
 // turn margin.
-bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal) const {
+bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal,
+                     bool rough) const {
   const Limits &l = config_.limits;
   const uint32_t T = onRow(ref, begin, nominal);
   const double t0 = double(begin), land = t0 + T;
@@ -560,8 +565,8 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
         return false;
     }
   }
-  if (use[1] <= config_.slew_margin * l.slew() && use[2] <= config_.accel_margin * l.accel() &&
-      use[4] <= fitSnap())
+  if (rough || (use[1] <= config_.slew_margin * l.slew() && use[2] <= config_.accel_margin * l.accel() &&
+                use[4] <= fitSnap()))
     return true;
   // What the joined paths use themselves, only when the blend needs it.
   double own[5] = {};
@@ -573,6 +578,8 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
     }
     for (int j = 0; j < 5; j++)
       own[j] = std::max({own[j], peak(a[j]), peak(b[j])});
+    if (config_.scan_turns)
+      own[2] = std::max({own[2], fittedAccel(a), fittedAccel(b)});
   }
   const double slew = std::min(std::max(config_.slew_margin * l.slew(),
                                         std::min(own[1], config_.turn_margin * l.slew())) * hair,
@@ -1185,9 +1192,15 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
   const double landed = double(drawn.landing(double(t0)));
   const double anchor0 = double(r.phase_anchor_us) + lead_us;
-  const double first = anchor0 + std::ceil((landed + settle + 2 * tick - anchor0) / P) * P;
+  // One period at whatever phase the mirror has settled by.
+  // A scan is judged over one period at whatever phase the mirror has
+  // settled by; a tour's over the first period from its anchor after it.
+  const double first = config_.scan_turns
+                           ? landed + settle + 2 * tick
+                           : anchor0 + std::ceil((landed + settle + 2 * tick - anchor0) / P) * P;
   // On the tick grid the command is sampled on.
-  const double from = std::floor((first - std::ceil((settle + 2 * tick) / P) * P) / tick) * tick;
+  const double lead = config_.scan_turns ? settle + 2 * tick : std::ceil((settle + 2 * tick) / P) * P;
+  const double from = std::floor((first - lead) / tick) * tick;
   if (drawn.extend(uint64_t(first + P + 2 * tick)) != Fault::None)
     return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
   const int n = int(std::ceil((first + P + tick - from) / tick));
@@ -1229,12 +1242,27 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     const unsigned row = unsigned(std::min<double>(q.rows - 1, std::floor(phi / stride)));
     return row + 1u < q.rows && phi > row * stride + q.row_us + q.blank_us / 2.0 ? row + 1u : row;
   };
+  // The modelled plant is judged against the scan; every other plant the
+  // record allows, against the modelled one, less its steady response to the
+  // modelled path's rate and acceleration: a plant drawing the path a little
+  // later or larger draws it true up to its calibration, while the ringing
+  // the scan leaves in it remains.
   std::vector<std::pair<double, double>> worst;
+  std::vector<Vec2> modelled, error;
+  double inverse0[2][Mirror::MAX_ORDER + 1];
+  for (int a = 0; a < 2; a++)
+    Mirror::inverse(plants[0][a], inverse0[a]);
   for (size_t v = 0; v < plants.size(); v++) {
     Mirror::Forward f[2];
-    for (int a = 0; a < 2; a++)
+    double steady[2][3] = {};
+    for (int a = 0; a < 2; a++) {
       if (!f[a].configure(Mirror::stepped(Mirror::inDrive(plants[v][a]), float(tick)), float(tick)))
         return {};
+      double own[Mirror::MAX_ORDER + 1];
+      Mirror::inverse(plants[v][a], own);
+      for (int k = 1; k <= 2; k++)
+        steady[a][k] = inverse0[a][k] - own[k];
+    }
     f[0].reset(float(command[0].x));
     f[1].reset(float(command[0].y));
     size_t at = 0;
@@ -1243,39 +1271,57 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
       const double m = from + (k + 1) * tick;
       if (m < anchor || m >= anchor + P)
         continue;
-      const double phi = m - anchor;
-      const double dev = peak(y - line(rowOf(phi), phi > wrap ? phi - P : phi));
-      if (v == 0)
-        worst.push_back({phi, dev});
-      else
-        worst[at].second = std::max(worst[at].second, dev);
-      at++;
+      if (!v) {
+        const double phi = m - anchor0 - std::floor((m - anchor0) / P) * P;
+        const Vec2 e = y - line(rowOf(phi), phi > wrap ? phi - P : phi);
+        modelled.push_back(y);
+        error.push_back(e);
+        worst.push_back({phi, peak(e)});
+        continue;
+      }
+      const size_t i = at++, j = std::min(i + 1, modelled.size() - 1), h = i ? i - 1 : 0;
+      const Vec2 rate = (modelled[j] - modelled[h]) / (double(j - h) * tick);
+      const Vec2 accel = j > i && i > h ? (modelled[j] - modelled[i] * 2.0 + modelled[h]) / (tick * tick) : Vec2{};
+      const Vec2 expected = config_.scan_turns ? Vec2{steady[0][1] * rate.x + steady[0][2] * accel.x,
+                                                      steady[1][1] * rate.y + steady[1][2] * accel.y}
+                                                : Vec2{};
+      worst[i].second = std::max(worst[i].second, peak(error[i] + (y - modelled[i]) - expected));
     }
   }
+  std::rotate(worst.begin(), std::min_element(worst.begin(), worst.end()), worst.end());
   // The longest run within tolerance about each row's constant-speed part.
   std::vector<Shape::Sweep> out;
   const double tol = (tolerance_d > 0 ? tolerance_d : config_.tolerance.sweep_d) -
                      (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
+  std::vector<std::pair<double, double>> best(rows.size());
   for (unsigned row = 0; row < rows.size(); row++) {
     const double mid = rows[row].start_us + rows[row].length_us / 2.0;
-    double bestFrom = mid, bestTo = mid, runFrom = -1;
-    // Twice round the period, so a run across its start is whole.
-    for (size_t i = 0; i < 2 * worst.size(); i++) {
-      const auto &[phi0, dev] = worst[i % worst.size()];
-      const double phi = phi0 + (i >= worst.size() ? double(P) : 0);
-      const bool ours = rowOf(phi0) == row && dev <= tol;
-      if (ours && runFrom < 0)
-        runFrom = phi;
-      const bool last = i + 1 == 2 * worst.size();
-      if ((!ours || last) && runFrom >= 0) {
-        const double runTo = ours ? phi : phi - tick;
-        if (runTo - runFrom > bestTo - bestFrom) {
-          bestFrom = runFrom;
-          bestTo = runTo;
-        }
-        runFrom = -1;
-      }
+    best[row] = {mid, mid};
+  }
+  // Twice round the period, so a run across its start is whole.
+  double runFrom = -1;
+  unsigned runRow = 0;
+  for (size_t i = 0; i < 2 * worst.size(); i++) {
+    const auto &[phi0, dev] = worst[i % worst.size()];
+    const double phi = phi0 + (i >= worst.size() ? double(P) : 0);
+    const unsigned row = rowOf(phi0);
+    const bool ok = dev <= tol;
+    const bool last = i + 1 == 2 * worst.size();
+    const bool ours = ok && runFrom >= 0 && row == runRow;
+    if (runFrom >= 0 && (!ours || last)) {
+      const double runTo = ours ? phi : phi - tick;
+      auto &[bestFrom, bestTo] = best[runRow];
+      if (runTo - runFrom > bestTo - bestFrom)
+        bestFrom = runFrom, bestTo = runTo;
+      runFrom = -1;
     }
+    if (ok && runFrom < 0 && !last) {
+      runFrom = phi;
+      runRow = row;
+    }
+  }
+  for (unsigned row = 0; row < rows.size(); row++) {
+    auto [bestFrom, bestTo] = best[row];
     // Nearest the row: the first row's sweep may begin before the period.
     while (bestFrom - rows[row].start_us > P / 2.0) {
       bestFrom -= P;
@@ -1487,7 +1533,7 @@ uint32_t Lane::transferBelow(const Reference &ref, uint64_t at, uint32_t below) 
   return T < below ? T : 0;
 }
 
-bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T) {
+bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T, bool rough) {
   if (!model_ || !T)
     return true;
   at = std::max(at, earliest());
@@ -1496,7 +1542,7 @@ bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T) {
   smoothGaps(r.shape);
   if (phase(double(at) + T, r.phase_anchor_us, r.shape.period()) < 1 && swungOnto(r, at, T))
     return true;
-  return blendFits(r, at, preceding(double(at)), T);
+  return blendFits(r, at, preceding(double(at)), T, rough);
 }
 
 uint32_t Lane::transferTo(const Reference &ref, uint64_t at, bool row) {
@@ -1644,6 +1690,8 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
     }
     return fastestBlend(ref, period_us, false);
   }
+  if (period_us == QUICKEST)
+    period_us = 0;
   const Raster &r = ref.shape.raster;
   const double t = double(ref.phase_anchor_us), h = 1e-6;
   const double reach = 1.5 * r.amp_x_rad, rise = r.amp_y_rad;
@@ -1846,8 +1894,43 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
   const auto length = [&](const Raster &r) {
     return uint64_t(rows) * r.row_us + uint64_t(rows) * r.blank_us + r.flyback_us;
   };
+  // The shortest rows whose turns fit, searched from the authored rows.
+  const auto shortestRow = [&]() -> uint32_t {
+    Raster probe;
+    uint32_t hi = std::max<uint32_t>(base.row_us, 2);
+    while (!turns(hi, 0, probe))
+      if ((hi *= 2) >= (1u << 21))
+        return 0;
+    uint32_t lo = hi / 2;
+    while (lo > 1 && turns(lo, 0, probe))
+      hi = lo, lo /= 2;
+    while (hi - lo > std::max<uint32_t>(1, lo / 2000)) {
+      const uint32_t mid = lo + (hi - lo) / 2;
+      (turns(mid, 0, probe) ? hi : lo) = mid;
+    }
+    return hi;
+  };
+  // The rows of the shortest period: near the shortest rows the turns
+  // lengthen faster than the rows shorten.
+  const auto quickestRow = [&]() -> uint32_t {
+    std::vector<std::pair<uint64_t, uint32_t>> rows_by_length;
+    uint32_t row = shortestRow();
+    for (int k = 0; row && k < 12; k++, row = uint32_t(row * 1.08) + 1)
+      if (Raster probe; turns(row, 0, probe))
+        rows_by_length.push_back({length(probe), row});
+    std::sort(rows_by_length.begin(), rows_by_length.end());
+    for (const auto &[_, row] : rows_by_length)
+      if (Raster probe; turns(row, 0, probe) &&
+                        drawable({ref.target, Shape::grid(probe), ref.phase_anchor_us}) == Fault::None)
+        return row;
+    return 0;
+  };
   Raster out;
-  if (!period_us) {
+  if (period_us == QUICKEST) {
+    const uint32_t row_us = quickestRow();
+    if (!row_us || !turns(row_us, 0, out))
+      return Fault::Accel;
+  } else if (!period_us) {
     if (!turns(base.row_us, 0, out)) {
       Raster gentle = base;
       gentle.blank_us = rows > 1 ? 1u << 20 : 0;
@@ -1887,10 +1970,10 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       return turns(row, 0, probe) && length(probe) <= period_us;
     };
     if (!fits(row_us)) {
-      uint32_t lo = row_us / 2, hi = row_us;
-      while (lo > 1 && !fits(lo))
-        hi = lo, lo /= 2;
-      if (lo <= 1)
+      // Between the rows of the shortest period and `row_us` the period
+      // grows with the rows.
+      uint32_t lo = quickestRow(), hi = row_us;
+      if (!lo || lo >= hi || !fits(lo))
         return Fault::Accel;
       while (hi - lo > std::max<uint32_t>(1, lo / 2000)) {
         const uint32_t mid = lo + (hi - lo) / 2;
@@ -1904,6 +1987,10 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
     for (int k = 0; k < 8 && !exact && row_us > 1; k++) {
       if (!turns(row_us, 0, out))
         return Fault::Accel;
+      if (const uint64_t over = length(out); over > period_us) {
+        row_us -= std::min<uint32_t>(row_us - 1, uint32_t((over - period_us + rows - 1) / rows) + 1);
+        continue;
+      }
       const uint32_t back = uint32_t(period_us - length(out) + out.blank_us + out.flyback_us);
       if (swung ? !swingFor(ref, out, true, back, &settled[1]) : !turnFor(ref, out, true, back))
         return Fault::Accel;
@@ -2118,8 +2205,9 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
     ends.push_back(e[0]);
     ends.push_back(e[1]);
   }
+  // Between a snake's rows the acceleration cap holds for the shaped command.
   Turn best;
-  if (!swingOf(ends, floor, settled, best))
+  if (!swingOf(ends, floor, settled, best, false, !back && rows > 2))
     return false;
   if (back) {
     r.back = best;
@@ -2148,13 +2236,14 @@ Swing Lane::swingAlong(const Swing::Ends (&ends)[2], const Turn &turn, double ga
 }
 
 bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
-                   std::map<int, uint32_t> *settled, Turn &best, bool transfer) const {
+                   std::map<int, uint32_t> *settled, Turn &best, bool transfer,
+                   bool shapedAccel) const {
   const Limits &caps = config_.limits;
   const double T = config_.fit.min_us;
   const Swing::Limits l{(transfer ? config_.slew_margin : config_.turn_margin) * caps.slew() - 3 / T,
                         (transfer ? config_.accel_margin : config_.turn_margin) * caps.accel() -
                             9 / (T * T),
-                        caps.range_d - (config_.tolerance.exposed_d + 2), T};
+                        caps.range_d - (config_.tolerance.exposed_d + 2), T, shapedAccel};
   const std::vector<std::array<Mirror::Plant, 2>> plants = corners();
   // The shaper is tuned to the middle of the resonances the turning axes
   // may have, so its worst corner is the least detuned.
@@ -2196,11 +2285,26 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     const Swing::Ends pair[2] = {ends[0], ends[1]};
     Swing swing = swingAlong(pair, Turn::swung(ramp, length - 2 * ramp, shaper, 0), gap,
                              length + shaper.length());
-    return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D))) - length;
+    return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D / config_.quality))) - length;
   };
+  // The second-order shaper's insensitivity that leaves the least ringing
+  // across the turning axes' corners.
+  const auto worst = [&](const Shaper &shaper) {
+    double r = 0;
+    for (int a = 0; a < 2; a++)
+      if (turning[a] && !config_.plant[a].rigid())
+        for (const auto &corner : plants)
+          r = std::max(r, shaper.residual(corner[size_t(a)].resonance_hz, corner[size_t(a)].q));
+    return r;
+  };
+  double insensitivity = 0;
+  if (tuned && config_.scan_turns)
+    for (double v = 1e-4, least = worst(Shaper::of(2, hz / tuned, q / tuned)); v < 0.05; v += 1e-4)
+      if (const double r = worst(Shaper::of(2, hz / tuned, q / tuned, v)); r < least)
+        least = r, insensitivity = v;
   bool found = false;
   for (int order = 0; order < (tuned ? Shaper::MOST : 1); order++) {
-    const Shaper shaper = tuned ? Shaper::of(order, hz / tuned, q / tuned) : Shaper{};
+    const Shaper shaper = tuned ? Shaper::of(order, hz / tuned, q / tuned, insensitivity) : Shaper{};
     // A longer shaper turns no sooner than the shortest turn found.
     if (found && shaper.length() >= best.duration())
       break;
@@ -2210,17 +2314,19 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     uint32_t settle = std::max(least, settled && settled->count(order) ? settled->at(order) : 0u);
     uint32_t length = 0, ramp = 0, own = 0;
     bool fits = false;
-    for (int pass = 0; pass < 4 && !fits; pass++) {
+    Turn turn;
+    for (int pass = 0; pass < 4; pass++) {
       // The turn lasts at least `floor`: the shortest arc that coasts on the
       // next line for the rest of it.
       uint32_t padded = settle;
       bool placed = Swing::fastest(ends, shaper, l, padded - shaper.length(), length, ramp);
+      const bool unbounded = floor <= length + padded;
       // A longer arc rings less where the shortest rings too much.
       for (uint32_t least = 0, tries = 0; placed && floor > length + padded && tries < 4; tries++) {
         placed = Swing::within(ends, shaper, l, floor, least, length, ramp) &&
                  floor - length >= settle;
         padded = floor - length;
-        if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D)
+        if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D / config_.quality)
           break;
         placed = tries < 3;
         least = length + std::max<uint32_t>(16, (floor - length - settle) / 8);
@@ -2228,18 +2334,33 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
       }
       if (!placed || !Swing::fits(ends, shaper, l, length, ramp, padded - shaper.length()))
         break;
-      const double gap = double(length) + padded;
-      if (ringing(shaper, length, ramp, gap) > SWING_RINGING_D)
+      // A longer base arc, up to two resonance periods longer, where it
+      // cancels more of the mode than the shaper alone.
+      const uint32_t shortest = length, step = std::max<uint32_t>(16, uint32_t(tuned ? tuned / hz * 1e6 / 32 : 0));
+      while (config_.scan_turns && unbounded && placed &&
+             ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / config_.quality &&
+             length < shortest + 64 * step)
+        placed = Swing::fastest(ends, shaper, l, padded - shaper.length(), length, ramp, length + step);
+      if (!placed || ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / config_.quality)
         break;
+      const double gap = double(length) + padded;
       own = std::max(least, settling(shaper, length, ramp, gap));
-      fits = own <= padded;
-      settle = fits ? padded : own;
+      // A settling guessed from a neighbouring design may be longer than
+      // this one needs: the next pass tries its own.
+      if (own <= padded) {
+        const Turn candidate = Turn::swung(ramp, length - 2 * ramp, shaper, padded);
+        if (!fits || candidate.duration() < turn.duration())
+          turn = candidate;
+        fits = true;
+        if (own == padded || !unbounded || !config_.scan_turns)
+          break;
+      }
+      settle = own;
     }
     if (!fits)
       continue;
     if (settled)
-      (*settled)[order] = own;
-    const Turn turn = Turn::swung(ramp, length - 2 * ramp, shaper, settle);
+      (*settled)[order] = turn.settle_us;
     if (!found || turn.duration() < best.duration()) {
       best = turn;
       found = true;

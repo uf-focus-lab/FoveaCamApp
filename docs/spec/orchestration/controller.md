@@ -102,7 +102,11 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   accepted, never clamped. `follow`, `scan` and `visits` throw with a
   `PlannerFault` `code`, the `lane` and, for visits, the offending `index`;
   `scan` and `visits` also check shapes from rest, and a raster refusal
-  carries `shortestPeriodUs`, the period its fastest turns take. Linked
+  carries `shortestPeriodUs`, the period its fastest turns take, a period
+  the planner then accepts. A `fastest` raster whose turns cannot keep the
+  asked period is not refused: on a modelled lane it flies at its quickest
+  period (`Lane::QUICKEST`, the rows as short as their turns and the caps
+  allow), and its timing shows the period flown. Linked
   setpoints are refused like a follow the planner refuses (below).
 - Tracks: a track's coast (`maxAgeUs`, then the brake) is shortened, on
   every lane, so the command, and the controller's brake from it moving,
@@ -341,17 +345,31 @@ cannot sweep linearly gives sweeps of length 0. The first row's sweep may
 start before the period; a sweep may run past its end. A ring is one sweep.
 `validFraction` sums the sweeps over the period. The 2 d tolerance is the
 planner's (`Tolerance::sweep_d`); at the rig's 31 px/V it is about 0.4 px.
+Each corner plant other than the record's own is judged against the
+record's mirror, less its steady response to that mirror's rate and
+acceleration: a mirror that draws the rows a little later or larger than
+the record holds them up to its calibration, and only the ringing the scan
+leaves in it counts against the sweep.
 The record's spread covers resonance and Q, not delay: a mirror whose delay
 differs from the record's by δ sits δ × the row speed along its row from
 where the sweep expects it (20 µs at a 3 V, 40 Hz sawtooth: about 1.1 d).
 `fastest` replaces the raster gaps with minimum-time turns at the lane's
-limits; `{periodUs}` keeps that period by lengthening the rows. On a lane
+limits; `{periodUs}` keeps that period by lengthening the rows, or, where
+even the shortest rows the turns leave cannot, flies the quickest period. On a lane
 with a mirror record a fastest turn is the command's own: a time-optimal
 parabolic bang-bang between the rows' command lines under the slew,
 acceleration and range caps (less the fitted cubics' rounding), convolved
-with a ZV, ZVD or ZVDD input shaper. The shaper is tuned to the middle of
-the resonances the turning axes' records allow, and to their mean Q. Its taps
-are positive, so the shaped command keeps the caps. The order is the one
+with a ZV, ZVD (extra-insensitive: the small residual at the design
+resonance that leaves the least ringing across the corners) or ZVDD input
+shaper. The shaper is tuned to the middle of the resonances the turning
+axes' records allow, and to their mean Q. Its taps are positive, so the
+shaped command keeps the caps of the base arc; between a snake's rows the
+acceleration cap holds for the shaped command instead. A base arc up to two resonance periods longer than the shortest is taken
+where its own timing cancels more of the mode. These finer searches (the
+extra-insensitive shaper, the longer arcs, the shortest settling a pass
+finds, sweeps judged against the record's mirror, blends that may use their
+paths' own fitted acceleration) are a repeating scan's; a tour's lanes keep
+the coarser search its replans afford (`LaneConfig::scan_turns`). The order is the one
 giving the shortest turn whose residual ringing stays within 0.5 d. The
 ringing is checked with each axis at every corner of its own record's
 resonance and Q range (5 % and Q halved or doubled for a record without
@@ -412,6 +430,22 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   readouts after them, whichever eye planned its window first. Triggers the controller may fire before a
   withdrawal reaches it (those opening within the lead and 1 ms of the
   splice) are kept.
+- `visits(list, { repeat, jumpUs, quality })`: a visit's jump runs from its
+  eyes leaving the window before to its window opening. Auto (`jumpUs` 0 or
+  absent) lands and settles as above. With `quality` q in 0.1–1 (default 1)
+  an auto jump lasts `J_min + q·(J_auto − J_min)`, where `J_min` is the
+  shortest transfer every eye's caps allow (slew, acceleration, range,
+  guard; not the fitted cubics' snap, so a quicker transfer can land off
+  its path) plus its trail, so the jump shrinks monotonically with q; q also
+  scales the ringing (0.5 d / q) and settling (1 d / q) a raster's or line's
+  turns may leave. A manual `jumpUs` replaces the auto jump for transfers
+  (q still applies inside visits), clamped up to `J_min`; a longer one waits.
+  A quicker jump leaves ringing in the window. Each visit record carries
+  `jumpUs`, the jump flown, and `strayRad`, the predicted distortion: the
+  farthest a mirror at the record's spread corners (least damped side),
+  driven by the planned command, strays from the planned path inside the
+  window, less its steady lag, in rad; predicted every eighth round of the
+  tour (null in the others).
 - `setReadout({C, L, R})` sets each camera's shortest time from close to next
   open. A visit's window waits until its cameras are free, so one eye's
   readout overlaps the other eye's visit. A request (`expose`) opening inside

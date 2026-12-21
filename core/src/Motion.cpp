@@ -573,6 +573,8 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
   const bool visit = r.origin == ExposureRecord::Origin::Visit;
   o.Set("origin", String::New(env, visit ? "visit" : "request"));
   o.Set("visitId", visit ? Number::New(env, r.visitId) : env.Null());
+  o.Set("jumpUs", visit ? Number::New(env, r.jumpUs) : env.Null());
+  o.Set("strayRad", visit && r.strayRad >= 0 ? Number::New(env, r.strayRad) : env.Null());
   o.Set("requestId", visit ? env.Null() : Number::New(env, double(r.requestId)));
   o.Set("occurrence", Number::New(env, r.occurrence));
   o.Set("slot", labelValue(env, r.slot));
@@ -1077,9 +1079,15 @@ private:
         v.sweepToleranceD = sweepTolerance(o);
         out.push_back(std::move(v));
       }
-      const bool repeat =
-          info[1].IsObject() && info[1].As<Object>().Get("repeat").ToBoolean().Value();
-      refuse("visits", stream().visits(std::move(out), repeat));
+      bool repeat = false;
+      Jumps jumps;
+      if (info[1].IsObject()) {
+        const auto options = info[1].As<Object>();
+        repeat = options.Get("repeat").ToBoolean().Value();
+        jumps.manual_us = micros(options, "jumpUs", 0);
+        jumps.quality = numberOr(options, "quality", 1);
+      }
+      refuse("visits", stream().visits(std::move(out), repeat, jumps));
       return env.Undefined();
     }
     REFUSED(env.Undefined())

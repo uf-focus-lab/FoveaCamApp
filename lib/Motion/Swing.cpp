@@ -23,19 +23,26 @@ std::complex<double> pole(double hz, double q) {
 
 } // namespace
 
-Shaper Shaper::of(int order, double hz, double q) {
+Shaper Shaper::of(int order, double hz, double q, double insensitivity) {
   Shaper s;
   if (order <= 0 || !(hz > 0))
     return s;
   order = std::min(order, MOST - 1);
   const double zeta = 0.5 / q, root = std::sqrt(1 - zeta * zeta);
   const double K = std::exp(-zeta * PI / root), half = 1e6 / (2 * hz * root);
-  // Binomial expansion of (1 + K z)^order / (1 + K)^order.
+  // Binomial expansion of (1 + K z)^order.
   double w[MOST] = {1};
   for (int n = 1; n <= order; n++)
     for (int i = n; i >= 0; i--)
       w[i] = (i < n ? w[i] : 0) + (i ? K * w[i - 1] : 0);
-  const double norm = std::pow(1 + K, order);
+  if (order == 2) {
+    w[0] *= 1 + insensitivity;
+    w[1] *= 1 - insensitivity;
+    w[2] *= 1 + insensitivity;
+  }
+  double norm = 0;
+  for (int i = 0; i <= order; i++)
+    norm += w[i];
   s.taps = uint8_t(order + 1);
   for (int i = 0; i <= order; i++) {
     s.at_us[i] = i * half;
@@ -100,26 +107,38 @@ bool Swing::fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limi
   if (2 * ramp > length || ramp < 1)
     return false;
   const uint32_t coast = length - 2 * ramp;
-  if (l.min_phase_us > 0) {
-    double knots[4 * Shaper::MOST];
-    int n = 0;
-    for (int i = 0; i < shaper.taps; i++)
-      for (double k : {0.0, double(ramp), double(length - ramp), double(length)})
-        knots[n++] = shaper.at_us[i] + k;
-    std::sort(knots, knots + n);
+  // The shaped acceleration is constant between the taps' knots.
+  double knots[4 * Shaper::MOST];
+  int n = 0;
+  for (int i = 0; i < shaper.taps; i++)
+    for (double k : {0.0, double(ramp), double(length - ramp), double(length)})
+      knots[n++] = shaper.at_us[i] + k;
+  std::sort(knots, knots + n);
+  if (l.min_phase_us > 0)
     for (int i = 1; i < n; i++)
       if (knots[i] - knots[i - 1] > 0.5 && knots[i] - knots[i - 1] < l.min_phase_us)
         return false;
-  }
   const double gap = length + shaper.length() + after;
   for (const Ends &e : ends) {
     Line to = e.to;
     to.at_s += gap;
     const Arc a = arc(e.from, to, ramp, coast, shaper);
     const double first = (a.coast - a.v0) / a.ramp, second = (a.v1 - a.coast) / a.ramp;
-    if (std::max({std::fabs(a.v0), std::fabs(a.v1), std::fabs(a.coast)}) > l.slew_d_per_us ||
-        std::max(std::fabs(first), std::fabs(second)) > l.accel_d_per_us2)
+    if (std::max({std::fabs(a.v0), std::fabs(a.v1), std::fabs(a.coast)}) > l.slew_d_per_us)
       return false;
+    if (!l.shaped_accel && std::max(std::fabs(first), std::fabs(second)) > l.accel_d_per_us2)
+      return false;
+    const auto base = [&](double u) {
+      return u < 0 || u >= a.length ? 0 : u < a.ramp ? first : u < a.length - a.ramp ? 0 : second;
+    };
+    for (int k = 1; k < n && l.shaped_accel; k++) {
+      const double mid = (knots[k - 1] + knots[k]) / 2;
+      double shaped = 0;
+      for (int i = 0; i < shaper.taps; i++)
+        shaped += shaper.weight[i] * base(mid - shaper.at_us[i]);
+      if (std::fabs(shaped) > l.accel_d_per_us2)
+        return false;
+    }
     double reach = std::max(std::fabs(a.x0), std::fabs(a.x1));
     const auto turning = [&](double v, double acc, double x) {
       if (acc != 0 && v * (v + acc * a.ramp) < 0)
@@ -144,9 +163,9 @@ bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
 } // namespace
 
 bool Swing::fastest(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
-                    double after, uint32_t &length, uint32_t &ramp) {
+                    double after, uint32_t &length, uint32_t &ramp, uint32_t least_us) {
   return shortest(
-      ends, shaper, l, [after](uint32_t) { return after; }, 0, 1u << 21, length, ramp);
+      ends, shaper, l, [after](uint32_t) { return after; }, least_us, 1u << 21, length, ramp);
 }
 
 bool Swing::within(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
@@ -173,8 +192,7 @@ bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
   const double H = shaper.taps > 1 ? shaper.at_us[1] : 0, gap = l.min_phase_us + 1;
   const auto ramped = [&](uint32_t T, uint32_t &best) {
     std::vector<double> tries;
-    const uint32_t step = std::max<uint32_t>(1, T / 64);
-    for (uint32_t t = std::max<uint32_t>(1, T / 2); t >= 1; t = t > step ? t - step : 0)
+    for (uint32_t t = T / 2; t >= 1; t = t > T / 128 + 1 ? t - (T / 128 + 1) : 0)
       tries.push_back(t);
     for (int m = 1; m < shaper.taps; m++)
       for (double edge : {-gap, 0.0, gap}) {
