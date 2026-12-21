@@ -76,8 +76,11 @@ function visitOf(name: Name, id: number, aim: Aim, eye: "L" | "R" | "both", orig
 
 type Member = { name: Name; eye: "L" | "R" | "both"; at?: { x: number; y: number }; tracked?: boolean };
 // `editsFromS`: from then on the list is sent again as the app sends it;
-// `restart`: midway the tour is stopped and started.
-type Case = { name: string; members: Member[]; seconds: number; editsFromS: number; restart: boolean };
+// `restart`: midway the tour is stopped and started. A `steady` case's
+// tracker never loses the dot, and each visit holds the static tour's pace:
+// at least `minHz`, no gap past `gapMs`.
+type Steady = { minHz: number; gapMs: number };
+type Case = { name: string; members: Member[]; seconds: number; editsFromS: number; restart: boolean; steady?: Steady };
 const CASES: Case[] = [
   { name: "default", seconds: 180, editsFromS: 60, restart: false, members: [
     { name: "object", eye: "both", at: { x: -0.004, y: 0 } },
@@ -90,6 +93,18 @@ const CASES: Case[] = [
     { name: "strip", eye: "R", at: { x: 0.004, y: 0 } },
   ] },
   { name: "strip", seconds: 40, editsFromS: 0, restart: true, members: [{ name: "strip", eye: "both", tracked: true }] },
+  // Rig runs 33/34: the tracked strip beside the ring and the fixed strip
+  // starved them (30–46 gaps > 250 ms a minute, 63 replans/s). The samples
+  // are bound into the planned tour, never restarting it, at a share of the
+  // planner thread. Aimed at a fixed point the same roster flies 9.4–10 Hz,
+  // every gap 120 ms (two 20 ms windows on both cameras and their readouts);
+  // a landing the moved track no longer fits in its time lands up to three
+  // code periods later (and triggers sharing an open move on by 1 µs each).
+  { name: "tracked-strip", seconds: 40, editsFromS: Infinity, restart: false, steady: { minHz: 9, gapMs: 120 + 3 * CODE_US / 1000 + 1 }, members: [
+    { name: "strip", eye: "both", tracked: true },
+    { name: "ring", eye: "L", at: { x: 0, y: 0 } },
+    { name: "strip", eye: "R", at: { x: 0.004, y: 0 } },
+  ] },
 ];
 
 let seed = 7;
@@ -114,7 +129,7 @@ for (const profile of PROFILES) {
       const seconds = Number(process.env.SECONDS ?? c.seconds);
       const trackId = nextTrack++;
       const tracked = c.members.some((x) => x.tracked);
-      const owner = new Map<number, Name>();
+      const owner = new Map<number, Member>();
       let originNs = steadyNowNs();
       let stripAxisDeg = 0, distanceMm: number | undefined;
       let live = false, running = true;
@@ -126,7 +141,7 @@ for (const profile of PROFILES) {
           if (x.tracked && !live) continue;
           const aim: Aim = x.tracked ? { track: trackId } : { angles: { ...x.at! }, ...(distanceMm !== undefined && { distanceMm }) };
           const id = nextVisit++;
-          owner.set(id, x.name);
+          owner.set(id, x);
           visits.push(visitOf(x.name, id, aim, x.eye, originNs, stripAxisDeg));
         }
         inTour = tracked && live;
@@ -148,7 +163,7 @@ for (const profile of PROFILES) {
         while (running && imm) {
           const now = steadyNowNs();
           const s = Number(now - t0) / 1e9;
-          const found = (s * 1000) % (FOUND_MS + LOST_MS) < FOUND_MS;
+          const found = !!c.steady || (s * 1000) % (FOUND_MS + LOST_MS) < FOUND_MS;
           const at = now - 20_000_000n;
           const p = dotAt(Number(at - t0) / 1e9);
           imm.ingest({ found, center: found ? p : { x: 0, y: 0 }, bbox: found ? { x: p.x - 6, y: p.y - 6, width: 12, height: 12 } : { x: 0, y: 0, width: 0, height: 0 }, seq: seq++, deviceTimestamp: at } as never);
@@ -231,7 +246,7 @@ for (const profile of PROFILES) {
       const cut = stopStart ? [stoppedNs, startedNs + BigInt(REACQUIRE_MS * 1e6)] as const : null;
       const rows: string[] = [];
       for (const x of c.members) {
-        const times = recs.filter((r) => owner.get(r.visitId!) === x.name && fired(r)).map(openNs).filter((t): t is bigint => t != null).sort((a, b) => (a < b ? -1 : 1));
+        const times = recs.filter((r) => owner.get(r.visitId!) === x && fired(r)).map(openNs).filter((t): t is bigint => t != null).sort((a, b) => (a < b ? -1 : 1));
         let gapMax = 0;
         const gaps: number[] = [];
         for (let i = 1; i < times.length; i++) {
@@ -244,7 +259,8 @@ for (const profile of PROFILES) {
         }
         const hz = times.length > 1 ? (times.length - 1) / (Number(times.at(-1)! - times[0]) / 1e9) : 0;
         if (times.length < seconds * 2) fail.push(`${x.name} starved (${times.length})`);
-        if (gapMax > GAP_MS) fail.push(`${x.name} gap ${gapMax.toFixed(0)} ms`);
+        if (gapMax > (c.steady?.gapMs ?? GAP_MS)) fail.push(`${x.name} gap ${gapMax.toFixed(0)} ms`);
+        if (c.steady && hz < c.steady.minHz) fail.push(`${x.name} ${hz.toFixed(1)} Hz`);
         const resumed = stopStart && (!x.tracked || startedLive) ? Number((times.find((t) => t > startedNs) ?? tEnd) - startedNs) / 1e6 : null;
         if (resumed !== null && resumed > REACQUIRE_MS) fail.push(`${x.name} back ${resumed.toFixed(0)} ms after the restart`);
         if (x.tracked) {
@@ -258,7 +274,7 @@ for (const profile of PROFILES) {
           if (c.members.length === 1) {
             const spreads: number[] = [];
             for (const [l, r] of absent) {
-              const lit = recs.filter((q) => owner.get(q.visitId!) === x.name && fired(q) && q.left?.track && openNs(q)! > l + BigInt(HELD_AFTER_MS * 1e6) && openNs(q)! < r);
+              const lit = recs.filter((q) => owner.get(q.visitId!) === x && fired(q) && q.left?.track && openNs(q)! > l + BigInt(HELD_AFTER_MS * 1e6) && openNs(q)! < r);
               if (r - l < BigInt(2 * HELD_AFTER_MS * 1e6) || (stopStart && l < cut![1] && r > cut![0])) continue;
               if (!lit.length) fail.push(`${x.name} not flown while its track was lost`);
               const xs = lit.map((q) => q.left!.track!.direction.x), ys = lit.map((q) => q.left!.track!.direction.y);
@@ -279,7 +295,7 @@ for (const profile of PROFILES) {
         continue;
       }
       if (fail.length) failures.push(`${name}: ${fail.join("; ")}`);
-      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
   } finally {
     const worst = rig.worst();
