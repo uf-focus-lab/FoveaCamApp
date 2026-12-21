@@ -8,8 +8,9 @@ carries `// spec:` pointers.
 
 The multi-target stream accepts `arm(id, roi, kernel)`. Omission preserves
 KCF for existing native clients. Multi Tracking explicitly requests `auto`
-by default. Auto tests the first frame once and keeps the resulting kernel
-until rearmed. Each target chooses independently. Both `probe()` and the
+by default. Auto runs KCF and looks for a strip segment around KCF's latest
+box on every frame; the first segment found switches the target to the strip
+kernel until rearmed. Each target chooses independently. Both `probe()` and the
 frame batch report `strip` or `kcf`.
 
 `trackOut(id)` returns a `"track"` OUT port carrying target `id`'s row of each

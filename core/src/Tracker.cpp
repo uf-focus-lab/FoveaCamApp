@@ -738,8 +738,6 @@ class MultiKcfStream
 public:
   using Ptr = std::shared_ptr<MultiKcfStream>;
   static constexpr size_t MAX_TARGETS = 8; // = MAX_MULTI_FOVEA_TARGETS
-  // How long an automatic seed waits for a strip segment before settling on KCF.
-  static constexpr int64_t kAutoStripWindowMs = 2000;
 
   // Per-target status snapshot for probe() (NAPI thread reads a copy).
   struct TargetStatus {
@@ -822,6 +820,7 @@ protected:
           it->strip.reset();
           it->tracker.release();
           it->needsInit = true;
+          it->lastSeen = {};
           it->armedAtMs = t;
         } else if (it != slots_.end()) {
           slots_.erase(it);
@@ -884,15 +883,18 @@ protected:
             throw std::invalid_argument("roi outside frame");
         }
         if (s.kernel != TrackingKernel::Kcf) {
-          auto bar = s.strip.update(source, roi, s.kernel == TrackingKernel::Auto,
-                                    seconds);
-          // A moving segment may be elsewhere on its strip when the seed is
-          // armed: KCF runs meanwhile, and the strip wins once it passes.
-          if (s.kernel == TrackingKernel::Auto && bar)
+          // Until a strip segment passes, Auto runs KCF and looks for the
+          // segment where KCF last saw the target.
+          const bool automatic = s.kernel == TrackingKernel::Auto;
+          const cv::Rect seed =
+              automatic && s.lastSeen.area() > 0
+                  ? cv::Rect(cv::Point(int(std::lround(s.lastSeen.x + s.lastSeen.width * .5 - roi.width * .5)),
+                                       int(std::lround(s.lastSeen.y + s.lastSeen.height * .5 - roi.height * .5))),
+                             roi.size())
+                  : roi;
+          auto bar = s.strip.update(source, seed, automatic, seconds);
+          if (automatic && bar)
             s.kernel = TrackingKernel::Strip;
-          else if (s.kernel == TrackingKernel::Auto &&
-                   t - s.armedAtMs >= kAutoStripWindowMs)
-            s.kernel = TrackingKernel::Kcf;
           if (bar) {
             out.ok = true;
             out.bbox = {bar->center.x - roi.width * .5, bar->center.y - roi.height * .5,
@@ -925,6 +927,8 @@ protected:
                          .count();
       s.lastOk = out.ok;
       s.lastBbox = out.bbox;
+      if (out.ok)
+        s.lastSeen = out.bbox;
       s.lastUpdateMs = out.updateMs;
       result->targets.push_back(std::move(out));
     }
@@ -958,6 +962,7 @@ private:
     int64_t armedAtMs = 0;
     bool lastOk = false;
     cv::Rect2d lastBbox;
+    cv::Rect2d lastSeen;
     double lastUpdateMs = 0;
   };
   struct PendingOp {
