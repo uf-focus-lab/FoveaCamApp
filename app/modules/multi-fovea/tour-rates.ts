@@ -1,11 +1,22 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { TargetExposure } from "./contract";
 
-/** Exposure rate, longest gap, failures and deadline skips of one target,
- *  from its recent records on the host clock. */
+/** The span a rate covers, back from the tour's newest exposure; with no
+ *  exposure arriving for this long, rates show none. */
+export const RATE_WINDOW_MS = 3_000;
+
+const triggerMs = (e: TargetExposure) => e.record.triggerNs === null ? null : Number(e.record.triggerNs) / 1e6;
+
+/** Exposure rate and longest gap of one target over the rate window, and its
+ *  failures and deadline skips among the recent records, on the host clock. */
 export function tourRates(exposures: readonly TargetExposure[], id: string) {
   const own = exposures.filter(e => e.id === id);
-  const times = own.flatMap(e => e.record.triggerNs === null ? [] : [Number(e.record.triggerNs) / 1e6]);
+  let newestMs = -Infinity;
+  for (const e of exposures) newestMs = Math.max(newestMs, triggerMs(e) ?? -Infinity);
+  const times = own.flatMap(e => {
+    const ms = triggerMs(e);
+    return ms === null || ms < newestMs - RATE_WINDOW_MS ? [] : [ms];
+  });
   const skipped = own.filter(e => e.record.status === "Skipped").length;
   const failed = own.filter(e => e.record.status !== "Ok").length - skipped;
   if (times.length < 2) return { hz: null, maxGapMs: null, failed, skipped };

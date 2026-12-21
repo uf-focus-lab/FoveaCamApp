@@ -16,6 +16,7 @@ import type { MultiFoveaContract } from "./contract";
 import type { GalleryTarget } from "./gallery";
 import { mirrors } from "./mirror-paths";
 import { tourRates } from "./tour-rates";
+import { useFreshExposures } from "./fresh-exposures";
 import { assignment, isAutoMono, toggleEye, transferEye } from "./target-assignment";
 
 const props = defineProps<{
@@ -41,8 +42,12 @@ const scanPulse = computed(() => {
   catch { return 0; }
 });
 const rolling = computed(() => props.session.telemetry.rolling);
-const rates = computed(() => props.definition && rolling.value.phase === "running"
-  ? tourRates(rolling.value.exposures, props.definition.id) : null);
+const fresh = useFreshExposures(() => rolling.value.exposures);
+const rates = computed(() => {
+  if (!props.definition || rolling.value.phase !== "running") return null;
+  const own = tourRates(rolling.value.exposures, props.definition.id);
+  return fresh.value ? own : { ...own, hz: null, maxGapMs: null };
+});
 const health = computed(() => rolling.value.motion);
 const grant = useControllerGrant();
 const gains = computed(() => props.session.telemetry.foveaGains);

@@ -56,9 +56,11 @@ The connector follows horizontal, vertical and 45° segments. Hover does
 not change selection, gallery focus or the active streams.
 
 The sidebar title shows the selected target number in its assigned color.
-The Center Wide header shows **Loop rate**: visits per second of the first
-enabled target, from consecutive controller trigger times in the exposure
-records. It includes mirror transfers, camera recovery and waits.
+The Center Wide header shows **Loop rate**: tour loops per second, the
+fastest target's visit rate, from consecutive controller trigger times in the
+exposure records. It includes mirror transfers, camera recovery and waits.
+Rates cover the last 3 s back from the tour's newest exposure; with no
+exposure for 3 s they show **—**.
 
 The sidebar always shows the selected target's matched frames above its
 controls. Both 4:3 slots keep their dimensions. An unassigned eye shows

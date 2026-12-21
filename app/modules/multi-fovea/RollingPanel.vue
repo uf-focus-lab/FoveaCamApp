@@ -32,6 +32,7 @@ import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, tr
 import type { MultiFoveaContract } from "./contract";
 import { rigTargets, ROLLING_LIMITS } from "./planner/defaults";
 import { loopRate } from "./tour-rates";
+import { useFreshExposures } from "./fresh-exposures";
 import type { TargetDefinition } from "./planner/targets";
 import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
 import { assignMonoEyes } from "./planner/mono";
@@ -142,7 +143,8 @@ function setKernel(kernel: TrackingKernel | null) {
   loc.kernel = kernel;
 }
 const vergence = computed(() => status.value.vergence?.find(v => v.id === selectedId.value));
-const loopHz = computed(() => running.value ? loopRate(status.value.exposures) : null);
+const freshExposures = useFreshExposures(() => status.value.exposures);
+const loopHz = computed(() => running.value && freshExposures.value ? loopRate(status.value.exposures) : null);
 const vergenceLabel = computed(() => {
   if (drag.value) return "Hold";
   const status = vergence.value?.status;

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { rigTargets } from "@modules/multi-fovea/planner/defaults";
 import { TargetRoster } from "@modules/multi-fovea/planner/targets";
 import { scanWindowUs, scheduledProfile } from "@modules/multi-fovea/planner/scan";
@@ -67,5 +67,45 @@ describe("tour rates", () => {
     const at = (id: string, ms: number) => ({ id, record: { status: "Ok", triggerNs: BigInt(ms) * 1_000_000n } });
     expect(loopRate([at("A", 0), at("B", 10), at("B", 110), at("B", 210)] as never)).toBe(10);
     expect(loopRate([at("A", 0)] as never)).toBeNull();
+  });
+
+  it("covers the rate window back from the tour's newest exposure", async () => {
+    const { loopRate, tourRates, RATE_WINDOW_MS } = await import("@modules/multi-fovea/tour-rates");
+    const at = (id: string, ms: number) => ({ id, record: { status: "Ok", triggerNs: BigInt(ms) * 1_000_000n } });
+    const old = [at("A", 0), at("A", 10), at("A", 20)];
+    const late = RATE_WINDOW_MS + 1_000;
+    const tour = [...old, at("B", late), at("B", late + 100), at("A", late + 150), at("A", late + 200)];
+    expect(tourRates(tour as never, "A")).toMatchObject({ hz: 20, maxGapMs: 50 });
+    expect(tourRates([...old, at("B", late)] as never, "A").hz).toBeNull();
+    expect(loopRate(tour as never)).toBe(20);
+  });
+
+  it("shows rates only while an exposure arrived within the window", async () => {
+    vi.useFakeTimers();
+    try {
+      const { effectScope, ref, nextTick } = await import("vue");
+      const { useFreshExposures } = await import("@modules/multi-fovea/fresh-exposures");
+      const { RATE_WINDOW_MS } = await import("@modules/multi-fovea/tour-rates");
+      const at = (visitId: number) => ({ id: "A", record: { status: "Ok", visitId, triggerNs: BigInt(visitId) } });
+      const exposures = ref<unknown[]>([]);
+      const scope = effectScope();
+      const fresh = scope.run(() => useFreshExposures(() => exposures.value as never))!;
+      expect(fresh.value).toBe(false);
+      exposures.value = [at(1)];
+      await nextTick();
+      expect(fresh.value).toBe(true);
+      vi.advanceTimersByTime(RATE_WINDOW_MS - 1);
+      exposures.value = [at(1), at(2)];
+      await nextTick();
+      vi.advanceTimersByTime(RATE_WINDOW_MS - 1);
+      expect(fresh.value).toBe(true);
+      exposures.value = [at(1), at(2)];
+      await nextTick();
+      vi.advanceTimersByTime(1);
+      expect(fresh.value).toBe(false);
+      scope.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
