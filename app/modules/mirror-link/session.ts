@@ -18,13 +18,11 @@ import type { Brick } from "@orchestrator/brick";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join } from "node:path";
-import type { CheckerDecoderOptions, CheckerReadout } from "@lib/checker-decoder";
 import type { DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
-import { samePsfSelection, type DecoderPsfFocus } from "@lib/decoder-psf";
+import { samePsfSelection } from "@lib/decoder-psf";
 import { writeFramePng } from "@orchestrator/frame-png";
 import { createCheckerCollections, type CheckerCollectionSource } from "./checker-collections";
-import { projectedDecoderAxis } from "./decoder-axis";
-import { DecoderEpoch } from "@lib/decoder-epoch";
+import { createDecoders } from "./decoders";
 import { type ServerSession } from "@orchestrator/runtime";
 import {
   defineResourceSession,
@@ -90,7 +88,7 @@ import {
 import { pushHomography } from "core/Aravis";
 import type { ExposureRecord } from "core/Motion";
 import { createRawRecording } from "@orchestrator/raw-recording";
-import { blinkCodeTelemetry, captureTelemetryResource, type CaptureTelemetryResource } from "@orchestrator/external-telemetry";
+import { blinkCodeTelemetry, captureTelemetryResource } from "@orchestrator/external-telemetry";
 import {
   CAPTURE_RING_DEPTH,
   createCaptureHelper,
@@ -110,8 +108,6 @@ import {
 } from "@orchestrator/vision-worker-protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract";
-import { makeMat } from "@lib/mat";
-import type { RingReadout } from "@lib/ring-code";
 import { leasePipe, type PipeBroker, type PipeLease } from "@orchestrator/pipe-session";
 import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -620,7 +616,7 @@ export default function mirrorLinkSession(
         try { fn(); } catch (e) { failures.push(`${what}: ${errorLine(e)}`); }
       };
       step("views", () => s.setState("scanPipes", { L: null, R: null }));
-      const hadRing = ringNode !== null;
+      const hadRing = decoders.built;
       if (hadRing) step("ring reader", disposeRingNode);
       for (const side of EYES) {
         const raster = rasterPipes[side];
@@ -1394,305 +1390,26 @@ export default function mirrorLinkSession(
       }
     }
 
-    // --- ring reader (spec §reader) -----------------------------------------
-    // OPTIONAL per-eye chip decoders (default OFF): each enabled eye owns its
-    // own vision worker and latest-frame/credit pump over the view pipe — the scan
-    // pipes while they exist, else the rectify pipes, else the
-    // RAW convert pipes — with the pixel work further gated on the scan (an
-    // un-scanned frame holds no ring).
+    // --- chip decoders (spec §reader) ----------------------------------------
 
-    type DecoderNode = {
-      kind: DecoderKind;
-      pipeId: string;
-      pipeEpoch: number;
-      spec: PipeSpec;
-      worker: VisionWorkerHandle;
-      dispose(): void;
-    };
-    const decoderNodes: Partial<Record<Eye, DecoderNode>> = {};
-    const checker: Record<Eye, CheckerReadout | null> = { L: null, R: null };
-    const checkerContext: Partial<Record<Eye, { signature: string; id: string }>> = {};
-    let nextCheckerContext = 0;
-    let nextInspectionId = 0;
-    const inspectionIds: Record<Eye, number | null> = { L: null, R: null };
-    const inspections: Partial<Record<Eye, {
-      frame: DecoderInspection;
-      external?: Promise<CaptureTelemetryResource>;
-    }>> = {};
-    let decoderPsfVisible = false;
-    const psfFocus: Record<Eye, DecoderPsfFocus | null> = { L: null, R: null };
     const checkerCollections = createCheckerCollections(progress =>
       s.telemetry({ checker_collecting: progress }));
     closeCheckerCollections = checkerCollections.close;
-
-    function decoderKind(side: Eye): DecoderKind | null {
-      const options = s.state.decoder_eyes[side];
-      return options.enabled ? options.kind === "checker" ? "checker" : "pixels" : null;
-    }
-
-    function checkerActive(side: Eye): boolean {
-      return scanActive && decoderKind(side) === "checker" && run?.eyes[side].plan.mode === "sawtooth";
-    }
-
-    function checkerSignature(side: Eye): string {
-      const node = decoderNodes[side];
-      return JSON.stringify({
-        scan: run?.eyes[side].revision, active: checkerActive(side),
-        pipe: node?.pipeId, epoch: node?.pipeEpoch,
-      });
-    }
-
-    function clearChecker(side: Eye): void {
-      checker[side] = null;
-      checkerCollections.cancel(side);
-      s.telemetry({ checker: { ...checker } });
-    }
-
-    const axisCache: Partial<Record<Eye, {
-      plan: EyeScanPlan;
-      center: Point2d;
-      rectified: boolean;
-      width: number;
-      height: number;
-      axes: { primary: Point2d } | undefined;
-    }>> = {};
-    /** The sawtooth's sweep direction in the decoder's image, from its path
-     *  projected through the nominal pose. */
-    function linearDecoderAxes(side: Eye, spec?: PipeSpec): { primary: Point2d } | undefined {
-      const t = triple;
-      const eye = run?.eyes[side];
-      if (!t?.undistort || !spec || !eye || eye.plan.mode !== "sawtooth") return;
-      const rectified = !!rectifyIds[side];
-      const { width, height } = spec;
-      const cached = axisCache[side];
-      if (cached?.plan === eye.plan && cached.center === eye.center && cached.rectified === rectified && cached.width === width && cached.height === height)
-        return cached.axes;
-      const modelOrigin = { x: width / 2, y: height / 2 };
-      const nominal = eye.center;
-      const center = t.conv.A2P.C(nominal, false);
-      const points = planPath(eye.plan, 24).offsets.map(o => {
-        const ideal = t.conv.A2P.C({ x: nominal.x + o.x, y: nominal.y + o.y }, false);
-        return { x: modelOrigin.x + ideal.x - center.x, y: modelOrigin.y + ideal.y - center.y };
-      });
-      const matrix = rectified ? undefined : Array.from(t.conv.A2H[side](nominal) as unknown as Float64Array);
-      const axis = projectedDecoderAxis(points, modelOrigin, matrix);
-      const axes = axis ? { primary: axis } : undefined;
-      axisCache[side] = { plan: eye.plan, center: eye.center, rectified, width, height, axes };
-      return axes;
-    }
-
-    function checkerParams(side: Eye): Record<string, unknown> {
-      const signature = checkerSignature(side);
-      let context = checkerContext[side];
-      if (context?.signature !== signature) {
-        clearChecker(side);
-        context = checkerContext[side] = { signature, id: `${side}-${++nextCheckerContext}` };
-      }
-      const axes = linearDecoderAxes(side, decoderNodes[side]?.spec);
-      const options: CheckerDecoderOptions & { enabled: boolean } = {
-        contextId: context.id,
-        enabled: checkerActive(side),
-        ...(axes ? { trajectory: { scanAxis: axes.primary } } : {}),
-      };
-      return { kind: "mirror-checker", enabled: options.enabled, psf: decoderPsfVisible, psfFocus: { ...psfFocus }, roles: { [side]: options } };
-    }
-
-    function onCheckerResult(result: VisionResult, side: Eye): void {
-      const value = result.values[side] as CheckerReadout | undefined;
-      if (!checkerActive(side) || !value || value.source.contextId !== checkerContext[side]?.id) return;
-      checker[side] = value;
-      s.telemetry({ checker: { ...checker } });
-    }
-    let ringNode: { dispose(): void } | null = null;
-    const ring: { L: RingReadout | null; R: RingReadout | null } = {
-      L: null,
-      R: null,
-    };
-
-    /** Carry the last SUCCESSFUL read through failures so the decoded value
-     *  stays on screen while frames drop (spec ring-code.md §error recovery). */
-    function mergeReadout(side: Eye, next: RingReadout): RingReadout {
-      if (next.ok) return next;
-      const prev = ring[side];
-      const last = prev?.ok
-        ? { text: prev.text ?? "", hex: prev.hex ?? "" }
-        : prev?.last;
-      return last ? { ...next, last } : next;
-    }
-
-    function onRingResult(r: VisionResult, owner:Eye): void {
-      if (!scanActive) return;
-      // The per-eye debug strips (spec §ring-views) ride the session frame
-      // channels; the worker only emits them while a histogram is on screen.
-      for (const f of r.frames) {
-        const side = f.name.endsWith("-R") ? "R" : "L";
-        if(side!==owner||!currentDecoderResult(side,r.values[side] as RingReadout|undefined))continue;
-        s.frame(
-          side === "R" ? "ring-R" : "ring-L",
-          makeMat(new Uint8Array(f.buffer), [f.height, f.width], f.channels),
-        );
-      }
-      let changed = false;
-      for (const side of EYES) {
-        const value = r.values[side] as RingReadout | undefined;
-        if (side!==owner||!currentDecoderResult(side,value)) continue;
-        ring[side] = mergeReadout(side, value!);
-        changed = true;
-      }
-      if (changed) s.telemetry({ ring: { L: ring.L, R: ring.R } });
-    }
-
-    /** The reader only runs while the scan does, and only builds debug strips
-     *  while a histogram stage is selected; no node ⇒ nothing to push. */
-    const decoderEpoch = new DecoderEpoch();
-    const decoderModes: Record<Eye,string>={L:"ring",R:"ring"};
-    function currentDecoderResult(side:Eye,value:RingReadout|undefined):boolean {
-      const profile = run?.eyes[side].plan.profile ?? s.state.scan_profiles[side];
-      return profile.scan_mode !== "zigzag" && decoderKind(side) === "pixels" && decoderEpoch.accepts(side,value,decoderModes[side]);
-    }
-    function decoderParams(): Record<string, unknown> {
-      const profiles = Object.fromEntries(EYES.map(side => [side, run?.eyes[side].plan.profile ?? s.state.scan_profiles[side]]));
-      let changed=false;
-      const roles=Object.fromEntries(EYES.map(side => {
-        const profile=profiles[side], mode=splitReadouts[side]?.mode ?? profile.scan_mode;
-        const options=s.state.decoder_eyes[side];
-        const unsupported = mode === "zigzag";
-        const enabled = decoderKind(side) === "pixels";
-        const scanMode=mode === "ellipse" || mode === "zigzag" ? "ring" : mode;
-        decoderModes[side]=scanMode;
-        const algorithm = mode === "ellipse" ? undefined : options.algorithm ?? "adaptive";
-        const packetPlugin = mode === "ellipse" && options.view === "segments" ? "mirror-link" : undefined;
-        if(decoderEpoch.update(side,JSON.stringify({profile,enabled:scanActive&&enabled,packetPlugin,algorithm}))){ring[side]=null;changed=true;}
-        if (unsupported && scanActive && enabled) {
-          ring[side] = { ok: false, circle: null, grid: { status: "unresolved", rows: [], quality: 0,
-            reason: "Zigzag scans do not support chip decoding." } };
-          changed = true;
-        }
-        const axes = linearDecoderAxes(side, decoderNodes[side]?.spec);
-        return [side, {
-          enabled: scanActive && enabled && !unsupported,
-          debug: mode === "ellipse" && options.view !== "off" && !unsupported,
-          scanMode, packetPlugin, algorithm, alternating: !!alternatingPipes[side], profileRevision: decoderEpoch.revision(side), profile,
-          alternatingPeriodNs: alternatingPipes[side] && algorithm === "adaptive"
-            ? (run?.eyes[side].applied.periodUs ?? eyeScanPlan(profile).periodUs) * 1000 : undefined,
-          linearAxis: axes?.primary,
-        }];
-      }));
-      if(changed)s.telemetry({ring:{L:ring.L,R:ring.R}});
-      return { enabled: scanActive, roles };
-    }
-    function decoderEnabled(): boolean { return EYES.some(side=>s.state.decoder_eyes[side].enabled); }
-    function pushRingEnabled(): void {
-      const params=decoderParams();
-      const roles=params.roles as Record<string,unknown>;
-      const failures:unknown[]=[];
-      for (const side of EYES) {
-        const node = decoderNodes[side];
-        try {
-          node?.worker.sendParams(node.kind === "checker" ? checkerParams(side) : { ...params, roles: { [side]: roles[side] } });
-        } catch (e) { failures.push(e); }
-      }
-      if(failures.length)throw failures[0];
-    }
-    function syncDecoderNode(): void {
-      for (const side of EYES) {
-        const node = decoderNodes[side];
-        if (node && (node.kind !== decoderKind(side) ||
-            (triple && node.pipeId !== decoderSource(triple, side, node.kind)))) disposeDecoderEye(side);
-      }
-      if(decoderEnabled()) buildRingNode(); else disposeRingNode();
-      for(const side of EYES) if(!s.state.decoder_eyes[side].enabled) ring[side]=null;
-      s.telemetry({ring:{L:ring.L,R:ring.R}});
-      pushRingEnabled();
-    }
-
-    /** Drop the published readouts. The annotations assert a decode of THIS
-     *  frame; once the scan stops, the frames are free-running and un-scanned,
-     *  so keeping the last one on screen would be a lie. */
-    function resetRingTelemetry(): void {
-      if (!ring.L && !ring.R) return;
-      ring.L = ring.R = null;
-      s.telemetry({ ring: { L: null, R: null } });
-    }
-
-    /** Each enabled eye owns its selected view pipe, worker and profiler row.
-     * Consumer disposal always precedes source retirement. */
-    function disposeDecoderEye(side:Eye): void {
-      const node=decoderNodes[side];
-      if (node?.kind === "checker") {
-        delete checkerContext[side];
-        clearChecker(side);
-      }
-      delete decoderNodes[side];
-      decoderEpoch.invalidate(side);
-      ring[side]=null;
-      try {node?.dispose();} finally {
-        if(!EYES.some(s=>decoderNodes[s]))ringNode=null;
-        s.telemetry({ring:{L:ring.L,R:ring.R}});
-      }
-    }
-
-    function buildRingNode(): void {
-      const t=triple;
-      if(!t)return;
-      const created:Eye[]=[];
-      try {for(const side of EYES){
-        const kind = decoderKind(side);
-        if (!kind || decoderNodes[side]) continue;
-        const graphKind = kind === "checker" ? "checker-decoder" : "chip-decoder";
-        const node=`${nodeId.win("mirror-link",graphKind)}/${side}`;
-        const pipeId = decoderSource(t, side, kind);
-        const { handle, release } = leasePipe(broker, pipeId);
-        let unregister:(()=>void)|undefined;
-        try {
-          const pipe = visionPipeInput(side, handle);
-          unregister=registerGraphWiring({
-            nodes:[{id:node,kind:graphKind,owner:"win/mirror-link",output:{kind:"analysis",schema:graphKind},transport:"worker"}],
-            edges:[{from:pipeId,to:node,port:side,type:{kind:"frame",pixelFormat:"RGBA8",dtype:"U8"}}],
-          });
-          const params = decoderParams(), roles = params.roles as Record<string, unknown>;
-          const initial = kind === "checker" ? { kind: "mirror-checker", enabled: false } : { kind: "ring", ...params, roles: { [side]: roles[side] } };
-          const worker = createVisionWorker({ pipes: [pipe], params: initial, meterName: node },
-            result => kind === "checker" ? onCheckerResult(result, side) : onRingResult(result, side));
-          const retireWiring = unregister;
-          decoderNodes[side] = { kind, pipeId, pipeEpoch: handle.epoch, spec: handle.spec, worker, dispose() {
-            try { worker.terminate(); } finally { try { retireWiring(); } finally { release(); } }
-          }};
-        } catch(e) {
-          try { unregister?.(); } finally { release(); }
-          throw e;
-        }
-        // Ownership has transferred to the decoder. If initialization fails
-        // from here on, only the outer rollback should tear down the worker.
-        created.push(side);
-        ringNode = { dispose: disposeRingNode };
-        const { worker } = decoderNodes[side]!;
-        if (kind === "checker") worker.sendParams(checkerParams(side));
-        else if (scanActive) {
-          const next = decoderParams();
-          worker.sendParams({ ...next, roles: { [side]: (next.roles as Record<string, unknown>)[side] } });
-        }
-      }} catch(e) {
-        // A failed initial build cannot leave the first eye attached while
-        // activation is refusing. A pre-existing healthy peer is not touched.
-        for(const side of created)try{disposeDecoderEye(side);}catch(cleanup){report("mirror-link",`decoder cleanup failed: ${errorLine(cleanup)}`,"error");}
-        throw e;
-      }
-    }
-
-    function disposeRingNode(): void {
-      const failures:unknown[]=[];
-      for(const side of EYES)try {disposeDecoderEye(side);}catch(e){failures.push(e);}
-      ringNode=null;
-      if(failures.length)throw failures[0];
-    }
-
-    /** Rebind only affected eye workers; a healthy peer keeps its pump/credit. */
-    function rebindRingNode(sides:readonly Eye[]=EYES): void {
-      if(!ringNode)return;
-      for(const side of sides)disposeDecoderEye(side);
-      buildRingNode();
-    }
+    const decoders = createDecoders({
+      s, broker, checkerCollections,
+      triple: () => triple,
+      run: () => run,
+      scanActive: () => scanActive,
+      scanReadout: side => splitReadouts[side],
+      alternating: side => alternatingPipes[side],
+      isRectified: side => !!rectifyIds[side],
+      source: decoderSource,
+    });
+    const {
+      decoderNodes, checker, checkerContext, inspectionIds, inspections, psfFocus, ring,
+      decoderKind, checkerActive, checkerSignature, linearDecoderAxes, decoderEnabled, pushRingEnabled,
+      syncDecoderNode, resetRingTelemetry, disposeDecoderEye, buildRingNode, disposeRingNode,
+    } = decoders;
 
     // --- rectification (spec §views) ----------------------------------------
     // One homography undistort pipe per eye, warped with the mirrors' NOMINAL
@@ -1752,7 +1469,7 @@ export default function mirrorLinkSession(
      *  to whatever the fovea pipes now are. Returns the scan-pipe rebuild's
      *  failure (null when none). */
     function rebindFoveaConsumers(swap: () => void): unknown {
-      const hadRing = ringNode !== null;
+      const hadRing = decoders.built;
       const hadScanPipes = EYES.some(side => alternatingPipes[side] || rasterPipes[side]);
       if (hadRing) disposeRingNode();
       if (hadScanPipes) retireScanPipes();
@@ -2070,7 +1787,7 @@ export default function mirrorLinkSession(
         settings,
       }, captureJsonReplacer));
       return {
-        id: ++nextInspectionId,
+        id: decoders.nextInspectionId(),
         kind, previewInverted, cells, decoderSource, decoderReadout,
         selectedCell: selectedCell && cells.some(cell =>
           cell.row === selectedCell.row && cell.column === selectedCell.column) ? selectedCell : null,
@@ -2354,7 +2071,6 @@ export default function mirrorLinkSession(
       v_shift.value = seed.v_shift;
     }
 
-    /** Build the strip/needle/match/pid chain and engage. Idempotent. */
     /** Local mirror of the published refusal — the runtime hands no telemetry
      *  back, and the `startVergence` command reports the reason it just set. */
     let vergenceBlocked: StatusView | null = null;
@@ -2848,7 +2564,7 @@ export default function mirrorLinkSession(
       });
       scope.defer(async () => {
         scanAllowed = false;
-        decoderPsfVisible = false;
+        decoders.psfVisible = false;
         for (const side of EYES) {
           psfFocus[side] = null;
           delete inspections[side];
@@ -3154,8 +2870,8 @@ export default function mirrorLinkSession(
         async setDecoderPsfVisible({ visible }) {
           if (typeof visible !== "boolean") return;
           if (!visible) psfFocus.L = psfFocus.R = null;
-          if (visible === decoderPsfVisible) return;
-          decoderPsfVisible = visible;
+          if (visible === decoders.psfVisible) return;
+          decoders.psfVisible = visible;
           pushRingEnabled();
         },
         async setDecoderPsfFocus({ side, selectedCell, requestId }) {
@@ -3166,7 +2882,7 @@ export default function mirrorLinkSession(
           if (current?.requestId === requestId && samePsfSelection(current?.selectedCell ?? null, selectedCell)) return;
           psfFocus[side] = selectedCell ? { selectedCell, requestId } : null;
           const node = decoderNodes[side];
-          if (decoderPsfVisible && node?.kind === "checker") node.worker.sendParams({ psfFocus: { ...psfFocus } });
+          if (decoders.psfVisible && node?.kind === "checker") node.worker.sendParams({ psfFocus: { ...psfFocus } });
         },
         async setCheckerCapture({ side, armed, count }) {
           if (!EYES.includes(side)) throw new Error("Unknown checker eye");
