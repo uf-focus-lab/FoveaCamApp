@@ -95,6 +95,19 @@ Series2 trackSeries(const Track &track, double t) {
 // Ringing a turn may leave at any plant the record allows, and how close
 // the nominal mirror is to the next row where a commanded turn ends, d.
 constexpr double SWING_RINGING_D = 0.5, SWING_SETTLED_D = 1.0;
+// Halves the span between a value that fits and one that does not, either
+// the larger, until it is no wider than `resolution(lower, upper)`.
+template <class Fits, class Resolution>
+void bisect(uint32_t &fits, uint32_t &fails, const Fits &fit, const Resolution &resolution) {
+  for (;;) {
+    const uint32_t lo = std::min(fits, fails), hi = std::max(fits, fails);
+    if (hi - lo <= resolution(lo, hi))
+      return;
+    const uint32_t mid = lo + (hi - lo) / 2;
+    (fit(mid) ? fits : fails) = mid;
+  }
+}
+
 // A turn's quality: the lane's, no lower than 0.1, so a turn's ringing stays
 // bounded where a tour's gap closes to nothing.
 double turnQuality(const LaneConfig &c) { return std::max(c.quality, 0.1); }
@@ -624,10 +637,7 @@ template <class Fits> uint32_t Lane::shortest(uint32_t first, const Fits &fits,
   if (T == first)
     return T;
   uint32_t lo = T / 2, hi = T;
-  while (hi - lo > std::max<uint32_t>(100, hi / 50)) {
-    const uint32_t mid = lo + (hi - lo) / 2;
-    (fits(mid) ? hi : lo) = mid;
-  }
+  bisect(hi, lo, fits, [](uint32_t, uint32_t hi) { return std::max<uint32_t>(100, hi / 50); });
   return hi;
 }
 
@@ -996,10 +1006,7 @@ Fault Lane::coast(Track &track, const Shape &shape) const {
   if (stops(track.max_age_us, roomy))
     return Fault::None;
   uint32_t lo = 0, hi = track.max_age_us;
-  while (hi - lo > 100) {
-    const uint32_t mid = lo + (hi - lo) / 2;
-    (stops(mid, roomy) ? lo : hi) = mid;
-  }
+  bisect(lo, hi, [&](uint32_t age) { return stops(age, roomy); }, [](uint32_t, uint32_t) { return 100u; });
   track.max_age_us = lo;
   return Fault::None;
 }
@@ -1855,10 +1862,7 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
         hi *= 2;
       } while (!fits(hi));
     uint32_t lo = hi / 2;
-    while (hi - lo > std::max<uint32_t>(1, hi / 2000)) {
-      const uint32_t mid = lo + (hi - lo) / 2;
-      (fits(mid) ? hi : lo) = mid;
-    }
+    bisect(hi, lo, fits, [](uint32_t, uint32_t hi) { return std::max<uint32_t>(1, hi / 2000); });
     return hi;
   };
   // Shortest turns for rows of `row_us`, the back gap lasting at least
@@ -1911,10 +1915,8 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
     uint32_t lo = hi / 2;
     while (lo > 1 && turns(lo, 0, probe))
       hi = lo, lo /= 2;
-    while (hi - lo > std::max<uint32_t>(1, lo / 2000)) {
-      const uint32_t mid = lo + (hi - lo) / 2;
-      (turns(mid, 0, probe) ? hi : lo) = mid;
-    }
+    bisect(hi, lo, [&](uint32_t row) { return turns(row, 0, probe); },
+           [](uint32_t lo, uint32_t) { return std::max<uint32_t>(1, lo / 2000); });
     return hi;
   };
   // The rows of the shortest period that draws and holds a sweep: near the
@@ -1997,10 +1999,7 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       uint32_t lo = quickestRow(), hi = row_us;
       if (!lo || lo >= hi || !fits(lo))
         return Fault::Accel;
-      while (hi - lo > std::max<uint32_t>(1, lo / 2000)) {
-        const uint32_t mid = lo + (hi - lo) / 2;
-        (fits(mid) ? lo : hi) = mid;
-      }
+      bisect(lo, hi, fits, [](uint32_t lo, uint32_t) { return std::max<uint32_t>(1, lo / 2000); });
       row_us = lo;
     }
     // The flyback takes up what the rows and turns leave of the period;
