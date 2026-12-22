@@ -14,7 +14,7 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
+import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded } from "@orchestrator/diagnostics";
 import { findHomography } from "core/Vision";
@@ -64,7 +64,6 @@ export default function calibrateDistortionSession(
     let captureHelper: CaptureHelper | null = null;
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
-    let lease: MotionLease | null = null;
     let motion: MotionSession | null = null;
     let centerAngle: Point2d | null = null;
 
@@ -104,9 +103,9 @@ export default function calibrateDistortionSession(
      *  lost), once per center detection — the only place `centerAngle` changes.
      *  Angles wait for the triple's motion calibration. */
     function pushTarget(): void {
-      if (!lease || !motion?.aimable) return;
+      if (!motion?.aimable) return;
       motion.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
-      const pose = lease.poseAt(hostNowNs());
+      const pose = motion.lease.poseAt(hostNowNs());
       const volts = (eye: Eye) => modelledVolts(pose, eye) ?? ORIGIN;
       s.telemetry({ mirror: pose ? { left: volts("L"), right: volts("R") } : null });
     }
@@ -232,10 +231,8 @@ export default function calibrateDistortionSession(
         owner: "calibrate-distortion", from: nodeId.detect(t.leases.C.camera.serial), triple: t, aim: pushTarget,
         refused: (refused) => s.telemetry({ refused }),
       });
-      lease = motion.lease;
       scope.defer(() => {
         motion = null;
-        lease = null;
       });
 
       // --- capture -----------------------------------------------------------

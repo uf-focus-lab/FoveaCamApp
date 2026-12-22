@@ -24,7 +24,7 @@ import {
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
-import { modelledAngles, modelledVolts, type MotionLease } from "@orchestrator/motion-node";
+import { modelledAngles, modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded, report } from "@orchestrator/diagnostics";
 import {
@@ -110,7 +110,6 @@ export default function splitTrackingSession(
 ): ServerSession<typeof splitTracking> {
   return defineResourceSession("split-tracking", splitTracking, (s) => {
     let triple: CalibratedTriple | null = null;
-    let lease: MotionLease | null = null;
     let motion: MotionSession | null = null;
 
     // Capture + recording over the leased triple (calibrate-extrinsic port).
@@ -207,14 +206,14 @@ export default function splitTrackingSession(
     /** Restarts the eye's angle from its modelled mirror pose, so a refused
      *  target does not wind the accumulator up. */
     function reseed(eye: Eye): void {
-      const v = modelledVolts(lease?.poseAt(hostNowNs()), eye);
+      const v = modelledVolts(motion?.lease.poseAt(hostNowNs()), eye);
       if (v && triple) angle[eye] = triple.conv.V2A[eye](v);
     }
 
     /** The eye's modelled mirror direction at a host time, in the planner's
      *  angles (the space `follow` takes); null outside the pose history. */
     function angleAt(eye: Eye, hostNs: bigint): Pos | null {
-      const pose = lease?.poseAt(hostNs);
+      const pose = motion?.lease.poseAt(hostNs);
       const angles = modelledAngles(pose, eye);
       if (angles) return { x: angles.x, y: angles.y };
       const v = modelledVolts(pose, eye);
@@ -224,7 +223,7 @@ export default function splitTrackingSession(
     const servoStats: Record<Eye, ServoTelemetry> = { L: emptyServoStats(), R: emptyServoStats() };
 
     function refreshVolts(): void {
-      const pose = lease?.poseAt(hostNowNs());
+      const pose = motion?.lease.poseAt(hostNowNs());
       for (const eye of EYES) {
         const v = modelledVolts(pose, eye);
         if (v) volt[eye] = { x: v.x, y: v.y };
@@ -497,13 +496,11 @@ export default function splitTrackingSession(
         },
         refused: (refused) => s.telemetry({ refused }),
       });
-      lease = motion.lease;
       scope.defer(() => {
         motion = null;
-        lease = null;
       });
       scope.defer(
-        lease.onFault((fault) => {
+        motion.lease.onFault((fault) => {
           if (fault.source === "actuation") return motionStatus.fault(fault);
           if (fault.lane) reseed(fault.lane);
         }),

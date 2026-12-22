@@ -14,7 +14,7 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
+import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded } from "@orchestrator/diagnostics";
 import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
@@ -92,7 +92,6 @@ export default function manualControlSession(
     let triple: CalibratedTriple | null = null;
     /** Stereo baseline (mm) of the leased rig. */
     let baseline = DEFAULT_BASELINE_MM;
-    let lease: MotionLease | null = null;
     let worker: VisionWorkerHandle | null = null;
 
     const now = () => performance.now();
@@ -122,7 +121,7 @@ export default function manualControlSession(
     const volts: { L: Pos; R: Pos } = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
 
     function refreshVolts(): boolean {
-      const pose = lease?.poseAt(hostNowNs());
+      const pose = motion?.lease.poseAt(hostNowNs());
       let moved = false;
       for (const eye of EYES) {
         const v = modelledVolts(pose, eye);
@@ -352,7 +351,7 @@ export default function manualControlSession(
     const motionStatus = createLeaseStatus("manual-control", motion_status => s.telemetry({ motion_status }));
 
     function exposePairs(request: PairExposureRequest): () => void {
-      const held = lease;
+      const held = motion?.lease;
       let id: number | null = null;
       if (held) motionStatus.run("Exposure", () => {
         id = held.expose({
@@ -370,7 +369,7 @@ export default function manualControlSession(
     const triggerSync = createTriggerSync({
       triple: () => triple,
       controller: activeController,
-      motion: () => lease,
+      motion: () => motion?.lease ?? null,
       expose: exposePairs,
       poseReady: () => motion?.calibrated ?? false,
       intent: () => s.state.trigger_sync,
@@ -606,10 +605,8 @@ export default function manualControlSession(
         owner: "manual-control", from: nodeId.win("manual-control", "display"),
         triple: t, poseLinks: homographyIds, aim, refused: (refused) => s.telemetry({ refused }),
       });
-      lease = motion.lease;
       scope.defer(() => {
         motion = null;
-        lease = null;
       });
       // Awaited async drain: an in-flight capture must finish (raw pipes release)
       // before the worker + pipes tear down, then stop the capture node's worker.
@@ -678,7 +675,7 @@ export default function manualControlSession(
         async splitEye({ side, volt }) {
           // Pin one eye to the dragged volt, held until any `steer` reunifies
           // (spec §split; the release keeps the pin).
-          splitVolts[side] = withinRange({ ...volt }, lease?.limits()?.[side === "l" ? "L" : "R"].rangeVolts);
+          splitVolts[side] = withinRange({ ...volt }, motion?.lease.limits()?.[side === "l" ? "L" : "R"].rangeVolts);
           publishSplit();
           aim();
         },
