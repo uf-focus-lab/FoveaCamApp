@@ -2336,33 +2336,29 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     bool fits = false;
     Turn turn;
     for (int pass = 0; pass < 4; pass++) {
-      // The turn lasts at least `floor`: the shortest arc that coasts on the
-      // next line for the rest of it.
-      uint32_t padded = settle;
-      bool placed = Swing::fastest(ends, shaper, l, padded - shaper.length(), length, ramp);
-      const bool unbounded = floor <= length + padded;
-      // A longer arc rings less where the shortest rings too much.
-      for (uint32_t least = 0, tries = 0; placed && floor > length + padded && tries < 4; tries++) {
-        placed = Swing::within(ends, shaper, l, floor, least, length, ramp) &&
-                 floor - length >= settle;
-        padded = floor - length;
-        if (!placed || ringing(shaper, length, ramp, floor) <= SWING_RINGING_D / turnQuality(config_))
-          break;
-        placed = tries < 3;
-        least = length + std::max<uint32_t>(16, (floor - length - settle) / 8);
-        padded = 0;
-      }
-      if (!placed || !Swing::fits(ends, shaper, l, length, ramp, padded - shaper.length()))
-        break;
+      // The shortest arc that coasts on the next line for the settling, or,
+      // where the turn lasts at least `floor`, that fits within it.
+      bool placed = Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp);
+      const bool unbounded = floor <= length + settle;
+      const auto place = [&](uint32_t least) {
+        return unbounded ? Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp, least)
+                         : Swing::within(ends, shaper, l, floor, least, length, ramp) &&
+                               floor - length >= settle;
+      };
+      const auto rings = [&] {
+        const double gap = unbounded ? double(length) + settle : double(floor);
+        return ringing(shaper, length, ramp, gap) > SWING_RINGING_D / turnQuality(config_);
+      };
+      if (placed && !unbounded)
+        placed = place(0);
       // A longer base arc, up to two resonance periods longer, where it
       // cancels more of the mode than the shaper alone.
       const uint32_t shortest = length, step = std::max<uint32_t>(16, uint32_t(tuned ? tuned / hz * 1e6 / 32 : 0));
-      while (config_.scan_turns && unbounded && placed &&
-             ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / turnQuality(config_) &&
-             length < shortest + 64 * step)
-        placed = Swing::fastest(ends, shaper, l, padded - shaper.length(), length, ramp, length + step);
-      if (!placed || ringing(shaper, length, ramp, double(length) + padded) > SWING_RINGING_D / turnQuality(config_))
+      while ((config_.scan_turns || !unbounded) && placed && rings() && length < shortest + 64 * step)
+        placed = place(length + step);
+      if (!placed || rings())
         break;
+      const uint32_t padded = unbounded ? settle : floor - length;
       const double gap = double(length) + padded;
       own = std::max(least, settling(shaper, length, ramp, gap));
       // A settling guessed from a neighbouring design may be longer than
