@@ -321,9 +321,30 @@ private:
     std::shared_ptr<const Swung> swung;
     Vec2 e0, ev0;
     Transfer progress;
+
+    // Held at `pose` from `at`, fixed in the plan.
+    static Piece standing(uint64_t at, Vec2 pose) {
+      Piece p{at, {Target::code(pose)}, true, 0};
+      p.primed = p.pinned = true;
+      return p;
+    }
+    // Braking smoothly to rest at `pose` from `at`.
+    static Piece stopping(uint64_t at, Vec2 pose) {
+      Piece p{at, {Target::code(pose)}, false, 0};
+      p.smooth = true;
+      return p;
+    }
+    // Onto `ref` from `at` in the shortest transfer the lane finds.
+    static Piece onto(uint64_t at, const Reference &ref) { return {at, ref, false, 0}; }
+    // Onto `ref` from `at`, landing `transfer_us` later.
+    static Piece landing(uint64_t at, const Reference &ref, uint32_t transfer_us) {
+      return {at, ref, true, transfer_us};
+    }
   };
 
   size_t active(double t_us) const;
+  // `at_us`, no earlier than the plan can change, with the plan primed to it.
+  uint64_t primedFrom(uint64_t at_us);
   // A fit that cannot go on from the tail fits the last segment not yet
   // taken again in segments half as long, so the tail follows the path
   // closer; false when there is none that long.

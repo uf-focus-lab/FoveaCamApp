@@ -146,9 +146,7 @@ Lane::Lane(const LaneConfig &config) : config_(config) {
 
 void Lane::reset(Point16 held, uint64_t t_us, uint32_t next_seq) {
   tail_ = {held, Join::rest(), t_us, next_seq};
-  Piece rest{t_us, {Target::code({double(held.x), double(held.y)})}, true, 0};
-  rest.primed = rest.pinned = true;
-  pieces_.assign(1, rest);
+  pieces_.assign(1, Piece::standing(t_us, {double(held.x), double(held.y)}));
   windows_.clear();
   history_.clear();
   unsent_ = next_seq;
@@ -478,7 +476,8 @@ bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool 
   const uint32_t T = onRow(ref, begin, nominal);
   const double land = double(begin) + T;
   const Vec2 ev0 = v - approachRate(ref, double(begin), land);
-  Piece p{begin, ref, true, T, smooth};
+  Piece p = Piece::landing(begin, ref, T);
+  p.smooth = smooth;
   p.e0 = x - approach(ref, double(begin), land);
   p.ev0 = ev0;
   p.progress = smooth ? Transfer{} : Transfer::of(T, config_.ramp_us);
@@ -870,7 +869,7 @@ Fault Lane::follow(const Reference &ref, uint64_t at) {
   if (const Fault f = drawable(r); f != Fault::None)
     return f;
   const std::vector<Piece> before = pieces_;
-  schedule({at, r, false, 0});
+  schedule(Piece::onto(at, r));
   // An ideal lane reaches the reference by a decay or a blend within the
   // caps, or not at all.
   if (!model_) {
@@ -892,7 +891,7 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   if (const Fault f = drawable(r); f != Fault::None)
     return f;
   leave = std::max(leave, earliest());
-  Piece p{leave, r, true, uint32_t(land > leave ? land - leave : 0)};
+  Piece p = Piece::landing(leave, r, uint32_t(land > leave ? land - leave : 0));
   if (model_ && p.transfer_us && r.local(double(land)) < 1) {
     primeUntil(double(leave));
     p.swung = swungOnto(r, leave, p.transfer_us);
@@ -1413,15 +1412,20 @@ void Lane::adopt(const Lane &copy) {
   swings_.insert(copy.swings_.begin(), copy.swings_.end());
 }
 
+uint64_t Lane::primedFrom(uint64_t at) {
+  at = std::max(at, earliest());
+  primeUntil(double(at));
+  return at;
+}
+
 void Lane::hold(uint64_t at) {
   at = std::max(at, tail_.t_us);
   const double t = double(at);
-  schedule({at, {Target::code(this->at(t))}, false, 0, true});
+  schedule(Piece::stopping(at, this->at(t)));
 }
 
 void Lane::retrack(const Track &measured, uint64_t at) {
-  at = std::max(at, earliest());
-  primeUntil(double(at));
+  at = primedFrom(at);
   // A sample is held back where it would move the landing of a drawn window
   // aimed elsewhere past its open.
   const std::vector<Piece> kept = pieces_;
@@ -1450,8 +1454,8 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     const uint64_t next =
         i + 1 < pieces_.size() ? pieces_[i + 1].begin_us : UINT64_MAX;
     const uint64_t land = current.begin_us + current.transfer_us;
-    Piece now{at, current.ref, current.sized && land > at,
-              uint32_t(land > at ? land - at : 0)};
+    Piece now = Piece::landing(at, current.ref, uint32_t(land > at ? land - at : 0));
+    now.sized = current.sized && land > at;
     now.ref.target.track = u.now;
     // A model lane keeps the landing only where the moved track still fits.
     if (model_ && now.sized && !transferFits(now.ref, at, now.transfer_us))
@@ -1473,7 +1477,7 @@ void Lane::retrack(const Track &measured, uint64_t at) {
     }
     insert(now);
     if (u.deferred && u.later_us < next) {
-      Piece later{u.later_us, current.ref, false, 0};
+      Piece later = Piece::onto(u.later_us, current.ref);
       later.ref.target.track = u.later;
       insert(later);
     }
@@ -1530,8 +1534,7 @@ void Lane::unplan(uint64_t after) {
 }
 
 uint32_t Lane::transferBelow(const Reference &ref, uint64_t at, uint32_t below) {
-  at = std::max(at, earliest());
-  primeUntil(double(at));
+  at = primedFrom(at);
   if (model_ && below > 1) {
     Reference r = ref;
     smoothGaps(r.shape);
@@ -1550,8 +1553,7 @@ uint32_t Lane::transferBelow(const Reference &ref, uint64_t at, uint32_t below) 
 bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T, bool rough) {
   if (!model_ || !T)
     return true;
-  at = std::max(at, earliest());
-  primeUntil(double(at));
+  at = primedFrom(at);
   Reference r = ref;
   smoothGaps(r.shape);
   if (r.local(double(at) + T) < 1 && swungOnto(r, at, T))
@@ -1560,9 +1562,8 @@ bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T, bool roug
 }
 
 uint32_t Lane::transferTo(const Reference &ref, uint64_t at, bool row) {
-  at = std::max(at, earliest());
+  at = primedFrom(at);
   const double t = double(at);
-  primeUntil(t);
   if (model_) {
     Reference r = ref;
     smoothGaps(r.shape);
@@ -1585,8 +1586,7 @@ const Reference &Lane::following(uint64_t at) {
 }
 
 uint64_t Lane::onLine(uint64_t at) {
-  at = std::max(at, earliest());
-  primeUntil(double(at));
+  at = primedFrom(at);
   const Piece &p = pieces_[preceding(double(at))];
   at = std::max(at, p.begin_us + p.transfer_us);
   if (!rastered(p.ref))
@@ -1596,8 +1596,7 @@ uint64_t Lane::onLine(uint64_t at) {
 }
 
 uint64_t Lane::landed(uint64_t at) {
-  at = std::max(at, earliest());
-  primeUntil(double(at));
+  at = primedFrom(at);
   const Piece &p = pieces_[preceding(double(at))];
   const uint64_t land = p.begin_us + p.transfer_us;
   const bool settling = approaching(p.ref, double(at), double(land)) || (p.blend && !shaped(p.ref));
@@ -2586,7 +2585,7 @@ Fault Lane::extend(uint64_t until) {
       const Piece &current = pieces_[active(double(earliest()))];
       if (current.pinned && current.begin_us == earliest())
         return f;
-      pin({tail_.t_us, {Target::code({})}, false, 0, true});
+      pin(Piece::stopping(tail_.t_us, {}));
     }
     // The next call goes on from this tail once it is sent: one the next
     // segment cannot leave is fitted again shorter while it is not.
@@ -2651,7 +2650,7 @@ bool Lane::relanding(uint64_t at) {
   if (!model_ || i == 0 || p.pinned || p.ref.target.kind != Target::Kind::Track ||
       double(at) >= double(p.begin_us) + p.transfer_us || (!p.sized && p.begin_us == at))
     return false;
-  Piece later{at, p.ref, false, 0};
+  Piece later = Piece::onto(at, p.ref);
   later.rescue = true;
   insert(later);
   unprimeFrom(at);
@@ -2682,7 +2681,7 @@ bool Lane::slowing(uint64_t at) {
   const Track &track = p.ref.target.track;
   if (peak(track.velocity) <= TRACK_SLOWEST)
     return false;
-  Piece slowed{at, p.ref, false, 0};
+  Piece slowed = Piece::onto(at, p.ref);
   slowed.rescue = true;
   Track &t = slowed.ref.target.track;
   t.direction = track.at(double(at));
@@ -2735,9 +2734,7 @@ Fault Lane::splice(uint64_t now, uint32_t lead, uint64_t &at) {
   // The lane stood at its tail since: nothing planned after it was drawn.
   while (pieces_.size() > 1 && pieces_.back().begin_us > tail_.t_us)
     pieces_.pop_back();
-  Piece standing{target, {Target::code({double(tail_.p.x), double(tail_.p.y)})}, true, 0};
-  standing.primed = standing.pinned = true;
-  pieces_.push_back(standing);
+  pieces_.push_back(Piece::standing(target, {double(tail_.p.x), double(tail_.p.y)}));
   tail_.t_us = target;
   at = target;
   return Fault::None;
