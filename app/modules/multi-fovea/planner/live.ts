@@ -32,7 +32,8 @@ import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
 import { buildScope, type MirrorScope } from "../mirror-scope";
-import { targetVisit, tourOrder, type Eye, type VisitAim, type VisitContext } from "./visits";
+import { targetVisit, tourOrder, type VisitAim, type VisitContext } from "./visits";
+import type { Eye } from "@lib/eyes";
 
 const EYES = ["L", "R"] as const;
 const RECENT_EXPOSURES = 24;

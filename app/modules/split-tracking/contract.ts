@@ -26,7 +26,8 @@ import {
 // Single source of truth for the shared eye/tile/gain shapes + the safe gain
 // default — the pure tracking module (never redefine them here; the session
 // and the renderer both import from the same place).
-import { DEFAULT_GAINS, type Eye, type PidGains, type TileSize } from "./tracking";
+import { DEFAULT_GAINS, type PidGains, type TileSize } from "./tracking";
+import type { Eye } from "@lib/eyes";
 import type { EyeRefusals } from "@lib/mirror-refusal";
 
 export type ServoTelemetry = {
@@ -43,7 +44,8 @@ export function emptyServoStats(): ServoTelemetry {
 }
 
 // Re-export the shared shapes so the renderer imports one boundary.
-export type { Eye, PidGains, TileSize } from "./tracking";
+export type { PidGains, TileSize } from "./tracking";
+export type { Eye } from "@lib/eyes";
 
 export const splitTracking = defineContract({
   state: {

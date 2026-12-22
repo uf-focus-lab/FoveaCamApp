@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
 import { Protocol } from "core/Controller";
+import { errorMessage } from "@lib/util/errors";
 import type { Calibration, ExposureRecord, MirrorRecord } from "core/Motion";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
@@ -35,7 +36,6 @@ const HELD_FRAMES = 48;
 export const AUTO_ALIGN_NEEDS = "Auto-align needs the wide camera's intrinsic calibration and the L/R extrinsic calibration; " +
   "calibrate them, or turn Auto-align off and place the LED by hand";
 
-function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
 
 
 function sideOf(eye: NonNullable<ExposureRecord["left"]>, dPerVolt: number): ExposureSide {
@@ -54,7 +54,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
   const close = async () => {
     const failures: string[] = [];
     for (const undo of cleanups.splice(0).reverse()) {
-      try { await undo(); } catch (error) { failures.push(explain(error)); }
+      try { await undo(); } catch (error) { failures.push(errorMessage(error)); }
     }
     if (failures.length) throw new Error("Rig restoration failed. " + failures.join(", "));
   };
@@ -63,7 +63,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     if (!controller?.connected || !controller.serialNumber) throw new Error("Connect the controller");
     const auto = settings.autoAlign !== false;
     const triple = auto ? await leaseCalibratedTriple().catch(error => {
-      throw new Error(AUTO_ALIGN_NEEDS + " · " + explain(error));
+      throw new Error(AUTO_ALIGN_NEEDS + " · " + errorMessage(error));
     }) : null;
     if (auto && !triple) throw new Error("Connect the configured L/C/R camera rig");
     const leases = triple?.leases ?? await retryUntil(matchTriple);
@@ -73,7 +73,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     signal.throwIfAborted();
     const serials = { C: leases.C.camera.serial, L: leases.L.camera.serial, R: leases.R.camera.serial };
     const records = await storedCalibrationFor(serials).catch(error => {
-      report("calibrate-dynamics", `Could not read controller records (${explain(error)})`, "warning");
+      report("calibrate-dynamics", `Could not read controller records (${errorMessage(error)})`, "warning");
       return null;
     });
     const stored = { L: records?.mirror?.[0] ?? null, R: records?.mirror?.[1] ?? null };
@@ -171,7 +171,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
           wideSize.max = found.max;
           return { spot: found, rejection: null, candidates: [], detail: "", raster: found.raster, message: "" };
         } catch (error) {
-          const message = explain(error);
+          const message = errorMessage(error);
           if (wideSignal.aborted) throw error;
           const seen = error as { raster?: DynamicsRaster; max?: number };
           if (seen.max) wideSize.max = seen.max;
@@ -253,7 +253,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
           const before = lease.commandPeaks();
           try { lease.visits(visits, { repeat: true }); }
           catch (error) {
-            throw Object.assign(new Error("Drive refused · " + ((error as { code?: string }).code ?? explain(error))), { refused: true });
+            throw Object.assign(new Error("Drive refused · " + ((error as { code?: string }).code ?? errorMessage(error))), { refused: true });
           }
           const until = performance.now() + limitMs;
           while (!done()) {
@@ -304,7 +304,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     };
     return rig;
   } catch (error) {
-    await close().catch(failure => report("calibrate-dynamics", explain(failure), "error"));
+    await close().catch(failure => report("calibrate-dynamics", errorMessage(failure), "error"));
     throw error;
   }
 }

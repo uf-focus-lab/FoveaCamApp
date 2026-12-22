@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
 import { Protocol } from "core/Controller";
+import { errorMessage } from "@lib/util/errors";
 import type { MirrorRecord } from "core/Motion";
 import { defineResourceSession } from "@orchestrator/resource-session";
 import { makeMat } from "@lib/mat";
@@ -148,7 +149,6 @@ function readPreferences(stored: unknown): LiveSettings | null {
 
 type Intent = { kind: "advance" } | { kind: "retry" } | { kind: "rerun"; eye: LiveEye; block: number };
 
-function explain(e: unknown) { return e instanceof Error ? e.message : String(e); }
 const plain = (record: MirrorRecord) => record as unknown as Record2;
 const medianPoint = (points: Pt[]): Pt | null => {
   if (!points.length) return null;
@@ -339,7 +339,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
             passed = await procedure.run(current, only);
           } catch (error) {
             if (live.aborted) throw live.reason ?? error;
-            s.telemetry({ message: explain(error) });
+            s.telemetry({ message: errorMessage(error) });
           }
           result = procedure.result;
           busy = false;
@@ -357,7 +357,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       } catch (caught) {
         // Whatever a cut interrupted, the cut is the cause.
         const error = rig?.cut.aborted && !signal.aborted ? rig.cut.reason : caught;
-        if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = explain(error);
+        if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = errorMessage(error);
         const cut = (error as { cut?: ControllerDisarm }).cut;
         // Aim's last picture stays, muted by the cut it shows beside.
         if (cut) s.telemetry({ cut });
@@ -372,7 +372,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
           try { await rig.close(); }
           catch (error) {
             fault = true;
-            message = explain(error);
+            message = errorMessage(error);
           }
         }
         s.telemetry({ phase: fault ? "fault" : "idle", busy, message, result });
@@ -396,7 +396,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       const { source: _source, simFault: _fault, ...kept } = settings;
       s.telemetry({ preferred: { ...kept } });
       void update(PREFERENCES, kept).catch(error =>
-        report("calibrate-dynamics", "Settings could not be saved: " + explain(error), "warning"));
+        report("calibrate-dynamics", "Settings could not be saved: " + errorMessage(error), "warning"));
     }
 
     return {

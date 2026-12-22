@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { CameraLease } from "@orchestrator/registry";
 import type { FoveaGains, FrameGain, VisitGain } from "../contract";
-import type { Eye } from "./visits";
+import type { Eye } from "@lib/eyes";
 import type { Target, TargetDefinition } from "./targets";
 
 type Leases = Record<Eye, CameraLease>;

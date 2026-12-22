@@ -4,8 +4,8 @@ import { ExposureJoin } from "@orchestrator/exposure-record";
 import type { ExposureRecord } from "core/Motion";
 import type { MotionExposureRecord } from "@src/viewer/motion-record";
 import type { GainObservation, RawFoveaPreview, RollingTelemetry, TargetExposure } from "./contract";
+import type { Eye } from "@lib/eyes";
 
-type Eye = "L" | "R";
 type Held = { payload: StreamPayload; raw?: RawFoveaPreview };
 type DecodeRaw = (eye: Eye, id: string, input: Omit<RawFoveaPreview, "pipeId"> & { data: ArrayBuffer; digitalGainDb: number },
                   done: (rgba: ArrayBuffer, luma: number) => void) => void;

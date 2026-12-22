@@ -3,7 +3,7 @@ import type { Point2d } from "core/Geometry";
 import type { TargetExposure } from "../contract";
 import type { RollingField } from "./field";
 import type { StereoProjection } from "./vergence";
-import type { Eye } from "./visits";
+import type { Eye } from "@lib/eyes";
 import { trackingVergenceToleranceUs } from "../vergence-sync";
 
 function inverse(h: ArrayLike<number>) {

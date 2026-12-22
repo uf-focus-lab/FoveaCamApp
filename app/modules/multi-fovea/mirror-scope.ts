@@ -2,8 +2,8 @@
 import type { Point2d } from "core/Geometry";
 import type { Pose } from "core/Motion";
 import type { TargetExposure } from "./contract";
+import type { Eye } from "@lib/eyes";
 
-type Eye = "L" | "R";
 type Axis = "x" | "y";
 
 export type ScopeWindow = {

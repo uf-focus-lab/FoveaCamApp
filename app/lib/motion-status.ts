@@ -5,7 +5,7 @@
 // Status text: `[eye ]name`, lower case except the planner's fault names; a
 // window puts it after its own state as `state — text`. Title: `Head · reason`.
 
-export type Eye = "L" | "R";
+import type { Eye } from "./eyes.js";
 
 export type MotionStatusKind =
   | "noCameras" | "noController" | "uncalibrated" | "cameraRate" | "readout" | "exposure"

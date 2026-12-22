@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 
 import type { Eye } from "@lib/eyes";
+import { errorLine } from "@lib/util/errors";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   applyTriggeredTiming, exposureMismatch, readoutSpacingUs, readTimingLimits, snapshotTiming, triggeredLimits, UNKNOWN_LIMITS,
@@ -86,7 +87,6 @@ export function recordedCameraSettings(serial: string): CameraSettings | undefin
 }
 
 const clamp = (v: number, r: { min: number; max: number }) => Math.min(Math.max(v, r.min), r.max);
-const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n", 1)[0];
 
 /** Writes recorded settings back to a free-running camera, the exposure mode
  *  first and each auto mode after its value; returns what could not be
@@ -94,7 +94,7 @@ const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).s
 export function restoreCameraSettings(camera: SettingsCamera, s: CameraSettings): string[] {
   const failures: string[] = [];
   const write = (what: string, fn: () => void) => {
-    try { fn(); } catch (e) { failures.push(`${what}: ${firstLine(e)}`); }
+    try { fn(); } catch (e) { failures.push(`${what}: ${errorLine(e)}`); }
   };
   const mode = s.exposure_mode;
   if (mode != null)
@@ -154,7 +154,7 @@ function readbackMismatches(camera: CameraLease["camera"], held: CameraSettings)
   const wrong: string[] = [];
   const check = (name: string, ok: () => boolean) => {
     try { if (!ok()) wrong.push(name); }
-    catch (e) { wrong.push(`${name}: ${firstLine(e)}`); }
+    catch (e) { wrong.push(`${name}: ${errorLine(e)}`); }
   };
   check("TriggerMode", () => camera.getFeature("TriggerMode") === "Off");
   check("PixelFormat", () => camera.pixel_format === held.pixel_format);
@@ -243,10 +243,10 @@ export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>):
         try {
           // Blackfly S rejects TriggerMode=Off while ExposureMode is TriggerWidth.
           await lease.reconfigure(() => void note(restoreCameraSettings(camera, settings)));
-        } catch (e) { note([`restore: ${firstLine(e)}`]); }
+        } catch (e) { note([`restore: ${errorLine(e)}`]); }
         if (triggered.delete(side)) {
           try { await disableHardwareTrigger(lease); }
-          catch (e) { note([`trigger off: ${firstLine(e)}`]); }
+          catch (e) { note([`trigger off: ${errorLine(e)}`]); }
         }
         const wrong = readbackMismatches(camera, settings);
         note(wrong);

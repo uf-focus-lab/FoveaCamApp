@@ -10,6 +10,7 @@
 // unit-tests with a fake lease (camera-trigger.test.ts).
 
 import type { CameraLease } from "./registry.js";
+import { errorLine } from "@lib/util/errors";
 
 /** Measured readout allowance for the calibrated rig's fovea sensor mode. */
 export const FOVEA_READOUT_US = 8_250;
@@ -79,9 +80,6 @@ function setBooleanFeature(
   else camera.setFeature(name, value ? "true" : "false");
 }
 
-const firstLine = (e: unknown): string =>
-  (e instanceof Error ? e.message : String(e)).split("\n", 1)[0];
-
 function getBooleanFeature(camera: CameraLease["camera"], name: string): boolean {
   return typeof camera.getFeatureBool === "function" ? camera.getFeatureBool(name) : camera.getFeature(name) === "true";
 }
@@ -127,7 +125,7 @@ function readLines(camera: CameraLease["camera"], lines: readonly string[]): Tri
 export function restoreTriggerLines(camera: CameraLease["camera"], snapshot: TriggerLineSnapshot): string[] {
   const failures: string[] = [];
   const write = (what: string, fn: () => void) => {
-    try { fn(); } catch (e) { failures.push(`${what}: ${firstLine(e)}`); }
+    try { fn(); } catch (e) { failures.push(`${what}: ${errorLine(e)}`); }
   };
   for (const [line, state] of Object.entries(snapshot.lines)) {
     write(`${line} select`, () => camera.setFeature("LineSelector", line));
@@ -219,7 +217,7 @@ export async function enableHardwareTrigger(
     try {
       setBooleanFeature(camera, "LineInverter", lineInverter);
     } catch (e) {
-      result.lineInverter = firstLine(e);
+      result.lineInverter = errorLine(e);
     }
   });
   return result;

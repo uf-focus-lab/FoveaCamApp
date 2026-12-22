@@ -15,12 +15,11 @@
 // each owns its own `EyeServo` + miss counter and never touches the other side.
 
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 
 // ---- shared types (single source; re-exported by contract.ts) ---------------
 
 /** Which fovea/mirror this state belongs to. */
-export type Eye = "L" | "R";
 
 // NB: `type` aliases (not `interface`) — object type aliases carry an implicit
 // index signature, so these satisfy the contract framework's `Serializable`

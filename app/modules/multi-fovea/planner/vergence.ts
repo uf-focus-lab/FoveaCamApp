@@ -6,7 +6,7 @@ import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "../vergen
 import { stripVerticalRangePx } from "../stereo-match";
 import { reach, type RollingField } from "./field";
 import { DEFAULT_VERGENCE, type Target, type TargetRoster } from "./targets";
-import type { Eye } from "./visits";
+import type { Eye } from "@lib/eyes";
 
 export type StereoProjection = {
   size: Size;

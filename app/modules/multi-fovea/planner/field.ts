@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d, Size } from "core/Geometry";
 import type { TargetDefinition } from "./targets";
+import type { Eye } from "@lib/eyes";
 
-type Eye = "L" | "R";
 type Eyes = TargetDefinition["eyes"];
 export type RollingField = {
   center: Point2d;

@@ -35,7 +35,7 @@ import {
   stopTriple,
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -84,7 +84,6 @@ async function saveDriftToController(triple: CalibratedTriple, drift: EyeDrifts)
 }
 
 type Role = "L" | "C" | "R";
-type Eye = "L" | "R";
 const EYE = { left: "L", right: "R" } as const;
 
 /** Half the wide camera's angular field (rad): the largest own angle of its

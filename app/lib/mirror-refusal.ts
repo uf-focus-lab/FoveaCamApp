@@ -3,9 +3,10 @@
 // Refused mirror targets per eye, as session telemetry: set when the planner
 // refuses a follow, cleared by the next accepted one.
 
+import { EYES, type Eye } from "./eyes.js";
+
 export type MirrorRefusal = { fault: string; detail: string | null };
-export type EyeRefusals = Record<"L" | "R", MirrorRefusal | null>;
-type Eye = "L" | "R" | "both";
+export type EyeRefusals = Record<Eye, MirrorRefusal | null>;
 
 export const NO_REFUSALS: EyeRefusals = { L: null, R: null };
 
@@ -23,7 +24,7 @@ export function withinRange<P extends { x: number; y: number }>(p: P, rangeVolts
   return { ...p, x: clamp(p.x), y: clamp(p.y) };
 }
 
-const eyesOf = (eye: Eye): ("L" | "R")[] => (eye === "both" ? ["L", "R"] : [eye]);
+const eyesOf = (eye: Eye | "both"): readonly Eye[] => (eye === "both" ? EYES : [eye]);
 
 /**
  * Tracks the refused eyes. `publish` receives every change; `firstRefusal`
@@ -44,7 +45,7 @@ export function eyeRefusals(
     get current(): EyeRefusals {
       return current;
     },
-    refuse(eye: Eye, error: unknown): void {
+    refuse(eye: Eye | "both", error: unknown): void {
       const refusal = mirrorRefusal(error);
       const eyes = eyesOf(eye);
       const first = eyes.some((e) => !current[e]);
@@ -52,7 +53,7 @@ export function eyeRefusals(
       if (!same) set({ ...current, ...Object.fromEntries(eyes.map((e) => [e, refusal])) });
       if (first) firstRefusal(refusal);
     },
-    accept(eye: Eye): void {
+    accept(eye: Eye | "both"): void {
       const eyes = eyesOf(eye);
       if (eyes.some((e) => current[e])) set({ ...current, ...Object.fromEntries(eyes.map((e) => [e, null])) });
     },

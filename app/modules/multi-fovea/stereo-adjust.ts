@@ -6,9 +6,9 @@ import type { StereoStrip } from "./stereo-match";
 import type { WideMatchInput, WideRaster } from "./wide-vergence-match";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "./vergence-sync";
 import StereoWorker from "./stereo-adjust.worker.ts?worker&inline";
+import type { Eye } from "@lib/eyes";
 
 type Identity = Pick<StereoObservation, "id" | "revision" | "exposureId">;
-type Eye = "L" | "R";
 
 export function useStereoAdjustment(session: Session<MultiFoveaContract>,
                                     center?: () => StreamPayload | null | undefined) {

@@ -13,6 +13,8 @@
 // `enableHardwareTrigger`; `holdTriggeredCameras` composes both.
 // spec: docs/spec/application/mirror-link.md#exposure-windows
 
+import { errorLine } from "./util/errors.js";
+
 /** The subset of a leased `Camera` the override touches. */
 export interface TimingCamera {
   frame_rate_enable: boolean;
@@ -135,9 +137,6 @@ const readOrNull = (read: () => string): string | null => {
   }
 };
 
-const firstLine = (e: unknown): string =>
-  (e instanceof Error ? e.message : String(e)).split("\n", 1)[0];
-
 /** Read the camera's current timing, to be restored verbatim later. */
 export function snapshotTiming(cam: TimingCamera): TimingSnapshot {
   return {
@@ -236,7 +235,7 @@ export function restoreTiming(cam: TimingCamera, snap: TimingSnapshot): string[]
     try {
       write();
     } catch (e) {
-      failed.push(`${name}: ${firstLine(e)}`);
+      failed.push(`${name}: ${errorLine(e)}`);
     }
   };
   const mode = snap.exposure_mode;

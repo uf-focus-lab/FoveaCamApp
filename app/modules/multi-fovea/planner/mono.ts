@@ -2,7 +2,8 @@
 import type { Point2d } from "core/Geometry";
 import { inField, type RollingField } from "./field";
 import type { TargetDefinition } from "./targets";
-import { serviceUs, type Eye } from "./visits";
+import { serviceUs } from "./visits";
+import type { Eye } from "@lib/eyes";
 
 export function assignMonoEyes(
   roster: readonly TargetDefinition[],

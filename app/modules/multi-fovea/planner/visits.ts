@@ -8,8 +8,8 @@ import type { CameraName, Shape, Visit } from "core/Motion";
 import { normalizeScanPhase } from "@modules/mirror-link/scan";
 import { scanWindowUs, scheduledProfile } from "./scan";
 import type { Target, TargetDefinition } from "./targets";
+import type { Eye } from "@lib/eyes";
 
-export type Eye = "L" | "R";
 const DEG = Math.PI / 180;
 
 /** What a visit aims at: a fixed or steered direction, or a track the

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { TargetDefinition } from "./planner/targets";
+import type { Eye } from "@lib/eyes";
 
-type Eye = "L" | "R";
 export type Assignment = "stereo" | "mono" | "off";
 
 export function assignment(target: TargetDefinition): Assignment {

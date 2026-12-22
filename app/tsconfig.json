@@ -42,7 +42,7 @@
     "scripts",
     "electron",
     "vite.config.ts",
-    "test/port-pipe.types.ts",
+    "test/*.types.ts",
     "*.d.ts"
   ]
 }

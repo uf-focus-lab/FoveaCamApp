@@ -8,12 +8,12 @@
 
 import type { Point2d, Rect, Size } from "core/Geometry";
 import { RECT, VEC } from "@lib/util/geometry";
+import type { Eye } from "@lib/eyes";
 import { matchPartnerStale } from "./match-join";
 import type { PID, PID2D } from "@lib/pid";
 import { foveaTileSize, matchMagnification } from "./vergence";
 import { VSHIFT_LIMIT_DEG } from "./tuning";
 
-type Eye = "L" | "R";
 type Gains = [number, number, number];
 
 /** One side's template-match result: haystack-local rect in scaled strip px,
