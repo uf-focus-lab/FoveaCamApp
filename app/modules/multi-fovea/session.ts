@@ -450,6 +450,10 @@ export default function multiFoveaSession(
           await recording?.stop();
         },
       },
+      watch: {
+        tour_jump_ms: () => rolling?.retune(),
+        tour_quality: () => rolling?.retune(),
+      },
       busy,
     };
   });

@@ -113,9 +113,12 @@ describe("multi-fovea tour on the motion lease", () => {
     await session.start(rigTargets());
     expect(lease.options[0]).toEqual({ repeat: true, jumpUs: 0, quality: 1 });
     jumps = tourJumps(1.5, 0.05);
+    session.retune();
+    expect(lease.options.at(-1)).toEqual({ repeat: true, jumpUs: 1500, quality: 0.05 });
+    session.retune();
+    expect(lease.options).toHaveLength(2);
     const ring = lease.lists[0][1];
     lease.emit({ ...record(ring.id!, ["L"]), jumpUs: 1500, strayRad: 2e-5, jumpBound: "code" } as ExposureRecord);
-    expect(lease.options.at(-1)).toEqual({ repeat: true, jumpUs: 1500, quality: 0.05 });
     expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5, bound: "code" });
     await session.stop();
   });

@@ -194,7 +194,7 @@ keeps list order.
 `tour_jump_ms` (Jump, empty or 0 = Auto) and `tour_quality` (Q, 0–1,
 default 1) are persisted under `multi-fovea/tour` (`persistState`) and sent with every tour
 as `visits`' `jumpUs` and `quality` (controller spec, visits); a change
-re-sends the tour on its next exposure. Beside them the roster shows the
+re-sends a sent tour at once. Beside them the roster shows the
 mean gap flown and the largest predicted distortion across targets, from
 telemetry `hops` (per target: the latest `jumpUs`, `strayRad` and
 `jumpBound`), as `12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion

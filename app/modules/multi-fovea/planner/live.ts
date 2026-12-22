@@ -60,7 +60,7 @@ export interface LiveRig {
   stereoProjection?: StereoProjection;
   autoReorder?(): boolean;
   /** The tour's jump and quality, as sent with its visits. */
-  tourJumps?(): Pick<VisitsOptions, "jumpUs" | "quality">;
+  tourJumps?(): Jumps;
   probe?(): MotionProbe | null;
   busy(): string | null;
   acquirePreviews(): Promise<void>;
@@ -159,6 +159,12 @@ function mirrorVolts(record: ExposureRecord, eye: Eye, tUs: number): Point2d | u
 type Binding = { id: string; revision: number; generation: number; steered: boolean };
 type Sent = { visits: Visit[]; changed: Set<string>; targets: ReadonlyMap<string, Target> };
 /** A target's visit in a list being sent; `previous` is its last applied one. */
+type Jumps = Pick<VisitsOptions, "jumpUs" | "quality">;
+
+function sameJumps(a: Jumps, b: Jumps | undefined) {
+  return !!b && a.jumpUs === b.jumpUs && a.quality === b.quality;
+}
+
 type Entry = { target: Target; visit: Visit; previous?: true };
 /** A refused target revision: the tour flies its last applied visit, or
  *  leaves it out, until the target or the calibration changes. */
@@ -196,7 +202,7 @@ export class RollingSession {
   private planned = new Map<string, { stripAxisDeg?: number; distanceMm: number | null; inTour: boolean }>();
   private lastReplanMs = 0;
   private replanTimer?: ReturnType<typeof setTimeout>;
-  private sentJumps?: Pick<VisitsOptions, "jumpUs" | "quality">;
+  private sentJumps?: Jumps;
   /** The newest full record per target and eye, for mirror paths. */
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
@@ -366,6 +372,11 @@ export class RollingSession {
     plan.tracks?.sync();
     this.publish({ tracks: this.tracks(), vergence: plan.vergence.telemetry() });
     this.sendTour();
+  }
+
+  /** Re-sends a sent tour when its jump settings changed. */
+  retune() {
+    if (this.sentJumps && !sameJumps(this.deps.tourJumps?.() ?? {}, this.sentJumps)) this.sendTour();
   }
 
   reseed(id: string): MultiFoveaResult {
@@ -580,7 +591,7 @@ export class RollingSession {
     for (const [id, binding] of bindings) this.bindings.set(id, binding);
     const refusedBefore = this.refusals.size;
     const jumps = this.deps.tourJumps?.() ?? {};
-    const jumpsChanged = entries.length > 0 && JSON.stringify(jumps) !== JSON.stringify(this.sentJumps);
+    const jumpsChanged = entries.length > 0 && !sameJumps(jumps, this.sentJumps);
     for (;;) {
       const fresh = entries.some(e => !e.previous);
       if (!fresh && !jumpsChanged && entries.length === (this.accepted?.visits.length ?? 0)) {
@@ -677,7 +688,6 @@ export class RollingSession {
   private exposed(record: ExposureRecord) {
     const plan = this.plan;
     if (!plan || record.visitId === null) return;
-    if (this.sentJumps && JSON.stringify(this.deps.tourJumps?.() ?? {}) !== JSON.stringify(this.sentJumps)) this.sendTour();
     const binding = this.bindings.get(record.visitId);
     if (!binding) return;
     const pending = this.pending;
