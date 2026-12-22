@@ -38,7 +38,10 @@ inline constexpr Limits baselineLimits() {
 
 inline constexpr Limits liftedLimits() {
   Limits l = baselineLimits();
-  l.slew_d_per_ms = Protocol::Limits::LIFTED_SLEW_D_PER_MS;
+  namespace L = Protocol::Limits;
+  l.slew_d_per_ms = L::LIFTED_SLEW_D_PER_MS;
+  l.accel_d_per_ms2 = L::LIFTED_ACCELERATION_D_PER_MS2;
+  l.join_d_per_ms = L::LIFTED_JOIN_STEP_D_PER_MS;
   return l;
 }
 

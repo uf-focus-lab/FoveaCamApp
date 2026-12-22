@@ -271,9 +271,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   from the old line would jump the command at the departure, which the
   fitted cubics cannot follow (rig run 32: Accuracy plan faults on a
   tracked object toured with a fixed strip).
-- Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V; slew 8 V/ms
-  baseline, 16 V/ms lifted, the fastest at which no rig transfer rings more
-  than 2 px rms 2-10 ms after landing; acceleration 8 V/ms² both), capped
+- Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V; slew 8 V/ms and
+  acceleration 8 V/ms² baseline; lifted, the fastest measured caps at which
+  no hop on any axis rings more than 2 px rms 2-10 ms after landing:
+  16 V/ms, 6 V/ms²), capped
   by the calibration's `limits` and by each Mirror record's `voltageLimit`.
   Probe
   `lanes[].limits` gives the active profile's `rangeVolts` and

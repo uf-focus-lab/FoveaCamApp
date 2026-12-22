@@ -99,8 +99,8 @@ GET requests carry an empty payload, except STORE.
 | Range of `d` | ±27,852 (170 V differential) |
 | Bias | 27,852–37,683, boot default 29,490 (90 V) |
 | Slew cap | 1,310 d/ms (8 V/ms differential); lifted: 2,621 d/ms (16 V/ms) |
-| Acceleration cap | 1,310 d/ms² (8 V/ms²) |
-| Join velocity step | 65 d/ms |
+| Acceleration cap | 1,310 d/ms² (8 V/ms²); lifted: 983 d/ms² (6 V/ms²) |
+| Join velocity step | 65 d/ms; lifted: 49 d/ms (the acceleration cap over one tick) |
 | Tick | 20 kHz; late after 25 µs |
 | Guard step per tick (baseline) | 66 d |
 | Lane capacity | 4,096 segments |
@@ -201,12 +201,12 @@ setting and starts it, then raises the rail 1 ms later. Every disarm returns
 the clock to 120 Hz before the next enable.
 
 In the lifted profile the arrival range is the lower of ±27,852 and the
-record's `voltage_limit`, per lane, and the slew cap 16 V/ms, measured on the
-rig: the fastest at which no transfer, 80 V to 165 V on either axis, rings
-more than 2 px rms 2-10 ms after landing; from about 17 V/ms on, transfers
-ring from their speed. A record's `slew_volts_per_ms` is not read. A record's
+record's `voltage_limit`, per lane, and the slew and acceleration caps the
+fastest measured caps at which no hop on any axis rings more than 2 px rms
+2-10 ms after landing: 16 V/ms, 6 V/ms². The join limit is that acceleration
+over one tick. A record's `slew_volts_per_ms` is not read. A record's
 headroom (see Transient headroom) lets a segment's controls pass that range by
-up to the headroom. Acceleration and join limits are the baseline ones.
+up to the headroom.
 
 An ENABLE that changes nothing is answered at once with the active profile
 and grant and is never throttled: ENABLE on while enabled, whatever profile

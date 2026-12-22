@@ -477,7 +477,7 @@ struct Path {
   }
   // At rest to rest within the caps.
   void move(double to) {
-    const double a = 0.95 * L::ACCELERATION_D_PER_MS2 / 1e6;
+    const double a = 0.95 * L::LIFTED_ACCELERATION_D_PER_MS2 / 1e6;
     const double vmax = 0.9 * L::SLEW_D_PER_MS / 1e3;
     const double dist = to - (axis ? at.y : at.x), s = dist < 0 ? -1 : 1;
     double ramp = vmax / a, coast = 0;
@@ -491,7 +491,7 @@ struct Path {
   // Bang-bang acceleration at `fraction` of the cap, period `hz`: the
   // square-ish drive that pumps a resonance at `hz` hardest.
   void pump(double hz, double fraction, double until_us) {
-    const double a = fraction * L::ACCELERATION_D_PER_MS2 / 1e6;
+    const double a = fraction * L::LIFTED_ACCELERATION_D_PER_MS2 / 1e6;
     const uint32_t quarter = uint32_t(std::lround(1e6 / hz / 4));
     for (double t = 0; t < until_us; t += 4.0 * quarter) {
       accelerate(a, quarter);
@@ -1058,7 +1058,7 @@ void planned() {
                                  Motion::Shape::ellipse({10'000, 0.5 * DEG, 1, 0, false}), T0};
     CHECK(plan.follow(ring, T0) == Motion::Fault::None);
     const Motion::Reference fast{Motion::Target::angle({s * 1 * DEG, -0.7 * DEG}),
-                                 Motion::Shape::ellipse({4'000, 0.3 * DEG, 1, 0, false}),
+                                 Motion::Shape::ellipse({6'000, 0.3 * DEG, 1, 0, false}),
                                  T0};
     const uint64_t leave = T0 + 60'000;
     const uint32_t transfer = plan.transferTo(fast, leave);
@@ -1083,7 +1083,7 @@ void planned() {
   run(until + 20'000 - now());
   const auto guard = faults(Packet::FaultKind::Clamp);
   const auto s = state();
-  std::printf("planned stream: ring 0.5 deg 100 Hz, jump onto a 0.3 deg 250 Hz ring, "
+  std::printf("planned stream: ring 0.5 deg 100 Hz, jump onto a 0.3 deg 167 Hz ring, "
               "jump to rest; guard peak L %.3f R %.3f of the envelope\n",
               s.envelope_peak[0] / 1000.0, s.envelope_peak[1] / 1000.0);
   CHECK(guard.empty());
@@ -1173,7 +1173,7 @@ void brakes() {
     Path x;
     x.move(-3000);
     x.accelerate(0, 20'000);
-    const double a = 0.9 * L::ACCELERATION_D_PER_MS2 / 1e6;
+    const double a = 0.9 * L::LIFTED_ACCELERATION_D_PER_MS2 / 1e6;
     x.accelerate(a, uint32_t(0.2 / a));
     x.accelerate(0, 40'000);
     const uint64_t t0 = now() + 1000;

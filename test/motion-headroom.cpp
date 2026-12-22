@@ -32,7 +32,7 @@ static int failures = 0;
   } while (0)
 
 struct Caps {
-  double headroom_v = 0, slew_v_per_ms = 16, accel_v_per_ms2 = 8;
+  double headroom_v = 0, slew_v_per_ms = 16, accel_v_per_ms2 = 6;
 };
 
 static LaneConfig config(int eye, bool lifted, const Caps &caps = {}) {
@@ -155,8 +155,8 @@ static void table() {
   } columns[] = {
       {"limit 8/8", {0, 8, 8}},
       {"ceil +25 8/8", {25, 8, 8}},
-      {"limit 16/8", {0, 16, 8}},
-      {"ceil +25 16/8", {25, 16, 8}},
+      {"limit 16/6", {0, 16, 6}},
+      {"ceil +25 16/6", {25, 16, 6}},
       {"limit 8/100", {0, 8, 100}},
       {"ceil +25 8/100", {25, 8, 100}},
       {"limit 1000/100", {0, 1000, 100}},
@@ -204,7 +204,7 @@ int main() {
   printf("HASH %016llx\n", (unsigned long long)h);
 #ifndef NO_HEADROOM
   // The digest of this file built with -DNO_HEADROOM at the lifted caps.
-  EXPECT(h == 0x8c9d5968c429b9f8ull);
+  EXPECT(h == 0x19cfc29f0fbacd8eull);
   holds();
   table();
 #endif

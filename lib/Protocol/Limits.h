@@ -37,10 +37,11 @@ constexpr uint16_t BIAS_MAX = DAC_MAX - D_MAX;
 constexpr uint32_t SLEW_D_PER_MS = 1310;
 // Reaching the slew cap from rest takes at least 1 ms.
 constexpr uint32_t ACCELERATION_D_PER_MS2 = SLEW_D_PER_MS;
-// The lifted profile's slew cap, 16 V/ms: the fastest measured on the rig at
-// which no transfer, 80 V to 165 V on either axis, rings more than 2 px rms
-// 2-10 ms after landing; faster transfers ring from their speed.
+// The lifted profile's slew and acceleration caps, 16 V/ms and 6 V/ms²: the
+// fastest measured on the rig at which no hop on any axis rings more than
+// 2 px rms 2-10 ms after landing.
 constexpr uint32_t LIFTED_SLEW_D_PER_MS = 2621;
+constexpr uint32_t LIFTED_ACCELERATION_D_PER_MS2 = 983;
 
 // Playback tick.
 constexpr uint32_t TICK_HZ = 20'000;
@@ -51,6 +52,7 @@ constexpr uint32_t TICK_TOLERANCE_US = TICK_US / 2;
 constexpr uint32_t STEP_PER_TICK_D = SLEW_D_PER_MS * TICK_US / 1000 + 1;
 // Largest velocity step at a segment join: the acceleration cap over one tick.
 constexpr uint32_t JOIN_STEP_D_PER_MS = ACCELERATION_D_PER_MS2 * TICK_US / 1000;
+constexpr uint32_t LIFTED_JOIN_STEP_D_PER_MS = LIFTED_ACCELERATION_D_PER_MS2 * TICK_US / 1000;
 
 // Segments queued per lane.
 constexpr uint16_t LANE_SEGMENTS = 4096;
