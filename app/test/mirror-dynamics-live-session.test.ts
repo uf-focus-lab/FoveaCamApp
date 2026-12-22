@@ -41,7 +41,8 @@ vi.mock("@orchestrator/store-hub", () => ({ read: async () => null, update: asyn
 vi.mock("@orchestrator/resource-session", () => ({
   defineResourceSession: (_name: string, _contract: unknown, build: Function) => build,
 }));
-vi.mock("@orchestrator/motion-node", () => ({
+vi.mock("@orchestrator/motion-node", async original => ({
+  ...await original<object>(),
   releaseMotionLeases: async () => {},
   motionNode: () => ({
     get actuationPermitted() { return rig.permitted; },
@@ -117,6 +118,10 @@ vi.mock("@orchestrator/camera-settings", async original => ({
           else Object.assign(camera, original);
         }
         return failures;
+      },
+      async restoreOrThrow() {
+        const failures = await this.restore();
+        if (failures.length) throw new Error("Cameras not restored: " + failures.join(", "));
       },
     };
   },
