@@ -24,6 +24,7 @@
 
 #include "../firmware/include/Board.h"
 #include "../firmware/include/Boot.h"
+#include "../firmware/include/Global.h"
 #include "../firmware/include/Guard.h"
 #include "../firmware/include/Irq.h"
 #include "../firmware/include/Safety.h"
@@ -675,8 +676,8 @@ Calibration::Mirror bench() {
 
 constexpr double VOLT = L::D_PER_VOLT;
 
-void enableBench() {
-  seed(bench(), bench(), 7);
+void enableBench(const Calibration::Mirror &m = bench()) {
+  seed(m, m, 7);
   bindAll();
   run(L::ENABLE_INTERVAL_US);
   CHECK(enable(true, Profile::Lifted).profile == uint8_t(Profile::Lifted));
@@ -709,6 +710,7 @@ Driven drive(const Commands &volts) {
     if (tick(next)) out.clamped++;
     out.written.push_back(next.lane[0].x);
     CHECK(Guard::peak(0, true) <= 1000);
+    CHECK(std::fabs(Guard::Lifted::axis(0, 0).rest) <= Guard::limits(0).range_d);
   }
   return out;
 }
@@ -773,6 +775,74 @@ Driven attempt(const char *name, const Commands &volts, double &peak) {
   return d;
 }
 
+// Randomised drives up to `volts` on the enabled bench, each checked on the
+// reference plants.
+void search(double volts) {
+  // Randomised drives: holds, steps, square waves and impulse trains near the
+  // resonance, and a pump that drives the full range in phase with the
+  // nominal mirror's velocity; each followed by a long hold of its last
+  // command.
+  const int seeds = std::getenv("FW_LIFTED_SEEDS") ? std::atoi(std::getenv("FW_LIFTED_SEEDS")) : 60;
+  const double f = bench().x.resonance_hz.value;
+  uint64_t state = 0x9E3779B97F4A7C15ull;
+  const auto next = [&state] {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return double(state >> 11) / double(1ull << 53);
+  };
+  double search = 0;
+  uint64_t clamped = 0, ticks = 0;
+  Mirror::Plant nominal = Mirror::plant(bench(), bench().x, 1000);
+  nominal.gain = 1;
+  for (int seed = 0; seed < seeds; seed++) {
+    Irq::Guard masked;
+    Guard::arm(Guard::active());
+    Mirror::Forward model;
+    CHECK(model.configure(nominal, float(L::TICK_US)));
+    Driven d;
+    double command = 0;
+    for (int chunk = 0; chunk < 12; chunk++) {
+      const int kind = int(next() * 5);
+      const int n = 40 + int(next() * 400);
+      const double level = (2 * next() - 1) * volts, amp = next() * volts;
+      const double hz = f * (0.8 + 0.4 * next()), lag = next();
+      for (int i = 0; i < n; i++) {
+        const double t = i * double(L::TICK_US);
+        switch (kind) {
+        case 0: command = level; break;
+        case 1: command = std::fmod(t * hz * 1e-6, 1) < 0.5 ? level : -level; break;
+        case 2: command = level + (std::fmod(t * hz * 1e-6, 1) < 0.5 ? amp : -amp); break;
+        case 3: command = std::fmod(t * hz * 1e-6 + lag, 1) < 0.1 ? amp : level * 0.1; break;
+        default: command = (model.rate() >= 0) == (lag < 0.5) ? volts : -volts; break;
+        }
+        Dac::Pair p = Guard::last();
+        p.lane[0].x = int16_t(std::lround(std::fmax(-200, std::fmin(200, command)) * VOLT));
+        if (tick(p)) d.clamped++;
+        model.step(p.lane[0].x);
+        d.written.push_back(p.lane[0].x);
+        CHECK(Guard::peak(0, true) <= 1000);
+        CHECK(std::fabs(Guard::Lifted::axis(0, 0).rest) <= Guard::limits(0).range_d);
+      }
+    }
+    for (int i = 0; i < 2000; i++) {
+      Dac::Pair p = Guard::last();
+      p.lane[0].x = int16_t(std::lround(command * VOLT));
+      if (tick(p)) d.clamped++;
+      d.written.push_back(p.lane[0].x);
+    }
+    const double w = worst(d.written);
+    if (w >= 1) std::printf("  seed %d: plant peak %.4f of the envelope\n", seed, w);
+    search = std::max(search, w);
+    clamped += d.clamped;
+    ticks += d.written.size();
+    CHECK(w < 1);
+  }
+  std::printf("rescue: %d randomised drives to %.0f V, %llu of %llu ticks clamped, worst plant "
+              "peak %.3f of the envelope: OK\n", seeds, volts, (unsigned long long)clamped,
+              (unsigned long long)ticks, search);
+}
+
 void forgiving() {
   enableBench();
   const auto &a = Guard::Lifted::axis(0, 0);
@@ -815,67 +885,42 @@ void forgiving() {
   std::printf("rescue: outliers and slow ramps pass; a ramp at the slew clamps %u ticks; "
               "resonant drives clamped inside the envelope: OK\n", slew.clamped);
 
-  // Randomised drives: holds, steps, square waves and impulse trains near the
-  // resonance, and a pump that drives the full range in phase with the
-  // nominal mirror's velocity; each followed by a long hold of its last
-  // command.
-  const int seeds = std::getenv("FW_LIFTED_SEEDS") ? std::atoi(std::getenv("FW_LIFTED_SEEDS")) : 60;
-  uint64_t state = 0x9E3779B97F4A7C15ull;
-  const auto next = [&state] {
-    state ^= state << 13;
-    state ^= state >> 7;
-    state ^= state << 17;
-    return double(state >> 11) / double(1ull << 53);
-  };
-  double search = 0;
-  uint64_t clamped = 0, ticks = 0;
-  Mirror::Plant nominal = Mirror::plant(bench(), bench().x, 1000);
-  nominal.gain = 1;
-  for (int seed = 0; seed < seeds; seed++) {
-    Irq::Guard masked;
-    Guard::arm(Guard::active());
-    Mirror::Forward model;
-    CHECK(model.configure(nominal, float(L::TICK_US)));
-    Driven d;
-    double command = 0;
-    for (int chunk = 0; chunk < 12; chunk++) {
-      const int kind = int(next() * 5);
-      const int n = 40 + int(next() * 400);
-      const double level = (2 * next() - 1) * 170, amp = next() * 170;
-      const double hz = f * (0.8 + 0.4 * next()), lag = next();
-      for (int i = 0; i < n; i++) {
-        const double t = i * double(L::TICK_US);
-        switch (kind) {
-        case 0: command = level; break;
-        case 1: command = std::fmod(t * hz * 1e-6, 1) < 0.5 ? level : -level; break;
-        case 2: command = level + (std::fmod(t * hz * 1e-6, 1) < 0.5 ? amp : -amp); break;
-        case 3: command = std::fmod(t * hz * 1e-6 + lag, 1) < 0.1 ? amp : level * 0.1; break;
-        default: command = (model.rate() >= 0) == (lag < 0.5) ? 170 : -170; break;
-        }
-        Dac::Pair p = Guard::last();
-        p.lane[0].x = int16_t(std::lround(std::fmax(-200, std::fmin(200, command)) * VOLT));
-        if (tick(p)) d.clamped++;
-        model.step(p.lane[0].x);
-        d.written.push_back(p.lane[0].x);
-        CHECK(Guard::peak(0, true) <= 1000);
-      }
-    }
-    for (int i = 0; i < 2000; i++) {
-      Dac::Pair p = Guard::last();
-      p.lane[0].x = int16_t(std::lround(command * VOLT));
-      if (tick(p)) d.clamped++;
-      d.written.push_back(p.lane[0].x);
-    }
-    const double w = worst(d.written);
-    if (w >= 1) std::printf("  seed %d: plant peak %.4f of the envelope\n", seed, w);
-    search = std::max(search, w);
-    clamped += d.clamped;
-    ticks += d.written.size();
-    CHECK(w < 1);
-  }
-  std::printf("rescue: %d randomised drives, %llu of %llu ticks clamped, worst plant peak "
-              "%.3f of the envelope: OK\n", seeds, (unsigned long long)clamped,
-              (unsigned long long)ticks, search);
+  search(170);
+  disableBench();
+}
+
+// A record with 25 V of headroom on a 100 V bias (rails at 200 V): writes up
+// to 195 V pass when a rescue to a value within 170 V keeps the mirror
+// inside; the guard's own rest never leaves 170 V.
+void transient() {
+  const uint16_t bias = Global::bias;
+  Global::bias = L::DAC_MAX / 2;
+  Calibration::Mirror m = bench();
+  m.filter.headroom_volts = 25;
+  enableBench(m);
+  const Motion::Limits &l = Guard::limits(0);
+  std::printf("transient: range %.2f V, ceiling %.2f V\n", l.range_d / VOLT, l.peak_d() / VOLT);
+  CHECK(l.range_d == int16_t(170 * VOLT));
+  CHECK(l.peak_d() == l.range_d + int16_t(25 * VOLT));
+  double peak;
+  Commands c = outlier(outlier(hold({}, 1000), 194, 1), -194, 1);
+  CHECK(attempt("one tick of +194 V, then of -194 V, at rest", c, peak).clamped == 0);
+  c = hold(ramp(hold({}, 1000), 120, 400'000), 20'000);
+  CHECK(attempt("one tick of +194 V at 120 V", outlier(c, 194, 1), peak).clamped == 0);
+  c = hold(ramp(hold({}, 1000), 165, 400'000), 20'000);
+  const Driven held = attempt("195 V held after a slow ramp to 165 V", hold(ramp(c, 195, 50), 200'000), peak);
+  double settled = 0;
+  for (size_t i = held.written.size() - 1000; i < held.written.size(); i++)
+    settled = std::max(settled, std::fabs(held.written[i] / VOLT));
+  std::printf("  195 V held: the guard settles at %.2f V\n", settled);
+  CHECK(held.clamped > 0);
+  search(195);
+  disableBench();
+  Global::bias = bias;
+  enableBench(m);
+  std::printf("transient: at the 90 V bias the ceiling is %.2f V (the rails)\n",
+              Guard::limits(0).peak_d() / VOLT);
+  CHECK(Guard::limits(0).peak_d() == L::railD(bias));
   disableBench();
 }
 
@@ -1269,6 +1314,7 @@ int main() {
   planned();
   adversarial();
   forgiving();
+  transient();
   brakes();
   cost();
   CHECK(Sim::firmwareAllocations() == 0);

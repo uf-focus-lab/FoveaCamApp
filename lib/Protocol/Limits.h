@@ -28,6 +28,8 @@ constexpr int16_t D_MAX =
 // DAC code of the boot bias: 90 V on the 0-200 V rails. BIAS accepts codes
 // that keep bias +/- D_MAX on the rails.
 constexpr uint16_t NEUTRAL_BIAS = 29490;
+// Widest differential offset that keeps both electrodes on the rails.
+constexpr int32_t railD(uint16_t bias) { return bias < DAC_MAX - bias ? bias : DAC_MAX - bias; }
 constexpr uint16_t BIAS_MIN = D_MAX;
 constexpr uint16_t BIAS_MAX = DAC_MAX - D_MAX;
 

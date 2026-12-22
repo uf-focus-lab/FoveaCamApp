@@ -511,7 +511,7 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   // A blend may use what the paths it joins use, which may be the turn
   // margin itself: their inverted mix overshoots that by a hair.
   const double hair = model_ ? 1.005 : 1.0, cap = (1 + config_.turn_margin) / 2;
-  double use[5] = {};
+  double use[5] = {}, rest = 0;
   // From outside the range, a blend may come back.
   double range = l.range_d;
   const Landing landing = approaching(ref, t0, land) ? landingOn(ref, land) : Landing{};
@@ -529,14 +529,16 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
       inverse(mirror, axis, c);
     for (int j = 0; j < 5; j++)
       use[j] = std::max(use[j], peak(c[j]));
-    // The mirror stays within the range the commands keep to, and so do a
-    // brake and a turn onto a new target from any command of the blend.
-    use[0] = std::max({use[0], peak(mirror.value()), peak(brakeRest(c[0], c[1])),
-                       peak(turnRest(c[0], c[1]))});
+    // The mirror stays within the range, and so do a brake and a turn onto
+    // a new target from any command of the blend; the command between them
+    // may use the headroom.
+    rest = std::max({rest, peak(mirror.value()), peak(brakeRest(c[0], c[1])),
+                     peak(turnRest(c[0], c[1]))});
     use[2] = std::max(use[2], fittedAccel(c));
     if (t == t0)
-      range = std::max(range, use[0] + 1);
-    return use[0] <= range && use[1] <= cap * l.slew() && use[2] <= cap * l.accel();
+      range = std::max({range, use[0] + 1, rest + 1});
+    return use[0] <= range + l.headroom_d && rest <= range && use[1] <= cap * l.slew() &&
+           use[2] <= cap * l.accel();
   };
   // Between samples the rate and acceleration may rise by what their own
   // derivatives carry them over a step: a step that could reach a cap from
@@ -2243,7 +2245,8 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
   const Swing::Limits l{(transfer ? config_.slew_margin : config_.turn_margin) * caps.slew() - 3 / T,
                         (transfer ? config_.accel_margin : config_.turn_margin) * caps.accel() -
                             9 / (T * T),
-                        caps.range_d - (config_.tolerance.exposed_d + 2), T, shapedAccel};
+                        caps.range_d - (config_.tolerance.exposed_d + 2), T, shapedAccel,
+                        double(caps.headroom_d)};
   const std::vector<std::array<Mirror::Plant, 2>> plants = corners();
   // The shaper is tuned to the middle of the resonances the turning axes
   // may have, so its worst corner is the least detuned.

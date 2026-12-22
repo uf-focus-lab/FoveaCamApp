@@ -8,6 +8,7 @@
 #include <cmath>
 
 #include "Binding.h"
+#include "Global.h"
 #include "Irq.h"
 #include "Safety.h"
 #include "Store.h"
@@ -64,6 +65,7 @@ Motion::Limits limitsOf(const Calibration::Mirror &m) {
   if (range < l.range_d) l.range_d = int16_t(range);
   const float slew = m.slew_volts_per_ms * L::D_PER_VOLT;
   if (slew < l.slew_d_per_ms) l.slew_d_per_ms = uint32_t(slew);
+  l.headroom_d = Calibration::headroomD(m, l.range_d, Global::bias);
   return l;
 }
 
@@ -127,7 +129,8 @@ bool configure(Lifted::Axis &a, const Calibration::Mirror &m,
   } else {
     a.brake = {0, 0};
   }
-  return carried(p, a, l.range_d);
+  a.range = l.range_d;
+  return carried(p, a, float(l.peak_d()));
 }
 
 // Configures the lifted models; false when a record cannot be modelled.
@@ -183,10 +186,12 @@ float Lifted::Axis::bound(float u, float r) const {
   return std::fabs(r) + detuning * (std::sqrt(ring) + omega * carry);
 }
 
+float Lifted::Axis::holdable(float u) const { return std::fmin(std::fmax(u, -range), range); }
+
 int32_t Lifted::Axis::admit(int32_t command, float &used) {
-  used = bound(float(command), float(command));
+  used = bound(float(command), holdable(float(command)));
   if (used <= envelope) {
-    rest = float(command);
+    rest = holdable(float(command));
     return command;
   }
   const float back = bound(rest, rest), slope = detuning * omega * tail[0];
@@ -194,9 +199,9 @@ int32_t Lifted::Axis::admit(int32_t command, float &used) {
   const float off = std::fmin(std::fmax(float(command) - rest, -reach), reach);
   const int32_t value = int32_t(rest) + int32_t(off);
   used = back + slope * std::fabs(off);
-  const float held = bound(float(value), float(value));
+  const float held = bound(float(value), holdable(float(value)));
   if (held <= envelope) {
-    rest = float(value);
+    rest = holdable(float(value));
     used = held;
   }
   return value;
@@ -270,7 +275,7 @@ uint8_t admit(Dac::Pair &next, uint32_t elapsed_us,
     int32_t excess = 0;
     for (int axis = 0; axis < 2; axis++) {
       const int32_t requested = *values[axis];
-      int32_t value = clamp(requested, l.range_d);
+      int32_t value = clamp(requested, guarded ? l.peak_d() : l.range_d);
       if (guarded) {
         float used;
         value = axes[lane][axis].admit(value, used);

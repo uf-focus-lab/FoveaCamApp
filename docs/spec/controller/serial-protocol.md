@@ -202,8 +202,9 @@ the clock to 120 Hz before the next enable.
 
 In the lifted profile the arrival range is the lower of ±27,852 and the
 record's `voltage_limit`, and the slew cap the lower of 1,310 d/ms and the
-record's `slew_volts_per_ms`, per lane. Acceleration and join limits are the
-baseline ones.
+record's `slew_volts_per_ms`, per lane. A record's headroom (see Transient
+headroom) lets a segment's controls pass that range by up to the headroom.
+Acceleration and join limits are the baseline ones.
 
 An ENABLE that changes nothing is answered at once with the active profile
 and grant and is never throttled: ENABLE on while enabled, whatever profile
@@ -338,6 +339,30 @@ and a tick that stops (a firmware hang) right after a value written only
 because going back would rescue it. A late tick holds the previous write
 longer than the one tick the rescue counts.
 
+### Transient headroom
+
+A Mirror record's `headroom_volts` (u8, 0 = off) splits the voltage limit's
+two jobs. `voltage_limit` stays the static limit: every rest, start, end and
+hold keeps within it. The ceiling `voltage_limit + headroom_volts` (at most
+200 V, and within the rails at the current bias: ±min(bias, 200 V − bias) per
+electrode, 180 V differential at the 90 V boot bias) caps any single write in
+the lifted profile. The baseline profile ignores it.
+
+The guard's rule is unchanged, with the rescue's held value `r` the write
+clipped to the voltage limit: a write past the limit passes when holding the
+limit from the next tick keeps the tilt inside the envelope, and the rest
+never leaves the limit. Nothing stops a host from repeating such a write: the
+guard then holds the mirror where the bound allows, about 1 V past the limit
+on the bench record (`test/fw-lifted`). The planner keeps its rests, brakes,
+turns and shapes within the voltage limit and lets only the command of a
+transfer between them pass it; with the headroom off it plans exactly what
+it planned before (`test/motion-headroom`).
+
+Before raising it on a rig, know: the mirror's and driver's absolute maximum
+differential voltage (the record's tilt limit only bounds swing, not
+voltage), and that the drive stays linear (torque ∝ bias × differential)
+past the static limit, since the guard's model assumes it.
+
 ### HALT
 
 Empty SET. Brakes both lanes and drops every queued segment and trigger.
@@ -450,14 +475,15 @@ header   u16 kind, u8 schema, u8 subject, u16 length, u8 id[16],
 | Rig | 4 | rig | Baseline mm, zoom override, settle µs, reserved (written 0), trigger delay µs, response delay µs, ring lead µs | 28 |
 | Binding | 5 | rig | Serials u32 for L, R, C; revision u32; reassigned u8 (bit per role); 3 reserved; 8 record IDs | 148 |
 
-Mirror filter: `model` u8 (0 none, 1 fifth-order Bessel), reserved u8,
+Mirror filter: `model` u8 (0 none, 1 fifth-order Bessel), `headroom_volts` u8
+(see Transient headroom; 0 in records written before it),
 `measured_hz` u16 (the setting the axis fit was measured at), `profile_hz`
 u16 per profile (baseline, lifted), `corner_per_setting` f32 (the Bessel −3 dB
 corner per Hz of setting). Settings are in Hz with FCLK = 60 × setting. The
 lifted profile uses a Mirror record only when every value is finite, every
 min ≤ value ≤ max, resonance, Q and gain are positive, delay is not negative,
-tilt limit, voltage limit and slew are positive, the model is known and a
-Bessel corner is positive.
+tilt limit, voltage limit and slew are positive, the voltage limit plus the
+headroom is at most 200 V, the model is known and a Bessel corner is positive.
 
 Cubic term order: x³, x²y, xy², y³, x², xy, y², x, y, 1. Quadratic term
 order: x², xy, y², x, y, 1. Binding record slots, in order: Mirror L, Mirror

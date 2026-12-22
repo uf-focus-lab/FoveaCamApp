@@ -192,7 +192,7 @@ export function mirrorPayload(record: MirrorRecord): MirrorPayload {
     y: axis(record.y),
     filter: {
       model: FILTER_MODELS.indexOf(record.filter.model),
-      reserved: 0,
+      headroom_volts: record.headroomVolts ?? 0,
       measured_hz: record.filter.measuredHz,
       profile_hz: [...record.filter.profileHz],
       corner_per_setting: f32(record.filter.cornerPerSetting ?? 0),
@@ -224,6 +224,7 @@ export function mirrorRecordFrom(p: MirrorPayload): MirrorRecord {
     },
     voltageLimit: p.voltage_limit,
     slewVoltsPerMs: p.slew_volts_per_ms,
+    ...(p.filter.headroom_volts ? { headroomVolts: p.filter.headroom_volts } : {}),
   };
 }
 

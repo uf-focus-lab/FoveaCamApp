@@ -376,6 +376,10 @@ std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const Ey
   m.filter = mirrorFilterOf(o.Get("filter"));
   m.voltage_limit = float(number(o.Get("voltageLimit"), "voltageLimit"));
   m.slew_volts_per_ms = float(number(o.Get("slewVoltsPerMs"), "slewVoltsPerMs"));
+  const double headroom = numberOr(o, "headroomVolts", 0);
+  if (headroom < 0 || headroom > UINT8_MAX || headroom != std::floor(headroom))
+    fail("headroomVolts must be a whole number of volts");
+  m.filter.headroom_volts = uint8_t(headroom);
   if (!::Calibration::plausible(m))
     fail("mirror record is not plausible");
   return m;
@@ -384,7 +388,7 @@ std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const Ey
 // `{ records: [L, R], blendPeriods? }`, as the controller runs them: the
 // baseline filter setting, or the lifted one both mirrors share (the lower
 // record setting, capped); each record's voltage limit caps the range in both
-// profiles, its slew the lifted profile's.
+// profiles, its slew and headroom the lifted profile's.
 void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
   namespace L = Protocol::Limits;
   const auto o = object(value, "mirror");
@@ -415,6 +419,7 @@ void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
     const float slew = m[e].slew_volts_per_ms * L::D_PER_VOLT;
     if (slew < l.slew_d_per_ms)
       l.slew_d_per_ms = uint32_t(slew);
+    l.headroom_d = ::Calibration::headroomD(m[e], l.range_d, L::NEUTRAL_BIAS);
   }
   c.blendPeriods = numberOr(o, "blendPeriods", 0);
   if (c.blendPeriods < 0)

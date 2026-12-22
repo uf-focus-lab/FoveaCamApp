@@ -19,6 +19,11 @@ struct Limits {
   uint32_t join_d_per_ms;
   uint16_t min_duration_us;
   uint16_t max_duration_us;
+  // How far a transient command may pass range_d: start, end and rest
+  // values keep to range_d, the command between them to peak_d().
+  int16_t headroom_d = 0;
+
+  int32_t peak_d() const { return int32_t(range_d) + headroom_d; }
 
   double slew() const { return slew_d_per_ms / 1e3; }     // d/us
   double accel() const { return accel_d_per_ms2 / 1e6; }  // d/us²

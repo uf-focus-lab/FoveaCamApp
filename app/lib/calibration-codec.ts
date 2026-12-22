@@ -141,7 +141,7 @@ const MIRROR_AXIS: Layout = [
 ];
 const MIRROR_FILTER: Layout = [
   ["model", "u8"],
-  ["reserved", "u8"],
+  ["headroom_volts", "u8"],
   ["measured_hz", "u16"],
   ["profile_hz", "u16", 2],
   ["corner_per_setting", "f32"],
@@ -219,7 +219,7 @@ export type MirrorAxisPayload = {
 export type MirrorPayload = {
   x: MirrorAxisPayload;
   y: MirrorAxisPayload;
-  filter: { model: number; reserved: number; measured_hz: number; profile_hz: [number, number]; corner_per_setting: number };
+  filter: { model: number; headroom_volts: number; measured_hz: number; profile_hz: [number, number]; corner_per_setting: number };
   voltage_limit: number;
   slew_volts_per_ms: number;
 };

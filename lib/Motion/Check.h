@@ -62,7 +62,7 @@ inline Verdict check(const Limits &l, Point16 p0, Join previous,
   const int32_t x[4] = {p0.x, s.p1x, s.p2x, s.p3x};
   const int32_t y[4] = {p0.y, s.p1y, s.p2y, s.p3y};
   for (int i = 1; i < 4; i++)
-    if (outside(x[i], l.range_d) || outside(y[i], l.range_d))
+    if (magnitude(x[i]) > l.peak_d() || magnitude(y[i]) > l.peak_d())
       return Verdict::Range;
   for (int i = 1; i < 4; i++)
     if (slews(x[i - 1], x[i], T, l.slew_d_per_ms) ||

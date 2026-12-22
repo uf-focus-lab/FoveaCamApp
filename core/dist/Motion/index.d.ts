@@ -60,6 +60,8 @@ declare module "core/Motion" {
     filter: MirrorFilter;
     voltageLimit: number;
     slewVoltsPerMs: number;
+    /** Whole volts a lifted command may pass `voltageLimit` by between holdable values, within the rails; default 0, off. */
+    headroomVolts?: number;
   }
 
   /**

@@ -72,7 +72,8 @@ enum class FilterModel : uint8_t {
 // order: baseline, lifted). Settings are in Hz (FCLK = 60 x setting).
 struct MirrorFilter {
   uint8_t model; // FilterModel
-  uint8_t reserved;
+  // Volts a transient command may pass the voltage limit by; 0 is off.
+  uint8_t headroom_volts;
   uint16_t measured_hz;
   uint16_t profile_hz[2];
   float corner_per_setting;
@@ -248,7 +249,16 @@ inline bool plausible(const Mirror &m) {
       !(std::isfinite(f.corner_per_setting) && f.corner_per_setting > 0))
     return false;
   return std::isfinite(m.voltage_limit) && m.voltage_limit > 0 &&
+         m.voltage_limit + f.headroom_volts <= Protocol::Limits::DAC_FULL_SCALE_VOLTS &&
          std::isfinite(m.slew_volts_per_ms) && m.slew_volts_per_ms > 0;
+}
+
+// The headroom of `m` above a range of `range_d`, d, within the rails at
+// `bias`.
+inline int16_t headroomD(const Mirror &m, int16_t range_d, uint16_t bias) {
+  const float wanted = m.filter.headroom_volts * Protocol::Limits::D_PER_VOLT;
+  const float rails = float(Protocol::Limits::railD(bias) - range_d);
+  return int16_t(std::fmax(0.0f, std::fmin(wanted, rails)));
 }
 
 template <typename T> constexpr bool is(const Header &header) {

@@ -81,6 +81,7 @@ constexpr int SPAN_MAX = 128;
 struct Axis {
   Motion::Mirror::Bank models;
   float envelope;        // largest |tilt|, d
+  float range;           // largest value a rescue may hold, d
   float detuning;        // ringing of a resonance between two models over theirs
   float omega;           // highest resonance, rad/µs
   float tail[SPAN_MAX];  // µs of drive a write j ticks old has yet to deliver
@@ -91,6 +92,8 @@ struct Axis {
   float rest;            // the value the guard can hold from the next tick on
   Brake brake;
 
+  // `u` within the range, the value a rescue from it holds.
+  float holdable(float u) const;
   // Largest |tilt| from now on if `u` is written now and `r` held after it.
   float bound(float u, float r) const;
   // The written value nearest `command` the guard can still rescue; `used`

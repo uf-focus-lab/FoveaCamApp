@@ -139,7 +139,7 @@ bool Swing::fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limi
       if (std::fabs(shaped) > l.accel_d_per_us2)
         return false;
     }
-    double reach = std::max(std::fabs(a.x0), std::fabs(a.x1));
+    double reach = 0;
     const auto turning = [&](double v, double acc, double x) {
       if (acc != 0 && v * (v + acc * a.ramp) < 0)
         reach = std::max(reach, std::fabs(x - v * v / (2 * acc)));
@@ -148,7 +148,7 @@ bool Swing::fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limi
     double end[3];
     a.at(a.length - a.ramp, end);
     turning(end[1], second, end[0]);
-    if (reach > l.range_d)
+    if (std::max(std::fabs(a.x0), std::fabs(a.x1)) > l.range_d || reach > l.range_d + l.headroom_d)
       return false;
   }
   return true;

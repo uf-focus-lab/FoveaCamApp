@@ -68,6 +68,8 @@ public:
     // The acceleration cap holds for the shaped command rather than the
     // base arc: its taps spread a steeper ramp.
     bool shaped_accel = false;
+    // How far the turn may pass range_d between its lines.
+    double headroom_d = 0;
   };
   // A pair of lines one axis turns between; `to` is placed from the turn's
   // end, `after_us` past the base arc and the shaper.
