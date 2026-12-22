@@ -1012,16 +1012,18 @@ private:
       if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
         anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
       std::optional<uint32_t> fastest;
+      bool exact = false;
       const auto turns = program.Get("fastest");
-      if (turns.IsObject())
+      if (turns.IsObject()) {
         fastest = micros(turns.As<Object>(), "periodUs", 0);
-      else if (turns.ToBoolean().Value())
+        exact = turns.As<Object>().Get("exact").ToBoolean().Value();
+      } else if (turns.ToBoolean().Value())
         fastest = 0;
       if (fastest && shape.kind != Shape::Kind::Raster)
         fail("fastest applies to snake and raster shapes");
       const double tolerance = sweepTolerance(program);
       for (int e = 0; e < 2; e++) {
-        programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
+        programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest, exact};
         programs[e].sweepToleranceD = tolerance;
       }
       refuse("scan", stream().scan(eyes, programs));

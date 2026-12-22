@@ -324,10 +324,11 @@ uint32_t leadOf(const CalibrationInput &calibration, Profile profile) {
   return uint32_t(std::ceil(c[1] + std::max(0.0f, n.delay_us)));
 }
 
-// The fastest turns that keep `period`, or, where none can, those of the
-// shortest period the lane can draw the raster at.
-Fault closest(const Lane &lane, Reference &ref, uint32_t period) {
-  if (!period || ref.shape.kind != Shape::Kind::Raster || ref.target.kind == Target::Kind::Track)
+// The fastest turns that keep `period`, or, where none can and the period
+// need not be `exact`, those of the shortest period the lane can draw the
+// raster at.
+Fault closest(const Lane &lane, Reference &ref, uint32_t period, bool exact) {
+  if (exact || !period || ref.shape.kind != Shape::Kind::Raster || ref.target.kind == Target::Kind::Track)
     return lane.fastest(ref, period);
   const Reference asked = ref;
   Reference quickest = ref;
@@ -2001,7 +2002,7 @@ struct Stream::Planner {
     if (p && p->generation == calibration.generation && p->profile == profile)
       ref.shape = p->shape;
     else
-      f = closest(lane, ref, *program.fastestPeriodUs);
+      f = closest(lane, ref, *program.fastestPeriodUs, program.exactPeriod);
     return ref;
   }
 
@@ -4021,7 +4022,7 @@ constexpr size_t SCAN_MEMOS = 256;
 
 Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
                       std::optional<Program::Prepared> *prepared, double quality,
-                      bool scanTurns) const {
+                      bool scanTurns, bool exact) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -4039,7 +4040,9 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
   lane.reset(from, t0, 0);
   // The lane's fastest turns for `period`, found once per key.
   const auto quickest = [&](Reference &r, uint32_t period) {
-    const auto key = scanKey(e, calibration.generation, profile, r, period, 0, quality, scanTurns);
+    auto key = scanKey(e, calibration.generation, profile, r, period, 0, quality, scanTurns);
+    if (key)
+      key->push_back(double(exact));
     if (key) {
       std::scoped_lock lk(scansMtx_);
       if (const auto it = scans_.find(*key); it != scans_.end() && (it->second.shape || it->second.fault != Fault::None)) {
@@ -4048,7 +4051,7 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
         return it->second.fault;
       }
     }
-    const Fault f = closest(lane, r, period);
+    const Fault f = closest(lane, r, period, exact);
     if (key) {
       std::scoped_lock lk(scansMtx_);
       if (scans_.size() >= SCAN_MEMOS)
@@ -4191,7 +4194,8 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
     if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
       continue;
     const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
-    if (const Refusal r = check(e, ref, p.fastestPeriodUs, &p.prepared); r.fault != Fault::None)
+    if (const Refusal r = check(e, ref, p.fastestPeriodUs, &p.prepared, 1, true, p.exactPeriod);
+        r.fault != Fault::None)
       return r;
     Program::Timed t;
     if (const Fault f =

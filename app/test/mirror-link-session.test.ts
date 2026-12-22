@@ -38,7 +38,7 @@ import { createDecoderEyeMerger } from "../lib/decoder-transport";
 
 // --- controllable seams (hoisted for the vi.mock factories) -----------------
 
-type Program = { shape: Record<string, any>; center?: { angles: Point2d }; fastest?: { periodUs: number } };
+type Program = { shape: Record<string, any>; center?: { angles: Point2d }; fastest?: { periodUs: number; exact?: boolean } };
 type ScanCall = { eye: string; program: Program; phaseAnchorNs: bigint };
 type ExposeCall = { id: number; cameras: string[]; pulseUs: number; atNs: bigint; everyUs: number; slot?: number; program?: number };
 
@@ -815,7 +815,7 @@ describe("streamed scans", () => {
     expect(h.tele.scan_scope.L.validFraction).toBeNull();
     expect(await h.call("startScan")).toBe(true);
     const program = h.lastScan("L")!.program;
-    expect(program.fastest).toEqual({ periodUs: 100_000 });
+    expect(program.fastest).toEqual({ periodUs: 100_000, exact: true });
     expect(program.shape).toMatchObject({ kind: "raster", rows: 1, ampXRad: DEG, ampYRad: 0 });
     expect(program.shape.axisRad).toBeCloseTo(30 * DEG);
     const sweepUs = 100_000 - BACK_US;

@@ -87,8 +87,10 @@ struct Program {
   Aim aim;
   Shape shape;
   int64_t phaseAnchorNs = 0;
-  // Raster turns at the lane's limits; a nonzero period is kept.
+  // Raster turns at the lane's limits; a nonzero period is kept, or, where
+  // the turns cannot keep it, the quickest one is flown unless `exactPeriod`.
   std::optional<uint32_t> fastestPeriodUs;
+  bool exactPeriod = false;
   // How far the mirror may be from a row's line inside its sweep, d; 0: the
   // lane's.
   double sweepToleranceD = 0;
@@ -490,7 +492,7 @@ private:
               bool scanTurns, Program::Timed &out) const;
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> *prepared, double quality = 1,
-                bool scanTurns = true) const;
+                bool scanTurns = true, bool exact = false) const;
   Target resolve(const Aim &aim) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;

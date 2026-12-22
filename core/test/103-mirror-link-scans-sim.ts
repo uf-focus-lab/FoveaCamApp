@@ -13,7 +13,8 @@
 // amplitude that draws on the refused eye; that eye then flies it.
 //
 // A sawtooth is one row with the planner's minimum-time flyback inside the
-// period. A snake asks to keep its authored period; where its turns cannot,
+// period, which it keeps exactly or is refused naming the period its turns
+// take: a code read along the sweep scrolls at any other period. A snake asks to keep its authored period; where its turns cannot,
 // the planner flies it at the shortest period they can and the test reports
 // the period and valid share it reached. Snake batches that open within the
 // cameras' readout of the previous close alternate frames.
@@ -50,7 +51,7 @@ function program(c: Case, center: { x: number; y: number }): ScanProgram {
   if (c.mode === "sawtooth") {
     const period = Math.round(1e6 / c.hz!);
     return {
-      center: at, fastest: { periodUs: period },
+      center: at, fastest: { periodUs: period, exact: true },
       shape: { kind: "raster", rows: 1, rowUs: period - SAW_FLYBACK_US, blankUs: 0, flybackUs: SAW_FLYBACK_US, ampXRad: c.amp * DEG, ampYRad: 0, axisRad: p.scan_axis_deg * DEG },
     };
   }
@@ -144,7 +145,7 @@ try {
         if (c.mode === "ellipse" && c.largestOf !== eye && (e.code === "Slew" || e.code === "Acceleration") && largest > 0 && largest < c.amp) {
           refused += ` · largest ${largest.toFixed(3)}°`;
           cases.push({ ...c, amp: largest, largestOf: eye });
-        } else failures.push(`${name}: refused ${refused}`);
+        } else if (!(c.mode === "sawtooth" && /fastest turns take a/.test(e.message))) failures.push(`${name}: refused ${refused}`);
         break;
       }
       await sleep(0);
@@ -195,6 +196,7 @@ try {
         failures.push(`${name} ${eye}: ${JSON.stringify(counts[eye])}`);
       const callMs = c.mode === "zigzag" && c.amp > OWNER.zigzag_amp_x ? WIDE_SNAKE_CALL_MS : SCAN_CALL_MS;
       if (drawn[eye].ms > callMs) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
+      if (c.mode === "sawtooth" && drawn[eye].timing.periodUs !== Math.round(1e6 / c.hz!)) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
       if (c.mode === "zigzag" && c.amp === OWNER.zigzag_amp_x && drawn[eye].timing.periodUs > SNAKE_PERIOD_US) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
     }
     if (underruns || restarts) failures.push(`${name}: ${underruns} underruns, ${restarts} restarts`);

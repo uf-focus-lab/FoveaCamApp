@@ -173,7 +173,10 @@ Every offset is in radians in the WIDE angular frame, around the center ray `A0 
 Sawtooth and Snake ask for the kernel's minimum-time turns at a fixed period: the planner
 lengthens the rows to fill it, so the valid window is as large as the mirror allows.
 The sawtooth's row is sent with a placeholder flyback (`SAW_FLYBACK_US`, at most half
-the period) that the minimum-time return replaces. A snake whose turns cannot keep its
+the period) that the minimum-time return replaces. The sawtooth keeps its period exactly
+(`fastest: {periodUs, exact: true}`): a code read along the sweep holds still only at the
+emitter's period, so a sawtooth whose return cannot fit is refused, naming the period its
+turns take. A snake whose turns cannot keep its
 period flies at the closest one the planner accepts, its quickest; the shape is
 unchanged and the readout shows the flown period and valid window. `scan()` is one call
 per eye: the planner finds the quickest period once per shape, calibration and profile.

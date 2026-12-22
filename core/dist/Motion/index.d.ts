@@ -190,8 +190,8 @@ declare module "core/Motion" {
     shape: Shape;
     /** Volts, angles or a track; default the origin. */
     center?: Target;
-    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps that period by lengthening the rows. */
-    fastest?: boolean | { periodUs: number };
+    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps that period by lengthening the rows; where the turns cannot keep it, the quickest period flies instead, or with `exact` the scan is refused. */
+    fastest?: boolean | { periodUs: number; exact?: boolean };
     /** Distance from the drawn path, d, within which timing() declares a sweep; default 2 d (≈ 0.012 V). Larger values declare more of a fast row whose turns lag along it. */
     sweepToleranceD?: number;
   }

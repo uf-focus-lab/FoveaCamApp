@@ -23,8 +23,8 @@ export type EyeScanPlan = {
   profile: ScanProfile;
   mode: ScanMode;
   shape: Shape;
-  /** Snake/raster: minimum-time turns that keep `periodUs`. */
-  fastest?: { periodUs: number };
+  /** Snake/raster: minimum-time turns that keep `periodUs`; `exact` refuses any other. */
+  fastest?: { periodUs: number; exact?: boolean };
   /** Frame period: the exposure pattern repeats every `periodUs`. */
   periodUs: number;
   /** Shape phase zero, after the run's phase reference. */
@@ -84,7 +84,7 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
         kind: "raster", rows: 1, rowUs: periodUs - flybackUs, blankUs: 0, flybackUs,
         ampXRad: p.scan_amp * DEG, ampYRad: 0, axisRad: p.scan_axis_deg * DEG,
       },
-      fastest: { periodUs },
+      fastest: { periodUs, exact: true },
       periodUs,
       phaseUs: phaseShiftUs(periodUs, p.scan_phase),
       hz: p.scan_hz,

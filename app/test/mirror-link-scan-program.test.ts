@@ -36,7 +36,7 @@ describe("sawtooth", () => {
   const drawn = appliedScan(plan, timing({ periodUs: 100_000, rowUs: 96_000, backUs: 4000, sweeps: [{ startUs: 1000, lengthUs: 94_000 }], validFraction: .94 }));
 
   it("asks for the fastest return at the frame period, along its axis", () => {
-    expect(scanProgram(plan, { x: 0, y: 0 }).fastest).toEqual({ periodUs: 100_000 });
+    expect(scanProgram(plan, { x: 0, y: 0 }).fastest).toEqual({ periodUs: 100_000, exact: true });
     expect(plan.shape).toMatchObject({ kind: "raster", rows: 1, ampXRad: 2 * DEG, ampYRad: 0, axisRad: 90 * DEG });
   });
 
