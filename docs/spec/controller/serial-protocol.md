@@ -98,8 +98,8 @@ GET requests carry an empty payload, except STORE.
 | Lease | 3 s |
 | Range of `d` | ±27,852 (170 V differential) |
 | Bias | 27,852–37,683, boot default 29,490 (90 V) |
-| Slew cap | 1,310 d/ms (8 V/ms differential); lifted: 163,837 d/ms (1000 V/ms, the driver's) |
-| Acceleration cap | 1,310 d/ms² |
+| Slew cap | 1,310 d/ms (8 V/ms differential); lifted: 2,621 d/ms (16 V/ms) |
+| Acceleration cap | 1,310 d/ms² (8 V/ms²) |
 | Join velocity step | 65 d/ms |
 | Tick | 20 kHz; late after 25 µs |
 | Guard step per tick (baseline) | 66 d |
@@ -201,13 +201,12 @@ setting and starts it, then raises the rail 1 ms later. Every disarm returns
 the clock to 120 Hz before the next enable.
 
 In the lifted profile the arrival range is the lower of ±27,852 and the
-record's `voltage_limit`, per lane, and the slew cap the driver's, 1000 V/ms:
-the guard bounds the mirror by model, and speed does not ring a
-plant-inverted command. A record's `slew_volts_per_ms` is not read. A record's
+record's `voltage_limit`, per lane, and the slew cap 16 V/ms, measured on the
+rig: the fastest at which no transfer, 80 V to 165 V on either axis, rings
+more than 2 px rms 2-10 ms after landing; from about 17 V/ms on, transfers
+ring from their speed. A record's `slew_volts_per_ms` is not read. A record's
 headroom (see Transient headroom) lets a segment's controls pass that range by
-up to the headroom. Acceleration and join limits are the baseline ones: the
-acceleration cap is what keeps a spread mirror's ringing after a transfer as
-small as a short hop leaves it.
+up to the headroom. Acceleration and join limits are the baseline ones.
 
 An ENABLE that changes nothing is answered at once with the active profile
 and grant and is never throttled: ENABLE on while enabled, whatever profile

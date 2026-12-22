@@ -256,8 +256,8 @@ void grants() {
 
 uint64_t enableLifted();
 
-// Lifted arrival checks use each record's voltage limit and the driver's
-// slew, whatever slew the record names.
+// Lifted arrival checks use each record's voltage limit and the lifted slew
+// cap, whatever slew the record names.
 void arrival() {
   auto narrow = rig();
   narrow.voltage_limit = 100;
@@ -279,7 +279,7 @@ void arrival() {
   CHECK(status(segments(1, state().lanes[1].tail_seq, now() + 1000, {far})) == Status::Ok);
   enable(false);
   commit(Records::record(Subject::R, 0x12, rig()));
-  std::puts("arrival: lifted lanes take the record's voltage limit and the driver's slew: OK");
+  std::puts("arrival: lifted lanes take the record's voltage limit and the lifted slew cap: OK");
 }
 
 // ---- the filter clock in the power sequences --------------------------------
@@ -1011,6 +1011,7 @@ void models() {
 
 Motion::LaneConfig laneConfig(const Calibration::Mirror &m) {
   Motion::LaneConfig c;
+  c.limits = Motion::liftedLimits();
   c.model.raw = false;
   c.model.a2v.x[7] = float(V_PER_RAD);
   c.model.a2v.y[8] = float(V_PER_RAD);
