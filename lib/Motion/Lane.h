@@ -266,9 +266,10 @@ public:
   // length at its middle; the first row's may begin before the period. A
   // ring is one sweep, where the mirror holds the ring itself: the whole
   // period when it does throughout. A nonzero `tolerance_d` replaces the
-  // configured sweep tolerance.
-  std::vector<Shape::Sweep> sweeps(const Reference &ref, uint32_t lead_us = 0,
-                                   double tolerance_d = 0) const;
+  // configured sweep tolerance. The fault of a lane drawing `ref` from rest
+  // when it cannot.
+  Fault sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us = 0,
+               double tolerance_d = 0) const;
   // Fault::None when one period of `ref` keeps the command within the caps
   // and its target, a track where measured, within the range, and a brake
   // from the command, carrying a track's own rate too, rests inside it.

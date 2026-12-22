@@ -26,6 +26,13 @@ static int failures = 0, checks = 0;
     }                                                                          \
   } while (0)
 
+static std::vector<Shape::Sweep> sweepsOf(const Lane &lane, const Reference &ref, uint32_t lead_us = 0,
+                                          double tolerance_d = 0) {
+  std::vector<Shape::Sweep> out;
+  EXPECT(lane.sweeps(ref, out, lead_us, tolerance_d) == Fault::None);
+  return out;
+}
+
 constexpr double PI = 3.14159265358979323846;
 constexpr uint64_t T0 = 7'000'000'000;
 constexpr double TICK_US = Protocol::Limits::TICK_US;
@@ -134,7 +141,7 @@ static Flown fly(int eye, Vec2 aim, double axis) {
   EXPECT(response.configure(plants, uint32_t(TICK_US), uint32_t(TICK_US)));
   std::vector<Response::Sample> mirror =
       response.sample(T0, until, 0, [&](double t) { return u(t); });
-  const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref, 0, SWEEP_D);
+  const std::vector<Shape::Sweep> sweeps = sweepsOf(lane, ref, 0, SWEEP_D);
   EXPECT(sweeps.size() == 1 && sweeps[0].length_us >= ref.shape.raster.row_us / 2);
   // The row's line, extended past its ends.
   const double middle = ref.shape.raster.row_us / 2.0;

@@ -345,7 +345,8 @@ response to the uncompensated command, sampled on the controller's tick
 grid. Without a record the sweeps describe the datasheet mirror, not the
 rig's: they hold for it only as far as its resonance, Q and delay match. A
 rate or amplitude the mirror
-cannot sweep linearly gives sweeps of length 0. The first row's sweep may
+cannot sweep linearly gives sweeps of length 0. A scan the lane cannot draw
+from rest, as the sweeps are judged, is refused with the planner's fault. The first row's sweep may
 start before the period; a sweep may run past its end. A ring is one sweep.
 `validFraction` sums the sweeps over the period. The 2 d tolerance is the
 planner's (`Tolerance::sweep_d`); at the rig's 31 px/V it is about 0.4 px.

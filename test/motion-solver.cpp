@@ -29,6 +29,14 @@ static int failures = 0, checks = 0;
     }                                                                          \
   } while (0)
 
+static std::vector<Shape::Sweep> sweepsOf(const Lane &lane, const Reference &ref, uint32_t lead_us = 0,
+                                          double tolerance_d = 0) {
+  std::vector<Shape::Sweep> out;
+  const Fault f = lane.sweeps(ref, out, lead_us, tolerance_d);
+  EXPECT(f == Fault::None);
+  return f == Fault::None ? out : std::vector<Shape::Sweep>{{0, 0}};
+}
+
 constexpr double PI = 3.14159265358979323846, DEG = PI / 180;
 constexpr uint64_t T0 = 3'000'000'000;
 constexpr double GAIN_V_PER_RAD = 1100;
@@ -708,12 +716,15 @@ static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const P
   if (out.fault != Fault::None)
     return out;
   out.rate = 2 * amp_v * D_PER_VOLT / ref.shape.raster.row_us;
-  const std::vector<Shape::Sweep> spread = lane.sweeps(ref, lead);
+  std::vector<Shape::Sweep> spread, declared;
+  if ((out.fault = lane.sweeps(ref, spread, lead)) != Fault::None)
+    return out;
   out.spread = {double(spread[0].start_us), double(spread[0].length_us)};
   LaneConfig alone = c;
   for (Mirror::Spread &w : alone.spread)
     w = {};
-  const std::vector<Shape::Sweep> declared = Lane(alone).sweeps(ref, lead);
+  if ((out.fault = Lane(alone).sweeps(ref, declared, lead)) != Fault::None)
+    return out;
   out.declared = {double(declared[0].start_us), double(declared[0].length_us)};
   Reference drawn = ref;
   drawn.phase_anchor_us = anchor - lead;
@@ -951,7 +962,7 @@ static void eyeRecords() {
           EXPECT(false);
           continue;
         }
-        const Shape::Sweep sweep = lane.sweeps(ref, 0)[0];
+        const Shape::Sweep sweep = sweepsOf(lane, ref)[0];
         const Vec2 at = lane.reference(ref, double(T0));
         const Point16 rest{int16_t(std::lround(at.x)), int16_t(std::lround(at.y))};
         lane.reset(rest, T0, 1);
@@ -1092,7 +1103,9 @@ static FigureRun figure(const Rig &rig, double amp_v, double hz) {
   eight.cycles_y = 2;
   const Reference ref{Target::volts({0, 0}), Shape::ellipse(eight), anchor};
   FigureRun out;
-  const std::vector<Shape::Sweep> declared = lane.sweeps(ref, lead);
+  std::vector<Shape::Sweep> declared;
+  if ((out.fault = lane.sweeps(ref, declared, lead)) != Fault::None)
+    return out;
   out.declared = {double(declared[0].start_us), double(declared[0].length_us)};
   Reference drawn = ref;
   drawn.phase_anchor_us = anchor - lead;
@@ -1427,7 +1440,7 @@ static void resonantRings() {
         printf(" refused (fault %d)\n", int(all.fault));
         continue;
       }
-      const std::vector<Shape::Sweep> declared = lane.sweeps(ref, 0);
+      const std::vector<Shape::Sweep> declared = sweepsOf(lane, ref);
       const auto frac = [&](const Steady &s) {
         return longestRun(s.P, true, [&](uint32_t i) { return s.dev[i] <= WINDOW_ERROR_D; });
       };
@@ -1578,7 +1591,7 @@ static size_t lineTour(Fault &fault, bool code) {
       v.ref = {Target::volts({xs[e][k], 15}), shape, 0};
       Reference r = v.ref;
       const Fault f = Lane(cfg[e]).fastest(r);
-      const auto sw = Lane(cfg[e]).sweeps(r, 0, 8);
+      const auto sw = sweepsOf(Lane(cfg[e]), r, 0, 8);
       v.shape[e] = r.shape;
       v.sweep[e] = sw[0];
       v.free_phase = true;

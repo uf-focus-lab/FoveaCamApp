@@ -24,6 +24,13 @@ static int failures = 0, checks = 0;
     }                                                                          \
   } while (0)
 
+static std::vector<Shape::Sweep> sweepsOf(const Lane &lane, const Reference &ref, uint32_t lead_us = 0,
+                                          double tolerance_d = 0) {
+  std::vector<Shape::Sweep> out;
+  EXPECT(lane.sweeps(ref, out, lead_us, tolerance_d) == Fault::None);
+  return out;
+}
+
 constexpr double DEG = 3.14159265358979323846 / 180;
 constexpr uint64_t T0 = 7'000'000'000;
 
@@ -34,7 +41,7 @@ static Reference ownerSnake() {
 
 static double validShare(const Lane &lane, const Reference &ref) {
   double drawn = 0;
-  for (const Shape::Sweep &s : lane.sweeps(ref))
+  for (const Shape::Sweep &s : sweepsOf(lane, ref))
     drawn += s.length_us;
   return drawn / ref.shape.period();
 }

@@ -198,8 +198,9 @@ static Fault fly(const Case &c, const Reference &accepted, std::string &where) {
   v.free_phase = true;
   if (c.shape >= Case::LineX) {
     v.shape[c.eye] = ref.shape;
-    const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref, 0, 8);
-    v.sweep[c.eye] = sweeps.empty() ? Shape::Sweep{0, 0} : sweeps[0];
+    std::vector<Shape::Sweep> sweeps;
+    if (lane.sweeps(ref, sweeps, 0, 8) == Fault::None && !sweeps.empty())
+      v.sweep[c.eye] = sweeps[0];
   }
   Tour tour(c.eye ? other : lane, c.eye ? lane : other);
   if (const Fault f = tour.start({v}, true, at); f != Fault::None) {

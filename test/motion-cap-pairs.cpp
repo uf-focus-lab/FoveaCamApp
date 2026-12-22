@@ -184,11 +184,8 @@ static Fault zigzag(Caps caps, int eye, double amp_deg, double amp_y_deg, uint32
   else if (const Fault f = lane.fastest(ref, OWNER_PERIOD_US); f != Fault::None)
     return f;
   period = ref.shape.period();
-  const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref);
-  bool any = false;
-  for (const Shape::Sweep &w : sweeps)
-    any = any || w.length_us > 0;
-  return any ? Fault::None : Fault::Accuracy;
+  std::vector<Shape::Sweep> sweeps;
+  return lane.sweeps(ref, sweeps);
 }
 
 // A command decelerating at 6 V/ms² less 5 %, joined from a 630 µs segment

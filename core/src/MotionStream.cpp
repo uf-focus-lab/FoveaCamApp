@@ -428,7 +428,7 @@ struct Stream::Planner {
 
   struct TimingJob {
     std::atomic<bool> done{false};
-    ScanTiming timing;
+    std::optional<ScanTiming> timing;
   };
 
   struct LaneCtl {
@@ -1906,7 +1906,8 @@ struct Stream::Planner {
     std::thread([job, config = l.lane->config(), ref, lead = commandLead(),
                  fastest = l.program.fastestPeriodUs.has_value(),
                  tolerance = l.program.sweepToleranceD] {
-      job->timing = scanTiming(Lane(config), ref, lead, fastest, tolerance);
+      if (ScanTiming t; scanTiming(Lane(config), ref, lead, fastest, tolerance, t) == Fault::None)
+        job->timing = t;
       job->done.store(true, std::memory_order_release);
     }).detach();
   }
@@ -2346,7 +2347,8 @@ struct Stream::Planner {
     if (v.fastest && lane.fastest(ref) != Fault::None)
       ref.shape = v.shape;
     const double tolerance = v.drawn[e] ? v.drawn[e]->toleranceD : v.sweepToleranceD;
-    const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref, commandLead(), tolerance);
+    std::vector<Shape::Sweep> sweeps;
+    lane.sweeps(ref, sweeps, commandLead(), tolerance);
     v.drawn[e] = VisitRequest::Drawn{calibration.generation, profile, ref.shape,
                                      sweeps.empty() ? Shape::Sweep{0, 0} : sweeps[0],
                                      tolerance ? tolerance : Tolerance{}.sweep_d};
@@ -3975,10 +3977,10 @@ Target Stream::resolve(const Aim &aim) const {
   return aim.target;
 }
 
-ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
-                      double toleranceD) {
+Fault scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
+                 double toleranceD, ScanTiming &t) {
   const Shape &shape = ref.shape;
-  ScanTiming t;
+  t = {};
   t.periodUs = shape.period();
   t.fastest = fastest;
   if (shape.kind == Shape::Kind::Raster) {
@@ -3988,12 +3990,13 @@ ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, b
     t.turnUs = r.rows > 1 ? r.blank_us : 0;
     t.backUs = r.blank_us + r.flyback_us;
   }
-  t.sweeps = lane.sweeps(ref, leadUs, toleranceD);
+  if (const Fault f = lane.sweeps(ref, t.sweeps, leadUs, toleranceD); f != Fault::None)
+    return f;
   double valid = 0;
   for (const Shape::Sweep &w : t.sweeps)
     valid += w.length_us;
   t.validFraction = t.periodUs ? valid / t.periodUs : 0;
-  return t;
+  return Fault::None;
 }
 
 // The memo key of a scan request; none for a tracked target, whose path
@@ -4108,8 +4111,8 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
   return {};
 }
 
-Program::Timed Stream::timed(int e, const Reference &ref, bool fastest, double toleranceD,
-                             double quality, bool scanTurns) const {
+Fault Stream::timed(int e, const Reference &ref, bool fastest, double toleranceD, double quality,
+                    bool scanTurns, Program::Timed &out) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -4122,20 +4125,24 @@ Program::Timed Stream::timed(int e, const Reference &ref, bool fastest, double t
   if (key) {
     std::scoped_lock lk(scansMtx_);
     if (const auto it = scans_.find(*key); it != scans_.end() && it->second.timing) {
-      ScanTiming t = *it->second.timing;
-      t.fastest = fastest;
-      return {calibration.generation, profile, t};
+      out = {calibration.generation, profile, *it->second.timing};
+      out.timing.fastest = fastest;
+      return Fault::None;
     }
   }
   const Lane lane(laneConfig(calibration, profile, e, quality, scanTurns));
-  const ScanTiming t = scanTiming(lane, ref, leadOf(calibration, profile), fastest, toleranceD);
+  out = {calibration.generation, profile, {}};
+  if (const Fault f =
+          scanTiming(lane, ref, leadOf(calibration, profile), fastest, toleranceD, out.timing);
+      f != Fault::None)
+    return f;
   if (key) {
     std::scoped_lock lk(scansMtx_);
     if (scans_.size() >= SCAN_MEMOS)
       scans_.clear();
-    scans_[*key].timing = t;
+    scans_[*key].timing = out.timing;
   }
-  return {calibration.generation, profile, t};
+  return Fault::None;
 }
 
 Fault Stream::reach(int e, const Target &target) const {
@@ -4186,8 +4193,13 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
     const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
     if (const Refusal r = check(e, ref, p.fastestPeriodUs, &p.prepared); r.fault != Fault::None)
       return r;
-    p.timed = timed(e, {ref.target, p.prepared ? p.prepared->shape : p.shape, ref.phase_anchor_us},
-                    p.fastestPeriodUs.has_value(), p.sweepToleranceD);
+    Program::Timed t;
+    if (const Fault f =
+            timed(e, {ref.target, p.prepared ? p.prepared->shape : p.shape, ref.phase_anchor_us},
+                  p.fastestPeriodUs.has_value(), p.sweepToleranceD, 1, true, t);
+        f != Fault::None)
+      return {f, e};
+    p.timed = t;
   }
   std::array<Program, 2> copy{programs[0], programs[1]};
   post([eyes, copy](Planner &p) {
@@ -4220,16 +4232,20 @@ Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps)
       // A coded visit's window opens within the tightest tolerance whose
       // sweep still holds one code period.
       double tolerance = v.sweepToleranceD;
-      Program::Timed t =
-          timed(e, {ref.target, shape, ref.phase_anchor_us}, v.fastest, tolerance, jumps.quality, false);
+      Program::Timed t;
+      if (const Fault f = timed(e, {ref.target, shape, ref.phase_anchor_us}, v.fastest, tolerance,
+                                jumps.quality, false, t);
+          f != Fault::None)
+        return {f, e, int32_t(i)};
       const auto holds = [&](const Program::Timed &u) {
         return !u.timing.sweeps.empty() && u.timing.sweeps[0].length_us >= v.codePeriodUs;
       };
       if (!v.sweepToleranceD && v.codePeriodUs && !holds(t))
         for (const double d : {3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0}) {
-          Program::Timed u =
-              timed(e, {ref.target, shape, ref.phase_anchor_us}, v.fastest, d, jumps.quality, false);
-          if (!holds(u))
+          Program::Timed u;
+          if (timed(e, {ref.target, shape, ref.phase_anchor_us}, v.fastest, d, jumps.quality, false,
+                    u) != Fault::None ||
+              !holds(u))
             continue;
           t = std::move(u);
           tolerance = d;

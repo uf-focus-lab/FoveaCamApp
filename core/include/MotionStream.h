@@ -191,9 +191,10 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
                       double quality = 1, bool scanTurns = true);
 // How far the command of an unmodelled profile leads the mirror.
 uint32_t leadOf(const CalibrationInput &calibration, Profile profile);
-// `toleranceD`: the sweep tolerance, 0 for the lane's.
-ScanTiming scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
-                      double toleranceD = 0);
+// `toleranceD`: the sweep tolerance, 0 for the lane's. The fault of the lane
+// drawing `ref` when it cannot.
+Fault scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
+                 double toleranceD, ScanTiming &out);
 
 struct SentSegment {
   uint32_t seq;
@@ -485,8 +486,8 @@ private:
   void run();
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
   // fastest turns when asked for.
-  Program::Timed timed(int e, const Reference &ref, bool fastest, double toleranceD = 0,
-                       double quality = 1, bool scanTurns = true) const;
+  Fault timed(int e, const Reference &ref, bool fastest, double toleranceD, double quality,
+              bool scanTurns, Program::Timed &out) const;
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> *prepared, double quality = 1,
                 bool scanTurns = true) const;

@@ -187,8 +187,9 @@ struct Stream {
         if (lane.fastest(ref) != Fault::None)
           ref.shape = v.ref.shape;
         v.shape[e] = ref.shape;
-        const std::vector<Shape::Sweep> sweeps = lane.sweeps(ref);
-        v.sweep[e] = sweeps.empty() ? Shape::Sweep{0, 0} : sweeps[0];
+        std::vector<Shape::Sweep> sweeps;
+        if (lane.sweeps(ref, sweeps) == Fault::None && !sweeps.empty())
+          v.sweep[e] = sweeps[0];
       }
     return v;
   }

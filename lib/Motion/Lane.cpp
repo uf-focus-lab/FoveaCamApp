@@ -1136,11 +1136,12 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
 // inverted plant passes the fit's ripple, a filtered one smooths it away.
 constexpr double FIT_RIPPLE_D = 0.25, FILTERED_RIPPLE_D = 0.02;
 
-std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
-                                       double tolerance_d) const {
+Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us,
+                   double tolerance_d) const {
+  out.clear();
   const uint32_t P = ref.shape.period();
   if (ref.shape.kind == Shape::Kind::None)
-    return {};
+    return Fault::None;
   const bool ring = ref.shape.kind == Shape::Kind::Ring;
   Reference r = ref;
   r.target = ref.target.framed();
@@ -1148,8 +1149,10 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     smoothGaps(r.shape);
   const std::vector<Shape::Sweep> rows =
       ring ? std::vector<Shape::Sweep>{{0, P}} : r.shape.sweeps();
-  if (!shaped(r) || (!model_ && !judged_))
-    return rows;
+  if (!shaped(r) || (!model_ && !judged_)) {
+    out = rows;
+    return Fault::None;
+  }
   // The plants a sweep must suit, per axis.
   std::vector<std::array<Mirror::Plant, 2>> plants;
   const Mirror::Plant *base = model_ ? config_.plant : config_.nominal;
@@ -1182,8 +1185,8 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
   const uint64_t t0 = r.phase_anchor_us;
   const Vec2 rest = reference(r, double(t0));
   drawn.reset({int16_t(std::lround(rest.x)), int16_t(std::lround(rest.y))}, t0, 0);
-  if (drawn.follow(r, t0) != Fault::None)
-    return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
+  if (const Fault f = drawn.follow(r, t0); f != Fault::None)
+    return f;
   const double landed = double(drawn.landing(double(t0)));
   const double anchor0 = double(r.phase_anchor_us) + lead_us;
   // One period at whatever phase the mirror has settled by.
@@ -1195,8 +1198,8 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
   // On the tick grid the command is sampled on.
   const double lead = config_.scan_turns ? settle + 2 * tick : std::ceil((settle + 2 * tick) / P) * P;
   const double from = std::floor((first - lead) / tick) * tick;
-  if (drawn.extend(uint64_t(first + P + 2 * tick)) != Fault::None)
-    return std::vector<Shape::Sweep>(rows.size(), Shape::Sweep{0, 0});
+  if (const Fault f = drawn.extend(uint64_t(first + P + 2 * tick)); f != Fault::None)
+    return f;
   const int n = int(std::ceil((first + P + tick - from) / tick));
   std::vector<Vec2> command(size_t(n) + 1);
   {
@@ -1249,7 +1252,7 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     double steady[2][3] = {};
     for (int a = 0; a < 2; a++) {
       if (!f[a].configure(Mirror::stepped(Mirror::inDrive(plants[v][a]), float(tick)), float(tick)))
-        return {};
+        return Fault::None;
       double own[Mirror::MAX_ORDER + 1];
       Mirror::inverse(plants[v][a], own);
       for (int k = 1; k <= 2; k++)
@@ -1282,7 +1285,6 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
   }
   std::rotate(worst.begin(), std::min_element(worst.begin(), worst.end()), worst.end());
   // The longest run within tolerance about each row's constant-speed part.
-  std::vector<Shape::Sweep> out;
   const double tol = (tolerance_d > 0 ? tolerance_d : config_.tolerance.sweep_d) -
                      (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
   std::vector<std::pair<double, double>> best(rows.size());
@@ -1328,7 +1330,7 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     else
       out.push_back({int32_t(begin), uint32_t(std::max(0.0, length))});
   }
-  return out;
+  return Fault::None;
 }
 
 Vec2 Lane::brakeRest(Vec2 p, Vec2 v) const {
@@ -1903,12 +1905,11 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       if (!turns(row, 0, held))
         return false;
       const Reference r{ref.target, Shape::grid(held), ref.phase_anchor_us};
-      if (drawable(r) != Fault::None)
+      std::vector<Shape::Sweep> drawn;
+      if (drawable(r) != Fault::None || sweeps(r, drawn) != Fault::None)
         return false;
-      for (const Shape::Sweep &w : sweeps(r))
-        if (w.length_us > 0)
-          return true;
-      return false;
+      return std::any_of(drawn.begin(), drawn.end(),
+                         [](const Shape::Sweep &w) { return w.length_us > 0; });
     };
     for (const auto &[_, row] : rows_by_length)
       if (holds(row))
