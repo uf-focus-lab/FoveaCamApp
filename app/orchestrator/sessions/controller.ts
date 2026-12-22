@@ -28,6 +28,7 @@ import { cameraSerialNumber } from "@lib/controller-calibration";
 import type { CameraRole } from "@lib/calibration-codec";
 import type { MotionProbe } from "core/Motion";
 import { Protocol, type ControllerState } from "core/Controller";
+import { usToNs } from "@lib/util/time";
 
 const ZERO_RATE = {
   txBytesPerSec: 0,
@@ -100,7 +101,7 @@ function publishClock(probe: MotionProbe): void {
   if (clock.samples === 0) return;
   setCalibration("controller", {
     offsetNs: clock.refHostNs - BigInt(Math.round(clock.refControllerUs)) * 1000n,
-    jitterNs: BigInt(Math.round(clock.residualUs * 1000)),
+    jitterNs: usToNs(clock.residualUs),
     samples: clock.samples,
     method: "stream",
     atNs: clock.refHostNs,

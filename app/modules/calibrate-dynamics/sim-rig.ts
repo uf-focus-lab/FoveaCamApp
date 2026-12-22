@@ -9,6 +9,7 @@ import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, mirrorCut,
 import { aimLimitOf, LIVE_EYES, MAX_GAIN_DB, type LiveEye, type LiveSettings, type Segment, type VoltagePair } from "./study";
 import type { DynamicsRaster } from "./types";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
+import { usToNs } from "@lib/util/time";
 
 /** A step the simulated rig fails, each the way a real rig most often does:
  *  a reflection puts a second flashing spot in each fovea, the LED flashes
@@ -293,7 +294,7 @@ export async function openSimRig(settings: LiveSettings, options: SimOptions = {
     async setGain(eye, db) { gainDb[eye] = Math.min(MAX_GAIN_DB, Math.max(0, db)); },
     baselineMm: 200,
     size: { L: { width, height, max: MAX }, R: { width, height, max: MAX }, C: { width: 320, height: 240, max: MAX } },
-    nowNs: () => BigInt(Math.round(nowUs * 1000)),
+    nowNs: () => usToNs(nowUs),
     steeringGain: () => fault === "fit" ? undefined : { value: 0.004, min: 0.00396, max: 0.00404 },
     expectedSteps: eye => {
       const col = (k: 0 | 1) => {

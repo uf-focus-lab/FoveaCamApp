@@ -3,6 +3,7 @@ import type { Point2d } from "core/Geometry";
 import type { Pose } from "core/Motion";
 import type { TargetExposure } from "./contract";
 import type { Eye } from "@lib/eyes";
+import { usToNs } from "@lib/util/time";
 
 type Axis = "x" | "y";
 
@@ -85,7 +86,7 @@ export function buildScope(exposures: readonly TargetExposure[], poseAt: (hostNs
   const stepUs = spanUs / (samples - 1);
   const lanes: Record<Eye, ScopeLane> = { L: { command: [], mirror: [] }, R: { command: [], mirror: [] } };
   for (let i = 0; i < samples; i++) {
-    const pose = poseAt(start + BigInt(Math.round(i * stepUs * 1000)));
+    const pose = poseAt(start + usToNs(i * stepUs));
     for (const [eye, p] of [["L", pose?.left], ["R", pose?.right]] as const) {
       lanes[eye].command.push(p ? { x: p.volts.x, y: p.volts.y } : null);
       lanes[eye].mirror.push(p?.mirror ? { x: p.mirror.volts.x, y: p.mirror.volts.y } : null);

@@ -3,6 +3,7 @@ import type { Visit } from "core/Motion";
 import type { Axis, Spot } from "./analysis";
 import type { DynamicsRaster } from "./types";
 import { measurementEyes, PWM_PHASE_STEP, ringPeriods, ringVisits, type Arc, type LiveEye, type LiveSettings, type RingTiming, type VoltagePair } from "./study";
+import { usToNs } from "@lib/util/time";
 
 export const STEPS = ["aim", "pattern", "axes", "scan", "fit", "verify"] as const;
 export type StepId = typeof STEPS[number];
@@ -463,7 +464,7 @@ export function patternSmearVisits(sweeps: Partial<Record<LiveEye, PatternSweep>
     // x = A cos 2πφ rises through zero at φ = 3/4. The window closes φ past it (smearCrossingUs);
     // the edge guards lengthen it at its start, so the swing that follows keeps its timing.
     const closeUs = 0.75 * periodUs + smearCloseUs(periodUs);
-    const openNs = originNs + BigInt(Math.round((closeUs - exposureUs) * 1000));
+    const openNs = originNs + usToNs(closeUs - exposureUs);
     add(eye, "smear", settleUs[eye], { target: { volts: { x: sweep.centerV, y: center[eye].y } }, dwellUs: exposureUs, phaseAnchorNs: originNs,
       codePeriodUs: periodUs, codeAnchorNs: openNs,
       shape: { kind: "ring", periodUs, ampRad: sweep.amplitudeV, ratio: 0, axisRad: 0 } });

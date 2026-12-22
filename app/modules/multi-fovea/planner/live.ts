@@ -34,6 +34,7 @@ import { wideVergenceCrop } from "./vergence-crop";
 import { buildScope, type MirrorScope } from "../mirror-scope";
 import { targetVisit, tourOrder, type VisitAim, type VisitContext } from "./visits";
 import type { Eye } from "@lib/eyes";
+import { nsToUs } from "@lib/util/time";
 
 const EYES = ["L", "R"] as const;
 const RECENT_EXPOSURES = 24;
@@ -527,7 +528,7 @@ export class RollingSession {
       return observed && performance.now() - observed.receivedMs <= FIXED_AXIS_FRESH_MS ? observed.angleDeg : undefined;
     }
     const estimate = this.plan?.predictor.snapshot(target);
-    const nowUs = Number(hostNowNs() / 1000n);
+    const nowUs = nsToUs(hostNowNs());
     return predictedStripAxis(target, estimate, nowUs, nowUs) ??
       (estimate?.status === "lost" ? this.planned.get(target.id)?.stripAxisDeg : undefined);
   }

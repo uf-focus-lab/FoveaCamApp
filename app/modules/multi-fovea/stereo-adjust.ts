@@ -7,6 +7,7 @@ import type { WideMatchInput, WideRaster } from "./wide-vergence-match";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "./vergence-sync";
 import StereoWorker from "./stereo-adjust.worker.ts?worker&inline";
 import type { Eye } from "@lib/eyes";
+import { nsToUs } from "@lib/util/time";
 
 type Identity = Pick<StereoObservation, "id" | "revision" | "exposureId">;
 
@@ -111,7 +112,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
     if (!payload?.data || !ns || payload.source?.kind !== "pipe" ||
         payload.source.id !== session.state.undistortPipe || session.telemetry.rolling.phase !== "running" ||
         !session.telemetry.rolling.targets.some(t => t.enabled && t.autoVergence && t.program.kind === "object")) return;
-    const atUs = Number(ns / 1000n);
+    const atUs = nsToUs(ns);
     if (atUs <= (wideFrames.at(-1)?.atUs ?? -Infinity)) return;
     const { shape, channels, data } = payload;
     const pixels = shape[0] * shape[1];

@@ -5,6 +5,7 @@ import { fitPulseClock, interiorPulse } from "./clock";
 import { fitAxis, fitAxisAt, RING_FLASH_AGREEMENT, type AxisFit, type Complex, type Tone } from "./plant";
 import type { LadderAxis } from "./resonance";
 import { STEPS, type StepId } from "./procedure";
+import { usToNs } from "@lib/util/time";
 
 export const LIVE_EYES = ["L", "R"] as const;
 export const LIVE_AXES = ["x", "y"] as const;
@@ -158,7 +159,7 @@ export function blockVisits(
       const offsetUs = Math.round(periodUs * (k + (k * 3 % 7) / 7) / PHASES);
       visits.push({ id, eye, target, shape, settleUs: settleUs + Math.round((k * PWM_PHASE_STEP % 1) * 1e6 / settings.hz),
         dwellUs: flashPulseUs(settings), cameras: [eye],
-        phaseAnchorNs: originNs - BigInt(offsetUs) * 1000n });
+        phaseAnchorNs: originNs - usToNs(offsetUs) });
       roles.set(id++, { eye, kind: "flash", block: index });
     }
   }

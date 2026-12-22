@@ -9,6 +9,7 @@ import { normalizeScanPhase } from "@modules/mirror-link/scan";
 import { scanWindowUs, scheduledProfile } from "./scan";
 import type { Target, TargetDefinition } from "./targets";
 import type { Eye } from "@lib/eyes";
+import { usToNs } from "@lib/util/time";
 
 const DEG = Math.PI / 180;
 
@@ -127,7 +128,7 @@ export function targetVisit(target: Target, id: number, ctx: VisitContext): Visi
     if (program.kind === "strip") visit.fastest = true;
     const { periodUs, fromUs } = scanWindowUs(scheduledProfile(program));
     const phase = normalizeScanPhase(program.profile.scan_phase) / (2 * Math.PI);
-    const anchorNs = ctx.originNs + BigInt(Math.round(phase * periodUs * 1000));
+    const anchorNs = ctx.originNs + usToNs(phase * periodUs);
     visit.phaseAnchorNs = anchorNs;
     visit.codePeriodUs = periodUs;
     visit.codeAnchorNs = anchorNs + BigInt(fromUs * 1000);

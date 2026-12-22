@@ -8,6 +8,7 @@ import { ROLLING_LIMITS } from "./defaults";
 import type { Target, TargetDefinition, TargetRoster } from "./targets";
 import { angularAxis } from "../strip-axis";
 import { inField, type RollingField } from "./field";
+import { nsToUs } from "@lib/util/time";
 
 export type TrackFeedParams = {
   /** The wide clock is calibrated: samples carry host time. */
@@ -188,7 +189,7 @@ export class RollingTracks {
           stripLengthRad = Math.hypot(b.x - a.x, b.y - a.y);
         }
         if (!this.predictor.observe(target, {
-          generation: target.generation, atUs: Number(wideNs / 1_000n),
+          generation: target.generation, atUs: nsToUs(wideNs),
           center, stripAxisDeg, stripLengthRad, noiseRad,
           // KCF echoes its seed on the first frame. A strip already has a measured center.
           status: !box ? "lost" : first && row.kernel !== "strip" ? "seeded" : "tracked",

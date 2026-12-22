@@ -10,6 +10,7 @@
 
 import type { ExposureEye, ExposureRecord } from "core/Motion";
 import type { CommandSegment, FoveaEye, MotionExposureRecord } from "@src/viewer/motion-record";
+import { usToNs } from "@lib/util/time";
 
 export type Lane = "L" | "R";
 
@@ -61,7 +62,7 @@ export function eyeExposures(
     out.push({
       eye: lane,
       anchorNs: eye?.riseNs ?? record.triggerNs,
-      pulseNs: BigInt(Math.round((eye?.pulseUs ?? record.pulseUs) * 1000)),
+      pulseNs: usToNs(eye?.pulseUs ?? record.pulseUs),
       exposureId: record.id,
       stream: STREAM_OF[lane],
       targetId: targetOf(record),
