@@ -173,7 +173,7 @@ struct CalibrationInput {
   // and the command-to-mirror plant per d axis (ideal without a mirror
   // model).
   Limits limits[PROFILES][2] = {{baselineLimits(), baselineLimits()},
-                                {baselineLimits(), baselineLimits()}};
+                                {liftedLimits(), liftedLimits()}};
   Mirror::Plant plants[PROFILES][2][2];
   // Per eye, the range the controller clamps its brakes to: its own, below
   // any narrower `limits.rangeD`.

@@ -36,4 +36,10 @@ inline constexpr Limits baselineLimits() {
           L::JOIN_STEP_D_PER_MS, 1, UINT16_MAX};
 }
 
+inline constexpr Limits liftedLimits() {
+  Limits l = baselineLimits();
+  l.slew_d_per_ms = Protocol::Limits::LIFTED_SLEW_D_PER_MS;
+  return l;
+}
+
 } // namespace Motion

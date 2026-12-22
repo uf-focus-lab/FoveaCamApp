@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 // Transient headroom on the rig's lanes at a 170 V range. Off, the planner
 // emits what it emitted before the headroom existed: HASH prints a digest of
-// every segment of a fixed program set, which must equal what d9d0aa10
-// printed (this file built there with -DNO_HEADROOM). On, holds and ends keep to the range while the
+// every segment of a fixed program set, which must equal what this file
+// prints built with -DNO_HEADROOM. On, holds and ends keep to the range while the
 // command between them may pass it; the move-time table shows what it buys.
 #include "motion-rig.h"
 #include <cstdio>
@@ -32,7 +32,7 @@ static int failures = 0;
   } while (0)
 
 struct Caps {
-  double headroom_v = 0, slew_v_per_ms = 8, accel_v_per_ms2 = 8;
+  double headroom_v = 0, slew_v_per_ms = 1000, accel_v_per_ms2 = 8;
 };
 
 static LaneConfig config(int eye, bool lifted, const Caps &caps = {}) {
@@ -203,8 +203,9 @@ int main() {
   const uint64_t h = programs();
   printf("HASH %016llx\n", (unsigned long long)h);
 #ifndef NO_HEADROOM
-  // The digest of the build before the headroom existed (d9d0aa10).
-  EXPECT(h == 0x7d66f41e73a8bae1ull);
+  // The digest of this file built with -DNO_HEADROOM at the driver's lifted
+  // slew (d9d0aa10 at 8 V/ms printed 7d66f41e73a8bae1).
+  EXPECT(h == 0xb07b0d70bc14ae3cull);
   holds();
   table();
 #endif

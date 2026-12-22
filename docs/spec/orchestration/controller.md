@@ -106,7 +106,8 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   the planner then accepts. A `fastest` raster whose turns cannot keep the
   asked period is not refused: on a modelled lane it flies at its quickest
   period (`Lane::QUICKEST`, the rows as short as their turns and the caps
-  allow), and its timing shows the period flown. Linked
+  allow while the mirror still holds a sweep), and its timing shows the
+  period flown. Linked
   setpoints are refused like a follow the planner refuses (below).
 - Tracks: a track's coast (`maxAgeUs`, then the brake) is shortened, on
   every lane, so the command, and the controller's brake from it moving,
@@ -270,9 +271,10 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   from the old line would jump the command at the departure, which the
   fitted cubics cannot follow (rig run 32: Accuracy plan faults on a
   tracked object toured with a fixed strip).
-- Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V, 8 V/ms), capped by
-  the calibration's `limits` and by each Mirror record's `voltageLimit` in
-  both profiles and `slewVoltsPerMs` in the lifted profile. Probe
+- Limits: the protocol's (`lib/Protocol/Limits.h`: ±170 V; slew 8 V/ms
+  baseline, the driver's 1000 V/ms lifted; acceleration 8 V/ms² both), capped
+  by the calibration's `limits` and by each Mirror record's `voltageLimit`.
+  Probe
   `lanes[].limits` gives the active profile's `rangeVolts` and
   `slewVoltsPerMs`.
 - A replacement is refilled to the buffer depth in doubling horizons, each

@@ -60,11 +60,9 @@ bool lifted(const Calibration::Mirror (&m)[Packet::LANES], uint16_t &out) {
 }
 
 Motion::Limits limitsOf(const Calibration::Mirror &m) {
-  Motion::Limits l = BASELINE;
+  Motion::Limits l = Motion::liftedLimits();
   const float range = m.voltage_limit * L::D_PER_VOLT;
   if (range < l.range_d) l.range_d = int16_t(range);
-  const float slew = m.slew_volts_per_ms * L::D_PER_VOLT;
-  if (slew < l.slew_d_per_ms) l.slew_d_per_ms = uint32_t(slew);
   l.headroom_d = Calibration::headroomD(m, l.range_d, Global::bias);
   return l;
 }

@@ -98,7 +98,7 @@ GET requests carry an empty payload, except STORE.
 | Lease | 3 s |
 | Range of `d` | ±27,852 (170 V differential) |
 | Bias | 27,852–37,683, boot default 29,490 (90 V) |
-| Slew cap | 1,310 d/ms (8 V/ms differential) |
+| Slew cap | 1,310 d/ms (8 V/ms differential); lifted: 163,837 d/ms (1000 V/ms, the driver's) |
 | Acceleration cap | 1,310 d/ms² |
 | Join velocity step | 65 d/ms |
 | Tick | 20 kHz; late after 25 µs |
@@ -201,10 +201,13 @@ setting and starts it, then raises the rail 1 ms later. Every disarm returns
 the clock to 120 Hz before the next enable.
 
 In the lifted profile the arrival range is the lower of ±27,852 and the
-record's `voltage_limit`, and the slew cap the lower of 1,310 d/ms and the
-record's `slew_volts_per_ms`, per lane. A record's headroom (see Transient
-headroom) lets a segment's controls pass that range by up to the headroom.
-Acceleration and join limits are the baseline ones.
+record's `voltage_limit`, per lane, and the slew cap the driver's, 1000 V/ms:
+the guard bounds the mirror by model, and speed does not ring a
+plant-inverted command. A record's `slew_volts_per_ms` is not read. A record's
+headroom (see Transient headroom) lets a segment's controls pass that range by
+up to the headroom. Acceleration and join limits are the baseline ones: the
+acceleration cap is what keeps a spread mirror's ringing after a transfer as
+small as a short hop leaves it.
 
 An ENABLE that changes nothing is answered at once with the active profile
 and grant and is never throttled: ENABLE on while enabled, whatever profile
@@ -277,7 +280,7 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
   within a millisecond, and only the tick where it starts is late.
 - A lane whose queue empties with zero end velocity holds its last pose.
   This is silent.
-- A lane whose queue empties while moving brakes within the slew cap and
+- A lane whose queue empties while moving brakes within its profile's slew cap and
   raises FAULT Underrun. Triggers on that lane's camera are cancelled until
   new segments arrive.
 - Brakes: in the baseline profile, constant deceleration at the acceleration

@@ -256,7 +256,8 @@ void grants() {
 
 uint64_t enableLifted();
 
-// Lifted arrival checks use each record's voltage and slew limits.
+// Lifted arrival checks use each record's voltage limit and the driver's
+// slew, whatever slew the record names.
 void arrival() {
   auto narrow = rig();
   narrow.voltage_limit = 100;
@@ -265,10 +266,10 @@ void arrival() {
   run(L::ENABLE_INTERVAL_US);
   enableLifted();
   CHECK(Guard::limits(0).range_d == L::D_MAX && Guard::limits(1).range_d == 16383 &&
-        Guard::limits(1).slew_d_per_ms == 655);
+        Guard::limits(1).slew_d_per_ms == L::LIFTED_SLEW_D_PER_MS);
   const uint64_t t = now() + 1000;
   const auto far = cubic({0, 0}, {20000, 0}, 60000);
-  const auto fast = cubic({0, 0}, {12000, 0}, 16000);
+  const auto fast = cubic({0, 0}, {12000, 0}, 50);
   CHECK(status(segments(1, state().lanes[1].tail_seq, t, {far})) == Status::Range);
   CHECK(status(segments(1, state().lanes[1].tail_seq, t, {fast})) == Status::Slew);
   CHECK(status(segments(0, state().lanes[0].tail_seq, t, {far})) == Status::Ok);
@@ -278,7 +279,7 @@ void arrival() {
   CHECK(status(segments(1, state().lanes[1].tail_seq, now() + 1000, {far})) == Status::Ok);
   enable(false);
   commit(Records::record(Subject::R, 0x12, rig()));
-  std::puts("arrival: lifted lanes take the record's voltage and slew limits: OK");
+  std::puts("arrival: lifted lanes take the record's voltage limit and the driver's slew: OK");
 }
 
 // ---- the filter clock in the power sequences --------------------------------

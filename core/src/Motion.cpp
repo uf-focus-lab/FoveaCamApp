@@ -388,7 +388,7 @@ std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const Ey
 // `{ records: [L, R], blendPeriods? }`, as the controller runs them: the
 // baseline filter setting, or the lifted one both mirrors share (the lower
 // record setting, capped); each record's voltage limit caps the range in both
-// profiles, its slew and headroom the lifted profile's.
+// profiles, its headroom the lifted profile's.
 void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
   namespace L = Protocol::Limits;
   const auto o = object(value, "mirror");
@@ -416,9 +416,6 @@ void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
       if (range < profile[e].range_d)
         profile[e].range_d = int16_t(range);
     Limits &l = c.limits[size_t(Profile::Lifted)][e];
-    const float slew = m[e].slew_volts_per_ms * L::D_PER_VOLT;
-    if (slew < l.slew_d_per_ms)
-      l.slew_d_per_ms = uint32_t(slew);
     l.headroom_d = ::Calibration::headroomD(m[e], l.range_d, L::NEUTRAL_BIAS);
   }
   c.blendPeriods = numberOr(o, "blendPeriods", 0);
@@ -456,8 +453,8 @@ void refuse(const char *what, Refusal r) {
     throw Refused(what, r);
 }
 
-Limits limitsOf(const Napi::Value &value) {
-  Limits l = baselineLimits();
+// `base`, each key of `limits` given lowering it.
+Limits limitsOf(const Napi::Value &value, Limits l) {
   if (value.IsUndefined() || value.IsNull())
     return l;
   const auto o = object(value, "limits");
@@ -939,9 +936,9 @@ private:
       if (const auto g = o.Get("geometry"); g.IsObject())
         c.geometry = {numberOr(g.As<Object>(), "baselineMm", 0),
                       numberOr(g.As<Object>(), "shiftRad", 0)};
-      const Limits limits = limitsOf(o.Get("limits"));
-      for (auto &profile : c.limits)
-        profile[0] = profile[1] = limits;
+      const Limits bases[PROFILES] = {baselineLimits(), liftedLimits()};
+      for (int p = 0; p < PROFILES; p++)
+        c.limits[p][0] = c.limits[p][1] = limitsOf(o.Get("limits"), bases[p]);
       const auto mirror = o.Get("mirror");
       const bool modelled = !mirror.IsUndefined() && !mirror.IsNull();
       if (modelled)

@@ -57,9 +57,8 @@ inline LaneConfig rigConfig(int eye, bool lifted) {
     c.spread[a] = {float(fs[eye][a] * 0.98), float(fs[eye][a] * 1.02),
                    float(qs[eye][a] * 0.75), float(qs[eye][a] * 1.25)};
   }
+  c.limits = lifted ? liftedLimits() : baselineLimits();
   c.limits.range_d = int16_t(std::floor(RANGE_V * PL::DAC_MAX / (2.0 * PL::DAC_FULL_SCALE_VOLTS)));
-  if (lifted)
-    c.limits.slew_d_per_ms = std::min<uint32_t>(c.limits.slew_d_per_ms, uint32_t(8 * PL::D_PER_VOLT));
   c.nominal[0] = c.nominal[1] =
       Mirror::nominal(lifted ? PL::LIFTED_FILTER_HZ_MAX : PL::BASELINE_FILTER_HZ);
   c.brake.shaped = lifted;

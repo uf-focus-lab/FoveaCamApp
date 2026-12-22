@@ -21,7 +21,6 @@ namespace L = Protocol::Limits;
 using Protocol::Status;
 
 constexpr uint32_t CAPACITY = L::LANE_SEGMENTS;
-constexpr float SLEW_D_PER_US = L::SLEW_D_PER_MS / 1e3f;
 constexpr float BRAKE_D_PER_US2 = L::ACCELERATION_D_PER_MS2 / 1e6f;
 // Slower than half a DAC step per millisecond holds the pose.
 constexpr float STILL_D_PER_US = 0.5f / 1e3f;
@@ -91,10 +90,8 @@ constexpr uint8_t laneCameras(uint8_t lane) {
   return lane == Packet::LANE_L ? Packet::CAM_L : Packet::CAM_R;
 }
 
-float limit(float v) {
-  return v > SLEW_D_PER_US    ? SLEW_D_PER_US
-         : v < -SLEW_D_PER_US ? -SLEW_D_PER_US
-                              : v;
+float limit(float v, float slew) {
+  return v > slew ? slew : v < -slew ? -slew : v;
 }
 
 bool shapedBrakes() {
@@ -103,8 +100,9 @@ bool shapedBrakes() {
 
 void startBrake(Lane &l, uint8_t lane, uint64_t t0, float x, float y,
                 float vx, float vy) {
-  vx = limit(vx);
-  vy = limit(vy);
+  const float slew = float(Guard::limits(lane).slew());
+  vx = limit(vx, slew);
+  vy = limit(vy, slew);
   const int16_t range = Guard::limits(lane).range_d;
   if (shapedBrakes() && (vx != 0 || vy != 0)) {
     l.bx = BrakeAxis::shaped(x, vx, Guard::brake(lane, 0), range);

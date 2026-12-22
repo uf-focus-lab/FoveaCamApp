@@ -37,6 +37,10 @@ constexpr uint16_t BIAS_MAX = DAC_MAX - D_MAX;
 constexpr uint32_t SLEW_D_PER_MS = 1310;
 // Reaching the slew cap from rest takes at least 1 ms.
 constexpr uint32_t ACCELERATION_D_PER_MS2 = SLEW_D_PER_MS;
+// The lifted profile's slew is the driver's, 1000 V/ms: its guard bounds the
+// mirror by model, and speed does not ring a plant-inverted command, so the
+// acceleration cap is that profile's one budget.
+constexpr uint32_t LIFTED_SLEW_D_PER_MS = 163837;
 
 // Playback tick.
 constexpr uint32_t TICK_HZ = 20'000;
