@@ -59,7 +59,7 @@ import {
 } from "@lib/vergence/vergence";
 import { hostNowNs } from "@orchestrator/time-align";
 import { createSlicePipe, type SliceHandle, type SlicePipeSeam } from "@orchestrator/slice-pipe";
-import { createScalePipe, type ScaleHandle, type ScalePipeSeam } from "@orchestrator/scale-pipe";
+import type { ScaleHandle, ScalePipeSeam } from "@orchestrator/scale-pipe";
 import {
   createStereoPipe,
   SIGNED_DISPARITY_HEATMAP_RANGE,
@@ -82,6 +82,7 @@ import {
   trackerResultStale,
 } from "./tracker-feed";
 import { createMatchVergence } from "@lib/vergence/match-loop";
+import { createNeedleScale, createStripScale, matchNodeIds, matchWiring } from "@orchestrator/match-chain";
 import { matchStaleMsFor, pairEpochGateTrips } from "./trigger-sync";
 import {
   AutotuneRun,
@@ -1191,36 +1192,9 @@ export default function disparityScopeSession(
       // fovea tiles at the same pixel scale), one needle per fovea at the tile
       // dsize. Strip max = 2× frame; extremes clamp natively.
       const { ratio, dsize: dsize0 } = matchLoop.scales();
-      stripScale = createScalePipe(
-        scaleSeam,
-        stripSlice.pipeId,
-        nodeId.scale(stripSlice.pipeId, "match"),
-        {
-          params: { ratio },
-          maxWidth: wide.width * 2,
-          maxHeight: wide.height * 2,
-        },
-      );
-      // The NEEDLE scaler source is the RAW fovea CONVERT pipe, NOT the L/R
-      // homography-undistort pipe — else the warp's ÷magnification and the
-      // needle scaler's double up (the too-small-needle defect; spec §needle-geometry).
-      const needleSources: Record<Eye, string> = {
-        L: nodeId.convert(t.leases.L.camera.serial),
-        R: nodeId.convert(t.leases.R.camera.serial),
-      };
-      for (const side of ["L", "R"] as const) {
-        const cam = t.leases[side].camera;
-        needleScales[side] = createScalePipe(
-          scaleSeam,
-          needleSources[side],
-          nodeId.scale(needleSources[side], "scope-needle"),
-          {
-            params: { dsize: dsize0 },
-            maxWidth: cam.getFeatureInt("Width"),
-            maxHeight: cam.getFeatureInt("Height"),
-          },
-        );
-      }
+      stripScale = createStripScale(scaleSeam, stripSlice.pipeId, wide, ratio);
+      for (const side of EYES)
+        needleScales[side] = createNeedleScale(scaleSeam, t.leases[side].camera, "scope-needle", dsize0);
 
       // The L/R homography-warped undistort pipes — the wide-aligned sources
       // the STEREO + COMPOSITE bricks want (NOT the needle source; spec
@@ -1374,11 +1348,9 @@ export default function disparityScopeSession(
       const pidId = nodeId.win("disparity-scope", "pid");
       const motionStream = { kind: "analysis", schema: "motion" } as const;
       const rgba = { kind: "frame", pixelFormat: "RGBA8", dtype: "U8" } as const; // honest RGBA8
-      const analysis = { kind: "analysis", schema: "template-match" } as const;
-      const matchIds = {
-        L: nodeId.win("disparity-scope", "match", "L"),
-        R: nodeId.win("disparity-scope", "match", "R"),
-      } as const;
+      const matchIds = matchNodeIds("disparity-scope");
+      const match = matchWiring(matchIds, "win/disparity-scope",
+        { L: needleScales.L!.pipeId, R: needleScales.R!.pipeId }, stripScale.pipeId);
       // Two generic match workers (meterName = node id → per-side self-meter on
       // each node badge). The correlation heatmap is a Debugger-only DIAGNOSTIC:
       // start emitHeatmap OFF and gate it on real frame interest — computing it
@@ -1414,13 +1386,7 @@ export default function disparityScopeSession(
             [t.leases.R.camera.serial]: "R",
           },
           nodes: [
-            ...(["L", "R"] as const).map((side) => ({
-              id: matchIds[side],
-              kind: "template-match",
-              owner: "win/disparity-scope",
-              output: analysis,
-              transport: "worker" as const,
-            })),
+            ...match.nodes,
             // Neither the tracker nor the IMM bricks self-report their NODE
             // rows, so the session registers them. Their measurement edges
             // self-register via the native port links.
@@ -1444,20 +1410,7 @@ export default function disparityScopeSession(
             })),
           ],
           edges: [
-            ...(["L", "R"] as const).flatMap((side) => [
-              {
-                from: needleScales[side]!.pipeId,
-                to: matchIds[side],
-                port: "needle",
-                type: rgba,
-              },
-              {
-                from: stripScale!.pipeId,
-                to: matchIds[side],
-                port: "haystack",
-                type: rgba,
-              },
-            ]),
+            ...match.edges,
             ...(tk ? [{ from: cSourceId, to: kcfId, port: "C", type: rgba }] : []),
             ...EYES.filter((eye) => imm[eye]).flatMap((eye) => [
               { from: pidId, to: immIds[eye], port: "pid", type: { kind: "analysis", schema: "pid" } as const },

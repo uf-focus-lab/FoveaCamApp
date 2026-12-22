@@ -133,11 +133,7 @@ import {
   type SliceHandle,
   type SlicePipeSeam,
 } from "@orchestrator/slice-pipe";
-import {
-  createScalePipe,
-  type ScaleHandle,
-  type ScalePipeSeam,
-} from "@orchestrator/scale-pipe";
+import type { ScaleHandle, ScalePipeSeam } from "@orchestrator/scale-pipe";
 import {
   recordTarget,
   seedVergence,
@@ -149,6 +145,7 @@ import {
   type VergenceSeed,
 } from "@lib/vergence/vergence";
 import { createMatchVergence } from "@lib/vergence/match-loop";
+import { createNeedleScale, createStripScale, matchNodeIds, matchWiring } from "@orchestrator/match-chain";
 import {
   SHIFT_LIMIT_DEG,
   VERGE_MIN_DISTANCE_MM,
@@ -2208,10 +2205,7 @@ export default function mirrorLinkSession(
     /** Capture-epoch target ring (spec disparity-scope §capture-epoch-target). */
     const targetRing: TargetSample[] = [];
 
-    const MATCH_IDS = {
-      L: nodeId.win("mirror-link", "match", "L"),
-      R: nodeId.win("mirror-link", "match", "R"),
-    } as const;
+    const MATCH_IDS = matchNodeIds("mirror-link");
 
     function vergeLimit(): number {
       return distanceToVerge(VERGE_MIN_DISTANCE_MM, s.state.baseline);
@@ -2435,62 +2429,11 @@ export default function mirrorLinkSession(
           nodeId.slice(serialC, "vergence-strip"),
           { rect: matchLoop.stripRect(target), maxWidth: wide.width, maxHeight: wide.height },
         );
-        stripScale = createScalePipe(
-          scaleSeam,
-          stripSlice.pipeId,
-          nodeId.scale(stripSlice.pipeId, "match"),
-          {
-            params: { ratio },
-            maxWidth: wide.width * 2,
-            maxHeight: wide.height * 2,
-          },
-        );
-        // The needle source is the RAW fovea CONVERT pipe (spec §needle-geometry):
-        // a homography-warped fovea has already divided by the magnification once,
-        // and the needle scaler's dsize divides again.
-        for (const side of EYES) {
-          const cam = t.leases[side].camera;
-          const src = nodeId.convert(cam.serial);
-          needleScales[side] = createScalePipe(
-            scaleSeam,
-            src,
-            nodeId.scale(src, "vergence-needle"),
-            {
-              params: { dsize: dsize0 },
-              maxWidth: cam.getFeatureInt("Width"),
-              maxHeight: cam.getFeatureInt("Height"),
-            },
-          );
-        }
-        const rgba = {
-          kind: "frame",
-          pixelFormat: "RGBA8",
-          dtype: "U8",
-        } as const;
-        const analysis = { kind: "analysis", schema: "template-match" } as const;
-        unregister = registerGraphWiring({
-          nodes: EYES.map((side) => ({
-            id: MATCH_IDS[side],
-            kind: "template-match",
-            owner: "win/mirror-link",
-            output: analysis,
-            transport: "worker" as const,
-          })),
-          edges: EYES.flatMap((side) => [
-            {
-              from: needleScales[side]!.pipeId,
-              to: MATCH_IDS[side],
-              port: "needle",
-              type: rgba,
-            },
-            {
-              from: stripScale!.pipeId,
-              to: MATCH_IDS[side],
-              port: "haystack",
-              type: rgba,
-            },
-          ]),
-        });
+        stripScale = createStripScale(scaleSeam, stripSlice.pipeId, wide, ratio);
+        for (const side of EYES)
+          needleScales[side] = createNeedleScale(scaleSeam, t.leases[side].camera, "vergence-needle", dsize0);
+        unregister = registerGraphWiring(matchWiring(MATCH_IDS, "win/mirror-link",
+          { L: needleScales.L!.pipeId, R: needleScales.R!.pipeId }, stripScale.pipeId));
         for (const side of EYES)
           workers[side] = createVisionWorker(
             {
