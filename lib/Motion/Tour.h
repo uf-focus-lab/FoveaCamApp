@@ -144,9 +144,10 @@ private:
   // Moves a raster's period start to the window opening at `open`, which a
   // free-phase raster may delay until every eye's transfer fits.
   void anchorRow(const Visit &v, Landing &l, uint64_t &open);
-  // Whether every eye of `v` leaving at `leave` lands on its row anchored
-  // at `anchor` within the caps.
-  bool landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t anchor);
+  // Whether every eye of `v` leaving at `leave` lands on its reference at
+  // `land` within the caps.
+  bool landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t land,
+                   const std::array<Reference, 2> &ref);
   // Eye `e`'s reference of `v`, a raster's period starting at `anchor_us`.
   static Reference refOf(const Visit &v, int e, uint64_t anchor_us);
   // Earliest period start of raster visit `v` eye `e` lands on, leaving at
@@ -193,6 +194,10 @@ private:
     bool on = false;
     uint64_t t_us = 0;
     Mirror::Forward axis[2];
+    // At rest at `rest` from `from_us` through the plants, stepped a tick
+    // at a time; off when a plant cannot be.
+    void start(const Mirror::Plant (&plant)[2], Vec2 rest, uint64_t from_us);
+    Vec2 step(Vec2 command) { return {axis[0].step(float(command.x)), axis[1].step(float(command.y))}; }
   } judge_[2];
   // Per eye, the mirrors at the record's spread corners, warmed like the
   // judge, and what each one draws of a moving path beyond the modelled

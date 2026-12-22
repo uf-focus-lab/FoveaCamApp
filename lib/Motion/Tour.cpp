@@ -38,6 +38,25 @@ bool held(const Reference &r) {
          r.target.kind != Target::Kind::Track;
 }
 
+// The eyes, 0 (left) and 1 (right), of an eye mask.
+struct Eyes {
+  uint8_t mask;
+  struct It {
+    uint8_t mask;
+    int e;
+    int operator*() const { return e; }
+    It &operator++() {
+      while (++e < 2 && !(mask & (1 << e))) {
+      }
+      return *this;
+    }
+    bool operator!=(const It &o) const { return e != o.e; }
+  };
+  It begin() const { return ++It{mask, -1}; }
+  It end() const { return {mask, 2}; }
+};
+Eyes eyes(uint8_t mask) { return {mask}; }
+
 // The first code boundary at or after `t`.
 uint64_t boundary(uint64_t t, uint64_t anchor, uint32_t period) {
   if (t <= anchor)
@@ -79,11 +98,9 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
       return Fault::Shape;
     // A raster visit's period is drawn once here, where its target holds.
     if (v.ref.shape.kind == Shape::Kind::Raster && v.ref.target.kind != Target::Kind::Track)
-      for (int e = 0; e < 2; e++)
-        if (v.eyes & (1 << e))
-          if (const Fault f = lane(e).drawable(refOf(v, e, v.ref.phase_anchor_us));
-              f != Fault::None)
-            return f;
+      for (int e : eyes(v.eyes))
+        if (const Fault f = lane(e).drawable(refOf(v, e, v.ref.phase_anchor_us)); f != Fault::None)
+          return f;
   }
   visits.erase(std::remove_if(visits.begin(), visits.end(),
                               [](const Visit &v) { return !(v.eyes & (LEFT | RIGHT)); }),
@@ -123,9 +140,8 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
     free_[e] = std::max(at, lane(e).earliest());
   }
   for (const Exposure &x : planned_)
-    for (int e = 0; e < 2; e++)
-      if (!x.skipped && (x.eyes & (1 << e)))
-        free_[e] = std::max(free_[e], x.window.close_us);
+    for (int e : eyes(x.skipped ? 0 : x.eyes))
+      free_[e] = std::max(free_[e], x.window.close_us);
   // What the previous visits planned past that is the new visits' to plan:
   // an eye leaves from where it is once free, never from a transfer of a
   // visit the new list dropped.
@@ -150,17 +166,21 @@ void Tour::warm(int e) {
   if (!j.on)
     return;
   const uint64_t from = free_[e] > WARM_US ? free_[e] - WARM_US : 0;
-  const Vec2 rest = lane(e).at(double(from));
-  for (int a = 0; a < 2; a++) {
-    j.on = j.on && j.axis[a].configure(lane(e).config().nominal[a], float(TICK_US));
-    j.axis[a].reset(float(a ? rest.y : rest.x));
-  }
-  j.t_us = from;
+  j.start(lane(e).config().nominal, lane(e).at(double(from)), from);
   advance(e, free_[e]);
 }
 
 bool Tour::strayRound() const {
   return visits_.empty() || (next_ - 1) / visits_.size() % STRAY_ROUNDS == 0;
+}
+
+void Tour::Judge::start(const Mirror::Plant (&plant)[2], Vec2 rest, uint64_t from) {
+  on = true;
+  for (int a = 0; a < 2; a++) {
+    on = on && axis[a].configure(plant[a], float(TICK_US));
+    axis[a].reset(float(a ? rest.y : rest.x));
+  }
+  t_us = from;
 }
 
 void Tour::warmStrays(int e) {
@@ -180,17 +200,15 @@ void Tour::warmStrays(int e) {
         corner[1].q < Mirror::inDrive(l.config().plant[1]).q)
       continue;
     Stray s;
-    s.judge.on = true;
+    const Mirror::Plant stepped[2] = {Mirror::stepped(corner[0], float(TICK_US)),
+                                      Mirror::stepped(corner[1], float(TICK_US))};
+    s.judge.start(stepped, rest, from);
     for (int a = 0; a < 2; a++) {
-      s.judge.on = s.judge.on && s.judge.axis[a].configure(Mirror::stepped(corner[size_t(a)], float(TICK_US)),
-                                                           float(TICK_US));
-      s.judge.axis[a].reset(float(a ? rest.y : rest.x));
       double own[Mirror::MAX_ORDER + 1];
       Mirror::inverse(corner[size_t(a)], own);
       s.steady[a][0] = modelled[a][1] - own[1];
       s.steady[a][1] = modelled[a][2] - own[2];
     }
-    s.judge.t_us = from;
     if (s.judge.on && out.size() < 16)
       out.push_back(s);
   }
@@ -199,11 +217,8 @@ void Tour::warmStrays(int e) {
 
 void Tour::advanceStrays(int e, uint64_t until) {
   for (Stray &s : strays_[e])
-    for (; s.judge.t_us + TICK_US <= until; s.judge.t_us += TICK_US) {
-      const Vec2 c = lane(e).at(double(s.judge.t_us));
-      s.judge.axis[0].step(float(c.x));
-      s.judge.axis[1].step(float(c.y));
-    }
+    for (; s.judge.t_us + TICK_US <= until; s.judge.t_us += TICK_US)
+      s.judge.step(lane(e).at(double(s.judge.t_us)));
 }
 
 double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, const Window &w) {
@@ -221,7 +236,7 @@ double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, 
     const Vec2 c = trial.at(double(t));
     Vec2 y[16];
     for (size_t k = 0; k < judges.size(); k++)
-      y[k] = {judges[k].axis[0].step(float(c.x)), judges[k].axis[1].step(float(c.y))};
+      y[k] = judges[k].step(c);
     const double m = double(t + TICK_US);
     if (m < double(w.open_us))
       continue;
@@ -251,9 +266,8 @@ double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, 
 
 uint64_t Tour::closed(const Visit &v) const {
   uint64_t out = 0;
-  for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e))
-      out = std::max(out, free_[e]);
+  for (int e : eyes(v.eyes))
+    out = std::max(out, free_[e]);
   return out;
 }
 
@@ -269,9 +283,7 @@ uint64_t Tour::gapped(const Visit &v, uint64_t left, uint64_t autoOpen) const {
 uint64_t Tour::quickest(const Visit &v, const Reference &ref, const uint64_t (&leave)[2],
                         uint64_t wanted, uint64_t latest) {
   const auto fits = [&](uint64_t land) {
-    for (int e = 0; e < 2; e++) {
-      if (!(v.eyes & (1 << e)))
-        continue;
+    for (int e : eyes(v.eyes)) {
       if (land <= leave[e])
         return false;
       const uint64_t T = land - leave[e];
@@ -286,9 +298,8 @@ uint64_t Tour::quickest(const Visit &v, const Reference &ref, const uint64_t (&l
     return wanted;
   // Short of that, each eye's shortest transfer, where they land together.
   uint64_t shortest = 0;
-  for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e))
-      shortest = std::max(shortest, leave[e] + lane(e).transferTo(ref, leave[e]));
+  for (int e : eyes(v.eyes))
+    shortest = std::max(shortest, leave[e] + lane(e).transferTo(ref, leave[e]));
   if (shortest < latest && fits(shortest))
     return shortest;
   return fits(latest) ? latest : 0;
@@ -298,11 +309,8 @@ void Tour::advance(int e, uint64_t until) {
   Judge &j = judge_[e];
   if (!j.on)
     return;
-  for (; j.t_us + TICK_US <= until; j.t_us += TICK_US) {
-    const Vec2 c = lane(e).at(double(j.t_us));
-    j.axis[0].step(float(c.x));
-    j.axis[1].step(float(c.y));
-  }
+  for (; j.t_us + TICK_US <= until; j.t_us += TICK_US)
+    j.step(lane(e).at(double(j.t_us)));
 }
 
 uint64_t Tour::settled(int e, const Visit &v, uint64_t leave, uint64_t land, uint64_t from,
@@ -316,9 +324,7 @@ uint64_t Tour::settled(int e, const Visit &v, uint64_t leave, uint64_t land, uin
   for (uint64_t t = j.t_us; t < land + SETTLE_CAP_US; t += TICK_US) {
     if (t >= quiet + dwell)
       return quiet;
-    const Vec2 c = trial.at(double(t));
-    const Vec2 y{j.axis[0].step(float(c.x)), j.axis[1].step(float(c.y))};
-    if (peak(y - target) > tolerance)
+    if (peak(j.step(trial.at(double(t))) - target) > tolerance)
       quiet = std::max(quiet, t + TICK_US + 1);
   }
   return quiet;
@@ -336,10 +342,7 @@ uint64_t Tour::rowAnchor(const Visit &v, int e, uint64_t leave) {
   const uint32_t P = refOf(v, e, 0).shape.period();
   if (!v.free_phase) {
     const Reference r = refOf(v, e, v.ref.phase_anchor_us);
-    const uint64_t T = lane(e).transferTo(r, leave, false);
-    const uint64_t a = r.phase_anchor_us;
-    return leave + T <= a ? a - (a - leave - T) / P * P
-                          : a + (leave + T - a + P - 1) / P * P;
+    return boundary(leave + lane(e).transferTo(r, leave, false), r.phase_anchor_us, P);
   }
   // The transfer onto a row starting where it lands.
   uint64_t a = leave;
@@ -363,9 +366,7 @@ int64_t Tour::rowOpen(const Visit &v, int e, uint32_t dwell) {
 
 Tour::Landing Tour::rowLanding(const Visit &v, uint32_t dwell) {
   Landing l;
-  for (int e = 0; e < 2; e++) {
-    if (!(v.eyes & (1 << e)))
-      continue;
+  for (int e : eyes(v.eyes)) {
     l.leave[e] = lane(e).onLine(std::max(free_[e], lane(e).earliest()));
     l.land = std::max(l.land, rowAnchor(v, e, l.leave[e]));
   }
@@ -373,9 +374,8 @@ Tour::Landing Tour::rowLanding(const Visit &v, uint32_t dwell) {
   // or centred on it inside the row when the sweep is shorter, and after
   // the settling.
   int64_t offset = v.settle_us;
-  for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e))
-      offset = std::max(offset, int64_t(trail(e)) + rowOpen(v, e, dwell));
+  for (int e : eyes(v.eyes))
+    offset = std::max(offset, int64_t(trail(e)) + rowOpen(v, e, dwell));
   l.offset_us = uint64_t(std::max<int64_t>(offset, 0));
   l.ready = l.land + l.offset_us;
   return l;
@@ -387,7 +387,8 @@ void Tour::anchorRow(const Visit &v, Landing &l, uint64_t &open) {
     anchor = open - l.offset_us;
     // The window may land the row later than the transfer found: the
     // transfer to where it lands must fit too.
-    for (uint64_t step = 250; !landsWithin(v, l.leave, anchor); step *= 2) {
+    const auto rows = [&] { return std::array<Reference, 2>{refOf(v, 0, anchor), refOf(v, 1, anchor)}; };
+    for (uint64_t step = 250; !landsWithin(v, l.leave, anchor, rows()); step *= 2) {
       open = anchor + l.offset_us + step;
       if (v.code_period_us)
         open = boundary(open, v.code_anchor_us, v.code_period_us);
@@ -402,11 +403,11 @@ void Tour::anchorRow(const Visit &v, Landing &l, uint64_t &open) {
     l.ref[e] = refOf(v, e, anchor);
 }
 
-bool Tour::landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t anchor) {
-  for (int e = 0; e < 2; e++)
-    if ((v.eyes & (1 << e)) && anchor > leave[e] &&
-        anchor - leave[e] < lane(e).config().max_transfer_us &&
-        !lane(e).transferFits(refOf(v, e, anchor), leave[e], uint32_t(anchor - leave[e])))
+bool Tour::landsWithin(const Visit &v, const uint64_t (&leave)[2], uint64_t land,
+                       const std::array<Reference, 2> &ref) {
+  for (int e : eyes(v.eyes))
+    if (land > leave[e] && land - leave[e] < lane(e).config().max_transfer_us &&
+        !lane(e).transferFits(ref[size_t(e)], leave[e], uint32_t(land - leave[e])))
       return false;
   return true;
 }
@@ -418,25 +419,23 @@ constexpr unsigned FREE_PHASES = 8;
 
 Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
   uint64_t leave[2] = {};
-  for (int e = 0; e < 2; e++)
-    if (v.eyes & (1 << e))
-      leave[e] = lane(e).landed(free_[e]);
+  for (int e : eyes(v.eyes))
+    leave[e] = lane(e).landed(free_[e]);
   // The landing on `ref`, or none (0) when it is no sooner than `before`.
   const auto landing = [&](const Reference &ref, uint64_t before = 0) {
     uint64_t land = 0;
-    for (int e = 0; e < 2; e++)
-      if (v.eyes & (1 << e)) {
-        if (!before) {
-          land = std::max(land, leave[e] + lane(e).transferTo(ref, leave[e]));
-          continue;
-        }
-        if (before <= leave[e])
-          return uint64_t(0);
-        const uint32_t T = lane(e).transferBelow(ref, leave[e], uint32_t(before - leave[e]));
-        if (!T)
-          return uint64_t(0);
-        land = std::max(land, leave[e] + T);
+    for (int e : eyes(v.eyes)) {
+      if (!before) {
+        land = std::max(land, leave[e] + lane(e).transferTo(ref, leave[e]));
+        continue;
       }
+      if (before <= leave[e])
+        return uint64_t(0);
+      const uint32_t T = lane(e).transferBelow(ref, leave[e], uint32_t(before - leave[e]));
+      if (!T)
+        return uint64_t(0);
+      land = std::max(land, leave[e] + T);
+    }
     return land;
   };
   // A periodic shape entered at a free phase lands where the transfer onto
@@ -474,25 +473,15 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
     entry_[v.id] = best;
   }
   // Every eye lands then: a longer transfer than an eye's own must fit too.
-  for (uint64_t step = 250;; step *= 2) {
-    bool fits = true;
-    for (int e = 0; e < 2; e++)
-      if ((v.eyes & (1 << e)) && land > leave[e] &&
-          land - leave[e] < lane(e).config().max_transfer_us &&
-          !lane(e).transferFits(ref, leave[e], uint32_t(land - leave[e])))
-        fits = false;
-    if (fits)
-      break;
+  for (uint64_t step = 250; !landsWithin(v, leave, land, {ref, ref}); step *= 2)
     land += step;
-  }
   uint64_t lead = 0;
-  for (int e = 0; e < 2; e++)
-    if ((v.eyes & (1 << e)) && !held(v.ref))
-      lead = std::max(lead, trail(e));
+  for (int e : eyes(held(v.ref) ? 0 : v.eyes))
+    lead = std::max(lead, trail(e));
   uint64_t ready = land + v.settle_us + lead;
   if (held(v.ref))
-    for (int e = 0; e < 2; e++)
-      if ((v.eyes & (1 << e)) && judge_[e].on) {
+    for (int e : eyes(v.eyes))
+      if (judge_[e].on) {
         advance(e, leave[e]);
         ready = std::max(ready, settled(e, v, leave[e], land, ready, dwell));
       }
@@ -501,9 +490,8 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
   const uint64_t open = gapped(v, std::max(leave[0], leave[1]), ready);
   if (open < ready) {
     uint64_t now[2] = {};
-    for (int e = 0; e < 2; e++)
-      if (v.eyes & (1 << e))
-        now[e] = std::max(free_[e], lane(e).earliest());
+    for (int e : eyes(v.eyes))
+      now[e] = std::max(free_[e], lane(e).earliest());
     const uint64_t wanted = std::max(open, lead) - lead;
     if (const uint64_t quick = quickest(v, ref, now, wanted, land)) {
       land = quick;
@@ -556,12 +544,9 @@ bool Tour::plan(const Visit &v) {
     return false;
   }
   if (strayRound())
-    for (int e = 0; e < 2; e++)
-      if (v.eyes & (1 << e))
-        x.stray_rad = std::max(x.stray_rad, strays(e, l.ref[e], l.leave[e], l.land, x.window));
-  for (int e = 0; e < 2; e++) {
-    if (!(v.eyes & (1 << e)))
-      continue;
+    for (int e : eyes(v.eyes))
+      x.stray_rad = std::max(x.stray_rad, strays(e, l.ref[e], l.leave[e], l.land, x.window));
+  for (int e : eyes(v.eyes)) {
     lane(e).visit(l.ref[e], l.leave[e], l.land);
     lane(e).expose({open - std::min(open, trail(e)), x.window.close_us});
     free_[e] = x.window.close_us;
@@ -581,9 +566,8 @@ Fault Tour::extend(uint64_t until) {
   while (!visits_.empty() && (repeat_ || next_ < visits_.size())) {
     const Visit &v = visits_[next_ % visits_.size()];
     uint64_t leave = UINT64_MAX;
-    for (int e = 0; e < 2; e++)
-      if (v.eyes & (1 << e))
-        leave = std::min(leave, std::max(free_[e], lane(e).earliest()));
+    for (int e : eyes(v.eyes))
+      leave = std::min(leave, std::max(free_[e], lane(e).earliest()));
     if (leave > until + ahead)
       break;
     next_++;
