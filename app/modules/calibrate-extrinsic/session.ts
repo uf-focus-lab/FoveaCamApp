@@ -17,7 +17,7 @@ import {
   tripleConfigPath,
 } from "@orchestrator/calibration";
 import { identityCalibration } from "@lib/motion-calibration";
-import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { modelledVolts, motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { followWithRefusals } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
@@ -58,7 +58,7 @@ import {
   type CalibrationRecord,
 } from "@lib/calibration-records";
 import { type Undistort } from "core/Vision";
-import type { EyePose, Pose } from "core/Motion";
+import type { Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
@@ -195,13 +195,9 @@ export default function calibrateExtrinsicSession(
       if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [target.l, target.r] });
     }
 
-    function mirrorVolts(eye: EyePose | null | undefined): Pos | null {
-      return eye?.mirror?.volts ?? eye?.volts ?? null;
-    }
-
     function mirrorPose(pose: Pose | null): { left: Pos; right: Pos } | null {
-      const left = mirrorVolts(pose?.left);
-      const right = mirrorVolts(pose?.right);
+      const left = modelledVolts(pose, "L");
+      const right = modelledVolts(pose, "R");
       return left && right ? { left, right } : null;
     }
 

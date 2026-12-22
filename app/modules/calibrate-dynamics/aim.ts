@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { setTimeout as sleep } from "node:timers/promises";
-import type { MotionLease } from "@orchestrator/motion-node";
+import { eyePose, modelledVolts, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import type { AimSearch, AimView, Pt } from "./procedure";
 import type { Rig } from "./rig";
@@ -32,15 +32,16 @@ export async function steer(lease: Pick<MotionLease, "follow" | "poseAt">, to: V
     const now = performance.now();
     const pose = lease.poseAt(hostNowNs());
     last = { left: null, right: null };
-    const at = (eye: "left" | "right") => {
-      const p = pose?.[eye];
-      if (!p) return false;
-      const mirror = p.mirror?.volts ?? p.volts;
-      last[eye] = { command: p.volts, mirror };
-      const near = (v: Pt) => Math.abs(v.x - to[eye].x) <= AT_POSE_V && Math.abs(v.y - to[eye].y) <= AT_POSE_V;
-      return near(p.volts) && near(mirror);
+    const at = (eye: LiveEye) => {
+      const command = eyePose(pose, eye)?.volts;
+      const mirror = modelledVolts(pose, eye);
+      if (!command || !mirror) return false;
+      const target = to[side[eye]];
+      last[side[eye]] = { command, mirror };
+      const near = (v: Pt) => Math.abs(v.x - target.x) <= AT_POSE_V && Math.abs(v.y - target.y) <= AT_POSE_V;
+      return near(command) && near(mirror);
     };
-    const arrived = [at("left"), at("right")];
+    const arrived = [at("L"), at("R")];
     if (arrived.every(Boolean)) {
       since ??= now;
       if (now - since >= SETTLE_MS) return;

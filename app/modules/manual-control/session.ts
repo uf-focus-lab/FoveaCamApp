@@ -14,7 +14,7 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { type MotionLease } from "@orchestrator/motion-node";
+import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded } from "@orchestrator/diagnostics";
 import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
@@ -75,7 +75,7 @@ import {
 } from "@lib/stereo";
 import { RECT } from "@lib/util/geometry";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import { EYES, type Pos } from "@lib/eyes";
 
 export default function manualControlSession(
   broker: PipeBroker,
@@ -124,8 +124,8 @@ export default function manualControlSession(
     function refreshVolts(): boolean {
       const pose = lease?.poseAt(hostNowNs());
       let moved = false;
-      for (const [eye, side] of [["L", pose?.left], ["R", pose?.right]] as const) {
-        const v = side?.mirror?.volts ?? side?.volts;
+      for (const eye of EYES) {
+        const v = modelledVolts(pose, eye);
         if (!v || (v.x === volts[eye].x && v.y === volts[eye].y)) continue;
         volts[eye] = { x: v.x, y: v.y };
         moved = true;

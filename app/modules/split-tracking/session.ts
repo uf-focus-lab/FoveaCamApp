@@ -24,7 +24,7 @@ import {
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
-import { type MotionLease } from "@orchestrator/motion-node";
+import { modelledAngles, modelledVolts, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded, report } from "@orchestrator/diagnostics";
 import {
@@ -207,9 +207,7 @@ export default function splitTrackingSession(
     /** Restarts the eye's angle from its modelled mirror pose, so a refused
      *  target does not wind the accumulator up. */
     function reseed(eye: Eye): void {
-      const pose = lease?.poseAt(hostNowNs());
-      const side = eye === "L" ? pose?.left : pose?.right;
-      const v = side?.mirror?.volts ?? side?.volts;
+      const v = modelledVolts(lease?.poseAt(hostNowNs()), eye);
       if (v && triple) angle[eye] = triple.conv.V2A[eye](v);
     }
 
@@ -217,20 +215,18 @@ export default function splitTrackingSession(
      *  angles (the space `follow` takes); null outside the pose history. */
     function angleAt(eye: Eye, hostNs: bigint): Pos | null {
       const pose = lease?.poseAt(hostNs);
-      const side = eye === "L" ? pose?.left : pose?.right;
-      if (!side) return null;
-      const angles = side.mirror?.angles ?? side.angles;
+      const angles = modelledAngles(pose, eye);
       if (angles) return { x: angles.x, y: angles.y };
-      const v = side.mirror?.volts ?? side.volts;
-      return triple ? triple.conv.V2A[eye](v) : null;
+      const v = modelledVolts(pose, eye);
+      return v && triple ? triple.conv.V2A[eye](v) : null;
     }
 
     const servoStats: Record<Eye, ServoTelemetry> = { L: emptyServoStats(), R: emptyServoStats() };
 
     function refreshVolts(): void {
       const pose = lease?.poseAt(hostNowNs());
-      for (const [eye, side] of [["L", pose?.left], ["R", pose?.right]] as const) {
-        const v = side?.mirror?.volts ?? side?.volts;
+      for (const eye of EYES) {
+        const v = modelledVolts(pose, eye);
         if (v) volt[eye] = { x: v.x, y: v.y };
       }
     }

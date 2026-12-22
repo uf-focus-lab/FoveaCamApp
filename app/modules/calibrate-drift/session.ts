@@ -22,7 +22,7 @@ import {
 } from "@lib/calibration-records";
 import { getCameraKey } from "@lib/camera-config";
 import { report } from "@orchestrator/diagnostics";
-import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { startServo, type MarkerTracker, type Servo, type ServoError } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
@@ -35,7 +35,6 @@ import {
   stopTriple,
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
-import type { EyePose } from "core/Motion";
 import type { Pos } from "@lib/eyes";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
@@ -127,9 +126,8 @@ export default function calibrateDriftSession(
     function mirrorPos(): { left: Pos; right: Pos } | null {
       if (!motion || !motionNode().connected || !session?.calibrated) return null;
       const pose = motion.poseAt(hostNowNs());
-      const angles = (eye: EyePose | null | undefined) => eye?.mirror?.angles ?? eye?.angles ?? null;
-      const left = angles(pose?.left);
-      const right = angles(pose?.right);
+      const left = modelledAngles(pose, "L");
+      const right = modelledAngles(pose, "R");
       return left && right ? { left, right } : null;
     }
 

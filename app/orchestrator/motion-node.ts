@@ -14,6 +14,7 @@ import type {
   Calibration,
   CameraName,
   Eye,
+  EyePose,
   ExposeRequest,
   ExposureRecord,
   Motion,
@@ -26,6 +27,7 @@ import type {
   Target,
   Track,
   TrackSource,
+  Vec2,
   Visit,
   VisitsOptions,
 } from "core/Motion";
@@ -160,6 +162,24 @@ export interface MotionLease {
   onFault(cb: (fault: LeaseFault) => void): () => void;
   /** Rests the eyes, drops the lease's tracks and ends its actuation lease. */
   release(): Promise<void>;
+}
+
+/** One eye's side of a pose. */
+export function eyePose(pose: Pose | null | undefined, eye: Lane): EyePose | null {
+  return (eye === "L" ? pose?.left : pose?.right) ?? null;
+}
+
+/** The eye's modelled mirror volts; the command's without a mirror model. */
+export function modelledVolts(pose: Pose | null | undefined, eye: Lane): Vec2 | null {
+  const side = eyePose(pose, eye);
+  return side ? side.mirror?.volts ?? side.volts : null;
+}
+
+/** The eye's modelled mirror angles; the command's without a mirror model,
+ *  null for an identity eye. */
+export function modelledAngles(pose: Pose | null | undefined, eye: Lane): Vec2 | null {
+  const side = eyePose(pose, eye);
+  return side?.mirror?.angles ?? side?.angles ?? null;
 }
 
 const PROBE_CACHE_MS = 200;

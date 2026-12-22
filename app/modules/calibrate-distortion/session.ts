@@ -14,11 +14,10 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { type MotionLease } from "@orchestrator/motion-node";
+import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded } from "@orchestrator/diagnostics";
 import { findHomography } from "core/Vision";
-import type { EyePose } from "core/Motion";
 import { area, type Point2d } from "core/Geometry";
 import { type MarkerTracker } from "@orchestrator/marker-tracker";
 import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
@@ -46,7 +45,7 @@ import {
   transformPoints,
 } from "@lib/marker";
 import { createTrackerTriple, stopTriple } from "@orchestrator/marker-calibration";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 import { calibrateDistortion, type ProjectionView } from "./contract";
 
 type Role = "L" | "C" | "R";
@@ -108,8 +107,8 @@ export default function calibrateDistortionSession(
       if (!lease || !motion?.aimable) return;
       motion.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
       const pose = lease.poseAt(hostNowNs());
-      const volts = (eye: EyePose | null) => eye?.mirror?.volts ?? eye?.volts ?? ORIGIN;
-      s.telemetry({ mirror: pose ? { left: volts(pose.left), right: volts(pose.right) } : null });
+      const volts = (eye: Eye) => modelledVolts(pose, eye) ?? ORIGIN;
+      s.telemetry({ mirror: pose ? { left: volts("L"), right: volts("R") } : null });
     }
 
     // Resource-scoped activation: cleanups drain LIFO on idle; leases release LAST.
