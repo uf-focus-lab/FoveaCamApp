@@ -381,12 +381,8 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
   c.brake.decel_d_per_us2 = double(L::ACCELERATION_D_PER_MS2) / 1e6;
   for (int k = 0; k < 2; k++) {
     const Mirror::Plant &a = calibration.plants[1][e][k];
-    const double zeta = 0.5 / a.q;
-    if (c.brake.shaped && a.resonance_hz > 0 && zeta < 1) {
-      const double damped = std::sqrt(1 - zeta * zeta);
-      const double K = std::exp(-zeta * M_PI / damped);
-      c.brake.run_us[k] = K / (1 + K) * 0.5 / (a.resonance_hz * 1e-6 * damped);
-    }
+    if (c.brake.shaped)
+      c.brake.run_us[k] = Mirror::shapedBrake(a.resonance_hz, a.q).run_us;
   }
   return c;
 }
@@ -1540,9 +1536,8 @@ struct Stream::Planner {
       double T = 0;
       if (lifted) {
         const Mirror::Plant &plant = calibration.plants[size_t(Profile::Lifted)][e][k];
-        const double zeta = 0.5 / plant.q;
-        if (vk[k] != 0 && plant.resonance_hz > 0 && zeta < 1)
-          T = 0.5 / (plant.resonance_hz * 1e-6 * std::sqrt(1 - zeta * zeta));
+        if (vk[k] != 0)
+          T = Mirror::shapedBrake(plant.resonance_hz, plant.q).half_us;
       } else if (vk[k] * (rk[k] - pk[k]) > 0) {
         T = 2 * (rk[k] - pk[k]) / vk[k];
       }

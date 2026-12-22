@@ -145,6 +145,21 @@ inline double settleUs(const Plant &p) {
   return p.rigid() ? 0 : 7 * 2.0 * p.q / (2 * PI * p.resonance_hz * 1e-6);
 }
 
+// The controller's shaped brake of an underdamped mode: a step after half
+// a damped period cancels the ringing a step at once leaves, the drive
+// running on for `run_us` of it first. Zero for a mode that does not ring.
+struct ShapedBrake {
+  double half_us = 0, run_us = 0;
+};
+inline ShapedBrake shapedBrake(double resonance_hz, double q) {
+  const double zeta = 0.5 / q;
+  if (!(resonance_hz > 0) || !(zeta < 1))
+    return {};
+  const double damped = std::sqrt(1 - zeta * zeta);
+  const double K = std::exp(-zeta * PI / damped);
+  return {0.5 / (resonance_hz * 1e-6 * damped), K / (1 + K) * 0.5 / (resonance_hz * 1e-6 * damped)};
+}
+
 inline Plant stepped(Plant p, float tick_us) {
   p.delay_us = p.delay_us > tick_us / 2 ? p.delay_us - tick_us / 2 : 0;
   return p;
