@@ -36,7 +36,6 @@ static Track track(Vec2 at, Vec2 velocity, uint64_t t_ref) {
 static void model() {
   const Track a = track({0.01, -0.02}, {0.2, 0.1}, T0);
   EXPECT(peak(a.at(double(T0 + 100'000)) - Vec2{0.03, -0.01}) < 1e-12);
-  EXPECT(!a.stale(double(T0 + 400'000)) && a.stale(double(T0 + 400'001)));
   const double edge = double(T0 + 400'000);
   const Vec2 before = a.at(edge - 1), after = a.at(edge + 1);
   EXPECT(peak((after - before) / 2.0 - a.velocity / 1e6) < 1e-11);

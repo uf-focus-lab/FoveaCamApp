@@ -7,18 +7,6 @@
 
 namespace Motion {
 
-int16_t rangeD(double bias_volts, double limit_volts) {
-  double rail = limit_volts / 2;
-  if (bias_volts < rail)
-    rail = bias_volts;
-  if (200 - bias_volts < rail)
-    rail = 200 - bias_volts;
-  if (!(rail > 0))
-    return 0;
-  const double d = std::floor(rail * 65535.0 / 200.0);
-  return d > 32767 ? 32767 : int16_t(d);
-}
-
 Vec2 Cubic2::operator()(Vec2 p) const { return {cubic(x, p), cubic(y, p)}; }
 
 Vec2 EyeModel::volts(Vec2 angle) const {

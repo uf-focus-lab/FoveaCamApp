@@ -6,21 +6,19 @@
 #pragma once
 
 #include "Types.h"
+#include <Protocol/Limits.h>
 #include <limits>
 
 namespace Motion {
 
 // d is half the differential DAC code: Vdiff * 65535 / 400.
-constexpr double D_PER_VOLT = 65535.0 / 400.0;
+constexpr double D_PER_VOLT =
+    Protocol::Limits::DAC_MAX / (2.0 * Protocol::Limits::DAC_FULL_SCALE_VOLTS);
 
 inline double voltsToD(double volts) { return volts * D_PER_VOLT; }
 inline double dToVolts(double d) { return d / D_PER_VOLT; }
 inline Vec2 voltsToD(Vec2 v) { return v * D_PER_VOLT; }
 inline Vec2 dToVolts(Vec2 d) { return d / D_PER_VOLT; }
-
-// Largest |d| that keeps both electrodes on the rails and the differential
-// drive within `limit_volts`.
-int16_t rangeD(double bias_volts, double limit_volts);
 
 // Full cubic in two variables, terms x³ x²y xy² y³ x² xy y² x y 1 (the
 // Regression expansion of ply [3, 2, 1, 0]).

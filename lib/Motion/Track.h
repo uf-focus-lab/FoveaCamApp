@@ -24,7 +24,6 @@ struct Track {
   uint32_t brake_us = 20'000;
 
   Vec2 at(double t_us) const;
-  bool stale(double t_us) const { return t_us - double(t_ref_us) > max_age_us; }
 };
 
 // A measurement arriving at `splice_us`. Outside an exposure it replaces the

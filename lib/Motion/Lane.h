@@ -259,9 +259,6 @@ public:
   Vec2 lag() const;
   // An ideal lane whose windows are judged by a nominal plant.
   bool judged() const { return !model_ && judged_; }
-  // Command time from which the command may leave a path whose mirror
-  // window closes at `close_us`.
-  uint64_t departure(uint64_t close_us) const { return close_us - lead_us_; }
   // Where the modelled mirror holds each row's line within the sweep
   // tolerance, in mirror time from the period start: on a modelled lane,
   // across the plant's spread; on a judged one, under the nominal plant,

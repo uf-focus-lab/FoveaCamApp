@@ -69,10 +69,6 @@ int main() {
   EXPECT(near(D_PER_VOLT, double(Protocol::Limits::D_PER_VOLT), 1e-4));
   EXPECT(near(voltsToD(170), Protocol::Limits::D_MAX, 1));
   EXPECT(near(dToVolts(voltsToD(-42.5)), -42.5, 1e-12));
-  EXPECT(rangeD(90, 170) == Protocol::Limits::D_MAX);
-  EXPECT(rangeD(30, 170) == int16_t(std::floor(30 * 65535.0 / 200)));
-  EXPECT(rangeD(190, 170) == int16_t(std::floor(10 * 65535.0 / 200)));
-  EXPECT(rangeD(90, 0) == 0);
 
   printf("motion-calibration: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
