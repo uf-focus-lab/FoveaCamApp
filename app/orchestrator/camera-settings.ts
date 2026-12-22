@@ -183,6 +183,8 @@ export interface TriggeredHold {
   /** Writes the held settings back, trigger off, and reads them back;
    *  returns what did not land. */
   restore(): Promise<string[]>;
+  /** `restore`, throwing "Cameras not restored" with what did not land. */
+  restoreOrThrow(): Promise<void>;
 }
 
 /** Holds the fovea cameras' settings as they are now; arms them for hardware
@@ -199,7 +201,7 @@ export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>):
     held[side] = readSettings(camera);
     recordCameraSettings(camera.serial, held[side]);
   }
-  return {
+  const hold: TriggeredHold = {
     async arm(side, pulseUs, opts = {}) {
       const lease = leases[side];
       if (!lease || !held[side]) throw new Error(`${side} camera not held`);
@@ -252,7 +254,12 @@ export function holdTriggeredCameras(leases: Partial<Record<Eye, CameraLease>>):
       }
       return failures;
     },
+    async restoreOrThrow() {
+      const failures = await hold.restore();
+      if (failures.length) throw new Error("Cameras not restored: " + failures.join(", "));
+    },
   };
+  return hold;
 }
 
 // --- variable-pulse visits ------------------------------------------------------
@@ -284,6 +291,18 @@ export async function primeVisitCameras(leases: Record<Eye, CameraLease>, signal
     });
   }
   await sleep(300, undefined, { signal });
+}
+
+/** Primes the held fovea cameras, then arms L and R for visits. */
+export async function armVisitCameras(hold: TriggeredHold, leases: Record<Eye, CameraLease>, signal: AbortSignal,
+                                      gainDb: Partial<Record<Eye, number>> = {}) {
+  await primeVisitCameras(leases, signal);
+  signal.throwIfAborted();
+  const L = await armVisitCamera(hold, leases.L, "L", gainDb.L);
+  signal.throwIfAborted();
+  const R = await armVisitCamera(hold, leases.R, "R", gainDb.R);
+  signal.throwIfAborted();
+  return { L, R };
 }
 
 /** Arms `side` for variable TriggerWidth pulses and names its pulse budget.

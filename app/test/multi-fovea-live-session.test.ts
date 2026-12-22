@@ -18,9 +18,11 @@ vi.mock("@orchestrator/diagnostics", () => ({
   guarded: (_scope: string, fn: () => void) => fn(),
 }));
 vi.mock("@orchestrator/camera-settings", () => ({
-  holdTriggeredCameras: () => ({ restore: async () => [] }),
-  primeVisitCameras: async () => {},
-  armVisitCamera: async () => ({ budget: { readoutUs: 900, guardUs: 100 } }),
+  holdTriggeredCameras: () => ({ restore: async () => [], restoreOrThrow: async () => {} }),
+  armVisitCameras: async () => {
+    const armed = { budget: { readoutUs: 900, guardUs: 100 } };
+    return { L: armed, R: armed };
+  },
 }));
 
 /** A motion lease that records what the session asks of the planner. */

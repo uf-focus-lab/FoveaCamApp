@@ -14,7 +14,7 @@ import { identityCalibration as rawVolts } from "@lib/motion-calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
-import { armVisitCamera, holdTriggeredCameras, primeVisitCameras } from "@orchestrator/camera-settings";
+import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { exposureMismatch } from "@lib/camera-timing";
 import { steer } from "./aim";
 import type { RigIdentity } from "./contract";
@@ -80,10 +80,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
 
     const readers = {} as Record<LiveEye, LiveCamera>;
     const hold = holdTriggeredCameras(leases);
-    cleanups.push(async () => {
-      const failures = await hold.restore();
-      if (failures.length) throw new Error("Cameras not restored: " + failures.join(", "));
-    });
+    cleanups.push(() => hold.restoreOrThrow());
     for (const eye of LIVE_EYES) {
       const lease = leases[eye];
       await configurePreview(eye, lease, settings);
@@ -196,10 +193,10 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       preview: eye => readers[eye].preview(),
       resetPreview() { for (const eye of LIVE_EYES) readers[eye].resetPreview(); },
       async arm(armSignal) {
-        await primeVisitCameras(leases, armSignal);
+        const armed = await armVisitCameras(hold, leases, armSignal, gainDb);
         const timing = {} as Record<LiveEye, EyeTiming>;
         for (const eye of LIVE_EYES) {
-          const { budget } = await armVisitCamera(hold, leases[eye], eye, gainDb[eye]);
+          const { budget } = armed[eye];
           timing[eye] = { readoutUs: budget.readoutUs + budget.guardUs, minPulseUs: budget.minPulseUs, maxPulseUs: budget.maxPulseUs };
         }
         await drainPreview(LIVE_EYES.map(eye => readers[eye]), armSignal);
