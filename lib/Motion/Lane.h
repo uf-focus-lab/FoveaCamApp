@@ -142,6 +142,29 @@ struct Replacement {
   std::vector<Segment> segments;
 };
 
+// A bounded cache: put() empties it before a new key once it holds more
+// than `cap` entries.
+template <class K, class V> class Memo {
+public:
+  const V *find(const K &k) const {
+    const auto it = map_.find(k);
+    return it == map_.end() ? nullptr : &it->second;
+  }
+  V &put(const K &k, size_t cap) {
+    if (map_.size() > cap && !map_.count(k))
+      map_.clear();
+    return map_[k];
+  }
+  void merge(const Memo &other) { map_.insert(other.map_.begin(), other.map_.end()); }
+  template <class F> void forEach(F &&f) {
+    for (auto &entry : map_)
+      f(entry.second);
+  }
+
+private:
+  std::map<K, V> map_;
+};
+
 // The continuous path of one eye. Time is passed in; nothing reads a clock.
 class Lane {
 public:
@@ -555,22 +578,22 @@ private:
   uint64_t refitUntil_ = 0;
   uint16_t refitMaxUs_ = 0;
   // Commanded turns by their lines, phases and shaper.
-  mutable std::map<std::vector<double>, std::shared_ptr<Swing>> swings_;
+  mutable Memo<std::vector<double>, std::shared_ptr<Swing>> swings_;
   // followedRunUp() by its rate and shortest length.
-  mutable std::map<std::array<double, 3>, double> runUps_;
+  mutable Memo<std::array<double, 3>, double> runUps_;
   // drawable() of references that do not move, by their target and shape;
   // shared like `transfers_`.
-  std::shared_ptr<std::map<std::vector<double>, Fault>> drawn_ =
-      std::make_shared<std::map<std::vector<double>, Fault>>();
+  using Drawn = Memo<std::vector<double>, Fault>;
+  std::shared_ptr<Drawn> drawn_ = std::make_shared<Drawn>();
   // A shape's own series where drawable() samples it, by the shape and its
   // anchor: each frame it is checked in shares them. Shared like `drawn_`.
   using ShapeSamples = std::map<double, Series2>;
-  std::shared_ptr<std::map<std::vector<double>, ShapeSamples>> shapeSamples_ =
-      std::make_shared<std::map<std::vector<double>, ShapeSamples>>();
+  using Samples = Memo<std::vector<double>, ShapeSamples>;
+  std::shared_ptr<Samples> shapeSamples_ = std::make_shared<Samples>();
   // Commanded transfers found, by their lines and length; shared with the
   // lane's copies, which plan on the same thread.
-  std::shared_ptr<std::map<std::vector<double>, std::shared_ptr<const Swung>>> transfers_ =
-      std::make_shared<std::map<std::vector<double>, std::shared_ptr<const Swung>>>();
+  using Transfers = Memo<std::vector<double>, std::shared_ptr<const Swung>>;
+  std::shared_ptr<Transfers> transfers_ = std::make_shared<Transfers>();
 };
 
 } // namespace Motion

@@ -228,8 +228,8 @@ double Lane::followedRunUp(Vec2 rate, double us) const {
   if (!model_)
     return us;
   const std::array<double, 3> key{rate.x, rate.y, us};
-  if (const auto it = runUps_.find(key); it != runUps_.end())
-    return it->second;
+  if (const double *found = runUps_.find(key))
+    return *found;
   const Limits &l = config_.limits;
   const auto followed = [&](double F) {
     constexpr int SAMPLES = 64;
@@ -248,9 +248,7 @@ double Lane::followedRunUp(Vec2 rate, double us) const {
   double F = us;
   for (int k = 0; k < 64 && !followed(F); k++)
     F *= GROWTH;
-  if (runUps_.size() > 256)
-    runUps_.clear();
-  return runUps_[key] = F;
+  return runUps_.put(key, 256) = F;
 }
 
 Vec2 Lane::approach(const Reference &r, double t, double land) const {
@@ -1050,8 +1048,8 @@ Fault Lane::drawable(const Reference &moving) const {
   ref.target = moving.target.framed();
   const std::optional<std::vector<double>> key = drawnKey(ref);
   if (key)
-    if (const auto it = drawn_->find(*key); it != drawn_->end())
-      return it->second;
+    if (const Fault *found = drawn_->find(*key))
+      return *found;
   // A brake from the moving frame carries the track's own rate too.
   Vec2 drift;
   if (moving.target.kind == Target::Kind::Track) {
@@ -1059,11 +1057,8 @@ Fault Lane::drawable(const Reference &moving) const {
     drift = point(moving.target, {}, t + 1) - point(moving.target, {}, t);
   }
   const Fault f = drawableNow(ref, drift);
-  if (key) {
-    if (drawn_->size() > 512)
-      drawn_->clear();
-    (*drawn_)[*key] = f;
-  }
+  if (key)
+    drawn_->put(*key, 512) = f;
   return f;
 }
 
@@ -1115,9 +1110,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   }
   std::vector<double> key{double(ref.phase_anchor_us)};
   appendShapeKey(ref.shape, key);
-  if (shapeSamples_->size() >= 16 && !shapeSamples_->count(key))
-    shapeSamples_->clear();
-  ShapeSamples &samples = (*shapeSamples_)[key];
+  ShapeSamples &samples = shapeSamples_->put(key, 15);
   // referenceSeries() at k into the period, the shape's own series kept.
   const auto series = [&](double k) {
     const double t = double(ref.phase_anchor_us) + k;
@@ -1405,18 +1398,16 @@ bool Lane::brakesWithin(Point16 p0, const std::vector<Segment> &segments) const 
 }
 
 void Lane::isolate() {
-  drawn_ = std::make_shared<std::map<std::vector<double>, Fault>>(*drawn_);
-  shapeSamples_ = std::make_shared<std::map<std::vector<double>, ShapeSamples>>(*shapeSamples_);
-  transfers_ =
-      std::make_shared<std::map<std::vector<double>, std::shared_ptr<const Swung>>>(*transfers_);
-  for (auto &entry : swings_)
-    entry.second = std::make_shared<Swing>(*entry.second);
+  drawn_ = std::make_shared<Drawn>(*drawn_);
+  shapeSamples_ = std::make_shared<Samples>(*shapeSamples_);
+  transfers_ = std::make_shared<Transfers>(*transfers_);
+  swings_.forEach([](std::shared_ptr<Swing> &swing) { swing = std::make_shared<Swing>(*swing); });
 }
 
 void Lane::adopt(const Lane &copy) {
-  drawn_->insert(copy.drawn_->begin(), copy.drawn_->end());
-  transfers_->insert(copy.transfers_->begin(), copy.transfers_->end());
-  swings_.insert(copy.swings_.begin(), copy.swings_.end());
+  drawn_->merge(*copy.drawn_);
+  transfers_->merge(*copy.transfers_);
+  swings_.merge(copy.swings_);
 }
 
 uint64_t Lane::primedFrom(uint64_t at) {
@@ -2115,9 +2106,7 @@ Swing &Lane::gapSwing(const Reference &ref, unsigned row, double start, Swing::L
   for (const Swing::Ends &e : ends)
     for (double v : {e.from.value, e.from.rate, e.to.value, e.to.rate})
       key.push_back(std::round(v * 1e6) / 1e6);
-  if (swings_.size() > 512 && !swings_.count(key))
-    swings_.clear();
-  std::shared_ptr<Swing> &swing = swings_[key];
+  std::shared_ptr<Swing> &swing = swings_.put(key, 512);
   if (!swing)
     swing = std::make_shared<Swing>(swingAlong(ends, turn, gap, gap + 1));
   return *swing;
@@ -2400,8 +2389,8 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
     const Swing::Ends &e = pair[size_t(axis)];
     key.insert(key.end(), {e.from.value, e.from.rate, e.to.value, e.to.rate});
   }
-  if (const auto it = transfers_->find(key); it != transfers_->end())
-    return it->second;
+  if (const auto *cached = transfers_->find(key))
+    return *cached;
   // The shortest transfer, then, for one landing on the row's line, one
   // coasting on that line before landing when a longer one is asked for.
   std::shared_ptr<const Swung> shortest = gap ? swungOnto(ref, begin, 0) : nullptr;
@@ -2409,9 +2398,7 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
     return shortest->duration_us <= gap ? shortest : nullptr;
   if (gap && (!shortest || shortest->turn.duration() >= gap))
     return shortest && shortest->turn.duration() == gap ? shortest : nullptr;
-  if (transfers_->size() > 512)
-    transfers_->clear();
-  std::shared_ptr<const Swung> &found = (*transfers_)[key];
+  std::shared_ptr<const Swung> &found = transfers_->put(key, 512);
   Turn turn;
   if (!swingOf({pair[0], pair[1]}, gap, nullptr, turn) || (gap && turn.duration() != gap))
     return nullptr;
