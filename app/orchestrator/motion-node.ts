@@ -31,7 +31,7 @@ import type {
   Visit,
   VisitsOptions,
 } from "core/Motion";
-import type { Controller } from "./controller.js";
+import type { Controller, ProfileGrant } from "./controller.js";
 import { ActuationArbiter, type ActuationLease } from "./actuation.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { StreamType } from "@lib/orchestrator/graph-contract.js";
@@ -185,6 +185,10 @@ export function modelledAngles(pose: Pose | null | undefined, eye: Lane): Vec2 |
 const PROBE_CACHE_MS = 200;
 const CAMERA_EYE: Record<string, Lane | undefined> = { L: "L", R: "R" };
 
+function profileOf(grant: ProfileGrant): "lifted" | "baseline" {
+  return grant.profile === "lifted" ? "lifted" : "baseline";
+}
+
 function eyesOf(eye: Eye): Lane[] {
   return eye === "both" ? [...LANES] : [eye];
 }
@@ -252,11 +256,10 @@ export class MotionNode {
       if (fault.source === "planner") this.lastPlannerFault = fault.detail || fault.kind;
       this.faultListeners.forEach(cb => cb(fault));
     });
-    motion.setProfile(c.grant.profile === "lifted" ? "lifted" : "baseline");
+    motion.setProfile(profileOf(c.grant));
     motion.setCalibration(this.calibration);
     motion.setReadout(this.readout);
-    this.unsubscribeGrant = c.onGrant(grant =>
-      this.motion?.setProfile(grant.profile === "lifted" ? "lifted" : "baseline"));
+    this.unsubscribeGrant = c.onGrant(grant => this.motion?.setProfile(profileOf(grant)));
     this.wiringNode.statsKey = "motion";
     for (const lease of this.leases) lease.linkSources(motion);
   }
@@ -431,12 +434,12 @@ export class MotionNode {
   }
 
   /** @internal */
-  /** @internal */
   applyReadout(readoutUs: Partial<Record<CameraName, number>>): void {
     this.readout = { ...this.readout, ...readoutUs };
     this.motion?.setReadout(this.readout);
   }
 
+  /** @internal */
   applyCalibration(lease: MotionLeaseImpl, calibration: Calibration): void {
     if (this.eyeOwner.L !== lease || this.eyeOwner.R !== lease)
       throw new Error("Calibration needs both eyes");
@@ -551,8 +554,12 @@ class MotionLeaseImpl implements MotionLease {
     });
   }
 
-  private live(): Motion {
+  private alive(): void {
     if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+  }
+
+  private live(): Motion {
+    this.alive();
     return this.node.requireMotion();
   }
 
@@ -578,18 +585,18 @@ class MotionLeaseImpl implements MotionLease {
     });
   }
 
-  energize(): Promise<void> {
-    if (this.released) return Promise.reject(new Error(`The ${this.owner} motion lease was released`));
+  async energize(): Promise<void> {
+    this.alive();
     return this.actuation.energize();
   }
 
   setCalibration(calibration: Calibration): void {
-    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.alive();
     this.node.applyCalibration(this, calibration);
   }
 
   setReadout(readoutUs: Partial<Record<CameraName, number>>): void {
-    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.alive();
     this.node.applyReadout(readoutUs);
   }
 
@@ -658,7 +665,7 @@ class MotionLeaseImpl implements MotionLease {
   }
 
   attachTrackSource(id: number, source: NativeTrackSource): () => void {
-    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.alive();
     this.node.claimTrack(this, id);
     this.tracks.add(id);
     this.unlinkSource(id);
@@ -692,7 +699,7 @@ class MotionLeaseImpl implements MotionLease {
   }
 
   private linkSink(link: SinkLink): () => void {
-    if (this.released) throw new Error(`The ${this.owner} motion lease was released`);
+    this.alive();
     const motion = this.node.liveMotion;
     if (motion) link.unlink = connectSink(motion, link);
     this.sinkLinks.add(link);
