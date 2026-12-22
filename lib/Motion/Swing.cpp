@@ -5,7 +5,6 @@
 // -------------------------------------------------------
 #include "Swing.h"
 #include <algorithm>
-#include <complex>
 
 namespace Motion {
 
@@ -159,30 +158,33 @@ namespace {
 template <class After>
 bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
               const Swing::Limits &l, After after, uint32_t least, uint32_t longest,
-              uint32_t &length, uint32_t &ramp);
+              uint32_t &length, uint32_t &ramp, const Swing::Ringing &ringing);
 } // namespace
 
 bool Swing::fastest(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
-                    double after, uint32_t &length, uint32_t &ramp, uint32_t least_us) {
+                    double after, uint32_t &length, uint32_t &ramp, uint32_t least_us,
+                    const Ringing &ringing) {
   return shortest(
-      ends, shaper, l, [after](uint32_t) { return after; }, least_us, 1u << 21, length, ramp);
+      ends, shaper, l, [after](uint32_t) { return after; }, least_us, 1u << 21, length, ramp,
+      ringing);
 }
 
 bool Swing::within(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
-                   double gap, uint32_t least, uint32_t &length, uint32_t &ramp) {
+                   double gap, uint32_t least, uint32_t &length, uint32_t &ramp,
+                   const Ringing &ringing) {
   const double room = gap - shaper.length();
   if (room < 2)
     return false;
   return shortest(
       ends, shaper, l, [room](uint32_t T) { return room - T; }, least, uint32_t(room), length,
-      ramp);
+      ramp, ringing);
 }
 
 namespace {
 template <class After>
 bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
               const Swing::Limits &l, After after, uint32_t least, uint32_t longest,
-              uint32_t &length, uint32_t &ramp) {
+              uint32_t &length, uint32_t &ramp, const Swing::Ringing &ringing) {
   using Limits = Swing::Limits;
   const auto fits = [&](const Limits &lim, uint32_t T, uint32_t r) {
     return Swing::fits(ends, shaper, lim, T, r, after(T));
@@ -192,7 +194,8 @@ bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
   const double H = shaper.taps > 1 ? shaper.at_us[1] : 0, gap = l.min_phase_us + 1;
   const auto ramped = [&](uint32_t T, uint32_t &best) {
     std::vector<double> tries;
-    for (uint32_t t = T / 2; t >= 1; t = t > T / 128 + 1 ? t - (T / 128 + 1) : 0)
+    const uint32_t step = T / (ringing ? 64 : 128) + 1;
+    for (uint32_t t = T / 2; t >= 1; t = t > step ? t - step : 0)
       tries.push_back(t);
     for (int m = 1; m < shaper.taps; m++)
       for (double edge : {-gap, 0.0, gap}) {
@@ -200,14 +203,20 @@ bool shortest(const std::vector<Swing::Ends> &ends, const Shaper &shaper,
         tries.insert(tries.end(), {d, T - d, (T - d) / 2});
       }
     std::sort(tries.begin(), tries.end(), std::greater<>());
+    double quietest = -1;
     for (double t : tries) {
       const long r = std::lround(t);
-      if (r >= 1 && 2 * r <= long(T) && fits(l, T, uint32_t(r))) {
+      if (r < 1 || 2 * r > long(T) || !fits(l, T, uint32_t(r)))
+        continue;
+      const double left = ringing ? ringing(T, uint32_t(r)) : 0;
+      if (quietest < 0 || left < quietest) {
+        quietest = left;
         best = uint32_t(r);
-        return true;
       }
+      if (!ringing)
+        break;
     }
-    return false;
+    return quietest >= 0;
   };
   // The caps alone grow monotonically easier with the length; the knots'
   // spacing does not, so it is searched upward from there.
@@ -258,6 +267,10 @@ double Swing::ringing(const Arc &a, const Mirror::Plant &plant) {
   double re, im;
   Mirror::response(filter, plant.resonance_hz, re, im);
   return std::hypot(re, im) * std::abs(b) / p.imag();
+}
+
+std::complex<double> Swing::decay(const Mirror::Plant &plant, double t_us) {
+  return std::exp(pole(plant.resonance_hz, plant.q) * t_us);
 }
 
 void Swing::input(const Axis &a, double s, double (&e)[3]) const {

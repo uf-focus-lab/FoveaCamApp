@@ -14,7 +14,9 @@
 //
 // A sawtooth is one row with the planner's minimum-time flyback inside the
 // period, which it keeps exactly or is refused naming the period its turns
-// take: a code read along the sweep scrolls at any other period. A snake asks to keep its authored period; where its turns cannot,
+// take: a code read along the sweep scrolls at any other period. At 50 Hz one of
+// up to 1° sweeps at least half its period.
+// A snake asks to keep its authored period; where its turns cannot,
 // the planner flies it at the shortest period they can and the test reports
 // the period and valid share it reached. Snake batches that open within the
 // cameras' readout of the previous close alternate frames.
@@ -197,6 +199,7 @@ try {
       const callMs = c.mode === "zigzag" && c.amp > OWNER.zigzag_amp_x ? WIDE_SNAKE_CALL_MS : SCAN_CALL_MS;
       if (drawn[eye].ms > callMs) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
       if (c.mode === "sawtooth" && drawn[eye].timing.periodUs !== Math.round(1e6 / c.hz!)) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
+      if (c.mode === "sawtooth" && c.hz === 50 && c.amp <= 1 && drawn[eye].timing.validFraction < 0.5) failures.push(`${name} ${eye}: sweeps ${(drawn[eye].timing.validFraction * 100).toFixed(1)} % of its period`);
       if (c.mode === "zigzag" && c.amp === OWNER.zigzag_amp_x && drawn[eye].timing.periodUs > SNAKE_PERIOD_US) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
     }
     if (underruns || restarts) failures.push(`${name}: ${underruns} underruns, ${restarts} restarts`);

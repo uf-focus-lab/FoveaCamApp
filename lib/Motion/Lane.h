@@ -64,6 +64,9 @@ struct Tolerance {
   // The mirror within this of a row's line: the row's sweep. The modelled
   // mirror keeps the exposed tolerance clear for the fitted command.
   double sweep_d = 2.0;
+  // The same for a repeating scan, whose turns may leave as much ringing:
+  // half a fovea pixel, below the mirror's jitter at rest.
+  double scan_d = 3.0;
 };
 
 struct LaneConfig {
@@ -90,7 +93,8 @@ struct LaneConfig {
   // turn sooner.
   double quality = 1;
   // A repeating scan searches its turns finer (a second-order shaper tuned
-  // across the record's spread, quieter longer arcs, the shortest settling)
+  // across the record's spread, the ramps that ring least, quieter longer
+  // arcs, the shortest settling), lets them ring to `tolerance.scan_d`
   // and judges its sweeps against the modelled mirror; a tour's lanes keep
   // the coarser search their replans afford.
   bool scan_turns = true;
@@ -485,10 +489,13 @@ private:
   // The commanded turn between every pair of `ends` with the fewest
   // microseconds, at least `floor_us`; false when none fits. A `transfer`
   // keeps to the transfer margins rather than the turn margin; with
-  // `shapedAccel` the acceleration cap holds for the shaped command.
+  // `shapedAccel` the acceleration cap holds for the shaped command. A
+  // nonzero `row_us` repeats the turn after every such row.
+  // On entry a commanded `turn` is a turn found for a shorter gap: a scan
+  // keeps it, coasting longer, where it still fits.
   bool swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor_us,
                std::map<int, uint32_t> *settled, Turn &turn, bool transfer = false,
-               bool shapedAccel = false) const;
+               bool shapedAccel = false, double row_us = 0) const;
   // The commanded transfer from the line the lane is on at `begin_us` onto
   // the first row of raster `ref`, `gap_us` long (0: the shortest); null
   // when the lane is on no line there or no turn fits.

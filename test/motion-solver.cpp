@@ -46,6 +46,8 @@ constexpr double HOLD_US = TICK_US / 2;
 // Mirror error inside a window against the nominal plant: the exposed
 // fitting tolerance plus quantisation.
 constexpr double WINDOW_ERROR_D = 2.0;
+// What a repeating scan's sweep is held to, d.
+const double SCAN_D = Tolerance{}.scan_d;
 // Residual ringing amplitude at window open against the nominal plant.
 constexpr double RESIDUAL_D = 1.0;
 
@@ -704,7 +706,7 @@ struct SawRun {
 static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const Physical &plant,
                   double tolerance_d, double hold_d = 0) {
   hold_d = hold_d > 0 ? hold_d : tolerance_d;
-  c.tolerance.sweep_d = tolerance_d;
+  c.tolerance.scan_d = tolerance_d;
   Lane lane(c);
   const uint32_t P = uint32_t(std::lround(1e6 / hz));
   const uint64_t anchor = T0 + 400'000;
@@ -798,7 +800,7 @@ static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const P
 }
 
 static void sawWindows() {
-  printf("  sawtooth along x, 70 %% sweep, the rig's L x record (tolerance 2 d): declared\n"
+  printf("  sawtooth along x, 70 %% sweep, the rig's L x record, at a scan's tolerance: declared\n"
          "  sweep against where the plant holds the line\n");
   printf("    plant                  V    Hz |  declared start/len   true start/len   "
          "declared/true  across spread  reported vs RK4 d\n");
@@ -811,7 +813,7 @@ static void sawWindows() {
           if (std::string(key).rfind(only, 0) != 0)
             continue;
         }
-        const SawRun s = saw(rig, rigConfig(rig), amp, hz, rigPlant(rig), 2.0);
+        const SawRun s = saw(rig, rigConfig(rig), amp, hz, rigPlant(rig), SCAN_D);
         if (s.fault != Fault::None) {
           printf("    %-20s %4.0f  %4.0f | refused (fault %d)\n", rig.name, amp, hz, int(s.fault));
           continue;
@@ -830,7 +832,7 @@ static void sawWindows() {
         EXPECT(s.declared.length == 0 ||
                (ds >= s.truth.start - 60 &&
                 ds + s.declared.length <= s.truth.start + s.truth.length + 60));
-        EXPECT(s.worst <= 2.0 || s.declared.length == 0);
+        EXPECT(s.worst <= SCAN_D || s.declared.length == 0);
         EXPECT(s.declared.length >= s.truth.length - 0.05 * P);
         EXPECT(s.reported <= 0.2);
       }
@@ -896,7 +898,7 @@ static void robustFlybacks() {
   for (const Case &k : cases) {
     printf("    %g  %3g |", k.amp, k.hz);
     for (const Corner &corner : corners) {
-      const SawRun s = saw(rig, rigConfig(rig), k.amp, k.hz, varied(rig, corner.hz, corner.q, corner.delay), 2.0);
+      const SawRun s = saw(rig, rigConfig(rig), k.amp, k.hz, varied(rig, corner.hz, corner.q, corner.delay), SCAN_D);
       const double P = 1e6 / k.hz;
       if (s.fault != Fault::None) {
         printf("      refused");
@@ -907,7 +909,7 @@ static void robustFlybacks() {
       EXPECT(s.spread.length >= k.least * P);
       // A delay off the record's moves the mirror along the row by its
       // speed times the difference, outside what the record declares.
-      EXPECT(s.worstSpread <= 2.0 + s.rate * std::fabs(corner.delay));
+      EXPECT(s.worstSpread <= SCAN_D + s.rate * std::fabs(corner.delay));
     }
     printf("\n");
   }
@@ -998,7 +1000,7 @@ static void eyeRecords() {
           }
         printf("   %5.3f   %5.2f\n", sweep.length_us / double(P), worst);
         EXPECT(sweep.length_us >= k.least * P);
-        EXPECT(worst <= 2.0);
+        EXPECT(worst <= SCAN_D);
       }
 }
 
@@ -1035,7 +1037,7 @@ static void sensitivity() {
         plant.q *= ch.q;
         plant.delay_us += ch.delay;
         const double hold = 0.5 / PX_PER_V * D_PER_VOLT;
-        const SawRun s = saw(rig, c, rig.corner_hz < 100 ? 1 : 3, hz, plant, 2.0, hold);
+        const SawRun s = saw(rig, c, rig.corner_hz < 100 ? 1 : 3, hz, plant, SCAN_D, hold);
         if (s.fault != Fault::None)
           printf("   refused     ");
         else
@@ -1121,7 +1123,7 @@ static FigureRun figure(const Rig &rig, double amp_v, double hz) {
   for (double phi = 0; phi < P; phi += 1, n++) {
     const double d = peak(r(base + phi) - lane.reference(ref, base + phi));
     out.worst = std::max(out.worst, d);
-    held += d <= 2.0;
+    held += d <= SCAN_D;
   }
   out.held = double(held) / n;
   return out;
@@ -1143,7 +1145,7 @@ static void figures() {
                hz, fraction, f.held, f.worst);
         // Declared whole: the plant holds the whole figure.
         if (fraction >= 1)
-          EXPECT(f.worst <= 2.0);
+          EXPECT(f.worst <= SCAN_D);
         // On a record, the fit's ripple, which moves with the segments'
         // alignment, is all that keeps the declaration short of the plant.
         if (rig.record && f.held >= 1)
@@ -1545,9 +1547,11 @@ static void turnCost() {
              arc, T, arc / T, t.commanded ? t.shaper.length() : 0.0,
              t.commanded ? t.settle_us - t.shaper.length() : 0.0);
       EXPECT(t.commanded);
-      // At 80 Hz the fitted cubics' shortest span keeps the kinks of the
-      // shaper's copies of the arc apart, not the caps.
-      EXPECT(arc <= (hz < 60 ? 1.3 : 1.6) * T);
+      // A quieter, longer arc is worth the shorter shaper it needs: together
+      // they take no longer than a brisk arc under a second-order shaper, one
+      // resonance period long. At 80 Hz the fitted cubics' shortest span keeps
+      // the kinks of the shaper's copies of the arc apart, not the caps.
+      EXPECT(arc + t.shaper.length() <= (hz < 60 ? 1.3 : 1.6) * T + 1.01e6 / 319.64);
     }
 }
 

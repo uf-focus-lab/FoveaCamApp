@@ -208,9 +208,10 @@ static void profiles() {
       EXPECT(f == Fault::None || f == Fault::Accel || f == Fault::Slew);
     }
     printf("\n");
-    // Filter-free is never worse than lifted, lifted never worse than baseline.
+    // Filter-free is never worse than lifted, lifted never worse than baseline,
+    // but for the steps the turns are searched in.
     EXPECT(valid[0] > 0);
-    EXPECT(valid[3] >= 0.97 * valid[2] && valid[2] >= 0.97 * valid[1]);
+    EXPECT(valid[3] >= 0.93 * valid[2] && valid[2] >= 0.97 * valid[1]);
   }
 }
 

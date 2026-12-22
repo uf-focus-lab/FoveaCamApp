@@ -176,7 +176,10 @@ The sawtooth's row is sent with a placeholder flyback (`SAW_FLYBACK_US`, at most
 the period) that the minimum-time return replaces. The sawtooth keeps its period exactly
 (`fastest: {periodUs, exact: true}`): a code read along the sweep holds still only at the
 emitter's period, so a sawtooth whose return cannot fit is refused, naming the period its
-turns take. A snake whose turns cannot keep its
+turns take. Together a scan's repeated turns may leave no more ringing than half a
+fovea pixel (`Tolerance::scan_d`, 3 d), below the mirror's jitter at rest, at every
+resonance its record allows; each sweep is exposed where the mirror is within that of its
+line. A snake whose turns cannot keep its
 period flies at the closest one the planner accepts, its quickest; the shape is
 unchanged and the readout shows the flown period and valid window. `scan()` is one call
 per eye: the planner finds the quickest period once per shape, calibration and profile.

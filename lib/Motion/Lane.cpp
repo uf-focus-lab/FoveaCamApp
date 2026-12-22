@@ -92,8 +92,13 @@ Series2 trackSeries(const Track &track, double t) {
           moved * (track.velocity.y / 1e6) + track.direction.y};
 }
 
-// Ringing a turn may leave at any plant the record allows, and how close
-// the nominal mirror is to the next row where a commanded turn ends, d.
+// What another alignment of the fitted segments may add at the mirror: an
+// inverted plant passes the fit's ripple, a filtered one smooths it away.
+constexpr double FIT_RIPPLE_D = 0.25, FILTERED_RIPPLE_D = 0.02;
+
+// Ringing a tour's turn may leave at any plant the record allows, and how
+// close the nominal mirror is to the next row where the turn ends, d. A
+// scan's turns take what its sweeps are held to for both.
 constexpr double SWING_RINGING_D = 0.5, SWING_SETTLED_D = 1.0;
 // Halves the span between a value that fits and one that does not, either
 // the larger, until it is no wider than `resolution(lower, upper)`.
@@ -111,6 +116,12 @@ void bisect(uint32_t &fits, uint32_t &fails, const Fits &fit, const Resolution &
 // A turn's quality: the lane's, no lower than 0.1, so a turn's ringing stays
 // bounded where a tour's gap closes to nothing.
 double turnQuality(const LaneConfig &c) { return std::max(c.quality, 0.1); }
+double turnRinging(const LaneConfig &c) {
+  return (c.scan_turns ? c.tolerance.scan_d - FIT_RIPPLE_D : SWING_RINGING_D) / turnQuality(c);
+}
+double turnSettled(const LaneConfig &c) {
+  return (c.scan_turns ? c.tolerance.scan_d - FIT_RIPPLE_D : SWING_SETTLED_D) / turnQuality(c);
+}
 
 } // namespace
 
@@ -1132,10 +1143,6 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   return Fault::None;
 }
 
-// What another alignment of the fitted segments may add at the mirror: an
-// inverted plant passes the fit's ripple, a filtered one smooths it away.
-constexpr double FIT_RIPPLE_D = 0.25, FILTERED_RIPPLE_D = 0.02;
-
 Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us,
                    double tolerance_d) const {
   out.clear();
@@ -1285,7 +1292,9 @@ Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_
   }
   std::rotate(worst.begin(), std::min_element(worst.begin(), worst.end()), worst.end());
   // The longest run within tolerance about each row's constant-speed part.
-  const double tol = (tolerance_d > 0 ? tolerance_d : config_.tolerance.sweep_d) -
+  const double tol = (tolerance_d > 0        ? tolerance_d
+                      : config_.scan_turns ? config_.tolerance.scan_d
+                                           : config_.tolerance.sweep_d) -
                      (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
   std::vector<std::pair<double, double>> best(rows.size());
   for (unsigned row = 0; row < rows.size(); row++) {
@@ -1964,12 +1973,19 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       return turns(row, 0, probe) && length(probe) <= period_us;
     };
     if (!fits(row_us)) {
-      // Between the rows of the shortest period and `row_us` the period
-      // grows with the rows.
-      Raster held;
-      uint32_t lo = quickest(held) ? held.row_us : 0, hi = row_us;
-      if (!lo || lo >= hi || !fits(lo))
-        return Fault::Accel;
+      // Down from `row_us` to the first rows whose turns leave them the
+      // period.
+      uint32_t lo = row_us, hi = row_us;
+      while (lo > 1 && !fits(lo)) {
+        hi = lo;
+        lo -= std::max<uint32_t>(1, lo / 16);
+      }
+      if (Raster held; lo <= 1) {
+        if (!quickest(held) || held.row_us >= row_us || !fits(held.row_us))
+          return Fault::Accel;
+        lo = held.row_us;
+        hi = row_us;
+      }
       bisect(lo, hi, fits, [](uint32_t lo, uint32_t) { return std::max<uint32_t>(1, lo / 2000); });
       row_us = lo;
     }
@@ -2178,8 +2194,9 @@ bool Lane::swingFor(const Reference &ref, Raster &r, bool back, uint32_t floor,
     ends.push_back(e[1]);
   }
   // Between a snake's rows the acceleration cap holds for the shaped command.
-  Turn best;
-  if (!swingOf(ends, floor, settled, best, false, !back && rows > 2))
+  Turn best = back ? r.back : r.turn;
+  if (!swingOf(ends, floor, settled, best, false, !back && rows > 2,
+               back && rows > 1 ? 0 : double(r.row_us)))
     return false;
   if (back) {
     r.back = best;
@@ -2209,7 +2226,7 @@ Swing Lane::swingAlong(const Swing::Ends (&ends)[2], const Turn &turn, double ga
 
 bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
                    std::map<int, uint32_t> *settled, Turn &best, bool transfer,
-                   bool shapedAccel) const {
+                   bool shapedAccel, double row_us) const {
   const Limits &caps = config_.limits;
   const double T = config_.fit.min_us;
   const Swing::Limits l{(transfer ? config_.slew_margin : config_.turn_margin) * caps.slew() - 3 / T,
@@ -2217,7 +2234,10 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
                             9 / (T * T),
                         caps.range_d - (config_.tolerance.exposed_d + 2), T, shapedAccel,
                         double(caps.headroom_d)};
-  const std::vector<std::array<Mirror::Plant, 2>> plants = corners();
+  std::vector<std::array<Mirror::Plant, 2>> plants = corners();
+  // Its turns adding up, the record's own resonance may ring the most.
+  if (config_.scan_turns)
+    plants.push_back({Mirror::inDrive(config_.plant[0]), Mirror::inDrive(config_.plant[1])});
   // The shaper is tuned to the middle of the resonances the turning axes
   // may have, so its worst corner is the least detuned.
   bool turning[2] = {};
@@ -2241,6 +2261,14 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     q += config_.plant[a].q * double(plants.size());
   }
   const double hz = (lo + hi) / 2 * tuned;
+  // What a scan's repeated turn adds up to in the mode of `p`: each rings on
+  // into the next, which is the opposite one where the rate reverses.
+  const auto buildUp = [&](const Swing::Ends &e, const Mirror::Plant &p, double gap) {
+    if (!config_.scan_turns || row_us <= 0)
+      return 1.0;
+    const double next = e.from.rate * e.to.rate < 0 ? -1 : 1;
+    return 1 / std::abs(1.0 - next * Swing::decay(p, row_us + gap));
+  };
   const auto ringing = [&](const Shaper &shaper, uint32_t length, uint32_t ramp, double gap) {
     double worst = 0;
     for (size_t i = 0; i < ends.size(); i++) {
@@ -2248,7 +2276,8 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
       const Swing::Arc arc = Swing::arc(ends[i].from, to, ramp, length - 2 * ramp, shaper);
       for (const auto &corner : plants)
         if (const Mirror::Plant &p = corner[i % 2]; !p.rigid())
-          worst = std::max(worst, Swing::ringing(arc, p) * shaper.residual(p.resonance_hz, p.q));
+          worst = std::max(worst, Swing::ringing(arc, p) * shaper.residual(p.resonance_hz, p.q) *
+                                      buildUp(ends[i], p, gap));
     }
     return worst;
   };
@@ -2258,7 +2287,7 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     const Swing::Ends pair[2] = {ends[0], ends[1]};
     Swing swing = swingAlong(pair, Turn::swung(ramp, length - 2 * ramp, shaper, 0), gap,
                              length + shaper.length());
-    return uint32_t(std::ceil(swing.settled(SWING_SETTLED_D / turnQuality(config_)))) - length;
+    return uint32_t(std::ceil(swing.settled(turnSettled(config_)))) - length;
   };
   // The second-order shaper's insensitivity that leaves the least ringing
   // across the turning axes' corners.
@@ -2275,6 +2304,15 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     for (double v = 1e-4, least = worst(Shaper::of(2, hz / tuned, q / tuned)); v < 0.05; v += 1e-4)
       if (const double r = worst(Shaper::of(2, hz / tuned, q / tuned, v)); r < least)
         least = r, insensitivity = v;
+  if (config_.scan_turns && best.commanded && floor >= best.duration()) {
+    const uint32_t length = 2 * best.ramp_us + best.coast_us, settle = floor - length;
+    if (Swing::fits(ends, best.shaper, l, length, best.ramp_us, settle - best.shaper.length()) &&
+        ringing(best.shaper, length, best.ramp_us, floor) <= turnRinging(config_) &&
+        settling(best.shaper, length, best.ramp_us, floor) <= settle) {
+      best.settle_us = settle;
+      return true;
+    }
+  }
   bool found = false;
   for (int order = 0; order < (tuned ? Shaper::MOST : 1); order++) {
     const Shaper shaper = tuned ? Shaper::of(order, hz / tuned, q / tuned, insensitivity) : Shaper{};
@@ -2288,19 +2326,25 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     uint32_t length = 0, ramp = 0, own = 0;
     bool fits = false;
     Turn turn;
+    Swing::Ringing quietly;
+    if (config_.scan_turns)
+      quietly = [&](uint32_t length, uint32_t ramp) {
+        return ringing(shaper, length, ramp, std::max(double(length) + settle, double(floor)));
+      };
     for (int pass = 0; pass < 4; pass++) {
       // The shortest arc that coasts on the next line for the settling, or,
       // where the turn lasts at least `floor`, that fits within it.
-      bool placed = Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp);
+      bool placed = Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp, 0, quietly);
       const bool unbounded = floor <= length + settle;
       const auto place = [&](uint32_t least) {
-        return unbounded ? Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp, least)
-                         : Swing::within(ends, shaper, l, floor, least, length, ramp) &&
+        return unbounded ? Swing::fastest(ends, shaper, l, settle - shaper.length(), length, ramp, least,
+                                          quietly)
+                         : Swing::within(ends, shaper, l, floor, least, length, ramp, quietly) &&
                                floor - length >= settle;
       };
       const auto rings = [&] {
         const double gap = unbounded ? double(length) + settle : double(floor);
-        return ringing(shaper, length, ramp, gap) > SWING_RINGING_D / turnQuality(config_);
+        return ringing(shaper, length, ramp, gap) > turnRinging(config_);
       };
       if (placed && !unbounded)
         placed = place(0);

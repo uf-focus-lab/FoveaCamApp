@@ -13,6 +13,8 @@
 #include "Mirror.h"
 #include "Series.h"
 #include <array>
+#include <complex>
+#include <functional>
 #include <vector>
 
 namespace Motion {
@@ -80,19 +82,26 @@ public:
   // fit `l`, the turn lasting `length_us` before the shaper and `after_us`.
   static bool fits(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
                    uint32_t length_us, uint32_t ramp_us, double after_us);
-  // The shortest base arc for `ends`, at least `least_us` long, its ramp;
-  // false when none fits.
+  // The ringing a base arc of `length_us` with ramps of `ramp_us` leaves, d.
+  using Ringing = std::function<double(uint32_t length_us, uint32_t ramp_us)>;
+  // The shortest base arc for `ends`, at least `least_us` long, its ramp:
+  // of those that fit, the one that rings least, or the longest without
+  // `ringing`. False when none fits.
   static bool fastest(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
                       double after_us, uint32_t &length_us, uint32_t &ramp_us,
-                      uint32_t least_us = 0);
+                      uint32_t least_us = 0, const Ringing &ringing = {});
   // The shortest base arc for `ends`, at least `least_us` long, whose turn
   // with the coast after it lasts `gap_us`; false when none fits.
   static bool within(const std::vector<Ends> &ends, const Shaper &shaper, const Limits &l,
-                     double gap_us, uint32_t least_us, uint32_t &length_us, uint32_t &ramp_us);
+                     double gap_us, uint32_t least_us, uint32_t &length_us, uint32_t &ramp_us,
+                     const Ringing &ringing = {});
 
   // Mode ringing the base arc leaves through a plant whose resonance is
   // `hz`, `q`, before shaping, d.
   static double ringing(const Arc &a, const Mirror::Plant &plant);
+
+  // What a time `t_us` leaves of the mode of `plant`: its decay and phase.
+  static std::complex<double> decay(const Mirror::Plant &plant, double t_us);
 
   // The shaped turn of both axes and the response of `plant` (its delay
   // ignored) to the command's departure from `from`, through `until_s`.
