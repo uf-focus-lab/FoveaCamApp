@@ -130,9 +130,10 @@ function clearReadout(windows: WindowMarker[], periodUs: number, readoutUs: numb
 }
 
 /** The windows of a drawn scan: the ring's first orbit, the sawtooth's
- *  `saw_window` of its sweep, the snake's batches from the first row's sweep
- *  to the last row's. Batches that open within `readoutUs` of the previous
- *  close alternate frames: even batches in one, odd in the next. */
+ *  `saw_window` of its sweep as far as the readout before the next leaves,
+ *  the snake's batches from the first row's sweep to the last row's. Batches
+ *  that open within `readoutUs` of the previous close alternate frames: even
+ *  batches in one, odd in the next. */
 export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0): AppliedScan {
   const p = plan.profile;
   let periodUs = plan.mode === "ellipse" ? 2 * timing.periodUs : timing.periodUs;
@@ -145,6 +146,7 @@ export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0
     const [w0, w1] = clampWindow(p.saw_window);
     const start = Math.round(s.startUs + w0 * s.lengthUs);
     windows = [{ tOffsetUs: start, pulseUs: Math.max(1, Math.round(s.startUs + w1 * s.lengthUs) - start) }];
+    if (readoutUs > 0) windows = clearReadout(windows, periodUs, readoutUs);
   } else if (plan.mode === "zigzag" && sweeps.length) {
     const batch = p.zigzag_batch_rows || sweeps.length;
     for (let first = 0; first < sweeps.length; first += batch) {

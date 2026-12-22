@@ -271,7 +271,8 @@ unit-tested with a fake camera in `mirror-link-exposure.test.ts`) and
 `holdTriggeredCameras` in `app/orchestrator/camera-settings.ts`.
 
 **Windows** sit inside the planner's sweeps. Ring exposes the first orbit of its 2T
-frame. Sawtooth exposes `saw_window` fractions of its sweep. Snake exposes rows in groups
+frame. Sawtooth exposes `saw_window` fractions of its sweep; a window that
+would run into the next one's readout ends that much earlier. Snake exposes rows in groups
 of `zigzag_batch_rows` (zero: all rows), each from its first row's sweep start to its last
 row's sweep end. A window opens at least the camera's readout
 (`readoutSpacingUs`, sent to the stream with `lease.setReadout`) after the one before it

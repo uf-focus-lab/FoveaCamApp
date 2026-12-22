@@ -45,6 +45,14 @@ describe("sawtooth", () => {
     expect(drawn.validFraction).toBe(.94);
   });
 
+  it("closes the window a readout before the next one opens", () => {
+    const t = timing({ periodUs: 20_000, rowUs: 11_400, backUs: 8600, sweeps: [{ startUs: -50, lengthUs: 12_300 }], validFraction: .615 });
+    const whole = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 50, saw_window: [0, 1] }));
+    expect(appliedScan(whole, t, 8116).windows).toEqual([{ tOffsetUs: -50, pulseUs: 20_000 - 8116 - 20 }]);
+    expect(appliedScan(whole, t, 7000).windows).toEqual([{ tOffsetUs: -50, pulseUs: 12_300 }]);
+    expect(appliedScan(whole, t, 8116).validFraction).toBe(.615);
+  });
+
   it("is linear across the sweep, along the axis, and returns in the rest", () => {
     expect(scanOffsetAt(drawn, 1000).y).toBeCloseTo(-2 * DEG);
     expect(scanOffsetAt(drawn, 48_000).y).toBeCloseTo(0);
