@@ -66,6 +66,10 @@ struct FitOptions {
 
 namespace detail {
 
+// How many units past the rounding of its least-squares controls a segment
+// looks for controls within the tolerance and the caps.
+constexpr int NEAREST_REACH = 8;
+
 inline int16_t quantize(double v) {
   const double r = std::round(v);
   return int16_t(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
@@ -125,19 +129,31 @@ struct Axis {
   // lowest join cost, or with `closest` the lowest error; false when none
   // is.
   bool round(double a, double b, bool closest, int16_t &p1, int16_t &p2) const {
+    return nearest(a, b, 0, closest, p1, p2);
+  }
+  // As round(), from the integer controls up to `reach` farther out, ring by
+  // ring until a ring holds none within the tolerance.
+  bool nearest(double a, double b, int reach, bool closest, int16_t &p1, int16_t &p2) const {
     double best = 1e300;
-    for (int i = 0; i < 2; i++)
-      for (int j = 0; j < 2; j++) {
-        const double c1 = i ? std::ceil(a) : std::floor(a);
-        const double c2 = j ? std::ceil(b) : std::floor(b);
-        const double e = error(c1, c2);
-        const double cost = closest ? e : joinCost(p0, c1, c2, p3, lead, T, Tp, back);
-        if (cost < best && e <= 1 && within(quantize(c1), quantize(c2))) {
-          best = cost;
-          p1 = quantize(c1);
-          p2 = quantize(c2);
+    const double lo[2] = {std::floor(a), std::floor(b)}, hi[2] = {std::ceil(a), std::ceil(b)};
+    for (int r = 0; r <= reach; r++) {
+      bool tolerated = false;
+      for (double c1 = lo[0] - r; c1 <= hi[0] + r; c1++)
+        for (double c2 = lo[1] - r; c2 <= hi[1] + r; c2++) {
+          if (r && c1 > lo[0] - r && c1 < hi[0] + r && c2 > lo[1] - r && c2 < hi[1] + r)
+            continue;
+          const double e = error(c1, c2);
+          tolerated = tolerated || e <= 1;
+          const double cost = closest ? e : joinCost(p0, c1, c2, p3, lead, T, Tp, back);
+          if (cost < best && e <= 1 && within(quantize(c1), quantize(c2))) {
+            best = cost;
+            p1 = quantize(c1);
+            p2 = quantize(c2);
+          }
         }
-      }
+      if (r && !tolerated)
+        break;
+    }
     return best < 1e300;
   }
   // Inner controls closest to `truth` in least squares over the quantised
@@ -269,8 +285,11 @@ Fault hermite(const Path &path, const Tail &tail, uint16_t T, const Limits &l,
     }
     const double first[2] = {precise ? la : tangent[a][0], precise ? lb : tangent[a][1]};
     const double second[2] = {precise ? tangent[a][0] : la, precise ? tangent[a][1] : lb};
+    // The roundings of the preferred controls, of the others, then of the
+    // least-squares controls farther out.
     if (x.round(first[0], first[1], precise, *inner[a][0], *inner[a][1]) ||
-        x.round(second[0], second[1], precise, *inner[a][0], *inner[a][1]))
+        x.round(second[0], second[1], precise, *inner[a][0], *inner[a][1]) ||
+        x.nearest(la, lb, NEAREST_REACH, precise, *inner[a][0], *inner[a][1]))
       continue;
     fits = false;
     *inner[a][0] = quantize(first[0]);
