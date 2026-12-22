@@ -1912,8 +1912,8 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
     }
     return hi;
   };
-  // The rows of the shortest period: near the shortest rows the turns
-  // lengthen faster than the rows shorten.
+  // The rows of the shortest period that draws and holds a sweep: near the
+  // shortest rows the turns lengthen faster than the rows shorten.
   const auto quickestRow = [&]() -> uint32_t {
     std::vector<std::pair<uint64_t, uint32_t>> rows_by_length;
     uint32_t row = shortestRow();
@@ -1921,9 +1921,24 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       if (Raster probe; turns(row, 0, probe))
         rows_by_length.push_back({length(probe), row});
     std::sort(rows_by_length.begin(), rows_by_length.end());
+    const auto holds = [&](uint32_t row) {
+      Raster probe;
+      if (!turns(row, 0, probe))
+        return false;
+      const Reference r{ref.target, Shape::grid(probe), ref.phase_anchor_us};
+      if (drawable(r) != Fault::None)
+        return false;
+      for (const Shape::Sweep &w : sweeps(r))
+        if (w.length_us > 0)
+          return true;
+      return false;
+    };
     for (const auto &[_, row] : rows_by_length)
-      if (Raster probe; turns(row, 0, probe) &&
-                        drawable({ref.target, Shape::grid(probe), ref.phase_anchor_us}) == Fault::None)
+      if (holds(row))
+        return row;
+    // Longer rows give the turns' ringing time to die down.
+    for (int k = 0; row && k < 36; k++, row = uint32_t(row * 1.08) + 1)
+      if (holds(row))
         return row;
     return 0;
   };
@@ -1993,6 +2008,8 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
         row_us -= std::min<uint32_t>(row_us - 1, uint32_t((over - period_us + rows - 1) / rows) + 1);
         continue;
       }
+      if (length(out) == period_us)
+        break;
       const uint32_t back = uint32_t(period_us - length(out) + out.blank_us + out.flyback_us);
       if (swung ? !swingFor(ref, out, true, back, &settled[1]) : !turnFor(ref, out, true, back))
         return Fault::Accel;
@@ -2003,7 +2020,7 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       if (!exact)
         row_us -= std::min<uint32_t>(row_us - 1, uint32_t((total - period_us + rows - 1) / rows) + 1);
     }
-    if (!exact)
+    if (length(out) != period_us)
       return Fault::Accel;
   }
   const Reference result{ref.target, Shape::grid(out), ref.phase_anchor_us};

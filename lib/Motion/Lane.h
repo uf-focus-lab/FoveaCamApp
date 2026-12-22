@@ -211,7 +211,8 @@ public:
   // Give the raster of `ref` minimum-time turns under this lane's limits
   // around its target at the phase anchor. A nonzero `period_us` keeps that
   // period and lengthens the rows; QUICKEST takes the shortest period, its
-  // rows as short as their turns allow on a modelled lane. Fault::Shape for
+  // rows as short as their turns allow on a modelled lane while the mirror
+  // still holds a sweep. Fault::Shape for
   // a non-raster, Fault::Slew when the rows alone are too fast.
   static constexpr uint32_t QUICKEST = UINT32_MAX;
   Fault fastest(Reference &ref, uint32_t period_us = 0) const;
