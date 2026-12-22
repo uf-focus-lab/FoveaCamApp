@@ -2120,17 +2120,8 @@ Swing &Lane::gapSwing(const Reference &ref, unsigned row, double start, Swing::L
   if (swings_.size() > 512 && !swings_.count(key))
     swings_.clear();
   std::shared_ptr<Swing> &swing = swings_[key];
-  if (!swing) {
-    swing = std::make_shared<Swing>();
-    Swing::Arc arcs[2];
-    Mirror::Plant plants[2];
-    for (int a = 0; a < 2; a++) {
-      arcs[a] = Swing::arc(from[a], to[a], turn.ramp_us, turn.coast_us, turn.shaper);
-      plants[a] = Mirror::inDrive(config_.plant[a]);
-      plants[a].delay_us = 0;
-    }
-    swing->build(arcs, turn.shaper, plants, gap + 1);
-  }
+  if (!swing)
+    swing = std::make_shared<Swing>(swingAlong(ends, turn, gap, gap + 1));
   return *swing;
 }
 
