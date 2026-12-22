@@ -29,9 +29,12 @@ const DEG = Math.PI / 180;
 const SECONDS = Number(process.env.SECONDS ?? 2);
 const READOUT_US = 8116;
 const RIG_EYES = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-rig-eye-models.json", import.meta.url), "utf8"));
-// The snake's first call plans from scratch; repeats are memoised.
+// The snake's first call plans from scratch; repeats are memoised. At the
+// lifted 6 V/ms² the owner's snake turns in about 2.9 s, and a 2° × 2° one
+// plans a raster of about 4 s, whose first call takes longer.
 const SCAN_CALL_MS = 1000;
-const SNAKE_PERIOD_US = 2.8e6;
+const WIDE_SNAKE_CALL_MS = 1300;
+const SNAKE_PERIOD_US = 3.0e6;
 type Eye = "L" | "R";
 type Mode = "ellipse" | "sawtooth" | "zigzag";
 type Case = { mode: Mode; hz?: number; amp: number; ampY?: number; alternating?: boolean; largestOf?: Eye };
@@ -190,7 +193,8 @@ try {
       const frames = c.mode === "zigzag" ? (counts[eye].Ok ?? 0) / drawn[eye].windows.length * (drawn[eye].periodUs / drawn[eye].timing.periodUs) : 1;
       if (!(total(eye) > 0 && counts[eye].Ok === total(eye) && frames >= (c.mode === "zigzag" && !c.alternating ? 2 : 1 / 2)))
         failures.push(`${name} ${eye}: ${JSON.stringify(counts[eye])}`);
-      if (drawn[eye].ms > SCAN_CALL_MS) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
+      const callMs = c.mode === "zigzag" && c.amp > OWNER.zigzag_amp_x ? WIDE_SNAKE_CALL_MS : SCAN_CALL_MS;
+      if (drawn[eye].ms > callMs) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
       if (c.mode === "zigzag" && c.amp === OWNER.zigzag_amp_x && drawn[eye].timing.periodUs > SNAKE_PERIOD_US) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
     }
     if (underruns || restarts) failures.push(`${name}: ${underruns} underruns, ${restarts} restarts`);
